@@ -360,11 +360,14 @@ int wmain(int argc, wchar_t** argv)
         // P867: no "measuring the GPU time" next to a measured GPU row (advisor on P865); the picture check names the verdict
         const std::vector<std::wstring> ph = OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::PictureCheck, 3, 5, L"live action" } });
         // OSD-M7b: the outside facts, sample values at their widest (the widest decoder word of the LAV table)
-        OsdSources os; os.refreshHz = 240; os.displayBits = 10; os.hdrKnown = os.displayHdr = true; os.vrrKnown = true; os.vrr = true; os.deliveredW = 3840; os.deliveredH = 2160;
-        os.destW = 2560; os.destH = 1440; os.scaler = L"Catmull-Rom"; os.decoding = L"hardware decoding, D3D11 copy-back"; os.matrix = 4; os.range = 2; os.transfer = 15; os.sideRead = true;
-        os.dvProfile = 8; os.masteringNits = 1000; os.maxCll = 1000; os.maxFall = 400;
+        // OSD-M7e: the display's brightness (peak 1000, full-frame 250, min 0.0005 nits) and a 4000-nit master: the display tone-maps;
+        // argument 11 = 2: MPC-VR's tone map runs (Spline at 1000 nits), so both mapping wordings can be pictured
+        OsdSources os; os.refreshHz = 240; os.displayBits = 10; os.hdrKnown = os.displayHdr = true; os.vrrKnown = true; os.vrr = true;
+        os.destW = 2560; os.destH = 1440; os.decoding = L"D3D11 copy-back"; os.matrix = 4; os.range = 2; os.transfer = 15; os.sideRead = true;
+        os.dvProfile = 8; os.masteringNits = 4000; os.maxCll = 4000; os.maxFall = 400; os.peakNits = 1000; os.fullFrameNits = 250; os.minNits = 0.0005f;
+        if (argc > 11 && _wtoi(argv[11]) == 2) { os.vrToneMapType = 7; os.vrToneMapNits = 1000; }
         v2.hdr = OsdHdrRow(os, true); v2.display = OsdDisplayRow(os);
-        v2.video = OsdVideoRow(f, OsdVideoMore(os)); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph, OsdHdrText(f));
+        v2.video = OsdVideoRow(f, os); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph, OsdHdrText(f, os));
         v2.drops = OsdDropsRow(3, 2, 0, 0);
         v2.stats = statsRows;
     }

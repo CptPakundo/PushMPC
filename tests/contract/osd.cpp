@@ -347,26 +347,26 @@ LOGIC_MODULE(osd)
                 // OSD-M7d: each display value only from its own query, PQ / HLG without side data say so, the decoder + destination via OsdSeen)
                 OsdFacts vf; vf.srcW = 1920; vf.srcH = 1080; vf.srcFps = 23.976; vf.cadence = L"24p"; vf.outW = 3840; vf.outH = 2160; vf.format = L"P010";
                 OsdFacts vt = vf; vt.cadence = L"3:2 telecine"; vt.format.clear(); OsdFacts fo; fo.outW = 3840; fo.outH = 2160;
-                OsdSources a; a.decoding = L"hardware decoding, D3D11"; a.matrix = 4; a.range = 2; a.transfer = 15; a.dvProfile = 8; a.masteringNits = 1000; a.maxCll = 1000;
-                a.maxFall = 400; a.deliveredW = 3840; a.deliveredH = 2160; a.destW = 2560; a.destH = 1440; a.scaler = L"Catmull-Rom"; a.refreshHz = 239.97; a.displayBits = 10;
+                OsdSources a; a.decoding = L"D3D11"; a.matrix = 4; a.range = 2; a.transfer = 15; a.dvProfile = 8; a.masteringNits = 1000; a.maxCll = 1000;
+                a.maxFall = 400; a.peakNits = 1000; a.fullFrameNits = 250; a.minNits = 0.0005f; a.destW = 2560; a.destH = 1440; a.scaler = L"Catmull-Rom"; a.refreshHz = 239.97; a.displayBits = 10;
                 a.hdrKnown = a.displayHdr = true; a.vrrKnown = true; a.vrr = true;
                 OsdSources p10; p10.transfer = 15; p10.sideRead = true; p10.hdr10Plus = true; OsdSources hlg; hlg.transfer = 16; OsdSources pq; pq.transfer = 15; OsdSources pqr = pq; pqr.sideRead = true; OsdSources eq = a; eq.destW = 3840; eq.destH = 2160; eq.refreshHz = 59.94;
-                eq.displayBits = 0; eq.displayHdr = false; eq.vrrKnown = false;
+                eq.displayBits = 0; eq.displayHdr = false; eq.vrrKnown = false; eq.peakSetting = true; eq.fullFrameNits = eq.minNits = 0;
                 Display dd; dd.refreshRead = dd.hdrRead = true; dd.refreshHz = 60; dd.bitsPerColor = 8; DXVA2_ExtendedFormat ex{}; ex.VideoTransferMatrix = 1; ex.NominalRange = 2;
-                ex.VideoTransferFunction = 15; OsdSeen hs; hs.decoder = OsdLavDecoderIndex(L"d3d11 cb"); hs.dest = 2560ull << 32 | 1440;
+                ex.VideoTransferFunction = 15; OsdSeen hs; hs.decoder = OsdLavDecoderIndex(L"d3d11 cb"); hs.dest = 2560ull << 32 | 1440; hs.peakNits = 800; hs.minNits = 0.05f; const OsdSeen h0;
                 Display dr; dr.refreshRead = true; dr.refreshHz = 144; dr.hdr = true; dr.bitsPerColor = 10;   // the HDR query failed: refresh only
-                const OsdSources rd = OsdSourcesRead(dd, ex.value, -1, 1920, 1080, hs), unread = OsdSourcesRead(Display{}, 0, -1, 0, 0, hs), ro = OsdSourcesRead(dr, 0, -1, 0, 0, hs);
+                const OsdSources rd = OsdSourcesRead(dd, ex.value, -1, hs), unread = OsdSourcesRead(Display{}, 0, -1, h0), ro = OsdSourcesRead(dr, 0, -1, h0);
                 const struct { std::vector<OsdSeg> row; const wchar_t* want; } rows[] = {
-                    { OsdVideoRow(vf, OsdVideoMore(a)), L"Video: 1920\u00D71080 23.976 fps \u2192 3840\u00D72160 \u00B7 P010 \u00B7 hardware decoding, D3D11 \u00B7 BT.2020, limited range" },
-                    { OsdVideoRow(vt, OsdVideoMore({})), L"Video: 1920\u00D71080 23.976 fps 3:2 telecine \u2192 3840\u00D72160" },
-                    { OsdVideoRow(fo), L"Video: output 3840\u00D72160" }, { OsdVideoRow(OsdFacts{}, OsdVideoMore(a)), L"" },
+                    { OsdVideoRow(vf, a), L"Video: 1920\u00D71080 23.976 fps \u2192 3840\u00D72160 \u2192 2560\u00D71440 Catmull-Rom \u00B7 P010 \u00B7 D3D11 \u00B7 BT.2020, limited range" },
+                    { OsdVideoRow(vt), L"Video: 1920\u00D71080 23.976 fps 3:2 telecine \u2192 3840\u00D72160" },
+                    { OsdVideoRow(fo), L"Video: output 3840\u00D72160" }, { OsdVideoRow(OsdFacts{}, a), L"" },
                     { OsdHdrRow(a, true), L"HDR: Dolby Vision profile 8 \u00B7 mastered at 1000 nits \u00B7 MaxCLL 1000 \u00B7 MaxFALL 400" },
                     { OsdHdrRow(p10, true), L"HDR: HDR10+" }, { OsdHdrRow(hlg, true), L"HDR: HLG \u00B7 no HDR metadata from the decoder" }, { OsdHdrRow(pqr, true), L"HDR: HDR10" }, { OsdHdrRow(a, false), L"" },
                     { OsdHdrRow(pq, true), L"HDR: PQ \u00B7 no HDR metadata from the decoder" },
-                    { OsdDisplayRow(a), L"Display: renderer scales 3840\u00D72160 \u2192 2560\u00D71440, Catmull-Rom \u00B7 240 Hz \u00B7 10-bit \u00B7 HDR on \u00B7 VRR on" },
-                    { OsdDisplayRow(eq), L"Display: 59.94 Hz \u00B7 HDR off" }, { OsdDisplayRow({}), L"" },
-                    { OsdVideoRow(fo, OsdVideoMore(rd)), L"Video: output 3840\u00D72160 \u00B7 hardware decoding, D3D11 copy-back \u00B7 BT.709, limited range" },
-                    { OsdDisplayRow(rd), L"Display: renderer scales 1920\u00D71080 \u2192 2560\u00D71440 \u00B7 60 Hz \u00B7 8-bit \u00B7 HDR off" }, { OsdDisplayRow(unread), L"" },
+                    { OsdDisplayRow(a), L"Display: peak 1000 \u00B7 full-frame 250 \u00B7 min 0.0005 nits \u00B7 240 Hz \u00B7 10-bit \u00B7 HDR on \u00B7 VRR on" },
+                    { OsdDisplayRow(eq), L"Display: peak 1000 nits (your setting) \u00B7 59.94 Hz \u00B7 HDR off" }, { OsdDisplayRow({}), L"" },
+                    { OsdVideoRow(fo, rd), L"Video: output 3840\u00D72160 \u2192 2560\u00D71440 \u00B7 D3D11 copy-back \u00B7 BT.709, limited range" },
+                    { OsdDisplayRow(rd), L"Display: peak 800 \u00B7 min 0.05 nits \u00B7 60 Hz \u00B7 8-bit \u00B7 HDR off" }, { OsdDisplayRow(unread), L"" },
                     { OsdDisplayRow(ro), L"Display: 144 Hz" } };
                 std::wstring bad;
                 for (const auto& r : rows) { const std::wstring got = OsdStripMarks(FitOsdLine(r.row, one, wide)); if (got != r.want) bad += got + L" | "; }
@@ -463,16 +463,23 @@ LOGIC_MODULE(osd)
             // P869 (orchestrator decision 1): the headline's 10 s warning counts late OR dropped frames
             check(OsdLate10s(1, 0, 0) && OsdLate10s(0, 1, 0) && OsdLate10s(0, 0, 1) && !OsdLate10s(0, 0, 0),
                   L"P869 headline 10 s warning: late alone, generated dropped alone, real dropped alone each turn it amber; none = fine", L"");
-            // P869 (decision 2): HDR pass-through / HDR->SDR and peak nits in the Picture row; SDR->HDR stays in the headline only
-            OsdFacts hp; hp.hdrIn = true; hp.hdrOut = true; hp.peakNits = 1000;
-            OsdFacts hs; hs.hdrIn = true; OsdFacts ho; ho.hdrOut = true; OsdFacts hn = ho; hn.peakNits = 800;
-            const std::wstring pr1 = OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", {}, OsdHdrText(hp)), one, wide));
-            const std::wstring pr2 = OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", { L"checking the picture: live action" }, OsdHdrText(hp)), one, wide));
-            check(OsdHdrText(hp) == L"HDR pass-through, peak 1000 nits" && OsdHdrText(hs) == L"HDR\u2192SDR" && OsdHdrText(ho).empty()
-                  && OsdHdrText(hn) == L"peak 800 nits" && OsdHdrText(OsdFacts{}).empty()
-                  && pr1 == L"Picture: live action \u00B7 HDR pass-through, peak 1000 nits" && pr2 == L"Picture: HDR pass-through, peak 1000 nits"
-                  && OsdPictureRow(L"", {}, L"").empty() && OsdPictureRow(L"live action", { L"checking the picture: live action" }).empty(),
-                  L"P869 Picture row: HDR pass-through + peak (verdict left out when Auto now says it), HDR->SDR, SDR->HDR not repeated, no row when empty", pr1 + L" | " + pr2);
+            // P869 / OSD-M7e: the Picture row's HDR words, one table: who maps the brightness and to what (the video's peak = MaxCLL, else
+            // the mastering peak), nothing when nothing maps; SDR->HDR names only the boost; the verdict left out when Auto now says it
+            OsdFacts tp; tp.hdrIn = true; tp.hdrOut = true; OsdFacts tr; tr.hdrIn = true; OsdFacts tu = tr; tu.toSdrByUs = true; OsdFacts to; to.hdrOut = true;
+            OsdFacts tb; tb.hdrOut = true; tb.sdrToHdr = true; tb.boost = L"Medium";
+            OsdSources dm; dm.peakNits = 1000; dm.maxCll = 4000; dm.masteringNits = 1000; OsdSources du = dm; du.maxCll = 800;
+            OsdSources dv = dm; dv.vrToneMapType = 7; dv.vrToneMapNits = 1000; OsdSources dx; dx.vrToneMapType = 9; dx.vrToneMapNits = 600;
+            const struct { std::wstring got; const wchar_t* want; } tm[] = {
+                { OsdHdrText(tp, dm), L"HDR pass-through, display tone-maps (video up to 4000 nits, display 1000)" }, { OsdHdrText(tp, du), L"HDR pass-through" },
+                { OsdHdrText(tp, dv), L"HDR pass-through, MPC-VR tone-maps to 1000 nits (Spline)" }, { OsdHdrText(tp, dx), L"HDR pass-through, MPC-VR tone-maps to 600 nits" },
+                { OsdHdrText(tr), L"HDR\u2192SDR by the renderer" }, { OsdHdrText(tu), L"HDR\u2192SDR by PushMPC" }, { OsdHdrText(tb), L"SDR\u2192HDR boost Medium" },
+                { OsdHdrText(to), L"" }, { OsdHdrText(OsdFacts{}), L"" },
+                { OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", {}, OsdHdrText(tp, du)), one, wide)), L"Picture: live action \u00B7 HDR pass-through" },
+                { OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", { L"checking the picture: live action" }, OsdHdrText(tp, du)), one, wide)), L"Picture: HDR pass-through" } };
+            std::wstring tmBad;
+            for (const auto& r : tm) if (r.got != r.want) tmBad += r.got + L" | ";
+            check(tmBad.empty() && OsdPictureRow(L"", {}, L"").empty() && OsdPictureRow(L"live action", { L"checking the picture: live action" }).empty(),
+                  L"P869 / OSD-M7e Picture row: pass-through + who tone-maps, HDR->SDR by whom, SDR->HDR boost, nothing when nothing maps, no row when empty", tmBad);
             // P869 Round B: the panel in linear light, x0.10 then the brightest channel capped at 3 % of the text white (mirror of the shader's OsdPanel)
             float pw[3] = { 1.0f, 1.0f, 1.0f }, pk[3] = { 0.0f, 0.0f, 0.0f }, pm2[3] = { 0.2f, 0.2f, 0.2f };
             const bool capW = OsdPanelSdr(pw), capK = OsdPanelSdr(pk), capM = OsdPanelSdr(pm2);

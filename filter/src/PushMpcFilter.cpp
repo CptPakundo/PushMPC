@@ -2396,11 +2396,12 @@ private:
         LogW(log);
         { std::lock_guard<std::mutex> lk(g_statusLock); g_gpu = g; g_gpuKnown = m_gpuKnown; }
     }
-    // The display's own reported peak and full-frame luminance (DXGI_OUTPUT_DESC1 MaxLuminance / MaxFullFrameLuminance of
-    // the output showing MPC-HC's window, from the EDID / DisplayID HDR metadata Windows reads); false = not reported
+    // The display's own reported peak, full-frame and minimum luminance (DXGI_OUTPUT_DESC1 MaxLuminance / MaxFullFrameLuminance /
+    // MinLuminance of the output showing MPC-HC's window; Microsoft: "usually come from the EDID ... or sometimes from an override");
+    // false = no peak. OSD-M7e: the values used (the user's Display peak replaces the reported one) go to the stats overlay
     bool ItmDisplay(float& peak, float& fullFrame)
     {
-        peak = 0.0f; fullFrame = 0.0f;
+        peak = 0.0f; fullFrame = 0.0f; float minL = 0.0f;
         ComPtr<IDXGIFactory1> f;
         HMONITOR mon = MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST);
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
@@ -2412,13 +2413,16 @@ private:
                     if (SUCCEEDED(o.As(&o6)) && SUCCEEDED(o6->GetDesc1(&d)) && d.Monitor == mon && d.MaxLuminance >= 100.0f && d.MaxLuminance <= 10000.0f) {
                         peak = d.MaxLuminance;
                         fullFrame = d.MaxFullFrameLuminance >= 50.0f && d.MaxFullFrameLuminance <= d.MaxLuminance ? d.MaxFullFrameLuminance : 0.0f;
+                        minL = d.MinLuminance > 0.0f && d.MinLuminance < 50.0f ? d.MinLuminance : 0.0f;
                     }
                 }
             }
         }
         dxgiPeak_ = peak; dxgiFull_ = fullFrame;
         // the user's display peak (a QD-OLED "True Black 400" mode reports what its 1000-nit mode reports)
-        if (m_cfg.user.displayPeak > 0) { peak = float(m_cfg.user.displayPeak); if (fullFrame > peak) fullFrame = peak; return true; }
+        const bool set = m_cfg.user.displayPeak > 0;
+        if (set) { peak = float(m_cfg.user.displayPeak); if (fullFrame > peak) fullFrame = peak; }
+        m_osdSide.peakNits = peak; m_osdSide.fullFrameNits = fullFrame; m_osdSide.minNits = minL; m_osdSide.peakSetting = set;
         return peak > 0.0f;
     }
     float dxgiPeak_ = 0.0f, dxgiFull_ = 0.0f;
@@ -5304,11 +5308,14 @@ void CPushMpcFilter::DelivererLoop()
     struct QpSnap { int drawn = -1, dropped = -1; uint64_t delGen = 0, dropGen = 0, raw = 0, held = 0; };
     QpSnap qpLast;
     int64_t qpQpc = 0; uint32_t qpSwap = m_trSwapId.load(); int qpLevel = m_fgLevel.load(); bool qpFailLogged = false;
+    IBaseFilter* vrIdOf = nullptr; pm::mpcvr::Identity vrId;   // the renderer's module + version, read again only when the renderer changes
     auto qualPoll = [&](const char* why) {
         ComPtr<IBaseFilter> d = m_down;
         ComPtr<IQualProp> qp;
         int drawn = -1, dropped = -1;
-        if (ComPtr<IBasicVideo> bv; d && SUCCEEDED(d.As(&bv))) { long l = 0, t = 0, w = 0, h = 0; m_osdSide.dest = SUCCEEDED(bv->GetDestinationPosition(&l, &t, &w, &h)) && w > 0 && h > 0 ? (unsigned long long)w << 32 | unsigned(h) : 0; }   // OSD-M7d: the Display row's scaling
+        if (ComPtr<IBasicVideo> bv; d && SUCCEEDED(d.As(&bv))) { long l = 0, t = 0, w = 0, h = 0; m_osdSide.dest = SUCCEEDED(bv->GetDestinationPosition(&l, &t, &w, &h)) && w > 0 && h > 0 ? (unsigned long long)w << 32 | unsigned(h) : 0; }   // OSD-M7d: the Video row's scaling
+        if (d.Get() != vrIdOf) { vrIdOf = d.Get(); vrId = pm::mpcvr::Identify(d.Get()); }   // OSD-M7e: MPC-VR's tone map as it runs (the Picture row)
+        { ComPtr<IVideoRenderer> vr; m_osdSide.vrToneMap = d && SUCCEEDED(d.As(&vr)) ? pm::mpcvr::HdrToneMapNow<Settings_t>(vr, vrId) : 0; }
         if (!d || FAILED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) || !qp || FAILED(qp->get_FramesDrawn(&drawn)) || FAILED(qp->get_FramesDroppedInRenderer(&dropped))) {
             if (!qpFailLogged) { qpFailLogged = true; Log("renderer IQualProp: not available on the downstream filter (log-only poll off for now)"); }
             return;
@@ -7437,9 +7444,10 @@ void CPushMpcFilter::AutoLoop()
                 f.dropGen = m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)); f.dropReal = m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal));
                 f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr); f.sdrToHdr = st.hdr;   // P871: one bool for headline + Picture
                 if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
-                f.format = m_inP010 ? L"P010" : L"NV12";   // P869: Video row (Detailed); peak nits: no display-peak value is held here yet (left 0 = not shown)
-                const pm::OsdSources os = pm::OsdSourcesRead(d, (m_inCtrl & AMCONTROL_COLORINFO_PRESENT) ? m_inCtrl : 0, m_dvProfile, m_oi.width, m_oi.height, m_osdSide);
-                in.video = pm::OsdVideoRow(f, pm::OsdVideoMore(os)); in.hdr = pm::OsdHdrRow(os, src.hdr); in.display = pm::OsdDisplayRow(os); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f));
+                f.format = m_inP010 ? L"P010" : L"NV12";   // P869: Video row (Detailed)
+                f.toSdrByUs = c.coreToneMap; f.boost = pm::HdrBoostStr(c.hdrBoost);   // OSD-M7e: the Picture row's mapping words
+                const pm::OsdSources os = pm::OsdSourcesRead(d, (m_inCtrl & AMCONTROL_COLORINFO_PRESENT) ? m_inCtrl : 0, m_dvProfile, m_osdSide);
+                in.video = pm::OsdVideoRow(f, os); in.hdr = pm::OsdHdrRow(os, src.hdr); in.display = pm::OsdDisplayRow(os); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f, os));
                 {   // P867: Detailed explains an amber dot: the late / dropped row (since open) when any
                     const long long late = (long long)(m_lateDelivered - m_osdBaseLate), gen = (long long)(m_dropGen - m_osdBaseGen), real = (long long)(m_dropReal - m_osdBaseReal);
                     if (late + gen + real > 0) in.drops = pm::OsdDropsRow(late, gen, real, (long long)(m_skippedIngest - m_osdBaseSkip));

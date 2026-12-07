@@ -455,6 +455,7 @@ struct OsdFacts {
     long long dropGen = -1, dropReal = -1;
     bool hdrIn = false, hdrOut = false; int peakNits = 0;
     bool sdrToHdr = false;                                                  // P871: the SDR->HDR conversion RUNS (OsdSdrToHdrOn), the headline's word
+    bool toSdrByUs = false; std::wstring boost;                            // OSD-M7e: PushMPC converts HDR to SDR (Choice.coreToneMap); the SDR->HDR boost word
     std::wstring picture;                                                  // the content verdict ("drawn animation")
     std::wstring format;                                                    // P869: decoder output format ("NV12", "P010"; Detailed Video row)
 };
@@ -613,20 +614,6 @@ inline std::vector<OsdSeg> OsdRow(const std::wstring& label, std::vector<OsdSeg>
     v.insert(v.begin(), OsdSeg{ label, L"", L"", true, OsdCol::Dim });
     return v;
 }
-// Video: the sizes (multiplication sign) and the source rate only (the output rate and SDR / HDR are in the headline)
-inline std::vector<OsdSeg> OsdVideoRow(const OsdFacts& f, std::vector<OsdSeg> more = {})   // more: OSD-M7b decoding + input colour (OsdVideoMore)
-{
-    std::wstring io; wchar_t b[96] = {};
-    if (f.srcW && f.srcH) {
-        swprintf(b, 96, L"%u\u00D7%u %.3f fps", f.srcW, f.srcH, f.srcFps); io = b;
-        const std::wstring cad = OsdAscii(f.cadence, 16);
-        if (!cad.empty() && cad.back() != L'p') io += L" " + cad;
-    }
-    if (f.outW && f.outH) { swprintf(b, 96, L"%u\u00D7%u", f.outW, f.outH); io += (io.empty() ? std::wstring(L"output ") : std::wstring(L" \u2192 ")) + b; }
-    if (io.empty()) return {};
-    more.insert(more.begin(), { { io, L"", L"" }, { OsdAscii(f.format, 8), L"", L"" } });   // P869: + the decoder format
-    return OsdRow(L"Video", std::move(more));
-}
 // PushMPC GPU: "9.4 of 41.7 ms per source frame", "!" from 70 % of the source interval; "-" when not measured (never an empty bar)
 inline std::vector<OsdSeg> OsdGpuRow(double gpuMs, double intervalMs)
 {
@@ -647,20 +634,13 @@ inline std::vector<OsdSeg> OsdAutoNowRow(const std::vector<std::wstring>& phrase
     }
     return OsdRow(L"Auto now", std::move(vals));
 }
-// P869: the HDR words for the Picture row: "HDR pass-through" (HDR in and out), "HDR\u2192SDR"; "peak N nits" when the output is
-// HDR and the peak is known; SDR->HDR is in the headline, so it is not repeated here
+// P869 / OSD-M7e: the Picture row's HDR words are OsdHdrText (PushMpcOsdSources.h)
 // P871: the SDR->HDR conversion runs only for an SDR source into an HDR output with the setting on (the filter's SetItm rule);
 // the headline (OsdState.hdr) and OsdFacts.sdrToHdr both come from this one value, so the box never says SDR->HDR next to
 // "HDR pass-through"
 // P873: outFmtHdr = the filter's OUTPUT FORMAT is HDR (IsHdrFmt(m_outFmt.fmt)), not the display's HDR flag: Windows HDR switched on
 // after the file opened leaves the format SDR, the conversion off, and so the headline quiet
 inline bool OsdSdrToHdrOn(bool srcHdr, bool outFmtHdr, bool setting) { return setting && outFmtHdr && !srcHdr; }
-inline std::wstring OsdHdrText(const OsdFacts& f)
-{
-    std::wstring t = f.sdrToHdr ? std::wstring() : f.hdrIn && f.hdrOut ? std::wstring(L"HDR pass-through") : f.hdrIn ? std::wstring(L"HDR\u2192SDR") : std::wstring();
-    if (f.hdrOut && f.peakNits > 0) t += (t.empty() ? std::wstring(L"peak ") : std::wstring(L", peak ")) + std::to_wstring(f.peakNits) + L" nits";
-    return t;
-}
 // Picture: the content verdict, only when Auto now does not already say it; P869: + the HDR words (shown even when the verdict is not)
 inline std::vector<OsdSeg> OsdPictureRow(const std::wstring& picture, const std::vector<std::wstring>& phrases, const std::wstring& hdr = {})
 {

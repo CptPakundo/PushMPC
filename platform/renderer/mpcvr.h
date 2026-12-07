@@ -164,5 +164,14 @@ template <class S, class P> std::string ApplyHdrToneMap(const P& vr, const Ident
     vr->SetSettings(st.s);
     return "MPC Video Renderer HDR settings applied live (IVideoRenderer::SetSettings): local tone mapping Spline, " + std::to_string(nits) + " cd/m2";
 }
+// its HDR tone map as it runs (the stats overlay; proven tail layouts only): type << 16 | nits, 0 = off, pass-through or not read
+template <class S, class P> int HdrToneMapNow(const P& vr, const Identity& id)
+{
+    const Layout* l = LayoutOf(id);
+    if (!vr || !l || !l->toneMap) return 0;
+    Padded<S> st; vr->GetSettings(st.s);
+    const int type = st.s.iHdrLocalToneMappingType, nits = st.s.iHdrDisplayMaxNits;
+    return st.s.bHdrLocalToneMapping && type > 0 && type < 256 && nits > 0 && nits <= 10000 ? type << 16 | nits : 0;
+}
 
 }  // namespace pm::mpcvr

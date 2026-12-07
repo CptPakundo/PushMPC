@@ -6,17 +6,23 @@
 #include <d3d9.h>      // D3DFORMAT, which dxva2api.h needs first
 #include <dxva2api.h>   // DXVA2_ExtendedFormat: the input colour word
 #include <atomic>
+#include <tuple>
 
 namespace pm {
 
 struct OsdSources {
     // the display (pm::Display, QueryDisplayConfig)
     double refreshHz = 0; int displayBits = 0; bool hdrKnown = false, displayHdr = false, vrrKnown = false, vrr = false;
-    // the renderer: what PushMPC delivers, the renderer's destination size and its configured scaler (0 / empty = not read)
-    unsigned deliveredW = 0, deliveredH = 0, destW = 0, destH = 0; std::wstring scaler;
+    // its brightness in nits (ItmDisplay: DXGI_OUTPUT_DESC1 of the output showing the player; 0 = not reported); peakSetting: the
+    // user's Display peak setting replaces the reported peak (the value PushMPC and MPC-VR use)
+    float peakNits = 0, fullFrameNits = 0, minNits = 0; bool peakSetting = false;
+    // MPC-VR's HDR tone map as it runs (IVideoRenderer::GetSettings, proven layouts only): its type number (PropPage's list) and nits; 0 = off / not read
+    int vrToneMapType = 0, vrToneMapNits = 0;
+    // the renderer: its destination size and its configured scaler (0 / empty = not read)
+    unsigned destW = 0, destH = 0; std::wstring scaler;
     // renderer timing (copy / draw / present) plugs in HERE once an in-process source exists (orchestrator D1): a field per value
     // and its words in OsdDisplayRow; nothing is shown until then
-    // the decoder: "hardware decoding, D3D11" / "software decoding" (empty = unknown decoder)
+    // the decoder: "D3D11" / "NVDEC" / "software decoding" (empty = unknown decoder)
     std::wstring decoding;
     // the source's colour (the upstream type's DXVA2 extended format; 0 = not present)
     int matrix = 0, range = 0, transfer = 0;
@@ -29,9 +35,8 @@ struct OsdSources {
 // scripts/lav-pin.json pins (0.83, decoder/LAVVideo/decoders/*.h GetDecoderName). A name not listed shows no words
 inline constexpr std::pair<const wchar_t*, const wchar_t*> kOsdLavDecoders[] = {
     { L"avcodec", L"software decoding" }, { L"wmv9 mft", L"software decoding" }, { L"msdk mvc", L"software decoding" },
-    { L"cuvid", L"hardware decoding, NVDEC" }, { L"quicksync", L"hardware decoding, Quick Sync" }, { L"msdk mvc hw", L"hardware decoding, Quick Sync" },
-    { L"dxva2n", L"hardware decoding, DXVA2" }, { L"dxva2cb", L"hardware decoding, DXVA2 copy-back" }, { L"dxva2cb direct", L"hardware decoding, DXVA2 copy-back" },
-    { L"d3d11 native", L"hardware decoding, D3D11" }, { L"d3d11 cb", L"hardware decoding, D3D11 copy-back" }, { L"d3d11 cb direct", L"hardware decoding, D3D11 copy-back" },
+    { L"cuvid", L"NVDEC" }, { L"quicksync", L"Quick Sync" }, { L"msdk mvc hw", L"Quick Sync" }, { L"dxva2n", L"DXVA2" }, { L"dxva2cb", L"DXVA2 copy-back" },
+    { L"dxva2cb direct", L"DXVA2 copy-back" }, { L"d3d11 native", L"D3D11" }, { L"d3d11 cb", L"D3D11 copy-back" }, { L"d3d11 cb direct", L"D3D11 copy-back" },
 };
 // the table index of a decoder name; -1 = no name yet (ask again), kOsdLavUnlisted = not LAV or a name not listed (stop asking)
 inline constexpr int kOsdLavUnlisted = int(std::size(kOsdLavDecoders));
@@ -44,24 +49,27 @@ inline int OsdLavDecoderIndex(const wchar_t* name)
 
 // the outside facts seen on the filter's own threads, read by the status line (nothing waits): the source's HDR side data
 // (OSD-M7c, per source sample on the streaming thread), LAV's decoder (OSD-M7d, same thread until known), the renderer's
-// destination size (OSD-M7d, the deliverer's once-a-second renderer poll, IBasicVideo; packed (w << 32) | h, 0 = not read)
+// destination size (OSD-M7d, the deliverer's once-a-second renderer poll, IBasicVideo; packed (w << 32) | h, 0 = not read) and
+// MPC-VR's tone map (OSD-M7e, same poll; packed type << 16 | nits), the display's brightness (OSD-M7e, ItmDisplay, every 5 s)
 struct OsdSeen {
-    std::atomic<bool> sideRead{ false }, hdr10Plus{ false };   // HDR10+ stays seen for the connection (not every frame carries it)
-    std::atomic<int> maxCll{ 0 }, maxFall{ 0 }, masteringNits{ 0 }, decoder{ -1 };
+    std::atomic<bool> sideRead{ false }, hdr10Plus{ false }, peakSetting{ false };   // HDR10+ stays seen for the connection (not every frame carries it)
+    std::atomic<int> maxCll{ 0 }, maxFall{ 0 }, masteringNits{ 0 }, decoder{ -1 }, vrToneMap{ 0 };
+    std::atomic<float> peakNits{ 0 }, fullFrameNits{ 0 }, minNits{ 0 };
     std::atomic<unsigned long long> dest{ 0 };
 };
 
 // the plain reads (no hook, nothing waits): the display state (each value only when its own query worked: no defaults), the
 // input colour word, the stream's Dolby Vision profile, the facts seen (HDR side data, decoder, renderer destination)
-inline OsdSources OsdSourcesRead(const Display& d, UINT inColour, int dvProfile, unsigned deliveredW, unsigned deliveredH, const OsdSeen& h)
+inline OsdSources OsdSourcesRead(const Display& d, UINT inColour, int dvProfile, const OsdSeen& h)
 {
     OsdSources s;
     if (d.refreshRead) s.refreshHz = d.refreshHz;
     if (d.hdrRead) { s.displayBits = d.bitsPerColor; s.hdrKnown = true; s.displayHdr = d.hdr; }
     s.vrrKnown = d.vrrKnown; s.vrr = d.vrr;
-    s.deliveredW = deliveredW; s.deliveredH = deliveredH;
     const unsigned long long dest = h.dest; s.destW = unsigned(dest >> 32); s.destH = unsigned(dest & 0xFFFFFFFFu);
     if (const int i = h.decoder; i >= 0 && i < kOsdLavUnlisted) s.decoding = kOsdLavDecoders[i].second;
+    s.peakNits = h.peakNits; s.fullFrameNits = h.fullFrameNits; s.minNits = h.minNits; s.peakSetting = h.peakSetting;
+    const int tm = h.vrToneMap; s.vrToneMapType = tm >> 16; s.vrToneMapNits = tm & 0xFFFF;
     if (inColour) { DXVA2_ExtendedFormat ex; ex.value = inColour; s.matrix = int(ex.VideoTransferMatrix); s.range = int(ex.NominalRange); s.transfer = int(ex.VideoTransferFunction); }
     s.dvProfile = std::max(0, dvProfile);
     s.sideRead = h.sideRead; s.hdr10Plus = h.hdr10Plus; s.maxCll = h.maxCll; s.maxFall = h.maxFall; s.masteringNits = h.masteringNits;
@@ -83,8 +91,24 @@ inline std::wstring OsdColourText(const OsdSources& s)
         if (!w.empty()) t += (t.empty() ? L"" : L", ") + w;
     return t;
 }
-// the Video row's extra values (Detailed): the decoding, then the source's colour
-inline std::vector<OsdSeg> OsdVideoMore(const OsdSources& s) { return { { OsdAscii(s.decoding, 40), L"", L"" }, { OsdColourText(s), L"", L"" } }; }
+// Video: source -> PushMPC's output -> the renderer's destination (only when it differs: the renderer scales), the decoder
+// format, the decoding, the source's colour. Sizes with the multiplication sign; the output rate and SDR / HDR are in the headline
+inline std::vector<OsdSeg> OsdVideoRow(const OsdFacts& f, const OsdSources& s = {})
+{
+    std::wstring io; wchar_t b[96] = {};
+    if (f.srcW && f.srcH) {
+        swprintf(b, 96, L"%u\u00D7%u %.3f fps", f.srcW, f.srcH, f.srcFps); io = b;
+        const std::wstring cad = OsdAscii(f.cadence, 16);
+        if (!cad.empty() && cad.back() != L'p') io += L" " + cad;
+    }
+    if (f.outW && f.outH) { swprintf(b, 96, L"%u\u00D7%u", f.outW, f.outH); io += (io.empty() ? std::wstring(L"output ") : std::wstring(L" \u2192 ")) + b; }
+    if (io.empty()) return {};
+    if (s.destW && s.destH && (s.destW != f.outW || s.destH != f.outH)) {
+        swprintf(b, 96, L" \u2192 %u\u00D7%u", s.destW, s.destH); io += b;
+        if (const std::wstring m = OsdAscii(s.scaler, 24); !m.empty()) io += L" " + m;
+    }
+    return OsdRow(L"Video", { { io, L"", L"" }, { OsdAscii(f.format, 8), L"", L"" }, { OsdAscii(s.decoding, 40), L"", L"" }, { OsdColourText(s), L"", L"" } });
+}
 
 // HDR (HDR sources only): the format, the mastering peak, MaxCLL / MaxFALL; "HDR pass-through" stays on the Picture row.
 // PQ reads "HDR10" only once side data was seen without HDR10+ (an HDR10+ stream is never called HDR10); a PQ / HLG source
@@ -101,19 +125,50 @@ inline std::vector<OsdSeg> OsdHdrRow(const OsdSources& s, bool hdrIn)
                             { nits(L"MaxCLL ", s.maxCll, L""), L"", L"" }, { nits(L"MaxFALL ", s.maxFall, L""), L"", L"" } });
 }
 
-// Display (each value only when read): the renderer's scaling (only when its destination differs from what PushMPC delivers), refresh, bit depth, HDR, VRR (known only)
+// a nits value: whole numbers from 1, else up to 4 decimals (an OLED's 0.0005), trailing zeros cut
+inline std::wstring OsdNits(float v)
+{
+    wchar_t b[32] = {}; swprintf(b, 32, v >= 1.0f ? L"%.0f" : L"%.4f", v);
+    std::wstring t = b;
+    if (t.find(L'.') != std::wstring::npos) { while (t.back() == L'0') t.pop_back(); if (t.back() == L'.') t.pop_back(); }
+    return t;
+}
+// Display (each value only when read): its brightness first, so it sits under the HDR row's mastered / MaxCLL values ("peak 1000
+// (your setting) . full-frame 250 . min 0.0005 nits": the unit once, on the last value), then refresh, bit depth, HDR, VRR (known only)
 inline std::vector<OsdSeg> OsdDisplayRow(const OsdSources& s)
 {
-    wchar_t b[96] = {};
-    std::wstring scale;
-    if (s.destW && s.destH && s.deliveredW && s.deliveredH && (s.destW != s.deliveredW || s.destH != s.deliveredH)) {
-        swprintf(b, 96, L"renderer scales %u\u00D7%u \u2192 %u\u00D7%u", s.deliveredW, s.deliveredH, s.destW, s.destH); scale = b;
-        if (const std::wstring m = OsdAscii(s.scaler, 24); !m.empty()) scale += L", " + m;
-    }
+    std::vector<OsdSeg> v;
+    for (const auto& [pre, n, post] : { std::tuple{ L"peak ", s.peakNits, s.peakSetting ? L" (your setting)" : L"" }, std::tuple{ L"full-frame ", s.fullFrameNits, L"" },
+                                        std::tuple{ L"min ", s.minNits, L"" } })
+        if (n > 0) v.push_back({ pre + OsdNits(n) + post, L"", L"" });
+    if (!v.empty()) { std::wstring& t = v.back().name; const size_t mark = t.find(L" ("); t.insert(mark == std::wstring::npos ? t.size() : mark, L" nits"); }
+    wchar_t b[32] = {};
     std::wstring hz;
-    if (s.refreshHz > 0) { swprintf(b, 96, std::fabs(s.refreshHz - std::round(s.refreshHz)) < 0.05 ? L"%.0f Hz" : L"%.2f Hz", s.refreshHz); hz = b; }
-    return OsdRow(L"Display", { { scale, L"", L"" }, { hz, L"", L"" }, { s.displayBits > 0 ? std::to_wstring(s.displayBits) + L"-bit" : L"", L"", L"" },
-                                { s.hdrKnown ? (s.displayHdr ? L"HDR on" : L"HDR off") : L"", L"", L"" }, { s.vrrKnown ? (s.vrr ? L"VRR on" : L"VRR off") : L"", L"", L"" } });
+    if (s.refreshHz > 0) { swprintf(b, 32, std::fabs(s.refreshHz - std::round(s.refreshHz)) < 0.05 ? L"%.0f Hz" : L"%.2f Hz", s.refreshHz); hz = b; }
+    for (const std::wstring& w : { hz, s.displayBits > 0 ? std::to_wstring(s.displayBits) + L"-bit" : std::wstring(),
+                                   s.hdrKnown ? std::wstring(s.displayHdr ? L"HDR on" : L"HDR off") : std::wstring(), s.vrrKnown ? std::wstring(s.vrr ? L"VRR on" : L"VRR off") : std::wstring() })
+        v.push_back({ w, L"", L"" });
+    return OsdRow(L"Display", std::move(v));
+}
+
+// The Picture row's HDR words (P869 / P871, OSD-M7e: who maps the brightness and to what; nothing when nothing maps):
+// HDR in and out: "HDR pass-through" + MPC-VR's tone map when it runs ("MPC-VR tone-maps to 1000 nits (Spline)") and the video's
+// peak (MaxCLL, else the mastering peak) is above its nits or not known; else "display tone-maps (video up to 4000 nits, display
+// 1000)" when the video's peak is above the display's peak. HDR in, SDR out: who converts. SDR->HDR: the boost (the conversion's
+// name is the headline's); never next to "HDR pass-through". Type names: MPC-VR's PropPage list (0 = pass-through: no mapping)
+inline std::wstring OsdHdrText(const OsdFacts& f, const OsdSources& s = {})
+{
+    if (f.sdrToHdr) return f.hdrIn || f.boost.empty() ? std::wstring() : L"SDR\u2192HDR boost " + OsdAscii(f.boost, 8);
+    if (!f.hdrIn) return {};
+    if (!f.hdrOut) return f.toSdrByUs ? L"HDR\u2192SDR by PushMPC" : L"HDR\u2192SDR by the renderer";
+    const int video = s.maxCll > 0 ? s.maxCll : s.masteringNits, disp = int(std::lround(s.peakNits));
+    std::wstring t = L"HDR pass-through";
+    if (s.vrToneMapType > 0 && s.vrToneMapNits > 0 && (video == 0 || video > s.vrToneMapNits)) {
+        const std::wstring how = OsdWord({ { 1, L"ACES" }, { 2, L"Reinhard" }, { 3, L"Hable" }, { 4, L"Mobius" }, { 5, L"BT.2390" }, { 7, L"Spline" } }, s.vrToneMapType);
+        t += L", MPC-VR tone-maps to " + std::to_wstring(s.vrToneMapNits) + L" nits" + (how.empty() ? L"" : L" (" + how + L")");
+    } else if (video > 0 && disp > 0 && video > disp)
+        t += L", display tone-maps (video up to " + std::to_wstring(video) + L" nits, display " + std::to_wstring(disp) + L")";
+    return t;
 }
 
 }   // namespace pm
