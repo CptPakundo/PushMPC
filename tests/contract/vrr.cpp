@@ -324,10 +324,10 @@ void MovedRows(logic_test::Counts& lt_counts_)
                 CHECK(applyClean && d.sets == 0 && val(g, kNvVrrModeId) == 2 && val(g, kNvVrrRequestId) == 2 && kept.size() == 1);
             }
             {   // N7: the adapter's targets
-                const auto tg = NvTargetsFor({ L"mpc-hc64.exe", L"mpv.exe", L"unknown.exe", L"VLC.EXE" }, L"C:\PushMPC\mpv-native\mpv.exe");
+                const auto tg = NvTargetsFor({ L"mpc-hc64.exe", L"mpv.exe", L"unknown.exe", L"VLC.EXE" }, L"C:\\PushMPC\\mpv-native\\mpv.exe");
                 const auto tn = NvTargetsFor({ L"mpv.exe" }, L"");
                 // VRR-R1c targets: exe names -> table rows (mpv.exe -> mpv, unknown dropped); own mpv by its path
-                CHECK(tg.size() == 4 && tg[0].p == hc && tg[1].p == mpvP && tg[2].p == vlcP && tg[3].p == own && tg[3].ownPath == L"C:\PushMPC\mpv-native\mpv.exe" && tg[1].ownPath.empty() && tn.size() == 1);
+                CHECK(tg.size() == 4 && tg[0].p == hc && tg[1].p == mpvP && tg[2].p == vlcP && tg[3].p == own && tg[3].ownPath == L"C:\\PushMPC\\mpv-native\\mpv.exe" && tg[1].ownPath.empty() && tn.size() == 1);
             }
         }
 
