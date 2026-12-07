@@ -51,7 +51,7 @@ $bad = @()
 if ((Get-StampId $s) -ne $s.id) { $bad += 'stamp file altered' }
 $now = Get-TreeState $Tree
 foreach ($k in 'branch', 'commit', 'tree') { if ($now[$k] -ne $s.source.$k) { $bad += "source $k $($s.source.$k) -> $($now[$k])" } }
-if ($s.engine) {
+if ($s.engine.path) {
     $eng = Get-TreeState $s.engine.path
     foreach ($k in 'commit', 'tree') { if ($eng[$k] -ne $s.engine.$k) { $bad += "engine $k $($s.engine.$k) -> $($eng[$k])" } }
     $pins = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Tree 'scripts\engine-sdks.ps1') -EngineRoot $s.engine.path -Pin (Join-Path $Tree 'scripts\engine-pin.json') | Where-Object { $_ -match '^\w+_COMMIT=' }
