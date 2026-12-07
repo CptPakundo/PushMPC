@@ -4004,7 +4004,7 @@ struct PushCore {
         // runs only with the setting On; one subtitle pass per graph). PushFPS's hudStill ("can soften pans") stays off.
         const bool flowFg = options.fg && (gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife || gd.frameGenerationBackend == engine::FrameGenerationBackend::PushFlow);
         const auto pk = pushmpc::eabi::PicksRun(eabi, haveSettings ? settings.implPick : 0u, {haveSettings && settings.hudLock != 0, haveSettings && settings.subtitleHold != 0, gd.pushSubtitleHold,
-            flowFg, gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife, options.sr && runSr == PUSHCORE_SR_METHOD_NIS, gd.videoSrQuality == engine::kVideoSrNis});
+            flowFg, gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife, gd.enableSr && runSr == PUSHCORE_SR_METHOD_NIS, gd.videoSrQuality == engine::kVideoSrNis});   // nis: described (same size: no SR stage)
         gd.pushHudLock = pk.pushHudLock; gd.hudLock = pk.hudLock; gd.dynamicHud = pk.dynamicHud; gd.subtitleHold = pk.subtitleHold; implRun = pk.run;
         if (pk.replaced) veyra::log::info("pushcore", std::format("E-ABI pick replaced (slots {:#x}): asked {:#x}, runs {:#x}; {}", pk.replaced, settings.implPick, implRun, pk.yielded
             ? "the sign hold runs PushFPS's subtitle pass (it holds signs and subtitles): the Veyra subtitle pick yielded" : "Auto drives only the gated pass"));

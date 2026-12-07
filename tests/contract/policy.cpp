@@ -135,13 +135,14 @@ LOGIC_MODULE(policy) {
             const ea::Resolved res = ea::Resolve(s, false, false, true);
             if (res.pick(id) != (v >= 1 && v <= count ? v - 1 : 0)) return 4;
             // 6 graph run (PicksRun; the engine describes PushFPS's pass when PushSubtitlesWanted): in the graph, the asked provider runs and nothing reads replaced; out of it, 0 and no
-            // replaced line; the sign hold's PushFPS pass described: a Veyra subtitle pick yields (runs PushFPS's, replaced, yielded)
+            // replaced line; the sign hold's PushFPS pass described: a Veyra subtitle pick yields (runs PushFPS's, replaced, yielded);
+            // that graph is also same-size (no SR stage described): the NIS slot reads 0
             const bool yields = id == ea::Impl::Subtitle && v == 2, veyraRife = res.pick(ea::Impl::Rife) == 1, veyraNis = res.pick(ea::Impl::Nis) == 1;
             const ea::GraphPicks in = ea::PicksRun(res, s.implPick, {true, true, ea::PushSubtitlesWanted(res, true, false), true, veyraRife, true, veyraNis}),
                                  out = ea::PicksRun(res, s.implPick, {false, false, false, false, veyraRife, false, veyraNis}),
-                                 sign = ea::PicksRun(res, s.implPick, {true, true, ea::PushSubtitlesWanted(res, true, true), true, veyraRife, true, veyraNis});
+                                 sign = ea::PicksRun(res, s.implPick, {true, true, ea::PushSubtitlesWanted(res, true, true), true, veyraRife, false, veyraNis});
             if (((in.run >> slot.shift) & 15u) != res.pick(id) + 1u || in.replaced || out.run || out.replaced
-                || ((sign.run >> slot.shift) & 15u) != (yields ? 1u : res.pick(id) + 1u) || sign.replaced != (yields ? 1u << size_t(id) : 0u) || sign.yielded != yields) return 6;
+                || ((sign.run >> slot.shift) & 15u) != (id == ea::Impl::Nis ? 0u : yields ? 1u : res.pick(id) + 1u) || sign.replaced != (yields ? 1u << size_t(id) : 0u) || sign.yielded != yields) return 6;
         }
         s.extMask = 0; s.implPick = 2u << slot.shift;               // an older caller (bit absent): Auto
         if (ea::Resolve(s, false, false, true).pick(id) != 0) return 4;
