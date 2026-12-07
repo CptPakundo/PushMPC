@@ -1,0 +1,226 @@
+// sink_host: an OFFSCREEN DirectShow host for test runs of the build's filter on real files. It loads PushMpcFilter.ax from
+// the given path (LoadLibrary + DllGetClassObject, no registration), builds clip -> (the system's splitter and decoder) ->
+// that filter -> a sink renderer of its own, and plays at the graph's clock for N seconds. The sink draws nothing and
+// opens no window: its input pin offers what the filter's processed output needs from MPC Video Renderer
+// (ID3D11DecoderConfiguration: the filter's own D3D11 device is accepted; the filter's own D3D11 sample allocator is
+// used) and accepts the processed output formats only (Y416, Y410, ARGB32), so the filter cannot fall back to its
+// pass-through without the run saying so. Other source pins (audio, subtitles) are left unconnected: nothing is heard.
+// The host writes no registry value (the filter reads the user's settings as they are).
+//
+// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file]
+//   side trace file: set as PUSHMPC_SIDE_TRACE for the filter (before it is loaded); use a fresh file per run.
+// Prints "result ..." with the samples the sink received and the counted filter log lines.
+// Exit 0: played and the filter's processed path was connected; 2: played in pass-through; 1: did not play.
+// Build: filter/CMakeLists.txt target sink_host (BaseClasses from the MPC Video Renderer source tree)
+#include <streams.h>
+#include <d3d11.h>
+#include <shlobj.h>
+#include <ID3DVideoMemoryConfiguration.h>
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <string>
+#include <vector>
+
+// BaseClasses' DLL entry code expects a factory table; this exe has none
+CFactoryTemplate g_Templates[1] = {};
+int g_cTemplates = 0;
+
+namespace {
+
+const CLSID kPushMpc = { 0x798D4EC3, 0xE59C, 0x4A4E, { 0xA2, 0xEE, 0xC8, 0x04, 0xAE, 0xAE, 0x04, 0xCC } };
+// {6E7C1D3A-2B8F-4C55-9D61-3A0F5B2E7C11}: this sink's class id (not registered anywhere)
+const CLSID kSink = { 0x6E7C1D3A, 0x2B8F, 0x4C55, { 0x9D, 0x61, 0x3A, 0x0F, 0x5B, 0x2E, 0x7C, 0x11 } };
+const GUID kY410 = { 0x30313459, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
+const GUID kY416 = { 0x36313459, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
+
+class CSink;
+
+class CSinkPin : public CRendererInputPin, public ID3D11DecoderConfiguration {
+public:
+    CSinkPin(CBaseRenderer* r, HRESULT* phr) : CRendererInputPin(r, phr, L"In") {}
+    ~CSinkPin() { if (m_dev) m_dev->Release(); }
+    DECLARE_IUNKNOWN
+    STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv) override
+    {
+        if (riid == __uuidof(ID3D11DecoderConfiguration)) return GetInterface(static_cast<ID3D11DecoderConfiguration*>(this), ppv);
+        return CRendererInputPin::NonDelegatingQueryInterface(riid, ppv);
+    }
+    // the filter brings its own allocator (D3D11 samples)
+    STDMETHODIMP GetAllocator(IMemAllocator** pp) override { if (pp) *pp = nullptr; return VFW_E_NO_ALLOCATOR; }
+    HRESULT STDMETHODCALLTYPE ActivateD3D11Decoding(ID3D11Device* dev, ID3D11DeviceContext*, HANDLE, UINT) override
+    {
+        if (!dev) return E_POINTER;
+        dev->AddRef();
+        if (m_dev) m_dev->Release();
+        m_dev = dev;
+        ++activations;
+        return S_OK;
+    }
+    UINT STDMETHODCALLTYPE GetD3D11AdapterIndex() override { return 0; }
+    int activations = 0;
+private:
+    ID3D11Device* m_dev = nullptr;
+};
+
+class CSink : public CBaseRenderer {
+public:
+    explicit CSink(HRESULT* phr) : CBaseRenderer(kSink, L"PushMPC test sink", nullptr, phr) {}
+    CBasePin* GetPin(int n) override
+    {
+        CAutoLock lk(&m_ObjectCreationLock);
+        if (n != 0) return nullptr;
+        if (!m_pInputPin) {
+            HRESULT hr = NOERROR;
+            auto* p = new CSinkPin(this, &hr);
+            if (FAILED(hr)) { delete p; return nullptr; }
+            m_pInputPin = p;
+            pin = p;
+        }
+        return m_pInputPin;
+    }
+    HRESULT CheckMediaType(const CMediaType* mt) override
+    {
+        ++typeChecks;
+        if (*mt->Type() != MEDIATYPE_Video) return VFW_E_TYPE_NOT_ACCEPTED;
+        const GUID& s = *mt->Subtype();
+        if (s == kY416 || s == kY410 || s == MEDIASUBTYPE_ARGB32) { lastSubtype = s; return S_OK; }
+        ++refused;
+        return VFW_E_TYPE_NOT_ACCEPTED;
+    }
+    HRESULT DoRenderSample(IMediaSample*) override { ++rendered; return S_OK; }   // draws nothing
+    std::atomic<long> rendered{ 0 };
+    long typeChecks = 0, refused = 0;
+    GUID lastSubtype = GUID_NULL;
+    CSinkPin* pin = nullptr;
+};
+
+template <class T> struct Com {
+    T* p = nullptr;
+    ~Com() { if (p) p->Release(); }
+    T** operator&() { return &p; }
+    T* operator->() const { return p; }
+    explicit operator bool() const { return p != nullptr; }
+};
+
+IPin* FindPin(IBaseFilter* f, PIN_DIRECTION want)
+{
+    Com<IEnumPins> e;
+    if (FAILED(f->EnumPins(&e))) return nullptr;
+    IPin* pin = nullptr;
+    while (e->Next(1, &pin, nullptr) == S_OK) {
+        PIN_DIRECTION d; pin->QueryDirection(&d);
+        Com<IPin> peer;
+        if (d == want && FAILED(pin->ConnectedTo(&peer))) return pin;
+        pin->Release();
+    }
+    return nullptr;
+}
+
+// this process's filter log: %LOCALAPPDATA%\PushMPC\logs\filter-<date>-<time>-<pid>.log
+std::wstring FilterLog()
+{
+    PWSTR la = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) return std::wstring();
+    const std::wstring dir = std::wstring(la) + L"\\PushMPC\\logs\\";
+    CoTaskMemFree(la);
+    WIN32_FIND_DATAW fd{};
+    const std::wstring pat = dir + L"filter-2*-" + std::to_wstring(GetCurrentProcessId()) + L".log";
+    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return std::wstring();
+    FindClose(h);
+    return dir + fd.cFileName;
+}
+
+} // namespace
+
+int wmain(int argc, wchar_t** argv)
+{
+    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file]\n"); return 1; }
+    const std::wstring ax = argv[1], clip = argv[2];
+    const int seconds = argc > 3 ? std::clamp(_wtoi(argv[3]), 1, 600) : 15;
+    if (argc > 4) SetEnvironmentVariableW(L"PUSHMPC_SIDE_TRACE", argv[4]);   // before the filter (static CRT) is loaded
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+    std::string state = "start";
+    bool played = false;
+    long rendered = 0, typeChecks = 0, refused = 0, activations = 0;
+    GUID subtype = GUID_NULL;
+    {
+        HMODULE mod = LoadLibraryExW(ax.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        auto getObj = mod ? reinterpret_cast<HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(GetProcAddress(mod, "DllGetClassObject")) : nullptr;
+        if (!getObj) { std::printf("result played=0 state=cannot load %ls (error %lu)\n", ax.c_str(), GetLastError()); CoUninitialize(); return 1; }
+
+        HRESULT shr = S_OK;
+        CSink* sink = new CSink(&shr);
+        sink->AddRef();
+        Com<IGraphBuilder> graph; Com<IBaseFilter> source, pm; Com<IClassFactory> cf;
+        auto step = [&](HRESULT hr, const char* what) { if (FAILED(hr)) { char b[160]; std::snprintf(b, sizeof(b), "%s failed 0x%08lX", what, hr); state = b; } return SUCCEEDED(hr); };
+        bool ok = step(shr, "sink")
+               && step(CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph)), "FilterGraph")
+               && step(graph->AddSourceFilter(clip.c_str(), L"source", &source), "AddSourceFilter")
+               && step(getObj(kPushMpc, IID_IClassFactory, reinterpret_cast<void**>(&cf)), "DllGetClassObject (the build's filter)")
+               && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance PushMPC Filter")
+               && step(graph->AddFilter(pm.p, L"PushMPC Filter"), "AddFilter PushMPC")
+               && step(graph->AddFilter(sink, L"PushMPC test sink"), "AddFilter sink");
+        Com<IPin> pmIn, pmOut;
+        if (ok) { pmIn.p = FindPin(pm.p, PINDIR_INPUT); ok = pmIn.p != nullptr; if (!ok) state = "no filter input pin"; }
+        if (ok) {
+            bool linked = false;
+            Com<IEnumPins> e;
+            if (SUCCEEDED(source->EnumPins(&e))) {
+                IPin* pin = nullptr;
+                while (e->Next(1, &pin, nullptr) == S_OK) {
+                    PIN_DIRECTION d; pin->QueryDirection(&d);
+                    if (d == PINDIR_OUTPUT && !linked && SUCCEEDED(graph->Connect(pin, pmIn.p))) linked = true;
+                    pin->Release();   // other pins stay unconnected (no audio)
+                }
+            }
+            ok = linked;
+            if (!ok) state = "no source pin connects to the filter";
+        }
+        if (ok) {
+            pmOut.p = FindPin(pm.p, PINDIR_OUTPUT);
+            ok = pmOut && step(graph->ConnectDirect(pmOut.p, sink->GetPin(0), nullptr), "filter -> sink");
+        }
+        Com<IMediaControl> mc; Com<IMediaEvent> me;
+        if (ok) ok = step(graph->QueryInterface(IID_PPV_ARGS(&mc)), "IMediaControl") && step(mc->Run(), "Run");
+        if (ok) {
+            graph->QueryInterface(IID_PPV_ARGS(&me));
+            played = true; state = "played";
+            const ULONGLONG end = GetTickCount64() + ULONGLONG(seconds) * 1000;
+            while (GetTickCount64() < end) {
+                MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+                if (me) { long ev = 0; LONG_PTR a = 0, b = 0; while (me->GetEvent(&ev, &a, &b, 0) == S_OK) { me->FreeEventParams(ev, a, b); if (ev == EC_ERRORABORT) state = "error abort"; else if (ev == EC_COMPLETE) state = "played to the end"; } }
+                Sleep(20);
+            }
+            const ULONGLONG s0 = GetTickCount64();
+            mc->Stop();
+            std::printf("stop took %llu ms\n", GetTickCount64() - s0);
+        }
+        rendered = sink->rendered; typeChecks = sink->typeChecks; refused = sink->refused; subtype = sink->lastSubtype;
+        activations = sink->pin ? sink->pin->activations : 0;
+        if (graph) { graph->RemoveFilter(sink); }
+        sink->Release();
+    }   // graph and filter released here
+    const std::wstring log = FilterLog();
+    std::map<std::string, int> count;
+    const char* keys[] = { "ActivateD3D11Decoding(", "D3D11 samples", "processed type refused", "pass-through", "opening pushcore",
+                           "runtime fallback: ", "device lost (" };
+    if (!log.empty()) {
+        std::ifstream f(log);
+        for (std::string line; std::getline(f, line);) {
+            bool shown = false;
+            for (const char* k : keys) if (line.find(k) != std::string::npos) { ++count[k]; if (!shown && count[k] <= 3) { std::printf("  log: %s\n", line.substr(0, 300).c_str()); shown = true; } }
+        }
+    }
+    wchar_t g[64] = L"-"; StringFromGUID2(subtype, g, 64);
+    std::printf("result played=%d state=%s rendered=%ld activations=%ld typechecks=%ld refused=%ld subtype=%ls log=%ls", played ? 1 : 0, state.c_str(),
+                rendered, activations, typeChecks, refused, g, log.empty() ? L"(not found)" : log.c_str());
+    for (const char* k : keys) std::printf(" [%s]=%d", k, count[k]);
+    std::printf("\n");
+    CoUninitialize();
+    if (!played || state == "error abort") return 1;
+    return activations > 0 ? 0 : 2;
+}
