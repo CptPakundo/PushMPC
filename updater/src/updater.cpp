@@ -822,7 +822,7 @@ int Apply() {
         RegSetStr(HKEY_CURRENT_USER, kUninstallKey, L"DisplayVersion", product);
         RegSetDword(HKEY_CURRENT_USER, kUninstallKey, L"EstimatedSize", DWORD(TreeSize(InstallDir()) / 1024));
     }
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, g.regKey.c_str(), L"FailedVersion");
+    if (why.empty()) RegDeleteKeyValueW(HKEY_CURRENT_USER, g.regKey.c_str(), L"FailedVersion");   // a kept failed unit stays visible (About tab)
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"InstalledVersion", product);
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"LastApply", UtcNowIso());
     std::wstring none;
