@@ -1,11 +1,11 @@
 {
-  "note": "The community DLSS-G port sdli1995/dlssg_for_sm86 (MIT; its Turing kernels come from Coldwood1026/dlssg_for_sm75) for RTX 20, GTX 16 and RTX 30. The one source of its pins: scripts/dlssg-port-fetch.ps1 (Setup fetches and checks the release), scripts/pushmpc-install.ps1 (version, cache folder) and pushcore (pushmpc/CMakeLists.txt generates the constants pushmpc/src/PushCoreDlssgPort.h verifies before loading). The port runs on NVIDIA's DLSS-G runtime that the runtime package already carries in runtime/experimental/dlssg-lite (the same file the release zip holds), so Setup keeps only the port's own files. runtime.path and folder are relative to <root>/runtime/experimental, the other paths to folder. SHA-256 in upper-case hex.",
+  "note": "The community DLSS-G port sdli1995/dlssg_for_sm86 (MIT; its Turing kernels come from Coldwood1026/dlssg_for_sm75) for RTX 20, GTX 16 and RTX 30. The one source of its pins: scripts/dlssg-port-fetch.ps1 (Setup fetches and checks the release), scripts/pushmpc-install.ps1 (version, cache folder) and pushcore (pushmpc/CMakeLists.txt generates the constants pushmpc/src/PushCoreDlssgPort.h verifies before loading). The port runs on NVIDIA's DLSS-G runtime that the runtime package already carries in runtime/experimental/dlssg-lite (the same file the release zip holds), so Setup keeps only the port's own files; the runtime's SHA-256 and size are its NVIDIA row runtime/experimental/<runtime.path> in scripts/runtime-pins.json (its one home). runtime.path and folder are relative to <root>/runtime/experimental, the other paths to folder. SHA-256 in upper-case hex.",
   "version": "0.4.3-bugfix2",
   "repo": "sdli1995/dlssg_for_sm86",
   "commit": "cb1d61005d26d69d525da5f8d639ec9157a28d5c",
   "zip": { "url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip", "size": 145644848, "sha256": "032735C063D372D52961CA4583D449FA2F800BE74D5D6373DA3EE9B574BC0860" },
   "folder": "community/dlssg-sm75",
-  "runtime": { "path": "dlssg-lite/nvngx_dlssg.dll", "version": "310.9.16.0", "size": 7506544, "sha256": "CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72" },
+  "runtime": { "path": "dlssg-lite/nvngx_dlssg.dll", "version": "310.9.16.0" },
   "backend": { "path": "dlssg_sm86/backend/sm86_backend.dll", "size": 2794784, "sha256": "2E73FF16DB16CF75BD9AECFDBE918520C112DB4595572602BAB0BE311E472FDB" },
   "kernels": { "path": "dlssg_sm86/kernels/fg_kernels.dll", "size": 19995936, "sha256": "1B98A185873EDEFBFAC0FBC2874B1DA85289B84C963D340F87C7CC5E7EAFF7B3" },
   "texts": [
