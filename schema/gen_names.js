@@ -60,7 +60,7 @@ function genH(j) {
 
 // C header: string-literal macros (PM_<id> narrow, PM_<id>_W wide), so C files and C++ files built without the STL
 // (mingw forks, FFmpeg's tree) compose paths by literal concatenation. PM_DATA_FOLDER_A/_W is the data-root folder,
-// derived from kDataRootWin by pm::DataRootWin's rule (the text after the first backslash).
+// derived from kDataRootWin here, once (the text after the first backslash): pm::DataRootWin(A) and pm_data_roots use it.
 function genC(j) {
     const L = [`/* ${HEAD} */`, '/* The names table as C macros (design v4 s2.8); C++ code uses pm_names.h / pm_root.h. */',
         '#ifndef PUSHMPC_PM_NAMES_C_H', '#define PUSHMPC_PM_NAMES_C_H', ''];
@@ -99,7 +99,11 @@ function genC(j) {
         '/* the same for this process\'s environment and platform */',
         'static inline int pm_data_roots(char out[3][PM_ROOT_CAP])',
         '{',
-        '#if defined(_WIN32)',
+        '#if defined(_MSC_VER)',
+        '    char la[PM_ROOT_CAP]; size_t len = 0;   /* getenv_s: MSVC\'s C4996 on getenv; too long = unset, as the snprintf cap */',
+        '    if (getenv_s(&len, la, sizeof la, "LOCALAPPDATA") != 0) la[0] = 0;',
+        '    return pm_data_roots_for(la, NULL, NULL, 1, 0, out);',
+        '#elif defined(_WIN32)',
         '    return pm_data_roots_for(getenv("LOCALAPPDATA"), NULL, NULL, 1, 0, out);',
         '#elif defined(__APPLE__)',
         '    return pm_data_roots_for(NULL, getenv("HOME"), getenv("XDG_DATA_HOME"), 0, 1, out);',

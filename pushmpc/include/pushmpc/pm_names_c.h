@@ -183,7 +183,11 @@ static inline int pm_data_roots_for(const char *la, const char *home, const char
 /* the same for this process's environment and platform */
 static inline int pm_data_roots(char out[3][PM_ROOT_CAP])
 {
-#if defined(_WIN32)
+#if defined(_MSC_VER)
+    char la[PM_ROOT_CAP]; size_t len = 0;   /* getenv_s: MSVC's C4996 on getenv; too long = unset, as the snprintf cap */
+    if (getenv_s(&len, la, sizeof la, "LOCALAPPDATA") != 0) la[0] = 0;
+    return pm_data_roots_for(la, NULL, NULL, 1, 0, out);
+#elif defined(_WIN32)
     return pm_data_roots_for(getenv("LOCALAPPDATA"), NULL, NULL, 1, 0, out);
 #elif defined(__APPLE__)
     return pm_data_roots_for(NULL, getenv("HOME"), getenv("XDG_DATA_HOME"), 0, 1, out);

@@ -26,21 +26,10 @@ inline std::wstring RegKey(const std::wstring& sub) { return Root() + L"\\" + su
 // the root is the shipped default (not redirected by a test)
 inline bool RootIsDefault() { return Root() == names::kRegRoot; }
 
-// the Windows data root under a given %LOCALAPPDATA% (names::kDataRootWin = "%LOCALAPPDATA%\<folder>": <la>\<folder>)
-inline std::wstring DataRootWin(const std::wstring& localAppData)
-{
-    const std::wstring v = names::kDataRootWin;
-    const size_t p = v.find(L'\\');
-    return localAppData + L"\\" + (p == std::wstring::npos ? v : v.substr(p + 1));
-}
-
-// the same, narrow (names::kDataRootWinA), for code that builds its paths in char
-inline std::string DataRootWinA(const std::string& localAppData)
-{
-    const std::string v = names::kDataRootWinA;
-    const size_t p = v.find('\\');
-    return localAppData + "\\" + (p == std::string::npos ? v : v.substr(p + 1));
-}
+// the Windows data root under a given %LOCALAPPDATA%: <la>\<PM_DATA_FOLDER> (the folder derived once, by the generator, from
+// names::kDataRootWin; pm_data_roots uses the same macro), wide and narrow
+inline std::wstring DataRootWin(const std::wstring& localAppData) { return localAppData + L"\\" PM_DATA_FOLDER_W; }
+inline std::string DataRootWinA(const std::string& localAppData) { return localAppData + "\\" PM_DATA_FOLDER_A; }
 
 // the data roots in search order for this process (pm_data_roots in pm_names_c.h: the one implementation of the order),
 // each + the native separator + sub when sub is given (e.g. "pmml")
