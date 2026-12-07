@@ -55,8 +55,8 @@ v- | Sharper=SZ:"AAAA..."(300) | load - | save - | reload same
 v- | NrTone=SZ:"0" | load nrTone=0 | save NrTone=SZ:"0.00" | reload same
 v- | NrTone=SZ:"1" | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v- | NrTone=SZ:"0.5" | load nrTone=0.5 | save NrTone=SZ:"0.50" | reload same
-v- | NrTone=SZ:"0.333" | load nrTone=0.333000004 | save NrTone=SZ:"0.33" | reload nrTone=0.330000013
-v- | NrTone=SZ:"0.005" | load nrTone=0.00499999989 | save NrTone=SZ:"0.00" | reload nrTone=0
+v- | NrTone=SZ:"0.333" | load nrTone=0.333000004 | save NrTone=SZ:"0.333" | reload same
+v- | NrTone=SZ:"0.005" | load nrTone=0.00499999989 | save NrTone=SZ:"0.005" | reload same
 v- | NrTone=SZ:"1.01" | load - | save - | reload same
 v- | NrTone=SZ:"-0.1" | load - | save - | reload same
 v- | NrTone=SZ:"nan" | load - | save - | reload same
@@ -73,7 +73,7 @@ v- | NrTone=SZ:"AAAA..."(300) | load - | save - | reload same
 v- | NrStructure=SZ:"0" | load nrStructure=0 | save NrStructure=SZ:"0.00" | reload same
 v- | NrStructure=SZ:"1" | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v- | NrStructure=SZ:"0.5" | load nrStructure=0.5 | save NrStructure=SZ:"0.50" | reload same
-v- | NrStructure=SZ:"0.333" | load nrStructure=0.333000004 | save NrStructure=SZ:"0.33" | reload nrStructure=0.330000013
+v- | NrStructure=SZ:"0.333" | load nrStructure=0.333000004 | save NrStructure=SZ:"0.333" | reload same
 v- | NrStructure=SZ:"1.01" | load - | save - | reload same
 v- | NrStructure=SZ:"-0.1" | load - | save - | reload same
 v- | NrStructure=SZ:"nan" | load - | save - | reload same
@@ -387,8 +387,8 @@ v- | GrainStrength=SZ:"0.049" | load - | save - | reload same
 v- | GrainStrength=SZ:"2" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same
 v- | GrainStrength=SZ:"2.0" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same
 v- | GrainStrength=SZ:"2.01" | load - | save - | reload same
-v- | GrainStrength=SZ:"0.333" | load grainStrength=0.333 | save GrainStrength=SZ:"0.33" | reload grainStrength=0.33
-v- | GrainStrength=SZ:"1.999" | load grainStrength=1.999 | save GrainStrength=SZ:"2.00" | reload grainStrength=2
+v- | GrainStrength=SZ:"0.333" | load grainStrength=0.333 | save GrainStrength=SZ:"0.333" | reload same
+v- | GrainStrength=SZ:"1.999" | load grainStrength=1.999 | save GrainStrength=SZ:"1.999" | reload same
 v- | GrainStrength=SZ:"1e0" | load grainStrength=1 | save GrainStrength=SZ:"1.00" | reload same
 v- | GrainStrength=SZ:"nan" | load - | save - | reload same
 v- | GrainStrength=SZ:"-1" | load - | save - | reload same
@@ -635,8 +635,8 @@ v=1 | SettingsVersion=SZ:"1" Sharper=SZ:"AAAA..."(300) | load - | save - | reloa
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"0" | load nrTone=0 | save NrTone=SZ:"0.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"1" | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"0.5" | load nrTone=0.5 | save NrTone=SZ:"0.50" | reload same
-v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"0.333" | load nrTone=0.333000004 | save NrTone=SZ:"0.33" | reload nrTone=0.330000013
-v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"0.005" | load nrTone=0.00499999989 | save NrTone=SZ:"0.00" | reload nrTone=0
+v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"0.333" | load nrTone=0.333000004 | save NrTone=SZ:"0.333" | reload same
+v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"0.005" | load nrTone=0.00499999989 | save NrTone=SZ:"0.005" | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"1.01" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"-0.1" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"nan" | load - | save - | reload same
@@ -653,7 +653,7 @@ v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"AAAA..."(300) | load - | save - | reload
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"0" | load nrStructure=0 | save NrStructure=SZ:"0.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"1" | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"0.5" | load nrStructure=0.5 | save NrStructure=SZ:"0.50" | reload same
-v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"0.333" | load nrStructure=0.333000004 | save NrStructure=SZ:"0.33" | reload nrStructure=0.330000013
+v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"0.333" | load nrStructure=0.333000004 | save NrStructure=SZ:"0.333" | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"1.01" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"-0.1" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"nan" | load - | save - | reload same
@@ -967,8 +967,8 @@ v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.049" | load - | save - | reload
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"2" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"2.0" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"2.01" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.333" | load grainStrength=0.333 | save GrainStrength=SZ:"0.33" | reload grainStrength=0.33
-v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"1.999" | load grainStrength=1.999 | save GrainStrength=SZ:"2.00" | reload grainStrength=2
+v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.333" | load grainStrength=0.333 | save GrainStrength=SZ:"0.333" | reload same
+v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"1.999" | load grainStrength=1.999 | save GrainStrength=SZ:"1.999" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"1e0" | load grainStrength=1 | save GrainStrength=SZ:"1.00" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"nan" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"-1" | load - | save - | reload same
@@ -1215,8 +1215,8 @@ v=2 | SettingsVersion=SZ:"2" Sharper=SZ:"AAAA..."(300) | load - | save - | reloa
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"0" | load nrTone=0 | save NrTone=SZ:"0.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"1" | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"0.5" | load nrTone=0.5 | save NrTone=SZ:"0.50" | reload same
-v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"0.333" | load nrTone=0.333000004 | save NrTone=SZ:"0.33" | reload nrTone=0.330000013
-v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"0.005" | load nrTone=0.00499999989 | save NrTone=SZ:"0.00" | reload nrTone=0
+v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"0.333" | load nrTone=0.333000004 | save NrTone=SZ:"0.333" | reload same
+v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"0.005" | load nrTone=0.00499999989 | save NrTone=SZ:"0.005" | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"1.01" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"-0.1" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"nan" | load - | save - | reload same
@@ -1233,7 +1233,7 @@ v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"AAAA..."(300) | load - | save - | reload
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"0" | load nrStructure=0 | save NrStructure=SZ:"0.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"1" | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"0.5" | load nrStructure=0.5 | save NrStructure=SZ:"0.50" | reload same
-v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"0.333" | load nrStructure=0.333000004 | save NrStructure=SZ:"0.33" | reload nrStructure=0.330000013
+v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"0.333" | load nrStructure=0.333000004 | save NrStructure=SZ:"0.333" | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"1.01" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"-0.1" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"nan" | load - | save - | reload same
@@ -1547,8 +1547,8 @@ v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.049" | load - | save - | reload
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"2" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"2.0" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"2.01" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.333" | load grainStrength=0.333 | save GrainStrength=SZ:"0.33" | reload grainStrength=0.33
-v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"1.999" | load grainStrength=1.999 | save GrainStrength=SZ:"2.00" | reload grainStrength=2
+v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.333" | load grainStrength=0.333 | save GrainStrength=SZ:"0.333" | reload same
+v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"1.999" | load grainStrength=1.999 | save GrainStrength=SZ:"1.999" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"1e0" | load grainStrength=1 | save GrainStrength=SZ:"1.00" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"nan" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"-1" | load - | save - | reload same

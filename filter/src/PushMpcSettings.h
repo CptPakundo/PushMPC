@@ -230,7 +230,15 @@ inline double ParseGrainStrength(const std::wstring& s)
     wchar_t* end = nullptr; const double v = std::wcstod(s.c_str(), &end);
     return end != s.c_str() && v >= 0.05 && v <= 2.0 ? v : 0.8;
 }
-inline std::wstring GrainStrengthStr(double v) { wchar_t b[32]; std::swprintf(b, 32, L"%.2f", v); return b; }
+// The one writer of the decimal settings: two decimals when they read back exactly (as a hand-edited value looks),
+// else the fewest significant digits that read back as the same float / double, so Load(Save(v)) == v
+template <class T> std::wstring DecimalStr(T v)
+{
+    wchar_t b[40]; std::swprintf(b, 40, L"%.2f", double(v));
+    for (int p = 1; p <= 17 && T(std::wcstod(b, nullptr)) != v; ++p) std::swprintf(b, 40, L"%.*g", p, double(v));
+    return b;
+}
+inline std::wstring GrainStrengthStr(double v) { return DecimalStr(v); }
 inline int ParseOnOff(const std::wstring& s, int def)
 {
     if (s.empty()) return def;
@@ -301,7 +309,7 @@ inline float ParseNrUnit(const std::wstring& s)
     wchar_t* end = nullptr; const double v = std::wcstod(s.c_str(), &end);
     return end != s.c_str() && NrUnit(float(v)) ? float(v) : -1.0f;
 }
-inline std::wstring NrUnitStr(float v) { if (!NrUnit(v)) return {}; wchar_t b[32]; std::swprintf(b, 32, L"%.2f", double(v)); return b; }
+inline std::wstring NrUnitStr(float v) { return NrUnit(v) ? DecimalStr(v) : std::wstring(); }
 
 inline std::wstring RegReadStr(HKEY k, const wchar_t* name)
 {
