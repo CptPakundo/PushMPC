@@ -1,7 +1,8 @@
 # The updater's one end-to-end check (on demand and at release; not on every push). It runs the real updater exe against a
 # throwaway install and local feeds: download, swap, the real checks (child process, LoadLibrary) on two stub DLLs, rollback,
 # the failure record and the status. The module contract (tests/contract) covers the plan/apply logic on fakes; this covers
-# the Windows glue it cannot. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
+# the Windows glue it cannot; row d goes through the installer script (apply-pending, then a rollback refused while a
+# process holds core, then done; its test root PUSHMPC_TEST_REGKEY, -NoRegister). Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
 import ctypes, hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
@@ -63,6 +64,11 @@ def upd(verb, fd):
     return subprocess.run([EXE, verb, '--install-dir', INS, '--reg-key', KEY, '--feed', fd, '--allow-unsigned', '--no-register'],
                           capture_output=True, timeout=180, creationflags=0x08000000).returncode
 
+def script(*a):   # the installer script against the sandbox (its updater key follows the test root)
+    return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', os.path.join(REPO, 'scripts', 'pushmpc-install.ps1'),
+                           *a, '-InstallDir', INS, '-NoRegister'], env=dict(os.environ, PUSHMPC_TEST_REGKEY='HKCU:\\' + KEY.rsplit('\\', 1)[0]),
+                          capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
+
 def reg(sub=''):
     r = subprocess.run(['reg', 'query', 'HKCU\\' + KEY + sub], capture_output=True, text=True).stdout
     return {l.split()[0]: l.split(None, 2)[2] if len(l.split()) > 2 else '' for l in r.splitlines()[1:] if l.startswith('    ')}
@@ -70,15 +76,17 @@ def reg(sub=''):
 def expect(case, what, ok):
     print(f'{case} {"ok  " if ok else "FAIL"} {what}'); ok or fails.append(f'{case}: {what}')
 
-# release, units, bad unit, tamper (flip a staged byte), apply exit, unit versions after, status words, Failed units, log words
+# release, units, bad unit, mode (tamper: flip a staged byte; script: apply via the script), apply exit, unit versions after, status words, Failed units, log words
 CASES = [
-    ('a', '1.1.0', ('core', 'filter', 'plexnative'), None, False, 0, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.1.0'},
+    ('a', '1.1.0', ('core', 'filter', 'plexnative'), None, '', 0, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.1.0'},
      ['Updated to PushMPC 1.1.0'], set(), ['installed core 1.1.0', 'installed filter 1.1.0', 'installed plexnative 1.1.0']),
-    ('b', '1.2.0', ('core', 'filter', 'plexnative'), 'filter', False, 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
+    ('b', '1.2.0', ('core', 'filter', 'plexnative'), 'filter', '', 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
      ['self-test 13', 'previous version of core and filter was restored', 'plexnative 1.2.0 stayed installed'], {'core', 'filter'},
      ['rolled back filter', 'rolled back core', 'installed plexnative 1.2.0']),
-    ('c', '1.3.0', ('core', 'plexnative'), None, True, 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
+    ('c', '1.3.0', ('core', 'plexnative'), None, 'tamper', 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
      ['incomplete (unit.txt)'], {'core', 'filter', 'plexnative'}, []),
+    ('d', '1.4.0', ('core', 'plexnative'), None, 'script', 0, {'core': '1.4.0', 'filter': '1.1.0', 'plexnative': '1.4.0'},
+     ['Updated to PushMPC 1.4.0'], {'filter'}, ['installed core 1.4.0', 'installed plexnative 1.4.0']),
 ]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
 subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
@@ -91,15 +99,17 @@ try:
     rt = {'rt.txt': b'runtime stub\n'}   # present, in no release: never changes
     write(os.path.join(INS, 'runtime', 'rt.txt'), rt['rt.txt'])
     write(os.path.join(INS, 'runtime', 'manifest.txt'), manifest('runtime', '2.2.5', rt, 'vendor=NVIDIA\npackage-sha256=' + '0' * 64 + '\n'))
-    for case, ver, units, bad, tamper, rc, after, status, failed, logs in CASES:
+    shutil.copy(EXE, INS)   # an install has it at its root (the script runs that one)
+    for case, ver, units, bad, mode, rc, after, status, failed, logs in CASES:
         fd = feed(ver, units, bad)
         expect(case, 'download exit 0', upd('--download', fd) == 0)
+        pj = os.path.join(INS, 'pending.json'); write(pj, b'\xef\xbb\xbf' + open(pj, 'rb').read())   # with a BOM, as the script's update writes it
         pkg = os.path.join(INS, 'download', 'plexnative-cache.bin'); write(pkg, b'cache')
         subprocess.run(['reg', 'add', 'HKCU\\' + KEY + r'\Failed', '/v', 'plexnative', '/d', 'stale', '/f'], capture_output=True)
-        if tamper:
+        if mode == 'tamper':
             st = os.path.join(INS, 'staging', f'plexnative-{ver}', 'unit.txt'); b = bytearray(open(st, 'rb').read()); b[0] ^= 1; write(st, bytes(b))
         before, log0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log'))
-        expect(case, f'apply exit {rc}', upd('--apply', fd) == rc)
+        expect(case, f'apply exit {rc}', (script('apply-pending').returncode if mode == 'script' else upd('--apply', fd)) == rc)
         log = open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read()[log0:]
         vers = {u: open(os.path.join(INS, u, 'unit.txt')).read().split()[1] for u in after}
         expect(case, f'units {after}', vers == after)
@@ -108,10 +118,19 @@ try:
         expect(case, f'status names {status}: "{msg}"', all(s in msg for s in status))
         expect(case, f'Failed = {sorted(failed) or "none"}', set(reg(r'\Failed')) == failed)
         expect(case, f'log has {logs}', all(l in log for l in logs))
-        if tamper: expect(case, 'nothing changed: install, stale Failed value, package', tree() == before and os.path.exists(pkg))
+        if mode == 'tamper': expect(case, 'nothing changed: install, stale Failed value, package', tree() == before and os.path.exists(pkg))
         else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
         if bad:
             upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))
+        if mode == 'script':   # the script's rollback: refused while a process holds core (nothing pending, status as before), then done
+            dll = os.path.join(INS, 'core', 'pushcore.dll')
+            hold = subprocess.Popen([sys.executable, '-I', '-B', '-c', f'import ctypes,sys; ctypes.WinDLL({dll!r}); print(1, flush=True); sys.stdin.read()'],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=0x08000000)
+            hold.stdout.readline(); st0, r = reg(), script('rollback', '-Component', 'core')
+            expect(case, f'rollback refused, names the holder: "{r.stdout.strip()[-120:]}"', r.returncode == 1 and 'in use by python' in r.stdout.lower())
+            expect(case, 'refused rollback: status as before, nothing pending or staged', reg() == st0 and not os.path.exists(pj) and not os.path.exists(os.path.join(INS, 'staging', 'core-1.1.0')))
+            hold.stdin.close(); hold.wait(); r = script('rollback', '-Component', 'core')
+            expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
     expect('all', 'no regsvr32 call', 'regsvr32' not in open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read())
 finally:
     subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)

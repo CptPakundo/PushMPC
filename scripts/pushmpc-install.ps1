@@ -227,6 +227,7 @@ function New-RegKey([string]$Key) { if (-not (Test-Path -LiteralPath $Key)) { Ne
 # Setup's own settings key (MlRuntime, MlModels, Unlocks). Tests only: PUSHMPC_TEST_REGKEY="HKCU:\Software\<test key>" reads
 # and writes that key instead, so a test run never sees (or changes) this PC's own values.
 $PmKey = if ("$env:PUSHMPC_TEST_REGKEY" -match '^HKCU:\\Software\\[^\\]+') { $env:PUSHMPC_TEST_REGKEY } else { $PmRegRoot }
+$UpdKey = "$PmKey\$($PmNames.kRegSubUpdate)"   # the updater's status key (passed to it as --reg-key, so a test root reaches it too)
 $ProgressPreference = 'SilentlyContinue'
 
 # ------------------------------------------------------------------------------------------------ constants
@@ -3183,8 +3184,10 @@ function Invoke-UpdaterApply([object[]]$entries) {
         }
     }
     [IO.File]::WriteAllText((Join-Path $InstallDir 'pending.json'), (ConvertTo-Json -InputObject @($entries)), (New-Object Text.UTF8Encoding $false))
-    $rc = (Start-Process -FilePath $tool -ArgumentList @('--apply', '--install-dir', "`"$InstallDir`"") -Wait -PassThru -WindowStyle Hidden).ExitCode
-    if ($rc -ne 0 -and $rc -ne 2) { Fail "$((Get-ItemProperty 'HKCU:\Software\PushMPC\Update' -Name Message -ErrorAction SilentlyContinue).Message) (updater exit $rc)" }
+    $a = @('--apply', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") + @(if ($NoRegister) { '--no-register' })
+    $rc = (Start-Process -FilePath $tool -ArgumentList $a -Wait -PassThru -WindowStyle Hidden).ExitCode
+    $script:UpdMessage = (Get-ItemProperty $UpdKey -Name Message -ErrorAction SilentlyContinue).Message   # exit 2: names the holder
+    if ($rc -ne 0 -and $rc -ne 2) { Fail "$UpdMessage (updater exit $rc)" }
     return $rc
 }
 
@@ -3406,8 +3409,7 @@ switch ($Action) {
         if (-not (Test-Path $p)) { Info 'Nothing pending.'; break }
         # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
         $rc = Invoke-UpdaterApply @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ })
-        if ($rc -eq 2) { Warn 'Still in use; try again after closing MPC-HC.' }
-        elseif ($rc -eq 0) { Info (Get-ItemProperty 'HKCU:\Software\PushMPC\Update' -Name Message -ErrorAction SilentlyContinue).Message }
+        if ($rc -eq 2) { Warn $UpdMessage } elseif ($rc -eq 0) { Info $UpdMessage }
     }
 
     'rollback' {
@@ -3416,10 +3418,12 @@ switch ($Action) {
         if (Test-Path (Join-Path $InstallDir 'pending.json')) { Fail 'An update is waiting to be installed: run apply-pending first, then roll back.' }
         # the previous version goes in as a pending update (the current one becomes previous\, as before)
         $v = (Read-Manifest $prev).kv['version']
+        $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
         $rc = Invoke-UpdaterApply @([pscustomobject]@{ name = $Component; version = $v; staging = $prev })
-        if ($rc -eq 2) {   # not left pending: the logon task would roll back later
+        if ($rc -eq 2) {   # not left pending (the logon task would roll back later), and the status as it was (no "Downloaded")
             Remove-Item (Join-Path $InstallDir 'pending.json'), (Join-Path $InstallDir "staging\$Component-$v") -Recurse -Force -ErrorAction SilentlyContinue
-            Fail "$Component is in use: close MPC-HC first."
+            foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }
+            Fail "$Component is $(if ($UpdMessage -match '\((in use by .+)\)\.$') { $Matches[1] } else { 'in use' }): close it first, then roll back again."
         }
         if ($rc -eq 0) { Info "$Component rolled back to $((Read-Manifest (Join-Path $InstallDir $Component)).kv['version'])" }
     }
