@@ -212,7 +212,7 @@ int Vrr()
         const bool caps = rc == 0 && (c.valid & 1u) && (c.data[0] & 1u) && (c.data[0] & 16u);
         for (bool fs : { false, true }) {
             VrrProbe f; f.mode = g.mode; f.request = g.request; f.appOverride = g.appOverride; f.gated = g.f.gated; VrrDecide(f, possible || caps || running, running, fs);   // the pre-R3 filter rule (caps counted)
-            vrr::WinProbeFacts wf; wf.known = true; wf.windowKnown = true; wf.nvPossible = possible; wf.nvCaps = caps; wf.nvRunning = running; wf.mode = g.mode; wf.request = g.request;
+            vrr::WinProbeFacts wf; wf.known = true; wf.windowKnown = true; wf.nvPossible = possible; wf.nvCaps = caps; wf.nvRunning = running; wf.scope = g.Scope();
             const vrr::VrrView pv = vrr::DecideWin(wf, fs);
             Out(std::format(L"    {}: old filter rule {} ({}); shared rule {} ({})", fs ? L"fullscreen" : L"windowed  ", f.active ? 1 : 0, f.how, vrr::ToInt(pv.active), pv.how));
         }

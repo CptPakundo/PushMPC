@@ -53,17 +53,17 @@ inline VrrView Make(Backend b, Tri capable, Tri on, Tri covers, std::wstring how
 
 // ------------------------------------------------------------------------------------------------ NVIDIA (DRS + NvAPI)
 // mode / request: the profile's two G-SYNC values (0 off, 1 fullscreen only, 2 fullscreen and windowed; -1 none set:
-// the driver default 1). capable: NvAPI says the monitor can do VRR in its mode. running: the driver's display-wide
-// "VRR running" flag (another program may cause it): it confirms, it never decides.
+// the driver default 1); NvScope = their scope alone, used only by NvProgramScope below (the one program check).
+// DecideNv: scope = NvProgramScope's answer for the player's program. capable: NvAPI says the monitor can do VRR in its
+// mode. running: the driver's display-wide "VRR running" flag (another program may cause it): it confirms, it never decides.
 inline int NvScope(int mode, int request)
 {
     auto c = [](int v) { return v < 0 ? 1 : v > 2 ? 2 : v; };
     const int m = c(mode), r = c(request);
     return m < r ? m : r;
 }
-inline VrrView DecideNv(Tri capable, int mode, int request, bool fullscreen, bool running)
+inline VrrView DecideNv(Tri capable, int scope, bool fullscreen, bool running)
 {
-    const int scope = NvScope(mode, request);
     const Tri on = FromBool(scope > 0), covers = FromBool(scope == 2 || (scope == 1 && fullscreen));
     VrrView v = Make(Backend::NvDrs, capable, on, covers, L"");
     if (v.active == Tri::Yes) v.how = scope == 2 ? L"G-SYNC for this window (fullscreen and windowed)" : L"G-SYNC for this window (fullscreen only, player fullscreen)";
@@ -157,7 +157,7 @@ inline VrrView DecideMac(bool adaptiveMode, bool fullscreen, bool builtinProMoti
 // capability bits alone never count. AMD: FreeSync per display; Intel / others: no reader -> Unknown (fixed refresh).
 struct WinProbeFacts {
     bool known = false, amd = false;                 // a driver answered; it was AMD's ADL (else NVAPI)
-    bool nvPossible = false, nvCaps = false, nvRunning = false; int mode = -1, request = -1;
+    bool nvPossible = false, nvCaps = false, nvRunning = false; int scope = 1;   // scope: NvProgramScope of the player's program
     bool amdSupported = false, amdUsable = false, amdOn = false;
     bool windowKnown = false;                        // false: the player's window was not found, the primary display was used
 };
@@ -173,7 +173,7 @@ inline VrrView DecideWin(const WinProbeFacts& f, bool fullscreen)
     VrrView v;
     if (!f.known) v.how = L"no NVIDIA or AMD driver answered for this display";
     else if (f.amd) v = DecideAmd(f.amdSupported, f.amdUsable, f.amdOn, fullscreen, Tri::Unknown);
-    else v = DecideNv(FromBool(NvCapable(f.nvPossible, f.nvCaps, f.nvRunning)), f.mode, f.request, fullscreen, f.nvRunning);
+    else v = DecideNv(FromBool(NvCapable(f.nvPossible, f.nvCaps, f.nvRunning)), f.scope, fullscreen, f.nvRunning);
     if (!f.windowKnown) v.how += L" (player's window not found: assumed primary display)";
     return v;
 }

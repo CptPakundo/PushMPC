@@ -73,10 +73,9 @@ void MovedRows(logic_test::Counts& lt_counts_)
             // VRR-R1 core: capable but not on -> active no; on unknown -> unknown; neither counts for Auto
             CHECK(capOnly.active == Tri::No && capUnk.active == Tri::Unknown && !CountsForAuto(capOnly) && !CountsForAuto(capUnk));
             // 2 NVIDIA fullscreen-only scope
-            const VrrView n11w = DecideNv(Tri::Yes, 1, 1, false, true), ndefw = DecideNv(Tri::Yes, -1, -1, false, false), n11f = DecideNv(Tri::Yes, 1, 1, true, false),
-                          n22w = DecideNv(Tri::Yes, 2, 2, false, false), n21w = DecideNv(Tri::Yes, 2, 1, false, false);
-            // VRR-R1 NVIDIA: fullscreen-only scope windowed -> no (running elsewhere ignored); fullscreen -> yes; 2/2 windowed -> yes
-            CHECK(n11w.active == Tri::No && ndefw.active == Tri::No && n11f.active == Tri::Yes && n22w.active == Tri::Yes && n21w.active == Tri::No && !n11w.fixes.empty() && n22w.fixes.empty());
+            const VrrView n1w = DecideNv(Tri::Yes, 1, false, true), n1f = DecideNv(Tri::Yes, 1, true, false), n2w = DecideNv(Tri::Yes, 2, false, false), n0f = DecideNv(Tri::Yes, 0, true, false);
+            // VRR-R1 NVIDIA (scope = NvProgramScope, row below): fullscreen-only windowed -> no (running elsewhere ignored); fullscreen -> yes; 2 windowed -> yes; 0 -> no
+            CHECK(n1w.active == Tri::No && n1f.active == Tri::Yes && n2w.active == Tri::Yes && n0f.active == Tri::No && !n1w.fixes.empty() && n2w.fixes.empty());
             // 3 macOS: the mode alone is not running
             const VrrView mw = DecideMac(true, false, false), mf = DecideMac(true, true, false), moff = DecideMac(false, true, false), mpro = DecideMac(true, false, true);
             // VRR-R1 macOS: variable mode + windowed -> no; full screen -> yes; mode off -> no; ProMotion windowed -> unknown
