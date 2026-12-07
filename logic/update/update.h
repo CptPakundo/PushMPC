@@ -1,7 +1,8 @@
 // logic/update: the one update loop over the component list (pm::components::kRows, generated from schema/components.json).
 // Pure: no Windows, no registry, no network. The updater injects version compare, the file system, the per-unit checks
 // (selected by Row::check) and the failure sink; the contract (tests/contract/update.cpp) injects fakes on a temp folder.
-//   Plan   which units change (rules below), in row order = apply order
+//   Plan   which units change, in row order = apply order: built units on a newer version, fetched units (pinned by the
+//          release) on any other version unless a built unit is older; same version + other build identity or bad files
 //   Apply  verify every staged file, swap in row order (folder -> rollback slot, staged -> folder), run the checks,
 //          roll back what a failed check blames plus its changed dependants, record a failure per blamed unit
 // "requires" is transitive: a unit's check runs when it or anything it requires changed.
@@ -53,14 +54,22 @@ using Compare = std::function<int(const std::string&, const std::string&)>;
 inline PlanResult Plan(Rows rows, const std::vector<Entry>& release, const std::function<Installed(const Row&)>& installed,
                        const std::string& vendor, const Compare& cmp) {
     PlanResult p;
+    std::vector<const Entry*> es(rows.size());
+    std::vector<Installed> ins(rows.size());
+    bool older = false;   // a built unit in the release is older than the installed one: an older release, fetched units stay
     for (int i = 0; i < int(rows.size()); i++) {
-        const Row& r = rows[i];
-        const Entry* e = nullptr; bool any = false;
-        for (auto& x : release) if (x.unit == r.id) { any = true; if (r.variant != components::Variant::Vendor || EqI(x.vendor, vendor)) { e = &x; break; } }
-        if (!e) { if (any) p.noVendorEntry.push_back(i); continue; }
-        const Installed in = installed(r);
-        if (!in.present && r.install == components::Install::IfPresent) continue;
-        const int c = in.present ? cmp(e->version, in.version) : 1;
+        const Row& r = rows[i]; bool any = false;
+        for (auto& x : release) if (x.unit == r.id) { any = true; if (r.variant != components::Variant::Vendor || EqI(x.vendor, vendor)) { es[i] = &x; break; } }
+        if (!es[i] && any) p.noVendorEntry.push_back(i);
+        ins[i] = installed(r);
+        older = older || (es[i] && ins[i].present && r.kind == components::Kind::Built && cmp(es[i]->version, ins[i].version) < 0);
+    }
+    for (int i = 0; i < int(rows.size()); i++) {
+        const Row& r = rows[i]; const Entry* e = es[i]; const Installed& in = ins[i];
+        if (!e || (!in.present && r.install == components::Install::IfPresent)) continue;
+        // built: a newer version; fetched: pinned by the release, any other version (not from an older release)
+        int c = in.present ? cmp(e->version, in.version) : 1;
+        if (r.kind == components::Kind::Fetched && c != 0) c = older ? -1 : 1;
         if (c > 0 || (c == 0 && ((!e->identity.empty() && !EqI(e->identity, in.identity)) || !in.filesOk)))
             p.changes.push_back({ i, *e, e->experimental >= 0 ? e->experimental != 0 : r.experimental });
     }
