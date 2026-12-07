@@ -1,0 +1,88 @@
+// Module "update": contract check of the update loop (logic/update/update.h) on a temp folder: a fake unit list
+// a <- b <- c (b requires a, c requires b) + d (alone); no download, no registry, no install folder. One table of
+// apply cases, asserted on the folder contents on disk; then the plan rules.
+#include "logic_test.h"
+#include "../../logic/update/update.h"
+#include <chrono>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+using namespace pm::update;
+using pm::components::Check; using pm::components::Install; using pm::components::Kind; using pm::components::Variant; using pm::components::Signature;
+
+namespace {
+const Row kFake[] = {
+    { "a", Kind::Fetched, "a", "previous/a", "", Variant::Vendor, Install::Required, Check::RuntimeLoad, Signature::Release, false },
+    { "b", Kind::Built, "b", "previous/b", "a", Variant::None, Install::Required, Check::CoreStartup, Signature::Release, false },
+    { "c", Kind::Built, "c", "previous/c", "b", Variant::None, Install::Required, Check::FilterRegister, Signature::Release, false },
+    { "d", Kind::Built, "d", "previous/d", "", Variant::None, Install::IfPresent, Check::None, Signature::Release, true },
+};
+std::string Read(const fs::path& p) { std::ifstream s(p, std::ios::binary); std::stringstream b; b << s.rdbuf(); return s ? b.str() : "-"; }
+void Put(const fs::path& p, const std::string& v) { fs::create_directories(p.parent_path()); std::ofstream(p, std::ios::binary) << v; }
+struct DiskFs : Fs {
+    bool Move(const fs::path& a, const fs::path& b) override { std::error_code e; fs::create_directories(b.parent_path(), e); fs::rename(a, b, e); return !e; }
+    bool Exists(const fs::path& p) override { return fs::exists(p); }
+    void Remove(const fs::path& p) override { std::error_code e; fs::remove_all(p, e); }
+    std::string Hash(const fs::path& p) override { return std::to_string(std::hash<std::string>{}(Read(p))); }
+};
+struct FakeChecks : Checks {
+    std::string fail; std::string before, after;
+    void Before(const Row& r) override { before += r.id; }
+    std::string After(const Row& r) override { after += r.id; return fail == r.id ? "fails" : ""; }
+};
+struct Case { const char* label; const char* staged; const char* fail; bool badHash; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; };
+}  // namespace
+
+LOGIC_MODULE(update)
+{
+    const Rows rows(kFake);
+    // label, staged units, failing check, hash mismatch | outcome, folder versions a b c d, rollback slots a b c d, failure record, checks run before the swap (Before) and after it (After)
+    const Case cases[] = {
+        { "all pass: all new, no record, .keep dropped", "abcd", "", false, Outcome::Done, "2222", "1111", "", "abc", "abc" },
+        { "b fails, b+c+d changed: b and its dependant c back, d stays new, record b only", "bcd", "b", false, Outcome::RolledBack, "1112", "0001", "b", "bc", "b" },
+        { "a changed, unchanged b fails: a blamed and back, record a; c no longer checked", "a", "b", false, Outcome::RolledBack, "1111", "0000", "a", "abc", "ab" },
+        { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc" },
+        { "staged hash mismatch: nothing moves", "abcd", "", true, Outcome::Restage, "1111", "0000", "", "", "" },
+    };
+    const fs::path tmp = fs::temp_directory_path() / ("pm-update-contract-" + std::to_string(std::hash<std::string>{}(std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))));
+    for (auto& k : cases) {
+        std::error_code ec; fs::remove_all(tmp, ec);
+        for (auto& r : kFake) { Put(tmp / r.folder / "v", "1"); Put(tmp / r.rollback / "v", "0"); }
+        std::vector<Staged> st;
+        for (const char* u = k.staged; *u; u++) {
+            const fs::path s = tmp / "staging" / std::string(1, *u);
+            Put(s / "v", "2");
+            st.push_back({ IndexOf(rows, std::string(1, *u)), "2", s, { { "v", k.badHash && *u == 'b' ? "x" : std::to_string(std::hash<std::string>{}("2")) } } });
+        }
+        DiskFs disk; FakeChecks chk; chk.fail = k.fail;
+        std::string record;
+        const ApplyResult r = Apply(rows, tmp, st, disk, chk, [&](const Row& row, const std::string& v) { record += row.id; CHECK_EQ(v, std::string("2")); });
+        std::string got, slots; bool keepLeft = false;
+        for (auto& row : kFake) { got += Read(tmp / row.folder / "v"); slots += Read(tmp / row.rollback / "v"); keepLeft |= fs::exists(tmp / (std::string(row.rollback) + ".keep")) || fs::exists(tmp / (std::string(row.folder) + ".failed")); }
+        // each row: outcome, the folders on disk, the rollback slots, the record, which checks ran; no .keep / .failed left
+        const bool ok = r.outcome == k.out && got == k.disk && slots == k.slots && record == k.record && chk.after == k.checked && !keepLeft;
+        CHECK_EQ(std::string(ok ? "" : k.label) + (ok ? "" : " got " + got + "/" + slots + "/" + record + "/" + chk.after), std::string());
+        CHECK_EQ(chk.before, std::string(k.before));
+    }
+    std::error_code ec; fs::remove_all(tmp, ec);
+
+    // plan: a = vendor variant, d = if-present + experimental by default
+    auto cmp = [](const std::string& x, const std::string& y) { return x < y ? -1 : x > y ? 1 : 0; };
+    std::map<std::string, Installed> have = { { "a", { true, "1", "pa" } }, { "b", { true, "1", "mb" } }, { "c", { true, "1", "mc" } } };
+    auto in = [&](const Row& r) { auto it = have.find(r.id); return it == have.end() ? Installed{} : it->second; };
+    auto plan = [&](std::vector<Entry> rel, const char* vendor) { std::string s; for (auto& c : Plan(rows, rel, in, vendor, cmp).changes) s += std::string(rows[c.row].id) + (c.experimental ? "*" : ""); return s; };
+    // newer -> change; same version, other identity -> change; same + same -> none; older -> none
+    CHECK_EQ(plan({ { "b", "2", "", "x" }, { "c", "1", "", "other" }, { "a", "1", "AMD", "pa" }, { "a", "1", "NVIDIA", "pa" } }, "NVIDIA"), std::string("bc"));
+    CHECK_EQ(plan({ { "b", "0" }, { "c", "1", "", "MC" } }, "NVIDIA"), std::string(""));   // older; identity compared case-insensitively
+    // vendor: the PC's vendor entry picked; none for it -> unchanged and noted
+    CHECK_EQ(plan({ { "a", "1", "NVIDIA", "pa" }, { "a", "1", "AMD", "pb" } }, "AMD"), std::string("a"));
+    CHECK_EQ(Plan(rows, { { "a", "2", "AMD" } }, in, "NVIDIA", cmp).noVendorEntry.size(), size_t(1));
+    // if-present: d missing -> skipped; present -> planned; experimental from the row unless the entry says
+    CHECK_EQ(plan({ { "d", "2" } }, "NVIDIA"), std::string(""));
+    have["d"] = { true, "1" };
+    CHECK_EQ(plan({ { "d", "2" } }, "NVIDIA") + plan({ { "d", "2", "", "", 0 }, { "b", "2", "", "", 1 } }, "NVIDIA"), std::string("d*b*d"));
+    // installed files bad at the same version -> reinstalled
+    have["c"].filesOk = false;
+    CHECK_EQ(plan({ { "c", "1" } }, "NVIDIA"), std::string("c"));
+}

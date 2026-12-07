@@ -1,0 +1,151 @@
+// logic/update: the one update loop over the component list (pm::components::kRows, generated from schema/components.json).
+// Pure: no Windows, no registry, no network. The updater injects version compare, the file system, the per-unit checks
+// (selected by Row::check) and the failure sink; the contract (tests/contract/update.cpp) injects fakes on a temp folder.
+//   Plan   which units change (rules below), in row order = apply order
+//   Apply  verify every staged file, swap in row order (folder -> rollback slot, staged -> folder), run the checks,
+//          roll back what a failed check blames plus its changed dependants, record a failure per blamed unit
+// "requires" is transitive: a unit's check runs when it or anything it requires changed.
+#pragma once
+#include "../../pushmpc/include/pushmpc/pm_components.h"
+#include <filesystem>
+#include <functional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pm { namespace update {
+namespace fs = std::filesystem;
+using components::Row;
+using Rows = std::span<const Row>;
+
+inline bool EqI(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++) if ((a[i] | 32) != (b[i] | 32)) return false;
+    return true;
+}
+inline int IndexOf(Rows rows, std::string_view id) {
+    for (size_t i = 0; i < rows.size(); i++) if (id == rows[i].id) return int(i);
+    return -1;
+}
+// what row i requires, transitively (i itself excluded); rows are ordered, so a requirement is an earlier row
+inline std::vector<bool> Requires(Rows rows, int i) {
+    std::vector<bool> r(rows.size());
+    for (int k = i; k >= 0; k--) {
+        if (k != i && !r[k]) continue;
+        std::string_view n = rows[k].needs;
+        for (size_t s = 0; s < n.size();) {
+            size_t e = n.find('|', s); if (e == n.npos) e = n.size();
+            if (int j = IndexOf(rows, n.substr(s, e - s)); j >= 0) r[j] = true;
+            s = e + 1;
+        }
+    }
+    return r;
+}
+
+// ------------------------------------------------------------------ Plan
+struct Entry { std::string unit, version, vendor, identity; int experimental = -1; };   // a release.json entry; identity = manifestSha256 (built) or package sha256 (+subset) (fetched); experimental -1 = not given
+struct Installed { bool present = false; std::string version, identity; bool filesOk = true; };
+struct Change { int row; Entry entry; bool experimental; };
+struct PlanResult { std::vector<Change> changes; std::vector<int> noVendorEntry; };   // noVendorEntry: the release has the unit, not for this vendor
+using Compare = std::function<int(const std::string&, const std::string&)>;
+
+inline PlanResult Plan(Rows rows, const std::vector<Entry>& release, const std::function<Installed(const Row&)>& installed,
+                       const std::string& vendor, const Compare& cmp) {
+    PlanResult p;
+    for (int i = 0; i < int(rows.size()); i++) {
+        const Row& r = rows[i];
+        const Entry* e = nullptr; bool any = false;
+        for (auto& x : release) if (x.unit == r.id) { any = true; if (r.variant != components::Variant::Vendor || EqI(x.vendor, vendor)) { e = &x; break; } }
+        if (!e) { if (any) p.noVendorEntry.push_back(i); continue; }
+        const Installed in = installed(r);
+        if (!in.present && r.install == components::Install::IfPresent) continue;
+        const int c = in.present ? cmp(e->version, in.version) : 1;
+        if (c > 0 || (c == 0 && ((!e->identity.empty() && !EqI(e->identity, in.identity)) || !in.filesOk)))
+            p.changes.push_back({ i, *e, e->experimental >= 0 ? e->experimental != 0 : r.experimental });
+    }
+    return p;
+}
+
+// ------------------------------------------------------------------ Apply
+struct Fs {
+    virtual bool Move(const fs::path& from, const fs::path& to) = 0;
+    virtual bool Exists(const fs::path& p) = 0;
+    virtual void Remove(const fs::path& p) = 0;
+    virtual std::string Hash(const fs::path& file) = 0;   // SHA-256 hex in the updater
+    virtual ~Fs() = default;
+};
+struct Checks {   // selected by Row::check in the updater
+    virtual void Before(const Row&) {}                    // before the swap (e.g. the installed core's own start-up check)
+    virtual std::string After(const Row&) = 0;            // after it: "" passed, else why
+    virtual ~Checks() = default;
+};
+struct StagedFile { fs::path rel; std::string sha256; };
+struct Staged { int row; std::string version; fs::path dir; std::vector<StagedFile> files; };
+enum class Outcome { Done, Retry, Restage, RolledBack };   // Retry: a move failed (all back, no record); Restage: a hash mismatch (nothing moved)
+struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed; };
+using Sink = std::function<void(const Row&, const std::string& version)>;
+
+inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed) {
+    ApplyResult res;
+    const int n = int(rows.size());
+    std::vector<const Staged*> by(n, nullptr);
+    for (auto& s : staged) by[s.row] = &s;
+    for (auto& s : staged) for (auto& sf : s.files)
+        if (!EqI(f.Hash(s.dir / sf.rel), sf.sha256)) return { Outcome::Restage, rows[s.row].id, sf.rel.generic_string() };
+    std::vector<bool> changed(n), hadOld(n);
+    for (int i = 0; i < n; i++) changed[i] = by[i] != nullptr;
+    auto dst = [&](int i) { return root / rows[i].folder; };
+    auto slot = [&](int i) { return root / rows[i].rollback; };
+    auto keep = [&](int i) { fs::path k = slot(i); k += ".keep"; return k; };
+    auto toCheck = [&](int i) {
+        if (rows[i].check == components::Check::None) return false;
+        auto q = Requires(rows, i); q[i] = true;
+        for (int j = 0; j < n; j++) if (q[j] && changed[j]) return true;
+        return false;
+    };
+    auto back = [&](int i) {   // the new folder out, the old one back, the older rollback point back
+        fs::path bad = dst(i); bad += ".failed";
+        f.Remove(bad); f.Move(dst(i), bad); f.Remove(bad);
+        if (hadOld[i]) f.Move(slot(i), dst(i));
+        if (f.Exists(keep(i))) f.Move(keep(i), slot(i));
+        changed[i] = false;
+        res.rolledBack.push_back(i);
+    };
+    for (int i = 0; i < n; i++) if (toCheck(i)) checks.Before(rows[i]);
+    std::vector<int> done;
+    for (int i = 0; i < n; i++) {
+        if (!by[i]) continue;
+        hadOld[i] = f.Exists(dst(i));
+        bool ok = true;
+        if (hadOld[i]) {
+            f.Remove(keep(i));
+            if (f.Exists(slot(i)) && !f.Move(slot(i), keep(i))) f.Remove(slot(i));
+            ok = f.Move(dst(i), slot(i));
+            if (!ok && f.Exists(keep(i))) f.Move(keep(i), slot(i));
+        }
+        if (ok && !f.Move(by[i]->dir, dst(i))) { ok = false; done.push_back(i); }   // back() restores the old folder
+        if (!ok) {
+            for (auto it = done.rbegin(); it != done.rend(); ++it) back(*it);
+            return { Outcome::Retry, rows[i].id, "cannot move", res.rolledBack, {} };
+        }
+        done.push_back(i);
+    }
+    for (int i = 0; i < n; i++) {
+        if (!toCheck(i)) continue;
+        const std::string why = checks.After(rows[i]);
+        if (why.empty()) continue;
+        auto q = Requires(rows, i); q[i] = true;
+        std::vector<bool> blamed(n), roll(n);
+        for (int j = 0; j < n; j++) blamed[j] = roll[j] = q[j] && changed[j];
+        for (int k = 0; k < n; k++) if (changed[k]) { auto d = Requires(rows, k); for (int j = 0; j < n; j++) if (d[j] && blamed[j]) roll[k] = true; }
+        for (int k = n - 1; k >= 0; k--) if (roll[k]) back(k);
+        for (int j = 0; j < n; j++) if (blamed[j]) { res.blamed.push_back(j); failed(rows[j], by[j]->version); }
+        res.outcome = Outcome::RolledBack;
+        if (res.unit.empty()) { res.unit = rows[i].id; res.why = why; }
+    }
+    for (int i = 0; i < n; i++) if (changed[i]) f.Remove(keep(i));
+    return res;
+}
+
+} }  // namespace pm::update
