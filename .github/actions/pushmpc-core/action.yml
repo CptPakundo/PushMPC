@@ -345,7 +345,7 @@ runs:
 
     # Configure + build through the ONE build entry local rounds use too (scripts/build-pushmpc.cmd: the SDK step, the
     # options, the DirectML/RIFE drop check): pushmpc_release (every shader target, pushcore.dll, the HIP preflight child,
-    # the GPU harness, the ZLUDA worker, pmml's WinML EP) plus the CI checks' executables. /Brepro (MSVC's reproducible-output
+    # the GPU harness, the ZLUDA worker, pmml's WinML EP) plus the checks' executables (the entry's core list). /Brepro (MSVC's reproducible-output
     # switch) through the flags' environment variables: a tag build's binaries can be compared with a dry run's.
     - name: Build PushFPS's shaders, pushcore.dll, the HIP preflight child and the GPU harness
       shell: pwsh
@@ -359,7 +359,7 @@ runs:
         $env:PUSHMPC_COMPILER_CACHE = $env:SCCACHE_EXE; $env:PUSHMPC_NVOF_SDK = $env:NVOF_SDK_ROOT
         if (-not (Test-Path "$env:DEPS\libdovi\bin\dolby_vision.dll")) { Write-Host '::warning::libdovi was not built: no Dolby Vision RPU parsing in this build' }
         if (-not (Test-Path "$env:DEPS\vpl\lib\vpl.lib")) { Write-Host '::warning::no libvpl: Intel VPL frame interpolation not in this build' }
-        cmd /c "repo\scripts\build-pushmpc.cmd release pushflow_pmml_check zluda_vsr_stub_worker zluda_vsr_test"
+        cmd /c "repo\scripts\build-pushmpc.cmd core"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Write-Host "$((Get-ChildItem "$env:BUILD\shaders" -Recurse -Filter *.dxil).Count) .dxil files"
         Get-Item "$env:BUILD\pushmpc\pushcore.dll" | Format-List Name, Length, VersionInfo
