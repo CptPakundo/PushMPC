@@ -90,19 +90,8 @@ private:
             return !p.empty() && fs::exists(p / "content-model" / "vision_model_fp16.onnx", ec) && fs::exists(p / "ort", ec);
         };
         if (const char* e = std::getenv("PMML_RUNTIME"); e && *e && ok(e)) return e;
-        std::vector<std::string> roots;   // pm_root.h's data roots (names table), first hit wins
-#if defined(_WIN32)
-        // (no windows.h here: it is included by hosts whose own APIs its macros break, e.g. Kodi's vfs::CreateDirectory)
-        if (const char* la = std::getenv("LOCALAPPDATA"); la && *la) roots.push_back(pm::DataRootWinA(la));
-#else
-#if defined(__APPLE__)
-        roots = pm::DataRootsPosix(std::getenv("HOME"), std::getenv("XDG_DATA_HOME"), true);
-#else
-        roots = pm::DataRootsPosix(std::getenv("HOME"), std::getenv("XDG_DATA_HOME"), false);
-#endif
-#endif
-        for (const auto& r : roots)
-            if (ok(fs::path(r) / "pmml")) return fs::path(r) / "pmml";
+        for (const auto& r : pm::DataRoots("pmml"))   // pm_root.h's data roots (names table), first hit wins
+            if (ok(r)) return r;
         return {};
     }
     static const char* BackendFor(const std::filesystem::path& rt)

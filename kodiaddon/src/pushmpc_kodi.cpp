@@ -674,12 +674,7 @@ private:
     {
         std::vector<std::string> c;
         if (const char* e = std::getenv("PMML_RUNTIME")) c.push_back(e);
-#if defined(_WIN32)
-        if (const char* la = std::getenv("LOCALAPPDATA")) c.push_back(pm::DataRootWinA(la) + "\\pmml");
-#else
-        if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x == '/') c.push_back(std::string(x) + "/pushmpc/pmml");
-        if (const char* h = std::getenv("HOME")) c.push_back(std::string(h) + "/.local/share/pushmpc/pmml");
-#endif
+        for (const auto& r : pm::DataRoots("pmml")) c.push_back(r);
         for (const auto& d : c)
             if (FILE* f = std::fopen((d + "/graphs/anime-sr/ArtCNN_C4F16.onnx").c_str(), "rb")) { std::fclose(f); return d; }
         return {};

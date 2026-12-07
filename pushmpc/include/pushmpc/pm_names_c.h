@@ -160,4 +160,37 @@
 #define PM_DATA_FOLDER_W L"PushMPC"
 #define PM_ENV_PREFIX "PUSHMPC_"
 
+#ifndef RC_INVOKED
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define PM_ROOT_CAP 1024
+/* the data roots in search order: Windows <LOCALAPPDATA>\<PM_DATA_FOLDER_A>; else (mac) the PM_kDataRootMac folder, then
+   $XDG_DATA_HOME/<leaf of PM_kDataRootLinux> (absolute only, the XDG rule), then PM_kDataRootLinux under HOME. Writes up to 3
+   roots to out (a root that would not fit is dropped) and returns the count. */
+static inline int pm_data_roots_for(const char *la, const char *home, const char *xdg, int win, int mac, char out[3][PM_ROOT_CAP])
+{
+    int n = 0, k;
+    if (win) {
+        if (la && *la && (k = snprintf(out[n], PM_ROOT_CAP, "%s\\%s", la, PM_DATA_FOLDER_A)) > 0 && k < PM_ROOT_CAP) n++;
+        return n;
+    }
+    if (mac && home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootMac + 1)) > 0 && k < PM_ROOT_CAP) n++;
+    if (xdg && *xdg == '/' && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", xdg, strrchr(PM_kDataRootLinux, '/'))) > 0 && k < PM_ROOT_CAP) n++;
+    if (home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootLinux + 1)) > 0 && k < PM_ROOT_CAP) n++;
+    return n;
+}
+/* the same for this process's environment and platform */
+static inline int pm_data_roots(char out[3][PM_ROOT_CAP])
+{
+#if defined(_WIN32)
+    return pm_data_roots_for(getenv("LOCALAPPDATA"), NULL, NULL, 1, 0, out);
+#elif defined(__APPLE__)
+    return pm_data_roots_for(NULL, getenv("HOME"), getenv("XDG_DATA_HOME"), 0, 1, out);
+#else
+    return pm_data_roots_for(NULL, getenv("HOME"), getenv("XDG_DATA_HOME"), 0, 0, out);
+#endif
+}
+#endif
+
 #endif

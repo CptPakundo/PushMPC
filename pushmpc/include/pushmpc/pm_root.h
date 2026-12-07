@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "pm_names.h"
+#include "pm_names_c.h"   // pm_data_roots
 
 namespace pm {
 
@@ -41,17 +42,19 @@ inline std::string DataRootWinA(const std::string& localAppData)
     return localAppData + "\\" + (p == std::string::npos ? v : v.substr(p + 1));
 }
 
-// the POSIX data roots in search order for HOME and XDG_DATA_HOME as the environment gives them (null or empty = unset):
-// macOS's own folder first when mac (names::kDataRootMac), then $XDG_DATA_HOME/<leaf of names::kDataRootLinux> (absolute
-// paths only, the XDG rule) and names::kDataRootLinux under HOME (Homebrew's pushmpc-setup uses these two on macOS too)
-inline std::vector<std::string> DataRootsPosix(const char* home, const char* xdgDataHome, bool mac)
+// the data roots in search order for this process (pm_data_roots in pm_names_c.h: the one implementation of the order),
+// each + the native separator + sub when sub is given (e.g. "pmml")
+inline std::vector<std::string> DataRoots(const std::string& sub = {})
 {
-    const std::string lx = names::kDataRootLinuxA;   // "~/<...>/<leaf>"
-    std::vector<std::string> r;
-    if (mac && home && *home) r.push_back(home + std::string(names::kDataRootMacA).substr(1));
-    if (xdgDataHome && *xdgDataHome == '/') r.push_back(xdgDataHome + lx.substr(lx.rfind('/')));
-    if (home && *home) r.push_back(home + lx.substr(1));
-    return r;
+#if defined(_WIN32)
+    const char sep = '\\';
+#else
+    const char sep = '/';
+#endif
+    char r[3][PM_ROOT_CAP];
+    std::vector<std::string> v;
+    for (int i = 0, n = pm_data_roots(r); i < n; ++i) v.push_back(sub.empty() ? std::string(r[i]) : r[i] + std::string(1, sep) + sub);
+    return v;
 }
 
 }  // namespace pm
