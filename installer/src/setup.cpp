@@ -16,6 +16,7 @@
 #include "common/pm_common.h"
 #include "version.h"
 #include "resource.h"
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kProductName_W, PM_DATA_FOLDER_W (names table)
 
 #include <windowsx.h>
 #include <commctrl.h>
@@ -224,7 +225,7 @@ std::vector<OtherPlayer> DetectOtherPlayers(bool vlcModule) {
     std::wstring vlc;
     for (HKEY root : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER }) { std::wstring d = RegGetStr(root, L"Software\\VideoLAN\\VLC", L"InstallDir"); if (!d.empty() && FileExists(JoinPath(d, L"vlc.exe"))) { vlc = JoinPath(d, L"vlc.exe"); break; } }
     if (vlc.empty()) vlc = first({ JoinPath(pf, L"VideoLAN\\VLC\\vlc.exe"), JoinPath(pf86, L"VideoLAN\\VLC\\vlc.exe") });
-    if (!vlc.empty()) out.push_back({ L"VLC", vlc, !vlcModule, vlcModule ? L"the PushMPC add-on for VLC" : cap });
+    if (!vlc.empty()) out.push_back({ L"VLC", vlc, !vlcModule, vlcModule ? L"the " PM_kProductName_W L" add-on for VLC" : cap });
     std::wstring st = first({ JoinPath(la, L"Programs\\Stremio\\stremio-shell-ng.exe"), JoinPath(pf, L"Stremio\\stremio-shell-ng.exe"), JoinPath(la, L"Programs\\Stremio\\stremio.exe"), JoinPath(pf, L"Stremio\\stremio.exe") });
     if (!st.empty()) {
         // the built-in route needs Stremio's mpv config file setting: stremio-shell-ng 5.0.28 and newer (the install
@@ -384,7 +385,7 @@ bool DownloadStep(const std::wstring& what, std::wstring url, const std::wstring
 
 void WriteAppsEntry(const std::wstring& version) {
     std::wstring key = AppsKey(), setup = JoinPath(g_installDir, kSetupExe);
-    RegSetStr(HKEY_CURRENT_USER, key, L"DisplayName", opt.sandbox ? L"PushMPC (sandbox test)" : L"PushMPC");
+    RegSetStr(HKEY_CURRENT_USER, key, L"DisplayName", opt.sandbox ? PM_kProductName_W L" (sandbox test)" : PM_kProductName_W);
     RegSetStr(HKEY_CURRENT_USER, key, L"DisplayVersion", version);
     RegSetStr(HKEY_CURRENT_USER, key, L"Publisher", kPublisher);
     RegSetStr(HKEY_CURRENT_USER, key, L"DisplayIcon", setup + L",0");
@@ -414,7 +415,7 @@ void SyncUpdateTask() {
     Log::Writef(L"updater --sync-task -> %d (automatic updates %s)", rc, RegGetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", 1) ? L"on" : L"off");
 }
 
-std::wstring ScratchDir() { return JoinPath(TempDir(), Format(L"PushMPC-Setup-%lu", GetCurrentProcessId())); }
+std::wstring ScratchDir() { return JoinPath(TempDir(), Format(PM_kProductName_W L"-Setup-%lu", GetCurrentProcessId())); }
 // AMD FSR SDK 2.4 (FSR 4.1 INT8 upscaling on Radeon RX 6000 / 7000 / 9000): offered on the welcome page, on by default
 // (unlocks are on unless the user says no); unchecked = the runtime package's SDK 2.3 set (-FidelityFx Package)
 std::atomic<bool> g_fsrSdk{ true };
@@ -448,7 +449,7 @@ Result DoInstall(Op op, bool autoUpdates) {
             CopyTree(src, JoinPath(stage, c));
         }
     } else {
-        if (!g_payload.data) { res.message = L"This setup has no PushMPC files inside (a developer build): use a release's " + std::wstring(names::kSetupBuildExe) + L"."; return res; }
+        if (!g_payload.data) { res.message = L"This setup has no " PM_kProductName_W L" files inside (a developer build): use a release's " + std::wstring(names::kSetupBuildExe) + L"."; return res; }
         if (!g_payload.extract(stage)) { res.message = L"The files inside setup could not be unpacked to " + stage + L"."; return res; }
     }
     const std::wstring script = JoinPath(stage, L"filter\\pushmpc-install.ps1");
@@ -481,7 +482,7 @@ Result DoInstall(Op op, bool autoUpdates) {
     if (!plan["engine"].empty()) UiLine(L"Auto's starting choice for " + Widen(plan["gpu"]) + L": " + Widen(plan["engine"]));
     rc = RunScript(script, L"install -StageDir " + QuoteArg(stage) + (g_fsrSdk ? L"" : L" -FidelityFx Package") + (g_pmml ? L"" : L" -Pmml No") +
                    (g_plexSwap ? L"" : L" -PlexSwap No") + (opt.sandbox || !g_mpvBuild ? L" -MpvBuild No" : g_mpvBuildForce ? L" -MpvBuild Yes" : L""), scriptLo, 98, nullptr, fail);
-    if (rc != 0) { res.message = L"The installation failed" + (fail.empty() ? Format(L" (exit %d).", rc) : L": " + fail) + L"\r\nNothing of an earlier PushMPC was removed. Details: " + JoinPath(g_installDir, L"logs\\setup.log"); RemoveTree(stage); return res; }
+    if (rc != 0) { res.message = L"The installation failed" + (fail.empty() ? Format(L" (exit %d).", rc) : L": " + fail) + L"\r\nNothing of an earlier " PM_kProductName_W L" was removed. Details: " + JoinPath(g_installDir, L"logs\\setup.log"); RemoveTree(stage); return res; }
     if (!opt.dryRun) {
         // maintenance copy, Apps entry, update setting
         std::wstring self = ModulePath(), copy = JoinPath(g_installDir, kSetupExe);
@@ -502,10 +503,10 @@ Result DoInstall(Op op, bool autoUpdates) {
         }
         if (plan["pushflow"] == "download" && ReadManifest(JoinPath(g_installDir, L"runtime")).get("pushflow") != "not installed")
             DeleteFileW(Widen(plan["pushflow-file"]).c_str());   // PushFlow's files are in place; PushFPS's zip (~140 MB) is not needed
-        res.message = L"PushMPC " + Widen(v) + L" is installed.";
+        res.message = PM_kProductName_W L" " + Widen(v) + L" is installed.";
         // capture mode (pushmpc-capture.ps1 enable) was switched on for players without a native route
         if (FileExists(JoinPath(g_installDir, L"capture\\capture.json")))
-            res.message += L"\r\nFor your other players, open PushMPC Capture from the Start menu. It is slightly delayed "
+            res.message += L"\r\nFor your other players, open " PM_kProductName_W L" Capture from the Start menu. It is slightly delayed "
                            L"and copy-protected video stays black.";
     } else res.message = L"Dry run finished: nothing was changed.";
     RemoveTree(stage);
@@ -577,14 +578,14 @@ Result DoUninstall() {
     } else DeleteFileW(copy.c_str());
     UiProgress(100, L"Removed");
     res.ok = true;
-    res.message = L"PushMPC was removed. MPC-HC and MPC-BE play as before; your logs are kept in " + JoinPath(g_installDir, L"logs") + L".";
+    res.message = PM_kProductName_W L" was removed. MPC-HC and MPC-BE play as before; your logs are kept in " + JoinPath(g_installDir, L"logs") + L".";
     return res;
 }
 
 Result RunOp(Op op, bool autoUpdates) {
     // the uninstall too (it keeps logs\); a dry run leaves the install folder alone: its log goes to %TEMP%
-    Log::Open(opt.dryRun ? JoinPath(TempDir(), L"PushMPC-Setup-dry-run.log") : JoinPath(JoinPath(g_installDir, L"logs"), L"setup.log"));
-    Log::Writef(L"PushMPC setup %s: %s, install folder %s%s%s", PUSHMPC_SETUP_VERSION_W,
+    Log::Open(opt.dryRun ? JoinPath(TempDir(), PM_kProductName_W L"-Setup-dry-run.log") : JoinPath(JoinPath(g_installDir, L"logs"), L"setup.log"));
+    Log::Writef(PM_kProductName_W L" setup %s: %s, install folder %s%s%s", PUSHMPC_SETUP_VERSION_W,
                 op == Op::Install ? L"install" : op == Op::Repair ? L"repair" : op == Op::Update ? L"update" : L"uninstall", g_installDir.c_str(),
                 opt.sandbox ? L" (sandbox)" : L"", opt.dryRun ? L" (dry run)" : L"");
     {   // round 2: which players are here (the script adds PushMPC to each one found)
@@ -615,10 +616,10 @@ bool EnsurePlayersClosed(HWND owner) {
         if (opt.quiet) { Log::Write(L"MPC-HC, MPC-BE or PotPlayer is running: closing it"); if (ClosePlayersGracefully(20000)) return true; Log::Write(L"the player did not close"); return false; }
         int a = MessageBoxW(owner, L"MPC-HC, MPC-BE or PotPlayer is running. It must be closed during setup, because it saves its settings when it closes.\r\n\r\n"
                                    L"Close it now? Anything playing stops; the player keeps your position if \"Remember file position\" is on.",
-                            L"PushMPC setup", MB_OKCANCEL | MB_ICONINFORMATION);
+                            PM_kProductName_W L" setup", MB_OKCANCEL | MB_ICONINFORMATION);
         if (a != IDOK) return false;
         if (ClosePlayersGracefully(15000)) return true;
-        if (MessageBoxW(owner, L"The player is still running (it may be asking something). Close it yourself, then click Retry.", L"PushMPC setup",
+        if (MessageBoxW(owner, L"The player is still running (it may be asking something). Close it yourself, then click Retry.", PM_kProductName_W L" setup",
                         MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY) return false;
     }
     return true;
@@ -671,18 +672,18 @@ void SetText(int id, const std::wstring& t) { SetWindowTextW(C(id), t.c_str()); 
 void Show(int id, bool on) { ShowWindow(C(id), on ? SW_SHOW : SW_HIDE); }
 
 std::wstring Licence() { return std::wstring(
-    L"PushMPC is free software under the GNU General Public License, version 3 or later (GPL-3.0-or-later). You may use, "
+    PM_kProductName_W L" is free software under the GNU General Public License, version 3 or later (GPL-3.0-or-later). You may use, "
     L"study, share and change it under that licence. It comes with no warranty. Full text: https://www.gnu.org/licenses/gpl-3.0.html\r\n"
     L"Source code: ") + kRepoUrl + L"\r\n\r\n"
     L"Credits\r\n"
-    L"- PushFPS by DosukaSOL and contributors (GPL-3.0): PushMPC's processing core is built from PushFPS's source with a small patch set.\r\n"
+    L"- PushFPS by DosukaSOL and contributors (GPL-3.0): " PM_kProductName_W L"'s processing core is built from PushFPS's source with a small patch set.\r\n"
     L"- Veyra by Likely7 (GPL-3.0), which PushFPS is a modified version of.\r\n"
     L"- MPC Video Renderer and MPC-HC's DirectShow base classes (GPL).\r\n"
     L"- FFmpeg (LGPL / GPL), from Veyra's runtime package.\r\n"
     L"- PushFlow: ONNX Runtime and DirectML (MIT, Microsoft), RIFE models (MIT), from PushFPS's release.\r\n\r\n"
     L"NVIDIA and AMD components\r\n"
-    L"PushMPC does not ship NVIDIA's files. Setup downloads Veyra's official runtime package from Veyra's GitHub release "
-    L"(github.com/Likely7/Veyra-NRVideo), checks its pinned SHA-256 and installs only the parts PushMPC uses: RTX Video Super "
+    PM_kProductName_W L" does not ship NVIDIA's files. Setup downloads Veyra's official runtime package from Veyra's GitHub release "
+    L"(github.com/Likely7/Veyra-NRVideo), checks its pinned SHA-256 and installs only the parts " PM_kProductName_W L" uses: RTX Video Super "
     L"Resolution, RTX Video HDR, NVIDIA Video Effects frame generation, the DLSS 5 Neural Rendering runtime, the CUDA runtime, FidelityFX. "
     L"NVIDIA's components are used under NVIDIA's licences, which are installed with them (runtime\\licenses\\nvidia-*). "
     L"Community-modified NVIDIA files in the package (unlocks for older RTX cards) are installed too, as PushFPS's installer does; "
@@ -702,10 +703,10 @@ void ShowPage(Page p) {
     const std::wstring ver = g_payload.data ? Widen(g_payload.release) : L"(developer build)";
     switch (p) {
     case PWelcome: {
-        SetText(IDC_TITLE, L"Welcome to PushMPC setup");
-        SetText(IDC_SUBTITLE, L"PushMPC " + ver + L" for your video players");
+        SetText(IDC_TITLE, L"Welcome to " PM_kProductName_W L" setup");
+        SetText(IDC_SUBTITLE, PM_kProductName_W L" " + ver + L" for your video players");
         std::wstring body =
-            L"PushMPC makes video in your player smoother and sharper: more frames for fluid motion, AI upscaling to your screen, "
+            PM_kProductName_W L" makes video in your player smoother and sharper: more frames for fluid motion, AI upscaling to your screen, "
             L"cleaner low-quality video and SDR to HDR, all on your graphics card. Setup finds your players and your graphics card "
             L"and sets everything up for you.\r\n\r\n"
             L"Works with MPC-HC, MPC-BE, PotPlayer, mpv, mpv.net, SMPlayer, MPC-QT, VLC, Kodi, Stremio, Plex and Jellyfin. "
@@ -719,13 +720,13 @@ void ShowPage(Page p) {
                               L"or continue and run setup again later: it sets up every player it finds then.");
         } else {
             std::wstring w;
-            if (!g_mpc.exe.empty()) w += L"MPC-HC " + g_mpc.version + L" found: " + g_mpc.exe + (g_mpc.settings ? L"" : L"\r\nMPC-HC has not saved settings yet: start and close it once before setup, so PushMPC can be added to it.");
-            if (!g_mpcBe.exe.empty()) w += (w.empty() ? L"" : L"\r\n") + std::wstring(L"MPC-BE ") + g_mpcBe.version + L" found: " + g_mpcBe.exe + L" (PushMPC is added to it and its video decoder is set to D3D11 copy-back)";
-            if (!g_pot.exe.empty()) w += (w.empty() ? L"" : L"\r\n") + std::wstring(L"PotPlayer found: ") + g_pot.exe + L" (PushMPC is added to its filter list; choose MPC Video Renderer and a copy-back decoder in PotPlayer)";
+            if (!g_mpc.exe.empty()) w += L"MPC-HC " + g_mpc.version + L" found: " + g_mpc.exe + (g_mpc.settings ? L"" : L"\r\nMPC-HC has not saved settings yet: start and close it once before setup, so " PM_kProductName_W L" can be added to it.");
+            if (!g_mpcBe.exe.empty()) w += (w.empty() ? L"" : L"\r\n") + std::wstring(L"MPC-BE ") + g_mpcBe.version + L" found: " + g_mpcBe.exe + L" (" PM_kProductName_W L" is added to it and its video decoder is set to D3D11 copy-back)";
+            if (!g_pot.exe.empty()) w += (w.empty() ? L"" : L"\r\n") + std::wstring(L"PotPlayer found: ") + g_pot.exe + L" (" PM_kProductName_W L" is added to its filter list; choose MPC Video Renderer and a copy-back decoder in PotPlayer)";
             for (auto& m : g_mpvs) {
                 std::wstring how = m.player.find(L"needs mpv") != std::wstring::npos ? L"install mpv (shinchiro build) first, then run setup again"
                                  : !g_payload.vsplugin ? L"not supported by this release yet"
-                                 : L"preview: PushMPC is added through VapourSynth once its runtime is installed";
+                                 : L"preview: " PM_kProductName_W L" is added through VapourSynth once its runtime is installed";
                 w += (w.empty() ? L"" : L"\r\n") + m.player + L" found: " + m.exe + L" (" + how + L")";
             }
             for (auto& o : g_others) w += (w.empty() ? L"" : L"\r\n") + o.player + L" found: " + o.how;
@@ -743,13 +744,13 @@ void ShowPage(Page p) {
     }
     case PMaintenance: {
         std::string iv = InstalledVersion();
-        SetText(IDC_TITLE, L"PushMPC is installed");
+        SetText(IDC_TITLE, PM_kProductName_W L" is installed");
         SetText(IDC_SUBTITLE, L"Version " + (iv.empty() ? std::wstring(L"unknown") : Widen(iv)) + L" in " + g_installDir);
         SetText(IDC_BODY, L"What would you like to do?"); Show(IDC_BODY, true);
         bool newer = g_payload.data && (iv.empty() || CompareVersions(g_payload.filter, iv) > 0);
         SetText(IDC_R_REPAIR, newer ? L"Install version " + ver + L" from this setup" : L"Repair: check and reinstall the files, the registration and the player entries");
         SetText(IDC_R_UPDATE, L"Update: download and install the newest release");
-        SetText(IDC_R_UNINSTALL, L"Uninstall: remove PushMPC and put the players' settings back");
+        SetText(IDC_R_UNINSTALL, L"Uninstall: remove " PM_kProductName_W L" and put the players' settings back");
         for (int id : { IDC_R_REPAIR, IDC_R_UPDATE, IDC_R_UNINSTALL }) Show(id, true);
         Show(IDC_AUTOUPD, true);
         SetText(IDC_NEXT, L"Next");
@@ -763,20 +764,20 @@ void ShowPage(Page p) {
         EnableWindow(C(IDC_NEXT), Button_GetCheck(C(IDC_ACCEPT)) == BST_CHECKED);
         break;
     case PProgress:
-        SetText(IDC_TITLE, g_op == Op::Uninstall ? L"Removing PushMPC" : g_op == Op::Update ? L"Updating PushMPC" : L"Installing PushMPC");
+        SetText(IDC_TITLE, g_op == Op::Uninstall ? L"Removing " PM_kProductName_W : g_op == Op::Update ? L"Updating " PM_kProductName_W : L"Installing " PM_kProductName_W);
         SetText(IDC_SUBTITLE, L"This takes a few minutes when the runtime is downloaded");
         Show(IDC_PROGRESS, true); Show(IDC_STATUS, true); Show(IDC_DETAILS, true);
         SetText(IDC_NEXT, L"Next"); EnableWindow(C(IDC_NEXT), FALSE);
         EnableWindow(C(IDC_CANCEL), FALSE);
         break;
     case PFinish:
-        SetText(IDC_TITLE, g_result.ok ? (g_op == Op::Uninstall ? L"PushMPC was removed" : L"PushMPC is ready") : g_result.cancelled ? L"Setup was cancelled" : L"Setup did not finish");
+        SetText(IDC_TITLE, g_result.ok ? (g_op == Op::Uninstall ? PM_kProductName_W L" was removed" : PM_kProductName_W L" is ready") : g_result.cancelled ? L"Setup was cancelled" : L"Setup did not finish");
         SetText(IDC_SUBTITLE, g_result.ok ? L"" : L"Details are in the log");
         {
             std::wstring body = g_result.message;
             if (g_result.ok && g_op != Op::Uninstall)
-                body += L"\r\n\r\nOpen a video in your player: PushMPC starts by itself, with Auto for everything. In MPC-HC and MPC-BE its settings "
-                        L"are under Play > Filters > PushMPC Filter.\r\n\r\nUpdates, repair and uninstall: Windows Settings > Apps > Installed apps > PushMPC.";
+                body += L"\r\n\r\nOpen a video in your player: " PM_kProductName_W L" starts by itself, with Auto for everything. In MPC-HC and MPC-BE its settings "
+                        L"are under Play > Filters > " PM_kProductName_W L" Filter.\r\n\r\nUpdates, repair and uninstall: Windows Settings > Apps > Installed apps > " PM_kProductName_W L".";
             SetText(IDC_BODY, body);
         }
         Show(IDC_BODY, true); Show(IDC_DETAILS, true); Show(IDC_LINK, true);
@@ -873,7 +874,7 @@ void OnNext() {
     case PWelcome: g_op = Op::Install; ShowPage(PLicence); break;
     case PMaintenance: {
         if (Button_GetCheck(C(IDC_R_UNINSTALL)) == BST_CHECKED) {
-            if (MessageBoxW(g_wnd, L"Remove PushMPC? Every player setting PushMPC changed is put back.", L"PushMPC setup", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+            if (MessageBoxW(g_wnd, L"Remove " PM_kProductName_W L"? Every player setting " PM_kProductName_W L" changed is put back.", PM_kProductName_W L" setup", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
             g_op = Op::Uninstall;
         } else if (Button_GetCheck(C(IDC_R_UPDATE)) == BST_CHECKED) g_op = Op::Update;
         else g_op = Op::Repair;
@@ -910,7 +911,7 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         Button_SetCheck(mk(L"BUTTON", L"Download AMD's newest FSR upscaling (FSR 4.1) for this Radeon", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_FSRSDK), BST_CHECKED);
         Button_SetCheck(mk(L"BUTTON", L"Download faster AI frame generation for this graphics card", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_PMML), BST_CHECKED);
         Button_SetCheck(mk(L"BUTTON", L"Give Plex smoother motion (changes Plex's folder, undone on uninstall; asks for administrator permission)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_PLEX), BST_CHECKED);
-        Button_SetCheck(mk(L"BUTTON", L"PushMPC's own mpv, also for mpv.net, MPC-QT, Jellyfin Desktop and Stremio (a separate download when one of them is here)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_MPVBUILD), BST_CHECKED);
+        Button_SetCheck(mk(L"BUTTON", PM_kProductName_W L"'s own mpv, also for mpv.net, MPC-QT, Jellyfin Desktop and Stremio (a separate download when one of them is here)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_MPVBUILD), BST_CHECKED);
         Button_SetCheck(mk(L"BUTTON", L"", BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, IDC_R_REPAIR), BST_CHECKED);
         mk(L"BUTTON", L"", BS_AUTORADIOBUTTON, IDC_R_UPDATE);
         mk(L"BUTTON", L"", BS_AUTORADIOBUTTON, IDC_R_UNINSTALL);
@@ -922,13 +923,13 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         mk(L"BUTTON", L"Back", WS_VISIBLE | WS_TABSTOP, IDC_BACK);
         mk(L"BUTTON", L"Next", WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, IDC_NEXT);
         mk(L"BUTTON", L"Cancel", WS_VISIBLE | WS_TABSTOP, IDC_CANCEL);
-        mk(WC_LINK, (L"<a href=\"" + std::wstring(kRepoUrl) + L"\">PushMPC on GitHub</a>").c_str(), WS_TABSTOP, IDC_LINK);
+        mk(WC_LINK, (L"<a href=\"" + std::wstring(kRepoUrl) + L"\">" PM_kProductName_W L" on GitHub</a>").c_str(), WS_TABSTOP, IDC_LINK);
         ShowPage(g_installed && !opt.uninstall ? PMaintenance : PWelcome);
         if (opt.uninstall) { g_op = Op::Uninstall; PostMessageW(w, WM_APP_DONE + 1, 0, 0); }
         return 0;
     }
     case WM_APP_DONE + 1:   // --uninstall from Windows Apps: confirm, then go
-        if (MessageBoxW(w, L"Remove PushMPC? Every player setting PushMPC changed is put back.", L"PushMPC setup", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) StartOp();
+        if (MessageBoxW(w, L"Remove " PM_kProductName_W L"? Every player setting " PM_kProductName_W L" changed is put back.", PM_kProductName_W L" setup", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) StartOp();
         else DestroyWindow(w);
         return 0;
     case WM_SIZE: Layout(); return 0;
@@ -965,10 +966,10 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case IDCANCEL:
         case IDC_CANCEL:
             if (g_busy) {
-                if (g_cancellable && MessageBoxW(w, L"Stop the download? It continues where it stopped when you run setup again.", L"PushMPC setup", MB_YESNO | MB_ICONQUESTION) == IDYES) g_cancel = true;
+                if (g_cancellable && MessageBoxW(w, L"Stop the download? It continues where it stopped when you run setup again.", PM_kProductName_W L" setup", MB_YESNO | MB_ICONQUESTION) == IDYES) g_cancel = true;
                 return 0;
             }
-            if (g_page == PFinish || MessageBoxW(w, L"Quit PushMPC setup?", L"PushMPC setup", MB_YESNO | MB_ICONQUESTION) == IDYES) DestroyWindow(w);
+            if (g_page == PFinish || MessageBoxW(w, L"Quit " PM_kProductName_W L" setup?", PM_kProductName_W L" setup", MB_YESNO | MB_ICONQUESTION) == IDYES) DestroyWindow(w);
             return 0;
         }
         break;
@@ -1002,7 +1003,7 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CLOSE:
         if (g_busy) { SendMessageW(w, WM_COMMAND, IDC_CANCEL, 0); return 0; }
-        if (g_page != PFinish && MessageBoxW(w, L"Quit PushMPC setup?", L"PushMPC setup", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+        if (g_page != PFinish && MessageBoxW(w, L"Quit " PM_kProductName_W L" setup?", PM_kProductName_W L" setup", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
         DestroyWindow(w);
         return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -1037,8 +1038,8 @@ bool ParseArgs() {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     ParseArgs();
-    SetUserAgent(L"PushMPC-Setup/" PUSHMPC_SETUP_VERSION_W);
-    g_installDir = opt.installDir.empty() ? JoinPath(KnownLocalAppData(), L"PushMPC") : opt.installDir;
+    SetUserAgent(PM_kProductName_W L"-Setup/" PUSHMPC_SETUP_VERSION_W);
+    g_installDir = opt.installDir.empty() ? JoinPath(KnownLocalAppData(), PM_DATA_FOLDER_W) : opt.installDir;
     if (!opt.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g_installDir.c_str(), MAX_PATH * 4, full, nullptr)) g_installDir = full; }
     g_payload.load();
     g_installed = IsInstalled();
@@ -1088,7 +1089,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     RECT r{ 0, 0, S(620), S(510) };
     AdjustWindowRect(&r, style, FALSE);
     int ww = r.right - r.left, wh = r.bottom - r.top;
-    std::wstring title = opt.sandbox ? L"PushMPC setup (sandbox test)" : L"PushMPC setup";
+    std::wstring title = opt.sandbox ? PM_kProductName_W L" setup (sandbox test)" : PM_kProductName_W L" setup";
     HWND w = CreateWindowExW(0, wc.lpszClassName, title.c_str(), style, (GetSystemMetrics(SM_CXSCREEN) - ww) / 2,
                              (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh, nullptr, nullptr, inst, nullptr);
     ShowWindow(w, show);
