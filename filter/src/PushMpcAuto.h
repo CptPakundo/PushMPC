@@ -524,6 +524,8 @@ struct Choice {               // resolved values for pushcore and the filter
     int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
     std::wstring animeSrNote; // what Auto made of the anime upscalers
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false;
+    bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
+    NrDials nrDials = NrPresetDials(NrPreset::Balanced);
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
     int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
     bool hdrLimit = true;                // the bright-scene limiter (PushMPC's curve, or on RTX Video HDR's output)
@@ -547,7 +549,7 @@ struct Choice {               // resolved values for pushcore and the filter
     bool rung2Carried = false;   // P597 (B): the running VFG tier kept at this multiplier because rung 2 carries its overrun live
     double routeMs = 0;       // of predictedMs: the armed held-frame route's measured work (Source.route; 0 = none; counted since round 10)
     std::wstring smootherNote, sharperNote, cleanNote, hdrNote, debandNote, stoppedAt, fgNote, qualityNote;
-    bool sameGraph(const Choice& o) const { return sr == o.sr && srLevel == o.srLevel && srFamily == o.srFamily && multiplier == o.multiplier && nr == o.nr && hdr == o.hdr && outW == o.outW && outH == o.outH && fgMethod == o.fgMethod && fgQuality == o.fgQuality && srMethod == o.srMethod && animeModel == o.animeModel; }
+    bool sameGraph(const Choice& o) const { return sr == o.sr && srLevel == o.srLevel && srFamily == o.srFamily && multiplier == o.multiplier && nr == o.nr && (!nr || (nrAuto == o.nrAuto && nrDials == o.nrDials)) && hdr == o.hdr && outW == o.outW && outH == o.outH && fgMethod == o.fgMethod && fgQuality == o.fgQuality && srMethod == o.srMethod && animeModel == o.animeModel; }
 };
 // Round 12b (orchestrator, 2026-11-30): a grown route term also applies at once when frame generation keeps its
 // multiplier and method but steps its quality down (VFG High -> Medium -> Low, PushFlow Quality -> Balanced -> Fast,

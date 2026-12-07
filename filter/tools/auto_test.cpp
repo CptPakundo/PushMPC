@@ -4,6 +4,7 @@
 #include "../src/PushMpcExtras.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
+#include "../src/PushMpcNrWire.h"   // W3: the filter's NR wiring rows
 #include <atomic>
 #include "../src/PushMpcPacing.h"
 #include "../../pushmpc/include/pushmpc/unlocks.h"
@@ -1394,6 +1395,39 @@ int main()
                 const NrAutoChoice mx = NrAutoPick(NrPreset::Maximum, 1, false);
                 ok = ok && mx.on && mx.d.intensity == 1.0f && mx.d.tone == 1.0f && mx.d.structure == 1.0f && mx.d.skin == 0.5f && mx.d.residual == 1.3f;
                 check(ok, L"NR presets: hand-drawn animation runs only Maximum (its exact dials); every other class runs the preset", bad);
+            }
+            {   // W3: the filter's NR wiring (PushMpcNrWire.h): fill only for an Auto preset, SameGraph / GraphKey see every dial
+                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
+                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat); return s; };
+                bool fillOk = true;
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
+                    const PushCoreSettings s = core(true, true, p, true);
+                    const NrDials d = NrPresetDials(p);
+                    const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
+                    fillOk = fillOk && (s.extMask & PUSHCORE_EXT_NR_DIALS) && s.nrTone == d.tone && s.nrStructure == d.structure && s.nrIntensity == d.intensity &&
+                             s.nrSkin == d.skin && s.nrResidualTotal == d.residual && s.nrStyle == 0 && s.nrAutoMask == 1 && s.nrTemporal == 1 &&
+                             s.nrSize == PUSHCORE_NR_SIZE_NATIVE && s.nrModel == 0 && r.bad == 0 && r.intensity == d.intensity && r.skin == d.skin && r.residual == d.residual;
+                }
+                check(fillOk, L"W3 NrFillCore: each Auto preset sets the NR extension bit and its exact dials (ResolveNr takes them, nothing out of range)");
+                bool restOk = true;
+                for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, true, NrPreset::Maximum, false) })
+                    restOk = restOk && s.extMask == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
+                check(restOk, L"W3 NrFillCore: Custom (not an Auto preset), NR off and a core without the dials keep today's fields (no bit, NrLook's tone / structure)");
+                const PushCoreSettings base = core(true, true, NrPreset::Balanced, true);
+                bool eachOk = pm::NrSameDials(base, base) && NrKeyPart(base) == NrKeyPart(base);
+                auto differs = [&](auto set) { PushCoreSettings b = base; set(b); return !pm::NrSameDials(base, b) && !pm::NrSameDials(b, base) && NrKeyPart(base) != NrKeyPart(b); };
+                eachOk = eachOk && differs([](PushCoreSettings& b) { b.nrIntensity = 0.5f; }) && differs([](PushCoreSettings& b) { b.nrTone = 0.85f; }) &&
+                         differs([](PushCoreSettings& b) { b.nrStructure = 1.0f; }) && differs([](PushCoreSettings& b) { b.nrSkin = 0.25f; }) &&
+                         differs([](PushCoreSettings& b) { b.nrStyle = 1; }) && differs([](PushCoreSettings& b) { b.nrAutoMask = 0; }) &&
+                         differs([](PushCoreSettings& b) { b.nrResidualTotal = 1.3f; }) && differs([](PushCoreSettings& b) { b.nrTemporal = 0; }) &&
+                         differs([](PushCoreSettings& b) { b.nrSize = PUSHCORE_NR_SIZE_REALTIME; }) && differs([](PushCoreSettings& b) { b.nrModel = 1; }) &&
+                         differs([](PushCoreSettings& b) { b.extMask = 0; });
+                check(eachOk, L"W3 NrSameDials / NrKeyPart: each of the 10 dials alone (and the extension bit) makes another graph and another key");
+                const PushCoreSettings sub = core(true, true, NrPreset::Subtle, true);
+                PushCoreSettings offA = core(false, true, NrPreset::Subtle, true), offB = core(false, true, NrPreset::Maximum, true);
+                offB.nrTone = 0.9f;
+                check(!pm::NrSameDials(sub, base) && pm::NrSameDials(offA, offB) && NrKeyPart(offA).empty(),
+                      L"W3: Subtle <-> Balanced is another graph; with NR off the dials do not matter");
             }
             {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both
                 auto menu = [](const wchar_t* w, int m0, NrPreset p0, int wm, NrPreset wp) { int m = m0; NrPreset p = p0; ParseNrMenu(w, m, p); return m == wm && p == wp; };
