@@ -843,8 +843,9 @@ int wmain(int argc, wchar_t** argv) {
             if (cutAt && k > cutAt && k <= cutAt + 1) continue;   // the first pair after the cut: history restarts
             double ax, ay, bx, by, gx, gy;
             if (!centroid(prev->second, ax, ay) || !centroid(img, bx, by) || !centroid(gi, gx, gy)) { ++chk.noSquare; continue; }
-            const double ph = double(g.subframe) / double(m);
+            const double ph = double(g.pts100ns - sourcePts[k - 1]) / double(sourcePts[k] - sourcePts[k - 1]);   // its time in the pair: any (live) multiplier
             chk.posErr.push_back(std::hypot(gx - (ax + (bx - ax) * ph), gy - (ay + (by - ay) * ph)));
+            if (chk.posErr.back() > 4.0 * std::max(1.0, double(oi.width) / double(si.width))) std::cout << std::format("CHECK source {} subframe {}: square {:.2f} px off\n", k, g.subframe, chk.posErr.back());
         }
         chk.pendingGen.clear();
         chk.real[k] = std::move(img);
