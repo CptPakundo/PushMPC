@@ -2,6 +2,7 @@
 #include "../src/PushMpcAuto.h"
 #include "../src/PushMpcLearned.h"
 #include "../src/PushMpcExtras.h"
+#include "../src/PushMpcVrr.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
 #include <atomic>
@@ -5080,6 +5081,79 @@ int main()
               std::format(L"ok '{}' | glob '{}' | app '{}'", vOk, vGlob, vApp));
         check(std::size(kNvPlayers) == 6 && nvplan::AppIsExe(L"C:/x/vlc.exe", L"vlc.exe") && !nvplan::AppIsExe(L"myvlc.exe", L"vlc.exe"),
               L"VRR2 players: MPC-HC, MPC-BE, PotPlayer, mpv, mpv.net, VLC; exe match needs a path separator");
+        // ---- VRR-R1: the shared VRR model (pm::vrr, pure; fakes for every driver fact) ----
+        {
+            using namespace pm::vrr;
+            auto tn = [](Tri t) { return t == Tri::Yes ? L"yes" : t == Tri::No ? L"no" : L"unknown"; };
+            // 1 capability alone never counts
+            const VrrView capOnly = Make(Backend::NvDrs, Tri::Yes, Tri::No, Tri::Yes, L""), capUnk = Make(Backend::NvDrs, Tri::Yes, Tri::Unknown, Tri::Yes, L"");
+            check(capOnly.active == Tri::No && capUnk.active == Tri::Unknown && !CountsForAuto(capOnly) && !CountsForAuto(capUnk),
+                  L"VRR-R1 core: capable but not on -> active no; on unknown -> unknown; neither counts for Auto",
+                  std::format(L"off {} | unknown {}", tn(capOnly.active), tn(capUnk.active)));
+            // 2 NVIDIA fullscreen-only scope
+            const VrrView n11w = DecideNv(Tri::Yes, 1, 1, false, true), ndefw = DecideNv(Tri::Yes, -1, -1, false, false), n11f = DecideNv(Tri::Yes, 1, 1, true, false),
+                          n22w = DecideNv(Tri::Yes, 2, 2, false, false), n21w = DecideNv(Tri::Yes, 2, 1, false, false);
+            check(n11w.active == Tri::No && ndefw.active == Tri::No && n11f.active == Tri::Yes && n22w.active == Tri::Yes && n21w.active == Tri::No && !n11w.fixes.empty() && n22w.fixes.empty(),
+                  L"VRR-R1 NVIDIA: fullscreen-only scope windowed -> no (running elsewhere ignored); fullscreen -> yes; 2/2 windowed -> yes",
+                  std::format(L"1/1 win {} default win {} 1/1 fs {} 2/2 win {} 2/1 win {}; how '{}'", tn(n11w.active), tn(ndefw.active), tn(n11f.active), tn(n22w.active), tn(n21w.active), n11w.how));
+            // 3 macOS: the mode alone is not running
+            const VrrView mw = DecideMac(true, false, false), mf = DecideMac(true, true, false), moff = DecideMac(false, true, false), mpro = DecideMac(true, false, true);
+            check(mw.active == Tri::No && mf.active == Tri::Yes && moff.active == Tri::No && mpro.active == Tri::Unknown,
+                  L"VRR-R1 macOS: variable mode + windowed -> no; full screen -> yes; mode off -> no; ProMotion windowed -> unknown",
+                  std::format(L"win {} fs {} off {} promotion {}", tn(mw.active), tn(mf.active), tn(moff.active), tn(mpro.active)));
+            // 4 DRM: only the player's CRTC counts
+            const std::vector<DrmCrtc> two = { { 41, true, 1 }, { 42, true, 0 } }, one = { { 41, true, 1 }, { 42, false, 0 } };
+            const VrrView dOther = DecideDrm(two, 42), dOwn = DecideDrm(two, 41), dUnk = DecideDrm(two, 0), dOne = DecideDrm(one, 0);
+            bool anyOn = false; for (const auto& c : two) anyOn |= c.active && c.vrrEnabled == 1;   // sensitivity: the old any-CRTC rule says yes
+            check(dOther.active == Tri::No && dOwn.active == Tri::Yes && dUnk.active == Tri::Unknown && dOne.active == Tri::Yes && anyOn,
+                  L"VRR-R1 DRM: other CRTC's VRR not counted; own on -> yes; 2 active + player unknown -> unknown; 1 active -> yes",
+                  std::format(L"other {} own {} unknown {} single {}; any-CRTC rule {}", tn(dOther.active), tn(dOwn.active), tn(dUnk.active), tn(dOne.active), anyOn));
+            // 5 NVIDIA's predefined profile: our two values only, one plan + record per profile, exact restore
+            const Player* hc = FindById(L"mpc-hc"); const Player* vlcP = FindById(L"vlc"); const Player* be = FindById(L"mpc-be");
+            NvProfileFacts mpcProf; mpcProf.found = true; mpcProf.predefined = true; mpcProf.profileName = L"Media Player Classic";
+            mpcProf.apps = { L"mpc-hc64.exe", L"mplayerc.exe", L"mpc-be.exe", L"mpc-hc.exe" };
+            const NvPlan pHc = PlanNv(*hc, mpcProf, L""), pAgain = PlanNv(*hc, mpcProf, L"", { L"media player classic" });
+            NvProfileFacts noPre = mpcProf; noPre.predefined = false;
+            const NvPlan pShared = PlanNv(*hc, noPre, L"");   // sensitivity: the predefined flag alone flips write-into-NVIDIA to refuse
+            NvProfileFacts none; const NvPlan pBe = PlanNv(*be, none, L"");
+            check(pHc.kind == NvPlanKind::WriteIntoNvidia && pHc.key == L"Media Player Classic" && pAgain.kind == NvPlanKind::Skip && pShared.kind == NvPlanKind::Refuse && pBe.kind == NvPlanKind::CreateOwn,
+                  L"VRR-R1 NVIDIA plan: in NVIDIA's profile -> write into it, once per profile; unflagged -> refuse; none -> own",
+                  std::format(L"hc {} again {} unflagged {} be {}", int(pHc.kind), int(pAgain.kind), int(pShared.kind), int(pBe.kind)));
+            const OldValue absent{}, user1{ OldOrigin::UserSet, 1 }, nvDef{ OldOrigin::NvidiaDefault, 1 };
+            const NvRestoreRecord rec{ L"Media Player Classic", L"mpc-hc64.exe", false, absent, absent };
+            const NvRestoreStep s0 = RestoreStep(rec.mode, 2, 2), s1 = RestoreStep(user1, 2, 2), s2 = RestoreStep(nvDef, 2, 2), s3 = RestoreStep(user1, 1, 2), s4 = RestoreStep(absent, -1, 2);
+            check(!rec.created && s0 == NvRestoreStep::Delete && s1 == NvRestoreStep::SetOld && s2 == NvRestoreStep::RestoreNvidiaDefault && s3 == NvRestoreStep::KeepUsersChange && s4 == NvRestoreStep::KeepUsersChange,
+                  L"VRR-R1 NVIDIA restore: absent -> delete; user value -> set; NVIDIA default -> its default; changed since -> kept",
+                  std::format(L"{} {} {} {} {}", int(s0), int(s1), int(s2), int(s3), int(s4)));
+            // 6 mpv: never by bare name (SVP's mpv shares it)
+            const Player* mpvP = FindById(L"mpv"); const Player* own = FindById(L"mpv-native");
+            NvProfileFacts mpvPre; mpvPre.found = true; mpvPre.predefined = true; mpvPre.profileName = L"mpv"; mpvPre.apps = { L"mpv.exe" };
+            NvProfileFacts mpvOwn = mpvPre; mpvOwn.predefined = false;
+            const NvPlan m0 = PlanNv(*mpvP, none, L""), m1 = PlanNv(*mpvP, mpvPre, L""), m2 = PlanNv(*mpvP, mpvOwn, L""), m3 = PlanNv(*own, none, L"C:\\PushMPC\\mpv-native\\mpv.exe"), m4 = PlanNv(*own, none, L"");
+            auto bare = [](const NvPlan& x) { return x.kind == NvPlanKind::CreateOwn || x.kind == NvPlanKind::UseOwn || x.kind == NvPlanKind::WriteIntoNvidia; };
+            check(!bare(m0) && !bare(m1) && !bare(m2) && !bare(m4) && m0.kind == NvPlanKind::Skip && m3.kind == NvPlanKind::CreateByPath && m3.untested && m3.key.find(L"mpv-native") != std::wstring::npos,
+                  L"VRR-R1 NVIDIA plan: mpv.exe never by bare name; PushMPC's own mpv only by full path (untested)",
+                  std::format(L"none {} nv {} own {} path {} nopath {}", int(m0.kind), int(m1.kind), int(m2.kind), int(m3.kind), int(m4.kind)));
+            // 7 the table
+            bool idsUnique = true, nvIn = true;
+            for (size_t i = 0; i < std::size(kPlayers); ++i) for (size_t j = i + 1; j < std::size(kPlayers); ++j) idsUnique &= !IEq(kPlayers[i].id, kPlayers[j].id);
+            for (const wchar_t* e : kNvPlayers) nvIn &= FindByExe(e) != nullptr;
+            check(idsUnique && nvIn && hc->nv == NvKind::NvidiaPredefined && hc->blt && FindByExe(L"MPV.EXE") == mpvP && mpvP->nv == NvKind::SharedName && own->nv == NvKind::SharedName && vlcP && !FindByExe(L"svp.exe"),
+                  L"VRR-R1 players: one table, unique ids, every G-SYNC writer exe in it; MPC-HC NVIDIA-profiled + blt; mpv shared",
+                  std::format(L"{} rows", std::size(kPlayers)));
+            // 8 AMD
+            const VrrView aOn = DecideAmd(true, true, true, true, Tri::Unknown), aWin = DecideAmd(true, true, true, false, Tri::Unknown), aGame = DecideAmd(true, true, true, true, Tri::No);
+            check(aOn.active == Tri::Yes && aWin.active == Tri::No && aGame.active == Tri::No && aGame.fixes.size() == 1 && aGame.fixes[0].action == FixAction::WriteAuto && aGame.fixes[0].untestedOnHardware,
+                  L"VRR-R1 AMD: on + covers -> yes; windowed -> no; game profile off -> no + automatic per-app fix (untested HW)",
+                  std::format(L"on {} win {} game-off {}", tn(aOn.active), tn(aWin.active), tn(aGame.active)));
+            // 9 OS fixes: Windows per-program only once proven (full path), else a pointer to the global switch; KDE rule asked once
+            const auto wYes = OsFixes(*hc, kWin, Tri::Yes, L"C:\\Program Files\\MPC-HC\\mpc-hc64.exe", false), wUnk = OsFixes(*hc, kWin, Tri::Unknown, L"C:\\x\\mpc-hc64.exe", false);
+            const auto kde = OsFixes(*mpvP, kLinux, Tri::Unknown, L"", true), wMpv = OsFixes(*mpvP, kWin, Tri::Yes, L"C:\\x\\mpv.exe", false);
+            check(wYes.size() == 1 && wYes[0].perApp && wYes[0].action == FixAction::WriteAuto && wYes[0].key.find(L"\\MPC-HC\\") != std::wstring::npos
+                  && wUnk.size() == 1 && !wUnk[0].perApp && wUnk[0].action == FixAction::PointOnly && kde.size() == 1 && kde[0].action == FixAction::AskOnce && kde[0].key == L"mpv" && wMpv.empty(),
+                  L"VRR-R1 OS fixes: Windows per-program by full path only once proven, else point to global; KDE rule asked once; flip players none",
+                  std::format(L"win yes {} unknown {} kde {} mpv-win {}", wYes.size(), wUnk.size(), kde.size(), wMpv.size()));
+        }
         wprintf(L"  VRR2: %d failed\n", vrrFails);
         // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
         wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)");
