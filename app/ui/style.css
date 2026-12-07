@@ -29,7 +29,7 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 
 /* ONE drop-down, drawn as a field: value left, fixed width, 14 px chevron in its own 28 px zone (divider); up while open */
 .dd{position:relative;display:inline-flex;align-items:center;width:200px;height:var(--h);
-  padding:0 calc(var(--chev-zone) + 8px) 0 var(--pad-sm);font-size:var(--fs);text-align:left;white-space:nowrap}
+  padding:0 calc(var(--chev-zone) + 8px) 0 var(--pad-sm);font-size:var(--fs);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dd::after{content:"";position:absolute;top:0;right:0;bottom:0;width:var(--chev-zone);border-left:1px solid var(--zone)}
 .dd::before{content:"";position:absolute;right:calc(var(--chev-zone)/2 - var(--chev)/2);top:50%;width:var(--chev);height:var(--chev);
   border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-75%) rotate(45deg)}
@@ -56,16 +56,20 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .cb>input:checked::after{content:"";width:7px;height:4px;border:2px solid var(--tx);border-top:0;border-right:0;
   transform:rotate(-45deg) translate(1px,-1px)}
 
-/* states: one rule each, shared by every control */
-.dd:is(:hover,.is-hover),.btn:is(:hover,.is-hover),.seg>button:is(:hover,.is-hover),.cb:is(:hover,.is-hover)>input{background:var(--ctlh)}
-.dd:is(:active,.is-press),.btn:is(:active,.is-press),.seg>button:is(:active,.is-press),.cb>input:is(:active,.is-press){background:var(--ctlp)}
-.btn.p:is(:hover,.is-hover){background:var(--prih)}.btn.p:is(:active,.is-press){background:var(--prip)}
-.btn.q:is(:hover,.is-hover){background:var(--ctlh);color:var(--tx)}
+/* states: one rule each, shared by every control; hover and pressed never apply to a disabled control */
+.dd:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]),.btn:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]),
+.seg>button:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]),.cb:is(:hover,.is-hover)>input:not(:disabled){background:var(--ctlh)}
+.dd:is(:active,.is-press):not(:disabled,[aria-disabled="true"]),.btn:is(:active,.is-press):not(:disabled,[aria-disabled="true"]),
+.seg>button:is(:active,.is-press):not(:disabled,[aria-disabled="true"]),.cb>input:is(:active,.is-press):not(:disabled){background:var(--ctlp)}
+.btn.p:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]){background:var(--prih)}
+.btn.p:is(:active,.is-press):not(:disabled,[aria-disabled="true"]){background:var(--prip)}
+.btn.q:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]){color:var(--tx)}
 .seg>button:is([aria-pressed="true"],[aria-checked="true"]):is(:hover,.is-hover,:active,.is-press){background:var(--seg-on)}
 .dd:is(:focus-visible,.is-focus),.btn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
   box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--blue);z-index:1}
-:is(.dd,.btn,.seg>button,.cb>input):is(:disabled,[aria-disabled="true"]),.cb:has(>input:disabled){opacity:var(--dis);cursor:default}
-:is(.dd,.btn,.seg>button,.cb>input):is(:disabled,[aria-disabled="true"]):is(:hover,:active){background:var(--ctl)}
+/* disabled: one dim per control (the tick box dims through its label only); aria-disabled keeps focus, so its tooltip can say why */
+:is(.dd,.btn,.seg>button):is(:disabled,[aria-disabled="true"]),.cb:has(>input:disabled){opacity:var(--dis);cursor:default}
+.cb>input:disabled{cursor:default}
 .btn.p:is(:disabled,[aria-disabled="true"]){background:var(--ctl);border-color:var(--bd);color:var(--tx)}
 .grab{cursor:grab}.grab:active{cursor:grabbing}
 

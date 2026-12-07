@@ -7,7 +7,12 @@
 <link rel="stylesheet" href="../style.css"><link rel="stylesheet" href="gallery.css">
 <script src="../tip.js"></script></head>
 <body><main>
-<h1>Style gallery</h1><p class="t2">Every shared control in every state.</p>
+<h1>Style gallery</h1><p class="t2">Every shared control in every state. Disabled cells also carry the forced hover (must look like plain disabled).</p>
+<div class="rows">
+  <div class="rowbox"><span class="t2">On a row</span><button class="dd sm" aria-expanded="false">Auto (measured)</button><button class="dd" aria-expanded="false">Let Auto decide everything</button><button class="btn sm">Add...</button>
+    <span class="seg sm"><button aria-pressed="true">Auto picks</button><button aria-pressed="false">In one go</button><button aria-pressed="false">One level at a time</button></span>
+    <label class="cb"><input type="checkbox"> Show hidden</label><span class="grab t2">Drag handle (grab cursor)</span></div>
+</div>
 <div class="g">
   <span></span><span class="t2">Normal</span><span class="t2">Hover</span><span class="t2">Focus</span><span class="t2">Pressed</span><span class="t2">Disabled</span><span class="t2">Open</span>
 
@@ -16,38 +21,33 @@
   <button class="dd is-hover" aria-haspopup="listbox" aria-expanded="false">Prefer visuals</button>
   <button class="dd is-focus" aria-haspopup="listbox" aria-expanded="false">Prefer visuals</button>
   <button class="dd is-press" aria-haspopup="listbox" aria-expanded="false">Prefer visuals</button>
-  <button class="dd" aria-haspopup="listbox" aria-expanded="false" disabled>Prefer visuals</button>
+  <button class="dd is-hover" aria-haspopup="listbox" aria-expanded="false" disabled>Prefer visuals</button>
   <button class="dd" aria-haspopup="listbox" aria-expanded="true">Prefer visuals</button>
 
   <span class="t2">Button</span>
   <button class="btn">Reset...</button><button class="btn is-hover">Reset...</button><button class="btn is-focus">Reset...</button>
-  <button class="btn is-press">Reset...</button><button class="btn" disabled>Reset...</button><span></span>
+  <button class="btn is-press">Reset...</button><button class="btn is-hover" disabled>Reset...</button><span></span>
 
   <span class="t2">Primary</span>
   <button class="btn p">Reset</button><button class="btn p is-hover">Reset</button><button class="btn p is-focus">Reset</button>
-  <button class="btn p is-press">Reset</button><button class="btn p" disabled>Reset</button><span></span>
+  <button class="btn p is-press">Reset</button><button class="btn p is-hover" disabled>Reset</button><span></span>
 
   <span class="t2">Quiet</span>
   <button class="btn q">Forget...</button><button class="btn q is-hover">Forget...</button><button class="btn q is-focus">Forget...</button>
-  <button class="btn q is-press">Forget...</button><button class="btn q" disabled>Forget...</button><span></span>
+  <button class="btn q is-press">Forget...</button><button class="btn q is-hover" disabled>Forget...</button><span></span>
 
   <span class="t2">Segmented</span>
   <span class="seg"><button aria-pressed="true">Settings</button><button aria-pressed="false">Every step</button></span>
   <span class="seg"><button aria-pressed="true">Settings</button><button class="is-hover" aria-pressed="false">Every step</button></span>
   <span class="seg"><button aria-pressed="true">Settings</button><button class="is-focus" aria-pressed="false">Every step</button></span>
   <span class="seg"><button aria-pressed="true">Settings</button><button class="is-press" aria-pressed="false">Every step</button></span>
-  <span class="seg"><button aria-pressed="true" disabled>Settings</button><button aria-pressed="false" disabled>Every step</button></span><span></span>
+  <span class="seg"><button class="is-hover" aria-pressed="true" disabled>Settings</button><button class="is-hover" aria-pressed="false" disabled>Every step</button></span><span></span>
 
   <span class="t2">Tick box</span>
   <label class="cb"><input type="checkbox" checked> Keep steady</label>
   <label class="cb is-hover"><input type="checkbox" checked> Keep steady</label>
   <label class="cb" data-tip="Tooltip on keyboard focus: the tick box's label carries data-tip"><input type="checkbox" checked autofocus> Keep steady</label>
   <label class="cb"><input class="is-press" type="checkbox"> Keep steady</label>
-  <label class="cb"><input type="checkbox" disabled> Keep steady</label><span></span>
-</div>
-<div class="rows">
-  <div class="rowbox"><span class="t2">On a row</span><button class="dd sm" aria-expanded="false">Auto (measured)</button><button class="btn sm">Add...</button>
-    <span class="seg sm"><button aria-pressed="true">Auto picks</button><button aria-pressed="false">In one go</button><button aria-pressed="false">One level at a time</button></span>
-    <label class="cb"><input type="checkbox"> Show hidden</label><span class="grab t2">Drag handle (grab cursor)</span></div>
+  <label class="cb is-hover"><input type="checkbox" disabled> Keep steady</label><span></span>
 </div>
 </main></body></html>
