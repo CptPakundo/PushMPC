@@ -18,6 +18,10 @@ for (const s of ['ctl', 'ctlh', 'ctlp']) pairs.push(['control text', 'tx', s, 4.
 pairs.push(['selected segment text', 'white', 'seg-on', 4.5], ['primary label', 'white', 'pri', 4.5],
   ['primary label hover', 'white', 'prih', 4.5], ['primary label pressed', 'white', 'prip', 4.5],
   ['tooltip text', 'tx', 'menu', 4.5], ['tooltip border', 'tipbd', 'menu', 3]);
+// row component (rows.js): handle, markers, saving bar, locked name, limits span, the frame-rate line
+for (const s of ['row', 'rowh', 'grp']) pairs.push(['drag handle', 'hnd', s, 3], ['marker', 'tx', s, 3],
+  ['saving bar', 'nb', s, 3], ['locked name', 'dim', s, 4.5], ['limits span', 'blue', s, 3]);
+pairs.push(['saving bar on its track', 'nb', 'nb-trk', 3], ['frame-rate line text', 'amber', 'page', 4.5]);
 let fail = 0;
 for (const [what, f, b, floor] of pairs) {
   if (!tok[f] || !tok[b]) { console.log(`FAIL missing token --${tok[f] ? b : f}`); fail++; continue; }

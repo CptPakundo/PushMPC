@@ -5,7 +5,6 @@
 .gitattributes
 LICENSE
 filter/CMakeLists.txt
-filter/build.cmd
 filter/src/**
 logic/**
 platform/**

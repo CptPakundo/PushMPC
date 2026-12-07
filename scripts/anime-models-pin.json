@@ -1139,5 +1139,11 @@
     ]
    ]
   }
+ ],
+ "upstream": [
+  {"name": "ArtCNN", "pinned": "/files/0/url", "pinnedPattern": "/download/(?P<v>v[\\d.]+)/", "git": "https://github.com/Artoriuz/ArtCNN", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)"},
+  {"name": "CuNNy", "pinned": "/files/8/url", "pinnedPattern": "CuNNy/(?P<v>[0-9a-f]{40})/", "git": "https://github.com/funnyplanter/CuNNy", "ref": "HEAD"},
+  {"name": "AnimeSR (graph code)", "pinned": "/files/13/url", "pinnedPattern": "AnimeSR/(?P<v>[0-9a-f]{40})/", "git": "https://github.com/TencentARC/AnimeSR", "ref": "HEAD"},
+  {"name": "AnimeSR weights", "none": "only on the authors' Google Drive, pinned by hash"}
  ]
 }

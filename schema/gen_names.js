@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Generates the names table outputs from schema/names.json (design v4 s2.8): a C++ header, a C header (macros, for C
 // sources and code that must not need the C++ library), a PowerShell include, a POSIX sh include and a CMake include
-// (configure_file templates: .rc.in, addon.xml.in); and the players table outputs from schema/players.json (pm_players.h,
-// .ps1, .sh). `node schema/gen_names.js` writes them; `--check` only compares (exit 1 when any output is stale or a
-// table breaks its contract: load() / loadPlayers()).
+// (configure_file templates: .rc.in, addon.xml.in); the players table from schema/players.json (pm_players.h, .ps1,
+// .sh; contract: loadPlayers()); and the component list from schema/components.json (pm_components.h; contract:
+// loadComponents(), a release.json against it: checkRelease()). `node schema/gen_names.js` writes them; `--check` only
+// compares (exit 1 when any output is stale or a table breaks its contract).
 // Outputs are LF, byte-exact, so the check is the same on every OS.
 'use strict';
 const fs = require('fs');
@@ -19,6 +20,7 @@ const OUT = {
     ph: 'pushmpc/include/pushmpc/pm_players.h',   // players table (schema/players.json)
     pps1: 'scripts/pm_players.ps1',
     psh: 'scripts/pm_players.sh',
+    comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
 };
 
 function load(file) {
@@ -263,12 +265,84 @@ function genPlayersSh(p) {
         `PM_PLAYERS=${shEsc(rec.join('\n'))}`, ''].join('\n');
 }
 
-function generate(j, p = loadPlayers()) {
-    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
-        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p) };
+// ---- component list (schema/components.json, round UPD-2): the contract lives here, as names' does in load()
+function loadComponents(file) {
+    const c = JSON.parse(fs.readFileSync(file || path.join(root, 'schema/components.json'), 'utf8')), E = c.enums;
+    const fail = (r, what) => { throw new Error(`components.json ${(r && r.id) || '?'}: ${what}`); };
+    if (!Number.isInteger(c.feedSchema) || c.feedSchema < 2) fail(null, 'feedSchema must be an integer >= 2');
+    const seen = new Set(), slots = new Set();
+    for (const r of c.components) {
+        for (const f of ['id', 'folder', 'rollback']) if (typeof r[f] !== 'string' || !r[f]) fail(r, `${f} missing`);
+        if (!/^[a-z0-9-]+$/.test(r.id)) fail(r, 'id must be a-z 0-9 -');
+        if (seen.has(r.id)) fail(r, 'duplicate id');
+        for (const f of Object.keys(E)) if (!E[f].includes(r[f])) fail(r, `${f} '${r[f]}' not in enums.${f}`);
+        if (typeof r.experimental !== 'boolean') fail(r, 'experimental must be true or false');
+        if (!Array.isArray(r.requires)) fail(r, 'requires must be a list');
+        // row order = apply order: what a row requires is listed (and so applied) before it; this also rules out cycles
+        for (const q of r.requires) if (!seen.has(q)) fail(r, `requires '${q}' is not an earlier row`);
+        if (slots.has(r.rollback) || r.rollback === r.folder) fail(r, `rollback slot '${r.rollback}' is not its own`);
+        seen.add(r.id); slots.add(r.rollback);
+    }
+    for (const r of c.components) if (slots.has(r.folder)) fail(r, `folder '${r.folder}' is a rollback slot`);
+    return c;
 }
 
-module.exports = { load, loadPlayers, generate, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
+// A release.json (parsed) against the entry contract: "" = valid, else the first problem. Every entry names a listed
+// component; a vendor-variant unit has one entry per vendor; hashes are 64 hex; files = [{path, sha256, size}].
+function checkRelease(rel, c = loadComponents()) {
+    const ids = new Map(c.components.map((r) => [r.id, r])), E = c.entry, hex = /^[0-9A-Fa-f]{64}$/, keys = new Set();
+    if (!Number.isInteger(rel.schema) || rel.schema < 2 || rel.schema > c.feedSchema) return `schema ${rel.schema} not in 2..${c.feedSchema}`;
+    if (!Array.isArray(rel.components)) return 'no components';
+    for (const e of rel.components) {
+        const r = ids.get(e.name);
+        if (!r) return `entry '${e.name}' is not a listed component`;
+        for (const f of E.required) if (typeof e[f] !== 'string' || !e[f]) return `${e.name}: ${f} missing`;
+        for (const f of Object.keys(e)) if (!E.required.includes(f) && !E.optional.includes(f)) return `${e.name}: unknown field ${f}`;
+        for (const f of E.hash) if (f in e && !hex.test(e[f])) return `${e.name}: ${f} is not 64 hex`;
+        if ((r.variant === 'vendor') !== (typeof e.vendor === 'string' && e.vendor !== '')) return `${e.name}: vendor ${r.variant === 'vendor' ? 'missing' : 'not allowed'}`;
+        if ('experimental' in e && typeof e.experimental !== 'boolean') return `${e.name}: experimental must be true or false`;
+        if ('files' in e) {
+            if (!Array.isArray(e.files)) return `${e.name}: files must be a list`;
+            for (const f of e.files) {
+                if (Object.keys(f).sort().join() !== [...E.fileKeys].sort().join()) return `${e.name}: a file needs exactly ${E.fileKeys.join(', ')}`;
+                if (typeof f.path !== 'string' || !f.path || /(^|[\\/])\.\.([\\/]|$)/.test(f.path) || /^([A-Za-z]:|[\\/])/.test(f.path)) return `${e.name}: bad file path ${f.path}`;
+                if (!hex.test(f.sha256) || !Number.isInteger(f.size) || f.size < 0) return `${e.name}: bad hash or size of ${f.path}`;
+            }
+        }
+        const k = `${e.name}/${e.vendor || ''}`;
+        if (keys.has(k)) return `${e.name}: duplicate entry`;
+        keys.add(k);
+    }
+    return '';
+}
+
+const CHEAD = HEAD.replace(/names\.json/g, 'components.json');
+function genComponentsH(c) {
+    const q = (s) => `"${cEsc(s)}"`, en = (f, v) => `${f[0].toUpperCase()}${f.slice(1)}::${v.replace(/-(.)/g, (m, x) => x.toUpperCase()).replace(/^./, (x) => x.toUpperCase())}`;
+    const L = [`// ${CHEAD}`, '// The component list (round UPD-2): one row per updatable unit, in apply order (a row\'s requires come earlier).',
+        '// Per-release values (version, url, hashes, files) come from the signed release.json; this table holds the static facts.',
+        '#pragma once', '', 'namespace pm { namespace components {', ''];
+    for (const f of Object.keys(c.enums)) {
+        const vals = c.enums[f].map((v) => en(f, v).split('::')[1]);
+        L.push(`enum class ${en(f, 'x').split('::')[0]} { ${vals.join(', ')} };`);
+    }
+    L.push('', 'struct Row { const char* id; Kind kind; const char* folder; const char* rollback; const char* needs;   // needs = "requires" in components.json, "|"-separated (requires is a C++20 keyword)',
+        '             Variant variant; Install install; Check check; Signature signature; bool experimental; };', '',
+        `inline constexpr int kFeedSchema = ${c.feedSchema};`, 'inline constexpr Row kRows[] = {');
+    for (const r of c.components) {
+        L.push(`    { ${q(r.id)}, ${en('kind', r.kind)}, ${q(r.folder)}, ${q(r.rollback)}, ${q(r.requires.join('|'))}, ${en('variant', r.variant)}, `
+            + `${en('install', r.install)}, ${en('check', r.check)}, ${en('signature', r.signature)}, ${r.experimental} },`);
+    }
+    L.push('};', `inline constexpr int kRowCount = ${c.components.length};`, '', '} }  // namespace pm::components', '');
+    return L.join('\n');
+}
+
+function generate(j, p = loadPlayers(), c = loadComponents()) {
+    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
+        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c) };
+}
+
+module.exports = { load, loadPlayers, loadComponents, checkRelease, generate, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
 
 if (require.main === module) {
     const check = process.argv.includes('--check');

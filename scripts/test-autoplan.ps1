@@ -99,6 +99,38 @@ Set-Content (Join-Path $rt 'pmml-autobench.json') $cache
 $p = Get-Plan '1002:744C:AMD Radeon RX 7900 XTX' $id @('-PmmlRuntime', $rt, '-Apply')
 Test-That ($p['pmmlBackend'] -eq 'ort:core:amdgpu:0' -and (Get-Content $txt -Raw) -match '(?m)^backend=ort:core:amdgpu:0') "measured: $($p['pmmlWhy'])"
 
+# 2b. the pmml folder has several owners: pmml-fetch.ps1 swaps in only its own items (offline: a pinned stand-in package
+#     already in the cache), so the content model and the anime upscalers fetched before it stay; an old runtime's items
+#     and its measurement go
+$po = Join-Path $Scratch 'pmmlown'; $pc = Join-Path $Scratch 'pmmlown-cache'
+New-Item -ItemType Directory -Force (Join-Path $po 'content-model'), (Join-Path $po 'graphs\anime-sr'), (Join-Path $po 'ort\old'), $pc | Out-Null
+foreach ($f in 'content-model\vision_model_fp16.onnx', 'graphs\anime-sr\ArtCNN_C4F16.onnx', 'graphs\sr_in.onnx', 'ort\old\onnxruntime.dll', 'pmml-autobench.json') { Set-Content (Join-Path $po $f) 'stub' }
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$zp = Join-Path $pc 'stand-in.ort.1.0.0.nupkg'
+$z = [IO.Compression.ZipFile]::Open($zp, 'Create')
+try { $w = New-Object IO.StreamWriter(($z.CreateEntry('runtimes/win-x64/native/onnxruntime.dll')).Open()); $w.Write('stub'); $w.Dispose() } finally { $z.Dispose() }
+$pinFile = Join-Path $Scratch 'pmmlown-pin.json'
+@{ onnxruntime = @{ core = @{ version = '1.0.0'; platforms = @{ 'win-x64' = @{ url = 'https://example.invalid/stand-in.ort.1.0.0.nupkg'; sha256 = (Get-FileHash $zp -Algorithm SHA256).Hash; extract = @('runtimes/win-x64/native/*.dll') } } } }; eps = @{} } | ConvertTo-Json -Depth 6 | Set-Content $pinFile
+$o = @(& $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'pmml-fetch.ps1') -Pin $pinFile -Out $po -Flavors core -Cache $pc 2>&1)
+$rc = $LASTEXITCODE
+$kept = @('content-model\vision_model_fp16.onnx', 'graphs\anime-sr\ArtCNN_C4F16.onnx', 'graphs\sr_in.onnx' | Where-Object { Test-Path (Join-Path $po $_) })
+Test-That ($rc -eq 0 -and (Test-Path (Join-Path $po 'ort\core\onnxruntime.dll')) -and (Test-Path (Join-Path $po 'fetched.json'))) "pmml-fetch (cached stand-in): exit $rc, ort\core + fetched.json in place ($($o -join ' | '))"
+Test-That ($kept.Count -eq 3) "pmml-fetch keeps the folder's other owners: $($kept.Count)/3 ($($kept -join ', '))"
+Test-That (-not (Test-Path (Join-Path $po 'ort\old')) -and -not (Test-Path (Join-Path $po 'pmml-autobench.json')) -and -not (Test-Path "$po.part")) 'pmml-fetch drops the old runtime''s items and its measurement'
+
+# 2c. status -Verify checks every folder state.json says a fetch step filled (its manifest.txt), like the components
+$vi = Join-Path $Scratch 'verify'; $cm = Join-Path $vi 'pmml\content-model'
+New-Item -ItemType Directory -Force $cm | Out-Null
+Set-Content (Join-Path $cm 'vision_model_fp16.onnx') 'stub'
+$fi = Get-Item (Join-Path $cm 'vision_model_fp16.onnx')
+[IO.File]::WriteAllLines((Join-Path $cm 'manifest.txt'), [string[]]@('component=pmml\content-model', "file $((Get-FileHash $fi.FullName -Algorithm SHA256).Hash) $($fi.Length) vision_model_fp16.onnx"))
+'{ "fetched": [ "pmml\\content-model" ] }' | Set-Content (Join-Path $vi 'state.json')
+$good = (@(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst status -Verify -NoRegister -InstallDir $vi 2>&1) -join ' | ')
+Remove-Item $fi.FullName
+$bad = (@(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst status -Verify -NoRegister -InstallDir $vi 2>&1) -join ' | ')
+$line = { param($t) ($t -split ' \| ' | Where-Object { $_ -match 'content-model' }) -join '' }
+Test-That ($good -match 'pmml\\content-model.*all hashes match' -and $bad -match 'pmml\\content-model.*PROBLEM: vision_model_fp16\.onnx missing') "status -Verify over state.json's fetched folders: intact '$(& $line $good)', file gone '$(& $line $bad)'"
+
 # 3. capture mode: the Start menu entry made and removed (scratch Start menu, no PushFPS download)
 $sm = Join-Path $Scratch 'startmenu'
 $ci = Join-Path $Scratch 'capinstall'

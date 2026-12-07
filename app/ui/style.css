@@ -11,7 +11,9 @@
   /* lines and text */
   --bd:#85878d;--tx:#e4e5e7;--t2:#b4b6ba;--white:#ffffff;
   /* meanings */
-  --blue:#4c8dff;--pri:#2b5bb8;--prih:#3569cc;--prip:#244e9e;--pribd:#5f95f5;--amber:#e0a030;
+  --blue:#4c8dff;--pri:#2b5bb8;--prih:#3569cc;--prip:#244e9e;--pribd:#5f95f5;--amber:#e0a030;--amber-rule:#8a6a2a;
+  /* row parts (neutral grey; floors in tests/ui_contrast_test.js) */
+  --hnd:#8e9095;--dim:#9a9ca0;--nb:#a3a5aa;--nb-trk:#3f4146;--trk:#4a4c52;--grpbd:#3e4046;
   /* type (>= 12 px) and spacing */
   --fs-s:12px;--fs-m:12.5px;--fs:13px;--fs-h2:13px;--fs-h1:18px;
   --h:30px;--h-sm:26px;--r:5px;--pad:14px;--pad-sm:10px;--gap:10px;--chev-zone:28px;--chev:10px; /* 10 px square turned 45 deg = 14 px chevron */
@@ -65,7 +67,7 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .btn.p:is(:active,.is-press):not(:disabled,[aria-disabled="true"]){background:var(--prip)}
 .btn.q:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]){color:var(--tx)}
 .seg>button:is([aria-pressed="true"],[aria-checked="true"]):is(:hover,.is-hover,:active,.is-press){background:var(--seg-on)}
-.dd:is(:focus-visible,.is-focus),.btn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
+.dd:is(:focus-visible,.is-focus),.btn:is(:focus-visible,.is-focus),.row>.rh:is(:focus-visible,.is-focus),.rng>.kn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
   box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--blue);z-index:1}
 /* disabled: one dim per control (the tick box dims through its label only); aria-disabled keeps focus, so its tooltip can say why */
 :is(.dd,.btn,.seg>button):is(:disabled,[aria-disabled="true"]),.cb:has(>input:disabled){opacity:var(--dis);cursor:default}
@@ -77,3 +79,63 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 #tip{position:fixed;z-index:100;max-width:300px;background:var(--menu);border:1px solid var(--tipbd);border-radius:6px;
   padding:9px 11px;font:var(--fs-m)/1.5 "Segoe UI",system-ui,sans-serif;color:var(--tx);pointer-events:none}
 #tip[hidden]{display:none}
+
+/* ONE list header: same columns as the row (chevron, handle, number, name, how far, saves) */
+.hdr,.row>.rh{display:grid;grid-template-columns:18px 14px 50px 1fr 150px 64px;align-items:center;gap:0 var(--gap)}
+.hdr{color:var(--t2);font-size:var(--fs-s);padding:0 12px 6px}.hdr>.r,.rh>.r{text-align:right}
+
+/* ONE row (rows.js): folded = one line; open = same row, taller (aria-expanded on its head). Whole head clickable. */
+.row{background:var(--row);border-radius:6px;margin-bottom:4px}
+.row.grp{background:var(--grp);box-shadow:inset 0 0 0 1px var(--grpbd)}
+.row:not(.lock):is(:hover,.is-hover){background:var(--rowh)}
+.row[aria-current="true"]{box-shadow:0 0 0 2px var(--blue)}
+.row>.rh{height:36px;padding:0 12px;border-radius:6px;cursor:pointer;outline:none}
+.rh>.cv{width:7px;height:7px;margin-left:4px;border:solid var(--t2);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.rh[aria-expanded="true"]>.cv{transform:rotate(45deg)}
+.rh>.h{width:8px;height:12px;background:radial-gradient(circle,var(--hnd) 1.2px,transparent 1.6px) 0 0/4px 4px}
+.rh>.n{color:var(--t2);font-size:var(--fs-s);display:flex;align-items:center;gap:5px}
+.rh>.nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rh>.nm>svg{margin-left:6px;color:var(--t2)}
+.rh>.hf{color:var(--t2);font-size:var(--fs-m)}
+.row.lock>.rh{cursor:default}.row.lock>.rh>.nm{color:var(--dim)}
+.row svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px}
+.row>.det{display:none;grid-template-columns:110px 1fr;gap:10px 14px;align-items:center;padding:2px 12px 12px 64px;
+  font-size:var(--fs-m);color:var(--t2);cursor:default}
+.rh[aria-expanded="true"]+.det{display:grid}
+.det .stp{display:grid;grid-template-columns:50px 1fr auto;gap:2px var(--gap);color:var(--tx)}.det .stp>.f{color:var(--t2)}
+
+/* ONE marker (number column; neutral; words in its tooltip): just changed = dot, next = ring */
+.mk{width:8px;height:8px;border-radius:50%;display:inline-block}.mk.jc{background:var(--tx)}.mk.nx{border:1.5px solid var(--tx)}
+
+/* ONE saving bar: neutral grey, never blue */
+.nb{height:5px;background:var(--nb-trk);border-radius:3px;position:relative;overflow:hidden}
+.nb>i{position:absolute;left:0;top:0;bottom:0;background:var(--nb);border-radius:3px}
+
+/* ONE limits range: two knobs (role=slider, arrow keys), blue span, small mark = level running now */
+.rng{position:relative;height:38px;width:360px}
+.rng>.trk{position:absolute;left:0;right:0;top:8px;height:4px;background:var(--trk);border-radius:2px}
+.rng>.on{position:absolute;top:8px;height:4px;background:var(--blue);border-radius:2px}
+.rng>.kn{position:absolute;top:2px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:var(--tx);border:2px solid var(--blue);cursor:pointer;outline:none}
+.rng>.now{position:absolute;top:-6px;margin-left:-5px;border:5px solid transparent;border-top:7px solid var(--tx)}
+.rng>.lv{position:absolute;top:22px;font-size:var(--fs-s);color:var(--t2);transform:translateX(-50%);white-space:nowrap}
+
+/* THE frame-rate line: the only amber on the page */
+.fr{display:flex;align-items:center;gap:var(--gap);color:var(--amber);font-size:var(--fs-m);margin:10px 0}
+.fr::before,.fr::after{content:"";flex:1;height:1px;background:var(--amber-rule)}
+
+/* ONE fold (Right now's Details, Advanced): <details class="fold"><summary data-tip>Label</summary>...</details>;
+   closed by default, chevron right while closed, down while open (same chevron as the row) */
+.fold{margin-top:14px;font-size:var(--fs-m)}
+.fold>summary{display:inline-flex;align-items:center;gap:8px;color:var(--t2);cursor:pointer;list-style:none;border-radius:var(--r);outline:none;padding:2px 4px 2px 2px}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::before{content:"";width:7px;height:7px;margin:0 3px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.fold[open]>summary::before{transform:rotate(45deg)}
+.fold>summary:is(:hover,.is-hover){color:var(--tx)}
+.fold>summary:is(:focus-visible,.is-focus){box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--blue)}
+.fold>dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:10px 0 0 18px}
+.fold>dl>dt{color:var(--t2)}.fold>dl>dd{margin:0}
+
+/* Right now: one sentence on Auto's last change (now.js) */
+.now-s{font-size:var(--fs);line-height:1.5;margin:0}
+
+/* Auto group members (rows.js): name + the same mode control as a row */
+.det .mem{display:grid;grid-template-columns:220px auto;justify-items:start;align-items:center;gap:var(--gap);color:var(--tx);margin-bottom:6px}
