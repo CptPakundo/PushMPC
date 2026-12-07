@@ -164,14 +164,16 @@ template <class S, class P> std::string ApplyHdrToneMap(const P& vr, const Ident
     vr->SetSettings(st.s);
     return "MPC Video Renderer HDR settings applied live (IVideoRenderer::SetSettings): local tone mapping Spline, " + std::to_string(nits) + " cd/m2";
 }
-// its HDR tone map as it runs (the stats overlay; proven tail layouts only): type << 16 | nits, 0 = off, pass-through or not read
+// its HDR tone map as it runs (the stats overlay; proven tail layouts only): type << 16 | dvOwn << 15 | nits, 0 = off, pass-through
+// or not read. dvOwn: iHdrDoviToneMappingType (same tail from 7650797 on: 6 = ST 2094-10, 0 = the HDR method) is not the HDR
+// method, so a Dolby Vision source with L1 metadata (not visible to PushMPC) takes ST 2094-10 (DX11VideoProcessor HdrLocalToneMappingType)
 template <class S, class P> int HdrToneMapNow(const P& vr, const Identity& id)
 {
     const Layout* l = LayoutOf(id);
     if (!vr || !l || !l->toneMap) return 0;
     Padded<S> st; vr->GetSettings(st.s);
     const int type = st.s.iHdrLocalToneMappingType, nits = st.s.iHdrDisplayMaxNits;
-    return st.s.bHdrLocalToneMapping && type > 0 && type < 256 && nits > 0 && nits <= 10000 ? type << 16 | nits : 0;
+    return st.s.bHdrLocalToneMapping && type > 0 && type < 256 && nits > 0 && nits <= 10000 ? type << 16 | (st.s.iHdrDoviToneMappingType != 0) << 15 | nits : 0;
 }
 
 }  // namespace pm::mpcvr

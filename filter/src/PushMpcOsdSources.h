@@ -17,8 +17,9 @@ struct OsdSources {
     // its brightness in nits (ItmDisplay: DXGI_OUTPUT_DESC1 of the output showing the player; 0 = not reported); peakSetting: the
     // user's Display peak setting replaces the reported peak (the value PushMPC and MPC-VR use)
     float peakNits = 0, fullFrameNits = 0, minNits = 0; bool peakSetting = false;
-    // MPC-VR's HDR tone map as it runs (IVideoRenderer::GetSettings, proven layouts only): its type number (PropPage's list) and nits; 0 = off / not read
-    int vrToneMapType = 0, vrToneMapNits = 0;
+    // MPC-VR's HDR tone map as it runs (IVideoRenderer::GetSettings, proven layouts only): its type number (PropPage's list) and nits; 0 = off / not read;
+    // vrDvOwn: its Dolby Vision method is not the HDR method (ST 2094-10 when the stream has L1 metadata, which PushMPC cannot see)
+    int vrToneMapType = 0, vrToneMapNits = 0; bool vrDvOwn = false;
     // the renderer: its destination size and its configured scaler (0 / empty = not read)
     unsigned destW = 0, destH = 0; std::wstring scaler;
     // the decoder: "D3D11" / "NVDEC" / "software decoding" (empty = unknown decoder)
@@ -49,7 +50,7 @@ inline int OsdLavDecoderIndex(const wchar_t* name)
 // the outside facts seen on the filter's own threads, read by the status line (nothing waits): the source's HDR side data
 // (OSD-M7c, per source sample on the streaming thread), LAV's decoder (OSD-M7d, same thread until known), the renderer's
 // destination size (OSD-M7d, the deliverer's once-a-second renderer poll, IBasicVideo; packed (w << 32) | h, 0 = not read) and
-// MPC-VR's tone map (OSD-M7e, same poll; packed type << 16 | nits), the display's brightness (OSD-M7e, ItmDisplay, every 5 s)
+// MPC-VR's tone map (OSD-M7e, same poll; packed type << 16 | dvOwn << 15 | nits, mpcvr::HdrToneMapNow), the display's brightness (OSD-M7e, ItmDisplay, every 5 s)
 struct OsdSeen {
     std::atomic<bool> sideRead{ false }, hdr10Plus{ false }, peakSetting{ false };   // HDR10+ stays seen for the connection (not every frame carries it)
     std::atomic<int> maxCll{ 0 }, maxFall{ 0 }, masteringNits{ 0 }, decoder{ -1 }, vrToneMap{ 0 };
@@ -68,7 +69,7 @@ inline OsdSources OsdSourcesRead(const Display& d, UINT inColour, int dvProfile,
     const unsigned long long dest = h.dest; s.destW = unsigned(dest >> 32); s.destH = unsigned(dest & 0xFFFFFFFFu);
     if (const int i = h.decoder; i >= 0 && i < kOsdLavUnlisted) s.decoding = kOsdLavDecoders[i].second;
     s.peakNits = h.peakNits; s.fullFrameNits = h.fullFrameNits; s.minNits = h.minNits; s.peakSetting = h.peakSetting;
-    const int tm = h.vrToneMap; s.vrToneMapType = tm >> 16; s.vrToneMapNits = tm & 0xFFFF;
+    const int tm = h.vrToneMap; s.vrToneMapType = (tm >> 16) & 0xFF; s.vrDvOwn = (tm >> 15) & 1; s.vrToneMapNits = tm & 0x7FFF;
     if (inColour) { DXVA2_ExtendedFormat ex; ex.value = inColour; s.matrix = int(ex.VideoTransferMatrix); s.range = int(ex.NominalRange); s.transfer = int(ex.VideoTransferFunction); }
     s.dvProfile = std::max(0, dvProfile);
     s.sideRead = h.sideRead; s.hdr10Plus = h.hdr10Plus; s.maxCll = h.maxCll; s.maxFall = h.maxFall; s.masteringNits = h.masteringNits;
@@ -152,31 +153,33 @@ inline std::vector<OsdSeg> OsdDisplayRow(const OsdSources& s)
 
 // The Picture row's HDR words (P869 / P871, OSD-M7e: who maps the brightness and to what; nothing when nothing maps):
 // HDR in and out: "HDR pass-through" + MPC-VR's tone map when it runs ("MPC-VR tone-maps to 1000 nits (Spline)") and the video's
-// peak (MaxCLL, else the mastering peak) is above its nits or not known; else "display tone-maps (video up to 4000 nits, display
-// 1000)" when the video's peak is above the display's peak. HDR in, SDR out: who converts. SDR->HDR: the boost (the conversion's
-// name is the headline's); never next to "HDR pass-through". Type names: MPC-VR's PropPage list (0 = pass-through: no mapping)
+// peak (MaxCLL, else the mastering peak) is above its nits or not known (no method word for Dolby Vision when MPC-VR's Dolby
+// Vision method is its own: which one runs depends on L1 metadata PushMPC cannot see); else "the display handles the rest (video up
+// to 4000 nits, display 1000)" when the video's peak is above the display's peak (the display tone-maps or clips, HGIG). HDR in,
+// SDR out: who converts (the connected route). SDR->HDR: "boost Medium" (the headline names the conversion: the same bool shows
+// it there); never next to "HDR pass-through". Type names: MPC-VR's PropPage list (0 = pass-through: no mapping)
 inline std::wstring OsdHdrText(const OsdFacts& f, const OsdSources& s = {})
 {
-    if (f.sdrToHdr) return f.hdrIn || f.boost.empty() ? std::wstring() : L"SDR\u2192HDR boost " + OsdAscii(f.boost, 8);
+    if (f.sdrToHdr) return f.hdrIn || f.boost.empty() ? std::wstring() : L"boost " + OsdAscii(f.boost, 8);
     if (!f.hdrIn) return {};
     if (!f.hdrOut) return f.toSdrByUs ? L"HDR\u2192SDR by PushMPC" : L"HDR\u2192SDR by the renderer";
     const int video = s.maxCll > 0 ? s.maxCll : s.masteringNits, disp = int(std::lround(s.peakNits));
     std::wstring t = L"HDR pass-through";
     if (s.vrToneMapType > 0 && s.vrToneMapNits > 0 && (video == 0 || video > s.vrToneMapNits)) {
-        const std::wstring how = OsdWord({ { 1, L"ACES" }, { 2, L"Reinhard" }, { 3, L"Hable" }, { 4, L"Mobius" }, { 5, L"BT.2390" }, { 7, L"Spline" } }, s.vrToneMapType);
+        const std::wstring how = s.dvProfile > 0 && s.vrDvOwn ? std::wstring() : OsdWord({ { 1, L"ACES" }, { 2, L"Reinhard" }, { 3, L"Hable" }, { 4, L"Mobius" }, { 5, L"BT.2390" }, { 7, L"Spline" } }, s.vrToneMapType);
         t += L", MPC-VR tone-maps to " + std::to_wstring(s.vrToneMapNits) + L" nits" + (how.empty() ? L"" : L" (" + how + L")");
     } else if (video > 0 && disp > 0 && video > disp)
-        t += L", display tone-maps (video up to " + std::to_wstring(video) + L" nits, display " + std::to_wstring(disp) + L")";
+        t += L", the display handles the rest (video up to " + std::to_wstring(video) + L" nits, display " + std::to_wstring(disp) + L")";
     return t;
 }
 
-// Renderer stats row (OSD-T3): the renderer's own presents as measured inside its Present (PushMpcPresentProbe.h), min / avg / max
-// over the last status window: the interval, the GPU time of its frame (only frames the hide rules keep), and when the frame
-// reached the screen after Present (only frames the statistics named, "n of N"). Nothing when no frame was measured
+// Renderer stats row (OSD-T3): the renderer's own presents as measured inside its Present (PushMpcPresentProbe.h), the mean over
+// the last status window (one value each: the row must fit the 1080p box; OSD-M7f): the interval, the GPU time of its frame (only
+// frames the hide rules keep), and when the frame reached the screen after Present (only frames the statistics named, "n of N")
 inline std::vector<OsdSeg> OsdRendererTiming(const ProbeStats& p)
 {
     std::vector<OsdSeg> v; wchar_t b[96] = {};
-    auto mm = [&](const wchar_t* pre, const ProbeMinMax& m, const wchar_t* post) { swprintf(b, 96, L"%s%.1f / %.1f / %.1f ms%s", pre, m.mn, m.Mean(), m.mx, post); v.push_back({ b, L"", L"" }); };
+    auto mm = [&](const wchar_t* pre, const ProbeMinMax& m, const wchar_t* post) { swprintf(b, 96, L"%s%.1f ms%s", pre, m.Mean(), post); v.push_back({ b, L"", L"" }); };
     if (p.interval.n) mm(L"presents every ", p.interval, L"");
     if (p.draw.n) mm(L"GPU ", p.draw, L"");
     if (p.offset.n) { wchar_t n[32]; swprintf(n, 32, L" (%d of %d)", p.offset.n, p.frames); mm(L"on screen after ", p.offset, n); }

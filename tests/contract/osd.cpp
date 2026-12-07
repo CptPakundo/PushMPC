@@ -179,27 +179,8 @@ LOGIC_MODULE(osd)
         check(an.starts_with(L"Auto now: GPU busy: 2x for now") && an.ends_with(L"checking for interlacing"), L"P836 Auto now line", an);
         check(OsdCadence(23.976, false, false) == L"24p" && OsdCadence(59.94, true, false) == L"interlaced" && OsdCadence(29.97, false, true) == L"3:2 telecine"
               && OsdCadence(0, false, false).empty(), L"P836 cadence words", OsdCadence(23.976, false, false));
-        OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = 23.976; f.cadence = L"24p"; f.outW = 3840; f.outH = 2160; f.outFps = 71.9;
-        f.gpuMs = 9.44; f.intervalMs = 41.71; f.dropGen = 2; f.dropReal = 0; f.hdrOut = true; f.peakNits = 1000; f.picture = L"drawn animation";
-        const auto fs = OsdFactsSegments(f);
-        check(fs.size() == 5 && fs[0].name == L"1920x1080 23.976 fps \u2192 3840x2160 72 fps" && fs[1].name == L"GPU 9.4 of 41.7 ms"
-              && fs[2].name == L"dropped in 10 s: 2 generated, 0 real" && fs[3].name == L"SDR\u2192HDR 1000 nits" && fs[4].name == L"drawn animation",
-              L"P846 facts line: source -> output, GPU, drops over 10 s (before HDR and picture), HDR, picture", fs.size() > 2 ? fs[2].name : L"");
-        OsdFacts f0; const auto fs0 = OsdFactsSegments(f0);
-        check(fs0.size() == 2 && fs0[0].name == L"GPU time not measured yet" && fs0[1].name == L"SDR", L"P836 facts line: nothing known -> no made-up numbers", fs0.empty() ? L"" : fs0[0].name);
-        {   // P846: the usual facts line fits 128 chars with the drops; a long one loses the picture / HDR before the drops
-            OsdFacts fu = f; fu.peakNits = 0;
-            const std::wstring lu = FitOsdLine(OsdFactsSegments(fu), one, 1e9);
-            OsdFacts fl = f; fl.srcW = 3840; fl.srcH = 2160; fl.srcFps = 29.97; fl.cadence = L"3:2 telecine"; fl.outFps = 239.8; fl.dropGen = 1234; fl.dropReal = 56;
-            fl.hdrIn = true; fl.gpuMs = 12.34; fl.intervalMs = 33.37;
-            const std::wstring ll = FitOsdLine(OsdFactsSegments(fl), one, 128.0);
-            check(lu.size() <= 128 && lu.find(L"dropped in 10 s: 2 generated, 0 real") != std::wstring::npos && lu.ends_with(L"drawn animation")
-                  && ll.size() <= 128 && ll.find(L"dropped in 10 s: 1234 generated, 56 real") != std::wstring::npos && ll.find(L"3:2 telecine") != std::wstring::npos,
-                  L"P846 facts line <= 128 chars with the drops (usual and long case)", std::format(L"{} / {}: {}", lu.size(), ll.size(), ll));
-            check(OsdFactsSegments([&] { OsdFacts h = f; h.hdrIn = true; h.hdrOut = false; return h; }())[3].name == L"HDR\u2192SDR"
-                  && OsdFactsSegments([&] { OsdFacts h = f; h.hdrIn = true; h.peakNits = 0; return h; }())[3].name == L"HDR",
-                  L"P846 facts HDR words: HDR->SDR, HDR", L"");
-        }
+        const std::vector<OsdSeg> fs = { { L"1920x1080 23.976 fps \u2192 3840x2160 72 fps", L"", L"" }, { L"GPU 9.4 of 41.7 ms", L"", L"" },
+                                         { L"dropped in 10 s: 2 generated, 0 real", L"", L"" }, { L"SDR\u2192HDR", L"", L"" }, { L"drawn animation", L"", L"" } };   // a facts list (old composer input)
         {   // P846: drops over the last 10 s from a cumulative count; reset per file
             OsdRecent r; long long c = 0; bool ok = r.Recent(5) == 0;
             for (int t = 0; t <= 30; ++t) { if (t == 3) c += 4; if (t == 20) c += 1; r.Add(100.0 + t, c);
@@ -240,7 +221,7 @@ LOGIC_MODULE(osd)
                   && fq.size() == 2 && count(fq, L"drawn animation") == 1 && fq[1].ends_with(L"drawn animation"),
                   L"P851 picture class once: left out of the facts while Auto now checks it, kept otherwise", fp.size() > 1 ? fp[1] : L"");
             OsdLinesIn lh; lh.run = { { L"72 fps", L"", L"" }, { L"SDR\u2192HDR", L"", L"" } };
-            lh.facts = OsdFactsSegments([&] { OsdFacts h = f; h.peakNits = 0; return h; }());
+            lh.facts = fs;
             const auto fh = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, lh), one, 1e9);
             check(fh.size() == 2 && count(fh, L"SDR\u2192HDR") == 1 && fh[1].ends_with(L"drawn animation") && fh[1].find(L"GPU 9.4") != std::wstring::npos,
                   L"P851 SDR->HDR once: line 1 has it, the facts line leaves it out", fh.size() > 1 ? fh[1] : L"");
@@ -353,7 +334,7 @@ LOGIC_MODULE(osd)
                 OsdSources p10; p10.transfer = 15; p10.sideRead = true; p10.hdr10Plus = true; OsdSources hlg; hlg.transfer = 16; OsdSources pq; pq.transfer = 15; OsdSources pqr = pq; pqr.sideRead = true; OsdSources eq = a; eq.destW = 3840; eq.destH = 2160; eq.refreshHz = 59.94;
                 eq.displayBits = 0; eq.displayHdr = false; eq.vrrKnown = false; eq.peakSetting = true; eq.fullFrameNits = eq.minNits = 0;
                 Display dd; dd.refreshRead = dd.hdrRead = true; dd.refreshHz = 60; dd.bitsPerColor = 8; DXVA2_ExtendedFormat ex{}; ex.VideoTransferMatrix = 1; ex.NominalRange = 2;
-                ex.VideoTransferFunction = 15; OsdSeen hs; hs.decoder = OsdLavDecoderIndex(L"d3d11 cb"); hs.dest = 2560ull << 32 | 1440; hs.peakNits = 800; hs.minNits = 0.05f; const OsdSeen h0;
+                ex.VideoTransferFunction = 15; OsdSeen hs; hs.decoder = OsdLavDecoderIndex(L"d3d11 cb"); hs.dest = 2560ull << 32 | 1440; hs.peakNits = 800; hs.minNits = 0.05f; hs.vrToneMap = 7 << 16 | 1 << 15 | 1000; const OsdSeen h0;
                 Display dr; dr.refreshRead = true; dr.refreshHz = 144; dr.hdr = true; dr.bitsPerColor = 10;   // the HDR query failed: refresh only
                 const OsdSources rd = OsdSourcesRead(dd, ex.value, -1, hs), unread = OsdSourcesRead(Display{}, 0, -1, h0), ro = OsdSourcesRead(dr, 0, -1, h0);
                 const struct { std::vector<OsdSeg> row; const wchar_t* want; } rows[] = {
@@ -367,7 +348,8 @@ LOGIC_MODULE(osd)
                     { OsdDisplayRow(eq), L"Display: peak 1000 nits (your setting) \u00B7 59.94 Hz \u00B7 HDR off" }, { OsdDisplayRow({}), L"" },
                     { OsdVideoRow(fo, rd), L"Video: output 3840\u00D72160 \u2192 2560\u00D71440 \u00B7 D3D11 copy-back \u00B7 BT.709, limited range" },
                     { OsdDisplayRow(rd), L"Display: peak 800 \u00B7 min 0.05 nits \u00B7 60 Hz \u00B7 8-bit \u00B7 HDR off" }, { OsdDisplayRow(unread), L"" },
-                    { OsdDisplayRow(ro), L"Display: 144 Hz" } };
+                    { OsdDisplayRow(ro), L"Display: 144 Hz" },
+                    { OsdPictureRow(L"", {}, OsdHdrText([] { OsdFacts t; t.hdrIn = t.hdrOut = true; return t; }(), rd)), L"Picture: HDR pass-through, MPC-VR tone-maps to 1000 nits (Spline)" } };
                 std::wstring bad;
                 for (const auto& r : rows) { const std::wstring got = OsdStripMarks(FitOsdLine(r.row, one, wide)); if (got != r.want) bad += got + L" | "; }
                 check(bad.empty(), L"OSD-M7b Detail rows from OsdFacts + OsdSources: known / unknown per field, empty rows absent, scaling only when sizes differ", bad);
@@ -428,7 +410,7 @@ LOGIC_MODULE(osd)
                                r72 = sr7.size() == 3 ? FitOsdLine(sr7[2], one, wide) : L"";
             check(r70 == D + L"Delivery" + T + tab + L"interval, last 2 s: min 10.00 avg 15.00 max 20.00 ms" + dsep + L"queue 2"   // P906: exact (no text-art graph)
                   && r71 == D + L"Frames" + T + tab + L"since open: ! 3 late, ! 2 generated + 0 real dropped"
-                  && r72 == D + L"Renderer" + T + tab + L"says 100 drawn, 1 dropped since open"
+                  && r72 == D + L"Renderer" + T + tab + L"100 drawn, 1 dropped"
                   && OsdPlainText(sr7).find(L"isplay") == std::wstring::npos,
                   L"P867 stats rows: Delivery (last 2 s), Frames (since open, '!' on counts > 0, text colour), Renderer (its own words); no Display row", OsdStripMarks(r70));
             {   // OSD-T3 present probe boundary (PushMpcPresentProbe.h): the hide rules, measured-vblank dating, the reduce and the Renderer row words
@@ -445,9 +427,9 @@ LOGIC_MODULE(osd)
                 ok = ok && ps.draw.n == 1 && ps.early == 1 && ps.blocked == 2 && ps.interval.n == 2 && ps.named == 3 && ps.offset.n == 2;
                 s7.rdrTiming = OsdRendererTiming(ps);
                 const auto sr = OsdStatsRows(s7); const std::wstring got = sr.size() == 3 ? FitOsdLine(sr[2], one, wide) : L"";
-                check(ok && got == r72 + dsep + L"presents every 41.6 / 41.7 / 41.8 ms" + dsep + L"GPU 2.7 / 2.7 / 2.7 ms" + dsep + L"on screen after 10.0 / 10.3 / 10.6 ms (2 of 3)"
+                check(ok && got == r72 + dsep + L"presents every 41.7 ms" + dsep + L"GPU 2.7 ms" + dsep + L"on screen after 10.3 ms (2 of 3)"
                       && OsdRendererTiming(ProbeStats{}).empty(),
-                      L"OSD-T3 present probe: draw time hidden on early submit / blocked Present / unknown refresh; offsets only from the frame's own measured vblank; Renderer row min / avg / max", OsdStripMarks(got));
+                      L"OSD-T3 present probe: draw time hidden on early submit / blocked Present / unknown refresh; offsets only from the frame's own measured vblank; Renderer row means", OsdStripMarks(got));
             }
             {   // P906: a full 2 s window (osd_picture's 143 intervals, two spikes): numbers + queue only, no text-art graph marks
                 OsdStats s9; s9.targetMs = 1000.0 / (23.976 * 3.0); s9.queue = 2;
@@ -486,11 +468,11 @@ LOGIC_MODULE(osd)
             OsdFacts tp; tp.hdrIn = true; tp.hdrOut = true; OsdFacts tr; tr.hdrIn = true; OsdFacts tu = tr; tu.toSdrByUs = true; OsdFacts to; to.hdrOut = true;
             OsdFacts tb; tb.hdrOut = true; tb.sdrToHdr = true; tb.boost = L"Medium";
             OsdSources dm; dm.peakNits = 1000; dm.maxCll = 4000; dm.masteringNits = 1000; OsdSources du = dm; du.maxCll = 800;
-            OsdSources dv = dm; dv.vrToneMapType = 7; dv.vrToneMapNits = 1000; OsdSources dx; dx.vrToneMapType = 9; dx.vrToneMapNits = 600;
+            OsdSources dv = dm; dv.vrToneMapType = 7; dv.vrToneMapNits = 1000; OsdSources dvo = dv; dvo.dvProfile = 8; dvo.vrDvOwn = true; OsdSources dx; dx.vrToneMapType = 9; dx.vrToneMapNits = 600;
             const struct { std::wstring got; const wchar_t* want; } tm[] = {
-                { OsdHdrText(tp, dm), L"HDR pass-through, display tone-maps (video up to 4000 nits, display 1000)" }, { OsdHdrText(tp, du), L"HDR pass-through" },
-                { OsdHdrText(tp, dv), L"HDR pass-through, MPC-VR tone-maps to 1000 nits (Spline)" }, { OsdHdrText(tp, dx), L"HDR pass-through, MPC-VR tone-maps to 600 nits" },
-                { OsdHdrText(tr), L"HDR\u2192SDR by the renderer" }, { OsdHdrText(tu), L"HDR\u2192SDR by PushMPC" }, { OsdHdrText(tb), L"SDR\u2192HDR boost Medium" },
+                { OsdHdrText(tp, dm), L"HDR pass-through, the display handles the rest (video up to 4000 nits, display 1000)" }, { OsdHdrText(tp, du), L"HDR pass-through" },
+                { OsdHdrText(tp, dv), L"HDR pass-through, MPC-VR tone-maps to 1000 nits (Spline)" }, { OsdHdrText(tp, dx), L"HDR pass-through, MPC-VR tone-maps to 600 nits" }, { OsdHdrText(tp, dvo), L"HDR pass-through, MPC-VR tone-maps to 1000 nits" },
+                { OsdHdrText(tr), L"HDR\u2192SDR by the renderer" }, { OsdHdrText(tu), L"HDR\u2192SDR by PushMPC" }, { OsdHdrText(tb), L"boost Medium" },
                 { OsdHdrText(to), L"" }, { OsdHdrText(OsdFacts{}), L"" },
                 { OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", {}, OsdHdrText(tp, du)), one, wide)), L"Picture: live action \u00B7 HDR pass-through" },
                 { OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", { L"checking the picture: live action" }, OsdHdrText(tp, du)), one, wide)), L"Picture: HDR pass-through" } };

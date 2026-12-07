@@ -7443,13 +7443,11 @@ void CPushMpcFilter::AutoLoop()
                 in.autoNow = pm::OsdAutoNowRow(phrases);
                 pm::OsdFacts f;
                 f.srcW = src.w; f.srcH = src.h; f.srcFps = src.fps; f.cadence = pm::OsdCadence(src.fps, m_inInterlaced, false);
-                f.outW = m_oi.width; f.outH = m_oi.height; f.outFps = fps;
-                f.gpuMs = m_gpuMsNow; f.intervalMs = interval;
-                f.dropGen = m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)); f.dropReal = m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal));
+                f.outW = m_oi.width; f.outH = m_oi.height;
                 f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr); f.sdrToHdr = st.hdr;   // P871: one bool for headline + Picture
                 if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
                 f.format = m_inP010 ? L"P010" : L"NV12";   // P869: Video row (Detailed)
-                f.toSdrByUs = c.coreToneMap; f.boost = pm::HdrBoostStr(c.hdrBoost);   // OSD-M7e: the Picture row's mapping words
+                f.toSdrByUs = m_coreToneMap; f.boost = pm::HdrBoostStr(c.hdrBoost);   // the Picture row's mapping words; who tone-maps: the connected route
                 const pm::OsdSources os = pm::OsdSourcesRead(d, (m_inCtrl & AMCONTROL_COLORINFO_PRESENT) ? m_inCtrl : 0, m_dvProfile, m_osdSide);
                 in.video = pm::OsdVideoRow(f, os); in.hdr = pm::OsdHdrRow(os, src.hdr); in.display = pm::OsdDisplayRow(os); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f, os));
                 {   // P867: Detailed explains an amber dot: the late / dropped row (since open) when any

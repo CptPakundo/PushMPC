@@ -446,16 +446,13 @@ inline std::vector<std::wstring> OsdNowPhrases(const std::vector<OsdNowItem>& it
     if (v.empty()) v.push_back(OsdNowText({ OsdNow::Steady }));
     return v;
 }
-// the facts line: source -> output, GPU time per source frame against the source frame's interval, drops over the last 10 s,
-// HDR in / out, the picture's verdict. Values PushMPC measured already; 0 / empty = not known, left out.
+// PushMPC's own facts for the Detail rows (Video, Picture): source -> output, HDR in / out, the picture's verdict; 0 / empty = not known, left out.
 struct OsdFacts {
     unsigned srcW = 0, srcH = 0; double srcFps = 0; std::wstring cadence;   // cadence: "24p", "3:2 telecine", "interlaced"
-    unsigned outW = 0, outH = 0; double outFps = 0;
-    double gpuMs = 0, intervalMs = 0;
-    long long dropGen = -1, dropReal = -1;
-    bool hdrIn = false, hdrOut = false; int peakNits = 0;
+    unsigned outW = 0, outH = 0;
+    bool hdrIn = false, hdrOut = false;
     bool sdrToHdr = false;                                                  // P871: the SDR->HDR conversion RUNS (OsdSdrToHdrOn), the headline's word
-    bool toSdrByUs = false; std::wstring boost;                            // OSD-M7e: PushMPC converts HDR to SDR (Choice.coreToneMap); the SDR->HDR boost word
+    bool toSdrByUs = false; std::wstring boost;                            // OSD-M7e: PushMPC converts HDR to SDR (the connected route, m_coreToneMap); the SDR->HDR boost word
     std::wstring picture;                                                  // the content verdict ("drawn animation")
     std::wstring format;                                                    // P869: decoder output format ("NV12", "P010"; Detailed Video row)
 };
@@ -465,28 +462,6 @@ inline std::wstring OsdCadence(double fps, bool interlaced, bool telecine)
     if (telecine) return L"3:2 telecine";
     wchar_t b[16] = {}; if (fps > 0) swprintf(b, 16, L"%.0fp", fps);
     return b;
-}
-// P846: kept <= 128 chars on the usual case so the drops show: "source -> output", GPU, drops over the last 10 s, HDR, picture.
-// The width guard drops whole segments from the end, so the drops come before HDR and the picture verdict.
-inline std::vector<OsdSeg> OsdFactsSegments(const OsdFacts& f)
-{
-    std::vector<OsdSeg> v; wchar_t b[96] = {};
-    std::wstring io;
-    if (f.srcW && f.srcH) {
-        swprintf(b, 96, L"%ux%u %.3f fps", f.srcW, f.srcH, f.srcFps); io = b;
-        const std::wstring cad = OsdAscii(f.cadence, 16);   // a plain progressive rate ("24p") repeats the fps: left out here (the stats line has it)
-        if (!cad.empty() && cad.back() != L'p') io += L" " + cad;
-    }
-    if (f.outW && f.outH) { swprintf(b, 96, L"%ux%u %.0f fps", f.outW, f.outH, f.outFps); io += (io.empty() ? std::wstring(L"output ") : std::wstring(L" \u2192 ")) + b; }
-    if (!io.empty()) v.push_back({ io, L"", L"" });
-    if (f.gpuMs > 0 && f.intervalMs > 0) { swprintf(b, 96, L"GPU %.1f of %.1f ms", f.gpuMs, f.intervalMs); v.push_back({ b, L"", L"" }); }
-    else v.push_back({ L"GPU time not measured yet", L"", L"" });
-    if (f.dropGen >= 0 && f.dropReal >= 0) { swprintf(b, 96, L"dropped in 10 s: %lld generated, %lld real", f.dropGen, f.dropReal); v.push_back({ b, L"", L"" }); }
-    std::wstring hdr = f.hdrIn == f.hdrOut ? std::wstring(f.hdrOut ? L"HDR" : L"SDR") : std::wstring(f.hdrIn ? L"HDR\u2192SDR" : L"SDR\u2192HDR");
-    if (f.hdrOut && f.peakNits > 0) hdr += L" " + std::to_wstring(f.peakNits) + L" nits";
-    v.push_back({ hdr, L"", L"" });
-    if (!f.picture.empty()) v.push_back({ OsdAscii(f.picture, 40), L"", L"" });
-    return v;
 }
 // P846: a count over the last 10 s from a cumulative counter: one sample per second, the oldest within 10 s is the base;
 // Reset() at a new file (until 10 s have passed the count runs from the reset)
@@ -728,7 +703,7 @@ inline std::vector<std::vector<OsdSeg>> OsdStatsRows(const OsdStats& s)
     }
     l.push_back(OsdDropsRow(s.late, s.dropGen, s.dropReal, s.skippedIn));
     std::vector<OsdSeg> rv;   // the renderer's own counters, named as the renderer's, then its measured present timing
-    if (s.rdrDrawn >= 0 && s.rdrDropped >= 0) { swprintf(b, 128, L"says %lld drawn, %lld dropped since open", s.rdrDrawn, s.rdrDropped); rv.push_back({ b, L"", L"", true }); }
+    if (s.rdrDrawn >= 0 && s.rdrDropped >= 0) { swprintf(b, 128, L"%lld drawn, %lld dropped", s.rdrDrawn, s.rdrDropped); rv.push_back({ b, L"", L"", true }); }
     rv.insert(rv.end(), s.rdrTiming.begin(), s.rdrTiming.end());
     if (!rv.empty()) l.push_back(OsdRow(L"Renderer", std::move(rv)));
     return l;

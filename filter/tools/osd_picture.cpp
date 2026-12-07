@@ -337,6 +337,9 @@ int wmain(int argc, wchar_t** argv)
         st.intervalMs = 1000.0 / srcFps; st.targetMs = 1000.0 / outFps;
         for (int i = 0; i < 143; ++i) st.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
         st.late = 3; st.dropGen = 2; st.dropReal = 0; st.skippedIn = 0; st.rdrDrawn = 41210; st.rdrDropped = 1;
+        ProbeStats ps; ps.frames = 24;   // OSD-M7f: the renderer's present timing at its widest real words (all three values, n of N)
+        for (int i = 0; i < 24; ++i) { ps.interval.Add(41.7f); ps.draw.Add(2.7f); if (i < 23) ps.offset.Add(10.3f); }
+        st.rdrTiming = OsdRendererTiming(ps);
         statsRows = OsdStatsRows(st);
     }
     if (detail != OsdDetail::Basic) printf("detail %d: the Auto now / video / stats values are fixed samples; versions and driver are real reads\n", int(detail));
@@ -354,7 +357,7 @@ int wmain(int argc, wchar_t** argv)
         if (withChange) { OsdState was = now; was.multiplier = 4; v2.change = OsdChangeRowSegments(was, now, nv, OsdWhy::GpuOver); }
         v2.versions = OsdVersionsRow(ver); v2.versionsInBasic = true;
         OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = srcFps; f.cadence = OsdCadence(srcFps, false, false);
-        f.outW = 3840; f.outH = 2160; f.outFps = outFps; f.picture = L"live action";
+        f.outW = 3840; f.outH = 2160; f.picture = L"live action";
         f.hdrIn = true; f.hdrOut = true; f.format = L"P010";   // P869: sample HDR pass-through (Picture row), decoder format (Video row); OSD-M7b: no peak (no source yet)
         f.sdrToHdr = hi.st.hdr;   // P871: the same bool as the headline
         // P867: no "measuring the GPU time" next to a measured GPU row (advisor on P865); the picture check names the verdict
@@ -363,7 +366,7 @@ int wmain(int argc, wchar_t** argv)
         // OSD-M7e: the display's brightness (peak 1000, full-frame 250, min 0.0005 nits) and a 4000-nit master: the display tone-maps;
         // argument 11 = 2: MPC-VR's tone map runs (Spline at 1000 nits), so both mapping wordings can be pictured
         OsdSources os; os.refreshHz = 240; os.displayBits = 10; os.hdrKnown = os.displayHdr = true; os.vrrKnown = true; os.vrr = true;
-        os.destW = 2560; os.destH = 1440; os.decoding = L"D3D11 copy-back"; os.matrix = 4; os.range = 2; os.transfer = 15; os.sideRead = true;
+        os.destW = 2560; os.destH = 1440; os.decoding = L"software decoding"; os.matrix = 4; os.range = 2; os.transfer = 15; os.sideRead = true;
         os.dvProfile = 8; os.masteringNits = 4000; os.maxCll = 4000; os.maxFall = 400; os.peakNits = 1000; os.fullFrameNits = 250; os.minNits = 0.0005f;
         if (argc > 11 && _wtoi(argv[11]) == 2) { os.vrToneMapType = 7; os.vrToneMapNits = 1000; }
         v2.hdr = OsdHdrRow(os, true); v2.display = OsdDisplayRow(os);
