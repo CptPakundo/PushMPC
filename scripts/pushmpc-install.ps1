@@ -3422,7 +3422,7 @@ switch ($Action) {
         $rc = Invoke-UpdaterApply @([pscustomobject]@{ name = $Component; version = $v; staging = $prev })
         if ($rc -eq 2) {   # not left pending (the logon task would roll back later), and the status as it was (no "Downloaded")
             Remove-Item (Join-Path $InstallDir 'pending.json'), (Join-Path $InstallDir "staging\$Component-$v") -Recurse -Force -ErrorAction SilentlyContinue
-            foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }
+            foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($null -ne $st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }
             Fail "$Component is $(if ($UpdMessage -match '\((in use by .+)\)\.$') { $Matches[1] } else { 'in use' }): close it first, then roll back again."
         }
         if ($rc -eq 0) { Info "$Component rolled back to $((Read-Manifest (Join-Path $InstallDir $Component)).kv['version'])" }

@@ -86,7 +86,7 @@ CASES = [
     ('c', '1.3.0', ('core', 'plexnative'), None, 'tamper', 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
      ['incomplete (unit.txt)'], {'core', 'filter', 'plexnative'}, []),
     ('d', '1.4.0', ('core', 'plexnative'), None, 'script', 0, {'core': '1.4.0', 'filter': '1.1.0', 'plexnative': '1.4.0'},
-     ['Updated to PushMPC 1.4.0'], {'filter'}, ['installed core 1.4.0', 'installed plexnative 1.4.0']),
+     ['core and plexnative updated to release 1.4.0'], {'filter'}, ['installed core 1.4.0', 'installed plexnative 1.4.0']),
 ]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
 subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
@@ -128,7 +128,8 @@ try:
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=0x08000000)
             hold.stdout.readline(); st0, r = reg(), script('rollback', '-Component', 'core')
             expect(case, f'rollback refused, names the holder: "{r.stdout.strip()[-120:]}"', r.returncode == 1 and 'in use by python' in r.stdout.lower())
-            expect(case, 'refused rollback: status as before, nothing pending or staged', reg() == st0 and not os.path.exists(pj) and not os.path.exists(os.path.join(INS, 'staging', 'core-1.1.0')))
+            left = [k for k, v in {**st0, **reg()}.items() if reg().get(k) != st0.get(k)] + [p for p in (pj, os.path.join(INS, 'staging', 'core-1.1.0')) if os.path.exists(p)]
+            expect(case, f'refused rollback: status as before, nothing pending or staged (left: {left})', not left)
             hold.stdin.close(); hold.wait(); r = script('rollback', '-Component', 'core')
             expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
     expect('all', 'no regsvr32 call', 'regsvr32' not in open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read())
