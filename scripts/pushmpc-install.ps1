@@ -3573,7 +3573,7 @@ switch ($Action) {
         foreach ($n in @($Components) + @(@(Get-StateValue $st 'fetched') | Where-Object { $_ })) {
             $d = Join-Path $InstallDir $n
             $m = Read-Manifest $d; $comp = $n -in $Components
-            $line = if ($comp) { Component-Summary $d } else { "fetched, $(@($m.files).Count) files" }
+            $line = if ($comp) { Component-Summary $d } else { "fetched, $(if ($m) { @($m.files).Count } else { 0 }) files" }
             if ($m -or -not $comp) { $bad = Test-ComponentFiles $d -Hash:$Verify; if ($bad) { $line += " - PROBLEM: $bad" } elseif ($Verify) { $line += ' - all hashes match' } }
             Info ("{0,-8} {1}" -f $n, $line)
             $pv = Join-Path $InstallDir "previous\$n"
