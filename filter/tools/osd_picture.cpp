@@ -390,12 +390,23 @@ int wmain(int argc, wchar_t** argv)
             else {
                 OsdWidthLatch wl; std::vector<std::wstring> v = lines; const float gh = OsdGraphBlockH(h);
                 v[row] = L"Auto now: short"; const OsdLayout l1 = OsdLayoutFor(v, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h)); wl.Keep(l1.contentW);
-                v[row] = std::wstring(kOsdLineChars, L'W'); const OsdLayout l2 = OsdLayoutFor(v, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h)); wl.Keep(l2.contentW);
+                // P908: call 2 = the real lines with a long but realistic Auto now row (two phrases, the row's own cap), passed
+                // through the real width guard (FitOsdLines at OsdMaxAdvance), so the latched width stays inside the output
+                OsdLinesV2In v2b = v2;
+                v2b.autoNow = OsdAutoNowRow({ OsdNowText({ OsdNow::FgLevel2 }), L"checking the picture again: live action, 3 of 5 windows measured, film grain kept" });
+                const double maxAdv = OsdMaxAdvance(w, h, cellH);
+                const std::vector<std::wstring> v2l = FitOsdLines(OsdLinesV2(detail, v2b), [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); }, maxAdv, kOsdCbLines);
+                float lineMax = 0.0f; for (const auto& s : v2l) lineMax = std::max(lineMax, OsdLayoutFor({ s }, glyph, cellH, w, h).contentW);
+                const OsdLayout l2 = OsdLayoutFor(v2l, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h)); wl.Keep(l2.contentW);
                 latchMin = wl.Min(0, w, h);
                 const OsdLayout nat = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, gh);
                 printf("LATCH arm: box width call1 %.4f call2 %.4f (call2 > call1: %s); call3 natural %.4f, latched min %.4f; graph cols %d %d %d\n",
                        l1.box[2] - l1.box[0], l2.box[2] - l2.box[0], l2.box[2] - l2.box[0] > l1.box[2] - l1.box[0] ? "yes" : "NO",
                        nat.box[2] - nat.box[0], latchMin, l1.graphCols, l2.graphCols, nat.graphCols);
+                printf("LATCH arm P908: guarded lines %zu, widest line %.4f <= max advance %.4f: %s; call2 contentW %.4f > graph block %.4f: %s; call2 box right %.4f <= output %u: %s\n",
+                       v2l.size(), lineMax, maxAdv, double(lineMax) <= maxAdv ? "yes" : "NO", l2.contentW, l1.contentW, l2.contentW > l1.contentW ? "yes" : "NO",
+                       l2.box[2], w, l2.box[2] <= float(w) ? "yes" : "NO");
+                for (const auto& s : v2l) if (s.find(L"Auto now") != std::wstring::npos) printf("LATCH arm P908: call2 Auto now row: %ls\n", s.c_str());
             }
         }
     }

@@ -4272,6 +4272,39 @@ int main()
                           L"P902 live graph path: the ring fed frame by frame with the floor latch at Push + OsdCbFillLive (the filter's FillOsd body) give the same cbuffer and t3 bytes as stamping + OsdGraphBuildA + OsdCbFill at 1080p and 4K; the off path uploads nothing and keeps the old box; a reset or an off -> on edge mid-run fills down to the target",
                           std::format(L"on: identical {}/2, upload {}/2, {} cols; off ok {}; reset run floors = target {}/{}; gate: count while off {}, run floors = target {}/{}; un-reset run floor = pre-run line {}",
                                       eqOn, upOn, colsOn, offOk ? 1 : 0, runTgt, runN, cntOff, gTgt, gRun, sensN));
+                    {   // P908: the box width latch through the shared fill (OsdCbFillLive + a REAL OsdGraphLive, as FillOsd runs it).
+                        // Reset() (the filter calls it on a new file, a seek and a resume: code reading) and the Feed want off -> on edge
+                        // (Basic -> Stats / OSD on) bump resets and clear the latch; an output size change clears it; a shorter text never
+                        // narrows the box. Each fill after a reset feeds a few samples first, so t3 is never built from an empty snapshot.
+                        auto lw = std::make_unique<OsdGraphLive<>>(); OsdWidthLatch wl8; size_t fi = 0;
+                        auto feed = [&](int n, bool want) { for (int k = 0; k < n && fi < A.size(); ++k, ++fi) lw->Feed(A[fi], F7, 240.0, want); };
+                        const std::wstring aS = L"Auto now\tsteady", aL = L"Auto now\t" + std::wstring(150, L'a');
+                        int t3n = 0, fills = 0;
+                        auto fill = [&](const std::wstring& an, unsigned oh) {
+                            auto c = std::make_unique<OsdCb>(); std::vector<OsdGraphGpuCol> t;
+                            const std::vector<std::wstring> l8 = { L"PushMPC  graph test", an, L"Frames\t13.9 ms" };
+                            const int64_t nq = fi ? A[fi - 1].qpc : qe;
+                            const bool up = OsdCbFillLive(*c, l8, gl, 4000.0f, 48.0f, oh * 16 / 9, oh, false, true, lw.get(), nq, F7, t, &wl8);
+                            ++fills; t3n += (up && !t.empty()) ? 1 : 0;
+                            return c->box[2] - c->box[0]; };
+                        feed(400, true);
+                        const float s1 = fill(aS, 1080), l1 = fill(aL, 1080), s2 = fill(aS, 1080);            // grow, then a shorter text keeps it
+                        const uint32_t r0 = lw->resets.load();
+                        lw->Reset(); feed(20, true); const float s3 = fill(aS, 1080);                          // Reset: cleared
+                        const uint32_t r1 = lw->resets.load();
+                        const float l2 = fill(aL, 1080), s4 = fill(aS, 1080);                                  // grows again, kept
+                        feed(5, false); feed(20, true); const float s5 = fill(aS, 1080);                       // off -> on edge: cleared
+                        const uint32_t r2 = lw->resets.load();
+                        const float l3 = fill(aL, 1080), k4 = fill(aS, 2160);                                  // size change: cleared at 4K
+                        const float n4 = OsdLayoutFor({ L"PushMPC  graph test", aS, L"Frames\t13.9 ms" }, gl, 48.0f, 3840, 2160, false, OsdGraphBlockH(2160)).box[2]
+                                       - OsdLayoutFor({ L"PushMPC  graph test", aS, L"Frames\t13.9 ms" }, gl, 48.0f, 3840, 2160, false, OsdGraphBlockH(2160)).box[0];
+                        const float s6 = fill(aS, 1080);                                                       // back to 1080: cleared again
+                        const bool ok8 = l1 > s1 && s2 == l1 && s3 == s1 && r1 == r0 + 1 && l2 == l1 && s4 == l1 && s5 == s1 && r2 == r1 + 1
+                                         && l3 == l1 && k4 == n4 && s6 == s1 && t3n == fills;
+                        check(ok8, L"P908 box width latch through OsdCbFillLive + a real OsdGraphLive: a shorter Auto now text never narrows the box; Reset() (new file / seek / resume) and the want off -> on edge (Basic -> Stats) bump resets and clear it; an output size change clears it; t3 built at every fill",
+                              std::format(L"short {:.2f} long {:.2f} short {:.2f}; Reset {:.2f} (resets {} -> {}); long {:.2f} short {:.2f}; off->on {:.2f} (resets -> {}); long {:.2f} 4K {:.2f} vs natural {:.2f}; 1080 again {:.2f}; t3 {}/{}",
+                                          s1, l1, s2, s3, r0, r1, l2, s4, s5, r2, l3, k4, n4, s6, t3n, fills));
+                    }
                 }
                 {   // P903 pause -> resume restarts graph A: 72 fps for 1 s, a 2 s pause, 1 s after (all inside the 4 s window). The deliverer's
                     // OsdGraphResetKeys (file, seek gen, Run serial): (a) first call true, same keys false, a Run bump true; (b) reset at the
