@@ -3399,9 +3399,8 @@ struct PushCore {
             f.fg = mo::activeFg(tryFg, s.multiplier);
             f.temporalSr = s.sr && (runSr == PUSHCORE_SR_METHOD_FSR || runSr == PUSHCORE_SR_METHOD_XESS);
             f.nrTemporal = s.nr && s.nrTemporal;   // NR at the engine's own extent (0)
-            // the guard reads flow only beside the graph's own FG (EnhanceGraph.cpp guardFlow_ needs fgEnabled_): at FG off (VPL:
-            // graph at 1x) it reads none, whatever is wanted. Mode 2 (calibration) is applied after the rule, on the graph
-            f.guardFlow = guardFlowMode() == 1 && f.fg != PUSHCORE_FG_NONE;
+            f.nr = s.nr;
+            f.guardFlow = guardFlowMode() == 1;   // wanted; the rule's per-method table says if it is read. Mode 2 (calibration): after the rule
             const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height, fw = guardFlowWidth();
             if (srcW > fw) { f.guardW = fw; f.guardH = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
             const mo::Plan plan = mo::decide(mo::needs(f), mo::Caps{ nvidia }, mo::m2bPrior());

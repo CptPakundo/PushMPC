@@ -34,7 +34,7 @@ constexpr Trait kTraits[] = {
     { Consumer::FgFsr,        { 0, kNo }, Provider::FidelityFx, "FSR FG on FidelityFX flow (engine wiring; unmeasured)" },
     { Consumer::FgXefg,       { 1, 0 },   kNone,                "XeFG: NVIDIA's refined flow where present (G10 wiring; unmeasured)" },
     { Consumer::FgFlow,       { 0, 0 },   Provider::Nvidia,     "DLSS-G / HelixSR FG estimate motion themselves: same picture on either flow (code note)" },
-    { Consumer::CutGuard,     { kNo, 0 }, kNone,                "cut guard: FidelityFX flow added nothing (calibration round 4)" },
+    { Consumer::CutGuard,     { kNo, 0 }, kNone,                "cut guard: NVIDIA flow: no held-cut gain measured (G1 12-07: 1080p live action, VFG x2, 2 cuts, outputs byte-identical to flow-less; round 4 11-23: same cuts held either way), one flash false hold removed by its forward-backward veto (round 4, not re-tested); FidelityFX flow: not scored by the guard (G1: identical to flow-less; round 4: zero vectors at large changes)" },
     { Consumer::NrTemporal,   { 0, 0 },   Provider::Nvidia,     "MP1 + MP1b 12-07: equal within the preregistered tolerances on 4K PQ anime + 1080p SDR live action, two cuts, FG off and VFG x2 originals (NVIDIA keeps slightly more flicker reduction)" },
 };
 
@@ -55,21 +55,34 @@ struct Caps { bool nvidiaFlow = false; };
 struct Plan { Provider provider = Provider::FidelityFx; uint32_t w = 0, h = 0; uint32_t served = 0; };   // served: bit per Consumer
 inline bool served(const Plan& p, Consumer c) { return (p.served >> unsigned(c)) & 1u; }
 
-// The facts of one graph -> its motion consumers (FG methods that find motion themselves - VFG, PushFlow, AMD FRC, VPL - take none).
-struct Facts { uint32_t fg = PUSHCORE_FG_NONE; bool temporalSr = false, nrTemporal = false, guardFlow = false; uint32_t nrW = 0, nrH = 0, guardW = 0, guardH = 0; };
+// Per FG method (data): the motion consumer it adds (Count = none: VFG, PushFlow, AMD FRC, VPL find motion themselves) and
+// whether the cut guard reads flow beside it. Engine facts (EnhanceGraph guardFlow_ needs the graph's FG; the guard is ours
+// where the FG holds at cuts, VFG's own on NVIDIA's VFG (cutSource), NR's only beside a present-sink FG).
+enum class GuardFlow : uint8_t { Never, Always, WithNr };
+struct FgTrait { uint32_t fg; Consumer c; GuardFlow guard; const char* source; };
+constexpr FgTrait kFg[] = {
+    { PUSHCORE_FG_VFG,      Consumer::Count,        GuardFlow::Always, "VFG's own cut guard reads it (G1 12-07: NVIDIA session, flow on 361 of 363 pairs)" },
+    { PUSHCORE_FG_DLSSG,    Consumer::FgFlow,       GuardFlow::Always, "our guard holds this FG at cuts" },
+    { PUSHCORE_FG_PUSHFLOW, Consumer::Count,        GuardFlow::Always, "our guard holds this FG at cuts" },
+    { PUSHCORE_FG_FSR,      Consumer::FgFsr,        GuardFlow::Always, "our guard holds this FG at cuts" },
+    { PUSHCORE_FG_AMDFRC,   Consumer::Count,        GuardFlow::Always, "our guard holds this FG at cuts" },
+    { PUSHCORE_FG_NVOF,     Consumer::FgNvidiaFlow, GuardFlow::Always, "our guard holds this FG at cuts" },
+    { PUSHCORE_FG_XEFG,     Consumer::FgXefg,       GuardFlow::WithNr, "present-sink FG: no FG hold; the guard runs only as NR's (engine code; unmeasured)" },
+    { PUSHCORE_FG_VPL,      Consumer::Count,        GuardFlow::Never,  "the graph runs at 1x: no in-graph FG" },
+    { PUSHCORE_FG_HELIXFG,  Consumer::FgFlow,       GuardFlow::Always, "our guard holds this FG at cuts" },
+};   // any other method (FG off = none): no consumer, no guard flow
+
+// The facts of one graph -> its motion consumers. guardFlow = the guard's flow is WANTED (setting); the table says if it is read.
+struct Facts { uint32_t fg = PUSHCORE_FG_NONE; bool temporalSr = false, nrTemporal = false, nr = false, guardFlow = false; uint32_t nrW = 0, nrH = 0, guardW = 0, guardH = 0; };
 inline std::vector<Need> needs(const Facts& f)
 {
     std::vector<Need> n;
+    FgTrait m{ f.fg, Consumer::Count, GuardFlow::Never, "" };
+    for (const auto& t : kFg) if (t.fg == f.fg) m = t;
     if (f.temporalSr) n.push_back({ Consumer::TemporalSr });
-    switch (f.fg) {
-    case PUSHCORE_FG_DLSSG: case PUSHCORE_FG_HELIXFG: n.push_back({ Consumer::FgFlow }); break;
-    case PUSHCORE_FG_XEFG: n.push_back({ Consumer::FgXefg }); break;
-    case PUSHCORE_FG_NVOF: n.push_back({ Consumer::FgNvidiaFlow }); break;
-    case PUSHCORE_FG_FSR: n.push_back({ Consumer::FgFsr }); break;
-    default: break;
-    }
+    if (m.c != Consumer::Count) n.push_back({ m.c });
     if (f.nrTemporal) n.push_back({ Consumer::NrTemporal, f.nrW, f.nrH });
-    if (f.guardFlow) n.push_back({ Consumer::CutGuard, f.guardW, f.guardH });
+    if (f.guardFlow && (m.guard == GuardFlow::Always || (m.guard == GuardFlow::WithNr && f.nr))) n.push_back({ Consumer::CutGuard, f.guardW, f.guardH });
     return n;
 }
 

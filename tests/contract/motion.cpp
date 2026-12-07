@@ -24,12 +24,23 @@ LOGIC_MODULE(motion)
         CHECK(decide(needs(f), nv, Cost{}).provider == Provider::Nvidia);
         CHECK(run(f, other).provider == Provider::FidelityFx && served(run(f, other), Consumer::NrTemporal));
     }
-    // the same with the cut guard's flow wanted (the guard runs at FG off when NR is on: EnhanceGraph cut guard gate
-    // `!(fgHold || nrEnabled_)`): still one provider for every saved method - NVIDIA, the guard's only accepted flow
+    // the same with the cut guard's flow wanted: at FG off the guard reads no flow (EnhanceGraph guardFlow_ needs the graph's
+    // FG; ruling 12-07), so it is not served; still one provider for every saved method - NR's own vendor, NVIDIA
     for (uint32_t m : methods) {
-        Facts f; f.fg = activeFg(m, 1); f.nrTemporal = true; f.guardFlow = true;
+        Facts f; f.fg = activeFg(m, 1); f.nr = f.nrTemporal = true; f.guardFlow = true;
         const Plan p = run(f, nv);
-        CHECK(p.provider == Provider::Nvidia && served(p, Consumer::NrTemporal) && served(p, Consumer::CutGuard));
+        CHECK(p.provider == Provider::Nvidia && served(p, Consumer::NrTemporal) && !served(p, Consumer::CutGuard));
+    }
+    // the per-method guard column (needs): guard flow wanted, FG on -> a guard consumer where the guard reads flow beside that
+    // method (VFG: its own guard; XeFG: only as NR's guard; VPL: graph at 1x); not wanted -> none. (Served or not is then the
+    // rule's priority: FSR FG takes FidelityFX first, which the guard does not accept.)
+    auto guardNeed = [](const Facts& f) { bool g = false; for (const auto& n : needs(f)) g = g || n.c == Consumer::CutGuard; return g; };
+    for (uint32_t m : methods) {
+        Facts f; f.fg = activeFg(m, 2); f.guardFlow = true;
+        const bool reads = m != PUSHCORE_FG_XEFG && m != PUSHCORE_FG_VPL && m != PUSHCORE_FG_NONE;
+        CHECK_EQ(guardNeed(f), reads);
+        f.nr = true; CHECK_EQ(guardNeed(f), reads || m == PUSHCORE_FG_XEFG);
+        f.guardFlow = false; CHECK(!guardNeed(f));
     }
     // no consumer (FG off, NR temporal off): no NVIDIA session (the side finding: today NR without temporal still opened it)
     { Facts f; f.fg = activeFg(PUSHCORE_FG_VFG, 1); const Plan p = run(f, nv); CHECK(p.provider == Provider::FidelityFx && p.served == 0); }
