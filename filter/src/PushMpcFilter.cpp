@@ -1803,6 +1803,22 @@ public:
         CreateDirectoryW(d.c_str(), nullptr);
         return d + L"\\lav-restore.txt";
     }
+    // OSD-M7c: the status line's HDR facts from this source sample (streaming thread): HDR side data forwarded at all, HDR10+ (kept
+    // once seen), and the static values as m_hdrSide holds them (the source's latest, Dolby Vision level 6 merged in)
+    void NoteOsdSide(IMediaSample* pIn)
+    {
+        ComPtr<IMediaSideData> sd;
+        if (!pIn || FAILED(pIn->QueryInterface(__uuidof(IMediaSideData), (void**)&sd))) return;
+        const BYTE* p = nullptr; size_t n = 0;
+        if (!m_osdSide.hdr10Plus && SUCCEEDED(sd->GetSideData(IID_MediaSideDataHDR10Plus, &p, &n)) && p && n) m_osdSide.hdr10Plus = true;
+        const auto& m = m_hdrSide.m;
+        const auto h = m.find(IID_MediaSideDataHDR); const auto c = m.find(IID_MediaSideDataHDRContentLightLevel);
+        const bool hOk = h != m.end() && h->second.size() == sizeof(MediaSideDataHDR), cOk = c != m.end() && c->second.size() == sizeof(MediaSideDataHDRContentLightLevel);
+        m_osdSide.masteringNits = hOk ? int(std::lround(reinterpret_cast<const MediaSideDataHDR*>(h->second.data())->max_display_mastering_luminance)) : 0;
+        m_osdSide.maxCll = cOk ? int(reinterpret_cast<const MediaSideDataHDRContentLightLevel*>(c->second.data())->MaxCLL) : 0;
+        m_osdSide.maxFall = cOk ? int(reinterpret_cast<const MediaSideDataHDRContentLightLevel*>(c->second.data())->MaxFALL) : 0;
+        if (hOk || cOk || m_osdSide.hdr10Plus) m_osdSide.sideRead = true;   // HDR side data actually forwarded (an interface alone proves nothing)
+    }
     ComPtr<ILAVVideoSettings> UpstreamLav() const
     {
         ComPtr<ILAVVideoSettings> lav;
@@ -2737,6 +2753,7 @@ private:
     std::wstring SourceFile();
     int64_t m_pauseFromRunQpc = 0;
     SideData m_hdrSide;       // HDR10 static metadata of the source (the default for processed samples)
+    pm::OsdHdrSeen m_osdSide; // OSD-M7c: the HDR side data the status line shows (NoteOsdSide, every source sample)
     std::mutex m_sideLock;
     std::map<REFERENCE_TIME, SideData> m_sideByPts; // per submitted source frame: all its side data (see CopierLoop)
     bool m_sideChecked = false;
@@ -4823,6 +4840,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         SideData hs; hs.CopyFrom(pIn, false);
         if (!hs.m.empty() && hs.m != m_hdrSide.m) { m_hdrSide = hs; Log("HDR side data updated from the source"); }
     }
+    NoteOsdSide(pIn);
     if (m_dvP5) {
         // this frame's conversion (pushcore gets it with the submit; the warm-up shaders use it too)
         m_dvCur = DvOf(pIn);
@@ -7415,7 +7433,7 @@ void CPushMpcFilter::AutoLoop()
                 f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr); f.sdrToHdr = st.hdr;   // P871: one bool for headline + Picture
                 if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
                 f.format = m_inP010 ? L"P010" : L"NV12";   // P869: Video row (Detailed); peak nits: no display-peak value is held here yet (left 0 = not shown)
-                const pm::OsdSources os = pm::OsdSourcesRead(d, (m_inCtrl & AMCONTROL_COLORINFO_PRESENT) ? m_inCtrl : 0, m_dvProfile, m_oi.width, m_oi.height);
+                const pm::OsdSources os = pm::OsdSourcesRead(d, (m_inCtrl & AMCONTROL_COLORINFO_PRESENT) ? m_inCtrl : 0, m_dvProfile, m_oi.width, m_oi.height, m_osdSide);
                 in.video = pm::OsdVideoRow(f, pm::OsdVideoMore(os)); in.hdr = pm::OsdHdrRow(os, src.hdr); in.display = pm::OsdDisplayRow(os); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f));
                 {   // P867: Detailed explains an amber dot: the late / dropped row (since open) when any
                     const long long late = (long long)(m_lateDelivered - m_osdBaseLate), gen = (long long)(m_dropGen - m_osdBaseGen), real = (long long)(m_dropReal - m_osdBaseReal);

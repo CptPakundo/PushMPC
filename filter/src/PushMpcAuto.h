@@ -59,6 +59,7 @@ struct Display {
     double refreshHz = 60.0;          // exact rational rate of the mode
     UINT width = 1920, height = 1080; // desktop mode
     bool hdr = false;                 // Windows HDR (advanced colour) on for this display
+    bool read = false;                // OSD-M7c: this display's path and HDR state were read (false: refresh / HDR / bits are defaults)
     int bitsPerColor = 0;             // OSD-M7b: the link's bits per colour channel (same advanced-colour call; 0 = unknown)
     bool vrr = false;                 // variable refresh active for MPC-HC's window (detected, or the user's override)
     bool vrrKnown = false;            // false: could not be determined (fixed refresh assumed)
@@ -2308,7 +2309,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
                 DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO ac = {};
                 ac.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; ac.header.size = sizeof(ac);
                 ac.header.adapterId = p.targetInfo.adapterId; ac.header.id = p.targetInfo.id;
-                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) { d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced; d.bitsPerColor = int(ac.bitsPerColorChannel); }
+                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) { d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced; d.bitsPerColor = int(ac.bitsPerColorChannel); d.read = true; }
                 break;
             }
         }
