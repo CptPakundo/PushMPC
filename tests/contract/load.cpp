@@ -9,7 +9,7 @@
 
 using namespace pm;
 using measure::Engine;
-static bool near(double a, double b) { return std::fabs(a - b) <= 1e-6; }
+static bool eq6(double a, double b) { return std::fabs(a - b) <= 1e-6; }
 
 LOGIC_MODULE(load) {
     platform::FakeLoadProbe p(/*ours*/ 1, /*cpus*/ 8);
@@ -17,12 +17,12 @@ LOGIC_MODULE(load) {
     p.run(2.0, Engine::k3D, 0.2, 0.5, 0.1, 0.3);   // known fractions in, the same fractions out
     auto b = p.snapshot();
     auto s = measure::loadBetween(a, b, 1);
-    CHECK(s.ok && near(s.dtSec, 2.0));
-    CHECK(near(s.ourBusy[int(Engine::k3D)], 0.2) && near(s.othersBusy[int(Engine::k3D)], 0.5));
-    CHECK(near(s.othersBusy[int(Engine::Compute)], 0) && near(s.cpuOurs, 0.1) && near(s.cpuOthers, 0.3));
+    CHECK(s.ok && eq6(s.dtSec, 2.0));
+    CHECK(eq6(s.ourBusy[int(Engine::k3D)], 0.2) && eq6(s.othersBusy[int(Engine::k3D)], 0.5));
+    CHECK(eq6(s.othersBusy[int(Engine::Compute)], 0) && eq6(s.cpuOurs, 0.1) && eq6(s.cpuOthers, 0.3));
     // "ours" is any pid: from the other process's view the roles swap
     auto t = measure::loadBetween(a, b, 2);
-    CHECK(near(t.ourBusy[int(Engine::k3D)], 0.5) && near(t.othersBusy[int(Engine::k3D)], 0.2));
+    CHECK(eq6(t.ourBusy[int(Engine::k3D)], 0.5) && eq6(t.othersBusy[int(Engine::k3D)], 0.2));
     // a process that started inside the window counts from 0; a counter that went back (reused pid) counts from 0;
     // two nodes of one class (two adapters / two decoders): the busiest node, never their sum
     p.add(7, Engine::k3D, uint64_t(0.1 * 1e7));         // new pid, 0.1 s on the shared fake 3D node
@@ -32,8 +32,8 @@ LOGIC_MODULE(load) {
     auto c = p.snapshot();
     c.gpu[1].running100ns = uint64_t(0.3 * 1e7);         // pid 2's counter fell from 1.0 s to 0.3 s: reset
     auto u = measure::loadBetween(b, c, 1);
-    CHECK(near(u.othersBusy[int(Engine::k3D)], 0.4));     // 0.1 (new pid) + 0.3 (reset pid)
-    CHECK(near(u.othersBusy[int(Engine::VideoDecode)], 0.6) && u.nodesOverOne == 0);
+    CHECK(eq6(u.othersBusy[int(Engine::k3D)], 0.4));     // 0.1 (new pid) + 0.3 (reset pid)
+    CHECK(eq6(u.othersBusy[int(Engine::VideoDecode)], 0.6) && u.nodesOverOne == 0);
     // engine type text -> class; an invalid or backwards window is not a sample
     CHECK(measure::engineFromType("Compute_1") == Engine::Compute && measure::engineFromType("Cuda") == Engine::Compute);
     CHECK(measure::engineFromType("3D") == Engine::k3D && measure::engineFromType("Security") == Engine::Other);

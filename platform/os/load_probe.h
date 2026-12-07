@@ -49,6 +49,7 @@ private:
 #endif
 #include <windows.h>
 #include <pdh.h>
+#include <pdhmsg.h>
 #include <vector>
 #pragma comment(lib, "pdh.lib")
 
