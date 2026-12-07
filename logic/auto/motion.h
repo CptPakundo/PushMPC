@@ -33,10 +33,10 @@ constexpr Trait kTraits[] = {
     { Consumer::CutGuard,     { kNo, 0 }, "cut guard: FidelityFX flow added nothing (calibration round 4)" },
     { Consumer::NrTemporal,   { 0, 0 },   "NR temporal: FidelityFX equal-or-better on detail/flicker/ghost/cut (MP1 12-07, one 4K PQ clip)" },
 };
-inline const Trait& trait(Consumer c) { for (const auto& t : kTraits) if (t.c == c) return t; return kTraits[0]; }
 
 // Cost prior per provider until the cost model learns flow live: M2b 12-07 [M], 4K PQ, NR temporal native, FG off, one run
 // each: NVIDIA's OFA node 3.47 ms serial on the span (span 9.74 vs 6.03 ms); FidelityFX's flow inside 3D busy (6.04 vs 6.19).
+// The pair is a DIFFERENCE: FidelityFX's own flow cost was not isolated (it sits inside 3D busy), so it is the 0 reference.
 struct Cost { costs::Estimate at[size_t(Provider::Count)]; };
 inline Cost m2bPrior()
 {

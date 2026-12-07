@@ -19,6 +19,13 @@ LOGIC_MODULE(motion)
         const Plan p = run(f, nv);
         CHECK(p.provider == Provider::FidelityFx && served(p, Consumer::NrTemporal) && p.w == 3840 && p.h == 2160);
     }
+    // the same with the cut guard's flow wanted (the guard runs at FG off when NR is on: EnhanceGraph cut guard gate
+    // `!(fgHold || nrEnabled_)`): still one provider for every saved method - NVIDIA, the guard's only accepted flow
+    for (uint32_t m : methods) {
+        Facts f; f.fg = activeFg(m, 1); f.nrTemporal = true; f.guardFlow = true;
+        const Plan p = run(f, nv);
+        CHECK(p.provider == Provider::Nvidia && served(p, Consumer::NrTemporal) && served(p, Consumer::CutGuard));
+    }
     // no consumer (FG off, NR temporal off): no NVIDIA session (the side finding: today NR without temporal still opened it)
     { Facts f; f.fg = activeFg(PUSHCORE_FG_VFG, 1); const Plan p = run(f, nv); CHECK(p.provider == Provider::FidelityFx && p.served == 0); }
     // a must-have NVIDIA consumer wins over cost; a conflict resolves by the table's priority (temporal SR first)
