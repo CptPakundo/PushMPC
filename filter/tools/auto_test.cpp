@@ -4599,6 +4599,47 @@ int main()
                                                       tL.size(), sL.g1.t3.size(), sL.g2.t3.size(), lh.runs.size(), sL.builds, tA.size(), int(same), int(modeA));
                             check(same && modeA, L"G8 live stacked path: OsdCbFillLive with the stack cache gives the same cbuffer (label runs included) and t3 bytes as the stacked layout + OsdStackSnapFor + OsdStackLabels + OsdCbFill by hand; without it the graph A box stays", sb);
                         }
+                        // G9 (a): after a Reset (seek / resume / new file) the stacked box keeps its stats line + axis labels: the stack cache
+                        // built before the Reset rebuilds on the new key; 0 frames -> 4 runs (stats, -4 s row, 0 fps, -90 s row); 0.5 s of frames
+                        // (no 1 s bucket closed) -> 6 (+ the two ms labels); the first bucket closed -> 7. G9 (b): the width latch AND the stack
+                        // cache together (as the filter's FillOsd): a long line then a short one keep the long box width; after the Reset the
+                        // natural short width again, runs present. On runs = the first ones in the cbuffer (right > x), the rest zero.
+                        {
+                            const double F7 = 1e7; const int64_t qe = 10000000000000LL;
+                            auto lv = std::make_unique<OsdGraphLive<>>();
+                            auto feed = [&](int k0, int k1) {
+                                for (int k = k0; k <= k1; ++k) { OsdFrameSample s; s.qpc = qe + std::llround(k * F7 / 72.0); s.targetUs = 13889u; s.kind = k % 3 == 0 ? kOsdFrReal : kOsdFrGen; lv->Feed(s, F7, 144.0, true); }
+                            };
+                            feed(0, 6 * 72);
+                            float adv[kOsdAtlasGlyphs][2] = {};
+                            for (auto& a : adv) { a[0] = 0.0f; a[1] = 12.0f; }
+                            const std::vector<std::wstring> sh = { L"head", L"row" }, lg = { L"head", std::wstring(250, L'x') };   // 1485 px: wider than the stacked box's own minimum (907.63 px)
+                            OsdStackSnap st; OsdWidthLatch wl; std::vector<OsdGraphGpuCol> t3;
+                            auto cb = std::make_unique<OsdCb>();
+                            auto draw = [&](const std::vector<std::wstring>& ln, double tS, OsdWidthLatch* la) {   // returns the on-run count (-1 = not the first ones)
+                                std::memset(cb.get(), 0, sizeof(OsdCb));
+                                OsdCbFillLive(*cb, ln, adv, 4000.0f, 48.0f, 1920u, 1080u, false, true, lv.get(), qe + std::llround(tS * F7), F7, t3, la, &st);
+                                int n = 0; while (n < kOsdLabelRuns && cb->runs[n][3] > cb->runs[n][0]) ++n;
+                                for (int r = n; r < kOsdLabelRuns; ++r) if (cb->runs[r][0] != 0.0f || cb->runs[r][3] != 0.0f) return -1;
+                                return n;
+                            };
+                            auto bw = [&]() { return cb->box[2] - cb->box[0]; };
+                            const int r0 = draw(lg, 6.2, &wl); const float wL = bw();
+                            const int r1 = draw(sh, 6.4, &wl); const float wK = bw();
+                            const int rN = draw(sh, 6.4, nullptr); const float wN = bw();
+                            lv->Reset();
+                            const int a0 = draw(sh, 6.5, &wl); const float wR = bw(); const float statsY = cb->runs[0][1];
+                            feed(476, 511);
+                            const int a1 = draw(sh, 7.12, &wl);
+                            feed(512, 560);
+                            const int a2 = draw(sh, 7.80, &wl);
+                            const bool okA = a0 == 4 && a1 == 6 && a2 == 7 && statsY > cb->box[1];
+                            const bool okB = r0 == 7 && r1 == 7 && rN == 7 && wL > wN && wK == wL && wR == wN && a0 == 4;
+                            wchar_t gb[220]; swprintf(gb, 220, L"runs before %d %d %d; after Reset 0 frames %d, 0.5 s %d, first bucket %d; widths long %.2f kept %.2f natural %.2f after Reset %.2f; builds %u",
+                                                      r0, r1, rN, a0, a1, a2, wL, wK, wN, wR, st.builds);
+                            check(okA, L"G9 (a) after a Reset the stacked box keeps its stats line and axis labels: 4 runs with no frames, 6 before the first 1 s bucket closes, 7 after", gb);
+                            check(okB, L"G9 (b) width latch + stack cache together: a shorter line keeps the long box width, the Reset clears it (natural width), label runs present", gb);
+                        }
                     }
                 }
                 {   // P903 pause -> resume restarts graph A: 72 fps for 1 s, a 2 s pause, 1 s after (all inside the 4 s window). The deliverer's

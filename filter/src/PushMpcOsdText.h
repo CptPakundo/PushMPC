@@ -912,11 +912,15 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
 // 3 top time row "-4 s" (left) "-2 s" (centred) "now" (right) under the graph's x range; 4 / 5 bottom values "<top> fps" / "0 fps";
 // 6 bottom time row "-90 s" "-60 s" "-30 s" "now". A label wider than its rect or text + labels over the cbuffer's glyph slots ->
 // NO runs (never a cut label); G7: except the stats line: wider than its row (narrow outputs) -> that run alone is left out. Returns each run's plain text (tests / prints); l.runs / l.glyphs get the runs (l must be stacked).
+// G9: a graph that is off (after a Reset: graph 1 until a target, graph 2 until the first 1 s bucket closes) drops only its value
+// labels (graph 1 both ms labels, graph 2 the "<top> fps" one); the stats line, both time rows and "0 fps" stay: 4 runs with both
+// off, 6 with graph 2 off; the stats run stays FIRST.
 inline std::vector<std::wstring> OsdStackLabels(OsdLayout& l, const float (*glyph)[2], float cellH, unsigned h, const OsdPaceStats& p,
                                                 const OsdGraphGeom& top, const OsdGraphGeom& bot)
 {
     std::vector<std::wstring> texts;
-    if (l.lines.empty() || l.stackStats[2] <= l.stackStats[0] || top.scale[3] < 0.5f || bot.scale[3] < 0.5f) return texts;
+    if (l.lines.empty() || l.stackStats[2] <= l.stackStats[0]) return texts;
+    const bool topOn = top.scale[3] > 0.5f, botOn = bot.scale[3] > 0.5f;   // G9: off after a Reset (no target yet / no closed second)
     const float scale = l.text[2], cellPx = cellH * scale, rowH = OsdGraphLabelRowH(h), digitC = 0.55f * cellPx;
     auto adv = [&](const std::wstring& s) { float x = 0.0f; for (wchar_t ch : s) x += glyph[OsdGlyphIndex(ch)][1]; return x; };
     auto num = [](const wchar_t* f, double v) { wchar_t b[32]; if (std::isnan(v)) return std::wstring(L"-"); swprintf(b, 32, f, v); return std::wstring(b); };
@@ -939,8 +943,10 @@ inline std::vector<std::wstring> OsdStackLabels(OsdLayout& l, const float (*glyp
     // value labels: the cell's digit centre on the guide / range line (as drawn: floor(y) + 0.5)
     auto val = [&](const float r[4], float yLine, const std::wstring& s) {
         Lab a{ r[0], yLine - digitC, r[2], { { r[0], { s, OsdCol::Text } } } }; labs.push_back(std::move(a)); };
-    val(l.stackTopV, std::floor(OsdGraphY(top, 2.0f * top.scale[1])) + 0.5f, OsdGraphAxisLabel(2.0 * top.scale[1]) + L" ms");
-    val(l.stackTopV, std::floor(OsdGraphY(top, top.scale[1])) + 0.5f, OsdGraphAxisLabel(top.scale[1]) + L" ms");
+    if (topOn) {
+        val(l.stackTopV, std::floor(OsdGraphY(top, 2.0f * top.scale[1])) + 0.5f, OsdGraphAxisLabel(2.0 * top.scale[1]) + L" ms");
+        val(l.stackTopV, std::floor(OsdGraphY(top, top.scale[1])) + 0.5f, OsdGraphAxisLabel(top.scale[1]) + L" ms");
+    }
     // time rows: first label left-aligned at the left edge, last right-aligned at the right edge, the rest centred at their x
     auto times = [&](const float r[4], const std::vector<std::wstring>& ts) {
         Lab a{ r[0], r[1] + 0.5f * (rowH - cellPx), r[2], {} };
@@ -953,8 +959,8 @@ inline std::vector<std::wstring> OsdStackLabels(OsdLayout& l, const float (*glyp
     };
     times(l.stackTopT, { L"-4 s", L"-2 s", L"now" });
     wchar_t tb[32]; swprintf(tb, 32, L"%.0f fps", double(bot.scale[0]));
-    val(l.stackBotV, std::floor(OsdGraphY(bot, bot.scale[0])) + 0.5f, tb);
-    val(l.stackBotV, std::floor(OsdGraphY(bot, 0.0f)) + 0.5f, L"0 fps");
+    if (botOn) val(l.stackBotV, std::floor(OsdGraphY(bot, bot.scale[0])) + 0.5f, tb);
+    val(l.stackBotV, std::floor(OsdGraphY(bot, 0.0f)) + 0.5f, L"0 fps");   // G9: also with graph 2 empty (OsdGraphBuildSec top 1: finite y)
     times(l.stackBotT, { L"-90 s", L"-60 s", L"-30 s", L"now" });
     // glyphs: per run, x in atlas px from the run start; checks first (all or nothing)
     std::vector<OsdGlyphPos> gs; std::vector<OsdLayout::Run> rs;
