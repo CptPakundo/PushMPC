@@ -19,6 +19,14 @@ inline int WholeMult(double a, double b)
     return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance ? int(k) : 0;
 }
 inline bool CadenceEven(double refresh, double outFps) { return WholeMult(refresh, outFps) > 0; }
+// Part B's built multiplier at on-screen rate R: the largest M_c = WholeMult(R, fps_c) over the cadences (the graph is built
+// at it; one cadence = the submit path's per-pair k), 0 = part A (no cadence, one not whole at R, or above the ceiling).
+inline int BuiltMult(double R, const double* fps, size_t n, int ceiling)
+{
+    int m = 0;
+    for (size_t i = 0; i < n; i++) { const int k = WholeMult(R, fps[i]); if (!k) return 0; m = std::max(m, k); }
+    return m <= ceiling ? m : 0;
+}
 
 // The Deliver lead. Stock MPC-VR's "adjust present time" sleeps until (the frame's time - half a refresh period, whole ms)
 // before Present: delivering a little later than that makes it present at once, at the time the deliverer chose. hz = the

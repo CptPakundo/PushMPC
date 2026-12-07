@@ -222,14 +222,14 @@ int main()
         for (double jit : { 5000.0, 10000.0 }) { StepTracker k; std::uniform_real_distribution<double> uj(-jit, jit); int m = 0; while (k.base <= 0) { k.Add((long long)(m * 166833.0 + uj(rng)), m == 0, 1.0); m++; } wprintf(L"  59.94 with +-%.1f ms jitter: %.3f ms (%.3f fps)\n", jit / 1e4, k.Step(1.0), 1000.0 / k.Step(1.0)); }
         // CAD-3a, 1-ms-rounded stamps, segments {ms, steps, seek, rate, plan, cur} (0 = unchecked): cur follows sustained stretches (a 20-step burst kept), plan =
         // the shortest sustained (an 8-step seed replaced, never relaxes, kept over a seek, / rate), 1 plan change each; S3j blend (12-step 24p burst) not stuck;
-        // CAD-3b2 column m: one on-screen rate R = 8 x 29.97 for every stretch, M_c = WholeMult(R, cur fps) per segment (10 / 8, 5 at 2x); 24p/25p share no R (0)
-        struct Seg { double ms; int n; bool disc; double rate, plan, cur; int m; }; const double F = 41.7083, T = 33.3667, R = 8000.0 / T; bool ok = WholeMult(R, 25.0) == 0; std::wstring got;
+        // CAD-3b2 column m: one on-screen rate R = 8 x 29.97 for every stretch, M_c = BuiltMult(R, cur fps) = the submit path's per-pair call (10 / 8, 5 at 2x); 24p+25p share no R (0)
+        struct Seg { double ms; int n; bool disc; double rate, plan, cur; int m; }; const double F = 41.7083, T = 33.3667, R = 8000.0 / T; const double p2425[] = { 1000.0 / F, 25.0 }; bool ok = BuiltMult(R, p2425, 2, 10) == 0; std::wstring got;
         for (const auto& st : std::vector<std::vector<Seg>>{ { { F, 40, 0, 1, F, F, 10 }, { T, 20, 0, 1, F, F, 10 }, { F, 60, 0, 1, F, F, 10 }, { T, 120, 0, 1, T, T, 8 }, { F, 150, 0, 1, T, F, 10 }, { F, 40, 1, 1, T, F, 10 }, { F, 40, 0, 2, T / 2, F / 2, 5 } },
                                                               { { T, 8, 0, 1, T, T }, { F, 200, 0, 1, F, F } }, { { F, 64, 0, 1, 0, 0 }, { T, 84, 0, 1, 0, 0 }, { F, 12, 0, 1, 0, 0 }, { T, 320, 0, 1, T, T } } }) {
             StepTracker r; double t = 0, was = 0; int changes = 0; r.Add(0, true, 1.0);
             for (const Seg& g : st) for (int k = 0; k < g.n; k++) { t += g.ms * 1e4 / g.rate; r.Add((long long)(t + 5000) / 10000 * 10000, g.disc && k == 0, g.rate);
                 changes += was > 0 && std::fabs(r.Plan(1.0) - was) > 0.15; was = r.Plan(1.0);
-                if (k == g.n - 1) { const int mc = WholeMult(R, 1000.0 / r.Step(g.rate)); got += std::format(L"{:.2f}/{:.2f}/{} ", r.Plan(g.rate), r.Step(g.rate), mc); ok &= (!g.m || mc == g.m) && (!g.plan || std::fabs(r.Plan(g.rate) - g.plan) < 0.15) && (!g.cur || std::fabs(r.Step(g.rate) - g.cur) < 0.15); } }
+                if (k == g.n - 1) { const double fc = 1000.0 / r.Step(g.rate); const int mc = BuiltMult(R, &fc, 1, 10); got += std::format(L"{:.2f}/{:.2f}/{} ", r.Plan(g.rate), r.Step(g.rate), mc); ok &= (!g.m || mc == g.m) && (!g.plan || std::fabs(r.Plan(g.rate) - g.plan) < 0.15) && (!g.cur || std::fabs(r.Step(g.rate) - g.cur) < 0.15); } }
             got += std::format(L"changes {} | ", changes); ok &= changes == 1; }
         wprintf(L"  %-74ls [%ls]  plan/cur %ls\n", L"source interval: cur follows sustained stretches, plan = the shortest sustained, no stuck blend", Tally(ok) ? L"PASS" : L"FAIL", got.c_str());
     }

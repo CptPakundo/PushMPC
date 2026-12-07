@@ -3102,7 +3102,8 @@ private:
     std::string m_openError;
     bool OpenFinished(); // takes the opened instance from the job
     bool m_coreDisc = true, m_firstAfterFlush = false;
-    std::atomic<uint32_t> m_mult = 4;
+    std::atomic<uint32_t> m_mult = 4;   // the plan's multiplier (on-screen rate / plan fps); every writer goes through PlanMult, part B's per-pair k never lands here
+    static uint32_t PlanMult(const PushCoreOutputInfo& oi) { return oi.multiplier ? oi.multiplier : 1; }   // Round A: the graph's (built == mult)
     int64_t m_openQpc = 0, m_activeQpc = 0, m_flushStartQpc = 0, m_lastSubmitQpc = 0;
     std::atomic<int64_t> m_lastCoreOutQpc = 0;   // the last pushcore frame copied for delivery (the no-output guard)
     int m_submitsSinceOut = 0; int64_t m_seenOutQpc = 0;
@@ -4348,7 +4349,7 @@ void CPushMpcFilter::TryHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming&
     const PushCoreOutputInfo before = m_oi;
     m_oi = {};
     m_api->outputInfo(m_core, &m_oi);
-    m_mult = m_oi.multiplier ? m_oi.multiplier : 1;
+    m_mult = PlanMult(m_oi);
     Log(std::format("quick start: handover at pts {:.3f} s, {:.0f} ms after the quick graph took over ({:.0f} ms after the open started): {} (output {}x{}, x{}; quick graph {}x{} x{})",
         pts / 1e7, QpcMs(Qpc() - m_quickQpc), ms, m_oi.description, m_oi.width, m_oi.height, m_oi.multiplier, before.width, before.height, before.multiplier));
     SetStatus(L"active: " + Widen(m_oi.description));
@@ -4620,7 +4621,7 @@ void CPushMpcFilter::TrySwapHandover(REFERENCE_TIME pts, const PushCoreSubmitTim
     m_swapDrainErrLogged = false;
     SwapDrainOld();
     m_runSettings = m_swapPs;
-    m_swapMult = noi.multiplier ? noi.multiplier : 1;
+    m_swapMult = PlanMult(noi);
     const PushCoreOutputInfo before = m_oi;
     m_oi = noi;   // m_mult stays the old graph's until its last frame went out (RetireOld)
     Log(std::format("settings reload: swap handover at pts {:.3f} s, {:.0f} ms after the swap started (open {:.0f} ms): {} (output {}x{} x{}; old graph {}x{} x{}); the held-frame route of the new graph measures afresh",
@@ -4761,7 +4762,7 @@ bool CPushMpcFilter::TryActivate(REFERENCE_TIME pts)
     if (!m_core) return false;
     m_oi = {};
     m_api->outputInfo(m_core, &m_oi);
-    m_mult = m_oi.multiplier ? m_oi.multiplier : 1;
+    m_mult = PlanMult(m_oi);
     m_activeQpc = Qpc();
     { std::lock_guard<std::mutex> ol(m_osdLock); m_osdText.clear(); }   // the status thread composes this session's line
     OsdBrief();
@@ -6470,7 +6471,7 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     pm::UpscaleTarget t = pm::ResolvedTarget(s.target, m_display);
     if (c.artifactReduction) t = m_visH > 2160 || m_visW > 3840 ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::K4; // never a downscale
     p.srTarget = t == pm::UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == pm::UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
-    p.multiplier = uint32_t(std::clamp(c.multiplier, 1, pm::CoreCeiling()));
+    p.multiplier = uint32_t(std::clamp(std::max(c.multiplier, c.built), 1, pm::CoreCeiling()));   // the graph is built at part B's M (Choice.built)
     p.fgBackend = pm::CoreFg(c.fgMethod, int(p.multiplier));
     p.vfgQuality = c.fgMethod == pm::FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
@@ -7934,7 +7935,7 @@ void CPushMpcFilter::AdoptLate()
     }
     { std::lock_guard<std::mutex> sl(m_sideLock); m_sideByPts.clear(); }
     m_oi = oi;
-    m_mult = oi.multiplier ? oi.multiplier : 1;
+    m_mult = PlanMult(oi);
     { std::lock_guard<std::mutex> l2(m_srvLock); m_srvs.clear(); }
     { OutFmt cur; { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; } RequestOutFmt({ cur.fmt, oi.width, oi.height }, "a late settings reload (size only)"); }
     ++m_reloads;
@@ -7966,10 +7967,10 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     // starts as on a new graph (its windows read the old multiplier's pairs; PushMpcAdmission.h AdmissionNewGraph), and the
     // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
     const uint32_t was = m_mult.load();
-    const bool multChanged = haveOi && oi.multiplier && oi.multiplier != was;
+    const bool multChanged = haveOi && oi.multiplier && PlanMult(oi) != was;
     if (haveOi) {
         m_oi = oi;
-        m_mult = oi.multiplier ? oi.multiplier : 1;
+        m_mult = PlanMult(oi);
     }
     // P667: the ladder's own half-step (down: its cap landed; up: its lift) keeps the ladder (no Rung2NewGraph / AdmissionNewGraph level),
     // only on the graph (word epoch) whose cap Auto carried; the window history and grace still clear (LadderLiveApplyReset)
@@ -8130,7 +8131,7 @@ void CPushMpcFilter::DoReload(bool forced)
     if (r == PUSHCORE_OK && !rr.reinstalled) r = PUSHCORE_ERROR;   // stopped or faulted meanwhile: the instance was closed
     if (r == PUSHCORE_OK) {
         m_oi = oi;
-        m_mult = oi.multiplier ? oi.multiplier : 1;
+        m_mult = PlanMult(oi);
         { std::lock_guard<std::mutex> l2(m_srvLock); m_srvs.clear(); }
         { OutFmt cur; { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; } RequestOutFmt({ cur.fmt, oi.width, oi.height }, "settings reload (size only)"); }
         ++m_reloads;
