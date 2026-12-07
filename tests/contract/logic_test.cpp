@@ -1,0 +1,34 @@
+// logic_test main: runs every registered module, or the one named by --module. Exit code 0 only when at least one
+// check ran and none failed; an unknown module name, or a run with no checks, is an error (a filter that matches
+// nothing must not pass).
+#include "logic_test.h"
+#include <cstring>
+#include <map>
+
+namespace logic_test {
+static std::map<std::string, ModuleFn>& Modules() { static std::map<std::string, ModuleFn> m; return m; }
+bool Register(const char* name, ModuleFn fn) { return Modules().emplace(name, fn).second; }
+}  // namespace logic_test
+
+int main(int argc, char** argv) {
+    using namespace logic_test;
+    const char* only = nullptr;
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--list")) { for (auto& m : Modules()) std::printf("%s\n", m.first.c_str()); return 0; }
+        if (!std::strcmp(argv[i], "--module") && i + 1 < argc) { only = argv[++i]; continue; }
+        std::printf("usage: logic_test [--module <name>] [--list]\n");
+        return 2;
+    }
+    if (only && !Modules().count(only)) { std::printf("logic_test: no module named '%s' (see --list)\n", only); return 2; }
+    Counts total;
+    for (auto& m : Modules()) {
+        if (only && m.first != only) continue;
+        Counts c;
+        m.second(c);
+        std::printf("[%s] %d checks, %d failed\n", m.first.c_str(), c.checks, c.failed);
+        total.checks += c.checks; total.failed += c.failed;
+    }
+    std::printf("logic_test: %d checks, %d failed\n", total.checks, total.failed);
+    if (total.checks == 0) { std::printf("logic_test: no check ran\n"); return 3; }
+    return total.failed ? 1 : 0;
+}
