@@ -5698,21 +5698,21 @@ int main()
                   std::format(L"waits {}", LadderAutoWaits(l3Old, true, true, false)));
             check(LadderAutoWaits(l3, false, false, true), L"P640 3 known limit (by construction, not a sensitivity arm): the 0.95-budget wait still holds an owed lift",
                   std::format(L"waits {}", LadderAutoWaits(l3, false, false, true)));
-            // (4) realSwap = the trial is not live-able (same graph at the running multiplier, multiplier <= built)
+            // (4) realSwap = the trial neither applies live (same graph at the running multiplier, multiplier <= built) nor is held (S3e: the hold's verdict)
             struct TS { int multiplier = 0, method = 0; };
             auto sg = [](const TS& a, const TS& b) { return a.multiplier == b.multiplier && a.method == b.method; };   // multiplier first, like SameGraph
             const TS c4{ 4, 1 };
-            // S3d item 0: latched at the half (running 2x on a graph built at 4x, ladder cap 2, delivery cap 0, no swap asked): a trial at 5x
-            // on the same graph is an upgrade the hold (P756) keeps, not a swap: the merged cap stays, Decide plans the running 2x (cost step offered)
-            const bool lowerSame = LadderTrialIsSwap(c4, TS{ 2, 1 }, 8, sg), upToBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 8, sg), unknownBuilt = LadderTrialIsSwap(c4, TS{ 2, 1 }, 0, sg),
-                       otherMethod = LadderTrialIsSwap(c4, TS{ 4, 2 }, 8, sg), otherUp = LadderTrialIsSwap(c4, TS{ 8, 2 }, 4, sg);
-            const int upRes = LadderCapResolved(0, 2, true, false, LadderTrialIsSwap(TS{ 2, 1 }, TS{ 5, 1 }, 4, sg));
-            check(!lowerSame && !upToBuilt && unknownBuilt && otherMethod && otherUp && upRes == LadderCapMerged(0, 2) && upRes == 2,
-                  L"P640 4 realSwap: the same graph is no swap (live up to built; above built an upgrade the hold keeps: the merged cap stays [S3d]); built unknown or another graph (any multiplier) is a swap",
-                  std::format(L"lower {} upToBuilt {} unknownBuilt {} otherMethod {} otherUp {} resolved {} (merged {})", lowerSame, upToBuilt, unknownBuilt, otherMethod, otherUp, upRes, LadderCapMerged(0, 2)));
-            const bool oldUp = !(sg(TS{ 2, 1 }, TS{ 2, 1 }) && 5 <= 4), lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);   // the old predicate (multiplier <= built) / no substitution
-            check(LadderCapResolved(0, 2, true, false, oldUp) != 2 && lowerPlain, L"P640 4 sensitivity: the old predicate drops the merged cap for the upgrade trial; plain SameGraph calls a live lower multiplier a swap (row FAILS)",
-                  std::format(L"old resolved {} lowerPlain swap {}", LadderCapResolved(0, 2, true, false, oldUp), lowerPlain));
+            auto sw = [&](const TS& cur, const TS& t, int built, bool offFull) { return LadderTrialIsSwap(cur, t, built, sg, [](const TS& f, const TS& u) { return u.multiplier > f.multiplier; }, offFull); };   // up = IsUpgrade's multiplier clause
+            // latched at the half (2x on 4x built, ladder cap 2, delivery 0, no ask), off full (S3b live): an upgrade on any graph is held, the merged cap stays
+            const bool lowerSame = sw(c4, TS{ 2, 1 }, 8, false), upToBuilt = sw(c4, TS{ 8, 1 }, 8, false), unknownBuilt = sw(c4, TS{ 2, 1 }, 0, false),
+                       otherMethod = sw(c4, TS{ 4, 2 }, 8, true), otherUp = sw(c4, TS{ 8, 2 }, 4, true), upLevel0 = sw(TS{ 2, 1 }, TS{ 5, 1 }, 4, false);
+            const int upRes = LadderCapResolved(0, 2, true, false, sw(TS{ 2, 1 }, TS{ 5, 1 }, 4, true));
+            check(!lowerSame && !upToBuilt && unknownBuilt && otherMethod && !otherUp && upLevel0 && upRes == LadderCapMerged(0, 2) && upRes == 2,
+                  L"P640 4 realSwap: live up to built or held by the upgrade hold (off full, any graph: the merged cap stays [S3d/S3e]) is no swap; built unknown, another graph at the running rate, or an upgrade at level 0 (the hold lets it through) is a swap",
+                  std::format(L"lower {} upToBuilt {} unknownBuilt {} otherMethod {} otherUp {} upLevel0 {} resolved {} (merged {})", lowerSame, upToBuilt, unknownBuilt, otherMethod, otherUp, upLevel0, upRes, LadderCapMerged(0, 2)));
+            const bool oldOtherUp = !(sg(TS{ 4, 2 }, c4) && 4 > 0), lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);   // the 96781a9 predicate (same graph, built known) / no substitution
+            check(LadderCapResolved(0, 2, true, false, oldOtherUp) != 2 && lowerPlain, L"P640 4 sensitivity: the 96781a9 predicate drops the merged cap for another graph's held upgrade; plain SameGraph calls a live lower multiplier a swap (row FAILS)",
+                  std::format(L"old resolved {} lowerPlain swap {}", LadderCapResolved(0, 2, true, false, oldOtherUp), lowerPlain));
         }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {

@@ -7448,7 +7448,7 @@ void CPushMpcFilter::AutoLoop()
                 pm::Settings ts = s; ts.autoCap = pm::LadderMultHoldCap(m_autoCap, m_ladMultHold);   // P707: + the hold
                 const pm::Choice tc = pm::Decide(ts, src, d, costs, g);
                 PushCoreSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
-                realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc), builtMultNow, SameGraph);
+                realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc), builtMultNow, SameGraph, IsUpgrade, ladTickWord.pos.level > 0);   // S3e: the hold's verdict
             }
             if (const int rawWas = ladCapRead.raw; (ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch, ladAskQpc != 0, realSwap)).raw != rawWas) recTag(pm::CapJustTightened(ladCapRead.raw, rawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
             s.autoCap = ladCapRead.resolved;

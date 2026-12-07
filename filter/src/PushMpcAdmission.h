@@ -661,16 +661,6 @@ inline const typename Map::mapped_type* RateGraphRecall(const Map& m, int key, c
     const auto it = m.find(key);
     return it != m.end() && it->second.settings == s && it->second.display == d ? &it->second : nullptr;
 }
-// P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is no swap when it is the same graph
-// once its multiplier is set to the running one: up to the built multiplier it applies live (the ~7080 rule pushcore applySettings
-// enforces); above it, it is an upgrade the hold keeps (P756), so the merged cap stays and the cost step stays offered (S3d). Built 0
-// (unknown) = a swap. sameGraph = the filter's SameGraph (static there; it compares the multiplier first, hence the substitution)
-template <class S, class SameG>
-inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph)
-{
-    S t = trial; t.multiplier = cur.multiplier;
-    return !(sameGraph(t, cur) && builtMult > 0);
-}
 // the cap lift, LEVEL-triggered: owed while the ladder cap is 0 and the applied multiplier still sits on the cap the last live apply
 // carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeld (half -> up
 // turns rung 2 on) and the failed-upgrade block, and must NOT stamp m_lastUpgradeQpc (P333 would read rung 2 as a failed upgrade)
@@ -735,6 +725,17 @@ inline bool AutoUpgradeHeld(bool up, bool inputs, bool rung2On) { return up && !
 inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, bool rung2OrHalf, bool offFull)
 {
     return up && (inputs ? (capOnlyInput && offFull) : (rung2OrHalf || offFull));
+}
+// P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is no swap when it applies live (the
+// same graph at the running multiplier, multiplier up to built: the ~7080 rule pushcore applySettings enforces) or when the upgrade
+// hold keeps it (S3e: ONE upgrade check for both: the hold's own verdict, isUpgrade = the filter's IsUpgrade; dropping the cap is a
+// cap-only input, so the hold keeps an upgrade only off full groups): then the merged cap stays and the cost step stays offered.
+// sameGraph = the filter's SameGraph (it compares the multiplier first, hence the substitution); built 0 (unknown) = not live
+template <class S, class SameG, class Up>
+inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph, Up isUpgrade, bool offFull)
+{
+    S t = trial; t.multiplier = cur.multiplier;
+    return !((sameGraph(t, cur) && trial.multiplier <= builtMult) || AutoUpgradeHeldLadder(isUpgrade(cur, trial), true, true, false, offFull));
 }
 // P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
 // from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
