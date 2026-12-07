@@ -74,7 +74,7 @@
 #include "PushMpcPassConvert.h"     // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
 #include "PushMpcReload.h"          // F-T1: the settings reload on its own thread, bounded, never beside a close
 #include "PushMpcAdmission.h"       // round 6: FG admission and a hold compose (HoldExcuse)
-#include "../../logic/hdr/side_trace.h"   // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
+#include "PushMpcSideTraceWire.h"    // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
 #include "PushMpcNrWire.h"          // Neural Rendering's Auto presets: the dials to pushcore, SameGraph's NR part
 #include "PushMpcPacing.h"          // P71: the Deliver lead from the window's display, the late rule per pair
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
@@ -1485,50 +1485,6 @@ static void SetHdr10Side(SideData& s, int primaries, double maxLum, double minLu
     h.max_display_mastering_luminance = maxLum; h.min_display_mastering_luminance = minLum > 0.0 ? minLum : 0.0001;
     s.m[IID_MediaSideDataHDR] = std::vector<BYTE>((const BYTE*)&h, (const BYTE*)&h + sizeof(h));
     if (cll) { MediaSideDataHDRContentLightLevel l = { cll, fall }; s.m[IID_MediaSideDataHDRContentLightLevel] = std::vector<BYTE>((const BYTE*)&l, (const BYTE*)&l + sizeof(l)); }
-}
-// PUSHMPC_SIDE_TRACE=<file> (logic/hdr/side_trace.h): the trace file, opened once; nullptr = off (the only cost then is this call)
-static FILE* SideTraceFile()
-{
-    static FILE* const f = [] {
-        const std::string p = pm::SideTracePath(std::getenv("PUSHMPC_SIDE_TRACE"));
-        if (p.empty()) return static_cast<FILE*>(nullptr);
-        FILE* t = _fsopen(p.c_str(), "a", _SH_DENYWR);
-        if (t) { fprintf(t, "%s\n", pm::kSideTraceHeader); fflush(t); }
-        return t;
-    }();
-    return f;
-}
-// one trace line: the sample's time, the source frame whose side data it carries (nullptr: none) and that side data
-static void TraceSide(FILE* f, const char* kind, REFERENCE_TIME pts, const REFERENCE_TIME* srcPts, const SideData& s)
-{
-    pm::SideTraceRec r;
-    r.kind = kind; r.ptsMs = pts / 1e4; r.srcPtsMs = srcPts ? *srcPts / 1e4 : -1.0;
-    if (auto p = s.m.find(IID_MediaSideDataHDR10Plus); p != s.m.end()) {
-        r.h10p = true; r.h10pHash = pm::Fnv1a32(p->second.data(), p->second.size());
-        if (p->second.size() == sizeof(MediaSideDataHDR10Plus)) {
-            const auto& h = *reinterpret_cast<const MediaSideDataHDR10Plus*>(p->second.data());
-            if (h.num_windows >= 1) r.h10pMaxscl = std::max({ h.windows[0].maxscl[0], h.windows[0].maxscl[1], h.windows[0].maxscl[2] });
-        }
-    }
-    if (auto d = s.m.find(IID_MediaSideDataDOVIMetadataV2); d != s.m.end()) {
-        r.dovi = true; r.doviHash = pm::Fnv1a32(d->second.data(), d->second.size());
-        if (d->second.size() == sizeof(MediaSideDataDOVIMetadata)) {
-            const auto& m = *reinterpret_cast<const MediaSideDataDOVIMetadata*>(d->second.data());
-            for (int i = 0; i < LAV_DOVI_MAX_EXTENSIONS; ++i) if (m.Extensions[i].level == 1) { r.l1MaxPq = m.Extensions[i].Level1.max_pq; break; }
-        }
-    }
-    if (auto p = s.m.find(IID_MediaSideDataDOVIRPU); p != s.m.end()) { r.rpu = true; r.rpuHash = pm::Fnv1a32(p->second.data(), p->second.size()); }
-    if (auto c = s.m.find(IID_MediaSideDataHDRContentLightLevel); c != s.m.end() && c->second.size() == sizeof(MediaSideDataHDRContentLightLevel)) {
-        r.maxCll = reinterpret_cast<const MediaSideDataHDRContentLightLevel*>(c->second.data())->MaxCLL;
-        r.maxFall = reinterpret_cast<const MediaSideDataHDRContentLightLevel*>(c->second.data())->MaxFALL;
-    }
-    if (auto h = s.m.find(IID_MediaSideDataHDR); h != s.m.end() && h->second.size() == sizeof(MediaSideDataHDR))
-        r.mdlMax = reinterpret_cast<const MediaSideDataHDR*>(h->second.data())->max_display_mastering_luminance;
-    const std::string line = pm::SideTraceLine(r);
-    static std::mutex lock;
-    std::lock_guard<std::mutex> l(lock);
-    fprintf(f, "%s\n", line.c_str());
-    fflush(f);
 }
 // a source's mastering metadata with min 0 ("unknown"): 0.0001, so MPC-VR uses its MaxCLL (it skips MaxCLL when min is 0)
 static void FixHdrMin(SideData& s)
@@ -5203,7 +5159,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             {
                 // this source frame's side data (HDR10 static, HDR10+ dynamic, Dolby Vision RPU) for its outputs
                 SideData sd; sd.CopyFrom(pIn, true);
-                if (FILE* tf = SideTraceFile()) TraceSide(tf, "in", rtStart, &rtStart, sd);   // as the decoder gave it
+                if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "in", rtStart, &rtStart, sd.m);   // as the decoder gave it
                 if (m_dvP5) ToP5Output(sd);
                 if (sd.m.empty()) sd = m_hdrSide;
                 std::lock_guard<std::mutex> sl(m_sideLock);
@@ -5246,7 +5202,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
     DrawSource(s);
     s->side.CopyFrom(pIn, true); // the source frame's own side data, all of it
     if (m_dvP5) ToP5Output(s->side);
-    if (FILE* tf = SideTraceFile()) TraceSide(tf, "src", rtStart, &rtStart, s->side);
+    if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "src", rtStart, &rtStart, s->side.m);
     ReadyItem it{ s, rtStart, rtStart + m_atpf, 2, m_inFrames, m_flushGen.load(), Qpc() };
     PushReady(it);
     return S_OK;
@@ -5435,7 +5391,7 @@ void CPushMpcFilter::CopierLoop()
                     std::lock_guard<std::mutex> il(m_itmLock);
                     for (const auto& kv : m_itmSide.m) s->side.m[kv.first] = kv.second;
                 }
-                if (FILE* tf = SideTraceFile()) TraceSide(tf, fr[i].kind == PUSHCORE_FRAME_REAL ? "real" : "gen", fr[i].pts100ns, hasSrc ? &srcPts : nullptr, s->side);
+                if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, fr[i].kind == PUSHCORE_FRAME_REAL ? "real" : "gen", fr[i].pts100ns, hasSrc ? &srcPts : nullptr, s->side.m);
             }
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
             const REFERENCE_TIME srcStep = PairStep(fr[i].pts100ns, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1);
