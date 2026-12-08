@@ -33,12 +33,17 @@ using namespace pm;
 // every printed verdict ([PASS]/[FAIL]) goes through Tally: the exit code counts every failing row, whatever section it is in
 static int g_failed = 0;
 static bool Tally(bool ok) { g_failed += ok ? 0 : 1; return ok; }
+// one section's verdict rows (every section's `check`): each row goes through Tally and counts into the section's own summary line
+struct Rows {
+    int fails = 0, width = 74;   // width: the label column
+    void operator()(bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+        wprintf(L"  %-*ls [%ls]%ls%ls\n", width, what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; }
+};
 // W3c: Neural Rendering Auto's hand-drawn switch-off lands at the next scene cut (NrCutHold -> Source::nrCut -> Decide), Balanced.
 // Its own non-inlined function: its locals stay out of main's frame. Returns the number of failed rows.
 static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Display& d60)
 {
-    int fails = 0;
-    auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+    Rows check;
     // W3c-2: the filter's apply-now rule (NrCutDue): due only while released (2) with NR still running
     check(NrCutDue(2, true) && !NrCutDue(2, false) && !NrCutDue(1, true) && !NrCutDue(0, true) && !NrCutDue(0, false),
           L"NR cut hold: switch-off due only released + NR still running (W3c-2)");
@@ -108,7 +113,7 @@ static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Disp
           L"NR Auto cut hold through Decide: held = NR's cost and dials (as Maximum's), note names the cut; released = the plain off plan",
           std::format(L"held {} {}x {:.2f} ms '{}' | max {}x {:.2f} | released {} {}x {:.2f} '{}' | off {}x {:.2f}", int(ch.nr), ch.multiplier, ch.predictedMs, ch.cleanNote,
                       cm.multiplier, cm.predictedMs, int(cr.nr), cr.multiplier, cr.predictedMs, cr.cleanNote, cn.multiplier, cn.predictedMs));
-    return fails;
+    return check.fails;
 }
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
@@ -331,8 +336,7 @@ int main()
     // ---- T5b vendor paths: weak-GPU cold start, the measured card factor, the unlock gates
     wprintf(L"\n[vendor paths] T5b\n");
     {
-        int fails = 0;
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+        Rows check;
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         // weak GPUs: FSR FG on the cold start, then the speed test decides
         check(IsWeakGpu(kGtx, L"GTX 1060") && IsWeakGpu(kRdna1, L"RX 5700") && IsWeakGpu(kIntel, L"Intel(R) Iris(R) Xe Graphics") && IsWeakGpu(kOtherGpu, L"Qualcomm(R) Adreno(TM) X1-85 GPU")
@@ -2017,15 +2021,14 @@ int main()
                     }
                 check(ok, L"NR Auto: 4 presets x 6 measured classes x 3 Animation pins -> on/off, dials, note, pushcore fill", bad);
             }
-            fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
+            check.fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
         }
-        wprintf(L"  vendor paths: %d failed\n", fails);
+        wprintf(L"  vendor paths: %d failed\n", check.fails);
     }
     // ---- G10 Intel methods: XeSS FG / XeSS SR / Intel VSR / VPL FI in Auto, pushcore's numbering of them
     wprintf(L"\n[intel video] G10\n");
     {
-        int fails = 0;
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+        Rows check;
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         Costs cold; cold.card = 6.0;
         Gpu arc = Family(kIntel, L"Intel(R) Arc(TM) B580 Graphics"); arc.available |= 1u << kCapXefg;
@@ -2244,19 +2247,15 @@ int main()
             check(r1.fgMethod != FgMethod::XeFg && r1.srMethod != Upscaler::Xess && r2.fgMethod != FgMethod::XeFg && r2.srMethod != Upscaler::Xess,
                   L"RTX 40 / RX 7000 with XeSS installed: their own better methods stay", r1.smootherNote + L" | " + r2.smootherNote);
         }
-        wprintf(L"  intel video: %d failed\n", fails);
+        wprintf(L"  intel video: %d failed\n", check.fails);
     }
     // ---- Learned costs across sessions (PushMpcLearned.h): foreign GPU load must not lower later picks for good ----
     // Each simulated session: a new session number, the saved values into Costs (as LoadLearned), Decide at the start of
     // the file; the running key is measured at the card's true ratio times this session's load; under load the session
     // steps down in-session (Decide again with that measurement, the new key measured too); then the session's values go
     // into the histories (as SaveLearned). "Old rule" = the 1.0 behaviour: the saved value is the session's last value.
-    int learnFails = 0;
     {
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-96ls [%ls]  %ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.c_str());
-            if (!ok) ++learnFails;
-        };
+        Rows check{ 0, 96 };
         const Gpu g5090 = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         const Display disp{ L"4K 240", 239.96, 3840, 2160, false };
@@ -2438,14 +2437,12 @@ int main()
                   L"learned signs: Decide uses the measured sign hold; the sign hold counted once (0.45 ms under the old fold)",
                   std::format(L"10x without the guard's flow: prior {:.2f}, measured {:.2f}, old fold {:.2f} ms", plan(dp, pri), plan(dm, meas), plan(db, before)));
         }
-        wprintf(L"  learned: %d failed\n", learnFails);
+        wprintf(L"  learned: %d failed\n", check.fails);
     }
     // ---- round 6: the armed held-frame route's measured work in Auto and FG admission; FG admission and a hold compose
-    int routeFails = 0;
     {
         wprintf(L"\n[round 6: route cost, admission and the hold compose]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); routeFails += ok ? 0 : 1; };
+        Rows check;
         // RouteMeanMs: median per event x the share of frames it runs on; nothing measured = 0
         RouteCost none;
         check(RouteMeanMs(none) == 0.0, L"route cost: nothing measured adds nothing");
@@ -4582,14 +4579,12 @@ int main()
                       L"parked graph (P302, quiet mode): an abandoned swap puts the newest back and releases the older one once");
             }
         }
-        wprintf(L"  round 6: %d failed\n", routeFails);
+        wprintf(L"  round 6: %d failed\n", check.fails);
     }
     // ---- P71: robustness ports from Veyra 2.2.3 (P68 compare.md #3, #7) ----
-    int p71Fails = 0;
     {
         wprintf(L"\n[P71: seek warm-up, Deliver lead per display, VFR late rule]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p71Fails += ok ? 0 : 1; };
+        Rows check;
         // R2, seek storm: 20 seeks while playing a 4K VFG High 3X stream (the Veyra 2.2.3 numbers: a cold group 74-80 ms,
         // 39 ms steady), 12 pairs between seeks (0.5 s at 23.976). pushcore's cost window (the p95 of what it keeps) with
         // the cold groups kept out (cold_groups.h) and without (the mutation, the rule before P71).
@@ -5160,14 +5155,12 @@ int main()
                 for (auto* v : {&oc.lines, &of.lines}) for (auto& l : *v) if (l.find("early levels (") != std::string::npos || l.find(" measured (") != std::string::npos) printf("  %.300s\n", l.c_str());
             }
         }
-        wprintf(L"  P71: %d failed\n", p71Fails);
+        wprintf(L"  P71: %d failed\n", check.fails);
     }
     // ---- P583: Auto hysteresis (design notes-p579 3E): tier hold, lateral trades, route dwell ----
-    int p583Fails = 0;
     {
         wprintf(L"\n[P583: FG tier hold, lateral trades, route arm/disarm dwell]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p583Fails += ok ? 0 : 1; };
+        Rows check;
         // truth table: lateral = FG quality and VSR level move opposite ways
         check(LateralTrade(1, 0, 3, 4) && LateralTrade(0, 1, 4, 3) && !LateralTrade(1, 1, 3, 4) && !LateralTrade(1, 0, 3, 3) && !LateralTrade(1, 2, 3, 4) && !LateralTrade(1, 0, 4, 3) && !LateralTrade(1, 1, 3, 3),
               L"P583 lateral truth table: q1L3<->q0L4 lateral; one-sided or both-same-way moves are not");
@@ -5255,14 +5248,12 @@ int main()
             check(found && a7.fgQuality == 1 && a7.multiplier == M, L"P583 replay (a)-shape: running Medium, the plan 0.4 ms over the edge -> Medium kept at the same multiplier",
                   std::format(L"q{} {}x VSR level {} predicted {:.2f} of {:.2f} ms", a7.fgQuality, a7.multiplier, a7.srLevel, a7.predictedMs, a7.budgetMs));
         }
-        wprintf(L"  P583: %d failed\n", p583Fails);
+        wprintf(L"  P583: %d failed\n", check.fails);
     }
     // ---- P591: the generic FG rung list (design notes-p579 3C) + per-rung late-load exemptions (3F) ----
-    int p591Fails = 0;
     {
         wprintf(L"\n[P591: FG rung list (fast -> half-step -> 2X -> none), half-step cap, late-load per rung]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p591Fails += ok ? 0 : 1; };
+        Rows check;
         auto walk = [](RungAvail a, bool up, LadderPos from) {
             std::wstring s = std::to_wstring(LadderRank(from));
             for (int i = 0; i < 6; ++i) { const LadderPos n = up ? LadderUpList(from, a) : LadderDownList(from, a); if (n == from) break; from = n; s += L">" + std::to_wstring(LadderRank(from)); }
@@ -5308,14 +5299,12 @@ int main()
                 && inj(r, true, false) == 6 && inj(r, false, true) == 0 && inj(h, true, false) == 6 && inj(h, false, true) == 6 && inj(a, false, true) == 6;
             check(parse && ex, L"P591 late-load per rung: persist=rung2 -> the half-step absorbs; persist=half -> 2X absorbs; persist = everywhere");
         }
-        wprintf(L"  P591: %d failed\n", p591Fails);
+        wprintf(L"  P591: %d failed\n", check.fails);
     }
     // ---- P597: B (design notes-p579 3B): rung 2 loaded is a Decide input; each row has a sensitivity arm (a wrong input -> FAIL) ----
-    int p597Fails = 0;
     {
         wprintf(L"\n[P597: rung 2 loaded keeps the running tier (B), true-cost VSR fill, autoCap under the ladder]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p597Fails += ok ? 0 : 1; };
+        Rows check;
         const Source src{ 1920, 1080, 29.97, false, 0.5 };
         Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
         const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
@@ -5735,45 +5724,14 @@ int main()
             check(!(uOn.multiplier == v0.multiplier && uOn.rung2Carried) && uOff.multiplier == uOn.multiplier && uOff.srLevel == uOn.srLevel, L"P603 R3 sensitivity: running at Visuals' own pick (under budget): the same row FAILS (no carry, no difference)",
                   std::format(L"no rung 2 {} | rung 2 {}", line(uOff), line(uOn)));
         }
-        wprintf(L"  P597: %d failed\n", p597Fails);
+        wprintf(L"  P597: %d failed\n", check.fails);
     }
-    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
-    int vrrFails = 0;
+    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA and portable-probe policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
     {
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
-        // ---- VRR-R2: the Windows portable routes' probe decided through pm::vrr (D1 window, D2 capability, D4 vendor) ----
+        Rows check;
         {
             using namespace pm::vrr;
             auto nv = [](bool possible, bool caps, bool running, int m, int r) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.nvPossible = possible; f.nvCaps = caps; f.nvRunning = running; f.mode = m; f.request = r; return f; };
-            const int capsOnly = ToInt(DecideWin(nv(false, true, false, 2, 2), false).active), p22w = ToInt(DecideWin(nv(true, true, false, 2, 2), false).active),
-                      p11w = ToInt(DecideWin(nv(true, true, false, 1, 1), false).active), p11f = ToInt(DecideWin(nv(true, true, false, 1, 1), true).active),
-                      run22 = ToInt(DecideWin(nv(false, false, true, 2, 2), false).active), p00 = ToInt(DecideWin(nv(true, true, false, 0, 0), true).active);
-            check(capsOnly == 0 && p22w == 1 && p11w == 0 && p11f == 1 && run22 == 1 && p00 == 0,
-                  L"VRR-R2 D2 NVIDIA: monitor capability alone -> 0 (was 1); possible 2/2 windowed 1; 1/1 windowed 0, fullscreen 1; running 1; off 0",
-                  std::format(L"caps-only {} 2/2w {} 1/1w {} 1/1fs {} running {} 0/0 {}", capsOnly, p22w, p11w, p11f, run22, p00));
-            auto amd = [](bool sup, bool usable, bool on) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.amd = true; f.amdSupported = sup; f.amdUsable = usable; f.amdOn = on; return f; };
-            const VrrView amdMode = DecideWin(amd(true, false, false), true);
-            const int aFs = ToInt(DecideWin(amd(true, true, true), true).active), aWin = ToInt(DecideWin(amd(true, true, true), false).active), aOff = ToInt(DecideWin(amd(true, true, false), true).active),
-                      aMode = ToInt(amdMode.active), unk = ToInt(DecideWin(WinProbeFacts{}, true).active);
-            check(aFs == 1 && aWin == 0 && aOff == 0 && aMode == 0 && amdMode.how.find(L"display mode") != std::wstring::npos && unk == -1,
-                  L"VRR-R2 AMD: on + fullscreen 1; windowed 0; off 0; not usable in the mode 0; no driver answer -> unknown",
-                  std::format(L"fs {} win {} off {} mode {} ('{}') unknown {}", aFs, aWin, aOff, aMode, amdMode.how, unk));
-            const uint16_t vN = VendorFromDeviceId(L"PCI\\VEN_10DE&DEV_2B85&SUBSYS_00000000"), vA = VendorFromDeviceId(L"pci\\ven_1002&dev_744c"),
-                           vI = VendorFromDeviceId(L"PCI\\VEN_8086&DEV_E20B"), v0 = VendorFromDeviceId(L"ROOT\\BasicDisplay");
-            check(vN == kVenNvidia && vA == kVenAmd && vI == kVenIntel && v0 == 0 && NvidiaFirst(vN) && NvidiaFirst(0) && !NvidiaFirst(vA) && !NvidiaFirst(vI),
-                  L"VRR-R2 D4 vendor: adapter device ID -> NVIDIA / AMD / Intel / none; NVAPI first only for NVIDIA or unknown",
-                  std::format(L"{:04X} {:04X} {:04X} {:04X}", vN, vA, vI, v0));
-            const uintptr_t pick = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 }, { 3, true, false, 100 }, { 4, true, false, 2000 }, { 5, true, false, 0 } }),
-                            none = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 } });
-            check(pick == 4 && none == 0 && PortableFullscreen(1, false) && !PortableFullscreen(0, true) && PortableFullscreen(-1, true) && !PortableFullscreen(-1, false),
-                  L"VRR-R2 D1 window: largest visible, not minimized window of the process; none -> primary; host fullscreen flag wins, unknown -> window covers",
-                  std::format(L"pick {} none {}", pick, none));
-            WinProbeFacts nw = nv(true, true, false, 1, 1); nw.windowKnown = false;
-            const VrrView vw = DecideWin(nw, false);
-            const std::wstring line = VrrLogLine(DecideWin(nv(true, true, false, 1, 1), false), L"the test display");
-            const std::wstring want = L"VRR: NVIDIA G-SYNC capable yes, on yes, covers no, active no on the test display; G-SYNC is fullscreen-only and the player is windowed";
-            check(vw.how.ends_with(L"assumed primary display)") && line == want, L"VRR-R2 log: no window -> says primary display assumed; one line per probe",
-                  std::format(L"'{}' | '{}'", vw.how, line));
             // VRR-R3: the filter's ProbeVrr and the portable DecideWin share NvCapable: all 8 possible / caps / running
             // combinations x scope 1/1 and 2/2 x windowed / fullscreen give the same answer on both routes
             int agree = 0, capsAlone = -1;
@@ -5790,7 +5748,7 @@ int main()
                   L"VRR-R3 one rule: filter and portable routes agree on all 32 cases; monitor capability alone -> fixed refresh on both",
                   std::format(L"agree {}/32 caps-alone fs 2/2 {}", agree, capsAlone));
         }
-        wprintf(L"  VRR2: %d failed\n", vrrFails);
+        wprintf(L"  VRR2: %d failed\n", check.fails);
         // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
         wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id from the NVAPI SDK): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
                 nvp::Load().restoreDefault ? L"resolved" : L"missing");
