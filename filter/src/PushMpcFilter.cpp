@@ -6763,12 +6763,13 @@ void CPushMpcFilter::LearnCosts()
     // 3 s after the graph started, and 3 s after a playback-rate change (R-RATE1: the admission's reduced groups and the
     // old rate's frames are still in the timings then and taught Auto that High at 5x costs 8 ms)
     const int64_t from = std::max<int64_t>(m_graphQpc, m_rateQpc.load()) + int64_t(3.0 * QpcFreq());
-    std::vector<double> fg, sr, nr, hdr, rest;
-    int kOff = 0;   // CAD-4b3: FG samples whose pair ran at another k than the label (pm::FgSampleOk; left out only in part B)
+    std::vector<double> sr, nr, hdr, rest;
+    std::vector<pm::FgSample> fg;   // CAD-4h: each FG sample with the k its pair ran at (pm::FgFitRatio)
+    int kOff = 0;   // CAD-4b3: FG samples whose pair ran at another k than the label (part B fits each at its own k)
     const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(MethodOf(m_fgRun)));   // the label: the applied multiplier (capped for 2x-only methods) of what pushcore really runs (m_fgRun, after its own fallback)
     for (const auto& s : m_autoTimings) {
         if (s.qpc < from) continue;
-        if (a.multiplier >= 2 && s.fgLevel == 0 && s.t.fgBatchMs > 0 && pm::FgSampleOk(m_applied.plan, s.t.pairMultiplier, mult, kOff)) fg.push_back(s.t.fgBatchMs);   // CAD-4b2/4b3: part B this label's pairs only
+        if (a.multiplier >= 2 && s.fgLevel == 0 && s.t.fgBatchMs > 0) { fg.push_back({ s.t.pairMultiplier, s.t.fgBatchMs }); kOff += pm::TimingK(s.t.pairMultiplier, mult) != mult; }
         if (a.sr && s.t.srMs > 0) sr.push_back(s.t.srMs);
         if (a.nr && s.t.nrMs > 0) nr.push_back(s.t.nrMs);
         if (a.videoHdr && s.t.videoHdrMs > 0) hdr.push_back(s.t.videoHdrMs);
@@ -6784,15 +6785,14 @@ void CPushMpcFilter::LearnCosts()
     if (fg.size() >= 48 && KnownFg(m_fgRun)) {
         const pm::FgMethod m = MethodOf(m_fgRun);
         const int q = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
-        const double prior = pm::FgPrior(c, m, q, mult, pix);
         const int key = pm::FgKeyOf(m, q);
         // the renderer's work for the shown frames runs on the same GPU meanwhile and stretches the batch: Decide adds it
-        // separately (ShowCost), so it is taken out here (learned model 3)
-        const double show = pm::ShowCost(c, m_display, InputHdr() && !m_display.hdr, m_coreToneMap, mult, pix, pm::Pix(m_visW ? m_visW : w, m_visH ? m_visH : h));
-        const double x = prior > 0 ? std::max(p95(fg) - show, p95(fg) * 0.5) / prior : 0;
+        // separately (ShowCost), so it is taken out here (learned model 3), per sample at its pair's k (part A: the label)
+        const double x = pm::FgFitRatio(m_applied.plan, mult, fg.data(), fg.size(), [&](int k) { return pm::FgNorm{ pm::FgPrior(c, m, q, k, pix),
+            pm::ShowCost(c, m_display, InputHdr() && !m_display.hdr, m_coreToneMap, k, pix, pm::Pix(m_visW ? m_visW : w, m_visH ? m_visH : h)) }; });
         if (std::isfinite(x) && x > 0.05 && x < 20) { if (!c.fgLearned[key]) c.fgScale[key] = x; else ema(c.fgScale[key], x); c.fgLearned[key] = true; m_sessionLearned[std::format(L"FgScale{}", key)] = c.fgScale[key]; }
     }
-    if (const size_t n = fg.size() + (m_applied.plan ? kOff : 0); n >= 48 && std::exchange(m_kOffLogGen, m_graphGen) != m_graphGen) LogW(std::format(L"Auto: {} of {} FG cost samples ran at another k than the label {}x ({}; once per graph)", kOff, n, mult, m_applied.plan ? L"left out" : L"kept as before, part A"));
+    if (const size_t n = fg.size(); n >= 48 && std::exchange(m_kOffLogGen, m_graphGen) != m_graphGen) LogW(std::format(L"Auto: {} of {} FG cost samples ran at another k than the label {}x ({}; once per graph)", kOff, n, mult, m_applied.plan ? L"each fitted at its own k" : L"kept as before, part A"));
     if (sr.size() >= 48 && a.srMethod != PUSHCORE_SR_METHOD_PMML) {   // the anime upscaler's samples are its own (below)
         pm::Costs prior = c; prior.vsrScale = 1.0; prior.ivsrScale = 1.0; prior.xessScale = 1.0;
         const pm::Upscaler um = a.srMethod == PUSHCORE_SR_METHOD_FSR ? pm::Upscaler::Fsr : a.srMethod == PUSHCORE_SR_METHOD_NIS ? pm::Upscaler::Nis

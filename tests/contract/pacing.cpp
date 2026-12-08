@@ -101,13 +101,10 @@ LOGIC_MODULE(pacing) {
     std::vector<FgSample> ramp, two;
     for (int i = 0; i < 60; ++i) ramp.push_back({ 8u, 1.0 + i * 0.37 }), two.push_back({ i % 2 ? 0u : 8u, i % 2 ? 14.0 : 10.0 });
     CHECK(FgFitRatio(0, 10, ramp.data(), 60, norm) == std::max(1.0 + 57 * 0.37 - 9.0, (1.0 + 57 * 0.37) * 0.5) / 5.0 && FgFitRatio(8, 10, two.data(), 60, norm) == 2.0 && FgFitRatio(0, 10, two.data(), 60, norm) == 1.4 && FgFitRatio(8, 10, two.data(), 47, norm) == 0);
-    // FgSampleOk: part A keeps every FG sample (bit-identical), part B only its label's; both count the other-k ones
-    int otherK = 0;
-    CHECK(FgSampleOk(0, 8, 10, otherK));
-    CHECK(FgSampleOk(0, 0, 10, otherK));
-    CHECK(!FgSampleOk(8, 8, 10, otherK));
-    CHECK(FgSampleOk(8, 10, 10, otherK));
-    CHECK_EQ(otherK, 2);
+    // SourceMoved (CAD-4h): fps bit strictly over 3 % off an applied fps (exactly 3 % no; none applied never), seen bit on any count change
+    const struct { double fps; size_t nCad; AppliedSource a; int want; } moved[] = { { 103.0, 1, { 100, 1 }, 0 }, { 103.5, 1, { 100, 1 }, kFpsMoved },
+        { 96.5, 2, { 100, 1 }, kFpsMoved | kSeenMoved }, { 50.0, 0, { 0, 1 }, kSeenMoved }, { 50.0, 1, { 0, 1 }, 0 } };
+    for (const auto& m : moved) CHECK_EQ(SourceMoved(m, m.a), m.want);
     // the source interval (CAD-3a): cur follows sustained stretches (a 20-step burst kept), plan = the shortest sustained
     // (an 8-step seed replaced, never relaxes, kept over a seek, / rate), one plan change per sequence; S3j: a 12-step 24p
     // burst does not blend into a stuck value. k = the per-pair k at plan 8 x 30p (10 for 24p, 8 for 30p, 5 at 2x)

@@ -52,12 +52,10 @@ template <class P, class C> inline void LivePlanOf(P& p, C& c, int liveMax)
 // (its built multiplier; a higher k needs a rebuild). plan 0 (part A) -> R 0 -> 0 = no live call
 // CAD-4b2: a GPU timing's label = the k the core stamped on its pair (PushCoreGpuTiming.pairMultiplier), 0 (an older core) -> today's label
 inline int TimingK(uint32_t pairK, int label) { return pairK ? int(pairK) : label; }
-// CAD-4b3: an FG sample joins the fit for label: part A (plan 0, the switches off) every sample as before 4b2; part B its label's pairs only; off counts the other-k ones
-inline bool FgSampleOk(uint32_t plan, uint32_t pairK, int label, int& off) { const bool other = TimingK(pairK, label) != label; off += other; return !plan || !other; }
 // CAD-4g: the per-k FG fit: each sample normalised by its OWN k's prior and show cost (norm(k) -> FgNorm), r = max(ms - show, ms * 0.5) / prior,
 // then one p95 over the ratios (LearnCosts' index rule) for the one (method, quality) scale's EMA. Part A (plan 0): every sample at the label,
 // a monotone map of ms -> the same element and operations as LearnCosts' max(p95 - show, p95 * 0.5) / prior, bit for bit. Under 48 samples or
-// a prior <= 0 -> 0 (no fit), as LearnCosts. Part B: k = TimingK (the pair's stamped k). Caller: LearnCosts, switched in by the next round
+// a prior <= 0 -> 0 (no fit), as LearnCosts did. Part B: k = TimingK (the pair's stamped k). Caller: LearnCosts (CAD-4h)
 struct FgSample { uint32_t pairK; double ms; };
 struct FgNorm { double prior, show; };
 template <class Norm> inline double FgFitRatio(uint32_t plan, int label, const FgSample* s, size_t n, Norm norm)
@@ -72,6 +70,12 @@ template <class Norm> inline double FgFitRatio(uint32_t plan, int label, const F
     std::sort(r.begin(), r.end());
     return r[std::min(r.size() - 1, size_t(r.size() * 0.95))];
 }
+// CAD-4h: the applied source (CAD-5: replaces the filter's applied fps) and the one rule for "the source moved" since it, two bits that
+// the callers take apart: kFpsMoved = fps over 3 % off the applied one (applied 0 = none yet; today's NR input, inputsBase, capOnlyInput),
+// kSeenMoved = the seen-cadence count changed (src.nCad; ruling 12-08: an input beside the ladder ask = the seamless swap, never inputsBase / NR)
+struct AppliedSource { double fps = 0; size_t seen = 0; };
+enum : int { kFpsMoved = 1, kSeenMoved = 2 };
+template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > 0.03 ? kFpsMoved : 0) | (src.nCad != a.seen ? kSeenMoved : 0); }
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
 // CAD-3b11a: one ask equals another byte for byte (S = the core's settings: 4-byte fields only, no padding). The per-pair call keeps the
 // copy the core refused (run settings + k) and tries again only when k or the running graph's settings differ from it (SameAsk false);
