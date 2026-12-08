@@ -19,8 +19,8 @@ matches its pinned SHA-256, else downloaded at install time.
 
 | Source | Pinned | Gives |
 |---|---|---|
-| `Veyra-2.2.4-NVIDIA-win64-portable.zip` (Veyra's release v2.2.4) | zip SHA-256 `B3DEAF80...3AFB9A6B` and every file's SHA-256 | NVIDIA runtime, FidelityFX |
-| `Veyra-2.2.4-AMD-win64-portable.zip` (Veyra's release v2.2.4) | zip SHA-256 `3FDA91CB...BCD7344F` and every file's SHA-256 | FidelityFX, AMD Neural Rendering runtimes |
+| `Veyra-2.2.5-NVIDIA-win64-portable.zip` (Veyra's release v2.2.5) | zip SHA-256 `33570E69...6ECA5E4E` and every file's SHA-256 | NVIDIA runtime, FidelityFX |
+| `Veyra-2.2.5-AMD-win64-portable.zip` (Veyra's release v2.2.5) | zip SHA-256 `64E59F6B...1B5F1B52` and every file's SHA-256 | FidelityFX, AMD Neural Rendering runtimes |
 | `PushFPS-4.7.1-win64.zip` (PushFPS's release v4.7.1), or an installed PushFPS (4.2.0 or newer: the same PushFlow files) | every PushFlow file's SHA-256 | PushFlow (ONNX Runtime, DirectML, RIFE models) |
 | `VapourSynth64-Portable-R82.zip` (VapourSynth's release R82) and `python-3.12.10-embed-amd64.zip` (python.org), only for the mpv route | each zip's SHA-256 (`scripts/vapoursynth-pin.json`) | the VapourSynth runtime in `%LOCALAPPDATA%\PushMPC\vapoursynth` (R82's wheel unpacked to `lib\site-packages`) |
 
@@ -93,9 +93,9 @@ from the new `filter\` component. Log: `%LOCALAPPDATA%\PushMPC\logs\updater.log`
 `release.json` (schema 3) lists `filter` and `core` as PushMPC's zips (URL relative to the release + SHA-256) and the
 runtime only as a **reference** to Veyra's package, one per GPU vendor:
 
-    { "name": "runtime", "vendor": "NVIDIA", "format": "veyra-package", "version": "veyra-2.2.4-nvidia", "subset": "3",
-      "asset": "Veyra-2.2.4-NVIDIA-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo",
-      "tag": "v2.2.4", "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/...", "sha256": "..." }
+    { "name": "runtime", "vendor": "NVIDIA", "format": "veyra-package", "version": "veyra-2.2.5-nvidia", "subset": "4",
+      "asset": "Veyra-2.2.5-NVIDIA-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo",
+      "tag": "v2.2.5", "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.5/...", "sha256": "..." }
 
 Both the updater and `pushmpc-install.ps1 update -ReleaseManifest release.json` refuse a runtime entry that is not
 such a reference (format `veyra-package` and a GitHub release URL). The runtime is prepared again only when the package

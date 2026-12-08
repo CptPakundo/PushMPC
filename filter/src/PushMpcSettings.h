@@ -4,9 +4,6 @@
 // Values (REG_SZ unless DWORD, absent = the default, case-insensitive): the registry names, words and defaults are
 // LoadSettings / SaveSettings and the Settings defaults below (one copy; tests/contract/settings_corpus replays them);
 // what each setting means to the user: docs/user-guide.md (the settings table). Developer notes sit on each member.
-//   NrPriority       Visuals | Performance           default Visuals (NRS7: Neural Rendering's own priority; Performance lets Auto lower
-//                                                                    NR's work size before a frame generation step; Visuals never does)
-//   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
 // Debug and test values stay in HKCU\Software\PushMPC\Filter (see ReadConfig in PushMpcFilter.cpp).
 #pragma once
 #include <windows.h>
@@ -90,6 +87,7 @@ struct Settings {
     float nrTone = -1.0f, nrStructure = -1.0f;   // Custom's exact values 0..1; < 0 = from strength (NrTone / NrStructure)
     NrPreset nrPreset = NrPreset::Balanced;      // Neural Rendering Auto's preset (NrAutoPreset); kept while Off / Custom
     NrPriority nrPriority = NrPriority::Visuals; // NRS7: Neural Rendering's priority (NrPriority); kept while Off / Custom
+    int nrHdrProtect = kAuto;                    // HL-1: NrHdrProtect 1 / kOff; kAuto = absent = kNrHdrProtectDefault (NrHdrProtectOn)
     int sdrToHdr = kAuto;   // kAuto, kOff, 1 = on
     HdrBoost hdrBoost = HdrBoost::Auto;
     HdrMethod hdrMethod = HdrMethod::Auto;
@@ -136,6 +134,10 @@ inline void StrengthValues(CleanStrength s, float& tone, float& structure)
     default: tone = 1.0f; structure = 1.0f; break;
     }
 }
+// HL-1b default Off (user 12-08: follow Veyra 2.2.5's developer, whose engine default is off). Its home is the Auto policy
+// data once that has a runtime reader and a default key (logic/auto/policy.h P2): ONE constant until then.
+inline constexpr bool kNrHdrProtectDefault = false;
+inline bool NrHdrProtectOn(int v) { return v == kAuto ? kNrHdrProtectDefault : v == 1; }
 inline bool NrUnit(float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; }
 // What Neural Rendering runs with (Custom; its own Auto runs as Off until it passes its gate): the strength preset,
 // then the exact tone / structure where set
@@ -405,6 +407,7 @@ inline Settings LoadSettings()
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
+    s.nrHdrProtect = ParseOnOff(RegReadStr(k, L"NrHdrProtect"), kAuto);
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
     s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);   // on: SDR video as HDR10 when Windows HDR is on
@@ -481,6 +484,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off), every preset
     str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
     str(L"NrPriority", NrPriorityStr(s.nrPriority));   // NRS7: always written, like the preset
+    if (s.nrHdrProtect != kAuto) str(L"NrHdrProtect", s.nrHdrProtect == 1 ? L"On" : L"Off"); else RegDeleteValueW(k, L"NrHdrProtect");   // pinned only
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
     str(L"FgQuality", FgQualityStr(s.fgQuality));

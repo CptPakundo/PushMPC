@@ -69,7 +69,7 @@
 #include "veyra/pipeline/GpuPassUtils.h"
 #include "veyra/pushflow/PushFlowBackend.h"
 #include "veyra/gfx/AmfFrcBackend.h"
-#include "veyra/gfx/FsrFgPresenter.h"   // VEYRA_FSR_PAIR_API: the anime FSR pair hunks of patches/engine/veyra-2.2.4-pushmpc.patch
+#include "veyra/gfx/FsrFgPresenter.h"   // VEYRA_FSR_PAIR_API: the anime FSR pair hunks of the engine patch named in scripts/engine-pin.json
 #include "veyra/ngx/DlssgLite.h"
 #include "veyra/ngx/NvOfSession.h"          // builtWithSdk: the NVOF frame generation capability
 #include "PushCoreSelfTest.h"                // pushcore_features: the registered vendor methods' bits
@@ -310,7 +310,7 @@ static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
 static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
 static_assert(offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings NR dials offset (after extReserved)");
-static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR, "PushCoreSettings NR dials layout");
+static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR_HDR, "PushCoreSettings NR layout");
 // the NR dials carry the engine's NrSizePolicy number as is (every engine tree pushcore builds with)
 static_assert(PUSHCORE_NR_SIZE_REALTIME == unsigned(veyra::pipeline::NrSizePolicy::Realtime) && PUSHCORE_NR_SIZE_NATIVE == unsigned(veyra::pipeline::NrSizePolicy::Native)
               && PUSHCORE_NR_SIZE_AUTO == unsigned(veyra::pipeline::NrSizePolicy::Auto), "PUSHCORE_NR_SIZE_* = pipeline::NrSizePolicy");
@@ -3175,7 +3175,7 @@ struct PushCore {
             break;
         case PUSHCORE_FG_PUSHFLOW:
             s.frameGenerationBackend = FrameGenerationBackend::PushFlow;
-            cap = PUSHCORE_MAX_MULTIPLIER;   // flow once above 4x (the PushFlow 16x hunks of patches/engine/veyra-2.2.4-pushmpc.patch)
+            cap = PUSHCORE_MAX_MULTIPLIER;   // flow once above 4x (the PushFlow 16x hunks of the engine patch named in scripts/engine-pin.json)
             break;
         case PUSHCORE_FG_XEFG:
             // G10: PushFPS's XeSS present-sink mode (the graph makes the real frames at the output size and the motion its
@@ -3376,15 +3376,17 @@ struct PushCore {
         if (s.nr) {
             s.model.tone = nrd.tone;
             s.model.structure = nrd.structure;
+            if (nrd.hdrProtect >= 0) s.model.hdrHighlightProtection = nrd.hdrProtect == 1;   // NVIDIA NR HDR only (the engine's AMD / residual paths ignore it)
+            veyra::log::info("pushcore", std::format("NR HDR highlight protection {}", s.model.hdrHighlightProtection));
             if (nrd.dials) {
                 s.model.intensity = nrd.intensity; s.model.skin = nrd.skin; s.model.style = nrd.style; s.model.autoMask = nrd.autoMask;
                 s.model.performance = nrd.performance;
                 s.residual.total = nrd.residual;
                 s.nrTemporal = nrd.temporal;
                 s.nrPolicy = veyra::pipeline::NrSizePolicy(nrd.size);
-                if (nrd.bad)
-                    veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128)", nrd.bad));
             }
+            if (nrd.bad)
+                veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128, HDR protection 256)", nrd.bad));
         }
         // the optical flow provider: ONE rule over this graph's motion consumers (logic/auto/motion.h; traits + cost as data)
         {
@@ -3837,20 +3839,20 @@ struct PushCore {
         // graph is described (instances in one process describe their graphs one at a time, under the open / reload path).
         veyra::pipeline::overlay::setWanted(false);
         // Anime round 5 (item 4): the sign hold is that Subtitle Hold pass over the whole picture with PushFPS's text gate
-        // (the anime signs hunks of patches/engine/veyra-2.2.4-pushmpc.patch: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
+        // (the anime signs hunks of the engine patch named in scripts/engine-pin.json: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
         // while the picture is animation and the budget has room (signsPoll below).
         signsOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_SIGNS) != 0 && heldRoute();
 #ifdef PUSHFPS_ANIME_SIGNS
         veyra::pipeline::overlay::setSignsWanted(signsOn);
 #ifdef PUSHFPS_SIGN_GATE_CHOICE
-        // which text gate (patches/engine/veyra-2.2.4-pushmpc.patch): the caller's per-class choice
+        // which text gate (the engine patch named in scripts/engine-pin.json): the caller's per-class choice
         veyra::pipeline::overlay::setSignsStrict((settings.holdFlags & PUSHCORE_HOLD_SIGNS_STRICT) != 0);
 #endif
 #else
         signsOn = false;   // a PushFPS without the anime signs hunks: no sign zone
 #endif
         veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && (settings.subtitleHold != 0 || signsOn));
-        // item 6: NVOF FG line-art protection (the NVOF line hunks of patches/engine/veyra-2.2.4-pushmpc.patch: PushMpcLinePass after FidelityFX's blend);
+        // item 6: NVOF FG line-art protection (the NVOF line hunks of the engine patch named in scripts/engine-pin.json: PushMpcLinePass after FidelityFX's blend);
         // the graph makes it only for NVOF FG, it composes on animation while the budget has room (signsPoll below)
         lineNvofOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_LINE_ART) != 0 && heldRoute();
 #ifdef PUSHMPC_NVOF_LINE_PASS
@@ -4033,7 +4035,7 @@ struct PushCore {
                 cache = &ownCache;
             }
         }
-        // G11: the worker takes the graph's RTX VSR pass (the external SR hunks of patches/engine/veyra-2.2.4-pushmpc.patch: EnhanceGraphDesc::externalSr)
+        // G11: the worker takes the graph's RTX VSR pass (the external SR hunks of the engine patch named in scripts/engine-pin.json: EnhanceGraphDesc::externalSr)
         zludaSr.reset();
         if (zludaRun) { zludaSr = std::make_shared<pushmpc::ZludaVsrSr>(*zvsr); gd.externalSr = zludaSr; }
         graph = std::make_unique<pipeline::EnhanceGraph>(ctx, ring, cache);
@@ -7650,10 +7652,11 @@ int pushcore_importChainSession(const wchar_t* dataDir, PushCoreSettings* out, c
         const auto layer = s.nrLayer(0);
         r.nrTone = layer.model.tone; r.nrStructure = layer.model.structure;
         // the NR dials (import keeps PushFPS's exact values)
-        r.extMask = PUSHCORE_EXT_NR_DIALS;
+        r.extMask = PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT;
         r.nrIntensity = layer.model.intensity; r.nrSkin = layer.model.skin; r.nrResidualTotal = layer.residual.total;
         r.nrStyle = uint32_t(std::max(0, layer.model.style)); r.nrAutoMask = uint32_t(std::max(0, layer.model.autoMask));
         r.nrTemporal = layer.temporal ? 1u : 0u; r.nrSize = uint32_t(layer.sizePolicy); r.nrModel = layer.model.performance ? 0u : 1u;
+        r.nrHdrProtect = layer.model.hdrHighlightProtection ? 1u : 0u;
         r.videoHdr = s.videoHdr.enabled ? 1 : 0;
         *out = r;
         return PUSHCORE_OK;
