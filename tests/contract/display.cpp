@@ -29,13 +29,17 @@ LOGIC_MODULE(display)
 {
     // kinds P/V/R/U; ids U(nique)/A(mbiguous)/N(one); keys: same letter = same key, '-' = no key; y/n per display for
     // HDR pin / peak; rate: the presentation rate, -1 = not known.
-    struct Row { const char* label; std::vector<DisplayFacts> live; const char *kinds, *ids, *keys, *pin, *peak; std::vector<int> rate; };
+    struct Row { const char* label; std::vector<DisplayFacts> live; const char *kinds, *ids, *keys, *pin, *peak; std::vector<int> rate;
+                 std::vector<std::vector<ScreenId>> alias = {}; };
+    const auto noPort = [](DisplayFacts& f) { f.attachment.clear(); };
     const auto peak = [](DisplayFacts& f) { f.osPeak = kPeak; };
     const Row rows[] = {
         {"no displays", {}, "", "", "", "", "", {}},
         {"one screen", {S("1", "ScreenA", 1, 0, kHz60, Transport::Hdmi, peak)}, "P", "U", "a", "y", "y", {kHz60}},
         {"three extended", kThree, "PPP", "UUU", "abc", "yyy", "nnn", {kHz60, kHz144, kHz240}},
         {"two identical models, same serial", {S("1", "ScreenA", 0, 0, kHz60), S("2", "ScreenA", 0, 1, kHz60)}, "PP", "AA", "ab", "yy", "nn", {kHz60, kHz60}},
+        {"two identical models, connection unknown", {S("1", "ScreenA", 0, 0, kHz60, Transport::Dp, noPort), S("2", "ScreenA", 0, 1, kHz60, Transport::Dp, noPort)}, "PP", "NN", "--", "nn", "nn", {kHz60, kHz60}},
+        {"two live members of one alias set", {kThree[0], kThree[1]}, "PP", "AA", "ab", "yy", "nn", {kHz60, kHz144}, {{kThree[0].edid, kThree[1].edid}}},
         {"USB dock with a real sink", {S("1", "ScreenA", 1, 0, kHz60, Transport::IndirectWired)}, "P", "U", "a", "y", "n", {kHz60}},
         {"two virtual screens, canned EDID", {S("1", "ScreenV", 0, 0, kHz60, Transport::IndirectVirtual, peak), S("2", "ScreenV", 0, 1, kHz60, Transport::IndirectVirtual)}, "VV", "AA", "ab", "nn", "nn", {kHz60, kHz60}},
         {"wireless, no EDID", {S("1", "", 0, 0, kHz60, Transport::Wireless)}, "V", "N", "-", "n", "n", {kHz60}},
@@ -46,8 +50,8 @@ LOGIC_MODULE(display)
     };
     const char kindCh[] = {'P', 'V', 'R', 'U'}, idCh[] = {'U', 'A', 'N'};
     for (const Row& r : rows) {
-        const auto d = Resolve(r.live);
-        std::string kinds, ids, keys, pin, pk, vrr;
+        const auto d = Resolve(r.live, r.alias);
+        std::string kinds, ids, keys, pin, pk;
         std::vector<std::string> seen; std::vector<int> rate;
         for (size_t i = 0; i < d.size(); ++i) {
             kinds += kindCh[int(d[i].kind)]; ids += idCh[int(d[i].id)];
@@ -56,13 +60,11 @@ LOGIC_MODULE(display)
             keys += d[i].key.empty() ? '-' : char('a' + k);
             pin += Eligible(Feature::HdrPin, d[i]) ? 'y' : 'n';
             pk += Eligible(Feature::Peak, d[i]) ? 'y' : 'n';
-            vrr += Eligible(Feature::Vrr, d[i]) ? 'P' : '.';
             const auto pr = PresentRate(i, r.live);
             rate.push_back(pr ? int(pr->num / pr->den) : -1);
         }
-        std::string wantVrr = r.kinds; for (char& c : wantVrr) c = c == 'P' ? 'P' : '.';
-        CHECK_EQ(r.label + std::string(": ") + kinds + " " + ids + " " + keys + " " + pin + " " + pk + " " + vrr,
-                 r.label + std::string(": ") + r.kinds + " " + r.ids + " " + r.keys + " " + r.pin + " " + r.peak + " " + wantVrr);
+        CHECK_EQ(r.label + std::string(": ") + kinds + " " + ids + " " + keys + " " + pin + " " + pk,
+                 r.label + std::string(": ") + r.kinds + " " + r.ids + " " + r.keys + " " + r.pin + " " + r.peak);
         CHECK(rate == r.rate);
     }
     // identity over time: the same screen on another connector with another product code is one screen; a stored alias
@@ -74,6 +76,8 @@ LOGIC_MODULE(display)
     // window -> screen over the three extended screens (screen 0 | 1 | 2 side by side); -1 = not known
     struct Win { const char* label; std::optional<Rect> w; const std::vector<DisplayFacts>* live; int want; };
     const std::vector<DisplayFacts> none;
+    const std::vector<DisplayFacts> clone = {S("1", "ScreenA", 1, 0, kHz60, Transport::Hdmi, Clone(false)), S("2", "ScreenB", 1, 0, kHz240, Transport::Dp, Clone(true))};
+    const std::vector<DisplayFacts> cloneNoSrc = {clone[0], S("2", "ScreenB", 1, 0, kHz240, Transport::Dp, Clone(false))};
     const int64_t kWin = 1000, kMost = 600, kHalf = kWin / 2;  // a 1000-wide window, 60/40 and 50/50 splits
     const Win wins[] = {
         {"inside screen 0", Rect{0, 0, kWin, kWin}, &kThree, 0},
@@ -83,6 +87,8 @@ LOGIC_MODULE(display)
         {"off every screen", Rect{-kWin, -kWin, -kHalf, -kHalf}, &kThree, -1},
         {"window unknown", std::nullopt, &kThree, -1},
         {"no displays", Rect{0, 0, kWin, kWin}, &none, -1},
+        {"clone group: its sync source", Rect{0, 0, kWin, kWin}, &clone, 1},
+        {"clone group, source unknown", Rect{0, 0, kWin, kWin}, &cloneNoSrc, -1},
     };
     for (const Win& w : wins) {
         const auto s = ScreenOf(w.w, *w.live);

@@ -14,8 +14,8 @@ namespace pm::display {
 
 // ---- TEMPORARY COPY (allowed for DISP-2 only) ----------------------------------------------------------------------
 // ScreenId and SameScreen live in pm::hdr on feat/hdr-pin (logic/hdr/tier.h, logic/hdr/profile_pin.h). Copied here
-// unchanged because the base (rel/1.0) does not have them yet. MERGE STEP: when hdr-pin merges, delete this block and
-// write `using pm::hdr::ScreenId; using pm::hdr::SameScreen;` (profile_pin.h's copy then moves here in DISP-5).
+// unchanged because the base (rel/1.0) does not have them yet. MERGE STEP (hdr-pin merge): the struct becomes
+// `using ScreenId = pm::hdr::ScreenId;`; SameText/SameScreen STAY here and profile_pin.h's copy is deleted (it includes this).
 struct ScreenId {                  // screen identity from the EDID base block
     std::string maker;             // 3-letter PnP id
     std::string name;              // monitor name descriptor
@@ -83,31 +83,44 @@ inline std::string IdKey(const ScreenId& s)
     if (s.name.empty()) k += "|p" + std::to_string(s.product);
     return k;
 }
-// Set-level identity: no valid EDID -> None; two live targets that are the same screen by SameScreen -> both Ambiguous,
-// told apart by their attachment; else Unique. aliasSets: the stored "same screen" sets (TV inputs, receivers): a member
-// takes the set's first entry's key, so every alias is one screen.
+// Set-level identity: no valid EDID -> None; two live targets that are the same screen (SameScreen after alias sets) ->
+// both Ambiguous, told apart by their attachment (no distinct attachment -> None: one pick must never pin both); else
+// Unique. aliasSets: the stored "same screen" sets (TV inputs, receivers): a member takes the set's first entry.
 inline std::vector<Display> Resolve(const std::vector<DisplayFacts>& live, const std::vector<std::vector<ScreenId>>& aliasSets = {})
 {
     std::vector<Display> out;
-    for (const DisplayFacts& f : live) out.push_back({f, Classify(f), IdState::None, {}});
-    for (size_t i = 0; i < out.size(); ++i) {
-        const DisplayFacts& f = out[i].f;
-        if (!f.edidValid || f.edid.maker.empty()) continue;
-        ScreenId base = f.edid;
+    std::vector<ScreenId> base;
+    for (const DisplayFacts& f : live) {
+        out.push_back({f, Classify(f), IdState::None, {}});
+        base.push_back(f.edid);
         for (const auto& set : aliasSets)
             for (const ScreenId& a : set)
-                if (SameScreen(a, f.edid)) base = set.front();
-        bool twin = false;
+                if (SameScreen(a, f.edid)) base.back() = set.front();
+    }
+    auto known = [&](size_t i) { return out[i].f.edidValid && !base[i].maker.empty(); };
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (!known(i)) continue;
+        bool twin = false, apart = !out[i].f.attachment.empty();
         for (size_t j = 0; j < out.size(); ++j)
-            twin = twin || (j != i && out[j].f.edidValid && SameScreen(out[j].f.edid, f.edid));
+            if (j != i && known(j) && SameScreen(base[j], base[i])) { twin = true; apart = apart && out[j].f.attachment != out[i].f.attachment; }
+        if (twin && !apart) continue;
         out[i].id = twin ? IdState::Ambiguous : IdState::Unique;
-        out[i].key = IdKey(base) + (twin ? "@" + f.attachment : std::string());
+        out[i].key = IdKey(base[i]) + (twin ? "@" + out[i].f.attachment : std::string());
     }
     return out;
 }
 
-// The screen a window is on: largest overlap; equal overlaps -> the one holding the window centre; a window that is
-// unknown, empty or on no screen -> none ("not known": no feature borrows another screen's facts).
+// A clone group's sync source (the target the OS syncs presentation to): exactly one marked member, else none.
+inline std::optional<size_t> SyncSource(const std::string& group, const std::vector<DisplayFacts>& live)
+{
+    std::optional<size_t> src; int n = 0;
+    for (size_t i = 0; i < live.size(); ++i)
+        if (live[i].mirrorGroup == group && live[i].syncSource) { src = i; ++n; }
+    return n == 1 ? src : std::nullopt;
+}
+// The screen a window is on: largest overlap; equal overlaps -> the one holding the window centre; on a clone group ->
+// the group's sync source; a window that is unknown, empty or on no screen, or a clone group without a known source ->
+// none ("not known": no feature borrows another screen's facts).
 inline std::optional<size_t> ScreenOf(const std::optional<Rect>& w, const std::vector<DisplayFacts>& live)
 {
     if (!w || w->right <= w->left || w->bottom <= w->top) return std::nullopt;
@@ -128,7 +141,7 @@ inline std::optional<size_t> ScreenOf(const std::optional<Rect>& w, const std::v
         }
     }
     if (best && tie && !holdsCentre(live[*best].desktop)) return std::nullopt;
-    return best;
+    return best && !live[*best].mirrorGroup.empty() ? SyncSource(live[*best].mirrorGroup, live) : best;
 }
 
 // The rate presentation runs at on a target: its own rate; in a clone group the rate of the group's sync source; not
@@ -136,26 +149,20 @@ inline std::optional<size_t> ScreenOf(const std::optional<Rect>& w, const std::v
 inline std::optional<Rational> PresentRate(size_t i, const std::vector<DisplayFacts>& live)
 {
     if (i >= live.size()) return std::nullopt;
-    const DisplayFacts* src = &live[i];
-    if (!live[i].mirrorGroup.empty()) {
-        src = nullptr; int n = 0;
-        for (const DisplayFacts& f : live)
-            if (f.mirrorGroup == live[i].mirrorGroup && f.syncSource) { src = &f; ++n; }
-        if (n != 1) return std::nullopt;
-    }
-    if (!src->refresh.num || !src->refresh.den) return std::nullopt;
-    return src->refresh;
+    const auto src = live[i].mirrorGroup.empty() ? std::optional<size_t>(i) : SyncSource(live[i].mirrorGroup, live);
+    if (!src || !live[*src].refresh.num || !live[*src].refresh.den) return std::nullopt;
+    return live[*src].refresh;
 }
 
-// Which features may act on a screen (design table 2.4). Refresh matching uses PresentRate (any kind with a read rate).
-enum class Feature { HdrPin, Peak, Vrr };
+// Which features may act on a screen (design table 2.4). Refresh matching uses PresentRate (any kind with a read rate);
+// VRR stays with the VRR policy (logic/vrr/policy.h), which reads Kind.
+enum class Feature { HdrPin, Peak };
 inline bool Eligible(Feature ft, const Display& d)
 {
     const bool physical = d.kind == Kind::Physical;
     switch (ft) {
     case Feature::HdrPin: return physical && d.id != IdState::None && d.f.mirrorGroup.empty();
     case Feature::Peak: return physical && (d.f.osPeak > 0 || d.f.edidPeak > 0);
-    case Feature::Vrr: return physical;    // virtual/unknown: Unknown, remote: No (the VRR policy's own rule)
     }
     return false;
 }
