@@ -131,7 +131,7 @@ inline NrResolved ResolveNr(const PushCoreSettings& s) {
 inline bool PushSubtitlesWanted(const Resolved& r, bool subtitleOn, bool signHold) { return (subtitleOn && r.pick(Impl::Subtitle) == 0) || signHold; }
 // the band part of that pass (overlay::Rule::kBand) follows Subtitle Hold alone: On, or Auto while its gate found text; Off holds
 // nothing even when the sign hold made the pass (a Veyra subtitle pick yields to the pass, so the pick does not enter)
-inline bool PushBandOn(int32_t subtitleHold, bool found) { return subtitleHold == 1 || (subtitleHold == 2 && found); }
+inline bool PushBandOn(int32_t subtitleHold, bool found) { return subtitleHold != 0 && (subtitleHold != 2 || found); }   // any nonzero != 2 = On (as the core's other reads)
 struct GraphFacts { bool hudOn, subtitleOn, pushSubtitle, fg, rife, nis, veyraNis; };   // settings on; what the engine described
 struct GraphPicks { bool pushHudLock, hudLock, dynamicHud, subtitleHold, yielded; uint32_t run, replaced; };
 inline GraphPicks PicksRun(const Resolved& r, uint32_t asked, const GraphFacts& f) {
