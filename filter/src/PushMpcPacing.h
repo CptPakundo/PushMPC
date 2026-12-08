@@ -21,11 +21,11 @@ inline int WholeMult(double a, double b)
 }
 inline bool CadenceEven(double refresh, double outFps) { return WholeMult(refresh, outFps) > 0; }
 // Part B's built multiplier at on-screen rate R: the largest M_c = WholeMult(R, fps_c) over the cadences (the graph is built
-// at it; one cadence = the submit path's per-pair k), 0 = part A (no cadence, one not whole at R, or above the ceiling).
+// at it; one cadence = the submit path's per-pair k), 0 = part A (no cadence, one not whole at R or below 2x: never live, or above the ceiling).
 inline int BuiltMult(double R, const double* fps, size_t n, int ceiling)
 {
     int m = 0;
-    for (size_t i = 0; i < n; i++) { const int k = WholeMult(R, fps[i]); if (!k) return 0; m = std::max(m, k); }
+    for (size_t i = 0; i < n; i++) { const int k = WholeMult(R, fps[i]); if (k < 2) return 0; m = std::max(m, k); }
     return m <= ceiling ? m : 0;
 }
 // The deliverer's multiplier (m_mult) from the plan carried with the settings Auto applied, never the core's live per-pair k:

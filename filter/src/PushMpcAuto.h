@@ -1036,6 +1036,7 @@ inline std::vector<FgMethod> FgOrder(const Gpu& g)
 }
 // DirectML VFG makes at most 8x (the engine's limit); native NVIDIA VFG (RTX 30+) up to VfgCeiling()
 inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
+inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : CoreCeiling(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? 4 : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
 inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 {
     switch (g.family) {
@@ -1446,6 +1447,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     bool nrAboveRunning = false;
     auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(c, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
     auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(c, m, q, mm); };
+    auto costAt = [&](FgMethod m, int q, int mm, double base) { return base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs; };   // the plan at mm (pickFor, fitsAt)
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
@@ -1464,7 +1466,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
-            const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
+            const double cost = costAt(m, q, mm, base);
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
             const double tierHold = tierHoldFor(m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
             if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
@@ -1478,7 +1480,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), margin);
                 break;
             }
-            if (!pass && !BuiltMult(out, src.cad, src.nCad, MaxMultiplier(m, g)) && ++skipped) continue;
+            if (!pass && !BuiltMult(out, src.cad, src.nCad, LiveMax(m, g, r.sr && r.srMethod == Upscaler::IntelVsr, maxM)) && ++skipped) continue;
             lastFit = mm;
             const double h = HoldMs(d, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
@@ -1497,10 +1499,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // lets VFG Medium reach 2x either)
     int visTier = 0;
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
-    auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
-        const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
-        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm);   // P583 tier hold; NRS6 margin
-    };
+    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm); };   // P583 tier hold; NRS6 margin
     // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
     auto chooseFgIn = [&](double base, FgMethod only) {
         Pick p;
@@ -1833,6 +1832,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
     } else r.guardNote = r.multiplier >= 2 ? L"scene score only (no NVIDIA optical flow)" : L"";
+    if (const int b = s.smoother == kAuto ? BuiltMult(fps * r.multiplier, src.cad, src.nCad, LiveMax(r.fgMethod, g, r.sr && r.srMethod == Upscaler::IntelVsr, s.autoCap)) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate)
     // on battery (OnBattery = Light): frame generation 2x at most, VSR level 2 at most, no Neural Rendering / deband, SDR to HDR
     // boost Low, the cut guard without optical flow
     if (d.battery && s.onBattery == BatteryMode::Light) {
