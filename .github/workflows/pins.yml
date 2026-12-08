@@ -53,7 +53,6 @@ jobs:
           $pyd = Get-ChildItem "$d\vs" -Recurse -Filter 'vapoursynth*.pyd' | Select-Object -First 1
           if (-not $minor -and $pyd -and $pyd.Name -match 'cp3(\d+)') { $minor = $Matches[1] }
           if (-not $minor) { throw 'Python minor not found (installer script, .pyd cp tag)' }
-          Write-Host "Python minor 3.$minor (installer: $($inst.name))"
           $exact = $null
           for ($p = 40; $p -ge 0 -and -not $exact; $p--) {
             try { Invoke-WebRequest -Method Head "https://www.python.org/ftp/python/3.$minor.$p/python-3.$minor.$p-embed-amd64.zip" | Out-Null; $exact = "3.$minor.$p" } catch {}

@@ -38,10 +38,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# shinchiro/mpv-winbuild-cmake: libmpv (mpv-dev, x86-64 baseline) with VapourSynth and Lua, from the one shinchiro pin
-# (vapoursynth-pin.json shinchiroMpv.libmpv, next to this script in the repository and in the installed filter folder)
-$Pin = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'vapoursynth-pin.json') -Raw | ConvertFrom-Json).shinchiroMpv
-$Libmpv = @{ Version = $Pin.tag; Asset = Split-Path $Pin.libmpv.url -Leaf; Url = $Pin.libmpv.url; Sha256 = "$($Pin.libmpv.sha256)".ToUpperInvariant(); Size = [long]$Pin.libmpv.size }
 # Plex versions this swap was tested with (CI: the libmpv loads and plays through PushMPC's block); other versions keep
 # Plex's own library and get capture mode
 $Tested = @{ 'Plex HTPC' = @('1.71.*'); 'Plex for Windows' = @('1.115.*') }
@@ -146,8 +142,12 @@ function Expand-PlexArchive([string]$arc, [string]$x) {
     }
     return $found
 }
-# our libmpv-2.dll from the pinned archive
+# our libmpv-2.dll from the pinned archive: shinchiro's libmpv (mpv-dev, x86-64 baseline, VapourSynth + Lua), from the one
+# shinchiro pin (vapoursynth-pin.json shinchiroMpv.libmpv, next to this script in the repository and the installed filter folder)
 function Get-OurLibmpv {
+    $pf = Join-Path $PSScriptRoot 'vapoursynth-pin.json'; if (-not (Test-Path -LiteralPath $pf)) { Warn "$pf not found: no libmpv"; return '' }
+    $Pin = (Get-Content -LiteralPath $pf -Raw | ConvertFrom-Json).shinchiroMpv
+    $Libmpv = @{ Version = $Pin.tag; Asset = Split-Path $Pin.libmpv.url -Leaf; Url = $Pin.libmpv.url; Sha256 = "$($Pin.libmpv.sha256)".ToUpperInvariant(); Size = [long]$Pin.libmpv.size }
     $dir = Join-Path $PlexDir 'libmpv'
     $dll = Join-Path $dir 'libmpv-2.dll'
     $stamp = Join-Path $dir 'archive-sha256.txt'
