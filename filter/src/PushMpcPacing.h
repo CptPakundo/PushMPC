@@ -35,6 +35,17 @@ inline uint32_t PlanMult(uint32_t graph, uint32_t plan) { const uint32_t g = gra
 // CAD-3b8: the inverse of ToCore / PlanOf for a Choice rewrite that keeps a graph (the graph that then runs carries its plan):
 // plan below the graph (part B) -> multiplier = the plan, built = the graph; else (part A) -> the graph's multiplier, built 0
 template <class C> inline void ChoiceMultOf(C& c, uint32_t graph, uint32_t plan) { const bool b = plan && graph > plan; c.multiplier = int(b ? plan : graph); c.built = b ? int(graph) : 0; }
+// CAD-4d: the ONE re-gate for a rewrite that keeps the running route (same FG backend): part B survives only while that route
+// varies k live (the core's liveMultiplierMax > 0, its one rule liveMultiplierOk; the graph M itself is bounded by Decide's LiveMax
+// or is the running one); else part A at the plan's k (the rate the plan wanted), settings and choice together. Plan 0 = ChoiceMultOf.
+template <class P, class C> inline void LivePlanOf(P& p, C& c, int liveMax)
+{
+    if (p.plan && p.multiplier > p.plan && liveMax <= 0) {
+        p.multiplier = p.plan;
+        p.plan = 0;
+    }
+    ChoiceMultOf(c, p.multiplier, p.plan);
+}
 // CAD-3b10: the submit path's per-pair k = BuiltMult for the one cadence playing now (CAD-4b: stepMs = the pair's own span snapped to a
 // seen cadence, StepTracker::Seen, at the playback rate; 0 = none -> 0) at the plan's on-screen rate R = plan x 1000 / planStepMs, bounded by the running graph
 // (its built multiplier; a higher k needs a rebuild). plan 0 (part A) -> R 0 -> 0 = no live call

@@ -3237,7 +3237,7 @@ private:
     int m_ladAskActed = 0;   // P690: the cost ask Auto last took as an input (Auto thread; follows a lower ask down silently)
     int m_ladHeldAsk = 0;    // P795: the pending ask Auto last answered "same only after the holds" (Auto thread; the swap latch does not yield to it)
     void LadCostRemember() { m_ladCostMem = pm::LadderCostMemOf(m_ladder, m_ladCostMem, pm::LadderUnpack(m_ladSeen).epoch); }
-    int m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
+    std::atomic<int> m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
     int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
     std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; Rung2NewGraph zeroes)
     int m_pendingLadCap = 0; uint32_t m_pendingLadEpoch = 0;   // P667 (m_autoLock, with m_pending): the ladder cap that apply carried + the word's epoch
@@ -4112,7 +4112,6 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         if (si.primaries == 2) si.primaries = 1;
         if (si.transfer == 2) si.transfer = 1;
     }
-    (void)first;
     m_si = si;
     m_openQpc = Qpc();
     Log(std::format("opening pushcore: {}x{} {}, {}/{} fps, range {} matrix {} primaries {} transfer {}{}; {}", si.width, si.height,
@@ -7644,6 +7643,7 @@ void CPushMpcFilter::AutoLoop()
         // P464: also the upscaler (method, anime model, style), the cut guard's optical flow and the hold flags (CapStepKeepRunning)
         if (pm::CapJustTightened(s.autoCap, appliedS.autoCap) && next.multiplier > 1 && next.multiplier < cur.multiplier && next.fgBackend == cur.fgBackend &&
             next.sr == cur.sr) {
+            pm::LivePlanOf(next, c, m_halfLiveMax);   // CAD-4d: the stepped graph keeps part B only while the running route varies k live
             const bool qual = next.vfgQuality != cur.vfgQuality || next.fgTier != cur.fgTier || next.fgLite != cur.fgLite || (next.sr && next.srQuality != cur.srQuality);
             if (qual) {
                 recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x: the multiplier alone changes ({}x -> {}x); quality q{} t{} lite{} and VSR level {} kept as they run (the plan wanted q{} t{} lite{} level {}) [P461]",
@@ -7759,7 +7759,7 @@ void CPushMpcFilter::AutoLoop()
                                 routeWhy, cur.multiplier, kept.multiplier, kept.multiplier != next.multiplier ? std::format("; the plan's {}x waits: Neural Rendering's switch-off at the scene cut changes nothing else", next.multiplier) : std::string(),
                                 cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
                 KeepRunningSr();
-                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; pm::ChoiceMultOf(c, kept.multiplier, kept.plan);   // CAD-3b8: the plan carried with the kept graph
+                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; pm::LivePlanOf(kept, c, m_halfLiveMax);   // CAD-3b8: the plan carried with the kept graph (CAD-4d: re-gated on the running route's live truth)
             }
             if (nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
             next = kept;
@@ -7773,7 +7773,7 @@ void CPushMpcFilter::AutoLoop()
             PlanSettings kept = cur; kept.nr = 0;   // the running graph with its plan
             const pm::Choice f = FgOf(cur);
             KeepRunningSr();
-            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; pm::ChoiceMultOf(c, cur.multiplier, cur.plan); c.holdFlags = cur.holdFlags; c.nr = false;
+            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; pm::LivePlanOf(kept, c, m_halfLiveMax); c.holdFlags = cur.holdFlags; c.nr = false;
             next = kept;
         }
         const bool planSame = SameGraph(next, cur);

@@ -1832,11 +1832,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
     } else r.guardNote = r.multiplier >= 2 ? L"scene score only (no NVIDIA optical flow)" : L"";
-    if (const int b = s.smoother == kAuto ? BuiltMult(fps * r.multiplier, src.cad, src.nCad, LiveMax(r.fgMethod, g, r.sr && r.srMethod == Upscaler::IntelVsr, s.autoCap)) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate)
+    if (const int b = s.smoother == kAuto ? BuiltMult(fps * r.multiplier, src.cad, src.nCad, LiveMax(r.fgMethod, g, r.sr && r.srMethod == Upscaler::IntelVsr, d.battery && s.onBattery == BatteryMode::Light ? 2 : s.autoCap)) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate); CAD-4d: Auto's caps as one value (battery Light 2x)
     // on battery (OnBattery = Light): frame generation 2x at most, VSR level 2 at most, no Neural Rendering / deband, SDR to HDR
     // boost Low, the cut guard without optical flow
     if (d.battery && s.onBattery == BatteryMode::Light) {
-        if (r.multiplier > 2) { r.multiplier = 2; r.built = 0; r.smootherNote = std::format(L"{} 2x (on battery)", FgMethodLabel(r.fgMethod, g)); }
+        if (r.multiplier > 2) { r.multiplier = 2; r.smootherNote = std::format(L"{} 2x (on battery)", FgMethodLabel(r.fgMethod, g)); }
         if (r.sr && r.srLevel > 2) { r.srLevel = 2; r.sharperNote = std::format(L"level 2 (on battery), to {}x{}", r.outW, r.outH); }
         r.stoppedAt = L"on battery: light profile (OnBattery = Same keeps the full one)";
         if (r.deband) { r.deband = false; r.debandNote = L"off (on battery)"; }
