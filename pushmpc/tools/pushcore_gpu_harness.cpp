@@ -1140,7 +1140,7 @@ int wmain(int argc, wchar_t** argv) {
         "RESULT source={} outputs={} real={} generated={} skippedGenerated={} expectedOutputs={} countMismatches={} orderErrors={} ptsErrors={} sizeErrors={} pngs={} pngFailures={}\n",
         submitted, presentedCount, real, generated, s.skippedGenerated, expected, countMismatch, orderErrors, ptsErrors, sizeErrors, pngs, pngFail);
     std::cout << std::format("CUTS held by the cut guard (pushcore stats, read back): {}\n", s.cutGuardCuts);
-    std::cout << std::format("SUBTITLE HOLD state {} (0 off, 1 running, 2 unavailable, 3 not in this graph); pixels held: last {}, max {}; loop samples with pixels {}\n",
+    std::cout << std::format("SUBTITLE HOLD state {} (0 off, 1 running, 2 unavailable, 3 not in this graph, 4 Auto waiting for text); pixels held: last {}, max {}; loop samples with pixels {}\n",
                              s.subtitleHoldState, s.subtitleHoldPixels, subtitleMax, subtitleSamples);
     std::cout << std::format(
         "TIMING gpu (D3D12 timestamps, source frames > {}): VSR mean {:.2f} median {:.2f} p95 {:.2f} ms (n={}); VFG batch mean {:.2f} median {:.2f} p95 {:.2f} ms (n={}); graph span median {:.2f} p95 {:.2f} ms\n",

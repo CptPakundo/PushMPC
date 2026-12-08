@@ -5220,7 +5220,8 @@ struct PushCore {
         // the pass's own mapped sample; PushOverlayPass::harvest runs on this thread in update(), so it is read here too)
         // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
         // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
-        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed));
+        const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
+        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, signPartOn);
         if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
@@ -5240,7 +5241,8 @@ struct PushCore {
                 if (!subCompose && subOnRun >= 3) { subCompose = true; veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", found)); }
                 else if (subCompose && subOffRun >= 10) { subCompose = false; veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
             }
-            subtitleState.store(state == 1 && haveSettings && settings.subtitleHold == 2 && !subCompose ? 4u : state, std::memory_order_relaxed);
+            // 4 = Auto with no part on (band gate waiting, sign part off); any part on = 1, as Hold On
+            subtitleState.store(state == 1 && haveSettings && settings.subtitleHold == 2 && !subCompose && !signPartOn ? 4u : state, std::memory_order_relaxed);
             subtitlePixels.store(px, std::memory_order_relaxed);
         }
 #ifdef PUSHMPC_HUD_LOCK_GATE

@@ -160,7 +160,7 @@ typedef struct PushCoreSettings {
        it. 1 = on; default 0 (a smaller struct). Runs with VFG, DLSS-G, PushFlow (not Predict), FSR FG and AMD FRC.
        2 = Auto (PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO): the pass detects on every frame but holds only while burned-in text
        is found (>= 0.4 % of the frame for ~1.5 s; off after ~5 s below 0.05 %); PushCoreStats.subtitleHoldState 4 =
-       running, waiting for text. */
+       running, waiting for text (no part holding; 1 while any part holds). */
     int32_t subtitleHold;
     /* Appended (PUSHCORE_FEATURE_HELD_FRAMES): held-frame re-timing. 1 = a source frame that repeats the one before it
        (animation drawn on twos or threes) is not given to frame generation; the frames generated between the two
@@ -427,7 +427,7 @@ typedef struct PushCoreStats {
     uint64_t cutGuardCuts;
     /* Appended (PUSHCORE_FEATURE_SUBTITLE_HOLD): PushFPS's EnhanceGraph::subtitleHoldState(): 0 not asked for, 1 running,
        2 asked for and unavailable (failed to start), 3 asked for and not part of this graph (no frame generation, or a
-       method without it), 4 Auto: running and detecting, not holding (no burned-in text found); subtitleHoldPixels = pixels of the band it held in the frame sampled last */
+       method without it), 4 Auto: running and detecting, no part holding (band gate found no burned-in text, sign part off; 1 while any part holds); subtitleHoldPixels = pixels of the band it held in the frame sampled last */
     uint32_t subtitleHoldState;
     uint32_t subtitleHoldPixels;
     /* Appended (PUSHCORE_FEATURE_HELD_FRAMES): held-frame re-timing (PushCoreSettings.heldFrames) */
