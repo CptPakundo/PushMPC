@@ -40,6 +40,8 @@
 //   --backend none, for a K-times frame generation run of the same scene
 // --dump N: every output of source frame >= N appended to dump.raw (uint32 width, height; then per output uint32
 //   source, subframe, kind (0 real, 1 generated) and the RGBA8 pixels); scored by tests/hud-lock-score.py
+// --synth-hdr 1: with synthetic:WxH, a static P010 PQ BT.2020 frame instead: top half a grey ramp (PQ 0.05..10000 nits,
+//   linear in PQ code across x), bottom half BT.2020 R, G, B at 10000 nits and R at 1000 nits (HDR curve proof, HDRC-2d2b2)
 // --runtime DIR: PushCoreConfig.runtimeDir (PushFlow's files in DIR\pushflow)
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/hud_scene.h"
@@ -331,7 +333,7 @@ int wmain(int argc, wchar_t** argv) {
     // (--record 1 stores the hardware results; tools/pushcore_selftest is the stand-alone version)
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0; bool checkMotion = false, selfTestRecord = false;
+    uint64_t cutAt = 0; bool synHdr = false, checkMotion = false, selfTestRecord = false;
     uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t nrDialsAt = 0; PushCoreSettings nrDialsAtSet{};   // TEST ONLY --nr-dials-at: the NR dials (only those fields are read)
     PushCoreSettings ps{};
@@ -353,6 +355,7 @@ int wmain(int argc, wchar_t** argv) {
                                                        : v == L"ivsr" ? PUSHCORE_SR_METHOD_IVSR : PUSHCORE_SR_METHOD_RTX; continue; }
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; continue; }
         if (k == L"--check") { checkMotion = _wtoi(v.c_str()) != 0; continue; }
         if (k == L"--selftest") { selfTest = v; continue; }
         if (k == L"--record") { selfTestRecord = _wtoi(v.c_str()) != 0; continue; }
@@ -572,6 +575,23 @@ int wmain(int argc, wchar_t** argv) {
                 uv[size_t(y) * pitch + 2 * x + 1] = uint8_t(std::clamp(std::lround(128 + 224 * (r - yy) / 1.5748), 0L, 255L));
             }
         }
+        void p010(uint8_t* dst, uint32_t pitch) const {   // --synth-hdr: BT.2020 NCL limited range, PQ, 10 bits in the high bits
+            auto pq = [](double nits) { const double y = std::pow(nits / 10000.0, 0.1593017578125); return std::pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375); };
+            const double e0 = pq(0.05), r1k = pq(1000);
+            auto px = [&](uint32_t x, uint32_t y, double* e) {   // R'G'B' of pixel (x, y)
+                if (y < H / 2) { e[0] = e[1] = e[2] = e0 + (1 - e0) * x / (W - 1); return; }
+                const uint32_t q = std::min(3u, 4 * x / W); e[0] = q == 0 ? 1 : q == 3 ? r1k : 0; e[1] = q == 1; e[2] = q == 2;
+            };
+            auto put = [](uint8_t* p, double v) { const uint16_t w = uint16_t(std::clamp(std::lround(v), 0L, 1023L) << 6); std::memcpy(p, &w, 2); };
+            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                double e[3]; px(x, y, e); put(dst + size_t(y) * pitch + 2 * x, 64 + 876 * (0.2627 * e[0] + 0.678 * e[1] + 0.0593 * e[2]));
+            }
+            for (uint32_t y = 0; y < H / 2; ++y) for (uint32_t x = 0; x < W / 2; ++x) {   // chroma of the block's top-left pixel (patches are 2-aligned)
+                double e[3]; px(2 * x, 2 * y, e); const double yy = 0.2627 * e[0] + 0.678 * e[1] + 0.0593 * e[2];
+                uint8_t* c = dst + size_t(pitch) * H + size_t(y) * pitch + 4 * x;
+                put(c, 512 + 896 * (e[2] - yy) / 1.8814); put(c + 2, 512 + 896 * (e[0] - yy) / 1.4746);
+            }
+        }
     } syn;
     ComPtr<ID3D11Texture2D> synTex, synStaging;
     uint64_t synIndex = 0;
@@ -584,7 +604,7 @@ int wmain(int argc, wchar_t** argv) {
         swscanf_s(input.c_str() + 10, L"%ux%u", &w, &h);
         syn.W = std::max(64u, w) & ~1u; syn.H = std::max(64u, h) & ~1u; syn.S = std::max(16u, syn.H / 5);
         syn.vx = std::max(2.0, syn.W / 80.0); syn.vy = std::max(0.5, syn.H / 240.0); syn.cut = cutAt;
-        D3D11_TEXTURE2D_DESC d{}; d.Width = syn.W; d.Height = syn.H; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_NV12; d.SampleDesc = {1, 0};
+        D3D11_TEXTURE2D_DESC d{}; d.Width = syn.W; d.Height = syn.H; d.MipLevels = 1; d.ArraySize = 1; d.Format = synHdr ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12; d.SampleDesc = {1, 0};
         d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         if (FAILED(device->CreateTexture2D(&d, nullptr, &synTex))) { std::cout << "no NV12 texture on this device\n"; return 1; }
         d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -597,7 +617,7 @@ int wmain(int argc, wchar_t** argv) {
             std::cout << std::format("HUDSCENE {} {}x{} at {} fps (time step 1/{} frame), pan {:.2f},{:.2f} px a frame from frame {:.0f}, overlay pixels {}\n",
                                      hud.name, syn.W, syn.H, 30 * fine, fine, hud.vx, hud.vy, hud.t0, n);
         } else
-        std::cout << std::format("synthetic source {}x{} NV12 30 fps, square {} px moving {:.1f},{:.1f} px per frame, cut at {}\n", syn.W, syn.H, syn.S, syn.vx, syn.vy, cutAt);
+        std::cout << std::format("synthetic source {}x{} {} 30 fps, square {} px moving {:.1f},{:.1f} px per frame, cut at {}\n", syn.W, syn.H, synHdr ? "P010 PQ BT.2020 (static ramp + patches)" : "NV12", syn.S, syn.vx, syn.vy, cutAt);
     } else {
     if (avformat_open_input(&fmt, utf8(input).c_str(), nullptr, nullptr) < 0 || avformat_find_stream_info(fmt, nullptr) < 0) { std::cout << "cannot open input\n"; return 1; }
     vs = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
@@ -623,11 +643,12 @@ int wmain(int argc, wchar_t** argv) {
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
             std::vector<uint8_t> rgb;
-            if (hudWanted) hud.rgb(double(synIndex) / double(fine), rgb);
+            if (synHdr) {}
+            else if (hudWanted) hud.rgb(double(synIndex) / double(fine), rgb);
             else syn.rgb(double(synIndex), cutAt && synIndex >= cutAt ? 1 : 0, rgb);
             D3D11_MAPPED_SUBRESOURCE m{};
             if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_WRITE, 0, &m))) return false;
-            syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
+            if (synHdr) syn.p010(static_cast<uint8_t*>(m.pData), m.RowPitch); else syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
             imm->Unmap(synStaging.Get(), 0);
             imm->CopyResource(synTex.Get(), synStaging.Get());
             ++decodedCount;
@@ -658,6 +679,7 @@ int wmain(int argc, wchar_t** argv) {
     if (synthetic) {
         si.width = syn.W; si.height = syn.H; si.format = PUSHCORE_INPUT_NV12; si.fpsNum = 30 * fine; si.fpsDen = 1;
         si.range = AVCOL_RANGE_MPEG; si.matrix = AVCOL_SPC_BT709; si.primaries = AVCOL_PRI_BT709; si.transfer = AVCOL_TRC_BT709;
+        if (synHdr) { si.format = PUSHCORE_INPUT_P010; si.matrix = AVCOL_SPC_BT2020_NCL; si.primaries = AVCOL_PRI_BT2020; si.transfer = AVCOL_TRC_SMPTE2084; }
     } else {
     if (decoded->format != AV_PIX_FMT_D3D11) { std::cout << "decoder did not produce D3D11 frames\n"; return 1; }
     sw = AVPixelFormat(reinterpret_cast<AVHWFramesContext*>(decoded->hw_frames_ctx->data)->sw_format);
@@ -807,7 +829,7 @@ int wmain(int argc, wchar_t** argv) {
     uint32_t hudMax = 0, hudLastComposing = 0; uint64_t hudComposingPolls = 0, hudPolls = 0;   // Live HUD Lock in the stats during the run
     FILE* dump = nullptr; uint64_t dumped = 0;
     if (dumpFrom >= 0) {
-        if (oi.dxgiFormat != 28) std::cout << "--dump: the output is not RGBA8 (format " << oi.dxgiFormat << "): nothing dumped\n";
+        if (oi.dxgiFormat != 28 && oi.dxgiFormat != 24) std::cout << "--dump: the output is not RGBA8 or R10G10B10A2 (format " << oi.dxgiFormat << "): nothing dumped\n";
         else if ((dump = _wfopen((outDir / L"dump.raw").wstring().c_str(), L"wb")) != nullptr) { const uint32_t dims[2] = { oi.width, oi.height }; fwrite(dims, 4, 2, dump); }
     }
     const auto runStart = Clock::now();
