@@ -1,10 +1,11 @@
-// The property pages' one tooltip helper (VRR-W6): every control gets its tooltip through Add(dlg, id, text), so the page
+// The property pages' UI helpers. PageTips: the one tooltip helper (VRR-W6): every control gets its tooltip through Add(dlg, id, text), so the page
 // rendered from the settings descriptors (rebuild b07) calls it once per control. Hover: one tooltips_class32 window per
 // page, a TTF_IDISHWND|TTF_SUBCLASS tool per control. Keyboard focus: one tracking tool shown under the focused control
 // while Windows shows focus cues (keyboard navigation; a mouse click hides them, so clicks do not pop it up).
 #pragma once
 #include <windows.h>
 #include <commctrl.h>
+#include <climits>
 
 namespace pm {
 class PageTips {
@@ -50,4 +51,36 @@ private:
         return DefSubclassProc(c, msg, w, l);
     }
 };
+// A note row that takes no space while it says nothing (VRR-W7, calm UI): while the note is hidden or empty, every control
+// below it moves up by the row's height (the note's top to the next row's top, measured on the page when it collapses)
+// and a group box spanning it shrinks with it; text brings the row back. One state per note row; b07 reuses it per
+// descriptor row. The caller shows the note before asking (text decides). Returns true when the layout changed (the page then updates its scroll range).
+struct NoteRow { int id; int rowPx = 0; bool collapsed = false; };
+inline bool CollapseEmptyRow(HWND dlg, NoteRow& row)
+{
+    HWND n = GetDlgItem(dlg, row.id);
+    if (!n) return false;
+    const bool want = !(GetWindowLongW(n, GWL_STYLE) & WS_VISIBLE) || GetWindowTextLengthW(n) == 0;
+    if (want) ShowWindow(n, SW_HIDE);   // an empty note draws nothing over the rows that moved up (the page shows it again with text)
+    if (want == row.collapsed) return false;
+    auto rectOf = [dlg](HWND c) { RECT r; GetWindowRect(c, &r); MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2); return r; };
+    const RECT nr = rectOf(n);
+    if (want) {
+        int next = INT_MAX;
+        for (HWND c = GetWindow(dlg, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
+            if (c != n) { const RECT r = rectOf(c); if (r.top >= nr.top && r.top < next) next = r.top; }
+        if (next == INT_MAX) return false;   // nothing below: nothing to move
+        row.rowPx = next - nr.top;
+    }
+    const int dy = want ? -row.rowPx : row.rowPx;
+    for (HWND c = GetWindow(dlg, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+        if (c == n) continue;
+        const RECT r = rectOf(c);
+        if (r.top >= nr.top) SetWindowPos(c, nullptr, r.left, r.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        else if (r.bottom > nr.bottom) SetWindowPos(c, nullptr, 0, 0, r.right - r.left, r.bottom - r.top + dy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);   // a group box around it
+    }
+    row.collapsed = want;
+    InvalidateRect(dlg, nullptr, TRUE);
+    return true;
+}
 }   // namespace pm

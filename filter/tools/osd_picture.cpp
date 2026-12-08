@@ -15,6 +15,7 @@
 #include "../../logic/json.h"   // OSD-M2: engine-pin.json, the versions' one home
 #include <windows.h>
 #include <wincodec.h>
+#include "wic_png.h"   // VRR-W7: the tools' one PNG writer
 #include <dxgi.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -64,19 +65,6 @@ static void Driver(std::wstring& ver, std::wstring& vendor)
         a->Release();
     }
     f->Release();
-}
-static bool SavePng(const std::wstring& path, const std::vector<uint8_t>& bgr, UINT w, UINT h)
-{
-    IWICImagingFactory* fac = nullptr; IWICStream* st = nullptr; IWICBitmapEncoder* enc = nullptr; IWICBitmapFrameEncode* fr = nullptr;
-    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))
-           && SUCCEEDED(fac->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(path.c_str(), GENERIC_WRITE))
-           && SUCCEEDED(fac->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && SUCCEEDED(enc->Initialize(st, WICBitmapEncoderNoCache))
-           && SUCCEEDED(enc->CreateNewFrame(&fr, nullptr)) && SUCCEEDED(fr->Initialize(nullptr)) && SUCCEEDED(fr->SetSize(w, h));
-    WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR;
-    ok = ok && SUCCEEDED(fr->SetPixelFormat(&pf)) && pf == GUID_WICPixelFormat24bppBGR
-            && SUCCEEDED(fr->WritePixels(h, w * 3, UINT(bgr.size()), const_cast<BYTE*>(bgr.data()))) && SUCCEEDED(fr->Commit()) && SUCCEEDED(enc->Commit());
-    if (fr) fr->Release(); if (enc) enc->Release(); if (st) st->Release(); if (fac) fac->Release();
-    return ok;
 }
 // P864: a still to draw on (read only), converted to 24-bit BGR; it must be exactly w x h
 static bool LoadPng(const std::wstring& path, std::vector<uint8_t>& bgr, UINT w, UINT h)

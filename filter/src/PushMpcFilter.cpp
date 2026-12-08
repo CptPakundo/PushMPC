@@ -8231,6 +8231,7 @@ public:
             m_tips.Add(m_Dlg, IDC_PM_GSYNC_ALLOW, L"Windows asks for permission once; PushMPC then changes only NVIDIA's setting that keeps G-SYNC off for this player, and uninstalling puts it back.");
             m_tips.Add(m_Dlg, IDC_PM_GSYNC_NOTNOW, L"Leaves NVIDIA's settings as they are.");
         }
+        m_noteRow = { IDC_PM_GSYNC_NOTE };   // a new page comes from the template: the row is open
         ShowAdvanced(false);
         m_loading = false;
         Refresh();
@@ -8370,6 +8371,7 @@ private:
     // file has been played the GPU is not known yet: everything is listed as is.
     pm::Gpu m_capsGpu; bool m_capsKnown = false;
     bool m_gsyncOffer = false, m_asking = false;
+    pm::NoteRow m_noteRow{ IDC_PM_GSYNC_NOTE };
     std::vector<std::wstring> m_gated;   // the players NVIDIA's gate keeps off (from the last G-SYNC click)
     pm::PageTips m_tips;
     pm::NrImported m_nrImported;   // PushFPS's exact tone / structure from the last Import (Read keeps them while the strength is unchanged)
@@ -8526,6 +8528,7 @@ private:
         m_asking = ask;
         for (int id : { IDC_PM_GSYNC_ALLOW, IDC_PM_GSYNC_NOTNOW }) ShowWindow(GetDlgItem(m_Dlg, id), ask && m_advanced ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC_NOTE), !ask && m_advanced ? SW_SHOW : SW_HIDE);
+        if (pm::CollapseEmptyRow(m_Dlg, m_noteRow)) UpdateScroll();   // no message: the rows below move up
     }
     void GsyncAllow()
     {
