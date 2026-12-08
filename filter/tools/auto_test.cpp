@@ -1159,7 +1159,7 @@ int main()
             Settings capped; capped.preset = AutoPreset::Smoothness; capped.autoCap = 9;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
             const Choice w = Decide(capped, clipA, d4k, {}, {}), v = Decide(capped, clipA, d4kVrr, {}, {});
-            check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"delivery measured") != std::wstring::npos,
+            check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"Auto's cap after late frames") != std::wstring::npos,
                   L"delivery check: capped at 9x -> 5x windowed (even), 9x VRR (said so)", std::format(L"{}x / {}x: {}", w.multiplier, v.multiplier, v.stoppedAt));
             DeliveryCap dc;
             const bool c1 = dc.Update(true, 10, 10000) && dc.cap == 9;
