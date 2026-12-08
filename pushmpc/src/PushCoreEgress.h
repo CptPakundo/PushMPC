@@ -31,9 +31,7 @@ struct Egress {
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> copyList;
     uint32_t copyNext = 0;
     bool curveFailed = false;             // HDRC-2d3: the curve ring or pass was not made: the curve stays off until the next egress build
-    uint32_t egressGen = 0;               // HDRC-2d4: the egress build; each ring lease carries the one it was taken from
     void clearRings() {
-        ++egressGen;
         outSlots.clear();
         outNext = 0;
         curveSlots.clear();
@@ -61,10 +59,9 @@ struct Egress {
         if (mode >= 0 && !curveFailed) return !curveSlots.empty() && curveSlots[curveNext % curveSlots.size()].held;
         return copyMode && !outSlots.empty() && outSlots[outNext % outSlots.size()].held;
     }
-    // A host lease's ring slot (curve ring, else copy ring) is free once value (the host's draw) is done. gen = the egress
-    // build it was taken from: a lease from before a rebuild frees nothing (its index could name a slot of the new ring)
-    void release(int curveSlot, int outSlot, uint32_t gen, uint64_t value) {
-        if (gen != egressGen) return;
+    // A host lease's ring slot (curve ring, else copy ring) is free once value (the host's draw) is done. A lease never
+    // outlives its ring: no egress rebuild while a lease is out (reload returns BUSY with leases out, close clears them)
+    void release(int curveSlot, int outSlot, uint64_t value) {
         OutSlot& s = curveSlot >= 0 ? curveSlots[size_t(curveSlot)] : outSlots[size_t(outSlot)];
         s.releaseValue = value;
         s.held = false;

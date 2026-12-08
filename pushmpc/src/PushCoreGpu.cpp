@@ -3077,7 +3077,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         }
         return holdDeferCached != 0;
     }
-    struct Lease { std::shared_ptr<veyra::pipeline::FrameLease> graphLease; uint32_t kind = 0, parity = 0; int outSlot = -1, curveSlot = -1; int xefgSlot = -1, vplSlot = -1; uint32_t gen = 0; };
+    struct Lease { std::shared_ptr<veyra::pipeline::FrameLease> graphLease; uint32_t kind = 0, parity = 0; int outSlot = -1, curveSlot = -1; int xefgSlot = -1, vplSlot = -1; };
     std::map<uint64_t, Lease> leases;
     uint64_t nextLease = 1;
     // G10: the XeFG route (fgBackend XEFG): the stage (it owns the outputs), pushcore's own cut guard on the real frames
@@ -6537,7 +6537,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             const PushCoreFrame o{.readyFence = composed ? fence11.Get() : fence12in11.Get(),
                 .readyValue = composed ? b.hold.done11 : b.readyValue, .pts100ns = real ? b.realPts : f.pts100ns,
                 .sourceIndex = b.sourceIndex, .kind = uint32_t(real ? PUSHCORE_FRAME_REAL : PUSHCORE_FRAME_GENERATED), .subframe = f.subframe};
-            const int rh = handOut(frames, count, o, Lease{.parity = uint32_t(f.lease->slot), .gen = egressGen}, &f.lease, &b.curve);
+            const int rh = handOut(frames, count, o, Lease{.parity = uint32_t(f.lease->slot)}, &f.lease, &b.curve);
             if (rh == kHandoutFull) break;   // caller holds the whole ring: return frames first
             if (rh != PUSHCORE_OK) return PUSHCORE_ERROR;
             ++b.next;
@@ -6645,7 +6645,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         }
         auto& l = it->second;
         if (l.vplSlot >= 0) { vpl.released(l.vplSlot, c ? value11 : 0); leases.erase(it); return PUSHCORE_OK; }
-        if (l.curveSlot >= 0 || l.outSlot >= 0) release(l.curveSlot, l.outSlot, l.gen, value11);   // a ring slot (curve or copy ring)
+        if (l.curveSlot >= 0 || l.outSlot >= 0) release(l.curveSlot, l.outSlot, value11);   // a ring slot (curve or copy ring)
         else if (egressMode == PUSHCORE_EGRESS_DIRECT) {
             // The real frame comes last in its batch, so its value also covers the batch's generated reads.
             if (l.kind == PUSHCORE_FRAME_REAL && value11) graph->presentationSubmitted(l.parity, fence11in12.Get(), value11);
