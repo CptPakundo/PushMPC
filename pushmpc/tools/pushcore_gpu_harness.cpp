@@ -31,6 +31,7 @@
 // --start defaults to 1752 s (clip A's motion scene): a shorter clip needs --start 0, else "no first frame".
 // Live HUD Lock's fidelity test (synthetic only: real content has no ground truth):
 // --hudlock 0|1|2: PushCoreSettings.hudLock (settings route); the HUD LOCK line reports its state and what it found
+// --hdrcurve ID[:PEAK]: PushCoreSettings.hdrCurve (a Veyra HDR curve preset) + hdrCurvePeakNits; the curve runs on HDR output only
 // --implpick W: PushCoreSettings.implPick + PUSHCORE_EXT_IMPL_PICK (4 bits per slot, PUSHCORE_IMPL_*_SHIFT); --holdflags N: holdFlags
 // --scene logo|ticker|translucent|noise|null|slowpan|startmove: with synthetic:WxH, a textured background that pans under
 //   static overlays composited before the NV12 conversion, as broadcast video has them (HudScene below); mask.raw = the
@@ -420,6 +421,12 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--held") { useSettings = true; ps.heldFrames = _wtoi(v.c_str()); continue; }
         if (k == L"--hudlock") { useSettings = true; ps.hudLock = _wtoi(v.c_str()); continue; }
         if (k == L"--implpick") { useSettings = true; ps.implPick = uint32_t(std::wcstoul(v.c_str(), nullptr, 0)); ps.extMask |= PUSHCORE_EXT_IMPL_PICK; continue; }
+        if (k == L"--hdrcurve") {   // Veyra preset id[:display peak nits] (PUSHCORE_EXT_HDR_CURVE); runs on HDR output only
+            useSettings = true; ps.extMask |= PUSHCORE_EXT_HDR_CURVE;
+            const std::string id = utf8(v.substr(0, v.find(L':'))); std::snprintf(ps.hdrCurve, sizeof(ps.hdrCurve), "%s", id.c_str());
+            if (v.find(L':') != std::wstring::npos) ps.hdrCurvePeakNits = uint32_t(_wtoi(v.c_str() + v.find(L':') + 1));
+            continue;
+        }
         if (k == L"--holdflags") { useSettings = true; ps.holdFlags = uint32_t(std::wcstoul(v.c_str(), nullptr, 0)); continue; }   // PUSHCORE_HOLD_* (signs 4 needs --held 1)
         if (k == L"--scene") { if (!hud.set(utf8(v))) { std::cout << "unknown scene " << utf8(v) << "\n"; return 2; } hudWanted = true; continue; }
         if (k == L"--fine") { fine = uint32_t(std::clamp(_wtoi(v.c_str()), 1, 16)); continue; }

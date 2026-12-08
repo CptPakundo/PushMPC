@@ -3025,6 +3025,9 @@ struct PushCore {
     struct OutSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t releaseValue = 0; bool held = false; };
     std::vector<OutSlot> outSlots;        // copy mode ring
     uint32_t outNext = 0;
+    std::vector<OutSlot> curveSlots;      // HDRC-2d2b: the HDR curve's destination ring (made on first use, any egress mode)
+    uint32_t curveNext = 0;
+    pushmpc::hdrcurve::Pass curvePass;
     static constexpr uint32_t kCopyLists = 8;
     ComPtr<ID3D12CommandAllocator> copyAlloc[kCopyLists];
     uint64_t copyAllocValue[kCopyLists]{};
@@ -3084,7 +3087,7 @@ struct PushCore {
         }
         return holdDeferCached != 0;
     }
-    struct Lease { std::shared_ptr<veyra::pipeline::FrameLease> graphLease; uint32_t kind = 0, parity = 0; int outSlot = -1; int xefgSlot = -1, vplSlot = -1; };
+    struct Lease { std::shared_ptr<veyra::pipeline::FrameLease> graphLease; uint32_t kind = 0, parity = 0; int outSlot = -1, curveSlot = -1; int xefgSlot = -1, vplSlot = -1; };
     std::map<uint64_t, Lease> leases;
     uint64_t nextLease = 1;
     // G10: the XeFG route (fgBackend XEFG): the stage (it owns the outputs), pushcore's own cut guard on the real frames
@@ -4335,8 +4338,33 @@ struct PushCore {
         hdrMeta.MaxContentLightLevel = uint16_t(light.cll); hdrMeta.MaxFrameAverageLightLevel = uint16_t(light.fall);
     }
 
+    // One shared D3D12 ring the host opens in D3D11 (the copy egress and the HDR curve), plus the list that fills it
+    bool makeRing(std::vector<OutSlot>& r, uint32_t count, D3D12_RESOURCE_FLAGS flags) {
+        r.resize(count);
+        for (auto& slot : r) {
+            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC td{}; td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            td.Width = graph->workWidth(); td.Height = graph->workHeight(); td.DepthOrArraySize = 1; td.MipLevels = 1;
+            td.Format = graph->outputFormat(); td.SampleDesc.Count = 1; td.Flags = flags;
+            if (hrFail(ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &td, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                             IID_PPV_ARGS(&slot.res)), "egress ring texture")) return false;
+            HANDLE h = nullptr;
+            if (hrFail(ctx.device()->CreateSharedHandle(slot.res.Get(), nullptr, GENERIC_ALL, nullptr, &h), "egress ring handle")) return false;
+            const HRESULT hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&slot.tex));
+            CloseHandle(h);
+            if (hrFail(hr, "D3D11 OpenSharedResource1(egress ring)")) return false;
+        }
+        if (!copyList) {
+            for (auto& a : copyAlloc)
+                if (hrFail(ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "copy allocator")) return false;
+            if (hrFail(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, copyAlloc[0].Get(), nullptr, IID_PPV_ARGS(&copyList)), "copy list"))
+                return false;
+            copyList->Close();
+        }
+        return true;
+    }
     int buildEgress() {
-        opened.clear(); outSlots.clear(); outNext = 0;
+        opened.clear(); outSlots.clear(); outNext = 0; curveSlots.clear(); curveNext = 0; curvePass = {};
         egressMode = gd.shareableOutputs ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
         if (xessSrOn) description += std::format("; upscaler {} (Intel XeSS SR)", graph->fsrSrProviderVersion());
         if (xefg) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
@@ -4356,28 +4384,7 @@ struct PushCore {
             return PUSHCORE_OK;
         }
         const uint32_t count = 2 * graphMultiplier + 2;
-        outSlots.resize(count);
-        for (auto& slot : outSlots) {
-            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-            D3D12_RESOURCE_DESC td{}; td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            td.Width = graph->workWidth(); td.Height = graph->workHeight(); td.DepthOrArraySize = 1; td.MipLevels = 1;
-            td.Format = graph->outputFormat(); td.SampleDesc.Count = 1;
-            td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;   // D3D11 refuses to open it otherwise
-            if (hrFail(ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &td, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                             IID_PPV_ARGS(&slot.res)), "egress ring texture")) return PUSHCORE_ERROR;
-            HANDLE h = nullptr;
-            if (hrFail(ctx.device()->CreateSharedHandle(slot.res.Get(), nullptr, GENERIC_ALL, nullptr, &h), "egress ring handle")) return PUSHCORE_ERROR;
-            const HRESULT hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&slot.tex));
-            CloseHandle(h);
-            if (hrFail(hr, "D3D11 OpenSharedResource1(egress ring)")) return PUSHCORE_ERROR;
-        }
-        if (!copyList) {
-            for (auto& a : copyAlloc)
-                if (hrFail(ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "copy allocator")) return PUSHCORE_ERROR;
-            if (hrFail(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, copyAlloc[0].Get(), nullptr, IID_PPV_ARGS(&copyList)), "copy list"))
-                return PUSHCORE_ERROR;
-            copyList->Close();
-        }
+        if (!makeRing(outSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return PUSHCORE_ERROR;   // D3D11 refuses to open it otherwise
         veyra::log::info("pushcore", std::format("egress copy ring: {} shared textures", count));
         return PUSHCORE_OK;
     }
@@ -6455,17 +6462,23 @@ struct PushCore {
     // D3D11 texture) or into the copy ring (COPY: a job for flushCopies, its readyValue set there). Nothing is touched
     // before the two early returns: kHandoutFull = the caller holds the whole copy ring (return frames first).
     static constexpr int kHandoutFull = 1;
-    int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr) {
-        // HDRC-2d2: the curve's ring-or-pass-through choice goes here (curve on: a ring slot + a dispatch job recorded in
-        // flushCopies beside CopyResource; off: the two paths below unchanged)
-        if (graphLease && egressMode == PUSHCORE_EGRESS_COPY) {
-            auto& slot = outSlots[outNext % outSlots.size()];
+    // HDRC-2d2b: curve = the source frame's record (Batch::curve); no pass (off, SDR) = the two paths below unchanged
+    int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr,
+                const pushmpc::hdrcurve::Constants* curve = nullptr) {
+        const int mode = graphLease ? pushmpc::hdrcurve::Mode(curve, hdrOut, graph->outputFormat()) : -1;
+        if (mode >= 0 && curveSlots.empty() && (!makeRing(curveSlots, 2 * graphMultiplier + 2, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) || !curvePass.make(ctx.device(), uint32_t(curveSlots.size()) * kCopyLists)))
+            { curveSlots.clear(); return fail("HDR curve: ring or pass not made"); }   // first enable
+        if (graphLease && (mode >= 0 || egressMode == PUSHCORE_EGRESS_COPY)) {
+            auto& r = mode >= 0 ? curveSlots : outSlots;
+            auto& next = mode >= 0 ? curveNext : outNext;
+            auto& slot = r[next % r.size()];
             if (slot.held) return kHandoutFull;
-            l.outSlot = int(outNext % outSlots.size());
-            ++outNext;
+            (mode >= 0 ? l.curveSlot : l.outSlot) = int(next++ % r.size());
             slot.held = true;
             o.texture = slot.tex.Get();
-            copyJobs.push_back({(*graphLease)->texture.Get(), uint32_t(l.outSlot)});
+            o.readyFence = fence12in11.Get();   // the flush's signal (a DIRECT hold compose is waited there: composeAfter11)
+            copyJobs.push_back({(*graphLease)->texture.Get(), &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}});
             copyWaiting.push_back(count);
             pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
         } else if (graphLease) {
@@ -6488,8 +6501,8 @@ struct PushCore {
         if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else ++st.generated;
         return PUSHCORE_OK;
     }
-    // The copy egress' one list for the frames handed out in this poll; their readyValue = its signal.
-    struct CopyJob { ID3D12Resource* src; uint32_t slot; };
+    // The egress list for the frames handed out in this poll (copy or curve pass into a ring slot); readyValue = its signal.
+    struct CopyJob { ID3D12Resource* src; OutSlot* dst; int mode; pushmpc::hdrcurve::Constants k; };
     std::vector<CopyJob> copyJobs;
     std::vector<uint32_t> copyWaiting;   // indices into the poll's frames[] awaiting the copy's fence value
     std::vector<std::shared_ptr<veyra::pipeline::FrameLease>> pendingCopyLeases;
@@ -6500,13 +6513,16 @@ struct PushCore {
         if (hrFail(copyAlloc[a]->Reset(), "copy allocator reset")) return PUSHCORE_ERROR;
         if (hrFail(copyList->Reset(copyAlloc[a].Get(), nullptr), "copy list reset")) return PUSHCORE_ERROR;
         for (const auto& j : copyJobs) {
-            auto* dst = outSlots[j.slot].res.Get();
+            auto* dst = j.dst->res.Get();
+            const bool pass = j.mode >= 0;
             D3D12_RESOURCE_BARRIER b[2]{};
             b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b[0].Transition = {j.src, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE};
-            b[1].Transition = {dst, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST};
+            b[0].Transition = {j.src, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, pass ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE};
+            b[1].Transition = {dst, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, pass ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST};
             copyList->ResourceBarrier(2, b);
-            copyList->CopyResource(dst, j.src);
+            if (pass) curvePass.record(ctx.device(), copyList.Get(), a * uint32_t(curveSlots.size()) + uint32_t(j.dst - curveSlots.data()), j.src, dst,
+                                       graph->outputFormat(), graph->workWidth(), graph->workHeight(), j.mode, j.k);   // pair (list, slot): free once list a is
+            else copyList->CopyResource(dst, j.src);
             std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
             std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
             copyList->ResourceBarrier(2, b);
@@ -6514,7 +6530,7 @@ struct PushCore {
         if (hrFail(copyList->Close(), "copy list close")) return PUSHCORE_ERROR;
         // The D3D11 side must be done with every destination before the copy overwrites it.
         uint64_t release = 0;
-        for (const auto& j : copyJobs) release = std::max(release, outSlots[j.slot].releaseValue);
+        for (const auto& j : copyJobs) release = std::max(release, j.dst->releaseValue);
         release = std::max(release, composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
         if (release) ring.queue()->Wait(fence11in12.Get(), release);
         ID3D12CommandList* lists[] = {copyList.Get()};
@@ -6600,7 +6616,7 @@ struct PushCore {
             const PushCoreFrame o{.readyFence = composed ? fence11.Get() : fence12in11.Get(),
                 .readyValue = composed ? b.hold.done11 : b.readyValue, .pts100ns = real ? b.realPts : f.pts100ns,
                 .sourceIndex = b.sourceIndex, .kind = uint32_t(real ? PUSHCORE_FRAME_REAL : PUSHCORE_FRAME_GENERATED), .subframe = f.subframe};
-            const int rh = handOut(frames, count, o, Lease{.parity = uint32_t(f.lease->slot)}, &f.lease);
+            const int rh = handOut(frames, count, o, Lease{.parity = uint32_t(f.lease->slot)}, &f.lease, &b.curve);
             if (rh == kHandoutFull) break;   // caller holds the whole ring: return frames first
             if (rh != PUSHCORE_OK) return PUSHCORE_ERROR;
             ++b.next;
@@ -6708,7 +6724,8 @@ struct PushCore {
         }
         auto& l = it->second;
         if (l.vplSlot >= 0) { vpl.released(l.vplSlot, c ? value11 : 0); leases.erase(it); return PUSHCORE_OK; }
-        if (egressMode == PUSHCORE_EGRESS_DIRECT) {
+        if (l.curveSlot >= 0) { auto& r = curveSlots[size_t(l.curveSlot)]; r.releaseValue = value11; r.held = false; }
+        else if (egressMode == PUSHCORE_EGRESS_DIRECT) {
             // The real frame comes last in its batch, so its value also covers the batch's generated reads.
             if (l.kind == PUSHCORE_FRAME_REAL && value11) graph->presentationSubmitted(l.parity, fence11in12.Get(), value11);
         } else if (l.outSlot >= 0) {
@@ -6813,7 +6830,7 @@ struct PushCore {
                 lowMade, lowEager, lowReleased, lowParts, lowPolicy.Dropped()));
         spanLow.shutdown(); spanLowState = 0; lowMade = lowReleased = lowParts = lowEager = 0; lowPolicy = {};
         spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
-        opened.clear(); outSlots.clear();
+        opened.clear(); outSlots.clear(); curveSlots.clear(); curvePass = {};
         setPhase("teardown: Intel VPL / VSR");
         vpl.shutdown(); vplOn = false; ivsr.reset(); ivsrOn = false;
         if (graph) setPhase("teardown: graph shutdown (NGX features, VFG, RTX VSR, CUDA frees)");
@@ -7497,7 +7514,7 @@ int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (!core) return PUSHCORE_ERROR;
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
     core->haveSettings = settings != nullptr;
-    core->hdrCurveK = pushmpc::hdrcurve::Resolve(core->settings);
+    core->hdrCurveK = core->haveSettings ? pushmpc::hdrcurve::Resolve(core->settings) : pushmpc::hdrcurve::Constants{};
     return PUSHCORE_OK;   // the deband choice applies from the next submit; the rest with applySettings / reload
 }
 int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
