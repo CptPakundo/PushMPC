@@ -16,6 +16,7 @@ const OUT = {
     ch: 'pushmpc/include/pushmpc/pm_names_c.h',
     cmake: 'cmake/pm_names.cmake',
     comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
+    js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
 };
 
 function load(file) {
@@ -137,6 +138,14 @@ function genSh(j) {
     return L.join('\n');
 }
 
+// app JS: one classic script (the pages' CSP allows 'self' scripts, no modules); values through JSON.stringify
+function genJs(j) {
+    const v = Object.fromEntries(Object.values(j.groups).flat().map((e) => [e.id, e.value]));
+    return [`// ${HEAD}`, '// Page: <script src="pm_names.js"> before the page scripts, then PmNames.kProductName etc.; node: require.',
+        `(() => { const n = Object.freeze(${JSON.stringify(v, null, 4)});`,
+        "if (typeof module !== 'undefined') module.exports = n; else window.PmNames = n; })();", ''].join('\n');
+}
+
 // CMake include: set(PM_<id> [==[value]==]) bracket arguments (no escaping, no variable expansion), for configure_file
 // templates (@PM_<id>@ with @ONLY) and CMake code
 const cmakeEsc = (s) => { if (s.includes(']==]')) throw new Error(`value ends a bracket argument: ${s}`); return `[==[${s}]==]`; };
@@ -182,7 +191,7 @@ function checkRelease(rel, c = loadComponents()) {
         for (const f of Object.keys(e)) if (!E.required.includes(f) && !E.optional.includes(f)) return `${e.name}: unknown field ${f}`;
         for (const f of E.hash) if (f in e && !hex.test(e[f])) return `${e.name}: ${f} is not 64 hex`;
         if ((r.variant === 'vendor') !== (typeof e.vendor === 'string' && e.vendor !== '')) return `${e.name}: vendor ${r.variant === 'vendor' ? 'missing' : 'not allowed'}`;
-        if ('experimental' in e && typeof e.experimental !== 'boolean') return `${e.name}: experimental must be true or false`;
+        for (const f of E.bool) if (f in e && typeof e[f] !== 'boolean') return `${e.name}: ${f} must be true or false`;
         if ('files' in e) {
             if (!Array.isArray(e.files)) return `${e.name}: files must be a list`;
             for (const f of e.files) {
@@ -221,7 +230,7 @@ function genComponentsH(c) {
 
 function generate(j, c = loadComponents()) {
     return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
-        [OUT.comp]: genComponentsH(c) };
+        [OUT.comp]: genComponentsH(c), [OUT.js]: genJs(j) };
 }
 
 module.exports = { load, loadComponents, checkRelease, generate, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };

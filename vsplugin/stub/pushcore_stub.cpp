@@ -213,7 +213,8 @@ PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreSt
     c->st.structSize = sizeof(c->st);
     const uint32_t n = ++g_opens;
     c->openNo = n;
-    StubLog("open %u %ux%u fmt %u k %u transfer %d displayHdr %u fence %d flags %u", n, si->width, si->height, si->format, c->k, si->transfer, si->displayHdr, c->fence ? 1 : 0, cfg->flags);
+    StubLog("open %u %ux%u fmt %u k %u transfer %d displayHdr %u fence %d flags %u meta %g/%g/%g", n, si->width, si->height, si->format, c->k, si->transfer, si->displayHdr, c->fence ? 1 : 0, cfg->flags,
+            si->masteringPeakNits, si->maxCllNits, si->maxFallNits);
     if (EnvInt("PUSHCORE_STUB_SR", 0)) LogSettings(c, "open");
     return c;
 }
@@ -322,6 +323,9 @@ PUSHCORE_API int pushcore_stats(PushCore* c, PushCoreStats* s)
     if (!c || !s) return PUSHCORE_ERROR;
     const uint32_t size = std::min<uint32_t>(s->structSize ? s->structSize : sizeof(*s), sizeof(*s));
     c->st.leasesOut = c->leased.size(); c->st.pendingFrames = c->queue.size();
+    // the upscaler that runs (the hosts report it from here): the stub runs what it was asked for
+    c->st.srMethod = c->ps.sr ? c->ps.srMethod : PUSHCORE_SR_METHOD_NONE;
+    c->st.animeSrModel = c->st.srMethod == PUSHCORE_SR_METHOD_PMML ? c->ps.animeSrModel : ~0u;
     {
         // PUSHCORE_STUB_ROUTE: the held-frame route armed with the given measured work (the hosts' route re-decide tests)
         char b[128] = {}; double t = 0, r = 0, rs = 0, cm = 0, cs = 0;

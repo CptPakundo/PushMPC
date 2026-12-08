@@ -45,7 +45,7 @@
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
-#include "pushmpc/eabi_settings.h"      // E-ABI: the extMask block -> engine values (also checked in auto_test)
+#include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/PushCoreGrain.h"         // P410 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE=1, the grain merge on the frame path
 #include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
 #include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
@@ -69,7 +69,8 @@
 #include "veyra/pipeline/GpuPassUtils.h"
 #include "veyra/pushflow/PushFlowBackend.h"
 #include "veyra/gfx/AmfFrcBackend.h"
-#include "veyra/gfx/FsrFgPresenter.h"   // VEYRA_FSR_PAIR_API: the anime FSR pair hunks of patches/engine/veyra-2.2.4-pushmpc.patch
+#include "veyra/gfx/RifeDmlBackend.h"     // fg.method veyra.rife (E-ABI EXT_IMPL_PICK)
+#include "veyra/gfx/FsrFgPresenter.h"   // VEYRA_FSR_PAIR_API: the anime FSR pair hunks of the engine patch named in scripts/engine-pin.json
 #include "veyra/ngx/DlssgLite.h"
 #include "veyra/ngx/NvOfSession.h"          // builtWithSdk: the NVOF frame generation capability
 #include "PushCoreSelfTest.h"                // pushcore_features: the registered vendor methods' bits
@@ -310,7 +311,7 @@ static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
 static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
 static_assert(offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings NR dials offset (after extReserved)");
-static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR, "PushCoreSettings NR dials layout");
+static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR_HDR, "PushCoreSettings NR layout");
 // the NR dials carry the engine's NrSizePolicy number as is (every engine tree pushcore builds with)
 static_assert(PUSHCORE_NR_SIZE_REALTIME == unsigned(veyra::pipeline::NrSizePolicy::Realtime) && PUSHCORE_NR_SIZE_NATIVE == unsigned(veyra::pipeline::NrSizePolicy::Native)
               && PUSHCORE_NR_SIZE_AUTO == unsigned(veyra::pipeline::NrSizePolicy::Auto), "PUSHCORE_NR_SIZE_* = pipeline::NrSizePolicy");
@@ -519,6 +520,11 @@ pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
     if (vendor == 0x10DE && fam == PUSHCORE_FAMILY_RTX30) return pmu::Unlock::AmpereDlssg;
     return pmu::Unlock::Count;
 }
+pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
+    const pmu::SelfTest t = pmu::ReadSelfTest(u, key);
+    if (t.retest) veyra::log::info("pushcore", std::format("self-test {}: an earlier \"did not finish\" failure was cleared (before 12-08 two graphs of one player read as a crash): it runs again", narrow(pmu::UnlockName(u))));
+    return t;
+}
 // DLSS-G through the community port (unlock TuringDlssg / AmpereDlssg): NVIDIA's DLSS-G runtime 310.9.16 with the port's
 // SM75 / SM86 kernels (PushCoreDlssgPort.h; Setup fetches the port pinned). Eligible when the pinned files are there;
 // Auto tries it once on a new adapter + driver (the first DLSS-G open on the port is the self-test: the port installs,
@@ -533,32 +539,14 @@ std::wstring portSelfTestKey(uint32_t vendor, uint32_t device, const LUID& luid)
 pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t device, const LUID& luid, bool files) {
     std::wstring src;
     const pmu::UnlockMode mode = pmu::ReadUnlockMode(u, &src);
-    const pmu::SelfTest t = pmu::ReadSelfTest(u, portSelfTestKey(vendor, device, luid));
+    const pmu::SelfTest t = readSelfTest(u, portSelfTestKey(vendor, device, luid));
     pmu::UnlockDecision d = pmu::DecideUnlock(u, mode, files, L"the community DLSS-G port is not installed (Setup fetches it on RTX 20, GTX 16 and RTX 30 cards)", t, false, src);
     const std::wstring drop = pmu::PortSelfTestDropWhy(t, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)), portVersionW());
     if (!drop.empty() && files && mode != pmu::UnlockMode::Off) d.why += L"; " + drop;
     return d;
 }
-// Crash guard for the port's self-test: the value "Running" (the adapter + driver key) is set while a self-test graph
-// runs and cleared when it records a result or closes cleanly. Found at the next open, the earlier attempt ended the
-// player process (crash or kill): that counts as a failed self-test, so a crashing port is never tried twice.
-std::wstring portSelfTestPath(pmu::Unlock u) { return pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + pmu::UnlockName(u); }
-std::wstring portRunningKey(pmu::Unlock u) {
-    HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    const std::wstring v = pmu::RegStr(k, L"Running");
-    RegCloseKey(k);
-    return v;
-}
 // RTX 30: the DLSS-G backend this process is latched to (both patch DLSS-G in-process: never both in one process)
 std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
-void setPortRunning(pmu::Unlock u, const std::wstring& key) {
-    HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
-    if (key.empty()) RegDeleteValueW(k, L"Running");
-    else RegSetValueExW(k, L"Running", 0, REG_SZ, reinterpret_cast<const BYTE*>(key.c_str()), DWORD((key.size() + 1) * sizeof(wchar_t)));
-    RegCloseKey(k);
-}
 
 // HelixSR (PushCoreHelix.h). Its frame generation: on GPUs without DLSS-G / VFG (GTX, Radeon, Intel, other hardware);
 // HLX FSR 4 as the FSR upscaler: RX 5000 (Full network) and GTX 16 / GTX 10 (Lite), where AMD's DLL only has FSR 3.1.
@@ -582,7 +570,7 @@ bool hlxFsr4Files(int kind) {
 pmu::UnlockDecision communityDecision(pmu::Unlock u, uint32_t vendor, uint32_t device, const LUID& luid, bool files, const wchar_t* notInstalled) {
     std::wstring src;
     const pmu::UnlockMode mode = pmu::ReadUnlockMode(u, &src);
-    const pmu::SelfTest t = pmu::ReadSelfTest(u, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)));
+    const pmu::SelfTest t = readSelfTest(u, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)));
     return pmu::DecideUnlock(u, mode, files, notInstalled, t, false, src);
 }
 // HLX FSR 4 is loaded once per process (the FidelityFX loader finds its provider by name): the folder this process uses
@@ -901,13 +889,15 @@ struct PushCore {
     uint32_t subtitlePoll = 0;
     // Subtitle Hold Auto (settings.subtitleHold == 2): the pass detects on every frame, composes only while burned-in
     // text is found (gate below); counters of consecutive polls above / below the thresholds
-    bool subAutoInit = false, subCompose = false;
-    bool signsOn = false, signsCompose = false;       // anime round 5: the sign hold (the subtitle pass over the whole picture)
+    bool subCompose = false;
+    bool signsOn = false;       // anime round 5: the sign hold (the subtitle pass over the whole picture)
     bool lineNvofOn = false, lineNvofCompose = true;  // anime round 5: NVOF FG line-art protection (PushMpcLinePass)
     uint32_t subOnRun = 0, subOffRun = 0;
     // Live HUD Lock (settings.hudLock; PushCoreStats.hudLock*), read on the submit thread. Auto (2): the lock learns and
     // counts on every real frame and composes only while a static overlay over a moving picture is found (gate below)
-    std::atomic<uint32_t> hudState{0}, hudPixels{0}, hudMoving{0};
+    std::atomic<uint32_t> hudState{0}, hudPixels{0}, hudMoving{0}; uint32_t implRun = 0;   // implRun: PushCoreStats.implRun (the E-ABI picks the graph is described with)
+    bool srRuns = false;   // an upscaler runs: the graph describes an SR stage, or Intel VSR runs before the graph (feeds the NIS slot + st.srMethod)
+    bool hdrSource() const { return stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67; }   // PQ / HLG
     uint32_t hudPoll = 0, hudOnRun = 0, hudOffRun = 0;
     bool hudAutoInit = false, hudCompose = false;
     std::string fgNote;
@@ -3136,6 +3126,9 @@ struct PushCore {
         // P591 (P573/P582): the engine's DirectML VFG route (2.2.4 vfgPerfOptimized, default true) stays off on NVIDIA until its
         // DML gates pass, so routing cannot flip silently; engines without the field (g6eng) compile this away
         PinVfgPerfOptimized(s, nvidia);
+        if (!nvidia && settings.videoHdr) {   // HDR output, decided once before the FG method (RifeDml: SDR only; the graph's hdrOutput is the same call)
+            veyra::log::info("pushcore", std::format("RTX Video HDR needs NVIDIA: off ({}'s own SDR to HDR shader runs in the filter)", pm::names::kProductNameA)); settings.videoHdr = 0; }
+        s.videoHdr.enabled = settings.videoHdr != 0; const bool hdrOutWanted = s.useHdrPreview(hdrSource(), stream.displayHdr != 0);
         // frame generation method (tryFg: the asked-for one, or the next of the fallback chain); the optical flow provider
         // is not set here: one motion rule (logic/auto/motion.h) names it below, once SR and NR are known
         uint32_t cap = PUSHCORE_MAX_MULTIPLIER;   // VFG
@@ -3156,7 +3149,7 @@ struct PushCore {
             break;
         case PUSHCORE_FG_PUSHFLOW:
             s.frameGenerationBackend = FrameGenerationBackend::PushFlow;
-            cap = PUSHCORE_MAX_MULTIPLIER;   // flow once above 4x (the PushFlow 16x hunks of patches/engine/veyra-2.2.4-pushmpc.patch)
+            cap = PUSHCORE_MAX_MULTIPLIER;   // flow once above 4x (the PushFlow 16x hunks of the engine patch named in scripts/engine-pin.json)
             break;
         case PUSHCORE_FG_XEFG:
             // G10: PushFPS's XeSS present-sink mode (the graph makes the real frames at the output size and the motion its
@@ -3207,6 +3200,9 @@ struct PushCore {
         // VFG: the NvVFX model (0..2); PushFlow: its tier (EnhancementSettings keeps PushFlow's tier in vfgQuality)
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
         eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
+        if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1) {   // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): installed, 2x-3x, SDR output only
+            const char* why = !veyra::gfx::RifeDmlBackend::compiledIn() || !veyra::gfx::RifeDmlBackend::runtimeInstalled() ? "not installed" : hdrOutWanted ? "HDR output (RIFE is SDR only)" : nullptr;
+            if (!why) { s.frameGenerationBackend = FrameGenerationBackend::Rife; cap = std::min(cap, 3u); } else if (!settingsProbe) veyra::log::info("pushcore", std::format("fg.method veyra.rife asked: PushFlow runs ({})", why)); }
         s.vfgQuality = tryFg == PUSHCORE_FG_PUSHFLOW ? std::min<uint32_t>(settings.fgTier, 2u) : std::min<uint32_t>(settings.vfgQuality, eabi.vfgQualityCap);
         s.vfgQuality = pushmpc::dmlvfg::ClampQuality(s.frameGenerationBackend == FrameGenerationBackend::AmdVfg, s.vfgQuality);   // P633/P639: 1..2, no mixed tiers
         s.multiplier = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE ? std::min<uint32_t>(settings.multiplier, cap) : 1u;
@@ -3285,7 +3281,7 @@ struct PushCore {
         } else if (runSr == PUSHCORE_SR_METHOD_FSR) {
             s.videoSrQuality = kVideoSrFsr;   // FidelityFX picks FSR 4.1 (ML / INT8) where the driver offers it
         } else if (runSr == PUSHCORE_SR_METHOD_NIS) {
-            s.videoSrQuality = kVideoSrPushNis;   // PushFPS NisPass (engine id 100); Veyra's NisScaler keeps kVideoSrNis
+            s.videoSrQuality = eabi.pick(pushmpc::eabi::Impl::Nis) == 1 ? kVideoSrNis : kVideoSrPushNis;   // E-ABI EXT_IMPL_PICK: Auto = PushFPS NisPass (id 100)
         }
         if (runSr == PUSHCORE_SR_METHOD_XESS) {
             // G10: Intel XeSS SR in the graph's temporal upscaler slot (FSR's: the same flow motion, depth, reset rule and
@@ -3306,31 +3302,12 @@ struct PushCore {
         }
         s.srTarget = settings.srTarget == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd
                    : settings.srTarget == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K;
-        // E-ABI (PushCoreSettings.extMask): each engine field only when its bit is set, else the engine default as before.
-        // Smart SR / deblur only for RTX VSR on a real NVIDIA adapter (runSr RTX: not ZLUDA, not the anime route, whose
-        // graphs fake nvidiaAdapter later); deblur only at the source size (an upscale keeps the asked SR).
+        // E-ABI (PushCoreSettings.extMask, PushCoreEabi.h). rtxReal: runSr RTX (not ZLUDA, not the anime route, whose graphs fake nvidiaAdapter later)
         {
             const bool rtxReal = nvidia && runSr == PUSHCORE_SR_METHOD_RTX && s.sr;
             const bool enlarges = veyra::pipeline::srStageExtents({stream.width, stream.height}, s.srTarget).enlarges();
             eabi = pushmpc::eabi::Resolve(settings, rtxReal, tryFg == PUSHCORE_FG_VFG, enlarges);
-            const uint32_t m = eabi.mask;
-            if (m & PUSHCORE_EXT_VFG_FLOW) s.vfgFlowResolution = eabi.vfgFlowRes;
-            if (m & PUSHCORE_EXT_VFG_HIGH_FLOW) s.vfgHighFlowResolution = eabi.vfgHighFlowRes;
-            if (m & PUSHCORE_EXT_VSR_STRENGTH) s.vsrStrength = eabi.vsrStrength;
-            if (m & PUSHCORE_EXT_SMART_SR) s.smartSr = eabi.smartSr;
-            if (m & PUSHCORE_EXT_DEBLUR) s.videoSrQuality = videoSrQualityFor(VideoSrFamily::Deblur, eabi.deblurTier);
-            if (m & PUSHCORE_EXT_FSR_RCAS) s.fsrSrSharpness = eabi.fsrSharpness;
-            if (m & PUSHCORE_EXT_NIS_SHARP) s.nisSharpness = eabi.nisSharpness;
-            if (m & PUSHCORE_EXT_FG_GUARDS) { s.fgAntiFlicker = eabi.antiFlicker; s.fgBorderGuard = eabi.borderGuard; }
-            if (m & PUSHCORE_EXT_HUD_PROTECT) s.hudProtect = HudProtectMode(eabi.hudProtect);
-            if (m & PUSHCORE_EXT_VIDEO_DENOISE) s.videoDenoiseEnabled = eabi.videoDenoise;
-            if (settings.extMask != 0)
-                veyra::log::info("pushcore", std::format("E-ABI: asked {:#x}, applied {:#x}: VFG flow {} / high {}, VFG quality cap {}, fast fallback {}, VSR strength {}, "
-                    "Smart SR {}, deblur {}, FSR RCAS {}, NIS {}, anti-flicker {}, border guard {}, HUD protect {}, video denoise {}",
-                    settings.extMask, m, eabi.vfgFlowRes, eabi.vfgHighFlowRes, eabi.vfgQualityCap, eabi.fastFallback, eabi.vsrStrength, eabi.smartSr, eabi.deblurTier,
-                    eabi.fsrSharpness, eabi.nisSharpness, eabi.antiFlicker, eabi.borderGuard, eabi.hudProtect, eabi.videoDenoise));
-            if ((settings.extMask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) & ~m)
-                veyra::log::info("pushcore", std::format("E-ABI: Smart SR / deblur not applied ({})", !rtxReal ? "needs RTX VSR on an NVIDIA GPU" : enlarges ? "deblur: an upscale is needed" : "value out of range"));
+            pushmpc::eabi::Apply(s, eabi, settings.extMask, rtxReal, enlarges);
         }
         s.nr = settings.nr != 0;
         // PushFPS's default NR runtime (Ampere) is the community SF build (RTX 20-50); without it NVIDIA's original NR
@@ -3348,8 +3325,6 @@ struct PushCore {
         // What a non-NVIDIA GPU cannot run (PushFPS's disableUnsupportedNvidiaEffects): RTX Video HDR, NVIDIA NR on a
         // card without an AMD NR provider, VFG / DLSS-G (the fallback chain moves past them before this point)
         if (!nvidia) {
-            if (settings.videoHdr) veyra::log::info("pushcore", std::format("RTX Video HDR needs NVIDIA: off ({}'s own SDR to HDR shader runs in the filter)", pm::names::kProductNameA));
-            settings.videoHdr = 0;
             if (s.nr && !amd) { s.nr = false; veyra::log::info("pushcore", "Neural Rendering needs NVIDIA RTX or AMD RX 7000 / 9000: off"); }
             if (s.frameGenerationBackend == FrameGenerationBackend::Vfg || s.frameGenerationBackend == FrameGenerationBackend::Dlss) s.multiplier = 1;
         }
@@ -3357,15 +3332,17 @@ struct PushCore {
         if (s.nr) {
             s.model.tone = nrd.tone;
             s.model.structure = nrd.structure;
+            if (nrd.hdrProtect >= 0) s.model.hdrHighlightProtection = nrd.hdrProtect == 1;   // NVIDIA NR HDR only (the engine's AMD / residual paths ignore it)
+            veyra::log::info("pushcore", std::format("NR HDR highlight protection {}", s.model.hdrHighlightProtection));
             if (nrd.dials) {
                 s.model.intensity = nrd.intensity; s.model.skin = nrd.skin; s.model.style = nrd.style; s.model.autoMask = nrd.autoMask;
                 s.model.performance = nrd.performance;
                 s.residual.total = nrd.residual;
                 s.nrTemporal = nrd.temporal;
                 s.nrPolicy = veyra::pipeline::NrSizePolicy(nrd.size);
-                if (nrd.bad)
-                    veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128)", nrd.bad));
             }
+            if (nrd.bad)
+                veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128, HDR protection 256)", nrd.bad));
         }
         // the optical flow provider: ONE rule over this graph's motion consumers (logic/auto/motion.h; traits + cost as data)
         {
@@ -3382,7 +3359,6 @@ struct PushCore {
             s.opticalFlowBackend = plan.provider == mo::Provider::Nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
             if (!settingsProbe) motionPlan = plan;   // a live settings check leaves the built graph's plan as built
         }
-        s.videoHdr.enabled = settings.videoHdr != 0;
         if (settings.videoHdrPeak >= 400 && settings.videoHdrPeak <= 2000) s.videoHdr.peakNits = settings.videoHdrPeak;   // PushMPC's HDR boost
         order.reset();
         if (const auto e = s.validate(); !e.empty()) { fail(std::string(pm::names::kProductNameA) + " settings invalid: " + e); return false; }
@@ -3504,8 +3480,7 @@ struct PushCore {
                                                  narrow(ctx.adapter().description), luid));
         // Deband: prepared for every 8-bit SDR stream (shaders compiled once, so switching it on later is immediate);
         // 10-bit and HDR sources rarely band and are left untouched.
-        const bool hdrTransfer = stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67;
-        if (stream.format == PUSHCORE_INPUT_NV12 && !hdrTransfer) {
+        if (stream.format == PUSHCORE_INPUT_NV12 && !hdrSource()) {
             debandEligible = deband.init(d11.Get());
             if (!debandEligible) veyra::log::warn("pushcore", "deband pass unavailable: " + deband.why());
         }
@@ -3521,10 +3496,9 @@ struct PushCore {
 
     // DLSS-G on the community port (RTX 20 / GTX 16: unlock TuringDlssg, the only DLSS-G there; RTX 30: unlock AmpereDlssg,
     // next to Transfusion): allowed while its self-test is pending or passed; the first DLSS-G graph on the port on a new
-    // adapter + driver is the self-test (recordPortSelfTest)
+    // adapter + driver is the self-test (portTest)
     static constexpr uint64_t kPortSelfTestFrames = 240;
-    bool portGraph = false, portRecorded = false, portGuardSet = false;
-    uint64_t portValidGenerated = 0;
+    bool portGraph = false;
     LUID adapterLuid() const { const uint64_t v = ctx.adapter().luid; LUID l{}; l.LowPart = DWORD(v & 0xFFFFFFFFu); l.HighPart = LONG(v >> 32); return l; }
     pmu::Unlock portUnlock() const { return portUnlockFor(ctx.adapter().vendorId, ctx.adapter().deviceId, family); }
     bool portDlssgAllowed() const {
@@ -3539,22 +3513,11 @@ struct PushCore {
     // an RTX 30 backend's record (runs, fails, crashes, timing) and crash guard: Transfusion per adapter + driver, the port
     // per adapter + driver + port version (a crash or timing of one port version never steers the choice under another)
     std::wstring routeKey(pmu::DlssgRoute r) const { return r == pmu::DlssgRoute::Port ? portKey() : adapterKey(); }
-    void recordPortSelfTest(bool pass, const std::string& why) {
-        if (portRecorded) return;
-        portRecorded = true;
-        const pmu::Unlock u = portUnlock();
-        if (portGuardSet) { setPortRunning(u, {}); portGuardSet = false; }
-        const std::wstring key = portKey();
-        // an earlier result for this adapter + driver stands (written once; a new driver tests again)
-        if (pmu::ReadSelfTest(u, key).known) return;
-        pmu::WriteSelfTest(u, key, pass, std::wstring(why.begin(), why.end()));
-        veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(u)), pass ? "pass" : "FAIL", why));
-    }
 
-    // HelixSR self-tests (frame generation: 240 valid generated frames; HLX FSR 4: 240 frames with the FSR upscaler
-    // measured), each with the crash guard of the port's self-test (SelfTest\<Name> "Running")
-    struct CommunityTest { pmu::Unlock u; bool active = false, recorded = false, guard = false; uint64_t count = 0, seen = 0; };
-    CommunityTest helixFgTest{pmu::Unlock::HelixFg}, hlxFsrTest{pmu::Unlock::HlxFsr4};
+    // The community self-tests (the DLSS-G port and DirectML VFG / HelixSR frame generation: 240 valid generated frames;
+    // HLX FSR 4: 240 frames with the FSR upscaler measured), each under the one crash guard (pmu::GuardOpen)
+    struct CommunityTest { pmu::Unlock u; std::wstring key; bool active = false, recorded = false, joined = false; uint64_t count = 0, seen = 0; };
+    CommunityTest portTest{pmu::Unlock::Count}, helixFgTest{pmu::Unlock::HelixFg}, hlxFsrTest{pmu::Unlock::HlxFsr4};
     bool helixFgGraph = false, hlxGraph = false;
     // P633: DirectML VFG's self-test (unlock DmlVfg): 240 valid generated frames, the same crash guard
     CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
@@ -3569,29 +3532,31 @@ struct PushCore {
         return d.on || d.runSelfTest;
     }
     bool helixFgAllowed() const { return helixFgGpu(ctx.adapter().vendorId, family) && communityAllowed(pmu::Unlock::HelixFg, pmhelix::FgPresent(veyra::runtime::localDataDirectory())); }
-    // false: an earlier self-test of this unlock ended the process (recorded as a failure now)
-    bool testBegin(CommunityTest& t) {
+    // false: an earlier self-test of this unlock (key) ended its player process (recorded as a failure now; pmu::GuardOpen)
+    bool testBegin(CommunityTest& t, const std::wstring& key) {
         t.active = true; t.count = 0; t.seen = 0;
-        if (t.recorded || t.guard) return true;
-        const std::wstring key = adapterKey();
-        if (pmu::ReadSelfTest(t.u, key).known) return true;
-        if (portRunningKey(t.u) == key) { testRecord(t, false, "an earlier self-test did not finish (the player closed unexpectedly)"); setPortRunning(t.u, {}); return false; }
-        setPortRunning(t.u, key);
-        t.guard = true;
-        return true;
+        if (t.recorded || t.joined) return true;
+        t.key = key;
+        uint32_t other = 0;
+        const pmu::GuardOpened g = pmu::GuardOpen(t.u, key, &other);
+        const std::string n = narrow(pmu::UnlockName(t.u));
+        t.joined = g == pmu::GuardOpened::Owner || g == pmu::GuardOpened::Joined || g == pmu::GuardOpened::Waits;
+        if (g == pmu::GuardOpened::Joined) veyra::log::info("pushcore", std::format("self-test {}: this player runs it already; this graph joins it", n));
+        if (g == pmu::GuardOpened::Waits) veyra::log::info("pushcore", std::format("self-test {}: player process {} runs it now; this one uses its result", n, other));
+        if (g != pmu::GuardOpened::Crashed) return true;
+        t.recorded = true;
+        veyra::log::info("pushcore", std::format("self-test {}: FAIL ({})", n, narrow(pm::unlock::kCrashReason)));
+        return false;
     }
     void testRecord(CommunityTest& t, bool pass, const std::string& why) {
         if (t.recorded) return;
         t.recorded = true;
-        if (t.guard) { setPortRunning(t.u, {}); t.guard = false; }
-        const std::wstring key = adapterKey();
-        if (pmu::ReadSelfTest(t.u, key).known) return;
-        pmu::WriteSelfTest(t.u, key, pass, std::wstring(why.begin(), why.end()));
-        veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(t.u)), pass ? "pass" : "FAIL", why));
+        if (pmu::GuardRecord(t.u, t.key, pass, std::wstring(why.begin(), why.end())))
+            veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(t.u)), pass ? "pass" : "FAIL", why));
     }
-    void testEnd(CommunityTest& t) {   // clean close before a result: not a failure, the next open tests again
-        if (t.guard && !t.recorded) { setPortRunning(t.u, {}); t.guard = false; }
-        t.active = false;
+    void testEnd(CommunityTest& t) {   // clean close before a result: not a failure (pmu::GuardClose)
+        if (t.joined) pmu::GuardClose(t.u, t.key);
+        t.joined = false; t.active = false;
     }
 
     // RTX 30: which DLSS-G backend runs (pmu::ChooseDlssgRoute), its per-backend record (runs, fails, crashes, GPU ms per
@@ -3663,7 +3628,7 @@ struct PushCore {
     }
     // a DLSS-G graph on the port or an RTX 30 backend failed: the port's self-test result and the backend's record
     void dlssgFailed(const std::string& why) {
-        if (portGraph) recordPortSelfTest(false, why);
+        if (portGraph) testRecord(portTest, false, why);
         routeFailed(why);
     }
     // clean end of an RTX 30 backend's graph: clear its crash guard, store the measurement (>= 120 full-batch frames)
@@ -3735,10 +3700,10 @@ struct PushCore {
     }
     veyra::engine::FailedBackend lastFailed = veyra::engine::FailedBackend::None;
     pmu::DlssgRoute lastRouteFailed = pmu::DlssgRoute::None;   // RTX 30: the backend whose start just failed
-    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0;
+    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return pushmpc::eabi::Resolve(s, false, false, true).implKey(); }   // E-ABI EXT_IMPL_PICK, as resolved (gate included)
     bool builtIntelSr = false, settingsProbe = false; uint32_t builtIntelTarget = 0, builtIntelMult = 0;   // Intel VSR / VPL rebuild test; probe = no stage side effects
     int buildGraph() {
-        builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0;
+        builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0; builtImpl = implOf(settings);
         builtIntelSr = settings.sr != 0; builtIntelTarget = settings.srTarget; builtIntelMult = settings.multiplier;
         if (!haveSettings) { tryFg = PUSHCORE_FG_VFG; tryMultiplierCap = PUSHCORE_MAX_MULTIPLIER; const int r = buildGraphOnce(); runFg = fg ? PUSHCORE_FG_VFG : PUSHCORE_FG_NONE; return r; }
         const auto chain = fallbackChain();
@@ -3800,7 +3765,7 @@ struct PushCore {
         if (xefgRoute && !(haveSettings && tryFg == PUSHCORE_FG_XEFG))
             return fail("the saved frame generation method presents on its own (XeSS) and cannot feed a renderer");
 
-        const bool hdrTransfer = stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67;
+        const bool hdrTransfer = hdrSource();
         gd = {};
         // Intel VSR before the graph: the graph's source is the upscaled frame
         const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height;
@@ -3827,20 +3792,20 @@ struct PushCore {
         // graph is described (instances in one process describe their graphs one at a time, under the open / reload path).
         veyra::pipeline::overlay::setWanted(false);
         // Anime round 5 (item 4): the sign hold is that Subtitle Hold pass over the whole picture with PushFPS's text gate
-        // (the anime signs hunks of patches/engine/veyra-2.2.4-pushmpc.patch: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
+        // (the anime signs hunks of the engine patch named in scripts/engine-pin.json: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
         // while the picture is animation and the budget has room (signsPoll below).
         signsOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_SIGNS) != 0 && heldRoute();
 #ifdef PUSHFPS_ANIME_SIGNS
         veyra::pipeline::overlay::setSignsWanted(signsOn);
 #ifdef PUSHFPS_SIGN_GATE_CHOICE
-        // which text gate (patches/engine/veyra-2.2.4-pushmpc.patch): the caller's per-class choice
+        // which text gate (the engine patch named in scripts/engine-pin.json): the caller's per-class choice
         veyra::pipeline::overlay::setSignsStrict((settings.holdFlags & PUSHCORE_HOLD_SIGNS_STRICT) != 0);
 #endif
 #else
         signsOn = false;   // a PushFPS without the anime signs hunks: no sign zone
 #endif
-        veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && (settings.subtitleHold != 0 || signsOn));
-        // item 6: NVOF FG line-art protection (the NVOF line hunks of patches/engine/veyra-2.2.4-pushmpc.patch: PushMpcLinePass after FidelityFX's blend);
+        veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && pushmpc::eabi::PushSubtitlesWanted(eabi, settings.subtitleHold != 0, signsOn));   // the one subtitle rule (eabi::PicksRun)
+        // item 6: NVOF FG line-art protection (the NVOF line hunks of the engine patch named in scripts/engine-pin.json: PushMpcLinePass after FidelityFX's blend);
         // the graph makes it only for NVOF FG, it composes on animation while the budget has room (signsPoll below)
         lineNvofOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_LINE_ART) != 0 && heldRoute();
 #ifdef PUSHMPC_NVOF_LINE_PASS
@@ -3850,7 +3815,7 @@ struct PushCore {
 #endif
         subtitleState.store(0, std::memory_order_relaxed); subtitlePixels.store(0, std::memory_order_relaxed);
         srPlain.store(false, std::memory_order_relaxed);
-        subAutoInit = false; subCompose = false; subOnRun = subOffRun = 0; signsCompose = false; lineNvofCompose = true;
+        subCompose = false; subOnRun = subOffRun = 0; lineNvofCompose = true;
         hudState.store(0, std::memory_order_relaxed); hudPixels.store(0, std::memory_order_relaxed); hudMoving.store(0, std::memory_order_relaxed);
         hudAutoInit = false; hudCompose = false; hudPoll = hudOnRun = hudOffRun = 0;
         engine::describeStages(r, options.snapshot(), gd);
@@ -3874,18 +3839,12 @@ struct PushCore {
                 pmu::SetDlssgRouteRunning(routeGraph, routeKey(routeGraph));   // crash guard of this backend (the port's with its version)
             }
             if (usePort) {
-                const std::wstring pkey = portKey();
-                if (!portRecorded && !portGuardSet && !pmu::ReadSelfTest(pu, pkey).known) {
-                    if (portRunningKey(pu) == pkey) {
-                        recordPortSelfTest(false, "an earlier self-test did not finish (the player closed unexpectedly)");
-                        setPortRunning(pu, {});
-                        lastFailed = engine::FailedBackend::Fg;
-                        lastRouteFailed = routeGraph;
-                        routeFailed("an earlier self-test did not finish");
-                        return fail("DLSS-G port: an earlier self-test did not finish");
-                    }
-                    setPortRunning(pu, pkey);
-                    portGuardSet = true;
+                portTest.u = pu;
+                if (!testBegin(portTest, portKey())) {
+                    lastFailed = engine::FailedBackend::Fg;
+                    lastRouteFailed = routeGraph;
+                    routeFailed("an earlier self-test did not finish");
+                    return fail("DLSS-G port: an earlier self-test did not finish");
                 }
                 const auto& port = pmport::EnsurePort(runtimeDir, veyra::runtime::logsDirectory() / L"dlssg-port.log", 5, lite);
                 if (port.touched) gDlssgLatch.store(int(pmu::DlssgRoute::Port));
@@ -3894,7 +3853,7 @@ struct PushCore {
                     const std::string why = port.installed ? "the port's backend did not detect a Turing GPU" : port.why;
                     lastFailed = engine::FailedBackend::Fg;
                     lastRouteFailed = routeGraph;
-                    recordPortSelfTest(false, why);
+                    testRecord(portTest, false, why);
                     routeFailed(why);
                     return fail("DLSS-G port: " + why);
                 }
@@ -3912,7 +3871,7 @@ struct PushCore {
         // its self-test
         dmlVfgGraph = false;
         if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg) {
-            if (!testBegin(dmlVfgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
+            if (!testBegin(dmlVfgTest, adapterKey())) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
             dmlVfgGraph = true;
             // P832: an NVIDIA card without native VFG (RTX 20, GTX): the engine's DirectML VFG eligibility needs the host's word
             // (patch hunk EnhanceGraphDesc::pushMpcNoNativeVfg); RTX 30+ under the test switch keeps the engine's own knob
@@ -3920,7 +3879,7 @@ struct PushCore {
         }
         helixFgGraph = false;
         if (options.fg && tryFg == PUSHCORE_FG_HELIXFG && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Anr) {
-            if (!testBegin(helixFgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("HelixSR frame generation: an earlier self-test did not finish"); }
+            if (!testBegin(helixFgTest, adapterKey())) { lastFailed = engine::FailedBackend::Fg; return fail("HelixSR frame generation: an earlier self-test did not finish"); }
             gd.pushMpcDirectFgRoot = helixRoot().wstring();
             gd.pushMpcDirectFgNvidiaMotion = true;
             helixFgGraph = true;
@@ -3932,7 +3891,7 @@ struct PushCore {
             const int hk = hlxFsr4Kind(ctx.adapter().vendorId, family);
             const bool wantHlx = hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() != 2 && !hlxFsrTest.recorded
                                  ? communityAllowed(pmu::Unlock::HlxFsr4, hlxFsr4Files(hk)) : (hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() == 1);
-            if (wantHlx && testBegin(hlxFsrTest)) {
+            if (wantHlx && testBegin(hlxFsrTest, adapterKey())) {
                 SetEnvironmentVariableW(L"PUSHMPC_FSR_SR_DIR", hlxFsr4Dir(hk).wstring().c_str());
                 gHlxFsr4Process.store(1);
                 hlxGraph = true;
@@ -3976,17 +3935,21 @@ struct PushCore {
             veyra::log::info("pushcore", "saved HDR output mode scRGB replaced by HDR10 (MPC-VR presents HDR10)");
             gd.hdrOutputMode = engine::HdrOutputMode::Hdr10;
         }
+        if (gd.hdrOutput && gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife) gd.frameGenerationBackend = engine::FrameGenerationBackend::PushFlow;   // RifeDml: SDR only (a host's saved settings; PushMPC's pick decides it in buildFromPushMpc)
         gd.nrAutoPoolLayer.reset();
         gd.shareableOutputs = (flags & PUSHCORE_FLAG_EGRESS_COPY) == 0 && !xefgRoute;   // XeFG: XefgStage's outputs are what D3D11 sees
         gd.pushMpcCutGuard = cutGuardWanted();   // the scene-cut guard for every backend
         if (!gd.pushMpcCutGuard && (!haveSettings || settings.cutGuard != 0))
             veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
-        // PushFPS Live HUD Lock (PushHudLock): the graph's frame generation only (not XeFG / VPL, which generate outside it).
-        // PushFPS's still rule (hudStill, "can soften camera pans") stays off for video.
-        // Route C: the engine has both locks; ours is desc.pushHudLock (pushHudLock*() accessors), Veyra's HudLock / Dynamic HUD /
-        // Subtitle Hold / HUD protect stay off (their desc fields keep Veyra's meaning and must not be set from our settings).
-        gd.pushHudLock = haveSettings && settings.hudLock != 0;
-        gd.hudLock = false; gd.dynamicHud = false; gd.subtitleHold = false;
+        // HUD lock / subtitle hold (graph FG only, not XeFG / VPL) and what each E-ABI EXT_IMPL_PICK slot runs: eabi::PicksRun (a Veyra pick
+        // runs only with the setting On; one subtitle pass per graph). PushFPS's hudStill ("can soften pans") stays off.
+        const bool flowFg = options.fg && (gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife || gd.frameGenerationBackend == engine::FrameGenerationBackend::PushFlow);
+        srRuns = gd.enableSr || ivsrOn;   // described = runs (same size: no SR stage); ivsrOn: Intel VSR runs before the graph (s.sr cleared then)
+        const auto pk = pushmpc::eabi::PicksRun(eabi, haveSettings ? settings.implPick : 0u, {haveSettings && settings.hudLock != 0, haveSettings && settings.subtitleHold != 0, gd.pushSubtitleHold,
+            flowFg, gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife, srRuns && runSr == PUSHCORE_SR_METHOD_NIS, gd.videoSrQuality == engine::kVideoSrNis});
+        gd.pushHudLock = pk.pushHudLock; gd.hudLock = pk.hudLock; gd.dynamicHud = pk.dynamicHud; gd.subtitleHold = pk.subtitleHold; implRun = pk.run;
+        if (pk.replaced) veyra::log::info("pushcore", std::format("E-ABI pick replaced (slots {:#x}): asked {:#x}, runs {:#x}; {}", pk.replaced, settings.implPick, implRun, pk.yielded
+            ? "the sign hold runs PushFPS's subtitle pass (it holds signs and subtitles): the Veyra subtitle pick yielded" : "Auto drives only the gated pass"));
         gd.hudProtect = haveSettings && (eabi.mask & PUSHCORE_EXT_HUD_PROTECT) ? engine::HudProtectMode(eabi.hudProtect) : engine::HudProtectMode::Off;   // E-ABI
         gd.hudStill = false;
         // its optical flow: what the motion rule served (buildFromPushMpc); a host without PushMPC settings keeps the session's
@@ -4029,7 +3992,7 @@ struct PushCore {
                 cache = &ownCache;
             }
         }
-        // G11: the worker takes the graph's RTX VSR pass (the external SR hunks of patches/engine/veyra-2.2.4-pushmpc.patch: EnhanceGraphDesc::externalSr)
+        // G11: the worker takes the graph's RTX VSR pass (the external SR hunks of the engine patch named in scripts/engine-pin.json: EnhanceGraphDesc::externalSr)
         zludaSr.reset();
         if (zludaRun) { zludaSr = std::make_shared<pushmpc::ZludaVsrSr>(*zvsr); gd.externalSr = zludaSr; }
         graph = std::make_unique<pipeline::EnhanceGraph>(ctx, ring, cache);
@@ -5153,8 +5116,8 @@ struct PushCore {
                             useAdmission ? veyra::pipeline::EnhanceGraph::FgAdmission(admitFn) : veyra::pipeline::EnhanceGraph::FgAdmission{},
                             /*previewMultiplier*/ fg ? perCall : 1u))
         {
-            if (portGraph && portValidGenerated < kPortSelfTestFrames)
-                recordPortSelfTest(false, std::format("DLSS-G failed after {} generated frames (failed backend {})", portValidGenerated, int(graph->failedBackend())));
+            if (portGraph && portTest.count < kPortSelfTestFrames)
+                testRecord(portTest, false, std::format("DLSS-G failed after {} generated frames (failed backend {})", portTest.count, int(graph->failedBackend())));
             if (routeGraph != pmu::DlssgRoute::None) routeFailed(std::format("DLSS-G failed while running (failed backend {})", int(graph->failedBackend())));
             if (helixFgGraph && helixFgTest.count < kPortSelfTestFrames)
                 testRecord(helixFgTest, false, std::format("HelixSR frame generation failed after {} generated frames (failed backend {})", helixFgTest.count, int(graph->failedBackend())));
@@ -5208,12 +5171,11 @@ struct PushCore {
         }
         // PushFPS Subtitle Hold: its state and the pixels it held, about twice a second at 24 fps (the pixel count reads
         // the pass's own mapped sample; PushOverlayPass::harvest runs on this thread in update(), so it is read here too)
-        if (graph && signsOn) {
-            // the sign hold composes on animation only, and it is the first thing the budget drops (holdShed, with line art)
-            const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
-            if (want != signsCompose || !subAutoInit) { graph->setSubtitleCompose(want); signsCompose = want; subAutoInit = true; }
-        }
-        else if (graph && haveSettings && settings.subtitleHold == 2 && !subAutoInit) { graph->setSubtitleCompose(false); subAutoInit = true; }
+        // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
+        // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
+        const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
+        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, signPartOn);
+        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
             const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
@@ -5221,18 +5183,19 @@ struct PushCore {
         }
 #endif
         if (graph && (++subtitlePoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels();
+            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels(), found = graph->subtitleFoundPixels(veyra::pipeline::overlay::Rule::kBand);
             // Auto gate: burned-in subtitles (two lines over a 1080p picture upscaled to 4K) hold 78-91 k pixels of the
             // band; natural video without text held at most 6.4 k (study on four shows, eight segments, RTX 5090,
             // 2026-11-25). On at >= 0.4 % of the frame for 3 polls (~1.5 s at 24 fps), off below 0.05 % for 10 polls (~5 s).
-            if (state == 1 && haveSettings && settings.subtitleHold == 2 && !signsOn) {
+            if (state == 1 && haveSettings && settings.subtitleHold == 2) {
                 const double area = double(graph->workWidth()) * graph->workHeight();
-                subOnRun = px >= area * 0.004 ? subOnRun + 1 : 0;
-                subOffRun = px < area * 0.0005 ? subOffRun + 1 : 0;
-                if (!subCompose && subOnRun >= 3) { subCompose = true; graph->setSubtitleCompose(true); veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", px)); }
-                else if (subCompose && subOffRun >= 10) { subCompose = false; graph->setSubtitleCompose(false); veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
+                subOnRun = found >= area * 0.004 ? subOnRun + 1 : 0;   // the band part's count, on or off (overlay::kFoundOff)
+                subOffRun = found < area * 0.0005 ? subOffRun + 1 : 0;
+                if (!subCompose && subOnRun >= 3) { subCompose = true; veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", found)); }
+                else if (subCompose && subOffRun >= 10) { subCompose = false; veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
             }
-            subtitleState.store(state == 1 && haveSettings && settings.subtitleHold == 2 && !subCompose ? 4u : state, std::memory_order_relaxed);
+            // 4 = Auto with no part on (band gate waiting, sign part off); any part on = 1, as Hold On
+            subtitleState.store(state == 1 && haveSettings && settings.subtitleHold == 2 && !subCompose && !signPartOn ? 4u : state, std::memory_order_relaxed);
             subtitlePixels.store(px, std::memory_order_relaxed);
         }
 #ifdef PUSHMPC_HUD_LOCK_GATE
@@ -5240,7 +5203,7 @@ struct PushCore {
         // thread in update(), so it is read here too), about twice a second at 24 fps
         if (graph && haveSettings && settings.hudLock == 2 && !hudAutoInit) { graph->setPushHudLockCompose(false); hudAutoInit = true; }
         if (graph && haveSettings && settings.hudLock != 0 && (++hudPoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
+            const uint32_t state = uint32_t(eabi.pick(pushmpc::eabi::Impl::Hud) == 2 ? graph->dynamicHudState() : eabi.pick(pushmpc::eabi::Impl::Hud) ? graph->hudLockState() : graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
             // Auto gate, measured on the content: a static overlay over a moving picture = locked pixels (still for about
             // a second, with an edge) while a quarter or more of the frame changed in that pair. Polls where the picture
             // hardly moves decide nothing (a locked pixel there looks the same in every frame anyway). On at >= 0.05 % of
@@ -6575,8 +6538,8 @@ struct PushCore {
                 testRecord(helixFgTest, true, std::format("HelixSR frame generation ran: {} valid generated frames", kPortSelfTestFrames));
             if (dmlVfgGraph && f.kind == FrameKind::Generated && !dmlVfgTest.recorded && ++dmlVfgTest.count == kPortSelfTestFrames)
                 testRecord(dmlVfgTest, true, std::format("DirectML VFG ran: {} valid generated frames", kPortSelfTestFrames));
-            if (portGraph && f.kind == FrameKind::Generated && !portRecorded && ++portValidGenerated == kPortSelfTestFrames)
-                recordPortSelfTest(true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
+            if (portGraph && f.kind == FrameKind::Generated && !portTest.recorded && ++portTest.count == kPortSelfTestFrames)
+                testRecord(portTest, true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
             int outSlot = -1;
             ID3D11Texture2D* tex = nullptr;
             if (egressMode == PUSHCORE_EGRESS_COPY) {
@@ -6761,7 +6724,7 @@ struct PushCore {
 
     void teardownGraph() {
         // a self-test graph that closes cleanly before its result is not a failure: the next open tests again
-        if (portGuardSet && !portRecorded) { setPortRunning(portUnlock(), {}); portGuardSet = false; }
+        testEnd(portTest);
         routeGraphEnded();
         testEnd(helixFgTest); helixFgGraph = false;
         testEnd(dmlVfgTest); dmlVfgGraph = false;
@@ -6846,7 +6809,7 @@ struct PushCore {
         using namespace veyra;
         if (!graph) return fail("not open");
         const auto t = Clock::now();
-        if (haveSettings && (settings.fgBackend != builtFg || settings.srMethod != builtSr || settings.fgTier != builtTier || (settings.cutGuard != 0) != builtGuard || (settings.subtitleHold != 0) != builtSubtitles || (settings.heldFrames != 0) != builtHeld || settings.animationMode != builtAnimMode || settings.holdFlags != builtHoldFlags || settings.animeSrModel != builtAnimeSr || (settings.hudLock != 0) != builtHud)) {
+        if (haveSettings && (settings.fgBackend != builtFg || settings.srMethod != builtSr || settings.fgTier != builtTier || (settings.cutGuard != 0) != builtGuard || (settings.subtitleHold != 0) != builtSubtitles || (settings.heldFrames != 0) != builtHeld || settings.animationMode != builtAnimMode || settings.holdFlags != builtHoldFlags || settings.animeSrModel != builtAnimeSr || (settings.hudLock != 0) != builtHud || implOf(settings) != builtImpl)) {
             // round 15a: the log names what changed (the user's log said only the list; the holds were it)
             std::string what;
             auto add = [&](bool changed, std::string n) { if (changed) what += (what.empty() ? "" : ", ") + n; };
@@ -6854,7 +6817,7 @@ struct PushCore {
             add(settings.fgTier != builtTier, "frame generation tier"); add((settings.cutGuard != 0) != builtGuard, "cut guard");
             add((settings.subtitleHold != 0) != builtSubtitles, "Subtitle Hold"); add((settings.heldFrames != 0) != builtHeld, "held-frame re-timing");
             add(settings.animationMode != builtAnimMode, "animation mode"); add(settings.animeSrModel != builtAnimeSr, "anime upscaler");
-            add((settings.hudLock != 0) != builtHud, "HUD Lock");
+            add((settings.hudLock != 0) != builtHud, "HUD Lock"); add(implOf(settings) != builtImpl, "engine source pick");
             add(settings.holdFlags != builtHoldFlags, std::format("holds 0x{:X} -> 0x{:X} (1 flash / impact, 2 line art, 4 sign hold, 8 on every video, 32 strict sign gate, 64 pop-in)", builtHoldFlags, settings.holdFlags));
             veyra::log::info("pushcore", "frame generation method, upscaler, cut guard, Subtitle Hold, HUD Lock or held-frame re-timing changed: graph rebuild (changed: " + what + ")");
             return PUSHCORE_NEEDS_REBUILD;
@@ -7348,7 +7311,7 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS; }
+uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS | PUSHCORE_FEATURE2_IMPL_PICK; }
 uint32_t pushcore_settingsExtent(void) { return uint32_t(sizeof(PushCoreSettings)); }
 uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE | PUSHCORE_FEATURE_FLASH_ONLY | pushmpc::selftest::features(); }
 
@@ -7595,7 +7558,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.fgBackend = core->runFg;
     core->st.fgFallback = core->fgFellBack ? 1u : 0u;
     // route C: the plain-resize tier is reported as such, not as the RTX VSR that was asked for
-    core->st.srMethod = core->runSr == PUSHCORE_SR_METHOD_RTX && core->srPlain.load(std::memory_order_relaxed) ? PUSHCORE_SR_METHOD_PLAIN : core->runSr;
+    core->st.srMethod = !core->srRuns ? PUSHCORE_SR_METHOD_NONE : core->runSr == PUSHCORE_SR_METHOD_RTX && core->srPlain.load(std::memory_order_relaxed) ? PUSHCORE_SR_METHOD_PLAIN : core->runSr;
     core->st.cutGuardActive = core->cutGuardOn ? 1u : 0u;
     // P492: the VFG fast model block (ladder rung 2): loaded = the engine really loaded it on this VFG graph (fastAsked after
     // vfgFastReady; false when the graph did not start, on every other route, and with the test switch off); fgFast is counted on submit
@@ -7608,7 +7571,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.subtitleHoldPixels = core->subtitlePixels.load(std::memory_order_relaxed);
     core->st.hudLockState = core->hudState.load(std::memory_order_relaxed);
     core->st.hudLockPixels = core->hudPixels.load(std::memory_order_relaxed);
-    core->st.hudLockMovingPixels = core->hudMoving.load(std::memory_order_relaxed);
+    core->st.hudLockMovingPixels = core->hudMoving.load(std::memory_order_relaxed); core->st.implRun = core->implRun;
     core->st.quickVsr = core->qvsr.active() ? 1u : 0u;
     std::snprintf(core->st.fgNote, sizeof(core->st.fgNote), "%s", core->fgNote.c_str());
     (void)size;
@@ -7667,10 +7630,11 @@ int pushcore_importChainSession(const wchar_t* dataDir, PushCoreSettings* out, c
         const auto layer = s.nrLayer(0);
         r.nrTone = layer.model.tone; r.nrStructure = layer.model.structure;
         // the NR dials (import keeps PushFPS's exact values)
-        r.extMask = PUSHCORE_EXT_NR_DIALS;
+        r.extMask = PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT;
         r.nrIntensity = layer.model.intensity; r.nrSkin = layer.model.skin; r.nrResidualTotal = layer.residual.total;
         r.nrStyle = uint32_t(std::max(0, layer.model.style)); r.nrAutoMask = uint32_t(std::max(0, layer.model.autoMask));
         r.nrTemporal = layer.temporal ? 1u : 0u; r.nrSize = uint32_t(layer.sizePolicy); r.nrModel = layer.model.performance ? 0u : 1u;
+        r.nrHdrProtect = layer.model.hdrHighlightProtection ? 1u : 0u;
         r.videoHdr = s.videoHdr.enabled ? 1 : 0;
         *out = r;
         return PUSHCORE_OK;

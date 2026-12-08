@@ -9,6 +9,7 @@
 // produce (skippedGenerated) is replaced by the nearest real frame instead of stalling.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -246,12 +247,13 @@ struct CoreKey {
     uint32_t width = 0, height = 0, format = 0;
     int32_t fpsNum = 0, fpsDen = 0, range = 0, matrix = 0, primaries = 0, transfer = 0;
     uint32_t displayHdr = 0;
+    std::array<float, 3> meta{};   // HDR10 static metadata (mastering peak, MaxCLL, MaxFALL) in the stream info; 0 = absent
     uint64_t adapterLuid = 0;
     std::vector<uint8_t> settings; // the PushCoreSettings bytes (zero-initialised before filling)
     bool SameStream(const CoreKey& o) const
     {
         return width == o.width && height == o.height && format == o.format && fpsNum == o.fpsNum && fpsDen == o.fpsDen && range == o.range
-            && matrix == o.matrix && primaries == o.primaries && transfer == o.transfer && displayHdr == o.displayHdr && adapterLuid == o.adapterLuid;
+            && matrix == o.matrix && primaries == o.primaries && transfer == o.transfer && displayHdr == o.displayHdr && meta == o.meta && adapterLuid == o.adapterLuid;
     }
 };
 enum class Reuse { Open, Flush, Reload, Reopen };

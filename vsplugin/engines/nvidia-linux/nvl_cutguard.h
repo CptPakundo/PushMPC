@@ -1,5 +1,5 @@
 // pushmpc.Enhance, backend "nvidia" on Linux: the scene-cut guard. A CPU port of the decision PushMPC's GPU pair test
-// makes on Windows (PushFPS VfgShotChange.hlsl + PushMPC's patch, patches/pushfps-4.5.3-pushmpc.patch; thresholds from
+// makes on Windows (PushFPS VfgShotChange.hlsl + PushMPC's patch, patches/engine/engine.patch; thresholds from
 // PushMpcCutGuard::Params). The source planes are on the CPU here anyway, so the guard samples them directly: 64 x 36
 // luma samples per frame (microseconds), no GPU pass, no readback, and the decision is known before VFG runs (a cut pair
 // skips VFG entirely and shows the pair's first real frame A held, as on Windows).

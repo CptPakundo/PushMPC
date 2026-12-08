@@ -7,7 +7,7 @@ using namespace pm;
 namespace {
 struct FakeVpFmts { bool bNV12 = true, bP01x = true, bYUY2 = true, bOther = true; bool operator==(const FakeVpFmts&) const = default; };
 struct FakeSettings { bool bUseD3D11 = true, bShowStats = false; int iResizeStats = 0, iTexFormat = 0; FakeVpFmts VPFmts;
-                      bool bHdrLocalToneMapping = false; int iHdrLocalToneMappingType = 1, iHdrDisplayMaxNits = 1000; bool operator==(const FakeSettings&) const = default; };
+                      bool bHdrLocalToneMapping = false; int iHdrLocalToneMappingType = 1, iHdrDoviToneMappingType = 6, iHdrDisplayMaxNits = 1000; bool operator==(const FakeSettings&) const = default; };
 struct FakeRenderer {   // IVideoRenderer's three settings methods, with counters; SaveSettings writes the (one, shared) saved key
     FakeSettings sets; int gets = 0, setsCalls = 0, saves = 0;
     static inline FakeSettings saved;
@@ -86,6 +86,7 @@ LOGIC_MODULE(mpcvr)
         FakeRenderer r;
         CHECK(mpcvr::ApplyHdrToneMap<FakeSettings>(&r, Id(0, 10, 9, 2605), 1000).find("next start") != std::string::npos && r.setsCalls == 0);
         CHECK(!mpcvr::ApplyHdrToneMap<FakeSettings>(&r, Id(0, 11, 2, 2651), 1000).empty() && r.sets.iHdrLocalToneMappingType == 7 && r.setsCalls == 1);
-        CHECK(mpcvr::ApplyHdrToneMap<FakeSettings>(&r, Id(0, 11, 2, 2651), 1000).empty() && r.setsCalls == 1 && r.saves == 0);
+        CHECK(mpcvr::ApplyHdrToneMap<FakeSettings>(&r, Id(0, 11, 2, 2651), 1000).empty() && r.setsCalls == 1 && r.saves == 0
+              && mpcvr::HdrToneMapNow<FakeSettings>(&r, Id(0, 11, 2, 2651)) == (7 << 16 | 1 << 15 | 1000) && mpcvr::HdrToneMapNow<FakeSettings>(&r, Id(0, 10, 9, 2605)) == 0);   // the live read: proven tail only
     }
 }

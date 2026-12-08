@@ -36,6 +36,7 @@
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
+#include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
 #include "PushMpcPacing.h"   // kCadenceTolerance, WholeMult / CadenceEven (the one cadence rule)
 #include <algorithm>
 #include <cmath>
@@ -51,6 +52,7 @@
 #include "PushMpcSettings.h"
 #include "PushMpcAnimeSr.h"   // anime upscalers: models, costs, PickAnimeSr
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
+#include "../../platform/display/vrr_query.h"   // ProbeVrr: the VRR state of the window's display (NVIDIA / AMD)
 
 namespace pm {
 
@@ -60,10 +62,13 @@ struct Display {
     double refreshHz = 60.0;          // exact rational rate of the mode
     UINT width = 1920, height = 1080; // desktop mode
     bool hdr = false;                 // Windows HDR (advanced colour) on for this display
+    bool refreshRead = false, hdrRead = false;   // OSD-M7d: refresh / HDR state + bits came from their own query (false: defaults)
+    int bitsPerColor = 0;             // OSD-M7b: the link's bits per colour channel (same advanced-colour call; 0 = unknown)
     bool vrr = false;                 // variable refresh active for MPC-HC's window (detected, or the user's override)
     bool vrrKnown = false;            // false: could not be determined (fixed refresh assumed)
     std::wstring vrrHow;              // how vrr was decided (status line)
     bool vrrCapable = false;          // the display can do G-SYNC / VRR in this mode (NVIDIA), whatever the profile says
+    int vrrReach = -1;                // OSD-F1: the driver setting that applies to this player (VrrProbe::reach): 0 off, 1 fullscreen only, 2 also windowed; -1 = the user's override / not read
     bool battery = false;             // the system runs on battery (GetSystemPowerStatus)
     bool fullscreen = false;          // the player's window covers its monitor (no desktop composition); false = windowed or unknown
     bool operator==(const Display& o) const { return name == o.name && std::fabs(refreshHz - o.refreshHz) < 0.01 && width == o.width && height == o.height && hdr == o.hdr && vrr == o.vrr && battery == o.battery && fullscreen == o.fullscreen; }
@@ -383,6 +388,7 @@ struct Gpu {
     // W3d: the loaded core takes Neural Rendering Auto's preset dials (pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS); false =
     // an older core: an Auto preset runs with the engine's default look and says so (Choice.nrCoreDials, NrFillCore)
     bool nrDials = true;
+    bool implPick = false;   // the loaded core takes PushCoreSettings.implPick (pushcore_features2 IMPL_PICK): a settings page greys engine source picks without it
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
     bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
@@ -643,6 +649,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (PushMpcPacing.h BuiltMult), else part A
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);
+    bool nrHdrProtect = kNrHdrProtectDefault; // HL-1: NVIDIA Neural Rendering's HDR highlight protection (NrHdrProtectOn of Settings.nrHdrProtect), Auto and Custom
     bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
     int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
@@ -1064,7 +1071,14 @@ inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uint32_t(int(u) - 1); }
 // pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
 inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
-inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 6u ? Upscaler::Anime : Upscaler::Rtx; }   // 6 = PUSHCORE_SR_METHOD_PMML
+// pushcore's upscaler number (PushCoreStats.srMethod): 5 (RTX VSR through ZLUDA) is RTX VSR, 6 (PMML) the anime upscaler, 7 (plain resize) and 255 (none) no upscaler (Auto)
+inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 5u ? Upscaler::Rtx : m == 6u ? Upscaler::Anime : Upscaler::Auto; }
+// the upscaler's visible name, the one map (status line, Decide's notes, VLC/Kodi bridge): full names, RTX VSR with its level (> 0), the anime model's label; nothing for none
+inline std::wstring UpscalerName(Upscaler u, int rtxLevel = 0, int animeModel = -1) {
+    if (u == Upscaler::Rtx) return rtxLevel > 0 ? std::format(L"RTX VSR {}", rtxLevel) : std::wstring(L"RTX VSR");
+    if (u == Upscaler::Anime) return animeModel >= 0 ? std::wstring(AnimeSrModel(animeModel).label) : std::wstring();
+    return u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS SR" : u == Upscaler::IntelVsr ? L"Intel VSR" : L"";
+}
 // The Intel methods' self-test numbers, which pushcore_capabilities puts in reason[] of an AVAILABLE capability ("ms4k="
 // Intel VSR / XeSS SR, "gate passed ... ms=" VPL FI): every route calls this after copying the reasons
 inline void ReadMeasured(Gpu& g)
@@ -1315,7 +1329,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (!asked && driverVsr) r.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
         }
         else if (!asked && s.upscaler != Upscaler::Auto && pick.model >= 0)   // P324: the pin is the reason, not the size
-            r.animeSrNote = L"candidate " + pick.note + L"; Upscaler pinned to " + (s.upscaler == Upscaler::Rtx ? std::wstring(L"RTX VSR") : std::wstring(UpscalerStr(s.upscaler)));
+            r.animeSrNote = L"candidate " + pick.note + L"; Upscaler pinned to " + UpscalerName(s.upscaler);
         else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + std::format(L"; the driver's Video Super Resolution stays first at DVD size and below ({} lines)", src.h);
         else if (!asked && autoWants && driverVsr) r.animeSrNote = L"none fits beside the rest (" + pick.note + L"); the driver's Video Super Resolution instead";
     } else if (asked) {
@@ -1709,7 +1723,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else { nr = true; r.cleanNote = L"on"; }
     // battery Light runs without NR (its block below), so the FG plan never counts it (B2M finding 1)
     if (nr && d.battery && s.onBattery == BatteryMode::Light) { nr = false; r.nrAuto = false; r.cleanNote = L"off (on battery)"; }
-    r.nr = nr;
+    r.nr = nr; r.nrHdrProtect = NrHdrProtectOn(s.nrHdrProtect);
     // W4a (orchestrator's call, no new local measurement): the prior is the 1080p work size. Until this PC has measured NR
     // (learnedNr), an Auto preset that runs at its own size on a core that takes the dials counts the prior scaled up with the
     // NR work size (W4f: NrSizeScale, 3x at 4K; W4a's was the pixel ratio), never below the prior: so the first plan does not
@@ -1776,7 +1790,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
     r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
     const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs;
-    const wchar_t* mname = method == Upscaler::Rtx ? L"RTX VSR" : method == Upscaler::Fsr ? L"FSR" : method == Upscaler::IntelVsr ? L"Intel VSR" : method == Upscaler::Xess ? L"XeSS SR" : method == Upscaler::Anime && r.animeModel >= 0 ? AnimeSrModel(r.animeModel).label : L"NIS";
+    const std::wstring mname = UpscalerName(method, 0, r.animeModel);
     if (s.sharper == kAuto) {
         if (!atOutput) {
             // with frame generation the cut guard's test runs too (added to the plan below): every preset's fill counts it,
@@ -1970,275 +1984,6 @@ template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken,
     return 0;
 }
 
-// ------------------------------------------------------------------------------------------------ VRR (G-SYNC)
-// Whether variable refresh is active for the display MPC-HC's window is on. NVIDIA: NVAPI (System32 nvapi64.dll, no SDK
-// header or runtime shipped; function IDs and layouts from NVIDIA's MIT nvapi headers, as PushFPS's NvidiaVrr.h):
-//   NvAPI_Disp_GetVRRInfo on the display's ID: bIsVRREnabled / bIsDisplayInVRRMode = VRR is running now;
-//   NvAPI_DISP_GetMonitorCapabilities: the monitor supports VRR in the applied mode;
-//   the driver profile (DRS) for mpc-hc64.exe, else the global one: two G-SYNC SCOPE values, both 0 off, 1 fullscreen
-//   only, 2 fullscreen and windowed (PushFPS docs\NVIDIA_GSYNC_PROFILE_2026-11-14.md; Profile Inspector names):
-//     VRR_MODE        0x1194F158 "GSYNC - Application Mode",
-//     VRRREQUESTSTATE 0x1094F1F7 "GSYNC - Global Mode".
-// The effective scope is the smaller of the two (each missing value = the driver default 1, fullscreen only). VRR
-// counts as active when the monitor supports it in its mode and the scope covers the window: scope 2, or scope 1 with
-// MPC-HC's window covering its monitor. The driver's "running" flag is display-wide, so it only confirms that
-// prediction (it is not a signal of its own). Fullscreen <-> windowed during playback: the Auto thread re-queries the
-// display every 2 s (pm::Display::operator== includes vrr), so a toggle re-runs the decision once.
-// Windows' own "Variable refresh rate" switch (DirectXUserGlobalSettings VRROptimizeEnable) only lets older DirectX 11
-// games use VRR. MPC Video Renderer presents with a flip-model swap chain only with its "Use Flip model" setting on or
-// with HDR output; otherwise it uses a blt swap chain (DXGI_SWAP_EFFECT_DISCARD, Present(1, 0), no tearing flag), so
-// windowed VRR then rests on the NVIDIA "fullscreen and windowed" scope (whether that Windows switch upgrades its blt
-// swap chain to flip is not verified). It is logged.
-// AMD (since PushFPS 4.5.3's PushFreeSync.h / PushAmdAdl.h, the same queries): AMD's Display Library (System32
-// atiadlxx.dll) gives the display's FreeSync capability and whether FreeSync is switched on in AMD Software. It cannot
-// say whether a flip is shown in VRR right now and has no per-program scope, so the NVIDIA rule's driver default is
-// used: VRR counts as active when FreeSync is on and usable in the applied mode and MPC-HC's window covers its monitor
-// (FreeSync engages for fullscreen flip presentation). Also asked when NVAPI does not know the display (a display on
-// an AMD card next to an NVIDIA one). Intel and others: no public state: fixed refresh is assumed, and said so.
-struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how;
-                  bool running = false, amd = false, amdSupported = false, amdUsable = false; };   // raw facts too: vsplugin's vrr_probe.h decides through pm::vrr
-// AMD FreeSync as ADL answers it (PushFPS PushFreeSync.h pushFreeSyncFrom): capStatus / stateStatus ADL return codes
-// (0 = ADL_OK; a display without FreeSync makes the driver refuse the capability query), caps the capability bits
-// (ADL_FREESYNC_CAP_DISPLAYSUPPORTED 1<<2, ADL_FREESYNC_CAP_CURRENTMODESUPPORTED 1<<3), useCases the use cases
-// FreeSync is switched on for (0 = off)
-struct FreeSyncState { bool supported = false, usableInMode = false, switchedOn = false; };
-inline FreeSyncState FreeSyncFrom(int capStatus, int caps, int stateStatus, int useCases)
-{
-    FreeSyncState s;
-    if (capStatus != 0) return s;
-    s.supported = (caps & (1 << 2)) != 0;
-    s.usableInMode = (caps & (1 << 3)) != 0;
-    s.switchedOn = s.supported && s.usableInMode && stateStatus == 0 && useCases != 0;
-    return s;
-}
-// the AMD decision (separate so the headless check can run it): the NVIDIA rule with the driver default scope
-inline void VrrDecideAmd(VrrProbe& p, const FreeSyncState& f, bool fullscreen)
-{
-    p.known = true; p.amd = true; p.amdSupported = f.supported; p.amdUsable = f.usableInMode;
-    p.caps = f.supported && f.usableInMode;
-    p.possible = f.switchedOn;
-    p.scope = f.switchedOn ? 1 : 0;   // the NVIDIA driver default, fullscreen only
-    p.active = f.switchedOn && fullscreen;
-    if (p.active) p.how = L"FreeSync for this window (AMD driver: on, player fullscreen)";
-    else if (!f.supported) p.how = L"the monitor has no FreeSync (AMD driver)";
-    else if (!f.usableInMode) p.how = L"FreeSync is not available in this display mode (AMD driver)";
-    else if (!f.switchedOn) p.how = L"FreeSync is off in AMD Software";
-    else p.how = L"FreeSync engages in fullscreen and the player is windowed (AMD driver)";
-}
-inline constexpr int kNvVrrScopeDefault = 1;   // the driver default of both values: fullscreen only
-// the effective G-SYNC scope from the profile's two values (-1 = not set anywhere: driver default)
-inline int VrrScope(int mode, int request)
-{
-    const int m = mode < 0 ? kNvVrrScopeDefault : std::clamp(mode, 0, 2), r = request < 0 ? kNvVrrScopeDefault : std::clamp(request, 0, 2);
-    return std::min(m, r);
-}
-// the decision itself (separate so the headless check can run it): capable = the monitor can do VRR in its mode
-inline void VrrDecide(VrrProbe& p, bool capable, bool running, bool fullscreen)
-{
-    p.scope = VrrScope(p.mode, p.request);
-    const bool covers = p.scope == 2 || (p.scope == 1 && fullscreen);
-    const wchar_t* other = running ? L"; VRR running for another program" : L"";
-    const std::wstring values = std::format(L"NVIDIA profile: application mode {}, global mode {}", p.mode < 0 ? std::wstring(L"default") : std::to_wstring(p.mode),
-                                            p.request < 0 ? std::wstring(L"default") : std::to_wstring(p.request));
-    p.active = capable && covers;
-    if (p.active)
-        p.how = std::format(L"G-SYNC for this window ({}{}){}", p.scope == 2 ? L"fullscreen and windowed" : L"fullscreen only", p.scope == 1 ? L", player fullscreen" : L"",
-                            running ? L", confirmed running by the driver" : L"");
-    else if (!capable) p.how = L"the monitor or its mode has no VRR (NVIDIA driver)";
-    else if (p.scope == 0) p.how = std::format(L"G-SYNC is off for this program ({}){}", values, other);
-    else p.how = std::format(L"G-SYNC is fullscreen-only and the player is windowed ({}){}", values, other);
-}
-namespace detail {
-// the DWORD value of a driver setting for this program's profile, else the global profile; -1 = not found / no NVAPI
-inline void DrsRead(NvQuery q, const std::wstring& exe, int& mode, int& request)
-{
-    mode = request = -1;
-    using Fn0 = int(__cdecl*)(void**);
-    using Fn1 = int(__cdecl*)(void*);
-    using FnProf = int(__cdecl*)(void*, void**);
-    using FnFind = int(__cdecl*)(void*, wchar_t*, void**, DrsApplication*);
-    using FnGet = int(__cdecl*)(void*, void*, uint32_t, DrsSetting*);
-    auto create = reinterpret_cast<Fn0>(q(0x0694D52E)); auto load = reinterpret_cast<Fn1>(q(0x375DBD6B));
-    auto global = reinterpret_cast<FnProf>(q(0x617BFF9F)); auto find = reinterpret_cast<FnFind>(q(0xEEE566B2));
-    auto get = reinterpret_cast<FnGet>(q(0x73BF8338)); auto destroy = reinterpret_cast<Fn1>(q(0xDAD9CFF8));
-    if (!create || !load || !global || !find || !get || !destroy) return;
-    void* session = nullptr;
-    if (create(&session) != 0 || !session) return;
-    if (load(session) == 0) {
-        void* app = nullptr; void* glob = nullptr;
-        auto* a = new DrsApplication{}; a->version = uint32_t(sizeof(DrsApplication)) | (1u << 16);
-        std::wstring name = exe; name.resize(std::min<size_t>(name.size(), 2047));
-        std::vector<wchar_t> buf(name.begin(), name.end()); buf.push_back(0);
-        if (find(session, buf.data(), &app, a) != 0) app = nullptr;
-        global(session, &glob);
-        auto* st = new DrsSetting{};
-        auto read = [&](uint32_t id) -> int {
-            for (void* prof : { app, glob }) {
-                if (!prof) continue;
-                *st = {}; st->version = uint32_t(sizeof(DrsSetting)) | (1u << 16);
-                if (get(session, prof, id, st) == 0 && st->type == 0) return int(st->current.dword);
-            }
-            return -1;
-        };
-        mode = read(0x1194F158); request = read(0x1094F1F7);
-        delete st; delete a;
-    }
-    destroy(session);
-}
-// DrsRead kept for 10 s (fast start): loading the driver's profile database takes 100-250 ms, and a connection asks for
-// the display three times within a second; a change in the NVIDIA Control Panel shows within 10 s
-inline void DrsReadCached(NvQuery q, const std::wstring& exe, int& mode, int& request)
-{
-    static std::mutex lock;
-    static ULONGLONG at = 0;
-    static int cachedMode = -1, cachedRequest = -1;
-    static std::wstring cachedExe;
-    std::lock_guard<std::mutex> lk(lock);
-    const ULONGLONG now = GetTickCount64();
-    if (!at || now - at >= 10000 || cachedExe != exe) {
-        DrsRead(q, exe, cachedMode, cachedRequest);
-        at = GetTickCount64(); cachedExe = exe;
-    }
-    mode = cachedMode; request = cachedRequest;
-}
-// AMD Display Library, as PushFPS's PushAmdAdl.h: structure layouts and entry points from AMD's public ADL interface
-// (GPUOpen display-library adl_structures.h / adl_defines.h, MIT; no SDK file shipped). System32 copy only, pinned,
-// one context; read only. PUSHMPC_NO_AMD_ADL=1 (or PushFPS's VEYRA_NO_AMD_ADL=1) skips it.
-namespace adl {
-struct Adapter {
-    int size, index; char udid[256]; int bus, device, function, vendor;
-    char adapterName[256], displayName[256]; int present, exist;
-    char driverPath[256], driverPathExt[256], pnp[256]; int osDisplayIndex;
-};
-struct Display {
-    int logical, physical, logicalAdapter, physicalAdapter, controller;
-    char name[256], manufacturer[256]; int type, outputType, connector, mask, value;
-};
-struct Cap { int caps, minMicroHz, maxMicroHz; unsigned char label; char reserved[3]; int reservedEx[4]; };
-static_assert(sizeof(Adapter) == 1572 && sizeof(Display) == 552 && sizeof(Cap) == 32, "ADL layouts");
-struct Library {
-    using Alloc = void*(__stdcall*)(int);
-    using Create = int(__cdecl*)(Alloc, int, void**);
-    using Count = int(__cdecl*)(void*, int*);
-    using Adapters = int(__cdecl*)(void*, Adapter*, int);
-    using Displays = int(__cdecl*)(void*, int, int*, Display**, int);
-    using GetCap = int(__cdecl*)(void*, int, int, Cap*);
-    using GetState = int(__cdecl*)(void*, int, int, int*, int*, int*, int*);
-    void* context = nullptr; Count count = nullptr; Adapters adapters = nullptr; Displays displays = nullptr;
-    GetCap getCap = nullptr; GetState getState = nullptr;
-    bool ready() const { return context && count && adapters && displays && getCap && getState; }
-};
-inline void* __stdcall Allocate(int size) { return size > 0 ? std::malloc(size_t(size)) : nullptr; }
-inline const Library& Lib()
-{
-    static const Library lib = [] {
-        Library l;
-        wchar_t skip[4]{};
-        if ((GetEnvironmentVariableW(L"PUSHMPC_NO_AMD_ADL", skip, 4) && skip[0] == L'1') || (GetEnvironmentVariableW(L"VEYRA_NO_AMD_ADL", skip, 4) && skip[0] == L'1')) return l;
-        wchar_t sys[MAX_PATH]{};
-        const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
-        if (n == 0 || n >= MAX_PATH) return l;
-        HMODULE m = LoadLibraryExW((std::wstring(sys) + L"\\atiadlxx.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!m) return l;
-        HMODULE pinned = nullptr; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(m), &pinned);
-        auto create = reinterpret_cast<Library::Create>(GetProcAddress(m, "ADL2_Main_Control_Create"));
-        Library t;
-        t.count = reinterpret_cast<Library::Count>(GetProcAddress(m, "ADL2_Adapter_NumberOfAdapters_Get"));
-        t.adapters = reinterpret_cast<Library::Adapters>(GetProcAddress(m, "ADL2_Adapter_AdapterInfo_Get"));
-        t.displays = reinterpret_cast<Library::Displays>(GetProcAddress(m, "ADL2_Display_DisplayInfo_Get"));
-        t.getCap = reinterpret_cast<Library::GetCap>(GetProcAddress(m, "ADL2_Display_FreeSync_Cap"));
-        t.getState = reinterpret_cast<Library::GetState>(GetProcAddress(m, "ADL2_Display_FreeSyncState_Get"));
-        if (!create || !t.count || !t.adapters || !t.displays || !t.getCap || !t.getState) return l;
-        void* context = nullptr;
-        if (create(&Allocate, 1, &context) != 0 || !context) return l;   // 1 = connected adapters only
-        t.context = context;
-        return t;
-    }();
-    return lib;
-}
-// FreeSync of the display with this GDI name (MONITORINFOEXW::szDevice); false = the AMD driver does not know it
-inline bool QueryFreeSync(const wchar_t* gdiDevice, FreeSyncState& out)
-{
-    const Library& lib = Lib();
-    if (!lib.ready() || !gdiDevice || !gdiDevice[0]) return false;
-    char device[CCHDEVICENAME * 2]{};
-    if (!WideCharToMultiByte(CP_ACP, 0, gdiDevice, -1, device, int(sizeof(device)), nullptr, nullptr)) return false;
-    int count = 0;
-    if (lib.count(lib.context, &count) != 0 || count <= 0 || count > 64) return false;
-    std::vector<Adapter> list(static_cast<size_t>(count));
-    for (auto& a : list) { std::memset(&a, 0, sizeof(a)); a.size = int(sizeof(Adapter)); }
-    if (lib.adapters(lib.context, list.data(), int(sizeof(Adapter)) * count) != 0) return false;
-    for (auto& a : list) {
-        a.displayName[sizeof(a.displayName) - 1] = 0;
-        if (std::strcmp(a.displayName, device) != 0) continue;
-        int n = 0; Display* info = nullptr; int display = -1;
-        if (lib.displays(lib.context, a.index, &n, &info, 0) == 0 && info && n > 0 && n <= 64)
-            for (int i = 0; i < n; ++i)
-                if (info[i].logicalAdapter == a.index && (info[i].value & 0x3) == 0x3) { display = info[i].logical; break; }   // connected | mapped
-        std::free(info);
-        if (display < 0) continue;
-        Cap cap{}; int useCases = 0, defaults = 0, minHz = 0, maxHz = 0;
-        const int capStatus = lib.getCap(lib.context, a.index, display, &cap);
-        const int stateStatus = capStatus == 0 ? lib.getState(lib.context, a.index, display, &useCases, &defaults, &minHz, &maxHz) : capStatus;
-        out = FreeSyncFrom(capStatus, cap.caps, stateStatus, useCases);
-        return true;
-    }
-    return false;
-}
-}  // namespace adl
-}  // namespace detail
-inline bool WindowFullscreen(HWND wnd, const MONITORINFOEXW& mi)
-{
-    RECT wr{};
-    return wnd && GetWindowRect(wnd, &wr) && wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
-}
-// AMD FreeSync for the window's display; false = the AMD driver does not know it
-inline bool ProbeFreeSync(HWND wnd, const MONITORINFOEXW& mi, VrrProbe& p)
-{
-    FreeSyncState f;
-    if (!detail::adl::QueryFreeSync(mi.szDevice, f)) return false;
-    VrrDecideAmd(p, f, WindowFullscreen(wnd, mi));
-    return true;
-}
-inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
-{
-    VrrProbe p;
-    if (!nvidia) {
-        if (ProbeFreeSync(wnd, mi, p)) return p;
-        p.how = L"not detected on this GPU (no NVIDIA or AMD driver answered for this display): fixed refresh assumed"; return p;
-    }
-    auto q = detail::NvApi();
-    if (!q) { if (ProbeFreeSync(wnd, mi, p)) return p; p.how = L"NVAPI unavailable: fixed refresh assumed"; return p; }
-    auto idByName = reinterpret_cast<int(__cdecl*)(const char*, uint32_t*)>(q(0xAE457190));
-    struct Info { uint32_t version, flags, reserved[4]; };
-    auto getVrr = reinterpret_cast<int(__cdecl*)(uint32_t, Info*)>(q(0xDF8FDA57));
-    struct Caps { uint32_t version; uint16_t size; uint32_t infoType, connectorType; uint8_t valid; uint8_t data[49]; };
-    static_assert(sizeof(Caps) == 68, "NV_MONITOR_CAPABILITIES_V1");
-    auto getCaps = reinterpret_cast<int(__cdecl*)(uint32_t, Caps*)>(q(0x3B05C7E1));
-    char name[CCHDEVICENAME * 2]{};
-    WideCharToMultiByte(CP_ACP, 0, mi.szDevice, -1, name, int(sizeof(name)), nullptr, nullptr);
-    uint32_t id = 0;
-    if (!idByName || !getVrr || idByName(name, &id) != 0) { if (ProbeFreeSync(wnd, mi, p)) return p; p.how = L"NVAPI does not know this display: fixed refresh assumed"; return p; }
-    Info info{}; info.version = uint32_t(sizeof(Info)) | (1u << 16);
-    if (getVrr(id, &info) != 0) { p.how = L"NVAPI VRR query failed: fixed refresh assumed"; return p; }
-    p.known = true;
-    const bool running = (info.flags & 1u) || (info.flags & 16u);
-    p.running = running;
-    p.possible = (info.flags & 2u) || (info.flags & 4u);
-    if (getCaps) { Caps c{}; c.version = uint32_t(sizeof(Caps)) | (1u << 16); c.size = uint16_t(sizeof(Caps)); c.infoType = 0x1002;
-                   if (getCaps(id, &c) == 0 && (c.valid & 1u)) p.caps = (c.data[0] & 1u) && (c.data[0] & 16u); }
-    wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    detail::DrsReadCached(q, exe, p.mode, p.request);
-    RECT wr{}; bool fullscreen = false;
-    if (wnd && GetWindowRect(wnd, &wr)) fullscreen = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
-    // the prediction for OUR window (G-SYNC is possible or running on the display, and the profile's scope covers the
-    // window). capable is pm::vrr::NvCapable, the same rule as the portable routes (vsplugin's vrr_probe.h): the monitor's
-    // capability bits alone no longer count (R3). The driver's "VRR running" flag is display-wide (any other program
-    // presenting in VRR mode sets it); it shows that G-SYNC is switched on for the display.
-    VrrDecide(p, vrr::NvCapable(p.possible, p.caps, running), running, fullscreen);
-    return p;
-}
-
 // ------------------------------------------------------------------------------------------------ the host player
 // Round 2 (MPC-BE): the player hosting this filter, from the process's exe name.
 enum class Host { MpcHc, MpcBe, PotPlayer, Other };
@@ -2296,7 +2041,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
     DEVMODEW dm = {}; dm.dmSize = sizeof(dm);
     if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
         d.width = dm.dmPelsWidth; d.height = dm.dmPelsHeight;
-        if (dm.dmDisplayFrequency > 1) d.refreshHz = dm.dmDisplayFrequency;
+        if (dm.dmDisplayFrequency > 1) { d.refreshHz = dm.dmDisplayFrequency; d.refreshRead = true; }
     }
     UINT32 np = 0, nm = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np) {
@@ -2309,7 +2054,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
                 sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
                 sn.header.adapterId = p.sourceInfo.adapterId; sn.header.id = p.sourceInfo.id;
                 if (DisplayConfigGetDeviceInfo(&sn.header) != ERROR_SUCCESS || wcscmp(sn.viewGdiDeviceName, mi.szDevice) != 0) continue;
-                if (p.targetInfo.refreshRate.Denominator) d.refreshHz = double(p.targetInfo.refreshRate.Numerator) / p.targetInfo.refreshRate.Denominator;
+                if (p.targetInfo.refreshRate.Denominator) { d.refreshHz = double(p.targetInfo.refreshRate.Numerator) / p.targetInfo.refreshRate.Denominator; d.refreshRead = true; }
                 DISPLAYCONFIG_TARGET_DEVICE_NAME tn = {};
                 tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; tn.header.size = sizeof(tn);
                 tn.header.adapterId = p.targetInfo.adapterId; tn.header.id = p.targetInfo.id;
@@ -2317,7 +2062,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
                 DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO ac = {};
                 ac.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; ac.header.size = sizeof(ac);
                 ac.header.adapterId = p.targetInfo.adapterId; ac.header.id = p.targetInfo.id;
-                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced;
+                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) { d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced; d.bitsPerColor = int(ac.bitsPerColorChannel); d.hdrRead = true; }
                 break;
             }
         }
@@ -2325,7 +2070,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
     { RECT wr{}; d.fullscreen = wnd && GetWindowRect(wnd, &wr) && wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom; }
     if (vrrMode == VrrMode::On) { d.vrr = true; d.vrrKnown = true; d.vrrHow = L"assumed (your setting)"; }
     else if (vrrMode == VrrMode::Off) { d.vrr = false; d.vrrKnown = true; d.vrrHow = L"fixed refresh assumed (your setting)"; }
-    else { const VrrProbe p = ProbeVrr(wnd, mi, nvidia); d.vrr = p.active; d.vrrKnown = p.known; d.vrrHow = p.how; d.vrrCapable = p.possible || p.caps; }
+    else { const VrrProbe p = ProbeVrr(wnd, mi, nvidia); d.vrr = p.active; d.vrrKnown = p.known; d.vrrHow = p.how; d.vrrCapable = p.possible || p.caps; d.vrrReach = p.known ? p.reach : -1; }
     SYSTEM_POWER_STATUS ps{}; d.battery = GetSystemPowerStatus(&ps) && ps.ACLineStatus == 0;
     return d;
 }

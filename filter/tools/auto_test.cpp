@@ -33,12 +33,17 @@ using namespace pm;
 // every printed verdict ([PASS]/[FAIL]) goes through Tally: the exit code counts every failing row, whatever section it is in
 static int g_failed = 0;
 static bool Tally(bool ok) { g_failed += ok ? 0 : 1; return ok; }
+// one section's verdict rows (every section's `check`): each row goes through Tally and counts into the section's own summary line
+struct Rows {
+    int fails = 0, width = 74;   // width: the label column
+    void operator()(bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+        wprintf(L"  %-*ls [%ls]%ls%ls\n", width, what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; }
+};
 // W3c: Neural Rendering Auto's hand-drawn switch-off lands at the next scene cut (NrCutHold -> Source::nrCut -> Decide), Balanced.
 // Its own non-inlined function: its locals stay out of main's frame. Returns the number of failed rows.
 static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Display& d60)
 {
-    int fails = 0;
-    auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+    Rows check;
     // W3c-2: the filter's apply-now rule (NrCutDue): due only while released (2) with NR still running
     check(NrCutDue(2, true) && !NrCutDue(2, false) && !NrCutDue(1, true) && !NrCutDue(0, true) && !NrCutDue(0, false),
           L"NR cut hold: switch-off due only released + NR still running (W3c-2)");
@@ -108,7 +113,7 @@ static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Disp
           L"NR Auto cut hold through Decide: held = NR's cost and dials (as Maximum's), note names the cut; released = the plain off plan",
           std::format(L"held {} {}x {:.2f} ms '{}' | max {}x {:.2f} | released {} {}x {:.2f} '{}' | off {}x {:.2f}", int(ch.nr), ch.multiplier, ch.predictedMs, ch.cleanNote,
                       cm.multiplier, cm.predictedMs, int(cr.nr), cr.multiplier, cr.predictedMs, cr.cleanNote, cn.multiplier, cn.predictedMs));
-    return fails;
+    return check.fails;
 }
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
@@ -325,8 +330,7 @@ int main()
     // ---- T5b vendor paths: weak-GPU cold start, the measured card factor, the unlock gates
     wprintf(L"\n[vendor paths] T5b\n");
     {
-        int fails = 0;
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+        Rows check;
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         // weak GPUs: FSR FG on the cold start, then the speed test decides
         check(IsWeakGpu(kGtx, L"GTX 1060") && IsWeakGpu(kRdna1, L"RX 5700") && IsWeakGpu(kIntel, L"Intel(R) Iris(R) Xe Graphics") && IsWeakGpu(kOtherGpu, L"Qualcomm(R) Adreno(TM) X1-85 GPU")
@@ -374,6 +378,8 @@ int main()
         check(HasNvofa(0x10DE, 0x2182, false, L"") && !HasNvofa(0x10DE, 0x1F82, false, L"") && HasNvofa(0x10DE, 0x2684, true, L"") && !HasNvofa(0x10DE, 0x1B80, false, L"GTX 1080"),
               L"NVOFA: TU116 yes, TU117 no, RTX yes, Pascal no");
         check(ZludaEligibleFamily(6) && ZludaEligibleFamily(7) && !ZludaEligibleFamily(8) && !ZludaEligibleFamily(1), L"ZLUDA route: RX 9000 / 7000 only");
+        const pm::unlock::GuardOwner gMe{ L"k", 42, 7 }, gBack = pm::unlock::ParseOwner(pm::unlock::FormatOwner(gMe)), gOld = pm::unlock::ParseOwner(L"k");   // the crash guard (12-08)
+        check(gBack.key == L"k" && gBack.pid == 42 && gBack.start == 7 && gOld.pid == 0 && pm::unlock::DecideGuard({}, L"k", false) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard({ L"x", 1, 1 }, L"k", true) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard(gMe, L"k", true) == pm::unlock::GuardStep::Wait && pm::unlock::DecideGuard(gMe, L"k", false) == pm::unlock::GuardStep::Crash && pm::unlock::DecideGuard(gOld, L"k", true) == pm::unlock::GuardStep::Crash, L"self-test guard: none / other key start, a live owner waits, a gone owner or none = crash");
         // the self-test cache round trip, on a scratch registry root (HKCU\Software\PushMPC-auto_test, deleted after)
         {
             RegBase() = std::wstring(pm::names::kRegRoot) + L"-auto_test";
@@ -393,23 +399,27 @@ int main()
             const std::wstring akDrv = SelfTestKey(0x10DE, 0x1E07, L"32.0.15.60941");   // another driver whose key starts with the old one
             const SelfTest otherDrv = ReadSelfTest(Unlock::TuringDlssg, PortSelfTestKey(akDrv, L"0.4.3"));
             const std::wstring dropDrv = PortSelfTestDropWhy(otherDrv, akDrv, L"0.4.3");
+            WriteSelfTest(Unlock::DmlVfg, ak, false, pm::unlock::kOldCrashReason); const SelfTest mig1 = ReadSelfTest(Unlock::DmlVfg, ak), mig2 = ReadSelfTest(Unlock::DmlVfg, ak), mig3 = (WriteSelfTest(Unlock::DmlVfg, ak, false, pm::unlock::kCrashReason), ReadSelfTest(Unlock::DmlVfg, ak));   // 12-08: the old crash FAIL (also two graphs of one process) is cleared once on read
+            const uint32_t me = GetCurrentProcessId(); const uint64_t meS = ProcessStart(me); const std::wstring g1 = ak + L":g1", g2 = ak + L":g2", g3 = ak + L":g3", seed3 = pm::unlock::FormatOwner({ g3, me, meS }); std::wstring run1, run1b, run2, run3; GuardOpened o1, o1b, o1c, o2, o3; bool r1, r1b, r3;   // 12-08: the guard itself on the scratch root
+            o1 = GuardOpen(Unlock::HelixFg, g1); o1b = GuardOpen(Unlock::HelixFg, g1); GuardClose(Unlock::HelixFg, g1); run1 = ReadRunning(Unlock::HelixFg); r1 = GuardRecord(Unlock::HelixFg, g1, true, L"auto_test"); run1b = ReadRunning(Unlock::HelixFg); o1c = GuardOpen(Unlock::HelixFg, g1); r1b = GuardRecord(Unlock::HelixFg, g1, false, L"x"); WriteRunning(Unlock::HelixFg, pm::unlock::FormatOwner({ g2, me, 1 })); o2 = GuardOpen(Unlock::HelixFg, g2); const SelfTest t2 = ReadSelfTest(Unlock::HelixFg, g2); run2 = ReadRunning(Unlock::HelixFg); WriteRunning(Unlock::HelixFg, seed3); o3 = GuardOpen(Unlock::HelixFg, g3); r3 = GuardRecord(Unlock::HelixFg, g3, true, L"x"); GuardClose(Unlock::HelixFg, g3); run3 = ReadRunning(Unlock::HelixFg);
+            check(o1 == GuardOpened::Owner && o1b == GuardOpened::Joined && run1 == pm::unlock::FormatOwner({ g1, me, meS }) && r1 && run1b.empty() && o1c == GuardOpened::Known && !r1b && o2 == GuardOpened::Crashed && t2.known && !t2.passed && t2.reason == pm::unlock::kCrashReason && run2.empty() && o3 == GuardOpened::Waits && !r3 && run3 == seed3, L"self-test guard: owner, joined, a close keeps Running, the record clears it once; a gone owner (pid reused) = crash FAIL; a live other owner = wait, no record");
             // P348: the RTX 30 Port backend record (runs, fails, crashes, timing) is keyed with the port version too; the
             // Transfusion record stays per card + driver
             using pmu::DlssgRoute;
             pmu::WriteDlssgRoute(DlssgRoute::Transfusion, ak, { 4, 0, 0, 2.0 });
             pmu::WriteDlssgRoute(DlssgRoute::Port, ak, { 4, 0, 1, 1.0 });   // a crash stored by port 0.4.2 (key without a version)
-            std::wstring rs42;
+            std::wstring rs42, rs43;
             const pmu::DlssgRouteRecord rT = pmu::ReadDlssgRoute(DlssgRoute::Transfusion, ak), rOld = pmu::ReadDlssgRoute(DlssgRoute::Port, ak);
             const pmu::DlssgRouteRecord rP43 = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs42);
             const std::wstring rDrop42 = pmu::PortRouteDropWhy(rs42, k043, ak, L"0.4.3");
             auto routeOf = [&](const pmu::DlssgRouteRecord& port) { pmu::DlssgRouteInputs in; in.portUsable = true; in.portPassed = true; in.transfusion = rT; in.port = port; return pmu::ChooseDlssgRoute(in); };
             const pmu::DlssgRouteChoice cOld = routeOf(rOld), c43 = routeOf(rP43);
             pmu::WriteDlssgRoute(DlssgRoute::Port, k043, { 4, 0, 1, 1.0 });  // a crash stored by port 0.4.3
-            std::wstring rs43;
             const pmu::DlssgRouteRecord rP43b = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs43);
             const pmu::DlssgRouteChoice c43b = routeOf(rP43b);
             const std::wstring rDrop43 = pmu::PortRouteDropWhy(rs43, k043, ak, L"0.4.3");
             RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(pm::names::kRegRoot) + L"-auto_test").c_str());
+            check(!mig1.known && mig1.retest && !mig2.known && !mig2.retest && mig3.known && !mig3.passed, L"old crash FAIL re-tested once (cleared on read); the new crash reason stands");
             check(rOld.crashes == 1 && cOld.route == DlssgRoute::Transfusion && rP43.runs == 0 && rP43.crashes == 0 && c43.route == DlssgRoute::Port,
                   L"RTX 30 port record (P348): a crash stored by port 0.4.2 does not block 0.4.3 (the port is measured again)", c43.why);
             check(rDrop42.find(L"older port version") != std::wstring::npos && rDrop42.find(L"0.4.3") != std::wstring::npos && rDrop42.find(L"measured again") != std::wstring::npos,
@@ -634,7 +644,7 @@ int main()
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
             // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
             check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_NR_DIALS)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT))
                   && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
                   L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
             // each bit reaches its field
@@ -668,14 +678,16 @@ int main()
         }
         {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
-            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
-                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_ALL == 4095u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR_HDR && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
+                  && PUSHCORE_SETTINGS_SIZE_NR_HDR == 228u && offsetof(PushCoreSettings, nrHdrProtect) == 224u
+                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_NR_HDR_PROTECT == 4096u && PUSHCORE_EXT_IMPL_PICK == 8192u && PUSHCORE_EXT_ALL == 16383u && PUSHCORE_FEATURE2_NR_DIALS == 4u
                   && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
                   && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
-                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048 (all 4095), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192 (all 16383), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
             check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == PUSHCORE_EXT_ALL,
-                  L"NR dials copy rule: a 192-byte (or partial) struct never turns the dials on; a full struct keeps every bit");
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_NR_HDR_PROTECT)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == PUSHCORE_EXT_ALL,
+                  L"NR dials copy rule: a 192-byte (or partial) struct never turns the dials on, a 224-byte one never the HDR protection; a full struct keeps every bit");
             // a preset's dials as the filter will fill them (W3), through the helper
             auto fill = [](const NrDials& d) {
                 PushCoreSettings p{}; p.structSize = sizeof(p); p.nr = 1; p.extMask = PUSHCORE_EXT_NR_DIALS;
@@ -1476,8 +1488,16 @@ int main()
                 check(ok, L"NR presets: hand-drawn animation runs only Maximum (its exact dials); every other class runs the preset", bad);
             }
             {   // W3: the filter's NR wiring (PushMpcNrWire.h): fill only for an Auto preset, SameGraph / GraphKey see every dial
-                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
-                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat); return s; };
+                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat, bool hp = true) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
+                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat, hp); return s; };
+                PushCoreSettings badHp = core(true, false, NrPreset::Balanced, true); badHp.nrHdrProtect = 7;   // ResolveNr 1 / 0 implies the bit; -1 = no bit or bad
+                bool hpOk = core(false, true, NrPreset::Balanced, true).extMask == 0 && pushmpc::eabi::ResolveNr(badHp).hdrProtect == -1 && (pushmpc::eabi::ResolveNr(badHp).bad & pushmpc::eabi::NrBadHdrProtect)
+                            && Settings{}.nrHdrProtect == kAuto && !NrHdrProtectOn(kAuto) && !Choice{}.nrHdrProtect && NrHdrProtectOn(1) && !NrHdrProtectOn(kOff);
+                for (bool nrAuto : { true, false }) for (bool feat : { true, false }) {
+                    const PushCoreSettings on = core(true, nrAuto, NrPreset::Balanced, feat, true), off = core(true, nrAuto, NrPreset::Balanced, feat, false);
+                    hpOk = hpOk && pushmpc::eabi::ResolveNr(on).hdrProtect == 1 && pushmpc::eabi::ResolveNr(off).hdrProtect == 0 && !pm::NrSameDials(on, off) && NrKeyPart(on) != NrKeyPart(off);
+                }
+                check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b)");
                 bool fillOk = true;
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, true);
@@ -1490,7 +1510,7 @@ int main()
                 check(fillOk, L"W3 NrFillCore: each Auto preset sets the NR extension bit and its exact dials (ResolveNr takes them, nothing out of range)");
                 bool restOk = true;
                 for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, false, NrPreset::Maximum, false) })
-                    restOk = restOk && s.extMask == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
+                    restOk = restOk && (s.extMask & ~PUSHCORE_EXT_NR_HDR_PROTECT) == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
                 check(restOk, L"W3 NrFillCore: Custom (not an Auto preset, with or without the dials) and NR off keep today's fields (no bit, NrLook's tone / structure)");
                 // W3d: an Auto preset on an older core (no dials): the engine's default look, never Custom's (no bit, 1 / 1); every
                 // preset gives the same graph there (NrSameDials, NrKeyPart), so a preset change is no rebuild on that core
@@ -1499,7 +1519,7 @@ int main()
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, false);
                     const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
-                    oldOk = oldOk && s.extMask == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
+                    oldOk = oldOk && (s.extMask & ~PUSHCORE_EXT_NR_HDR_PROTECT) == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
                             !r.dials && r.tone == 1.0f && r.structure == 1.0f && pm::NrSameDials(o0, s) && NrKeyPart(o0) == NrKeyPart(s);
                 }
                 check(oldOk, L"W3d NrFillCore: an Auto preset on a core without the dials runs the engine's default look (no bit, tone / structure 1 / 1 = ResolveNr's defaults), the same graph for every preset");
@@ -1992,7 +2012,7 @@ int main()
                         for (int anim : { kAuto, kOff, 1 }) {
                             Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = p; sa.animation = anim;
                             const Choice c = Decide(sa, sc, d60, {}, {});
-                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true);
+                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true, c.nrHdrProtect);
                             const NrDials d = NrPresetDials(p);
                             const bool fillOk = want ? (cs.extMask & PUSHCORE_EXT_NR_DIALS) && cs.nrIntensity == d.intensity && cs.nrTone == d.tone &&
                                                        cs.nrStructure == d.structure && cs.nrSkin == d.skin && cs.nrResidualTotal == d.residual &&
@@ -2005,15 +2025,14 @@ int main()
                     }
                 check(ok, L"NR Auto: 4 presets x 6 measured classes x 3 Animation pins -> on/off, dials, note, pushcore fill", bad);
             }
-            fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
+            check.fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
         }
-        wprintf(L"  vendor paths: %d failed\n", fails);
+        wprintf(L"  vendor paths: %d failed\n", check.fails);
     }
     // ---- G10 Intel methods: XeSS FG / XeSS SR / Intel VSR / VPL FI in Auto, pushcore's numbering of them
     wprintf(L"\n[intel video] G10\n");
     {
-        int fails = 0;
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+        Rows check;
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         Costs cold; cold.card = 6.0;
         Gpu arc = Family(kIntel, L"Intel(R) Arc(TM) B580 Graphics"); arc.available |= 1u << kCapXefg;
@@ -2027,7 +2046,10 @@ int main()
         check(arcSr.xessMs4k > 2.4 && arcSr.xessMs4k < 2.6 && x3.sr && x3.srMethod == Upscaler::Xess,
               L"Arc with XeSS SR, 4K screen: XeSS SR (measured ms4k read from the capability)", x3.sharperNote);
         check(CoreFgFor(FgMethod::XeFg) == 6u && CoreFgFor(FgMethod::Vpl) == 7u && CoreSrMethod(Upscaler::Xess) == 3u && CoreSrMethod(Upscaler::IntelVsr) == 4u
-              && UpscalerOfCore(3) == Upscaler::Xess && UpscalerOfCore(4) == Upscaler::IntelVsr, L"XeSS FG 6, VPL 7, XeSS SR 3, Intel VSR 4 (PUSHCORE_FG_* / SR_METHOD_*)");
+              && UpscalerOfCore(3) == Upscaler::Xess && UpscalerOfCore(4) == Upscaler::IntelVsr && UpscalerOfCore(5) == Upscaler::Rtx
+              && UpscalerName(UpscalerOfCore(0), 4) == L"RTX VSR 4" && UpscalerName(UpscalerOfCore(3)) == L"XeSS SR" && UpscalerName(UpscalerOfCore(6), 0, 0) == AnimeSrModel(0).label
+              && UpscalerName(UpscalerOfCore(6)).empty() && UpscalerName(UpscalerOfCore(7)).empty() && UpscalerName(UpscalerOfCore(255)).empty(),
+              L"XeSS FG 6, VPL 7, XeSS SR 3, Intel VSR 4 (PUSHCORE_FG_* / SR_METHOD_*); the one upscaler name map (full names, nothing when none runs)");
         Gpu vplArc = Family(kIntel, L"Intel(R) Arc(TM) A770 Graphics"); vplArc.available |= 1u << kCapVplFi; vplArc.reason[kCapVplFi] = L"gate passed ms=9.50 psnr=31.0 maxM=4";
         ReadMeasured(vplArc);
         check(vplArc.vplGate && vplArc.vplMs1080 > 9.4 && vplArc.vplMs1080 < 9.6 && FgOrder(vplArc).front() == FgMethod::Vpl, L"VPL's gate and cost read from the capability; VPL first once gated");
@@ -2232,19 +2254,15 @@ int main()
             check(r1.fgMethod != FgMethod::XeFg && r1.srMethod != Upscaler::Xess && r2.fgMethod != FgMethod::XeFg && r2.srMethod != Upscaler::Xess,
                   L"RTX 40 / RX 7000 with XeSS installed: their own better methods stay", r1.smootherNote + L" | " + r2.smootherNote);
         }
-        wprintf(L"  intel video: %d failed\n", fails);
+        wprintf(L"  intel video: %d failed\n", check.fails);
     }
     // ---- Learned costs across sessions (PushMpcLearned.h): foreign GPU load must not lower later picks for good ----
     // Each simulated session: a new session number, the saved values into Costs (as LoadLearned), Decide at the start of
     // the file; the running key is measured at the card's true ratio times this session's load; under load the session
     // steps down in-session (Decide again with that measurement, the new key measured too); then the session's values go
     // into the histories (as SaveLearned). "Old rule" = the 1.0 behaviour: the saved value is the session's last value.
-    int learnFails = 0;
     {
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-96ls [%ls]  %ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.c_str());
-            if (!ok) ++learnFails;
-        };
+        Rows check{ 0, 96 };
         const Gpu g5090 = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         const Display disp{ L"4K 240", 239.96, 3840, 2160, false };
@@ -2426,14 +2444,12 @@ int main()
                   L"learned signs: Decide uses the measured sign hold; the sign hold counted once (0.45 ms under the old fold)",
                   std::format(L"10x without the guard's flow: prior {:.2f}, measured {:.2f}, old fold {:.2f} ms", plan(dp, pri), plan(dm, meas), plan(db, before)));
         }
-        wprintf(L"  learned: %d failed\n", learnFails);
+        wprintf(L"  learned: %d failed\n", check.fails);
     }
     // ---- round 6: the armed held-frame route's measured work in Auto and FG admission; FG admission and a hold compose
-    int routeFails = 0;
     {
         wprintf(L"\n[round 6: route cost, admission and the hold compose]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); routeFails += ok ? 0 : 1; };
+        Rows check;
         // RouteMeanMs: median per event x the share of frames it runs on; nothing measured = 0
         RouteCost none;
         check(RouteMeanMs(none) == 0.0, L"route cost: nothing measured adds nothing");
@@ -4566,14 +4582,12 @@ int main()
                       L"parked graph (P302, quiet mode): an abandoned swap puts the newest back and releases the older one once");
             }
         }
-        wprintf(L"  round 6: %d failed\n", routeFails);
+        wprintf(L"  round 6: %d failed\n", check.fails);
     }
     // ---- P71: robustness ports from Veyra 2.2.3 (P68 compare.md #3, #7) ----
-    int p71Fails = 0;
     {
         wprintf(L"\n[P71: seek warm-up, Deliver lead per display, VFR late rule]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p71Fails += ok ? 0 : 1; };
+        Rows check;
         // R2, seek storm: 20 seeks while playing a 4K VFG High 3X stream (the Veyra 2.2.3 numbers: a cold group 74-80 ms,
         // 39 ms steady), 12 pairs between seeks (0.5 s at 23.976). pushcore's cost window (the p95 of what it keeps) with
         // the cold groups kept out (cold_groups.h) and without (the mutation, the rule before P71).
@@ -5144,14 +5158,13 @@ int main()
                 for (auto* v : {&oc.lines, &of.lines}) for (auto& l : *v) if (l.find("early levels (") != std::string::npos || l.find(" measured (") != std::string::npos) printf("  %.300s\n", l.c_str());
             }
         }
-        wprintf(L"  P71: %d failed\n", p71Fails);
+        wprintf(L"  P71: %d failed\n", check.fails);
     }
+    // P814 / P875 / P846: the on-screen status text and graph rows moved to tests/contract/osd.cpp (OSD-M2)
     // ---- P583: Auto hysteresis (design notes-p579 3E): tier hold, lateral trades, route dwell ----
-    int p583Fails = 0;
     {
         wprintf(L"\n[P583: FG tier hold, lateral trades, route arm/disarm dwell]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p583Fails += ok ? 0 : 1; };
+        Rows check;
         // truth table: lateral = FG quality and VSR level move opposite ways
         check(LateralTrade(1, 0, 3, 4) && LateralTrade(0, 1, 4, 3) && !LateralTrade(1, 1, 3, 4) && !LateralTrade(1, 0, 3, 3) && !LateralTrade(1, 2, 3, 4) && !LateralTrade(1, 0, 4, 3) && !LateralTrade(1, 1, 3, 3),
               L"P583 lateral truth table: q1L3<->q0L4 lateral; one-sided or both-same-way moves are not");
@@ -5239,14 +5252,12 @@ int main()
             check(found && a7.fgQuality == 1 && a7.multiplier == M, L"P583 replay (a)-shape: running Medium, the plan 0.4 ms over the edge -> Medium kept at the same multiplier",
                   std::format(L"q{} {}x VSR level {} predicted {:.2f} of {:.2f} ms", a7.fgQuality, a7.multiplier, a7.srLevel, a7.predictedMs, a7.budgetMs));
         }
-        wprintf(L"  P583: %d failed\n", p583Fails);
+        wprintf(L"  P583: %d failed\n", check.fails);
     }
     // ---- P591: the generic FG rung list (design notes-p579 3C) + per-rung late-load exemptions (3F) ----
-    int p591Fails = 0;
     {
         wprintf(L"\n[P591: FG rung list (fast -> half-step -> 2X -> none), half-step cap, late-load per rung]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p591Fails += ok ? 0 : 1; };
+        Rows check;
         auto walk = [](RungAvail a, bool up, LadderPos from) {
             std::wstring s = std::to_wstring(LadderRank(from));
             for (int i = 0; i < 6; ++i) { const LadderPos n = up ? LadderUpList(from, a) : LadderDownList(from, a); if (n == from) break; from = n; s += L">" + std::to_wstring(LadderRank(from)); }
@@ -5292,14 +5303,12 @@ int main()
                 && inj(r, true, false) == 6 && inj(r, false, true) == 0 && inj(h, true, false) == 6 && inj(h, false, true) == 6 && inj(a, false, true) == 6;
             check(parse && ex, L"P591 late-load per rung: persist=rung2 -> the half-step absorbs; persist=half -> 2X absorbs; persist = everywhere");
         }
-        wprintf(L"  P591: %d failed\n", p591Fails);
+        wprintf(L"  P591: %d failed\n", check.fails);
     }
     // ---- P597: B (design notes-p579 3B): rung 2 loaded is a Decide input; each row has a sensitivity arm (a wrong input -> FAIL) ----
-    int p597Fails = 0;
     {
         wprintf(L"\n[P597: rung 2 loaded keeps the running tier (B), true-cost VSR fill, autoCap under the ladder]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p597Fails += ok ? 0 : 1; };
+        Rows check;
         const Source src{ 1920, 1080, 29.97, false, 0.5 };
         Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
         const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
@@ -5722,62 +5731,10 @@ int main()
             check(!(uOn.multiplier == v0.multiplier && uOn.rung2Carried) && uOff.multiplier == uOn.multiplier && uOff.srLevel == uOn.srLevel, L"P603 R3 sensitivity: running at Visuals' own pick (under budget): the same row FAILS (no carry, no difference)",
                   std::format(L"no rung 2 {} | rung 2 {}", line(uOff), line(uOn)));
         }
-        wprintf(L"  P597: %d failed\n", p597Fails);
+        wprintf(L"  P597: %d failed\n", check.fails);
     }
-    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
-    int vrrFails = 0;
+    // ---- VRR2 info (the probe's policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
     {
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
-        // ---- VRR-R2: the Windows portable routes' probe decided through pm::vrr (D1 window, D2 capability, D4 vendor) ----
-        {
-            using namespace pm::vrr;
-            auto nv = [](bool possible, bool caps, bool running, int m, int r) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.nvPossible = possible; f.nvCaps = caps; f.nvRunning = running; f.mode = m; f.request = r; return f; };
-            const int capsOnly = ToInt(DecideWin(nv(false, true, false, 2, 2), false).active), p22w = ToInt(DecideWin(nv(true, true, false, 2, 2), false).active),
-                      p11w = ToInt(DecideWin(nv(true, true, false, 1, 1), false).active), p11f = ToInt(DecideWin(nv(true, true, false, 1, 1), true).active),
-                      run22 = ToInt(DecideWin(nv(false, false, true, 2, 2), false).active), p00 = ToInt(DecideWin(nv(true, true, false, 0, 0), true).active);
-            check(capsOnly == 0 && p22w == 1 && p11w == 0 && p11f == 1 && run22 == 1 && p00 == 0,
-                  L"VRR-R2 D2 NVIDIA: monitor capability alone -> 0 (was 1); possible 2/2 windowed 1; 1/1 windowed 0, fullscreen 1; running 1; off 0",
-                  std::format(L"caps-only {} 2/2w {} 1/1w {} 1/1fs {} running {} 0/0 {}", capsOnly, p22w, p11w, p11f, run22, p00));
-            auto amd = [](bool sup, bool usable, bool on) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.amd = true; f.amdSupported = sup; f.amdUsable = usable; f.amdOn = on; return f; };
-            const VrrView amdMode = DecideWin(amd(true, false, false), true);
-            const int aFs = ToInt(DecideWin(amd(true, true, true), true).active), aWin = ToInt(DecideWin(amd(true, true, true), false).active), aOff = ToInt(DecideWin(amd(true, true, false), true).active),
-                      aMode = ToInt(amdMode.active), unk = ToInt(DecideWin(WinProbeFacts{}, true).active);
-            check(aFs == 1 && aWin == 0 && aOff == 0 && aMode == 0 && amdMode.how.find(L"display mode") != std::wstring::npos && unk == -1,
-                  L"VRR-R2 AMD: on + fullscreen 1; windowed 0; off 0; not usable in the mode 0; no driver answer -> unknown",
-                  std::format(L"fs {} win {} off {} mode {} ('{}') unknown {}", aFs, aWin, aOff, aMode, amdMode.how, unk));
-            const uint16_t vN = VendorFromDeviceId(L"PCI\\VEN_10DE&DEV_2B85&SUBSYS_00000000"), vA = VendorFromDeviceId(L"pci\\ven_1002&dev_744c"),
-                           vI = VendorFromDeviceId(L"PCI\\VEN_8086&DEV_E20B"), v0 = VendorFromDeviceId(L"ROOT\\BasicDisplay");
-            check(vN == kVenNvidia && vA == kVenAmd && vI == kVenIntel && v0 == 0 && NvidiaFirst(vN) && NvidiaFirst(0) && !NvidiaFirst(vA) && !NvidiaFirst(vI),
-                  L"VRR-R2 D4 vendor: adapter device ID -> NVIDIA / AMD / Intel / none; NVAPI first only for NVIDIA or unknown",
-                  std::format(L"{:04X} {:04X} {:04X} {:04X}", vN, vA, vI, v0));
-            const uintptr_t pick = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 }, { 3, true, false, 100 }, { 4, true, false, 2000 }, { 5, true, false, 0 } }),
-                            none = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 } });
-            check(pick == 4 && none == 0 && PortableFullscreen(1, false) && !PortableFullscreen(0, true) && PortableFullscreen(-1, true) && !PortableFullscreen(-1, false),
-                  L"VRR-R2 D1 window: largest visible, not minimized window of the process; none -> primary; host fullscreen flag wins, unknown -> window covers",
-                  std::format(L"pick {} none {}", pick, none));
-            WinProbeFacts nw = nv(true, true, false, 1, 1); nw.windowKnown = false;
-            const VrrView vw = DecideWin(nw, false);
-            const std::wstring line = VrrLogLine(DecideWin(nv(true, true, false, 1, 1), false), L"the test display");
-            const std::wstring want = L"VRR: NVIDIA G-SYNC capable yes, on yes, covers no, active no on the test display; G-SYNC is fullscreen-only and the player is windowed";
-            check(vw.how.ends_with(L"assumed primary display)") && line == want, L"VRR-R2 log: no window -> says primary display assumed; one line per probe",
-                  std::format(L"'{}' | '{}'", vw.how, line));
-            // VRR-R3: the filter's ProbeVrr and the portable DecideWin share NvCapable: all 8 possible / caps / running
-            // combinations x scope 1/1 and 2/2 x windowed / fullscreen give the same answer on both routes
-            int agree = 0, capsAlone = -1;
-            for (int b = 0; b < 8; ++b)
-                for (int m : { 1, 2 })
-                    for (bool fs : { false, true }) {
-                        const bool pos = (b & 1) != 0, cap = (b & 2) != 0, run = (b & 4) != 0;
-                        VrrProbe fp; fp.mode = m; fp.request = m; VrrDecide(fp, NvCapable(pos, cap, run), run, fs);
-                        const int portable = ToInt(DecideWin(nv(pos, cap, run, m, m), fs).active);
-                        agree += (fp.active ? 1 : 0) == portable;
-                        if (b == 2 && m == 2 && fs) capsAlone = portable;
-                    }
-            check(agree == 32 && capsAlone == 0 && NvCapable(true, false, false) && NvCapable(false, false, true) && !NvCapable(false, true, false),
-                  L"VRR-R3 one rule: filter and portable routes agree on all 32 cases; monitor capability alone -> fixed refresh on both",
-                  std::format(L"agree {}/32 caps-alone fs 2/2 {}", agree, capsAlone));
-        }
-        wprintf(L"  VRR2: %d failed\n", vrrFails);
         // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
         wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id from the NVAPI SDK): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
                 nvp::Load().restoreDefault ? L"resolved" : L"missing");

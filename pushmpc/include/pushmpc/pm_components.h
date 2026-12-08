@@ -20,7 +20,8 @@ inline constexpr Row kRows[] = {
     { "core", Kind::Built, "core", "previous/core", "runtime", Variant::None, Install::Required, Check::CoreStartup, Signature::Release, false },
     { "filter", Kind::Built, "filter", "previous/filter", "core", Variant::None, Install::Required, Check::FilterRegister, Signature::Release, false },
     { "plexnative", Kind::Built, "plexnative", "previous/plexnative", "", Variant::None, Install::IfPresent, Check::None, Signature::Release, false },
+    { "vsplugin", Kind::Built, "vsplugin", "previous/vsplugin", "", Variant::None, Install::IfPresent, Check::None, Signature::Release, false },
 };
-inline constexpr int kRowCount = 4;
+inline constexpr int kRowCount = 5;
 
 } }  // namespace pm::components

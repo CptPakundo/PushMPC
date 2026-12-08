@@ -92,7 +92,7 @@ runs:
       id: sdk-key
       shell: bash
       run: |
-        h=$(printf '%s\n' v3-nolur "$CUDART_ZIP" "$FFX1_TAG" | sha256sum | cut -c1-16)
+        h=$(printf '%s\n' v3-nolur "$FFX1_TAG" | sha256sum | cut -c1-16)
         echo "key=pushmpc-sdks-$h" >> "$GITHUB_OUTPUT"
 
     - name: Restore the SDKs
@@ -100,18 +100,16 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: |
-          ${{ env.DEPS }}/cudart-root
           ${{ env.DEPS }}/ffx1/sdk/bin
           ${{ env.DEPS }}/ffx1/sdk/include
         key: ${{ steps.sdk-key.outputs.key }}
 
-    - name: CUDA driver header, FidelityFX 1.x
+    - name: FidelityFX 1.x
       if: steps.sdk-cache.outputs.cache-hit != 'true'
       working-directory: ${{ env.DEPS }}
       shell: bash
       run: |
         set -e
-        curl -sSfL "$CUDART_ZIP" -o cudart.zip && unzip -q cudart.zip -d cudart && mv cudart/*/ cudart-root
         gh release download "$FFX1_TAG" -R GPUOpen-LibrariesAndSDKs/FidelityFX-SDK -p '*.zip' -O ffx1.zip && unzip -q ffx1.zip -d ffx1
 
     - name: FidelityFX 1.x optical flow (static, /MT)
@@ -131,7 +129,6 @@ runs:
       uses: actions/cache/save@v4
       with:
         path: |
-          ${{ env.DEPS }}/cudart-root
           ${{ env.DEPS }}/ffx1/sdk/bin
           ${{ env.DEPS }}/ffx1/sdk/include
         key: ${{ steps.sdk-key.outputs.key }}
@@ -345,7 +342,7 @@ runs:
 
     # Configure + build through the ONE build entry local rounds use too (scripts/build-pushmpc.cmd: the SDK step, the
     # options, the DirectML/RIFE drop check): pushmpc_release (every shader target, pushcore.dll, the HIP preflight child,
-    # the GPU harness, the ZLUDA worker, pmml's WinML EP) plus the CI checks' executables. /Brepro (MSVC's reproducible-output
+    # the GPU harness, the ZLUDA worker, pmml's WinML EP) plus the checks' executables (the entry's core list). /Brepro (MSVC's reproducible-output
     # switch) through the flags' environment variables: a tag build's binaries can be compared with a dry run's.
     - name: Build PushFPS's shaders, pushcore.dll, the HIP preflight child and the GPU harness
       shell: pwsh
@@ -359,7 +356,7 @@ runs:
         $env:PUSHMPC_COMPILER_CACHE = $env:SCCACHE_EXE; $env:PUSHMPC_NVOF_SDK = $env:NVOF_SDK_ROOT
         if (-not (Test-Path "$env:DEPS\libdovi\bin\dolby_vision.dll")) { Write-Host '::warning::libdovi was not built: no Dolby Vision RPU parsing in this build' }
         if (-not (Test-Path "$env:DEPS\vpl\lib\vpl.lib")) { Write-Host '::warning::no libvpl: Intel VPL frame interpolation not in this build' }
-        cmd /c "repo\scripts\build-pushmpc.cmd release pushflow_pmml_check zluda_vsr_stub_worker zluda_vsr_test"
+        cmd /c "repo\scripts\build-pushmpc.cmd core"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Write-Host "$((Get-ChildItem "$env:BUILD\shaders" -Recurse -Filter *.dxil).Count) .dxil files"
         Get-Item "$env:BUILD\pushmpc\pushcore.dll" | Format-List Name, Length, VersionInfo
@@ -442,16 +439,13 @@ runs:
         $env:PUSHMPC_DEPS = $env:DEPS; $env:PUSHMPC_COMPILER_CACHE = $env:SCCACHE_EXE; $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\filter-build"
         $env:PUSHMPC_FILTER_CMAKE_ARGS = "-DPUSHMPC_MPCVR_DIR=$env:GITHUB_WORKSPACE\MpcVideoRenderer"; cmd /c "repo\scripts\build-pushmpc.cmd filter"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $cc = @("-DCMAKE_C_COMPILER_LAUNCHER=$env:SCCACHE_EXE", "-DCMAKE_CXX_COMPILER_LAUNCHER=$env:SCCACHE_EXE")
         # the filter's tests, each once (auto_test runs in vendor-paths): held-frame re-timing (WARP GPU pass), ContentDetect,
         # the settings reload beside open / close (F-T1), the per-process engine logs, the pass-through conversions; the
         # core's ZLUDA VSR worker round trip (G11, stub worker on WARP)
         & repo/scripts/run-tests.ps1 (@('held_test', 'content_test', 'reload_test', 'logs_test', 'pass_convert_test' | ForEach-Object { "$env:RUNNER_TEMP\filter-build\$_.exe" }) + "$env:BUILD\pushmpc\zluda_vsr_test.exe")
         if ($LASTEXITCODE -ne 0) { exit 1 }
-        cmake -S repo/updater -B "$env:RUNNER_TEMP\updater-build" -G Ninja -DCMAKE_BUILD_TYPE=Release @cc -DPUSHMPC_UPDATER_DEV=OFF
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        cmake --build "$env:RUNNER_TEMP\updater-build" --parallel
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\updater-build"; $env:PUSHMPC_UPDATER_CMAKE_ARGS = '-DPUSHMPC_UPDATER_DEV=OFF'
+        cmd /c "repo\scripts\build-pushmpc.cmd updater"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     # the mpv route's plugin (optional preview component): built with the VapourSynth SDK headers in the repository
     - name: VapourSynth plugin (pushmpc_vs.dll, mpv preview)
@@ -514,7 +508,7 @@ runs:
         $o = "$env:GITHUB_WORKSPACE\core-out"
         New-Item -ItemType Directory -Force "$o\filter-bin", "$o\updater-bin", "$o\vsplugin-bin", "$o\build\pushmpc" | Out-Null
         Copy-Item "$env:RUNNER_TEMP\filter-build\bin\*" "$o\filter-bin" -Recurse
-        Copy-Item repo/updater/bin/PushMpcUpdater.exe "$o\updater-bin"
+        Copy-Item "$env:RUNNER_TEMP\updater-build\bin\PushMpcUpdater.exe" "$o\updater-bin"
         Copy-Item repo/vsplugin/bin/pushmpc_vs.dll "$o\vsplugin-bin"
         Copy-Item "$env:RUNNER_TEMP\content-helper-build\pushmpc-content.exe" "$o\vsplugin-bin"   # staged next to pushmpc.lua (Stage-VsPlugin)
         Copy-Item "$env:BUILD\pushmpc\pushcore.dll" "$o\build\pushmpc"

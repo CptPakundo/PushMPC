@@ -196,6 +196,7 @@ pm_pcsr *PM_PcsrCreate(vlc_object_t *o, d3d11_device_t *d, const video_format_t 
     c.transfer = src->transfer == TRANSFER_FUNC_SMPTE_ST2084 ? 16 : src->transfer == TRANSFER_FUNC_HLG ? 18 : 1;
     c.primaries = src->primaries == COLOR_PRIMARIES_BT2020 || matrix == 9 ? 9 : 1;
     c.range = src->b_color_range_full ? 2 : 1;
+    PM_PC_CFG_STATIC_META(&c, src);   // HDR10 static metadata, the same fill as the filter route
     c.fullscreen = var_InheritBool(o, "fullscreen") ? 1 : 0;
     c.sr = 1; c.out_width = ow; c.out_height = oh;
     c.anime_model = PM_PC_ANIME_NONE;

@@ -5,7 +5,7 @@
 # PushMPC
 
 **Smoother, sharper video in the player you already use.**<br>
-PushMPC brings PushFPS's frame generation and upscaling to MPC-HC, mpv, VLC, Kodi, Plex and more,
+PushMPC brings frame generation and upscaling to MPC-HC, mpv, VLC, Kodi, Plex and more,
 and sets itself up for your graphics card and display.
 
 <p>
@@ -266,11 +266,11 @@ More in the [changelog](CHANGELOG.md).
 
 PushMPC stands on the work of others:
 
-- **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** by Likely7: the video engine at PushMPC's heart (Veyra 2.2.4 with
-  PushMPC changes) and the runtime package with the NVIDIA and AMD parts (GPL-3.0). Setup downloads the runtime from
+- **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** by Likely7: the video engine at PushMPC's heart, with PushMPC
+  changes, and the runtime package with the NVIDIA and AMD parts (GPL-3.0). Setup downloads the runtime from
   Veyra's own release.
-- **[PushFPS](https://github.com/DosukaSOL/PushFPS)** by DosukaSOL: the frame generation and sharpening parts the engine
-  carries, PushFlow, and capture mode (GPL-3.0).
+- **[PushFPS](https://github.com/DosukaSOL/PushFPS)** by DosukaSOL: PushFlow frame generation, PushFPS's own versions of HUD
+  Lock (steady logos) and NIS sharpening that the engine carries next to Veyra's, and capture mode (GPL-3.0).
 - **[MPC-HC](https://github.com/clsid2/mpc-hc)**, **[MPC Video Renderer](https://github.com/Aleksoid1978/VideoRenderer)**,
   **[LAV Filters](https://github.com/Nevcairiel/LAVFilters)**, **[mpv](https://mpv.io)**, **[VLC](https://www.videolan.org)**,
   **[Kodi](https://kodi.tv)** and **[VapourSynth](https://www.vapoursynth.com)**: the players and tools PushMPC plugs

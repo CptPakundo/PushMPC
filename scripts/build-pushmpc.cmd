@@ -2,13 +2,18 @@
 rem Builds PushMPC targets in PushFPS's build tree: pushcore_dll (pushcore.dll, C ABI), pushcore_gpu_harness,
 rem pushcore_session_edit, pushcore, pushcore_harness, the shader targets.
 rem   build-pushmpc.cmd <targets...>      for example: build-pushmpc.cmd pushcore_dll pushcore_gpu_harness
-rem   build-pushmpc.cmd release [more]    what a release ships (as release.yml): the target pushmpc_release = every
-rem                                       shader target, pushcore_dll, pushcore_hip_preflight, pushcore_gpu_harness
+rem   build-pushmpc.cmd core [more]       the core component, the same targets on CI and locally (alias: release):
+rem                                       pushmpc_release (every shader target, pushcore.dll and its helpers) plus the
+rem                                       checks' executables the shared test runner needs
 rem   build-pushmpc.cmd filter            the filter (repo filter\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
 rem                                       executables in <tree>; default tree <repo>\filter\build; more CMake options in
 rem                                       PUSHMPC_FILTER_CMAKE_ARGS (for example -DPUSHMPC_MPCVR_DIR=<MPC Video Renderer source>)
+rem   build-pushmpc.cmd updater           the updater (repo updater\): <tree>\bin\PushMpcUpdater.exe; default tree
+rem                                       <repo>\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
 rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
 rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
+rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo vlcplugin\pushcore_bridge\): <tree>\pm_pushcore.dll and
+rem                                       its WARP tests | the stub core (repo vsplugin\): <tree>\bin\stub\pushcore.dll
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
 rem <base>\build (PUSHMPC_BUILD_DIR) side by side, one <base> per checkout.
 rem A new build tree is configured for pushcore only, as release.yml does (no PushFPS app, Qt or streaming clients), so
@@ -37,6 +42,10 @@ rem a component other than the core: its source folder and the file that must ca
 set _COMP=core
 if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
 if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe")
+if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
+if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
+if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
+if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=vsplugin"& set "_CCAR=bin\stub\pushcore.dll"& set _DEFT=pushcore_stub)
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
 if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build
@@ -59,12 +68,11 @@ for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content 
 if not defined PUSHFPS_DISPLAY_VERSION (echo build-pushmpc: scripts\engine-pin.json has no displayVersion & exit /b 1)
 rem the SDKs: the ONE resolution step (scripts\engine-sdks.ps1, as on CI): the pins the engine itself names, fetched by
 rem commit into <deps>\sdk-<name>-<version> (kept, one folder per version); their roots are part of the compared options,
-rem so a pin change configures a reused tree again. CUDA headers and FidelityFX 1.x come from sdk.extra (CUDART_ROOT,
-rem FFX1_ROOT when set, else <deps>\cudart-root and <deps>\ffx1\sdk).
+rem so a pin change configures a reused tree again; the CUDA headers too (sdk.extra CUDART_ZIP -> CUDART_ROOT). FidelityFX
+rem 1.x from FFX1_ROOT when set, else <deps>\ffx1\sdk.
 del "%PUSHMPC_BUILD_DIR%\sdk.env" 2>nul
 powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\engine-sdks.ps1" -EngineRoot "%PUSHMPC_PUSHFPS_SRC%" -FetchTo "%DEPS%" -EnvFile "%PUSHMPC_BUILD_DIR%\sdk.env" >"%PUSHMPC_BUILD_DIR%\sdk.log" 2>&1 || (type "%PUSHMPC_BUILD_DIR%\sdk.log" & exit /b 1)
 for /f "usebackq tokens=1* delims==" %%a in ("%PUSHMPC_BUILD_DIR%\sdk.env") do set "SDK_%%a=%%b"
-if not defined CUDART_ROOT set "CUDART_ROOT=%DEPS%\cudart-root"
 if not defined FFX1_ROOT set "FFX1_ROOT=%DEPS%\ffx1\sdk"
 set DOVI=-DVEYRA_ENABLE_LIBDOVI=OFF
 if exist "%DEPS%\libdovi\bin\dolby_vision.dll" set "DOVI=-DVEYRA_ENABLE_LIBDOVI=ON "-DVEYRA_LIBDOVI_ROOT=%DEPS:\=/%/libdovi""
@@ -75,9 +83,11 @@ rem the MSVC loop optimiser bug guard for PushFPS's own targets too (cmake\msvc-
 set "PUSHMPC_CFG="-DPUSHMPC_SOURCE_DIR=%CORE:\=/%" "-DCMAKE_PROJECT_INCLUDE=%REPO:\=/%/cmake/msvc-loop-guard.cmake" "-DVEYRA_DISPLAY_VERSION=%PUSHFPS_DISPLAY_VERSION%" %NVOF_ARG%"
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_DLSS_SDK_ROOT=%SDK_DLSS_ROOT%" "-DVEYRA_NVENC_HEADERS_ROOT=%SDK_NVCODEC_ROOT%" "-DVEYRA_XESS_ROOT=%SDK_XESS_ROOT%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_FIDELITYFX2_ROOT=%SDK_FFX2_ROOT%" "-DVEYRA_AMF_SDK_ROOT=%SDK_AMF_ROOT%""
-set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%CUDART_ROOT:\=/%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%SDK_CUDART_ROOT%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS:\=/%/pushflow/ort" "-DVEYRA_DIRECTML_ROOT=%DEPS:\=/%/pushflow/dml" "-DVEYRA_ORT_DML_ROOT=%DEPS:\=/%/pushflow""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_PMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" -DPMML_REQUIRE_PLUGIN_EPS=ON %DOVI% %VPL%"
+rem the GPU harness's FidelityFX runtime files, when there (scripts\fidelityfx-fetch.ps1 -Cache <deps>\fidelityfx lays them out)
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_FFX_RUNTIME_DIR=%DEPS:\=/%/fidelityfx""
 set "_SRC=%PUSHMPC_PUSHFPS_SRC%"
 set "_SARGS=-Engine "%PUSHMPC_PUSHFPS_SRC%" -Carrier pushmpc\pushcore.dll"
 rem a new tree: pushcore only, with the options release.yml uses (no PushFPS app, Qt or streaming clients)
@@ -92,6 +102,7 @@ goto :stamp
 set "_SRC=%REPO%\%_CSRC%"
 set "_SARGS=-Carrier %_CCAR%"
 call set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %%PUSHMPC_%_COMP%_CMAKE_ARGS%%"
+if %_COMP%==stub set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMVS_BIN=%PUSHMPC_BUILD_DIR:\=/%/bin""
 if %_COMP%==filter if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
 :stamp
 rem the build stamp (branch, content of this tree, the engine tree and SDK pins for the core, options) goes into the
@@ -106,9 +117,10 @@ findstr /c:"AMD VFG DirectML is unavailable" /c:"RIFE is unavailable" "%PUSHMPC_
 rem ccache: paths under the folder that holds the build tree are hashed relative to it, so checkouts laid out alike
 rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
-rem "release": pushmpc_release (pushmpc\CMakeLists.txt), every shader target plus the core and its helpers
+rem a component's default targets (none: all); the core's are the ONE list, CI and local: pushmpc_release (pushmpc\CMakeLists.txt) and the checks' exes
+if %_COMP%==core set "_DEFT=pushmpc_release pushflow_pmml_check zluda_vsr_test"
 set TARGETS=
-for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% pushmpc_release") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t")
+for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% %_DEFT%") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t") else if defined _DEFT call set "TARGETS=%%TARGETS%% %_DEFT%"
 if defined TARGETS set "TARGETS=--target%TARGETS%"
 cmake --build "%PUSHMPC_BUILD_DIR%" %TARGETS% %PUSHMPC_PARALLEL% || exit /b 1
 move /y "%PUSHMPC_BUILD_DIR%\build-stamp.pending.json" "%PUSHMPC_BUILD_DIR%\build-stamp.json" >nul || exit /b 1
