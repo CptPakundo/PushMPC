@@ -3017,7 +3017,7 @@ private:
     uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_mult changes once the old graph sent its last frame
     PlanSettings m_swapPs = {};            // the settings the new graph opens with
     std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display / rate change, step back, failed swap)
-    PlanSettings m_runSettings = {}, m_asked = {};   // what the running graph was built with (put back on it while a swap builds); m_asked: what the core was last given (AskCore, seeded at start / handover)
+    PlanSettings m_runSettings = {}, m_asked = {}, m_pairNo = {};   // what the running graph was built with (put back on it while a swap builds); m_asked: what the core was last given (AskCore, seeded at start / handover); m_pairNo: the per-pair copy the core refused (CAD-3b11a; one writer: Receive)
     bool m_haveRunSettings = false;
     PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
     bool TryStartSwap(bool noSwap);                                        // copier, after the live path said rebuild
@@ -5122,7 +5122,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (!m_core) return S_OK;
             if (const int k = pm::PairMult(m_runSettings.plan, m_planStepMs, m_ptsStepMs, m_runSettings.multiplier); k && m_api->applySettings) { PushCoreOutputInfo oi = {}; PlanSettings c = m_runSettings; c.multiplier = k;   // CAD-3b10: the per-pair k (part B only)
-                if (m_api->outputInfo(m_core, &oi) == PUSHCORE_OK && oi.multiplier != uint32_t(k)) { m_api->setSettings(m_core, &c); if (m_api->applySettings(m_core) == PUSHCORE_OK) m_pairK = k; m_api->setSettings(m_core, &m_asked); } }   // live on a copy, never AskCore / TryApplyLive; the core keeps the ask stored (a reload or swap builds it)
+                if (!pm::SameAsk(c, m_pairNo) && m_api->outputInfo(m_core, &oi) == PUSHCORE_OK && oi.multiplier != uint32_t(k)) { m_api->setSettings(m_core, &c); if (const int ar = m_api->applySettings(m_core); ar == PUSHCORE_OK) m_pairK = k; else if (ar == PUSHCORE_NEEDS_REBUILD) m_pairNo = c; m_api->setSettings(m_core, &m_asked); } }   // live on a copy, never AskCore / TryApplyLive; the core keeps the ask stored (a reload or swap builds it)
             const bool disc = m_coreDisc || pIn->IsDiscontinuity() == S_OK || rtStart <= m_lastSubmitPts;
             PushCoreSubmitTiming t = { sizeof(t), INT64_MIN, 30000, m_cfg.admission ? pm::LadderSentWord(m_ladWord.load(), m_rung2Avail.load()) : 0 };   // P497: rung 2 = 3 where available; P498 (d), P659: one read of the word
             if (m_dvP5 && m_dvCur.active) {
@@ -5262,7 +5262,8 @@ void CPushMpcFilter::CopierLoop()
         else if (!m_quickPhase && m_settingsPending.exchange(false)) {
             PlanSettings ps; const bool live = m_liveApplied.exchange(false);   // DrainBeforeReload asked and applied it live (drain or HoldsSwapRefused)
             if (!live) { { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; } { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); AskCore(ps); } DoReload(); }
-            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_runSettings = live ? m_asked : ps; }   // what the graph now runs (CAD-3b10: live = the ask it applied, no 2nd m_pending read; a later swap puts it back)
+            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_runSettings = ps = live ? m_asked : ps; }   // what the graph now runs (CAD-3b10: live = the ask it applied, no 2nd m_pending read; a later swap puts it back)
+            if (PlanSettings now; live) { { std::lock_guard<std::mutex> lk(m_autoLock); now = m_pending; } if (!pm::SameAsk(now, ps)) m_settingsPending = true; }   // CAD-3b11a: an ask Auto made during the live apply (written before its flag, which the exchange above cleared) stays pending
             m_waitOutQpc = 0;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
             continue;

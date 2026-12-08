@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 
 namespace pm {
@@ -38,6 +39,10 @@ template <class C> inline void ChoiceMultOf(C& c, uint32_t graph, uint32_t plan)
 // rounded pair span: notes-cad3b4 must-fix 3) at the plan's on-screen rate R = plan x 1000 / planStepMs, bounded by the running graph
 // (its built multiplier; a higher k needs a rebuild). plan 0 (part A) -> R 0 -> 0 = no live call
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
+// CAD-3b11a: one ask equals another byte for byte (S = the core's settings: 4-byte fields only, no padding). The per-pair call keeps the
+// copy the core refused (run settings + k) and tries again only when k or the running graph's settings differ from it (SameAsk false);
+// the copier compares Auto's newest ask with the one the live apply used (a differing one stays pending)
+template <class S> inline bool SameAsk(const S& a, const S& b) { return std::memcmp(&a, &b, sizeof(S)) == 0; }
 // CAD-3b10: the seen-copy reader (SourceInfo, switch 1): the count first, then the elements (the writer stores them before the count; a new
 // stream's refill may mix old and new for one Auto tick, accepted); fps at the playback rate; returns how many it copied
 template <class A, class N> inline size_t SeenFps(const A* ms, const N& n, double rate, double* out, size_t cap) { size_t m = 0; for (size_t i = 0, c = std::min<size_t>(n, cap); i < c; ++i) if (const double v = ms[i]; v > 1.0) out[m++] = 1000.0 / v * (rate > 0 ? rate : 1.0); return m; }
