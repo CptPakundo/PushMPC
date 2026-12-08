@@ -78,7 +78,7 @@ enum : int { kFpsMoved = 1, kSeenMoved = 2 };
 template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > 0.03 ? kFpsMoved : 0) | (src.nCad != a.seen ? kSeenMoved : 0); }
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
 // CAD-4i (item D): the step of ScrExpected's window count: part B (plan > 0) at level 0 plays R = plan x 1000 / planStepMs whatever cadence plays
-// -> planStepMs; part A, the 2X and source levels and no plan step -> srcStepMs (as before). Caller: AdmissionTick, once the plan is published with m_mult
+// -> planStepMs; part A, the 2X and source levels and no plan step -> srcStepMs (as before). Caller: AdmissionTick, plan read under the tick's core lock (every m_runSettings writer holds m_coreLock)
 inline double WindowStepMs(uint32_t plan, int level, double planStepMs, double srcStepMs) { return plan && level <= 0 && planStepMs > 0 ? planStepMs : srcStepMs; }
 // CAD-3b11a: one ask equals another byte for byte (S = the core's settings: 4-byte fields only, no padding). The per-pair call keeps the
 // copy the core refused (run settings + k) and tries again only when k or the running graph's settings differ from it (SameAsk false);

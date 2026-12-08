@@ -2990,6 +2990,7 @@ private:
     // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::kAdmBusyJudgeAfter, delivery thread only)
     int m_admBusyRun = 0;
     bool m_admLastSwapOpen = false, m_admLastOldAttached = false;
+    uint32_t m_admLastPlan = 0;   // CAD-5: the running plan at the last locked tick (a busy window keeps it; a change = straddle)
     // P343 (trace only): the cost figures of the last window that had the lock (the busy-lock fallback's trace names them)
     double m_admLastPredictedFull = -1, m_admLastBudget = -1; int64_t m_admLastLockedQpc = 0;
     // P351: when those cost figures were taken (a locked window whose stats call succeeded; their age limits the busy-lock
@@ -5649,6 +5650,8 @@ void CPushMpcFilter::AdmissionTick()
             oldAttached = m_oldCore != nullptr;
             m_admLastSwapOpen = swapOpen; m_admLastOldAttached = oldAttached; m_admLastSwapQpc = m_swap ? m_swapQpc : 0;
             m_admLastLockedQpc = q;   // P343: trace only
+            straddle = straddle || m_runSettings.plan != m_admLastPlan;   // CAD-5: a part A <-> B flip at an equal multiplier straddles too
+            m_admLastPlan = m_runSettings.plan;   // the window step's plan
             if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) { st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false; }
             // P663: the half-step's cached sources, taken with the lock (RetireOld clears m_oldCore and sets m_mult under it, so an old graph
             // still attached covers the whole window where these stats describe the new graph while m_mult is the old one's), tagged
@@ -5743,7 +5746,7 @@ void CPushMpcFilter::AdmissionTick()
         // P456: a straddling window: the expected figure would need the multiplier of the graph that delivered each frame,
         // which the filter does not record: unknown (expected 0), a transition window (never missing, no backstop count)
         if (straddle && row.scr.unknown == pm::ScrUnknown::No) row.scr.unknown = pm::ScrUnknown::Straddle;
-        row.scr.expected = row.scr.qpOk && row.scr.unknown == pm::ScrUnknown::No ? pm::ScrExpected(row.srcStepMs, row.mult, level, row.refreshHz, row.winMs) : 0;
+        row.scr.expected = row.scr.qpOk && row.scr.unknown == pm::ScrUnknown::No ? pm::ScrExpected(pm::WindowStepMs(m_admLastPlan, level, m_planStepMs.load(), row.srcStepMs), row.mult, level, row.refreshHz, row.winMs) : 0;
     }
     // round 6 (F5): after a pair held whole, while the measured cost fits (PushMpcAdmission.h HoldExcuse)
     const int64_t wholeHolds = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, hudLockState) ? int64_t(st.holdFlashes) : -1;
@@ -6600,7 +6603,7 @@ void CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool disc)
     const double rate = m_rate.load() > 0 ? m_rate.load() : 1.0;
     const double was = m_tracker.base;
     auto ev = m_tracker.Add(pts, disc, rate);
-    { const size_t n = std::min<size_t>(m_tracker.seen.size(), 4); for (size_t i = 0; i < n; ++i) m_cadMs[i] = m_tracker.seen[i]; m_nCad = n; }   // the whole set each call (an entry can be replaced); > 4: the first 4
+    { const size_t n = std::min<size_t>(m_tracker.seen.size(), 4); for (size_t i = 0; i < n; ++i) m_cadMs[i] = m_tracker.seen[i]; m_nCad = n; }   // the whole set each call (only a new stream replaces an entry: seen only grows within a stream); > 4: the first 4
     if (ev == pm::StepTracker::None) return;
     if (ev == pm::StepTracker::First && m_atpf > 0 && std::fabs(m_tracker.base - m_atpf / 1e4) / (m_atpf / 1e4) < 0.01)
         m_tracker.base = m_atpf / 1e4;   // the timestamps agree with the media type: its exact frame time (Matroska rounds to 1 ms)
