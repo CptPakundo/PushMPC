@@ -1466,14 +1466,6 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // CAD-7: part B's built multiplier at mm x fps (pass 0 and the outcome gate): u = the whole count for every seen cadence (0 = none); the live cap
     // (LiveMax) binds only where k must change live (u above mm); one seen cadence = fps (u = mm) is never capped, so it asks what none asks
     auto builtAt = [&](FgMethod m, int mm) { const int u = BuiltMult(fps * mm, src.cad, src.nCad, CoreCeiling()); return u > mm && u > LiveMax(m, g, r.sr && r.srMethod == Upscaler::IntelVsr, liveCap) ? 0 : u; };
-    // CAD-11: part B's plan fits at EVERY seen cadence: a slower cadence c runs the larger k_c = WholeMult(R, fps_c) in its longer
-    // frame time (budget 1000 / fps_c x share); the checks are fitsAt's at (k_c, fps_c). Part A (built 0) runs mm at every cadence: fits if it fits at fps
-    auto fitsSeen = [&](FgMethod m, int q, int mm, double base) {
-        if (!builtAt(m, mm)) return true;
-        for (size_t i = 0; i < src.nCad; ++i)
-            if (const int k = WholeMult(fps * mm, src.cad[i]); k > mm && costAt(m, q, k, base) + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, k) > 1000.0 / src.cad[i] * kBudgetShare + tierHoldFor(m, q, k)) return false;
-        return true;
-    };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
@@ -1506,7 +1498,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), margin);
                 break;
             }
-            if (!pass && (!builtAt(m, mm) || !fitsSeen(m, q, mm, base)) && ++skipped) continue;
+            if (!pass && !builtAt(m, mm) && ++skipped) continue;
             lastFit = mm;
             const double h = HoldMs(d, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
@@ -1525,7 +1517,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // lets VFG Medium reach 2x either)
     int visTier = 0;
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
-    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm) && fitsSeen(m, q, mm, base); };   // P583 tier hold; NRS6 margin
+    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm); };   // P583 tier hold; NRS6 margin
     // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
     auto chooseFgIn = [&](double base, FgMethod only) {
         Pick p;
