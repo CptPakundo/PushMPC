@@ -45,6 +45,7 @@
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
+#include "PushCoreHdrCurve.h"           // HDRC-2: Veyra's HDR output curve (settings -> per-batch shader constants)
 #include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/PushCoreGrain.h"         // P410 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE=1, the grain merge on the frame path
 #include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
@@ -311,7 +312,7 @@ static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
 static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
 static_assert(offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings NR dials offset (after extReserved)");
-static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR_HDR, "PushCoreSettings NR layout");
+static_assert(offsetof(PushCoreSettings, hdrCurve) == PUSHCORE_SETTINGS_SIZE_NR_HDR && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE, "PushCoreSettings HDR curve layout");
 // the NR dials carry the engine's NrSizePolicy number as is (every engine tree pushcore builds with)
 static_assert(PUSHCORE_NR_SIZE_REALTIME == unsigned(veyra::pipeline::NrSizePolicy::Realtime) && PUSHCORE_NR_SIZE_NATIVE == unsigned(veyra::pipeline::NrSizePolicy::Native)
               && PUSHCORE_NR_SIZE_AUTO == unsigned(veyra::pipeline::NrSizePolicy::Auto), "PUSHCORE_NR_SIZE_* = pipeline::NrSizePolicy");
@@ -397,6 +398,9 @@ bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     s.structSize = sizeof(PushCoreSettings);
     // E-ABI: only the bits whose field the caller's struct holds (unknown bits dropped); 0 for a struct before the block
     s.extMask = pushmpc::eabi::ClampMask(s.extMask, in->structSize);
+    // HDR curve: an old host (or the bit clear) = off; the id is a host buffer, terminated here before any lookup
+    if (!(s.extMask & PUSHCORE_EXT_HDR_CURVE)) { std::memset(s.hdrCurve, 0, sizeof(s.hdrCurve)); s.hdrCurvePeakNits = 0; }
+    s.hdrCurve[sizeof(s.hdrCurve) - 1] = 0;
     // grain removal (settings plumbing; no pass acts on it yet): clamp to 0..2 and a sane factor
     if (s.grainRemoval < 0 || s.grainRemoval > 2) s.grainRemoval = 0;
     if (!(s.grainStrength > 0.0f && s.grainStrength <= 2.0f)) s.grainStrength = PUSHCORE_GRAIN_STRENGTH_DEFAULT;
@@ -961,6 +965,7 @@ struct PushCore {
     bool fg = false;
     bool hdrIn = false, hdrOut = false;
     bool hdrHint = false, hdrCurveOn = false;
+    pushmpc::hdrcurve::Constants hdrCurveK;   // HDRC-2: Resolve(settings) at each settings change; Batch::curve stamps it
     DXGI_HDR_METADATA_HDR10 hdrMeta{};
 
     // ---- FG admission (PushFPS EngineController admitFg for a file, simplified: see admit()) ----
@@ -3047,6 +3052,7 @@ struct PushCore {
         bool vplReset = false, vplStarted = false, vplDone = false;
         std::vector<pushmpc::VplEgress::Gen> vplGen;
         uint64_t vplReady = 0; int64_t prevPts = 0; uint32_t vplNext = 0; int32_t fgLevel = 0;
+        pushmpc::hdrcurve::Constants curve;   // HDRC-2: the curve in force at this frame's submit (graph + VPL outputs read it)
         HoldJob hold;
         double toGraphMs = -1;                // P343 (diagnostic): the frame's submit to pushcore -> its hand-off to the graph
         Clock::time_point handoff{};          // P343: when it was given to the graph (wall clock)
@@ -4239,12 +4245,15 @@ struct PushCore {
         std::string why;
         if (!xefg->submit(real, graph->presentMotion(parity), xreset, xreset ? 0.0f : frameMs, b.realPts, seq, why)) return fail("XeFG: " + why);
         xlastPts = b.realPts;
-        xsource[seq % kXSource] = b.sourceIndex;
+        xsource[seq % kXSource] = {b.sourceIndex, b.curve};
         f.lease.reset();   // the copies into XeFG's back buffer and the guard's ring are queued before any later graph work
         return PUSHCORE_OK;
     }
     static constexpr uint32_t kXSource = 64;
-    uint64_t xsource[kXSource]{};   // XeFG sequence -> pushcore source index
+    // XeFG sequence -> pushcore source index + the HDR curve stamped at its submit (XeFG has no Batch: its outputs, real and
+    // generated, are looked up here by sequence at take, so each carries the settings of its own source frame)
+    struct XSource { uint64_t sourceIndex = 0; pushmpc::hdrcurve::Constants curve; };
+    XSource xsource[kXSource]{};
 
     // G10: the XeFG route's outputs: what XeFG presented (captured by the shim), with the guard's hold on cut pairs, made
     // ready for D3D11 on fence12 (one Wait + Signal on the graph queue per poll)
@@ -4281,7 +4290,7 @@ struct PushCore {
         else if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(XeFG outputs)")) return PUSHCORE_ERROR;
         for (const auto& x : outs) {
             const PushCoreFrame f{.texture = x.texture, .readyFence = fence12in11.Get(), .readyValue = value12, .pts100ns = x.pts100ns,
-                .sourceIndex = xsource[x.sourceIndex % kXSource], .kind = uint32_t(x.generated ? PUSHCORE_FRAME_GENERATED : PUSHCORE_FRAME_REAL),
+                .sourceIndex = xsource[x.sourceIndex % kXSource].sourceIndex, .kind = uint32_t(x.generated ? PUSHCORE_FRAME_GENERATED : PUSHCORE_FRAME_REAL),
                 .subframe = x.subframe};
             if (handOut(frames, count, f, Lease{.xefgSlot = int(x.slot)}) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
@@ -5078,6 +5087,7 @@ struct PushCore {
         Batch b;
         b.sourceIndex = sourceIndex;
         b.realPts = pts;
+        b.curve = hdrCurveK;
         b.vplReset = reset; b.prevPts = lastRealPts; lastRealPts = pts;
         // the VPL egress level (0..2; VPL has no fast model): P494: a level 3 is the full group here too, never 2 (= every
         // VPL generated frame dropped); every other level exactly the old clamp(0, 2)
@@ -7361,6 +7371,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         if (config->settings) {
             if (!copySettings(config->settings, core->settings)) { report("settings version mismatch"); delete core; return nullptr; }
             core->haveSettings = true;
+            core->hdrCurveK = pushmpc::hdrcurve::Resolve(core->settings);
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
@@ -7486,6 +7497,7 @@ int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (!core) return PUSHCORE_ERROR;
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
     core->haveSettings = settings != nullptr;
+    core->hdrCurveK = pushmpc::hdrcurve::Resolve(core->settings);
     return PUSHCORE_OK;   // the deband choice applies from the next submit; the rest with applySettings / reload
 }
 int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
@@ -7499,7 +7511,6 @@ int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
     info->hdrInput = core->hdrIn ? 1 : 0;
     info->hdrOutput = core->graph->hdr10Output() ? 1 : 0;
     info->hdrMetadataHint = core->hdrHint ? 1 : 0;
-    info->hdrCurveNotApplied = core->hdrCurveOn ? 1 : 0;
     static_assert(sizeof(info->hdr10Metadata) == sizeof(DXGI_HDR_METADATA_HDR10), "HDR10 metadata layout");
     std::memcpy(&info->hdr10Metadata, &core->hdrMeta, sizeof(core->hdrMeta));
     const size_t n = std::min(core->description.size(), sizeof(info->description) - 1);
