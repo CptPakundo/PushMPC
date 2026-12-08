@@ -228,7 +228,8 @@ typedef struct PushCoreSettings {
                                   schema/auto/types.json order (eabi_settings.h kImplSlots); out of range = Auto; with hudLock /
                                   subtitleHold on Auto (2) a Veyra pick = Auto (only PushFPS's pass has the measured gate).
                                   A Veyra HUD pick reports Veyra's state in hudLockState (pixels 0); a Veyra subtitle pick
-                                  reports subtitleHoldState 0 (the engine gives no state for it). pushcore_features2() IMPL_PICK */
+                                  reports subtitleHoldState 0 (the engine gives no state for it) and, in subtitleHoldPixels,
+                                  what Veyra's pass held. pushcore_features2() IMPL_PICK */
     uint32_t extReserved[3];   /* zero */
     /* Appended (pushcore_features2() PUSHCORE_FEATURE2_NR_DIALS): every Neural Rendering value the engine takes, honoured
        only with PUSHCORE_EXT_NR_DIALS in extMask (and nr on); without the bit the engine defaults as before this block

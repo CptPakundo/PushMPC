@@ -729,7 +729,7 @@ index 0f501aa8..ad0d5747 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919c..b2096620 100644
+index bcfd919c..ec02f005 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -941,7 +941,7 @@ index bcfd919c..b2096620 100644
 +    uint64_t crosshairHoldFrames() const { return overlay_?overlay_->realFrames():0ull; }
 +    // PushFPS Subtitle Hold, as Crosshair Hold: 0 not asked, 1 running, 2 could not be made, 3 not with this method.
 +    int subtitleHoldState() const { if(!pipeline::overlay::subtitlesWanted())return 0; if(subtitles_)return 1; if(!desc_.pushSubtitleHold||!fgEnabled_||presentSinkFg())return 3; return 2; }
-+    unsigned subtitleHoldPixels() { if(!subtitles_)return 0u; subtitles_->harvest(); return subtitles_->maskedPixels(); }
++    unsigned subtitleHoldPixels() { if(subtitles_){subtitles_->harvest(); return subtitles_->maskedPixels();} return subtitleHold_?subtitleHold_->heldPixels():0u; }   // PushMPC: or Veyra's pass
 +    // PushMPC: Subtitle Hold. Detection always runs; a part that is off masks nothing but still counts what it would hold
 +    // (subtitleFoundPixels: the Auto gate), and with every part off frame generation gets the real frame, nothing laid back.
 +    unsigned subtitleFoundPixels(int part) { if(!subtitles_)return 0u; subtitles_->harvest(); return subtitles_->foundPixels(part); }
@@ -1855,10 +1855,10 @@ index 00000000..5265ce8c
 +}  // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/PushOverlay.h b/include/veyra/pipeline/PushOverlay.h
 new file mode 100644
-index 00000000..0a961563
+index 00000000..1b4c21a6
 --- /dev/null
 +++ b/include/veyra/pipeline/PushOverlay.h
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,558 @@
 +#pragma once
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Copyright (C) 2026 DosukaSOL and the PushFPS contributors. Part of PushFPS, a modified version of Veyra.
@@ -1893,8 +1893,11 @@ index 00000000..0a961563
 +// be changed without running that study again: a rule of this kind that is a little too eager draws artifacts
 +// round everything that moves (PushHudStill.h says how that went).
 +#include <algorithm>
++#include <array>
++#include <bit>
 +#include <cmath>
 +#include <cstdint>
++#include <initializer_list>
 +#include <vector>
 +
 +namespace veyra::pipeline::overlay {
@@ -1957,6 +1960,29 @@ index 00000000..0a961563
 +// The zone: a square round the screen centre, a whole number of blocks, on even pixels. Since Subtitle Hold
 +// (after 4.4.5) a zone may be a rectangle: w x h; for the crosshair's square, w = h = size.
 +struct Zone { uint32_t x = 0, y = 0, size = 0, w = 0, h = 0; };
++// The root constants of the three overlay shaders (cbuffer b0 of PushOverlay.hlsl, PushOverlayFill.hlsl and
++// PushOverlayCompose.hlsl): ONE count and ONE layout for every pass that loads them (PushOverlayPass, Veyra's SubtitleHold).
++// The track layout is PushOverlay.hlsl's field order; fill and compose read the first five. No parts (partCount 0): the
++// whole zone is part 0, gated only with signDensity > 0 (partGated), on (partOn).
++inline constexpr unsigned kConstants = 28;
++using Constants = std::array<float, kConstants>;   // the 32-bit values as ComputePass::bind takes them
++inline Constants constantsOf(std::initializer_list<uint32_t> values) {
++    Constants c{}; size_t i = 0;
++    for (const uint32_t v : values) c[i++] = std::bit_cast<float>(v);
++    return c;
++}
++inline Constants trackConstants(const Zone& z, const Rule& r, uint32_t blocksX, uint32_t blocksY, unsigned stage, unsigned outputMode, bool reset) {
++    const auto lo = [&](int i) { return uint32_t(r.parts[i].bx0) | uint32_t(r.parts[i].by0) << 16; };
++    const auto hi = [&](int i) { return uint32_t(r.parts[i].bx1) | uint32_t(r.parts[i].by1) << 16; };
++    uint32_t gated = 0, on = 0;
++    for (int i = 0; i < Rule::kMaxParts; ++i) { gated |= partGated(r, i) ? 1u << i : 0u; on |= partOn(r, i) ? 1u << i : 0u; }
++    return constantsOf({z.x, z.y, z.w, stage, outputMode, reset ? 1u : 0u, uint32_t(r.flank), uint32_t(r.stand), uint32_t(r.longest),
++                        uint32_t(r.shortest), uint32_t(r.fresh), uint32_t(r.memory), uint32_t(r.grow), uint32_t(r.reach), blocksX,
++                        uint32_t(r.hole), z.h, blocksY, uint32_t(std::max(r.signDensity, 0)), r.signStrict ? 1u : 0u,
++                        lo(0), hi(0), lo(1), hi(1), uint32_t(r.partCount), gated, on, 0u});
++}
++inline Constants fillConstants(const Zone& z, const Rule& r) { return constantsOf({z.x, z.y, z.w, uint32_t(r.reach), z.h}); }
++inline Constants composeConstants(const Zone& z, float t) { return constantsOf({z.x, z.y, z.w, z.h, std::bit_cast<uint32_t>(std::clamp(t, 0.0f, 1.0f))}); }
 +inline Zone zoneFor(uint32_t width, uint32_t height) {
 +    uint32_t size = uint32_t(std::floor(400.0 * double(height) / 2160.0 + 0.5));
 +    size = std::min({size, width, height}) / kBlock * kBlock;
@@ -2393,10 +2419,10 @@ index 00000000..0a961563
 +}
 diff --git a/include/veyra/pipeline/PushOverlayPass.h b/include/veyra/pipeline/PushOverlayPass.h
 new file mode 100644
-index 00000000..f325b395
+index 00000000..bfd3ea3d
 --- /dev/null
 +++ b/include/veyra/pipeline/PushOverlayPass.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,114 @@
 +#pragma once
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Copyright (C) 2026 DosukaSOL and the PushFPS contributors. Part of PushFPS, a modified version of Veyra.
@@ -2413,9 +2439,38 @@ index 00000000..f325b395
 +
 +namespace veyra::pipeline {
 +
++// What an overlay pass held (PushOverlayPass, Veyra's SubtitleHold): every `every` real frames (4 unless set) the mask of
++// that frame is copied to a small buffer that stays mapped and counted one sample later; nothing ever waits for the card.
++// Without the buffer the pass works as it does, uncounted.
++class OverlayMaskCount {
++public:
++    void initialize(ID3D12Device* device, ID3D12Resource* mask, const overlay::Zone& zone, uint32_t blocks, uint32_t blocksY, const char* name);
++    // Once a real frame, after its mask is written: when due, the caller puts the mask in COPY_SOURCE and calls sample().
++    bool due() const { return mapped_ && frames_ % every_ == 0; }
++    void sample(ID3D12GraphicsCommandList* list, ID3D12Resource* mask, const overlay::Rule& rule);   // counts the sample before, copies this one
++    void next() { ++frames_; }
++    // Counts the sample taken last. The card may not have written it yet: then this counts the sample before it once more.
++    void harvest(const overlay::Rule& rule);
++    unsigned masked() const { return masked_; }
++    unsigned found(int part) const { return part >= 0 && part < overlay::Rule::kMaxParts ? found_[part] : 0u; }
++    uint64_t frames() const { return frames_; }
++    uint64_t samples() const { return samples_; }
++    uint64_t samplesWithMask() const { return samplesWithMask_; }
++    void setEvery(unsigned frames) { every_ = frames ? frames : 1u; }
++private:
++    ComPtr<ID3D12Resource> readback_;
++    const uint8_t* mapped_ = nullptr;
++    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint_{};
++    overlay::Zone zone_;
++    uint32_t blocks_ = 0, blocksY_ = 0;
++    const char* name_ = "";
++    unsigned every_ = 4, masked_ = 0, found_[overlay::Rule::kMaxParts] = {};
++    bool pending_ = false, foundLogged_ = false;
++    uint64_t frames_ = 0, samples_ = 0, samplesWithMask_ = 0;
++};
++
 +class PushOverlayPass {
 +public:
-+    static constexpr UINT kConstants = 28;
 +    static constexpr UINT kMaxGenerated = 32;
 +    // outputMode: how the frames are encoded, as Live HUD Lock (0 sRGB, 1 scRGB, 2 PQ).
 +    // PushFPS Subtitle Hold: `zone` another zone than the crosshair's (overlay::subtitleZoneFor), `shareInput` a
@@ -2448,18 +2503,17 @@ index 00000000..f325b395
 +    // What the pass found. Every `sampleEvery` real frames (4 unless set) the mask of that frame is copied to a
 +    // small buffer and counted one sample later (nothing ever waits for the card): how many pixels of the zone it covered.
 +    // 0 = nothing found in that frame. Without the buffer the pass works as it does, uncounted.
-+    unsigned maskedPixels() const { return masked_; }
-+    unsigned foundPixels(int part) const { return part >= 0 && part < overlay::Rule::kMaxParts ? found_[part] : 0u; }   // on or off
++    unsigned maskedPixels() const { return count_.masked(); }
++    unsigned foundPixels(int part) const { return count_.found(part); }   // on or off
 +    bool anyPartOn() const { for (int i = 0; i < std::max(rule_.partCount, 1); ++i) if (overlay::partOn(rule_, i)) return true; return false; }
-+    uint64_t realFrames() const { return updates_; }
-+    uint64_t samples() const { return samples_; }
-+    uint64_t samplesWithMask() const { return samplesWithMask_; }
++    uint64_t realFrames() const { return count_.frames(); }
++    uint64_t samples() const { return count_.samples(); }
++    uint64_t samplesWithMask() const { return count_.samplesWithMask(); }
 +    // For tests: sample every frame, and count the sample taken last once the card has finished it.
-+    void setSampleEvery(unsigned frames) { sampleEvery_ = frames ? frames : 1u; }
-+    void harvest();
++    void setSampleEvery(unsigned frames) { count_.setEvery(frames); }
++    void harvest() { count_.harvest(rule_); }
 +
 +private:
-+    void constants(float* c, unsigned stage, bool reset) const;
 +    uint32_t width_ = 0, height_ = 0;
 +    unsigned outputMode_ = 0, generatedCount_ = 0;
 +    DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
@@ -2478,21 +2532,42 @@ index 00000000..f325b395
 +    ComPtr<ID3D12Resource> zoneCopy_;                 // the zone of a generated frame as it was made
 +    ComPtr<ID3D12Resource> signSums_[2], signBlocks_; // PushMPC anime signs: per block, the gate's sums and its answer
 +    bool writable_[kMaxGenerated]{};
-+    ComPtr<ID3D12Resource> readback_;                 // the mask of a sampled frame, for the count
-+    const uint8_t* mapped_ = nullptr;
-+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint_{};
-+    unsigned sampleEvery_ = 4, masked_ = 0, found_[overlay::Rule::kMaxParts] = {};
-+    bool samplePending_ = false, foundLogged_ = false;
-+    uint64_t updates_ = 0, samples_ = 0, samplesWithMask_ = 0;
++    OverlayMaskCount count_;                          // what it held
 +    ID3D12Resource* real_[2]{};
 +    ID3D12Resource* generated_[kMaxGenerated]{};
 +};
 +}
 diff --git a/include/veyra/pipeline/SubtitleHold.h b/include/veyra/pipeline/SubtitleHold.h
-index 298aff48..aa7c1275 100644
+index 298aff48..79669cd6 100644
 --- a/include/veyra/pipeline/SubtitleHold.h
 +++ b/include/veyra/pipeline/SubtitleHold.h
-@@ -49,8 +49,8 @@ private:
+@@ -4,14 +4,13 @@
+ //
+ // Adapted for Veyra from PushFPS 731589e2. Source detection and composition stay on the GPU.
+ #include "veyra/pipeline/GpuPassUtils.h"
+-#include "veyra/pipeline/SubtitleHoldRule.h"
++#include "veyra/pipeline/PushOverlayPass.h"   // PushMPC: the overlay module's constant layout and held-pixel count
+ #include <string>
+ 
+ namespace veyra::pipeline {
+ 
+ class SubtitleHold {
+ public:
+-    static constexpr UINT kConstants = 20;
+     static constexpr UINT kMaxGenerated = 32;
+     // outputMode: how the frames are encoded, as Live HUD Lock (0 sRGB, 1 scRGB, 2 PQ).
+     // Optional already-cleaned inputs are shared with the reticle pass.
+@@ -34,8 +33,8 @@ public:
+     ID3D12Resource* countTexture() const { return state_.Get(); }
+     ID3D12Resource* movingTexture() const { return moving_.Get(); }
+     std::string describe() const;
++    unsigned heldPixels() { count_.harvest(rule_); return count_.masked(); }   // PushMPC: what the frame sampled last held
+ private:
+-    void constants(float* c, unsigned stage, bool reset) const;
+     uint32_t width_ = 0, height_ = 0;
+     unsigned outputMode_ = 0, generatedCount_ = 0;
+     DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
+@@ -49,9 +48,10 @@ private:
      ComPtr<ID3D12Resource> input_[2];                 // the frames frame generation gets (the picture's size)
      ComPtr<ID3D12Resource> state_;                    // the counts, four kinds a pixel
      ComPtr<ID3D12Resource> memory_[2];                // what is remembered, by the parity of the frame that wrote it
@@ -2501,8 +2576,10 @@ index 298aff48..aa7c1275 100644
 +    ComPtr<ID3D12Resource> accept_, mask_[2];         // accepted bars; the mask each frame was filled with
 +    ComPtr<ID3D12Resource> blockMoves_, moving_;      // per block, and for the zone: does the picture move
      ComPtr<ID3D12Resource> zoneCopy_;                 // the zone of a generated frame as it was made
++    OverlayMaskCount count_;
      bool writable_[kMaxGenerated]{};
      ID3D12Resource* real_[2]{};
+     ID3D12Resource* detection_[2]{};
 diff --git a/include/veyra/pipeline/SubtitleHoldRule.h b/include/veyra/pipeline/SubtitleHoldRule.h
 index 5ecba1c7..c0895996 100644
 --- a/include/veyra/pipeline/SubtitleHoldRule.h
@@ -12734,10 +12811,10 @@ index 00000000..e7312519
 +}
 diff --git a/src/pipeline/PushOverlayPass.cpp b/src/pipeline/PushOverlayPass.cpp
 new file mode 100644
-index 00000000..32bb69c0
+index 00000000..e05258e5
 --- /dev/null
 +++ b/src/pipeline/PushOverlayPass.cpp
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,292 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Copyright (C) 2026 DosukaSOL and the PushFPS contributors. Part of PushFPS, a modified version of Veyra.
 +#include "veyra/pipeline/PushOverlayPass.h"
@@ -12814,12 +12891,18 @@ index 00000000..32bb69c0
 +    if (!input_[0] || !input_[1] || !state_ || !memory_[0] || !memory_[1] || !accept_ || !mask_[0] || !mask_[1] || !blockMoves_ || !moving_ || !zoneCopy_ ||
 +        !signSums_[0] || !signSums_[1] || !signBlocks_) return false;
 +    std::vector<uint8_t> cs;
-+    if (!track_.loadShader("PushOverlay.dxil", cs) || !track_.create(device, cs, 2 * kStages * kTrackStride, 3, 2, kConstants)) return false;
-+    if (!fill_.loadShader("PushOverlayFill.dxil", cs) || !fill_.create(device, cs, 2 * kFillStride, 2, 1, kConstants)) return false;
-+    if (!compose_.loadShader("PushOverlayCompose.dxil", cs) || !compose_.create(device, cs, kMaxGenerated * 2 * kComposeStride, 7, 1, kConstants)) return false;
-+    // What the pass found comes back through a small buffer that stays mapped; without it the pass works, uncounted.
++    if (!track_.loadShader("PushOverlay.dxil", cs) || !track_.create(device, cs, 2 * kStages * kTrackStride, 3, 2, overlay::kConstants)) return false;
++    if (!fill_.loadShader("PushOverlayFill.dxil", cs) || !fill_.create(device, cs, 2 * kFillStride, 2, 1, overlay::kConstants)) return false;
++    if (!compose_.loadShader("PushOverlayCompose.dxil", cs) || !compose_.create(device, cs, kMaxGenerated * 2 * kComposeStride, 7, 1, overlay::kConstants)) return false;
++    count_.initialize(device, mask_[0].Get(), zone_, blocks_, blocksY_, name_);
++    veyra::log::info(name_, std::format("created {}", describe()));
++    return true;
++}
++
++void OverlayMaskCount::initialize(ID3D12Device* device, ID3D12Resource* mask, const overlay::Zone& zone, uint32_t blocks, uint32_t blocksY, const char* name) {
++    zone_ = zone; blocks_ = blocks; blocksY_ = blocksY; name_ = name;
 +    {
-+        const auto maskDesc = mask_[0]->GetDesc();
++        const auto maskDesc = mask->GetDesc();
 +        UINT64 total = 0;
 +        device->GetCopyableFootprints(&maskDesc, 0, 1, 0, &footprint_, nullptr, nullptr, &total);
 +        void* memory = nullptr;
@@ -12829,15 +12912,20 @@ index 00000000..32bb69c0
 +            mapped_ = static_cast<const uint8_t*>(memory);
 +        } else { readback_.Reset(); mapped_ = nullptr; }
 +    }
-+    veyra::log::info(name_, std::format("created {}", describe()));
-+    return true;
 +}
 +
-+// Counts the sample taken last. The card may not have written it yet: then this counts the sample before it once
-+// more, which is as good; nothing here waits.
-+void PushOverlayPass::harvest() {
-+    if (!mapped_ || !samplePending_) return;
-+    samplePending_ = false;
++void OverlayMaskCount::sample(ID3D12GraphicsCommandList* list, ID3D12Resource* mask, const overlay::Rule& rule) {
++    harvest(rule);
++    D3D12_TEXTURE_COPY_LOCATION to{}, from{};
++    to.pResource = readback_.Get(); to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint = footprint_;
++    from.pResource = mask; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex = 0;
++    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
++    pending_ = true;
++}
++
++void OverlayMaskCount::harvest(const overlay::Rule& rule) {
++    if (!mapped_ || !pending_) return;
++    pending_ = false;
 +    unsigned masked = 0, found[overlay::Rule::kMaxParts] = {};
 +    const uint8_t* base = mapped_ + footprint_.Offset;
 +    for (uint32_t y = 0; y < zone_.h; ++y) {
@@ -12846,17 +12934,17 @@ index 00000000..32bb69c0
 +            uint16_t half = 0;
 +            std::memcpy(&half, row + size_t(x) * 2u, 2u);   // R16_FLOAT: 1 held, 0.25 found by an off part (overlay::kFoundOff), 0
 +            masked += (half & 0x7FFFu) > 0x3800u ? 1u : 0u;  // > 0.5
-+            found[overlay::partOf(rule_, int(std::min(x / overlay::kBlock, blocks_ - 1)), int(std::min(y / overlay::kBlock, blocksY_ - 1)))] += (half & 0x7FFFu) ? 1u : 0u;
++            found[overlay::partOf(rule, int(std::min(x / overlay::kBlock, blocks_ - 1)), int(std::min(y / overlay::kBlock, blocksY_ - 1)))] += (half & 0x7FFFu) ? 1u : 0u;
 +        }
 +    }
 +    masked_ = masked; std::copy(std::begin(found), std::end(found), found_); ++samples_;
 +    if (masked) ++samplesWithMask_;
 +    if ((found[0] || found[1]) && !foundLogged_) {
 +        foundLogged_ = true;
-+        veyra::log::info(name_, std::format("found: {} pixels of the zone held ({} + {} found by part), {} real frames after the start", masked, found[0], found[1], updates_));
++        veyra::log::info(name_, std::format("found: {} pixels of the zone held ({} + {} found by part), {} real frames after the start", masked, found[0], found[1], frames_));
 +    }
 +    if (samples_ % 256 == 0)
-+        veyra::log::info(name_, std::format("real frames={} samples={} with something held={} held now={} pixels", updates_, samples_, samplesWithMask_, masked_));
++        veyra::log::info(name_, std::format("real frames={} samples={} with something held={} held now={} pixels", frames_, samples_, samplesWithMask_, masked_));
 +}
 +
 +void PushOverlayPass::createViews(ID3D12Device* device, DescriptorStager& stager, ID3D12Resource* const real[2],
@@ -12918,19 +13006,6 @@ index 00000000..32bb69c0
 +    return true;
 +}
 +
-+void PushOverlayPass::constants(float* c, unsigned stage, bool reset) const {
-+    const auto lo = [&](int i) { return uint32_t(rule_.parts[i].bx0) | uint32_t(rule_.parts[i].by0) << 16; };
-+    const auto hi = [&](int i) { return uint32_t(rule_.parts[i].bx1) | uint32_t(rule_.parts[i].by1) << 16; };
-+    uint32_t gated = 0, on = 0;
-+    for (int i = 0; i < overlay::Rule::kMaxParts; ++i) { gated |= overlay::partGated(rule_, i) ? 1u << i : 0u; on |= overlay::partOn(rule_, i) ? 1u << i : 0u; }
-+    const uint32_t values[kConstants] = {zone_.x, zone_.y, zone_.w, stage, outputMode_, reset ? 1u : 0u, uint32_t(rule_.flank), uint32_t(rule_.stand),
-+                                         uint32_t(rule_.longest), uint32_t(rule_.shortest), uint32_t(rule_.fresh), uint32_t(rule_.memory),
-+                                         uint32_t(rule_.grow), uint32_t(rule_.reach), blocks_, uint32_t(rule_.hole),
-+                                         zone_.h, blocksY_, uint32_t(std::max(rule_.signDensity, 0)), rule_.signStrict ? 1u : 0u,
-+                                         lo(0), hi(0), lo(1), hi(1), uint32_t(rule_.partCount), gated, on, 0u};
-+    for (UINT i = 0; i < kConstants; ++i) c[i] = std::bit_cast<float>(values[i]);
-+}
-+
 +bool PushOverlayPass::update(ID3D12GraphicsCommandList* list, StateTracker& tracker, unsigned parity, bool reset) {
 +    if (!list || parity > 1 || !real_[0] || !real_[1] || !zone_.w) return false;
 +    // Nothing this pass keeps is read before it was written: the first frame starts everything over.
@@ -12938,11 +13013,10 @@ index 00000000..32bb69c0
 +    auto* now = real_[parity]; auto* before = real_[1 - parity];
 +    auto* memoryBefore = memory_[1 - parity].Get(); auto* memoryNow = memory_[parity].Get();
 +    auto* maskBefore = mask_[1 - parity].Get(); auto* maskNow = mask_[parity].Get();
-+    float c[kConstants]{};
 +    const auto run = [&](unsigned stage, UINT groupsX, UINT groupsY, ID3D12Resource* written) {
-+        constants(c, stage, reset);
++        const auto c = overlay::trackConstants(zone_, rule_, blocks_, blocksY_, stage, outputMode_, reset);
 +        const UINT base = (parity * kStages + stage) * kTrackStride;
-+        track_.bind(list, c, gpuHandleOf(track_, base).ptr, gpuHandleOf(track_, base + 3).ptr);
++        track_.bind(list, c.data(), gpuHandleOf(track_, base).ptr, gpuHandleOf(track_, base + 3).ptr);
 +        list->Dispatch(groupsX, groupsY, 1);
 +        tracker.uavBarrier(list, written);
 +    };
@@ -12993,23 +13067,16 @@ index 00000000..32bb69c0
 +    // the masked pixels of the frame frame generation gets, filled in
 +    tracker.transition(list, maskNow, kRead);
 +    tracker.transition(list, input_[parity].Get(), kWrite);
-+    float f[kConstants]{};
-+    f[0] = std::bit_cast<float>(zone_.x); f[1] = std::bit_cast<float>(zone_.y); f[2] = std::bit_cast<float>(zone_.w); f[3] = std::bit_cast<float>(uint32_t(rule_.reach));
-+    f[4] = std::bit_cast<float>(zone_.h);
-+    fill_.bind(list, f, gpuHandleOf(fill_, parity * kFillStride).ptr, gpuHandleOf(fill_, parity * kFillStride + 2).ptr);
++    const auto f = overlay::fillConstants(zone_, rule_);
++    fill_.bind(list, f.data(), gpuHandleOf(fill_, parity * kFillStride).ptr, gpuHandleOf(fill_, parity * kFillStride + 2).ptr);
 +    list->Dispatch(zoneGroupsX, zoneGroupsY, 1);
 +    tracker.uavBarrier(list, input_[parity].Get());
 +    // Every few real frames this frame's mask goes to the count buffer, and the sample before it is counted.
-+    if (mapped_ && updates_ % sampleEvery_ == 0) {
-+        harvest();
++    if (count_.due()) {
 +        tracker.transition(list, maskNow, D3D12_RESOURCE_STATE_COPY_SOURCE);
-+        D3D12_TEXTURE_COPY_LOCATION to{}, from{};
-+        to.pResource = readback_.Get(); to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint = footprint_;
-+        from.pResource = maskNow; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex = 0;
-+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-+        samplePending_ = true;
++        count_.sample(list, maskNow, rule_);
 +    }
-+    ++updates_;
++    count_.next();
 +    for (ID3D12Resource* r : {input_[parity].Get(), maskNow, maskBefore, memoryNow, memoryBefore, accept_.Get(), state_.Get(), moving_.Get(), blockMoves_.Get(),
 +                              signSums_[0].Get(), signSums_[1].Get(), signBlocks_.Get(), now, before})
 +        tracker.transition(list, r, D3D12_RESOURCE_STATE_COMMON);
@@ -13030,12 +13097,9 @@ index 00000000..32bb69c0
 +    ID3D12Resource* const reads[] = {zoneCopy_.Get(), real_[0], real_[1], input_[0].Get(), input_[1].Get(), mask_[0].Get(), mask_[1].Get()};
 +    for (ID3D12Resource* r : reads) tracker.transition(list, r, kRead);
 +    tracker.transition(list, generated, kWrite);
-+    float c[kConstants]{};
-+    c[0] = std::bit_cast<float>(zone_.x); c[1] = std::bit_cast<float>(zone_.y); c[2] = std::bit_cast<float>(zone_.w);
-+    c[3] = std::bit_cast<float>(zone_.h);
-+    c[4] = std::clamp(t, 0.0f, 1.0f);
++    const auto c = overlay::composeConstants(zone_, t);
 +    const UINT base = (slot * 2 + parity) * kComposeStride;
-+    compose_.bind(list, c, gpuHandleOf(compose_, base).ptr, gpuHandleOf(compose_, base + 7).ptr);
++    compose_.bind(list, c.data(), gpuHandleOf(compose_, base).ptr, gpuHandleOf(compose_, base + 7).ptr);
 +    list->Dispatch((zone_.w + 7) / 8, (zone_.h + 7) / 8, 1);
 +    tracker.uavBarrier(list, generated);
 +    tracker.transition(list, generated, D3D12_RESOURCE_STATE_COMMON);
@@ -13044,7 +13108,7 @@ index 00000000..32bb69c0
 +}
 +}
 diff --git a/src/pipeline/SubtitleHold.cpp b/src/pipeline/SubtitleHold.cpp
-index 49f46b38..07950f47 100644
+index 49f46b38..03c37a7a 100644
 --- a/src/pipeline/SubtitleHold.cpp
 +++ b/src/pipeline/SubtitleHold.cpp
 @@ -9,9 +9,11 @@ namespace veyra::pipeline {
@@ -13062,7 +13126,7 @@ index 49f46b38..07950f47 100644
  // The fill shader: per parity { t0 real frame, t1 its mask, u0 the frame frame generation gets }.
  constexpr UINT kFillStride = 3;
  // The compose shader: per (slot, parity) { t0 zone copy, t1 older real, t2 newer real, t3 older input,
-@@ -49,14 +51,13 @@ bool SubtitleHold::initialize(ID3D12Device* device, uint32_t width, uint32_t hei
+@@ -49,16 +51,16 @@ bool SubtitleHold::initialize(ID3D12Device* device, uint32_t width, uint32_t hei
      state_ = makeTexture(device, zone_.w, zone_.h, kCountFormat, true);
      for (auto& texture : memory_) texture = makeTexture(device, zone_.w, zone_.h, kCountFormat, true);
      accept_ = makeTexture(device, zone_.w, zone_.h, kFlagFormat, true);
@@ -13077,11 +13141,16 @@ index 49f46b38..07950f47 100644
 +    if (!input_[0] || !input_[1] || !state_ || !memory_[0] || !memory_[1] || !accept_ || !mask_[0] || !mask_[1] || !blockMoves_ || !moving_ || !zoneCopy_) return false;
      std::vector<uint8_t> cs;
 -    if (!track_.loadShader("PushOverlay.dxil", cs) || !track_.create(device, cs, 2 * kStages * kTrackStride, kTrackSrv, 2, kConstants)) return false;
-+    if (!track_.loadShader("PushOverlay.dxil", cs) || !track_.create(device, cs, 2 * kStages * kTrackStride, 3, 2, kConstants)) return false;
-     if (!fill_.loadShader("PushOverlayFill.dxil", cs) || !fill_.create(device, cs, 2 * kFillStride, 2, 1, kConstants)) return false;
-     if (!compose_.loadShader("PushOverlayCompose.dxil", cs) || !compose_.create(device, cs, kMaxGenerated * 2 * kComposeStride, 7, 1, kConstants)) return false;
+-    if (!fill_.loadShader("PushOverlayFill.dxil", cs) || !fill_.create(device, cs, 2 * kFillStride, 2, 1, kConstants)) return false;
+-    if (!compose_.loadShader("PushOverlayCompose.dxil", cs) || !compose_.create(device, cs, kMaxGenerated * 2 * kComposeStride, 7, 1, kConstants)) return false;
++    if (!track_.loadShader("PushOverlay.dxil", cs) || !track_.create(device, cs, 2 * kStages * kTrackStride, 3, 2, overlay::kConstants)) return false;
++    if (!fill_.loadShader("PushOverlayFill.dxil", cs) || !fill_.create(device, cs, 2 * kFillStride, 2, 1, overlay::kConstants)) return false;
++    if (!compose_.loadShader("PushOverlayCompose.dxil", cs) || !compose_.create(device, cs, kMaxGenerated * 2 * kComposeStride, 7, 1, overlay::kConstants)) return false;
++    count_.initialize(device, mask_[0].Get(), zone_, blocks_, blocksY_, name_);
      veyra::log::info(name_, std::format("created {}", describe()));
-@@ -70,27 +71,22 @@ void SubtitleHold::createViews(ID3D12Device* device, DescriptorStager& stager, I
+     return true;
+ }
+@@ -70,27 +72,22 @@ void SubtitleHold::createViews(ID3D12Device* device, DescriptorStager& stager, I
      generatedCount_ = std::min<unsigned>(generatedCount, kMaxGenerated);
      for (unsigned i = 0; i < generatedCount_; ++i) generated_[i] = generated[i];
      for (unsigned parity = 0; parity < 2; ++parity) {
@@ -13120,16 +13189,36 @@ index 49f46b38..07950f47 100644
          }
          const UINT fillBase = parity * kFillStride;
          stager.stageSrv(real_[parity], nullptr, fill_.heap.Get(), fillBase);
-@@ -136,7 +132,7 @@ bool SubtitleHold::update(ID3D12GraphicsCommandList* list, StateTracker& tracker
+@@ -117,14 +114,6 @@ void SubtitleHold::createViews(ID3D12Device* device, DescriptorStager& stager, I
+     }
+ }
+ 
+-void SubtitleHold::constants(float* c, unsigned stage, bool reset) const {
+-    const uint32_t values[kConstants] = {zone_.x, zone_.y, zone_.w, stage, outputMode_, reset ? 1u : 0u, uint32_t(rule_.flank), uint32_t(rule_.stand),
+-                                         uint32_t(rule_.longest), uint32_t(rule_.shortest), uint32_t(rule_.fresh), uint32_t(rule_.memory),
+-                                         uint32_t(rule_.grow), uint32_t(rule_.reach), blocks_, uint32_t(rule_.hole),
+-                                         zone_.h, blocksY_, 0u, 0u};
+-    for (UINT i = 0; i < kConstants; ++i) c[i] = std::bit_cast<float>(values[i]);
+-}
+-
+ bool SubtitleHold::update(ID3D12GraphicsCommandList* list, StateTracker& tracker, unsigned parity, bool reset) {
+     if (!list || parity > 1 || !real_[0] || !real_[1] || !zone_.w) return false;
+     // Nothing this pass keeps is read before it was written: the first frame starts everything over.
+@@ -132,11 +121,10 @@ bool SubtitleHold::update(ID3D12GraphicsCommandList* list, StateTracker& tracker
+     auto* now = real_[parity]; auto* before = real_[1 - parity];
+     auto* memoryBefore = memory_[1 - parity].Get(); auto* memoryNow = memory_[parity].Get();
+     auto* maskBefore = mask_[1 - parity].Get(); auto* maskNow = mask_[parity].Get();
+-    float c[kConstants]{};
      const auto run = [&](unsigned stage, UINT groupsX, UINT groupsY) {
-         constants(c, stage, reset);
+-        constants(c, stage, reset);
++        const auto c = overlay::trackConstants(zone_, rule_, blocks_, blocksY_, stage, outputMode_, reset);
          const UINT base = (parity * kStages + stage) * kTrackStride;
 -        track_.bind(list, c, gpuHandleOf(track_, base).ptr, gpuHandleOf(track_, base + kTrackSrv).ptr);
-+        track_.bind(list, c, gpuHandleOf(track_, base).ptr, gpuHandleOf(track_, base + 3).ptr);
++        track_.bind(list, c.data(), gpuHandleOf(track_, base).ptr, gpuHandleOf(track_, base + 3).ptr);
          list->Dispatch(groupsX, groupsY, 1);
      };
      const UINT zoneGroupsX = (zone_.w + 7) / 8, zoneGroupsY = (zone_.h + 7) / 8;
-@@ -156,58 +152,41 @@ bool SubtitleHold::update(ID3D12GraphicsCommandList* list, StateTracker& tracker
+@@ -156,58 +144,45 @@ bool SubtitleHold::update(ID3D12GraphicsCommandList* list, StateTracker& tracker
      tracker.queueTransition(list, maskBefore, kRead);
      tracker.queueTransition(list, memoryBefore, kRead);
      tracker.queueTransition(list, accept_.Get(), kWrite);
@@ -13179,23 +13268,44 @@ index 49f46b38..07950f47 100644
      tracker.queueUavAccess(list, input_[parity].Get());
 -    if (!reset) tracker.queueUavAccess(list, input_[1 - parity].Get());
      tracker.flushBarriers(list);
-     float f[kConstants]{};
-     f[0] = std::bit_cast<float>(zone_.x); f[1] = std::bit_cast<float>(zone_.y); f[2] = std::bit_cast<float>(zone_.w); f[3] = std::bit_cast<float>(uint32_t(rule_.reach));
+-    float f[kConstants]{};
+-    f[0] = std::bit_cast<float>(zone_.x); f[1] = std::bit_cast<float>(zone_.y); f[2] = std::bit_cast<float>(zone_.w); f[3] = std::bit_cast<float>(uint32_t(rule_.reach));
 -    f[4] = std::bit_cast<float>(zone_.h); f[5] = std::bit_cast<float>(0u);
-+    f[4] = std::bit_cast<float>(zone_.h);
-     fill_.bind(list, f, gpuHandleOf(fill_, parity * kFillStride).ptr, gpuHandleOf(fill_, parity * kFillStride + 2).ptr);
+-    fill_.bind(list, f, gpuHandleOf(fill_, parity * kFillStride).ptr, gpuHandleOf(fill_, parity * kFillStride + 2).ptr);
++    const auto f = overlay::fillConstants(zone_, rule_);
++    fill_.bind(list, f.data(), gpuHandleOf(fill_, parity * kFillStride).ptr, gpuHandleOf(fill_, parity * kFillStride + 2).ptr);
      list->Dispatch(zoneGroupsX, zoneGroupsY, 1);
 -    if (!reset) {
 -        const unsigned prevParity = 1u - parity;
 -        f[5] = std::bit_cast<float>(sharesInput_ ? 0u : 1u);
 -        fill_.bind(list, f, gpuHandleOf(fill_, prevParity * kFillStride).ptr, gpuHandleOf(fill_, prevParity * kFillStride + 2).ptr);
 -        list->Dispatch(zoneGroupsX, zoneGroupsY, 1);
--    }
++    if (count_.due()) {   // PushMPC: the overlay module's held-pixel count (PushOverlayPass.h OverlayMaskCount)
++        tracker.queueTransition(list, maskNow, D3D12_RESOURCE_STATE_COPY_SOURCE);
++        tracker.flushBarriers(list);
++        count_.sample(list, maskNow, rule_);
+     }
 -    for (ID3D12Resource* r : {input_[parity].Get(), input_[1 - parity].Get(), maskNow, maskBefore, memoryNow, memoryBefore, accept_.Get(), crisp_.Get(), state_.Get(), moving_.Get(), blockMoves_.Get(), now, before, detection_[parity], detection_[1 - parity]})
++    count_.next();
 +    for (ID3D12Resource* r : {input_[parity].Get(), maskNow, maskBefore, memoryNow, memoryBefore, accept_.Get(), state_.Get(), moving_.Get(), blockMoves_.Get(), now, before, detection_[parity], detection_[1 - parity]})
          tracker.queueTransition(list, r, D3D12_RESOURCE_STATE_COMMON);
      tracker.flushBarriers(list);
      return true;
+@@ -229,12 +204,9 @@ bool SubtitleHold::compose(ID3D12GraphicsCommandList* list, StateTracker& tracke
+     for (ID3D12Resource* r : reads) tracker.queueTransition(list, r, kRead);
+     tracker.queueTransition(list, generated, kWrite);
+     tracker.flushBarriers(list);
+-    float c[kConstants]{};
+-    c[0] = std::bit_cast<float>(zone_.x); c[1] = std::bit_cast<float>(zone_.y); c[2] = std::bit_cast<float>(zone_.w);
+-    c[3] = std::bit_cast<float>(zone_.h);
+-    c[4] = std::clamp(t, 0.0f, 1.0f);
++    const auto c = overlay::composeConstants(zone_, t);
+     const UINT base = (slot * 2 + parity) * kComposeStride;
+-    compose_.bind(list, c, gpuHandleOf(compose_, base).ptr, gpuHandleOf(compose_, base + 7).ptr);
++    compose_.bind(list, c.data(), gpuHandleOf(compose_, base).ptr, gpuHandleOf(compose_, base + 7).ptr);
+     list->Dispatch((zone_.w + 7) / 8, (zone_.h + 7) / 8, 1);
+     tracker.queueTransition(list, generated, D3D12_RESOURCE_STATE_COMMON);
+     for (ID3D12Resource* r : reads) tracker.queueTransition(list, r, D3D12_RESOURCE_STATE_COMMON);
 diff --git a/src/pipeline/VfgAmdDmlBackend.cpp b/src/pipeline/VfgAmdDmlBackend.cpp
 index 430a4489..3affe099 100644
 --- a/src/pipeline/VfgAmdDmlBackend.cpp
