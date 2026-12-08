@@ -16478,10 +16478,10 @@ index 00000000..b8cb90a4
 +}
 diff --git a/tests/integration/PushOverlayGpuTests.cpp b/tests/integration/PushOverlayGpuTests.cpp
 new file mode 100644
-index 00000000..ac84bb07
+index 00000000..161a56b9
 --- /dev/null
 +++ b/tests/integration/PushOverlayGpuTests.cpp
-@@ -0,0 +1,641 @@
+@@ -0,0 +1,659 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Copyright (C) 2026 DosukaSOL and the PushFPS contributors (https://github.com/DosukaSOL/PushFPS).
 +// Ported into the PushMPC engine line on 2026-12-06 from PushFPS tests/integration/PushGpuTests.cpp
@@ -16500,6 +16500,7 @@ index 00000000..ac84bb07
 +#include <DirectXPackedVector.h>
 +#include <wrl/client.h>
 +#include "veyra/pipeline/PushOverlayPass.h"
++#include "veyra/pipeline/SubtitleHold.h"
 +#include "veyra/pipeline/PushOverlay.h"
 +#include "veyra/pipeline/GpuPassUtils.h"
 +#include <algorithm>
@@ -16982,9 +16983,19 @@ index 00000000..ac84bb07
 +    ID3D12Resource* gens[1] = {generated.texture.Get()};
 +    owner.createViews(device, stager, reals, gens, 1);
 +    band.createViews(device, stager, reals, gens, 1);
++    // The two picks for the band (sources.json subtitle.hold, re-judged every release): PushFPS's pass above and Veyra's
++    // SubtitleHold (own input frames, the real frames to detect in, no generated frames). Both must mark the band as the rule does.
++    pipeline::SubtitleHold veyraPass;
++    check(veyraPass.initialize(device, W, H, F, 0, nullptr) && veyraPass.zone().x == zone.x && veyraPass.zone().y == zone.y &&
++          veyraPass.zone().w == zone.w && veyraPass.zone().h == zone.h, "subtitle hold: Veyra's pass is created in the same band");
++    veyraPass.createViews(device, stager, reals, gens, 0, reals);
 +    Plane input[2]{{ComPtr<ID3D12Resource>(band.input(0)), F, W, H, 4}, {ComPtr<ID3D12Resource>(band.input(1)), F, W, H, 4}};
-+    Plane mask[2]{{ComPtr<ID3D12Resource>(band.maskTexture(0)), DXGI_FORMAT_R16_FLOAT, zone.w, zone.h, 2},
-+                  {ComPtr<ID3D12Resource>(band.maskTexture(1)), DXGI_FORMAT_R16_FLOAT, zone.w, zone.h, 2}};
++    const char* const pick[2] = {"PushFPS's pass", "Veyra's pass"};
++    Plane mask[2][2];   // [pick][parity]
++    for (unsigned q = 0; q < 2; ++q) {
++        mask[0][q] = {ComPtr<ID3D12Resource>(band.maskTexture(q)), DXGI_FORMAT_R16_FLOAT, zone.w, zone.h, 2};
++        mask[1][q] = {ComPtr<ID3D12Resource>(veyraPass.maskTexture(q)), DXGI_FORMAT_R16_FLOAT, zone.w, zone.h, 2};
++    }
 +    const auto lattice = [](int x, int y, uint32_t salt) { uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u + salt * 2246822519u; h = (h ^ (h >> 13)) * 1274126177u; return int((h ^ (h >> 16)) & 255); };
 +    const auto world = [&](int x, int y) {
 +        int sum = 0, weight = 0;
@@ -17035,7 +17046,7 @@ index 00000000..ac84bb07
 +    pipeline::StateTracker states;
 +    ov::State state(ZW, ZH);
 +    std::vector<uint8_t> beforePx; ov::Picture beforeFilled; ov::Plane beforeMask(ZW, ZH, 0.0f);
-+    size_t maskWrong = 0, fillWrong = 0, outsideTouched = 0, composeWrong = 0, composeOutside = 0, held = 0, textPixels = 0;
++    size_t maskWrong[2] = {}, fillWrong = 0, outsideTouched = 0, composeWrong = 0, composeOutside = 0, held = 0, textPixels = 0;
 +    bool ran = true;
 +    for (uint32_t y = zone.y; y < zone.y + zone.h; ++y) for (uint32_t x = zone.x; x < zone.x + zone.w; ++x) textPixels += textAt(int(x), int(y)) == 2;
 +    for (int k = 0; k < 9 && ran; ++k) {
@@ -17044,11 +17055,14 @@ index 00000000..ac84bb07
 +        gpu.begin();
 +        auto up = recordFill(gpu, real[parity], px, states.get(real[parity].texture.Get()), D3D12_RESOURCE_STATE_COMMON);
 +        states.set(real[parity].texture.Get(), D3D12_RESOURCE_STATE_COMMON);
-+        ran = owner.update(gpu.list.Get(), states, parity, k == 0) && band.update(gpu.list.Get(), states, parity, k == 0);
++        ran = owner.update(gpu.list.Get(), states, parity, k == 0) && band.update(gpu.list.Get(), states, parity, k == 0) &&
++              veyraPass.update(gpu.list.Get(), states, parity, k == 0);
 +        auto ri = recordRead(gpu, input[parity], states.get(input[parity].texture.Get()));
-+        auto rm = recordRead(gpu, mask[parity], states.get(mask[parity].texture.Get()));
++        ComPtr<ID3D12Resource> rm[2];
++        for (int p = 0; p < 2; ++p) rm[p] = recordRead(gpu, mask[p][parity], states.get(mask[p][parity].texture.Get()));
 +        if (!ran || !gpu.submitAndWait()) { ran = false; break; }
-+        const auto in = mapRead(input[parity], ri.Get()); const auto m = mapRead(mask[parity], rm.Get());
++        const auto in = mapRead(input[parity], ri.Get());
++        const std::vector<uint8_t> ms[2] = {mapRead(mask[0][parity], rm[0].Get()), mapRead(mask[1][parity], rm[1].Get())};
 +        const ov::Picture frame = zoneOf(px);
 +        const ov::Plane expected = ov::step(state, ov::lumaPlane(frame, 0), rule);
 +        const ov::Picture filled = expectedFill(frame, expected, rule);
@@ -17056,8 +17070,8 @@ index 00000000..ac84bb07
 +        for (int y = 0; y < ZH; ++y)
 +            for (int x = 0; x < ZW; ++x) {
 +                const size_t i = size_t(y) * ZW + x;
-+                const float got = halfToFloat(uint16_t(m[i * 2] | (m[i * 2 + 1] << 8)));
-+                maskWrong += (got > 0.5f) != (expected.at(x, y) > 0);
++                for (int p = 0; p < 2; ++p)
++                    maskWrong[p] += (halfToFloat(uint16_t(ms[p][i * 2] | (ms[p][i * 2 + 1] << 8))) > 0.5f) != (expected.at(x, y) > 0);
 +                textHeld += expected.at(x, y) > 0 && textAt(int(zone.x) + x, int(zone.y) + y) == 2;
 +                const uint8_t* g = in.data() + (size_t(zone.y + y) * W + zone.x + x) * 4;
 +                const ov::Colour& want = filled.at(x, y);
@@ -17094,10 +17108,14 @@ index 00000000..ac84bb07
 +        }
 +        beforePx = px; beforeFilled = zoneOf(in); beforeMask = expected;
 +    }
-+    std::printf("INFO subtitle hold: %zu of %zu text pixels held at most; differences from the rule in plain C++: mask %zu, fill %zu, compose %zu; touched outside: input %zu, generated %zu\n",
-+                held, textPixels, maskWrong, fillWrong, composeWrong, outsideTouched, composeOutside);
++    band.harvest();
++    const unsigned counted[2] = {band.maskedPixels(), veyraPass.heldPixels()};   // the overlay module's one held-pixel count
++    std::printf("INFO subtitle hold: %zu of %zu text pixels held at most; differences from the rule in plain C++: mask %zu (Veyra's pass %zu), fill %zu, compose %zu; touched outside: input %zu, generated %zu; held count %u / %u\n",
++                held, textPixels, maskWrong[0], maskWrong[1], fillWrong, composeWrong, outsideTouched, composeOutside, counted[0], counted[1]);
 +    check(ran, "subtitle hold: every step runs, after the crosshair pass whose frame it shares");
-+    check(maskWrong == 0, "subtitle hold: the shaders mark every pixel of the band as the rule in plain C++ does");
++    for (int p = 0; p < 2; ++p)
++        check(maskWrong[p] == 0, std::string("subtitle hold (") + pick[p] + "): the shaders mark every pixel of the band as the rule in plain C++ does");
++    check(counted[0] > 0 && counted[1] == counted[0], "subtitle hold: both picks count the same held pixels, more than none");
 +    check(fillWrong == 0, "subtitle hold: the shared frame is filled in the band as the rule fills it");
 +    check(outsideTouched == 0, "subtitle hold: outside the band the shared frame is the real frame (the crosshair pass found nothing)");
 +    check(composeWrong == 0 && composeOutside == 0, "subtitle hold: the generated frame is composed as the rule composes it, and nothing else touched");
