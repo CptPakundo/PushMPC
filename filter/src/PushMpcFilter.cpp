@@ -7210,8 +7210,9 @@ void CPushMpcFilter::AutoLoop()
             {
                 const bool act = m_mode == Mode::Active;
                 const int hw = m_ladMultHold.latched;
-                // CAD-16: the running k = the core's graph multiplier (part B: the built k, above m_mult = the plan's k), m_mult if the read failed
-                runK = builtMultNow >= 2 ? builtMultNow : int(m_mult.load());
+                // CAD-17: the running k = the applied ask's graph k (pm::AskMultOf: part B the built k, part A the plan k). Not the core's
+                // graph multiplier: held-frame re-timing builds the graph larger than the ask (PushCoreGpu.cpp:3220-3226)
+                { std::lock_guard<std::mutex> lk(m_autoLock); runK = int(m_applied.multiplier); }
                 m_ladMultHold = pm::LadderMultHoldTick(m_ladMultHold, ladTickWord.costAsk, ladTickWord.costPending, runK, QpcMs(Qpc()), m_ladMultHoldClear.exchange(false), act);   // P713: the real ask; Active gates the latch + clock
                 if (m_ladMultHold.latched != hw) recTag(pm::kActMultHold), Log(std::format("FG ladder: multiplier hold {} (the upscaler step does not raise the frame rate) [P707]", m_ladMultHold.latched ? std::format("at {}x", m_ladMultHold.latched) : std::string("cleared")));
             }
