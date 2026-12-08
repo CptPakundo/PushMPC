@@ -1324,6 +1324,7 @@ class CPushMpcFilter;
 static const GUID* const kSideGuids[] = { &IID_MediaSideDataHDR, &IID_MediaSideDataHDRContentLightLevel, &IID_MediaSideDataHDR10Plus,
     &IID_MediaSideDataDOVIMetadataV2, &IID_MediaSideDataDOVIRPU, &IID_MediaSideData3DOffset };
 struct SideData {
+    uint32_t pairK = 0;   // CAD-4b: the k sent with this source frame = the k of the pair ENDING at it (0 = none: the deliverer paces at m_mult)
     std::map<GUID, std::vector<BYTE>, bool(*)(const GUID&, const GUID&)> m{ [](const GUID& a, const GUID& b) { return memcmp(&a, &b, sizeof(GUID)) < 0; } };
     void CopyFrom(IUnknown* src, bool all)
     {
@@ -2329,7 +2330,7 @@ public:
             StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; m_cgFollowLogged = true; { std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset(); }
             m_nrCut = 0; m_nrNewFile = true;   // W3c-2: the NR cut hold starts again (the Auto tick resets its NrCutHold)
             m_art.Reset(); m_artNext = -1; m_artSeq = 0; m_artLogT = -1e18; m_artSkipped = 0;   // the worker is stopped: safe
-            m_baseStepMs = 0; m_ptsStepMs = 0; m_planStepMs = 0; m_tracker = pm::StepTracker{}; m_nCad = 0; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
+            m_baseStepMs = 0; m_ptsStepMs = 0; m_planStepMs = 0; m_tracker = pm::StepTracker{}; m_nCad = 0; m_pairCad = 0; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
             m_inArX = ax; m_inArY = ay;
             DXVA2_ExtendedFormat ex; ex.value = m_inCtrl;
             Log(std::format("input type: {} {}x{} (visible {}x{}), atpf {}, colour {} (range {} matrix {} primaries {} transfer {}), interlace 0x{:X}", m_inP010 ? "P010" : "NV12",
@@ -2855,7 +2856,7 @@ private:
     void StopWatcher();
     void WatcherLoop();
     int LeadUs();
-    REFERENCE_TIME PairStep(REFERENCE_TIME pts, int kind);   // P71: the pair's own span (VFR), else the median step
+    REFERENCE_TIME PairStep(REFERENCE_TIME pts, int kind, uint32_t& k);   // P71: the pair's own span (VFR), else the median step; CAD-4b: k = the pair's k (0 = none)
     HRESULT PassSysmem(IMediaSample* pIn);
 
     Config m_cfg;
@@ -2926,7 +2927,7 @@ private:
     struct RateGraph { PushCoreSettings graph; pm::Choice choice; pm::Settings settings; pm::Display display; };
     std::map<int, RateGraph> m_rateGraphs;   // key: the rate in hundredths; Auto thread only
     pm::StepTracker m_tracker;        // streaming thread only
-    std::atomic<double> m_cadMs[4] = {}; std::atomic<size_t> m_nCad = 0; std::atomic<int> m_pairK = 0;   // CAD-3b5: the tracker's seen intervals at 1.0x (one writer: TrackPts; reader pm::SeenFps, SourceInfo from B2); m_pairK: the live per-pair k (one writer: Receive)
+    std::atomic<double> m_cadMs[4] = {}; std::atomic<size_t> m_nCad = 0; std::atomic<double> m_pairCad = 0;   // CAD-3b5: the tracker's seen intervals at 1.0x (one writer: TrackPts; reader pm::SeenFps, SourceInfo from B2); m_pairCad: the seen cadence the last matched pair span snapped to (Receive; 0 on a new stream)
     double m_openFps = 0;             // the source rate the open's Auto decision used
     bool m_reopenForRate = false;     // the running open was for another frame rate: reopen when it is done
     void TrackPts(REFERENCE_TIME pts, bool disc);
@@ -3017,7 +3018,7 @@ private:
     uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_mult changes once the old graph sent its last frame
     PlanSettings m_swapPs = {};            // the settings the new graph opens with
     std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display / rate change, step back, failed swap)
-    PlanSettings m_runSettings = {}, m_asked = {}, m_pairNo = {};   // what the running graph was built with (put back on it while a swap builds); m_asked: what the core was last given (AskCore, seeded at start / handover); m_pairNo: the per-pair copy the core refused (CAD-3b11a; one writer: Receive)
+    PlanSettings m_runSettings = {}, m_asked = {};   // what the running graph was built with (put back on it while a swap builds); m_asked: what the core was last given (AskCore, seeded at start / handover)
     bool m_haveRunSettings = false;
     PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
     bool TryStartSwap(bool noSwap);                                        // copier, after the live path said rebuild
@@ -4002,12 +4003,12 @@ ID3D11ShaderResourceView* CPushMpcFilter::SrvFor(ID3D11Texture2D* t)
 // (real 0, generated 1) use their own pair's span from the submitted timestamps (PushMpcPacing.h PairSpan100ns): on VFR
 // content (a 29.97-tagged file with 1/24 s frames, mixed 24/30) a long pair's frames were judged against the short median
 // and dropped or counted late, and the admission reacted to it. Other items, or a span not known: the median step.
-REFERENCE_TIME CPushMpcFilter::PairStep(REFERENCE_TIME pts, int kind)
+REFERENCE_TIME CPushMpcFilter::PairStep(REFERENCE_TIME pts, int kind, uint32_t& k)
 {
-    const REFERENCE_TIME median = m_ptsStepMs > 0 ? REFERENCE_TIME(m_ptsStepMs * 1e4) : m_atpf;
+    const REFERENCE_TIME median = m_ptsStepMs > 0 ? REFERENCE_TIME(m_ptsStepMs * 1e4) : m_atpf; k = 0;
     if (kind != 0 && kind != 1) return median;
     int64_t span = 0;
-    { std::lock_guard<std::mutex> sl(m_sideLock); span = pm::PairSpan100ns(m_sideByPts, pts); }
+    { std::lock_guard<std::mutex> sl(m_sideLock); if ((span = pm::PairSpan100ns(m_sideByPts, pts)) > 0) k = m_sideByPts.upper_bound(pts)->second.pairK; }   // CAD-4b: the k sent with the pair's END frame
     return span > 0 ? REFERENCE_TIME(span) : median;
 }
 // P71: from the exact refresh rate of the display showing the player's window (PushMpcPacing.h LeadUsFor), which the Auto
@@ -5121,10 +5122,10 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             }
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (!m_core) return S_OK;
-            if (const int k = pm::PairMult(m_runSettings.plan, m_planStepMs, m_ptsStepMs, m_runSettings.multiplier); k && m_api->applySettings) { PushCoreOutputInfo oi = {}; PlanSettings c = m_runSettings; c.multiplier = k;   // CAD-3b10: the per-pair k (part B only)
-                if (!pm::SameAsk(c, m_pairNo) && m_api->outputInfo(m_core, &oi) == PUSHCORE_OK && oi.multiplier != uint32_t(k)) { m_api->setSettings(m_core, &c); if (const int ar = m_api->applySettings(m_core); ar == PUSHCORE_OK) m_pairK = k; else if (ar == PUSHCORE_NEEDS_REBUILD) m_pairNo = c; m_api->setSettings(m_core, &m_asked); } }   // live on a copy, never AskCore / TryApplyLive; the core keeps the ask stored (a reload or swap builds it)
             const bool disc = m_coreDisc || pIn->IsDiscontinuity() == S_OK || rtStart <= m_lastSubmitPts;
             PushCoreSubmitTiming t = { sizeof(t), INT64_MIN, 30000, m_cfg.admission ? pm::LadderSentWord(m_ladWord.load(), m_rung2Avail.load()) : 0 };   // P497: rung 2 = 3 where available; P498 (d), P659: one read of the word
+            const double rate = m_rate.load() > 0 ? m_rate.load() : 1.0; if (const double cad = disc || m_lastSubmitPts == INT64_MIN ? 0 : m_tracker.Seen((rtStart - m_lastSubmitPts) / 1e4 * rate); cad > 0) m_pairCad = cad;   // CAD-4b (B1): this pair's own span snapped to a seen cadence; none (gap, drop) -> the last one
+            if (const int k = pm::PairMult(m_runSettings.plan, m_planStepMs, m_pairCad / rate, m_runSettings.multiplier); k >= 2) t.pairMultiplier = uint32_t(k);   // the pair ENDING here runs at k (part B only: plan 0 -> 0, the struct as before)
             if (m_dvP5 && m_dvCur.active) {
                 t.dvP5Active = 1;
                 memcpy(t.dvP5YccToRgb, m_dvCur.ycc, sizeof(t.dvP5YccToRgb));
@@ -5156,6 +5157,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "in", rtStart, &rtStart, sd.m);   // as the decoder gave it
                 if (m_dvP5) ToP5Output(sd);
                 if (sd.m.empty()) sd = m_hdrSide;
+                sd.pairK = t.pairMultiplier;   // CAD-4b: pacing divides this pair's span by the k it was sent
                 std::lock_guard<std::mutex> sl(m_sideLock);
                 m_sideByPts[rtStart] = std::move(sd);
                 while (m_sideByPts.size() > 32) m_sideByPts.erase(m_sideByPts.begin());
@@ -5386,8 +5388,8 @@ void CPushMpcFilter::CopierLoop()
                 }
                 if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, fr[i].kind == PUSHCORE_FRAME_REAL ? "real" : "gen", fr[i].pts100ns, hasSrc ? &srcPts : nullptr, s->side.m);
             }
-            const uint32_t mult = std::max<uint32_t>(1, m_mult);
-            const REFERENCE_TIME srcStep = PairStep(fr[i].pts100ns, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1);
+            uint32_t pk = 0; const REFERENCE_TIME srcStep = PairStep(fr[i].pts100ns, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1, pk);
+            const uint32_t mult = pk ? pk : std::max<uint32_t>(1, m_mult);   // CAD-4b: the item's own pair k; none (part A) -> m_mult
             ReadyItem it{ s, fr[i].pts100ns, fr[i].pts100ns + srcStep / mult, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1, fr[i].sourceIndex, m_flushGen.load(), Qpc() };
             PushReady(it);
             if (const int64_t qF7 = Qpc(); QpcMs(qF7 - qF0) > StallLogMs())
@@ -5571,7 +5573,7 @@ void CPushMpcFilter::DelivererLoop()
             continue;
         }
         REFERENCE_TIME now = 0;
-        REFERENCE_TIME itStep = 0;   // P71: the item's pair step, read before the precise wait (PairStep takes m_sideLock)
+        REFERENCE_TIME itStep = 0; uint32_t itK = 0;   // P71: the item's pair step (CAD-4b: and its k), read before the precise wait (PairStep takes m_sideLock)
         if (!StreamNow(now)) {
             // paused/prerolling: the first frame after the start or a flush completes the pause (MPC-VR's Ready);
             // after a seek it waits until the first pair is ready (PushMPC M2c preroll lead, at most 400 ms)
@@ -5595,10 +5597,10 @@ void CPushMpcFilter::DelivererLoop()
                 Log(std::format("Deliver lead {} us -> {} us (the window's display: {:.3f} Hz)", lead / 10, now10 / 10, m_leadHz.load()));
                 lead = now10;
             }
-            itStep = PairStep(it.start, it.kind);
+            itStep = PairStep(it.start, it.kind, itK);
             if (!WaitUntil(it.start - lead, it.gen)) continue; // state change: re-evaluate the same item
             StreamNow(now);
-            const uint32_t mult = std::max<uint32_t>(1, m_mult);
+            const uint32_t mult = itK ? itK : std::max<uint32_t>(1, m_mult);
             const REFERENCE_TIME srcStep = itStep;
             const REFERENCE_TIME late = now - it.start;
             const bool lateGen = it.kind == 1 && pm::LateGenerated(late, srcStep, mult);
@@ -5677,10 +5679,10 @@ void CPushMpcFilter::DelivererLoop()
         REFERENCE_TIME after = 0;
         if (StreamNow(after)) {
             lateMs = double(after - it.start) / 1e4;
-            const uint32_t mult = std::max<uint32_t>(1, m_mult);
             if (it.kind == 1) {
                 // P374: the new count decides unless PUSHMPC_TEST_HOLD_EXEMPT=0; both counts are kept and logged
-                const REFERENCE_TIME step = itStep > 0 ? itStep : PairStep(it.start, it.kind);
+                uint32_t k = itK; const REFERENCE_TIME step = itStep > 0 ? itStep : PairStep(it.start, it.kind, k);
+                const uint32_t mult = k ? k : std::max<uint32_t>(1, m_mult);   // CAD-4b: k from the call that gave the step
                 const double hz = m_leadHz.load();
                 const int64_t refresh = hz > 1.0 ? int64_t(1e7 / hz) : 0;
                 const bool oldLate = pm::LateGenerated(after - it.start, step, mult);

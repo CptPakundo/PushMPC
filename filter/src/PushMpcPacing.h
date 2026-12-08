@@ -35,8 +35,8 @@ inline uint32_t PlanMult(uint32_t graph, uint32_t plan) { const uint32_t g = gra
 // CAD-3b8: the inverse of ToCore / PlanOf for a Choice rewrite that keeps a graph (the graph that then runs carries its plan):
 // plan below the graph (part B) -> multiplier = the plan, built = the graph; else (part A) -> the graph's multiplier, built 0
 template <class C> inline void ChoiceMultOf(C& c, uint32_t graph, uint32_t plan) { const bool b = plan && graph > plan; c.multiplier = int(b ? plan : graph); c.built = b ? int(graph) : 0; }
-// CAD-3b10: the submit path's per-pair k = BuiltMult for the one cadence playing now (stepMs = the tracker's cur step, never the 1-ms-
-// rounded pair span: notes-cad3b4 must-fix 3) at the plan's on-screen rate R = plan x 1000 / planStepMs, bounded by the running graph
+// CAD-3b10: the submit path's per-pair k = BuiltMult for the one cadence playing now (CAD-4b: stepMs = the pair's own span snapped to a
+// seen cadence, StepTracker::Seen, at the playback rate; 0 = none -> 0) at the plan's on-screen rate R = plan x 1000 / planStepMs, bounded by the running graph
 // (its built multiplier; a higher k needs a rebuild). plan 0 (part A) -> R 0 -> 0 = no live call
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
 // CAD-3b11a: one ask equals another byte for byte (S = the core's settings: 4-byte fields only, no padding). The per-pair call keeps the
