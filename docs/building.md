@@ -50,7 +50,7 @@ Clone into a folder **without spaces** in its path (FFmpeg/vcpkg and MSYS tools 
 Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` overrides), CMake and Ninja (bundled with VS).
 
     powershell -File scripts\engine-tree.ps1 -Out PushFPS     (Veyra's tag + patches\engine; checks the pinned tree)
-    scripts\build-pushmpc.cmd release         (the shaders, pushcore.dll and its helpers; pushcore only, no PushFPS app)
+    scripts\build-pushmpc.cmd core            (the shaders, pushcore.dll, its helpers and checks; no PushFPS app)
     scripts\build-pushmpc.cmd filter          (PushMpcFilter.ax, PushMpcExit.dll, the filter's test executables)
     scripts\build-pushmpc.cmd contract        (logic_test.exe: the contract checks of every logic/ and platform/ module)
     updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)

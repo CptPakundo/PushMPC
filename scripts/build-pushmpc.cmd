@@ -2,8 +2,9 @@
 rem Builds PushMPC targets in PushFPS's build tree: pushcore_dll (pushcore.dll, C ABI), pushcore_gpu_harness,
 rem pushcore_session_edit, pushcore, pushcore_harness, the shader targets.
 rem   build-pushmpc.cmd <targets...>      for example: build-pushmpc.cmd pushcore_dll pushcore_gpu_harness
-rem   build-pushmpc.cmd release [more]    what a release ships (as release.yml): the target pushmpc_release = every
-rem                                       shader target, pushcore_dll, pushcore_hip_preflight, pushcore_gpu_harness
+rem   build-pushmpc.cmd core [more]       the core component, the same targets on CI and locally (alias: release):
+rem                                       pushmpc_release (every shader target, pushcore.dll and its helpers) plus the
+rem                                       checks' executables the shared test runner needs
 rem   build-pushmpc.cmd filter            the filter (repo filter\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
 rem                                       executables in <tree>; default tree <repo>\filter\build; more CMake options in
 rem                                       PUSHMPC_FILTER_CMAKE_ARGS (for example -DPUSHMPC_MPCVR_DIR=<MPC Video Renderer source>)
@@ -78,6 +79,8 @@ set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_FIDELITYFX2_ROOT=%SDK_FFX2_ROOT%" "-DVEY
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%CUDART_ROOT:\=/%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS:\=/%/pushflow/ort" "-DVEYRA_DIRECTML_ROOT=%DEPS:\=/%/pushflow/dml" "-DVEYRA_ORT_DML_ROOT=%DEPS:\=/%/pushflow""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_PMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" -DPMML_REQUIRE_PLUGIN_EPS=ON %DOVI% %VPL%"
+rem the GPU harness's FidelityFX runtime files, when there (scripts\fidelityfx-fetch.ps1 -Cache <deps>\fidelityfx lays them out)
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_FFX_RUNTIME_DIR=%DEPS:\=/%/fidelityfx""
 set "_SRC=%PUSHMPC_PUSHFPS_SRC%"
 set "_SARGS=-Engine "%PUSHMPC_PUSHFPS_SRC%" -Carrier pushmpc\pushcore.dll"
 rem a new tree: pushcore only, with the options release.yml uses (no PushFPS app, Qt or streaming clients)
@@ -106,9 +109,10 @@ findstr /c:"AMD VFG DirectML is unavailable" /c:"RIFE is unavailable" "%PUSHMPC_
 rem ccache: paths under the folder that holds the build tree are hashed relative to it, so checkouts laid out alike
 rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
-rem "release": pushmpc_release (pushmpc\CMakeLists.txt), every shader target plus the core and its helpers
+rem the core component's targets (the ONE list, CI and local): pushmpc_release (pushmpc\CMakeLists.txt) and the checks' exes
+set "_CORET=pushmpc_release pushflow_pmml_check zluda_vsr_test"
 set TARGETS=
-for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% pushmpc_release") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t")
+for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% %_CORET%") else if /i "%%~t"=="core" (call set "TARGETS=%%TARGETS%% %_CORET%") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t")
 if defined TARGETS set "TARGETS=--target%TARGETS%"
 cmake --build "%PUSHMPC_BUILD_DIR%" %TARGETS% %PUSHMPC_PARALLEL% || exit /b 1
 move /y "%PUSHMPC_BUILD_DIR%\build-stamp.pending.json" "%PUSHMPC_BUILD_DIR%\build-stamp.json" >nul || exit /b 1
