@@ -2426,6 +2426,7 @@ static void FillPcc(pm_pc_cfg *pcc, const video_format_t *v, int bits, int smoot
     pcc->transfer = v->transfer == TRANSFER_FUNC_SMPTE_ST2084 ? 16 : v->transfer == TRANSFER_FUNC_HLG ? 18 : 1;
     pcc->primaries = v->primaries == COLOR_PRIMARIES_BT2020 ? 9 : pcc->matrix == 9 ? 9 : 1;
     pcc->range = v->b_color_range_full ? 2 : 1;
+    PM_PC_CFG_STATIC_META(pcc, v);   /* HDR10 static metadata (0 = absent) */
     pcc->smoother = smoother;
     pcc->display_hz = hz;
     pcc->warp = warp;
