@@ -119,15 +119,17 @@ struct SwapRetry {
     bool Holds(uint64_t k, double nowMs) const { return tries > 0 && k == key && (tries >= kTries || nowMs < nextMs); }
     // Auto's gate, one call: an input change starts the tries afresh (also for a plan given up on); Hold = the plan waits;
     // CAD-13 Due = its back-off ran out: the plan (already chosen, its cost passed Decide; only the swap failed) is asked again
-    // as its own input, once per failure (no measured-cost upgrade gate: that one is for new upgrades); None = no retry state
+    // as its own input, once per failure (no measured-cost upgrade gate: that one is for new upgrades); None = no retry state.
+    // CAD-14: the gate does not consume Due; Asked(k, true) does when the plan is handed over (Auto's apply), Asked(k, false)
+    // re-arms it when the plan was dropped before it ran (P765 swap-start drop), so a later skip on the tick does not lose it
     enum class Gate { None, Hold, Due };
     Gate At(uint64_t k, double nowMs, bool inputChange)
     {
         if (inputChange) *this = {};
         if (Holds(k, nowMs)) return Gate::Hold;
-        if (tries == 0 || k != key || asked) return Gate::None;
-        asked = true; return Gate::Due;
+        return tries == 0 || k != key || asked ? Gate::None : Gate::Due;
     }
+    void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
 };
 // P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
 // one can be tried; it is kept as it runs (until the next rebuild for another reason) when the swap is off, in the legacy

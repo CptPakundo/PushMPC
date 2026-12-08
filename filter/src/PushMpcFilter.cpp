@@ -4371,7 +4371,7 @@ void CPushMpcFilter::DropPlan(bool swapFailed)
     AskCore(m_runSettings);
     {
         std::lock_guard<std::mutex> al(m_autoLock);
-        if (swapFailed) m_swapRetry.Fail(std::hash<std::wstring>{}(GraphKey(m_pending)), QpcMs(Qpc()));
+        if (const uint64_t k = std::hash<std::wstring>{}(GraphKey(m_pending)); swapFailed) m_swapRetry.Fail(k, QpcMs(Qpc())); else m_swapRetry.Asked(k, false);   // CAD-14: a P765 drop re-arms a re-ask
         m_pending = m_runSettings; m_applied = m_runSettings; m_pendingLadCap = 0;
     }
     m_holdsOnlyPending = false;
@@ -7749,7 +7749,7 @@ void CPushMpcFilter::AutoLoop()
         m_ladAppliedEpoch = ladTickWord.epoch;
         m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
         m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
-        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(ladCapRead.raw, ladCapRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
+        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(std::hash<std::wstring>{}(GraphKey(next)), true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(ladCapRead.raw, ladCapRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
         // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         const bool capOnly = s.autoCap != appliedS.autoCap && pm::SameExceptCap(s, appliedS) && d == appliedD;
         if (inputsBase && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
