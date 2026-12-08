@@ -12,6 +12,8 @@ rem   build-pushmpc.cmd updater           the updater (repo updater\): <tree>\bi
 rem                                       <repo>\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
 rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
 rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
+rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo vlcplugin\pushcore_bridge\): <tree>\pm_pushcore.dll and
+rem                                       its WARP tests | the stub core (repo vsplugin\): <tree>\bin\stub\pushcore.dll
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
 rem <base>\build (PUSHMPC_BUILD_DIR) side by side, one <base> per checkout.
 rem A new build tree is configured for pushcore only, as release.yml does (no PushFPS app, Qt or streaming clients), so
@@ -42,6 +44,8 @@ if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\Push
 if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe")
 if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
 if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
+if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
+if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=vsplugin"& set "_CCAR=bin\stub\pushcore.dll"& set _DEFT=pushcore_stub)
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
 if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build
@@ -99,6 +103,7 @@ goto :stamp
 set "_SRC=%REPO%\%_CSRC%"
 set "_SARGS=-Carrier %_CCAR%"
 call set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %%PUSHMPC_%_COMP%_CMAKE_ARGS%%"
+if %_COMP%==stub set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMVS_BIN=%PUSHMPC_BUILD_DIR:\=/%/bin""
 if %_COMP%==filter if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
 :stamp
 rem the build stamp (branch, content of this tree, the engine tree and SDK pins for the core, options) goes into the
@@ -113,10 +118,10 @@ findstr /c:"AMD VFG DirectML is unavailable" /c:"RIFE is unavailable" "%PUSHMPC_
 rem ccache: paths under the folder that holds the build tree are hashed relative to it, so checkouts laid out alike
 rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
-rem the core component's targets (the ONE list, CI and local): pushmpc_release (pushmpc\CMakeLists.txt) and the checks' exes
-set "_CORET=pushmpc_release pushflow_pmml_check zluda_vsr_test"
+rem a component's default targets (none: all); the core's are the ONE list, CI and local: pushmpc_release (pushmpc\CMakeLists.txt) and the checks' exes
+if %_COMP%==core set "_DEFT=pushmpc_release pushflow_pmml_check zluda_vsr_test"
 set TARGETS=
-for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% %_CORET%") else if /i "%%~t"=="core" (call set "TARGETS=%%TARGETS%% %_CORET%") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t")
+for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% %_DEFT%") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t") else if defined _DEFT call set "TARGETS=%%TARGETS%% %_DEFT%"
 if defined TARGETS set "TARGETS=--target%TARGETS%"
 cmake --build "%PUSHMPC_BUILD_DIR%" %TARGETS% %PUSHMPC_PARALLEL% || exit /b 1
 move /y "%PUSHMPC_BUILD_DIR%\build-stamp.pending.json" "%PUSHMPC_BUILD_DIR%\build-stamp.json" >nul || exit /b 1
