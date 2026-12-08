@@ -132,6 +132,22 @@ static void TestAbi2()
     CHECK(open_(&bad, &k, err, sizeof(err)) == nullptr, "a short ABI 3 struct must be refused");
     std::printf("  short struct: %s\n", err);
     close_(pc);
+    // the appended HDR10 static metadata reaches pushcore only for a caller whose struct has it (an HDR10 key no row above opens,
+    // so each row is a fresh pushcore_open whose stub "open" line carries the meta)
+    const struct { size_t size; const char* meta; } rows[] = { { offsetof(pm_pc_cfg, mastering_peak_nits), "meta 0/0/0" }, { sizeof(pm_pc_cfg), "meta 1000/984/302" } };
+    for (const auto& r : rows) {
+        pm_pc_cfg h = Base(2); h.struct_size = decltype(h.struct_size)(r.size); h.bits = 10; h.matrix = 9; h.transfer = 16; h.primaries = 9;
+        h.mastering_peak_nits = 1000; h.max_cll_nits = 984; h.max_fall_nits = 302;
+        const size_t logBefore = StubLog().size();
+        pm_pc* p = open_(&h, &k, err, sizeof(err));
+        CHECK(p != nullptr, "static meta open (struct %zu): %s", r.size, err);
+        const std::string t = "\n" + StubLog().substr(logBefore);   // the stub's own "open ..." line (not "settings open ...")
+        const size_t o = t.rfind("\nopen ");
+        const std::string line = o == std::string::npos ? std::string() : t.substr(o + 1, t.find_first_of("\r\n", o + 1) - o - 1);
+        std::printf("  struct %zu: %s\n", r.size, line.c_str());
+        CHECK(line.find(r.meta) != std::string::npos, "struct %zu: the core opens with %s (%s)", r.size, r.meta, line.c_str());
+        if (p) close_(p);
+    }
 }
 
 static void TestSrPlanes()
