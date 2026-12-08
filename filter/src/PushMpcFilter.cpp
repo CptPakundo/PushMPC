@@ -2840,7 +2840,7 @@ private:
     void ProbeBitrate();
     pm::Choice DecideNow(const pm::Settings& s, const pm::Display& d);
     struct PlanSettings : PushCoreSettings { uint32_t plan = 0; };   // CAD-3b7: + part B's plan multiplier (pm::PlanMult), copied with the settings in the same statement + lock (not in the ABI struct)
-    PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE setSettings call (m_coreLock), m_asked = the ask the core got
+    PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
     void PublishNotes(const pm::Settings& s, const pm::Choice& c);
     void LogChoice(const char* why, const pm::Choice& c);
     void StartAuto();
@@ -2926,7 +2926,7 @@ private:
     struct RateGraph { PushCoreSettings graph; pm::Choice choice; pm::Settings settings; pm::Display display; };
     std::map<int, RateGraph> m_rateGraphs;   // key: the rate in hundredths; Auto thread only
     pm::StepTracker m_tracker;        // streaming thread only
-    std::atomic<double> m_cadMs[4] = {}; std::atomic<size_t> m_nCad = 0;   // CAD-3b5: the tracker's seen intervals at 1.0x (one writer: TrackPts); read by SourceInfo from B2
+    std::atomic<double> m_cadMs[4] = {}; std::atomic<size_t> m_nCad = 0; std::atomic<int> m_pairK = 0;   // CAD-3b5: the tracker's seen intervals at 1.0x (one writer: TrackPts; reader pm::SeenFps, SourceInfo from B2); m_pairK: the live per-pair k (one writer: Receive)
     double m_openFps = 0;             // the source rate the open's Auto decision used
     bool m_reopenForRate = false;     // the running open was for another frame rate: reopen when it is done
     void TrackPts(REFERENCE_TIME pts, bool disc);
@@ -5121,6 +5121,8 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             }
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (!m_core) return S_OK;
+            if (const int k = pm::PairMult(m_runSettings.plan, m_planStepMs, m_ptsStepMs, m_runSettings.multiplier); k && m_api->applySettings) { PushCoreOutputInfo oi = {}; PlanSettings c = m_runSettings; c.multiplier = k;   // CAD-3b10: the per-pair k (part B only)
+                if (m_api->outputInfo(m_core, &oi) == PUSHCORE_OK && oi.multiplier != uint32_t(k)) { m_api->setSettings(m_core, &c); if (m_api->applySettings(m_core) == PUSHCORE_OK) m_pairK = k; m_api->setSettings(m_core, &m_asked); } }   // live on a copy, never AskCore / TryApplyLive; the core keeps the ask stored (a reload or swap builds it)
             const bool disc = m_coreDisc || pIn->IsDiscontinuity() == S_OK || rtStart <= m_lastSubmitPts;
             PushCoreSubmitTiming t = { sizeof(t), INT64_MIN, 30000, m_cfg.admission ? pm::LadderSentWord(m_ladWord.load(), m_rung2Avail.load()) : 0 };   // P497: rung 2 = 3 where available; P498 (d), P659: one read of the word
             if (m_dvP5 && m_dvCur.active) {
@@ -5258,11 +5260,9 @@ void CPushMpcFilter::CopierLoop()
         if (reloadAsked) CpStage(14);
         if (reloadAsked && !DrainBeforeReload()) { /* frames still inside pushcore: polled below */ }
         else if (!m_quickPhase && m_settingsPending.exchange(false)) {
-            PlanSettings ps;
-            { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
-            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); AskCore(ps); }
-            if (!m_liveApplied.exchange(false)) DoReload();   // the live path was tried by DrainBeforeReload
-            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_runSettings = ps; }   // what the graph now runs (a later swap puts it back)
+            PlanSettings ps; const bool live = m_liveApplied.exchange(false);   // DrainBeforeReload asked and applied it live (drain or HoldsSwapRefused)
+            if (!live) { { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; } { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); AskCore(ps); } DoReload(); }
+            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_runSettings = live ? m_asked : ps; }   // what the graph now runs (CAD-3b10: live = the ask it applied, no 2nd m_pending read; a later swap puts it back)
             m_waitOutQpc = 0;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
             continue;
