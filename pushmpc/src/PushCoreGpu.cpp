@@ -519,6 +519,11 @@ pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
     if (vendor == 0x10DE && fam == PUSHCORE_FAMILY_RTX30) return pmu::Unlock::AmpereDlssg;
     return pmu::Unlock::Count;
 }
+pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
+    const pmu::SelfTest t = pmu::ReadSelfTest(u, key);
+    if (t.retest) veyra::log::info("pushcore", std::format("self-test {}: an earlier \"did not finish\" failure was cleared (before 12-08 two graphs of one player read as a crash): it runs again", narrow(pmu::UnlockName(u))));
+    return t;
+}
 // DLSS-G through the community port (unlock TuringDlssg / AmpereDlssg): NVIDIA's DLSS-G runtime 310.9.16 with the port's
 // SM75 / SM86 kernels (PushCoreDlssgPort.h; Setup fetches the port pinned). Eligible when the pinned files are there;
 // Auto tries it once on a new adapter + driver (the first DLSS-G open on the port is the self-test: the port installs,
@@ -533,32 +538,14 @@ std::wstring portSelfTestKey(uint32_t vendor, uint32_t device, const LUID& luid)
 pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t device, const LUID& luid, bool files) {
     std::wstring src;
     const pmu::UnlockMode mode = pmu::ReadUnlockMode(u, &src);
-    const pmu::SelfTest t = pmu::ReadSelfTest(u, portSelfTestKey(vendor, device, luid));
+    const pmu::SelfTest t = readSelfTest(u, portSelfTestKey(vendor, device, luid));
     pmu::UnlockDecision d = pmu::DecideUnlock(u, mode, files, L"the community DLSS-G port is not installed (Setup fetches it on RTX 20, GTX 16 and RTX 30 cards)", t, false, src);
     const std::wstring drop = pmu::PortSelfTestDropWhy(t, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)), portVersionW());
     if (!drop.empty() && files && mode != pmu::UnlockMode::Off) d.why += L"; " + drop;
     return d;
 }
-// Crash guard for the port's self-test: the value "Running" (the adapter + driver key) is set while a self-test graph
-// runs and cleared when it records a result or closes cleanly. Found at the next open, the earlier attempt ended the
-// player process (crash or kill): that counts as a failed self-test, so a crashing port is never tried twice.
-std::wstring portSelfTestPath(pmu::Unlock u) { return pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + pmu::UnlockName(u); }
-std::wstring portRunningKey(pmu::Unlock u) {
-    HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    const std::wstring v = pmu::RegStr(k, L"Running");
-    RegCloseKey(k);
-    return v;
-}
 // RTX 30: the DLSS-G backend this process is latched to (both patch DLSS-G in-process: never both in one process)
 std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
-void setPortRunning(pmu::Unlock u, const std::wstring& key) {
-    HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
-    if (key.empty()) RegDeleteValueW(k, L"Running");
-    else RegSetValueExW(k, L"Running", 0, REG_SZ, reinterpret_cast<const BYTE*>(key.c_str()), DWORD((key.size() + 1) * sizeof(wchar_t)));
-    RegCloseKey(k);
-}
 
 // HelixSR (PushCoreHelix.h). Its frame generation: on GPUs without DLSS-G / VFG (GTX, Radeon, Intel, other hardware);
 // HLX FSR 4 as the FSR upscaler: RX 5000 (Full network) and GTX 16 / GTX 10 (Lite), where AMD's DLL only has FSR 3.1.
@@ -582,7 +569,7 @@ bool hlxFsr4Files(int kind) {
 pmu::UnlockDecision communityDecision(pmu::Unlock u, uint32_t vendor, uint32_t device, const LUID& luid, bool files, const wchar_t* notInstalled) {
     std::wstring src;
     const pmu::UnlockMode mode = pmu::ReadUnlockMode(u, &src);
-    const pmu::SelfTest t = pmu::ReadSelfTest(u, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)));
+    const pmu::SelfTest t = readSelfTest(u, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)));
     return pmu::DecideUnlock(u, mode, files, notInstalled, t, false, src);
 }
 // HLX FSR 4 is loaded once per process (the FidelityFX loader finds its provider by name): the folder this process uses
@@ -3553,10 +3540,9 @@ struct PushCore {
 
     // DLSS-G on the community port (RTX 20 / GTX 16: unlock TuringDlssg, the only DLSS-G there; RTX 30: unlock AmpereDlssg,
     // next to Transfusion): allowed while its self-test is pending or passed; the first DLSS-G graph on the port on a new
-    // adapter + driver is the self-test (recordPortSelfTest)
+    // adapter + driver is the self-test (portTest)
     static constexpr uint64_t kPortSelfTestFrames = 240;
-    bool portGraph = false, portRecorded = false, portGuardSet = false;
-    uint64_t portValidGenerated = 0;
+    bool portGraph = false;
     LUID adapterLuid() const { const uint64_t v = ctx.adapter().luid; LUID l{}; l.LowPart = DWORD(v & 0xFFFFFFFFu); l.HighPart = LONG(v >> 32); return l; }
     pmu::Unlock portUnlock() const { return portUnlockFor(ctx.adapter().vendorId, ctx.adapter().deviceId, family); }
     bool portDlssgAllowed() const {
@@ -3571,22 +3557,11 @@ struct PushCore {
     // an RTX 30 backend's record (runs, fails, crashes, timing) and crash guard: Transfusion per adapter + driver, the port
     // per adapter + driver + port version (a crash or timing of one port version never steers the choice under another)
     std::wstring routeKey(pmu::DlssgRoute r) const { return r == pmu::DlssgRoute::Port ? portKey() : adapterKey(); }
-    void recordPortSelfTest(bool pass, const std::string& why) {
-        if (portRecorded) return;
-        portRecorded = true;
-        const pmu::Unlock u = portUnlock();
-        if (portGuardSet) { setPortRunning(u, {}); portGuardSet = false; }
-        const std::wstring key = portKey();
-        // an earlier result for this adapter + driver stands (written once; a new driver tests again)
-        if (pmu::ReadSelfTest(u, key).known) return;
-        pmu::WriteSelfTest(u, key, pass, std::wstring(why.begin(), why.end()));
-        veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(u)), pass ? "pass" : "FAIL", why));
-    }
 
-    // HelixSR self-tests (frame generation: 240 valid generated frames; HLX FSR 4: 240 frames with the FSR upscaler
-    // measured), each with the crash guard of the port's self-test (SelfTest\<Name> "Running")
-    struct CommunityTest { pmu::Unlock u; bool active = false, recorded = false, guard = false; uint64_t count = 0, seen = 0; };
-    CommunityTest helixFgTest{pmu::Unlock::HelixFg}, hlxFsrTest{pmu::Unlock::HlxFsr4};
+    // The community self-tests (the DLSS-G port and DirectML VFG / HelixSR frame generation: 240 valid generated frames;
+    // HLX FSR 4: 240 frames with the FSR upscaler measured), each under the one crash guard (pmu::GuardOpen)
+    struct CommunityTest { pmu::Unlock u; std::wstring key; bool active = false, recorded = false, joined = false; uint64_t count = 0, seen = 0; };
+    CommunityTest portTest{pmu::Unlock::Count}, helixFgTest{pmu::Unlock::HelixFg}, hlxFsrTest{pmu::Unlock::HlxFsr4};
     bool helixFgGraph = false, hlxGraph = false;
     // P633: DirectML VFG's self-test (unlock DmlVfg): 240 valid generated frames, the same crash guard
     CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
@@ -3601,29 +3576,31 @@ struct PushCore {
         return d.on || d.runSelfTest;
     }
     bool helixFgAllowed() const { return helixFgGpu(ctx.adapter().vendorId, family) && communityAllowed(pmu::Unlock::HelixFg, pmhelix::FgPresent(veyra::runtime::localDataDirectory())); }
-    // false: an earlier self-test of this unlock ended the process (recorded as a failure now)
-    bool testBegin(CommunityTest& t) {
+    // false: an earlier self-test of this unlock (key) ended its player process (recorded as a failure now; pmu::GuardOpen)
+    bool testBegin(CommunityTest& t, const std::wstring& key) {
         t.active = true; t.count = 0; t.seen = 0;
-        if (t.recorded || t.guard) return true;
-        const std::wstring key = adapterKey();
-        if (pmu::ReadSelfTest(t.u, key).known) return true;
-        if (portRunningKey(t.u) == key) { testRecord(t, false, "an earlier self-test did not finish (the player closed unexpectedly)"); setPortRunning(t.u, {}); return false; }
-        setPortRunning(t.u, key);
-        t.guard = true;
-        return true;
+        if (t.recorded || t.joined) return true;
+        t.key = key;
+        uint32_t other = 0;
+        const pmu::GuardOpened g = pmu::GuardOpen(t.u, key, &other);
+        const std::string n = narrow(pmu::UnlockName(t.u));
+        t.joined = g == pmu::GuardOpened::Owner || g == pmu::GuardOpened::Joined || g == pmu::GuardOpened::Waits;
+        if (g == pmu::GuardOpened::Joined) veyra::log::info("pushcore", std::format("self-test {}: this player runs it already; this graph joins it", n));
+        if (g == pmu::GuardOpened::Waits) veyra::log::info("pushcore", std::format("self-test {}: player process {} runs it now; this one uses its result", n, other));
+        if (g != pmu::GuardOpened::Crashed) return true;
+        t.recorded = true;
+        veyra::log::info("pushcore", std::format("self-test {}: FAIL ({})", n, narrow(pm::unlock::kCrashReason)));
+        return false;
     }
     void testRecord(CommunityTest& t, bool pass, const std::string& why) {
         if (t.recorded) return;
         t.recorded = true;
-        if (t.guard) { setPortRunning(t.u, {}); t.guard = false; }
-        const std::wstring key = adapterKey();
-        if (pmu::ReadSelfTest(t.u, key).known) return;
-        pmu::WriteSelfTest(t.u, key, pass, std::wstring(why.begin(), why.end()));
-        veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(t.u)), pass ? "pass" : "FAIL", why));
+        if (pmu::GuardRecord(t.u, t.key, pass, std::wstring(why.begin(), why.end())))
+            veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(t.u)), pass ? "pass" : "FAIL", why));
     }
-    void testEnd(CommunityTest& t) {   // clean close before a result: not a failure, the next open tests again
-        if (t.guard && !t.recorded) { setPortRunning(t.u, {}); t.guard = false; }
-        t.active = false;
+    void testEnd(CommunityTest& t) {   // clean close before a result: not a failure (pmu::GuardClose)
+        if (t.joined) pmu::GuardClose(t.u, t.key);
+        t.joined = false; t.active = false;
     }
 
     // RTX 30: which DLSS-G backend runs (pmu::ChooseDlssgRoute), its per-backend record (runs, fails, crashes, GPU ms per
@@ -3695,7 +3672,7 @@ struct PushCore {
     }
     // a DLSS-G graph on the port or an RTX 30 backend failed: the port's self-test result and the backend's record
     void dlssgFailed(const std::string& why) {
-        if (portGraph) recordPortSelfTest(false, why);
+        if (portGraph) testRecord(portTest, false, why);
         routeFailed(why);
     }
     // clean end of an RTX 30 backend's graph: clear its crash guard, store the measurement (>= 120 full-batch frames)
@@ -3907,18 +3884,12 @@ struct PushCore {
                 pmu::SetDlssgRouteRunning(routeGraph, routeKey(routeGraph));   // crash guard of this backend (the port's with its version)
             }
             if (usePort) {
-                const std::wstring pkey = portKey();
-                if (!portRecorded && !portGuardSet && !pmu::ReadSelfTest(pu, pkey).known) {
-                    if (portRunningKey(pu) == pkey) {
-                        recordPortSelfTest(false, "an earlier self-test did not finish (the player closed unexpectedly)");
-                        setPortRunning(pu, {});
-                        lastFailed = engine::FailedBackend::Fg;
-                        lastRouteFailed = routeGraph;
-                        routeFailed("an earlier self-test did not finish");
-                        return fail("DLSS-G port: an earlier self-test did not finish");
-                    }
-                    setPortRunning(pu, pkey);
-                    portGuardSet = true;
+                portTest.u = pu;
+                if (!testBegin(portTest, portKey())) {
+                    lastFailed = engine::FailedBackend::Fg;
+                    lastRouteFailed = routeGraph;
+                    routeFailed("an earlier self-test did not finish");
+                    return fail("DLSS-G port: an earlier self-test did not finish");
                 }
                 const auto& port = pmport::EnsurePort(runtimeDir, veyra::runtime::logsDirectory() / L"dlssg-port.log", 5, lite);
                 if (port.touched) gDlssgLatch.store(int(pmu::DlssgRoute::Port));
@@ -3927,7 +3898,7 @@ struct PushCore {
                     const std::string why = port.installed ? "the port's backend did not detect a Turing GPU" : port.why;
                     lastFailed = engine::FailedBackend::Fg;
                     lastRouteFailed = routeGraph;
-                    recordPortSelfTest(false, why);
+                    testRecord(portTest, false, why);
                     routeFailed(why);
                     return fail("DLSS-G port: " + why);
                 }
@@ -3945,7 +3916,7 @@ struct PushCore {
         // its self-test
         dmlVfgGraph = false;
         if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg) {
-            if (!testBegin(dmlVfgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
+            if (!testBegin(dmlVfgTest, adapterKey())) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
             dmlVfgGraph = true;
             // P832: an NVIDIA card without native VFG (RTX 20, GTX): the engine's DirectML VFG eligibility needs the host's word
             // (patch hunk EnhanceGraphDesc::pushMpcNoNativeVfg); RTX 30+ under the test switch keeps the engine's own knob
@@ -3953,7 +3924,7 @@ struct PushCore {
         }
         helixFgGraph = false;
         if (options.fg && tryFg == PUSHCORE_FG_HELIXFG && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Anr) {
-            if (!testBegin(helixFgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("HelixSR frame generation: an earlier self-test did not finish"); }
+            if (!testBegin(helixFgTest, adapterKey())) { lastFailed = engine::FailedBackend::Fg; return fail("HelixSR frame generation: an earlier self-test did not finish"); }
             gd.pushMpcDirectFgRoot = helixRoot().wstring();
             gd.pushMpcDirectFgNvidiaMotion = true;
             helixFgGraph = true;
@@ -3965,7 +3936,7 @@ struct PushCore {
             const int hk = hlxFsr4Kind(ctx.adapter().vendorId, family);
             const bool wantHlx = hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() != 2 && !hlxFsrTest.recorded
                                  ? communityAllowed(pmu::Unlock::HlxFsr4, hlxFsr4Files(hk)) : (hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() == 1);
-            if (wantHlx && testBegin(hlxFsrTest)) {
+            if (wantHlx && testBegin(hlxFsrTest, adapterKey())) {
                 SetEnvironmentVariableW(L"PUSHMPC_FSR_SR_DIR", hlxFsr4Dir(hk).wstring().c_str());
                 gHlxFsr4Process.store(1);
                 hlxGraph = true;
@@ -5173,8 +5144,8 @@ struct PushCore {
                             useAdmission ? veyra::pipeline::EnhanceGraph::FgAdmission(admitFn) : veyra::pipeline::EnhanceGraph::FgAdmission{},
                             /*previewMultiplier*/ fg ? perCall : 1u))
         {
-            if (portGraph && portValidGenerated < kPortSelfTestFrames)
-                recordPortSelfTest(false, std::format("DLSS-G failed after {} generated frames (failed backend {})", portValidGenerated, int(graph->failedBackend())));
+            if (portGraph && portTest.count < kPortSelfTestFrames)
+                testRecord(portTest, false, std::format("DLSS-G failed after {} generated frames (failed backend {})", portTest.count, int(graph->failedBackend())));
             if (routeGraph != pmu::DlssgRoute::None) routeFailed(std::format("DLSS-G failed while running (failed backend {})", int(graph->failedBackend())));
             if (helixFgGraph && helixFgTest.count < kPortSelfTestFrames)
                 testRecord(helixFgTest, false, std::format("HelixSR frame generation failed after {} generated frames (failed backend {})", helixFgTest.count, int(graph->failedBackend())));
@@ -6595,8 +6566,8 @@ struct PushCore {
                 testRecord(helixFgTest, true, std::format("HelixSR frame generation ran: {} valid generated frames", kPortSelfTestFrames));
             if (dmlVfgGraph && f.kind == FrameKind::Generated && !dmlVfgTest.recorded && ++dmlVfgTest.count == kPortSelfTestFrames)
                 testRecord(dmlVfgTest, true, std::format("DirectML VFG ran: {} valid generated frames", kPortSelfTestFrames));
-            if (portGraph && f.kind == FrameKind::Generated && !portRecorded && ++portValidGenerated == kPortSelfTestFrames)
-                recordPortSelfTest(true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
+            if (portGraph && f.kind == FrameKind::Generated && !portTest.recorded && ++portTest.count == kPortSelfTestFrames)
+                testRecord(portTest, true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
             int outSlot = -1;
             ID3D11Texture2D* tex = nullptr;
             if (egressMode == PUSHCORE_EGRESS_COPY) {
@@ -6781,7 +6752,7 @@ struct PushCore {
 
     void teardownGraph() {
         // a self-test graph that closes cleanly before its result is not a failure: the next open tests again
-        if (portGuardSet && !portRecorded) { setPortRunning(portUnlock(), {}); portGuardSet = false; }
+        testEnd(portTest);
         routeGraphEnded();
         testEnd(helixFgTest); helixFgGraph = false;
         testEnd(dmlVfgTest); dmlVfgGraph = false;
