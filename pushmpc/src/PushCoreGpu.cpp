@@ -4280,21 +4280,10 @@ struct PushCore {
         if (any) xEnd();
         else if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(XeFG outputs)")) return PUSHCORE_ERROR;
         for (const auto& x : outs) {
-            PushCoreFrame& f = frames[count];
-            f = {};
-            f.texture = x.texture;
-            f.readyFence = fence12in11.Get();
-            f.readyValue = value12;
-            f.kind = x.generated ? PUSHCORE_FRAME_GENERATED : PUSHCORE_FRAME_REAL;
-            f.pts100ns = x.pts100ns;
-            f.sourceIndex = xsource[x.sourceIndex % kXSource];
-            f.subframe = x.subframe;
-            f.width = graph->workWidth(); f.height = graph->workHeight();
-            Lease le; le.kind = f.kind; le.xefgSlot = int(x.slot);
-            f.lease = nextLease++;
-            leases.emplace(f.lease, std::move(le));
-            ++count; ++st.outputs;
-            if (x.generated) ++st.generated; else ++st.real;
+            const PushCoreFrame f{.texture = x.texture, .readyFence = fence12in11.Get(), .readyValue = value12, .pts100ns = x.pts100ns,
+                .sourceIndex = xsource[x.sourceIndex % kXSource], .kind = uint32_t(x.generated ? PUSHCORE_FRAME_GENERATED : PUSHCORE_FRAME_REAL),
+                .subframe = x.subframe};
+            if (handOut(frames, count, f, Lease{.xefgSlot = int(x.slot)}) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         return PUSHCORE_OK;
     }
@@ -6450,15 +6439,57 @@ struct PushCore {
         regionEndTiming();
         return rc;
     }
-    // Copies (copy-mode egress) for the frames handed out in this poll.
+    // The ONE handout (HDRC-2d): every output producer (the graph's DIRECT and COPY egress, Intel VPL, XeFG) hands a
+    // finished frame to the host here. o = the frame as its producer made it (ready fence + value, kind, pts, source,
+    // subframe; texture = its D3D11 texture); graphLease = a graph pool frame, which goes out zero-copy (DIRECT: the opened
+    // D3D11 texture) or into the copy ring (COPY: a job for flushCopies, its readyValue set there). Nothing is touched
+    // before the two early returns: kHandoutFull = the caller holds the whole copy ring (return frames first).
+    static constexpr int kHandoutFull = 1;
+    int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr) {
+        // HDRC-2d2: the curve's ring-or-pass-through choice goes here (curve on: a ring slot + a dispatch job recorded in
+        // flushCopies beside CopyResource; off: the two paths below unchanged)
+        if (graphLease && egressMode == PUSHCORE_EGRESS_COPY) {
+            auto& slot = outSlots[outNext % outSlots.size()];
+            if (slot.held) return kHandoutFull;
+            l.outSlot = int(outNext % outSlots.size());
+            ++outNext;
+            slot.held = true;
+            o.texture = slot.tex.Get();
+            copyJobs.push_back({(*graphLease)->texture.Get(), uint32_t(l.outSlot)});
+            copyWaiting.push_back(count);
+            pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
+        } else if (graphLease) {
+            ID3D12Resource* src = (*graphLease)->texture.Get();
+            auto it = opened.find(src);
+            if (it == opened.end()) {
+                const auto to = Clock::now(); const bool od = openDirect(src); p419Open += p419Ms(to);
+                if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
+                it = opened.find(src);
+            }
+            o.texture = it->second.Get();
+            l.graphLease = std::move(*graphLease);
+        }
+        o.width = graph->workWidth(); o.height = graph->workHeight();
+        l.kind = o.kind;
+        o.lease = nextLease++;
+        leases.emplace(o.lease, std::move(l));
+        frames[count++] = o;
+        ++st.outputs;
+        if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else ++st.generated;
+        return PUSHCORE_OK;
+    }
+    // The copy egress' one list for the frames handed out in this poll; their readyValue = its signal.
     struct CopyJob { ID3D12Resource* src; uint32_t slot; };
-    int flushCopies(std::vector<CopyJob>& jobs, uint64_t& signalled) {
-        if (jobs.empty()) return PUSHCORE_OK;
+    std::vector<CopyJob> copyJobs;
+    std::vector<uint32_t> copyWaiting;   // indices into the poll's frames[] awaiting the copy's fence value
+    std::vector<std::shared_ptr<veyra::pipeline::FrameLease>> pendingCopyLeases;
+    int flushCopies(PushCoreFrame* frames) {
+        if (copyJobs.empty()) return PUSHCORE_OK;
         const uint32_t a = copyNext++ % kCopyLists;
         if (!allocatorFree(copyAllocValue[a], "copy egress list")) return fail("copy egress: the copy list's last copies did not finish");
         if (hrFail(copyAlloc[a]->Reset(), "copy allocator reset")) return PUSHCORE_ERROR;
         if (hrFail(copyList->Reset(copyAlloc[a].Get(), nullptr), "copy list reset")) return PUSHCORE_ERROR;
-        for (const auto& j : jobs) {
+        for (const auto& j : copyJobs) {
             auto* dst = outSlots[j.slot].res.Get();
             D3D12_RESOURCE_BARRIER b[2]{};
             b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -6473,22 +6504,24 @@ struct PushCore {
         if (hrFail(copyList->Close(), "copy list close")) return PUSHCORE_ERROR;
         // The D3D11 side must be done with every destination before the copy overwrites it.
         uint64_t release = 0;
-        for (const auto& j : jobs) release = std::max(release, outSlots[j.slot].releaseValue);
+        for (const auto& j : copyJobs) release = std::max(release, outSlots[j.slot].releaseValue);
         release = std::max(release, composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
         if (release) ring.queue()->Wait(fence11in12.Get(), release);
         ID3D12CommandList* lists[] = {copyList.Get()};
         ring.queue()->ExecuteCommandLists(1, lists);
         if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(copy)")) return PUSHCORE_ERROR;
         copyAllocValue[a] = value12;
-        signalled = value12;
-        jobs.clear();
+        for (auto k : copyWaiting) frames[k].readyValue = value12;
+        copyJobs.clear();
+        copyWaiting.clear();
+        pendingCopyLeases.clear();
         return PUSHCORE_OK;
     }
 
     int pollOnce(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         using namespace veyra::pipeline;
-        std::vector<CopyJob> jobs;
-        std::vector<uint32_t> copyFrames;  // indices into frames[] awaiting the copy fence value
+        copyJobs.clear();
+        copyWaiting.clear();
         while (count < capacity && !batches.empty()) {
             auto& b = batches.front();
             if (b.next >= b.out.batch.count) { batches.pop_front(); continue; }
@@ -6534,20 +6567,10 @@ struct PushCore {
                 while (count < capacity && b.vplNext < b.vplGen.size()) {
                     const auto& g = b.vplGen[b.vplNext++];
                     const uint32_t sub = uint32_t(g.slot >> 16), m = std::max(2u, vpl.multiplier());
-                    PushCoreFrame& o = frames[count];
-                    o = {};
-                    o.texture = g.texture;
-                    o.readyFence = fence12in11.Get();
-                    o.readyValue = b.vplReady;
-                    o.kind = PUSHCORE_FRAME_GENERATED;
-                    o.pts100ns = b.prevPts + (b.realPts - b.prevPts) * int64_t(sub) / int64_t(m);
-                    o.sourceIndex = b.sourceIndex;
-                    o.subframe = sub;
-                    o.width = graph->workWidth(); o.height = graph->workHeight();
-                    Lease l; l.kind = PUSHCORE_FRAME_GENERATED; l.vplSlot = g.slot & 0xFFFF;
-                    o.lease = nextLease++;
-                    leases.emplace(o.lease, std::move(l));
-                    ++count; ++st.outputs; ++st.generated;
+                    const PushCoreFrame o{.texture = g.texture, .readyFence = fence12in11.Get(), .readyValue = b.vplReady,
+                        .pts100ns = b.prevPts + (b.realPts - b.prevPts) * int64_t(sub) / int64_t(m), .sourceIndex = b.sourceIndex,
+                        .kind = PUSHCORE_FRAME_GENERATED, .subframe = sub};
+                    if (handOut(frames, count, o, Lease{.vplSlot = g.slot & 0xFFFF}) != PUSHCORE_OK) return PUSHCORE_ERROR;
                 }
                 if (b.vplNext < b.vplGen.size() || count >= capacity) break;   // the caller's array is full: the real frame next time
             }
@@ -6560,60 +6583,26 @@ struct PushCore {
                 testRecord(dmlVfgTest, true, std::format("DirectML VFG ran: {} valid generated frames", kPortSelfTestFrames));
             if (portGraph && f.kind == FrameKind::Generated && !portTest.recorded && ++portTest.count == kPortSelfTestFrames)
                 testRecord(portTest, true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
-            int outSlot = -1;
-            ID3D11Texture2D* tex = nullptr;
-            if (egressMode == PUSHCORE_EGRESS_COPY) {
-                auto& slot = outSlots[outNext % outSlots.size()];
-                if (slot.held) break;   // caller holds the whole ring: return frames first
-                outSlot = int(outNext % outSlots.size());
-                ++outNext;
-                slot.held = true;
-                tex = slot.tex.Get();
-                jobs.push_back({f.lease->texture.Get(), uint32_t(outSlot)});
-            } else {
-                auto it = opened.find(f.lease->texture.Get());
-                if (it == opened.end()) {
-                    const auto to = Clock::now(); const bool od = openDirect(f.lease->texture.Get()); p419Open += p419Ms(to);
-                    if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
-                    it = opened.find(f.lease->texture.Get());
-                }
-                tex = it->second.Get();
-            }
-            PushCoreFrame& o = frames[count];
-            o = {};
-            o.texture = tex;
-            // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued)
+            // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued); a copied
+            // frame's value is the copy's (flushCopies)
             const bool composed = egressMode == PUSHCORE_EGRESS_DIRECT && b.hold.done11;
-            o.readyFence = composed ? fence11.Get() : fence12in11.Get();
-            o.readyValue = composed ? b.hold.done11 : b.readyValue;
-            o.kind = f.kind == FrameKind::Real ? PUSHCORE_FRAME_REAL : PUSHCORE_FRAME_GENERATED;
-            o.pts100ns = f.kind == FrameKind::Real ? b.realPts : f.pts100ns;
-            o.sourceIndex = b.sourceIndex;
-            o.subframe = f.subframe;
-            o.width = graph->workWidth(); o.height = graph->workHeight();
-            Lease l;
-            l.kind = o.kind; l.parity = f.lease->slot; l.outSlot = outSlot;
-            if (egressMode == PUSHCORE_EGRESS_DIRECT) l.graphLease = std::move(f.lease);
-            else { copyFrames.push_back(count); }
-            o.lease = nextLease++;
-            leases.emplace(o.lease, std::move(l));
-            if (egressMode == PUSHCORE_EGRESS_COPY) {
-                // the graph lease may go once the copy is queued (same queue, in order)
-                pendingCopyLeases.push_back(std::move(f.lease));
+            const bool real = f.kind == FrameKind::Real;
+            const PushCoreFrame o{.readyFence = composed ? fence11.Get() : fence12in11.Get(),
+                .readyValue = composed ? b.hold.done11 : b.readyValue, .pts100ns = real ? b.realPts : f.pts100ns,
+                .sourceIndex = b.sourceIndex, .kind = uint32_t(real ? PUSHCORE_FRAME_REAL : PUSHCORE_FRAME_GENERATED), .subframe = f.subframe};
+            const int rh = handOut(frames, count, o, Lease{.parity = uint32_t(f.lease->slot)}, &f.lease);
+            if (rh == kHandoutFull) break;   // caller holds the whole ring: return frames first
+            if (rh != PUSHCORE_OK) return PUSHCORE_ERROR;
+            ++b.next;
+            if (!real) {
+                if (!b.handoutSampled) { b.handoutSampled = true; noteHandout(b.handoff); }
+                lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns);
             }
-            ++count; ++b.next; ++st.outputs;
-            if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else { ++st.generated; if (!b.handoutSampled) { b.handoutSampled = true; noteHandout(b.handoff); } lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns); }
         }
-        if (!jobs.empty()) {
-            uint64_t v = 0;
-            if (flushCopies(jobs, v) != PUSHCORE_OK) return PUSHCORE_ERROR;
-            for (auto k : copyFrames) frames[k].readyValue = v;
-            pendingCopyLeases.clear();
-        }
+        if (flushCopies(frames) != PUSHCORE_OK) return PUSHCORE_ERROR;
         while (!batches.empty() && batches.front().next >= batches.front().out.batch.count) batches.pop_front();
         return PUSHCORE_OK;
     }
-    std::vector<std::shared_ptr<veyra::pipeline::FrameLease>> pendingCopyLeases;
     // Intel VPL failing mid-stream: the real frames go on alone (never a black frame); the next reload tries the chain again
     void vplFailed(const std::string& why) {
         veyra::log::error("pushcore", "Intel VPL frame interpolation failed: " + why + "; real frames only from now on");
