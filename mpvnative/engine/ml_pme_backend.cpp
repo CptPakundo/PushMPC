@@ -21,6 +21,7 @@
 #include "engine.h"
 #include "ml_backend.h"        // Planes16, LooksLikeCut
 #include "platform.h"          // ReadSetting, EnvA, ParseSmoother
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // pm::DataRoots (platform.h has it on Windows only)
 #include "backend.h"           // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
