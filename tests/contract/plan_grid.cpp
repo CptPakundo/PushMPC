@@ -260,14 +260,14 @@ LOGIC_MODULE(plan) {
         Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
         grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), kCeils[0]);
     }
-    // CAD-4e: part B's outcome gate (PushMpcAuto.h, LiveMax at the final method) measured through Decide: seen cadences 24p + 30p,
-    // playing 30p, 4K 240 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (built > multiplier); every other arm differs
-    // from it by one input, must reach its route (method, Intel VSR, FG on) and gets part A (built 0)
-    struct GateArm { const char* id; uint32_t family; FgMethod method; Upscaler upscaler; int smoother; bool battery; bool partB; };
+    // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
+    // fps = StepTracker::Plan, cad = SeenFps), 4K 240 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B, whichever part plays; every
+    // other arm differs by one input, reaches its route and gets part A (built 0). FSR FG (2x at most): pacing's LiveMax(Fsr) == 0
+    struct GateArm { const char* id; uint32_t family; FgMethod method; Upscaler upscaler; int smoother; bool battery; bool partB; double playMs = 1000.0 / 29.97; };
     const GateArm gateArms[] = {
         { "native VFG (RTX 50)", kRtx50, FgMethod::Vfg, Upscaler::Auto, kAuto, false, true },
+        { "native VFG playing 24p", kRtx50, FgMethod::Vfg, Upscaler::Auto, kAuto, false, true, 41.7083 },
         { "DirectML VFG (RTX 20)", kRtx20, FgMethod::Vfg, Upscaler::Auto, kAuto, false, false },
-        { "FSR FG", kRtx50, FgMethod::Fsr, Upscaler::Auto, kAuto, false, false },
         { "Intel VSR route", kRtx50, FgMethod::Vfg, Upscaler::IntelVsr, kAuto, false, false },
         { "battery Light", kRtx50, FgMethod::Vfg, Upscaler::Auto, kAuto, true, false },
         { "pinned Smoother 8x", kRtx50, FgMethod::Vfg, Upscaler::Auto, 8, false, false },
@@ -282,10 +282,11 @@ LOGIC_MODULE(plan) {
         settings.smoother = arm.smoother;
         Display display{ L"4K 240", 239.96, 3840, 2160, false };
         display.battery = arm.battery;
-        Source source{ 1920, 1080, 29.97, false, 0.5 };
-        source.cad[0] = 1000.0 / 41.7083;
-        source.cad[1] = 29.97;
-        source.nCad = 2;
+        StepTracker tracker;
+        tracker.seen = { 41.7083, 1000.0 / 29.97 };
+        tracker.base = arm.playMs;
+        Source source{ 1920, 1080, 1000.0 / tracker.Plan(1.0), false, 0.5 };
+        source.nCad = SeenFps(tracker.seen.data(), tracker.seen.size(), 1.0, source.cad, 4);
         Costs fastCard;   // a card factor of 0.2: 8x at 30p fits the budget, so the method rule decides, not the budget
         fastCard.card = 0.2;
         const Choice r = Decide(settings, source, display, fastCard, gpu);
