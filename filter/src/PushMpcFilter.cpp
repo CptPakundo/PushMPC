@@ -6186,6 +6186,7 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     p.nr = c.nr ? 1 : 0;
     // an Auto preset's dials (Custom: NrLook above); an older core: the engine's default look (W3d, Decide's note says so)
     pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0, c.nrHdrProtect);
+    pm::HdrCurveFillCore(p, s, dxgiPeak_);   // Veyra's HDR curve: the user's Display peak, else ItmDisplay's reading
     bool hdrFmt = false;
     { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
     p.videoHdr = c.hdr && !c.hdrItm && hdrFmt && !InputHdr() ? 1 : 0;   // PushMPC's curve runs in the filter instead
@@ -6224,7 +6225,7 @@ static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
     if (a.multiplier > 1 && (a.cutGuard != b.cutGuard || a.subtitleHold != b.subtitleHold || a.hudLock != b.hudLock || a.heldFrames != b.heldFrames || a.animationMode != b.animationMode || a.holdFlags != b.holdFlags)) return false;
     if (a.sr && (a.srQuality != b.srQuality || a.srTarget != b.srTarget || a.srFamily != b.srFamily || a.srMethod != b.srMethod)) return false;
     if (a.multiplier > 1 && (a.vfgQuality != b.vfgQuality || a.fgBackend != b.fgBackend || a.fgTier != b.fgTier || a.fgLite != b.fgLite)) return false;
-    if (!pm::NrSameDials(a, b)) return false;   // with NR on: every dial (an Auto preset change reaches pushcore)
+    if (!pm::NrSameDials(a, b) || !pm::HdrCurveSame(a, b)) return false;   // NR on: every dial; Veyra's HDR curve: id + peak (both reach pushcore)
     // the deband pass is not part of the graph, but a change must still reach pushcore (setSettings: next frame)
     if (a.deband != b.deband || (a.deband && a.debandStrength != b.debandStrength)) return false;
     if (a.grainRemoval != b.grainRemoval || a.grainStrength != b.grainStrength) return false;   // grain removal: same path

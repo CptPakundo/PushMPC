@@ -92,6 +92,7 @@ struct Settings {
     NrPreset nrPreset = NrPreset::Balanced;      // Neural Rendering Auto's preset (NrAutoPreset); kept while Off / Custom
     NrPriority nrPriority = NrPriority::Visuals; // NRS7: Neural Rendering's priority (NrPriority); kept while Off / Custom
     int nrHdrProtect = kAuto;                    // HL-1: NrHdrProtect 1 / kOff; kAuto = absent = kNrHdrProtectDefault (NrHdrProtectOn)
+    std::string hdrCurve;                        // HDRC-2: HdrCurve = Veyra's HDR output curve preset id; empty = Off (the default)
     int sdrToHdr = kAuto;   // kAuto, kOff, 1 = on
     HdrBoost hdrBoost = HdrBoost::Auto;
     HdrMethod hdrMethod = HdrMethod::Auto;
@@ -414,6 +415,7 @@ inline Settings LoadSettings()
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
     s.nrHdrProtect = ParseOnOff(RegReadStr(k, L"NrHdrProtect"), kAuto);
+    for (wchar_t ch : RegReadStr(k, L"HdrCurve")) if (ch > 32 && ch < 127 && s.hdrCurve.size() < 15) s.hdrCurve += char(ch);   // an ASCII id, as the core takes it
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
     s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);   // on: SDR video as HDR10 when Windows HDR is on
@@ -493,6 +495,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
     str(L"NrPriority", NrPriorityStr(s.nrPriority));   // NRS7: always written, like the preset
     if (s.nrHdrProtect != kAuto) str(L"NrHdrProtect", s.nrHdrProtect == 1 ? L"On" : L"Off"); else RegDeleteValueW(k, L"NrHdrProtect");   // pinned only
+    if (!s.hdrCurve.empty()) str(L"HdrCurve", std::wstring(s.hdrCurve.begin(), s.hdrCurve.end())); else RegDeleteValueW(k, L"HdrCurve");   // Off = absent
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
     str(L"FgQuality", FgQualityStr(s.fgQuality));
