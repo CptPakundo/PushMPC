@@ -31,7 +31,9 @@ struct Egress {
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> copyList;
     uint32_t copyNext = 0;
     bool curveFailed = false;             // HDRC-2d3: the curve ring or pass was not made: the curve stays off until the next egress build
+    uint32_t egressGen = 0;               // HDRC-2d4: the egress build; each ring lease carries the one it was taken from
     void clearRings() {
+        ++egressGen;
         outSlots.clear();
         outNext = 0;
         curveSlots.clear();
@@ -53,10 +55,19 @@ struct Egress {
         veyra::log::error("pushcore", "HDR curve: ring or pass not made: the curve is off until the next egress build");
         return false;
     }
-    // The ring the next handout takes is held by the host (copy ring in COPY mode, the curve ring once made): nothing
-    // changes until the host returns frames
-    bool ringFull(bool copyMode) const {
-        return (copyMode && outSlots[outNext % outSlots.size()].held) || (!curveSlots.empty() && curveSlots[curveNext % curveSlots.size()].held);
+    // The ring the next graph frame (curve mode as handOut's) goes into is held by the host: the curve ring for a curved
+    // frame (not made yet: it is made then, so not full), else the copy ring in COPY mode. Nothing changes until frames return
+    bool ringFull(int mode, bool copyMode) const {
+        if (mode >= 0 && !curveFailed) return !curveSlots.empty() && curveSlots[curveNext % curveSlots.size()].held;
+        return copyMode && !outSlots.empty() && outSlots[outNext % outSlots.size()].held;
+    }
+    // A host lease's ring slot (curve ring, else copy ring) is free once value (the host's draw) is done. gen = the egress
+    // build it was taken from: a lease from before a rebuild frees nothing (its index could name a slot of the new ring)
+    void release(int curveSlot, int outSlot, uint32_t gen, uint64_t value) {
+        if (gen != egressGen) return;
+        OutSlot& s = curveSlot >= 0 ? curveSlots[size_t(curveSlot)] : outSlots[size_t(outSlot)];
+        s.releaseValue = value;
+        s.held = false;
     }
 
     // One shared D3D12 ring the host opens in D3D11 (the copy egress and the HDR curve), plus the list that fills it
