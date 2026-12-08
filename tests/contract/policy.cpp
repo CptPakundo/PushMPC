@@ -142,7 +142,9 @@ LOGIC_MODULE(policy) {
                                  out = ea::PicksRun(res, s.implPick, {false, false, false, false, veyraRife, false, veyraNis}),
                                  sign = ea::PicksRun(res, s.implPick, {true, true, ea::PushSubtitlesWanted(res, true, true), true, veyraRife, false, veyraNis});
             if (((in.run >> slot.shift) & 15u) != res.pick(id) + 1u || in.replaced || out.run || out.replaced
-                || ((sign.run >> slot.shift) & 15u) != (id == ea::Impl::Nis ? 0u : yields ? 1u : res.pick(id) + 1u) || sign.replaced != (yields ? 1u << size_t(id) : 0u) || sign.yielded != yields) return 6;
+                || ((sign.run >> slot.shift) & 15u) != (id == ea::Impl::Nis ? 0u : yields ? 1u : res.pick(id) + 1u) || sign.replaced != (yields ? 1u << size_t(id) : 0u) || sign.yielded != yields
+                // that pass's band part (any pick, yields included): Subtitle Hold Off holds nothing; On holds; Auto only once its gate found text
+                || ea::PushBandOn(0, true) || !ea::PushBandOn(1, false) || ea::PushBandOn(2, false) || !ea::PushBandOn(2, true)) return 6;
         }
         s.extMask = 0; s.implPick = 2u << slot.shift;               // an older caller (bit absent): Auto
         if (ea::Resolve(s, false, false, true).pick(id) != 0) return 4;

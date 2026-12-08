@@ -5221,7 +5221,7 @@ struct PushCore {
         // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
         // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
         if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed));
-        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, settings.subtitleHold != 2 || subCompose);   // Auto: the gate below
+        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
             const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
