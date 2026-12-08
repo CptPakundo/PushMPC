@@ -22,6 +22,7 @@
 #include "version.h"
 #include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_DATA_FOLDER_W (the data folder leaf)
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // the core's start-up check (SelfTestCore with a runtime root)
+#include "../../platform/gpu/nvidia/drs_profile.h"   // --nv-gate: the elevated G-SYNC step (vrr::NvGateMain)
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -958,11 +959,20 @@ bool Parse(int argc, wchar_t** argv) {
     return true;
 }
 
+// --nv-gate apply|restore <exe>: the elevated G-SYNC step, started by the app with "runas" after the user's OK; exit
+// code = the step's result (vrr::NvElevText words it). Writes only NVIDIA's gated profile of that player; no log, HKCU or feed.
+int NvGate(const std::vector<std::wstring>& args)
+{
+    const nvp::Api a = nvp::Load();
+    return vrr::NvGateMain(args, [&] { return NvSession::Open(a); });
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argc >= 2 && wcscmp(argv[1], L"--nv-gate") == 0) return NvGate({ argv + 2, argv + argc });   // first: the elevated step
     InitOutput();
     if (!Parse(argc, argv)) { Usage(); return 64; }
     if (g.command.empty() || g.command == L"--help" || g.command == L"/?") { Usage(); return g.command.empty() ? 64 : 0; }

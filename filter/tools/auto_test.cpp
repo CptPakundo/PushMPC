@@ -5167,6 +5167,7 @@ int main()
         }
         wprintf(L"  P71: %d failed\n", check.fails);
     }
+    // P814 / P875 / P846: the on-screen status text and graph rows moved to tests/contract/osd.cpp (OSD-M2)
     // ---- P583: Auto hysteresis (design notes-p579 3E): tier hold, lateral trades, route dwell ----
     {
         wprintf(L"\n[P583: FG tier hold, lateral trades, route arm/disarm dwell]\n");
