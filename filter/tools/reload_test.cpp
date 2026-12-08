@@ -193,13 +193,21 @@ static void TestSwapVerdict()
     Check(rl::SwapVerdict(ok) == SS::Swap, "swap: a settings change with room for a second graph swaps");
     { auto i = ok; i.enabled = false; Check(rl::SwapVerdict(i) == SS::Off, "swap: SeamlessReload 0 tears down"); }
     { auto i = ok; i.legacy = true; Check(rl::SwapVerdict(i) == SS::Legacy, "swap: the legacy chain session tears down"); }
-    { auto i = ok; i.settingsOnly = false; Check(rl::SwapVerdict(i) == SS::NotSettings, "swap: a forced reload, a display change, a step back or a failed swap tears down"); }
+    { auto i = ok; i.settingsOnly = false; Check(rl::SwapVerdict(i) == SS::NotSettings, "swap: a forced reload, a display change or a step back with no generated frames tears down"); }
     { auto i = ok; i.haveCore = false; Check(rl::SwapVerdict(i) == SS::NoCore, "swap: no running graph tears down"); }
     { auto i = ok; i.busy = true; Check(rl::SwapVerdict(i) == SS::Busy, "swap: a handover in progress tears down"); }
     { auto i = ok; i.memoryKnown = false; Check(rl::SwapVerdict(i) == SS::NoMemory, "swap: unknown video memory tears down"); }
     { auto i = ok; i.roomBytes = need4k8 + rl::kSwapMarginBytes - 1; Check(rl::SwapVerdict(i) == SS::NoMemory, "swap: room one byte short of graph + 1 GB margin tears down"); }
     { auto i = ok; i.roomBytes = need4k8 + rl::kSwapMarginBytes; Check(rl::SwapVerdict(i) == SS::Swap, "swap: room exactly graph + 1 GB margin swaps"); }
     Check(std::string(rl::SwapWhy(SS::NoMemory)).find("video memory") != std::string::npos, "swap: the log names the reason");
+    // CAD-11: only a refusal with a running graph keeps it (Busy, NoMemory); the rest tear down. One plan's tries: back-off 5 s, 10 s, then off
+    { bool keep[7]; for (int i = 0; i < 7; ++i) keep[i] = rl::SwapKeepsRunning(SS(i));
+      Check(keep[int(SS::Busy)] && keep[int(SS::NoMemory)] && !keep[int(SS::Swap)] && !keep[int(SS::Off)] && !keep[int(SS::Legacy)] && !keep[int(SS::NotSettings)] && !keep[int(SS::NoCore)],
+            "swap refused (busy, no memory): the running graph plays on (no tear-down); off, legacy, not settings, no graph: tear-down"); }
+    { rl::SwapRetry r; r.Fail(7, 0);
+      Check(r.Holds(7, 4999) && !r.Holds(7, 5000) && !r.Holds(8, 0), "swap refused -> keep + retry: the plan waits 5 s, then is tried again; another plan is never held");
+      r.Fail(7, 5000); const bool second = r.Holds(7, 14999) && !r.Holds(7, 15000); r.Fail(7, 15000);
+      Check(second && r.Holds(7, 1e12) && !r.Holds(8, 1e12), "swap abandoned -> keep: back-off doubles (10 s), after the third failure the plan stays off and the running graph plays on"); }
     using HS = rl::HoldsStep;
     Check(rl::HoldsOnlyRoute(true, false, false) == HS::Swap, "holds only: through the seamless swap when it can be tried");
     Check(rl::HoldsOnlyRoute(false, false, false) == HS::Defer, "holds only: SeamlessReload 0 keeps them as they run");

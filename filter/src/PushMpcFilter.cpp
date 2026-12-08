@@ -2714,11 +2714,13 @@ private:
     int64_t m_swapQpc = 0;
     uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_mult changes once the old graph sent its last frame
     PlanSettings m_swapPs = {};            // the settings the new graph opens with
-    std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display change, step back, failed swap)
+    std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display change, step back with no generated frames)
     PlanSettings m_runSettings = {}, m_asked = {};   // what the running graph was built with (put back on it while a swap builds); m_asked: what the core was last given (AskCore, seeded at start / handover)
     bool m_haveRunSettings = false;
     PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
     bool TryStartSwap(bool noSwap);                                        // copier, after the live path said rebuild
+    void DropPlan(bool swapFailed);                                        // m_coreLock held: the plan goes, the running graph plays on (P765, CAD-11)
+    pm::reload::SwapRetry m_swapRetry; uint64_t m_swapHeldLogged = 0;       // CAD-11 (under m_autoLock): the refused / failed swap's plan, its tries and back-off
     bool m_swapDrainErrLogged = false;         // P260: a failed pushcore_drain on the swap's old graph was logged (under m_coreLock)
     std::atomic<bool> m_holdsOnlyPending = false;   // P260: the pending change is Auto's hold flags alone (a refused swap keeps them as they run)
     std::atomic<bool> m_holdsSwapRefused = false;   // P260: a holds-only swap was refused since the last input change: holds wait for the next rebuild
@@ -4160,6 +4162,13 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         }
     }
     const pm::reload::SwapStep v = pm::reload::SwapVerdict(in);
+    if (pm::reload::SwapKeepsRunning(v) && !m_holdsOnlyPending) {   // CAD-11: the running graph plays on; the plan is tried again after a back-off
+        Log(std::format("settings reload: no seamless swap now ({}{}): the running graph plays on, the plan is tried again later (no rebuild in place)", pm::reload::SwapWhy(v),
+            v == pm::reload::SwapStep::NoMemory ? std::format("; {:.1f} GB free, {:.1f} GB needed", in.roomBytes / 1073741824.0, (in.needBytes + pm::reload::kSwapMarginBytes) / 1073741824.0) : std::string()));
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
+        DropPlan(true);
+        return true;
+    }
     if (v != pm::reload::SwapStep::Swap) {
         if (v != pm::reload::SwapStep::Off && v != pm::reload::SwapStep::Legacy)
             Log(std::format("settings reload: no seamless swap ({}{}): the graph is rebuilt in place (the source frames meanwhile)", pm::reload::SwapWhy(v),
@@ -4172,15 +4181,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         int planAsk = 0; bool planPend = false; { std::lock_guard<std::mutex> lk(m_autoLock); planAsk = m_pendingLadAsk; planPend = m_pendingLadPend; }
         const pm::LadderWord lw = LadNow();
         if (pm::LadderSwapStartDrop(true, planAsk, planPend, lw.costAsk, lw.costPending)) {
-            {
-                std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-                AskCore(m_runSettings);   // the running graph plays on as it was built
-                std::lock_guard<std::mutex> al(m_autoLock);
-                m_pending = m_runSettings; m_applied = m_runSettings; m_pendingLadCap = 0;
-            }
-            m_holdsOnlyPending = false;
-            ++m_planDropSerial;   // before the pending flag clears (that lets Auto tick again)
-            m_settingsPending = false;
+            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); DropPlan(false); }
             Log(std::format("FG ladder: the plan was made before the upscaler step's ask moved (ask {}{} -> {}{}): dropped at the swap start (no swap); Auto plans again under the ask [P765]",
                             planAsk, planPend ? " pending" : "", lw.costAsk, lw.costPending ? " pending" : ""));
             return true;
@@ -4347,10 +4348,29 @@ void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
     { const bool back = m_parkedQuick.core && !m_retired; const bool so = m_parkedSwapOld;   // P302: one graph per Unpark
       while (PushCore* q = m_parkedQuick.Unpark(m_retired)) CloseAsync(m_api, q, "an idle graph (parked through the swap)");
       if (back) m_retiredSwapOld = so; }
-    Log(std::format("settings reload: seamless swap abandoned ({}){}", why, retry ? ": the graph is rebuilt in place instead" : ""));
-    // retry: a holds-only change keeps m_holdsOnlyPending, so DrainBeforeReload keeps the holds as they run (HoldsSwapRefused)
-    if (retry) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
+    const bool holds = retry && m_holdsOnlyPending;
+    Log(std::format("settings reload: seamless swap abandoned ({}){}", why, !retry ? "" : holds ? ": the holds stay as they run" : ": the running graph plays on, the plan is tried again later (no rebuild in place)"));
+    // CAD-11: the running graph plays on (DropPlan, the retry's back-off); a holds-only change keeps m_holdsOnlyPending, so
+    // DrainBeforeReload keeps the holds as they run (HoldsSwapRefused) and applies the rest live
+    if (holds) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
+    else if (retry) DropPlan(true);
     else m_holdsOnlyPending = false;
+}
+static std::wstring GraphKey(const PushCoreSettings& p);
+// P765 / CAD-11 (m_coreLock held): Auto's plan is dropped and the running graph plays on as it was built (its settings back,
+// pending = applied = what it runs); swapFailed = the plan's swap was refused or failed (pm::reload::SwapRetry: tried again after
+// a back-off, at most kTries times). The serial is bumped before the pending flag clears (that lets Auto tick again)
+void CPushMpcFilter::DropPlan(bool swapFailed)
+{
+    AskCore(m_runSettings);
+    {
+        std::lock_guard<std::mutex> al(m_autoLock);
+        if (swapFailed) m_swapRetry.Fail(std::hash<std::wstring>{}(GraphKey(m_pending)), QpcMs(Qpc()));
+        m_pending = m_runSettings; m_applied = m_runSettings; m_pendingLadCap = 0;
+    }
+    m_holdsOnlyPending = false;
+    ++m_planDropSerial;
+    m_settingsPending = false;
 }
 void CPushMpcFilter::DrainCore(bool flush)
 {
@@ -7664,6 +7684,16 @@ void CPushMpcFilter::AutoLoop()
         }
         const bool up = !growStep && !lateral && IsUpgrade(cur, next);
         if (pm::AutoUpgradeHeldLadder(up, inputs || heldEnd, capOnlyInput || (askLowered && !inputsBase) || heldEnd, ladTickWord.pos)) { recTag(pm::kActKept); if (m_upHeldKey != GraphKey(next)) m_upHeldKey = GraphKey(next), Log(std::format("Auto: the plan {}x ({}) is an upgrade over the running {}x and waits while the FG ladder {}{}: kept as it runs until the ladder is back at full groups [P501/P667/P756]", next.multiplier, Narrow(GraphKey(next)), cur.multiplier, ladTickWord.pos.level > 0 ? std::format("is off full groups (level {})", ladTickWord.pos.level) : std::string(ladTickWord.pos.rung2On ? "carries the load on rung 2" : "runs the half-step"), inputs || heldEnd ? " (its only input, a cap or ask change, does not lift the hold)" : "")); continue; } else m_upHeldKey.clear();   // S3b: tagged every tick, logged once per held plan   // P756: + off full (level > 0), a cap-only input no bypass there   // P667: the half too (the lift comes as an input change)   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
+        // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::reload::SwapRetry), and after its last try
+        // stays off (the running graph plays on); a display change is never held (it rebuilds in place)
+        if (const uint64_t key = std::hash<std::wstring>{}(GraphKey(next)); d == appliedD) {
+            bool held = false; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); held = m_swapRetry.Holds(key, QpcMs(Qpc())); tries = m_swapRetry.tries; }
+            if (held) {
+                recTag(pm::kActKept);
+                if (m_swapHeldLogged != key) m_swapHeldLogged = key, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::reload::SwapRetry::kTries ? "no further try until Auto plans something else" : "tried again after the back-off"));
+                continue;
+            }
+        }
         if (!inputs && routeDue) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();

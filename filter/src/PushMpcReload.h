@@ -67,8 +67,8 @@ inline DrainStep DrainVerdict(bool haveDrain, int drainResult, bool clockRunning
 // new one builds), a new instance is opened beside it with the new settings, the running graph keeps playing, and the new
 // one takes over at a source frame (the quick-start handover). Two graphs live for a moment, so it needs video memory for
 // one more graph (the running one is already in the usage) plus a margin. Only for a mid-play settings change at the same
-// format (Auto's plan, the user's settings); a forced or legacy reload, a display or frame-rate change, a step back after
-// an upgrade that did not hold, or a swap that just failed keep the tear-down reload.
+// format (Auto's plan, the user's settings); a forced or legacy reload, a display change or a step back with no generated
+// frames keep the tear-down reload (a refused or failed swap keeps the running graph: SwapRetry below).
 // Video memory of one graph (the quick-start estimate: the pools at the output size plus the frame generation buffers and
 // the SDK contexts; 1.7 GB + 0.5 GB + ~0.4 GB at 3840x2080 8x, measured)
 inline double GraphVideoBytes(uint32_t outW, uint32_t outH, uint32_t multiplier)
@@ -81,7 +81,7 @@ enum class SwapStep { Swap, Off, Legacy, NotSettings, NoCore, Busy, NoMemory };
 struct SwapIn {
     bool enabled = true;        // SeamlessReload (debug key, default on)
     bool legacy = false;        // the PushFPS chain session: its reload reads the session files
-    bool settingsOnly = false;  // Auto's / the user's settings at the same format (no forced reload, no display change, no step back, no failed swap just before)
+    bool settingsOnly = false;  // Auto's / the user's settings at the same format (no forced reload, no display change, no step back with no generated frames, no holds-only swap failed just before)
     bool haveCore = false;      // a running graph that is Active (not faulted, not on the source frames)
     bool busy = false;          // a handover or another swap runs
     bool memoryKnown = false;   // the adapter answered QueryVideoMemoryInfo
@@ -98,6 +98,24 @@ inline SwapStep SwapVerdict(const SwapIn& in)
     if (!in.memoryKnown || in.roomBytes < in.needBytes + kSwapMarginBytes) return SwapStep::NoMemory;
     return SwapStep::Swap;
 }
+// CAD-11 (orchestrator ruling 12-08): a swap that is refused (Busy, NoMemory) or abandoned (the new graph did not open, did
+// not fit or refused its first frame) while the running graph still plays at its own plan does NOT tear it down (the source
+// frames meanwhile are the on-screen dip): the plan is dropped, the running graph plays on, and the same plan is tried again
+// after a back-off; after kTries tries it stays on the running graph (until Auto plans something else). In place stays only
+// where the running graph cannot continue: a display change, a step back with no generated frames, no running graph, swap
+// off / legacy, a forced reload. This is P259's failed-swap memory (no retry storm), now bounded instead of "in place next".
+// Back-off 5 s doubling (5, 10 s; 3 tries span ~15 s plus Auto's own measured-cost waits): a swap open measured 1.8-16 s
+// (CAD-10, P259), Busy clears at the running swap's retire and a retired graph's memory at its quiet close; a refusal lasting
+// past that is the card's state, not a moment.
+inline bool SwapKeepsRunning(SwapStep s) { return s == SwapStep::Busy || s == SwapStep::NoMemory; }
+struct SwapRetry {
+    static constexpr int kTries = 3;
+    static constexpr double kBackoffMs = 5000.0;
+    uint64_t key = 0; int tries = 0; double nextMs = 0;
+    void Fail(uint64_t k, double nowMs) { tries = k == key ? tries + 1 : 1; key = k; nextMs = nowMs + kBackoffMs * double(1 << (tries - 1)); }
+    // true = this plan waits (backing off, or given up after kTries); another plan is never held
+    bool Holds(uint64_t k, double nowMs) const { return tries > 0 && k == key && (tries >= kTries || nowMs < nextMs); }
+};
 // P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
 // one can be tried; it is kept as it runs (until the next rebuild for another reason) when the swap is off, in the legacy
 // session, or was refused since the last input change (else Auto would ask again every tick)
@@ -112,7 +130,7 @@ inline const char* SwapWhy(SwapStep s)
     case SwapStep::Swap: return "a new graph opens beside the running one";
     case SwapStep::Off: return "switched off (SeamlessReload 0)";
     case SwapStep::Legacy: return "the PushFPS chain session reloads its own way";
-    case SwapStep::NotSettings: return "not a settings change at the same display (or the last swap failed)";
+    case SwapStep::NotSettings: return "not a settings change at the same display (or a step back with no generated frames)";
     case SwapStep::NoCore: return "no running graph";
     case SwapStep::Busy: return "a handover runs";
     case SwapStep::NoMemory: return "not enough free video memory for a second graph";
