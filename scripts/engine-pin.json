@@ -4,7 +4,7 @@
     "tag": "v2.2.5",
     "commit": "4be50a12a51dbb874a9f973ce7451ea610d8d710",
     "tree": "64690299c8b0adb8f9b7fceb053edcdc5599fecc",
-    "patch": "patches/engine/veyra-2.2.5-pushmpc.patch"
+    "patch": "patches/engine/engine.patch"
   },
   "pushfpsLayer": {
     "repository": "DosukaSOL/PushFPS",
