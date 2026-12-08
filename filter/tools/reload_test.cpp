@@ -201,9 +201,9 @@ static void TestSwapVerdict()
     { auto i = ok; i.roomBytes = need4k8 + rl::kSwapMarginBytes; Check(rl::SwapVerdict(i) == SS::Swap, "swap: room exactly graph + 1 GB margin swaps"); }
     Check(std::string(rl::SwapWhy(SS::NoMemory)).find("video memory") != std::string::npos, "swap: the log names the reason");
     // CAD-11: only a refusal with a running graph keeps it (Busy, NoMemory); the rest tear down. One plan's tries: back-off 5 s, 10 s, then off
-    { bool keep[7]; for (int i = 0; i < 7; ++i) keep[i] = rl::SwapKeepsRunning(SS(i));
-      Check(keep[int(SS::Busy)] && keep[int(SS::NoMemory)] && !keep[int(SS::Swap)] && !keep[int(SS::Off)] && !keep[int(SS::Legacy)] && !keep[int(SS::NotSettings)] && !keep[int(SS::NoCore)],
-            "swap refused (busy, no memory): the running graph plays on (no tear-down); off, legacy, not settings, no graph: tear-down"); }
+    { bool keep[8], user = false; for (int i = 0; i < 8; ++i) keep[i] = rl::SwapKeepsRunning(SS(i), false), user |= rl::SwapKeepsRunning(SS(i), true);
+      Check(keep[int(SS::Busy)] && keep[int(SS::NoMemory)] && keep[int(SS::Failed)] && !keep[int(SS::Swap)] && !keep[int(SS::Off)] && !keep[int(SS::Legacy)] && !keep[int(SS::NotSettings)] && !keep[int(SS::NoCore)] && !user,
+            "swap refused (busy, no memory) or failed for Auto's plan: the running graph plays on (no tear-down); off, legacy, not settings, no graph, and the user's own change: in place"); }
     { rl::SwapRetry r; r.Fail(7, 0);
       Check(r.Holds(7, 4999) && !r.Holds(7, 5000) && !r.Holds(8, 0), "swap refused -> keep + retry: the plan waits 5 s, then is tried again; another plan is never held");
       r.Fail(7, 5000); const bool second = r.Holds(7, 14999) && !r.Holds(7, 15000); r.Fail(7, 15000);

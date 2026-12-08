@@ -77,7 +77,7 @@ inline double GraphVideoBytes(uint32_t outW, uint32_t outH, uint32_t multiplier)
     return frame * (200.0 + 4.0 * multiplier) + 600.0 * 1048576.0;
 }
 constexpr double kSwapMarginBytes = 1024.0 * 1048576.0;
-enum class SwapStep { Swap, Off, Legacy, NotSettings, NoCore, Busy, NoMemory };
+enum class SwapStep { Swap, Off, Legacy, NotSettings, NoCore, Busy, NoMemory, Failed };   // Failed: never a start verdict; the started swap was abandoned (did not open, fit or take its first frame)
 struct SwapIn {
     bool enabled = true;        // SeamlessReload (debug key, default on)
     bool legacy = false;        // the PushFPS chain session: its reload reads the session files
@@ -107,7 +107,9 @@ inline SwapStep SwapVerdict(const SwapIn& in)
 // Back-off 5 s doubling (5, 10 s; 3 tries span ~15 s plus Auto's own measured-cost waits): a swap open measured 1.8-16 s
 // (CAD-10, P259), Busy clears at the running swap's retire and a retired graph's memory at its quiet close; a refusal lasting
 // past that is the card's state, not a moment.
-inline bool SwapKeepsRunning(SwapStep s) { return s == SwapStep::Busy || s == SwapStep::NoMemory; }
+// CAD-12 (ruling B): the change's origin decides. Keep + retry is for Auto's own plan only; the user's own setting change keeps
+// the in-place rebuild when its swap is refused or failed (the user asked for the change and expects it now)
+inline bool SwapKeepsRunning(SwapStep s, bool user) { return !user && (s == SwapStep::Busy || s == SwapStep::NoMemory || s == SwapStep::Failed); }
 struct SwapRetry {
     static constexpr int kTries = 3;
     static constexpr double kBackoffMs = 5000.0;
@@ -115,10 +117,10 @@ struct SwapRetry {
     void Fail(uint64_t k, double nowMs) { tries = k == key ? tries + 1 : 1; key = k; nextMs = nowMs + kBackoffMs * double(1 << (tries - 1)); }
     // true = this plan waits (backing off, or given up after kTries); another plan is never held
     bool Holds(uint64_t k, double nowMs) const { return tries > 0 && k == key && (tries >= kTries || nowMs < nextMs); }
-};
-// P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
     // CAD-12: Auto's gate: an input change starts the tries afresh (also for a plan given up on), then Holds
     bool Waits(uint64_t k, double nowMs, bool inputChange) { if (inputChange) *this = {}; return Holds(k, nowMs); }
+};
+// P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
 // one can be tried; it is kept as it runs (until the next rebuild for another reason) when the swap is off, in the legacy
 // session, or was refused since the last input change (else Auto would ask again every tick)
 enum class HoldsStep { Swap, Defer };
@@ -136,6 +138,7 @@ inline const char* SwapWhy(SwapStep s)
     case SwapStep::NoCore: return "no running graph";
     case SwapStep::Busy: return "a handover runs";
     case SwapStep::NoMemory: return "not enough free video memory for a second graph";
+    case SwapStep::Failed: return "the new graph did not open, fit or take its first frame";
     }
     return "?";
 }

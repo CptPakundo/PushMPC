@@ -2720,7 +2720,7 @@ private:
     PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
     bool TryStartSwap(bool noSwap);                                        // copier, after the live path said rebuild
     void DropPlan(bool swapFailed);                                        // m_coreLock held: the plan goes, the running graph plays on (P765, CAD-11)
-    pm::reload::SwapRetry m_swapRetry; uint64_t m_swapHeldLogged = 0;       // CAD-11 (under m_autoLock): the refused / failed swap's plan, its tries and back-off
+    pm::reload::SwapRetry m_swapRetry; uint64_t m_swapHeldLogged = 0; bool m_planUser = false;   // CAD-12: m_planUser = the pending plan carries the user's own setting change (pm::reload::SwapKeepsRunning)       // CAD-11 (under m_autoLock): the refused / failed swap's plan, its tries and back-off
     bool m_swapDrainErrLogged = false;         // P260: a failed pushcore_drain on the swap's old graph was logged (under m_coreLock)
     std::atomic<bool> m_holdsOnlyPending = false;   // P260: the pending change is Auto's hold flags alone (a refused swap keeps them as they run)
     std::atomic<bool> m_holdsSwapRefused = false;   // P260: a holds-only swap was refused since the last input change: holds wait for the next rebuild
@@ -4145,8 +4145,8 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
     in.enabled = m_cfg.seamlessReload;
     in.legacy = LegacyMode();
     in.settingsOnly = m_settingsPending && !noSwap && g_reloadSerial == m_reloadSeen && !m_reloadWanted;
-    PlanSettings ps;
-    { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
+    PlanSettings ps; bool user = false;
+    { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; user = m_planUser; }
     {
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         in.haveCore = m_core && m_api && m_mode == Mode::Active && !m_faulted && m_haveRunSettings;
@@ -4162,7 +4162,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         }
     }
     const pm::reload::SwapStep v = pm::reload::SwapVerdict(in);
-    if (pm::reload::SwapKeepsRunning(v) && !m_holdsOnlyPending) {   // CAD-11: the running graph plays on; the plan is tried again after a back-off
+    if (pm::reload::SwapKeepsRunning(v, user) && !m_holdsOnlyPending) {   // CAD-11: the running graph plays on; the plan is tried again after a back-off
         Log(std::format("settings reload: no seamless swap now ({}{}): the running graph plays on, the plan is tried again later (no rebuild in place)", pm::reload::SwapWhy(v),
             v == pm::reload::SwapStep::NoMemory ? std::format("; {:.1f} GB free, {:.1f} GB needed", in.roomBytes / 1073741824.0, (in.needBytes + pm::reload::kSwapMarginBytes) / 1073741824.0) : std::string()));
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
@@ -4349,10 +4349,12 @@ void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
       while (PushCore* q = m_parkedQuick.Unpark(m_retired)) CloseAsync(m_api, q, "an idle graph (parked through the swap)");
       if (back) m_retiredSwapOld = so; }
     const bool holds = retry && m_holdsOnlyPending;
-    Log(std::format("settings reload: seamless swap abandoned ({}){}", why, !retry ? "" : holds ? ": the holds stay as they run" : ": the running graph plays on, the plan is tried again later (no rebuild in place)"));
+    bool user = false; { std::lock_guard<std::mutex> lk(m_autoLock); user = m_planUser; }
+    const bool keep = retry && !holds && pm::reload::SwapKeepsRunning(pm::reload::SwapStep::Failed, user);   // CAD-12: the user's own change is rebuilt in place
+    Log(std::format("settings reload: seamless swap abandoned ({}){}", why, !retry ? "" : holds ? ": the holds stay as they run" : keep ? ": the running graph plays on, the plan is tried again later (no rebuild in place)" : ": the graph is rebuilt in place instead (the user's own setting change)"));
     // CAD-11: the running graph plays on (DropPlan, the retry's back-off); a holds-only change keeps m_holdsOnlyPending, so
     // DrainBeforeReload keeps the holds as they run (HoldsSwapRefused) and applies the rest live
-    if (holds) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
+    if (holds || (retry && !keep)) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
     else if (retry) DropPlan(true);
     else m_holdsOnlyPending = false;
 }
@@ -7740,7 +7742,7 @@ void CPushMpcFilter::AutoLoop()
         m_ladAppliedEpoch = ladTickWord.epoch;
         m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
         m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
-        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_pendingLadCap = pm::LadderCapCarried(ladCapRead.raw, ladCapRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
+        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !(s == appliedS) && !capOnlyInput; m_choice = c; m_pendingLadCap = pm::LadderCapCarried(ladCapRead.raw, ladCapRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
         // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         const bool capOnly = [&] { pm::Settings t = s; t.autoCap = appliedS.autoCap; return s.autoCap != appliedS.autoCap && t == appliedS && d == appliedD; }();
         if (inputsBase && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
