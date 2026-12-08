@@ -39,13 +39,13 @@ BEGIN
     COMBOBOX        IDC_PM_TARGET, 78, 234, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Deband", IDC_PM_DEBAND_LBL, 150, 236, 60, 8
     COMBOBOX        IDC_PM_DEBAND, 212, 234, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Neural Rendering strength", IDC_PM_STRENGTH_LBL, 15, 249, 62, 17   // two lines: "Neural Rendering" / "strength"
+    LTEXT           "Neural Rendering strength", IDC_PM_STRENGTH_LBL, 15, 249, 62, 17, SS_NOTIFY   // two lines: "Neural Rendering" / "strength"
     COMBOBOX        IDC_PM_STRENGTH, 78, 250, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Deband strength", IDC_PM_DBSTR_LBL, 150, 252, 60, 8
     COMBOBOX        IDC_PM_DBSTR, 212, 250, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Grain removal", IDC_PM_GRAIN_LBL, 150, 268, 60, 8
     COMBOBOX        IDC_PM_GRAIN, 212, 266, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Highlight protection", IDC_PM_NRHDR_LBL, 15, 267, 62, 17   // two lines, under Neural Rendering strength
+    LTEXT           "Highlight protection", IDC_PM_NRHDR_LBL, 15, 267, 62, 17, SS_NOTIFY   // two lines, under Neural Rendering strength
     COMBOBOX        IDC_PM_NRHDR, 78, 268, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "FG method", IDC_PM_FGMETHOD_LBL, 15, 292, 62, 8
     COMBOBOX        IDC_PM_FGMETHOD, 78, 290, 64, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
@@ -58,7 +58,7 @@ BEGIN
     AUTOCHECKBOX    "Limit brightness on bright scenes", IDC_PM_HDRLIMIT, 150, 321, 130, 10
     LTEXT           "Display peak", IDC_PM_DISPPEAK_LBL, 15, 322, 62, 8
     COMBOBOX        IDC_PM_DISPPEAK, 78, 320, 64, 80, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "HDR curve", IDC_PM_HDRCURVE_LBL, 15, 338, 62, 8
+    LTEXT           "HDR curve", IDC_PM_HDRCURVE_LBL, 15, 338, 62, 8, SS_NOTIFY
     COMBOBOX        IDC_PM_HDRCURVE, 78, 336, 100, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "", IDC_PM_CAPS_NOTE, 15, 351, 263, 24
     LTEXT           "", IDC_PM_DEBAND_NOW, 15, 377, 263, 8, SS_ENDELLIPSIS

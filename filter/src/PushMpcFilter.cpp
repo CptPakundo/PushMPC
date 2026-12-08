@@ -8062,8 +8062,13 @@ public:
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
         FillCombo(m_Dlg, IDC_PM_STRENGTH, { pm::StrengthLabel(pm::CleanStrength::Subtle), pm::StrengthLabel(pm::CleanStrength::Balanced), pm::StrengthLabel(pm::CleanStrength::Strong) });   // Light / Medium / Strong (W4a)
         FillCombo(m_Dlg, IDC_PM_NRHDR, { L"Off", L"On" });   // pm::PinIdx order
-        m_tips.Add(m_Dlg, IDC_PM_NRHDR, L"Neural Rendering on HDR video: On keeps the brightest areas (sunlit skies, lamps) as the video has them. Off, the default as Veyra's developer set it, lets Neural Rendering work on the whole picture. Needs Neural Rendering on.");
-        m_tips.Add(m_Dlg, IDC_PM_HDRCURVE, L"Veyra's brightness curve for HDR video on an HDR screen. Off leaves the picture exactly as it is. The presets lift dark scenes, suit a bright or dark room, or soften very bright highlights, scaled to your screen's peak brightness. The choices appear once a file has played.");
+        // a greyed combo gets no mouse messages: its row's label (SS_NOTIFY, never greyed) carries the same tooltip, so the row says why
+        for (const auto& [ids, tip] : { std::pair{ std::array{ IDC_PM_STRENGTH, IDC_PM_STRENGTH_LBL }, L"How strongly Neural Rendering works on the picture. Needs Neural Rendering set to Custom." },
+                                        std::pair{ std::array{ IDC_PM_NRHDR, IDC_PM_NRHDR_LBL }, L"Neural Rendering on HDR video: On keeps the brightest areas (sunlit skies, lamps) as the video has them. Off, the default as Veyra's developer set it, lets Neural Rendering work on the whole picture. Needs Neural Rendering on." },
+                                        std::pair{ std::array{ IDC_PM_HDRCURVE, IDC_PM_HDRCURVE_LBL }, L"Veyra's brightness curve for HDR video on an HDR screen. Off leaves the picture exactly as it is. The presets lift dark scenes, suit a bright or dark room, or soften very bright highlights, scaled to your screen's peak brightness. Needs PushMPC's core installed." } })
+            for (int id : ids) m_tips.Add(m_Dlg, id, tip);
+        // Veyra's HDR curve presets need no playback: the core is loaded once here (as Import does; a failed runtime check loads nothing)
+        { std::wstring err; const Runtime rt = ResolveRuntime(ReadConfig()); if (rt.error.empty()) LoadApi(rt, err); }
         // RTX VSR model family: standard (balanced), high bitrate (keeps detail), streaming (cleans hardest)
         FillCombo(m_Dlg, IDC_PM_STYLE, { L"Auto", L"Standard", L"Keep detail", L"Clean hard" });
         FillCapsCombos();
@@ -8241,10 +8246,10 @@ private:
     void UpdateNrRows()
     {
         const pm::NrRows on = pm::NrRowsOn(ComboSel(m_Dlg, IDC_PM_CLEAN));
-        for (int id : { IDC_PM_STRENGTH, IDC_PM_STRENGTH_LBL }) EnableWindow(GetDlgItem(m_Dlg, id), on.strength);
-        for (int id : { IDC_PM_NRHDR, IDC_PM_NRHDR_LBL }) EnableWindow(GetDlgItem(m_Dlg, id), on.hdrProtect);
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH), on.strength);
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_NRHDR), on.hdrProtect);
     }
-    // Veyra's HDR curve: Off + the loaded core's presets (pm::HdrCurveItems); greyed until a core with the stage is loaded
+    // Veyra's HDR curve: Off + the loaded core's presets (pm::HdrCurveItems); greyed while no core with the stage is loaded
     std::vector<std::string> m_curveIds;
     std::string CurveSel() const { const int i = ComboSel(m_Dlg, IDC_PM_HDRCURVE); return i >= 0 && i < int(m_curveIds.size()) ? m_curveIds[i] : std::string(); }
     void FillCurve(const std::string& keep)
@@ -8254,7 +8259,7 @@ private:
         SendDlgItemMessageW(m_Dlg, IDC_PM_HDRCURVE, CB_RESETCONTENT, 0, 0);
         for (const auto& id : m_curveIds) SendDlgItemMessageW(m_Dlg, IDC_PM_HDRCURVE, CB_ADDSTRING, 0, (LPARAM)pm::HdrCurveLabel(id).c_str());
         ComboSet(m_Dlg, IDC_PM_HDRCURVE, int(std::find(m_curveIds.begin(), m_curveIds.end(), keep) - m_curveIds.begin()));
-        for (int id : { IDC_PM_HDRCURVE, IDC_PM_HDRCURVE_LBL }) EnableWindow(GetDlgItem(m_Dlg, id), !list.empty());
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDRCURVE), !list.empty());
     }
     void FillCapsCombos()
     {
