@@ -336,6 +336,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Upscale to | Screen, 1440p, 4K, 5K | the target size |
 | Upscale style | Auto, Standard, Keep detail, Clean hard | the look of RTX Video Super Resolution. Auto uses Keep detail wherever your card has it, otherwise Standard; it never picks Clean hard |
 | Neural Rendering strength | Light, Medium, Strong | how strongly Neural Rendering changes the picture, with Custom only (greyed out otherwise). Settings saved by an older PushMPC with Subtle or Balanced here open as Light or Medium. Settings imported from PushFPS keep their exact look until you pick another strength |
+| Neural Rendering highlight protection | Off, On | NVIDIA Neural Rendering on HDR video only. **Off** (the default): Neural Rendering works on bright areas too, as it does in SDR. **On**: bright HDR areas (above about 150 nits) and strongly saturated colours keep their original look; Neural Rendering fades out there |
 | Deband | Auto, Off, On | smooths banding in skies and gradients, with the same fine grain every time a scene plays |
 | Deband strength | Low, Medium, High | how strong the smoothing is |
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
