@@ -352,7 +352,7 @@ static const char *const hud_texts[] = { "Auto", "On", "Off" };
 
 vlc_module_begin()
     set_shortname("PushMPC")
-    set_description("PushMPC frame generation (PushFPS's video enhancement in VLC)")
+    set_description("PushMPC frame generation (smoother motion in VLC)")
     set_category(CAT_VIDEO)
     set_subcategory(SUBCAT_VIDEO_VFILTER)
     add_integer(CFG "smoother", 0, "Smoother (frame generation)",
