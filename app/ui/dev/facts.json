@@ -1,0 +1,16 @@
+{
+  "levels": {"fg.multiplier": ["4x", "3x", "2x"]},
+  "cost": {
+    "upscale.anime": [{"ms": 0.3, "measured": 1}],
+    "upscale.level": [{"ms": 0.2, "measured": 1}, {"ms": 0.15, "measured": 1}, {"ms": 0.15, "measured": 0}],
+    "deband": [{"ms": 0.05, "measured": 1}],
+    "nr.size": [{"ms": 0.9, "measured": 1}, {"ms": 0.7, "measured": 0}],
+    "fg.multiplier": [{"ms": 0.6, "measured": 1}, {"ms": 0.5, "measured": 1}],
+    "fg.on": [{"ms": 1.1, "measured": 1}]
+  },
+  "marks": {"justChanged": 2, "next": 3},
+  "now": {"upscale.level": 1},
+  "last": {"dir": "down", "why": "the graphics card ran short"},
+  "details": [["Video", "1080p, 23.976 fps, SDR"], ["Screen", "3840 x 2160, 240 Hz"], ["Running", "Upscaler level 3, 4x extra frames"],
+    ["Room", "about 0.4 ms per frame"], ["Next down", "Upscaler level 3 to 2"], ["Next up", "Upscaler level 3 to 4"]]
+}

@@ -9,13 +9,7 @@
   const P = (typeof module !== 'undefined' ? require('./pm_names.js') : window.PmNames).kProductName;   // the names table
   const MODES = [['off', 'Off'], ['player', 'Use for ' + P + ' only'], ['everywhere', 'Use everywhere']];
   const ERR = { busy: 'Couldn\'t save the choice; try again', reset: 'Saved choices were damaged and were reset' };
-  const h = (tag, cls, txt, tip) => { const e = document.createElement(tag); if (cls) e.className = cls;
-    if (txt !== undefined) e.textContent = txt; if (tip) e.dataset.tip = tip; return e; };
-  // inert = aria-disabled (UI-S1): stays focusable so its tooltip shows on focus; no key or click opens or changes it
-  const select = (opts, cur, tip, pick, inert) => { const s = h('select', 'dd', undefined, tip);
-    opts.forEach(([v, t]) => { const o = h('option', '', t); o.value = v; o.selected = v === cur; s.append(o); });
-    if (inert) { s.setAttribute('aria-disabled', 'true'); s.onmousedown = s.onkeydown = e => e.key === 'Tab' || e.preventDefault(); }
-    s.onchange = () => inert ? (s.value = cur) : pick(s.value); const w = h('span', 'ddw'); w.append(s); return w; };
+  const { h, dd: select } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;   // the one helper + drop-down
   const btn = (cls, txt, tip, act) => { const b = h('button', cls, txt, tip); b.type = 'button'; b.onclick = act; return b; };
 
   function render(el, m) {
