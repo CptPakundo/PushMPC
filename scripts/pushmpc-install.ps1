@@ -7,6 +7,7 @@
     pushmpc-install.ps1 update    -ReleaseManifest <release.json> [-PackageCache <dir>] [-AllowUnsigned] [-DryRun]
     pushmpc-install.ps1 apply-pending          (finish an update that waited for MPC-HC to close)
     pushmpc-install.ps1 rollback  -Component filter|core|runtime
+      (install, update, apply-pending and rollback all through PushMpcUpdater.exe --apply, the one apply path: checks, self-tests, rollback on failure)
     pushmpc-install.ps1 uninstall [-KeepSettings]
     pushmpc-install.ps1 status    [-Verify]
   Used by PushMPC-Setup.exe and PushMpcUpdater.exe (-Machine: "@@kind|text" lines instead of coloured text):
@@ -193,7 +194,7 @@ param(
     [switch]$Machine,
     [switch]$NoRegister,
     [switch]$NoTask,
-    # stage: the updater build (default <repo>\updater\bin\PushMpcUpdater.exe)
+    # stage: the updater build (default <repo>\updater\build\bin\PushMpcUpdater.exe)
     [string]$UpdaterExe = '',
     # package: release version (tag v<version>; default the filter version), pre-release, signing key, no Setup build
     [string]$ReleaseVersion = '',
@@ -226,6 +227,7 @@ function New-RegKey([string]$Key) { if (-not (Test-Path -LiteralPath $Key)) { Ne
 # Setup's own settings key (MlRuntime, MlModels, Unlocks). Tests only: PUSHMPC_TEST_REGKEY="HKCU:\Software\<test key>" reads
 # and writes that key instead, so a test run never sees (or changes) this PC's own values.
 $PmKey = if ("$env:PUSHMPC_TEST_REGKEY" -match '^HKCU:\\Software\\[^\\]+') { $env:PUSHMPC_TEST_REGKEY } else { $PmRegRoot }
+$UpdKey = "$PmKey\$($PmNames.kRegSubUpdate)"   # the updater's status key (passed to it as --reg-key, so a test root reaches it too)
 $ProgressPreference = 'SilentlyContinue'
 
 # ------------------------------------------------------------------------------------------------ constants
@@ -1401,7 +1403,7 @@ function Invoke-Stage {
         Copy-Item (Join-Path $pg 'anime-sr\*.onnx') (Join-Path $ag 'anime-sr')
     } else { Warn 'anime upscalers: no pmml graphs to ship (-PmmlGraphs or PUSHFLOW_PYTHON): Setup will not offer them' }
     # the updater travels with the filter too (install copies it to <InstallDir>\PushMpcUpdater.exe; it updates itself from here)
-    if (-not $UpdaterExe) { $script:UpdaterExe = Join-Path $repo 'updater\bin\PushMpcUpdater.exe' }
+    if (-not $UpdaterExe) { $script:UpdaterExe = Join-Path $repo 'updater\build\bin\PushMpcUpdater.exe' }
     if (-not (Test-Path $UpdaterExe)) { Fail "Build output missing: $UpdaterExe (run updater\build.cmd)" }
     Copy-Item $UpdaterExe $f
     $key = Join-Path $repo 'updater\release-key.xml'   # public key: the script's update action checks release.json.sig with it
@@ -1647,11 +1649,11 @@ function Invoke-Package {
     if (-not $NoSetup) {
         $payload = Join-Path $ReleaseDir 'setup-payload.bin'
         Write-SetupPayload $out $payload $relVersion
-        $buildCmd = Join-Path $repo 'installer\build.cmd'
-        & cmd.exe /d /c "`"$buildCmd`" `"$payload`""
+        $buildCmd = Join-Path $repo 'installer\build.cmd'; $tree = Join-Path $repo 'installer\build'   # this tree, so the exe is found
+        & cmd.exe /d /c "set `"PUSHMPC_BUILD_DIR=$tree`"&& `"$buildCmd`" `"$payload`""
         if ($LASTEXITCODE -ne 0) { Fail "installer\build.cmd failed (exit $LASTEXITCODE)" }
         $setup = Join-Path $ReleaseDir 'PushMPC-Setup.exe'
-        Copy-Item (Join-Path $repo 'installer\bin\PushMPC-Setup.exe') $setup -Force
+        Copy-Item (Join-Path $tree 'bin\PushMPC-Setup.exe') $setup -Force
         Remove-Item $payload -Force
         Invoke-CodeSign @($setup)
     }
@@ -2258,8 +2260,8 @@ function Install-MpvRoute($state) {
     $new = Read-Manifest $src
     $diff = Get-ComponentDifference (Join-Path $InstallDir 'vsplugin') $src
     if (-not $diff) { Info "vsplugin $($new.kv['version']) is already installed (every file matches this setup's)" }
-    elseif (Swap-Component 'vsplugin' $src) { Info "vsplugin $($new.kv['version']) installed" }
-    else { Warn 'vsplugin is in use (close mpv / SMPlayer): the mpv route is not updated'; return }
+    elseif ((Invoke-UpdaterApply @([pscustomobject]@{ name = 'vsplugin'; version = $new.kv['version']; staging = $src })) -eq 2) { Warn "$UpdMessage Only the files move then: run Setup again afterwards so mpv and SMPlayer use them."; return }
+    else { Info "vsplugin $($new.kv['version']) installed" }
     $rt = Get-VapourSynthRuntime
     if (-not $rt) { Warn 'mpv route: mpv.conf / smplayer.ini not changed until the VapourSynth runtime is there (mpv would fail to load the filter).'; return }
     $smRunning = -not $DryRun -and @(Get-Process -Name 'smplayer' -ErrorAction SilentlyContinue).Count
@@ -3140,31 +3142,54 @@ function Install-CaptureRoute($state, [string[]]$players) {
     if (-not $DryRun) { Set-StateValue $state 'capture' ($players -join ', ') }
 }
 
-# ------------------------------------------------------------------------------------------------ swap (shared by install and update)
-# Replaces $InstallDir\<name> with $src; the old one goes to previous\<name> (rollback). False = held by MPC-HC.
-function Swap-Component([string]$name, [string]$src) {
-    $dst = Join-Path $InstallDir $name
-    $prev = Join-Path $InstallDir "previous\$name"
-    $holders = Get-Holders $dst
-    if ($holders.Count) { Warn "$name is in use by MPC-HC (pid $(($holders | ForEach-Object Id) -join ', '))"; return $false }
-    if ($DryRun) { Dry "would move $dst to $prev and copy $src to $dst"; return $true }
-    if (Test-Path $dst) {
-        if (Test-Path $prev) { Remove-Item $prev -Recurse -Force }
-        New-Item -ItemType Directory -Force (Split-Path $prev) | Out-Null
-        Move-Item $dst $prev
+# ------------------------------------------------------------------------------------------------ the one apply path
+# install, update, apply-pending, rollback and the mpv route's vsplugin: PushMpcUpdater.exe --apply installs pending.json's entries (every file's SHA-256, the swap
+# in unit order, the self-tests, rollback on failure). It moves each staged folder, so one outside staging\ is copied
+# there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail); -Alone
+# (rollback) never writes over a waiting update's pending.json: 3, nothing done; -Now (install, rollback): in use = not
+# left for later (pending.json and the staged copies removed, the status as before) and Fail naming the holder; nothing
+# to install (-Install, Setup's own units: --setup): every installed unit is checked (Setup asks --kept first, before fetching);
+# -Setup (Setup's own units, id=version|...): a waiting unit Setup carries a same or newer version of is dropped, and a failed
+# one is rolled back and dropped (a warning, Setup goes on).
+function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [string]$Setup, [switch]$Install) {
+    if ($Alone -and (Test-Path (Join-Path $InstallDir 'pending.json'))) { return 3 }
+    if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run PushMpcUpdater.exe --apply"; return -1 }
+    $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $tool) { Fail 'PushMpcUpdater.exe is not installed: run Setup again to repair PushMPC.' }
+    $stg = [IO.Path]::GetFullPath((Join-Path $InstallDir 'staging'))
+    foreach ($e in $entries) {
+        if (-not ([IO.Path]::GetFullPath($e.staging) + '\').StartsWith("$stg\", [StringComparison]::OrdinalIgnoreCase)) {
+            $to = Join-Path $stg "$($e.name)-$($e.version)"
+            if (Test-Path $to) { Remove-Item $to -Recurse -Force }
+            New-Item -ItemType Directory -Force $stg | Out-Null
+            Copy-Item $e.staging $to -Recurse; $e.staging = $to
+        }
     }
-    New-Item -ItemType Directory -Force $dst | Out-Null
-    & robocopy $src $dst /E /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
-    $why = ''
-    if ($LASTEXITCODE -ge 8) { $why = "copying failed (robocopy exit $LASTEXITCODE)" }
-    else { $b = Test-ComponentFiles $dst -Hash; if ($b) { $why = "copy check failed: $b" } }
-    if ($why) {
-        # rollback, as the native updater does: the previous files come back, then the failure is reported
-        Remove-Item $dst -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path $prev) { Move-Item $prev $dst; Warn "$name : $why; the previous version was restored" }
-        Fail "$name : $why."
+    [IO.File]::WriteAllText((Join-Path $InstallDir 'pending.json'), (ConvertTo-Json -InputObject @($entries)), (New-Object Text.UTF8Encoding $false))
+    $a = @('--apply', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") + @(if ($NoRegister) { '--no-register' }) +
+         @(if ($Install) { '--setup' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
+    $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
+    $rc = (Start-Process -FilePath $tool -ArgumentList $a -Wait -PassThru -WindowStyle Hidden).ExitCode
+    $script:UpdMessage = (Get-ItemProperty $UpdKey -Name Message -ErrorAction SilentlyContinue).Message   # exit 2: names the holder
+    if ($rc -ne 0 -and $rc -ne 2 -and $Setup) { Warn "$UpdMessage The waiting update was dropped; Setup installs its own." }
+    elseif ($rc -ne 0 -and $rc -ne 2) { Fail "$UpdMessage (updater exit $rc)" }
+    if ($rc -eq 2 -and $Now) {
+        Remove-Item (@(Join-Path $InstallDir 'pending.json') + @($entries | ForEach-Object staging)) -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($null -ne $st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }
+        Fail "PushMPC is $(if ($UpdMessage -match '\((in use by .+)\)\.$') { $Matches[1] } else { 'in use' }): close it first, then try again."
     }
-    return $true
+    return $rc
+}
+# what pending.json holds (apply-pending; -First: Setup and mpv-apply run it before their own apply, which must not write
+# over a waiting update, so a held one stops them)
+function Invoke-PendingApply([switch]$First, [string]$Setup) {
+    $p = Join-Path $InstallDir 'pending.json'
+    if (-not (Test-Path $p)) { return 0 }
+    # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
+    $rc = Invoke-UpdaterApply @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ }) -Setup $Setup
+    if ($rc -eq 2) { Warn $UpdMessage } elseif ($rc -eq 0) { Info $UpdMessage }
+    if ($rc -eq 2 -and $First) { Fail 'A downloaded update is waiting and PushMPC is in use: close it first, then run Setup again.' }
+    return $rc
 }
 
 function Show-Selection([string]$from) {
@@ -3205,28 +3230,36 @@ switch ($Action) {
         if (-not $DryRun) { New-Item -ItemType Directory -Force $InstallDir, (Join-Path $InstallDir 'logs') | Out-Null }
         $state = Read-State
         Use-EarlierChoices $state
+        # the updater installs: its exe first (a fresh PC has none), then what is waiting, then one list labelled with the product version
+        $upd = Join-Path $StageDir 'filter\PushMpcUpdater.exe'; $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
+        if ((Test-Path $upd) -and -not $DryRun) { Copy-Item $upd $rootUpd -Force }
+        $own = (@('filter', 'core' | ForEach-Object { "$_=$((Read-Manifest (Join-Path $StageDir $_)).kv['version'])" }) + "runtime=$($Runtime.Version)") -join '|'
+        $null = Invoke-PendingApply -First -Setup $own
+        # the update module's keep-or-take rule (as an update's plan), before anything is fetched: a kept unit stays as installed
+        $kept = @(if (Test-Path $rootUpd) { & $rootUpd --kept $own --install-dir $InstallDir --reg-key $UpdKey.Substring(6) | ForEach-Object Trim })
+        $rel = (Read-Manifest (Join-Path $StageDir 'filter')).kv['version']; $units = @()
         # the runtime first: a download that fails leaves the installed filter and core untouched
         $rtDir = Join-Path $InstallDir 'runtime'
-        if (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
+        if ($kept -contains 'runtime') { Info "runtime $((Read-Manifest $rtDir).kv['version']) stays (the installed PushMPC that uses it is newer than this setup's)" }
+        elseif (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
         else {
             $cur = Read-Manifest $rtDir
             if ($cur) { Info "runtime: installed $($cur.kv['version']) subset $($cur.kv['subset']) -> $($Runtime.Version) subset $($Runtime.Subset)" }
             $src = Prepare-Runtime
-            if ($src) {
-                Progress 82 'Installing the runtime'
-                if (-not (Swap-Component 'runtime' $src)) { Fail 'runtime is in use: close MPC-HC first.' }
-                if ($src -like (Join-Path $InstallDir 'staging\*')) { Remove-Item $src -Recurse -Force }
-                Info "runtime $($Runtime.Version) installed"
-            } elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
+            if ($src) { $units += [pscustomobject]@{ name = 'runtime'; version = $Runtime.Version; staging = $src; release = $rel } }
+            elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
         }
-        Progress 88 'Installing the filter and the core'
         foreach ($n in @('filter', 'core')) {
+            if ($kept -contains $n) { Info "$n $((Read-Manifest (Join-Path $InstallDir $n)).kv['version']) stays (newer than this setup's)"; continue }
             $new = Read-Manifest (Join-Path $StageDir $n)
             $diff = Get-ComponentDifference (Join-Path $InstallDir $n) (Join-Path $StageDir $n)
             if (-not $diff) { Info "$n $($new.kv['version']) is already installed (every file matches this setup's)"; continue }
             Info "$n : $diff"
-            if (-not (Swap-Component $n (Join-Path $StageDir $n))) { Fail "$n is in use: close MPC-HC first." }
-            Info "$n $($new.kv['version']) installed (previous kept for rollback)"
+            $units += [pscustomobject]@{ name = $n; version = $new.kv['version']; staging = (Join-Path $StageDir $n); release = $rel }
+        }
+        Progress 88 'Installing the runtime, the filter and the core'
+        if ((Invoke-UpdaterApply $units -Now -Install) -eq 0) {   # nothing to install: every installed unit is checked
+            if ((Get-ItemProperty $UpdKey -Name Status -ErrorAction SilentlyContinue).Status -eq 'Error') { Warn $UpdMessage } else { Info $UpdMessage }
         }
         Progress 92 'Registering the filter'
         Step 'Registering the filter (per user)'
@@ -3275,17 +3308,14 @@ switch ($Action) {
         # player closes) and, ONLY while automatic updates are on, the logon task \PushMPC\Apply pending update (installs a
         # downloaded update when MPC-HC is not running). "--sync-task" registers or removes it from the setting; Setup and
         # the settings page call it again whenever the setting is written.
-        $upd = Join-Path $InstallDir 'filter\PushMpcUpdater.exe'
         if (Test-Path $upd) {
             Progress 97 'Setting up updates'
-            $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
-            if ($DryRun) { Dry "would copy $upd to $rootUpd and register the logon task \PushMPC\Apply pending update when automatic updates are on" }
+            if ($DryRun) { Dry "would register the logon task \PushMPC\Apply pending update when automatic updates are on" }
             else {
-                Copy-Item $upd $rootUpd -Force
                 if ($NoTask) { Info 'Logon task skipped (-NoTask)' }
                 else {
-                    $auto = (Get-ItemProperty 'HKCU:\Software\PushMPC\Update' -Name Enabled -ErrorAction SilentlyContinue).Enabled -ne 0
-                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"") -Wait -PassThru -WindowStyle Hidden
+                    $auto = (Get-ItemProperty $UpdKey -Name Enabled -ErrorAction SilentlyContinue).Enabled -ne 0
+                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") -Wait -PassThru -WindowStyle Hidden
                     if ($p.ExitCode -ne 0) { Warn "The logon task could not be set up (exit $($p.ExitCode)); updates still install when the filter next checks." }
                     elseif ($auto) { Info 'Updates: PushMpcUpdater.exe and the logon task \PushMPC\Apply pending update (automatic updates are on)' }
                     else { Info 'Updates: PushMpcUpdater.exe; automatic updates are off, so no logon task' }
@@ -3340,8 +3370,7 @@ switch ($Action) {
                 Info "runtime: $curVer -> $($c.version) (Veyra's package $($pkg.Asset))"
                 $src = Prepare-Runtime $pkg
                 if (-not $src) { continue }   # dry run
-                if (Swap-Component 'runtime' $src) { if ($src -like (Join-Path $InstallDir 'staging\*')) { Remove-Item $src -Recurse -Force }; Info "runtime $($c.version) installed (previous kept for rollback)" }
-                else { $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src } }
+                $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src; release = "$($rel.release)" }
                 continue
             }
             if ($curVer -eq $c.version) {
@@ -3369,36 +3398,28 @@ switch ($Action) {
             $bad = Test-ComponentFiles $staging -Hash
             if ($bad) { Fail "$($c.name) package check failed: $bad" }
             if ($c.manifestSha256 -and (Get-Sha256 (Join-Path $staging 'manifest.txt')) -ine $c.manifestSha256) { Fail "$($c.name) package: its manifest.txt does not match manifestSha256 in the release manifest." }
-            if (Swap-Component $c.name $staging) { Remove-Item $staging -Recurse -Force; Info "$($c.name) $($c.version) installed (previous kept for rollback)"; if ($c.name -eq 'plexnative') { $plexNew = $true } }
-            else { $pending += [pscustomobject]@{ name = $c.name; version = $c.version; staging = $staging } }
+            $pending += [pscustomobject]@{ name = $c.name; version = $c.version; staging = $staging; release = "$($rel.release)" }
+            $plexNew = $plexNew -or $c.name -eq 'plexnative'
         }
+        # every staged unit in one --apply (all or nothing; exit 2: pending.json stays until the holder closes)
+        if (-not $pending.Count) { break }
+        $rc = Invoke-UpdaterApply $pending
+        if ($rc -eq 2) { Warn $UpdMessage } elseif ($rc -eq 0) { Info $UpdMessage }
         # new proxy files: "recheck" puts them into Plex the next time a PushMPC player starts (it sees the new build)
-        if ($plexNew -and -not $DryRun) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
-        if ($pending.Count -and -not $DryRun) {
-            $pending | ConvertTo-Json | Set-Content (Join-Path $InstallDir 'pending.json') -Encoding UTF8
-            Warn "Staged until MPC-HC closes: $(($pending | ForEach-Object name) -join ', '). Run apply-pending then (a later version does it automatically)."
-        }
+        if ($plexNew -and $rc -eq 0) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
     }
 
-    'apply-pending' {
-        $p = Join-Path $InstallDir 'pending.json'
-        if (-not (Test-Path $p)) { Info 'Nothing pending.'; break }
-        $left = @()
-        # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
-        foreach ($c in @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ })) {
-            if (Swap-Component $c.name $c.staging) { if (-not $DryRun) { Remove-Item $c.staging -Recurse -Force }; Info "$($c.name) $($c.version) installed" } else { $left += $c }
-        }
-        if ($DryRun) { break }
-        if ($left.Count) { $left | ConvertTo-Json | Set-Content $p -Encoding UTF8; Warn 'Still in use; try again after closing MPC-HC.' } else { Remove-Item $p -Force }
-    }
+    'apply-pending' { if (-not (Test-Path (Join-Path $InstallDir 'pending.json'))) { Info 'Nothing pending.' } else { $null = Invoke-PendingApply } }
 
     'rollback' {
         $prev = Join-Path $InstallDir "previous\$Component"
         if (-not (Test-Path $prev)) { Fail "No previous $Component to go back to." }
-        $tmp = Join-Path $InstallDir "staging\rollback-$Component"
-        if (-not $DryRun) { if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; Copy-Item $prev $tmp -Recurse }
-        if (Swap-Component $Component $tmp) { if (-not $DryRun) { Remove-Item $tmp -Recurse -Force }; Info "$Component rolled back to $((Read-Manifest (Join-Path $InstallDir $Component)).kv['version'])" }
-        else { Fail "$Component is in use: close MPC-HC first." }
+        # the previous version goes in as a pending update (the current one becomes previous\, as before)
+        $v = (Read-Manifest $prev).kv['version']
+        # -Now: in use = not left pending (the logon task would roll back later), the status as it was (no "Downloaded")
+        $rc = Invoke-UpdaterApply @([pscustomobject]@{ name = $Component; version = $v; staging = $prev }) -Alone -Now
+        if ($rc -eq 3) { Fail 'An update is waiting to be installed: run apply-pending first, then roll back.' }
+        if ($rc -eq 0) { Info "$Component rolled back to $((Read-Manifest (Join-Path $InstallDir $Component)).kv['version'])" }
     }
 
     'uninstall' {
@@ -3612,6 +3633,7 @@ switch ($Action) {
         # test path: only the mpv steps of install (state.json in -InstallDir; use -MpvRoot for a fake root)
         if (-not $DryRun) { New-Item -ItemType Directory -Force $InstallDir | Out-Null }
         $state = Read-State
+        $null = Invoke-PendingApply -First
         Install-MpvRoute $state
         Write-State $state
     }

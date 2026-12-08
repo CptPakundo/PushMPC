@@ -23,6 +23,7 @@
 #include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_DATA_FOLDER_W (the data folder leaf)
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // the core's start-up check (SelfTestCore with a runtime root)
 #include "../../platform/gpu/nvidia/drs_profile.h"   // --nv-gate: the elevated G-SYNC step (vrr::NvGateMain)
+#include "../../logic/update/update.h"                   // the one update loop over the component list
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -51,7 +52,8 @@ struct Options {
     std::wstring command;
     std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
     std::wstring arg1, arg2;
-    bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false;
+    bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, setup = false;   // setup: Setup's own install (--setup: nothing staged = check all)
+    std::string supersededBy;   // Setup's own units (id=version|...): --apply drops a waiting unit not newer; --kept names the kept ones (logic/update)
     DWORD parentPid = 0;
 } g;
 
@@ -177,24 +179,52 @@ bool ResolveFeed(Feed& f, std::wstring& err) {
     return true;
 }
 
-// ------------------------------------------------------------------ the installed state
-struct Installed { Manifest filter, core, runtime, plexnative; std::string vendor; };
-Installed ReadInstalled() {
-    Installed i;
-    i.filter = ReadManifest(Dir(L"filter"));
-    i.core = ReadManifest(Dir(L"core"));
-    i.runtime = ReadManifest(Dir(L"runtime"));
-    i.plexnative = ReadManifest(Dir(L"plexnative"));   // the Plex proxy: updated where Setup installed it, never added
-    i.vendor = i.runtime.get("vendor");
-    if (i.vendor.empty()) i.vendor = "NVIDIA";
-    return i;
+// ------------------------------------------------------------------ the component list (logic/update plans, swaps, checks, rolls back)
+namespace cl = pm::components;
+namespace fs = std::filesystem;
+const update::Rows kUnits(cl::kRows);
+std::wstring UnitDir(const cl::Row& r) { return Dir(Widen(r.folder).c_str()); }
+std::wstring ProductVersion() { return Widen(ReadManifest(Dir(L"filter")).get("version")); }   // PushMPC's own version = the filter's
+// a unit's build identity as the release names it: built = SHA-256 of manifest.txt; fetched = the package's SHA-256 (+ subset)
+std::string Identity(const std::string& sha, const std::string& subset) { return subset.empty() ? sha : sha + "|" + subset; }
+update::Installed InstalledUnit(const cl::Row& r) {
+    const std::wstring dir = UnitDir(r);
+    const Manifest m = ReadManifest(dir);
+    update::Installed in{ m.valid, m.get("version") };
+    if (!m.valid) return in;
+    if (r.kind == cl::Kind::Built) Sha256File(JoinPath(dir, L"manifest.txt"), in.identity);
+    else in.identity = Identity(m.get("package-sha256"), m.get("subset"));
+    in.filesOk = CheckManifestFiles(dir, m, false).empty();
+    return in;
+}
+std::string InstalledVendor() {   // the vendor-variant unit's installed vendor= (NVIDIA when it names none)
+    for (auto& r : kUnits) if (r.variant == cl::Variant::Vendor) { const std::string v = ReadManifest(UnitDir(r)).get("vendor"); if (!v.empty()) return v; }
+    return "NVIDIA";
+}
+// failure records: Update\Failed\<unit> = "<unit>=<version>|<other blamed unit>=<version>..." (the combination that failed)
+std::wstring FailedKey() { return g.regKey + L"\\Failed"; }
+std::vector<update::Record> ReadFailed() {
+    std::vector<update::Record> out;
+    for (auto& r : kUnits) {
+        const std::string s = Narrow(RegGetStr(HKEY_CURRENT_USER, FailedKey(), Widen(r.id)));
+        update::Record rec{ r.id };
+        for (size_t p = 0; p < s.size();) {
+            size_t e = s.find('|', p); if (e == std::string::npos) e = s.size();
+            const std::string t = s.substr(p, e - p); const size_t q = t.find('=');
+            if (q != std::string::npos) rec.versions.push_back({ t.substr(0, q), t.substr(q + 1) });
+            p = e + 1;
+        }
+        if (!rec.versions.empty()) out.push_back(rec);
+    }
+    return out;
 }
 
 struct Plan {
     Feed feed;
     std::string releaseBytes, sigBytes;
     Release rel;
-    std::vector<ReleaseComponent> changes;   // in apply order: runtime, core, filter
+    struct Unit { const cl::Row* row; ReleaseComponent c; };
+    std::vector<Unit> changes;               // in row order = apply order
     bool upToDate = true;
     std::string vendor;                      // the runtime package's GPU vendor for this PC (RuntimeVendor)
 };
@@ -203,16 +233,16 @@ int RunScript(const std::wstring& script, const std::wstring& args, std::map<std
 // The runtime package's GPU vendor: the installed script decides (pushmpc-install.ps1 gpu-vendor), so a graphics card swapped
 // to the other vendor takes that vendor's runtime and a PC with both keeps the installed one; one rule for the updater, Setup
 // and Repair. The installed runtime's vendor= when the script cannot say (an older script without the action).
-std::string RuntimeVendor(const Installed& in) {
+std::string RuntimeVendor(const std::string& installed) {
     const std::wstring script = JoinPath(Dir(L"filter"), L"pushmpc-install.ps1");
     std::map<std::string, std::string> kv;
     const int rc = FileExists(script) ? RunScript(script, L"gpu-vendor", kv) : -1;
     const std::string v = kv["vendor"];
     if (rc != 0 || (v != "NVIDIA" && v != "AMD")) {
-        Log::Writef(L"runtime vendor: the installer script did not say (exit %d): the installed %s runtime's vendor stays", rc, Widen(in.vendor).c_str());
-        return in.vendor;
+        Log::Writef(L"runtime vendor: the installer script did not say (exit %d): the installed %s runtime's vendor stays", rc, Widen(installed).c_str());
+        return installed;
     }
-    if (v != in.vendor) {
+    if (v != installed) {
         // the cards present now (the script's cards=, known vendor names only; an older script does not send it)
         // shown as the script writes them ("AMD + Intel"); AMD's package also serves Intel and others
         const std::string cards = kv["cards"];
@@ -229,9 +259,9 @@ std::string RuntimeVendor(const Installed& in) {
         }
         if (known) {
             const std::string serves = v == "AMD" && !amdCard ? "; the AMD package also serves " + shown + " graphics cards" : "";
-            Log::Writef(L"graphics card changed (now %s): the update looks for the %s runtime package instead of the %s one%s", Widen(shown).c_str(), Widen(v).c_str(), Widen(in.vendor).c_str(), Widen(serves).c_str());
+            Log::Writef(L"graphics card changed (now %s): the update looks for the %s runtime package instead of the %s one%s", Widen(shown).c_str(), Widen(v).c_str(), Widen(installed).c_str(), Widen(serves).c_str());
         } else
-            Log::Writef(L"runtime package for this PC's graphics card: the update looks for the %s one instead of the %s one", Widen(v).c_str(), Widen(in.vendor).c_str());
+            Log::Writef(L"runtime package for this PC's graphics card: the update looks for the %s one instead of the %s one", Widen(v).c_str(), Widen(installed).c_str());
     }
     return v;
 }
@@ -270,77 +300,52 @@ bool Check(Plan& plan) {
     if (!ParseRelease(plan.releaseBytes, plan.rel, perr)) { SetStatus(L"Error", L"Update check failed: the release manifest is not valid (" + Widen(perr) + L")."); return false; }
     const std::wstring relV = Widen(plan.rel.release);
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"LatestVersion", relV);
-    // compare
-    Installed in = ReadInstalled();
-    if (!in.filter.valid || !in.core.valid) { SetStatus(L"Error", PN + L" is not installed completely: run " + PN + L" setup (Repair)."); return false; }
-    RegSetStr(HKEY_CURRENT_USER, g.regKey, L"InstalledVersion", Widen(in.filter.get("version")));
-    bool older = false;
-    for (const char* name : { "filter", "core", "plexnative" }) {
-        const ReleaseComponent* c = plan.rel.find(name);
-        if (!c) continue;
-        const std::string n(name);
-        if (n == "plexnative" && !in.plexnative.valid) continue;
-        const Manifest& m = n == "filter" ? in.filter : n == "core" ? in.core : in.plexnative;
-        int cmp = CompareVersions(c->version, m.get("version"));
-        if (cmp < 0) older = true;
-        if (cmp > 0) plan.changes.push_back(*c);
-        if (cmp == 0) {
-            // RC2 F3: the same version built again (other files: another filter build, key or core) is not current. The
-            // release names the SHA-256 of each component's manifest.txt; the installed one must match it, and the
-            // installed files their manifest (sizes; the swap checks the hashes). An older feed compares versions only.
-            const std::wstring dir = Dir(Widen(name).c_str());
-            std::string have;
-            const bool sameBuild = c->manifestSha256.empty() || (Sha256File(JoinPath(dir, L"manifest.txt"), have) && _stricmp(have.c_str(), c->manifestSha256.c_str()) == 0);
-            const std::wstring bad = CheckManifestFiles(dir, m, false);
-            if (!sameBuild || !bad.empty()) {
-                Log::Write(Widen(name) + L" " + Widen(c->version) + (sameBuild ? L": installed files do not match their manifest (" + bad + L"): reinstalled"
-                                                                              : std::wstring(L": same version, another build in the release: replaced")));
-                plan.changes.push_back(*c);
-            }
-        }
+    // compare: one plan over the component list
+    for (auto& r : kUnits)
+        if (r.kind == cl::Kind::Built && r.install == cl::Install::Required && !ReadManifest(UnitDir(r)).valid) { SetStatus(L"Error", PN + L" is not installed completely: run " + PN + L" setup (Repair)."); return false; }
+    RegSetStr(HKEY_CURRENT_USER, g.regKey, L"InstalledVersion", ProductVersion());
+    plan.vendor = RuntimeVendor(InstalledVendor());
+    std::vector<update::Entry> entries;
+    for (auto& c : plan.rel.components) {
+        const int i = update::IndexOf(kUnits, c.name);
+        entries.push_back({ c.name, c.version, c.vendor, i >= 0 && kUnits[i].kind == cl::Kind::Fetched ? Identity(c.sha256, c.subset) : c.manifestSha256 });
     }
-    plan.vendor = RuntimeVendor(in);
-    std::wstring noRuntime;
-    if (const ReleaseComponent* rt = plan.rel.find("runtime", plan.vendor)) {
-        if (rt->format != "veyra-package" || !ReleaseRuntimeUrlOk(Widen(rt->url))) {
+    const update::PlanResult pr = update::Plan(kUnits, entries, InstalledUnit, plan.vendor, g.force ? std::vector<update::Record>{} : ReadFailed());
+    for (auto& ch : pr.changes) {
+        const cl::Row& r = kUnits[ch.row];
+        const ReleaseComponent* c = plan.rel.find(r.id, ch.entry.vendor);
+        if (!c) continue;
+        if (r.kind == cl::Kind::Fetched && (c->format != "veyra-package" || !ReleaseRuntimeUrlOk(Widen(c->url)))) {
             SetStatus(L"Error", L"The update was refused: its runtime is not a reference to Veyra's package on GitHub."); return false;
         }
-        bool differs = !in.runtime.valid || in.runtime.get("version") != rt->version || _stricmp(in.runtime.get("package-sha256").c_str(), rt->sha256.c_str()) != 0
-                       || (!rt->subset.empty() && in.runtime.get("subset") != rt->subset);
-        if (differs && !older) plan.changes.insert(plan.changes.begin(), *rt);
-    } else if (plan.rel.find("runtime")) {
-        // the release has runtime packages, none for this PC's graphics card (e.g. after a swap to the other vendor): said once
-        noRuntime = Format(L" This release has no %s runtime package for this PC's graphics card, so the installed runtime stays.", Widen(plan.vendor).c_str());
-        Log::Write(noRuntime.substr(1));
+        plan.changes.push_back({ &r, *c });
     }
-    // apply order: runtime, core, filter
-    std::stable_sort(plan.changes.begin(), plan.changes.end(), [](const ReleaseComponent& a, const ReleaseComponent& b) {
-        auto rank = [](const std::string& n) { return n == "runtime" ? 0 : n == "core" ? 1 : 2; };
-        return rank(a.name) < rank(b.name);
-    });
+    std::wstring noRuntime;   // the release has the unit, none for this PC's graphics card (e.g. after a swap to the other vendor): said once
+    for (int i : pr.noVendorEntry) noRuntime += Format(L" This release has no %s %s package for this PC's graphics card, so the installed one stays.", Widen(plan.vendor).c_str(), Widen(kUnits[i].id).c_str());
+    if (!noRuntime.empty()) Log::Write(noRuntime.substr(1));
+    for (int i : pr.held) Log::Write(Widen(kUnits[i].id) + L": the same combination failed its check here before; it waits for a new version of a unit it was blamed with");
     // keep the verified manifest for the download step and for prepare-runtime
     EnsureDir(Dir(L"staging"));
     WriteFileBytes(JoinPath(Dir(L"staging"), L"release.json"), plan.releaseBytes);
     if (haveSig) WriteFileBytes(JoinPath(Dir(L"staging"), L"release.json.sig"), plan.sigBytes);
     plan.upToDate = plan.changes.empty();
+    if (plan.upToDate && !pr.held.empty()) {
+        SetStatus(L"Error", PN + L" " + relV + L" failed its self-test here and was rolled back; waiting for a newer release.", &relV);
+        return true;
+    }
     if (plan.upToDate) {
         std::wstring none;
-        SetStatus(L"UpToDate", Format(L"%s %s is up to date.", PN.c_str(), Widen(in.filter.get("version")).c_str()) + noRuntime, &none);
+        SetStatus(L"UpToDate", Format(L"%s %s is up to date.", PN.c_str(), ProductVersion().c_str()) + noRuntime, &none);
         return true;
     }
     std::wstring list;
-    for (auto& c : plan.changes) list += (list.empty() ? L"" : L", ") + Widen(c.name) + L" " + Widen(c.version);
+    for (auto& [row, c] : plan.changes) list += (list.empty() ? L"" : L", ") + Widen(c.name) + L" " + Widen(c.version);
     Log::Write(L"available: " + list);
-    if (Setting(L"FailedVersion") == relV && !g.force) {
-        SetStatus(L"Error", PN + L" " + relV + L" failed its self-test here and was rolled back; waiting for a newer release.", &relV);
-        plan.upToDate = true;   // nothing to do automatically
-        return true;
-    }
     SetStatus(L"Available", PN + L" " + relV + L" is available (" + list + L")." + noRuntime, &relV);
     return true;
 }
 
-// ------------------------------------------------------------------ pending.json (the same file pushmpc-install.ps1 apply-pending reads)
+// ------------------------------------------------------------------ pending.json (pushmpc-install.ps1 update writes it too; its apply-pending and rollback run --apply)
 struct Pending { std::string name, version, staging, release; };
 std::vector<Pending> ReadPending() {
     std::vector<Pending> out;
@@ -400,11 +405,11 @@ bool Download(Plan& plan) {
     auto stopped = [](const wchar_t* where) { Log::Write(std::wstring(L"the player closed: stopped ") + where + L" (it continues the next time)"); return false; };
     if (ParentGone()) return stopped(L"before the download");
     int idx = 0;
-    for (auto& c : plan.changes) {
+    for (auto& [row, c] : plan.changes) {
         idx++;
         const std::wstring name = Widen(c.name), ver = Widen(c.version);
         const std::wstring target = JoinPath(st, name + L"-" + ver);
-        if (c.name == "runtime") continue;   // below, after the zips (it may need the new filter's script)
+        if (row->kind == cl::Kind::Fetched) continue;   // below, after the zips (it may need the new installer script)
         Manifest have = ReadManifest(target);
         std::string haveSha;
         const bool stagedBuild = c.manifestSha256.empty() || (Sha256File(JoinPath(target, L"manifest.txt"), haveSha) && _stricmp(haveSha.c_str(), c.manifestSha256.c_str()) == 0);
@@ -440,13 +445,13 @@ bool Download(Plan& plan) {
         Say(L"Staged " + name + L" " + ver);
     }
     // the runtime: Veyra's package, prepared by the installer script of the release (it holds the file list and the pins)
-    for (auto& c : plan.changes) {
-        if (c.name != "runtime") continue;
+    for (auto& [row, c] : plan.changes) {
+        if (row->kind != cl::Kind::Fetched) continue;
         std::wstring script = JoinPath(Dir(L"filter"), L"pushmpc-install.ps1");
-        for (auto& p : pend) if (p.name == "filter") script = JoinPath(Widen(p.staging), L"pushmpc-install.ps1");
+        for (auto& p : pend) if (FileExists(JoinPath(Widen(p.staging), L"pushmpc-install.ps1"))) script = JoinPath(Widen(p.staging), L"pushmpc-install.ps1");
         if (!FileExists(script)) { SetStatus(L"Error", L"The installer script is missing: " + script); return false; }
         const std::wstring relJson = JoinPath(st, L"release.json");
-        const std::wstring vendorArg = L" -Gpu " + Widen(plan.vendor.empty() ? ReadInstalled().vendor : plan.vendor);
+        const std::wstring vendorArg = L" -Gpu " + Widen(plan.vendor.empty() ? InstalledVendor() : plan.vendor);
         std::map<std::string, std::string> kv;
         Prog(26, L"Looking for the runtime package");
         int rc = RunScript(script, L"plan -ReleaseManifest " + QuoteArg(relJson) + vendorArg, kv);
@@ -479,10 +484,12 @@ bool Download(Plan& plan) {
         std::wstring staged = Widen(kv["staging"]);
         Manifest m = ReadManifest(staged);
         if (!m.valid || !CheckManifestFiles(staged, m, false).empty()) { SetStatus(L"Error", L"The prepared runtime is incomplete: " + staged); return false; }
-        pend.insert(pend.begin(), { "runtime", c.version, Narrow(staged), plan.rel.release });
+        pend.push_back({ c.name, c.version, Narrow(staged), plan.rel.release });
         Say(L"Staged runtime " + Widen(c.version));
     }
     if (pend.empty()) { SetStatus(L"UpToDate", L"Nothing to install."); return true; }
+    // pending.json in row order (Apply names the installed and restored units in this order)
+    std::stable_sort(pend.begin(), pend.end(), [](const Pending& a, const Pending& b) { return update::IndexOf(kUnits, a.name) < update::IndexOf(kUnits, b.name); });
     WritePending(pend);
     std::wstring rv = Widen(plan.rel.release);
     SetStatus(L"Downloaded", PN + L" " + rv + L" is downloaded and installs when MPC-HC (or MPC-BE) is not running.", &rv);
@@ -664,7 +671,7 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
     if (!shipped)
         Log::Write(L"runtime load check: the installed runtime was not packaged by " + PN + L" (no manifest of ours, or taken over from an existing install): files it may lack are not checked this time");
     else for (auto& f : oldM.files)
-        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel)) && !vendorSwap.count(Lower(f.rel))) return L"the new runtime lacks " + f.rel + L" (self-test 29)";
+        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel)) && !vendorSwap.count(Lower(f.rel))) return L"the runtime lacks " + f.rel + L" (self-test 29)";
     bool oldDone = false, newDone = false;
     auto o = ReadLoadList(oldList, &oldDone), n = ReadLoadList(newList, &newDone);
     if (!newDone) Log::Writef(L"runtime load check: the list of the new runtime is incomplete (%zu files)", n.size());
@@ -672,7 +679,7 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
         if (v == "ok") continue;
         auto it = o.find(rel);
         if (it != o.end() && it->second != "ok") { Log::Write(L"runtime load check: " + rel + L" is not loadable here (" + Widen(v) + L"; the installed runtime: " + Widen(it->second) + L"): not counted"); continue; }
-        return L"a file of the new runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
+        return L"a file of the runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
     }
     return L"";
 }
@@ -687,174 +694,187 @@ bool RegisteredAt(const std::wstring& ax) {
     return !_wcsicmp(v.c_str(), ax.c_str());
 }
 
-// ------------------------------------------------------------------ apply
+// ------------------------------------------------------------------ apply (logic/update: verify, swap in row order, the checks each row names, rollback)
+std::wstring W(const fs::path& p) { return p.lexically_normal().wstring(); }
+struct WinFs : update::Fs {
+    bool Move(const fs::path& a, const fs::path& b) override { EnsureDir(ParentDir(W(b))); return MoveDir(W(a), W(b)); }
+    bool Exists(const fs::path& p) override { return DirExists(W(p)); }
+    void Remove(const fs::path& p) override { RemoveTree(W(p)); }
+    std::string Hash(const fs::path& p) override { std::string h; return Sha256File(W(p), h) ? h : std::string(); }
+};
+// the after-swap step each row's check type names; Before runs on the installed unit (its own result is the baseline)
+struct WinChecks : update::Checks {
+    int baseline = -1;   // the installed core's start-up check: its GPU step (26 or a timeout) then fails the new version only
+                         // when the installed one passes it here, so a busy or absent GPU, a driver mid-update or a remote
+                         // session never rolls back a good release; a caught crash (28) fails it unless the installed one
+                         // crashes there too; a core that does not load or does not match (21-25) always fails
+    Manifest rtOld;      // the installed runtime: its load list tells which files cannot load on this PC at all
+    const std::wstring oldList = JoinPath(Dir(L"staging"), L"runtime-check-installed.txt"), newList = JoinPath(Dir(L"staging"), L"runtime-check-new.txt");
+    static std::wstring CoreArgs(const cl::Row& r) { return QuoteArg(JoinPath(UnitDir(r), L"pushcore.dll")) + L" " + QuoteArg(Dir(Widen(r.needs).c_str())); }   // the core's requirement is its runtime root
+    void Before(const cl::Row& r) override {
+        if (r.check == cl::Check::CoreStartup && FileExists(JoinPath(UnitDir(r), L"pushcore.dll"))) {
+            baseline = RunChild(L"--selftest-core " + CoreArgs(r), 60000);
+            Log::Writef(L"installed core start-up check -> %d", baseline);
+        }
+        if (r.check == cl::Check::RuntimeLoad) {
+            DeleteFileW(oldList.c_str()); DeleteFileW(newList.c_str());
+            rtOld = ReadManifest(UnitDir(r));
+            if (rtOld.valid) Log::Writef(L"installed runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(UnitDir(r)) + L" " + QuoteArg(oldList), 120000));
+        }
+    }
+    std::optional<std::string> After(const cl::Row& r) override {
+        std::wstring fail;
+        if (r.check == cl::Check::FilterRegister) {
+            const std::wstring ax = JoinPath(UnitDir(r), L"PushMpcFilter.ax");
+            if (!g.noRegister && (!Regsvr(ax, false) || !RegisteredAt(ax))) return "the filter did not register";
+            const int rc = RunChild(L"--selftest-filter " + QuoteArg(ax) + L" " + kFilterClsid, 30000);
+            Log::Writef(L"filter self-test -> %d", rc);
+            if (rc != 0) fail = Format(L"the filter did not load (self-test %d)", rc);
+        } else if (r.check == cl::Check::CoreStartup) {
+            const int rc = RunChild(L"--selftest-core " + CoreArgs(r), 60000);
+            Log::Writef(L"core self-test -> %d", rc);
+            const bool gpuStep = rc == 26 || rc == 258, inconclusive = rc == 27 || (gpuStep && baseline != 0) || (rc == 28 && baseline == 28);
+            if (inconclusive) { Log::Writef(L"core self-test %d not counted (no GPU adapter, or the installed core's own check did not pass here: %d, -1 = not run)", rc, baseline); return {}; }
+            else if (rc != 0) {
+                const wchar_t* what = rc == 21 || rc == 22 ? L"is not a valid pushcore.dll" : rc == 23 ? L"does not load (a missing or broken file it needs)"
+                                    : rc == 24 ? L"does not match this release" : rc == 28 ? L"crashed in its start-up check" : L"failed its start-up check";
+                fail = Format(L"the core %s (self-test %d)", what, rc);
+            }
+        } else if (r.check == cl::Check::RuntimeLoad) {
+            Log::Writef(L"runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(UnitDir(r)) + L" " + QuoteArg(newList), 120000));
+            fail = RuntimeVerdict(rtOld, ReadManifest(UnitDir(r)), oldList, newList);
+            DeleteFileW(oldList.c_str()); DeleteFileW(newList.c_str());
+        }
+        return Narrow(fail);
+    }
+};
+
+// Setup's own units, id=version|... (--superseded-by, --kept)
+std::vector<update::Unit> ParseUnits(const std::string& list) {
+    std::vector<update::Unit> by;
+    for (size_t s = 0; s < list.size();) {
+        size_t e = list.find('|', s); if (e == std::string::npos) e = list.size();
+        const std::string u = list.substr(s, e - s); const size_t q = u.find('=');
+        by.push_back({ u.substr(0, q), q == std::string::npos ? "" : u.substr(q + 1) }); s = e + 1;
+    }
+    return by;
+}
+
+// --kept: before Setup fetches anything, the module's one keep-or-take rule (Verdicts, as Plan) names each of Setup's own
+// units whose installed one stays (one id per line): Setup neither downloads nor installs those
+int Kept() {
+    std::vector<std::string> offered(kUnits.size()); std::vector<update::Installed> ins;
+    for (auto& [id, v] : ParseUnits(g.supersededBy)) if (const int i = update::IndexOf(kUnits, id); i >= 0) offered[i] = v;
+    for (auto& r : kUnits) ins.push_back(InstalledUnit(r));
+    const std::vector<int> v = update::Verdicts(kUnits, offered, ins);
+    for (size_t i = 0; i < v.size(); i++) if (v[i] < 0) {
+        Log::Write((kUnits[i].kind == cl::Kind::Built ? L"kept the newer " : L"kept with what requires it ") + Widen(kUnits[i].id) + L" " + Widen(ins[i].version));
+        Out(Widen(kUnits[i].id));
+    }
+    return 0;
+}
+
 int Apply() {
     std::vector<Pending> pend = ReadPending();
-    if (pend.empty()) { Say(L"Nothing pending."); return 0; }
+    const std::wstring pending = Dir(L"pending.json");
+    // before Setup (--superseded-by): the module's Superseded drops a waiting unit Setup carries the same or a newer version of
+    if (const auto by = ParseUnits(g.supersededBy); !by.empty()) {
+        std::vector<update::Unit> w;
+        for (auto& p : pend) w.push_back({ p.name, p.version });
+        const auto d = update::Superseded(w, by);
+        for (auto it = d.rbegin(); it != d.rend(); ++it) {
+            Log::Write(L"superseded " + Widen(pend[*it].name) + L" " + Widen(pend[*it].version) + L": Setup installs its own");
+            RemoveTree(Widen(pend[*it].staging)); pend.erase(pend.begin() + *it);
+        }
+        if (pend.empty()) DeleteFileW(pending.c_str()); else if (!d.empty()) WritePending(pend);
+    }
+    if (pend.empty() && !g.setup) { Say(L"Nothing pending."); return 0; }
     // started by a player that has closed since (--parent-pid): no install starts now (the logon task or the next
     // player start does it); once begun, a swap always finishes
     if (ParentGone()) { Log::Write(L"the player closed: the pending update is not installed now"); return 2; }
-    std::sort(pend.begin(), pend.end(), [](const Pending& a, const Pending& b) {
-        auto rank = [](const std::string& n) { return n == "runtime" ? 0 : n == "core" ? 1 : 2; };
-        return rank(a.name) < rank(b.name);
-    });
-    std::wstring rv = Widen(pend.front().release.empty() ? pend.front().version : pend.front().release);
-    for (auto& p : pend) if (p.name == "filter") rv = Widen(p.release.empty() ? p.version : p.release);
-    // in use?
-    auto holders = FindHolders({ Dir(L"filter"), Dir(L"core"), Dir(L"runtime"), Dir(L"vsplugin") });
+    const std::wstring rv = pend.empty() ? ProductVersion() : Widen(pend.front().release.empty() ? pend.front().version : pend.front().release);
+    // in use? every unit's folder (the component list): a held file would fail its swap anyway (nothing to move: no swap)
+    std::vector<std::wstring> dirs;
+    for (auto& r : kUnits) dirs.push_back(UnitDir(r));
+    auto holders = pend.empty() ? std::vector<Holder>{} : FindHolders(dirs);
     if (!holders.empty()) {
         std::wstring who;
         for (auto& h : holders) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
         SetStatus(L"Downloaded", PN + L" " + rv + L" installs when the player is closed (in use by " + who + L").", &rv);
         return 2;
     }
+    // the staged units with every file's SHA-256 from their manifest (the module checks them all before anything moves)
+    std::vector<update::Staged> staged;
     for (auto& p : pend) {
-        std::wstring s = Widen(p.staging);
-        Manifest m = ReadManifest(s);
-        std::wstring bad = CheckManifestFiles(s, m, false);
-        if (!m.valid || !bad.empty()) {
-            DeleteFileW(Dir(L"pending.json").c_str());
-            SetStatus(L"Error", L"The staged " + Widen(p.name) + L" is incomplete (" + bad + L"); it will be downloaded again.");
-            return 1;
-        }
+        const int i = update::IndexOf(kUnits, p.name);
+        const Manifest m = ReadManifest(Widen(p.staging));
+        if (i < 0 || !m.valid) { DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + Widen(p.name) + L" is incomplete; it will be downloaded again."); return 1; }
+        staged.push_back({ i, p.version, fs::path(Widen(p.staging)) });
+        for (auto& f : m.files) staged.back().files.push_back({ fs::path(f.rel), f.sha });
     }
-    // the installed core's own start-up check first: its GPU step (26 or a timeout) then fails the new version only when the
-    // installed one passes it here, so a busy or absent GPU, a driver mid-update or a remote session never rolls back (and
-    // parks) a good release; a caught crash (28) fails it unless the installed one crashes there too; a core that does not
-    // load or does not match (21-25) always fails
-    const bool startupCheck = std::any_of(pend.begin(), pend.end(), [](const Pending& p) { return p.name == "core" || p.name == "runtime"; });
-    const std::wstring coreDll = JoinPath(Dir(L"core"), L"pushcore.dll");
-    int baseline = -1;
-    if (startupCheck && FileExists(coreDll)) {
-        baseline = RunChild(L"--selftest-core " + QuoteArg(coreDll) + L" " + QuoteArg(Dir(L"runtime")), 60000);
-        Log::Writef(L"installed core start-up check -> %d", baseline);
-    }
-    // a new runtime: the installed one's load check first (its list tells which files cannot load on this PC at all)
-    const bool runtimePending = std::any_of(pend.begin(), pend.end(), [](const Pending& p) { return p.name == "runtime"; });
-    const std::wstring rtOldList = JoinPath(Dir(L"staging"), L"runtime-check-installed.txt"), rtNewList = JoinPath(Dir(L"staging"), L"runtime-check-new.txt");
-    DeleteFileW(rtOldList.c_str()); DeleteFileW(rtNewList.c_str());
-    const Manifest rtOld = runtimePending ? ReadManifest(Dir(L"runtime")) : Manifest{};
-    if (runtimePending && rtOld.valid)
-        Log::Writef(L"installed runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(Dir(L"runtime")) + L" " + QuoteArg(rtOldList), 120000));
+    const std::wstring productBefore = ProductVersion();
     Prog(90, L"Installing the update");
-    // swap: <c> -> previous\<c>, staging -> <c>
-    struct Swapped { std::string name; std::wstring dst, prev; bool hadOld; };
-    std::vector<Swapped> done;
-    auto rollback = [&](const std::wstring& why) {
-        for (auto it = done.rbegin(); it != done.rend(); ++it) {
-            std::wstring failed = JoinPath(Dir(L"staging"), L"failed-" + Widen(it->name));
-            RemoveTree(failed);
-            MoveDir(it->dst, failed);
-            if (it->hadOld) MoveDir(it->prev, it->dst);
-            if (DirExists(it->prev + L".keep")) MoveDir(it->prev + L".keep", it->prev);   // the older rollback point comes back
-            RemoveTree(failed);
-            Log::Write(L"rolled back " + Widen(it->name));
+    WinFs wfs; WinChecks checks;
+    const update::ApplyResult res = update::Apply(kUnits, fs::path(InstallDir()), staged, wfs, checks, [&](const update::Record& f) {
+        std::wstring combo;   // the failure record, keyed on the combination of every blamed unit's version
+        // the whole changed set the failing check requires is marked, not only the failing unit: a filter failure can come from its pairing with a new core or runtime
+        for (auto& [u, v] : f.versions) combo += (combo.empty() ? L"" : L"|") + Widen(u) + L"=" + Widen(v);
+        RegSetStr(HKEY_CURRENT_USER, FailedKey(), Widen(f.unit), combo);
+        RegSetStr(HKEY_CURRENT_USER, g.regKey, L"FailedVersion", rv);   // older About tabs read this one
+    });
+    for (int i : res.rolledBack) Log::Write(L"rolled back " + Widen(kUnits[i].id));
+    if (!res.rolledBack.empty() && !g.noRegister)   // the old filter is registered again
+        for (auto& r : kUnits) if (r.check == cl::Check::FilterRegister && FileExists(JoinPath(UnitDir(r), L"PushMpcFilter.ax"))) Regsvr(JoinPath(UnitDir(r), L"PushMpcFilter.ax"), false);
+    // the failing check names its unit; "with" names the changed units it blamed (the only ones called new)
+    std::wstring with;
+    for (int j : res.blamed) for (auto& s : staged) if (s.row == j) with += (with.empty() ? L" with the new " : L" and ") + Widen(kUnits[j].id) + L" " + Widen(s.version);
+    const std::wstring unit = Widen(res.unit), why = Widen(res.why) + with;
+    if (res.outcome == update::Outcome::Restage) { DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + unit + L" is incomplete (" + why + L"); it will be downloaded again."); return 1; }
+    if (res.outcome == update::Outcome::Retry) { SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + why + L" " + unit + L"); it is tried again later.", &rv); return 2; }
+    // one per-unit step for every staged unit that stays swapped in (all of them on Done, the unblamed ones after a rollback)
+    std::wstring kept, restored;
+    for (auto& s : staged) {
+        if (std::find(res.rolledBack.begin(), res.rolledBack.end(), s.row) != res.rolledBack.end()) { restored += (restored.empty() ? L"" : L" and ") + Widen(kUnits[s.row].id); continue; }
+        const cl::Row& r = kUnits[s.row];
+        const std::wstring dir = UnitDir(r);
+        kept += (kept.empty() ? L"" : L" and ") + Widen(r.id) + (res.outcome == update::Outcome::RolledBack ? L" " + Widen(s.version) : L"");
+        Log::Write(L"installed " + Widen(r.id) + L" " + Widen(s.version));
+        // the updater updates itself from the unit that ships it (a running exe can be renamed, not overwritten)
+        const std::wstring newUpd = JoinPath(dir, kUpdaterExe), rootUpd = JoinPath(InstallDir(), kUpdaterExe);
+        if (FileExists(newUpd) && !FilesEqual(newUpd, rootUpd)) {
+            std::wstring old = JoinPath(InstallDir(), L"PushMpcUpdater.old.exe");
+            DeleteFileW(old.c_str());
+            if (FileExists(rootUpd)) MoveFileExW(rootUpd.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
+            if (CopyFileW(newUpd.c_str(), rootUpd.c_str(), FALSE)) Log::Write(L"updater replaced by the new release's copy");
+            else MoveFileExW(old.c_str(), rootUpd.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
-        if (!g.noRegister && FileExists(JoinPath(Dir(L"filter"), L"PushMpcFilter.ax"))) Regsvr(JoinPath(Dir(L"filter"), L"PushMpcFilter.ax"), false);
-        Log::Write(L"rollback: " + why);
-    };
-    for (auto& p : pend) {
-        std::wstring name = Widen(p.name), dst = Dir(name.c_str()), prev = JoinPath(Dir(L"previous"), name);
-        bool hadOld = DirExists(dst);
-        if (hadOld) {
-            // the current previous\<c> is kept aside until the new version has passed its self-test
-            RemoveTree(prev + L".keep");
-            if (DirExists(prev) && !MoveDir(prev, prev + L".keep")) RemoveTree(prev);
-            if (!MoveDir(dst, prev)) {
-                if (DirExists(prev + L".keep")) MoveDir(prev + L".keep", prev);
-                DWORD e = GetLastError();
-                rollback(L"cannot move " + dst);
-                SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + ErrorText(e) + L"); it is tried again later.", &rv);
-                return 2;
-            }
-        }
-        if (!MoveDir(Widen(p.staging), dst)) {
-            DWORD e = GetLastError();
-            if (hadOld) { MoveDir(prev, dst); if (DirExists(prev + L".keep")) MoveDir(prev + L".keep", prev); }
-            rollback(L"cannot move the staged " + name);
-            SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + ErrorText(e) + L"); it is tried again later.", &rv);
-            return 2;
-        }
-        done.push_back({ p.name, dst, prev, hadOld });
-        Log::Write(L"swapped in " + name + L" " + Widen(p.version));
+        // a downloaded package no longer needed (Veyra's is ~760 MB NVIDIA, ~960 MB AMD)
+        const std::string pkg = ReadManifest(dir).get("package");
+        if (!pkg.empty()) DeleteFileW(JoinPath(Dir(L"download"), Widen(pkg)).c_str());
     }
-    // register and self-test the filter; check the core image
-    const std::wstring ax = JoinPath(Dir(L"filter"), L"PushMpcFilter.ax");
-    std::wstring fail;
-    bool filterChanged = std::any_of(done.begin(), done.end(), [](const Swapped& s) { return s.name == "filter"; });
-    bool coreChanged = std::any_of(done.begin(), done.end(), [](const Swapped& s) { return s.name == "core"; });
-    if (filterChanged) {
-        if (!g.noRegister && (!Regsvr(ax, false) || !RegisteredAt(ax))) fail = L"the new filter did not register";
-        if (fail.empty()) {
-            int rc = RunChild(L"--selftest-filter " + QuoteArg(ax) + L" " + kFilterClsid, 30000);
-            Log::Writef(L"filter self-test -> %d", rc);
-            if (rc != 0) fail = Format(L"the new filter did not load (self-test %d)", rc);
-        }
-    }
-    bool runtimeChanged = std::any_of(done.begin(), done.end(), [](const Swapped& s) { return s.name == "runtime"; });
-    if (fail.empty() && (coreChanged || runtimeChanged)) {
-        int rc = RunChild(L"--selftest-core " + QuoteArg(coreDll) + L" " + QuoteArg(Dir(L"runtime")), 60000);
-        Log::Writef(L"core self-test -> %d", rc);
-        // 28 (a caught crash) is excused only when the installed core crashed in the same check
-        const bool gpuStep = rc == 26 || rc == 258, inconclusive = rc == 27 || (gpuStep && baseline != 0) || (rc == 28 && baseline == 28);
-        if (rc == 27) Log::Writef(L"core self-test 27 not counted (no GPU adapter here now)");
-        else if (inconclusive) Log::Writef(L"core self-test %d not counted (the installed core's own check did not pass here: %d, -1 = not run)", rc, baseline);
-        else if (rc != 0) {
-            const wchar_t* what = rc == 21 || rc == 22 ? L"is not a valid pushcore.dll" : rc == 23 ? L"does not load (a missing or broken file it needs)"
-                                : rc == 24 ? L"does not match this release" : rc == 28 ? L"crashed in its start-up check" : L"failed its start-up check";
-            fail = coreChanged ? Format(L"the new core %s (self-test %d)", what, rc) : Format(L"the core does not start with the new runtime (self-test %d)", rc);
-        }
-    }
-    if (fail.empty() && runtimeChanged) {
-        Log::Writef(L"runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(Dir(L"runtime")) + L" " + QuoteArg(rtNewList), 120000));
-        fail = RuntimeVerdict(rtOld, ReadManifest(Dir(L"runtime")), rtOldList, rtNewList);
-    }
-    DeleteFileW(rtOldList.c_str()); DeleteFileW(rtNewList.c_str());
-    if (!fail.empty()) {
-        rollback(fail);
-        DeleteFileW(Dir(L"pending.json").c_str());
-        RegSetStr(HKEY_CURRENT_USER, g.regKey, L"FailedVersion", rv);
-        SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + fail + L". The previous version was restored.");
+    for (int i : res.cleared) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(kUnits[i].id).c_str());   // what passed here is no longer held
+    DeleteFileW(pending.c_str());
+    if (res.outcome == update::Outcome::RolledBack) {
+        SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + why + L". The previous version of " + restored + L" was restored" +
+                  (kept.empty() ? L"." : L"; " + kept + L" stayed installed."));
         return 1;
     }
-    DeleteFileW(Dir(L"pending.json").c_str());
-    for (auto& d : done) RemoveTree(d.prev + L".keep");
-    // new Plex proxy files: "pushmpc-install.ps1 recheck" puts them into Plex's folders the next time a PushMPC player
-    // starts (it sees the new build; a normal UAC prompt then). No elevated task does it any more.
-    if (std::any_of(done.begin(), done.end(), [](const Swapped& s) { return s.name == "plexnative"; }))
-        Log::Write(L"new Plex proxy files: they go into Plex the next time a " + PN + L" player starts");
-    // the updater updates itself from the new filter component (a running exe can be renamed, not overwritten)
-    std::wstring newUpd = JoinPath(Dir(L"filter"), kUpdaterExe), rootUpd = JoinPath(InstallDir(), kUpdaterExe);
-    if (filterChanged && FileExists(newUpd) && !FilesEqual(newUpd, rootUpd)) {
-        std::wstring old = JoinPath(InstallDir(), L"PushMpcUpdater.old.exe");
-        DeleteFileW(old.c_str());
-        if (FileExists(rootUpd)) MoveFileExW(rootUpd.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
-        if (CopyFileW(newUpd.c_str(), rootUpd.c_str(), FALSE)) Log::Write(L"updater replaced by the new release's copy");
-        else MoveFileExW(old.c_str(), rootUpd.c_str(), MOVEFILE_REPLACE_EXISTING);
-    }
     // the Windows Apps entry shows the new version
-    Manifest fm = ReadManifest(Dir(L"filter"));
+    const std::wstring product = ProductVersion();
     if (!g.noRegister && RegHasValue(HKEY_CURRENT_USER, kUninstallKey, L"DisplayName")) {
-        RegSetStr(HKEY_CURRENT_USER, kUninstallKey, L"DisplayVersion", Widen(fm.get("version")));
+        RegSetStr(HKEY_CURRENT_USER, kUninstallKey, L"DisplayVersion", product);
         RegSetDword(HKEY_CURRENT_USER, kUninstallKey, L"EstimatedSize", DWORD(TreeSize(InstallDir()) / 1024));
     }
-    // downloads no longer needed (Veyra's package is ~760 MB NVIDIA, ~960 MB AMD)
-    for (auto& d : done) if (d.name == "runtime") {
-        Manifest rm = ReadManifest(Dir(L"runtime"));
-        std::wstring pkg = JoinPath(Dir(L"download"), Widen(rm.get("package")));
-        if (!rm.get("package").empty()) DeleteFileW(pkg.c_str());
-    }
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, g.regKey.c_str(), L"FailedVersion");
-    RegSetStr(HKEY_CURRENT_USER, g.regKey, L"InstalledVersion", Widen(fm.get("version")));
+    if (why.empty()) RegDeleteKeyValueW(HKEY_CURRENT_USER, g.regKey.c_str(), L"FailedVersion");   // a kept failed unit stays visible (About tab)
+    RegSetStr(HKEY_CURRENT_USER, g.regKey, L"InstalledVersion", product);
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"LastApply", UtcNowIso());
     std::wstring none;
-    // InstalledVersion (setup, the check and this apply) is the filter component's version, i.e. PushMPC's own: an update
-    // without a new filter (runtime and/or core only) says what it swapped instead of "Updated to PushMPC <release>"
-    std::wstring what;
-    bool filterSwapped = false;
-    for (auto& d : done) { if (d.name == "filter") filterSwapped = true; else if (d.name == "runtime" || d.name == "core") what += (what.empty() ? L"" : L" and ") + Widen(d.name); }
-    if (filterSwapped || what.empty()) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
-    else SetStatus(L"UpToDate", PN + L" " + Widen(fm.get("version")) + L": its " + what + L" updated to release " + rv + L".", &none);
+    // InstalledVersion is PushMPC's own (the filter's) version: an update that leaves it says what it swapped instead
+    // a check failed with nothing installed before (first install): the unit stays (module rule), recorded; reported, not fatal
+    if (!why.empty()) SetStatus(L"Error", PN + L" " + rv + L" is installed, but " + why + (with.empty() ? L"." : L"; nothing was installed before, so it stays."), &none);
+    else if (staged.empty()) SetStatus(L"UpToDate", PN + L" " + product + L" is installed and passed its checks.", &none);
+    else if (product != productBefore) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
+    else SetStatus(L"UpToDate", PN + L" " + product + L": its " + kept + L" updated to release " + rv + L".", &none);
     Prog(100, L"Updated");
     return 0;
 }
@@ -928,7 +948,7 @@ int RegisterTask(bool remove) {
 // ------------------------------------------------------------------ CLI
 void Usage() {
     Out(L"PushMpcUpdater " PUSHMPC_UPDATER_VERSION_W L" - " + PN + L"'s updater\r\n"
-        L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task\r\n"
+        L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task | --kept <id=version|...>\r\n"
         L"  options: --force (ignore the 24 h limit and a failed version), --channel Stable|Beta, --feed <url|file|folder>,\r\n"
         L"           --install-dir <dir>, --reg-key <HKCU subkey>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
         L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
@@ -946,6 +966,8 @@ bool Parse(int argc, wchar_t** argv) {
         else if (a == L"--feed") next(g.feed);
         else if (a == L"--channel") next(g.channel);
         else if (a == L"--no-register") g.noRegister = true;
+        else if (a == L"--setup") g.setup = true;   // --apply: Setup's own install: nothing staged = check every installed unit
+        else if (a == L"--superseded-by" || a == L"--kept") { if (a == L"--kept") g.command = a; std::wstring v; next(v); g.supersededBy = Narrow(v); }   // Setup's own units
         else if (a == L"--allow-unsigned") g.allowUnsigned = true;
         else if (a == L"--machine") g.machine = true;
         else if (a == L"--force") g.force = true;
@@ -991,13 +1013,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         for (auto n : { L"Status", L"Message", L"AvailableVersion", L"LatestVersion", L"InstalledVersion", L"LastCheck", L"LastApply", L"Channel", L"FeedUrl" })
             Out(Format(L"%-17s %s", n, RegGetStr(HKEY_CURRENT_USER, g.regKey, n).c_str()));
         Out(Format(L"%-17s %lu", L"Enabled", RegGetDword(HKEY_CURRENT_USER, g.regKey, L"Enabled", 1)));
-        Installed in = ReadInstalled();
-        Out(L"filter            " + Widen(in.filter.get("version")));
-        Out(L"core              " + Widen(in.core.get("version")));
-        Out(L"runtime           " + Widen(in.runtime.get("version")));
+        for (auto& r : kUnits) Out(Format(L"%-17s ", Widen(r.id).c_str()) + Widen(ReadManifest(UnitDir(r)).get("version")));
         Out(L"pending           " + std::wstring(FileExists(Dir(L"pending.json")) ? L"yes" : L"no"));
         return 0;
     }
+    if (g.command == L"--kept") return Kept();
     if (g.command == L"--register-task") return RegisterTask(false);
     if (g.command == L"--unregister-task") return RegisterTask(true);
     // the task exists only while automatic updates are on

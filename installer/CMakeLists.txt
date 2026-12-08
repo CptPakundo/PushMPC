@@ -1,4 +1,5 @@
 # PushMPC-Setup.exe: the single-file installer (see src/setup.cpp). Shares the updater's helpers (../updater/src/common).
+# Built by scripts/build-pushmpc.cmd installer into <build tree>/bin; the build stamp is the version resource's BuildStamp.
 #   -DPUSHMPC_PAYLOAD=<setup-payload.bin>   the filter and core components, written by "pushmpc-install.ps1 package"
 #                                           (without it: a developer build that can only repair, update or uninstall)
 cmake_minimum_required(VERSION 3.24)
@@ -28,4 +29,4 @@ target_compile_options(PushMpcSetup PRIVATE /W3 /EHsc /O2 /utf-8 /Z7)
 target_include_directories(PushMpcSetup PRIVATE ${UPD} ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_options(PushMpcSetup PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB% /MANIFEST:NO)
 get_filename_component(PM_SETUP_STEM "${PM_kSetupBuildExe}" NAME_WE)   # output file name from the names table
-set_target_properties(PushMpcSetup PROPERTIES OUTPUT_NAME "${PM_SETUP_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+set_target_properties(PushMpcSetup PROPERTIES OUTPUT_NAME "${PM_SETUP_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
