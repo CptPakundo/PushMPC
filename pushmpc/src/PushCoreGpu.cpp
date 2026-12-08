@@ -46,6 +46,7 @@
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
 #include "PushCoreHdrCurve.h"           // HDRC-2: Veyra's HDR output curve (settings -> per-batch shader constants)
+#include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
 #include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/PushCoreGrain.h"         // P410 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE=1, the grain merge on the frame path
 #include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
@@ -846,7 +847,7 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     return TRUE;
 }
 
-struct PushCore {
+struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + their list: PushCoreEgress.h
     // ---- F-T1 diagnostics: the step a reload / close / open is in (pushcore_debugPhase; each change is logged) ----
     std::atomic<const char*> phase{ "idle" };
     std::atomic<int64_t> phaseAt{ 0 };   // Clock ticks
@@ -3022,17 +3023,6 @@ struct PushCore {
     // ---- egress ----
     uint32_t egressMode = PUSHCORE_EGRESS_DIRECT;
     std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
-    struct OutSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t releaseValue = 0; bool held = false; };
-    std::vector<OutSlot> outSlots;        // copy mode ring
-    uint32_t outNext = 0;
-    std::vector<OutSlot> curveSlots;      // HDRC-2d2b: the HDR curve's destination ring (made on first use, any egress mode)
-    uint32_t curveNext = 0;
-    pushmpc::hdrcurve::Pass curvePass;
-    static constexpr uint32_t kCopyLists = 8;
-    ComPtr<ID3D12CommandAllocator> copyAlloc[kCopyLists];
-    uint64_t copyAllocValue[kCopyLists]{};
-    ComPtr<ID3D12GraphicsCommandList> copyList;
-    uint32_t copyNext = 0;
 
     // ---- frames ----
     // a hold compose decided when the pair went to the graph (composeHolds); deferred: issued when the batch is polled and
@@ -4338,31 +4328,6 @@ struct PushCore {
         hdrMeta.MaxContentLightLevel = uint16_t(light.cll); hdrMeta.MaxFrameAverageLightLevel = uint16_t(light.fall);
     }
 
-    // One shared D3D12 ring the host opens in D3D11 (the copy egress and the HDR curve), plus the list that fills it
-    bool makeRing(std::vector<OutSlot>& r, uint32_t count, D3D12_RESOURCE_FLAGS flags) {
-        r.resize(count);
-        for (auto& slot : r) {
-            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-            D3D12_RESOURCE_DESC td{}; td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            td.Width = graph->workWidth(); td.Height = graph->workHeight(); td.DepthOrArraySize = 1; td.MipLevels = 1;
-            td.Format = graph->outputFormat(); td.SampleDesc.Count = 1; td.Flags = flags;
-            if (hrFail(ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &td, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                             IID_PPV_ARGS(&slot.res)), "egress ring texture")) return false;
-            HANDLE h = nullptr;
-            if (hrFail(ctx.device()->CreateSharedHandle(slot.res.Get(), nullptr, GENERIC_ALL, nullptr, &h), "egress ring handle")) return false;
-            const HRESULT hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&slot.tex));
-            CloseHandle(h);
-            if (hrFail(hr, "D3D11 OpenSharedResource1(egress ring)")) return false;
-        }
-        if (!copyList) {
-            for (auto& a : copyAlloc)
-                if (hrFail(ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "copy allocator")) return false;
-            if (hrFail(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, copyAlloc[0].Get(), nullptr, IID_PPV_ARGS(&copyList)), "copy list"))
-                return false;
-            copyList->Close();
-        }
-        return true;
-    }
     int buildEgress() {
         opened.clear(); outSlots.clear(); outNext = 0; curveSlots.clear(); curveNext = 0; curvePass = {};
         egressMode = gd.shareableOutputs ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
@@ -6499,48 +6464,6 @@ struct PushCore {
         frames[count++] = o;
         ++st.outputs;
         if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else ++st.generated;
-        return PUSHCORE_OK;
-    }
-    // The egress list for the frames handed out in this poll (copy or curve pass into a ring slot); readyValue = its signal.
-    struct CopyJob { ID3D12Resource* src; OutSlot* dst; int mode; pushmpc::hdrcurve::Constants k; };
-    std::vector<CopyJob> copyJobs;
-    std::vector<uint32_t> copyWaiting;   // indices into the poll's frames[] awaiting the copy's fence value
-    std::vector<std::shared_ptr<veyra::pipeline::FrameLease>> pendingCopyLeases;
-    int flushCopies(PushCoreFrame* frames) {
-        if (copyJobs.empty()) return PUSHCORE_OK;
-        const uint32_t a = copyNext++ % kCopyLists;
-        if (!allocatorFree(copyAllocValue[a], "copy egress list")) return fail("copy egress: the copy list's last copies did not finish");
-        if (hrFail(copyAlloc[a]->Reset(), "copy allocator reset")) return PUSHCORE_ERROR;
-        if (hrFail(copyList->Reset(copyAlloc[a].Get(), nullptr), "copy list reset")) return PUSHCORE_ERROR;
-        for (const auto& j : copyJobs) {
-            auto* dst = j.dst->res.Get();
-            const bool pass = j.mode >= 0;
-            D3D12_RESOURCE_BARRIER b[2]{};
-            b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b[0].Transition = {j.src, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, pass ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE};
-            b[1].Transition = {dst, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, pass ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST};
-            copyList->ResourceBarrier(2, b);
-            if (pass) curvePass.record(ctx.device(), copyList.Get(), a * uint32_t(curveSlots.size()) + uint32_t(j.dst - curveSlots.data()), j.src, dst,
-                                       graph->outputFormat(), graph->workWidth(), graph->workHeight(), j.mode, j.k);   // pair (list, slot): free once list a is
-            else copyList->CopyResource(dst, j.src);
-            std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
-            std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
-            copyList->ResourceBarrier(2, b);
-        }
-        if (hrFail(copyList->Close(), "copy list close")) return PUSHCORE_ERROR;
-        // The D3D11 side must be done with every destination before the copy overwrites it.
-        uint64_t release = 0;
-        for (const auto& j : copyJobs) release = std::max(release, j.dst->releaseValue);
-        release = std::max(release, composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
-        if (release) ring.queue()->Wait(fence11in12.Get(), release);
-        ID3D12CommandList* lists[] = {copyList.Get()};
-        ring.queue()->ExecuteCommandLists(1, lists);
-        if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(copy)")) return PUSHCORE_ERROR;
-        copyAllocValue[a] = value12;
-        for (auto k : copyWaiting) frames[k].readyValue = value12;
-        copyJobs.clear();
-        copyWaiting.clear();
-        pendingCopyLeases.clear();
         return PUSHCORE_OK;
     }
 
