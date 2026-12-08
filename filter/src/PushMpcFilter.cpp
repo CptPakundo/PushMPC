@@ -6225,11 +6225,8 @@ static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
     if (a.multiplier > 1 && (a.cutGuard != b.cutGuard || a.subtitleHold != b.subtitleHold || a.hudLock != b.hudLock || a.heldFrames != b.heldFrames || a.animationMode != b.animationMode || a.holdFlags != b.holdFlags)) return false;
     if (a.sr && (a.srQuality != b.srQuality || a.srTarget != b.srTarget || a.srFamily != b.srFamily || a.srMethod != b.srMethod)) return false;
     if (a.multiplier > 1 && (a.vfgQuality != b.vfgQuality || a.fgBackend != b.fgBackend || a.fgTier != b.fgTier || a.fgLite != b.fgLite)) return false;
-    if (!pm::NrSameDials(a, b) || !pm::HdrCurveSame(a, b)) return false;   // NR on: every dial; Veyra's HDR curve: id + peak (both reach pushcore)
-    // the deband pass is not part of the graph, but a change must still reach pushcore (setSettings: next frame)
-    if (a.deband != b.deband || (a.deband && a.debandStrength != b.debandStrength)) return false;
-    if (a.grainRemoval != b.grainRemoval || a.grainStrength != b.grainStrength) return false;   // grain removal: same path
-    return true;
+    // NR on: every dial; the live-only class (pm::GraphPart's one list: Veyra's HDR curve, deband, grain) must still reach pushcore (setSettings)
+    return pm::NrSameDials(a, b) && pm::LiveSame(a, b);
 }
 static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
 {
@@ -7659,8 +7656,8 @@ void CPushMpcFilter::AutoLoop()
             m_lastCostChangeQpc = q;   // W3c-2: no measured-cost wait (the record names the NR cut)
         } else if (heldEnd) {
             ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
-        } else if (!inputs) {
-            // measured costs only
+        } else if (!inputs && !SameGraph(pm::GraphPart(next), pm::GraphPart(cur))) {
+            // measured costs only (HDRC-2d7: a live-only difference, e.g. the display peak's 0 -> reading, costs nothing: never paced)
             int64_t graphQpc;
             { std::lock_guard<std::mutex> lk(m_autoLock); graphQpc = m_graphQpc; }
             if (QpcMs(q - graphQpc) < 10000.0 || (m_lastCostChangeQpc && QpcMs(q - m_lastCostChangeQpc) < 20000.0)) continue;

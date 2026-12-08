@@ -41,7 +41,7 @@ inline bool NrSameDials(const PushCoreSettings& a, const PushCoreSettings& b)
 }
 // HDRC-2d5: Veyra's HDR output curve (HdrCurve; empty = Off, no bit): the preset id and the peak it is rescaled to: the user's
 // Display peak, else the display's own reading (the host's; 0 where it has none), else 0. A change reaches pushcore live
-// (setSettings; the curve is a per-batch constant), so the hosts' compare (HdrCurveSame / the settings bytes) sees id and peak
+// (setSettings; the curve is a per-batch constant), so the hosts' compare (LiveSame / the settings bytes) sees id and peak
 inline void HdrCurveFillCore(PushCoreSettings& p, const Settings& s, float displayReading)
 {
     if (s.hdrCurve.empty()) return;
@@ -49,21 +49,18 @@ inline void HdrCurveFillCore(PushCoreSettings& p, const Settings& s, float displ
     std::snprintf(p.hdrCurve, sizeof(p.hdrCurve), "%s", s.hdrCurve.c_str());
     p.hdrCurvePeakNits = s.displayPeak > 0 ? uint32_t(s.displayPeak) : displayReading > 0 ? uint32_t(displayReading + 0.5f) : 0u;
 }
-inline bool HdrCurveSame(const PushCoreSettings& a, const PushCoreSettings& b)
-{
-    return (a.extMask & PUSHCORE_EXT_HDR_CURVE) == (b.extMask & PUSHCORE_EXT_HDR_CURVE) && std::strncmp(a.hdrCurve, b.hdrCurve, sizeof(a.hdrCurve)) == 0 &&
-           a.hdrCurvePeakNits == b.hdrCurvePeakNits;
-}
-// HDRC-2d6: the live-only class, defined once: the fields pushcore takes through setSettings alone (PushCoreGpu.cpp
+// HDRC-2d6/2d7: the live-only class, defined once (this list): the fields pushcore takes through setSettings alone (PushCoreGpu.cpp
 // pushcore_setSettings resolves the curve; the deband reads its fields per submit; applySettingsLive checks none of them).
-// The hosts decide a reopen / reload on GraphPart and a setSettings on the full settings, so a change of these alone
-// (Veyra's HDR curve id or peak, deband, grain removal) never reopens or rebuilds
-inline PushCoreSettings GraphPart(PushCoreSettings p)
+// The hosts decide a reopen / reload / measured-cost pacing on GraphPart and a setSettings on LiveSame, so a change of these
+// alone (Veyra's HDR curve id or peak, deband, grain removal) never reopens, rebuilds or waits
+inline void CopyLivePart(PushCoreSettings& to, const PushCoreSettings& from)
 {
-    p.deband = 0; p.debandStrength = 0; p.grainRemoval = 0; p.grainStrength = 0;
-    p.extMask &= ~uint32_t(PUSHCORE_EXT_HDR_CURVE); std::memset(p.hdrCurve, 0, sizeof(p.hdrCurve)); p.hdrCurvePeakNits = 0;
-    return p;
+    to.deband = from.deband; to.debandStrength = from.debandStrength; to.grainRemoval = from.grainRemoval; to.grainStrength = from.grainStrength;
+    to.extMask = (to.extMask & ~uint32_t(PUSHCORE_EXT_HDR_CURVE)) | (from.extMask & PUSHCORE_EXT_HDR_CURVE);
+    std::memcpy(to.hdrCurve, from.hdrCurve, sizeof(to.hdrCurve)); to.hdrCurvePeakNits = from.hdrCurvePeakNits;
 }
+inline PushCoreSettings GraphPart(PushCoreSettings p) { CopyLivePart(p, PushCoreSettings{}); return p; }
+inline bool LiveSame(const PushCoreSettings& a, const PushCoreSettings& b) { PushCoreSettings x = a; CopyLivePart(x, b); return std::memcmp(&x, &a, sizeof(a)) == 0; }
 // GraphKey's Neural Rendering part (empty with NR off or without the dials): the log and the failed-upgrade map tell presets apart
 inline std::wstring NrKeyPart(const PushCoreSettings& p)
 {

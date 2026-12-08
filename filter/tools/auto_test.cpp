@@ -1510,12 +1510,15 @@ int main()
                 auto curve = [](const char* id, int user, float reading) { PushCoreSettings p{}; Settings st; st.hdrCurve = id; st.displayPeak = user; pm::HdrCurveFillCore(p, st, reading); return p; };
                 const PushCoreSettings cu = curve("darkRoom", 600, 1000.0f), cr = curve("darkRoom", 0, 1000.0f), c0 = curve("darkRoom", 0, 0.0f), cx = curve("", 600, 1000.0f);
                 hpOk = hpOk && Settings{}.hdrCurve.empty() && cx.extMask == 0 && cx.hdrCurvePeakNits == 0 && cu.extMask == PUSHCORE_EXT_HDR_CURVE && std::string(cu.hdrCurve) == "darkRoom" &&
-                       cu.hdrCurvePeakNits == 600 && cr.hdrCurvePeakNits == 1000 && c0.hdrCurvePeakNits == 0 && pm::HdrCurveSame(cu, curve("darkRoom", 600, 0.0f)) &&
-                       !pm::HdrCurveSame(cu, cr) && !pm::HdrCurveSame(cu, curve("highlightGuard", 600, 0.0f)) && !pm::HdrCurveSame(cu, cx);
-                // HDRC-2d6: curve-only, peak-only and curve on/off differ only in the live-only class (pm::GraphPart equal: setSettings, no reopen); an sr change does not
+                       cu.hdrCurvePeakNits == 600 && cr.hdrCurvePeakNits == 1000 && c0.hdrCurvePeakNits == 0 && pm::LiveSame(cu, curve("darkRoom", 600, 0.0f)) &&
+                       !pm::LiveSame(cu, cr) && !pm::LiveSame(cu, curve("highlightGuard", 600, 0.0f)) && !pm::LiveSame(cu, cx);
+                // HDRC-2d6/2d7: curve-only, peak-only (incl. the reading's 0 -> value flip), curve on/off and deband-only differ only in the live-only class
+                // (pm::GraphPart equal: setSettings, no reopen, no measured-cost pacing) yet are not LiveSame (they still reach pushcore); an sr change is graph
                 { auto gp = [](PushCoreSettings p) { const PushCoreSettings g = pm::GraphPart(p); return std::string(reinterpret_cast<const char*>(&g), sizeof(g)); }; PushCoreSettings sr = cu; sr.sr = 1;
-                  hpOk = hpOk && gp(cu) == gp(cr) && gp(cu) == gp(cx) && gp(cu) == gp(curve("highlightGuard", 600, 0.0f)) && gp(cu) != gp(sr); }
-                check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b); HDRC-2d5 HdrCurveFillCore: empty = no bit (default), the user's peak beats the reading, the reading alone, neither = 0; HdrCurveSame sees id and peak; HDRC-2d6 GraphPart: curve-only / peak-only / on-off = live-only (no reopen), sr = graph");
+                  PushCoreSettings db = cu; db.deband = 1;
+                  hpOk = hpOk && gp(cu) == gp(cr) && gp(cu) == gp(cx) && gp(cu) == gp(curve("highlightGuard", 600, 0.0f)) && gp(cu) != gp(sr) && gp(c0) == gp(cr) && !pm::LiveSame(c0, cr) &&
+                         gp(cu) == gp(db) && !pm::LiveSame(cu, db) && pm::LiveSame(cu, sr); }
+                check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b); HDRC-2d5 HdrCurveFillCore: empty = no bit (default), the user's peak beats the reading, the reading alone, neither = 0; LiveSame sees id and peak; HDRC-2d6/2d7 GraphPart: curve-only / peak-only / peak 0->reading / on-off / deband = live-only (no reopen, no pacing), sr = graph");
                 bool fillOk = true;
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, true);
