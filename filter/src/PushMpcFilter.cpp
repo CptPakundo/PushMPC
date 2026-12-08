@@ -84,6 +84,7 @@
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
+#include "../../platform/display/dxgi_output.h"   // the display module's DXGI walk: the screen's reported luminance
 #include "../../platform/renderer/mpcvr.h"   // MPC Video Renderer adapter: identity, proven layouts, session-only settings
 #include <sstream>
 // LAV Video's settings interface (LAVFilters' include/LAVVideoSettings.h, GPL-2.0-or-later): the double-rate
@@ -2267,28 +2268,13 @@ private:
         LogW(log);
         { std::lock_guard<std::mutex> lk(g_statusLock); g_gpu = g; g_gpuKnown = m_gpuKnown; }
     }
-    // The display's own reported peak, full-frame and minimum luminance (DXGI_OUTPUT_DESC1 MaxLuminance / MaxFullFrameLuminance /
-    // MinLuminance of the output showing MPC-HC's window; Microsoft: "usually come from the EDID ... or sometimes from an override");
+    // The display's own reported peak, full-frame and minimum luminance of the output showing MPC-HC's window (the display
+    // module's one DXGI walk, platform/display/dxgi_output.h; 0 = not reported);
     // false = no peak. OSD-M7e: the values used (the user's Display peak replaces the reported one) go to the stats overlay
     bool ItmDisplay(float& peak, float& fullFrame)
     {
-        peak = 0.0f; fullFrame = 0.0f; float minL = 0.0f;
-        ComPtr<IDXGIFactory1> f;
-        HMONITOR mon = MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST);
-        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
-            ComPtr<IDXGIAdapter1> a;
-            for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &a)); i++, a.Reset()) {
-                ComPtr<IDXGIOutput> o;
-                for (UINT j = 0; SUCCEEDED(a->EnumOutputs(j, &o)); j++, o.Reset()) {
-                    ComPtr<IDXGIOutput6> o6; DXGI_OUTPUT_DESC1 d = {};
-                    if (SUCCEEDED(o.As(&o6)) && SUCCEEDED(o6->GetDesc1(&d)) && d.Monitor == mon && d.MaxLuminance >= 100.0f && d.MaxLuminance <= 10000.0f) {
-                        peak = d.MaxLuminance;
-                        fullFrame = d.MaxFullFrameLuminance >= 50.0f && d.MaxFullFrameLuminance <= d.MaxLuminance ? d.MaxFullFrameLuminance : 0.0f;
-                        minL = d.MinLuminance > 0.0f && d.MinLuminance < 50.0f ? d.MinLuminance : 0.0f;
-                    }
-                }
-            }
-        }
+        const pm::display::OutputLuminance l = pm::display::ReadOutputLuminance(MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST));
+        peak = float(l.peakNits); fullFrame = float(l.fullFrameNits); const float minL = float(l.minNits);
         dxgiPeak_ = peak; dxgiFull_ = fullFrame;
         // the user's display peak (a QD-OLED "True Black 400" mode reports what its 1000-nit mode reports)
         const bool set = m_cfg.user.displayPeak > 0;
