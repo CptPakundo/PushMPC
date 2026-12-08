@@ -4161,7 +4161,11 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
             in.roomBytes = mi.Budget > mi.CurrentUsage ? double(mi.Budget - mi.CurrentUsage) : 0.0;
         }
     }
-    const pm::reload::SwapStep v = pm::reload::SwapVerdict(in);
+    pm::reload::SwapStep v = pm::reload::SwapVerdict(in);
+    // CAD-13 TEST ONLY (no host sets it): PUSHMPC_TEST_SWAP_REFUSE=N turns the first N swaps of this process into a refusal (Busy),
+    // so a host run can show keep + retry
+    static std::atomic<int> refuseLeft{ [] { const char* e = std::getenv("PUSHMPC_TEST_SWAP_REFUSE"); return e && *e ? std::atoi(e) : 0; }() };
+    if (v == pm::reload::SwapStep::Swap && refuseLeft.load() > 0 && refuseLeft.fetch_sub(1) > 0) Log("TEST ONLY PUSHMPC_TEST_SWAP_REFUSE: this swap is refused as busy [CAD-13]"), v = pm::reload::SwapStep::Busy;
     if (pm::reload::SwapKeepsRunning(v, user) && !m_holdsOnlyPending) {   // CAD-11: the running graph plays on; the plan is tried again after a back-off
         Log(std::format("settings reload: no seamless swap now ({}{}): the running graph plays on, the plan is tried again later (no rebuild in place)", pm::reload::SwapWhy(v),
             v == pm::reload::SwapStep::NoMemory ? std::format("; {:.1f} GB free, {:.1f} GB needed", in.roomBytes / 1073741824.0, (in.needBytes + pm::reload::kSwapMarginBytes) / 1073741824.0) : std::string()));
