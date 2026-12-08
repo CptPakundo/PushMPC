@@ -976,28 +976,12 @@ struct PushCore {
     // ---- FG admission (PushFPS EngineController admitFg for a file, simplified: see admit()) ----
     struct Inflight { double finishMs; uint64_t fenceValue; };
     std::deque<Inflight> inflight;          // predicted GPU finish of submitted source frames (host ms)
-    struct CostWindow {                     // measured GPU ms of the last 20 s (older samples describe another load)
-        std::deque<std::pair<Clock::time_point, double>> v;
-        void push(double ms) { if (ms > 0 && std::isfinite(ms)) { v.emplace_back(Clock::now(), ms); if (v.size() > 64) v.pop_front(); } }
-        size_t keep = 0;                    // never age below this many samples (the last known cost stays usable)
-        void age() { const auto cut = Clock::now() - std::chrono::seconds(20); while (v.size() > keep && v.front().first < cut) v.pop_front(); }
-        size_t size() { age(); return v.size(); }
-        void clear() { v.clear(); }
-        double q75() { return pct(0.75); }   // admission cost (p75; p90 kept 1.0x in 2X groups after load spikes)
-        double p50() { return pct(0.5); }    // queue prediction
-        std::vector<double> since(Clock::time_point cut) const { std::vector<double> x; for (auto& e : v) if (e.first >= cut) x.push_back(e.second); return x; }
-        std::pair<double, uint32_t> recentP50(std::chrono::milliseconds span) {   // median of the samples in the last `span`
-            const auto x = since(Clock::now() - span);
-            return {pushmpc::stagecost::UpperMedian(x), uint32_t(x.size())};
-        }
-        // the q quantile (nearest rank, StageCost.h) of the samples in the last `span` / of the window; -1 when empty
-        double recentPct(std::chrono::milliseconds span, double q) { return pushmpc::stagecost::Quantile(since(Clock::now() - span), q); }
-        double pct(double q) { age(); return pushmpc::stagecost::Quantile(since(Clock::time_point::min()), q); }
-    };
-    CostWindow costFull, costReduced, costFirst, costFirstBatch; // graph span (full/reduced groups), FG1, FG batch
-    CostWindow costFast;                    // P477: graph span of fast-model pairs (code 5), never in costFull
+    // measured GPU ms (StageCost.h Window: the last 20 s, at most 64 samples, never aged below `keep`); pct(0.75) is the
+    // admission cost (p75; p90 kept 1.0x in 2X groups after load spikes), pct(0.5) the queue prediction
+    pushmpc::stagecost::Window costFull{.cap = 64, .keep = 8}, costReduced{.cap = 64, .keep = 4};   // graph span (full/reduced groups)
+    pushmpc::stagecost::Window costFirst{.cap = 64, .keep = 8}, costFirstBatch{.cap = 64, .keep = 8};   // FG1, FG batch
+    pushmpc::stagecost::Window costFast{.cap = 64, .keep = 8};   // P477: graph span of fast-model pairs (code 5), never in costFull
     pushmpc::stagecost::ParkByK parkedCosts;   // CAD-4a: the costs below + stage + hand-off history per multiplier (StageCost.h)
-    void initCostWindows() { costFull.keep = costFirst.keep = costFirstBatch.keep = costFast.keep = 8; costReduced.keep = 4; }
     std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477), 6 another k (CAD-4a)
     pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
     uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
@@ -2875,11 +2859,11 @@ struct PushCore {
     // the repair's GPU time: D3D12 timestamps around its span-stream work, per repaired frame (16 in flight)
     ComPtr<ID3D12QueryHeap> repairQueries; ComPtr<ID3D12Resource> repairQueryBuf; const uint64_t* repairQueryMap = nullptr;
     uint64_t repairQueryValue[16]{}; uint32_t repairQueryNext = 0; int repairQueryCur = -1; double tsPerMs = 0;
-    CostWindow costRepair;
+    pushmpc::stagecost::Window costRepair{.cap = 64};
     // The route's other GPU work (PushCoreStats route block, round 6): the hold compose per composed pair and the
     // held-frame / flash test per tested frame, D3D11 timestamps (PushCoreTimer11.h), and what the source frames given to
     // the graph carried (repaired, composed) over the last 3 s, for the shares. Measured only: nothing here is estimated.
-    CostWindow costCompose, costTest;
+    pushmpc::stagecost::Window costCompose{.cap = 64}, costTest{.cap = 64};
     pushmpc::GpuTimer11 routeTimer;
     uint8_t routeTimerKind[pushmpc::GpuTimer11::kSlots]{};   // 1 compose, 2 test
     // the stage block (PushCoreStats, measured only): GPU ms per stage of this stream; the test span's mid point splits the
@@ -3822,7 +3806,6 @@ struct PushCore {
         const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height;
         frame->width = int(srcW); frame->height = int(srcH);
         gd.sourceWidth = srcW; gd.sourceHeight = srcH;
-        initCostWindows();
         // EngineController: hdrInput = the source's colour is on the HDR path (PQ/HLG)
         gd.hdrInput = hdrTransfer;
         gd.highQualityPresentation = true;   // EngineController: every source (presenter only)
@@ -4537,7 +4520,7 @@ struct PushCore {
         if (Clock::now() - lastAdmitLog > std::chrono::seconds(10)) {
             lastAdmitLog = Clock::now();
             veyra::log::info("fg-admission", std::format("source={} level={} queuedMs={:.1f} measured GPU per pair (p75, last 20 s): full {:.1f} ms (n={}), midpoint-only {:.1f} ms (n={}); pairs full {} reduced {} none {}",
-                batch.identity.sourceFrameId, admitCtx.level, admitCtx.queuedMs, costFull.q75(), costFull.size(), costReduced.q75(), costReduced.size(),
+                batch.identity.sourceFrameId, admitCtx.level, admitCtx.queuedMs, costFull.pct(0.75), costFull.count(), costReduced.pct(0.75), costReduced.count(),
                 st.fgFull, st.fgReduced, st.fgSkipped));
         }
         // levels 0..2 as before (VfgFastModel.h AdmitLevel, checked equal in held_test); level 3 (only with fastAsked) runs
@@ -5191,8 +5174,8 @@ struct PushCore {
             // predicted GPU finish of this frame: after the queued work, at its decision's measured cost
             // P477: a fast pair is predicted from its own measured window (it measures what really ran, so a declined fast
             // model shows up as full-price spans there); before any sample, the full cost (conservative)
-            double cost = decision == 0 ? costFull.p50() : decision == 1 ? costReduced.p50() : decision == 5 ? (costFast.size() ? costFast.p50() : costFull.p50()) : -1;
-            if (cost <= 0) cost = decision == 2 ? 3.0 : (costFull.p50() > 0 ? costFull.p50() : 25.0);
+            double cost = decision == 0 ? costFull.pct(0.5) : decision == 1 ? costReduced.pct(0.5) : decision == 5 ? (costFast.count() ? costFast.pct(0.5) : costFull.pct(0.5)) : -1;
+            if (cost <= 0) cost = decision == 2 ? 3.0 : (costFull.pct(0.5) > 0 ? costFull.pct(0.5) : 25.0);
             cost += pendingRepairMs; pendingRepairMs = 0;   // the source repair queued ahead of this frame's graph work
             const double startMs = inflight.empty() ? nowMs : std::max(nowMs, inflight.back().finishMs);
             inflight.push_back({startMs + cost, value12 + 1});   // the Signal below
@@ -5847,7 +5830,7 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("hold compose path: {} pairs deferred (no GPU wait on the host's D3D11 context), {} the old way ({}); "
             "GPU per composed pair p50 {:.2f} p95 {:.2f} ms ({} timed), held-frame / flash test per frame p50 {:.2f} p95 {:.2f} ms ({} timed)",
             holdDeferred, holdDeferFallback + (holdDeferCached == 0 ? holdPairs : 0), holdDeferCached == 0 ? "TEST ONLY switch PUSHMPC_HOLD_DEFER 0" : "no snapshot slot free",
-            costCompose.p50(), costCompose.pct(0.95), costCompose.v.size(), costTest.p50(), costTest.pct(0.95), costTest.v.size()));
+            costCompose.pct(0.5), costCompose.pct(0.95), costCompose.v.size(), costTest.pct(0.5), costTest.pct(0.95), costTest.v.size()));
         holdPass.forgetViews();
     }
     // ---- source repair: setup ----
@@ -6302,7 +6285,7 @@ struct PushCore {
             repairedSeq.insert(j.seq);   // the route block's repaired share, counted when it goes to the graph
             while (repairedSeq.size() > 64) repairedSeq.erase(repairedSeq.begin());
             routeProof(j.seq, j.pts, j.wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
-            pendingRepairMs = costRepair.p50() > 0 ? costRepair.p50() : 3.0;
+            pendingRepairMs = costRepair.pct(0.5) > 0 ? costRepair.pct(0.5) : 3.0;
             if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", j.seq, j.groups, j.firstFrom, j.firstTo, j.firstT, planThr.load())); }
             if (repairLines < 40 || planStats.trace) { ++repairLines; veyra::log::info("pushcore", std::format("source repair: lay-in for source frame {} (pts {:.3f} s), {} part(s), {}", j.seq, double(j.pts) / 1e7, j.produced, j.wholly ? "wholly held" : "partly held")); }
         }
@@ -6814,7 +6797,7 @@ struct PushCore {
                 "GPU per repaired frame p50 {:.2f} p95 {:.2f} ms; cell threshold {:.1f} codes (noise p99 {:.2f}); animation evidence {:.1f} %; cascade: {} future ends repaired first, {} without a plan in time; midpoint stream: {} calls, {} parts at an approximate phase (mean error {:.3f} of a span)",
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
-                costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
+                costRepair.pct(0.5), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
                 + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found ({} of them with a mover of their own: planned per cell)", repairWhy[9], planStats.redrawn, repeatCad.Repeats(), repeatMovers)
                 + std::format("; round 17 gate: {} frames closed, {} by the drawn evidence, {} phase-locked repeats, {} wholly held in a locked cadence", gateWhy[0], gateWhy[1], gateWhy[2], gateWhy[3])
                 + std::format("; round 18: {} partly held frames left as they are, {} per-cell parts of wholly held frames held as drawn", partlyKept, partsKept));
@@ -6951,10 +6934,12 @@ struct PushCore {
         if (submittedCount) stageLog("frame generation multiplier changed live");
         stageLogNext = {};
         parkedCosts.Flip(was, k, [this](pushmpc::stagecost::Parked& p) {   // the hand-off history is parked with k too
-            CostWindow* c[5] = { &costFull, &costReduced, &costFirst, &costFirstBatch, &costFast };
+            pushmpc::stagecost::Window* c[5] = { &costFull, &costReduced, &costFirst, &costFirstBatch, &costFast };
             for (int i = 0; i < 5; ++i) std::swap(c[i]->v, p.w[i]);
             std::swap(stage, p.stage);
-            std::swap(handoutHist, p.handout); handoutP95 = handoutPct95(); leadLogged = leadCapLogged = false;
+            std::swap(handoutHist, p.handout);
+            handoutP95 = handoutPct95();
+            leadLogged = leadCapLogged = false;
         });
         liveTimingsUpTo = sequence;   // the pairs given to the graph so far: their timings are dropped (collectTimings)
         multiplier = k;
@@ -7070,7 +7055,6 @@ struct PushCore {
         stage.clear(); stageLogNext = {}; parkedCosts.clear();
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
-        initCostWindows();
         if (graph) (void)graph->takeGpuTimings();
         veyra::log::info("pushcore", std::format("warm-up {}: {} frames in, {} out, {:.0f} ms", ok ? "done" : "incomplete", frames, outputs, msSince(t)));
         error.clear();
@@ -7577,17 +7561,18 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     if (core->animeSr && !core->animeSrFailed && core->runSr == PUSHCORE_SR_METHOD_PMML) { core->st.animeSrModel = core->animeSr->model(); core->st.animeSrMs = core->animeSr->lastMs(); }
 #endif
     {
-        const auto f = core->costFull.recentP50(std::chrono::milliseconds(3000));
-        const auto r = core->costReduced.recentP50(std::chrono::milliseconds(3000));
-        core->st.fullCostRecentMs = f.first; core->st.fullCostRecentN = f.second;
-        core->st.reducedCostRecentMs = r.first; core->st.reducedCostRecentN = r.second;
-        core->st.fullCostWindowMs = core->costFull.p50();
-        core->st.reducedCostWindowMs = core->costReduced.p50();
+        // the last 3 s (not aged): the upper median + count, and the nearest-rank p95 below (each read's own rank rule)
+        const auto f = core->costFull.since(Clock::now() - std::chrono::milliseconds(3000));
+        const auto r = core->costReduced.since(Clock::now() - std::chrono::milliseconds(3000));
+        core->st.fullCostRecentMs = pushmpc::stagecost::UpperMedian(f); core->st.fullCostRecentN = uint32_t(f.size());
+        core->st.reducedCostRecentMs = pushmpc::stagecost::UpperMedian(r); core->st.reducedCostRecentN = uint32_t(r.size());
+        core->st.fullCostWindowMs = core->costFull.pct(0.5);
+        core->st.reducedCostWindowMs = core->costReduced.pct(0.5);
         // the route block (round 6): measured only; the timings themselves are collected on the submit thread
-        core->st.fullCostRecentP95Ms = core->costFull.recentPct(std::chrono::milliseconds(3000), 0.95);
-        core->st.repairMsP50 = core->costRepair.p50(); core->st.repairMsP95 = core->costRepair.pct(0.95);
-        core->st.composeMsP50 = core->costCompose.p50(); core->st.composeMsP95 = core->costCompose.pct(0.95);
-        core->st.testMsP50 = core->costTest.p50(); core->st.testMsP95 = core->costTest.pct(0.95);
+        core->st.fullCostRecentP95Ms = pushmpc::stagecost::Quantile(core->costFull.since(Clock::now() - std::chrono::milliseconds(3000)), 0.95);
+        core->st.repairMsP50 = core->costRepair.pct(0.5); core->st.repairMsP95 = core->costRepair.pct(0.95);
+        core->st.composeMsP50 = core->costCompose.pct(0.5); core->st.composeMsP95 = core->costCompose.pct(0.95);
+        core->st.testMsP50 = core->costTest.pct(0.5); core->st.testMsP95 = core->costTest.pct(0.95);
         const auto sh = core->routeShares();
         core->st.repairShare = sh.first; core->st.composeShare = sh.second;
         core->st.routeArmed = core->retimingOn() ? 1u : 0u;

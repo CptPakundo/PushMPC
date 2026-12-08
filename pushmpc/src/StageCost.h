@@ -1,7 +1,9 @@
 // pushcore: GPU time per stage, for the cost study (PushCoreStats stage block, the "stage cost" log line). Header only, no
 // D3D: held_test checks it. Every number is a measured GPU time (D3D12 / D3D11 timestamps) per event: per source frame
 // for the graph's stages, per tested frame for the held-frame and flash tests, per composed pair for the hold compose, per
-// repaired frame for the source repair. Nothing here decides anything: admission and Auto keep their own windows.
+// repaired frame for the source repair. Window is the one measured-cost window: the stage block's and the core's admission,
+// queue and route cost windows (PushCoreGpu.cpp). The decisions stay with the callers (the core's admission; Auto in the filter
+// through PushCoreStats); the rank rules (Quantile, UpperMedian) live here, and ParkByK keeps the costs per multiplier.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -55,21 +57,44 @@ inline double UpperMedian(std::vector<double> x)
     return x[x.size() / 2];
 }
 
-// measured ms of the last `span` (at most `cap` samples); a sample <= 0 or not finite is not a measurement
+// measured ms of the last `span` (older samples describe another load), at most `cap` samples, never aged below `keep` (the
+// last known cost stays usable); a sample <= 0 or not finite is not a measurement
 struct Window {
     std::deque<std::pair<Clock::time_point, double>> v;
     size_t cap = 2048;
     std::chrono::milliseconds span{20000};
+    size_t keep = 0;
     void push(double ms, Clock::time_point now = Clock::now())
     {
         if (!(ms > 0) || !std::isfinite(ms)) return;
         v.emplace_back(now, ms);
         while (v.size() > cap) v.pop_front();
     }
-    void age(Clock::time_point now) { const auto cut = now - span; while (!v.empty() && v.front().first < cut) v.pop_front(); }
-    std::vector<double> values(Clock::time_point now) { age(now); std::vector<double> x; x.reserve(v.size()); for (auto& e : v) x.push_back(e.second); return x; }
+    void age(Clock::time_point now)
+    {
+        const auto cut = now - span;
+        while (v.size() > keep && v.front().first < cut) v.pop_front();
+    }
+    // the samples at or after `cut`, not aged (a recent span's reads)
+    std::vector<double> since(Clock::time_point cut) const
+    {
+        std::vector<double> x;
+        for (auto& e : v)
+            if (e.first >= cut) x.push_back(e.second);
+        return x;
+    }
+    std::vector<double> values(Clock::time_point now)
+    {
+        age(now);
+        return since(Clock::time_point::min());
+    }
+    // the q quantile (nearest rank) of the window; -1 when empty
     double pct(double q, Clock::time_point now = Clock::now()) { return Quantile(values(now), q); }
-    uint32_t count(Clock::time_point now = Clock::now()) { age(now); return uint32_t(v.size()); }
+    uint32_t count(Clock::time_point now = Clock::now())
+    {
+        age(now);
+        return uint32_t(v.size());
+    }
     void clear() { v.clear(); }
     void shift(Clock::duration d) { for (auto& e : v) e.first += d; }   // CAD-4a: a parked k's samples keep their age
 };
@@ -188,12 +213,15 @@ struct ParkByK {
     template <class Swap> void Flip(uint32_t was, uint32_t k, Swap&& swapRunning)
     {
         const auto now = Clock::now();
-        Parked out; swapRunning(out); out.at = now;   // the running k's samples out, the windows empty
+        Parked out;
+        swapRunning(out);   // the running k's samples out, the windows empty
+        out.at = now;
         if (auto in = m.find(k); in != m.end()) {
             const auto d = now - in->second.at;   // the parked time does not count as age
             for (auto& w : in->second.w) for (auto& e : w) e.first += d;
             in->second.stage.shift(d);
-            swapRunning(in->second); m.erase(in);
+            swapRunning(in->second);
+            m.erase(in);
         }
         m[was] = std::move(out);
     }
