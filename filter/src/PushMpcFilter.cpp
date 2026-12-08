@@ -120,6 +120,9 @@ static double QpcMs(int64_t v) { return double(v) * 1000.0 / QpcFreq(); }
 static bool HoldExempt() { static const bool on = pm::HoldExemptFromEnv(std::getenv("PUSHMPC_TEST_HOLD_EXEMPT")); return on; }
 // P504 TEST ONLY (PushMpcAdmission.h LateLoadFromEnv): PUSHMPC_TEST_LATE_LOAD counts a share of generated frames late in a time window
 static const pm::LateLoadCfg& LateLoad() { static const pm::LateLoadCfg c = pm::LateLoadFromEnv(std::getenv("PUSHMPC_TEST_LATE_LOAD")); return c; }
+// CAD-15 TEST ONLY (no host sets it): PUSHMPC_TEST_LATE_K=N counts every generated frame of a k >= N call late at the one late count
+// (both consumers see it: the FG admission ladder and the delivery check); count only, the frames and the trace stay real. 0 / unset = off
+static uint32_t TestLateK() { static const uint32_t k = [] { const char* e = std::getenv("PUSHMPC_TEST_LATE_K"); return e && *e ? uint32_t(std::max(0, std::atoi(e))) : 0u; }(); return k; }
 
 static std::string Narrow(const std::wstring& w)
 {
@@ -5203,6 +5206,7 @@ void CPushMpcFilter::DelivererLoop()
     REFERENCE_TIME lead = REFERENCE_TIME(LeadUs()) * 10;
     Log(std::format("deliverer started (MMCSS {}), Deliver lead {} us ({:.3f} Hz)", hAvrt ? "Playback/high" : "unavailable", lead / 10, m_leadHz.load()));
     Log(std::format("FG admission: held-on-time exemption {} (P374; both late counts are logged)", HoldExempt() ? "ON (default)" : "OFF (PUSHMPC_TEST_HOLD_EXEMPT=0: the old rule decides)"));
+    if (TestLateK()) Log(std::format("TEST ONLY PUSHMPC_TEST_LATE_K: every generated frame at {}x or more is counted late [CAD-15]", TestLateK()));
     if (const pm::LateLoadCfg& ll = LateLoad(); ll.on)
         Log(std::format("TEST ONLY PUSHMPC_TEST_LATE_LOAD: {} % of generated frames counted late from +{:.0f} s for {:.0f} s after the first delivered frame{} [P504]",
             ll.pct, ll.startMs / 1000.0, ll.durMs / 1000.0, ll.persist ? " (persist: every rung)" : ll.persistHalf ? " (persist=half: on rung 2 and the half-step, absorbed by 2X) [P591]" : ll.persistRung2 ? " (persist=rung2: on rung 2, absorbed by the half-step) [P591]" : " (not on rung 2 / the half-step)"));
@@ -5419,8 +5423,9 @@ void CPushMpcFilter::DelivererLoop()
                 const uint32_t mult = k ? k : std::max<uint32_t>(1, m_mult);   // CAD-4b: k from the call that gave the step
                 const double hz = m_leadHz.load();
                 const int64_t refresh = hz > 1.0 ? int64_t(1e7 / hz) : 0;
-                const bool oldLate = pm::LateGenerated(after - it.start, step, mult);
-                const bool newLate = haveBefore ? pm::AdmissionLateGenerated(before - it.start, after - it.start, step, mult, refresh) : oldLate;
+                const bool forced = TestLateK() && mult >= TestLateK();   // CAD-15 TEST ONLY
+                const bool oldLate = forced || pm::LateGenerated(after - it.start, step, mult);
+                const bool newLate = forced || (haveBefore ? pm::AdmissionLateGenerated(before - it.start, after - it.start, step, mult, refresh) : oldLate);
                 if (oldLate) m_lateDeliveredRaw++;
                 if (oldLate && !newLate) m_heldOnTime++;
                 if ((HoldExempt() && !m_heldNetOn.load(std::memory_order_relaxed)) ? newLate : oldLate) m_lateDelivered++;   // P376: the net counts held rows again
