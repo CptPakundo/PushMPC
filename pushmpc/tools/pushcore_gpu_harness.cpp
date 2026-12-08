@@ -1101,7 +1101,7 @@ int wmain(int argc, wchar_t** argv) {
 
     std::vector<PushCoreGpuTiming> timings(16384);
     uint32_t tn = 0;
-    api->takeGpuTimings(core, timings.data(), uint32_t(timings.size()), &tn);
+    api->takeGpuTimingsSized(core, timings.data(), uint32_t(sizeof(PushCoreGpuTiming)), uint32_t(timings.size()), &tn);
     timings.resize(tn);
     std::vector<double> srV, fgV, graphV;
     std::ofstream tcsv(outDir / L"gpu-timings.csv");

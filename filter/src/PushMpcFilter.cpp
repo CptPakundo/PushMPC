@@ -742,7 +742,7 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     if (!h) { err = std::format(L"LoadLibraryEx({}) failed, error {}", rt.corePath, le); return nullptr; }
     auto getApi = reinterpret_cast<PushCoreGetApiFn>(GetProcAddress(h, "pushcore_getApi"));
     const PushCoreApi* api = getApi ? getApi(PUSHCORE_ABI_VERSION) : nullptr;
-    if (!api || api->structSize < sizeof(PushCoreApi) || !api->submit2 || !api->setSettings || !api->importChainSession) { err = L"pushcore ABI mismatch in " + rt.corePath + L" (the filter and the core must be the same release)"; return nullptr; }
+    if (!api || api->structSize < sizeof(PushCoreApi) || !api->submit2 || !api->setSettings || !api->importChainSession || !api->takeGpuTimingsSized) { err = L"pushcore ABI mismatch in " + rt.corePath + L" (the filter and the core must be the same release)"; return nullptr; }
     g_api = api; g_libRoot = rt.root;
     if (auto feat = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features"))) g_coreFeatures = feat();
     if (auto feat2 = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features2"))) g_coreFeatures2 = feat2();
@@ -3355,7 +3355,7 @@ private:
     bool m_baseLearnedHere = false;                      // base4k measured in this session with the sign hold off (pm::LearnRest's base; m_autoLock)
     struct TimedSample { PushCoreGpuTiming t; int fgLevel; int64_t qpc; };
     std::deque<TimedSample> m_autoTimings;
-    uint32_t m_graphGen = 0; int64_t m_graphQpc = 0;
+    uint32_t m_graphGen = 0, m_kOffLogGen = ~0u; int64_t m_graphQpc = 0;   // m_kOffLogGen: the graph whose FG k hit rate was logged (LearnCosts)
     std::atomic<bool> m_settingsPending = false;
     std::atomic<double> m_debandMsNow = -1.0;   // pushcore's measured deband pass (median), < 0 = off / not measured
     std::atomic<double> m_animeSrMsNow = -1.0;  // the anime upscaler's last frame (PushCoreStats.animeSrMs), < 0 = not running
@@ -5425,7 +5425,7 @@ void CPushMpcFilter::CopierLoop()
             PushCoreGpuTiming g[256]; uint32_t gn = 0;
             {
                 std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-                if (m_core) m_api->takeGpuTimings(m_core, g, 256, &gn);
+                if (m_core) m_api->takeGpuTimingsSized(m_core, g, uint32_t(sizeof *g), 256, &gn);
             }
             for (uint32_t i = 0; i < gn; i++) {
                 if (m_gpuCsv) fprintf(m_gpuCsv, "%llu,%.3f,%.3f,%.3f,%.3f,%.3f\n", g[i].sourceFrameId, g[i].colorMs, g[i].srMs, g[i].fgBatchMs, g[i].fg1Ms, g[i].graphMs);
@@ -6765,10 +6765,11 @@ void CPushMpcFilter::LearnCosts()
     // old rate's frames are still in the timings then and taught Auto that High at 5x costs 8 ms)
     const int64_t from = std::max<int64_t>(m_graphQpc, m_rateQpc.load()) + int64_t(3.0 * QpcFreq());
     std::vector<double> fg, sr, nr, hdr, rest;
-    const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(MethodOf(m_fgRun)));   // the label: the applied multiplier (capped for 2x-only methods)
+    int kOff = 0;   // CAD-4b3: FG samples whose pair ran at another k than the label (pm::FgSampleOk; left out only in part B)
+    const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(MethodOf(m_fgRun)));   // the label: the applied multiplier (capped for 2x-only methods) of what pushcore really runs (m_fgRun, after its own fallback)
     for (const auto& s : m_autoTimings) {
         if (s.qpc < from) continue;
-        if (a.multiplier >= 2 && s.fgLevel == 0 && s.t.fgBatchMs > 0 && pm::TimingK(s.t.pairMultiplier, mult) == mult) fg.push_back(s.t.fgBatchMs);   // CAD-4b2: this label's pairs only
+        if (a.multiplier >= 2 && s.fgLevel == 0 && s.t.fgBatchMs > 0 && pm::FgSampleOk(m_applied.plan, s.t.pairMultiplier, mult, kOff)) fg.push_back(s.t.fgBatchMs);   // CAD-4b2/4b3: part B this label's pairs only
         if (a.sr && s.t.srMs > 0) sr.push_back(s.t.srMs);
         if (a.nr && s.t.nrMs > 0) nr.push_back(s.t.nrMs);
         if (a.videoHdr && s.t.videoHdrMs > 0) hdr.push_back(s.t.videoHdrMs);
@@ -6782,7 +6783,6 @@ void CPushMpcFilter::LearnCosts()
     auto ema = [](double& v, double x) { v = v * 0.5 + x * 0.5; };
     pm::Costs& c = m_costs;
     if (fg.size() >= 48 && KnownFg(m_fgRun)) {
-        // what pushcore really runs (after its own fallback), at the applied multiplier (mult above)
         const pm::FgMethod m = MethodOf(m_fgRun);
         const int q = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
         const double prior = pm::FgPrior(c, m, q, mult, pix);
@@ -6793,6 +6793,7 @@ void CPushMpcFilter::LearnCosts()
         const double x = prior > 0 ? std::max(p95(fg) - show, p95(fg) * 0.5) / prior : 0;
         if (std::isfinite(x) && x > 0.05 && x < 20) { if (!c.fgLearned[key]) c.fgScale[key] = x; else ema(c.fgScale[key], x); c.fgLearned[key] = true; m_sessionLearned[std::format(L"FgScale{}", key)] = c.fgScale[key]; }
     }
+    if (const size_t n = fg.size() + (m_applied.plan ? kOff : 0); n >= 48 && std::exchange(m_kOffLogGen, m_graphGen) != m_graphGen) LogW(std::format(L"Auto: {} of {} FG cost samples ran at another k than the label {}x ({}; once per graph)", kOff, n, mult, m_applied.plan ? L"left out" : L"kept as before, part A"));
     if (sr.size() >= 48 && a.srMethod != PUSHCORE_SR_METHOD_PMML) {   // the anime upscaler's samples are its own (below)
         pm::Costs prior = c; prior.vsrScale = 1.0; prior.ivsrScale = 1.0; prior.xessScale = 1.0;
         const pm::Upscaler um = a.srMethod == PUSHCORE_SR_METHOD_FSR ? pm::Upscaler::Fsr : a.srMethod == PUSHCORE_SR_METHOD_NIS ? pm::Upscaler::Nis

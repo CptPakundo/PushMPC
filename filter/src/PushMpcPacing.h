@@ -40,6 +40,8 @@ template <class C> inline void ChoiceMultOf(C& c, uint32_t graph, uint32_t plan)
 // (its built multiplier; a higher k needs a rebuild). plan 0 (part A) -> R 0 -> 0 = no live call
 // CAD-4b2: a GPU timing's label = the k the core stamped on its pair (PushCoreGpuTiming.pairMultiplier), 0 (an older core) -> today's label
 inline int TimingK(uint32_t pairK, int label) { return pairK ? int(pairK) : label; }
+// CAD-4b3: an FG sample joins the fit for label: part A (plan 0, the switches off) every sample as before 4b2; part B its label's pairs only; off counts the other-k ones
+inline bool FgSampleOk(uint32_t plan, uint32_t pairK, int label, int& off) { const bool other = TimingK(pairK, label) != label; off += other; return !plan || !other; }
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
 // CAD-3b11a: one ask equals another byte for byte (S = the core's settings: 4-byte fields only, no padding). The per-pair call keeps the
 // copy the core refused (run settings + k) and tries again only when k or the running graph's settings differ from it (SameAsk false);

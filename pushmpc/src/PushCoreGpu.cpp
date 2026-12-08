@@ -4570,7 +4570,6 @@ struct PushCore {
                 p.nrMs = sum;
             }
             p.videoHdrMs = ms(GpuStage::VideoHdr);
-            static_assert(sizeof(PushCoreGpuTiming) == 72 && offsetof(PushCoreGpuTiming, pairMultiplier) == 64, "PushCoreGpuTiming pair k (CAD-4b2)");
             p.pairMultiplier = multiplier;   // CAD-4b2: the pair's k (15a above + decision 6 drop every pair given before the last live change or under another k; vplFailed's 1 marks its queued VPL samples as not this k)
             // the stages outside the graph: Intel VSR (bridge timestamps) as the upscaler, Intel VPL as the frame generation
             if (ivsrOn && p.srMs < 0 && !ivsrMs.empty()) { p.srMs = ivsrMs.front(); ivsrMs.pop_front(); }
@@ -7616,13 +7615,15 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     pushmpc::CopyStatsPrefix(s, core->st, uint32_t(sizeof(PushCoreStats)));   // never past the caller's structSize (stats_copy.h)
     return PUSHCORE_OK;
 }
-int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count) {
+int pushcore_takeGpuTimingsSized(PushCore* core, void* samples, uint32_t sampleSize, uint32_t capacity, uint32_t* count) {
     if (!core || !count) return PUSHCORE_ERROR;
     *count = 0;
+    if (sampleSize < PUSHCORE_GPU_TIMING_SIZE_ABI3) { core->error = std::format("takeGpuTimings refused: sample size {} is below the ABI-3 sample ({} bytes)", sampleSize, PUSHCORE_GPU_TIMING_SIZE_ABI3); return PUSHCORE_ERROR; }
     try { core->collectTimings(); } catch (...) { pushmpc::WarnCaughtOnce("GPU timing collection (feeds Auto's frame-time measurement)", "only the samples already queued are handed out"); }
-    while (*count < capacity && !core->timings.empty()) { samples[(*count)++] = core->timings.front(); core->timings.pop_front(); }
+    while (*count < capacity && !core->timings.empty()) { pushmpc::CopyTimingSample(samples, (*count)++, sampleSize, core->timings.front()); core->timings.pop_front(); }   // stats_copy.h
     return PUSHCORE_OK;
 }
+int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count) { return pushcore_takeGpuTimingsSized(core, samples, PUSHCORE_GPU_TIMING_SIZE_ABI3, capacity, count); }
 const char* pushcore_lastError(PushCore* core) { return core ? core->error.c_str() : "no instance"; }
 void pushcore_close(PushCore* core) {
     if (!core) return;
@@ -7850,7 +7851,7 @@ const PushCoreApi* pushcore_getApi(uint32_t abiVersion) {
                                  pushcore_submit, pushcore_poll, pushcore_presented, pushcore_reload, pushcore_flush,
                                  pushcore_outputInfo, pushcore_stats, pushcore_takeGpuTimings, pushcore_lastError, pushcore_close,
                                  pushcore_submit2, pushcore_applySettings, pushcore_setSettings,
-                                 pushcore_importChainSession};
+                                 pushcore_importChainSession, pushcore_takeGpuTimingsSized};
     return abiVersion == PUSHCORE_ABI_VERSION ? &api : nullptr;
 }
 

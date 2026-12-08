@@ -523,6 +523,18 @@ int main()
         Check(m2c.st.structSize == PUSHCORE_STATS_SIZE_M2C && untouched4, "stats ABI: an M2c caller (144 bytes) gets 144, nothing past them");
     }
     {
+        // CAD-4b3: PushCoreGpuTiming grew 64 -> 72 (pairMultiplier) with no structSize; takeGpuTimings copies with pushmpc::CopyTimingSample at the
+        // caller's sample size: an ABI-3 caller (64) gets sample 2 at byte 64 in its old layout, nothing past 2 x 64; a 72-byte caller gets k in both
+        unsigned char o[2 * sizeof(PushCoreGpuTiming) + 16], n[sizeof o]; std::memset(o, 0xCD, sizeof o); std::memset(n, 0xCD, sizeof n);
+        PushCoreGpuTiming t{}; t.videoHdrMs = 1.5; t.pairMultiplier = 8;
+        for (uint32_t i = 0; i < 2; ++i) { t.sourceFrameId = 5 + i; pushmpc::CopyTimingSample(o, i, PUSHCORE_GPU_TIMING_SIZE_ABI3, t); pushmpc::CopyTimingSample(n, i, uint32_t(sizeof t), t); }
+        PushCoreGpuTiming o1{}, n0{}, n1{}; std::memcpy(&o1, o + PUSHCORE_GPU_TIMING_SIZE_ABI3, PUSHCORE_GPU_TIMING_SIZE_ABI3); std::memcpy(&n0, n, sizeof t); std::memcpy(&n1, n + sizeof t, sizeof t);
+        bool untouched = true; for (size_t k = 2 * PUSHCORE_GPU_TIMING_SIZE_ABI3; k < sizeof o; ++k) untouched = untouched && o[k] == 0xCD;
+        for (size_t k = 2 * sizeof t; k < sizeof n; ++k) untouched = untouched && n[k] == 0xCD;
+        Check(o1.sourceFrameId == 6 && o1.videoHdrMs == 1.5 && o1.pairMultiplier == 0 && untouched && n0.sourceFrameId == 5 && n0.pairMultiplier == 8 && n1.sourceFrameId == 6 && n1.pairMultiplier == 8,
+              "GPU timing ABI: a 64-byte caller reads sample 2 at byte 64 in its old layout, nothing past 2 x 64; a 72-byte caller gets k in both samples");
+    }
+    {
         // the cost study: PushCoreStats grew 552 -> 752 (the stage block), the same copy rule both ways
         struct Buf { PushCoreStats st; unsigned char guard[64]; };
         PushCoreStats core{}; core.submitted = 9; core.routeArmed = 1; core.testMsP50 = 0.5; core.colorMsP50 = 0.25; core.flashTestMsP95 = 0.125; core.stageSamples = 480;

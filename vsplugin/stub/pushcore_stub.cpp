@@ -334,6 +334,7 @@ PUSHCORE_API int pushcore_stats(PushCore* c, PushCoreStats* s)
     return PUSHCORE_OK;
 }
 PUSHCORE_API int pushcore_takeGpuTimings(PushCore*, PushCoreGpuTiming*, uint32_t, uint32_t* n) { if (n) *n = 0; return PUSHCORE_OK; }
+PUSHCORE_API int pushcore_takeGpuTimingsSized(PushCore*, void*, uint32_t, uint32_t, uint32_t* n) { if (n) *n = 0; return PUSHCORE_OK; }
 PUSHCORE_API const char* pushcore_lastError(PushCore* c) { return c ? c->err.c_str() : "stub: no instance"; }
 PUSHCORE_API void pushcore_close(PushCore* c) { StubLog("close"); delete c; }
 PUSHCORE_API const PushCoreApi* pushcore_getApi(uint32_t abi)
@@ -341,7 +342,7 @@ PUSHCORE_API const PushCoreApi* pushcore_getApi(uint32_t abi)
     if (abi != PUSHCORE_ABI_VERSION) return nullptr;
     static const PushCoreApi api = { sizeof(PushCoreApi), PUSHCORE_ABI_VERSION, pushcore_abiVersion, pushcore_open, pushcore_canSubmit, pushcore_submit, pushcore_poll,
         pushcore_presented, pushcore_reload, pushcore_flush, pushcore_outputInfo, pushcore_stats, pushcore_takeGpuTimings, pushcore_lastError, pushcore_close,
-        pushcore_submit2, pushcore_applySettings, pushcore_setSettings, pushcore_importChainSession };
+        pushcore_submit2, pushcore_applySettings, pushcore_setSettings, pushcore_importChainSession, pushcore_takeGpuTimingsSized };
     return &api;
 }
 PUSHCORE_API uint32_t pushcore_stub_opens(void) { return g_opens; }

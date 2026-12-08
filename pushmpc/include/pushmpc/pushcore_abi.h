@@ -46,7 +46,8 @@ typedef struct ID3D11Fence ID3D11Fence;
                                     PushFPS chain session), shaderDir, per-stage NR / RTX Video HDR timings. A caller built
                                     for another version refuses this DLL and vice versa (the filter and the core ship together).
                                     Within 3, appended by structSize: PushCoreSubmitTiming.pairMultiplier (CAD-4a), size 2980.
-                                    Within 3, appended (ship together, no structSize): PushCoreGpuTiming.pairMultiplier (CAD-4b2), 72 bytes (was 64). */
+                                    Within 3, appended: PushCoreGpuTiming.pairMultiplier (CAD-4b2, 72 bytes; no structSize, so the caller states its sample
+                                    size: takeGpuTimingsSized, CAD-4b3; the ABI-3 takeGpuTimings writes 64-byte samples). */
 
 typedef struct PushCore PushCore; /* opaque */
 
@@ -517,9 +518,10 @@ typedef struct PushCoreGpuTiming {
     uint64_t sourceFrameId;    /* graph source frame id (1-based submit sequence) */
     double colorMs, srMs, fgBatchMs, fg1Ms, graphMs;
     double nrMs, videoHdrMs;   /* ABI 3: Neural Rendering (NR, all layers) and RTX Video HDR */
-    uint32_t pairMultiplier;   /* CAD-4b2 (same ABI 3, appended; no structSize here: .ax and pushcore.dll ship together): the k its pair ran at, 0 = not known */
+    uint32_t pairMultiplier;   /* CAD-4b2 (appended within ABI 3; only takeGpuTimingsSized hands it out): the k its pair ran at, 0 = not known */
     uint32_t pairReserved;
 } PushCoreGpuTiming;
+#define PUSHCORE_GPU_TIMING_SIZE_ABI3 64u /* the sample the ABI-3 takeGpuTimings writes: PushCoreGpuTiming up to videoHdrMs (x64) */
 
 PUSHCORE_API uint32_t pushcore_abiVersion(void);
 /* Creates the D3D12 device on `device`'s adapter, the interop fences, the graph (PushFPS playback
@@ -824,8 +826,10 @@ typedef int (*PushCoreRouteAdoptFn)(PushCore* core, const void* buffer, uint32_t
 typedef int (*PushCoreRouteResetFn)(PushCore* core);
 PUSHCORE_API int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info);
 PUSHCORE_API int pushcore_stats(PushCore* core, PushCoreStats* stats);
-/* Drains collected GPU timestamp samples (oldest first). */
+/* Drains collected GPU timestamp samples (oldest first). takeGpuTimings: PUSHCORE_GPU_TIMING_SIZE_ABI3-byte samples (callers built
+   before CAD-4b3); takeGpuTimingsSized: sampleSize-byte samples (sizeof(PushCoreGpuTiming) as the caller knows it, at least 64). */
 PUSHCORE_API int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count);
+PUSHCORE_API int pushcore_takeGpuTimingsSized(PushCore* core, void* samples, uint32_t sampleSize, uint32_t capacity, uint32_t* count);
 /* Last error, UTF-8, owned by the instance, valid until the next call on it. */
 PUSHCORE_API const char* pushcore_lastError(PushCore* core);
 /* Waits for the GPU, releases everything. All leases are invalid afterwards. */
@@ -844,7 +848,7 @@ typedef struct PushCoreApi {
     int (*flush)(PushCore*);
     int (*outputInfo)(PushCore*, PushCoreOutputInfo*);
     int (*stats)(PushCore*, PushCoreStats*);
-    int (*takeGpuTimings)(PushCore*, PushCoreGpuTiming*, uint32_t, uint32_t*);
+    int (*takeGpuTimingsAbi3)(PushCore*, PushCoreGpuTiming*, uint32_t, uint32_t*);   /* 64-byte samples (renamed CAD-4b3: callers use takeGpuTimingsSized) */
     const char* (*lastError)(PushCore*);
     void (*close)(PushCore*);
     int (*submit2)(PushCore*, ID3D11Texture2D*, uint32_t, int64_t, uint32_t, const PushCoreSubmitTiming*); /* ABI 2 */
@@ -860,6 +864,7 @@ typedef struct PushCoreApi {
        its active configuration onto PushCoreSettings (sr/srQuality/srTarget/multiplier (0 = frame generation off)/
        vfgQuality/nr/nrTone/nrStructure/videoHdr). No instance needed. PUSHCORE_OK or PUSHCORE_ERROR + errorBuffer. */
     int (*importChainSession)(const wchar_t* dataDir, PushCoreSettings* out, char* errorBuffer, uint32_t errorBufferSize);
+    int (*takeGpuTimingsSized)(PushCore*, void*, uint32_t sampleSize, uint32_t capacity, uint32_t*); /* CAD-4b3 (appended; check structSize) */
 } PushCoreApi;
 typedef const PushCoreApi* (*PushCoreGetApiFn)(uint32_t abiVersion);
 PUSHCORE_API const PushCoreApi* pushcore_getApi(uint32_t abiVersion);
