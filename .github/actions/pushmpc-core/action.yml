@@ -92,7 +92,7 @@ runs:
       id: sdk-key
       shell: bash
       run: |
-        h=$(printf '%s\n' v3-nolur "$CUDART_ZIP" "$FFX1_TAG" | sha256sum | cut -c1-16)
+        h=$(printf '%s\n' v3-nolur "$FFX1_TAG" | sha256sum | cut -c1-16)
         echo "key=pushmpc-sdks-$h" >> "$GITHUB_OUTPUT"
 
     - name: Restore the SDKs
@@ -100,18 +100,16 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: |
-          ${{ env.DEPS }}/cudart-root
           ${{ env.DEPS }}/ffx1/sdk/bin
           ${{ env.DEPS }}/ffx1/sdk/include
         key: ${{ steps.sdk-key.outputs.key }}
 
-    - name: CUDA driver header, FidelityFX 1.x
+    - name: FidelityFX 1.x
       if: steps.sdk-cache.outputs.cache-hit != 'true'
       working-directory: ${{ env.DEPS }}
       shell: bash
       run: |
         set -e
-        curl -sSfL "$CUDART_ZIP" -o cudart.zip && unzip -q cudart.zip -d cudart && mv cudart/*/ cudart-root
         gh release download "$FFX1_TAG" -R GPUOpen-LibrariesAndSDKs/FidelityFX-SDK -p '*.zip' -O ffx1.zip && unzip -q ffx1.zip -d ffx1
 
     - name: FidelityFX 1.x optical flow (static, /MT)
@@ -131,7 +129,6 @@ runs:
       uses: actions/cache/save@v4
       with:
         path: |
-          ${{ env.DEPS }}/cudart-root
           ${{ env.DEPS }}/ffx1/sdk/bin
           ${{ env.DEPS }}/ffx1/sdk/include
         key: ${{ steps.sdk-key.outputs.key }}

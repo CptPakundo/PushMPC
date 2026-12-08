@@ -7,7 +7,8 @@
   VCPKG_COMMIT); -EnvFile also appends them to that file (GITHUB_ENV on CI, the build tree's sdk.env locally).
   -FetchTo <dir>: also fetches every SDK the core build takes from the engine pins, by commit (git fetch of the exact
   commit, checked), into <dir>\sdk-<name>-<version>, one folder per version: a folder that exists is used as it is, never
-  overwritten (a new pin = a new folder). Adds <NAME>_ROOT=<folder the core build points CMake at> lines.
+  overwritten (a new pin = a new folder); an archive pin in sdk.extra (<NAME>_ZIP) is unpacked the same way. Adds
+  <NAME>_ROOT=<folder the core build points CMake at> lines.
     engine-sdks.ps1 -EngineRoot <engine tree> [-Pin <file>] [-EnvFile <file>] [-FetchTo <dir>]
   A repository the engine pins that has no name here is printed as SDK_<REPO>_COMMIT with a warning (a Veyra bump
   that adds an SDK shows up this way). Exit code 0 = all pins found (and fetched), 1 = otherwise.
@@ -76,7 +77,28 @@ foreach ($repo in @($names.Keys) + @($found.Keys | Where-Object { -not $names.Co
     if (-not $names.Contains($repo)) { Write-Host "::warning::engine-sdks: $repo is new in $src (printed as $n; the core build does not fetch it)" }
     if ($FetchTo -and $d.dir) { $out["$($d.v)_ROOT"] = (Get-Sdk $repo $d $out[$n] $label) -replace '\\', '/'; $from["$($d.v)_ROOT"] = 'fetched' }
 }
-foreach ($e in $p.sdk.extra.PSObject.Properties) { $out[$e.Name] = "$($e.Value)"; $from[$e.Name] = 'extra' }
+foreach ($e in $p.sdk.extra.PSObject.Properties) {
+    $out[$e.Name] = "$($e.Value)"; $from[$e.Name] = 'extra'
+    # an archive pin (<NAME>_ZIP, today CUDART_ZIP): its one top folder into <FetchTo>\sdk-<name>-<version> as <NAME>_ROOT
+    if (-not ($FetchTo -and $e.Name -match '^(.+)_ZIP$')) { continue }
+    $n = $Matches[1]; $leaf = Split-Path -Leaf "$($e.Value)"
+    if ($leaf -notmatch '\d+(\.\d+)+') { Fail "$($e.Name): no version in $leaf" }
+    $dir = Join-Path $FetchTo "sdk-$($n.ToLowerInvariant())-$($Matches[0])"
+    if (-not (Test-Path -LiteralPath $dir)) {
+        $tmp = "$dir.part"
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+        New-Item -ItemType Directory -Path $tmp | Out-Null
+        curl.exe -sSfL "$($e.Value)" -o "$tmp\a.zip"
+        if ($LASTEXITCODE -ne 0) { Fail "download of $($e.Value) failed" }
+        Expand-Archive -LiteralPath "$tmp\a.zip" -DestinationPath "$tmp\x"
+        $top = @(Get-ChildItem -LiteralPath "$tmp\x" -Directory)
+        if ($top.Count -ne 1) { Fail "$leaf has $($top.Count) top folders, expected 1" }
+        Move-Item -LiteralPath $top[0].FullName -Destination $dir; Remove-Item -LiteralPath $tmp -Recurse -Force
+        Write-Host "engine-sdks: fetched $leaf -> $dir"
+    }
+    if ($n -eq 'CUDART' -and -not (Test-Path -LiteralPath "$dir\include\cuda.h")) { Fail "$dir has no include\cuda.h" }
+    $out["$($n)_ROOT"] = $dir -replace '\\', '/'; $from["$($n)_ROOT"] = 'fetched'
+}
 
 foreach ($k in $out.Keys) {
     Write-Host ("  {0,-14} {1,-20} {2}" -f $k, $(if ($from[$k]) { $from[$k] } else { 'engine pin' }), $out[$k])
