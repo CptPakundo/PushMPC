@@ -1,6 +1,6 @@
 // pushcore's egress rings (HDRC-2d3, moved verbatim out of PushCoreGpu.cpp): the copy ring (COPY egress) and the HDR
 // curve ring (PushCoreHdrCurve.h's pass, any egress mode), the one D3D12 list that fills them, and the per-poll jobs.
-// Core = PushCore (CRTP base: the core keeps its names; the bodies reach the core's device, graph, queue and fences via c()).
+// Core = PushCore (CRTP base: the core keeps its names; the bodies reach the core's device, graph, queue and fences via core()).
 // The ONE handout (PushCore::handOut) stays in the core: it owns the leases, the stats and the DIRECT open path.
 #pragma once
 #include "PushCoreHdrCurve.h"
@@ -31,7 +31,14 @@ struct Egress {
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> copyList;
     uint32_t copyNext = 0;
     bool curveFailed = false;             // HDRC-2d3: the curve ring or pass was not made: the curve stays off until the next egress build
-    void clearRings() { outSlots.clear(); outNext = 0; curveSlots.clear(); curveNext = 0; curvePass = {}; curveFailed = false; }
+    void clearRings() {
+        outSlots.clear();
+        outNext = 0;
+        curveSlots.clear();
+        curveNext = 0;
+        curvePass = {};
+        curveFailed = false;
+    }
     // The curve ring + pass, made on first use. false = not made (logged once): the caller hands the frame out without the curve
     bool curveReady(uint32_t count) {
         if (!curveSlots.empty()) return true;
