@@ -261,12 +261,11 @@ LOGIC_MODULE(plan) {
         grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), kCeils[0]);
     }
     // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
-    // fps = StepTracker::Plan, cad = SeenFps), 4K 240 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B, whichever part plays; every
+    // fps = StepTracker::Plan, cad = SeenFps), 4K 240 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every
     // other arm differs by one input, reaches its route and gets part A (built 0). FSR FG (2x at most): pacing's LiveMax(Fsr) == 0
-    struct GateArm { const char* id; uint32_t family; FgMethod method; Upscaler upscaler; int smoother; bool battery; bool partB; double playMs = 1000.0 / 29.97; };
+    struct GateArm { const char* id; uint32_t family; FgMethod method; Upscaler upscaler; int smoother; bool battery; bool partB; };
     const GateArm gateArms[] = {
         { "native VFG (RTX 50)", kRtx50, FgMethod::Vfg, Upscaler::Auto, kAuto, false, true },
-        { "native VFG playing 24p", kRtx50, FgMethod::Vfg, Upscaler::Auto, kAuto, false, true, 41.7083 },
         { "DirectML VFG (RTX 20)", kRtx20, FgMethod::Vfg, Upscaler::Auto, kAuto, false, false },
         { "Intel VSR route", kRtx50, FgMethod::Vfg, Upscaler::IntelVsr, kAuto, false, false },
         { "battery Light", kRtx50, FgMethod::Vfg, Upscaler::Auto, kAuto, true, false },
@@ -284,7 +283,6 @@ LOGIC_MODULE(plan) {
         display.battery = arm.battery;
         StepTracker tracker;
         tracker.seen = { 41.7083, 1000.0 / 29.97 };
-        tracker.base = arm.playMs;
         Source source{ 1920, 1080, 1000.0 / tracker.Plan(1.0), false, 0.5 };
         source.nCad = SeenFps(tracker.seen.data(), tracker.seen.size(), 1.0, source.cad, 4);
         Costs fastCard;   // a card factor of 0.2: 8x at 30p fits the budget, so the method rule decides, not the budget

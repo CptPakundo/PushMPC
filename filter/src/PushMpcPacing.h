@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <vector>
 
 namespace pm {
 
@@ -53,6 +54,24 @@ template <class P, class C> inline void LivePlanOf(P& p, C& c, int liveMax)
 inline int TimingK(uint32_t pairK, int label) { return pairK ? int(pairK) : label; }
 // CAD-4b3: an FG sample joins the fit for label: part A (plan 0, the switches off) every sample as before 4b2; part B its label's pairs only; off counts the other-k ones
 inline bool FgSampleOk(uint32_t plan, uint32_t pairK, int label, int& off) { const bool other = TimingK(pairK, label) != label; off += other; return !plan || !other; }
+// CAD-4g: the per-k FG fit: each sample normalised by its OWN k's prior and show cost (norm(k) -> FgNorm), r = max(ms - show, ms * 0.5) / prior,
+// then one p95 over the ratios (LearnCosts' index rule) for the one (method, quality) scale's EMA. Part A (plan 0): every sample at the label,
+// a monotone map of ms -> the same element and operations as LearnCosts' max(p95 - show, p95 * 0.5) / prior, bit for bit. Under 48 samples or
+// a prior <= 0 -> 0 (no fit), as LearnCosts. Part B: k = TimingK (the pair's stamped k). Caller: LearnCosts, switched in by the next round
+struct FgSample { uint32_t pairK; double ms; };
+struct FgNorm { double prior, show; };
+template <class Norm> inline double FgFitRatio(uint32_t plan, int label, const FgSample* s, size_t n, Norm norm)
+{
+    std::vector<double> r;
+    for (size_t i = 0; i < n; ++i) {
+        const FgNorm k = norm(plan ? TimingK(s[i].pairK, label) : label);
+        if (!(k.prior > 0)) return 0;
+        r.push_back(std::max(s[i].ms - k.show, s[i].ms * 0.5) / k.prior);
+    }
+    if (r.size() < 48) return 0;
+    std::sort(r.begin(), r.end());
+    return r[std::min(r.size() - 1, size_t(r.size() * 0.95))];
+}
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
 // CAD-3b11a: one ask equals another byte for byte (S = the core's settings: 4-byte fields only, no padding). The per-pair call keeps the
 // copy the core refused (run settings + k) and tries again only when k or the running graph's settings differ from it (SameAsk false);

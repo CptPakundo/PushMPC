@@ -96,9 +96,11 @@ LOGIC_MODULE(pacing) {
     // two close cadences -> the nearest
     seen.seen = { 41.7, 45.0 };
     CHECK(seen.Seen(43.0) == 41.7 && seen.Seen(43.6) == 45.0);
-    // TimingK: a timing's k; 0 -> the label
-    CHECK_EQ(TimingK(0, 4), 4);
-    CHECK_EQ(TimingK(8, 10), 8);
+    // FgFitRatio (CAD-4g): A = LearnCosts' p95 term bit for bit (ramp, both max branches); B each k by its own prior/show (pairK 0 -> label 1.4, 8 -> 2.0); < 48 -> 0
+    const auto norm = [](int k) { return FgNorm{ k * 0.5, k == 10 ? 9.0 : 2.0 }; };
+    std::vector<FgSample> ramp, two;
+    for (int i = 0; i < 60; ++i) ramp.push_back({ 8u, 1.0 + i * 0.37 }), two.push_back({ i % 2 ? 0u : 8u, i % 2 ? 14.0 : 10.0 });
+    CHECK(FgFitRatio(0, 10, ramp.data(), 60, norm) == std::max(1.0 + 57 * 0.37 - 9.0, (1.0 + 57 * 0.37) * 0.5) / 5.0 && FgFitRatio(8, 10, two.data(), 60, norm) == 2.0 && FgFitRatio(0, 10, two.data(), 60, norm) == 1.4 && FgFitRatio(8, 10, two.data(), 47, norm) == 0);
     // FgSampleOk: part A keeps every FG sample (bit-identical), part B only its label's; both count the other-k ones
     int otherK = 0;
     CHECK(FgSampleOk(0, 8, 10, otherK));
