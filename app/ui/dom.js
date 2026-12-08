@@ -13,7 +13,7 @@
     f.set = (o, c) => { s.textContent = ''; o.forEach(([v, t]) => { const x = h('option', '', t); x.value = v; s.append(x); });
       s.value = cur = c; text(); };
     f.set(opts, cur);
-    if (inert) { f.setAttribute('aria-disabled', 'true'); s.onmousedown = s.onkeydown = e => e.key === 'Tab' || e.preventDefault(); }
+    if (inert) { [f, s].forEach(e => e.setAttribute('aria-disabled', 'true')); s.onmousedown = s.onkeydown = e => e.key === 'Tab' || e.preventDefault(); }
     s.onchange = () => { if (inert) s.value = cur; else { cur = s.value; pick(cur); } text(); };
     return f;
   };
