@@ -38,14 +38,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# shinchiro/mpv-winbuild-cmake: libmpv (mpv-dev, x86-64 baseline) with VapourSynth and Lua
-$Libmpv = @{
-    Version = '20261111-git-bcde6b93cc'
-    Asset   = 'mpv-dev-x86_64-20261111-git-bcde6b93cc.7z'
-    Url     = 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z'
-    Sha256  = '273C079B11EA5575822F972756F4C9A71149A5C10130353ABEB8586738938452'
-    Size    = 31776374
-}
+# shinchiro/mpv-winbuild-cmake: libmpv (mpv-dev, x86-64 baseline) with VapourSynth and Lua, from the one shinchiro pin
+# (vapoursynth-pin.json shinchiroMpv.libmpv, next to this script in the repository and in the installed filter folder)
+$Pin = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'vapoursynth-pin.json') -Raw | ConvertFrom-Json).shinchiroMpv
+$Libmpv = @{ Version = $Pin.tag; Asset = Split-Path $Pin.libmpv.url -Leaf; Url = $Pin.libmpv.url; Sha256 = "$($Pin.libmpv.sha256)".ToUpperInvariant(); Size = [long]$Pin.libmpv.size }
 # Plex versions this swap was tested with (CI: the libmpv loads and plays through PushMPC's block); other versions keep
 # Plex's own library and get capture mode
 $Tested = @{ 'Plex HTPC' = @('1.71.*'); 'Plex for Windows' = @('1.115.*') }

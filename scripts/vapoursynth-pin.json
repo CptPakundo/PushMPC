@@ -2,10 +2,10 @@
   "note": "The VapourSynth runtime PushMPC's installer fetches for the mpv route (vsplugin), and the packages the vsplugin CI workflows use. Resolved and hashed on GitHub's runners by .github/workflows/pins.yml (2026-11-23). An entry whose version, URL or SHA-256 says TODO is never downloaded.",
   "installDir": "%LOCALAPPDATA%\\PushMPC\\vapoursynth",
   "python": {
-    "what": "Python embeddable package (amd64), PSF licence; VapourSynth R82's wheel is cp312-abi3 (Python 3.12 or newer), 3.12.10 is the last 3.12 with Windows binaries",
-    "version": "3.12.10",
-    "url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
-    "sha256": "4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3",
+    "what": "Python embeddable package (amd64), PSF licence; the Python minor VapourSynth's own portable installer targets (R82: 3.14), newest patch with an embed zip",
+    "version": "3.14.10",
+    "url": "https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip",
+    "sha256": "90905E64A840557D8C1BC4F5B74DB3D7EE85E3FFB217611CAC1C7813ACEA4159",
     "extractTo": "."
   },
   "vapoursynth": {
@@ -46,17 +46,22 @@
       "sha256": "E6F0854E7DE85B42426CB0889066C712455B6F1AFDE8D7328ADDFB2320BC3E80"
     }
   },
-  "mpvForCi": {
-    "what": "shinchiro mpv (x86_64) for the vsplugin CI workflow only; never installed on a user's machine",
+  "shinchiroMpv": {
+    "what": "shinchiro mpv (x86_64, VapourSynth + Lua), one release for both uses: the mpv build for the vsplugin CI workflows (url) and the libmpv (mpv-dev) that scripts/pushmpc-plex.ps1 puts into Plex's folder on the user's machine (libmpv)",
     "repository": "shinchiro/mpv-winbuild-cmake",
-    "tag": "20261111",
-    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-x86_64-20261111-git-bcde6b93cc.7z",
-    "sha256": "F259B5FD4B5C395617C948A4FADCDF55BBA1C5282FB7C13E88626B3F71072BAF"
+    "tag": "20261208",
+    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261208/mpv-x86_64-20261208-git-afd386480c.7z",
+    "sha256": "FEC0497E6BAADCFBDA036A3934D40DE9B9D1647371E71227102D218EBD3F7C41",
+    "libmpv": {
+      "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261208/mpv-dev-x86_64-20261208-git-afd386480c.7z",
+      "sha256": "D538B2FA4CB23CCCBC8CACBA2971C6D44CE3B04087503A72EA9EAF3A8FEC256D",
+      "size": 32115084
+    }
   },
   "upstream": [
-    {"name": "Python embeddable", "pinned": "/python/version", "git": "https://github.com/python/cpython", "pattern": "v(?P<v>3\\.\\d+\\.\\d+(?:(?:a|b|rc)\\d+)?)", "note": "3.12.10 = last 3.12 with Windows binaries; R82 runs on 3.12 or newer"},
+    {"name": "Python embeddable", "pinned": "/python/version", "git": "https://github.com/python/cpython", "pattern": "v(?P<v>3\\.\\d+\\.\\d+(?:(?:a|b|rc)\\d+)?)", "note": "the minor follows VapourSynth's own portable installer (R82: 3.14); the patch is the newest of that minor", "hold": "3.15 is newer, but VapourSynth R82 names 3.12 to 3.14 only (installation doc, its portable installer targets 3.14); moves with the next VapourSynth release that targets it"},
     {"name": "VapourSynth", "pinned": "/vapoursynth/tag", "git": "https://github.com/vapoursynth/vapoursynth", "pattern": "(?P<v>R\\d+(?:-RC\\d+)?)"},
     {"name": "VapourSynth wheel (CI)", "pinned": "/portableCi/linux/url", "pinnedPattern": "vapoursynth-(?P<v>\\d+)-", "feed": "https://pypi.org/simple/vapoursynth/", "pattern": "vapoursynth-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
-    {"name": "mpv for CI (shinchiro)", "pinned": "/mpvForCi/tag", "git": "https://github.com/shinchiro/mpv-winbuild-cmake", "pattern": "(?P<v>\\d{8})"}
+    {"name": "shinchiro mpv (CI + Plex libmpv)", "pinned": "/shinchiroMpv/tag", "git": "https://github.com/shinchiro/mpv-winbuild-cmake", "pattern": "(?P<v>\\d{8})"}
   ]
 }

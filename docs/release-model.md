@@ -22,7 +22,7 @@ matches its pinned SHA-256, else downloaded at install time.
 | `Veyra-2.2.5-NVIDIA-win64-portable.zip` (Veyra's release v2.2.5) | zip SHA-256 `33570E69...6ECA5E4E` and every file's SHA-256 | NVIDIA runtime, FidelityFX |
 | `Veyra-2.2.5-AMD-win64-portable.zip` (Veyra's release v2.2.5) | zip SHA-256 `64E59F6B...1B5F1B52` and every file's SHA-256 | FidelityFX, AMD Neural Rendering runtimes |
 | `PushFPS-4.7.1-win64.zip` (PushFPS's release v4.7.1), or an installed PushFPS (4.2.0 or newer: the same PushFlow files) | every PushFlow file's SHA-256 | PushFlow (ONNX Runtime, DirectML, RIFE models) |
-| `VapourSynth64-Portable-R82.zip` (VapourSynth's release R82) and `python-3.12.10-embed-amd64.zip` (python.org), only for the mpv route | each zip's SHA-256 (`scripts/vapoursynth-pin.json`) | the VapourSynth runtime in `%LOCALAPPDATA%\PushMPC\vapoursynth` (R82's wheel unpacked to `lib\site-packages`) |
+| `VapourSynth64-Portable-R82.zip` (VapourSynth's release R82) and the Python embeddable package its portable installer targets (python.org; versions in `scripts/vapoursynth-pin.json`), only for the mpv route | each zip's SHA-256 (`scripts/vapoursynth-pin.json`) | the VapourSynth runtime in `%LOCALAPPDATA%\PushMPC\vapoursynth` (R82's wheel unpacked to `lib\site-packages`) |
 
 ## Install
 

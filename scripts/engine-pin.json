@@ -18,7 +18,7 @@
     "source": "engine:scripts/ci/fetch-sdks.ps1",
     "overrides": {},
     "extra": {
-      "CUDART_ZIP": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip",
+      "CUDART_ZIP": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-13.5.76-archive.zip",
       "FFX1_TAG": "v1.1.4",
       "VCPKG_COMMIT": "30ef65cad98f08e7197c9a1656fbd871bcb72f2d"
     }
