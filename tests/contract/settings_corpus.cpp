@@ -55,7 +55,7 @@ Kv Fields(const Settings& s) {
              { "debandStrength", N(DebandStrengthStr(s.debandStrength)) }, { "grainRemoval", oo(s.grainRemoval) }, { "grainStrength", G(s.grainStrength) },
              { "subtitleHold", oo(s.subtitleHold) }, { "hudLock", oo(s.hudLock) }, { "animation", oo(s.animation) }, { "animMode", std::to_string(s.animMode) },
              { "holdTransients", oo(s.holdTransients) }, { "holdUnexplained", oo(s.holdUnexplained) }, { "lineArt", oo(s.lineArt) },
-             { "frameLog", std::to_string(s.frameLog) } };
+             { "frameLog", std::to_string(s.frameLog) }, { "nrHdrProtect", oo(s.nrHdrProtect) }, { "hdrCurve", "\"" + s.hdrCurve + "\"" } };
 }
 Kv Stored(HKEY root) {
     Kv m; HKEY k = nullptr;
@@ -107,6 +107,7 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"HdrLimit", { L"0", L"1", L"Off", L"On" } },
     { L"DisplayPeak", { L"Auto", L"99", L"100", L"400", L"10000", L"10001", L"400nits", L"#400", L"#4000" } },
     { L"HdrPin", { L"Off", L"pushmpc", L"Everywhere" } },
+    { L"NrHdrProtect", { L"Auto", L"Off", L"On" } }, { L"HdrCurve", { L"darkRoom", L"off", L"dark Room", L"darkAndBrightAndMore" } },
     { L"Osd", { L"Off", L"Brief", L"Always", L"always" } },
     { L"OnBattery", { L"Light", L"Same", L"same" } },
     { L"FrameLog", { L"0", L"1", L"On", L"#7" } },

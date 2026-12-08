@@ -639,6 +639,10 @@ PUSHCORE_API uint32_t pushcore_features2(void);
 /* Additive export (GetProcAddress; absent in older builds = nothing past PUSHCORE_SETTINGS_SIZE_GRAIN is read): the largest
    PushCoreSettings size this core reads; a field is honoured iff offsetof(field) + sizeof(field) <= this value. */
 PUSHCORE_API uint32_t pushcore_settingsExtent(void);
+/* Additive export (GetProcAddress; absent = the core has no HDR curve stage): the ids of Veyra's HDR curve presets this core
+   applies (PushCoreSettings.hdrCurve), comma-separated, in Veyra's order, "Off" not listed. Writes a NUL-terminated list when
+   `size` holds it (else ""); returns the size it needs, NUL included. */
+PUSHCORE_API uint32_t pushcore_hdrCurvePresets(char* out, uint32_t size);
 
 /* What this GPU and the installed runtime can run (PUSHCORE_FEATURE_FG_METHODS). No instance and no D3D12 device needed;
    only file and adapter checks. rootDir = the runtime root (as PushCoreConfig.pushfpsDir). */

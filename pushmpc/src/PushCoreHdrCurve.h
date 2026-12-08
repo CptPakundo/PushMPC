@@ -8,6 +8,7 @@
 #include "veyra/pipeline/GpuPassUtils.h"
 #include <cstring>
 #include <format>
+#include <string>
 
 namespace pushmpc::hdrcurve {
 
@@ -25,6 +26,15 @@ inline Constants Resolve(const PushCoreSettings& s) {
     ve::resolveHdrTuning(*preset, 100, ve::resolveHdrDisplayPeakNits(0, peak, peak > 0), curve, meta);
     k.on = ve::hdrCurveShaderConstants(curve, k.c0, k.c1);
     return k;
+}
+
+// pushcore_hdrCurvePresets: Veyra's preset ids with a curve (kHdrTuningPresets is the one list; "standard" = off is not listed)
+inline uint32_t Presets(char* out, uint32_t size) {
+    std::string ids;
+    for (const auto& p : veyra::engine::kHdrTuningPresets) if (p.curve.enabled) ids += (ids.empty() ? "" : ",") + std::string(p.id);
+    if (out && size) out[0] = 0;
+    if (out && size > ids.size()) std::memcpy(out, ids.c_str(), ids.size() + 1);
+    return uint32_t(ids.size() + 1);
 }
 
 // HDRC-2d2b: the pass runs on HDR output only: mode 0 scRGB (FP16), 1 PQ (10-bit); -1 = no pass (off, SDR, another format)

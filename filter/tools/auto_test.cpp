@@ -1587,6 +1587,7 @@ int main()
                     int m = -7; NrPreset p = NrPreset::Subtle;
                     NrFromPageIndex(idx, NrPreset::Transformative, m, p);
                     pageOk = pageOk && NrPageIndex(m, p) == idx && (idx >= 1 && idx <= 4 ? m == kNrAuto && p == NrPreset(idx - 1) : p == NrPreset::Transformative);
+                    pageOk = pageOk && NrRowsOn(idx).strength == (idx == kNrPageCustom) && NrRowsOn(idx).hdrProtect == (idx != 0);   // HDRC-2e grey rule
                 }
                 pageOk = pageOk && NrPageIndex(kOff, NrPreset::Maximum) == 0 && NrPageIndex(kNrCustom, NrPreset::Subtle) == kNrPageCustom && NrPageIndex(kNrAuto, NrPreset::Maximum) == 4;
                 int m1 = kOff; NrPreset stored = NrPreset::Balanced, p1 = stored;
@@ -1609,12 +1610,18 @@ int main()
                     if (i >= 1 && i <= 4) labelOk = labelOk && std::wstring(NrPageLabel(i)) == NrPresetStr(NrPreset(i - 1)) && ParseNrPreset(NrPageLabel(i), kNone) == NrPreset(i - 1);
                 }
                 pageOk = pageOk && labelOk;
+                // HDRC-2e: highlight protection Off/On over its Auto default (untouched Off writes nothing; On pins); HDR curve ids:
+                // Off first, the core's list, a stored id the list lacks kept (arm: the core not loaded keeps "darkRoom"), labels
+                const auto ci = HdrCurveItems("darkLift,darkAndBright", "darkRoom"), c0 = HdrCurveItems("", "");
+                pageOk = pageOk && PinVal(0, false) == kAuto && PinVal(1, false) == 1 && PinVal(0, true) == kOff && PinVal(1, true) == kAuto && PinIdx(kAuto, false) == 0 && PinIdx(kOff, true) == 0 && PinIdx(1, false) == 1
+                         && ci == std::vector<std::string>{ "", "darkLift", "darkAndBright", "darkRoom" } && HdrCurveItems("darkLift", "darkLift").size() == 2 && c0 == std::vector<std::string>{ "" } && HdrCurveItems("", "darkRoom")[1] == "darkRoom"
+                         && HdrCurveLabel("") == L"Off" && HdrCurveLabel("darkAndBright") == L"Dark and bright" && HdrCurveLabel("punch") == L"Punch";
                 bool wordsOk = true;
                 for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong })
                     wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(StrengthStr(cs)) == cs;
                 wordsOk = wordsOk && ParseStrength(L"light") == CleanStrength::Subtle && ParseStrength(L"MEDIUM") == CleanStrength::Balanced && ParseStrength(L"x") == CleanStrength::Strong &&
                           std::wstring(StrengthStr(CleanStrength::Subtle)) == L"Subtle";   // the stored word is unchanged (older builds read it)
-                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong",
+                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong; HDRC-2e: strength greyed unless Custom, highlight protection unless NR on (Off/On, default unpinned); HDR curve Off + core ids, a stored id kept, plain labels",
                       std::format(L"page {} labels {} [{}] words {} (m2 {} p2 {})", int(pageOk), int(labelOk), labels, int(wordsOk), m2, NrPresetStr(p2)));
             }
             {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both

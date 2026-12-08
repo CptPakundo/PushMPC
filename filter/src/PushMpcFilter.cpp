@@ -714,6 +714,7 @@ static std::mutex g_libLock;
 static const PushCoreApi* g_api = nullptr;
 static uint32_t g_coreFeatures = 0; // pushcore_features() of the loaded pushcore.dll (0 = an older build)
 static uint32_t g_coreFeatures2 = 0; // pushcore_features2() (the second feature word; 0 = an older build)
+static std::string g_hdrCurvePresets;  // pushcore_hdrCurvePresets(): Veyra's HDR curve preset ids ("" = no curve stage; the page greys its row)
 static std::wstring g_libRoot;
 static PushCoreCapabilitiesFn g_capsFn = nullptr;   // pushcore_capabilities (PUSHCORE_FEATURE_FG_METHODS)
 static PushCoreFlowBenchFn g_benchFn = nullptr;     // pushcore_pushFlowBench
@@ -753,6 +754,7 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     g_api = api; g_libRoot = rt.root;
     if (auto feat = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features"))) g_coreFeatures = feat();
     if (auto feat2 = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features2"))) g_coreFeatures2 = feat2();
+    if (auto curves = reinterpret_cast<uint32_t(*)(char*, uint32_t)>(GetProcAddress(h, "pushcore_hdrCurvePresets"))) { char b[256] = {}; curves(b, sizeof b); g_hdrCurvePresets = b; }
     pm::VfgCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;
     pm::PushFlowCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) only with a core that has it
     g_capsFn = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
@@ -8059,6 +8061,9 @@ public:
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
         FillCombo(m_Dlg, IDC_PM_STRENGTH, { pm::StrengthLabel(pm::CleanStrength::Subtle), pm::StrengthLabel(pm::CleanStrength::Balanced), pm::StrengthLabel(pm::CleanStrength::Strong) });   // Light / Medium / Strong (W4a)
+        FillCombo(m_Dlg, IDC_PM_NRHDR, { L"Off", L"On" });   // pm::PinIdx order
+        m_tips.Add(m_Dlg, IDC_PM_NRHDR, L"Neural Rendering on HDR video: On keeps the brightest areas (sunlit skies, lamps) as the video has them. Off, the default as Veyra's developer set it, lets Neural Rendering work on the whole picture. Needs Neural Rendering on.");
+        m_tips.Add(m_Dlg, IDC_PM_HDRCURVE, L"Veyra's brightness curve for HDR video on an HDR screen. Off leaves the picture exactly as it is. The presets lift dark scenes, suit a bright or dark room, or soften very bright highlights, scaled to your screen's peak brightness. The choices appear once a file has played.");
         // RTX VSR model family: standard (balanced), high bitrate (keeps detail), streaming (cleans hardest)
         FillCombo(m_Dlg, IDC_PM_STYLE, { L"Auto", L"Standard", L"Keep detail", L"Clean hard" });
         FillCapsCombos();
@@ -8208,11 +8213,11 @@ public:
         if (pm::SaveSettings(s)) pm::NrImportApplied(m_nrImported);   // saved: the import's exact values live in the registry now
         g_settingsSerial++;
         Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
-            "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {})",
+            "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {}, Veyra's HDR curve {}, Neural Rendering highlight protection {})",
             s.enable, Narrow(pm::AutoPresetStr(s.preset)), Narrow(pm::ChoiceStr(s.smoother)), Narrow(pm::ChoiceStr(s.sharper)), Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))), Narrow(pm::OnOffStr(s.sdrToHdr)),
             Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthLabel(s.strength)),
             Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
-            Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler))));
+            Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler)), s.hdrCurve.empty() ? "Off" : s.hdrCurve, pm::NrHdrProtectOn(s.nrHdrProtect) ? "on" : "off"));
         // VRR turned off: NVIDIA's settings go back as PushMPC found them (the gated ones through Windows' permission)
         if (s.vrr == pm::VrrMode::Off && was != pm::VrrMode::Off) { std::wstring n; pm::NvGsyncRestore({ m_Dlg, pm::UpdaterPath(LocalAppData()) }, &n); Log("VRR off, NVIDIA restore: " + Narrow(n)); }
         return S_OK;
@@ -8235,9 +8240,21 @@ private:
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
     void UpdateNrRows()
     {
-        const bool custom = ComboSel(m_Dlg, IDC_PM_CLEAN) == pm::kNrPageCustom;
-        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH), custom);
-        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH_LBL), custom);
+        const pm::NrRows on = pm::NrRowsOn(ComboSel(m_Dlg, IDC_PM_CLEAN));
+        for (int id : { IDC_PM_STRENGTH, IDC_PM_STRENGTH_LBL }) EnableWindow(GetDlgItem(m_Dlg, id), on.strength);
+        for (int id : { IDC_PM_NRHDR, IDC_PM_NRHDR_LBL }) EnableWindow(GetDlgItem(m_Dlg, id), on.hdrProtect);
+    }
+    // Veyra's HDR curve: Off + the loaded core's presets (pm::HdrCurveItems); greyed until a core with the stage is loaded
+    std::vector<std::string> m_curveIds;
+    std::string CurveSel() const { const int i = ComboSel(m_Dlg, IDC_PM_HDRCURVE); return i >= 0 && i < int(m_curveIds.size()) ? m_curveIds[i] : std::string(); }
+    void FillCurve(const std::string& keep)
+    {
+        std::string list; { std::lock_guard<std::mutex> lk(g_libLock); list = g_hdrCurvePresets; }
+        m_curveIds = pm::HdrCurveItems(list, keep);
+        SendDlgItemMessageW(m_Dlg, IDC_PM_HDRCURVE, CB_RESETCONTENT, 0, 0);
+        for (const auto& id : m_curveIds) SendDlgItemMessageW(m_Dlg, IDC_PM_HDRCURVE, CB_ADDSTRING, 0, (LPARAM)pm::HdrCurveLabel(id).c_str());
+        ComboSet(m_Dlg, IDC_PM_HDRCURVE, int(std::find(m_curveIds.begin(), m_curveIds.end(), keep) - m_curveIds.begin()));
+        for (int id : { IDC_PM_HDRCURVE, IDC_PM_HDRCURVE_LBL }) EnableWindow(GetDlgItem(m_Dlg, id), !list.empty());
     }
     void FillCapsCombos()
     {
@@ -8264,6 +8281,7 @@ private:
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_UPSCALER), !m_capsKnown || count({ pm::kCapRtxVsr, pm::kCapFsrSr, pm::kCapNis, pm::kCapXessSr, pm::kCapIvsr, pm::kCapAnimeSr }) > 1);
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STYLE), !m_capsKnown || m_capsGpu.has(pm::kCapVsrFamilies));
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDR), !m_capsKnown || true);
+        FillCurve(CurveSel());
         UpdateCapsNote();
     }
     void UpdateCapsNote()
@@ -8311,6 +8329,8 @@ private:
         ComboSet(m_Dlg, IDC_PM_UPSCALER, s.upscaler == pm::Upscaler::Anime ? 6 : int(s.upscaler));
         ComboSet(m_Dlg, IDC_PM_TARGET, int(s.target));
         ComboSet(m_Dlg, IDC_PM_STRENGTH, int(s.strength));
+        ComboSet(m_Dlg, IDC_PM_NRHDR, pm::PinIdx(s.nrHdrProtect, pm::kNrHdrProtectDefault));
+        FillCurve(s.hdrCurve);
         ComboSet(m_Dlg, IDC_PM_STYLE, s.vsrStyle == pm::VsrStyle::Auto ? 0 : int(s.vsrStyle) + 1);
         ComboSet(m_Dlg, IDC_PM_DEBAND, OnOffIdx(s.deband));
         ComboSet(m_Dlg, IDC_PM_GRAIN, OnOffIdx(s.grainRemoval));
@@ -8339,7 +8359,8 @@ private:
         // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
         pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), pm::LoadSettings().nrPreset, s.cleanUp, s.nrPreset);
         s.nrPriority = pm::LoadSettings().nrPriority;   // NRS7: registry only until the page has its drop-down (an Apply never resets it)
-        s.nrHdrProtect = pm::LoadSettings().nrHdrProtect;   // HL-1: the same until the page has its switch
+        s.nrHdrProtect = pm::PinVal(ComboSel(m_Dlg, IDC_PM_NRHDR), pm::kNrHdrProtectDefault);
+        s.hdrCurve = CurveSel();
         s.hdrPin = pm::LoadSettings().hdrPin;   // HDRPIN: registry only until the page has its control (an Apply never resets it)
         s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
         s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
@@ -8400,10 +8421,10 @@ private:
     {
         m_advanced = on;
         if (!on) ScrollTo(0);   // back to the top before the section goes
-        for (int id : { IDC_PM_ADV_GROUP, IDC_PM_FGQ_LBL, IDC_PM_FGQ, IDC_PM_TARGET_LBL, IDC_PM_TARGET, IDC_PM_STRENGTH_LBL, IDC_PM_STRENGTH, IDC_PM_FRAMELOG, IDC_PM_IMPORT_NOTE,
+        for (int id : { IDC_PM_ADV_GROUP, IDC_PM_FGQ_LBL, IDC_PM_FGQ, IDC_PM_TARGET_LBL, IDC_PM_TARGET, IDC_PM_STRENGTH_LBL, IDC_PM_STRENGTH, IDC_PM_NRHDR_LBL, IDC_PM_NRHDR, IDC_PM_FRAMELOG, IDC_PM_IMPORT_NOTE,
                         IDC_PM_STYLE_LBL, IDC_PM_STYLE, IDC_PM_DEBAND_LBL, IDC_PM_DEBAND, IDC_PM_DBSTR_LBL, IDC_PM_DBSTR, IDC_PM_GRAIN_LBL, IDC_PM_GRAIN, IDC_PM_DEBAND_NOW,
                         IDC_PM_FGMETHOD_LBL, IDC_PM_FGMETHOD, IDC_PM_VRR_LBL, IDC_PM_VRR, IDC_PM_UPSCALER_LBL, IDC_PM_UPSCALER, IDC_PM_CAPS_NOTE,
-                        IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
+                        IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK, IDC_PM_HDRCURVE_LBL, IDC_PM_HDRCURVE,
                         IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_OSDDETAIL_LBL, IDC_PM_OSDDETAIL, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_OSDCORNER_LBL, IDC_PM_OSDCORNER, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
                         IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE,
                         IDC_PM_FLASH_LBL, IDC_PM_FLASH, IDC_PM_FLASH_NOTE, IDC_PM_POPIN_LBL, IDC_PM_POPIN, IDC_PM_POPIN_NOTE })
