@@ -1,5 +1,5 @@
 # Vendor paths: structural checks on hosted runners (no vendor GPU there).
-#   - auto_test (the Auto rules, including the [vendor paths] checks: weak-GPU cold start, measured card factor, unlock gates);
+#   - auto_test (every Auto row: vendor paths, Intel methods, learned costs, routes, ladders, VRR; its exit code counts them all);
 #   - logic_test (tests/contract: every logic/ and platform/ module's contract checks) and scripts/check-size.ps1 (the big
 #     files only shrink). Its base is the rel/1.0 tip a change lands on: origin/rel/1.0 for a branch (merge-base = where it
 #     forked), and for a push to rel/1.0 itself the tip before that push (github.event.before), so growth already merged
@@ -12,7 +12,7 @@
 name: vendor-paths
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/pushmpc/unlocks.h', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'tests/contract/**', 'scripts/check-size.ps1', 'filter/tools/auto_test.cpp', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'filter/src/PushMpcSettings.h', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
   workflow_dispatch:
 
 concurrency:
@@ -28,28 +28,19 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with: { path: repo, fetch-depth: 0, filter: 'blob:none' }   # every branch's history for check-size's merge-base; blobs on demand
+        with: { path: repo, fetch-depth: 0, filter: 'blob:none' }   # origin/rel/1.0 for check-size's ratchet (its size-baseline.json); blobs on demand
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
         with: { arch: x64 }
-      - name: auto_test (Auto rules + vendor paths)
-        timeout-minutes: 5
+      - name: auto_test (every Auto row) and logic_test (the build entry's contract component), one loop
+        timeout-minutes: 15
         run: |
           cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX repo\filter\tools\auto_test.cpp /Fe:auto_test.exe /link user32.lib advapi32.lib shell32.lib
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $out = .\auto_test.exe 2>&1 | Out-String; $rc = $LASTEXITCODE
-          $out -split "`n" | Select-String -Pattern 'vendor paths|\[(PASS|FAIL)\]' | ForEach-Object { $_.Line }
-          if ($out -notmatch 'vendor paths: 0 failed') { Write-Host '::error::auto_test vendor paths failed'; exit 1 }
-          if ($rc -ne 0) { Write-Host "::error::auto_test exit $rc (a failing row; see FAIL above)"; exit 1 }
-      - name: logic_test (contract checks of every logic/ and platform/ module)
-        timeout-minutes: 10
-        run: |
-          cmake -S repo/tests/contract -B lt -A x64
+          $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\contract"; cmd /c "repo\scripts\build-pushmpc.cmd contract"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          cmake --build lt --config Release --parallel
+          & repo/scripts/run-tests.ps1 .\auto_test.exe "$env:RUNNER_TEMP\contract\logic_test.exe"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          .\lt\Release\logic_test.exe
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error::logic_test exit $LASTEXITCODE (see FAIL above)"; exit 1 }
-      - name: check-size (big files only shrink; module files capped)
+      - name: check-size (big files only shrink against scripts/size-baseline.json; module files capped)
         timeout-minutes: 5
         env: { BEFORE: '${{ github.event.before }}', REF: '${{ github.ref }}' }
         run: |

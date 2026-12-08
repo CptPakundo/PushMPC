@@ -9,7 +9,7 @@
 #     material's 50/50 blend baseline (calibration of the VPL quality gate), XeSS FG's self-test (its square test through
 #     pushcore's XefgStage on the headless swap chain, as xefg-spike proved on WARP), XeSS SR's self-test (runs or a clean
 #     refusal);
-#   - auto_test (the Auto rules, Intel rows included); the tester scripts parse;
+#   - the tester scripts parse (auto_test, Intel rows included, runs in vendor-paths);
 #   - Live HUD Lock on WARP: PushFPS's pass tests (veyra_push_gpu_tests, VEYRA_PUSH_GPU_TESTS=hud: the lock, the still
 #     rule, PushMPC's count and compose gate), then the real pushcore graph with PushFlow (Fast) on WARP over synthetic
 #     scenes with static overlays, lock off / on / Auto, scored against a ground truth rendered at twice the rate
@@ -25,7 +25,7 @@ on:
     branches: ['track/vendor-intelvp', 'track/vendor-xess']
     paths: ['.github/workflows/intel-video.yml', 'pushmpc/src/PushCoreD3D11Bridge.*', 'pushmpc/src/PushCoreIntelVsr.*', 'pushmpc/src/PushCoreVplFi.*',
             'pushmpc/src/PushCoreIntel.*', 'pushmpc/src/PushCoreXe*', 'pushmpc/src/PushCoreSelfTest.*', 'pushmpc/tools/pushcore_selftest.cpp',
-            'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'filter/tools/auto_test.cpp',
+            'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'platform/**', 'filter/tools/auto_test.cpp',
             'tests/intel-*-manual.ps1', 'tests/xess-fg-manual.ps1']
   workflow_dispatch:
 # a push whose commit message contains [libvpl only] builds and uploads only libvpl's install (a developer convenience)
@@ -98,18 +98,6 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
         with: { arch: x64 }
-
-      - name: auto_test (Auto rules, Intel rows)
-        timeout-minutes: 5
-        run: |
-          cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX repo\filter\tools\auto_test.cpp /Fe:auto_test.exe /link user32.lib advapi32.lib shell32.lib
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          $out = .\auto_test.exe 2>&1 | Out-String; $rc = $LASTEXITCODE
-          $out -split "`n" | Select-String -Pattern 'intel video|vendor paths|FAIL' | ForEach-Object { $_.Line }
-          if ($out -notmatch 'intel video: 0 failed' -or $out -notmatch 'vendor paths: 0 failed') { Write-Host '::error::auto_test failed'; exit 1 }
-          # stated, not left to the step's implicit last exit code: any failing auto_test row fails the step, as before
-          if ($rc -ne 0) { Write-Host "::error::auto_test exit $rc (a failing row outside the Intel ones; see FAIL above)"; exit 1 }
-          exit 0
 
       - name: Tester scripts parse
         run: |

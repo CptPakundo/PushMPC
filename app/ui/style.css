@@ -38,7 +38,7 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .dd:is([aria-expanded="true"],.is-open)::before{transform:translateY(-25%) rotate(225deg)}
 .dd.sm{height:var(--h-sm);font-size:var(--fs-m)}
 /* the list of a .dd: a native <select> laid invisibly over the field (keyboard + list for free; value text stays the field's) */
-.dd>select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;font:inherit}
+.dd>select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;font:inherit}.dd[aria-disabled="true"]>select{cursor:default}
 
 /* ONE button set: secondary (default), primary (.p, one per view, only when it can act), quiet (.q); never a chevron */
 .btn{display:inline-flex;align-items:center;justify-content:center;height:var(--h);padding:0 var(--pad);font-size:var(--fs-m)}
@@ -149,3 +149,9 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .bar,.foot{display:flex;align-items:center;gap:var(--gap)}.bar>.sp,.foot>.sp{flex:1}
 .lbl{color:var(--t2);font-size:var(--fs-m)}
 .foot{margin-top:8px}
+
+/* HDR calibration block (hdrpin.js): mode field, one line per screen (name, profile field, screen max), keep-mine line,
+   give-back button; inline notes beside the control they are about */
+.hp-top{display:flex;align-items:center;gap:var(--gap) 14px;margin:0 0 12px}.hp-top>label{width:130px}
+.hp-grid{display:grid;grid-template-columns:130px auto 1fr;align-items:center;gap:8px 14px;margin:0 0 16px}.hp .dd{width:240px}
+.hp-ask{grid-column:2/4;display:flex;align-items:center;gap:8px}.hp-note{color:var(--t2);font-size:var(--fs-m)}

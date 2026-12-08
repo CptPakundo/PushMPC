@@ -7,6 +7,7 @@
 (() => {
   const Rows = typeof module !== 'undefined' ? require('./rows.js') : window.Rows;
   const Now = typeof module !== 'undefined' ? require('./now.js') : window.Now;
+  const { h, dd: field } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;
   // ---- pure core: a state S = {presets, sel, note}; history H = {list, i} ----
   const KEYS = ['down', 'limits', 'avoidVisible'];
   const cur = S => S.presets.find(p => p.id === S.sel);
@@ -26,8 +27,6 @@
 
   // ---- DOM: built once; edits update it in place (Rows re-renders its own list and keeps focus) ----
   function render(el, d) {
-    const h = (tag, cls, txt, tip) => { const e = document.createElement(tag); if (cls) e.className = cls;
-      if (txt !== undefined) e.textContent = txt; if (tip) e.dataset.tip = tip; return e; };
     const btn = (cls, txt, tip, fn) => { const b = h('button', cls, txt, tip); b.type = 'button'; b.onclick = () => b.getAttribute('aria-disabled') !== 'true' && fn(); return b; };
     let H = { list: [{ presets: d.presets, sel: d.presets[0].id, note: '' }], i: 0 };
     const S = () => H.list[H.i];
@@ -36,9 +35,8 @@
     const main = h('div', 'main'), side = h('div', 'side');
     main.append(h('h1', '', 'How Auto adjusts'), h('p', 't2 intro', 'Auto gives these up from the top when the graphics card runs short.'));
     // bar: Preset (the primary control) | Reset... | note ...... Settings | Every step
-    const bar = h('div', 'bar'), lbl = h('label', 'lbl', 'Preset'), dd = h('span', 'dd'), val = document.createTextNode(''), sel = h('select');
-    sel.id = 'preset'; lbl.htmlFor = 'preset'; dd.append(val, sel);
-    sel.onchange = () => go(push(H, pick(S(), sel.value)), true);
+    const bar = h('div', 'bar'), lbl = h('label', 'lbl', 'Preset'), dd = field([], '', '', v => go(push(H, pick(S(), v)), true));
+    dd.sel.id = 'preset'; lbl.htmlFor = 'preset';
     const rst = btn('btn', 'Reset...', 'Puts this preset\'s order and limits back to the built-in it came from. Undo brings them back.', () => go(push(H, reset(S())), false));
     const note = h('span', 't2 note'); note.setAttribute('role', 'status');
     const seg = h('span', 'seg', undefined, 'Settings: one line per setting. Every step: every row open with its figures; controls on the selected row.');
@@ -59,8 +57,7 @@
       const fam = base(S()); H = nh; const s = S(), p = cur(s);
       KEYS.forEach(k => { m[k] = p[k]; });
       if (redraw) { if (base(s) !== fam) delete list._rows; Rows.render(list, m); }   // open rows stay within one family
-      sel.textContent = ''; s.presets.forEach(q => { const o = h('option', '', q.name); o.value = q.id; sel.append(o); });
-      sel.value = s.sel; val.data = p.name; dd.dataset.tip = (p.readOnly ? 'Built-in preset; an edit saves a copy. ' : 'Your preset. ') + 'Pick another preset here.';
+      dd.set(s.presets.map(q => [q.id, q.name]), s.sel); dd.dataset.tip = (p.readOnly ? 'Built-in preset; an edit saves a copy. ' : 'Your preset. ') + 'Pick another preset here.';
       note.textContent = s.note;
       const dis = (b, off) => b.setAttribute('aria-disabled', String(off));
       dis(rst, p.readOnly || same(p, base(s))); dis(undo, H.i === 0); dis(redo, H.i === H.list.length - 1);

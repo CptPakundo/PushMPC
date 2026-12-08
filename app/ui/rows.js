@@ -9,6 +9,7 @@
 // Group members carry the same mode control as rows, so moving a setting into the Auto group is undone from the group.
 // The pure core (Rows.rows/at/move/setMode) has no DOM and runs in node.
 (() => {
+  const { h } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;   // the one DOM helper
   const lvls = (t, st) => (st.levels && st.levels[t.id]) || (t.kind === 'choice' ? t.impls.map(i => i.provider)
     : (Array.isArray(t.impls[0].levels) ? t.impls[0].levels.map(l => l.id) : []));
   const typeOf = s => typeof s === 'string' ? s : (s.block || s.step);
@@ -76,8 +77,6 @@
   const ICON = { pause: '<circle cx="7" cy="7" r="5.5"/><path d="M5.8 5v4M8.2 5v4"/>',
     link: '<path d="M3 2v5a2 2 0 0 0 2 2h6M8.5 6.5L11 9l-2.5 2.5"/>',
     lock: '<rect x="3" y="6.5" width="8" height="6" rx="1"/><path d="M4.8 6.5V4.5a2.2 2.2 0 0 1 4.4 0v2"/>' };
-  const h = (tag, cls, txt, tip) => { const e = document.createElement(tag); if (cls) e.className = cls;
-    if (txt !== undefined) e.textContent = txt; if (tip) e.dataset.tip = tip; return e; };
   const icon = (k, tip) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     s.setAttribute('viewBox', '0 0 14 14'); s.innerHTML = ICON[k]; s.dataset.tip = tip; s.setAttribute('tabindex', '0'); return s; };
   const cap = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
