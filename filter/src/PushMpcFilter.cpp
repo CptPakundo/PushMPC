@@ -6099,6 +6099,7 @@ pm::Source CPushMpcFilter::SourceInfo()
     s.showChoice = m_showChoice.load();
     { std::lock_guard<std::mutex> lk(m_routeLock); s.route = m_route.Term(); }
     s.nrCut = m_nrCut.load();   // W3c-2: the Auto tick's NR cut hold (the page's Decide agrees with the running plan)
+    s.nCad = pm::SeenFps(m_cadMs, m_nCad, m_rate.load(), s.cad, std::size(s.cad));   // CAD-8: the seen cadences at the playback rate (fps = their fastest: m_planStepMs = StepTracker::Plan)
     return s;
 }
 // The stream's bitrate, for Auto's low-bitrate rules: the splitter's video type (dwBitRate), else the file's size over its

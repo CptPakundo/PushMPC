@@ -79,7 +79,7 @@ template <class Norm> inline double FgFitRatio(uint32_t plan, int label, const F
 // kSeenMoved = the seen-cadence count changed (src.nCad; ruling 12-08: an input beside the ladder ask = the seamless swap, never inputsBase / NR)
 struct AppliedSource { double fps = 0; size_t seen = 0; };
 enum : int { kFpsMoved = 1, kSeenMoved = 2 };
-template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > 0.03 ? kFpsMoved : 0) | (src.nCad != a.seen ? kSeenMoved : 0); }
+template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > 0.03 ? kFpsMoved : 0) | (std::max<size_t>(src.nCad, 1) != std::max<size_t>(a.seen, 1) ? kSeenMoved : 0); }   // CAD-8: one seen cadence is fps itself (cad.sameAsk): 0 <-> 1 no input
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
 // CAD-4i (item D): the step of ScrExpected's window count: part B (plan > 0) at level 0 plays R = plan x 1000 / planStepMs whatever cadence plays
 // -> planStepMs; part A, the 2X and source levels and no plan step -> srcStepMs (as before). Caller: AdmissionTick, plan read under the tick's core lock (every m_runSettings writer holds m_coreLock)

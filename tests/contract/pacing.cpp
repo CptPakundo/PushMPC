@@ -99,9 +99,9 @@ LOGIC_MODULE(pacing) {
     std::vector<FgSample> ramp, two;
     for (int i = 0; i < 60; ++i) ramp.push_back({ 8u, 1.0 + i * 0.37 }), two.push_back({ i % 2 ? 0u : 8u, i % 2 ? 14.0 : 10.0 });
     CHECK(FgFitRatio(0, 10, ramp.data(), 60, norm) == std::max(1.0 + 57 * 0.37 - 9.0, (1.0 + 57 * 0.37) * 0.5) / 5.0 && FgFitRatio(8, 10, two.data(), 60, norm) == 2.0 && FgFitRatio(0, 10, two.data(), 60, norm) == 1.4 && FgFitRatio(8, 10, two.data(), 47, norm) == 0);
-    // SourceMoved (CAD-4h): fps bit strictly over 3 % off an applied fps (exactly 3 % no; none applied never), seen bit on any count change
+    // SourceMoved (CAD-4h): fps bit strictly over 3 % off an applied fps (exactly 3 % no; none applied never), seen bit on a count change; CAD-8: 0 and 1 seen are one state
     const struct { double fps; size_t nCad; AppliedSource a; int want; } moved[] = { { 103.0, 1, { 100, 1 }, 0 }, { 103.5, 1, { 100, 1 }, kFpsMoved },
-        { 96.5, 2, { 100, 1 }, kFpsMoved | kSeenMoved }, { 50.0, 0, { 0, 1 }, kSeenMoved }, { 50.0, 1, { 0, 1 }, 0 } };
+        { 96.5, 2, { 100, 1 }, kFpsMoved | kSeenMoved }, { 50.0, 0, { 0, 1 }, 0 }, { 50.0, 1, { 0, 1 }, 0 } };
     for (const auto& m : moved) CHECK_EQ(SourceMoved(m, m.a), m.want);
     // WindowStepMs (CAD-4i): part B level 0 -> the plan step (R = 8 x 29.97 while 24p plays); part A, level 1, no plan step -> the source step
     const struct { uint32_t plan; int level; double planMs; double want; } win[] = { { 8, 0, kMs30, kMs30 }, { 0, 0, kMs30, kMs24 }, { 8, 1, kMs30, kMs24 }, { 8, 0, 0, kMs24 } };
