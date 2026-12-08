@@ -2714,7 +2714,7 @@ private:
     int64_t m_swapQpc = 0;
     uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_mult changes once the old graph sent its last frame
     PlanSettings m_swapPs = {};            // the settings the new graph opens with
-    std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display / rate change, step back, failed swap)
+    std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display change, step back, failed swap)
     PlanSettings m_runSettings = {}, m_asked = {};   // what the running graph was built with (put back on it while a swap builds); m_asked: what the core was last given (AskCore, seeded at start / handover)
     bool m_haveRunSettings = false;
     PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
@@ -7441,7 +7441,7 @@ void CPushMpcFilter::AutoLoop()
                                 : std::format("the FG ladder's {} step (cheaper per-frame plan, same multiplier) [P690]", pm::LadderStepName(ladTickWord.costAsk));
         // OSD-M2: the decision record's input flags, taken now (rateSeen is marked below, before the record is read)
         pm::AutoWhyIn whyIn;
-        whyIn.inputs = inputs; whyIn.inputsBase = inputsBase; whyIn.askLowered = askLowered;
+        whyIn.inputs = inputs; whyIn.inputsBase = inputsBase; whyIn.ask = askInput; whyIn.askLowered = askLowered;
         whyIn.settings = !(s == appliedS); whyIn.capChanged = s.autoCap != appliedS.autoCap;
         whyIn.capDown = s.autoCap != 0 && (appliedS.autoCap == 0 || s.autoCap < appliedS.autoCap);
         whyIn.display = !(d == appliedD); whyIn.battery = d.battery != appliedD.battery; whyIn.onBattery = d.battery; whyIn.vrr = d.vrr != appliedD.vrr;
@@ -7714,7 +7714,7 @@ void CPushMpcFilter::AutoLoop()
         // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         const bool capOnly = [&] { pm::Settings t = s; t.autoCap = appliedS.autoCap; return s.autoCap != appliedS.autoCap && t == appliedS && d == appliedD; }();
         if (inputsBase && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
-        if (inputsBase && (!(d == appliedD) || s == appliedS)) m_noSwapOnce = true;   // P690: an ask-only input is no frame-rate change (seamless swap)   // P259: a display or frame-rate change rebuilds in place
+        if (!(d == appliedD)) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
         m_holdsOnlyPending = holdsViaSwap;
         m_settingsPending = true;
         SetEvent(m_hSubmit);

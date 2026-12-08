@@ -81,7 +81,7 @@ enum class SwapStep { Swap, Off, Legacy, NotSettings, NoCore, Busy, NoMemory };
 struct SwapIn {
     bool enabled = true;        // SeamlessReload (debug key, default on)
     bool legacy = false;        // the PushFPS chain session: its reload reads the session files
-    bool settingsOnly = false;  // Auto's / the user's settings at the same format (no forced reload, no display or rate change, no step back, no failed swap just before)
+    bool settingsOnly = false;  // Auto's / the user's settings at the same format (no forced reload, no display change, no step back, no failed swap just before)
     bool haveCore = false;      // a running graph that is Active (not faulted, not on the source frames)
     bool busy = false;          // a handover or another swap runs
     bool memoryKnown = false;   // the adapter answered QueryVideoMemoryInfo
@@ -112,7 +112,7 @@ inline const char* SwapWhy(SwapStep s)
     case SwapStep::Swap: return "a new graph opens beside the running one";
     case SwapStep::Off: return "switched off (SeamlessReload 0)";
     case SwapStep::Legacy: return "the PushFPS chain session reloads its own way";
-    case SwapStep::NotSettings: return "not a settings change at the same display and frame rate (or the last swap failed)";
+    case SwapStep::NotSettings: return "not a settings change at the same display (or the last swap failed)";
     case SwapStep::NoCore: return "no running graph";
     case SwapStep::Busy: return "a handover runs";
     case SwapStep::NoMemory: return "not enough free video memory for a second graph";

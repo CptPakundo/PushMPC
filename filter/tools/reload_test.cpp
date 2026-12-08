@@ -193,7 +193,7 @@ static void TestSwapVerdict()
     Check(rl::SwapVerdict(ok) == SS::Swap, "swap: a settings change with room for a second graph swaps");
     { auto i = ok; i.enabled = false; Check(rl::SwapVerdict(i) == SS::Off, "swap: SeamlessReload 0 tears down"); }
     { auto i = ok; i.legacy = true; Check(rl::SwapVerdict(i) == SS::Legacy, "swap: the legacy chain session tears down"); }
-    { auto i = ok; i.settingsOnly = false; Check(rl::SwapVerdict(i) == SS::NotSettings, "swap: a forced reload, a display / rate change, a step back or a failed swap tears down"); }
+    { auto i = ok; i.settingsOnly = false; Check(rl::SwapVerdict(i) == SS::NotSettings, "swap: a forced reload, a display change, a step back or a failed swap tears down"); }
     { auto i = ok; i.haveCore = false; Check(rl::SwapVerdict(i) == SS::NoCore, "swap: no running graph tears down"); }
     { auto i = ok; i.busy = true; Check(rl::SwapVerdict(i) == SS::Busy, "swap: a handover in progress tears down"); }
     { auto i = ok; i.memoryKnown = false; Check(rl::SwapVerdict(i) == SS::NoMemory, "swap: unknown video memory tears down"); }
