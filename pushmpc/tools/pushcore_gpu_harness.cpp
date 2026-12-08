@@ -317,6 +317,7 @@ int wmain(int argc, wchar_t** argv) {
     int sr = -1, fgOpt = -1, mult = -1;
     int fgLevelOpt = -1;   // P483: --fglevel N (>= 0): submit2 with a V2 clock (steady clock from the first submit) and fgLevel N; -1 = plain submit
     std::vector<std::pair<uint64_t, int>> fgLevelAt;   // P490: --fglevel-at "i:N,i:N": from source submit index i use fgLevel N (implies the submit2 path)
+    std::vector<std::pair<uint64_t, int>> pairKAt;   // CAD-4a --pairk-at "i:k,i:k": from source submit index i, PushCoreSubmitTiming.pairMultiplier k (submit2; clock off unless --fglevel)
     std::vector<std::pair<uint64_t, int>> multAt;   // CAD-2 --multiplier-at "i:k,i:k": after source i the run's settings with multiplier k, live
     auto schedule = [](const std::wstring& v, std::vector<std::pair<uint64_t, int>>& out) {   // "i:N,i:N", sorted by i
         for (size_t p0 = 0; p0 < v.size();) {
@@ -446,6 +447,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--fglevel") fgLevelOpt = _wtoi(v.c_str());
         else if (k == L"--fglevel-at") { schedule(v, fgLevelAt); if (!fgLevelAt.empty() && fgLevelOpt < 0) fgLevelOpt = fgLevelAt.front().second; }
         else if (k == L"--multiplier-at") schedule(v, multAt);
+        else if (k == L"--pairk-at") schedule(v, pairKAt);
         else if (k == L"--warmup") warmup = unsigned(_wtoi(v.c_str()));
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
@@ -998,15 +1000,16 @@ int wmain(int argc, wchar_t** argv) {
             const int64_t pts = synthetic ? (fine > 1 ? int64_t(synIndex) * 10000000 / (30 * int64_t(fine)) : int64_t(synIndex) * 333333) + 10000000 : av_rescale_q(decoded->best_effort_timestamp, st->time_base, AVRational{1, 10000000});
             const auto t = Clock::now();
             int r;
-            if (fgLevelOpt >= 0 && api->submit2) {
+            if ((fgLevelOpt >= 0 || !pairKAt.empty()) && api->submit2) {
                 // P483: the renderer's clock path (ABI 2): stream time = first pts + steady time since the first submit
                 static Clock::time_point clockStart; static int64_t clockBasePts = 0;
                 if (submitted == 0) { clockStart = t; clockBasePts = pts; }
                 PushCoreSubmitTiming tm{};
-                tm.structSize = PUSHCORE_SUBMIT_TIMING_SIZE_V2;
-                tm.streamNow100ns = clockBasePts + std::chrono::duration_cast<std::chrono::nanoseconds>(t - clockStart).count() / 100;
-                tm.presentLead100ns = 0; tm.fgLevel = fgLevelOpt;
+                tm.structSize = pairKAt.empty() ? PUSHCORE_SUBMIT_TIMING_SIZE_V2 : uint32_t(sizeof(tm));
+                tm.streamNow100ns = fgLevelOpt < 0 ? INT64_MIN : clockBasePts + std::chrono::duration_cast<std::chrono::nanoseconds>(t - clockStart).count() / 100;
+                tm.presentLead100ns = 0; tm.fgLevel = std::max(fgLevelOpt, 0);
                 for (const auto& [at, lv] : fgLevelAt) if (submitted >= at) tm.fgLevel = lv;   // P490: live level schedule
+                for (const auto& [at, pk] : pairKAt) if (submitted >= at) tm.pairMultiplier = uint32_t(pk);   // CAD-4a: per-pair k schedule
                 r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm)
                               : api->submit2(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
                                              pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm);

@@ -46,6 +46,15 @@ inline double Quantile(std::vector<double> x, double q)
     return x[k];
 }
 
+// the upper median of x (x[n/2] after a partial sort; the rule the cost windows' recent median and the late/route medians
+// use, not Quantile(x, 0.5)); -1 when empty
+inline double UpperMedian(std::vector<double> x)
+{
+    if (x.empty()) return -1.0;
+    std::nth_element(x.begin(), x.begin() + std::ptrdiff_t(x.size() / 2), x.end());
+    return x[x.size() / 2];
+}
+
 // measured ms of the last `span` (at most `cap` samples); a sample <= 0 or not finite is not a measurement
 struct Window {
     std::deque<std::pair<Clock::time_point, double>> v;
@@ -62,6 +71,7 @@ struct Window {
     double pct(double q, Clock::time_point now = Clock::now()) { return Quantile(values(now), q); }
     uint32_t count(Clock::time_point now = Clock::now()) { age(now); return uint32_t(v.size()); }
     void clear() { v.clear(); }
+    void shift(Clock::duration d) { for (auto& e : v) e.first += d; }   // CAD-4a: a parked k's samples keep their age
 };
 
 // What a composed pair carried (the ComposeLine / ComposeFlash / ComposeMask windows; a pair may count in several)
@@ -115,6 +125,7 @@ struct Set {
         return std::max(0.0, graphMs - s);
     }
     void clear() { for (auto& x : w) x.clear(); frames.clear(); }
+    void shift(Clock::duration d) { for (auto& x : w) x.shift(d); for (auto& t : frames) t += d; }
     // the log line: "stage cost (<why>; GPU ms per event over the last 20 s, p50/p95/n): color 0.120/0.140/480, ..., deband ..."
     // A stage without a sample is "-/-/0". deband: the deband pass's own window (its last 64 passes), passed in.
     std::string line(const char* why, double debandP50 = -1, double debandP95 = -1, uint32_t debandN = 0, Clock::time_point now = Clock::now())
@@ -160,5 +171,33 @@ inline std::map<std::string, Parsed> ParseLine(const std::string& line)
     }
     return out;
 }
+
+// CAD-4a: the measured costs are kept per frame generation multiplier: a live k change parks the running k's samples and
+// takes back the new k's, their clock frozen while parked (they age only while their k runs: 20 s of running at that k),
+// so a mixed-cadence file's k flips keep each k's measured cost (Auto's learned costs never restart at a flip). Parked: the
+// core's five graph cost windows' samples, the stage block and the P361 hand-off history (per batch; a batch is k frames).
+struct Parked {
+    std::deque<std::pair<Clock::time_point, double>> w[5];
+    Set stage;
+    std::deque<double> handout;
+    Clock::time_point at{};
+};
+struct ParkByK {
+    std::map<uint32_t, Parked> m;
+    // swapRunning(Parked&) swaps the running costs with the given ones (the owner's members)
+    template <class Swap> void Flip(uint32_t was, uint32_t k, Swap&& swapRunning)
+    {
+        const auto now = Clock::now();
+        Parked out; swapRunning(out); out.at = now;   // the running k's samples out, the windows empty
+        if (auto in = m.find(k); in != m.end()) {
+            const auto d = now - in->second.at;   // the parked time does not count as age
+            for (auto& w : in->second.w) for (auto& e : w) e.first += d;
+            in->second.stage.shift(d);
+            swapRunning(in->second); m.erase(in);
+        }
+        m[was] = std::move(out);
+    }
+    void clear() { m.clear(); }
+};
 
 }  // namespace pushmpc::stagecost

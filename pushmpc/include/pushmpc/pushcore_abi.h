@@ -44,7 +44,8 @@ typedef struct ID3D11Fence ID3D11Fence;
 #define PUSHCORE_ABI_VERSION 3u  /* 2 (M2b): HDR fields in StreamInfo/OutputInfo, submit2 with the clock (FG admission),
                                     admission counters in Stats. 3: PushCoreSettings (PushMPC's own settings instead of a
                                     PushFPS chain session), shaderDir, per-stage NR / RTX Video HDR timings. A caller built
-                                    for another version refuses this DLL and vice versa (the filter and the core ship together). */
+                                    for another version refuses this DLL and vice versa (the filter and the core ship together).
+                                    Within 3, appended by structSize: PushCoreSubmitTiming.pairMultiplier (CAD-4a), size 2980. */
 
 typedef struct PushCore PushCore; /* opaque */
 
@@ -556,7 +557,16 @@ typedef struct PushCoreSubmitTiming {
        {1, sqrt(x), x} projection above */
     uint32_t dvP5Exact;
     float dvP5ExactCurve[3 * 59 * 4];
+    /* Appended (CAD-4a; read only when structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_PAIR_K, callers built before it send a smaller
+       size and keep their behaviour): pairMultiplier = the frame generation multiplier per source frame for THIS frame's pair
+       (the pair ENDING at this frame: the frames generated between the previous source frame and this one, measured in CAD-4a2);
+       0 = none: the graph's running multiplier.
+       The core runs it only when the graph can change its multiplier live (PushCoreStats.liveMultiplierMax: 2 <= k <= it), else
+       the running one; pairs already queued keep the multiplier they were given with; a change keeps the cost windows per k */
+    uint32_t pairMultiplier;
+    uint32_t pairMultiplierReserved;
 } PushCoreSubmitTiming;
+#define PUSHCORE_SUBMIT_TIMING_SIZE_PAIR_K 2980u /* structSize covering pairMultiplier (x64; the struct before it was 2976) */
 #define PUSHCORE_SUBMIT_TIMING_SIZE_V3 144u /* sizeof(PushCoreSubmitTiming) before the exact reshaping (x64) */
 #define PUSHCORE_SUBMIT_TIMING_SIZE_V2 32u /* sizeof(PushCoreSubmitTiming) before the Dolby Vision block (x64) */
 #define PUSHCORE_FEATURE_DV_P5 1u  /* pushcore_features(): submit2 applies the Dolby Vision profile 5 block above */

@@ -981,42 +981,24 @@ struct PushCore {
         void push(double ms) { if (ms > 0 && std::isfinite(ms)) { v.emplace_back(Clock::now(), ms); if (v.size() > 64) v.pop_front(); } }
         size_t keep = 0;                    // never age below this many samples (the last known cost stays usable)
         void age() { const auto cut = Clock::now() - std::chrono::seconds(20); while (v.size() > keep && v.front().first < cut) v.pop_front(); }
-        void dropOlderThan(std::chrono::seconds s) { const auto cut = Clock::now() - s; while (!v.empty() && v.front().first < cut) v.pop_front(); }
         size_t size() { age(); return v.size(); }
         void clear() { v.clear(); }
         double q75() { return pct(0.75); }   // admission cost (p75; p90 kept 1.0x in 2X groups after load spikes)
         double p50() { return pct(0.5); }    // queue prediction
+        std::vector<double> since(Clock::time_point cut) const { std::vector<double> x; for (auto& e : v) if (e.first >= cut) x.push_back(e.second); return x; }
         std::pair<double, uint32_t> recentP50(std::chrono::milliseconds span) {   // median of the samples in the last `span`
-            const auto cut = Clock::now() - span;
-            std::vector<double> x;
-            for (auto& e : v) if (e.first >= cut) x.push_back(e.second);
-            if (x.empty()) return {-1.0, 0u};
-            std::nth_element(x.begin(), x.begin() + x.size() / 2, x.end());
-            return {x[x.size() / 2], uint32_t(x.size())};
+            const auto x = since(Clock::now() - span);
+            return {pushmpc::stagecost::UpperMedian(x), uint32_t(x.size())};
         }
-        double recentPct(std::chrono::milliseconds span, double q) {   // the q quantile of the samples in the last `span` (pct's rule)
-            const auto cut = Clock::now() - span;
-            std::vector<double> x;
-            for (auto& e : v) if (e.first >= cut) x.push_back(e.second);
-            if (x.empty()) return -1.0;
-            const size_t k = std::min(x.size() - 1, size_t(std::max(1.0, std::ceil(q * x.size()))) - 1);
-            std::nth_element(x.begin(), x.begin() + k, x.end());
-            return x[k];
-        }
-        double pct(double q) {
-            age();
-            if (v.empty()) return -1;
-            std::vector<double> x; x.reserve(v.size());
-            for (auto& e : v) x.push_back(e.second);
-            const size_t k = std::min(x.size() - 1, size_t(std::max(1.0, std::ceil(q * x.size()))) - 1);
-            std::nth_element(x.begin(), x.begin() + k, x.end());
-            return x[k];
-        }
+        // the q quantile (nearest rank, StageCost.h) of the samples in the last `span` / of the window; -1 when empty
+        double recentPct(std::chrono::milliseconds span, double q) { return pushmpc::stagecost::Quantile(since(Clock::now() - span), q); }
+        double pct(double q) { age(); return pushmpc::stagecost::Quantile(since(Clock::time_point::min()), q); }
     };
     CostWindow costFull, costReduced, costFirst, costFirstBatch; // graph span (full/reduced groups), FG1, FG batch
     CostWindow costFast;                    // P477: graph span of fast-model pairs (code 5), never in costFull
+    pushmpc::stagecost::ParkByK parkedCosts;   // CAD-4a: the costs below + stage + hand-off history per multiplier (StageCost.h)
     void initCostWindows() { costFull.keep = costFirst.keep = costFirstBatch.keep = costFast.keep = 8; costReduced.keep = 4; }
-    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477)
+    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477), 6 another k (CAD-4a)
     pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
     uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
     std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
@@ -1082,7 +1064,7 @@ struct PushCore {
     uint64_t gmMergeCuts = 0;   // P528 TEST ONLY: cuts the merge's GPU cut flag found (w0 side, read back never-wait); monotonic, fed into gmClock with cutsSeen
     Clock::time_point gmShotT0{};   // P520: the current shot's first frame (the worker's time-to-table lines)
     std::unique_ptr<pushmpc::grainmeter::Worker> gmWorker;   // created at the first read-back
-    uint64_t gmCuts = 0, gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmBroken = false;
+    uint64_t gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmBroken = false;
     // P537 TEST ONLY: wall split of submit() for the call that records a GPU meter feed and the 4 after it (set by gmAFeed)
     int gmTsWatch = 0; uint64_t gmTsRec = 0, gmTsCall = 0; Clock::time_point gmTsCap0{}, gmTsCap1{}, gmTsPf0{}, gmTsRet{};
     // P541 TEST ONLY: one end-state line per capture triplet (to-the-worker | dropped-shot-ended | skipped-no-staging | skipped-worker-full |
@@ -1281,7 +1263,7 @@ struct PushCore {
         if (gmHeld.debandPending && gmDebandHeld()) { if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(held deband)")) return PUSHCORE_ERROR; copyValue = value11; }   // P567 (N12): flush paths
         const GmHeld h = gmHeld; gmHeld = GmHeld{};
         ++(merged ? gmHeldMerged : gmHeldPlain);
-        return processFrame(h.slot, copyValue, h.pts, h.flags, h.haveTiming ? &h.timing : nullptr, multiplier, 1, h.seq, t0);
+        return processFrame(h.slot, copyValue, h.pts, h.flags, h.haveTiming ? &h.timing : nullptr, multiplier, 1, multiplier, h.seq, t0);
     }
     // P423 (TEST ONLY): <dump>.slot / <dump>.orig = the 512x512 tile at (1184,554) of the SHOWN ingress slot after the merged copy
     // and of the raw centre frame: luma 512 rows of 512 u16, then chroma 256 rows of 512 u16 (Cb,Cr pairs). DO_NOT_WAIT.
@@ -2415,7 +2397,7 @@ struct PushCore {
     int prevIngestSlot2 = -1;              // the slot of the frame two before (-1: a discontinuity between)
     std::deque<Pending> pendingIn;         // ingested, the test result not read yet
     std::map<uint64_t, Pending> waiting;   // tested: waiting for the next distinct frame, or for the graph
-    struct ReadyGraph { uint64_t seq; uint32_t multiplier, gap; };
+    struct ReadyGraph { uint64_t seq; uint32_t multiplier, gap, k; };   // CAD-4a: k = the running multiplier multiplier was asked at
     std::deque<ReadyGraph> readyGraph;     // to the graph, in order, when it has a slot
     static constexpr size_t kMaxQueued = pushmpc::held::kLookahead + pushmpc::held::kCascadeLookahead + 3;   // waiting held frames + the repair's lookahead (the cascade: 6) + tested + new (12; 9 before)
     int prevIngestSlot = -1;              // the ingress slot of the source frame before (the test's reference)
@@ -2476,7 +2458,7 @@ struct PushCore {
     std::map<uint64_t, bool> tStill;
     static constexpr size_t kTransientKeep = size_t(pushmpc::held::kStillLookback) + 8;
     uint64_t tLastStat = 0; bool tAnyStat = false;
-    uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0; bool tLogged = false;
+    uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0;
     uint64_t tMarked = 0, tReleased = 0, tArmedReleased = 0;   // P40: marked frames, of them released by the still gate; armed route pairs released
     bool markedAt(uint64_t q) const {
         if (auto a = tMarks.find(q); a != tMarks.end() && (a->second.flash || a->second.insert)) return true;
@@ -2558,9 +2540,7 @@ struct PushCore {
         leadHist.push_back(lead);
         while (leadHist.size() > 64) leadHist.pop_front();
         if (leadHist.size() < 16) return;
-        std::vector<double> v(leadHist.begin(), leadHist.end());
-        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-        const double med = v[v.size() / 2];
+        const double med = pushmpc::stagecost::UpperMedian({leadHist.begin(), leadHist.end()});
         if (lead >= med - kLateDiagDropMs) return;
         ++lateDiagSeen;
         const auto t = Clock::now();
@@ -2584,10 +2564,14 @@ struct PushCore {
         if (handoff == Clock::time_point{}) return;
         handoutHist.push_back(std::chrono::duration<double, std::milli>(Clock::now() - handoff).count());
         while (handoutHist.size() > 32) handoutHist.pop_front();
+        handoutP95 = handoutPct95();
+    }
+    double handoutPct95() const {
+        if (handoutHist.empty()) return 0;
         std::vector<double> v(handoutHist.begin(), handoutHist.end());
         const size_t k = std::min(v.size() - 1, size_t(0.95 * double(v.size())));
         std::nth_element(v.begin(), v.begin() + k, v.end());
-        handoutP95 = v[k];
+        return v[k];
     }
     void clearHandout() { handoutHist.clear(); handoutP95 = 0; leadLogged = leadCapLogged = false; }
     double deadlineLeadMs() {
@@ -4589,7 +4573,7 @@ struct PushCore {
             using veyra::diagnostics::GpuStage;
             // round 15a: a pair given to the graph before a live multiplier change was made at the old multiplier: its
             // timing is not this multiplier's (the cost windows, the stage block and the hosts' learned costs)
-            if (t.identity.sourceFrameId <= liveTimingsUpTo) { decisionOf.erase(t.identity.sourceFrameId); gapOf.erase(t.identity.sourceFrameId); continue; }
+            if (auto o = decisionOf.find(t.identity.sourceFrameId); t.identity.sourceFrameId <= liveTimingsUpTo || (o != decisionOf.end() && o->second == 6)) { decisionOf.erase(t.identity.sourceFrameId); gapOf.erase(t.identity.sourceFrameId); continue; }
             auto ms = [&](GpuStage s) { const auto& g = t.gpu[size_t(s)]; return g.state == veyra::diagnostics::SampleState::Measured && g.milliseconds ? *g.milliseconds : -1.0; };
             PushCoreGpuTiming p{};
             p.sourceFrameId = t.identity.sourceFrameId;
@@ -4846,7 +4830,7 @@ struct PushCore {
             return rc;
         }
         if (gmTsWatch) gmTsPf0 = Clock::now();
-        const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, seq, t0);
+        const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, multiplier, seq, t0);
         if (detect && rc == PUSHCORE_OK) detectorRead();
         return rc;
     }
@@ -5099,8 +5083,19 @@ struct PushCore {
     // One source frame from its ingress slot into the graph. perCall: the graph's multiplier for the pair that ends at
     // this frame (the plain multiplier, or a re-timed span's); gap: source frames the pair spans.
     int processFrame(uint32_t slotIndex, uint64_t copyValue, int64_t pts, uint32_t submitFlags, const PushCoreSubmitTiming* timing,
-                     uint32_t perCall, uint32_t gap, uint64_t sourceIndex, Clock::time_point t0) {
+                     uint32_t perCall, uint32_t gap, uint32_t askedK, uint64_t sourceIndex, Clock::time_point t0) {
         using namespace veyra;
+        // CAD-4a: the pair's own multiplier (PushCoreSubmitTiming.pairMultiplier; the pair ENDING at this frame, i.e. the frames
+        // between the previous source frame and this one) runs this pair when the graph can change
+        // it live (liveMultiplierOk), else the running one; a pair queued under another k keeps it (no relabel) and its cost
+        // is not this k's (decision 6 below: kept out of the windows, the stage block and the hosts' timings). askedK = the
+        // running multiplier perCall was asked at (ReadyGraph.k); compared as k, never inferred from perCall. A change here
+        // marks the pairs given so far (liveTimingsUpTo = sequence); this pair's id is ++sequence below, so it keeps its timing
+        const uint32_t pairK = timing && timing->structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_PAIR_K && timing->pairMultiplier >= 2 ? timing->pairMultiplier : 0u;
+        const bool pairLive = pairK && liveMultiplierOk(pairK);   // else the running one, perCall untouched (routes without live k)
+        if (pairLive && pairK != multiplier) setLiveMultiplier(pairK);
+        if (pairLive) { perCall = pushmpc::held::CallMultiplier(gap, pairK, graphMultiplier); askedK = pairK; }
+        const bool otherK = fg && askedK != multiplier;
         auto& slot = inSlots[slotIndex];
         pipeline::HardwareSurfaceInput hw;
         hw.texture = slot.res.Get(); hw.subresourceIndex = 0;
@@ -5155,6 +5150,7 @@ struct PushCore {
         // ColorDescription::dolbyVisionP5 per frame in PushFPS's own player; inactive for every other frame
         color.dolbyVisionP5 = veyra::pipeline::DolbyVisionP5{};
         static_assert(offsetof(PushCoreSubmitTiming, dvP5Exact) == 140, "PushCoreSubmitTiming V3 layout");
+        static_assert(offsetof(PushCoreSubmitTiming, pairMultiplier) == 2976 && PUSHCORE_SUBMIT_TIMING_SIZE_PAIR_K == 2980, "PushCoreSubmitTiming pair multiplier (CAD-4a)");
         if (timing && timing->structSize >= offsetof(PushCoreSubmitTiming, dvP5Curve) + sizeof(timing->dvP5Curve) && timing->dvP5Active) {
             auto& dv = color.dolbyVisionP5;
             dv.active = true;
@@ -5189,7 +5185,7 @@ struct PushCore {
             if (decision == 0 || decision == 5) ++st.fgFull; else if (decision == 1) ++st.fgReduced; else ++st.fgSkipped;
             if (decision == 5) ++st.fgFast;
         }
-        decisionOf[frameId] = reset ? 3 : coldGroups.Take(fg && decision != 2) ? 4 : decision;
+        decisionOf[frameId] = reset ? 3 : coldGroups.Take(fg && decision != 2) ? 4 : otherK ? 6 : decision;
         if (gap > 1) gapOf[frameId] = gap;
         {
             // predicted GPU finish of this frame: after the queued work, at its decision's measured cost
@@ -5380,13 +5376,13 @@ struct PushCore {
                     }
                     waiting.erase(a.frame); ++st.heldDropped;
                 }
-                else readyGraph.push_back({a.frame, a.multiplier, a.gap});
+                else readyGraph.push_back({a.frame, a.multiplier, a.gap, multiplier});
             }
         }
         if (final && retimer.Waiting()) {
             acts.clear();
             retimer.Flush(acts);
-            for (const auto& a : acts) readyGraph.push_back({a.frame, a.multiplier, a.gap});
+            for (const auto& a : acts) readyGraph.push_back({a.frame, a.multiplier, a.gap, multiplier});
         }
         st.heldSpans = retimer.Spans();
         int heldBy = 0;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
@@ -5401,7 +5397,7 @@ struct PushCore {
                 Pending p = std::move(repJob.p); const ReadyGraph r = repJob.r;
                 repJob = {};
                 holdAnimNow = retimingOn() && animationGate();   // round 17: no whole-frame share alone (DrawnEvidence)
-                const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
+                const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
                 if (rc != PUSHCORE_OK) return rc;
                 continue;
             }
@@ -5455,7 +5451,7 @@ struct PushCore {
                 while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
             }
             holdAnimNow = retimingOn() && animationGate();
-            const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
+            const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
             if (rc != PUSHCORE_OK) return rc;
         }
         headHeldAccount(queuedFrames() ? heldBy : 0);
@@ -6831,7 +6827,7 @@ struct PushCore {
             veyra::log::info("pushcore", std::format("route disarms by pump (this instance so far): canSubmit {}, poll {}, submit tail {}, drain {}, other {}; canSubmit's own pump switched the queue off {} time(s), the slot rule refused {} of them ({} the answer before the fix let in); direct-path slot guard BUSY {}",
                 disarmsBy[kSiteCanSubmit], disarmsBy[kSitePoll], disarmsBy[kSiteSubmitTail], disarmsBy[kSiteDrain], disarmsBy[kSiteOther], canSubmitQueueOff, canSubmitQueueOffRefused, canSubmitQueueOffOldYes, directSlotBusy));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
-        stage.clear(); stageLogNext = {};
+        stage.clear(); stageLogNext = {}; parkedCosts.clear();
         if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase || planDeadlineGone)   // round 12: this graph's armed reads
             veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); deadline state, not waited for: {} deferred at the head, {} released without their result; presentation deadline reached {} time(s); {} frame(s) went at the deadline without their plan",
                 armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase, planDeadlineGone));
@@ -6950,16 +6946,20 @@ struct PushCore {
     }
     void setLiveMultiplier(uint32_t k) {
         const uint32_t was = multiplier;
-        // the stage block and the graph cost windows were measured at the old multiplier: logged and started again, as a
-        // new graph's (Auto's learned costs and the budget rules read them per multiplier)
+        // the stage block and the graph cost windows were measured at the old multiplier: logged and parked under it, the new
+        // multiplier's taken back (CAD-4a: kept per k, never reset by a live change; Auto reads them per multiplier)
         if (submittedCount) stageLog("frame generation multiplier changed live");
-        stage.clear(); stageLogNext = {};
-        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout();
+        stageLogNext = {};
+        parkedCosts.Flip(was, k, [this](pushmpc::stagecost::Parked& p) {   // the hand-off history is parked with k too
+            CostWindow* c[5] = { &costFull, &costReduced, &costFirst, &costFirstBatch, &costFast };
+            for (int i = 0; i < 5; ++i) std::swap(c[i]->v, p.w[i]);
+            std::swap(stage, p.stage);
+            std::swap(handoutHist, p.handout); handoutP95 = handoutPct95(); leadLogged = leadCapLogged = false;
+        });
         liveTimingsUpTo = sequence;   // the pairs given to the graph so far: their timings are dropped (collectTimings)
         multiplier = k;
         retimer.SetK(k);
-        // the calls the re-timer queued already (their frames not given to the graph yet) are asked at the new multiplier
-        for (auto& r : readyGraph) r.multiplier = pushmpc::held::CallMultiplier(r.gap, k, graphMultiplier);
+        // CAD-4a: the calls the re-timer queued already keep the multiplier they were queued with (not relabelled)
         // the description the hosts show (status, logs): the multiplier per source frame first, the graph's own after it
         const std::string from = std::format(" {} (quality/tier", descMult), to = multText();
         if (const size_t at = description.find(from); at != std::string::npos) description.replace(at + 1, descMult.size(), to);
@@ -7067,7 +7067,7 @@ struct PushCore {
         dropQueued();
         haveReal = false; needReset = true;
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
-        stage.clear(); stageLogNext = {};
+        stage.clear(); stageLogNext = {}; parkedCosts.clear();
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
         initCostWindows();
