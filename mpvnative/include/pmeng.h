@@ -32,11 +32,14 @@ extern "C" {
  *   minor 3: comb_cadence (telecine, measured in the picture).
  *   minor 4: comb_order (the field-order counts behind the interlace verdict, for the log).
  *   minor 5: comb_flag (the frame's own interlace flag for the meter), comb_skipped (doubled-ambiguous frames, for the log).
+ *   minor 6: pmeng_image's HDR10 static metadata (mastering_peak_nits, max_cll_nits, max_fall_nits). pmeng_image has no
+ *            struct_size: the module reads them only when the filter sent the option pmeng_minor=6 (or later); for an older
+ *            filter it copies the image up to them and leaves them 0 (pmeng_module.cpp Submit).
  * A module that does not know a memory kind answers through pmeng_output.mem (PMENG_MEM_CPU: the filter's copy
  * fallback) or fails open (the filter retries with PMENG_MEM_CPU). New fields of pmeng_device and pmeng_output are read
  * only when struct_size covers them; pmeng_image's CUDA fields only when mem is PMENG_MEM_CUDA (which only a filter of
  * minor 1 or later sends). */
-#define PMENG_ABI_MINOR 5u
+#define PMENG_ABI_MINOR 6u
 
 #if defined(_WIN32)
 #define PMENG_EXPORT __declspec(dllexport)
@@ -95,7 +98,25 @@ typedef struct pmeng_image {
     uint64_t cuda_ptr[3];
     ptrdiff_t cuda_pitch[3];
     uint32_t cuda_planes;          /* 2 (NV12 / P010) or 3 */
+    /* Appended (minor 6, input only): this frame's HDR10 static metadata (mastering display peak, MaxCLL, MaxFALL);
+       0 = the frame has none (absent, never the previous stream's) */
+    float mastering_peak_nits, max_cll_nits, max_fall_nits;
 } pmeng_image;
+
+/* The one fill of those fields from an FFmpeg frame, for every host that has one (vf_pushmpc, the IINA bridge): defined
+   only where the host already includes libavutil's frame.h and mastering_display_metadata.h, so pmeng.h stays FFmpeg-free. */
+#if defined(AVUTIL_FRAME_H) && defined(AVUTIL_MASTERING_DISPLAY_METADATA_H)
+static inline void pmeng_image_static_meta(pmeng_image* im, const AVFrame* f)
+{
+    const AVFrameSideData* m = av_frame_get_side_data(f, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+    const AVFrameSideData* c = av_frame_get_side_data(f, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+    const AVMasteringDisplayMetadata* md = m ? (const AVMasteringDisplayMetadata*)m->data : NULL;
+    const AVContentLightMetadata* cl = c ? (const AVContentLightMetadata*)c->data : NULL;
+    im->mastering_peak_nits = md && md->has_luminance && md->max_luminance.den ? (float)av_q2d(md->max_luminance) : 0.0f;
+    im->max_cll_nits = cl ? (float)cl->MaxCLL : 0.0f;
+    im->max_fall_nits = cl ? (float)cl->MaxFALL : 0.0f;
+}
+#endif
 
 typedef struct pmeng_device {
     uint32_t struct_size;

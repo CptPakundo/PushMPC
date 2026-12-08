@@ -213,7 +213,8 @@ PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreSt
     c->st.structSize = sizeof(c->st);
     const uint32_t n = ++g_opens;
     c->openNo = n;
-    StubLog("open %u %ux%u fmt %u k %u transfer %d displayHdr %u fence %d flags %u", n, si->width, si->height, si->format, c->k, si->transfer, si->displayHdr, c->fence ? 1 : 0, cfg->flags);
+    StubLog("open %u %ux%u fmt %u k %u transfer %d displayHdr %u fence %d flags %u meta %g/%g/%g", n, si->width, si->height, si->format, c->k, si->transfer, si->displayHdr, c->fence ? 1 : 0, cfg->flags,
+            si->masteringPeakNits, si->maxCllNits, si->maxFallNits);
     if (EnvInt("PUSHCORE_STUB_SR", 0)) LogSettings(c, "open");
     return c;
 }

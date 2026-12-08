@@ -75,7 +75,13 @@ typedef struct pm_pc_cfg {
     /* ---- appended (a struct_size that ends before it: 0) ---- */
     int hud_lock;                 /* Steady logos (HUD Lock): 0 PushMPC's own HudLock setting (Auto unless changed), 1 on, 2 off
                                      (pm_engine.h PM_HUD_LOCK_AUTO / _ON / _OFF: VLC's "auto" keeps the PushMPC setting) */
+    float mastering_peak_nits, max_cll_nits, max_fall_nits;  /* the stream's HDR10 static metadata (mastering display peak,
+                                     MaxCLL, MaxFALL) for PushCoreStreamInfo; 0 = absent (appended: an older struct_size reads 0) */
 } pm_pc_cfg;
+/* the one fill of the static metadata from VLC's video_format_t, for both VLC builders (FillPcc, the output upscaler):
+   mastering.max_luminance is in 0.0001 cd/m2 (VLC 3 mkv: LuminanceMax * 10000), lighting.MaxCLL / MaxFALL in cd/m2 */
+#define PM_PC_CFG_STATIC_META(cfg, fmt) ((cfg)->mastering_peak_nits = (fmt)->mastering.max_luminance / 10000.0f, \
+    (cfg)->max_cll_nits = (fmt)->lighting.MaxCLL, (cfg)->max_fall_nits = (fmt)->lighting.MaxFALL)
 
 /* what runs (pm_pc_output) */
 typedef struct pm_pc_info {

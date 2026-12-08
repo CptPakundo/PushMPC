@@ -1,10 +1,10 @@
 {
   "engine": {
     "repository": "Likely7/Veyra-NRVideo",
-    "tag": "v2.2.4",
-    "commit": "d4f731fe9e5cd136c024aa57fcd74299b9b9804e",
-    "tree": "8e632fc489b792562d0d7b7eab22d178594841db",
-    "patch": "patches/engine/veyra-2.2.4-pushmpc.patch",
+    "tag": "v2.2.5",
+    "commit": "4be50a12a51dbb874a9f973ce7451ea610d8d710",
+    "tree": "0d159d674cc70f19d472e4f3bee5d56c77c5deb9",
+    "patch": "patches/engine/engine.patch",
     "sources": "patches/engine/sources.json"
   },
   "pushfpsLayer": {
@@ -12,8 +12,8 @@
     "tag": "v4.7.1",
     "commit": "1cddf19ba2c17e2344400c7502b830dae06fb3c4"
   },
-  "displayVersion": "2.2.4-pushmpc",
-  "engineName": "Veyra 2.2.4 with PushMPC changes",
+  "displayVersion": "2.2.5-pushmpc",
+  "engineName": "Veyra 2.2.5 with PushMPC changes",
   "sdk": {
     "source": "engine:scripts/ci/fetch-sdks.ps1",
     "overrides": {},

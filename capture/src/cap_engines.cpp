@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include "backend.h"            // DecidePortableK (vsplugin/src)
 #include "platform.h"           // ReadSetting, the settings' parsers
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // pm::DataRoots (platform.h has it on Windows only)
 #include "portable_engine.h"
 #ifdef PMC_HAVE_PMML
 #include "pmml/pmml.h"

@@ -241,6 +241,9 @@ typedef struct PushCoreSettings {
     uint32_t nrTemporal;       /* 0 off, 1 on: the engine's motion-reprojected residual stabilization (else off) */
     uint32_t nrSize;           /* the engine's NR size policy: PUSHCORE_NR_SIZE_* or 125..200 (manual percent + 100) (else Realtime) */
     uint32_t nrModel;          /* 0 = model B (performance), 1 = model A (else B) */
+    /* Appended (PUSHCORE_EXT_NR_HDR_PROTECT, its own bit: Auto presets and Custom alike): NVIDIA NR's HDR highlight protection
+       (the engine's NrModel.hdrHighlightProtection; ignored by AMD NR and the residual stack). 0 off, 1 on (else the engine default) */
+    uint32_t nrHdrProtect;
 } PushCoreSettings;
 #define PUSHCORE_EXT_VFG_FLOW 1u
 #define PUSHCORE_EXT_VFG_HIGH_FLOW 2u
@@ -254,8 +257,9 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_EXT_HUD_PROTECT 512u
 #define PUSHCORE_EXT_VIDEO_DENOISE 1024u
 #define PUSHCORE_EXT_NR_DIALS 2048u
-#define PUSHCORE_EXT_IMPL_PICK 4096u
-#define PUSHCORE_EXT_ALL 8191u
+#define PUSHCORE_EXT_NR_HDR_PROTECT 4096u
+#define PUSHCORE_EXT_IMPL_PICK 8192u
+#define PUSHCORE_EXT_ALL 16383u
 #define PUSHCORE_IMPL_HUD_SHIFT 0u        /* hud.lock: PushFPS / Veyra / Veyra dynamic */
 #define PUSHCORE_IMPL_SUBTITLE_SHIFT 4u   /* subtitle.hold: PushFPS overlay / Veyra */
 #define PUSHCORE_IMPL_RIFE_SHIFT 8u       /* fg.method PushFlow: PushFlow / Veyra RifeDml */
@@ -286,6 +290,7 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SETTINGS_SIZE_GRAIN 128u    /* ... up to grainStrength (= offset of extMask, the E-ABI block) */
 #define PUSHCORE_SETTINGS_SIZE_EABI 192u     /* ... up to extReserved */
 #define PUSHCORE_SETTINGS_SIZE_NR 224u       /* ... up to nrModel (the NR dials) */
+#define PUSHCORE_SETTINGS_SIZE_NR_HDR 228u   /* ... up to nrHdrProtect */
 #define PUSHCORE_FG_VFG 0u         /* NVIDIA Video Effects frame generation (RTX 40/50; RTX 30 through VfgAmpereCompat) */
 #define PUSHCORE_FG_DLSSG 1u       /* NVIDIA DLSS frame generation, FidelityFX optical flow (RTX 40/50; RTX 30 unlocked) */
 #define PUSHCORE_FG_PUSHFLOW 2u    /* PushFlow (RIFE on DirectML), any DirectX 12 GPU, up to 4x (PUSHCORE_MAX_MULTIPLIER with PUSHCORE_FEATURE_PUSHFLOW16) */
