@@ -741,7 +741,7 @@ extern "C" int pm_pc_reopen_drawn(pm_pc* pc, const pm_pc_cfg* cfgIn, int* kOut, 
     const double wall = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
     // warm: the same stream key (source, display, adapter) with other settings = setSettings + reload on the loaded core;
     // cold: the core closed and opened again (a reload pushcore refused, or another stream key)
-    const bool warm = how == Reuse::Reload || how == Reuse::Flush;
+    const bool warm = how == Reuse::Reload || how == Reuse::Live || how == Reuse::Flush;
     Describe(pc, ReuseName(how), ms, pc->zc != nullptr);
     const std::string sum = std::format("reopened {} ({}): {:.1f} ms in the host, {:.1f} ms in all; x{} -> x{}; output {}x{}",
                                         warm ? "warm" : "cold", ReuseName(how), ms, wall, oldK, pc->k, pc->ow, pc->oh);

@@ -54,6 +54,16 @@ inline bool HdrCurveSame(const PushCoreSettings& a, const PushCoreSettings& b)
     return (a.extMask & PUSHCORE_EXT_HDR_CURVE) == (b.extMask & PUSHCORE_EXT_HDR_CURVE) && std::strncmp(a.hdrCurve, b.hdrCurve, sizeof(a.hdrCurve)) == 0 &&
            a.hdrCurvePeakNits == b.hdrCurvePeakNits;
 }
+// HDRC-2d6: the live-only class, defined once: the fields pushcore takes through setSettings alone (PushCoreGpu.cpp
+// pushcore_setSettings resolves the curve; the deband reads its fields per submit; applySettingsLive checks none of them).
+// The hosts decide a reopen / reload on GraphPart and a setSettings on the full settings, so a change of these alone
+// (Veyra's HDR curve id or peak, deband, grain removal) never reopens or rebuilds
+inline PushCoreSettings GraphPart(PushCoreSettings p)
+{
+    p.deband = 0; p.debandStrength = 0; p.grainRemoval = 0; p.grainStrength = 0;
+    p.extMask &= ~uint32_t(PUSHCORE_EXT_HDR_CURVE); std::memset(p.hdrCurve, 0, sizeof(p.hdrCurve)); p.hdrCurvePeakNits = 0;
+    return p;
+}
 // GraphKey's Neural Rendering part (empty with NR off or without the dials): the log and the failed-upgrade map tell presets apart
 inline std::wstring NrKeyPart(const PushCoreSettings& p)
 {

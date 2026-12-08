@@ -6252,7 +6252,8 @@ static std::wstring GraphKey(const PushCoreSettings& p)
     // for a rebuild whose cause was the holds: line art and sign hold on)
     return std::format(L"{} {}x q{} t{} sr{} m{} L{} style{} nr{} hdr{} deband{} sub{} hud{} held{} holds{} anim{} guard{} target{} lite{} asr{}", pm::FgMethodLabel(MethodOf(p.fgBackend)), p.multiplier, p.vfgQuality, p.fgTier,
                        p.sr, p.srMethod, p.srQuality, p.srFamily, p.nr, p.videoHdr, p.deband ? int(p.debandStrength) : -1, p.subtitleHold, p.hudLock, p.heldFrames,
-                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel) + pm::NrKeyPart(p);
+                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel) + pm::NrKeyPart(p) +
+           (p.extMask & PUSHCORE_EXT_HDR_CURVE ? std::format(L" curve {}:{}", Widen(std::string(p.hdrCurve, strnlen(p.hdrCurve, sizeof(p.hdrCurve)))), p.hdrCurvePeakNits) : std::wstring());
 }
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 {
@@ -6601,7 +6602,9 @@ void CPushMpcFilter::OnSourceRateMeasured()
     const PushCoreSettings next = ToCore(m_cfg.user, c);
     PushCoreSettings opened;
     { std::lock_guard<std::mutex> lk(m_autoLock); opened = m_applied; }
-    if (SameGraph(next, opened)) {
+    // HDRC-2d6: the graph's shape only (pm::GraphPart): a live-only difference (Veyra's HDR curve, its peak once the display's
+    // reading lands, deband) stays as m_applied's difference and reaches pushcore live at the next decide tick (setSettings)
+    if (SameGraph(pm::GraphPart(next), pm::GraphPart(opened))) {
         { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedFps = fps; m_choice = c; }
         Log(std::format("the timestamps say {:.3f} fps (the open used {:.3f}): the same choice, the open goes on", fps, m_openFps));
         m_openFps = fps;

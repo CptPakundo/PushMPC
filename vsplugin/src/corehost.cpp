@@ -6,6 +6,7 @@
 #include <format>
 #include <thread>
 #include "vslog.h"
+#include "../../filter/src/PushMpcNrWire.h"   // HDRC-2d6: pm::GraphPart, the live-only class (DecideReuse: Live)
 
 namespace pmvs {
 
@@ -263,10 +264,12 @@ void CoreHost::Handover(ID3D11Texture2D* tex, uint32_t slice, int64_t pts)
     Log(std::format("quick start: handover at pts {:.3f} s, {} ms after the quick graph opened: {} (output {}x{} x{}; quick graph {}x{} x{})",
         pts / 1e7, GetTickCount64() - m_quickTick, m_out.description, m_out.width, m_out.height, m_out.multiplier, before.width, before.height, before.multiplier));
 }
-uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, const PushCoreSettings& psIn, Reuse& how, double& ms, std::string& err)
+uint64_t CoreHost::Acquire(const CoreKey& keyIn, const PushCoreStreamInfo& si, const PushCoreSettings& psIn, Reuse& how, double& ms, std::string& err)
 {
     // a core without the HUD Lock gate would compose Auto (2) as On: no "Steady logos" there
     PushCoreSettings ps = psIn;
+    CoreKey key = keyIn;   // HDRC-2d6: + the settings minus the live-only class (one place for every host: mpv, VLC)
+    { const PushCoreSettings g = pm::GraphPart(psIn); key.graph.assign(reinterpret_cast<const uint8_t*>(&g), reinterpret_cast<const uint8_t*>(&g) + sizeof(g)); }
     if (!(m_features & PUSHCORE_FEATURE_HUD_LOCK)) ps.hudLock = 0;
     // P40: Animation Off's flash test alone (heldFrames 3) only with a core that has it (autopick.h FitCore, as here)
     if (ps.heldFrames == PUSHCORE_HELD_FLASH_ONLY && !(m_features & PUSHCORE_FEATURE_FLASH_ONLY)) { ps.heldFrames = 0; ps.animationMode = 0; ps.holdFlags = 0; }
@@ -275,13 +278,13 @@ uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, con
     m_owner = 0;
     how = DecideReuse(m_core != nullptr, m_key, key);
     // fast start: the quick graph cannot take other settings (a reload there would start NGX inline): open again
-    if (how == Reuse::Reload) { bool quick; { std::lock_guard<std::mutex> lk(m_nextLock); quick = m_quick; } if (quick) how = Reuse::Reopen; }
-    if (how == Reuse::Flush || how == Reuse::Reload) {
+    if (how == Reuse::Reload || how == Reuse::Live) { bool quick; { std::lock_guard<std::mutex> lk(m_nextLock); quick = m_quick; } if (quick) how = Reuse::Reopen; }
+    if (how == Reuse::Flush || how == Reuse::Live || how == Reuse::Reload) {
         ReturnAll();
         int r = m_api->flush(m_core);
-        if (r == PUSHCORE_OK && how == Reuse::Reload) {
+        if (r == PUSHCORE_OK && how != Reuse::Flush) {   // HDRC-2d6: Live = setSettings alone (pushcore takes the live-only class there)
             r = m_api->setSettings(m_core, &ps);
-            if (r == PUSHCORE_OK) r = m_api->reload(m_core);
+            if (r == PUSHCORE_OK && how == Reuse::Reload) r = m_api->reload(m_core);
         }
         if (r != PUSHCORE_OK) { Log(std::format("{} failed ({} {}): reopening", ReuseName(how), r, m_api->lastError(m_core))); how = Reuse::Reopen; }
     }
