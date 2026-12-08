@@ -207,7 +207,8 @@ static void TestSwapVerdict()
     { rl::SwapRetry r; r.Fail(7, 0);
       Check(r.Holds(7, 4999) && !r.Holds(7, 5000) && !r.Holds(8, 0), "swap refused -> keep + retry: the plan waits 5 s, then is tried again; another plan is never held");
       r.Fail(7, 5000); const bool second = r.Holds(7, 14999) && !r.Holds(7, 15000); r.Fail(7, 15000);
-      Check(second && r.Holds(7, 1e12) && !r.Holds(8, 1e12), "swap abandoned -> keep: back-off doubles (10 s), after the third failure the plan stays off and the running graph plays on"); }
+      Check(second && r.Holds(7, 1e12) && !r.Holds(8, 1e12), "swap abandoned -> keep: back-off doubles (10 s), after the third failure the plan stays off and the running graph plays on");
+      Check(r.Waits(7, 1e12, false) && !r.Waits(7, 1e12, true) && !r.Holds(7, 1e12), "swap given up: an input change starts the tries afresh (Auto's gate, Waits)"); }
     using HS = rl::HoldsStep;
     Check(rl::HoldsOnlyRoute(true, false, false) == HS::Swap, "holds only: through the seamless swap when it can be tried");
     Check(rl::HoldsOnlyRoute(false, false, false) == HS::Defer, "holds only: SeamlessReload 0 keeps them as they run");

@@ -7687,10 +7687,10 @@ void CPushMpcFilter::AutoLoop()
         // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::reload::SwapRetry), and after its last try
         // stays off (the running graph plays on); a display change is never held (it rebuilds in place)
         if (const uint64_t key = std::hash<std::wstring>{}(GraphKey(next)); d == appliedD) {
-            bool held = false; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); held = m_swapRetry.Holds(key, QpcMs(Qpc())); tries = m_swapRetry.tries; }
+            bool held = false; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); held = m_swapRetry.Waits(key, QpcMs(Qpc()), inputsBase && !capOnlyInput); tries = m_swapRetry.tries; }   // CAD-12: an input change starts the tries afresh (before the hold, so a held plan asked again applies)
             if (held) {
                 recTag(pm::kActKept);
-                if (m_swapHeldLogged != key) m_swapHeldLogged = key, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::reload::SwapRetry::kTries ? "no further try until Auto plans something else" : "tried again after the back-off"));
+                if (const uint64_t lk2 = key + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::reload::SwapRetry::kTries ? "no further try until Auto plans something else" : "tried again after the back-off"));
                 continue;
             }
         }

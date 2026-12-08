@@ -117,6 +117,8 @@ struct SwapRetry {
     bool Holds(uint64_t k, double nowMs) const { return tries > 0 && k == key && (tries >= kTries || nowMs < nextMs); }
 };
 // P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
+    // CAD-12: Auto's gate: an input change starts the tries afresh (also for a plan given up on), then Holds
+    bool Waits(uint64_t k, double nowMs, bool inputChange) { if (inputChange) *this = {}; return Holds(k, nowMs); }
 // one can be tried; it is kept as it runs (until the next rebuild for another reason) when the swap is off, in the legacy
 // session, or was refused since the last input change (else Auto would ask again every tick)
 enum class HoldsStep { Swap, Defer };
