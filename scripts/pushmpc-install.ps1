@@ -1029,8 +1029,7 @@ function Add-DlssgPort([string]$dest) {
 # RIFE (Veyra's DirectML RIFE, SDR, 2X / 3X): the engine looks for DirectML.dll + onnxruntime.dll and the models only in
 # <userData>\components\rife and <appRoot>\runtime\rife (RifeDmlBackend.cpp); no Veyra package ships them (Veyra's own UI downloads
 # them, RifeDownload.cpp). PushMPC fills runtime\rife: the runtime's own ONNX Runtime 1.24.4 + DirectML 1.15.4 trio (AMD package:
-# runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), else PushFlow's pair (DirectML
-# 1.15.4 + ONNX Runtime 1.20.1, enough for the ONNX Runtime API version the core is built with), and the two models Veyra uses
+# runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), and the two models Veyra uses
 # from vs-mlrt's external-models release (archive and model SHA-256 = RifeDownload.cpp's pins): 2X rife_v4.26, 3X rife_v4.22_lite.
 # Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma: this
 # Windows 11 build's does; older Windows 10 / Server 2022 / Windows 11 builds are believed not to), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
@@ -1051,12 +1050,16 @@ $RifeModels = @(
        Pin = '2A1ECA144923E6F5D9B10C07F8355883361AE378D67539E50BBA1616EFFAA0CC 19539632' }
 )
 $RifeDlls = @('DirectML.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll')
+# The trio's sources in order: Veyra's ONNX Runtime 1.24.4 + DirectML 1.15.4 (pins: runtime-pins.json = Veyra's
+# RifeDownload.cpp manifest). The runtime always ships Veyra's pinned files (the updater keeps it matched to the core), so
+# there is no other source. The first source whose pinned files all match is used; the files it copies are those.
+$RifeDllSources = @(@{ Dir = 'runtime\amd-vfg'; Vendor = 'AMD' }, @{ Dir = 'runtime\vfg-dml'; Vendor = 'NVIDIA' })
 function Get-RifeDllSource([string]$dest) {
-    foreach ($s in 'runtime\amd-vfg', 'runtime\vfg-dml', $PushFlow.Rel) {
-        $d = Join-Path $dest $s
-        if ((Test-Path (Join-Path $d 'DirectML.dll')) -and (Test-Path (Join-Path $d 'onnxruntime.dll'))) { return $s }
+    foreach ($r in $RifeDllSources) {
+        $pins = @{}; foreach ($n in $RifeDlls) { $p = $RuntimePins[$r.Vendor]["$($r.Dir)\$n"]; if ($p) { $pins[$n] = $p } }
+        if ($pins.Count -ge 2 -and -not @($pins.Keys | Where-Object { -not (Test-PinnedFile (Join-Path (Join-Path $dest $r.Dir) $_) $pins[$_]) }).Count) { return @{ Dir = $r.Dir; Files = @($pins.Keys) } }
     }
-    return ''
+    return $null
 }
 function Get-SevenZr {
     # the pinned official 7zr.exe in a private staging folder (fetched once per run; Remove-SevenZr deletes it); '' when unavailable
@@ -1104,8 +1107,8 @@ function Add-RifeRuntime([string]$dest) {
     $target = Join-Path $dest 'runtime\rife'
     if ($DryRun) { Dry "would fill runtime\rife: ONNX Runtime + DirectML from the runtime's own pair, $(@($RifeModels | ForEach-Object { $_.File }) -join ' + ') from vs-mlrt's release (pinned)"; return }
     $src = Get-RifeDllSource $dest
-    if (-not $src) { Warn 'RIFE: the runtime has no ONNX Runtime + DirectML pair; RIFE stays unavailable'; return }
-    foreach ($n in $RifeDlls) { $p = Join-Path (Join-Path $dest $src) $n; if (Test-Path $p) { Copy-Existing $p (Join-Path $target $n) } }
+    if (-not $src) { Warn 'RIFE: the runtime has no pinned ONNX Runtime + DirectML pair; RIFE stays unavailable'; return }
+    foreach ($n in $src.Files) { Copy-Existing (Join-Path (Join-Path $dest $src.Dir) $n) (Join-Path $target $n) }
     $cache = if ($PackageCache) { Join-Path $PackageCache 'rife-models' } else { Join-Path $InstallDir 'download\rife-models' }
     $prev = Join-Path $InstallDir 'runtime\runtime\rife'
     $ok = 0
@@ -1124,7 +1127,7 @@ function Add-RifeRuntime([string]$dest) {
         if ((Get-Sha256 $arc) -ine $m.Sha256) { Warn "$($m.Asset) does not match its pinned SHA-256: not used"; Remove-Item $arc -Force -ErrorAction SilentlyContinue; continue }
         if (Expand-RifeModel $m $arc $out) { $ok++ } else { Warn "$($m.Asset): $($m.File) could not be unpacked or does not match its pin" }
     } } finally { Remove-SevenZr }
-    if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $src; RIFE 4.26 for 2X, 4.22 lite for 3X)" }
+    if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $($src.Dir); RIFE 4.26 for 2X, 4.22 lite for 3X)" }
     else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update)" }
 }
 function Add-HelixSr([string]$dest) {

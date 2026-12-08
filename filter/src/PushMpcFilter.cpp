@@ -818,6 +818,7 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
     for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(c.reason[i]);
     pm::ReadMeasured(g);   // the Intel methods' self-test numbers (reason[] of an available capability)
     g.nrDials = (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: LoadApi read pushcore_features2 above
+    g.implPick = (g_coreFeatures2 & PUSHCORE_FEATURE2_IMPL_PICK) != 0;   // read only (SRC-2b); the UI round uses it
     // NIS: pushcore_capabilities looks for the NIS shaders in PushFPS's shader folder, which pushcore's FIRST open in a
     // process sets (RuntimePaths override): before that open it looked next to mpc-hc64.exe and said "missing", after it
     // in core\shaders (RC1 F5: "not on this GPU" in the first filter of a process, available in a later one). Checked
@@ -3123,7 +3124,7 @@ private:
     std::atomic<double> m_convMs = -1.0;
     void ItmLimit(ID3D11ShaderResourceView* srv, CD3D11Sample* s, bool real, bool hdrIn);
     void ConvBegin(); void ConvEnd();
-    uint32_t m_fgRun = PUSHCORE_FG_NONE, m_srRun = 0; bool m_cutGuardRun = false; std::wstring m_fgRunNote;   // what pushcore runs
+    uint32_t m_fgRun = PUSHCORE_FG_NONE, m_srRun = PUSHCORE_SR_METHOD_NONE; bool m_cutGuardRun = false; std::wstring m_fgRunNote;   // what pushcore runs
     uint32_t m_subtitleState = 0, m_subtitlePixels = 0;   // PushFPS Subtitle Hold as pushcore reports it (PushCoreStats)
     uint32_t m_hudState = 0, m_hudPixels = 0;             // Live HUD Lock ("Steady logos") as pushcore reports it (PushCoreStats)
     // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample)
@@ -7215,7 +7216,7 @@ void CPushMpcFilter::AutoLoop()
             running = !KnownFg(m_fgRun) || applied.multiplier < 2 ? std::wstring(L"off")
                     : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm, labelGpu), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm)),
                                   *pm::QualityName(rm, rq) ? std::wstring(L" ") + pm::QualityName(rm, rq) : std::wstring(), m_cutGuardRun ? (c.guardNote.empty() ? std::wstring(L"on") : L"on, " + c.guardNote) : std::wstring(L"off"));
-            if (applied.multiplier >= 2 && KnownFg(m_fgRun) && m_subtitleState)
+            if (applied.multiplier >= 2 && KnownFg(m_fgRun) && (m_subtitleState == 1 || m_subtitleState == 2 || m_subtitleState == 3))   // 4 = Auto, nothing holding: nothing to say
                 running += m_subtitleState == 1 ? (m_subtitlePixels ? std::format(L", subtitle hold on ({} px held)", m_subtitlePixels) : std::wstring(L", subtitle hold on"))
                          : m_subtitleState == 2 ? std::wstring(L", subtitle hold unavailable") : std::wstring(L", subtitle hold not with this method");
             if (applied.multiplier >= 2 && KnownFg(m_fgRun) && (m_hudState == 1 || m_hudState == 2 || m_hudState == 3))   // 4 = Auto, no still overlay found: nothing to say
@@ -7236,7 +7237,8 @@ void CPushMpcFilter::AutoLoop()
                 st.fg = applied.multiplier >= 2 && KnownFg(m_fgRun);
                 st.fgMethod = rm; st.multiplier = int(applied.multiplier);
                 st.fgQuality = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
-                st.sr = c.sr; st.srMethod = c.srMethod; st.srLevel = c.srLevel; st.animeModel = c.animeModel;
+                const pm::Upscaler ru = pm::UpscalerOfCore(m_srRun);   // the upscaler that runs (PushCoreStats.srMethod): none and a plain resize show none
+                st.sr = ru != pm::Upscaler::Auto; st.srMethod = ru; st.srLevel = int(applied.srQuality); st.animeModel = m_animeSrModelNow.load();
                 // P871: the conversion that RUNS, not the setting; P873: fed the OUTPUT FORMAT (SetItm's input), not the display's HDR
                 // flag, and st.battery restored (P871's edit had pulled it into the comment)
                 bool outFmtHdr = false; { std::lock_guard<std::mutex> fl(m_fmtLock); outFmtHdr = IsHdrFmt(m_outFmt.fmt); }

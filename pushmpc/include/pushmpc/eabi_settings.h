@@ -18,13 +18,27 @@ inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
         {PUSHCORE_EXT_FSR_RCAS, offsetof(PushCoreSettings, fsrSharpness) + 4}, {PUSHCORE_EXT_NIS_SHARP, offsetof(PushCoreSettings, nisSharpness) + 4},
         {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
         {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
-        {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
+        {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick) + 4}, {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
         {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}};
     if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
     uint32_t out = 0;
     for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
     return out;
 }
+
+// EXT_IMPL_PICK: the switch rows of patches/engine/sources.json (one feature, a Veyra and a PushFPS implementation). Each slot
+// lists its choice type's providers in schema/auto/types.json order, the one home of that order: Auto (0) = the first = the
+// shipped pick; the contract (tests/contract/policy.cpp) checks this table against the built-in types.json.
+// setting: the on/off/Auto setting that gates the slot (null: none). Its Auto (2) is pushcore's measured gate, which reads
+// and switches only a provider marked gated (PushFPS's passes: pixel count + compose switch; Veyra's HudLock and
+// SubtitleHold have neither), so under Auto any other pick resolves to provider 0: one gate, never an ungated "on".
+enum class Impl : uint8_t { Hud, Subtitle, Rife, Nis, Count };
+struct ImplSlot { const char* type; uint32_t shift; const char* providers[3]; int32_t PushCoreSettings::* setting; bool gated[3]; };
+inline constexpr ImplSlot kImplSlots[size_t(Impl::Count)] = {
+    {"hud.lock", PUSHCORE_IMPL_HUD_SHIFT, {"pushfps.hudlock", "veyra.hudlock", "veyra.hudlock-dynamic"}, &PushCoreSettings::hudLock, {true, false, false}},
+    {"subtitle.hold", PUSHCORE_IMPL_SUBTITLE_SHIFT, {"pushfps.overlay", "veyra.subtitlehold", nullptr}, &PushCoreSettings::subtitleHold, {true, false, false}},
+    {"fg.method", PUSHCORE_IMPL_RIFE_SHIFT, {"push.flow", "veyra.rife", nullptr}, nullptr, {}},
+    {"upscale.method", PUSHCORE_IMPL_NIS_SHIFT, {"pushfps.nis", "veyra.nis", nullptr}, nullptr, {}}};
 
 struct Resolved {
     uint32_t mask = 0;               // the bits that set an engine field (input bits that are valid and allowed here)
@@ -38,6 +52,9 @@ struct Resolved {
     bool antiFlicker = false, borderGuard = false;
     uint32_t hudProtect = 0;
     bool videoDenoise = false;
+    uint8_t impl[size_t(Impl::Count)] = {};   // EXT_IMPL_PICK: index into kImplSlots[slot].providers (0 = Auto = shipped)
+    uint8_t pick(Impl i) const { return impl[size_t(i)]; }
+    uint32_t implKey() const { uint32_t k = 0; for (size_t i = 0; i < size_t(Impl::Count); ++i) k |= uint32_t(impl[i]) << (4 * i); return k; }   // graph rebuild key
 };
 
 // rtxOnRealNvidia: the run's upscaler is RTX VSR on an NVIDIA adapter (not ZLUDA, not the anime route).
@@ -63,6 +80,14 @@ inline Resolved Resolve(const PushCoreSettings& s, bool rtxOnRealNvidia, bool vf
     if (m & PUSHCORE_EXT_FG_GUARDS) { r.antiFlicker = (s.fgGuards & 1u) != 0; r.borderGuard = (s.fgGuards & 2u) != 0; r.mask |= PUSHCORE_EXT_FG_GUARDS; }
     if ((m & PUSHCORE_EXT_HUD_PROTECT) && s.hudProtect <= 2) { r.hudProtect = s.hudProtect; r.mask |= PUSHCORE_EXT_HUD_PROTECT; }
     if (m & PUSHCORE_EXT_VIDEO_DENOISE) { r.videoDenoise = s.videoDenoise != 0; r.mask |= PUSHCORE_EXT_VIDEO_DENOISE; }
+    if (m & PUSHCORE_EXT_IMPL_PICK) {
+        for (size_t i = 0; i < size_t(Impl::Count); ++i) {
+            const uint32_t v = (s.implPick >> kImplSlots[i].shift) & 15u;
+            const ImplSlot& k = kImplSlots[i];
+            if (v >= 1 && v <= 3 && k.providers[v - 1] && (!k.setting || s.*k.setting != 2 || k.gated[v - 1])) r.impl[i] = uint8_t(v - 1);
+        }
+        r.mask |= PUSHCORE_EXT_IMPL_PICK;
+    }
     return r;
 }
 
@@ -100,6 +125,28 @@ inline NrResolved ResolveNr(const PushCoreSettings& s) {
     if (NrSizeValid(s.nrSize)) r.size = s.nrSize; else r.bad |= NrBadSize;
     if (s.nrModel <= 1) r.performance = s.nrModel == 0; else r.bad |= NrBadModel;
     return r;
+}
+
+// Graph time: what each slot runs (PushCoreStats.implRun: implPick's encoding, provider + 1, 0 = slot not in this graph) and
+// which valid asks were replaced (bit n = slot n; pushcore logs them: no silent override; RIFE's own line has its reason).
+// One subtitle pass per graph (EnhanceGraph D2): when the engine described PushFPS's pass (the sign hold serves signs and
+// subtitles in it), a Veyra subtitle pick yields to it. pushSubtitlesWanted: the engine's subtitlesWanted() input.
+inline bool PushSubtitlesWanted(const Resolved& r, bool subtitleOn, bool signHold) { return (subtitleOn && r.pick(Impl::Subtitle) == 0) || signHold; }
+// the band part of that pass (overlay::Rule::kBand) follows Subtitle Hold alone: On, or Auto while its gate found text; Off holds
+// nothing even when the sign hold made the pass (a Veyra subtitle pick yields to the pass, so the pick does not enter)
+inline bool PushBandOn(int32_t subtitleHold, bool found) { return subtitleHold != 0 && (subtitleHold != 2 || found); }   // any nonzero != 2 = On (as the core's other reads)
+struct GraphFacts { bool hudOn, subtitleOn, pushSubtitle, fg, rife, nis, veyraNis; };   // settings on; what the engine described
+struct GraphPicks { bool pushHudLock, hudLock, dynamicHud, subtitleHold, yielded; uint32_t run, replaced; };
+inline GraphPicks PicksRun(const Resolved& r, uint32_t asked, const GraphFacts& f) {
+    const uint32_t hud = r.pick(Impl::Hud); const bool veyraSub = f.subtitleOn && r.pick(Impl::Subtitle) == 1;
+    GraphPicks g{f.hudOn && hud == 0, f.hudOn && hud != 0, f.hudOn && hud == 2, veyraSub && !f.pushSubtitle, veyraSub && f.pushSubtitle, 0, 0};
+    const uint32_t run[] = {f.hudOn ? hud + 1 : 0, !f.subtitleOn ? 0u : g.subtitleHold ? 2u : f.pushSubtitle ? 1u : 0u, !f.fg ? 0u : f.rife ? 2u : 1u, !f.nis ? 0u : f.veyraNis ? 2u : 1u};
+    for (size_t i = 0; i < size_t(Impl::Count); ++i) {
+        const uint32_t a = (asked >> kImplSlots[i].shift) & 15u;
+        g.run |= run[i] << kImplSlots[i].shift;
+        if (Impl(i) != Impl::Rife && a >= 2 && a <= 3 && kImplSlots[i].providers[a - 1] && run[i] && run[i] != a) g.replaced |= 1u << i;
+    }
+    return g;
 }
 
 }  // namespace pushmpc::eabi

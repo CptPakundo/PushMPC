@@ -385,6 +385,7 @@ struct Gpu {
     // W3d: the loaded core takes Neural Rendering Auto's preset dials (pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS); false =
     // an older core: an Auto preset runs with the engine's default look and says so (Choice.nrCoreDials, NrFillCore)
     bool nrDials = true;
+    bool implPick = false;   // the loaded core takes PushCoreSettings.implPick (pushcore_features2 IMPL_PICK): a settings page greys engine source picks without it
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
     bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
@@ -1073,7 +1074,14 @@ inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uint32_t(int(u) - 1); }
 // pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
 inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
-inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 6u ? Upscaler::Anime : Upscaler::Rtx; }   // 6 = PUSHCORE_SR_METHOD_PMML
+// pushcore's upscaler number (PushCoreStats.srMethod): 5 (RTX VSR through ZLUDA) is RTX VSR, 6 (PMML) the anime upscaler, 7 (plain resize) and 255 (none) no upscaler (Auto)
+inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 5u ? Upscaler::Rtx : m == 6u ? Upscaler::Anime : Upscaler::Auto; }
+// the upscaler's visible name, the one map (status line, Decide's notes, VLC/Kodi bridge): full names, RTX VSR with its level (> 0), the anime model's label; nothing for none
+inline std::wstring UpscalerName(Upscaler u, int rtxLevel = 0, int animeModel = -1) {
+    if (u == Upscaler::Rtx) return rtxLevel > 0 ? std::format(L"RTX VSR {}", rtxLevel) : std::wstring(L"RTX VSR");
+    if (u == Upscaler::Anime) return animeModel >= 0 ? std::wstring(AnimeSrModel(animeModel).label) : std::wstring();
+    return u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS SR" : u == Upscaler::IntelVsr ? L"Intel VSR" : L"";
+}
 // The Intel methods' self-test numbers, which pushcore_capabilities puts in reason[] of an AVAILABLE capability ("ms4k="
 // Intel VSR / XeSS SR, "gate passed ... ms=" VPL FI): every route calls this after copying the reasons
 inline void ReadMeasured(Gpu& g)
@@ -1324,7 +1332,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (!asked && driverVsr) r.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
         }
         else if (!asked && s.upscaler != Upscaler::Auto && pick.model >= 0)   // P324: the pin is the reason, not the size
-            r.animeSrNote = L"candidate " + pick.note + L"; Upscaler pinned to " + (s.upscaler == Upscaler::Rtx ? std::wstring(L"RTX VSR") : std::wstring(UpscalerStr(s.upscaler)));
+            r.animeSrNote = L"candidate " + pick.note + L"; Upscaler pinned to " + UpscalerName(s.upscaler);
         else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + std::format(L"; the driver's Video Super Resolution stays first at DVD size and below ({} lines)", src.h);
         else if (!asked && autoWants && driverVsr) r.animeSrNote = L"none fits beside the rest (" + pick.note + L"); the driver's Video Super Resolution instead";
     } else if (asked) {
@@ -1782,7 +1790,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
     r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
     const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs;
-    const wchar_t* mname = method == Upscaler::Rtx ? L"RTX VSR" : method == Upscaler::Fsr ? L"FSR" : method == Upscaler::IntelVsr ? L"Intel VSR" : method == Upscaler::Xess ? L"XeSS SR" : method == Upscaler::Anime && r.animeModel >= 0 ? AnimeSrModel(r.animeModel).label : L"NIS";
+    const std::wstring mname = UpscalerName(method, 0, r.animeModel);
     if (s.sharper == kAuto) {
         if (!atOutput) {
             // with frame generation the cut guard's test runs too (added to the plan below): every preset's fill counts it,

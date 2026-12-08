@@ -160,7 +160,7 @@ typedef struct PushCoreSettings {
        it. 1 = on; default 0 (a smaller struct). Runs with VFG, DLSS-G, PushFlow (not Predict), FSR FG and AMD FRC.
        2 = Auto (PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO): the pass detects on every frame but holds only while burned-in text
        is found (>= 0.4 % of the frame for ~1.5 s; off after ~5 s below 0.05 %); PushCoreStats.subtitleHoldState 4 =
-       running, waiting for text. */
+       running, waiting for text (no part holding; 1 while any part holds). */
     int32_t subtitleHold;
     /* Appended (PUSHCORE_FEATURE_HELD_FRAMES): held-frame re-timing. 1 = a source frame that repeats the one before it
        (animation drawn on twos or threes) is not given to frame generation; the frames generated between the two
@@ -223,7 +223,14 @@ typedef struct PushCoreSettings {
     uint32_t fgGuards;         /* EXT_FG_GUARDS: bit 0 anti-flicker, bit 1 border guard (else both off) */
     uint32_t hudProtect;       /* EXT_HUD_PROTECT: the engine's HUD protect 0 Off, 1 Center, 2 Regions (else Off) */
     int32_t videoDenoise;      /* EXT_VIDEO_DENOISE: the engine's video denoise 0 off, 1 on (its defaults) */
-    uint32_t extReserved[4];   /* zero */
+    uint32_t implPick;         /* EXT_IMPL_PICK: which implementation runs a feature both engine sources carry, 4 bits per slot
+                                  (PUSHCORE_IMPL_*_SHIFT); 0 = Auto (the shipped pick), n = the slot's n-th provider in
+                                  schema/auto/types.json order (eabi_settings.h kImplSlots); out of range = Auto; with hudLock /
+                                  subtitleHold on Auto (2) a Veyra pick = Auto (only PushFPS's pass has the measured gate).
+                                  A Veyra HUD pick reports Veyra's state in hudLockState (pixels 0); a Veyra subtitle pick
+                                  reports subtitleHoldState 0 (the engine gives no state for it) and, in subtitleHoldPixels,
+                                  what Veyra's pass held. pushcore_features2() IMPL_PICK */
+    uint32_t extReserved[3];   /* zero */
     /* Appended (pushcore_features2() PUSHCORE_FEATURE2_NR_DIALS): every Neural Rendering value the engine takes, honoured
        only with PUSHCORE_EXT_NR_DIALS in extMask (and nr on); without the bit the engine defaults as before this block
        (bit-identical). A value outside the engine's range falls back to the engine default (logged), never a failed graph. */
@@ -252,7 +259,12 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_EXT_VIDEO_DENOISE 1024u
 #define PUSHCORE_EXT_NR_DIALS 2048u
 #define PUSHCORE_EXT_NR_HDR_PROTECT 4096u
-#define PUSHCORE_EXT_ALL 8191u
+#define PUSHCORE_EXT_IMPL_PICK 8192u
+#define PUSHCORE_EXT_ALL 16383u
+#define PUSHCORE_IMPL_HUD_SHIFT 0u        /* hud.lock: PushFPS / Veyra / Veyra dynamic */
+#define PUSHCORE_IMPL_SUBTITLE_SHIFT 4u   /* subtitle.hold: PushFPS overlay / Veyra */
+#define PUSHCORE_IMPL_RIFE_SHIFT 8u       /* fg.method PushFlow: PushFlow / Veyra RifeDml */
+#define PUSHCORE_IMPL_NIS_SHIFT 12u       /* upscale.method NIS: PushFPS / Veyra */
 #define PUSHCORE_NR_SIZE_REALTIME 0u /* the engine's pipeline::NrSizePolicy numbering (static_assert in PushCoreGpu.cpp) */
 #define PUSHCORE_NR_SIZE_NATIVE 1u
 #define PUSHCORE_NR_SIZE_AUTO 6u
@@ -311,6 +323,7 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SR_METHOD_PLAIN 7u /* reported only (PushCoreStats.srMethod, never a setting): RTX VSR was asked for, the NGX passes
                                       refused 8-bit textures and Video Effects was unavailable or failed to run, so the graph resizes
                                       plainly (route-C refusal ladder; from the first frame or from the frame the fallback failed) */
+#define PUSHCORE_SR_METHOD_NONE 255u /* reported only (PushCoreStats.srMethod): no upscaler runs (SR off, or no SR stage described, e.g. same size) */
 #define PUSHCORE_SR_METHOD_PMML 6u /* PUSHCORE_FEATURE_ANIME_SR: an anime upscaler (ArtCNN / CuNNy / AnimeSR, settings.animeSrModel)
                                       through pmml (ONNX Runtime: TensorRT-RTX on RTX, DirectML on any DirectX 12 GPU) in
                                       the graph's RTX VSR slot; not available or stopped: RTX VSR on NVIDIA, else FSR */
@@ -420,7 +433,7 @@ typedef struct PushCoreStats {
     uint64_t cutGuardCuts;
     /* Appended (PUSHCORE_FEATURE_SUBTITLE_HOLD): PushFPS's EnhanceGraph::subtitleHoldState(): 0 not asked for, 1 running,
        2 asked for and unavailable (failed to start), 3 asked for and not part of this graph (no frame generation, or a
-       method without it), 4 Auto: running and detecting, not holding (no burned-in text found); subtitleHoldPixels = pixels of the band it held in the frame sampled last */
+       method without it), 4 Auto: running and detecting, no part holding (band gate found no burned-in text, sign part off; 1 while any part holds); subtitleHoldPixels = pixels of the band it held in the frame sampled last */
     uint32_t subtitleHoldState;
     uint32_t subtitleHoldPixels;
     /* Appended (PUSHCORE_FEATURE_HELD_FRAMES): held-frame re-timing (PushCoreSettings.heldFrames) */
@@ -460,7 +473,8 @@ typedef struct PushCoreStats {
     uint32_t hudLockState;
     uint32_t hudLockPixels;
     uint32_t hudLockMovingPixels;
-    uint32_t hudLockReserved;
+    uint32_t implRun;          /* EXT_IMPL_PICK: the implementation each slot's graph is described with, PushCoreSettings.implPick's
+                                  encoding (4 bits per slot, provider + 1; 0 = the slot is not in this graph); was hudLockReserved */
     /* Appended (round 6; present when the returned structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST; an older core returns a
        smaller structSize and leaves these as the caller set them): the GPU work of the held-frame route that is not part
        of the graph's stage costs above, measured on this stream (ms per event over the last 20 s; < 0 = not measured).
@@ -509,7 +523,7 @@ typedef struct PushCoreStats {
     uint32_t liveMultiplierReserved;
 } PushCoreStats;
 #define PUSHCORE_STATS_SIZE_M2C 144u        /* sizeof(PushCoreStats) before the deband fields (x64) */
-#define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to hudLockReserved (x64): before the route block */
+#define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to implRun (x64): before the route block */
 #define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) up to routeCostReserved (x64): before the stage block */
 #define PUSHCORE_STATS_SIZE_STAGE_COST 752u /* sizeof(PushCoreStats) up to stageReserved (x64): before the VFG fast block */
 #define PUSHCORE_STATS_SIZE_VFG_FAST 768u   /* sizeof(PushCoreStats) up to fgFast (x64, P492): before the live multiplier block */
@@ -609,10 +623,11 @@ typedef struct PushCoreSubmitTiming {
 #define PUSHCORE_FEATURE_FAST_START 8192u /* pushcore_prewarm / prewarm2 / prewarmRelease and PUSHCORE_FLAG_WARMUP_GPU_ONLY */
 PUSHCORE_API uint32_t pushcore_features(void); /* additive export; absent in older builds (= 0) */
 /* The SECOND feature word (pushcore_features() has no free bit left but 15, promised to the NR dials). Additive export;
-   absent in older builds (= 0). Bits in use: 0, 1. */
+   absent in older builds (= 0). Bits in use: 0-3. */
 #define PUSHCORE_FEATURE2_GRAIN 1u /* PushCoreSettings.grainRemoval / grainStrength (read and logged; the pass is not in yet) */
 #define PUSHCORE_FEATURE2_EABI 2u  /* PushCoreSettings.extMask block (PUSHCORE_EXT_*) and pushcore_settingsExtent() */
 #define PUSHCORE_FEATURE2_NR_DIALS 4u /* PushCoreSettings.nrIntensity .. nrModel (PUSHCORE_EXT_NR_DIALS) */
+#define PUSHCORE_FEATURE2_IMPL_PICK 8u /* PushCoreSettings.implPick (PUSHCORE_EXT_IMPL_PICK): an older core runs Auto's picks */
 PUSHCORE_API uint32_t pushcore_features2(void);
 /* Additive export (GetProcAddress; absent in older builds = nothing past PUSHCORE_SETTINGS_SIZE_GRAIN is read): the largest
    PushCoreSettings size this core reads; a field is honoured iff offsetof(field) + sizeof(field) <= this value. */
