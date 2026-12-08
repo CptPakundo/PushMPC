@@ -96,7 +96,7 @@ LOGIC_MODULE(pacing) {
     // two close cadences -> the nearest
     seen.seen = { 41.7, 45.0 };
     CHECK(seen.Seen(43.0) == 41.7 && seen.Seen(43.6) == 45.0);
-    // FgFitRatio (CAD-4g): A = LearnCosts' p95 term bit for bit (ramp, both max branches); B each k by its own prior/show (pairK 0 -> label 1.4, 8 -> 2.0); < 48 -> 0
+    // FgFitRatio (CAD-4g): A = the pre-4h LearnCosts expression bit for bit (ramp, both max branches); B each k by its own prior/show (pairK 0 -> label 1.4, 8 -> 2.0); < 48 -> 0
     const auto norm = [](int k) { return FgNorm{ k * 0.5, k == 10 ? 9.0 : 2.0 }; };
     std::vector<FgSample> ramp, two;
     for (int i = 0; i < 60; ++i) ramp.push_back({ 8u, 1.0 + i * 0.37 }), two.push_back({ i % 2 ? 0u : 8u, i % 2 ? 14.0 : 10.0 });
@@ -105,6 +105,9 @@ LOGIC_MODULE(pacing) {
     const struct { double fps; size_t nCad; AppliedSource a; int want; } moved[] = { { 103.0, 1, { 100, 1 }, 0 }, { 103.5, 1, { 100, 1 }, kFpsMoved },
         { 96.5, 2, { 100, 1 }, kFpsMoved | kSeenMoved }, { 50.0, 0, { 0, 1 }, kSeenMoved }, { 50.0, 1, { 0, 1 }, 0 } };
     for (const auto& m : moved) CHECK_EQ(SourceMoved(m, m.a), m.want);
+    // WindowStepMs (CAD-4i): part B level 0 -> the plan step (R = 8 x 29.97 while 24p plays); part A, level 1, no plan step -> the source step
+    const struct { uint32_t plan; int level; double planMs; double want; } win[] = { { 8, 0, kMs30, kMs30 }, { 0, 0, kMs30, kMs24 }, { 8, 1, kMs30, kMs24 }, { 8, 0, 0, kMs24 } };
+    for (const auto& w : win) CHECK(WindowStepMs(w.plan, w.level, w.planMs, kMs24) == w.want);
     // the source interval (CAD-3a): cur follows sustained stretches (a 20-step burst kept), plan = the shortest sustained
     // (an 8-step seed replaced, never relaxes, kept over a seek, / rate), one plan change per sequence; S3j: a 12-step 24p
     // burst does not blend into a stuck value. k = the per-pair k at plan 8 x 30p (10 for 24p, 8 for 30p, 5 at 2x)

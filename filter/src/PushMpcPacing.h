@@ -53,9 +53,9 @@ template <class P, class C> inline void LivePlanOf(P& p, C& c, int liveMax)
 // CAD-4b2: a GPU timing's label = the k the core stamped on its pair (PushCoreGpuTiming.pairMultiplier), 0 (an older core) -> today's label
 inline int TimingK(uint32_t pairK, int label) { return pairK ? int(pairK) : label; }
 // CAD-4g: the per-k FG fit: each sample normalised by its OWN k's prior and show cost (norm(k) -> FgNorm), r = max(ms - show, ms * 0.5) / prior,
-// then one p95 over the ratios (LearnCosts' index rule) for the one (method, quality) scale's EMA. Part A (plan 0): every sample at the label,
-// a monotone map of ms -> the same element and operations as LearnCosts' max(p95 - show, p95 * 0.5) / prior, bit for bit. Under 48 samples or
-// a prior <= 0 -> 0 (no fit), as LearnCosts did. Part B: k = TimingK (the pair's stamped k). Caller: LearnCosts (CAD-4h)
+// then one p95 over the ratios (index min(n - 1, n * 0.95)) for the one (method, quality) scale's EMA. Part A (plan 0): every sample at the label,
+// a monotone map of ms -> bit for bit the pre-4h LearnCosts expression max(p95 - show, p95 * 0.5) / prior over the raw times. Under 48 samples
+// or a prior <= 0 -> 0 (no fit). Part B: k = TimingK (the pair's stamped k). Caller: LearnCosts (its only FG fit since CAD-4h)
 struct FgSample { uint32_t pairK; double ms; };
 struct FgNorm { double prior, show; };
 template <class Norm> inline double FgFitRatio(uint32_t plan, int label, const FgSample* s, size_t n, Norm norm)
@@ -77,6 +77,9 @@ struct AppliedSource { double fps = 0; size_t seen = 0; };
 enum : int { kFpsMoved = 1, kSeenMoved = 2 };
 template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > 0.03 ? kFpsMoved : 0) | (src.nCad != a.seen ? kSeenMoved : 0); }
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
+// CAD-4i (item D): the step of ScrExpected's window count: part B (plan > 0) at level 0 plays R = plan x 1000 / planStepMs whatever cadence plays
+// -> planStepMs; part A, the 2X and source levels and no plan step -> srcStepMs (as before). Caller: AdmissionTick, once the plan is published with m_mult
+inline double WindowStepMs(uint32_t plan, int level, double planStepMs, double srcStepMs) { return plan && level <= 0 && planStepMs > 0 ? planStepMs : srcStepMs; }
 // CAD-3b11a: one ask equals another byte for byte (S = the core's settings: 4-byte fields only, no padding). The per-pair call keeps the
 // copy the core refused (run settings + k) and tries again only when k or the running graph's settings differ from it (SameAsk false);
 // the copier compares Auto's newest ask with the one the live apply used (a differing one stays pending)
