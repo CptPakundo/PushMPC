@@ -113,12 +113,21 @@ inline bool SwapKeepsRunning(SwapStep s, bool user) { return !user && (s == Swap
 struct SwapRetry {
     static constexpr int kTries = 3;
     static constexpr double kBackoffMs = 5000.0;
-    uint64_t key = 0; int tries = 0; double nextMs = 0;
-    void Fail(uint64_t k, double nowMs) { tries = k == key ? tries + 1 : 1; key = k; nextMs = nowMs + kBackoffMs * double(1 << (tries - 1)); }
+    uint64_t key = 0; int tries = 0; double nextMs = 0; bool asked = false;
+    void Fail(uint64_t k, double nowMs) { tries = k == key ? tries + 1 : 1; key = k; nextMs = nowMs + kBackoffMs * double(1 << (tries - 1)); asked = false; }
     // true = this plan waits (backing off, or given up after kTries); another plan is never held
     bool Holds(uint64_t k, double nowMs) const { return tries > 0 && k == key && (tries >= kTries || nowMs < nextMs); }
-    // CAD-12: Auto's gate: an input change starts the tries afresh (also for a plan given up on), then Holds
-    bool Waits(uint64_t k, double nowMs, bool inputChange) { if (inputChange) *this = {}; return Holds(k, nowMs); }
+    // Auto's gate, one call: an input change starts the tries afresh (also for a plan given up on); Hold = the plan waits;
+    // CAD-13 Due = its back-off ran out: the plan (already chosen, its cost passed Decide; only the swap failed) is asked again
+    // as its own input, once per failure (no measured-cost upgrade gate: that one is for new upgrades); None = no retry state
+    enum class Gate { None, Hold, Due };
+    Gate At(uint64_t k, double nowMs, bool inputChange)
+    {
+        if (inputChange) *this = {};
+        if (Holds(k, nowMs)) return Gate::Hold;
+        if (tries == 0 || k != key || asked) return Gate::None;
+        asked = true; return Gate::Due;
+    }
 };
 // P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
 // one can be tried; it is kept as it runs (until the next rebuild for another reason) when the swap is off, in the legacy

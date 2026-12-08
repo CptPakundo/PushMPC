@@ -208,7 +208,11 @@ static void TestSwapVerdict()
       Check(r.Holds(7, 4999) && !r.Holds(7, 5000) && !r.Holds(8, 0), "swap refused -> keep + retry: the plan waits 5 s, then is tried again; another plan is never held");
       r.Fail(7, 5000); const bool second = r.Holds(7, 14999) && !r.Holds(7, 15000); r.Fail(7, 15000);
       Check(second && r.Holds(7, 1e12) && !r.Holds(8, 1e12), "swap abandoned -> keep: back-off doubles (10 s), after the third failure the plan stays off and the running graph plays on");
-      Check(r.Waits(7, 1e12, false) && !r.Waits(7, 1e12, true) && !r.Holds(7, 1e12), "swap given up: an input change starts the tries afresh (Auto's gate, Waits)"); }
+      using G = rl::SwapRetry::Gate; rl::SwapRetry d; d.Fail(7, 0);
+      const bool due = d.At(7, 4999, false) == G::Hold && d.At(8, 5000, false) == G::None && d.At(7, 5000, false) == G::Due && d.At(7, 5001, false) == G::None;
+      d.Fail(7, 5001); const bool again = d.At(7, 15001, false) == G::Due;
+      Check(due && again && r.At(7, 1e12, false) == G::Hold && r.At(7, 1e12, true) == G::None && !r.Holds(7, 1e12),
+            "Auto's gate: a dropped plan waits its back-off, is asked again once at it (Due, per failure), stays off after the third; an input change starts the tries afresh"); }
     using HS = rl::HoldsStep;
     Check(rl::HoldsOnlyRoute(true, false, false) == HS::Swap, "holds only: through the seamless swap when it can be tried");
     Check(rl::HoldsOnlyRoute(false, false, false) == HS::Defer, "holds only: SeamlessReload 0 keeps them as they run");
