@@ -16,6 +16,7 @@ const OUT = {
     ch: 'pushmpc/include/pushmpc/pm_names_c.h',
     cmake: 'cmake/pm_names.cmake',
     comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
+    js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
 };
 
 function load(file) {
@@ -137,6 +138,14 @@ function genSh(j) {
     return L.join('\n');
 }
 
+// app JS: one classic script (the pages' CSP allows 'self' scripts, no modules); values through JSON.stringify
+function genJs(j) {
+    const v = Object.fromEntries(Object.values(j.groups).flat().map((e) => [e.id, e.value]));
+    return [`// ${HEAD}`, '// Page: <script src="pm_names.js"> before the page scripts, then PmNames.kProductName etc.; node: require.',
+        `(() => { const n = Object.freeze(${JSON.stringify(v, null, 4)});`,
+        "if (typeof module !== 'undefined') module.exports = n; else window.PmNames = n; })();", ''].join('\n');
+}
+
 // CMake include: set(PM_<id> [==[value]==]) bracket arguments (no escaping, no variable expansion), for configure_file
 // templates (@PM_<id>@ with @ONLY) and CMake code
 const cmakeEsc = (s) => { if (s.includes(']==]')) throw new Error(`value ends a bracket argument: ${s}`); return `[==[${s}]==]`; };
@@ -221,7 +230,7 @@ function genComponentsH(c) {
 
 function generate(j, c = loadComponents()) {
     return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
-        [OUT.comp]: genComponentsH(c) };
+        [OUT.comp]: genComponentsH(c), [OUT.js]: genJs(j) };
 }
 
 module.exports = { load, loadComponents, checkRelease, generate, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };

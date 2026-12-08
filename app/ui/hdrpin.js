@@ -6,7 +6,8 @@
 //          decision: 'none'|'pinned'|'askKeepMine', windowsProfile}], giveBack: {state: 'idle'|'done'|'partial',
 //          failedScreens: [id]}, error: null|'busy'|'reset'} (the host's key from PinSaveNote). Shared controls only (style.css .dd/.btn, tip.js).
 (() => {
-  const MODES = [['off', 'Off'], ['player', 'Use for PushMPC only'], ['everywhere', 'Use everywhere']];
+  const P = (typeof module !== 'undefined' ? require('./pm_names.js') : window.PmNames).kProductName;   // the names table
+  const MODES = [['off', 'Off'], ['player', 'Use for ' + P + ' only'], ['everywhere', 'Use everywhere']];
   const ERR = { busy: 'Couldn\'t save the choice; try again', reset: 'Saved choices were damaged and were reset' };
   const h = (tag, cls, txt, tip) => { const e = document.createElement(tag); if (cls) e.className = cls;
     if (txt !== undefined) e.textContent = txt; if (tip) e.dataset.tip = tip; return e; };
@@ -23,7 +24,7 @@
     const top = h('div', 'hp-top');
     top.append(h('label', '', 'HDR calibration'), select(MODES, m.mode,
       'Keeps each screen on the HDR calibration profile you pick. Use everywhere: Windows uses it in every app. ' +
-      'Use for PushMPC only: PushMPC takes the profile\'s brightness, Windows stays as it is. Off: nothing is changed.',
+      'Use for ' + P + ' only: ' + P + ' takes the profile\'s brightness, Windows stays as it is. Off: nothing is changed.',
       v => send({ mode: v })));
     if (m.error) top.append(h('span', 'hp-note', ERR[m.error]));
     el.append(top);
@@ -45,7 +46,7 @@
     el.append(grid);
     const end = h('div', 'hp-top');
     end.append(btn('btn', 'Give Windows its old profiles back', 'Turns HDR calibration off and sets every screen back to the ' +
-      'profile it had before PushMPC changed it.', () => send({ giveBack: true })));
+      'profile it had before ' + P + ' changed it.', () => send({ giveBack: true })));
     const name = id => ((m.screens || []).find(s => s.id === id) || { name: id }).name;
     if (gb.state === 'done') end.append(h('span', 'hp-note', 'Done'));
     else if (gb.state === 'partial') end.append(h('span', 'hp-note', 'Not given back: ' + gb.failedScreens.map(name).join(', ')));
