@@ -1036,7 +1036,7 @@ inline std::vector<FgMethod> FgOrder(const Gpu& g)
 }
 // DirectML VFG makes at most 8x (the engine's limit); native NVIDIA VFG (RTX 30+) up to VfgCeiling()
 inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
-inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : CoreCeiling(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? 4 : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
+inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : CoreCeiling(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? std::min(4, MaxMultiplier(m, g)) : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
 inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 {
     switch (g.family) {
@@ -1448,6 +1448,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(c, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
     auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(c, m, q, mm); };
     auto costAt = [&](FgMethod m, int q, int mm, double base) { return base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs; };   // the plan at mm (pickFor, fitsAt)
+    const int liveCap = d.battery && s.onBattery == BatteryMode::Light ? 2 : s.autoCap;   // CAD-4e: Auto's caps as ONE value (delivery cap, battery Light 2x) for part B's live max: pass 0 and the outcome gate
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
@@ -1480,7 +1481,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), margin);
                 break;
             }
-            if (!pass && !BuiltMult(out, src.cad, src.nCad, LiveMax(m, g, r.sr && r.srMethod == Upscaler::IntelVsr, maxM)) && ++skipped) continue;
+            if (!pass && !BuiltMult(out, src.cad, src.nCad, LiveMax(m, g, r.sr && r.srMethod == Upscaler::IntelVsr, liveCap)) && ++skipped) continue;
             lastFit = mm;
             const double h = HoldMs(d, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
@@ -1832,7 +1833,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
     } else r.guardNote = r.multiplier >= 2 ? L"scene score only (no NVIDIA optical flow)" : L"";
-    if (const int b = s.smoother == kAuto ? BuiltMult(fps * r.multiplier, src.cad, src.nCad, LiveMax(r.fgMethod, g, r.sr && r.srMethod == Upscaler::IntelVsr, d.battery && s.onBattery == BatteryMode::Light ? 2 : s.autoCap)) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate); CAD-4d: Auto's caps as one value (battery Light 2x)
+    if (const int b = s.smoother == kAuto ? BuiltMult(fps * r.multiplier, src.cad, src.nCad, LiveMax(r.fgMethod, g, r.sr && r.srMethod == Upscaler::IntelVsr, liveCap)) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate); CAD-4e: liveCap, the same cap as pass 0
     // on battery (OnBattery = Light): frame generation 2x at most, VSR level 2 at most, no Neural Rendering / deband, SDR to HDR
     // boost Low, the cut guard without optical flow
     if (d.battery && s.onBattery == BatteryMode::Light) {
@@ -1846,7 +1847,6 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // P820: the predicted cost describes the plan that runs (it was the pre-clamp plan's, so the FG ladder's base, Decide under
         // the resolved / hold cap, could cost a higher multiplier than every 2x trial). Same terms as fixedCost / VSR / the guard above
         debandMs = 0;
-        r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
         r.predictedMs = baseCost(false) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs
                       + (r.sr ? VsrCost(c, r.srLevel, atOutput, pixOut, r.srFamily, method) : 0.0) + (r.multiplier >= 2 ? c.guardScore * c.card : 0.0);
     }
