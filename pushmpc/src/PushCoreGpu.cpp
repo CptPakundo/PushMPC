@@ -4570,6 +4570,8 @@ struct PushCore {
                 p.nrMs = sum;
             }
             p.videoHdrMs = ms(GpuStage::VideoHdr);
+            static_assert(sizeof(PushCoreGpuTiming) == 72 && offsetof(PushCoreGpuTiming, pairMultiplier) == 64, "PushCoreGpuTiming pair k (CAD-4b2)");
+            p.pairMultiplier = multiplier;   // CAD-4b2: the pair's k (15a above + decision 6 drop every pair given before the last live change or under another k; vplFailed's 1 marks its queued VPL samples as not this k)
             // the stages outside the graph: Intel VSR (bridge timestamps) as the upscaler, Intel VPL as the frame generation
             if (ivsrOn && p.srMs < 0 && !ivsrMs.empty()) { p.srMs = ivsrMs.front(); ivsrMs.pop_front(); }
             if (vplOn && p.fgBatchMs < 0 && !vplMs.empty()) { p.fgBatchMs = vplMs.front(); p.fg1Ms = p.fgBatchMs; vplMs.pop_front(); }

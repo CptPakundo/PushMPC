@@ -45,7 +45,8 @@ typedef struct ID3D11Fence ID3D11Fence;
                                     admission counters in Stats. 3: PushCoreSettings (PushMPC's own settings instead of a
                                     PushFPS chain session), shaderDir, per-stage NR / RTX Video HDR timings. A caller built
                                     for another version refuses this DLL and vice versa (the filter and the core ship together).
-                                    Within 3, appended by structSize: PushCoreSubmitTiming.pairMultiplier (CAD-4a), size 2980. */
+                                    Within 3, appended by structSize: PushCoreSubmitTiming.pairMultiplier (CAD-4a), size 2980.
+                                    Within 3, appended (ship together, no structSize): PushCoreGpuTiming.pairMultiplier (CAD-4b2), 72 bytes (was 64). */
 
 typedef struct PushCore PushCore; /* opaque */
 
@@ -516,6 +517,8 @@ typedef struct PushCoreGpuTiming {
     uint64_t sourceFrameId;    /* graph source frame id (1-based submit sequence) */
     double colorMs, srMs, fgBatchMs, fg1Ms, graphMs;
     double nrMs, videoHdrMs;   /* ABI 3: Neural Rendering (NR, all layers) and RTX Video HDR */
+    uint32_t pairMultiplier;   /* CAD-4b2 (same ABI 3, appended; no structSize here: .ax and pushcore.dll ship together): the k its pair ran at, 0 = not known */
+    uint32_t pairReserved;
 } PushCoreGpuTiming;
 
 PUSHCORE_API uint32_t pushcore_abiVersion(void);

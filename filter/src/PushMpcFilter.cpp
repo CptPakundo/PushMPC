@@ -6765,9 +6765,10 @@ void CPushMpcFilter::LearnCosts()
     // old rate's frames are still in the timings then and taught Auto that High at 5x costs 8 ms)
     const int64_t from = std::max<int64_t>(m_graphQpc, m_rateQpc.load()) + int64_t(3.0 * QpcFreq());
     std::vector<double> fg, sr, nr, hdr, rest;
+    const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(MethodOf(m_fgRun)));   // the label: the applied multiplier (capped for 2x-only methods)
     for (const auto& s : m_autoTimings) {
         if (s.qpc < from) continue;
-        if (a.multiplier >= 2 && s.fgLevel == 0 && s.t.fgBatchMs > 0) fg.push_back(s.t.fgBatchMs);
+        if (a.multiplier >= 2 && s.fgLevel == 0 && s.t.fgBatchMs > 0 && pm::TimingK(s.t.pairMultiplier, mult) == mult) fg.push_back(s.t.fgBatchMs);   // CAD-4b2: this label's pairs only
         if (a.sr && s.t.srMs > 0) sr.push_back(s.t.srMs);
         if (a.nr && s.t.nrMs > 0) nr.push_back(s.t.nrMs);
         if (a.videoHdr && s.t.videoHdrMs > 0) hdr.push_back(s.t.videoHdrMs);
@@ -6781,10 +6782,9 @@ void CPushMpcFilter::LearnCosts()
     auto ema = [](double& v, double x) { v = v * 0.5 + x * 0.5; };
     pm::Costs& c = m_costs;
     if (fg.size() >= 48 && KnownFg(m_fgRun)) {
-        // what pushcore really runs (after its own fallback), at the applied multiplier (capped for 2x-only methods)
+        // what pushcore really runs (after its own fallback), at the applied multiplier (mult above)
         const pm::FgMethod m = MethodOf(m_fgRun);
         const int q = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
-        const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(m));
         const double prior = pm::FgPrior(c, m, q, mult, pix);
         const int key = pm::FgKeyOf(m, q);
         // the renderer's work for the shown frames runs on the same GPU meanwhile and stretches the batch: Decide adds it

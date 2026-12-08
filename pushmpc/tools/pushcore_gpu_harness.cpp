@@ -1105,9 +1105,9 @@ int wmain(int argc, wchar_t** argv) {
     timings.resize(tn);
     std::vector<double> srV, fgV, graphV;
     std::ofstream tcsv(outDir / L"gpu-timings.csv");
-    tcsv << "sourceFrameId,colorMs,srMs,fgBatchMs,fg1Ms,graphMs\n";
+    tcsv << "sourceFrameId,colorMs,srMs,fgBatchMs,fg1Ms,graphMs,pairK\n";
     for (const auto& t : timings) {
-        tcsv << std::format("{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f}\n", t.sourceFrameId, t.colorMs, t.srMs, t.fgBatchMs, t.fg1Ms, t.graphMs);
+        tcsv << std::format("{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{}\n", t.sourceFrameId, t.colorMs, t.srMs, t.fgBatchMs, t.fg1Ms, t.graphMs, t.pairMultiplier);
         if (t.sourceFrameId <= warmup) continue;   // ids are 1-based; skip warm-up
         srV.push_back(t.srMs); fgV.push_back(t.fgBatchMs); graphV.push_back(t.graphMs);
     }
