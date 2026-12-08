@@ -429,6 +429,11 @@ LOGIC_MODULE(vrr)
         // removed, and the note says PushMPC asks again next time
         CHECK(rd == kElevDeclined && ok && s.m.size() == 1 && s.m.count(L"Media Player Classic") && kept.size() == 1 && d.ps.back().alive == false && mpc->vals[kNvVrrGateId].value == 1
               && NvElevText(rd, NvElevOp::Restore) == L"NVIDIA's settings were not put back: Windows' permission was not given. PushMPC asks again next time.");
+        // the next restore's step finds the profile gone or no longer gated: done, the record goes, nothing waits
+        for (const int gone : { int(kElevNoProfile), int(kElevNotGated) }) {
+            Store c = s; std::vector<std::wstring> k2; bool ok2 = false;
+            CHECK(NvElevRestoreAll(at, c, [&](NvElevOp, const std::wstring&) { return NvElevStart{ true, 0, gone }; }, k2, ok2) == kElevOk && ok2 && c.m.empty() && NvElevatedRestores(c).empty());
+        }
     }
     MovedRows(lt_counts_);
 }

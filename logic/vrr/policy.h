@@ -749,14 +749,15 @@ inline bool NvElevDone(NvBackupStore& st, const std::wstring& exe)
 }
 // the caller's side of the restore (setting off, uninstall): the elevated step through the same start for each record
 // holding the gate, NvElevDone when it succeeded, then the non-elevated rest in a fresh session (RestoreNv keeps a record
-// still holding the gate, so a declined step leaves only that one and PushMPC asks again next time). Returns kElevOk or
+// still holding the gate, so a declined step leaves only that one and PushMPC asks again next time; a vanished or no
+// longer gated profile counts as done, so Windows never asks for nothing). Returns kElevOk or
 // the first step's failure (NvElevText(rc, Restore) words it); restored: RestoreNv's result
 template <class Open, class Start> int NvElevRestoreAll(Open open, NvBackupStore& st, Start start, std::vector<std::wstring>& kept, bool& restored)
 {
     int rc = kElevOk;
     for (const auto& exe : NvElevatedRestores(st)) {
-        const int r = NvElevRc(start(NvElevOp::Restore, exe));
-        if (r == kElevOk) NvElevDone(st, exe); else if (rc == kElevOk) rc = r;
+        const int r = NvElevRc(start(NvElevOp::Restore, exe));   // profile gone / no longer NVIDIA's: nothing to put back = done
+        if (r == kElevOk || r == kElevNoProfile || r == kElevNotGated) NvElevDone(st, exe); else if (rc == kElevOk) rc = r;
     }
     auto io = open(); restored = io && RestoreNv(*io, st, kept);
     return rc;

@@ -157,8 +157,9 @@ inline int NvGsyncState()
     const auto ses = NvSession::Open(a);
     return ses ? vrr::StateNv(*ses, NvTargetsHere(), NvHostExe()) : -1;
 }
-// detail (optional): the technical lines for the log (save result, read-back check, entry points)
-inline std::wstring NvGsyncApply(std::wstring* detail = nullptr)
+// detail (optional): the technical lines for the log (save result, read-back check, entry points); gated (optional): the
+// players NVIDIA's gate keeps off (known exe names; the page asks before NvGsyncAllow)
+inline std::wstring NvGsyncApply(std::wstring* detail = nullptr, std::vector<std::wstring>* gated = nullptr)
 {
     const auto a = nvp::Load();
     if (!a.ok()) return L"NVAPI is not available (no NVIDIA driver)";
@@ -170,6 +171,7 @@ inline std::wstring NvGsyncApply(std::wstring* detail = nullptr)
         globMode = NvGlobalValue(a, ses->s, kNvVrrMode); globReq = NvGlobalValue(a, ses->s, kNvVrrRequest);
         NvRegStore store;
         r = vrr::ApplyNv(*ses, store, NvTargetsHere());
+        if (gated) *gated = r.gated;
         for (const auto& e : r.errors) result += e + L"; ";
         for (const auto& n : r.notes) skipped += n + L"; ";
         log += std::format(L"global before {} / {}; written {} covered {}; save {}; ", globMode, globReq, r.written.size(), r.covered.size(),
@@ -218,6 +220,25 @@ struct NvElevRunas {
         return { true, 0, int(code) };
     }
 };
+// the user's Allow on the page: one elevated step through start, the host's exe first; players sharing its NVIDIA profile
+// read NotGated after it, so the first other result ends the run (one click = one Windows prompt). Ok -> the normal apply
+// again (2 / 2). Returns the step's words for the page's note.
+inline std::wstring NvGsyncAllow(std::vector<std::wstring> gated, const NvElevRunas& start)
+{
+    const auto a = nvp::Load();
+    if (!a.ok()) return vrr::NvElevText(vrr::kElevNoDriver, vrr::NvElevOp::Apply);
+    std::stable_partition(gated.begin(), gated.end(), [h = NvHostExe()](const std::wstring& e) { return vrr::IEq(e, h); });
+    NvRegStore store; int rc = vrr::kElevNotGated;
+    for (const auto& exe : gated) if ((rc = vrr::NvElevApply([&] { return NvSession::Open(a); }, store, exe, start)) != vrr::kElevNotGated) break;
+    if (rc == vrr::kElevOk) NvGsyncApply();
+    return vrr::NvElevText(rc, vrr::NvElevOp::Apply);
+}
+// the user's OK is remembered: every gated player already has a record holding the gate (no need to ask again)
+inline bool NvGsyncRemembered(const std::vector<std::wstring>& gated)
+{
+    NvRegStore store; const auto held = vrr::NvElevatedRestores(store);
+    return !gated.empty() && std::ranges::all_of(gated, [&](const std::wstring& e) { return std::ranges::any_of(held, [&](const std::wstring& h) { return vrr::IEq(h, e); }); });
+}
 // back to what PushMPC found, for every backup record (any player, old per-exe keys too); the records holding NVIDIA's
 // gate first through the elevated step (start); true when nothing is left
 inline bool NvGsyncRestore(const NvElevRunas& start, std::wstring* note = nullptr)

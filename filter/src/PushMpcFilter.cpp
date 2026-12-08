@@ -71,6 +71,7 @@
 #include <shellapi.h>
 #include <fstream>
 #include "PushMpcExtras.h"
+#include "PushMpcTips.h"            // VRR-W6: the pages' one tooltip helper
 #include "PushMpcFastStart.h"
 #include "PushMpcLearned.h"         // what Auto keeps between sessions (rules against foreign GPU load)
 #include "PushMpcLogs.h"            // old logs go (filter logs and the per-process engine log)
@@ -8227,6 +8228,8 @@ public:
             bool nvidia = false; { std::lock_guard<std::mutex> lk(g_statusLock); nvidia = g_gpuKnown && g_gpu.family >= pm::kRtx50 && g_gpu.family <= pm::kGtx; }
             m_gsyncOffer = nvidia && pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Auto, true).vrrCapable && pm::NvGsyncState() == 0;
             if (pm::MpcBeInstalled()) SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC, L"Turn on G-SYNC for MPC-HC and MPC-BE");
+            m_tips.Add(m_Dlg, IDC_PM_GSYNC_ALLOW, L"Windows asks for permission once; PushMPC then changes only NVIDIA's setting that keeps G-SYNC off for this player, and uninstalling puts it back.");
+            m_tips.Add(m_Dlg, IDC_PM_GSYNC_NOTNOW, L"Leaves NVIDIA's settings as they are.");
         }
         ShowAdvanced(false);
         m_loading = false;
@@ -8327,12 +8330,15 @@ public:
             if (code == BN_CLICKED && id == IDC_PM_IMPORT) { Import(); return TRUE; }
             if (code == BN_CLICKED && id == IDC_PM_GSYNC) {
                 // the players' own NVIDIA profiles only (never the global one); the previous values are kept for uninstall
-                std::wstring detail; const std::wstring r = pm::NvGsyncApply(&detail);
+                std::wstring detail; const std::wstring r = pm::NvGsyncApply(&detail, &m_gated);
                 Log("G-SYNC for the players: " + Narrow(r) + " [" + Narrow(detail) + "]");
                 SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, r.c_str());
-                ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), pm::NvGsyncState() == 0 && m_advanced ? SW_SHOW : SW_HIDE);
+                // NVIDIA's gate keeps a player off: ask (Allow / Not now in this row), or go straight on when the OK is remembered
+                if (pm::NvGsyncRemembered(m_gated)) GsyncAllow(); else GsyncAsk(!m_gated.empty()); ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), pm::NvGsyncState() == 0 && m_advanced ? SW_SHOW : SW_HIDE);
                 return TRUE;
             }
+            if (code == BN_CLICKED && id == IDC_PM_GSYNC_ALLOW) { GsyncAllow(); return TRUE; }
+            if (code == BN_CLICKED && id == IDC_PM_GSYNC_NOTNOW) { SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, L""); GsyncAsk(false); return TRUE; }
             if ((code == BN_CLICKED && (id == IDC_PM_ENABLE || id == IDC_PM_FRAMELOG || id == IDC_PM_HDRLIMIT)) || code == CBN_SELCHANGE || (code == CBN_EDITCHANGE && id == IDC_PM_DISPPEAK)) { Dirty(); if (code == CBN_SELCHANGE) { UpdateCapsNote(); if (id == IDC_PM_CLEAN) UpdateNrRows(); } return TRUE; }
         }
         return CBasePropertyPage::OnReceiveMessage(hwnd, msg, w, l);
@@ -8340,6 +8346,7 @@ public:
     HRESULT ApplyImpl()
     {
         const pm::Settings s = Read();
+        const pm::VrrMode was = pm::LoadSettings().vrr;
         if (pm::SaveSettings(s)) pm::NrImportApplied(m_nrImported);   // saved: the import's exact values live in the registry now
         g_settingsSerial++;
         Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
@@ -8348,6 +8355,8 @@ public:
             Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthLabel(s.strength)),
             Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
             Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler))));
+        // VRR turned off: NVIDIA's settings go back as PushMPC found them (the gated ones through Windows' permission)
+        if (s.vrr == pm::VrrMode::Off && was != pm::VrrMode::Off) { std::wstring n; pm::NvGsyncRestore({ m_Dlg, pm::UpdaterPath(LocalAppData()) }, &n); Log("VRR off, NVIDIA restore: " + Narrow(n)); }
         return S_OK;
     }
 private:
@@ -8360,7 +8369,9 @@ private:
     // under the rows gives the reason, and choosing it anyway keeps Auto's pick (the note says that too). Before a
     // file has been played the GPU is not known yet: everything is listed as is.
     pm::Gpu m_capsGpu; bool m_capsKnown = false;
-    bool m_gsyncOffer = false;
+    bool m_gsyncOffer = false, m_asking = false;
+    std::vector<std::wstring> m_gated;   // the players NVIDIA's gate keeps off (from the last G-SYNC click)
+    pm::PageTips m_tips;
     pm::NrImported m_nrImported;   // PushFPS's exact tone / structure from the last Import (Read keeps them while the strength is unchanged)
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
     void UpdateNrRows()
@@ -8509,6 +8520,20 @@ private:
         s.hdrLimit = IsDlgButtonChecked(m_Dlg, IDC_PM_HDRLIMIT) == BST_CHECKED;
         return s;
     }
+    // the G-SYNC row: Allow / Not now take the note's place while the gate waits for the user's OK (advanced view only)
+    void GsyncAsk(bool ask)
+    {
+        m_asking = ask;
+        for (int id : { IDC_PM_GSYNC_ALLOW, IDC_PM_GSYNC_NOTNOW }) ShowWindow(GetDlgItem(m_Dlg, id), ask && m_advanced ? SW_SHOW : SW_HIDE);
+        ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC_NOTE), !ask && m_advanced ? SW_SHOW : SW_HIDE);
+    }
+    void GsyncAllow()
+    {
+        SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, pm::NvGsyncAllow(m_gated, { m_Dlg, pm::UpdaterPath(LocalAppData()) }).c_str());
+        GsyncAsk(false);
+        m_gsyncOffer = pm::NvGsyncState() == 0;
+        ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), m_gsyncOffer && m_advanced ? SW_SHOW : SW_HIDE);
+    }
     void ShowAdvanced(bool on)
     {
         m_advanced = on;
@@ -8523,6 +8548,7 @@ private:
             ShowWindow(GetDlgItem(m_Dlg, id), on ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_IMPORT), on && !m_pushFpsData.empty() ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), on && m_gsyncOffer ? SW_SHOW : SW_HIDE);
+        GsyncAsk(m_asking);
         SetDlgItemTextW(m_Dlg, IDC_PM_ADVANCED, on ? L"Hide advanced settings" : L"Show advanced settings");
         UpdateScroll();
     }
