@@ -1492,18 +1492,13 @@ int main()
             {   // W3: the filter's NR wiring (PushMpcNrWire.h): fill only for an Auto preset, SameGraph / GraphKey see every dial
                 auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat, bool hp = true) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
                                                                                s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat, hp); return s; };
-                // HL-1: HDR highlight protection rides its own bit with NR on in every mode; the setting's ON / OFF reaches ResolveNr (the
-                // core's fill of the engine's NrModel.hdrHighlightProtection); a toggle is another graph; NR off sends nothing
-                bool hpOk = core(false, true, NrPreset::Balanced, true).extMask == 0 && pushmpc::eabi::ResolveNr(core(false, true, NrPreset::Balanced, true)).hdrProtect == -1;
+                PushCoreSettings badHp = core(true, false, NrPreset::Balanced, true); badHp.nrHdrProtect = 7;   // ResolveNr 1 / 0 implies the bit; -1 = no bit or bad
+                bool hpOk = core(false, true, NrPreset::Balanced, true).extMask == 0 && pushmpc::eabi::ResolveNr(badHp).hdrProtect == -1 && (pushmpc::eabi::ResolveNr(badHp).bad & pushmpc::eabi::NrBadHdrProtect)
+                            && Settings{}.nrHdrProtect == kAuto && !NrHdrProtectOn(kAuto) && !Choice{}.nrHdrProtect && NrHdrProtectOn(1) && !NrHdrProtectOn(kOff);
                 for (bool nrAuto : { true, false }) for (bool feat : { true, false }) {
                     const PushCoreSettings on = core(true, nrAuto, NrPreset::Balanced, feat, true), off = core(true, nrAuto, NrPreset::Balanced, feat, false);
-                    hpOk = hpOk && (on.extMask & PUSHCORE_EXT_NR_HDR_PROTECT) && (off.extMask & PUSHCORE_EXT_NR_HDR_PROTECT) && pushmpc::eabi::ResolveNr(on).hdrProtect == 1 &&
-                           pushmpc::eabi::ResolveNr(off).hdrProtect == 0 && !pm::NrSameDials(on, off) && NrKeyPart(on) != NrKeyPart(off);
+                    hpOk = hpOk && pushmpc::eabi::ResolveNr(on).hdrProtect == 1 && pushmpc::eabi::ResolveNr(off).hdrProtect == 0 && !pm::NrSameDials(on, off) && NrKeyPart(on) != NrKeyPart(off);
                 }
-                PushCoreSettings badHp = core(true, false, NrPreset::Balanced, true); badHp.nrHdrProtect = 7;
-                const Settings defS;
-                hpOk = hpOk && pushmpc::eabi::ResolveNr(badHp).hdrProtect == -1 && (pushmpc::eabi::ResolveNr(badHp).bad & pushmpc::eabi::NrBadHdrProtect) &&
-                       defS.nrHdrProtect == kAuto && !NrHdrProtectOn(kAuto) && !Choice{}.nrHdrProtect && NrHdrProtectOn(1) && !NrHdrProtectOn(kOff);
                 check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b)");
                 bool fillOk = true;
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {

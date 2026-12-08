@@ -15,13 +15,7 @@
 //                                                                    Always written, so the preset survives Off and Custom)
 //   NrPriority       Visuals | Performance           default Visuals (NRS7: Neural Rendering's own priority; Performance lets Auto lower
 //                                                                    NR's work size before a frame generation step; Visuals never does)
-//   NrHdrProtect     On | Off                        default absent = kNrHdrProtectDefault = Off (HL-1b, user 12-08: as Veyra 2.2.5).
-//                                                                    NVIDIA Neural Rendering's HDR highlight protection, both Auto presets
-//                                                                    and Custom; ignored by AMD NR. Written only when pinned. Tooltip:
-//                                                                    "On: bright HDR areas (above about 150 nits) and strongly saturated
-//                                                                    colours keep their original look; Neural Rendering fades out there.
-//                                                                    Off (default): Neural Rendering works on bright areas too, as it does
-//                                                                    in SDR. NVIDIA Neural Rendering in HDR only."
+//   NrHdrProtect     On | Off                        default Off (kNrHdrProtectDefault: why; written only when pinned; NVIDIA NR in HDR, see pushcore_abi.h nrHdrProtect)
 //   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
 //                                                                    never starts NR from an Auto it does not know (it reads Auto as Off). Read
 //                                                                    alone when NeuralRendering is absent: On = Custom, a stored Auto = Off; when
