@@ -92,7 +92,7 @@ struct Warm {
     std::vector<uint8_t> settings;
     PushCoreOutputInfo out{};
     bool owned = false;
-    std::map<std::tuple<uint32_t, uint32_t, uint32_t, int32_t, int32_t>, std::array<int32_t, 4>> colours;   // last seen per stream
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t, int32_t, int32_t>, std::pair<std::array<int32_t, 4>, std::array<float, 3>>> colours;   // last seen per stream: colour, HDR10 static metadata
     // fast start (as the MPC-HC filter): on a cold open "core" is first a quick graph (NVIDIA Image Scaling for RTX VSR,
     // no NGX: ~0.5 s); the full graph opens on a worker thread (pushcore's GPU-only warm-up: no use of mpv's immediate
     // context, so no decoder lock) and takes over at a submit (Handover)
@@ -300,7 +300,8 @@ public:
         const bool ten = st.fmt == PMENG_FMT_P010;
         auto ck = std::make_tuple(st.width, st.height, st.fmt, st.fps_num, st.fps_den);
         std::array<int32_t, 4> col = { st.range, st.matrix, st.primaries, st.transfer };
-        if (auto it = w.colours.find(ck); it != w.colours.end()) col = it->second;
+        std::array<float, 3> meta = { st.mastering_peak_nits, st.max_cll_nits, st.max_fall_nits };
+        if (auto it = w.colours.find(ck); it != w.colours.end()) { col = it->second.first; meta = it->second.second; }
         else {
             if (col[1] == 2 || col[1] == 0) col[1] = ten && (st.width >= 3200 || st.height >= 1800) ? 9 : st.width < 1024 && st.height < 600 ? 6 : 1;
             if (col[3] == 2 || col[3] == 0) col[3] = col[1] == 9 && ten ? 16 : 1;
@@ -308,6 +309,7 @@ public:
             if (col[0] == 0) col[0] = 1;
         }
         m_col = col;
+        m_st.mastering_peak_nits = meta[0]; m_st.max_cll_nits = meta[1]; m_st.max_fall_nits = meta[2];
 
         // the GPU and the display as Auto sees them
         // R-MN1: the query once ran with structSize 0 and the core folder as the root, so it always failed and Auto
@@ -560,15 +562,18 @@ public:
                 else { Log("d3d11: content change not applied (" + why + "): keeping the open settings"); m_ps = old; m_choice = oldC; if (!Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) { err = why; return PMENG_ERROR; } }
             }
         }
-        // the frame's own colour: reopen once if the guess was wrong (format of the pool stays; tags follow the core)
+        // the frame's own colour and HDR10 static metadata: reopen once if the guess was wrong (format of the pool stays;
+        // tags follow the core). Unlike colour, a frame without static metadata means none (0), never the cached stream's.
+        const std::array<float, 3> fm = { src.mastering_peak_nits, src.max_cll_nits, src.max_fall_nits };
+        const std::array<float, 3> om = { m_st.mastering_peak_nits, m_st.max_cll_nits, m_st.max_fall_nits };
         const std::array<int32_t, 4> fc = { src.range ? src.range : m_col[0], src.matrix != 2 && src.matrix ? src.matrix : m_col[1],
                                             src.primaries != 2 && src.primaries ? src.primaries : m_col[2], src.transfer != 2 && src.transfer ? src.transfer : m_col[3] };
-        w.colours[std::make_tuple(m_st.width, m_st.height, m_st.fmt, m_st.fps_num, m_st.fps_den)] = fc;
-        if (fc != m_col) {
+        w.colours[std::make_tuple(m_st.width, m_st.height, m_st.fmt, m_st.fps_num, m_st.fps_den)] = { fc, fm };
+        if (fc != m_col || fm != om) {
             if (!m_pending.empty() || m_sinceOpen > 0) { /* mid-stream colour change: keep going with the open core */ }
             else {
-                Log(std::format("d3d11: colour {}/{}/{}/{} differs from the guess: reopening", fc[0], fc[1], fc[2], fc[3]));
-                m_col = fc; m_src.hdr = IsHdr(fc[3]);
+                Log(std::format("d3d11: colour {}/{}/{}/{} (mastering peak {} MaxCLL {} MaxFALL {}) differs from the guess: reopening", fc[0], fc[1], fc[2], fc[3], fm[0], fm[1], fm[2]));
+                m_col = fc; m_st.mastering_peak_nits = fm[0]; m_st.max_cll_nits = fm[1]; m_st.max_fall_nits = fm[2]; m_src.hdr = IsHdr(fc[3]);
                 m_ps = pmvs::ToCore(m_settings, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
                 if (m_forceK) m_ps.multiplier = uint32_t(m_forceK);
                 std::string why;

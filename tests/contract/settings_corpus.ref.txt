@@ -486,6 +486,16 @@ v- | DisplayPeak=DWORD:1 | load - | save - | reload same
 v- | DisplayPeak=EXPAND:"On" | load - | save - | reload same
 v- | DisplayPeak=BINARY:"On" | load - | save - | reload same
 v- | DisplayPeak=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
+v- | HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
+v- | HdrPin=SZ:"Everywhere" | load - | save - | reload same
+v- | HdrPin=SZ:"" | load - | save - | reload same
+v- | HdrPin=SZ:"junk" | load - | save - | reload same
+v- | HdrPin=DWORD:0 | load - | save - | reload same
+v- | HdrPin=DWORD:1 | load - | save - | reload same
+v- | HdrPin=EXPAND:"On" | load - | save - | reload same
+v- | HdrPin=BINARY:"On" | load - | save - | reload same
+v- | HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
 v- | Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v- | Osd=SZ:"Brief" | load - | save - | reload same
 v- | Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -1066,6 +1076,16 @@ v=1 | SettingsVersion=SZ:"1" DisplayPeak=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=BINARY:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"Everywhere" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"junk" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=DWORD:0 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=DWORD:1 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=EXPAND:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=BINARY:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Brief" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -1646,6 +1666,16 @@ v=2 | SettingsVersion=SZ:"2" DisplayPeak=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=BINARY:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"Everywhere" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"junk" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=DWORD:0 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=DWORD:1 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=EXPAND:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=BINARY:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Brief" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -1757,5 +1787,5 @@ v=junk | SettingsVersion=SZ:"junk" VsrStyle=SZ:"Standard" | load - | save - | re
 v=#2 | SettingsVersion=DWORD:2 | load - | save - | reload same
 v=#2 | SettingsVersion=DWORD:2 FgQuality=SZ:"Medium" | load fgQuality=Medium | save FgQuality=SZ:"Medium" | reload same
 v=#2 | SettingsVersion=DWORD:2 VsrStyle=SZ:"Standard" | load vsrStyle=Standard | save VsrStyle=SZ:"Standard" | reload same
-# rows per stored version: v-=581 v=#2=3 v=0=3 v=1=580 v=2=580 v=2x=3 v=3=3 v=junk=3
-# values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrLimit=11 HdrMethod=11 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 NeuralRendering x CleanUp=64 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=17 Vrr=12 VsrStyle=13
+# rows per stored version: v-=591 v=#2=3 v=0=3 v=1=590 v=2=590 v=2x=3 v=3=3 v=junk=3
+# values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 NeuralRendering x CleanUp=64 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=17 Vrr=12 VsrStyle=13

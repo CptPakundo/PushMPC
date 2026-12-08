@@ -540,10 +540,12 @@ static pm_pc* OpenImpl(const pm_pc_cfg* cfgIn, ID3D11Device* device, HANDLE mute
     si.format = cfg->bits > 8 ? PUSHCORE_INPUT_P010 : PUSHCORE_INPUT_NV12;
     si.fpsNum = cfg->fps_num; si.fpsDen = cfg->fps_den;
     si.range = cfg->range; si.matrix = cfg->matrix; si.primaries = cfg->primaries; si.transfer = cfg->transfer;
+    si.masteringPeakNits = cfg->mastering_peak_nits; si.maxCllNits = cfg->max_cll_nits; si.maxFallNits = cfg->max_fall_nits;
     si.displayHdr = pc->disp.hdr ? 1u : 0u;
     CoreKey& key = pc->key;
     key.width = si.width; key.height = si.height; key.format = si.format; key.fpsNum = si.fpsNum; key.fpsDen = si.fpsDen;
     key.range = si.range; key.matrix = si.matrix; key.primaries = si.primaries; key.transfer = si.transfer; key.displayHdr = si.displayHdr;
+    key.meta = { si.masteringPeakNits, si.maxCllNits, si.maxFallNits };
     key.adapterLuid = host.DeviceLuid();
     Reuse how = Reuse::Open; double ms = 0;
     if (!AcquireFor(pc, how, ms, e)) { SetErr(err, errsize, e); delete pc; return nullptr; }
