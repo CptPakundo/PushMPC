@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <vector>
 
@@ -29,6 +30,27 @@ struct Egress {
     uint64_t copyAllocValue[kCopyLists]{};
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> copyList;
     uint32_t copyNext = 0;
+    bool curveFailed = false;             // HDRC-2d3: the curve ring or pass was not made: the curve stays off until the next egress build
+    void clearRings() { outSlots.clear(); outNext = 0; curveSlots.clear(); curveNext = 0; curvePass = {}; curveFailed = false; }
+    // The curve ring + pass, made on first use. false = not made (logged once): the caller hands the frame out without the curve
+    bool curveReady(uint32_t count) {
+        if (!curveSlots.empty()) return true;
+        if (curveFailed) return false;
+        const char* t = std::getenv("PUSHMPC_TEST_CURVE_FAIL");   // TEST ONLY: =1 forces this failure
+        if (!(t && *t == '1') && makeRing(curveSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS |
+                D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) && curvePass.make(core().ctx.device(), count * kCopyLists))
+            return true;
+        curveSlots.clear();
+        curvePass = {};
+        curveFailed = true;
+        veyra::log::error("pushcore", "HDR curve: ring or pass not made: the curve is off until the next egress build");
+        return false;
+    }
+    // The ring the next handout takes is held by the host (copy ring in COPY mode, the curve ring once made): nothing
+    // changes until the host returns frames
+    bool ringFull(bool copyMode) const {
+        return (copyMode && outSlots[outNext % outSlots.size()].held) || (!curveSlots.empty() && curveSlots[curveNext % curveSlots.size()].held);
+    }
 
     // One shared D3D12 ring the host opens in D3D11 (the copy egress and the HDR curve), plus the list that fills it
     bool makeRing(std::vector<OutSlot>& r, uint32_t count, D3D12_RESOURCE_FLAGS flags) {

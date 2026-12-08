@@ -4329,7 +4329,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     }
 
     int buildEgress() {
-        opened.clear(); outSlots.clear(); outNext = 0; curveSlots.clear(); curveNext = 0; curvePass = {};
+        opened.clear(); clearRings();
         egressMode = gd.shareableOutputs ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
         if (xessSrOn) description += std::format("; upscaler {} (Intel XeSS SR)", graph->fsrSrProviderVersion());
         if (xefg) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
@@ -6430,10 +6430,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // HDRC-2d2b: curve = the source frame's record (Batch::curve); no pass (off, SDR) = the two paths below unchanged
     int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr,
                 const pushmpc::hdrcurve::Constants* curve = nullptr) {
-        const int mode = graphLease ? pushmpc::hdrcurve::Mode(curve, hdrOut, graph->outputFormat()) : -1;
-        if (mode >= 0 && curveSlots.empty() && (!makeRing(curveSlots, 2 * graphMultiplier + 2, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) || !curvePass.make(ctx.device(), uint32_t(curveSlots.size()) * kCopyLists)))
-            { curveSlots.clear(); return fail("HDR curve: ring or pass not made"); }   // first enable
+        int mode = graphLease ? pushmpc::hdrcurve::Mode(curve, hdrOut, graph->outputFormat()) : -1;
+        if (mode >= 0 && !curveReady(2 * graphMultiplier + 2)) mode = -1;   // not made: logged once, the frame goes out without the curve
         if (graphLease && (mode >= 0 || egressMode == PUSHCORE_EGRESS_COPY)) {
             auto& r = mode >= 0 ? curveSlots : outSlots;
             auto& next = mode >= 0 ? curveNext : outNext;
@@ -6613,7 +6611,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 vpl.waitDone(uint32_t(std::max<long long>(1, left)));
             } else if (f.lease && !f.lease->ready() && f.lease->readyFenceObject) {
                 if (waitFence(f.lease->readyFenceObject.Get(), f.lease->readyFence, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return fail("poll: the device was removed");
-            } else if (egressMode == PUSHCORE_EGRESS_COPY && outSlots[outNext % outSlots.size()].held) {
+            } else if (ringFull(egressMode == PUSHCORE_EGRESS_COPY)) {
                 break;   // nothing will change until the caller returns frames
             } else {
                 Sleep(0);
@@ -6753,7 +6751,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 lowMade, lowEager, lowReleased, lowParts, lowPolicy.Dropped()));
         spanLow.shutdown(); spanLowState = 0; lowMade = lowReleased = lowParts = lowEager = 0; lowPolicy = {};
         spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
-        opened.clear(); outSlots.clear(); curveSlots.clear(); curvePass = {};
+        opened.clear(); clearRings();
         setPhase("teardown: Intel VPL / VSR");
         vpl.shutdown(); vplOn = false; ivsr.reset(); ivsrOn = false;
         if (graph) setPhase("teardown: graph shutdown (NGX features, VFG, RTX VSR, CUDA frees)");
