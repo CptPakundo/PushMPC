@@ -135,6 +135,11 @@ struct Grid {
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r3.vsrLast", "rule 3 (Smoothness): Auto VSR level never lowers M against VSR level 1", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
+        // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks
+        // (ToCore's multiplier and plan by AskMultOf; built too), so a new stream's first sustained cadence is no swap
+        { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, CoreCeiling()); AskMultOf(b, o, CoreCeiling());
+          Expect("cad.sameAsk", "CAD-6: one seen cadence (= fps) asks what no seen cadence asks", true, SameAsk(a, b) && r.built == o.built,
+                 id + " " + Narrow(FgMethodLabel(r.fgMethod)) + " x" + std::to_string(r.multiplier) + " b" + std::to_string(r.built) + " vs " + Narrow(FgMethodLabel(o.fgMethod)) + " x" + std::to_string(o.multiplier) + " b" + std::to_string(o.built)); }
         // rule 4: a source already at the output size gets no artifact reduction from Auto
         const bool atScreen = std::min(double(d.width) / src.w, double(d.height) / src.h) <= 1.05;
         Expect("r4.noAR", "rule 4: Auto: a source at the screen size gets no VSR / artifact reduction", s.sharper == kAuto && s.target == UpscaleTarget::Screen && atScreen, !r.sr, id);
