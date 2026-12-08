@@ -1,6 +1,6 @@
 # Resolves concrete versions for scripts/vapoursynth-pin.json on the runners (nothing is downloaded on a user's machine):
 #   - Windows: VapourSynth portable (official GitHub release), the Python embeddable package from python.org that this
-#     VapourSynth release is built for, shinchiro's mpv (x86_64) for CI;
+#     VapourSynth release targets, shinchiro's mpv (x86_64) and libmpv (mpv-dev, for the Plex swap);
 #   - Linux / macOS: the VapourSynth wheel of the same release from PyPI (for the portable CI's vspipe test).
 # It downloads them, prints URL + SHA-256 as the job summary and uploads pins-*.json as an artifact. A maintainer copies
 # the values into scripts/vapoursynth-pin.json; this workflow never changes the repository.
@@ -40,24 +40,22 @@ jobs:
           Write-Host 'Portable zip (top level, sdk, pyd):'
           Get-ChildItem "$d\vs" | ForEach-Object { Write-Host "  $($_.Name)" }
           Get-ChildItem "$d\vs" -Recurse -File | Where-Object { $_.FullName -match '\\sdk\\|\.pyd$|python3\d*\.dll$' } | ForEach-Object { Write-Host "  $($_.FullName.Substring($d.Length + 4))" }
-          # the Python minor version this build wants: the .pyd's cp tag, else the portable install script
+          # the Python minor: the one VapourSynth's own portable installer targets (its $PythonVersionMinor default; R82: 3.14),
+          # else the .pyd's cp tag (for an abi3 module only the floor); the patch: the newest of that minor with an embed zip
           $minor = $null
-          $pyd = Get-ChildItem "$d\vs" -Recurse -Filter 'vapoursynth*.pyd' | Select-Object -First 1
-          if ($pyd -and $pyd.Name -match 'cp3(\d+)') { $minor = $Matches[1] }
-          $exact = $null
-          $inst = $vs.assets | Where-Object { $_.name -match '^Install-Portable-VapourSynth.*\.ps1$' } | Select-Object -First 1
+          $inst = $vs.assets | Where-Object { $_.name -match '^Install-Portable-VapourSynth.*\.(ps1|zip)$' } | Select-Object -First 1
           if ($inst) {
-            Invoke-WebRequest $inst.browser_download_url -OutFile "$d\install.ps1"
-            $t = Get-Content "$d\install.ps1" -Raw
-            ($t -split "`n") | Where-Object { $_ -match 'python' } | Select-Object -First 15 | ForEach-Object { Write-Host "  script: $($_.Trim())" }
-            if ($t -match 'python-(3\.(\d+)\.\d+)-embed-amd64\.zip') { $exact = $Matches[1]; if (-not $minor) { $minor = $Matches[2] } }
+            Invoke-WebRequest $inst.browser_download_url -OutFile "$d\$($inst.name)"
+            if ($inst.name -like '*.zip') { Expand-Archive "$d\$($inst.name)" "$d\inst" -Force } else { New-Item -ItemType Directory "$d\inst" -Force | Out-Null; Copy-Item "$d\$($inst.name)" "$d\inst" }
+            $t = (Get-ChildItem "$d\inst" -Filter *.ps1 | Get-Content -Raw) -join "`n"
+            if ($t -match '\$PythonVersionMinor\s*=\s*(\d+)') { $minor = $Matches[1] }
           }
-          if (-not $minor) { $minor = '12'; Write-Host '::warning::Python minor not detected, using 3.12' }
-          if (-not $exact) {
-            for ($p = 30; $p -ge 0; $p--) {
-              $u = "https://www.python.org/ftp/python/3.$minor.$p/python-3.$minor.$p-embed-amd64.zip"
-              try { Invoke-WebRequest -Method Head $u | Out-Null; $exact = "3.$minor.$p"; break } catch {}
-            }
+          $pyd = Get-ChildItem "$d\vs" -Recurse -Filter 'vapoursynth*.pyd' | Select-Object -First 1
+          if (-not $minor -and $pyd -and $pyd.Name -match 'cp3(\d+)') { $minor = $Matches[1] }
+          if (-not $minor) { throw 'Python minor not found (installer script, .pyd cp tag)' }
+          $exact = $null
+          for ($p = 40; $p -ge 0 -and -not $exact; $p--) {
+            try { Invoke-WebRequest -Method Head "https://www.python.org/ftp/python/3.$minor.$p/python-3.$minor.$p-embed-amd64.zip" | Out-Null; $exact = "3.$minor.$p" } catch {}
           }
           $pyUrl = "https://www.python.org/ftp/python/$exact/python-$exact-embed-amd64.zip"
           $pySha = Get $pyUrl "$d\python.zip"
@@ -65,12 +63,15 @@ jobs:
           $m = $mpv.assets | Where-Object { $_.name -match '^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
           if (-not $m) { throw 'no mpv-x86_64 7z in the shinchiro release' }
           $mpvSha = Get $m.browser_download_url "$d\mpv.7z"
+          $dev = $mpv.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
+          if (-not $dev) { throw 'no mpv-dev-x86_64 7z in the shinchiro release' }
+          $devSha = Get $dev.browser_download_url "$d\mpv-dev.7z"
           $vsSrcUrl = "https://github.com/vapoursynth/vapoursynth/archive/refs/tags/$($vs.tag_name).tar.gz"
           $srcSha = Get $vsSrcUrl "$d\vs-src.tar.gz"
           $out = [ordered]@{
             vapoursynth = @{ tag = $vs.tag_name; url = $a.browser_download_url; sha256 = $vsSha }
             python = @{ version = $exact; url = $pyUrl; sha256 = $pySha }
-            mpvForCi = @{ tag = $mpv.tag_name; url = $m.browser_download_url; sha256 = $mpvSha }
+            shinchiroMpv = @{ tag = $mpv.tag_name; url = $m.browser_download_url; sha256 = $mpvSha; libmpv = @{ url = $dev.browser_download_url; sha256 = $devSha; size = $dev.size } }
             vapoursynthSource = @{ url = $vsSrcUrl; sha256 = $srcSha }
           }
           $out | ConvertTo-Json -Depth 4 | Set-Content "$d\pins-windows.json"
@@ -79,6 +80,7 @@ jobs:
             "| VapourSynth portable | $($vs.tag_name) | ``$vsSha`` | $($a.browser_download_url) |",
             "| Python embeddable | $exact | ``$pySha`` | $pyUrl |",
             "| shinchiro mpv | $($mpv.tag_name) | ``$mpvSha`` | $($m.browser_download_url) |",
+            "| shinchiro libmpv | $($mpv.tag_name) | ``$devSha`` | $($dev.browser_download_url) |",
             "| VapourSynth source | $($vs.tag_name) | ``$srcSha`` | $vsSrcUrl |") -join "`n" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:

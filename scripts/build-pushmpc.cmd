@@ -68,12 +68,11 @@ for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content 
 if not defined PUSHFPS_DISPLAY_VERSION (echo build-pushmpc: scripts\engine-pin.json has no displayVersion & exit /b 1)
 rem the SDKs: the ONE resolution step (scripts\engine-sdks.ps1, as on CI): the pins the engine itself names, fetched by
 rem commit into <deps>\sdk-<name>-<version> (kept, one folder per version); their roots are part of the compared options,
-rem so a pin change configures a reused tree again. CUDA headers and FidelityFX 1.x come from sdk.extra (CUDART_ROOT,
-rem FFX1_ROOT when set, else <deps>\cudart-root and <deps>\ffx1\sdk).
+rem so a pin change configures a reused tree again; the CUDA headers too (sdk.extra CUDART_ZIP -> CUDART_ROOT). FidelityFX
+rem 1.x from FFX1_ROOT when set, else <deps>\ffx1\sdk.
 del "%PUSHMPC_BUILD_DIR%\sdk.env" 2>nul
 powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\engine-sdks.ps1" -EngineRoot "%PUSHMPC_PUSHFPS_SRC%" -FetchTo "%DEPS%" -EnvFile "%PUSHMPC_BUILD_DIR%\sdk.env" >"%PUSHMPC_BUILD_DIR%\sdk.log" 2>&1 || (type "%PUSHMPC_BUILD_DIR%\sdk.log" & exit /b 1)
 for /f "usebackq tokens=1* delims==" %%a in ("%PUSHMPC_BUILD_DIR%\sdk.env") do set "SDK_%%a=%%b"
-if not defined CUDART_ROOT set "CUDART_ROOT=%DEPS%\cudart-root"
 if not defined FFX1_ROOT set "FFX1_ROOT=%DEPS%\ffx1\sdk"
 set DOVI=-DVEYRA_ENABLE_LIBDOVI=OFF
 if exist "%DEPS%\libdovi\bin\dolby_vision.dll" set "DOVI=-DVEYRA_ENABLE_LIBDOVI=ON "-DVEYRA_LIBDOVI_ROOT=%DEPS:\=/%/libdovi""
@@ -84,7 +83,7 @@ rem the MSVC loop optimiser bug guard for PushFPS's own targets too (cmake\msvc-
 set "PUSHMPC_CFG="-DPUSHMPC_SOURCE_DIR=%CORE:\=/%" "-DCMAKE_PROJECT_INCLUDE=%REPO:\=/%/cmake/msvc-loop-guard.cmake" "-DVEYRA_DISPLAY_VERSION=%PUSHFPS_DISPLAY_VERSION%" %NVOF_ARG%"
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_DLSS_SDK_ROOT=%SDK_DLSS_ROOT%" "-DVEYRA_NVENC_HEADERS_ROOT=%SDK_NVCODEC_ROOT%" "-DVEYRA_XESS_ROOT=%SDK_XESS_ROOT%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_FIDELITYFX2_ROOT=%SDK_FFX2_ROOT%" "-DVEYRA_AMF_SDK_ROOT=%SDK_AMF_ROOT%""
-set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%CUDART_ROOT:\=/%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%SDK_CUDART_ROOT%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS:\=/%/pushflow/ort" "-DVEYRA_DIRECTML_ROOT=%DEPS:\=/%/pushflow/dml" "-DVEYRA_ORT_DML_ROOT=%DEPS:\=/%/pushflow""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_PMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" -DPMML_REQUIRE_PLUGIN_EPS=ON %DOVI% %VPL%"
 rem the GPU harness's FidelityFX runtime files, when there (scripts\fidelityfx-fetch.ps1 -Cache <deps>\fidelityfx lays them out)
