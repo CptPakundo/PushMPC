@@ -3059,7 +3059,7 @@ private:
     std::mutex m_autoLock;               // the members below
     pm::Choice m_choice; bool m_haveChoice = false;
     PlanSettings m_applied = {}, m_pending = {};
-    pm::Settings m_appliedSettings; pm::Display m_display, m_appliedDisplay; double m_appliedFps = 0;
+    pm::Settings m_appliedSettings; pm::Display m_display, m_appliedDisplay; pm::AppliedSource m_appliedSrc;   // CAD-7: fps + seen-cadence count of the applied plan (pm::SourceMoved)
     pm::Costs m_costs; bool m_learnedLoaded = false;
     uint32_t m_learnSession = 0;                         // this filter's session number (PushMpcLearned.h), 0 = not started
     std::map<std::wstring, double> m_sessionLearned;     // what this session measured (m_autoLock): into the histories at SaveLearned
@@ -3840,10 +3840,10 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         }
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
-            m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_appliedDisplay = m_display; m_appliedFps = SourceInfo().fps;
+            m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
             m_planContent = m_contentClass.load() * 2 + (m_contentCg.load() ? 1 : 0); m_holdsDeferredLogged = false; m_holdsSwapRefused = false;
             m_haveChoice = true;
-            m_openFps = m_appliedFps;
+            m_openFps = m_appliedSrc.fps;
         }
         PublishNotes(m_cfg.user, c);
         LogChoice("open", c);
@@ -6629,7 +6629,7 @@ void CPushMpcFilter::OnSourceRateMeasured()
     PlanSettings opened;
     { std::lock_guard<std::mutex> lk(m_autoLock); opened = m_applied; }
     if (SameGraph(next, opened)) {
-        { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedFps = fps; m_choice = c; }
+        { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSrc.fps = fps; m_choice = c; }
         Log(std::format("the timestamps say {:.3f} fps (the open used {:.3f}): the same choice, the open goes on", fps, m_openFps));
         m_openFps = fps;
         return;
@@ -7142,7 +7142,7 @@ void CPushMpcFilter::AutoLoop()
             { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d;
               nrRunning = m_mode == Mode::Active && m_applied.nr != 0;
               { pm::Settings sc = s; sc.autoCap = m_appliedSettings.autoCap;   // autoCap is re-resolved below: a cap change is no NR input
-                nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (m_appliedFps > 0 && std::fabs(src.fps - m_appliedFps) / m_appliedFps > 0.03); }
+                nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved); }
               costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
               if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; }
               if (m_mode == Mode::Active) costs.nrRunningSize = m_applied.nr ? int(m_applied.nrSize) : -1; }   // NRS7: also with FG off   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
@@ -7382,10 +7382,10 @@ void CPushMpcFilter::AutoLoop()
         if (m_mode != Mode::Active || LegacyMode() || m_reloading || m_faulted || m_settingsPending) continue;
         if (m_planDropSerial.load() != ladDropSeen) continue;   // P765: a drop since this tick's top (bumped before the pending flag cleared): the next tick clears its state first
         PlanSettings next = ToCore(s, c), cur;
-        pm::Settings appliedS; pm::Display appliedD; double appliedFps;
+        pm::Settings appliedS; pm::Display appliedD; pm::AppliedSource appliedSrc;
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
-            cur = m_applied; appliedS = m_appliedSettings; appliedD = m_appliedDisplay; appliedFps = m_appliedFps;
+            cur = m_applied; appliedS = m_appliedSettings; appliedD = m_appliedDisplay; appliedSrc = m_appliedSrc;
         }
         // W3c-2: NR Auto's switch-off released at a scene cut and NR still running: applied at once (the clamp below), not
         // after the measured-cost path's waits
@@ -7419,7 +7419,8 @@ void CPushMpcFilter::AutoLoop()
             m_settingsPending = true; SetEvent(m_hSubmit);
             continue;
         }
-        const bool inputsBase = !(s == appliedS) || !(d == appliedD) || (appliedFps > 0 && std::fabs(src.fps - appliedFps) / appliedFps > 0.03);
+        const int moved = pm::SourceMoved(src, appliedSrc);   // CAD-7: kFpsMoved is a base input; kSeenMoved (a seen-cadence count change) an input beside the ladder ask (seamless swap)
+        const bool inputsBase = !(s == appliedS) || !(d == appliedD) || (moved & pm::kFpsMoved);
         // P690 (B2b-2a): a RAISED ladder cost ask is an Auto input (the capped plan applies at once, not after the measured-cost path's
         // 10 s / 20 s gates). P756 replaced "only a raise" with "only a pending move" (below): N -> 0 (a source change clearing the word's ask, a
         // give-up's fall back; P721: a new graph keeps it) follows silently; a pending LOWERED ask (round C1) is an input. The P259 in-place rule, the boost line and the holds reset keep inputsBase
@@ -7428,10 +7429,9 @@ void CPushMpcFilter::AutoLoop()
         const bool askLowered = ladTickWord.costPending && ladTickWord.costAsk < m_ladAskActed;
         const bool askInput = pm::LadderAskInput(ladTickWord.costAsk, m_ladAskActed, ladTickWord.costPending);
         if (!askInput) m_ladAskActed = ladTickWord.costAsk;
-        const bool inputs = inputsBase || askInput;
+        const bool inputs = inputsBase || askInput || (moved & pm::kSeenMoved);
         // P756: the only input is the delivery cap's change (a ladder cap lift): held like no input while the ladder is off full
-        const bool capOnlyInput = [&] { pm::Settings sc = s; sc.autoCap = appliedS.autoCap; return !askInput && s.autoCap != appliedS.autoCap && sc == appliedS && d == appliedD
-                                                                                         && !(appliedFps > 0 && std::fabs(src.fps - appliedFps) / appliedFps > 0.03); }();
+        const bool capOnlyInput = [&] { pm::Settings sc = s; sc.autoCap = appliedS.autoCap; return !askInput && s.autoCap != appliedS.autoCap && sc == appliedS && d == appliedD && !moved; }();
         const uint32_t rateSerial = m_rateSerial.load();
         // P820: the ladder's why names its step (pm::LadderStepName; a lowering is one code, so a lowered ask k undoes step k + 1); held here, as routeWhy
         std::string ladWhy, nrWhy;   // W4e: nrWhy holds the Neural Rendering switch-off why (the menu word)
@@ -7507,7 +7507,7 @@ void CPushMpcFilter::AutoLoop()
                                       (kept & 4u) ? std::format(" holds {} (wanted {})", cur.holdFlags, wantH) : std::string()));
             if (qual || kept) { m_capKeepFor = s.autoCap; m_capKeepLogged = false; }
         }
-        if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedFps = src.fps; rateSeen = rateSerial; }
+        if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedSrc = { src.fps, src.nCad }; rateSeen = rateSerial; }
         if (inputs) m_ladAskActed = ladTickWord.costAsk;   // P690: the raised ask is taken as an input once (as the inputs above)
         if (inputsBase) { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); m_sceneCll = InputHdr() && hdrFmt && !d.hdr; if (d.hdr) ConfigureMpcVr(); }   // the boost needs no rebuild
         // the display's reported peak changes with its mode (some monitors): re-read every 5 s, re-apply when it moved
