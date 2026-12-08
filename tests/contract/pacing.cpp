@@ -36,14 +36,12 @@ LOGIC_MODULE(pacing) {
     CHECK_EQ(PlanMult(3, 0), 3u);
     CHECK_EQ(PlanMult(0, 0), 1u);
     CHECK_EQ(PlanMult(1, 8), 1u);
-    // ChoiceMultOf: graph 10 over plan 8 = part B (multiplier 8, built 10); plan 0 or graph == plan = part A (built 0)
+    // ChoiceMultOf: graph 10 over plan 8 = part B (multiplier 8, built 10); plan 0 or graph == plan = part A (built 0). AskMultOf (ToCore's
+    // ask, CAD-6) is its inverse (graph == plan asks plan 0); a ceiling below the graph clamps it (9)
     Choice choice;
-    ChoiceMultOf(choice, 10, 8);
-    CHECK(choice.multiplier == 8 && choice.built == 10);
-    ChoiceMultOf(choice, 3, 0);
-    CHECK(choice.multiplier == 3 && choice.built == 0);
-    ChoiceMultOf(choice, 8, 8);
-    CHECK(choice.multiplier == 8 && choice.built == 0);
+    const struct { uint32_t graph, plan; int mult, built, ceiling; Runner ask; } inverse[] = { { 10, 8, 8, 10, 16, { 10, 8 } }, { 3, 0, 3, 0, 16, { 3, 0 } },
+        { 8, 8, 8, 0, 16, { 8, 0 } }, { 10, 8, 8, 10, 9, { 9, 8 } } };
+    for (const auto& v : inverse) { Runner ask{}; ChoiceMultOf(choice, v.graph, v.plan); AskMultOf(ask, choice, v.ceiling); CHECK(choice.multiplier == v.mult && choice.built == v.built && SameAsk(ask, v.ask)); }
     // LivePlanOf: a rewrite keeps part B while the running route varies k live (a raise 10 over live 8 too)
     Runner raise{ 10, 8 };
     LivePlanOf(raise, choice, 8);

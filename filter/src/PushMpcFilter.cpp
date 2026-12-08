@@ -2804,7 +2804,6 @@ private:
     bool m_coreDisc = true, m_firstAfterFlush = false;
     std::atomic<uint32_t> m_mult = 4;   // the plan's multiplier (on-screen rate / plan fps); every writer goes through PlanMult, part B's per-pair k never lands here
     static uint32_t PlanMult(const PushCoreOutputInfo& oi, const PlanSettings& run) { return pm::PlanMult(oi.multiplier, run.plan); }   // run = the settings that graph was asked for
-    static uint32_t PlanOf(const pm::Choice& c) { return c.built > c.multiplier && c.multiplier > 0 ? uint32_t(c.multiplier) : 0u; }   // part B's plan (m_mult); 0 = part A
     int64_t m_openQpc = 0, m_activeQpc = 0, m_flushStartQpc = 0, m_lastSubmitQpc = 0;
     std::atomic<int64_t> m_lastCoreOutQpc = 0;   // the last pushcore frame copied for delivery (the no-output guard)
     int m_submitsSinceOut = 0; int64_t m_seenOutQpc = 0;
@@ -6204,8 +6203,7 @@ CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const
     pm::UpscaleTarget t = pm::ResolvedTarget(s.target, m_display);
     if (c.artifactReduction) t = m_visH > 2160 || m_visW > 3840 ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::K4; // never a downscale
     p.srTarget = t == pm::UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == pm::UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
-    p.multiplier = uint32_t(std::clamp(std::max(c.multiplier, c.built), 1, pm::CoreCeiling()));   // the graph is built at part B's M (Choice.built)
-    p.plan = PlanOf(c);
+    pm::AskMultOf(p, c, pm::CoreCeiling());   // the graph at part B's M (Choice.built) + its plan
     p.fgBackend = pm::CoreFg(c.fgMethod, int(p.multiplier));
     p.vfgQuality = c.fgMethod == pm::FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
@@ -7452,7 +7450,7 @@ void CPushMpcFilter::AutoLoop()
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
             if (const RateGraph* rg = pm::RateGraphRecall(m_rateGraphs, rateKey, s, d)) {   // P718: the lookup as a pure helper (row)
-                next = { rg->graph, PlanOf(rg->choice) }; c = rg->choice;
+                next = { rg->graph, pm::PlanOf(rg->choice) }; c = rg->choice;
                 whyIn.rateRecalled = true;
             }
         }
