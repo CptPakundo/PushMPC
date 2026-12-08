@@ -53,6 +53,7 @@ Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` ov
     scripts\build-pushmpc.cmd core            (the shaders, pushcore.dll, its helpers and checks; no engine app)
     scripts\build-pushmpc.cmd filter          (PushMpcFilter.ax, PushMpcExit.dll, the filter's test executables)
     scripts\build-pushmpc.cmd contract        (logic_test.exe: the contract checks of every logic/ and platform/ module)
+    scripts\build-pushmpc.cmd bridge | stub   (pm_pushcore.dll, the portable bridge, with its tests | the test stand-in for pushcore.dll)
     updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
     powershell -File scripts\pushmpc-install.ps1 stage
     powershell -File scripts\pushmpc-install.ps1 install -DryRun            (shows the download of Veyra's package)

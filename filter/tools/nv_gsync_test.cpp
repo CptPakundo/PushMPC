@@ -165,10 +165,11 @@ int Vrr()
     auto getVrr = reinterpret_cast<int(__cdecl*)(uint32_t, Info*)>(q(0xDF8FDA57));
     struct Caps { uint32_t version; uint16_t size; uint32_t infoType, connectorType; uint8_t valid; uint8_t data[49]; };
     auto getCaps = reinterpret_cast<int(__cdecl*)(uint32_t, Caps*)>(q(0x3B05C7E1));
-    int dm = -1, dr = -1; detail::DrsRead(q, L"mpc-hc64.exe", dm, dr);
-    { Session x; Out(x.ok ? std::format(L"global profile: mode {} request {}; mpc-hc64.exe effective (own else global): mode {} request {}; scope {}",
-                                       NvGlobalValue(x.a, x.s, kNvVrrMode), NvGlobalValue(x.a, x.s, kNvVrrRequest), dm, dr, VrrScope(dm, dr))
-                          : std::wstring(L"no NVAPI DRS session")); }
+    vrr::NvProgram g;
+    { Session x; NvApiIo io(x.a, x.s); if (x.ok) g = vrr::ReadNvProgram(io, io.Find(L"mpc-hc64.exe"));
+      Out(x.ok ? std::format(L"global profile: mode {} request {}; mpc-hc64.exe effective (own else global): mode {} request {} override {} gated {}; scope {}",
+                             NvGlobalValue(x.a, x.s, kNvVrrMode), NvGlobalValue(x.a, x.s, kNvVrrRequest), g.mode, g.request, g.appOverride, int(g.f.gated), g.Scope())
+               : std::wstring(L"no NVAPI DRS session")); }
     UINT32 np = 0, nm = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) { Out(L"display config sizes failed"); return 2; }
     std::vector<DISPLAYCONFIG_PATH_INFO> paths(np); std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
@@ -210,8 +211,8 @@ int Vrr()
         const bool running = (info.flags & 1u) || (info.flags & 16u), possible = (info.flags & 2u) || (info.flags & 4u);
         const bool caps = rc == 0 && (c.valid & 1u) && (c.data[0] & 1u) && (c.data[0] & 16u);
         for (bool fs : { false, true }) {
-            VrrProbe f; f.mode = dm; f.request = dr; VrrDecide(f, possible || caps || running, running, fs);   // the pre-R3 filter rule (caps counted)
-            vrr::WinProbeFacts wf; wf.known = true; wf.windowKnown = true; wf.nvPossible = possible; wf.nvCaps = caps; wf.nvRunning = running; wf.mode = dm; wf.request = dr;
+            VrrProbe f; f.mode = g.mode; f.request = g.request; f.appOverride = g.appOverride; f.gated = g.f.gated; VrrDecide(f, possible || caps || running, running, fs);   // the pre-R3 filter rule (caps counted)
+            vrr::WinProbeFacts wf; wf.known = true; wf.windowKnown = true; wf.nvPossible = possible; wf.nvCaps = caps; wf.nvRunning = running; wf.scope = g.Scope();
             const vrr::VrrView pv = vrr::DecideWin(wf, fs);
             Out(std::format(L"    {}: old filter rule {} ({}); shared rule {} ({})", fs ? L"fullscreen" : L"windowed  ", f.active ? 1 : 0, f.how, vrr::ToInt(pv.active), pv.how));
         }
@@ -229,7 +230,7 @@ int wmain(int argc, wchar_t** argv)
     if (op == L"export" && argc > 2) return Export(argv[2]);
     if (op == L"state") { Out(std::format(L"state {}", NvGsyncState())); return 0; }
     if (op == L"apply") { std::wstring d; const std::wstring r = NvGsyncApply(&d); Out(L"apply: " + r); Out(L"detail: " + d); return 0; }
-    if (op == L"restore") { std::wstring n; const bool ok = NvGsyncRestore(&n); Out(std::format(L"restore {}: {}", ok ? L"ok" : L"FAILED", n)); return ok ? 0 : 1; }
+    if (op == L"restore") { std::wstring n; wchar_t lad[MAX_PATH] = {}; GetEnvironmentVariableW(L"LOCALAPPDATA", lad, MAX_PATH); const bool ok = NvGsyncRestore({ nullptr, UpdaterPath(lad) }, &n); Out(std::format(L"restore {}: {}", ok ? L"ok" : L"FAILED", n)); return ok ? 0 : 1; }
     if (op == L"reg") { Reg(); return 0; }
     if (op == L"vrr") return Vrr();
     if ((op == L"set" && argc > 4) || ((op == L"default" || op == L"delete") && argc > 3))

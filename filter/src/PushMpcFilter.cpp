@@ -32,6 +32,7 @@
 #include <mmsystem.h>
 #include <avrt.h>
 #include <tlhelp32.h>
+#include <array>
 #include <atomic>
 #include <algorithm>
 #include <condition_variable>
@@ -64,10 +65,13 @@
 #include "PushMpcSettings.h"
 #include "PushMpcShows.h"
 #include "PushMpcAuto.h"
+#include "PushMpcOsdSources.h"      // P814: the on-screen status text and its box layout; OSD-M7b: the Detail view's outside facts
+#include "PushMpcOsdAtlas.h"        // P814b: the OSD glyph atlas (GDI), shared with the picture tool
 #include <commctrl.h>
 #include <shellapi.h>
 #include <fstream>
 #include "PushMpcExtras.h"
+#include "PushMpcTips.h"            // VRR-W6: the pages' one tooltip helper
 #include "PushMpcFastStart.h"
 #include "PushMpcLearned.h"         // what Auto keeps between sessions (rules against foreign GPU load)
 #include "PushMpcLogs.h"            // old logs go (filter logs and the per-process engine log)
@@ -618,6 +622,7 @@ static std::wstring CheckManifestFiles(const std::wstring& dir, const Manifest& 
 }
 struct Runtime {
     std::wstring root, shaderDir, corePath, coreFolder, coreVersion, engineName, runtimeVersion, dataDir, source, error;
+    std::wstring pushfpsLayer;   // P846: the core manifest's pushfps-layer= (the PushFPS layer inside a Veyra engine), when named
     std::wstring Describe() const
     {
         if (!error.empty()) return error;
@@ -637,6 +642,7 @@ static Runtime ResolveRuntime(const Config& cfg)
     // the engine the core is built against: the manifest's engine= ("Veyra x.y.z with PushMPC changes"), else the DLL's
     // EngineName; an older core (manifest pushfps= / PushFPSVersion only) is named as PushFPS x.y.z
     rt.engineName = core.ok ? core.Get(L"engine") : std::wstring();
+    rt.pushfpsLayer = core.ok ? core.Get(L"pushfps-layer") : std::wstring();
     if (rt.engineName.empty()) rt.engineName = FileVersionString(rt.corePath, L"EngineName");
     if (rt.engineName.empty()) {
         const std::wstring pf = core.ok ? core.Get(L"pushfps") : Version3(FileVersionString(rt.corePath, L"PushFPSVersion"));
@@ -976,302 +982,14 @@ static DWORD CtrlFromH273(const SpsColour& c)
 }
 
 // ------------------------------------------------------------------------------------------------ shaders
-static const char* kHlsl = R"(
-Texture2D t0 : register(t0);
-Texture2D t1 : register(t1);
-SamplerState s0 : register(s0);
-// yuv: Y offset, Y scale, C offset, C scale (UNORM units, warm-up pixel shader); mtx: Cr->R, Cb->G, Cr->G, Cb->B;
-// flags.x = 1: the source is HDR (PQ, BT.2020) and the output SDR BGRA: tone-mapped (warm-up frames only)
-// flags.w = 1: the source is HLG (BT.2100): converted to PQ first (warm-up, reload and fallback frames)
-cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
-// on-screen status (OSD): a glyph atlas (R8, white on black) and its layout; drawn into every output frame after frame
-// generation (never interpolated). osdBox: the box in output pixels; osdText: text origin x / y, output pixels per atlas
-// pixel, visible; osdParams: characters, atlas width / height; osdGlyph: atlas x and width per glyph; osdChars: per
-// character its start (atlas pixels) and glyph, two per float4
-Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[97]; float4 osdChars[32]; };
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-VSOut VS(uint id : SV_VertexID) {
-    VSOut o; float2 uv = float2((id << 1) & 2, id & 2);
-    o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = uv; return o;
-}
-// --- colour helpers. SDR content in an HDR10 output: BT.1886 (gamma 2.4) -> linear -> BT.2020 -> PQ with SDR white at
-// 203 cd/m2 (BT.2408). HDR source in an SDR output (warm-up only, until PushFPS's own tone map runs): PQ -> linear
-// (203 cd/m2 = 1.0) -> BT.709 -> extended Reinhard on the max channel (1000 cd/m2 to white) -> gamma 1/2.2 (the SDR display's).
-static const float3x3 M709to2020 = { 0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956 };
-static const float3x3 M2020to709 = { 1.6605, -0.5876, -0.0728, -0.1246, 1.1329, -0.0083, -0.0182, -0.1006, 1.1187 };
-float3 PqOetf(float3 y) { float3 p = pow(max(y, 0.0), 0.1593017578125); return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375); }
-float3 PqEotf(float3 e) { float3 p = pow(saturate(e), 1.0 / 78.84375); return pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125); }
-float3 SdrToPq(float3 c) { return PqOetf(mul(M709to2020, pow(saturate(c), 2.4)) * (203.0 / 10000.0)); }
-float3 PqToSdr(float3 e) {
-    float3 l = max(mul(M2020to709, PqEotf(e) * (10000.0 / 203.0)), 0.0);
-    float m = max(max(l.r, l.g), l.b);
-    const float w2 = (1000.0 / 203.0) * (1000.0 / 203.0);
-    l *= m > 0.0 ? (1.0 + m / w2) / (1.0 + m) : 1.0;
-    return pow(saturate(l), 1.0 / 2.2);   // the SDR display's 2.2 (as the SDR to HDR path decodes)
-}
-// HLG (BT.2100, BT.2020) -> PQ: the reference transcode (BT.2408): inverse OETF, OOTF for a 1000 cd/m2 display with
-// system gamma 1.2 (HLG 75 % = 203 cd/m2), PQ; the same formulas as PushFPS's YuvToLinearRgb for pushcore's frames
-float3 HlgToPq(float3 e) {
-    e = saturate(e);
-    const float a = 0.17883277, b = 0.28466892, c = 0.55991073;
-    const float3 s = float3(e.r <= 0.5 ? e.r * e.r / 3.0 : (exp((e.r - c) / a) + b) / 12.0,
-                            e.g <= 0.5 ? e.g * e.g / 3.0 : (exp((e.g - c) / a) + b) / 12.0,
-                            e.b <= 0.5 ? e.b * e.b / 3.0 : (exp((e.b - c) / a) + b) / 12.0);
-    const float ys = dot(s, float3(0.2627, 0.6780, 0.0593));
-    return PqOetf(s * (ys > 0.0 ? pow(ys, 0.2) : 0.0) * (1000.0 / 10000.0));
-}
-float3 YuvToRgb(float y, float2 c) { return float3(y + mtx.x * c.y, y - mtx.y * c.x - mtx.z * c.y, y + mtx.w * c.x); }
-// Dolby Vision profile 5 base layer (IPT-PQ-C2) -> PQ BT.2020 R'G'B', for the warm-up/reload frames only (pushcore
-// converts its own frames). The same chain and constant layout as PushFPS's YuvToLinearRgb.hlsl DoviP5ToPqBt2020 /
-// DolbyVisionP5.h: per-component reshaping on {1, sqrt(x), x}, chroma centred on 0.5, the RPU's ycc_to_rgb, PQ EOTF,
-// rgb_to_lms folded with the HPE LMS->BT.2020 matrix, PQ OETF. dv6.w = 1 when live.
-cbuffer D : register(b3) { float4 dv0; float4 dv1; float4 dv2; float4 dv3; float4 dv4; float4 dv5; float4 dv6; };
-float DvReshape(float3 curve, float x) { x = saturate(x); return curve.x + curve.y * sqrt(x) + curve.z * x; }
-// the exact reshaping (DvPackExact's layout; dvx[177].x = 1 when present): the same evaluators as PushFPS's
-// YuvToLinearRgb.hlsl (PickSegment, PolyEvaluate, MmrEvaluate), reading a cbuffer instead of the curve texture
-cbuffer DX : register(b4) { float4 dvx[178]; };
-float DvMmr(int component, int segment, float3 sig, float constant, int order) {
-    const int base = component * 59 + segment * 7;
-    float4 sigX; sigX.xyz = sig.xxy * sig.yzz; sigX.w = sigX.x * sig.z;
-    float s = constant + dot(dvx[base + 0].xyz, sig) + dot(dvx[base + 1], sigX);
-    if (order >= 2) {
-        const float3 sig2 = sig * sig; const float4 sigX2 = sigX * sigX;
-        s += dot(dvx[base + 2].xyz, sig2) + dot(dvx[base + 3], sigX2);
-        if (order >= 3) s += dot(dvx[base + 4].xyz, sig2 * sig) + dot(dvx[base + 5], sigX2 * sigX);
-    }
-    return saturate(s);
-}
-float DvPoly(int component, int segment, float s) {
-    const float code = s * 1023.0; const float3 coef = dvx[component * 59 + segment * 7].xyz;
-    return saturate((coef.x + coef.y * code + coef.z * code * code) / 1023.0);
-}
-int DvSegment(int component, float s) {
-    const int base = component * 59;
-    const float pivots[9] = { dvx[base + 56].x, dvx[base + 56].y, dvx[base + 56].z, dvx[base + 56].w, dvx[base + 57].x, dvx[base + 57].y, dvx[base + 57].z, dvx[base + 57].w, dvx[base + 58].x };
-    const int pieces = int(dvx[base + 58].w + 0.5);
-    int seg = 0;
-    [unroll] for (int i = 0; i < 8; ++i) if (i < pieces && s >= pivots[i]) seg = i;
-    return min(seg, max(pieces - 1, 0));
-}
-float3 DvReshapeExact(float3 code) {
-    float3 r = code;
-    [unroll] for (int c = 0; c < 3; ++c) {
-        const float mode = dvx[c * 59 + 58].y;
-        if (mode < 0.5) continue;
-        const float s0 = c == 0 ? code.x : (c == 1 ? code.y : code.z);
-        const int seg = mode > 1.5 ? DvSegment(c, s0) : 0;
-        const float4 info = dvx[c * 59 + seg * 7 + 6];
-        const float s = info.x > 0.5 ? DvMmr(c, seg, code, info.z, int(info.y + 0.5)) : DvPoly(c, seg, s0);
-        if (c == 0) r.x = s; else if (c == 1) r.y = s; else r.z = s;
-    }
-    return r;
-}
-float3 DoviP5ToPq(float3 code) { // code: full-range normalised Y, Cb, Cr of the base layer
-    float3 ipt = float3(DvReshape(float3(dv0.w, dv1.w, dv2.w), code.x),
-                              DvReshape(float3(dv3.w, dv4.w, dv5.w), code.y) - 0.5,
-                              DvReshape(dv6.xyz, code.z) - 0.5);
-    if (dvx[177].x > 0.5) { const float3 r = DvReshapeExact(saturate(code)); ipt = float3(r.x, r.y - 0.5, r.z - 0.5); }
-    const float3 pq = saturate(mul(float3x3(dv0.xyz, dv1.xyz, dv2.xyz), ipt));
-    return PqOetf(mul(float3x3(dv3.xyz, dv4.xyz, dv5.xyz), PqEotf(pq)));
-}
-// the OSD over one output pixel: a dark translucent box, white text (HDR10 outputs: 203 cd/m2 white, in the PQ signal)
-float3 OsdApply(float3 rgb, float2 pix, bool pq) {
-    if (osdText.w < 0.5 || pix.x < osdBox.x || pix.y < osdBox.y || pix.x >= osdBox.z || pix.y >= osdBox.w) return rgb;
-    const float3 white = pq ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : float3(0.93, 0.93, 0.93);
-    rgb *= 0.4;
-    const float lx = (pix.x - osdText.x) / osdText.z, ly = (pix.y - osdText.y) / osdText.z;
-    if (ly < 0.0 || ly >= osdParams.z || lx < 0.0) return rgb;
-    float cov = 0.0;
-    for (uint i = 0; i < uint(osdParams.x); ++i) {
-        const float4 cp = osdChars[i / 2];
-        const float start = (i & 1u) ? cp.z : cp.x, code = (i & 1u) ? cp.w : cp.y;
-        const float4 g = osdGlyph[uint(code)];
-        if (lx >= start && lx < start + g.y) { cov = osdAtlas.SampleLevel(s0, float2((g.x + lx - start) / osdParams.y, ly / osdParams.z), 0).r; break; }
-    }
-    return lerp(rgb, white, cov);
-}
-// pushcore RGBA8 (sRGB-encoded) -> the BGRA render target (the format swizzles), scaled when the sizes differ
-float4 PS_RGB(VSOut i) : SV_Target { return float4(OsdApply(t0.Sample(s0, i.uv).rgb, i.pos.xy, false), 1); }
-// source NV12/P010 -> RGB (warm-up and reload frames into a BGRA output); flags.y: Dolby Vision profile 5 base
-// layer (flags.z: sample -> full-range normalised code)
-float4 PS_YUV(VSOut i) : SV_Target {
-    float3 rgb;
-    if (flags.y > 0.5 && dv6.w > 0.5) {
-        rgb = DoviP5ToPq(saturate(float3(t0.Sample(s0, i.uv).r, t1.Sample(s0, i.uv).rg) * flags.z));
-    } else {
-        float y = (t0.Sample(s0, i.uv).r - yuv.x) * yuv.y;
-        float2 c = (t1.Sample(s0, i.uv).rg - yuv.z) * yuv.w;
-        rgb = saturate(YuvToRgb(y, c));
-    }
-    if (flags.x > 0.5) rgb = PqToSdr(flags.w > 0.5 ? HlgToPq(rgb) : rgb);
-    return float4(rgb, 1);
-}
-// --- HDR10 outputs (compute; Y410 has no render target support on this GPU, but typed UAVs)
-RWTexture2D<uint> uOut : register(u0);            // Y410 through an R32_UINT view: U 0-9, Y 10-19, V 20-29, A 30-31
-RWTexture2D<unorm float> uY : register(u1);       // P010 luma plane (R16_UNORM, 10-bit code in the high bits)
-RWTexture2D<unorm float2> uUV : register(u2);     // P010 chroma plane (R16G16_UNORM)
-cbuffer C : register(b1) { uint2 outSize; uint2 pad; };
-// srcSize: the source (upload) texture; codeScale: source sample -> 10-bit code (P010 65535/64, NV12 255*4);
-// sdrIn: pushcore's output is SDR RGB8 (converted to PQ); srcSdr: the source frames are SDR (warm-up, converted to PQ)
-// dvP5: the source is a Dolby Vision profile 5 base layer (dvNorm: sample -> full-range normalised code)
-// itmOn: PushMPC's SDR to HDR curve; itm0 = (decode power, paper white cd/m2, k = M - 1 after the limiter, shoulder start
-// t); itm1 = (shoulder power p, per-channel share, dither on, unused)
-// itm2 = (RTX Video HDR limiter on, its gain g on the light above paper white, paper white cd/m2, unused)
-cbuffer S : register(b2) { uint2 srcSize; float codeScale; float sdrIn; float srcSdr; float dvP5; float dvNorm; float itmOn; float4 itm0; float4 itm1; float4 itm2; };
-// PushMPC's SDR to HDR curve: a display-referred, hue-preserving highlight shoulder.
-// Pumbo's AutoHDR form (github.com/Filoppi/PumboAutoHDR; Luma's PumboAutoHDR()): the extra light k * pow((x - t) / (1 - t), p)
-// above the shoulder start t, nothing below it (the low range stays at plain SDR levels, as ITU-R BT.2446 method B's
-// protected range); paper white per ITU-R BT.2408 (203 cd/m2 unless the display is dim). Decode: a pure power (2.2; never
-// piecewise sRGB). The gain is taken on s = lerp(max(R,G,B), Y, 2/3) and blended 15 % towards the same curve per channel
-// (a little highlight saturation); BT.709 primaries are kept (no gamut expansion). k = 0 is BT.2408's direct mapping.
-float ItmExtra(float x) { return itm0.z * pow(saturate((x - itm0.w) / (1.0 - itm0.w)), itm1.x); }
-float ItmGain(float x) { return x > 1e-6 ? 1.0 + ItmExtra(x) / x : 1.0; }
-float3 ItmPushMpc(float3 c) {
-    const float3 L = pow(saturate(c), itm0.x);
-    const float Y = dot(L, float3(0.2126, 0.7152, 0.0722));
-    const float s = lerp(max(L.r, max(L.g, L.b)), Y, 2.0 / 3.0);
-    const float3 g = lerp(ItmGain(s).xxx, float3(ItmGain(L.r), ItmGain(L.g), ItmGain(L.b)), itm1.y);
-    return PqOetf(max(mul(M709to2020, L * g * itm0.y), 0.0) / 10000.0);
-}
-float3 SdrToHdr10(float3 c) { return itmOn > 0.5 ? ItmPushMpc(c) : SdrToPq(c); }
-// the bright-scene limiter on RTX Video HDR's output (an SDR source only): the light above paper white x g, on the
-// BT.2020 luminance with the colour ratios kept (the same cap as PushMPC's curve, on the expansion only)
-float3 RtxLimit(float3 pq) {
-    const float3 L = PqEotf(pq) * 10000.0;
-    const float Y = dot(L, float3(0.2627, 0.6780, 0.0593));
-    if (Y <= itm2.z) return pq;
-    return PqOetf(L * ((itm2.z + itm2.y * (Y - itm2.z)) / Y) / 10000.0);
-}
-// the final 10-bit quantisation of PushMPC's SDR to HDR output: triangular (TPDF) dither of +-1 LSB, a fixed pattern
-// (the same on a real frame and its generated frames); never on an HDR or pass-through stream (those stay exact)
-static float3 g_dither = 0;
-float Hash01(uint2 p, uint k) { uint h = p.x * 1973u + p.y * 9277u + k * 26699u; h = (h ^ 61u) ^ (h >> 16); h *= 9u; h ^= h >> 4; h *= 0x27d4eb2du; h ^= h >> 15; return float(h) * (1.0 / 4294967296.0); }
-float Tpdf(uint2 p, uint k) { return Hash01(p, k) + Hash01(p, k + 101u) - 1.0; }
-void SetDither(uint2 p, bool on) { g_dither = on && itm1.z > 0.5 ? float3(Tpdf(p, 1u), Tpdf(p, 2u), Tpdf(p, 3u)) : 0.0; }
-uint Code10(float v, float d) { return (uint)clamp(round(v + d), 0.0, 1023.0); }
-uint PackY410(float3 yuvCodes) { return Code10(yuvCodes.y, g_dither.y) | (Code10(yuvCodes.x, g_dither.x) << 10) | (Code10(yuvCodes.z, g_dither.z) << 20) | (3u << 30); }
-float P16(float code10, float d) { return clamp(round(code10 + d), 0.0, 1023.0) * (64.0 / 65535.0); }
-// R'G'B' (PQ, BT.2020) -> Y'CbCr BT.2020 non-constant luminance, 10-bit studio codes (Y, Cb, Cr), float, unrounded
-float3 Enc2020(float3 c) {
-    float y = dot(c, float3(0.2627, 0.6780, 0.0593));
-    return float3(64.0 + 876.0 * y, 512.0 + 896.0 * (c.b - y) / 1.8814, 512.0 + 896.0 * (c.r - y) / 1.4746);
-}
-float3 PushRgb(float2 uv) { float3 c = saturate(t0.SampleLevel(s0, uv, 0).rgb); return sdrIn > 0.5 ? SdrToHdr10(c) : itm2.x > 0.5 ? RtxLimit(c) : c; }
-// source codes (Y, Cb, Cr) at a luma/chroma position; an SDR source is converted to the HDR10 signal
-float3 SrcCodes(float2 uvY, float2 uvC) {
-    const float ys = t0.SampleLevel(s0, uvY, 0).r;
-    const float2 cs = t1.SampleLevel(s0, uvC, 0).rg;
-    float3 codes = float3(ys, cs) * codeScale;
-    if (dvP5 > 0.5 && dv6.w > 0.5) codes = Enc2020(DoviP5ToPq(saturate(float3(ys, cs) * dvNorm)));
-    else if (srcSdr > 0.5) codes = Enc2020(SdrToHdr10(saturate(YuvToRgb((codes.x - 64.0) / 876.0, (codes.yz - 512.0) / 896.0))));
-    else if (flags.w > 0.5) codes = Enc2020(HlgToPq(YuvToRgb((codes.x - 64.0) / 876.0, (codes.yz - 512.0) / 896.0)));
-    return codes;
-}
-// the source's chroma is left-sited (MPEG-2): at output position uv, its texture coordinate is +0.5 source luma pixel
-float2 SrcChromaUv(float2 uv) { return uv + float2(0.5 / srcSize.x, 0.0); }
-// pushcore HDR10 (R'G'B' PQ, BT.2020, full range) -> Y410: float maths, one rounding to the 10-bit codes
-[numthreads(8, 8, 1)] void CS_RGB2Y410(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x || id.y >= outSize.y) return;
-    SetDither(id.xy, true);   // RGB -> Y'CbCr: new codes, dithered
-    uOut[id.xy] = PackY410(Enc2020(OsdApply(PushRgb((float2(id.xy) + 0.5) / float2(outSize)), float2(id.xy) + 0.5, true)));
-}
-// source NV12/P010 -> Y410 (warm-up/reload frames): chroma upsampled, scaled
-[numthreads(8, 8, 1)] void CS_P0102Y410(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x || id.y >= outSize.y) return;
-    SetDither(id.xy, (srcSdr > 0.5 && itmOn > 0.5) || dvP5 > 0.5 || flags.w > 0.5);   // converted source; a pass-through stays exact
-    float2 uv = (float2(id.xy) + 0.5) / float2(outSize);
-    uOut[id.xy] = PackY410(SrcCodes(uv, SrcChromaUv(uv)));
-}
-// Y416 (16-bit 4:4:4, preferred): R16G16B16A16_UNORM view: R = Cb, G = Y', B = Cr, A = alpha. The 10-bit studio
-// codes are scaled to 16 bits (x 64) without rounding, so pushcore's 10-bit RGB passes the matrix without the rounding
-// to 10-bit codes that Y410 needs; a P010 source passes exactly (its 10-bit codes x 64).
-RWTexture2D<unorm float4> uOut16 : register(u3);
-float4 Y416Of(float3 yuvCodes) { return float4(saturate(yuvCodes.y * 64.0 / 65535.0), saturate(yuvCodes.x * 64.0 / 65535.0), saturate(yuvCodes.z * 64.0 / 65535.0), 1); }
-[numthreads(8, 8, 1)] void CS_RGB2Y416(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x || id.y >= outSize.y) return;
-    uOut16[id.xy] = Y416Of(Enc2020(OsdApply(PushRgb((float2(id.xy) + 0.5) / float2(outSize)), float2(id.xy) + 0.5, true)));
-}
-[numthreads(8, 8, 1)] void CS_P0102Y416(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x || id.y >= outSize.y) return;
-    float2 uv = (float2(id.xy) + 0.5) / float2(outSize);
-    uOut16[id.xy] = Y416Of(SrcCodes(uv, SrcChromaUv(uv)));
-}
-// P010 output (4:2:0, when MPC-VR refuses Y416 and Y410): same matrix and range as Y410. Chroma left-sited (MPEG-2/HDR10:
-// co-sited with the even luma column, between the two luma rows): [1 2 1] horizontal x [1 1] vertical average of the
-// Cb/Cr of the six luma positions around it.
-float3 RgbAt(int2 p) { p = clamp(p, int2(0, 0), int2(outSize) - 1); return OsdApply(PushRgb((float2(p) + 0.5) / float2(outSize)), float2(p) + 0.5, true); }
-[numthreads(8, 8, 1)] void CS_RGB2P010_Y(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x || id.y >= outSize.y) return;
-    SetDither(id.xy, true);   // RGB -> Y'CbCr: new codes, dithered
-    uY[id.xy] = P16(Enc2020(RgbAt(int2(id.xy))).x, g_dither.x);
-}
-[numthreads(8, 8, 1)] void CS_RGB2P010_UV(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x / 2 || id.y >= outSize.y / 2) return;
-    float2 cc = 0;
-    [unroll] for (int dy = 0; dy < 2; dy++) {
-        [unroll] for (int dx = -1; dx <= 1; dx++) {
-            cc += (dx == 0 ? 2.0 : 1.0) * Enc2020(RgbAt(int2(id.x * 2 + dx, id.y * 2 + dy))).yz;
-        }
-    }
-    cc /= 8.0;
-    SetDither(id.xy + 0x8000u, true);
-    uUV[id.xy] = float2(P16(cc.x, g_dither.y), P16(cc.y, g_dither.z));
-}
-// source NV12/P010 -> P010 at the output size (warm-up/reload frames): luma resampled; chroma resampled at the output's
-// left-sited chroma position (luma x = 2i, between rows 2j and 2j+1)
-[numthreads(8, 8, 1)] void CS_P0102P010_Y(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x || id.y >= outSize.y) return;
-    float2 uv = (float2(id.xy) + 0.5) / float2(outSize);
-    SetDither(id.xy, (srcSdr > 0.5 && itmOn > 0.5) || dvP5 > 0.5 || flags.w > 0.5);   // converted source; a pass-through stays exact
-    uY[id.xy] = P16(SrcCodes(uv, SrcChromaUv(uv)).x, g_dither.x);
-}
-[numthreads(8, 8, 1)] void CS_P0102P010_UV(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x / 2 || id.y >= outSize.y / 2) return;
-    float2 uv = float2((2.0 * id.x + 0.5) / outSize.x, (2.0 * id.y + 1.0) / outSize.y);
-    float3 c = SrcCodes(uv, SrcChromaUv(uv));
-    SetDither(id.xy + 0x8000u, (srcSdr > 0.5 && itmOn > 0.5) || dvP5 > 0.5 || flags.w > 0.5);
-    uUV[id.xy] = float2(P16(c.y, g_dither.y), P16(c.z, g_dither.z));
-}
-// The Auto limiter's statistics of a real SDR frame (pushcore's RGB8, before the curve), on a 1/8 x 1/8 grid: sums of
-// Y * E(s) / s (the extra light at k = 1, E = the shoulder term), Y (linear) and Y' (the signal, for scene changes), x 1024
-RWByteAddressBuffer uStats : register(u4);
-groupshared uint gsA, gsB, gsM, gsN;
-[numthreads(8, 8, 1)] void CS_ItmStats(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    if (gi == 0) { gsA = 0; gsB = 0; gsM = 0; gsN = 0; }
-    GroupMemoryBarrierWithGroupSync();
-    const uint2 p = id.xy * 8u + 4u;
-    if (p.x < outSize.x && p.y < outSize.y && sdrIn < 0.5) {
-        // RTX Video HDR's output (PQ BT.2020): light above paper white and up to it, in paper-white units
-        const float3 c = saturate(t0.SampleLevel(s0, (float2(p) + 0.5) / float2(outSize), 0).rgb);
-        const float Y = dot(PqEotf(c) * 10000.0, float3(0.2627, 0.6780, 0.0593)) / itm2.z;
-        uint o;
-        InterlockedAdd(gsA, uint(min(max(Y - 1.0, 0.0), 8.0) * 1024.0 + 0.5), o);
-        InterlockedAdd(gsB, uint(min(Y, 1.0) * 1024.0 + 0.5), o);
-        InterlockedAdd(gsM, uint(dot(c, float3(0.2627, 0.6780, 0.0593)) * 1024.0 + 0.5), o);
-        InterlockedAdd(gsN, 1u, o);
-    } else if (p.x < outSize.x && p.y < outSize.y) {
-        const float3 c = saturate(t0.SampleLevel(s0, (float2(p) + 0.5) / float2(outSize), 0).rgb);
-        const float3 L = pow(c, itm0.x);
-        const float Y = dot(L, float3(0.2126, 0.7152, 0.0722));
-        const float s = lerp(max(L.r, max(L.g, L.b)), Y, 2.0 / 3.0);
-        const float e = s > 1e-6 ? Y * pow(saturate((s - itm0.w) / (1.0 - itm0.w)), itm1.x) / s : 0.0;
-        uint o;
-        InterlockedAdd(gsA, uint(min(e, 4.0) * 1024.0 + 0.5), o);
-        InterlockedAdd(gsB, uint(Y * 1024.0 + 0.5), o);
-        InterlockedAdd(gsM, uint(dot(c, float3(0.2126, 0.7152, 0.0722)) * 1024.0 + 0.5), o);
-        InterlockedAdd(gsN, 1u, o);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (gi == 0 && gsN) { uStats.InterlockedAdd(0, gsA); uStats.InterlockedAdd(4, gsB); uStats.InterlockedAdd(8, gsM); uStats.InterlockedAdd(12, gsN); }
-}
-)";
+#include "PushMpcHlsl.h"         // kHlsl: the shader text (OSD-M3: its own file); OSD-M7b: compiled after its size defines
+static const std::string& HlslText() { static const std::string t = pm::OsdHlslDefines() + kHlsl; return t; }
 
 static HRESULT Compile(const char* entry, const char* target, ComPtr<ID3DBlob>& out)
 {
     if (fs::Shaders().Get(entry, target, out)) return S_OK;   // fast start: compiled at the input connection or read from the cache
     ComPtr<ID3DBlob> err;
-    HRESULT hr = D3DCompile(kHlsl, strlen(kHlsl), "pushmpcfilter", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
+    HRESULT hr = D3DCompile(HlslText().data(), HlslText().size(), "pushmpcfilter", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
     if (FAILED(hr) && err) Log(std::string("shader compile: ") + (const char*)err->GetBufferPointer());
     return hr;
 }
@@ -1283,7 +1001,7 @@ static void StartShaderCache()
         { "CS_RGB2Y416", "cs_5_0" }, { "CS_P0102Y416", "cs_5_0" }, { "CS_RGB2P010_Y", "cs_5_0" }, { "CS_RGB2P010_UV", "cs_5_0" },
         { "CS_P0102P010_Y", "cs_5_0" }, { "CS_P0102P010_UV", "cs_5_0" }, { "CS_ItmStats", "cs_5_0" } };
     const std::wstring base = LocalAppData();
-    fs::Shaders().Start(kHlsl, entries, base.empty() ? std::wstring() : pm::DataRootWin(base) + L"\\cache", PUSHMPC_VERSION_STR, &Log);
+    fs::Shaders().Start(HlslText().c_str(), entries, base.empty() ? std::wstring() : pm::DataRootWin(base) + L"\\cache", PUSHMPC_VERSION_STR, &Log);
 }
 // ------------------------------------------------------------------------------------------------ output formats
 // NV12/P010 = the source format (pass-through); Y416/Y410/P010H = processed HDR10 output (in that order of preference)
@@ -1340,139 +1058,7 @@ struct SideData {
 };
 
 
-// ------------------------------------------------------------------------------------------------ Dolby Vision profile 5
-// PushFPS's own player converts a profile-5 base layer per frame from its RPU (include/veyra/source/DolbyVisionRpu.h,
-// buildDolbyVisionP5, from FFmpeg's AVDOVIMetadata). LAV hands the same parsed RPU as MediaSideDataDOVIMetadata
-// (field for field the FFmpeg structure, matrices already as doubles), so this is that function on LAV's layout:
-// same 64-sample least-squares projection of each reshaping curve on {1, sqrt(x), x}, same placeholder rule, same
-// fixed HPE LMS->BT.2020 matrix folded with the RPU's rgb_to_lms. The result goes to pushcore with each submit and is
-// applied on the GPU by PushFPS's YUV pass (and by this filter's warm-up shaders).
-struct DvP5 {
-    bool active = false, usable = false, unsupported = false, placeholder = false;
-    float ycc[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    float lms[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    float curve[3][3] = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } };
-    bool exact = false;                 // the exact reshaping below (pushcore PUSHCORE_FEATURE_DV_P5_EXACT, the warm-up shader)
-    float exactCurve[3][59][4] = {};    // PushFPS's P7 curve-texture layout, see DvPackExact
-};
-static constexpr double kDvP5LmsToRgb[9] = { 3.06441879, -2.16597676, 0.10155818, -0.65612108, 1.78554118, -0.12943749, 0.01736321, -0.04725154, 1.03004253 };
-using DvCurve = std::remove_reference_t<decltype(std::declval<MediaSideDataDOVIMetadata>().Mapping.curves[0])>;
-static int DvPiece(const DvCurve& c, double maxCode, double x)
-{
-    if (c.num_pivots < 2) return -1;
-    for (int i = 0; i + 1 < int(c.num_pivots); ++i) if (x <= double(c.pivots[i + 1]) / maxCode) return i;
-    return int(c.num_pivots) - 2;
-}
-static bool DvFit(const MediaSideDataDOVIMetadata& m, int component, float coeffs[3])
-{
-    const DvCurve& c = m.Mapping.curves[component];
-    if (c.num_pivots < 2 || c.num_pivots > LAV_DOVI_MAX_PIECES + 1) return false;
-    if (m.Header.bl_bit_depth == 0 || m.Header.bl_bit_depth > 16) return false;
-    const double maxCode = double((1u << m.Header.bl_bit_depth) - 1u);
-    const double denom = std::ldexp(1.0, int(m.Header.coef_log2_denom));
-    double normal[3][3] = {}, rhs[3] = {};
-    for (int s = 0; s < 64; ++s) {
-        const double x = double(s) / 63.0;
-        const int piece = DvPiece(c, maxCode, x);
-        if (piece < 0 || c.mapping_idc[piece] != 0 /* polynomial */ || c.poly_order[piece] > 2) return false;
-        double y = 0.0;
-        for (int k = int(c.poly_order[piece]); k >= 0; --k) y = y * x + double(c.poly_coef[piece][k]) / denom;
-        const double basis[3] = { 1.0, std::sqrt(x), x };
-        for (int a = 0; a < 3; ++a) { for (int b = 0; b < 3; ++b) normal[a][b] += basis[a] * basis[b]; rhs[a] += basis[a] * y; }
-    }
-    double mm[3][4] = {};
-    for (int a = 0; a < 3; ++a) { for (int b = 0; b < 3; ++b) mm[a][b] = normal[a][b]; mm[a][3] = rhs[a]; }
-    for (int col = 0; col < 3; ++col) {
-        int pivot = col;
-        for (int row = col + 1; row < 3; ++row) if (std::fabs(mm[row][col]) > std::fabs(mm[pivot][col])) pivot = row;
-        if (std::fabs(mm[pivot][col]) < 1e-12) return false;
-        if (pivot != col) for (int k = col; k <= 3; ++k) std::swap(mm[col][k], mm[pivot][k]);
-        for (int row = col + 1; row < 3; ++row) { const double f = mm[row][col] / mm[col][col]; for (int k = col; k <= 3; ++k) mm[row][k] -= f * mm[col][k]; }
-    }
-    double sol[3] = {};
-    for (int row = 2; row >= 0; --row) {
-        double v = mm[row][3];
-        for (int k = row + 1; k < 3; ++k) v -= mm[row][k] * sol[k];
-        sol[row] = v / mm[row][row];
-    }
-    for (int k = 0; k < 3; ++k) { if (!std::isfinite(sol[k])) return false; coeffs[k] = float(sol[k]); }
-    return true;
-}
-// The exact reshaping of one RPU (piece-wise polynomial order 1-2 and MMR order 1-3, up to 8 pieces) in PushFPS's P7
-// curve-texture layout, evaluated by its PickSegment / PolyEvaluate / MmrEvaluate (and the same code in the warm-up
-// shader): per component 8 segments x 7 vec4 + 3 pivot vec4; segment row 6 = (kind 0 poly / 1 MMR, order, MMR
-// constant, 0); row 58 = (9th pivot, mode 0 identity / 1 single MMR / 2 segmented, 0, pieces). The polynomial is the
-// RPU's on the normalised signal (as libplacebo and MPC-VR evaluate it); PolyEvaluate works on 0..1023 codes, so the
-// coefficients are stored as (c0 x 1023, c1, c2 / 1023). False: a mapping outside the specification (a broken RPU).
-static bool DvPackExact(const MediaSideDataDOVIMetadata& m, float out[3][59][4])
-{
-    if (m.Header.bl_bit_depth < 8 || m.Header.bl_bit_depth > 16 || m.Header.coef_log2_denom > 32) return false;
-    const double maxCode = double((1u << m.Header.bl_bit_depth) - 1u), scale = std::ldexp(1.0, -int(m.Header.coef_log2_denom));
-    std::memset(out, 0, sizeof(float) * 3 * 59 * 4);
-    for (int comp = 0; comp < 3; ++comp) {
-        const DvCurve& c = m.Mapping.curves[comp];
-        const int pieces = int(c.num_pivots) - 1;
-        if (pieces < 1 || pieces > LAV_DOVI_MAX_PIECES) return false;
-        for (int i = 1; i < int(c.num_pivots); ++i) if (c.pivots[i] < c.pivots[i - 1]) return false;
-        bool anyPoly = false, identity = pieces == 1;
-        for (int seg = 0; seg < pieces; ++seg) {
-            const int base = seg * 7;
-            if (c.mapping_idc[seg] == 0) {
-                const int order = c.poly_order[seg];
-                if (order < 1 || order > 2) return false;
-                const double c0 = double(c.poly_coef[seg][0]) * scale, c1 = double(c.poly_coef[seg][1]) * scale, c2 = order >= 2 ? double(c.poly_coef[seg][2]) * scale : 0.0;
-                out[comp][base][0] = float(c0 * 1023.0); out[comp][base][1] = float(c1); out[comp][base][2] = float(c2 / 1023.0);
-                out[comp][base + 6][0] = 0.0f; out[comp][base + 6][1] = float(order);
-                identity = identity && std::fabs(c0) < 1e-9 && std::fabs(c1 - 1.0) < 1e-9 && std::fabs(c2) < 1e-9;
-                anyPoly = true;
-            } else if (c.mapping_idc[seg] == 1) {
-                const int order = c.mmr_order[seg];
-                if (order < 1 || order > 3) return false;
-                out[comp][base + 6][0] = 1.0f; out[comp][base + 6][1] = float(order); out[comp][base + 6][2] = float(double(c.mmr_constant[seg]) * scale);
-                for (int j = 0; j < order; ++j) {
-                    for (int k = 0; k < 3; ++k) out[comp][base + j * 2][k] = float(double(c.mmr_coef[seg][j][k]) * scale);
-                    for (int k = 0; k < 4; ++k) out[comp][base + j * 2 + 1][k] = float(double(c.mmr_coef[seg][j][3 + k]) * scale);
-                }
-                identity = false;
-            } else return false;
-        }
-        for (int i = 0; i < int(c.num_pivots); ++i) out[comp][56 + i / 4][i % 4] = float(double(c.pivots[i]) / maxCode);
-        out[comp][58][3] = float(pieces);
-        out[comp][58][1] = identity ? 0.0f : (pieces > 1 || anyPoly) ? 2.0f : 1.0f;
-    }
-    return true;
-}
-static DvP5 BuildDvP5(const MediaSideDataDOVIMetadata& m)
-{
-    DvP5 out;
-    double yccEnergy = 0, lmsEnergy = 0;
-    for (int i = 0; i < 9; ++i) { yccEnergy += std::fabs(m.ColorMetadata.ycc_to_rgb_matrix[i]); lmsEnergy += std::fabs(m.ColorMetadata.rgb_to_lms_matrix[i]); }
-    if (yccEnergy < 1e-6 || lmsEnergy < 1e-6) return out; // no colour block: not usable
-    out.active = true;
-    for (int i = 0; i < 9; ++i) out.ycc[i] = float(m.ColorMetadata.ycc_to_rgb_matrix[i]);
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c) {
-            double sum = 0;
-            for (int k = 0; k < 3; ++k) sum += kDvP5LmsToRgb[r * 3 + k] * m.ColorMetadata.rgb_to_lms_matrix[k * 3 + c];
-            out.lms[r * 3 + c] = float(sum);
-        }
-    bool placeholder = true;
-    int described = 0;
-    for (int comp = 0; comp < 3; ++comp) {
-        float p[3] = { 0, 0, 1 };
-        if (!DvFit(m, comp, p)) { if (m.Mapping.curves[comp].num_pivots >= 2) out.unsupported = true; placeholder = false; continue; }
-        ++described;
-        if (std::fabs(p[1]) < 1e-4f && std::fabs(p[2]) < 1e-4f) continue; // flat placeholder: identity
-        placeholder = false;
-        for (int k = 0; k < 3; ++k) out.curve[comp][k] = p[k];
-    }
-    out.placeholder = placeholder;
-    out.usable = described == 3;
-    // the exact reshaping: every valid RPU (MMR included); only a broken one falls back to the projection / holding
-    out.exact = DvPackExact(m, out.exactCurve);
-    if (out.exact) { out.usable = true; out.unsupported = false; out.placeholder = false; }
-    return out;
-}
+#include "PushMpcDolbyVision.h"  // Dolby Vision profile 5: the conversion of LAV's parsed RPU (DvP5, BuildDvP5)
 // One HDR10 static metadata builder for every path that makes its own (Dolby Vision P5, SDR to HDR, HLG): mastering
 // display (primaries: 0 = P3-D65, 1 = BT.2020; max / min cd/m2, min never 0: MPC-VR then ignores MaxCLL) and content
 // light levels (cll 0 = none)
@@ -1753,6 +1339,7 @@ public:
         StopContent();   // ContentDetect's worker (the image model's thread ends with m_contentModel)
         if (!m_showKey.empty() && pm::CurrentShow() == m_showKey) pm::SetCurrentShow({});   // round 5: no show playing now
         StopThreads();
+        if (m_probeHeld) pm::PresentProbe::Release();   // after the deliverer (its only poller) stopped
         const int64_t q1 = Qpc();
         StopWatcher();
         StopAuto();
@@ -1849,6 +1436,7 @@ public:
     } m_teardownTail;
     // --- Dolby Vision profile 5 (pushcore converts it; see DvP5)
     bool m_dvP5 = false;          // the stream is a profile 5 base layer, converted per frame
+    std::atomic<int> m_dvProfile{ 0 };   // OSD-M7b: the stream's Dolby Vision profile (read once at the connection; 0 = none / unknown)
     DvP5 m_dvCur;                 // the conversion of the latest source frame (the warm-up shaders use it)
     DvP5 m_dvLastGood;            // the last usable conversion (held for a frame whose RPU cannot be converted)
     uint32_t m_dvUnusable = 0;    // consecutive source frames whose RPU could not be converted
@@ -2076,6 +1664,26 @@ public:
         Log("LAV Video's deinterlacing settings restored");
 #endif
     }
+    // OSD-M7c: the status line's facts from this source sample (streaming thread): HDR side data forwarded at all, HDR10+ (kept
+    // once seen), the static values as m_hdrSide holds them (the source's latest, Dolby Vision level 6 merged in); OSD-M7d: LAV's
+    // active decoder until it has one (ILAVVideoStatus)
+    void NoteOsdSide(IMediaSample* pIn)
+    {
+#if PM_HAVE_LAV
+        if (ComPtr<ILAVVideoStatus> st; m_osdSide.decoder < 0) { const ComPtr<ILAVVideoSettings> l = UpstreamLav(); m_osdSide.decoder = l && SUCCEEDED(l.As(&st)) ? pm::OsdLavDecoderIndex(st->GetActiveDecoderName()) : pm::kOsdLavUnlisted; }
+#endif
+        ComPtr<IMediaSideData> sd;
+        if (!pIn || FAILED(pIn->QueryInterface(__uuidof(IMediaSideData), (void**)&sd))) return;
+        const BYTE* p = nullptr; size_t n = 0;
+        if (!m_osdSide.hdr10Plus && SUCCEEDED(sd->GetSideData(IID_MediaSideDataHDR10Plus, &p, &n)) && p && n) m_osdSide.hdr10Plus = true;
+        const auto& m = m_hdrSide.m;
+        const auto h = m.find(IID_MediaSideDataHDR); const auto c = m.find(IID_MediaSideDataHDRContentLightLevel);
+        const bool hOk = h != m.end() && h->second.size() == sizeof(MediaSideDataHDR), cOk = c != m.end() && c->second.size() == sizeof(MediaSideDataHDRContentLightLevel);
+        m_osdSide.masteringNits = hOk ? int(std::lround(reinterpret_cast<const MediaSideDataHDR*>(h->second.data())->max_display_mastering_luminance)) : 0;
+        m_osdSide.maxCll = cOk ? int(reinterpret_cast<const MediaSideDataHDRContentLightLevel*>(c->second.data())->MaxCLL) : 0;
+        m_osdSide.maxFall = cOk ? int(reinterpret_cast<const MediaSideDataHDRContentLightLevel*>(c->second.data())->MaxFALL) : 0;
+        if (hOk || cOk || m_osdSide.hdr10Plus) m_osdSide.sideRead = true;   // HDR side data actually forwarded (an interface alone proves nothing)
+    }
 #if PM_HAVE_LAV
     // %LOCALAPPDATA%\PushMPC\lav-restore.txt: LAV's deinterlacing settings as they were before this filter changed them
     static std::wstring LavJournal()
@@ -2178,7 +1786,7 @@ public:
         m_rt = ResolveRuntime(m_cfg);
         if (!m_rt.error.empty()) return m_rt.error;
         Prewarm();
-        if (const int dv = UpstreamDvProfile(); dv == 5 || dv == 4) {
+        if (const int dv = UpstreamDvProfile(); m_dvProfile = std::max(0, dv), dv == 5 || dv == 4) {
             // IPT-PQ-C2 base layer: converted per frame from its RPU, as PushFPS's own player does (pushcore's
             // Dolby Vision profile 5 path), then processed as HDR10. Without that pushcore feature: MPC-VR's own Dolby
             // Vision path through the pass-through (the decoded YCbCr plus the RPU, untouched).
@@ -2475,6 +2083,7 @@ public:
     STDMETHODIMP Pause() override
     {
         const FILTER_STATE was = m_State;
+        if (was == State_Stopped) m_osdFileSerial.fetch_add(1);   // P846: the status box's per-file counters start over
         if (was == State_Running) { m_stepMode = true; m_stepSkips = 0; m_pauseFromRunQpc = Qpc(); }
         Log(std::format("P419 Pause entry (from {}): {}", was == State_Stopped ? "stopped" : was == State_Running ? "running" : "paused", CopierWhere()));
         bool p419Busy = false;
@@ -2540,6 +2149,8 @@ public:
     {
         HRESULT hr = CTransformFilter::Run(t);
         m_resumedQpc = Qpc();
+        m_osdResumeQpc.store(m_resumedQpc);   // P903: before the bump: the deliverer skips frames handed over before the resume
+        m_osdRunSerial.fetch_add(1);   // P903: the deliverer restarts graph A (no single huge pause interval plotted)
         m_admGrace = std::max(m_admGrace.load(), 2);
         WakeAll();
         Log(std::format("Run (tStart {})", t));
@@ -2656,11 +2267,12 @@ private:
         LogW(log);
         { std::lock_guard<std::mutex> lk(g_statusLock); g_gpu = g; g_gpuKnown = m_gpuKnown; }
     }
-    // The display's own reported peak and full-frame luminance (DXGI_OUTPUT_DESC1 MaxLuminance / MaxFullFrameLuminance of
-    // the output showing MPC-HC's window, from the EDID / DisplayID HDR metadata Windows reads); false = not reported
+    // The display's own reported peak, full-frame and minimum luminance (DXGI_OUTPUT_DESC1 MaxLuminance / MaxFullFrameLuminance /
+    // MinLuminance of the output showing MPC-HC's window; Microsoft: "usually come from the EDID ... or sometimes from an override");
+    // false = no peak. OSD-M7e: the values used (the user's Display peak replaces the reported one) go to the stats overlay
     bool ItmDisplay(float& peak, float& fullFrame)
     {
-        peak = 0.0f; fullFrame = 0.0f;
+        peak = 0.0f; fullFrame = 0.0f; float minL = 0.0f;
         ComPtr<IDXGIFactory1> f;
         HMONITOR mon = MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST);
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
@@ -2672,13 +2284,16 @@ private:
                     if (SUCCEEDED(o.As(&o6)) && SUCCEEDED(o6->GetDesc1(&d)) && d.Monitor == mon && d.MaxLuminance >= 100.0f && d.MaxLuminance <= 10000.0f) {
                         peak = d.MaxLuminance;
                         fullFrame = d.MaxFullFrameLuminance >= 50.0f && d.MaxFullFrameLuminance <= d.MaxLuminance ? d.MaxFullFrameLuminance : 0.0f;
+                        minL = d.MinLuminance > 0.0f && d.MinLuminance < 50.0f ? d.MinLuminance : 0.0f;
                     }
                 }
             }
         }
         dxgiPeak_ = peak; dxgiFull_ = fullFrame;
         // the user's display peak (a QD-OLED "True Black 400" mode reports what its 1000-nit mode reports)
-        if (m_cfg.user.displayPeak > 0) { peak = float(m_cfg.user.displayPeak); if (fullFrame > peak) fullFrame = peak; return true; }
+        const bool set = m_cfg.user.displayPeak > 0;
+        if (set) { peak = float(m_cfg.user.displayPeak); if (fullFrame > peak) fullFrame = peak; }
+        m_osdSide.peakNits = peak; m_osdSide.fullFrameNits = fullFrame; m_osdSide.minNits = minL; m_osdSide.peakSetting = set;
         return peak > 0.0f;
     }
     float dxgiPeak_ = 0.0f, dxgiFull_ = 0.0f;
@@ -2778,7 +2393,7 @@ private:
     void Draw(ID3D11DeviceContext* def, CD3D11Sample* s, ID3D11PixelShader* ps, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b);
     void DrawSource(CD3D11Sample* s);
     void SetYuvConstants(ID3D11DeviceContext* def, bool hdrToSdr);
-    void SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr);
+    void SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr, bool graph = true);   // P905: false = the ITM statistics pass (no OsdApply)
     // --- pushcore
     void StartOpen(IMediaSample* first);
     bool ShouldDeferOpen();
@@ -2883,13 +2498,93 @@ private:
     ComPtr<ID3D11ComputeShader> m_csRgb2P010Y, m_csRgb2P010UV, m_csP0102P010Y, m_csP0102P010UV;
     ComPtr<ID3D11Buffer> m_cbOsd;   // the OSD (b5) and its glyph atlas (t2)
     ComPtr<ID3D11ShaderResourceView> m_osdSrv;
-    float m_osdGlyph[97][2] = {};   // atlas x, width (pixels)
+    // P902 (R4b): graph A live: t3 = Buffer<float4> 3 x kOsdGraphGpuColsMax (OsdGraphGpuCol), uploaded only while the box shows the
+    // graph; the ring the deliverer feeds (floor latch at Push) and the drawing thread snapshots (OsdGraphLive, ~360 KB, heap)
+    ComPtr<ID3D11Buffer> m_osdGraphBuf; ComPtr<ID3D11ShaderResourceView> m_osdGraphSrv;
+    std::unique_ptr<OsdGraphLive<>> m_osdGraph = std::make_unique<OsdGraphLive<>>();
+    double m_osdGraphTgtUs = 0.0; OsdGraphResetKeys m_osdGraphKeys;   // deliverer only: last non-zero target, reset keys (file, seek, resume)
+    std::atomic<uint32_t> m_osdRunSerial = 0;   // P903: bumped by Run(): pause -> resume restarts graph A (the deliverer resets the ring)
+    pm::OsdWidthLatch m_osdWidthLatch;          // P907: FillOsd only (the drawing thread): the Stats box width only grows per playback
+    pm::OsdStackSnap m_osdStack;                // G8: FillOsd only (the drawing thread): the stacked box's throttled ring snapshot
+    std::atomic<int64_t> m_osdResumeQpc = 0;    // P903: Run()'s QPC, stored before the bump (frames handed over before it are not fed)
+    float m_osdGlyph[pm::kOsdAtlasGlyphs][2] = {};   // atlas x, width (pixels)
     float m_osdAtlasW = 1.0f, m_osdCellH = 1.0f;
-    std::mutex m_osdLock; std::wstring m_osdText;   // what the OSD says (the status thread composes it)
+    std::mutex m_osdLock; std::wstring m_osdText, m_osdKey;   // what the OSD says (the status thread composes it; lines joined by '\n'; P867: plain text, marks stripped; key = with marks)
+    // P814b: the composed lines as segments (the Auto loop) and their width-guarded text for the last output size (FillOsd,
+    // refit only when the serial or the size changes); all under m_osdLock
+    std::vector<std::vector<pm::OsdSeg>> m_osdSegs; uint32_t m_osdSerial = 0;
+    std::vector<std::wstring> m_osdFit; uint32_t m_osdFitSerial = ~0u; UINT m_osdFitW = 0, m_osdFitH = 0;
+    // the cbuffer (b5): box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table, per-line (first, count), glyphs (2 per float4)
+    // P864: the palette, P871: the style, P879: graph params last; P882: the struct and its packing (OsdCbFill) live in PushMpcOsdText.h,
+    // shared with osd_picture's GPU path (the real PS_RGB)
+    using OsdCb = pm::OsdCb;
+    static_assert(sizeof(OsdGraphGeom) == 3 * 16, "OsdCb graphA / graphScale / graphStyle = OsdGraphGeom (PushMpcOsdGraph.h)");
+    // P879: the last 64 osdChars glyph slots were reserved for the graph's axis labels (R3a; Stats uses about 9 x 80 of kOsdCbLines x kOsdLineChars); G6: the
+    // stacked box's labels (OsdStackLabels, ~130 glyphs) follow the text glyphs and are dropped whole if they would pass the slots
+    static constexpr int kOsdGraphLabelSlots = 64;
+    static_assert(pm::kOsdCbLines * pm::kOsdLineChars - kOsdGraphLabelSlots >= 9 * 80, "the label slots leave the Stats text its room");
+    static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
+    static_assert(pm::kOsdAtlasGlyphs == 102 && int(pm::OsdCol::Count) == 8, "the HLSL cbuffer O declares osdGlyph[102] and osdPal[8] (and clamps to 101 / 7)");
+    // the change line (Auto loop only): the shown state before the switch, its reason, until when it shows
+    pm::OsdState m_osdShown; bool m_osdShownSet = false;
+    pm::OsdState m_osdWas; pm::OsdWhy m_osdWhy = pm::OsdWhy::None; std::wstring m_osdWhyNote; double m_osdChangeUntil = 0.0;
+    pm::OsdWhy m_osdChangeWhy = pm::OsdWhy::None; std::wstring m_osdChangeNote; double m_osdWhyMs = 0.0;
+    void OsdWhyIs(pm::OsdWhy w, std::wstring note = {}) { m_osdWhy = w; m_osdWhyNote = std::move(note); m_osdWhyMs = QpcMs(Qpc()); }
+    pm::OsdVersions m_osdVer; bool m_osdVerRead = false;
+    std::wstring m_osdFgVer, m_osdSrVer; int m_osdVerFor = -1;   // the loaded DLL's version for the running method (read on a method change)
+    // line 2, once per session: PushMPC, the engine (manifest / EngineName), the core's version string, the adapter's driver
+    void ReadOsdVersions()
+    {
+        if (m_osdVerRead) return;
+        m_osdVer.pushmpc = Widen(PUSHMPC_VERSION_STR);
+        m_osdVer.engine = m_rt.engineName; m_osdVer.runtime = m_rt.runtimeVersion;
+        m_osdVer.pushfpsLayer = m_rt.pushfpsLayer;
+        m_osdVer.engineCore.clear();   // pushcore reports no version string of its own beyond the manifest (shown as the engine)
+        uint64_t luid = 0; pm::Gpu g; { std::lock_guard<std::mutex> lk(m_autoLock); luid = m_gpuLuid; g = m_gpu; }
+        if (!luid) return;             // the adapter is not known yet: the driver on a later tick (once)
+        m_osdVerRead = true;
+        ComPtr<IDXGIFactory1> f;
+        if (luid && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
+            ComPtr<IDXGIAdapter1> a;
+            for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &a)); i++, a.Reset()) {
+                DXGI_ADAPTER_DESC1 ad{}; a->GetDesc1(&ad);
+                if ((uint64_t(uint32_t(ad.AdapterLuid.HighPart)) << 32 | ad.AdapterLuid.LowPart) != luid) continue;
+                LARGE_INTEGER umd{};
+                if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
+                    // NVIDIA's own numbering is the last five digits of the Windows driver version (32.0.15.9144 -> 591.44)
+                    const unsigned v3 = LOWORD(umd.LowPart), v2 = HIWORD(umd.LowPart);
+                    m_osdVer.driver = ad.VendorId == 0x10DE ? std::format(L"{}.{:02}", (v2 % 10) * 100 + v3 / 100, v3 % 100)
+                                                            : std::format(L"{}.{}.{}.{}", HIWORD(umd.HighPart), LOWORD(umd.HighPart), v2, v3);
+                }
+                m_osdVer.driverVendor = ad.VendorId == 0x10DE ? L"NVIDIA" : ad.VendorId == 0x1002 ? L"AMD" : ad.VendorId == 0x8086 ? L"Intel" : L"";
+                break;
+            }
+        }
+        (void)g;
+    }
+    // the running method's own DLL version: the module this process loaded (never a guess from a folder); read again only when the
+    // method changes, and while not yet loaded (a module lookup, no file read until it is there)
+    static std::wstring LoadedDllVersion(const wchar_t* name)
+    {
+        HMODULE m = name ? GetModuleHandleW(name) : nullptr;
+        wchar_t path[MAX_PATH] = {};
+        if (!m || !GetModuleFileNameW(m, path, MAX_PATH)) return {};
+        return FileVersionString(path, nullptr);
+    }
+    void ReadOsdMethodVersions(const pm::OsdState& st)
+    {
+        const int key = (st.fg ? int(st.fgMethod) + 1 : 0) * 64 + (st.sr ? int(st.srMethod) + 1 : 0);
+        if (key != m_osdVerFor) { m_osdVerFor = key; m_osdFgVer.clear(); m_osdSrVer.clear(); }
+        if (st.fg && m_osdFgVer.empty())
+            m_osdFgVer = LoadedDllVersion(st.fgMethod == pm::FgMethod::Dlssg ? L"nvngx_dlssg.dll" : st.fgMethod == pm::FgMethod::Fsr ? L"amd_fidelityfx_framegeneration_dx12.dll" : nullptr);
+        if (st.sr && m_osdSrVer.empty())
+            m_osdSrVer = LoadedDllVersion(st.srMethod == pm::Upscaler::Rtx ? L"nvngx_vsr.dll" : st.srMethod == pm::Upscaler::Xess ? L"libxess.dll"
+                                          : st.srMethod == pm::Upscaler::Fsr ? L"amd_fidelityfx_upscaler_dx12.dll" : nullptr);
+    }
     std::atomic<double> m_osdUntilMs = 0.0;          // Brief: shown until this QpcMs
     std::atomic<bool> m_updateTried = false;         // the automatic update check ran in this playback
     void BuildOsdAtlas(ID3D11Device* dev);
-    void FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw);
+    void FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw, bool graph);
     void OsdBrief() { m_osdUntilMs = QpcMs(Qpc()) + 3000.0; }
     void ApplyMpcVrLive(DWORD nits);
     pm::mpcvr::VpSession<Settings_t, ComPtr<IVideoRenderer>> m_rendererVp;   // its video processor off for our format, this session
@@ -2937,6 +2632,7 @@ private:
     std::wstring SourceFile();
     int64_t m_pauseFromRunQpc = 0;
     SideData m_hdrSide;       // HDR10 static metadata of the source (the default for processed samples)
+    pm::OsdSeen m_osdSide;    // OSD-M7c/d: the outside facts the status line shows (NoteOsdSide per source sample; the renderer poll)
     std::mutex m_sideLock;
     std::map<REFERENCE_TIME, SideData> m_sideByPts; // per submitted source frame: all its side data (see CopierLoop)
     bool m_sideChecked = false;
@@ -3150,6 +2846,20 @@ private:
     std::atomic<int64_t> m_qLateSum = 0, m_qN = 0;
     uint64_t m_delReal = 0, m_delGen = 0, m_delSrc = 0, m_dropGen = 0, m_dropReal = 0, m_lateDelivered = 0;
     uint64_t m_lateDeliveredRaw = 0;   // P370: generated frames late by the old stamp (after Deliver returns)
+    // P836 (the status box's Detailed + stats): when each output frame's Deliver started (a ring the Auto loop reads), the
+    // output queue's depth then, and the renderer's own drawn / dropped counters at its last IQualProp read (-1 = not read)
+    static constexpr uint32_t kFtRing = 1024;
+    std::array<std::atomic<int64_t>, kFtRing> m_ftQpc{};
+    std::atomic<uint32_t> m_ftN = 0;
+    std::atomic<int> m_osdQueue = -1;
+    std::atomic<long long> m_rdrDrawn = -1, m_rdrDropped = -1; std::atomic<bool> m_probeHeld = false;   // OSD-T3: this instance holds the present probe
+    // P846: per file (bumped when the graph starts from Stopped): the Auto loop re-takes its baselines (the counters themselves are
+    // never zeroed: the deliverer's IQualProp deltas and the Auto loop's late sums are unsigned differences of them)
+    std::atomic<uint32_t> m_osdFileSerial = 0;
+    uint32_t m_osdFileSeen = ~0u, m_osdFtBase = 0;              // Auto loop only
+    double m_osdOpenMs = -1e18;                                  // P867: when this file's status box started (Basic shows Versions the first 5 s)
+    uint64_t m_osdBaseLate = 0, m_osdBaseGen = 0, m_osdBaseReal = 0, m_osdBaseSkip = 0;
+    pm::OsdRecent m_osdRecentGen, m_osdRecentReal, m_osdRecentLate;   // P869: + late (the headline's 10 s warning)
     uint64_t m_heldOnTime = 0;         // P370: of those, started on time and held <= 1.5 refreshes by the renderer (P368 rule)
     uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
@@ -3553,9 +3263,17 @@ HRESULT CPushMpcFilter::CreateDevice(UINT preferredIndex)
         dev->CreateBuffer(&sbd, nullptr, &m_cbSrc);
         D3D11_BUFFER_DESC dbd = cbd; dbd.ByteWidth = 112; // 7 float4: the Dolby Vision profile 5 block
         dev->CreateBuffer(&dbd, nullptr, &m_cbDv);
-        D3D11_BUFFER_DESC obd = cbd; obd.ByteWidth = (3 + 97 + 32) * 16;
+        D3D11_BUFFER_DESC obd = cbd; obd.ByteWidth = UINT(sizeof(OsdCb));
         dev->CreateBuffer(&obd, nullptr, &m_cbOsd);
         BuildOsdAtlas(dev.Get());
+        {   // P902: t3 (graph A columns), the same layout osd_picture binds: R32G32B32A32_FLOAT buffer SRV, 3 float4 per column
+            D3D11_BUFFER_DESC gd{}; gd.ByteWidth = UINT(kOsdGraphGpuT3Max * sizeof(OsdGraphGpuCol)); gd.Usage = D3D11_USAGE_DEFAULT; gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = UINT(kOsdGraphGpuT3Max * (sizeof(OsdGraphGpuCol) / 16));   // G5: two stacked graphs
+            if (FAILED(dev->CreateBuffer(&gd, nullptr, &m_osdGraphBuf)) || FAILED(dev->CreateShaderResourceView(m_osdGraphBuf.Get(), &sv, &m_osdGraphSrv))) {
+                m_osdGraphBuf.Reset(); m_osdGraphSrv.Reset(); Log("OSD: the graph column buffer could not be made: no graph in the status box");
+            }
+        }
         D3D11_BUFFER_DESC xbd = cbd; xbd.ByteWidth = 178 * 16;
         dev->CreateBuffer(&xbd, nullptr, &m_cbDvx);
     }
@@ -3649,10 +3367,10 @@ void CPushMpcFilter::Draw(ID3D11DeviceContext* def, CD3D11Sample* s, ID3D11Pixel
     def->PSSetShaderResources(0, b ? 2 : 1, srv);
     ID3D11SamplerState* smp = m_sampler.Get();
     def->PSSetSamplers(0, 1, &smp);
-    FillOsd(def, s->fmt.w, s->fmt.h, ps == m_psRgb.Get());
+    FillOsd(def, s->fmt.w, s->fmt.h, ps == m_psRgb.Get(), ps == m_psRgb.Get());   // P902: graph A only on the SDR draw (PS_RGB)
     ID3D11Buffer* cb[6] = { m_cb.Get(), nullptr, nullptr, m_cbDv.Get(), m_cbDvx.Get(), m_cbOsd.Get() };
     def->PSSetConstantBuffers(0, 6, cb);
-    { ID3D11ShaderResourceView* o = m_osdSrv.Get(); def->PSSetShaderResources(2, 1, &o); }
+    { ID3D11ShaderResourceView* o[2] = { m_osdSrv.Get(), m_osdGraphSrv.Get() }; def->PSSetShaderResources(2, 2, o); }   // t2 atlas, t3 graph
     def->OMSetBlendState(nullptr, nullptr, 0xffffffff);
     def->RSSetState(nullptr);
     def->Draw(3, 0);
@@ -3661,7 +3379,7 @@ void CPushMpcFilter::Draw(ID3D11DeviceContext* def, CD3D11Sample* s, ID3D11Pixel
     m_ctx->ExecuteCommandList(cl.Get(), TRUE);
 }
 // constants of the HDR10 compute shaders (cbuffer C: output size; cbuffer S: source size, code scale, SDR flags)
-void CPushMpcFilter::SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr)
+void CPushMpcFilter::SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr, bool graph)
 {
     const UINT size[4] = { s->fmt.w, s->fmt.h, 0, 0 };
     def->UpdateSubresource(m_cbSize.Get(), 0, nullptr, size, 0, 0);
@@ -3672,10 +3390,10 @@ void CPushMpcFilter::SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample*
         itm.on && !m_cfg.itmBypass ? 1.0f : 0.0f, { itm.gamma, itm.pw, k, itm.t }, { itm.p, itm.mix, 1.0f, 0.0f },
         { itm.rtx && !m_cfg.itmBypass ? 1.0f : 0.0f, std::clamp(k, 0.0f, 1.0f), itm.pw, 0.0f } };
     def->UpdateSubresource(m_cbSrc.Get(), 0, nullptr, &src, 0, 0);
-    FillOsd(def, s->fmt.w, s->fmt.h, sdrIn || !srcSdr);
+    FillOsd(def, s->fmt.w, s->fmt.h, sdrIn || !srcSdr, graph && (sdrIn || !srcSdr));   // P905: graph A on the compute (PQ) paths too
     ID3D11Buffer* cb[6] = { m_cb.Get(), m_cbSize.Get(), m_cbSrc.Get(), m_cbDv.Get(), m_cbDvx.Get(), m_cbOsd.Get() };
     def->CSSetConstantBuffers(0, 6, cb);
-    { ID3D11ShaderResourceView* o = m_osdSrv.Get(); def->CSSetShaderResources(2, 1, &o); }
+    { ID3D11ShaderResourceView* o[2] = { m_osdSrv.Get(), m_osdGraphSrv.Get() }; def->CSSetShaderResources(2, 2, o); }   // t2 atlas, t3 graph
     ID3D11SamplerState* smp = m_sampler.Get();
     def->CSSetSamplers(0, 1, &smp);
 }
@@ -3766,7 +3484,7 @@ void CPushMpcFilter::ItmLimit(ID3D11ShaderResourceView* srv, CD3D11Sample* s, bo
     // this real frame's statistics
     const UINT zero[4] = {};
     m_ctx->ClearUnorderedAccessViewUint(m_lim.uav.Get(), zero);
-    SetComputeConstants(m_ctx.Get(), s, !hdrIn, false);
+    SetComputeConstants(m_ctx.Get(), s, !hdrIn, false, false);   // P905: no graph fill on the statistics pass
     m_ctx->CSSetShader(m_lim.cs.Get(), nullptr, 0);
     m_ctx->CSSetShaderResources(0, 1, &srv);
     ID3D11UnorderedAccessView* uav = m_lim.uav.Get();
@@ -3836,69 +3554,49 @@ void CPushMpcFilter::ConvEnd()
 // 48-pixel cells (sampled bilinearly: about 1:1 at 4K, 2:1 at 1080p)
 void CPushMpcFilter::BuildOsdAtlas(ID3D11Device* dev)
 {
-    const int cellH = 48;
-    std::vector<wchar_t> chars;
-    for (wchar_t c = 32; c < 127; ++c) chars.push_back(c);
-    chars.push_back(0x00B7); chars.push_back(0x2192);
-    HDC dc = CreateCompatibleDC(nullptr);
-    HFONT font = CreateFontW(-36, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(dc, font);
-    std::vector<int> adv(chars.size());
-    int width = 0;
-    for (size_t i = 0; i < chars.size(); ++i) { SIZE sz{}; GetTextExtentPoint32W(dc, &chars[i], 1, &sz); adv[i] = std::max(1, int(sz.cx)); width += adv[i] + 2; }
-    BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = width; bi.bmiHeader.biHeight = -cellH;
-    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (bmp && bits) {
-        HGDIOBJ oldBmp = SelectObject(dc, bmp);
-        std::memset(bits, 0, size_t(width) * cellH * 4);
-        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255, 255, 255));
-        int x = 0;
-        for (size_t i = 0; i < chars.size(); ++i) {
-            TextOutW(dc, x + 1, 4, &chars[i], 1);
-            m_osdGlyph[i][0] = float(x + 1); m_osdGlyph[i][1] = float(adv[i]);
-            x += adv[i] + 2;
-        }
-        GdiFlush();
-        std::vector<uint8_t> r8(size_t(width) * cellH);
-        for (size_t p = 0; p < r8.size(); ++p) r8[p] = static_cast<const uint8_t*>(bits)[p * 4 + 2];
+    // P814b: the GDI part lives in PushMpcOsdAtlas.h (the picture tool draws with the same atlas)
+    std::vector<uint8_t> r8; int width = 0;
+    if (pm::BuildOsdAtlasBits(r8, width, m_osdGlyph)) {
+        const int cellH = pm::kOsdAtlasCellH;
         D3D11_TEXTURE2D_DESC td{ UINT(width), UINT(cellH), 1, 1, DXGI_FORMAT_R8_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE };
         D3D11_SUBRESOURCE_DATA sd{ r8.data(), UINT(width), 0 };
         ComPtr<ID3D11Texture2D> tex;
         if (SUCCEEDED(dev->CreateTexture2D(&td, &sd, &tex))) dev->CreateShaderResourceView(tex.Get(), nullptr, &m_osdSrv);
         m_osdAtlasW = float(width); m_osdCellH = float(cellH);
-        SelectObject(dc, oldBmp);
-        DeleteObject(bmp);
     }
-    SelectObject(dc, oldFont);
-    DeleteObject(font);
-    DeleteDC(dc);
     if (!m_osdSrv) Log("OSD: the glyph atlas could not be made: no on-screen status");
 }
 // the OSD's constants for one output frame of w x h (top-left, text height 2.2 % of the frame)
-void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw)
+void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw, bool graph)
 {
     if (!m_cbOsd) return;
-    struct { float box[4], text[4], params[4], glyph[97][4], chars[32][4]; } o{};
+    OsdCb o{};   // about 10 KB on this thread's stack
     const pm::OsdMode mode = m_cfg.user.osd;
-    std::wstring text;
-    if (draw && m_osdSrv && m_mode == Mode::Active && mode != pm::OsdMode::Off) { std::lock_guard<std::mutex> lk(m_osdLock); text = m_osdText; }
-    // no box until the status thread has composed the line (F-UI3: an empty box for the first second)
-    const bool visible = !text.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
-    if (visible) {
-        float x = 0.0f; int n = 0;
-        for (wchar_t ch : text) {
-            if (n >= 64) break;
-            const int g = ch >= 32 && ch < 127 ? ch - 32 : ch == 0x00B7 ? 95 : ch == 0x2192 ? 96 : ('?' - 32);
-            o.chars[n / 2][(n & 1) * 2] = x; o.chars[n / 2][(n & 1) * 2 + 1] = float(g);
-            x += m_osdGlyph[g][1]; ++n;
+    std::vector<std::wstring> lines;
+    if (draw && m_osdSrv && m_mode == Mode::Active && mode != pm::OsdMode::Off) {
+        std::lock_guard<std::mutex> lk(m_osdLock);
+        // P814b: the width guard runs when the composed lines or the output size change, never per frame
+        if (m_osdFitSerial != m_osdSerial || m_osdFitW != w || m_osdFitH != h) {
+            const float scale = pm::OsdScale(h, m_osdCellH);
+            m_osdFit = pm::FitOsdLines(m_osdSegs, [&](wchar_t ch) { return double(m_osdGlyph[pm::OsdGlyphIndex(ch)][1] * scale); },
+                                       pm::OsdMaxAdvance(w, h, m_osdCellH), pm::kOsdCbLines);
+            m_osdFitSerial = m_osdSerial; m_osdFitW = w; m_osdFitH = h;
         }
-        const float scale = float(h) * 0.022f / m_osdCellH, pad = 0.35f * m_osdCellH * scale, margin = float(h) * 0.015f;
-        o.box[0] = margin; o.box[1] = margin; o.box[2] = margin + 2.0f * pad + x * scale; o.box[3] = margin + m_osdCellH * scale + 0.6f * pad;
-        o.text[0] = margin + pad; o.text[1] = margin + 0.3f * pad; o.text[2] = scale; o.text[3] = 1.0f;
-        o.params[0] = float(n); o.params[1] = m_osdAtlasW; o.params[2] = m_osdCellH;
-        for (int i = 0; i < 97; ++i) { o.glyph[i][0] = m_osdGlyph[i][0]; o.glyph[i][1] = m_osdGlyph[i][1]; }
+        lines = m_osdFit;
+    }
+    // no box until the status thread has composed the lines (F-UI3: an empty box for the first second)
+    const bool visible = !lines.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
+    if (visible) {
+        // P902 (R4b): one shared body (pm::OsdCbFillLive, osd_picture's live arm and auto_test call it): Stats detail on the SDR draw
+        // = G8: the stacked block (stats line + the 4 s per-frame graph + the 90 s line, one throttled ring snapshot in m_osdStack,
+        // label runs every draw) and its t3 (graph 1 then graph 2); otherwise the old box exactly and no t3 upload
+        const bool showGraph = graph && m_osdGraphSrv && m_cfg.user.osdDetail == pm::OsdDetail::Stats;
+        std::vector<OsdGraphGpuCol> t3;
+        if (pm::OsdCbFillLive(o, lines, m_osdGlyph, m_osdAtlasW, m_osdCellH, w, h, m_cfg.user.osdCorner == pm::OsdCorner::TopRight, showGraph,
+                              m_osdGraph.get(), Qpc(), QpcFreq(), t3, &m_osdWidthLatch, &m_osdStack)) {   // P907: the box only grows per playback
+            const D3D11_BOX bx{ 0, 0, 0, UINT(t3.size() * sizeof(OsdGraphGpuCol)), 1, 1 };   // from byte 0 (deferred-context safe)
+            def->UpdateSubresource(m_osdGraphBuf.Get(), 0, &bx, t3.data(), 0, 0);
+        }
     }
     def->UpdateSubresource(m_cbOsd.Get(), 0, nullptr, &o, 0, 0);
 }
@@ -4764,7 +4462,7 @@ bool CPushMpcFilter::TryActivate(REFERENCE_TIME pts)
     m_api->outputInfo(m_core, &m_oi);
     m_mult = m_oi.multiplier ? m_oi.multiplier : 1;
     m_activeQpc = Qpc();
-    { std::lock_guard<std::mutex> ol(m_osdLock); m_osdText.clear(); }   // the status thread composes this session's line
+    { std::lock_guard<std::mutex> ol(m_osdLock); m_osdText.clear(); m_osdKey.clear(); m_osdSegs.clear(); ++m_osdSerial; }   // the status thread composes this session's lines (P814b: no previous file's box)
     OsdBrief();
     { std::lock_guard<std::mutex> al(m_autoLock); m_graphQpc = m_activeQpc; m_autoTimings.clear(); }
     m_coreDisc = true;
@@ -5021,6 +4719,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         SideData hs; hs.CopyFrom(pIn, false);
         if (!hs.m.empty() && hs.m != m_hdrSide.m) { m_hdrSide = hs; Log("HDR side data updated from the source"); }
     }
+    NoteOsdSide(pIn);
     if (m_dvP5) {
         // this frame's conversion (pushcore gets it with the submit; the warm-up shaders use it too)
         m_dvCur = DvOf(pIn);
@@ -5480,14 +5179,23 @@ void CPushMpcFilter::DelivererLoop()
     struct QpSnap { int drawn = -1, dropped = -1; uint64_t delGen = 0, dropGen = 0, raw = 0, held = 0; };
     QpSnap qpLast;
     int64_t qpQpc = 0; uint32_t qpSwap = m_trSwapId.load(); int qpLevel = m_fgLevel.load(); bool qpFailLogged = false;
+    pm::ProbeTotals probeRun;   // OSD-M7g: the present probe over this run, one log line at its end (support + the hide-rule fractions)
+    IBaseFilter* vrIdOf = nullptr; pm::mpcvr::Identity vrId;   // the renderer's module + version, read again only when the renderer changes
     auto qualPoll = [&](const char* why) {
         ComPtr<IBaseFilter> d = m_down;
         ComPtr<IQualProp> qp;
         int drawn = -1, dropped = -1;
+        if (ComPtr<IBasicVideo> bv; d && SUCCEEDED(d.As(&bv))) { long l = 0, t = 0, w = 0, h = 0; m_osdSide.dest = SUCCEEDED(bv->GetDestinationPosition(&l, &t, &w, &h)) && w > 0 && h > 0 ? (unsigned long long)w << 32 | unsigned(h) : 0; }   // OSD-M7d: the Video row's scaling
+        if (d.Get() != vrIdOf) { vrIdOf = d.Get(); vrId = pm::mpcvr::Identify(d.Get()); }   // OSD-M7e: MPC-VR's tone map as it runs (the Picture row)
+        { ComPtr<IVideoRenderer> vr; m_osdSide.vrToneMap = d && SUCCEEDED(d.As(&vr)) ? pm::mpcvr::HdrToneMapNow<Settings_t>(vr, vrId) : 0; }
+        OAHWND own = 0;   // OSD-T3: the renderer's present timing on the Stats view only (its chain presents into the owner window or a child)
+        if (ComPtr<IVideoWindow> vw; m_cfg.user.osd != pm::OsdMode::Off && m_cfg.user.osdDetail == pm::OsdDetail::Stats && d && SUCCEEDED(d.As(&vw)) && SUCCEEDED(vw->get_Owner(&own)) && own && !m_probeHeld.exchange(true)) pm::PresentProbe::Hold();
+        if (m_probeHeld) probeRun.Add(pm::PresentProbe::Poll(HWND(own), m_leadHz));
         if (!d || FAILED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) || !qp || FAILED(qp->get_FramesDrawn(&drawn)) || FAILED(qp->get_FramesDroppedInRenderer(&dropped))) {
             if (!qpFailLogged) { qpFailLogged = true; Log("renderer IQualProp: not available on the downstream filter (log-only poll off for now)"); }
             return;
         }
+        m_rdrDrawn = drawn; m_rdrDropped = dropped;
         const bool reset = qpLast.drawn >= 0 && (drawn < qpLast.drawn || dropped < qpLast.dropped);
         Log(std::format("renderer IQualProp ({}) at qpc {:.3f} ms: drawn {} (+{}), dropped in renderer {} (+{}){}; this filter since the last read: generated delivered +{}, dropped late +{}, late by the old stamp +{}, held on time +{} (exemption {})",
             why, QpcMs(Qpc()), drawn, qpLast.drawn >= 0 && !reset ? drawn - qpLast.drawn : 0, dropped, qpLast.dropped >= 0 && !reset ? dropped - qpLast.dropped : 0,
@@ -5686,6 +5394,21 @@ void CPushMpcFilter::DelivererLoop()
                 if ((HoldExempt() && !m_heldNetOn.load(std::memory_order_relaxed)) ? newLate : oldLate) m_lateDelivered++;   // P376: the net counts held rows again
             }
         }
+        { const uint32_t fi = m_ftN.load(std::memory_order_relaxed); m_ftQpc[fi % kFtRing].store(q0, std::memory_order_relaxed); m_ftN.store(fi + 1, std::memory_order_release); }
+        // P902 (R4b): graph A's ring, only while the box can show the graph (OSD on, Stats detail; else Feed returns at once). Target =
+        // the source pair step / multiplier (the last non-zero one; none yet = no feed); the latch restarts on a new file or a seek
+        if (const bool want = m_cfg.user.osd != pm::OsdMode::Off && m_cfg.user.osdDetail == pm::OsdDetail::Stats; !want) m_osdGraph->Feed({}, 0.0, 0.0, false);
+        else {
+            if (itStep > 0) m_osdGraphTgtUs = double(itStep) / 10.0 / double(std::max<uint32_t>(1, m_mult));
+            const uint32_t fs = m_osdFileSerial.load(std::memory_order_relaxed);
+            if (m_osdGraphKeys.Changed(fs, it.gen, m_osdRunSerial.load())) m_osdGraph->Reset();   // P903: + resume
+            if (m_osdGraphTgtUs > 0.0 && !OsdGraphResetKeys::BeforeResume(q0, m_osdResumeQpc.load())) {   // P903: read after the serial
+                OsdFrameSample gs; gs.qpc = q0; gs.presentQpc = q1; gs.due = it.start; gs.targetUs = uint32_t(std::lround(m_osdGraphTgtUs));
+                gs.kind = uint8_t(it.kind); gs.fgLevel = uint8_t(m_fgLevel.load()); gs.timeSrc = kOsdTsHanded | kOsdTsPresented;
+                m_osdGraph->Feed(gs, QpcFreq(), m_leadHz.load(), true);
+            }
+        }
+        m_osdQueue.store(int(depth), std::memory_order_relaxed);
         // P370: column 11 = late at the Deliver start (ms; nan when the clock was not readable)
         if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d,%.3f\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load(),
             haveBefore ? double(before - it.start) / 1e4 : NAN);
@@ -5695,6 +5418,7 @@ void CPushMpcFilter::DelivererLoop()
         it = {};
     }
     if (have && it.sample) it.sample->Release();
+    if (m_probeHeld) Log(pm::ProbeSummary(probeRun));
     if (m_csv) fflush(m_csv);
     if (hAvrt) AvRevertMmThreadCharacteristics(hAvrt);
     timeEndPeriod(1);
@@ -6687,6 +6411,7 @@ void CPushMpcFilter::SaveLearned()
 // first file plays on the priors). The result goes to HKCU\Software\PushMPC\Learned (PfFirst/PfNext per tier, ms per
 // generated frame at 4K) and replaces PushFlow's priors from then on (the next Auto decision).
 static std::atomic<bool> g_benchStarted = false;
+static std::atomic<bool> g_benchRunning = false;   // P836: the status box's "testing PushFlow's speed"
 static std::atomic<uint32_t> g_benchSerial = 0;
 void CPushMpcFilter::MaybeBenchPushFlow(UINT w, UINT h)
 {
@@ -6705,6 +6430,8 @@ void CPushMpcFilter::MaybeBenchPushFlow(UINT w, UINT h)
             PushCoreFlowBench b = {};
             b.structSize = sizeof(b); b.width = c->w; b.height = c->h; b.pairs = 12; b.tierMask = 7;
             const int64_t q0 = Qpc();
+            g_benchRunning = true;
+            struct BenchDone { ~BenchDone() { g_benchRunning = false; } } benchDone;
             Log(std::format("PushFlow speed test on {} at {}x{} (session {})", Narrow(c->gpu), b.width, b.height, c->session));
             const int r = SehBench(c->luid, c->root.c_str(), &b);
             // p95, the statistic the priors were derived with (the median is logged; switching needs priors re-derived on a free PC)
@@ -7351,9 +7078,13 @@ void CPushMpcFilter::AutoLoop()
         int planContent; { std::lock_guard<std::mutex> lk(m_autoLock); planContent = m_planContent; }
         const int contentKey = src.contentClass * 2 + (src.contentCg ? 1 : 0);
         bool contentChange = false;
+        pm::OsdNowItem osdPicture;   // P836: the status box's picture check (the settle gate's own numbers)
+        if (contentKey / 2 == 0) osdPicture.kind = pm::OsdNow::PictureMeasure;
         if (contentKey != planContent) {
             pm::ContentSettleGate::Verdict v; int gateKey;
             { std::lock_guard<std::mutex> g(m_settleMx); gateKey = m_settle.Key(); v = m_settle.Evaluate(planContent / 2 == 0); }
+            if (gateKey == contentKey && !v.settled && contentKey / 2 != 0)
+                osdPicture = { pm::OsdNow::PictureCheck, v.heldSec, v.needSec, Widen(pushmpc::content::ClassName(contentKey / 2)) };
             if (gateKey == contentKey && v.settled) contentChange = true;
             else { src.contentClass = planContent / 2; src.contentCg = (planContent & 1) != 0; }
             if (gateKey == contentKey && m_settleLogged[v.settled ? 1 : 0] != v.stamp) {   // once per class change and verdict
@@ -7496,27 +7227,133 @@ void CPushMpcFilter::AutoLoop()
             if (!m_fgRunNote.empty()) running += L" (" + m_fgRunNote + L")";
         }
         {
-            // the OSD's line: what runs, the output rate, SDR to HDR / VRR / battery when they apply
-            std::wstring osd = L"PushMPC";
-            if (!s.enable) osd += L" \u00B7 off";
-            else if (m_mode == Mode::Active) {
+            // P814b: the OSD's lines through the composer (PushMpcOsdText.h): 1 what runs now with full names and versions,
+            // 2 PushMPC / engine / core / driver versions (read once per session), 3 the change line for the brief window after a switch
+            ReadOsdVersions();
+            const bool active = s.enable && m_mode == Mode::Active;   // P869: the old composer's run line is gone (the headline says off / what runs)
+            pm::OsdState st;
+            if (active) {
                 const pm::FgMethod rm = MethodOf(m_fgRun);
-                const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
-                if (applied.multiplier >= 2 && KnownFg(m_fgRun)) osd += std::format(L" \u00B7 {}x {}", applied.multiplier, pm::QualityName(rm, rq));
-                // the upscaler that runs (PushCoreStats.srMethod), by the one name map: none and a plain resize name nothing
-                if (const std::wstring un = pm::UpscalerName(pm::UpscalerOfCore(m_srRun), int(applied.srQuality), m_animeSrModelNow.load()); !un.empty())
-                    osd += L" \u00B7 " + un;
-                osd += std::format(L" \u00B7 {:.0f} fps", fps);
-                if (c.hdr) osd += L" \u00B7 SDR\u2192HDR";
-                if (d.vrr) osd += L" \u00B7 VRR";
-                if (d.battery) osd += L" \u00B7 battery";
-            } else {
-                std::wstring why; { std::lock_guard<std::mutex> lk(g_statusLock); why = g_page.state; }
-                if (why.size() > 48) why = why.substr(0, 47) + L"\u2026";
-                osd += L" \u00B7 off: " + why;
+                st.fg = applied.multiplier >= 2 && KnownFg(m_fgRun);
+                st.fgMethod = rm; st.multiplier = int(applied.multiplier);
+                st.fgQuality = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
+                const pm::Upscaler ru = pm::UpscalerOfCore(m_srRun);   // the upscaler that runs (PushCoreStats.srMethod): none and a plain resize show none
+                st.sr = ru != pm::Upscaler::Auto; st.srMethod = ru; st.srLevel = int(applied.srQuality); st.animeModel = m_animeSrModelNow.load();
+                // P871: the conversion that RUNS, not the setting; P873: fed the OUTPUT FORMAT (SetItm's input), not the display's HDR
+                // flag, and st.battery restored (P871's edit had pulled it into the comment)
+                bool outFmtHdr = false; { std::lock_guard<std::mutex> fl(m_fmtLock); outFmtHdr = IsHdrFmt(m_outFmt.fmt); }
+                st.hdr = pm::OsdSdrToHdrOn(src.hdr, outFmtHdr, c.hdr); st.vrr = pm::OsdVrrOn(d.vrr, d.vrrReach); st.battery = d.battery;
+                st.fgLevel = st.fg ? std::clamp(m_fgLevel.load(), 0, 2) : 0;   // P851: the step-down level for the change line
+                ReadOsdMethodVersions(st);
+                st.fgVersion = st.fg ? m_osdFgVer : std::wstring(); st.srVersion = st.sr ? m_osdSrVer : std::wstring();
             }
+            // the change line: latched at the first tick the shown state differs (the reason comes from the switch's path, or
+            // from the display state when no switch named one), recomputed against the current state until its window ends
+            const double nowMs = QpcMs(Qpc());
+            std::vector<pm::OsdSeg> change;
+            bool firstText = false;
+            { std::lock_guard<std::mutex> ol(m_osdLock); firstText = m_osdText.empty(); }
+            if (!active || firstText || !m_osdShownSet) {
+                m_osdShown = st; m_osdShownSet = active; m_osdChangeUntil = 0.0; m_osdWhy = pm::OsdWhy::None; m_osdWhyNote.clear();
+            } else {
+                if (!pm::OsdChangeSegments(m_osdShown, st, labelGpu, pm::OsdWhy::None).empty()) {
+                    // a reason from a switch more than 15 s back belongs to a switch that never showed (a rebuild that did not happen)
+                    const bool fresh = nowMs - m_osdWhyMs < 15000.0;
+                    pm::OsdWhy why = fresh ? m_osdWhy : pm::OsdWhy::None;
+                    if (!fresh) m_osdWhyNote.clear();
+                    if (why == pm::OsdWhy::None)
+                        why = m_osdShown.battery != st.battery ? (st.battery ? pm::OsdWhy::Battery : pm::OsdWhy::Mains)
+                            : m_osdShown.vrr != st.vrr ? pm::OsdWhy::Vrr
+                            : m_osdShown.fgLevel != st.fgLevel ? (st.fgLevel > m_osdShown.fgLevel ? pm::OsdWhy::GpuOver : pm::OsdWhy::DeliveryOk)   // P851: the step-down ladder
+                            : pm::OsdWhy::None;
+                    // a second step inside the window (the multiplier first, the running method a tick later): one line from
+                    // the state before the first step, its reason kept unless this step names its own
+                    if (nowMs >= m_osdChangeUntil) { m_osdWas = m_osdShown; m_osdChangeWhy = why; m_osdChangeNote = m_osdWhyNote; }
+                    else if (why != pm::OsdWhy::None) { m_osdChangeWhy = why; m_osdChangeNote = m_osdWhyNote; }
+                    m_osdShown = st;
+                    m_osdWhy = pm::OsdWhy::None; m_osdWhyNote.clear();
+                    m_osdChangeUntil = nowMs + 3000.0;
+                    OsdBrief();   // the window starts when the switch shows (a rebuild may have used the apply's 3 s)
+                }
+                if (nowMs < m_osdChangeUntil) change = pm::OsdChangeRowSegments(m_osdWas, st, labelGpu, m_osdChangeWhy, m_osdChangeNote);   // P867: the redesign's change row
+            }
+            // P867: the redesign's composer (OsdLinesV2): headline, label / value rows, the change row last (never cut by the cap)
+            pm::OsdLinesV2In in; in.versions = pm::OsdVersionsRow(m_osdVer); in.change = change;
+            // P846: per-file baselines (a new file = the graph started from Stopped) and the drops over the last 10 s
+            if (const uint32_t fs = m_osdFileSerial.load(); fs != m_osdFileSeen) {
+                m_osdFileSeen = fs; m_osdFtBase = m_ftN.load(std::memory_order_acquire); m_osdOpenMs = nowMs;   // P867: Basic shows Versions the first 5 s
+                m_osdBaseLate = m_lateDelivered; m_osdBaseGen = m_dropGen; m_osdBaseReal = m_dropReal; m_osdBaseSkip = m_skippedIngest;
+                m_osdRecentGen.Reset(); m_osdRecentReal.Reset(); m_osdRecentLate.Reset();
+            }
+            m_osdRecentLate.Add(QpcMs(q) / 1000.0, (long long)(m_lateDelivered - m_osdBaseLate));   // P869: late counts for the 10 s warning too
+            m_osdRecentGen.Add(QpcMs(q) / 1000.0, (long long)(m_dropGen - m_osdBaseGen));
+            m_osdRecentReal.Add(QpcMs(q) / 1000.0, (long long)(m_dropReal - m_osdBaseReal));
+            in.versionsInBasic = nowMs - m_osdOpenMs < 5000.0;
+            {   // the headline: off (by choice / for an error) or what runs, "24 -> 72 fps" (the measured rate in amber when frames were late / dropped in 10 s)
+                pm::OsdHeadIn hi;
+                if (!s.enable) { hi.off = true; hi.offEnabled = false; }
+                else if (!active) { hi.off = true; std::lock_guard<std::mutex> lk(g_statusLock); hi.offWhy = g_page.state; }
+                hi.st = st; hi.srcFps = src.fps; hi.outFps = src.fps > 0 && st.fgLevel == 0 ? src.fps * std::max<uint32_t>(1, st.fg ? applied.multiplier : 1) : fps; hi.measuredFps = fps;   // stepped down: the measured rate (the multiplier stays the target)
+                hi.late10s = pm::OsdLate10s(m_osdRecentLate.Recent((long long)(m_lateDelivered - m_osdBaseLate)), m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)),
+                                            m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal)));   // P869: late OR dropped
+                in.head = pm::OsdHeadlineSegments(hi, labelGpu);
+            }
+            // P836: the Detail setting. Detailed: "Auto now" (what Auto is doing this moment, from the state each check keeps,
+            // most important first) + the facts line; Detailed + stats: + what PushMPC itself measures (never the renderer's timing)
+            if (active && s.osdDetail != pm::OsdDetail::Basic) {
+                std::vector<pm::OsdNowItem> now;
+                if (const int lv = m_fgLevel.load(); lv >= 2) now.push_back({ pm::OsdNow::FgLevel2 }); else if (lv == 1) now.push_back({ pm::OsdNow::FgLevel1 });
+                if (m_autoCap > 0) now.push_back({ pm::OsdNow::DeliveryCap, double(m_autoCap) });
+                if (m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < 10000.0) now.push_back({ pm::OsdNow::UpgradeCheck, double(applied.multiplier) });
+                if (!m_ilDecided && m_ilSeen > 0) now.push_back({ pm::OsdNow::InterlaceCheck });
+                if (osdPicture.kind != pm::OsdNow::None) now.push_back(osdPicture);
+                if (m_gpuMsNow <= 0) now.push_back({ pm::OsdNow::GpuMeasure });
+                if (g_benchRunning.load()) now.push_back({ pm::OsdNow::SpeedTest });
+                double blockedMs = 0;
+                for (const auto& [k, t] : m_failedUpgrades) { const double left = 300000.0 - QpcMs(q - t); if (left > 0) blockedMs = std::max(blockedMs, left); }
+                if (blockedMs > 0) now.push_back({ pm::OsdNow::UpgradeBlocked, std::ceil(blockedMs / 60000.0) });
+                const std::vector<std::wstring> phrases = pm::OsdNowPhrases(now);
+                in.autoNow = pm::OsdAutoNowRow(phrases);
+                pm::OsdFacts f;
+                f.srcW = src.w; f.srcH = src.h; f.srcFps = src.fps; f.cadence = pm::OsdCadence(src.fps, m_inInterlaced, false);
+                f.outW = m_oi.width; f.outH = m_oi.height;
+                f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr); f.sdrToHdr = st.hdr;   // P871: one bool for headline + Picture
+                if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
+                f.format = m_inP010 ? L"P010" : L"NV12";   // P869: Video row (Detailed)
+                f.toSdrByUs = m_coreToneMap; f.boost = pm::HdrBoostStr(c.hdrBoost);   // the Picture row's mapping words; who tone-maps: the connected route
+                const pm::OsdSources os = pm::OsdSourcesRead(d, (m_inCtrl & AMCONTROL_COLORINFO_PRESENT) ? m_inCtrl : 0, m_dvProfile, m_osdSide);
+                in.video = pm::OsdVideoRow(f, os); in.hdr = pm::OsdHdrRow(os, src.hdr); in.display = pm::OsdDisplayRow(os); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f, os));
+                {   // P867: Detailed explains an amber dot: the late / dropped row (since open) when any
+                    const long long late = (long long)(m_lateDelivered - m_osdBaseLate), gen = (long long)(m_dropGen - m_osdBaseGen), real = (long long)(m_dropReal - m_osdBaseReal);
+                    if (late + gen + real > 0) in.drops = pm::OsdDropsRow(late, gen, real, (long long)(m_skippedIngest - m_osdBaseSkip));
+                }
+                if (s.osdDetail == pm::OsdDetail::Stats) {
+                    pm::OsdStats st2;
+                    // the output frames' Deliver starts over the last 2 s, from the ring (newest back), as intervals oldest first
+                    const uint32_t n = m_ftN.load(std::memory_order_acquire);
+                    std::vector<int64_t> stamps;
+                    for (uint32_t k = 1; k <= std::min<uint32_t>(n - std::min(n, m_osdFtBase), kFtRing - 1); ++k) {   // P846: this file's frames only
+                        const int64_t t = m_ftQpc[(n - k) % kFtRing].load(std::memory_order_relaxed);
+                        if (!t || QpcMs(q - t) > 2000.0 || (!stamps.empty() && t >= stamps.back())) break;
+                        stamps.push_back(t);
+                    }
+                    for (size_t k = stamps.size(); k-- > 1;) st2.intervalsMs.push_back(QpcMs(stamps[k - 1] - stamps[k]));
+                    st2.late = (long long)(m_lateDelivered - m_osdBaseLate); st2.dropGen = (long long)(m_dropGen - m_osdBaseGen);   // P846: since this file started
+                    st2.dropReal = (long long)(m_dropReal - m_osdBaseReal); st2.skippedIn = (long long)(m_skippedIngest - m_osdBaseSkip);
+                    st2.queue = m_osdQueue.load();
+                    st2.rdrDrawn = m_rdrDrawn.load(); st2.rdrDropped = m_rdrDropped.load(); st2.rdrTiming = pm::OsdRendererTiming(pm::PresentProbe::Last());
+                    in.stats = pm::OsdStatsRows(st2);   // P867: named windows, no Display row
+                }
+            }
+            const std::vector<std::vector<pm::OsdSeg>> segs = pm::OsdLinesV2(s.osdDetail, in);
+            // the plain joined text (no width guard; FillOsd fits it to the output): what "has something to show" means; P867: each
+            // segment's own separator, colour / tab marks stripped, so any reader of m_osdText gets plain text
+            const std::wstring osd = pm::OsdPlainText(segs), key = pm::OsdPlainText(segs, false);   // key keeps the marks: a colour-only change redraws
             bool first = false;
-            { std::lock_guard<std::mutex> ol(m_osdLock); first = m_osdText.empty(); m_osdText = osd; }
+            {
+                std::lock_guard<std::mutex> ol(m_osdLock); first = m_osdText.empty();
+                if (key != m_osdKey) { m_osdText = osd; m_osdKey = key; m_osdSegs = segs; ++m_osdSerial; }
+            }
             // Brief: the full three seconds count from when there is something to show
             if (first && QpcMs(Qpc()) < m_osdUntilMs.load()) OsdBrief();
         }
@@ -7565,6 +7402,7 @@ void CPushMpcFilter::AutoLoop()
             // rebuild cost a second native upscaler create and about 1.3 s at the source rate)
             m_noSwapOnce = inPlace;
             m_holdsOnlyPending = false;
+            OsdWhyIs(pm::OsdWhy::GpuOver);   // P814b: the change line's reason (the window starts when the step back shows)
             m_ladAppliedEpoch = ladTickWord.epoch;   // P690: an apply on this epoch (no "same" on it)
             m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: under the pending ask -> its rebuild is outstanding
             m_settingsPending = true; SetEvent(m_hSubmit);
@@ -7589,15 +7427,20 @@ void CPushMpcFilter::AutoLoop()
         if (!inputsBase && askInput)
             ladWhy = askLowered ? std::format("the FG ladder's recovery: the {} ask lowered one code (dearer per-frame plan, same multiplier) [P756]", pm::LadderStepName(ladTickWord.costAsk + 1))
                                 : std::format("the FG ladder's {} step (cheaper per-frame plan, same multiplier) [P690]", pm::LadderStepName(ladTickWord.costAsk));
-        const char* why = !(s == appliedS) ? (s.autoCap != appliedS.autoCap ? "delivery check" : "settings") : !(d == appliedD) ? "display" : rateSerial != rateSeen ? "playback rate"
-                        : !inputsBase && askInput ? ladWhy.c_str() : "measured frame rate";
+        // OSD-M2: the decision record's input flags, taken now (rateSeen is marked below, before the record is read)
+        pm::AutoWhyIn whyIn;
+        whyIn.inputs = inputs; whyIn.inputsBase = inputsBase; whyIn.askLowered = askLowered;
+        whyIn.settings = !(s == appliedS); whyIn.capChanged = s.autoCap != appliedS.autoCap;
+        whyIn.capDown = s.autoCap != 0 && (appliedS.autoCap == 0 || s.autoCap < appliedS.autoCap);
+        whyIn.display = !(d == appliedD); whyIn.battery = d.battery != appliedD.battery; whyIn.onBattery = d.battery; whyIn.vrr = d.vrr != appliedD.vrr;
+        whyIn.rate = rateSerial != rateSeen;
         const int rateKey = int(std::lround(m_rate.load() * 100.0));
         if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD && pm::LadderRateRestoreOk(ladTickWord.costAsk, m_ladMultHold.latched)) {   // P713 (d)
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
             if (const RateGraph* rg = pm::RateGraphRecall(m_rateGraphs, rateKey, s, d)) {   // P718: the lookup as a pure helper (row)
                 next = rg->graph; c = rg->choice;
-                why = "playback rate (the graph this rate ran before)";
+                whyIn.rateRecalled = true;
             }
         }
         // P461: while the cap that kept the quality stays as it is, a later decision does not raise the FG quality or the VSR
@@ -7816,20 +7659,16 @@ void CPushMpcFilter::AutoLoop()
                 m_routeSeen.Take(rw);
                 continue;
             }
-            why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // the measured-cost path waits its 20 s from this switch
         } else if (growStep) {
             Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation steps down to {}x {} (was {}x {})",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, Narrow(pm::QualityName(FgOf(next).fgMethod, FgOf(next).fgQuality)), cur.multiplier, Narrow(pm::QualityName(FgOf(cur).fgMethod, FgOf(cur).fgQuality))));
-            why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // as the route's switch: the measured-cost path waits its 20 s from here
         } else if (nrDue && !inputs) {
             nrWhy = std::format("Neural Rendering {}: hand-drawn animation, off at the scene cut", Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))));
-            why = nrWhy.c_str();   // W3c-2: no measured-cost wait
-            m_lastCostChangeQpc = q;
+            m_lastCostChangeQpc = q;   // W3c-2: no measured-cost wait (the record names the NR cut)
         } else if (heldEnd) {
             ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
-            why = ladWhy.c_str();
         } else if (!inputs) {
             // measured costs only
             int64_t graphQpc;
@@ -7839,9 +7678,14 @@ void CPushMpcFilter::AutoLoop()
                 if (c.predictedMs > c.budgetMs * 0.95) continue;
                 if (auto it = m_failedUpgrades.find(GraphKey(next)); it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) continue;
             }
-            why = contentChange ? "content measured in the picture (settled)" : lateral ? "measured GPU cost: over budget, lateral trade [P583]" : up ? "measured GPU cost: room for more" : IsUpgrade(next, cur) ? "measured GPU cost: over budget" : "measured GPU cost";
             m_lastCostChangeQpc = q;
         }
+        // OSD-M2: the one decision record names this switch for the log and the on-screen change line (no second chain)
+        whyIn.routeDue = routeDue; whyIn.routeCounted = routeCounted; whyIn.growStep = growStep; whyIn.nrCut = nrDue; whyIn.heldEnd = heldEnd;
+        whyIn.contentChange = contentChange; whyIn.contentClass = src.contentClass; whyIn.lateral = lateral; whyIn.up = up; whyIn.down = IsUpgrade(next, cur);
+        const pm::AutoWhy rec = pm::AutoWhyOf(whyIn);
+        const char* why = rec.dyn == pm::AutoWhyDyn::Route ? routeWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Nr ? nrWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Ladder ? ladWhy.c_str() : rec.log;
+        OsdWhyIs(rec.osd, rec.what);
         if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nrHold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c);
@@ -8220,7 +8064,9 @@ public:
         FillCombo(m_Dlg, IDC_PM_HDRMETHOD, { L"Auto (PushMPC curve)", L"RTX Video HDR" });
         FillCombo(m_Dlg, IDC_PM_DISPPEAK, { L"Auto", L"400", L"600", L"1000" });
         FillCombo(m_Dlg, IDC_PM_OSD, { L"Off", L"Brief at start", L"Always" });
+        FillCombo(m_Dlg, IDC_PM_OSDDETAIL, { L"Basic", L"Detailed", L"Detailed + stats" });   // pm::OsdDetail order
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
+        FillCombo(m_Dlg, IDC_PM_OSDCORNER, { L"Top left", L"Top right" });   // P873: pm::OsdCorner order
         // what Auto spends the GPU on first (pm::AutoPreset order: Visuals, Smoothness)
         FillCombo(m_Dlg, IDC_PM_PRESET, { pm::AutoPresetLabel(pm::AutoPreset::Visuals), pm::AutoPresetLabel(pm::AutoPreset::Smoothness) });
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
@@ -8252,7 +8098,10 @@ public:
             bool nvidia = false; { std::lock_guard<std::mutex> lk(g_statusLock); nvidia = g_gpuKnown && g_gpu.family >= pm::kRtx50 && g_gpu.family <= pm::kGtx; }
             m_gsyncOffer = nvidia && pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Auto, true).vrrCapable && pm::NvGsyncState() == 0;
             if (pm::MpcBeInstalled()) SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC, L"Turn on G-SYNC for MPC-HC and MPC-BE");
+            m_tips.Add(m_Dlg, IDC_PM_GSYNC_ALLOW, L"Windows asks for permission once; PushMPC then changes only NVIDIA's setting that keeps G-SYNC off for this player, and uninstalling puts it back.");
+            m_tips.Add(m_Dlg, IDC_PM_GSYNC_NOTNOW, L"Leaves NVIDIA's settings as they are.");
         }
+        m_noteRow = { IDC_PM_GSYNC_NOTE };   // a new page comes from the template: the row is open
         ShowAdvanced(false);
         m_loading = false;
         Refresh();
@@ -8352,12 +8201,15 @@ public:
             if (code == BN_CLICKED && id == IDC_PM_IMPORT) { Import(); return TRUE; }
             if (code == BN_CLICKED && id == IDC_PM_GSYNC) {
                 // the players' own NVIDIA profiles only (never the global one); the previous values are kept for uninstall
-                std::wstring detail; const std::wstring r = pm::NvGsyncApply(&detail);
+                std::wstring detail; const std::wstring r = pm::NvGsyncApply(&detail, &m_gated);
                 Log("G-SYNC for the players: " + Narrow(r) + " [" + Narrow(detail) + "]");
                 SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, r.c_str());
-                ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), pm::NvGsyncState() == 0 && m_advanced ? SW_SHOW : SW_HIDE);
+                // NVIDIA's gate keeps a player off: ask (Allow / Not now in this row), or go straight on when the OK is remembered
+                if (pm::NvGsyncRemembered(m_gated)) GsyncAllow(); else GsyncAsk(!m_gated.empty()); ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), pm::NvGsyncState() == 0 && m_advanced ? SW_SHOW : SW_HIDE);
                 return TRUE;
             }
+            if (code == BN_CLICKED && id == IDC_PM_GSYNC_ALLOW) { GsyncAllow(); return TRUE; }
+            if (code == BN_CLICKED && id == IDC_PM_GSYNC_NOTNOW) { SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, L""); GsyncAsk(false); return TRUE; }
             if ((code == BN_CLICKED && (id == IDC_PM_ENABLE || id == IDC_PM_FRAMELOG || id == IDC_PM_HDRLIMIT)) || code == CBN_SELCHANGE || (code == CBN_EDITCHANGE && id == IDC_PM_DISPPEAK)) { Dirty(); if (code == CBN_SELCHANGE) { UpdateCapsNote(); if (id == IDC_PM_CLEAN) UpdateNrRows(); } return TRUE; }
         }
         return CBasePropertyPage::OnReceiveMessage(hwnd, msg, w, l);
@@ -8365,6 +8217,7 @@ public:
     HRESULT ApplyImpl()
     {
         const pm::Settings s = Read();
+        const pm::VrrMode was = pm::LoadSettings().vrr;
         if (pm::SaveSettings(s)) pm::NrImportApplied(m_nrImported);   // saved: the import's exact values live in the registry now
         g_settingsSerial++;
         Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
@@ -8373,6 +8226,8 @@ public:
             Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthLabel(s.strength)),
             Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
             Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler))));
+        // VRR turned off: NVIDIA's settings go back as PushMPC found them (the gated ones through Windows' permission)
+        if (s.vrr == pm::VrrMode::Off && was != pm::VrrMode::Off) { std::wstring n; pm::NvGsyncRestore({ m_Dlg, pm::UpdaterPath(LocalAppData()) }, &n); Log("VRR off, NVIDIA restore: " + Narrow(n)); }
         return S_OK;
     }
 private:
@@ -8385,7 +8240,10 @@ private:
     // under the rows gives the reason, and choosing it anyway keeps Auto's pick (the note says that too). Before a
     // file has been played the GPU is not known yet: everything is listed as is.
     pm::Gpu m_capsGpu; bool m_capsKnown = false;
-    bool m_gsyncOffer = false;
+    bool m_gsyncOffer = false, m_asking = false;
+    pm::NoteRow m_noteRow{ IDC_PM_GSYNC_NOTE };
+    std::vector<std::wstring> m_gated;   // the players NVIDIA's gate keeps off (from the last G-SYNC click)
+    pm::PageTips m_tips;
     pm::NrImported m_nrImported;   // PushFPS's exact tone / structure from the last Import (Read keeps them while the strength is unchanged)
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
     void UpdateNrRows()
@@ -8456,7 +8314,9 @@ private:
         ComboSet(m_Dlg, IDC_PM_HDRMETHOD, int(s.hdrMethod));
         SetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, s.displayPeak ? std::to_wstring(s.displayPeak).c_str() : L"Auto");
         ComboSet(m_Dlg, IDC_PM_OSD, int(s.osd));
+        ComboSet(m_Dlg, IDC_PM_OSDDETAIL, int(s.osdDetail));
         ComboSet(m_Dlg, IDC_PM_BATTERY, int(s.onBattery));
+        ComboSet(m_Dlg, IDC_PM_OSDCORNER, int(s.osdCorner));   // P873
         ComboSet(m_Dlg, IDC_PM_PRESET, int(s.preset));
         ComboSet(m_Dlg, IDC_PM_FGQ, s.fgQuality == pm::FgQuality::Auto ? 0 : int(s.fgQuality) + 1);
         ComboSet(m_Dlg, IDC_PM_FGMETHOD, int(s.fgMethod));
@@ -8499,7 +8359,9 @@ private:
         s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));
         s.sdrGamma24 = pm::LoadSettings().sdrGamma24;   // registry only
         s.osd = pm::OsdMode(std::clamp(ComboSel(m_Dlg, IDC_PM_OSD), 0, 2));
+        s.osdDetail = pm::OsdDetail(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDDETAIL), 0, 2));
         s.onBattery = pm::BatteryMode(std::clamp(ComboSel(m_Dlg, IDC_PM_BATTERY), 0, 1));
+        s.osdCorner = pm::OsdCorner(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDCORNER), 0, 1));   // P873
         { wchar_t b[32] = {}; GetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, b, 32); const int p = _wtoi(b); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
         { const int pr = ComboSel(m_Dlg, IDC_PM_PRESET); s.preset = pr == int(pm::AutoPreset::Smoothness) ? pm::AutoPreset::Smoothness : pm::AutoPreset::Visuals; }
         { const int q = ComboSel(m_Dlg, IDC_PM_FGQ); s.fgQuality = q <= 0 ? pm::FgQuality::Auto : pm::FgQuality(std::clamp(q - 1, 0, 2)); }
@@ -8532,6 +8394,21 @@ private:
         s.hdrLimit = IsDlgButtonChecked(m_Dlg, IDC_PM_HDRLIMIT) == BST_CHECKED;
         return s;
     }
+    // the G-SYNC row: Allow / Not now take the note's place while the gate waits for the user's OK (advanced view only)
+    void GsyncAsk(bool ask)
+    {
+        m_asking = ask;
+        for (int id : { IDC_PM_GSYNC_ALLOW, IDC_PM_GSYNC_NOTNOW }) ShowWindow(GetDlgItem(m_Dlg, id), ask && m_advanced ? SW_SHOW : SW_HIDE);
+        ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC_NOTE), !ask && m_advanced ? SW_SHOW : SW_HIDE);
+        if (pm::CollapseEmptyRow(m_Dlg, m_noteRow)) UpdateScroll();   // no message: the rows below move up
+    }
+    void GsyncAllow()
+    {
+        SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, pm::NvGsyncAllow(m_gated, { m_Dlg, pm::UpdaterPath(LocalAppData()) }).c_str());
+        GsyncAsk(false);
+        m_gsyncOffer = pm::NvGsyncState() == 0;
+        ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), m_gsyncOffer && m_advanced ? SW_SHOW : SW_HIDE);
+    }
     void ShowAdvanced(bool on)
     {
         m_advanced = on;
@@ -8540,12 +8417,13 @@ private:
                         IDC_PM_STYLE_LBL, IDC_PM_STYLE, IDC_PM_DEBAND_LBL, IDC_PM_DEBAND, IDC_PM_DBSTR_LBL, IDC_PM_DBSTR, IDC_PM_GRAIN_LBL, IDC_PM_GRAIN, IDC_PM_DEBAND_NOW,
                         IDC_PM_FGMETHOD_LBL, IDC_PM_FGMETHOD, IDC_PM_VRR_LBL, IDC_PM_VRR, IDC_PM_UPSCALER_LBL, IDC_PM_UPSCALER, IDC_PM_CAPS_NOTE,
                         IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
-                        IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
+                        IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_OSDDETAIL_LBL, IDC_PM_OSDDETAIL, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_OSDCORNER_LBL, IDC_PM_OSDCORNER, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
                         IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE,
                         IDC_PM_FLASH_LBL, IDC_PM_FLASH, IDC_PM_FLASH_NOTE, IDC_PM_POPIN_LBL, IDC_PM_POPIN, IDC_PM_POPIN_NOTE })
             ShowWindow(GetDlgItem(m_Dlg, id), on ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_IMPORT), on && !m_pushFpsData.empty() ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), on && m_gsyncOffer ? SW_SHOW : SW_HIDE);
+        GsyncAsk(m_asking);
         SetDlgItemTextW(m_Dlg, IDC_PM_ADVANCED, on ? L"Hide advanced settings" : L"Show advanced settings");
         UpdateScroll();
     }
@@ -8857,7 +8735,7 @@ static LONG SetStr(HKEY root, const std::wstring& key, const wchar_t* name, cons
 // there (windowed and full screen). Exit status through the log only (rundll32 has none).
 extern "C" void CALLBACK RestoreNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
-    Guarded("RestoreNvProfile", 0, [] { std::wstring note; pm::NvGsyncRestore(&note); Log("RestoreNvProfile: " + Narrow(note)); return 0; });
+    Guarded("RestoreNvProfile", 0, [] { std::wstring note; pm::NvGsyncRestore({ nullptr, pm::UpdaterPath(LocalAppData()) }, &note); Log("RestoreNvProfile: " + Narrow(note)); return 0; });
 }
 extern "C" void CALLBACK ApplyNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
