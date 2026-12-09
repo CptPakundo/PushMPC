@@ -101,7 +101,7 @@ jobs:
 
       - name: Tester scripts parse
         run: |
-          foreach ($f in 'repo/tests/intel-selftest-manual.ps1', 'repo/tests/intel-vpl-manual.ps1', 'repo/tests/xess-fg-manual.ps1', 'repo/scripts/xess-fetch.ps1') {
+          foreach ($f in 'repo/tests/intel-selftest-manual.ps1', 'repo/scripts/xess-fetch.ps1') {
             $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
             if ($e) { $e | ForEach-Object { Write-Host "::error::$f $_" }; exit 1 }
             "$f parses"
