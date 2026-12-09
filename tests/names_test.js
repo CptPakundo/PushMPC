@@ -27,12 +27,15 @@ const st = gen.stale();
 ok(!st.length, `every generated file is current (the generator's one check)${st.length ? ': stale ' + st.join(', ') : ''}`);
 
 // 1b: the app's tabs (schema/layout.json): each broken layout is refused for its own reason
-const broken = (why, edit) => { const l = gen.layoutJson(); edit(l); let got = ''; try { gen.genSettingsJs(gen.settingsTable(), l); } catch (e) { got = e.message; }
+const broken = (why, edit) => { const l = gen.layoutJson(), t = gen.settingsTable(); edit(l, (f) => t.settings.find((r) => r.field === f)); let got = ''; try { gen.genSettingsJs(t, l); } catch (e) { got = e.message; }
     ok(got.includes(why), `layout: refused with "${why}"${got.includes(why) ? '' : ' (got "' + got + '")'}`); };
 broken('Nope is no stored setting', (l) => l.tabs[0].cards[0].rows.push('Nope'));
 broken('Osd stands twice', (l) => l.tabs[0].cards[0].rows.push('Osd'));
 broken('in no tab: FrameLog', (l) => { for (const t of l.tabs) for (const c of t.cards) c.rows = c.rows.filter((r) => r !== 'FrameLog'); });
-broken('HdrCurve has no label or no tip', (l) => { delete l.notShown.HdrCurve; l.tabs[1].cards[0].rows.push('HdrCurve'); });
+broken('HdrToSdr stands twice, or its row cannot be offered', (l) => l.tabs[1].cards[0].rows.push('HdrToSdr'));
+broken('in no tab: HdrCurve', (l, row) => { delete row('hdrCurve').noRow; });
+broken('Osd has no label or no tip', (l, row) => { row('osd').tip = ''; });
+broken('animeModel: a text row, and only that, names its list', (l, row) => { delete row('animeModel').list; });
 broken('block nothere has no page script', (l) => l.tabs[1].cards[1].rows.push({ block: 'nothere', holds: [] }));
 
 // 2

@@ -47,15 +47,15 @@ inline std::optional<double> ValueOf(const Desc& d, const std::string& w)
 
 // the words a text row takes beside the table's own, from the list its users read: the stored id and the text to show
 struct Listed { std::string id, text; };
-struct TextRow { const char* key; int n; Listed (*at)(int); };
-inline constexpr TextRow kTextRows[] = {
-    { "AnimeModel", kAnimeSrModels, [](int i) { const auto ascii = [](std::wstring_view w) { std::string s; for (wchar_t c : w) s += char(c); return s; };
-        const AnimeSrModelInfo& m = AnimeSrModel(i); return Listed{ ascii(m.id), ascii(m.label) }; } },
-};
 inline std::vector<Listed> ListOf(const Desc& d)
 {
+    const auto ascii = [](std::wstring_view w) { std::string s; for (wchar_t c : w) s += char(c); return s; };
     std::vector<Listed> l;
-    for (const TextRow& t : kTextRows) if (std::string_view(t.key) == d.key) for (int i = 0; i < t.n; ++i) l.push_back(t.at(i));
+    switch (d.list) {
+    case settings::List::AnimeModel: for (int i = 0; i < kAnimeSrModels; ++i) l.push_back({ ascii(AnimeSrModel(i).id), ascii(AnimeSrModel(i).label) }); break;
+    case settings::List::HdrCurve:   // no row yet (noRow in the schema)
+    case settings::List::None: break;
+    }
     return l;
 }
 

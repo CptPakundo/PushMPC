@@ -1,5 +1,5 @@
 {
-  "about": "The companion app's tabs: tab > cards > rows, in the order shown. A row = a setting by its stored name (schema/settings.json), or a named block of the page (app/ui/app.js) with the settings it holds. fold = the card starts closed. notShown = stored settings no tab can offer, each with the reason. schema/gen.js fails unless every stored setting stands here exactly once.",
+  "about": "The companion app's tabs: tab > cards > rows, in the order shown. A row = a setting by its stored name (schema/settings.json), or a named block of the page (app/ui/app.js) with the settings it holds. fold = the card starts closed. schema/gen.js fails unless every setting the app can offer stands here exactly once (a row the store only reads, or one with noRow, stands nowhere).",
   "tabs": [
     { "id": "picture", "label": "Picture", "cards": [
       { "rows": ["Enable", "AutoPreset", "NeuralRendering"] },
@@ -21,10 +21,5 @@
       { "label": "Upscaling details", "fold": true, "rows": ["VsrStrength", "SmartSr", "Deblur", "UpscalerSharpness", "VideoDenoise", "ImplNis"] },
       { "label": "Motion details", "fold": true, "rows": ["FlowQuality", "VfgFlowRes", "VfgHighFlowRes", "VfgMixedTiers", "VfgFastFallback", "NvidiaFlowGrid", "AmdFlowHalfRes", "FgBorderGuard", "FgAntiFlicker", "HudProtect", "ImplHud", "ImplSubtitle", "ImplRife"] }
     ] }
-  ],
-  "notShown": {
-    "SdrGamma": "read from the store, never written by it",
-    "HdrToSdr": "read from the store, never written by it",
-    "HdrCurve": "the installed core lists its words without starting an engine, but finding and loading that core is still the filter's own code"
-  }
+  ]
 }

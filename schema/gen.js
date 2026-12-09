@@ -441,6 +441,7 @@ function rows(t) {
         const k = 'kind' in r ? kinds[r.kind] : {};
         const words = r.words || k.words || [], aliases = r.aliases || k.aliases || [];
         const val = new Map(words);
+        if ((r.ctype === 'string') !== /^[a-z][A-Za-z]*$/.test(r.list || '')) fail(`${f}: a text row, and only that, names its list`);
         for (const w of Object.keys(r.say || {})) if (!val.has(w)) fail(`${f}: say names ${w}, no word of the row`);
         if (r.range && /float|double/.test(r.ctype) && !(Number(r.step) > 0)) fail(`${f}: a fraction has a step`);
         for (const [a, to] of aliases) if (!val.has(to) || val.has(a)) fail(`${f}: alias ${a} -> ${to}`);
@@ -486,11 +487,12 @@ function routes(t, R = rows(t)) {
         return { ...r, stages: r.stages || [], forces, caller, holds, state, name: 'kRoute' + camel(r.id) };
     });
 }
-// the app's tabs (schema/layout.json): every stored setting stands in one place exactly once (a tab, a block, or notShown with its reason)
+// the app's tabs (schema/layout.json): every setting the app can offer stands in one place exactly once (a tab or a block);
+// the row itself says when it cannot: the store only reads it, or noRow with the reason
 const layoutJson = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/layout.json'), 'utf8'));
 function layout(l, R) {
-    const left = new Set(R.map((x) => x.key)), ids = new Set();
-    const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${R.some((x) => x.key === k) ? 'stands twice' : 'is no stored setting'}`); };
+    const left = new Set(R.filter((x) => x.store !== 'read' && !x.noRow).map((x) => x.key)), ids = new Set();
+    const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${R.some((x) => x.key === k) ? 'stands twice, or its row cannot be offered' : 'is no stored setting'}`); };
     for (const t of l.tabs) {
         if (!/^[a-z]+$/.test(t.id) || ids.has(t.id) || !t.label || !t.cards.some((x) => x.rows.length)) fail(`layout: tab ${t.id}: id twice, no label or nothing in it`);
         ids.add(t.id);
@@ -502,7 +504,6 @@ function layout(l, R) {
             }
         }
     }
-    for (const [k, why] of Object.entries(l.notShown)) { place(k); if (!why) fail(`layout: ${k}: no reason`); }
     if (left.size) fail(`layout: in no tab: ${[...left].join(', ')}`);
     return l.tabs;
 }
@@ -528,11 +529,13 @@ function genSettings(t) {
     const bits = (p, l) => l.forEach((x, i) => L.push(`inline constexpr unsigned ${p}_${x} = 1u << ${i};`));
     const mask = (p, l) => l.map((x) => `${p}_${x}`).join(' | ') || '0u';
     bits('kHost', hostsOfRoutes(t)); bits('kEngine', engines); bits('kStage', Object.keys(t.stages).filter((x) => x !== 'none')); bits('kHold', t.holds);
-    L.push('', 'struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
+    const lists = [...new Set(R.map((x) => x.list).filter(Boolean))], listName = (x) => 'List::' + (x.list ? x.list[0].toUpperCase() + x.list.slice(1) : 'None');
+    L.push('', `enum class List { None, ${lists.map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} };   // where a text row's words come from, beside the table's own`);
+    L.push('struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
         '    const Word* words; int nWords; bool ranged; double lo, hi;',
         '    const char* def; const char* migrate; unsigned reach; const char* label; const char* tip;',
-        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '};',
+        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
         `inline constexpr const char* kVersion = "${c(t.version.value)}";`, '');
     for (const x of R) {
@@ -549,7 +552,7 @@ function genSettings(t) {
         const takes = P.map((r) => !r.state(x)), on = engines.filter((e) => P.some((r, i) => takes[i] && r.engine === e));
         L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
             + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, "${c(x.default)}", ${x.migrate ? `"${c(x.migrate)}"` : 'nullptr'}, `
-            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u},`);
+            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}},`);
     }
     L.push('};', `inline constexpr int kCount = ${R.length};`, '');
 
