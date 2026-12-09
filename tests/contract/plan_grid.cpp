@@ -2,9 +2,9 @@
 // filter/src/PushMpcAuto.h, over one fixed scenario grid (GPU class x source x display x preset x content class x core
 // ceilings, plus a settings sub-grid). Pure: Decide only (no registry, no GPU, no window).
 //   - The table: decisions only (method, multiplier, quality, upscaler and level, style, output size, NR, deband, SDR to
-//     HDR, tone map, cut guard flow), never costs or times. Written to PLAN_GRID_OUT (default: plan_grid.out.txt next to
-//     logic_test.exe) and compared with the committed plan_grid.txt beside this file. A change of the plan shows as a
-//     diff; the brief names the rows it expects to change, and the new table is copied over plan_grid.txt by hand.
+//     HDR, tone map, cut guard flow), never costs or times. Golden (logic_test.h) compares it with the committed
+//     plan_grid.ref.txt. A change of the plan shows as a diff; the brief names the rows it expects to change, and the new
+//     table (plan_grid.out.txt next to logic_test.exe) is copied over the reference by hand.
 //   - The invariants: each is one aggregate check over the whole grid (violations counted, the first row printed). Their
 //     numbers come from the rule text (1.02, 0.85), not from the header's constants, so a changed constant trips them.
 #include "logic_test.h"
@@ -12,7 +12,6 @@
 #pragma comment(lib, "user32.lib")     // the Auto header's windows.h users (as CI's auto_test link line)
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
-#include <fstream>
 #include <map>
 #include <vector>
 
@@ -105,7 +104,6 @@ int AutoOffDef(const Settings& s, const wire::Values& got)
 struct Grid {
     std::map<std::string, Inv> inv;
     std::string text;
-    int rows = 0;
     void Expect(const char* key, const char* rule, bool applies, bool ok, const std::string& id)
     {
         Inv& v = inv[key]; v.rule = rule;
@@ -118,7 +116,7 @@ struct Grid {
         g.core = core;
         Costs c; c.card = CardFactor(g.name, g.family);
         const Choice r = Decide(s, src, d, c, g);
-        text += Line(id, r); ++rows;
+        text += Line(id, r);
         const bool fg = r.multiplier >= 2, autoM = s.smoother == kAuto, light = d.battery && s.onBattery == BatteryMode::Light;
         const double fps = src.fps;
         // rule 1: output fits the display (fps x M <= refresh x 1.02); the budget is the source interval x 0.85; the plan's
@@ -214,30 +212,6 @@ struct Grid {
         }
     }
 };
-
-std::string FileText(const std::string& path)
-{
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return {};
-    std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()), o;
-    for (char ch : t) if (ch != '\r') o += ch;
-    return o;
-}
-std::string Env(const char* name) { char v[MAX_PATH] = {}; const DWORD n = GetEnvironmentVariableA(name, v, MAX_PATH); return n && n < MAX_PATH ? v : ""; }
-std::string OutPath()
-{
-    if (std::string e = Env("PLAN_GRID_OUT"); !e.empty()) return e;
-    char exe[MAX_PATH] = {};
-    GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    std::string p = exe;
-    return p.substr(0, p.find_last_of("\\/") + 1) + "plan_grid.out.txt";
-}
-std::string RefPath()
-{
-    if (std::string e = Env("PLAN_GRID_REF"); !e.empty()) return e;
-    std::string p = __FILE__;
-    return p.substr(0, p.find_last_of("\\/") + 1) + "plan_grid.txt";
-}
 }  // namespace
 
 LOGIC_MODULE(plan) {
@@ -318,21 +292,5 @@ LOGIC_MODULE(plan) {
         const auto known = kKnown.find(key);
         CHECK(v.bad == (known == kKnown.end() ? std::vector<std::string>{} : known->second));
     }
-    // the golden table: written for review, compared with the committed reference
-    const std::string out = OutPath(), ref = RefPath();
-    { std::ofstream f(out, std::ios::binary); f << grid.text; }
-    std::printf("  plan table: %d rows, %zu bytes -> %s\n", grid.rows, grid.text.size(), out.c_str());
-    const std::string want = FileText(ref);
-    if (want.empty()) std::printf("  plan: no reference at %s (copy the table there after review)\n", ref.c_str());
-    if (want != grid.text) {
-        int differ = 0; size_t a = 0, b = 0;
-        while (a < want.size() || b < grid.text.size()) {
-            const size_t ea = want.find('\n', a), eb = grid.text.find('\n', b);
-            const std::string la = a < want.size() ? want.substr(a, ea - a) : "", lb = b < grid.text.size() ? grid.text.substr(b, eb - b) : "";
-            if (la != lb && ++differ <= 5) { std::printf("  plan diff\n    want %s\n    got  %s\n", la.c_str(), lb.c_str()); }
-            a = ea == std::string::npos ? want.size() : ea + 1; b = eb == std::string::npos ? grid.text.size() : eb + 1;
-        }
-        std::printf("  plan: %d rows differ from the reference\n", differ);
-    }
-    CHECK(want == grid.text);
+    logic_test::Golden(lt_counts_, grid.text, __FILE__, "plan_grid", "PLAN_GRID_REF", __LINE__);
 }
