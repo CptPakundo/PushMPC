@@ -143,12 +143,10 @@ In this order:
 3. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
    hand), and `release.yml` builds the VLC, mpv and Kodi parts without their tests. So dispatch every test workflow on
    `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv`,
-   `vlc-plugin`, `kodi-addon`, `vsplugin`,
-   `pmml`, `capture`, `players`, `players-layout`, `apple`, `release-ux`,
-   `pins` (`verify`, then `resolve`), `intel-video`, and `apple` (job metal) when the self-hosted Mac runner is there (`deps.yml` too
-   when a pin changed). Give `integrations` and `release-ux` the dry run's id as `release_run`, and `players` as
-   `hook_run`: without it, `integrations` takes the newest release artifact of any branch and `players` an old fixed
-   run, so they would test another build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
+   `vlc-plugin`, `kodi-addon`, `vsplugin`, `pmml`, `capture`, `pins` (`verify`, then `resolve`), `intel-video`, and
+   `apple` (its job metal too when the self-hosted Mac runner is there; `deps.yml` too when a pin changed). Start
+   `integrations` with `jobs` = `all` and the dry run's id as `release_run`: without it, its jobs would test another
+   build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
    archives) must install and test the formula (`brew install`, `brew test`). Note each run id; all must be green, and
    a skipped job counts as not tested. On a Windows PC with Visual Studio, also run the updater's end-to-end check from
    Git Bash, `py -3 tests/e2e/updater-sandbox.py updater/build/bin/PushMpcUpdater.exe` (a throwaway folder and registry

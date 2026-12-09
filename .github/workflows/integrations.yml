@@ -1,5 +1,8 @@
-# Player integrations and packaging on hosted runners, no GPU:
-#   win-writers     every config writer against fake roots (mpv-integration, mpv/MPC-BE/PotPlayer steps of pushmpc-install)
+# Players, packaging and Setup on hosted runners, no GPU. Input "jobs" picks a group (a push picks by branch and paths, job pick):
+#
+# ==== players
+#   win-writers     every config writer against fake roots (mpv-integration, mpv/MPC-BE/PotPlayer steps of pushmpc-install);
+#                   the MPC-BE step also against the registry a real MPC-BE wrote
 #   win-players     real portable players with the plugin (portable backend): mpv (shinchiro), mpv.net, MPC-QT, Kodi
 #                   (external player), a Jellyfin MPV Shim config; install, play, byte-exact uninstall
 #   potplayer       a real PotPlayer: the filter entry pushmpc-install writes must make PotPlayer load the filter;
@@ -16,30 +19,46 @@
 #   win-packaging   winget validate (Setup's SHA-256 from the CI release), Scoop: schema + a real install/uninstall
 #   setup-graph     the x64 Setup silently on windows-2025 and on windows-11-arm (Prism): structure, registration,
 #                   MPC-HC x64 with MPC Video Renderer must create the filter (its log), uninstall
-# win-build makes the filter and pushmpc_vs.dll from this commit; the Setup jobs take the newest release.yml dry run's
+# win-build makes the filter and pushmpc_vs.dll from this commit; the jobs that install the release take release_run, else the newest run's
 # artifact (skipped with a notice when there is none).
+# ==== setup: the one-step Setup per OS
+#   autoplan      Setup's Auto plan and capture mode against simulated GPUs (scripts/test-autoplan.ps1), Windows
+#                 PowerShell 5.1 and PowerShell 7; setup.sh's plan per GPU under sh and dash
+#   release       (dispatch with build_release) the release.yml build of this commit, which makes PushMPC-Setup.exe
+#   win-setup     PushMPC-Setup.exe /S on windows-2025 with players installed from their packages (MPC-HC, VLC, KMPlayer):
+#                 detection, the engine choice in the log, auto-plan.json, pmml.txt from a simulated RTX 4090 with the
+#                 TensorRT-RTX EP, capture mode for the players without a native route, a sandbox dry run of Repair and
+#                 Update that writes nothing (U-1), then the uninstall leaves
+#                 nothing behind (registry, Start menu, files) and the players' settings as they were
+#   win-vendor-swap  Setup /S on a simulated RTX 4090, then Repair on a simulated RX 7900 XTX: AMD's runtime package and
+#                 FSR SDK 2.4.0 really downloaded, the runtime manifest and gpu-vendor row say AMD
+#   linux-setup   setup.sh in Arch with mpv, VLC, Kodi, Celluloid, SMPlayer from pacman: the plugin built from this
+#                 commit, detection, the engine choice, auto-plan.txt, mpv playing through the installed block, then
+#                 the uninstall restores HOME byte for byte
+# ==== apps: the players that bundle their own mpv (by hand only)
+#   apps-linux      the stub test, then pushmpc-apps-linux.sh install / status / uninstall with the real Snap Plex, Flathub
+#                   Stremio and Jellyfin Desktop (self-test x2 through each one's libmpv; exact undo)
+#   apps-macos      the libmpv stand-in and the bridge built here, pushmpc-apps-mac.sh against Stremio 5 and Jellyfin Desktop
+#                   (self-test frames out > in; exact undo) and the shims' conf.json round trip; test-apps-mac.sh first
+# Windows steps shared by jobs: scripts/ci-players.ps1.
 name: integrations
 
 on:
   workflow_dispatch:
     inputs:
-      release_run:
-        description: 'run id of a release.yml dry run (artifact pushmpc-release); empty = the newest one that still has it'
-        default: ''
+      jobs: { description: 'which group', type: choice, options: [players, setup, apps, apps-linux, apps-macos, all], default: players }
+      release_run: { description: 'run id of a release.yml (dry) run to test; empty = players: the newest one that still has its artifact; setup: build_release', default: '' }
+      build_release: { description: 'setup: without release_run, build PushMPC-Setup.exe from this commit (release.yml, about 25 min)', type: boolean, default: true }
+      hook_run: { description: 'apps-linux: run id of a mpv.yml or release.yml run with mpvnative-hook-ubuntu-24.04 (empty = release_run, else the newest one)', default: '' }
   push:
-    branches: ['track/integrations', 'track/integrations-2', 'track/integrations-3']
-    paths:
-      - 'integrations/**'
-      - 'packaging/**'
-      - 'scripts/pushmpc-install.ps1'
-      - 'scripts/pm_names.ps1'
-      - 'scripts/pm_players.ps1'
-      - 'scripts/runtime-pins.json'
-      - 'scripts/test-*-install.ps1'
-      - '.github/workflows/integrations.yml'
+    branches: ['track/integrations', 'track/integrations-2', 'track/integrations-3', 'track/release-ux']
+    paths: ['integrations/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.ps1', 'scripts/pm_players.ps1',
+            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml']
 
 concurrency:
-  group: integrations-${{ github.ref }}
+  # "-run-": the workflows job release calls (vlc-plugin.yml, kodi-addon.yml, mpv.yml) put the caller's name in their own groups.
+  # The group input: two groups started by hand on one branch do not cancel each other
+  group: integrations-run-${{ github.ref }}-${{ inputs.jobs }}
   cancel-in-progress: true
 
 permissions:
@@ -47,14 +66,38 @@ permissions:
   actions: read
 
 env:
-
   CLIP_URL: https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4
 
 jobs:
+  pick:   # the groups of this run: by hand the input's, on a push those whose own branches and paths it touches (scripts/ci-changes.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      players: ${{ steps.p.outputs.players }}
+      setup: ${{ steps.p.outputs.setup }}
+      apps-linux: ${{ steps.p.outputs.apps-linux }}
+      apps-macos: ${{ steps.p.outputs.apps-macos }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        env:
+          JOBS: ${{ inputs.jobs }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$JOBS" ]; then
+            for g in players setup apps-linux apps-macos; do case $JOBS in all|"$g"|"${g%-*}") echo "$g=true" | tee -a "$GITHUB_OUTPUT";; esac; done
+          else
+            scripts/ci-changes.sh \
+            'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** packaging/** scripts/pushmpc-install.ps1 scripts/pm_names.ps1 scripts/pm_players.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
+            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pushmpc-capture.ps1 scripts/pm_names.ps1 scripts/pm_players.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml'
+          fi
+
   # ---------------------------------------------------------------------------------------------------- Windows
   # the filter and the VapourSynth plugin from this commit (the SDK headers are in the repository; MPC-VR's base
   # classes at the commit pinned in scripts/engine-pin.json), for the player jobs
   win-build:
+    needs: pick
+    if: needs.pick.outputs.players == 'true'
     runs-on: windows-2025
     timeout-minutes: 25
     defaults: { run: { shell: pwsh } }
@@ -80,26 +123,27 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: t4-windows-bits, path: '${{ runner.temp }}/bits' }
 
-  # the newest release.yml dry run that still has its artifact (Setup and the release zips), or the given run
+  # the run with the release artifact (Setup and the release zips): the given one, else the newest that still has it (this branch first)
   release-artifact:
+    needs: pick
+    if: needs.pick.outputs.players == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       run: ${{ steps.r.outputs.run }}
     steps:
+      - uses: actions/checkout@v4
       - id: r
         env:
           GH_TOKEN: ${{ github.token }}
           GIVEN: ${{ inputs.release_run }}
-        run: |
-          run=$GIVEN
-          [ -n "$run" ] || run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=pushmpc-release&per_page=20" --jq '[.artifacts[] | select(.expired == false)][0].workflow_run.id // empty')
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          if [ -n "$run" ]; then echo "release artifact from run $run"; else echo "::notice title=no release artifact::no release.yml run with the pushmpc-release artifact: the Setup jobs are skipped (dispatch release.yml with dry_run)"; fi
+        run: bash scripts/ci-find-artifact.sh pushmpc-release "$GIVEN"
 
   win-writers:
+    needs: pick
+    if: needs.pick.outputs.players == 'true'
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: mpv-integration.ps1 (fake roots)
@@ -112,6 +156,40 @@ jobs:
       - name: pushmpc-install.ps1 PotPlayer steps (fake registry root)
         shell: pwsh
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-potplayer-install.ps1; exit $LASTEXITCODE
+      # was players-layout.yml: the writer against the registry MPC-BE itself wrote (the step above uses a fake root)
+      - name: MPC-BE (portable, official release), mpcbe-apply / mpcbe-remove against its real registry
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . scripts/ci-players.ps1
+          $out = "$env:RUNNER_TEMP\mpcbe-registry"; New-Item -ItemType Directory $out -Force | Out-Null
+          Install-MpcBe
+          reg export 'HKCU\Software\MPC-BE' "$out\before.reg" /y | Out-Null
+          $clsid = (Select-String -Path scripts/pushmpc-install.ps1 -Pattern '^\$FilterClsid\s*=\s*''([^'']+)''' | Select-Object -First 1).Matches[0].Groups[1].Value
+          Write-Host "filter CLSID $clsid"
+          $state = "$env:RUNNER_TEMP\pmstate"
+          $fails = 0
+          function Check($name, $ok) { if ($ok) { Write-Host "PASS $name" } else { Write-Host "FAIL $name"; $script:fails++ } }
+          $before = (Get-ItemProperty 'HKCU:\Software\MPC-BE\Filters\MPC Video Decoder' -Name HwDecoder -ErrorAction SilentlyContinue).HwDecoder
+          ./scripts/pushmpc-install.ps1 mpcbe-apply -InstallDir $state -MpcBeExe $env:MPCBE_EXE 2>&1 | Tee-Object "$out\apply.txt"
+          reg export 'HKCU\Software\MPC-BE' "$out\after-apply.reg" /y | Out-Null
+          $ours = Get-ChildItem 'HKCU:\Software\MPC-BE\ExternalFilters' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath).CLSID -eq $clsid }
+          Check 'External Filters entry with our CLSID' ($null -ne $ours)
+          if ($ours) { $p = Get-ItemProperty $ours.PSPath; Check 'entry Name/Enabled/LoadType Prefer' ($p.Name -eq 'PushMPC Filter' -and $p.Enabled -eq 1 -and $p.LoadType -eq 0) }
+          Check 'HwDecoder = 2 (D3D11 copy-back)' ((Get-ItemProperty 'HKCU:\Software\MPC-BE\Filters\MPC Video Decoder' -Name HwDecoder -ErrorAction SilentlyContinue).HwDecoder -eq 2)
+          ./scripts/pushmpc-install.ps1 mpcbe-remove -InstallDir $state 2>&1 | Tee-Object "$out\remove.txt"
+          $left = Get-ChildItem 'HKCU:\Software\MPC-BE\ExternalFilters' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath).CLSID -eq $clsid }
+          Check 'entry removed' ($null -eq $left)
+          $after = (Get-ItemProperty 'HKCU:\Software\MPC-BE\Filters\MPC Video Decoder' -Name HwDecoder -ErrorAction SilentlyContinue).HwDecoder
+          Check "HwDecoder restored ($before -> $after)" ("$before" -eq "$after")
+          Check 'backup key removed' (-not (Test-Path 'HKCU:\Software\PushMPC\MpcBeBackup'))
+          "mpcbe-apply/remove failures: $fails"
+          exit $fails
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: mpcbe-registry, path: '${{ runner.temp }}/mpcbe-registry' }
 
   win-players:
     needs: win-build
@@ -129,23 +207,12 @@ jobs:
       - name: Plugin, pinned VapourSynth runtime, test clip (the layout PushMPC installs)
         timeout-minutes: 10
         run: |
-          $dl = "$env:RUNNER_TEMP\dl"; New-Item -ItemType Directory $dl -Force | Out-Null
-          $pin = Get-Content scripts/vapoursynth-pin.json -Raw | ConvertFrom-Json
-          function Fetch($url, $sha) { $f = Join-Path $dl (Split-Path $url -Leaf); if (-not (Test-Path $f)) { Invoke-WebRequest $url -OutFile $f }
-            if ($sha -and (Get-FileHash $f).Hash -ne $sha.ToUpper()) { throw "SHA-256 mismatch $url" }; return $f }
-          $pm = "$env:LOCALAPPDATA\PushMPC"; $rt = "$pm\vapoursynth"; $vsp = "$pm\vsplugin"
-          New-Item -ItemType Directory $rt, $vsp -Force | Out-Null
-          tar -xf (Fetch $pin.python.url $pin.python.sha256) -C $rt; tar -xf (Fetch $pin.vapoursynth.url $pin.vapoursynth.sha256) -C $rt
-          $sp = Join-Path $rt $pin.vapoursynth.wheelTo; New-Item -ItemType Directory $sp -Force | Out-Null
-          foreach ($w in Get-ChildItem (Join-Path $rt $pin.vapoursynth.wheel)) { tar -xf $w.FullName -C $sp }
-          foreach ($p in Get-ChildItem $rt -Filter 'python*._pth') { Add-Content $p.FullName $pin.vapoursynth.wheelTo.Replace('/', '\') }
-          Copy-Item "$env:RUNNER_TEMP\vsdll\pushmpc_vs.dll" $vsp; Copy-Item vsplugin/scripts/pushmpc.vpy, integrations/mpv/pushmpc.lua $vsp
-          python integrations/mpv/make-shaders.py "$vsp\shaders"; if ($LASTEXITCODE) { throw "make-shaders.py failed" }
-          $vss = (Get-ChildItem $rt -Recurse -Filter VSScript.dll | Select-Object -First 1).DirectoryName
-          "VSSCRIPT_DIR=$vss" >> $env:GITHUB_ENV
-          $clip = Fetch $env:CLIP_URL ''
+          . scripts/ci-players.ps1
+          Install-VsRuntime "$env:RUNNER_TEMP\vsdll\pushmpc_vs.dll" "$env:RUNNER_TEMP\dl"
+          python integrations/mpv/make-shaders.py "$env:LOCALAPPDATA\PushMPC\vsplugin\shaders"; if ($LASTEXITCODE) { throw "make-shaders.py failed" }
+          $clip = Get-Pinned $env:CLIP_URL '' "$env:RUNNER_TEMP\dl"
           "CLIP=$clip" >> $env:GITHUB_ENV
-          Write-Host "runtime $vss; clip $clip ($((Get-Item $clip).Length) bytes)"
+          Write-Host "clip $clip ($((Get-Item $clip).Length) bytes)"
       - name: Players (portable builds from their official releases)
         timeout-minutes: 10
         run: |
@@ -387,15 +454,7 @@ jobs:
       - name: Plugin and the pinned VapourSynth runtime (the layout PushMPC installs)
         timeout-minutes: 10
         run: |
-          $pin = Get-Content scripts/vapoursynth-pin.json -Raw | ConvertFrom-Json
-          $pm = "$env:LOCALAPPDATA\PushMPC"; $rt = "$pm\vapoursynth"; $vsp = "$pm\vsplugin"
-          New-Item -ItemType Directory $rt, $vsp -Force | Out-Null
-          foreach ($e in $pin.python, $pin.vapoursynth) { $f = "$env:RUNNER_TEMP\$(Split-Path $e.url -Leaf)"; Invoke-WebRequest $e.url -OutFile $f; if ((Get-FileHash $f).Hash -ne $e.sha256.ToUpper()) { throw "sha $($e.url)" }; tar -xf $f -C $rt }
-          $sp = Join-Path $rt $pin.vapoursynth.wheelTo; New-Item -ItemType Directory $sp -Force | Out-Null
-          foreach ($w in Get-ChildItem (Join-Path $rt $pin.vapoursynth.wheel)) { tar -xf $w.FullName -C $sp }
-          foreach ($p in Get-ChildItem $rt -Filter 'python*._pth') { Add-Content $p.FullName $pin.vapoursynth.wheelTo.Replace('/', '\') }
-          Copy-Item "$env:RUNNER_TEMP\bits\pushmpc_vs.dll", vsplugin/scripts/pushmpc.vpy, integrations/mpv/pushmpc.lua $vsp
-          "VSSCRIPT_DIR=$((Get-ChildItem $rt -Recurse -Filter VSScript.dll | Select-Object -First 1).DirectoryName)" >> $env:GITHUB_ENV
+          . scripts/ci-players.ps1; Install-VsRuntime "$env:RUNNER_TEMP\bits\pushmpc_vs.dll" $env:RUNNER_TEMP
       - name: pushmpc.lua inside Stremio's and Plex's libmpv
         timeout-minutes: 8
         run: |
@@ -554,6 +613,8 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------- Linux
   linux-build:
+    needs: pick
+    if: needs.pick.outputs.players == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -640,9 +701,11 @@ jobs:
           sh packaging/linux/make-tarball.sh vsplugin/bin/pushmpc_vs.so dist ${{ matrix.arch }} "$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)"
           tar -tzf dist/pushmpc-linux-${{ matrix.arch }}-*.tar.gz
       - uses: actions/upload-artifact@v4
-        with: { name: 'pushmpc-linux-${{ matrix.arch }}', path: dist/ }
+        with: { name: 't4-linux-${{ matrix.arch }}', path: dist/ }   # not pushmpc-linux-*: release.yml's, in the same run
 
   linux-sh:
+    needs: pick
+    if: needs.pick.outputs.players == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -677,7 +740,7 @@ jobs:
       - uses: actions/cache@v4
         with: { path: /var/cache/pacman/pkg, key: arch-pkg-v1 }
       - uses: actions/download-artifact@v4
-        with: { name: pushmpc-linux-x86_64, path: dist }
+        with: { name: t4-linux-x86_64, path: dist }
       - name: Packages (mpv requires vapoursynth on Arch), test clip
         timeout-minutes: 15
         run: |
@@ -961,7 +1024,7 @@ jobs:
       - uses: actions/cache@v4
         with: { path: /var/cache/libdnf5, key: fedora-dnf-v1 }
       - uses: actions/download-artifact@v4
-        with: { name: pushmpc-linux-x86_64, path: dist }
+        with: { name: t4-linux-x86_64, path: dist }
       - name: Fedora's mpv
         timeout-minutes: 12
         run: |
@@ -1007,7 +1070,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: pushmpc-linux-x86_64, path: dist }
+        with: { name: t4-linux-x86_64, path: dist }
       - uses: actions/cache@v4
         with: { path: ~/.local/share/flatpak, key: flatpak-io.mpv.Mpv-v1 }
       - name: Ubuntu's mpv (no VapourSynth expected), flatpak, test clip
@@ -1108,6 +1171,8 @@ jobs:
         with: { name: linux-flatpak-logs, path: "/tmp/vslog-flatpak\n/tmp/*.txt" }
 
   aur:
+    needs: pick
+    if: needs.pick.outputs.players == 'true'
     runs-on: ubuntu-24.04
     container: archlinux:latest
     timeout-minutes: 25
@@ -1173,11 +1238,7 @@ jobs:
           $m = "$env:RUNNER_TEMP\winget"; Copy-Item packaging/winget/PushMPC.PushMPC/0.6.0 $m -Recurse
           $sha = (Get-FileHash "$env:RUNNER_TEMP\release\PushMPC-Setup.exe").Hash
           (Get-Content "$m\PushMPC.PushMPC.installer.yaml" -Raw) -replace '0{64}', $sha | Set-Content "$m\PushMPC.PushMPC.installer.yaml" -NoNewline
-          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
-            Install-Module Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery
-            Repair-WinGetPackageManager -AllUsers -Latest
-          }
+          . scripts/ci-players.ps1; Install-WinGet
           winget --version
           winget validate --manifest $m --disable-interactivity; $rc = $LASTEXITCODE
           "winget validate exit $rc (Setup sha256 $sha)" | Tee-Object "$env:RUNNER_TEMP\pack.txt"
@@ -1232,25 +1293,10 @@ jobs:
         timeout-minutes: 10
         run: |
           "OS arch: $env:PROCESSOR_ARCHITECTURE; $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version)" | Tee-Object "$env:RUNNER_TEMP\arm.txt"
-          $rel = gh api repos/clsid2/mpc-hc/releases/latest | ConvertFrom-Json
-          $a = $rel.assets | Where-Object { $_.name -match '\.x64\.exe$' } | Select-Object -First 1
-          $f = "$env:RUNNER_TEMP\$($a.name)"; Invoke-WebRequest $a.browser_download_url -OutFile $f
-          $p = Start-Process $f -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES' -PassThru; $p.WaitForExit(300000) | Out-Null
-          "MPC-HC $($rel.tag_name) ($($a.name)), installer exit $($p.ExitCode)" | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
-          $exe = "$env:ProgramFiles\MPC-HC\mpc-hc64.exe"; if (-not (Test-Path $exe)) { throw 'mpc-hc64.exe missing' }
-          # MPC Video Renderer (PushMPC needs it downstream; MPC-HC's installer does not register one)
-          $vr = gh api repos/Aleksoid1978/VideoRenderer/releases/latest | ConvertFrom-Json
-          $va = $vr.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
-          $vz = "$env:RUNNER_TEMP\$($va.name)"; Invoke-WebRequest $va.browser_download_url -OutFile $vz
-          $vd = "$env:ProgramFiles\MpcVideoRenderer"; New-Item -ItemType Directory $vd -Force | Out-Null; Expand-Archive $vz $vd -Force
-          $vax = Get-ChildItem $vd -Recurse -Filter 'MpcVideoRenderer64.ax' | Select-Object -First 1
-          $r = Start-Process "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList '/s', "`"$($vax.FullName)`"" -Wait -PassThru
-          "MPC Video Renderer $($vr.tag_name): regsvr32 exit $($r.ExitCode)" | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
-          # no update question on the first start (it blocks the window), then the first start writes the settings
-          New-Item 'HKCU:\Software\MPC-HC\MPC-HC\Settings' -Force | Out-Null
-          Set-ItemProperty 'HKCU:\Software\MPC-HC\MPC-HC\Settings' -Name UpdaterAutoCheck -Value 0 -Type DWord
-          # first start writes its registry settings (Setup adds PushMPC to them)
-          $m = Start-Process $exe -PassThru; Start-Sleep 12; if (-not $m.HasExited) { [void]$m.CloseMainWindow(); if (-not $m.WaitForExit(15000)) { $m.Kill() } }
+          . scripts/ci-players.ps1
+          Install-MpcHc | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
+          # PushMPC needs it downstream; MPC-HC's installer does not register one
+          Install-MpcVideoRenderer | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
           Invoke-WebRequest $env:CLIP_URL -OutFile "$env:RUNNER_TEMP\clip.mp4"
       - name: PushMPC-Setup.exe /S (x64 under Prism)
         timeout-minutes: 20
@@ -1284,15 +1330,7 @@ jobs:
           Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, System.IntPtr l); public delegate bool EnumProc(System.IntPtr h, System.IntPtr l); [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(System.IntPtr h, out int pid); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h); [DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, EnumProc f, System.IntPtr l);'
           # madVR (x64 runner only): with EVR and madVR downstream the filter cannot hand over D3D11 textures; what it does
           # there decides KMPlayer 64X / GOM (they have no MPC Video Renderer)
-          if ($env:RUNNER_ARCH -eq 'X64') {
-            try {
-              Invoke-WebRequest 'https://www.madshi.net/madVR.zip' -OutFile "$env:RUNNER_TEMP\madVR.zip"
-              Expand-Archive "$env:RUNNER_TEMP\madVR.zip" "$env:ProgramFiles\madVR" -Force
-              $mx = Get-ChildItem "$env:ProgramFiles\madVR" -Recurse -Filter 'madVR64.ax' | Select-Object -First 1
-              $r = Start-Process "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList '/s', "`"$($mx.FullName)`"" -Wait -PassThru
-              "madVR: regsvr32 exit $($r.ExitCode) ($((Get-FileHash "$env:RUNNER_TEMP\madVR.zip").Hash))" | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
-            } catch { "madVR: not installed ($_)" | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt" }
-          }
+          if ($env:RUNNER_ARCH -eq 'X64') { . scripts/ci-players.ps1; Install-MadVr | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt" }
           $variants = [ordered]@{ 'MPC Video Renderer' = 14 }
           if ($env:RUNNER_ARCH -eq 'X64') { $variants['EVR'] = 10; $variants['EVR-CP'] = 11; $variants['madVR'] = 12 }
           $mpcvrOk = $false
@@ -1401,40 +1439,16 @@ jobs:
           cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX filter\tools\dshow_graph_test.cpp /Fe:"$env:RUNNER_TEMP\dshow_graph_test.exe" /link strmiids.lib ole32.lib oleaut32.lib user32.lib uuid.lib mfuuid.lib
           if ($LASTEXITCODE -ne 0) { throw 'dshow_graph_test did not build' }
           # LAV Filters: the system decoder the graph's Intelligent Connect finds (as in KMPlayer / GOM setups)
-          $rel = gh api repos/Nevcairiel/LAVFilters/releases/latest | ConvertFrom-Json
-          $a = $rel.assets | Where-Object { $_.name -match 'Installer\.exe$' } | Select-Object -First 1
-          $f = "$env:RUNNER_TEMP\$($a.name)"; Invoke-WebRequest $a.browser_download_url -OutFile $f
-          $p = Start-Process $f -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES' -PassThru; $p.WaitForExit(300000) | Out-Null
-          "LAV Filters $($rel.tag_name): installer exit $($p.ExitCode)" | Tee-Object -Append "$env:OUT\run.txt"
-          $vr = gh api repos/Aleksoid1978/VideoRenderer/releases/latest | ConvertFrom-Json
-          $va = $vr.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
-          $vz = "$env:RUNNER_TEMP\$($va.name)"; Invoke-WebRequest $va.browser_download_url -OutFile $vz
-          $vd = "$env:ProgramFiles\MpcVideoRenderer"; New-Item -ItemType Directory $vd -Force | Out-Null; Expand-Archive $vz $vd -Force
-          $vax = Get-ChildItem $vd -Recurse -Filter 'MpcVideoRenderer64.ax' | Select-Object -First 1
-          $r = Start-Process "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList '/s', "`"$($vax.FullName)`"" -Wait -PassThru
-          "MPC Video Renderer $($vr.tag_name): regsvr32 exit $($r.ExitCode)" | Tee-Object -Append "$env:OUT\run.txt"
-          try {
-            Invoke-WebRequest 'https://www.madshi.net/madVR.zip' -OutFile "$env:RUNNER_TEMP\madVR.zip"
-            Expand-Archive "$env:RUNNER_TEMP\madVR.zip" "$env:ProgramFiles\madVR" -Force
-            $mx = Get-ChildItem "$env:ProgramFiles\madVR" -Recurse -Filter 'madVR64.ax' | Select-Object -First 1
-            $r = Start-Process "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList '/s', "`"$($mx.FullName)`"" -Wait -PassThru
-            "madVR: regsvr32 exit $($r.ExitCode)" | Tee-Object -Append "$env:OUT\run.txt"
-          } catch { "madVR: not installed ($_)" | Tee-Object -Append "$env:OUT\run.txt" }
+          . scripts/ci-players.ps1
+          $a = Get-LatestAsset Nevcairiel/LAVFilters 'Installer\.exe$'
+          "LAV Filters $($a.Tag): installer exit $(Install-Silent $a.File)", (Install-MpcVideoRenderer), (Install-MadVr) | Tee-Object -Append "$env:OUT\run.txt"
           Invoke-WebRequest $env:CLIP_URL -OutFile "$env:RUNNER_TEMP\clip.mp4"
       - name: MPC-BE (portable, official release), before Setup so Setup writes its External Filters entry
         timeout-minutes: 5
         run: |
-          $rel = gh api repos/Aleksoid1978/MPC-BE/releases/latest | ConvertFrom-Json
-          $a = $rel.assets | Where-Object { $_.name -match 'x64\.(zip|7z)$' -and $_.name -notmatch 'installer|pdb' } | Select-Object -First 1
-          $f = "$env:RUNNER_TEMP\$($a.name)"; Invoke-WebRequest $a.browser_download_url -OutFile $f
-          $d = "$env:RUNNER_TEMP\mpcbe"; 7z x $f "-o$d" -y | Out-Null
-          $exe = (Get-ChildItem $d -Recurse -Filter mpc-be64.exe | Select-Object -First 1).FullName
-          if (-not $exe) { throw 'mpc-be64.exe not found' }
-          "MPCBE_EXE=$exe" >> $env:GITHUB_ENV
-          $m = Start-Process $exe -PassThru; Start-Sleep 12; if (-not $m.HasExited) { [void]$m.CloseMainWindow(); if (-not $m.WaitForExit(15000)) { $m.Kill() } }
+          . scripts/ci-players.ps1; Install-MpcBe | Tee-Object -Append "$env:OUT\run.txt"
           # Setup finds MPC-BE by its ExePath (Find-MpcBeExe)
-          New-Item 'HKCU:\Software\MPC-BE' -Force | Out-Null; Set-ItemProperty 'HKCU:\Software\MPC-BE' -Name ExePath -Value $exe
-          "MPC-BE $($rel.tag_name) at $exe" | Tee-Object -Append "$env:OUT\run.txt"
+          New-Item 'HKCU:\Software\MPC-BE' -Force | Out-Null; Set-ItemProperty 'HKCU:\Software\MPC-BE' -Name ExePath -Value $env:MPCBE_EXE
       - name: PushMPC-Setup.exe /S
         timeout-minutes: 20
         run: |
@@ -1521,3 +1535,822 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: dshow-players-logs, path: "${{ github.workspace }}/dshow-out" }
+
+  # ---------------------------------------------------------------------------------------------------- setup
+  autoplan:
+    needs: pick
+    if: needs.pick.outputs.setup == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Auto plan and capture mode (Windows PowerShell 5.1)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-autoplan.ps1
+      - name: Auto plan and capture mode (PowerShell 7)
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/test-autoplan.ps1
+      - name: The runner's own adapter
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\ap"; New-Item -ItemType Directory $d -Force | Out-Null
+          pwsh -NoProfile -File scripts/pushmpc-install.ps1 autoplan -InstallDir $d | Tee-Object "$env:RUNNER_TEMP\ap.txt"
+          @('## autoplan (runner adapter)', '', '```') + (Get-Content "$env:RUNNER_TEMP\ap.txt") + @('```') -join "`n" >> $env:GITHUB_STEP_SUMMARY
+
+  setup-sh:
+    needs: pick
+    if: needs.pick.outputs.setup == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -qq dash >/dev/null
+      - name: setup.sh plan per GPU (sh and dash)
+        run: |
+          sh integrations/linux/tests/setup.tests.sh
+          sed 's|^SH=sh$|SH=dash|' integrations/linux/tests/setup.tests.sh > /tmp/setup-dash.sh && grep -q '^SH=dash$' /tmp/setup-dash.sh && dash /tmp/setup-dash.sh
+
+  release:
+    needs: pick
+    if: needs.pick.outputs.setup == 'true' && github.event_name == 'workflow_dispatch' && inputs.build_release && inputs.release_run == ''
+    uses: ./.github/workflows/release.yml
+    with:
+      source_ref: ${{ github.sha }}
+    secrets: inherit
+    permissions:
+      contents: write
+
+  win-setup:
+    needs: [autoplan, release]
+    if: always() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'failure' || inputs.release_run != '')
+    runs-on: windows-2025
+    timeout-minutes: 70
+    defaults: { run: { shell: pwsh } }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pushmpc-release
+          path: '${{ runner.temp }}/release'
+          run-id: '${{ inputs.release_run || github.run_id }}'
+          github-token: '${{ github.token }}'
+      - name: Players from their packages (MPC-HC's installer, VLC and KMPlayer from Chocolatey)
+        timeout-minutes: 15
+        run: |
+          $log = "$env:RUNNER_TEMP\ux.txt"
+          . scripts/ci-players.ps1; Install-MpcHc | Tee-Object -Append $log
+          choco install vlc -y --no-progress --limit-output | Select-Object -Last 3
+          "VLC (Chocolatey): exit $LASTEXITCODE; vlc.exe $(Test-Path "$env:ProgramFiles\VideoLAN\VLC\vlc.exe")" | Tee-Object -Append $log
+          # a VLC that has played once (as MPC-HC above has run once): VLC writes its own files into %APPDATA%\vlc on its
+          # first run, which the uninstall check (that profile byte for byte as before Setup) must not count against Setup
+          Invoke-WebRequest $env:CLIP_URL -OutFile "$env:RUNNER_TEMP\first-run.mp4"
+          $v = Start-Process "$env:ProgramFiles\VideoLAN\VLC\vlc.exe" -PassThru -ArgumentList @('-I', 'dummy', '--no-audio', '--play-and-exit', '--run-time=2', "`"$env:RUNNER_TEMP\first-run.mp4`"")
+          if (-not $v.WaitForExit(60000)) { $v.Kill() }
+          "VLC's first run: exit $($v.ExitCode); its profile: $((Get-ChildItem "$env:APPDATA\vlc" -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($env:APPDATA.Length) }) -join ', ')" | Tee-Object -Append $log
+          choco install kodi -y --no-progress --limit-output | Select-Object -Last 3
+          $kx = @("$env:ProgramFiles\Kodi\kodi.exe", "${env:ProgramFiles(x86)}\Kodi\kodi.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          "Kodi (Chocolatey): exit $LASTEXITCODE; $(if ($kx) { "$kx $((Get-Item $kx).VersionInfo.ProductVersion)" } else { 'not found' })" | Tee-Object -Append $log
+          choco install kmplayer -y --no-progress --limit-output | Select-Object -Last 3
+          $km = @("$env:ProgramFiles\KMPlayer 64X\KMPlayer64.exe", "${env:ProgramFiles(x86)}\KMPlayer\KMPlayer.exe") | Where-Object { Test-Path $_ }
+          "KMPlayer (Chocolatey): exit $LASTEXITCODE; $(if ($km) { $km -join ', ' } else { 'not found' })" | Tee-Object -Append $log
+          if (-not $km) {
+            # the package can lag the vendor's download; a stand-in executable keeps the capture-mode check meaningful
+            New-Item -ItemType Directory "$env:ProgramFiles\KMPlayer 64X" -Force | Out-Null
+            Copy-Item "$env:SystemRoot\System32\notepad.exe" "$env:ProgramFiles\KMPlayer 64X\KMPlayer64.exe"
+            "KMPlayer: stand-in executable (Chocolatey package not installed)" | Tee-Object -Append $log
+            Write-Host '::warning title=KMPlayer::the Chocolatey package did not install; a stand-in executable is used for the capture-mode check'
+          }
+          exit 0   # a failed optional package (exit code of the last choco) is handled above
+      # Plex HTPC and Plex for Windows (winget): what their folder holds and what libmpv-2.dll imports (separate FFmpeg
+      # DLLs or not), then Setup swaps in the VapourSynth-enabled libmpv where the version is tested
+      - name: Plex HTPC and Plex for Windows (winget), their libmpv imports
+        timeout-minutes: 20
+        run: |
+          $log = "$env:RUNNER_TEMP\plex.txt"
+          . scripts/ci-players.ps1; Install-WinGet
+          foreach ($id in 'Plex.PlexHTPC', 'Plex.Plex') {
+            winget install --id $id -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Select-Object -Last 3
+            "winget $id`: exit $LASTEXITCODE" | Tee-Object -Append $log
+          }
+          Get-Process -Name 'Plex', 'Plex HTPC' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Where-Object FullName -match 'Hostx64\\x64' | Select-Object -First 1
+          foreach ($d in "$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") {
+            if (-not (Test-Path $d)) { "$d`: not installed" | Tee-Object -Append $log; continue }
+            $exe = Get-ChildItem $d -Filter 'Plex*.exe' | Select-Object -First 1
+            "== $d ($($exe.Name) $($exe.VersionInfo.ProductVersion))" | Tee-Object -Append $log
+            Get-ChildItem $d -File | Sort-Object Name | ForEach-Object { "  {0,12:N0}  {1}" -f $_.Length, $_.Name } | Tee-Object -Append $log
+            $dll = Get-ChildItem $d -Filter '*mpv*.dll' | Select-Object -First 1
+            if ($dll -and $dumpbin) {
+              "  -- dumpbin /imports $($dll.Name):" | Tee-Object -Append $log
+              & $dumpbin.FullName /nologo /imports $dll.FullName | Select-String -Pattern '^\s+\S+\.dll\s*$' | ForEach-Object { "    $($_.Line.Trim())" } | Tee-Object -Append $log
+            }
+            if ($dll) { "  $($dll.Name) SHA-256 $((Get-FileHash $dll.FullName).Hash)" | Tee-Object -Append $log }
+          }
+          Get-ChildItem 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { "$($_.DisplayName)" -like 'Plex*' } | ForEach-Object { "Apps entry: $($_.DisplayName) $($_.DisplayVersion) [$(([int[]][char[]]"$($_.DisplayVersion)") -join ",")] ($($_.InstallLocation)) icon $($_.DisplayIcon)" } | Tee-Object -Append $log
+          pwsh -NoProfile -File scripts/pushmpc-plex.ps1 status -InstallDir "$env:RUNNER_TEMP\plex-probe" 2>&1 | Tee-Object -Append $log
+          @('## Plex on the runner', '', '```') + (Get-Content $log) + @('```') -join "`n" >> $env:GITHUB_STEP_SUMMARY
+          exit 0
+      - name: Snapshot before Setup
+        run: |
+          $s = "$env:RUNNER_TEMP\snap"; New-Item -ItemType Directory $s -Force | Out-Null
+          foreach ($k in 'MPC-HC', 'VideoLAN') { reg export "HKCU\Software\$k" "$s\before-$k.reg" /y 2>$null | Out-Null }
+          (Get-ItemProperty HKCU:\Environment -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object Name -notlike 'PS*' | ForEach-Object { "$($_.Name)=$($_.Value)" } | Sort-Object | Set-Content "$s\before-env.txt"
+          Get-ChildItem "$env:APPDATA\vlc" -Recurse -File -ErrorAction SilentlyContinue | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" } | Set-Content "$s\before-vlc.txt"
+          "PushMPC folder before: $(Test-Path "$env:LOCALAPPDATA\PushMPC"); Start menu PushMPC: $(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PushMPC")" | Tee-Object -Append "$env:RUNNER_TEMP\ux.txt"
+          function PlexSnap([string]$f) { @(foreach ($d in "$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") { Get-ChildItem $d -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash) $($_.FullName)" } }) + @(foreach ($c in "$env:LOCALAPPDATA\Plex HTPC\mpv.conf", "$env:LOCALAPPDATA\Plex\mpv.conf") { "$c $(if (Test-Path $c) { (Get-FileHash $c).Hash } else { 'absent' })" }) | Set-Content $f }
+          PlexSnap "$s\before-plex.txt"
+          exit 0   # reg export of a key the runner does not have returns 1
+      # R-REG1: an existing HKCU\Software\PushMPC (the user's settings, Learned costs, the updater's state, MPC-VR's
+      # backup) must come through a fresh install and a repair value for value. Also leftovers of older builds that
+      # Setup must clean up (U-1): the old capture-mode shortcut name and an old MPC-VR backup file.
+      - name: An earlier PushMPC's settings and leftovers
+        run: |
+          $k = 'HKCU:\Software\PushMPC'
+          if (-not (Test-Path $k)) { New-Item $k | Out-Null }
+          Set-ItemProperty $k Smoother '3x'; Set-ItemProperty $k Osd 'Always'; Set-ItemProperty $k SubtitleHold 'Off'
+          New-ItemProperty $k -Name FrameLog -PropertyType DWord -Value 1 | Out-Null
+          foreach ($sub in 'Learned', 'Update', 'MpcVrBackup', 'Unlocks') { New-Item "$k\$sub" | Out-Null }
+          Set-ItemProperty "$k\Learned" Gpu 'Test GPU (CI)'; Set-ItemProperty "$k\Learned" FgScale1 '1.234'
+          Set-ItemProperty "$k\Update" CiMarker 'kept'
+          foreach ($n in 'HdrLocalToneMapping', 'HdrLocalToneMappingType', 'HdrDisplayNits') { Set-ItemProperty "$k\MpcVrBackup" $n 'absent' }
+          New-ItemProperty "$k\Unlocks" -Name NvofWarp -PropertyType DWord -Value 1 | Out-Null
+          reg export 'HKCU\Software\PushMPC' "$env:RUNNER_TEMP\snap\pushmpc-seeded.reg" /y | Out-Null
+          $sm = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PushMPC"; New-Item -ItemType Directory $sm -Force | Out-Null
+          Set-Content "$sm\PushMPC Capture (fallback).lnk" 'an older build''s shortcut'
+          $bk = "$env:LOCALAPPDATA\PushMPC\backup"; New-Item -ItemType Directory $bk -Force | Out-Null
+          Set-Content "$bk\MpcVideoRenderer64.0.11.2.2638.ax" 'an older build''s MPC-VR backup'
+      - name: PushMPC-Setup.exe /S (simulated RTX 4090; the TensorRT-RTX pmml runtime fetched by its pins)
+        timeout-minutes: 30
+        env:
+          PUSHMPC_TEST_GPU: '10DE:2684:NVIDIA GeForce RTX 4090'
+        run: |
+          $log = "$env:RUNNER_TEMP\ux.txt"
+          # Setup's Windows PowerShell 5.1 must not inherit pwsh's module path (as from Explorer); this step keeps its own
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath
+          # PushMPC's own mpv too (--mpv-build); its zip is the release artifact's (the download URL exists only for a published release)
+          $env:PUSHMPC_MPVBUILD_ZIP = (Get-ChildItem "$env:RUNNER_TEMP\release" -Filter 'PushMPC-mpv-windows-*.zip' | Select-Object -First 1).FullName
+          $p = Start-Process "$env:RUNNER_TEMP\release\PushMPC-Setup.exe" -ArgumentList '/S', '--mpv-build' -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\setup-out.txt"
+          $env:PSModulePath = $keep
+          if (-not $p.WaitForExit(1400000)) { $p.Kill(); throw 'Setup timed out' }
+          "Setup exit $($p.ExitCode)" | Tee-Object -Append $log
+          $sl = Get-ChildItem "$env:LOCALAPPDATA\PushMPC\logs" -Filter 'setup*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
+          $text = Get-Content $sl.FullName -Raw
+          ($text -split "`r?`n" | Select-String -Pattern 'GPU:|Engine for|PushFlow|pmml|AMD FSR SDK|found|Capture mode|Players without|VLC|KMPlayer|MPC-HC|Auto''s starting|Plex|libmpv|self-test|logon check' | ForEach-Object Line) | Tee-Object -Append $log
+          $pm = "$env:LOCALAPPDATA\PushMPC\pmml"
+          $fetched = Get-Content "$pm\fetched.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+          $epj = Get-Content "$pm\eps\trt-rtx\ep.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+          "pmml runtime: onnxruntime.dll $(Test-Path "$pm\ort\core\onnxruntime.dll"); trt-rtx library $($epj.library) (present $(if ($epj) { Test-Path (Join-Path "$pm\eps\trt-rtx" $epj.library) }))" | Tee-Object -Append $log
+          # Plex: the proxy route (Plex's own libmpv, a proxy avfilter-8.dll), never the libmpv swap as well
+          $plexState = Get-Content "$env:LOCALAPPDATA\PushMPC\plex\plex.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+          foreach ($r in @($plexState)) { if ($r) { "Plex swapped: $($r.Name) $($r.Version): libmpv now $((Get-FileHash $r.Dll).Hash) (ours $($r.OursSha)); backup $(Test-Path $r.Backup)" | Tee-Object -Append $log } }
+          $plexDirs = @("$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") | Where-Object { Test-Path "$_\libmpv-2.dll" }
+          foreach ($d in $plexDirs) { "Plex proxy in ${d}: renamed original $(Test-Path "$d\avfilter-8-plex.dll"); builds $(@(Get-ChildItem $d -Filter 'pushmpc-avfilter-8.*.dll').Count); engine $(Test-Path "$d\pushmpc_engine.dll")" | Tee-Object -Append $log }
+          @(foreach ($c in "$env:LOCALAPPDATA\Plex HTPC\mpv.conf", "$env:LOCALAPPDATA\Plex\mpv.conf") { if (Test-Path $c) { "$c`:"; Get-Content $c | ForEach-Object { "    $_" } } }) | Tee-Object -Append $log
+          "Plex logon check task (must be absent): $([bool](Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex libmpv check' -ErrorAction SilentlyContinue))" | Tee-Object -Append $log
+          $plan = Get-Content "$env:LOCALAPPDATA\PushMPC\auto-plan.json" -Raw | ConvertFrom-Json
+          $pmml = [string](Get-Content "$env:LOCALAPPDATA\PushMPC\runtime\runtime\experimental\pushflow\pmml.txt" -Raw -ErrorAction SilentlyContinue)
+          $cap = Get-Content "$env:LOCALAPPDATA\PushMPC\capture\capture.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+          $lnk = Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PushMPC\PushMPC Capture.lnk"
+          $mpc = [bool](Get-ChildItem 'HKCU:\Software\MPC-HC\MPC-HC\Filters\x64' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath).CLSID -eq '{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}' })
+          "auto-plan.json: family $($plan.family); directshow: $($plan.directshow)" | Tee-Object -Append $log
+          "pmml.txt: $(($pmml -split "`r?`n" | Where-Object { $_ -match '^(runtime|backend)=' }) -join ' | ')" | Tee-Object -Append $log
+          "capture mode: $(if ($cap) { 'on for ' + (@($cap.players) -join ', ') } else { 'off' }); Start menu entry: $lnk; MPC-HC entry: $mpc" | Tee-Object -Append $log
+          $bad = @()
+          if ($p.ExitCode -ne 0) { $bad += "Setup exit $($p.ExitCode)" }
+          if ($text -notmatch 'Engine for MPC-HC / MPC-BE / PotPlayer: pushcore: NVIDIA VFG') { $bad += 'no engine choice in the Setup log' }
+          if ($plan.family -ne 'RTX 40') { $bad += "auto-plan.json family $($plan.family)" }
+          if (-not ($pmml -match '(?m)^backend=ort:core:trt-rtx:0')) { $bad += 'pmml.txt not written with the TensorRT-RTX EP' }
+          if (-not ($pmml -match [regex]::Escape("runtime=$pm"))) { $bad += 'pmml.txt does not name the installed pmml runtime' }
+          if (-not (Test-Path "$pm\ort\core\onnxruntime.dll") -or -not $epj -or -not (Test-Path (Join-Path "$pm\eps\trt-rtx" $epj.library))) { $bad += 'the pmml runtime (ONNX Runtime + TensorRT-RTX EP) is not installed' }
+          if (@($plexState | Where-Object { $_ }).Count -or (Test-Path "$env:LOCALAPPDATA\PushMPC\plex")) { $bad += 'Plex got the libmpv swap: the proxy route should have been taken (its self-test failed? see the log)' }
+          if (-not $plexDirs) { $bad += 'no Plex app on the runner' }
+          foreach ($d in $plexDirs) {
+            if (-not (Test-Path "$d\avfilter-8-plex.dll") -or -not (Test-Path "$d\pushmpc_engine.dll")) { $bad += "${d}: the Plex proxy is not in place" }
+            $c = if ($d -like '*HTPC') { "$env:LOCALAPPDATA\Plex HTPC\mpv.conf" } else { "$env:LOCALAPPDATA\Plex\mpv.conf" }
+            if (-not ((Get-Content $c -Raw -ErrorAction SilentlyContinue) -match 'vf-append=@pushmpc:pushmpc')) { $bad += "${c}: no PushMPC filter line" }
+            if ((Get-Content $c -Raw -ErrorAction SilentlyContinue) -match '# >>> PushMPC managed') { $bad += "${c}: the mpv route's block is there as well" }
+          }
+          # VLC: PushMPC's module (the release's vlc component) through its installer, so not in capture mode
+          $vlcrc = Get-Content "$env:APPDATA\vlc\vlcrc" -Raw -ErrorAction SilentlyContinue
+          "VLC: plugin $(Test-Path "$env:LOCALAPPDATA\PushMPC\vlc\libpushmpc_plugin.dll"); vlcrc video-filter $([regex]::Match("$vlcrc", '(?m)^video-filter=.*$').Value); VLC_PLUGIN_PATH $([Environment]::GetEnvironmentVariable('VLC_PLUGIN_PATH', 'User'))" | Tee-Object -Append $log
+          if (-not $cap -or -not (@($cap.players) -match 'KMPlayer')) { $bad += 'capture mode not on for KMPlayer' }
+          if (@($cap.players) -match '^VLC') { $bad += 'VLC went to capture mode: its PushMPC module was not installed' }
+          if (-not (Test-Path "$env:LOCALAPPDATA\PushMPC\vlc\libpushmpc_plugin.dll") -or "$vlcrc" -notmatch 'pushmpc') { $bad += 'the VLC module is not set up (plugin and vlcrc)' }
+          if (-not $lnk) { $bad += 'no Start menu entry for capture mode' }
+          if (-not $mpc) { $bad += 'no MPC-HC filter entry' }
+          # the Kodi add-on (the release's kodi component) in the Chocolatey Kodi: its installer's marker
+          $km = "$env:APPDATA\PushMPC\kodi-addon.installed"
+          "Kodi add-on: marker $(Test-Path $km) $(if (Test-Path $km) { (Get-Content $km) -join ' | ' }); add-on folder $(Test-Path "$env:APPDATA\Kodi\addons\inputstream.pushmpc")" | Tee-Object -Append $log
+          if ((Test-Path "$env:ProgramFiles\Kodi\kodi.exe") -and -not (Test-Path $km)) { $bad += 'the Kodi add-on was not installed' }
+          $mpvb = Test-Path "$env:LOCALAPPDATA\PushMPC\mpv-native\mpv.exe"; $mpvl = Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PushMPC\PushMPC mpv.lnk"
+          "PushMPC's mpv: mpv.exe $mpvb, Start menu entry $mpvl (zip $env:PUSHMPC_MPVBUILD_ZIP)" | Tee-Object -Append $log
+          if ($env:PUSHMPC_MPVBUILD_ZIP -and -not ($mpvb -and $mpvl)) { $bad += "PushMPC's mpv was not installed" }
+          if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PushMPC\PushMPC Capture (fallback).lnk") { $bad += 'the old capture shortcut name is still there' }
+          if ($bad) { foreach ($b in $bad) { Write-Host "::error::$b" }; exit 1 }
+          exit 0
+      # the release's VLC component: pushcore through pm_pushcore.dll and PushMPC's Direct3D 11 output, as Setup installed
+      # them; the module runs once on the stub core (vlc-plugin.yml's bridge-win64, this run) in place of the real core
+      # on WARP, which must say "pushcore" in its log line; the real core goes back right after
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: bridge-win64, path: '${{ runner.temp }}/bridge', run-id: '${{ inputs.release_run || github.run_id }}', github-token: '${{ github.token }}' }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: clips, path: '${{ runner.temp }}/vlcclips', run-id: '${{ inputs.release_run || github.run_id }}', github-token: '${{ github.token }}' }
+      - name: VLC on pushcore (stub core, WARP) and PushMPC's Direct3D 11 output, from Setup's install
+        timeout-minutes: 10
+        run: |
+          $log = "$env:RUNNER_TEMP\ux.txt"; $bad = @()
+          $pd = "$env:LOCALAPPDATA\PushMPC\vlc"; $vlcrc = Get-Content "$env:APPDATA\vlc\vlcrc" -Raw -ErrorAction SilentlyContinue
+          foreach ($x in 'libpushmpc_plugin.dll', 'pm_pushcore.dll', 'libpushmpc_d3d11_plugin.dll') { if (-not (Test-Path "$pd\$x")) { $bad += "VLC: $x not installed" } }
+          if ("$vlcrc" -notmatch '(?m)^vout=pushmpc_d3d11\r?$') { $bad += 'VLC: vout=pushmpc_d3d11 not set in vlcrc' }
+          "VLC files: $((Get-ChildItem $pd -File -ErrorAction SilentlyContinue).Name -join ', '); vlcrc vout $([regex]::Match("$vlcrc", '(?m)^vout=.*$').Value)" | Tee-Object -Append $log
+          $stub = Get-ChildItem "$env:RUNNER_TEMP\bridge" -Recurse -Filter pushcore.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+          $clip = Get-ChildItem "$env:RUNNER_TEMP\vlcclips" -Recurse -Filter clip720.mkv -ErrorAction SilentlyContinue | Select-Object -First 1
+          $core = "$env:LOCALAPPDATA\PushMPC\core\pushcore.dll"
+          if (-not $stub -or -not $clip) { $bad += 'no bridge-win64 / clips artifact for the pushcore run' }
+          elseif (-not (Test-Path $core)) { $bad += 'no installed core' }
+          else {
+            Copy-Item $core "$env:RUNNER_TEMP\pushcore.real.dll" -Force; Copy-Item $stub.FullName $core -Force
+            try {
+              $env:VLC_PLUGIN_PATH = [Environment]::GetEnvironmentVariable('VLC_PLUGIN_PATH', 'User')
+              $vl = "$env:RUNNER_TEMP\vlc-pushcore.log"
+              # what this VLC run itself writes into VLC's profile (the uninstall check compares that profile with the
+              # one before Setup)
+              function VlcProfile { @(Get-ChildItem "$env:APPDATA\vlc" -Recurse -File -Force -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.Substring(0, 12)) $($_.Length) $($_.FullName.Substring($env:APPDATA.Length))" }) }
+              $prof0 = VlcProfile
+              $p = Start-Process "$env:ProgramFiles\VideoLAN\VLC\vlc.exe" -PassThru -ArgumentList @('-I', 'dummy', '--no-audio', '--play-and-exit', '--avcodec-hw=none',
+                     '--pushmpc-engine=2', '--pushmpc-warp', '--pushmpc-smoother=2', '--file-logging', "--logfile=$vl", '--log-verbose=2', "`"$($clip.FullName)`"")
+              if (-not $p.WaitForExit(90000)) { $p.Kill() }
+              $pdiff = @(Compare-Object @($prof0 + '') @((VlcProfile) + '') | Where-Object { $_.InputObject })
+              "VLC's profile, written by this VLC run: $(if ($pdiff.Count) { ($pdiff | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ' ; ' } else { 'nothing' })" | Tee-Object -Append $log
+              $lines = @(Select-String -Path $vl -Pattern 'PushMPC 0|using vout display module|PushMPC: close' -ErrorAction SilentlyContinue | ForEach-Object Line)
+              $lines | Select-Object -First 6 | Tee-Object -Append $log
+              if (-not ($lines -match 'PushMPC 0.*-> x2 \(pushcore: ')) { $bad += 'VLC: the installed module did not run on pushcore' }
+              if (-not ($lines -match 'using vout display module "pushmpc_d3d11"')) { $bad += 'VLC: PushMPC''s Direct3D 11 output did not open' }
+            } finally { Copy-Item "$env:RUNNER_TEMP\pushcore.real.dll" $core -Force }
+          }
+          if ($bad) { foreach ($b in $bad) { Write-Host "::error::$b" }; exit 1 }
+          'VLC: pushcore and the Direct3D 11 output from Setup''s install' | Tee-Object -Append $log
+          exit 0
+      - name: The earlier settings survive the install and a repair (R-REG1)
+        run: |
+          $log = "$env:RUNNER_TEMP\ux.txt"
+          # every value of the seeded key, by key and name: Setup may add values (MlRuntime), never drop or change one
+          function Values([string]$file) {
+            $o = @{}; $cur = ''
+            foreach ($l in Get-Content $file) { if ($l -match '^\[(.+)\]$') { $cur = $Matches[1] } elseif ($l -match '^"([^"]+)"=(.*)$') { $o["$cur|$($Matches[1])"] = $Matches[2] } }
+            $o
+          }
+          function Check([string]$when) {
+            $f = "$env:RUNNER_TEMP\snap\pushmpc-$when.reg"
+            reg export 'HKCU\Software\PushMPC' $f /y | Out-Null
+            $s = Values "$env:RUNNER_TEMP\snap\pushmpc-seeded.reg"; $now = if (Test-Path $f) { Values $f } else { @{} }
+            $lost = @($s.Keys | Where-Object { $now[$_] -ne $s[$_] } | Sort-Object)
+            "after the $when`: $($s.Count) seeded values, $($lost.Count) lost or changed$(if ($lost) { ': ' + ($lost -join ', ') })" | Tee-Object -Append $log | Out-Host
+            $lost.Count
+          }
+          $bad = Check 'install'
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath
+          $p = Start-Process "$env:LOCALAPPDATA\PushMPC\PushMpcSetup.exe" -ArgumentList '--repair', '--quiet' -PassThru
+          $env:PSModulePath = $keep
+          if (-not $p.WaitForExit(900000)) { $p.Kill(); throw 'repair timed out' }
+          "repair exit $($p.ExitCode)" | Tee-Object -Append $log
+          $bad += Check 'repair'
+          if ($p.ExitCode -ne 0) { Write-Host "::error::repair exit $($p.ExitCode)"; exit 1 }
+          if ($bad) { Write-Host "::error::Setup dropped or changed $bad of the earlier PushMPC settings (R-REG1)"; exit 1 }
+          exit 0
+      # U-1: a sandbox dry run of Repair and of Update over the real install writes nothing: no
+      # HKCU\Software\PushMPC-Sandbox (a dry run once left Update\Enabled=1 there), no updater run, no logs\setup.log
+      # entry; its log goes to %TEMP%\PushMPC-Setup-dry-run.log. The quiet command line, not the maintenance page's
+      # checkbox (a GUI path), which the same fix (setup.cpp OnNext) guards.
+      - name: Setup's sandbox dry run (Repair, Update) changes nothing (U-1)
+        timeout-minutes: 10
+        run: |
+          $log = "$env:RUNNER_TEMP\ux.txt"; $bad = @()
+          $inst = "$env:LOCALAPPDATA\PushMPC"; $sk = 'HKCU:\Software\PushMPC-Sandbox'; $dl = "$env:TEMP\PushMPC-Setup-dry-run.log"
+          # every file and folder of the install, with size and write time
+          function Snap { Get-ChildItem $inst -Recurse -Force | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($inst.Length), $(if ($_.PSIsContainer) { 'dir' } else { $_.Length }), $_.LastWriteTimeUtc.Ticks } | Sort-Object }
+          if (Test-Path $sk) { Write-Host "::error::precondition: $sk exists before the dry runs"; exit 1 }
+          $before = @(Snap)
+          foreach ($op in '--repair', '--update') {
+            Remove-Item $dl -Force -ErrorAction SilentlyContinue
+            $keep = $env:PSModulePath; Remove-Item Env:PSModulePath
+            $p = Start-Process "$inst\PushMpcSetup.exe" -ArgumentList '--sandbox', '--dry-run', '--quiet', $op -PassThru
+            $env:PSModulePath = $keep
+            if (-not $p.WaitForExit(600000)) { $p.Kill(); $bad += "$op dry run timed out"; continue }
+            "dry run $op`: exit $($p.ExitCode); its log in %TEMP%: $(Test-Path $dl)" | Tee-Object -Append $log
+            Get-Content $dl -ErrorAction SilentlyContinue | Select-Object -Last 6 | Tee-Object -Append $log
+            if ($p.ExitCode -ne 0) { $bad += "$op dry run exit $($p.ExitCode)" }
+            if (-not (Test-Path $dl)) { $bad += "$op dry run: no $dl (did it run, and where did it log?)" }
+            if (Test-Path $sk) { $bad += "$op dry run left $sk behind: $((reg query 'HKCU\Software\PushMPC-Sandbox' /s) -join ' | ')" }
+          }
+          $diff = @(Compare-Object $before @(Snap) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+          "install folder: $($before.Count) entries, $($diff.Count) changed by the dry runs" | Tee-Object -Append $log
+          if ($diff) { $diff | Select-Object -First 20 | Tee-Object -Append $log; $bad += "the dry runs changed the install folder ($($diff.Count) entries; logs\setup.log among them: $([bool]($diff -match '\\logs\\setup')))" }
+          if ($bad) { foreach ($b in $bad) { Write-Host "::error::$b" }; exit 1 }
+          exit 0
+      - name: A Plex update simulated (Plex's own avfilter-8.dll back), then the re-check at player start sets the proxy up again
+        timeout-minutes: 10
+        run: |
+          $log = "$env:RUNNER_TEMP\ux.txt"; $bad = @()
+          # no logon task any more (an elevated task must never run a script from the user-writable install folder)
+          foreach ($n in 'Plex proxy check', 'Plex libmpv check', 'libmpv check') { if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue) { $bad += "a logon task \PushMPC\$n is registered" } }
+          $dirs = @("$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") | Where-Object { Test-Path "$_\avfilter-8-plex.dll" }
+          foreach ($d in $dirs) { Copy-Item "$d\avfilter-8-plex.dll" "$d\avfilter-8.dll" -Force }
+          # a run on an earlier release build (release_run): this commit's installer script runs the re-check
+          if ('${{ inputs.release_run }}') { Copy-Item scripts/pushmpc-install.ps1, scripts/pm_names.ps1, scripts/pm_players.ps1, scripts/runtime-pins.json "$env:LOCALAPPDATA\PushMPC\filter" -Force; 're-check: this commit''s pushmpc-install.ps1 and the three files it reads (release_run)' | Tee-Object -Append $log }
+          # as the filter / pushmpc.lua start it when a player opens: Windows PowerShell 5.1, hidden, as the user, without
+          # pwsh's module path (5.1 would load 7's modules and fail)
+          $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          $ra = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1`" recheck -InstallDir `"$env:LOCALAPPDATA\PushMPC`""
+          "re-check: $ps $ra" | Tee-Object -Append $log
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath; $p = Start-Process $ps -ArgumentList $ra -Wait -PassThru; $env:PSModulePath = $keep; "re-check exit $($p.ExitCode)" | Tee-Object -Append $log
+          Get-Content "$env:LOCALAPPDATA\PushMPC\logs\recheck.log" -ErrorAction SilentlyContinue | Select-Object -Last 25 | Tee-Object -Append $log
+          foreach ($d in $dirs) {
+            $k = if ($d -like '*HTPC') { 'htpc' } else { 'desktop' }
+            $want = (Get-Content "$env:ProgramData\PushMPC\plex-native\$k\proxy.sha256" -Raw -ErrorAction SilentlyContinue).Trim()
+            $now = (Get-FileHash "$d\avfilter-8.dll").Hash
+            "$d after the re-check: avfilter-8.dll $now (proxy $want)" | Tee-Object -Append $log
+            if ($now -ne $want) { $bad += "${d}: the re-check did not put the proxy back" }
+          }
+          if (-not $dirs) { $bad += 'no Plex proxy to test the re-check with' }
+          if ($bad) { foreach ($b in $bad) { Write-Host "::error::$b" }; exit 1 }
+      - name: Auto plan on the runner's own adapter (the installed script)
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1" autoplan 2>&1 | Tee-Object -Append "$env:RUNNER_TEMP\ux.txt"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-capture.ps1" status 2>&1 | Tee-Object -Append "$env:RUNNER_TEMP\ux.txt"
+      - name: Uninstall (Setup --uninstall --quiet), then nothing left and the players as before
+        if: always()
+        run: |
+          $log = "$env:RUNNER_TEMP\ux.txt"; $s = "$env:RUNNER_TEMP\snap"
+          $q = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC' -ErrorAction SilentlyContinue).QuietUninstallString
+          # MPC Video Renderer: the display nits the filter sets for the active display and HDR profile (a marker here)
+          # must survive the uninstall; tone mapping on/off and type go back to the seeded backup ("absent": removed)
+          $vr = 'HKCU:\Software\MPC-BE Filters\MPC Video Renderer'
+          if (-not (Test-Path $vr)) { New-Item $vr -Force | Out-Null }
+          New-ItemProperty $vr -Name HdrDisplayNits -PropertyType DWord -Value 1234 -Force | Out-Null
+          $vrBefore = Get-ItemProperty $vr -ErrorAction SilentlyContinue
+          "MPC-VR before uninstall: HdrLocalToneMapping $($vrBefore.HdrLocalToneMapping), type $($vrBefore.HdrLocalToneMappingType), nits $($vrBefore.HdrDisplayNits)" | Tee-Object -Append $log
+          if ($q) { $p = Start-Process cmd.exe -ArgumentList '/c', "`"$q`"" -PassThru; $p.WaitForExit(300000) | Out-Null; "uninstall exit $($p.ExitCode)" | Tee-Object -Append $log }
+          $bad = @()
+          $vrAfter = Get-ItemProperty $vr -ErrorAction SilentlyContinue
+          "MPC-VR after uninstall: HdrLocalToneMapping $($vrAfter.HdrLocalToneMapping), type $($vrAfter.HdrLocalToneMappingType), nits $($vrAfter.HdrDisplayNits)" | Tee-Object -Append $log
+          if ($null -ne $vrAfter.HdrLocalToneMapping -or $null -ne $vrAfter.HdrLocalToneMappingType) { $bad += 'MPC-VR tone mapping not restored to the backup (absent)' }
+          if ($vrAfter.HdrDisplayNits -ne 1234) { $bad += "MPC-VR HdrDisplayNits changed by the uninstall: $($vrAfter.HdrDisplayNits) (must stay 1234)" }
+          foreach ($k in 'MPC-HC', 'VideoLAN') {
+            reg export "HKCU\Software\$k" "$s\after-$k.reg" /y 2>$null | Out-Null
+            $b = if (Test-Path "$s\before-$k.reg") { Get-Content "$s\before-$k.reg" } else { @() }; $a = if (Test-Path "$s\after-$k.reg") { Get-Content "$s\after-$k.reg" } else { @() }
+            if (($b -join "`n") -ne ($a -join "`n")) { $d = Compare-Object @($b + '') @($a + ''); $bad += "HKCU\Software\$k differs: $(($d | Select-Object -First 6 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ' ; ')" }
+          }
+          (Get-ItemProperty HKCU:\Environment -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object Name -notlike 'PS*' | ForEach-Object { "$($_.Name)=$($_.Value)" } | Sort-Object | Set-Content "$s\after-env.txt"
+          if ((@(Get-Content "$s\before-env.txt" -ErrorAction SilentlyContinue) -join "`n") -ne (@(Get-Content "$s\after-env.txt" -ErrorAction SilentlyContinue) -join "`n")) { $bad += 'HKCU\Environment differs' }
+          Get-ChildItem "$env:APPDATA\vlc" -Recurse -File -ErrorAction SilentlyContinue | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" } | Set-Content "$s\after-vlc.txt"
+          if ((@(Get-Content "$s\before-vlc.txt" -ErrorAction SilentlyContinue) -join "`n") -ne (@(Get-Content "$s\after-vlc.txt" -ErrorAction SilentlyContinue) -join "`n")) {
+            $vd = Compare-Object @(@(Get-Content "$s\before-vlc.txt" -ErrorAction SilentlyContinue) + '') @(@(Get-Content "$s\after-vlc.txt" -ErrorAction SilentlyContinue) + '') | Where-Object { $_.InputObject }
+            $rcNow = @(Get-Content "$env:APPDATA\vlc\vlcrc" -ErrorAction SilentlyContinue | Where-Object { $_.Trim() -and $_ -notmatch '^\s*#' })
+            $bad += "VLC settings differ: $(($vd | Select-Object -First 8 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ' ; ')$(if ($rcNow.Count) { '; vlcrc now: ' + ($rcNow -join ' | ') })"
+          }
+          foreach ($k in 'HKCU:\Software\PushMPC', 'HKCU:\Software\Classes\CLSID\{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC') { if (Test-Path $k) { $bad += "left: $k" } }
+          if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PushMPC") { $bad += 'left: Start menu folder PushMPC' }
+          if (Test-Path "$env:APPDATA\PushMPC\kodi-addon.installed") { $bad += 'left: the Kodi add-on marker' }
+          if (Test-Path "$env:APPDATA\Kodi\addons\inputstream.pushmpc") { $bad += 'left: the Kodi add-on' }
+          function PlexSnap([string]$f) { @(foreach ($d in "$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") { Get-ChildItem $d -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash) $($_.FullName)" } }) + @(foreach ($c in "$env:LOCALAPPDATA\Plex HTPC\mpv.conf", "$env:LOCALAPPDATA\Plex\mpv.conf") { "$c $(if (Test-Path $c) { (Get-FileHash $c).Hash } else { 'absent' })" }) | Set-Content $f }
+          PlexSnap "$s\after-plex.txt"
+          $pd = Compare-Object @(Get-Content "$s\before-plex.txt") @(Get-Content "$s\after-plex.txt")
+          if ($pd) { $bad += "Plex's folders or mpv.conf not as before: $(($pd | Select-Object -First 6 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ' ; ')" }
+          if (Test-Path "$env:ProgramData\PushMPC\plex-native") { $bad += 'left: the Plex proxy backup folder' }
+          if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex libmpv check' -ErrorAction SilentlyContinue) { $bad += 'left: the Plex logon check task' }
+          if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex proxy check' -ErrorAction SilentlyContinue) { $bad += 'left: the Plex proxy logon check task' }
+          $left = @(Get-ChildItem "$env:LOCALAPPDATA\PushMPC" -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'logs', 'PushMpcSetup.exe' } | ForEach-Object Name)
+          if ($left) { $bad += "left in the install folder: $($left -join ', ')" }
+          "after uninstall: $(if ($bad) { $bad -join ' / ' } else { 'nothing left; MPC-HC, VLC, Plex and the environment as before' })" | Tee-Object -Append $log
+          @('## win-setup', '', '```') + (Get-Content $log) + @('```') -join "`n" >> $env:GITHUB_STEP_SUMMARY
+          Copy-Item "$env:LOCALAPPDATA\PushMPC\logs" "$env:RUNNER_TEMP\pushmpc-logs" -Recurse -ErrorAction SilentlyContinue
+          if ($bad) { foreach ($b in $bad) { Write-Host "::error::$b" }; exit 1 }
+          exit 0
+      - name: Plex fallback (proxy self-test failing), then uninstall restores Plex again
+        if: always()
+        timeout-minutes: 20
+        env:
+          PUSHMPC_TEST_PLEX_PROXY: fail
+        run: |
+          $log = "$env:RUNNER_TEMP\ux.txt"; $s = "$env:RUNNER_TEMP\snap"
+          function PlexSnap([string]$f) { @(foreach ($d in "$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") { Get-ChildItem $d -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash) $($_.FullName)" } }) + @(foreach ($c in "$env:LOCALAPPDATA\Plex HTPC\mpv.conf", "$env:LOCALAPPDATA\Plex\mpv.conf") { "$c $(if (Test-Path $c) { (Get-FileHash $c).Hash } else { 'absent' })" }) | Set-Content $f }
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath
+          $p = Start-Process "$env:RUNNER_TEMP\release\PushMPC-Setup.exe" -ArgumentList '/S' -PassThru
+          $env:PSModulePath = $keep
+          if (-not $p.WaitForExit(900000)) { $p.Kill(); throw 'Setup timed out' }
+          $sl = Get-ChildItem "$env:LOCALAPPDATA\PushMPC\logs" -Filter 'setup*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
+          "fallback Setup exit $($p.ExitCode)" | Tee-Object -Append $log
+          (Get-Content $sl.FullName | Select-String -Pattern 'Plex' | ForEach-Object Line) | Tee-Object -Append $log
+          $bad = @()
+          $plexState = @(Get-Content "$env:LOCALAPPDATA\PushMPC\plex\plex.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json | Where-Object { $_ })
+          foreach ($d in @("$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") | Where-Object { Test-Path "$_\libmpv-2.dll" }) {
+            if (Test-Path "$d\avfilter-8-plex.dll") { $bad += "${d}: the proxy stayed although the swap was tried (both)" }
+            if (-not @($plexState | Where-Object { $_.Dir -eq $d }).Count) { $bad += "${d}: no libmpv swap after the proxy failed" }
+          }
+          if (Test-Path "$env:LOCALAPPDATA\PushMPC\plexnative") { $bad += 'the proxy folder stayed after the fallback' }
+          $q = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC' -ErrorAction SilentlyContinue).QuietUninstallString
+          if ($q) { $u = Start-Process cmd.exe -ArgumentList '/c', "`"$q`"" -PassThru; $u.WaitForExit(300000) | Out-Null; "fallback uninstall exit $($u.ExitCode)" | Tee-Object -Append $log }
+          PlexSnap "$s\after2-plex.txt"
+          if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex libmpv check' -ErrorAction SilentlyContinue) { $bad += 'left after the fallback: the Plex logon check task' }
+          if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex proxy check' -ErrorAction SilentlyContinue) { $bad += 'left after the fallback: the Plex proxy logon check task' }
+          if (Test-Path "$env:ProgramData\PushMPC\plex-native") { $bad += 'left after the fallback: the Plex proxy backup folder' }
+          $pd = Compare-Object @(Get-Content "$s\before-plex.txt") @(Get-Content "$s\after2-plex.txt")
+          if ($pd) { $bad += "after the fallback's uninstall, Plex's folders or mpv.conf not as before: $(($pd | Select-Object -First 6 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ' ; ')" }
+          "Plex fallback: $(if ($bad) { $bad -join ' / ' } else { 'proxy out, libmpv swap in; uninstall put Plex back bit for bit' })" | Tee-Object -Append $log
+          @('## Plex fallback', '', '```') + (Get-Content $log | Select-Object -Last 30) + @('```') -join "`n" >> $env:GITHUB_STEP_SUMMARY
+          Copy-Item "$env:LOCALAPPDATA\PushMPC\logs" "$env:RUNNER_TEMP\pushmpc-logs2" -Recurse -ErrorAction SilentlyContinue
+          if ($bad) { foreach ($b in $bad) { Write-Host "::error::$b" }; exit 1 }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: win-setup-logs, path: "${{ runner.temp }}/*.txt\n${{ runner.temp }}/pushmpc-logs\n${{ runner.temp }}/pushmpc-logs2\n${{ runner.temp }}/snap" }
+
+  # A graphics card swapped NVIDIA -> AMD, with the real downloads: Setup /S on a simulated RTX 4090 (NVIDIA's runtime
+  # package from Veyra's release), then Repair on a simulated RX 7900 XTX must take AMD's runtime package (real download,
+  # about 960 MB), AMD FSR SDK 2.4.0 from AMD's repository (pinned, signature-checked), and say so: the runtime manifest's
+  # vendor, the "graphics card changed" log line, gpu-vendor's plan row, the FSR self-test value. The runner has no GPU: PUSHMPC_TEST_GPU
+  # stands in for the adapter as in win-setup.
+  win-vendor-swap:
+    needs: [autoplan, release]
+    if: always() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'failure' || inputs.release_run != '')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with:
+          name: pushmpc-release
+          path: '${{ runner.temp }}/release'
+          run-id: '${{ inputs.release_run || github.run_id }}'
+          github-token: '${{ github.token }}'
+      - name: Setup /S on a simulated RTX 4090 (NVIDIA's runtime package)
+        timeout-minutes: 25
+        # PUSHMPC_TEST_GPU = the adapter (family, plan); PUSHMPC_TEST_CONTROLLERS = the cards present (the runtime vendor)
+        env: { PUSHMPC_TEST_GPU: '10DE:2684:NVIDIA GeForce RTX 4090', PUSHMPC_TEST_CONTROLLERS: '10DE:2684:NVIDIA GeForce RTX 4090' }
+        run: |
+          $log = "$env:RUNNER_TEMP\swap.txt"
+          # as win-setup: Setup's PowerShell 5.1 without pwsh's module path; PushMPC's own mpv (--mpv-build, the artifact's zip)
+          # so the install has a player route even with no player installed on this runner
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath
+          $env:PUSHMPC_MPVBUILD_ZIP = (Get-ChildItem "$env:RUNNER_TEMP\release" -Filter 'PushMPC-mpv-windows-*.zip' | Select-Object -First 1).FullName
+          $p = Start-Process "$env:RUNNER_TEMP\release\PushMPC-Setup.exe" -ArgumentList '/S', '--mpv-build' -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\setup-out.txt"
+          $env:PSModulePath = $keep
+          if (-not $p.WaitForExit(1400000)) { $p.Kill(); throw 'Setup timed out' }
+          "Setup exit $($p.ExitCode)" | Tee-Object -Append $log
+          $m = "$env:LOCALAPPDATA\PushMPC\runtime\manifest.txt"
+          $v = (Select-String -Path $m -Pattern '^vendor=(.+)$' -ErrorAction SilentlyContinue | Select-Object -First 1)
+          "after Setup: runtime vendor $(if ($v) { $v.Matches[0].Groups[1].Value } else { '(none)' })" | Tee-Object -Append $log
+          if ($p.ExitCode -ne 0) { throw "Setup exit $($p.ExitCode)" }
+          if (-not $v -or $v.Matches[0].Groups[1].Value -ne 'NVIDIA') { throw 'Setup on an RTX 4090 did not install NVIDIA''s runtime package' }
+      - name: Repair on a simulated RX 7900 XTX swaps in AMD's runtime package and FSR SDK 2.4.0
+        timeout-minutes: 30
+        env: { PUSHMPC_TEST_GPU: '1002:744C:AMD Radeon RX 7900 XTX', PUSHMPC_TEST_CONTROLLERS: '1002:744C:AMD Radeon RX 7900 XTX' }
+        run: |
+          $log = "$env:RUNNER_TEMP\swap.txt"; $pm = "$env:LOCALAPPDATA\PushMPC"
+          $plan = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$pm\filter\pushmpc-install.ps1" gpu-vendor -Machine 2>&1 | Out-String)
+          "gpu-vendor before Repair: $(($plan -split "`r?`n" | Where-Object { $_ -match 'plan\|' }) -join ' ')" | Tee-Object -Append $log
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath
+          $p = Start-Process "$pm\PushMpcSetup.exe" -ArgumentList '--repair', '--quiet' -PassThru
+          $env:PSModulePath = $keep
+          if (-not $p.WaitForExit(1600000)) { $p.Kill(); throw 'Repair timed out' }
+          "Repair exit $($p.ExitCode)" | Tee-Object -Append $log
+          $sl = Get-ChildItem "$pm\logs" -Filter 'setup*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
+          $text = if ($sl) { Get-Content $sl.FullName -Raw } else { '' }
+          ($text -split "`r?`n" | Select-String -Pattern 'graphics card changed|runtime package|Veyra|FSR SDK|vendor|GPU:' | ForEach-Object Line) | Tee-Object -Append $log
+          $v = (Select-String -Path "$pm\runtime\manifest.txt" -Pattern '^vendor=(.+)$' -ErrorAction SilentlyContinue | Select-Object -First 1)
+          $vendor = if ($v) { $v.Matches[0].Groups[1].Value } else { '(none)' }
+          $fxDir = Get-ChildItem "$pm\runtime" -Recurse -Directory -Filter fidelityfx -ErrorAction SilentlyContinue | Where-Object FullName -match 'runtime_local\\amd\\fidelityfx$' | Select-Object -First 1
+          $fx = @(if ($fxDir) { Get-ChildItem $fxDir.FullName -Filter '*.dll' })
+          $fs = Get-ItemProperty 'HKCU:\Software\PushMPC\SelfTest\Fsr4Int8' -ErrorAction SilentlyContinue; $st = $fs.Result
+          $after = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$pm\filter\pushmpc-install.ps1" gpu-vendor -Machine 2>&1 | Out-String)
+          $row = ($after -split "`r?`n" | Where-Object { $_ -match 'plan\|vendor=' }) -join ' '
+          "after Repair: runtime vendor $vendor; FidelityFX DLLs $($fx.Count); SelfTest\Fsr4Int8 '$st'; gpu-vendor: $row" | Tee-Object -Append $log
+          $bad = @()
+          if ($p.ExitCode -ne 0) { $bad += "Repair exit $($p.ExitCode)" }
+          if ($vendor -ne 'AMD') { $bad += "runtime manifest vendor $vendor (want AMD)" }
+          if ($text -notmatch 'graphics card changed') { $bad += 'no "graphics card changed" line in the log' }
+          if ($text -match 'FSR SDK 2\.4\.0 not installed') { $bad += 'FSR SDK 2.4.0 not installed' }
+          if (-not $fx.Count) { $bad += 'no FidelityFX DLLs under runtime_local\amd\fidelityfx' }
+          if ($st -ne 'pass') { $bad += "SelfTest\Fsr4Int8 Result '$st' (want pass; reason: $($fs.Reason))" }
+          # before Repair the plan names the change (plan|cards=AMD); after it AMD's package is installed, so no change is left
+          if ($plan -notmatch 'plan\|cards=') { $bad += 'gpu-vendor before Repair: no plan|cards= row (the swap was not detected)' }
+          if ($row -notmatch 'vendor=AMD' -or $after -match 'plan\|cards=') { $bad += "gpu-vendor after Repair: $row$(if ($after -match 'plan\|cards=') { ' (still a cards= change row)' })" }
+          @('## Vendor swap NVIDIA -> AMD (Repair)', '', '```') + (Get-Content $log) + @('```') -join "`n" >> $env:GITHUB_STEP_SUMMARY
+          if ($bad) { $bad | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
+      - name: Uninstall
+        if: always()
+        timeout-minutes: 10
+        run: |
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\swap-logs" -Force | Out-Null
+          Copy-Item "$env:LOCALAPPDATA\PushMPC\logs\*", "$env:LOCALAPPDATA\PushMPC\runtime\manifest.txt" "$env:RUNNER_TEMP\swap-logs" -ErrorAction SilentlyContinue
+          $u = "$env:LOCALAPPDATA\PushMPC\PushMpcSetup.exe"
+          if (Test-Path $u) { $p = Start-Process $u -ArgumentList '--uninstall', '--quiet' -PassThru; [void]$p.WaitForExit(600000); "uninstall exit $($p.ExitCode)" | Tee-Object -Append "$env:RUNNER_TEMP\swap.txt" }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: win-vendor-swap-logs, path: "${{ runner.temp }}/*.txt\n${{ runner.temp }}/swap-logs" }
+
+  # with the release build (dispatch) its native hook goes into the tarball: Arch's mpv then takes the hook route; a
+  # push run tests the VapourSynth route
+  linux-setup:
+    needs: [pick, release]
+    if: always() && needs.pick.outputs.setup == 'true' && needs.release.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 80   # ncnn from source on a cold machine
+    env:
+      MESA_SHADER_CACHE_DISABLE: 'true'   # lavapipe's shader cache in HOME would fail the HOME check (it is the test's, not PushMPC's)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        with:
+          name: pushmpc-kodi-Linux
+          path: /tmp/kodi-art
+          run-id: '${{ inputs.release_run || github.run_id }}'
+          github-token: '${{ github.token }}'
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        with:
+          name: mpvnative-hook-ubuntu-24.04
+          path: /tmp/mpvnative-art
+          run-id: '${{ inputs.release_run || github.run_id }}'
+          github-token: '${{ github.token }}'
+      - uses: actions/cache@v4
+        with: { path: /var/cache/pacman/pkg, key: arch-pkg-ux-v1 }
+      - name: Players and build tools from pacman (mpv requires vapoursynth on Arch)
+        timeout-minutes: 15
+        run: |
+          pacman -Syu --noconfirm --needed mpv vapoursynth vlc kodi celluloid smplayer ffmpeg cmake gcc make python python-pip git diffutils pciutils unzip vulkan-icd-loader vulkan-swrast vulkan-tools pkgconf libx11 libxcomposite libxdamage libxext libxrandr dbus libpipewire wayland wayland-protocols >/dev/null
+          pacman -Q mpv vapoursynth vlc kodi celluloid smplayer | tee /tmp/versions.txt
+          curl -fsSL --retry 3 -o /tmp/clip.mp4 "$CLIP_URL"
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/ncnn
+          key: ncnn-static-arch-${{ hashFiles('scripts/ml-runtime-pin.json', 'scripts/build-ncnn-static.sh') }}
+      - name: The plugin from this commit and the release tarball
+        run: |
+          set -eu
+          mkdir -p vsplugin/third_party/vapoursynth
+          cp /usr/include/vapoursynth/VapourSynth4.h /usr/include/vapoursynth/VSHelper4.h vsplugin/third_party/vapoursynth/
+          # the ml backend (pmml): ONNX Runtime's headers by their pin; pmml's graphs for the tarball
+          python -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform linux-x64 --out /tmp/pmml-rt --cache /tmp/pmml-dl --flavors core --headers >/dev/null
+          # Arch's Python is newer than the pinned onnx wheels: the current ones (the graphs are plain opset-16 ONNX)
+          python -m venv /tmp/g && /tmp/g/bin/python -m pip install --disable-pip-version-check -q onnx numpy
+          /tmp/g/bin/python -I pmml/scripts/make_graphs.py --out /tmp/pmml-graphs >/dev/null
+          # ncnn (Vulkan) from its pinned full source, static and PIC, as release.yml builds it: the ml backend's ncnn path
+          [ -d /tmp/ncnn/lib/cmake/ncnn ] || sh scripts/build-ncnn-static.sh /tmp/ncnn /tmp/ncnn-dl
+          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn >/dev/null
+          cmake --build build --target pushmpc_vs --parallel >/dev/null
+          # capture mode, as release.yml builds it (the shipped tarball has capture/; release.yml fails without it)
+          cmake -S vsplugin -B build-capture -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON >/dev/null
+          cmake --build build-capture --target pushmpc_capture --parallel >/dev/null
+          export PUSHMPC_CAPTURE_BIN=$PWD/build-capture/pushmpc-capture
+          git config --global --add safe.directory "$PWD"
+          [ -f /tmp/mpvnative-art/hook/pushmpc_hook.so ] && export PUSHMPC_MPVNATIVE_DIR=/tmp/mpvnative-art/hook && echo "native hook: $(ls /tmp/mpvnative-art/hook | tr '\n' ' ')"
+          [ -f /tmp/kodi-art/install.sh ] && export PUSHMPC_KODI_DIR=/tmp/kodi-art && echo "Kodi add-on: $(ls /tmp/kodi-art | tr '\n' ' ')"
+          # Plex (Flathub) as release.yml packs it: the preload and the self-test host next to the hook's builds
+          if [ -n "${PUSHMPC_MPVNATIVE_DIR:-}" ]; then
+            mkdir -p /tmp/plexlin
+            cc -shared -fPIC -O2 -Wall mpvnative/hook/pushmpc_preload.c -o /tmp/plexlin/pushmpc_preload.so -ldl -lpthread
+            cc -O2 -Wall mpvnative/hook/libmpv_host.c -o /tmp/plexlin/pushmpc-plex-selftest -ldl
+            export PUSHMPC_PLEX_DIR=/tmp/plexlin
+          fi
+          PUSHMPC_PMML_GRAPHS=/tmp/pmml-graphs sh packaging/linux/make-tarball.sh vsplugin/bin/pushmpc_vs.so dist x86_64 "$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)"
+          if [ -n "${PUSHMPC_PLEX_DIR:-}" ]; then tar -tzvf dist/pushmpc-linux-x86_64-*.tar.gz | grep '/plex/'; tar -tzf dist/pushmpc-linux-x86_64-*.tar.gz | grep -q '/plex/pushmpc-plex-linux.sh$'; fi
+          tar -tzf dist/pushmpc-linux-x86_64-*.tar.gz | grep -E '/setup.sh$|/pmml/' | head
+          tar -tzf dist/pushmpc-linux-x86_64-*.tar.gz | grep -q '/pmml/graphs/synth-yuv.onnx$'
+          tar -tzf dist/pushmpc-linux-x86_64-*.tar.gz | grep -q '/capture/pushmpc-capture$'
+      - name: setup.sh into a fresh HOME (detection, engine choice, players, the pmml runtime), mpv through the installed block, uninstall
+        env:
+          # a Radeon without ROCm: PushFlow on ncnn (Vulkan); the runner's Vulkan device is lavapipe (Mesa, CPU)
+          PUSHMPC_TEST_GPU: '1002:744c:AMD Radeon RX 7900 XTX'
+        run: |
+          set -eu
+          export HOME=/tmp/home-ux; mkdir -p $HOME/.config/mpv $HOME/.kodi/userdata; printf 'volume=70\n' > $HOME/.config/mpv/mpv.conf
+          snap() { (cd $HOME && find . -type f ! -path './.cache/dconf/*' | LC_ALL=C sort | xargs -r sha256sum); }
+          snap > /tmp/before.txt
+          tar -xzf dist/pushmpc-linux-x86_64-*.tar.gz -C /tmp
+          sh /tmp/pushmpc-linux-x86_64-*/setup.sh --flatpak no --nvidia-vfx no | tee /tmp/setup.txt
+          for want in 'Graphics card: AMD' 'Players found: mpv' 'vlc' 'kodi' 'PushFlow runtime installed' 'Auto starts with: ml' 'Capture mode: available for players with no other route'; do
+            grep -q "$want" /tmp/setup.txt || { echo "::error::setup.sh output lacks '$want'"; exit 1; }
+          done
+          cat $HOME/.local/share/pushmpc/auto-plan.txt
+          grep -q '^mpv=ml' $HOME/.local/share/pushmpc/auto-plan.txt
+          p=$HOME/.local/share/pushmpc/pmml; ls -R $p | head -40
+          for f in graphs/synth-yuv.onnx ncnn-models/rife-v4.25-lite_ensembleFalse/flownet.param ncnn-models/rife-v4.26_ensembleFalse/flownet.bin; do [ -f "$p/$f" ] || { echo "::error::the pmml runtime lacks $f"; exit 1; }; done
+          # one route in mpv.conf, never both: the native hook's block when it activated, else the VapourSynth block
+          native=0; grep -q -x 'native' $HOME/.local/share/pushmpc/setup-state 2>/dev/null && native=1
+          vsb=0; grep -q 'PushMPC managed' $HOME/.config/mpv/mpv.conf && vsb=1
+          nb=0; grep -q 'PushMPC native' $HOME/.config/mpv/mpv.conf && nb=1
+          echo "route: native hook $native (block $nb), VapourSynth block $vsb"; echo "::notice title=Arch mpv route::native hook $native, VapourSynth block $vsb"
+          [ "$((vsb + nb))" = 1 ] || { echo '::error::mpv.conf must hold exactly one PushMPC route'; exit 1; }
+          [ "$native" = "$nb" ] || { echo '::error::setup.sh and mpv.conf disagree on the route'; exit 1; }
+          # Kodi: the PushMPC add-on when this download has it (no mpv external player then), else mpv as its player
+          kmark=$HOME/.config/pushmpc/kodi-addon.installed
+          if grep -q -x 'kodi-addon' $HOME/.local/share/pushmpc/setup-state 2>/dev/null; then
+            echo "Kodi add-on installed: $(cat "$kmark" 2>/dev/null)"; echo "::notice title=Kodi::the PushMPC add-on is installed ($(cat "$kmark" 2>/dev/null | tr '\t\n' ' '))"
+            [ -f "$kmark" ] || { echo '::error::the Kodi add-on has no marker'; exit 1; }
+            ! grep -q 'PushMPC mpv' $HOME/.kodi/userdata/playercorefactory.xml 2>/dev/null || { echo '::error::Kodi has both the add-on and the mpv external player'; exit 1; }
+          else
+            grep -q 'PushMPC mpv' $HOME/.kodi/userdata/playercorefactory.xml || { echo '::error::Kodi has no PushMPC external player'; exit 1; }
+          fi
+          # the ml backend through the installed runtime: ncnn on lavapipe (Vulkan on the CPU)
+          vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName' | head -4 || true
+          mkdir -p $HOME/.config/pushmpc
+          export PUSHMPC_VS_LOG_DIR=/tmp/vslog-ml
+          ffmpeg -v error -i /tmp/clip.mp4 -frames:v 9 -vf scale=640:360 -pix_fmt yuv420p -y /tmp/ml.y4m
+          # VSScript writes its Python registration (vapoursynth.toml) on first use: kept out of the checked HOME
+          XDG_CONFIG_HOME=/tmp/vs-cfg PUSHMPC_VS_PLUGIN=$PWD/vsplugin/bin/pushmpc_vs.so PMML_RUNTIME=$p PMML_TEST_CLIP=/tmp/ml.y4m PMML_TEST_W=640 PMML_TEST_H=360 PMML_TEST_BACKEND=ncnn:ncnn:vulkan:0 PUSHMPC_TEST_K=2 \
+            timeout 300 vspipe vsplugin/tests/ci/ml_clip.vpy /dev/null > /tmp/vspipe-ml.txt 2>&1 || true
+          tail -5 /tmp/vspipe-ml.txt
+          echo "--- ml backend:"; grep -h 'backend: \|ml: \|pmml' /tmp/vslog-ml/*.log 2>/dev/null | head -12 || true
+          echo "::notice title=ml backend on the runner::$(grep -h 'backend: \|ml: ' /tmp/vslog-ml/*.log 2>/dev/null | head -4 | tr '\n' ' ')"
+          grep -qi 'ml: .*ncnn' /tmp/vslog-ml/*.log || { echo '::error::the ml backend did not run on ncnn'; exit 1; }
+          grep -q 'ml: output YUV' /tmp/vslog-ml/*.log || { echo '::error::the ml backend produced no output'; exit 1; }
+          printf '[PushMPC]\nSmoother=2\nBackend=portable\n' > $HOME/.config/pushmpc/settings.ini
+          export PUSHMPC_VS_LOG_DIR=/tmp/vslog-ux
+          mpv -v /tmp/clip.mp4 --vo=null --ao=null --length=3 > /tmp/mpv.txt 2>&1 || true
+          grep -iE "config file|vapoursynth|pushmpc|user filter|error" /tmp/mpv.txt | head -30
+          if [ "$native" = 1 ]; then
+            grep -qi 'pushmpc' /tmp/mpv.txt || { echo '::error::mpv did not load the native hook'; exit 1; }
+          else
+            grep -h 'backend: ' /tmp/vslog-ux/*.log 2>/dev/null | head -2 || true
+            grep -q 'portable: output YUV.*(x2)' /tmp/vslog-ux/*.log || { echo '::error::mpv did not run the plugin'; exit 1; }
+          fi
+          rm -r $HOME/.config/pushmpc
+          sh $HOME/.local/share/pushmpc/setup.sh uninstall | tee /tmp/uninstall.txt
+          snap > /tmp/after.txt
+          d=$(diff /tmp/before.txt /tmp/after.txt | tr '\n' ' '); [ -z "$d" ] || { echo "::error title=HOME not restored::$d"; exit 1; }
+          echo "HOME restored byte for byte"
+          { echo '## linux-setup'; echo; echo '```'; cat /tmp/versions.txt; cat /tmp/setup.txt | grep -E 'Graphics|Vulkan|Engine|Players|No PushMPC|Capture|VLC|Kodi|Auto starts'; echo 'uninstall: HOME restored byte for byte'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux-setup-logs, path: "/tmp/*.txt\n/tmp/vslog-ux\n/tmp/vslog-ml" }
+
+  # ---------------------------------------------------------------------------------------------------- apps
+  apps-linux:
+    needs: pick
+    if: needs.pick.outputs.apps-linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # the libpushmpc-avfilter builds (and the engine). The hook is compiled here from this checkout and refuses builds without
+      # the layout probe, so every build is checked for it first (a fixed old run id gave pre-probe builds)
+      - id: hook
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIVEN: ${{ inputs.hook_run || inputs.release_run }}
+        run: bash scripts/ci-find-artifact.sh mpvnative-hook-ubuntu-24.04 "$GIVEN" required
+      - uses: actions/download-artifact@v4
+        with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: '${{ steps.hook.outputs.run }}', github-token: '${{ github.token }}' }
+      - name: The libavfilter builds carry the layout probe (the hook built below refuses builds without it)
+        run: sh mpvnative/hook/check-probe.sh "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so
+      - name: Build the hook, the preload and the self-test host (compile check first)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libmpv-dev flatpak >/dev/null
+          K="$RUNNER_TEMP/kit"; F="$RUNNER_TEMP/from"; mkdir -p "$K" "$F"
+          cp "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so "$RUNNER_TEMP"/h/hook/libpushmpc_engine.so "$F/"
+          # as shipped: built on Debian 12 with the GLIBC_2.35 ceiling (build-hook-c.sh); a runner build needed GLIBC_2.38
+          # and the real Snap Plex refused the hook (run 45951788669)
+          sh mpvnative/hook/build-hook-c.sh "$RUNNER_TEMP/hc"
+          cp "$RUNNER_TEMP/hc/pushmpc_hook.so" "$F/"; cp "$RUNNER_TEMP/hc/pushmpc_preload.so" "$RUNNER_TEMP/hc/pushmpc-plex-selftest" "$K/"
+          sh mpvnative/hook/glibc-ceiling.sh "$F"/*.so
+          nm -D --defined-only "$F/pushmpc_hook.so" | grep -E ' (mpv_open_cplugin|pfn_mpv_command)$'
+          nm -D --defined-only "$K/pushmpc_preload.so" | grep -E ' (mpv_initialize|avfilter_get_by_name)$'
+      - name: Stub test (fake Snap / Flatpak / Emby / Stremio installs)
+        run: sh mpvnative/install/test-apps-linux.sh "$RUNNER_TEMP/from"
+      - name: Real players (Snap Plex, Flathub Stremio and Jellyfin Desktop)
+        timeout-minutes: 30
+        run: |
+          sudo snap install plex-desktop >/dev/null
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub com.stremio.Stremio org.jellyfin.JellyfinDesktop >/dev/null
+          # left out: what the sandboxes write for themselves the first time an app runs in them (the install's self-test
+          # is that first run): Flatpak's ld.so cache, Snap's per-revision home (.config/fontconfig, user-dirs, .last_revision)
+          # and its .cache files (run 45951788669). PushMPC writes none of these names; its own files stay compared.
+          sums() { (cd "$HOME" && find snap .var .local/share/flatpak/overrides .config -type f 2>/dev/null \
+            | grep -v -e '/cache/' -e '\.lock$' -e '^\.var/app/[^/]*/\.ld\.so/' -e '/\.cache/' -e '/\.config/fontconfig/' \
+                    -e '/\.config/user-dirs\.' -e '^snap/[^/]*/[^/]*/\.last_revision$' \
+            | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$(cksum < "$f")" "$f"; done); }
+          sums > /tmp/before.txt
+          I="sh mpvnative/install/pushmpc-apps-linux.sh"
+          $I install --from "$RUNNER_TEMP/from" --kit "$RUNNER_TEMP/kit" --json 2> /tmp/install.log | tee /tmp/install.json; cat /tmp/install.log
+          bad=0
+          for t in plex-snap stremio-flatpak jellyfin-desktop-flatpak; do
+            if grep "\"target\":\"$t\"" /tmp/install.json | grep -q '"state":"installed".*x2'; then echo "ok: $t"; else echo "::error::$t not installed with x2"; bad=1; fi
+          done
+          $I status --json
+          $I uninstall --json
+          sums > /tmp/after.txt
+          if diff /tmp/before.txt /tmp/after.txt; then echo "ok: uninstall left every file as it was"; else echo "::error::uninstall left differences"; bad=1; fi
+          exit $bad
+
+  apps-macos:
+    needs: pick
+    if: needs.pick.outputs.apps-macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      # macOS runs these with its own /bin/sh and /bin/bash (bash 3.2): a syntax error must fail here in seconds, not after
+      # the long steps (an apostrophe inside "${x:+...}" parsed on bash 5 but broke bash 3.2: runs 45968573181 / 45968576973)
+      - name: The macOS shell scripts parse with macOS's bash 3.2
+        run: |
+          /bin/bash --version | head -n 1
+          bad=0
+          for f in mpvnative/install/pushmpc-apps-mac.sh mpvnative/install/pushmpc-mac-players.sh mpvnative/install/pushmpc-plex-mac.sh \
+                   mpvnative/install/test-apps-mac.sh mpvnative/plex-mac/*.sh scripts/pushmpc-capture.sh integrations/mpv/mpv-integration.sh \
+                   integrations/linux/setup.sh; do
+            [ -f "$f" ] || continue
+            /bin/sh -n "$f" && /bin/bash -n "$f" || { echo "::error file=$f::does not parse with macOS's /bin/sh or /bin/bash (bash 3.2)"; bad=1; }
+          done
+          exit $bad
+      - name: Stub test of the app route (libmpv dylib, framework, built-in player, team-bound entitlements)
+        run: sh mpvnative/install/test-apps-mac.sh
+      - name: Build the libmpv stand-in, the self-test host and the bridge
+        run: |
+          O="$RUNNER_TEMP/bundle"; W="$RUNNER_TEMP/w"; mkdir -p "$O/apps" "$W"
+          : > "$W/empty.c"
+          clang -dynamiclib -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 "$W/empty.c" -install_name '@rpath/pushmpc-orig-libmpv.dylib' -o "$W/pushmpc-orig-libmpv.dylib"
+          clang -dynamiclib -arch arm64 -arch x86_64 -O2 -Wall -Werror -mmacosx-version-min=11.0 mpvnative/plex-mac/mpv_proxy_mac.c \
+            -install_name '@rpath/libmpv.2.dylib' -compatibility_version 1.0.0 -current_version 65535.255.255 \
+            -Wl,-rpath,@loader_path -Wl,-reexport_library,"$W/pushmpc-orig-libmpv.dylib" -o "$O/apps/libmpv-proxy.dylib"
+          codesign -f -s - "$O/apps/libmpv-proxy.dylib"
+          clang -O2 -Wall -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 mpvnative/hook/libmpv_host.c -Wl,-rpath,/usr/lib/swift -o "$O/pushmpc-plex-selftest"
+          codesign -f -s - "$O/pushmpc-plex-selftest"
+          cp mpvnative/install/pushmpc-apps-mac.sh "$O/"
+          # the bridge once per FFmpeg major (Homebrew's ffmpeg, ffmpeg@7, ffmpeg@8), as the formula builds it: Stremio 5.1.26
+          # bundles FFmpeg 7 (libavutil 59) and gets pushmpc-iina-av59.so (run 45964178745: one bridge was "not active")
+          ffx=""; for f in ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
+          brew install --quiet ffmpeg $ffx mpv vapoursynth >/dev/null
+          ffinc=""; for f in $ffx; do ffinc="$ffinc${ffinc:+;}$(brew --prefix "$f")/include"; done; echo "extra FFmpeg formulae:${ffx:- none}"
+          cmake -S vsplugin -B "$W/vs" -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON -DPUSHMPC_IINA_BRIDGE=ON \
+            -DFFMPEG_INCLUDE="$(brew --prefix ffmpeg)/include" -DMPV_INCLUDE="$(brew --prefix mpv)/include" \
+            -DPUSHMPC_IINA_FFMPEG_INCLUDES="$ffinc" \
+            -DVAPOURSYNTH_SDK="$(dirname "$(find "$(brew --prefix vapoursynth)/" -name VapourSynth4.h | head -n 1)")" > "$W/vs.log" 2>&1 \
+            && cmake --build "$W/vs" --target pushmpc_iina pushmpc_iina_extras --parallel >> "$W/vs.log" 2>&1 || { grep -n -C2 'error:' "$W/vs.log" || true; tail -40 "$W/vs.log"; exit 1; }
+          grep 'IINA bridge: builds for' "$W/vs.log"
+          cp "$W"/vs/pushmpc-iina*.so "$O/"; ls "$O"/pushmpc-iina*.so
+      - name: Stremio 5 and Jellyfin Desktop (install, self-test, exact undo)
+        timeout-minutes: 25
+        run: |
+          O="$RUNNER_TEMP/bundle"; mkdir -p "$RUNNER_TEMP/m"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/stremio.dmg" https://dl.strem.io/stremio-shell-macos/v5.1.26/Stremio_arm64.dmg
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/m/s" "$RUNNER_TEMP/stremio.dmg" >/dev/null && ditto "$(find "$RUNNER_TEMP/m/s" -maxdepth 1 -name '*.app' | head -n 1)" /Applications/Stremio.app
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jd.zip" https://github.com/jellyfin/jellyfin-desktop/releases/download/v2.1.0-pre2/jellyfin-desktop-v2.1.0-pre2-macos-arm64.zip
+          mkdir -p "$RUNNER_TEMP/jd" && (cd "$RUNNER_TEMP/jd" && unzip -q ../jd.zip)
+          d=$(find "$RUNNER_TEMP/jd" -name '*.dmg' | head -n 1)
+          if [ -n "$d" ]; then hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/m/j" "$d" >/dev/null; a=$(find "$RUNNER_TEMP/m/j" -maxdepth 1 -name '*.app' | head -n 1)
+          else a=$(find "$RUNNER_TEMP/jd" -maxdepth 3 -name '*.app' | head -n 1); fi
+          ditto "$a" "/Applications/Jellyfin Desktop.app"
+          sums() { for x in /Applications/Stremio.app "/Applications/Jellyfin Desktop.app"; do (cd "$x" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256); done; }
+          sums > "$RUNNER_TEMP/before.txt"
+          I="sh $O/pushmpc-apps-mac.sh"
+          $I install --from "$O" --bridge "$O/pushmpc-iina.so" --json 2> "$RUNNER_TEMP/install.log" | tee "$RUNNER_TEMP/install.json"; cat "$RUNNER_TEMP/install.log"
+          tail -n 30 ~/Library/Logs/PushMPC/apps-mac.log ~/Library/Logs/PushMPC/iina-bridge.log 2>/dev/null
+          bad=0
+          if grep '"target":"jellyfin-desktop"' "$RUNNER_TEMP/install.json" | grep -q '"state":"installed".*frames in'; then echo "ok: jellyfin-desktop"; else echo "::error::jellyfin-desktop: not installed (see the detail)"; bad=1; fi
+          # Stremio 5.1.26 for Mac: libmpv.2.dylib in Contents/MacOS with its own FFmpeg 7 (libavutil 59): installed with
+          # the bridge built for that major, frames through PushMPC (runs 45951788669 / 45964178745 found it in two steps)
+          st=$(grep '"target":"stremio"' "$RUNNER_TEMP/install.json" | head -n 1)
+          if printf '%s' "$st" | grep -q '"state":"installed".*frames in'; then echo "ok: stremio ($(printf '%s' "$st" | grep -o 'bridge pushmpc-iina[^;)]*'))"
+          else echo "::error::stremio: not installed with frames (see the detail)"; find /Applications/Stremio.app/Contents -maxdepth 4 \( -name 'libmpv*' -o -name 'libav*' \) | head -12; bad=1; fi
+          $I status --json
+          $I uninstall --from "$O" --json
+          sums > "$RUNNER_TEMP/after.txt"
+          if diff "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt" >/dev/null; then echo "ok: both apps as they were ($(wc -l < "$RUNNER_TEMP/before.txt") files)"; else echo "::error::an app differs after uninstall"; diff "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt" | head -20; bad=1; fi
+          exit $bad
+      - name: The shims' conf.json round trip (Jellyfin MPV Shim, Plex-MPV-Shim)
+        run: |
+          O="$RUNNER_TEMP/bundle"; S="$HOME/Library/Application Support"
+          mkdir -p "$S/jellyfin-mpv-shim" "$S/plex-mpv-shim"
+          printf '{\n    "mpv_ext": false,\n    "mpv_ext_path": null,\n    "player_name": "test",\n    "sync_max_delay_speed": 50\n}' > "$S/jellyfin-mpv-shim/conf.json"
+          printf '{\n    "mpv_ext": false,\n    "fullscreen": true\n}' > "$S/plex-mpv-shim/conf.json"
+          printf 'volume=80\n' > "$S/plex-mpv-shim/mpv.conf"
+          sums() { (cd "$S" && find jellyfin-mpv-shim plex-mpv-shim -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256); }
+          sums > "$RUNNER_TEMP/b.txt"
+          : > "$RUNNER_TEMP/p.vpy"
+          I="sh $O/pushmpc-apps-mac.sh"
+          $I install --from "$O" --mpv "$(brew --prefix)/bin/mpv" --integration integrations/mpv/mpv-integration.sh --vpy "$RUNNER_TEMP/p.vpy" --vsscript /tmp/vs.lua --json | tee "$RUNNER_TEMP/s.json"
+          bad=0
+          for s in jellyfin-mpv-shim plex-mpv-shim; do
+            grep -q "\"target\":\"$s\".*\"state\":\"installed\"" "$RUNNER_TEMP/s.json" || { echo "::error::$s not installed"; bad=1; }
+            if ! grep -q '"mpv_ext": true' "$S/$s/conf.json" || ! grep -q "\"mpv_ext_path\": \"$(brew --prefix)/bin/mpv\"" "$S/$s/conf.json"; then echo "::error::$s conf.json"; cat "$S/$s/conf.json"; bad=1; fi
+            grep -q 'scripts-append=/tmp/vs.lua' "$S/$s/mpv.conf" || { echo "::error::$s mpv.conf"; bad=1; }
+          done
+          $I uninstall --integration integrations/mpv/mpv-integration.sh --json
+          sums > "$RUNNER_TEMP/a.txt"
+          if diff "$RUNNER_TEMP/b.txt" "$RUNNER_TEMP/a.txt"; then echo "ok: the shims' files as they were"; else echo "::error::shim files differ after uninstall"; bad=1; fi
+          exit $bad

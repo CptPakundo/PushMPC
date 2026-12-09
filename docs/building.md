@@ -125,8 +125,7 @@ and approve pull requests", for the watch's branch and pull request.
 | `core.yml` | the Windows core build (pushcore, filter, updater, VapourSynth plugin), for `release.yml` and `dev-build.yml`; its steps are the `pushmpc-core` and `pushmpc-package` actions |
 | `dev-build.yml` | a quick Windows test build (below) |
 | `deps.yml` | builds the dependencies on `main` once per pin change, so other runs restore them (below) |
-| `release-ux.yml` | Setup on Windows and `setup.sh` on Linux with real players, including a clean uninstall |
-| `integrations.yml`, `players-layout.yml` | the player configuration writers, MPC-BE and PotPlayer settings layouts |
+| `integrations.yml` | by its input `jobs`: `players`, the configuration writers, the players themselves and the Linux, winget and Scoop packages; `setup`, Setup on Windows and `setup.sh` on Linux with real players, including a clean uninstall; `apps`, the players that bundle their own mpv |
 | `vsplugin*.yml` | the VapourSynth route: the pushcore, portable CPU, Vulkan and Linux NVIDIA backends |
 | `mpv.yml` | PushMPC's own mpv build, the distro-mpv hook for every FFmpeg 6.0-9.1 release, the Plex proxies |
 | `vlc-plugin.yml`, `kodi-addon.yml` | the VLC module and the Kodi add-on, built and played headless |
@@ -228,7 +227,7 @@ Setup (`PushMPC-Setup.exe`) runs `scripts/pushmpc-install.ps1 install` from its 
   (PushFPS's installer with `-InstallDir`, `-NoShortcuts` and its own TEMP), so logs, caches and `runtime_local` stay in
   that folder; it starts PushFPS with `--data-dir`, `--no-update-check`, `QML_DISK_CACHE_PATH` and TEMP inside it, and
   opens the player's window directly (`screen:0:<hwnd>:0:0:2:0:0:0:0`) on tested PushFPS versions. `-Capture On|Off`.
-- **CI:** `.github/workflows/release-ux.yml` runs Setup headless on windows-2025 and `setup.sh` in Arch with players from
+- **CI:** `.github/workflows/integrations.yml` (`jobs` = `setup`) runs Setup headless on windows-2025 and `setup.sh` in Arch with players from
   their packages, and checks that uninstall leaves nothing behind.
 - **Community unlocks:** the unlocks and ports in Veyra's package (the SF Neural Rendering build for RTX 20-50, the DLSS-G
   unlocks for RTX 30/40, the AMD Neural Rendering runtimes) are installed by default; `-ExperimentalExtras No` leaves them
