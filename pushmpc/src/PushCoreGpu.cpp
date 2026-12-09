@@ -51,6 +51,8 @@
 #include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
 #include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/PushCoreGrain.h"         // P410: the grain merge on the frame path
+#include "d3d11_shaders.h"                 // generated (shaders/d3d11.cmake): the grain stage's shaders as bytecode
+namespace sh = pushmpc::shaders::built;
 #include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
 #include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
@@ -2218,7 +2220,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             debandEligible = deband.init(d11.Get());
             if (!debandEligible) veyra::log::warn("pushcore", "deband pass unavailable: " + deband.why());
         }
-        grainShadersSoon(stream.format == PUSHCORE_INPUT_NV12);   // compiled in the background while the graph builds; nothing with grain removal off
+        if (grainMergeOn()) (void)grainShaders(stream.format == PUSHCORE_INPUT_NV12);   // a failure: grainWhy, in the description below
         // Held-frame test: prepared for every stream (8-bit and 10-bit); it runs only while re-timing is asked for
         heldEligible = held.init(d11.Get());
         if (heldEligible) { (void)readFenceOn(); (void)readAheadOn(); }   // log how a test read waits (the -Step mpcread / mpcstart switch proofs)
@@ -2836,6 +2838,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             engine::frameGenerationBackendName(options.settings.frameGenerationBackend), descMult, gd.vfgQuality,
             gd.vfgAsyncSubmission ? 1 : 0, fg ? (cutGuardOn ? "on" : "off") : "-", graph->nrEnabled() ? "on" : "off",
             gd.shareableOutputs ? "direct (shared graph pool)" : "copy ring", family);
+        if (grainMergeOn() && gmm.broken) description += "; grain removal off: " + grainWhy;
         if (ivsrOn) description += "; " + ivsrNote;
         if (vplOn) description += "; " + vpl.describe();
         if (zludaRun) description += std::format("; upscaler RTX VSR through ZLUDA ({})", graph->externalSrActive() ? "worker running" : "not active");
@@ -3377,7 +3380,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             if (const int r = gmHeldOut(false, gmHeld.copyValue, t0); r != PUSHCORE_OK) return r;
             return busyAt(gmSwitchDisc ? 4 : 5, pts);
         }
-        if (!grainMergeOn() && gmm.init) grainReset();   // switched off live (the held frame left above): no stale ring, clock or memory stays
+        if (!grainMergeOn() && (gmm.csEp || gmm.broken)) grainReset();   // switched off live (the held frame left above): no stale ring, clock or memory stays
         bool gmSlotMerged = false, gmDebandAfterHeld = false;   // P567 (N12)
         const uint32_t slotIndex = uint32_t(inIndex % kIngressSlots);
         auto& slot = inSlots[slotIndex];
@@ -3426,7 +3429,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 gmm.slotState = 1; gmm.slotPts = gmHeld.pts;
             }
         } else if (gmHold && gmHeld.on) gmDebandHeld();   // P567 (N12): not merged: the deband on the raw held frame
-        if (grainMeterOn() && !gmBroken && !warming && (!grainMergeOn() || gmm.init || gmm.broken)) { if (gmTsWatch) gmTsCap0 = Clock::now(); grainMeterCapture(src, srcSub, sd, submitFlags); if (gmTsWatch) gmTsCap1 = Clock::now(); }   // off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1). With the merge the shot clock starts with the cut statistic (its shaders compile in the background), so no cut goes unseen
+        if (grainMeterOn() && !gmBroken && !gmm.broken && !warming) { if (gmTsWatch) gmTsCap0 = Clock::now(); grainMeterCapture(src, srcSub, sd, submitFlags); if (gmTsWatch) gmTsCap1 = Clock::now(); }   // off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1).
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
         }   // gpuOnlyInput (PUSHCORE_FLAG_WARMUP_GPU_ONLY warm-up): the slot as it is, no D3D11 work, no new fence value
         const uint64_t copyValue = value11;

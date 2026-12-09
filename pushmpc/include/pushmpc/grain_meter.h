@@ -1020,7 +1020,7 @@ private:
     }
 };
 
-// P723g TEST ONLY (R7b, PUSHMPC_TEST_GRAIN_METER_C=1): meter (c)'s host derivation from the GPU block table (PushCoreGrain.h kHlslMc record:
+// P723g TEST ONLY (R7b, PUSHMPC_TEST_GRAIN_METER_C=1): meter (c)'s host derivation from the GPU block table (shaders/grain_meter.hlsl record:
 // 6400 x 11 doubles gx1 gy1 gx2 gy2 sp se sl f0y f0x f1y f1x, tile-major, 400 blocks a tile) the way meter_c.front / frontRest do it:
 // em = max of hypot over the two largest squared gradients, per tile flat = em <= numpy 40th percentile of the tile's 400 em,
 // pb / ge / lvl = sum / 256, fm = max over the 4 flow means (float of sum / 256) of |m - nearbyint(m)|.

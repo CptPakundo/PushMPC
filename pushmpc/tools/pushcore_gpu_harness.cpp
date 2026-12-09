@@ -1096,7 +1096,7 @@ int wmain(int argc, wchar_t** argv) {
             r = synthetic ? api->submit(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0)
                                     : api->submit(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
                                                   pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0);
-            { const double d = msBetween(t, Clock::now()); submitMs += d; if (d > submitMax) { submitMax = d; submitMaxAt = submitted; } }
+            { const double d = msBetween(t, Clock::now()); submitMs += d; if (submitted && d > submitMax) { submitMax = d; submitMaxAt = submitted; } }
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
                 sourcePts.push_back(pts); perSource.push_back(0); perSourceM.push_back(mNow); ++submitted; nextDisc = false;
@@ -1225,7 +1225,7 @@ int wmain(int argc, wchar_t** argv) {
         warmup, srA.mean, srA.median, srA.p95, srA.n, fgA.mean, fgA.median, fgA.p95, fgA.n, grA.median, grA.p95);
     std::cout << std::format(
         "TIMING throughput: {} steady state (outputs of source >= {}): {:.1f} output fps ({:.2f} source fps); wall {:.1f} s; open {:.0f} ms; "
-        "submit CPU mean {:.2f} max {:.1f} ms (source {}); decode mean {:.2f} ms; busy={}; egress={}\n",
+        "submit CPU mean {:.2f} max after the first {:.1f} ms (source {}); decode mean {:.2f} ms; busy={}; egress={}\n",
         paced ? "paced" : "unpaced", steadyFrom, steadyFps, steadyFps / m, wallS, openMs, submitted ? submitMs / submitted : 0, submitMax, submitMaxAt,
         decodedCount ? decodeMs / decodedCount : 0, busy, oi.egressMode == PUSHCORE_EGRESS_DIRECT ? "direct" : "copy");
     if (paced) {
