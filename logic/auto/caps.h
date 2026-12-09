@@ -12,31 +12,26 @@
 
 namespace pm {
 
-enum class FgMethod;   // PushMpcSettings.h: Auto 0, else PUSHCORE_FG_* + 1 (kFgFacts' index)
-
+enum class FgMethod;   // PushMpcSettings.h: Auto 0, else PUSHCORE_FG_* + 1
 // The GPU (pushcore_capabilities): family and what it can run with the installed files. Bit numbers = PUSHCORE_CAP_*.
 enum GpuFamily : uint32_t { kFamUnknown = 0, kRtx50, kRtx40, kRtx30, kRtx20, kGtx, kRdna4, kRdna3, kRdna2, kRdna1, kAmdOther, kIntel, kOtherGpu };
 enum Cap : uint32_t { kCapVfg = 0, kCapDlssg, kCapPushFlow, kCapFsrFg, kCapFsr4Fg, kCapFrc, kCapRtxVsr, kCapVsrFamilies, kCapFsrSr, kCapNis, kCapRtxHdr, kCapNr, kCapDlssgLite, kCapNvofFg,
                      kCapXefg = 14, kCapVplFi = 15, kCapXessSr = 16, kCapIvsr = 17, kCapZludaVsr = 18, kCapHelixFg = 19, kCapHlxFsr4 = 20, kCapAnimeSr = 21,
                      kCapCount };   // = PUSHCORE_CAP_* (PUSHCORE_CAP_COUNT 22)
 
-// Per family. The factors multiply a prior (an RTX 5090 cost x the card factor) until the running graph has measured it:
-//   vsr     RTX VSR. GTX 16 (unlock Gtx16Vsr): no tensor cores, the HMMA work runs on the FP16 units at a fraction of the rate.
-//   dlssg   DLSS-G. RTX 20 runs NVIDIA's Ada kernels re-targeted to Turing by the community port (SM75 images, FP16 tensor cores,
-//           no FP8); GTX 16 has no tensor cores.
-//   fsrSr   FSR upscaling. RX 7000 / 6000: FSR 4.1 INT8 where the driver offers it, ~4.1 ms to 4K on an RX 7800 XT, about twice FSR
-//           3.1's prior with that card's factor (RX 6000: AMD FSR SDK 2.4.0 / upscaler 4.1.2, October 2026, and Adrenalin 26.10.1;
-//           an older driver runs FSR 3.1 there). RX 9000 runs the FP8 model on its matrix units.
-//   hlxSr   FSR upscaling where kCapHlxFsr4 is on: HelixSR's HLX FSR 4 (AMD's network as compute shaders; its BC-250 figures: 8 ms to 4K).
+// Per family: name and flags, and factors on a prior (an RTX 5090 cost x the card factor) until the running graph has measured it:
+//   vsr, dlssg  GTX 16 (RTX VSR: unlock Gtx16Vsr) has no tensor cores: the work runs on the FP16 units at a fraction of the rate.
+//           DLSS-G on RTX 20: NVIDIA's Ada kernels re-targeted to Turing by the community port (SM75 images, FP16 tensor cores, no FP8).
+//   fsrSr   RX 7000 / 6000: FSR 4.1 INT8 where the driver offers it, ~4.1 ms to 4K on an RX 7800 XT, about twice FSR 3.1's prior with
+//           that card's factor (RX 6000: upscaler 4.1.2, Adrenalin 26.10.1; an older driver runs FSR 3.1). RX 9000: FP8, matrix units.
+//   hlxSr   where kCapHlxFsr4 is on: HelixSR's HLX FSR 4 (AMD's network as compute shaders; its BC-250 figures: 8 ms to 4K).
 //   nr, nrMs  Neural Rendering: a factor on Costs.nrMs, or (nrMs > 0) this family's own ms (RX 9000 lmxxf, RX 7000 worker).
 struct FamilyFacts {
     const wchar_t* name;
     double card;                 // CardFactor of a card its name table does not know
     double vsr = 1, dlssg = 1, fsrSr = 1, hlxSr = 1, nr = 4, nrMs = 0;
     bool nrMeasured = false;     // NRS6: the NR prior is a measurement (RTX 50: 4.0 ms at 1080p, x3.0 at 4K = 12.0 >= the 11.59 ms measured, NRS4)
-    bool turing = false;         // NVIDIA's optical flow at Turing's speed (Costs.nvofTuring)
-    bool weak = false;           // IsWeakGpu
-    bool xess = false;           // Auto tries XeSS SR: no better upscaler on this family
+    bool turing = false, weak = false, xess = false;   // Costs.nvofTuring; IsWeakGpu; Auto tries XeSS SR (no better upscaler here)
 };
 inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily
     { .name = L"unknown GPU", .card = 5.0 },
@@ -56,7 +51,6 @@ inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily
 static_assert(std::size(kFamilies) == kOtherGpu + 1);
 inline constexpr const FamilyFacts& FactsOf(uint32_t family) { return kFamilies[family < std::size(kFamilies) ? family : uint32_t(kFamUnknown)]; }
 inline const wchar_t* FamilyName(uint32_t f) { return FactsOf(f).name; }
-
 // a card name holds key (upper case), whatever the name's case
 inline bool NameHas(std::wstring name, const wchar_t* key)
 {
@@ -74,45 +68,40 @@ inline double CardFactor(const std::wstring& name, uint32_t family)
     for (const auto& c : kCards) if (NameHas(name, c.key)) return c.factor;
     return FactsOf(family).card;
 }
-// A GPU where PushFlow (RIFE) often cannot keep up and FSR 3.1 frame generation is the cold-start default (T5b item 2):
-// NVIDIA GTX (no tensor cores), RX 5000 and older Radeon, Intel integrated graphics (not Arc: "Intel(R) Arc(TM) B580" is
-// discrete-class), other GPUs (Snapdragon Adreno and the rest). Only the cold start is decided by this: once PushFlow's speed
-// test has run on the card (Costs.pfBenched), the measured costs decide between PushFlow and FSR FG like everywhere else.
+// A GPU where PushFlow (RIFE) often cannot keep up and FSR 3.1 frame generation is the cold-start default (T5b item 2); Intel: integrated
+// graphics only ("Intel(R) Arc(TM) B580" is discrete-class). Once PushFlow's speed test has run on the card (Costs.pfBenched), the measured
+// costs decide between the two like everywhere else.
 inline bool IsWeakGpu(uint32_t family, const std::wstring& name) { return FactsOf(family).weak && !(family == kIntel && NameHas(name, L"ARC")); }
-
-// The loaded core's multiplier ceilings. Default: today's core (NVIDIA VFG to 16x: 8x in the SDK multiplier mode, above in its
-// timestep mode; PushFlow to 16x: above 4x "flow once", one network run per pair at the half-way time, every frame rebuilt from its
-// grids at its own time, PushFPS patch pushflow16). An older core (CapsOf) stops at 8x / 4x.
-inline constexpr int kPushFlowOnceAbove = 4;   // from where pushcore uses flow once
-inline constexpr int kDmlVfgMax = 8;           // DirectML VFG (the engine's limit), and VFG of a core without PUSHCORE_FEATURE_VFG16
+// The loaded core's multiplier ceilings. Default: today's core, 16x: NVIDIA VFG (above 8x in the SDK's timestep mode) and PushFlow (above
+// 4x "flow once": one network run per pair at the half-way time, every frame rebuilt from its grids at its own time, PushFPS patch pushflow16)
+inline constexpr int kPushFlowOnceAbove = 4;   // from where pushcore uses flow once; an older core stops there
+inline constexpr int kDmlVfgMax = 8;           // DirectML VFG (the engine's limit), and VFG of an older core
 struct Caps {
     int vfg = int(PUSHCORE_MAX_MULTIPLIER), pushFlow = int(PUSHCORE_MAX_MULTIPLIER);
     int Max() const { return std::max(vfg, pushFlow); }   // the largest any method of this core makes (the clamp on what goes to pushcore)
 };
-inline Caps CapsOf(uint32_t features)   // features: the core's pushcore_features()
+inline Caps CapsOf(uint32_t features)   // the core's pushcore_features()
 {
-    Caps c;
-    if (!(features & PUSHCORE_FEATURE_VFG16)) c.vfg = kDmlVfgMax;
-    if (!(features & PUSHCORE_FEATURE_PUSHFLOW16)) c.pushFlow = kPushFlowOnceAbove;
-    return c;
+    constexpr int kMax = int(PUSHCORE_MAX_MULTIPLIER);
+    return { features & PUSHCORE_FEATURE_VFG16 ? kMax : kDmlVfgMax, features & PUSHCORE_FEATURE_PUSHFLOW16 ? kMax : kPushFlowOnceAbove };
 }
-// Per method: the capability it needs, the multiplier it stops at, and the loaded core's own ceiling where that differs per core
-struct FgFacts { Cap cap; int max; int Caps::* core = nullptr; };
-inline constexpr FgFacts kFgFacts[] = {   // index = FgMethod
-    { kCapFrc, 2 },                                                // Auto: no method
-    { kCapVfg, int(PUSHCORE_MAX_MULTIPLIER), &Caps::vfg },
-    { kCapDlssg, 6 },
-    { kCapPushFlow, int(PUSHCORE_MAX_MULTIPLIER), &Caps::pushFlow },
-    { kCapFsrFg, 2 },
-    { kCapFrc, 2 },
-    { kCapNvofFg, 2 },
-    { kCapXefg, 4 },
-    { kCapVplFi, 4 },
-    { kCapHelixFg, 6 },
-};
-inline uint32_t CapOf(FgMethod m) { return kFgFacts[int(m)].cap; }
-inline int MaxMultiplier(FgMethod m, const Caps& c) { const FgFacts& f = kFgFacts[int(m)]; return f.core ? c.*f.core : f.max; }
-
+// What each method's learned cost is kept under
+enum FgKey : int { kKeyVfgLow = 0, kKeyVfgMed, kKeyVfgHigh, kKeyDlssg, kKeyPfFast, kKeyPfBal, kKeyPfQual, kKeyFsr, kKeyFrc, kKeyNvof,
+                   kKeyVpl = 10, kKeyXefg = 11, kKeyDlssgLite = 12, kKeyHelixFg = 13, kFgKeys };
+inline constexpr int kDlssgLiteQ = 1;   // DLSS-G's quality: 0 standard, 1 FG Lite (RTX 50 performance mode, RTX 30 port preset C; kCapDlssgLite)
+// Per method (index = FgMethod; Auto 0 = none): the capability it needs, the multiplier it stops at, its cost key, and the loaded core's own
+// ceiling where that differs per core (these two methods also have a key per quality: Low / Medium / High, Fast / Balanced / Quality)
+struct FgFacts { Cap cap; int max, key; int Caps::* core = nullptr; };
+inline constexpr FgFacts kFgFacts[] = { { kCapFrc, 2, kKeyVfgMed }, { kCapVfg, 0, kKeyVfgLow, &Caps::vfg }, { kCapDlssg, 6, kKeyDlssg }, { kCapPushFlow, 0, kKeyPfFast, &Caps::pushFlow },
+    { kCapFsrFg, 2, kKeyFsr }, { kCapFrc, 2, kKeyFrc }, { kCapNvofFg, 2, kKeyNvof }, { kCapXefg, 4, kKeyXefg }, { kCapVplFi, 4, kKeyVpl }, { kCapHelixFg, 6, kKeyHelixFg } };
+inline const FgFacts& FactsOf(FgMethod m) { return kFgFacts[int(m)]; }
+inline uint32_t CapOf(FgMethod m) { return FactsOf(m).cap; }
+inline int MaxMultiplier(FgMethod m, const Caps& c) { const FgFacts& f = FactsOf(m); return f.core ? c.*f.core : f.max; }
+inline int FgKeyOf(FgMethod m, int quality)
+{
+    const FgFacts& f = FactsOf(m);   // a core ceiling = one of the two with a key per quality
+    return f.core ? f.key + std::clamp(quality, 0, 2) : f.key == kKeyDlssg && quality == kDlssgLiteQ ? int(kKeyDlssgLite) : f.key;
+}
 struct Gpu {
     uint32_t family = kRtx50;          // default for the headless test: this machine
     uint32_t available = 0xFFFFFFFFu;  // bit per Cap

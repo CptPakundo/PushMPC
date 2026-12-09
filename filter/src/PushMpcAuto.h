@@ -375,13 +375,6 @@ inline const wchar_t* FgMethodLabel(FgMethod m, const Gpu& g)
 {
     return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg() ? L"DirectML VFG (Experimental)" : FgMethodLabel(m);
 }
-// Frame generation methods as Auto sees them (index = FgMethod - 1 = PUSHCORE_FG_*)
-enum FgKey : int { kKeyVfgLow = 0, kKeyVfgMed, kKeyVfgHigh, kKeyDlssg, kKeyPfFast, kKeyPfBal, kKeyPfQual, kKeyFsr, kKeyFrc, kKeyNvof,
-                   kKeyVpl = 10, kKeyXefg = 11, kKeyDlssgLite = 12, kKeyHelixFg = 13, kFgKeys };
-// DLSS-G's quality values: 0 = standard, kDlssgLiteQ = FG Lite (RTX 50's performance mode; RTX 30's community port
-// preset C), offered where pushcore reports PUSHCORE_CAP_DLSSG_LITE
-inline constexpr int kDlssgLiteQ = 1;
-
 // Budget priors of line-art protection (compose on every generated frame, ms per generated frame at 4K) and of the sign
 // FIND (ms per source frame at 4K work size); research §9: 1-2 ms per source frame at 8x 4K, 0.3-0.6 ms. The sign hold's
 // is the default of Costs.signs4k until this GPU measured it (round 12b, LearnRest).
@@ -801,21 +794,6 @@ inline double DebandCost(const Costs& c, int strength, UINT w, UINT h)
     const double k = strength <= 0 ? 0.6 : strength == 3 ? 1.2 : strength >= 2 ? 1.8 : 1.0;   // 3: the anime preset (2 iterations, radius 24)
     return c.deband1080 * k * double(w) * double(h) / (1920.0 * 1080.0);
 }
-inline int FgKeyOf(FgMethod m, int quality)
-{
-    switch (m) {
-    case FgMethod::Vfg: return quality <= 0 ? kKeyVfgLow : quality >= 2 ? kKeyVfgHigh : kKeyVfgMed;
-    case FgMethod::Dlssg: return quality == kDlssgLiteQ ? kKeyDlssgLite : kKeyDlssg;
-    case FgMethod::PushFlow: return kKeyPfFast + std::clamp(quality, 0, 2);
-    case FgMethod::Fsr: return kKeyFsr;
-    case FgMethod::AmdFrc: return kKeyFrc;
-    case FgMethod::Nvof: return kKeyNvof;
-    case FgMethod::Vpl: return kKeyVpl;
-    case FgMethod::XeFg: return kKeyXefg;
-    case FgMethod::HelixFg: return kKeyHelixFg;
-    default: return kKeyVfgMed;
-    }
-}
 // The delivery check (the filter, every 10 s of playback): this many generated frames dropped or shown late in the window
 // means the multiplier does not hold here even when the GPU timings fit (the renderer's own per-frame work, for one, is
 // not in them): Auto caps the multiplier one step lower (DeliveryCap below)
@@ -949,24 +927,6 @@ inline std::vector<FgMethod> FgOrder(const Gpu& g, const Costs& c)
     if (IsWeakGpu(g.family, g.name) && !c.pfBenched) return { FgMethod::Nvof, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::Vpl, FgMethod::XeFg, FgMethod::PushFlow, FgMethod::AmdFrc };
     return FgOrder(g);
 }
-inline std::vector<FgMethod> FgOrderFamily(const Gpu& g);
-// P639: DirectML VFG (AMD / Intel / other GPUs, Experimental). pushcore offers kCapVfg there only while its self-test is pending
-// or passed (the RTX 20 community-port precedent; a failure turns it off for this adapter + driver), so the rung is gated on the
-// capability alone and goes right before PushFlow (VFG ahead of PushFlow is the order measured on NVIDIA; its cost prior off
-// NVIDIA is unmeasured, the live costs correct it)
-inline std::vector<FgMethod> FgOrder(const Gpu& g)
-{
-    std::vector<FgMethod> o = FgOrderFamily(g);
-    // P832: also RTX 20 / GTX (no native VFG): there it lands after DLSS-G, right before PushFlow
-    if (!g.nativeVfg() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
-        const auto pf = std::find(o.begin(), o.end(), FgMethod::PushFlow);
-        o.insert(pf, FgMethod::Vfg);
-    }
-    return o;
-}
-// on this GPU: DirectML VFG stops at the engine's limit, native NVIDIA VFG (RTX 30+) at the core's
-inline int MaxMultiplier(FgMethod m, const Gpu& g) { const int c = MaxMultiplier(m, g.core); return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(c, kDmlVfgMax) : c; }
-inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : g.core.Max(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? std::min(4, MaxMultiplier(m, g)) : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
 inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 {
     switch (g.family) {
@@ -990,6 +950,23 @@ inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
     default: return { FgMethod::PushFlow, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::AmdFrc };   // Radeon RX 6000+
     }
 }
+// P639: DirectML VFG (AMD / Intel / other GPUs, Experimental). pushcore offers kCapVfg there only while its self-test is pending
+// or passed (the RTX 20 community-port precedent; a failure turns it off for this adapter + driver), so the rung is gated on the
+// capability alone and goes right before PushFlow (VFG ahead of PushFlow is the order measured on NVIDIA; its cost prior off
+// NVIDIA is unmeasured, the live costs correct it)
+inline std::vector<FgMethod> FgOrder(const Gpu& g)
+{
+    std::vector<FgMethod> o = FgOrderFamily(g);
+    // P832: also RTX 20 / GTX (no native VFG): there it lands after DLSS-G, right before PushFlow
+    if (!g.nativeVfg() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
+        const auto pf = std::find(o.begin(), o.end(), FgMethod::PushFlow);
+        o.insert(pf, FgMethod::Vfg);
+    }
+    return o;
+}
+// on this GPU: DirectML VFG stops at the engine's limit, native NVIDIA VFG (RTX 30+) at the core's
+inline int MaxMultiplier(FgMethod m, const Gpu& g) { const int c = MaxMultiplier(m, g.core); return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(c, kDmlVfgMax) : c; }
+inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : g.core.Max(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? std::min(4, MaxMultiplier(m, g)) : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
 // pushcore's numbering of the upscaler (PUSHCORE_SR_METHOD_* = Upscaler - 1; Auto never reaches pushcore: RTX)
 inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uint32_t(int(u) - 1); }
 // pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
