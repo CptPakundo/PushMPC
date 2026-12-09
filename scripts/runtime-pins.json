@@ -1,6 +1,6 @@
 {
   "note": [
-    "The Veyra runtime packages' per-file pins, for NVIDIA and AMD: <path relative to the runtime root, with /> = '<SHA-256 in upper-case hex> <size in bytes>'. Read by scripts/pushmpc-install.ps1 (Setup; it travels next to it), .github/workflows/runtime-pins.yml (checks them against the official packages), scripts/nvidia-vfx-wheel.py, .github/workflows/vendor-paths.yml, and for the DLSS-G port's runtime (row runtime/experimental/dlssg-lite/nvngx_dlssg.dll, its one home) pushmpc/CMakeLists.txt (pushcore's constants) and tests/rtx20-dlssg-manual.ps1. Provenance:",
+    "The Veyra runtime packages' per-file pins, for NVIDIA and AMD: <path relative to the runtime root, with /> = '<SHA-256 in upper-case hex> <size in bytes>'. Read by scripts/pushmpc-install.ps1 (Setup; it travels next to it; also the PushFlow and HelixSR archive rows), .github/workflows/runtime-pins.yml (checks them against the official packages), scripts/nvidia-vfx-wheel.py, .github/workflows/vendor-paths.yml, and for the DLSS-G port's runtime (row runtime/experimental/dlssg-lite/nvngx_dlssg.dll, its one home) pushmpc/CMakeLists.txt (pushcore's constants) and tests/rtx20-dlssg-manual.ps1. Provenance:",
     "Per-file SHA-256 and size of each package's subset, hashed from the official packages (package SHA-256 = the GitHub release",
     "digest) at every bump since v2.1.9 (history: git log of this file). v2.2.5 extracted and hashed 2026-12-07: NVIDIA 55 of 55",
     "pinned files identical to 2.2.4; AMD 686 of 688, only runtime\\amd-nr-rdna3\\veyra_amd_nr_worker.exe and its manifest changed.",
@@ -787,6 +787,18 @@
       "models/pushflow-quality-fp16.onnx": "23810DB5AB43514443E82A2FA322FE440BAD316389C4AEB8CFF06F16426F1CCD 11466364",
       "models/pushflow-quality.onnx": "C0B5803BA07DA68643760094ED0A84988A39237B506B82C851F73E681A4D0D5F 22748524",
       "models/pushflow-quality.onnx.txt": "6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61"
+    }
+  },
+  "HelixSR": {
+    "note": "HelixSR (github.com/lonewolf0622/HelixSR, HelixSR Freeware License; community work). Not redistributed: Setup (Add-HelixSr -> Save-PinnedMembers) downloads the official release zip on the PC, checks it (pin: SHA256SUMS.txt and GitHub's asset digest) and keeps only the asked parts' files, each checked, unmodified. parts: <path under runtime_local/community/helixsr> = [<zip entry>, '<SHA-256> <size>']; pushcore's PushCoreHelix.h has the same paths and sizes. AMD's FidelityFX loader (the runtime's pinned copy) is copied next to each HLX FSR 4 DLL.",
+    "version": "3.4.1",
+    "url": "https://github.com/lonewolf0622/HelixSR/releases/download/v3.4.1/HelixSR-3.4.1.zip",
+    "pin": "31AB3FCEE0AA385712C123C6717DC579C60AEAEFF40F705DBE91753F96AC46DA 294792182",
+    "parts": {
+      "Common": { "LICENSE": ["HelixSR-3.4.1/LICENSE", "8898AB9D1AE5E59F5E222ACA87E6A30BB073E0B927FE0971DD20C49B79FB81E6 2531"], "THIRD_PARTY_NOTICES.md": ["HelixSR-3.4.1/THIRD_PARTY_NOTICES.md", "9B6481E2A7AE58F2D54C7015ECB253C6EC21F2F9E10AD59E9DE279323A7F8F7B 14665"], "SOURCE.md": ["HelixSR-3.4.1/SOURCE.md", "49D56C50AB03F2396C35B209E8AD9D98704AEE0C0ECB5AF83D05DFE5D5EFDE9F 1110"] },
+      "Fg": { "anr/nvngx_dlssg.dll": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/nvngx_dlssg.dll", "81FBB36D5D318F2B2FDA254E87F69E641D67A2A2CC026F23031912B609B9EC8A 1256448"], "anr/helixsr.ini": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/helixsr.ini", "A386592DAA86FC05040A5E1F233896D06D62BF7227BCC2DF954228E9683834D8 618"] },
+      "Fsr4Full": { "fsr4-full/amd_fidelityfx_upscaler_dx12.dll": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll", "31D59A0F95BCDAF268D2F37ED6885C05037AD07B4D07131BB29835365D70FC57 22876979"], "fsr4-full/hlx_fsr4.ini": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/hlx_fsr4.ini", "D78DC1D929ED10B0D3FB2C9A9C5F8E420A9339A0F4FD5C261720EB49B392CAB7 1104"] },
+      "Fsr4Lite": { "fsr4/amd_fidelityfx_upscaler_dx12.dll": ["HelixSR-3.4.1/HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll", "8B3DEF5F363E3221C484EF6D196360C4695AC0EA66C02D8A88C26F51FC63FC94 58185808"] }
     }
   },
   "overlay": {

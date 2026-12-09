@@ -101,7 +101,6 @@ scripts/test-vfg16-mpchc.ps1
 scripts/xess-fetch.ps1
 scripts/dlssg-port-pin.json
 scripts/runtime-pins.json
-scripts/helixsr-fetch.ps1
 capture/**
 scripts/pushmpc-capture.sh
 scripts/anime-models-pin.json

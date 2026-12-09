@@ -1,6 +1,6 @@
 #pragma once
 // PushMPC: HelixSR (github.com/lonewolf0622/HelixSR, release 3.4.1, HelixSR Freeware License; community work, not
-// affiliated with NVIDIA or AMD). Setup fetches the pinned release on the user's PC (scripts\helixsr-fetch.ps1) and keeps
+// affiliated with NVIDIA or AMD). Setup fetches the pinned release on the user's PC (pins: scripts\runtime-pins.json HelixSR) and keeps
 // only what pushcore uses, under <runtime_local>\community\helixsr\:
 //   anr\nvngx_dlssg.dll, anr\helixsr.ini   HelixSR frame generation (FidelityFX frame interpolation + HelixSR's own work,
 //                                          2x-6x) behind the DLSS-G (NGX) provider interface; PushFPS drives it as a direct
@@ -18,7 +18,7 @@
 
 namespace pmhelix {
 
-struct PinnedFile { const wchar_t* rel; uint64_t size; };   // SHA-256 pins: scripts\helixsr-fetch.ps1 (checked at install)
+struct PinnedFile { const wchar_t* rel; uint64_t size; };   // SHA-256 pins: scripts\runtime-pins.json HelixSR (checked at install)
 constexpr const char* kVersion = "3.4.1";
 constexpr PinnedFile kFgFiles[] = { { L"anr\\nvngx_dlssg.dll", 1256448ull }, { L"anr\\helixsr.ini", 618ull } };
 constexpr PinnedFile kFsr4FullFiles[] = { { L"fsr4-full\\amd_fidelityfx_upscaler_dx12.dll", 22876979ull }, { L"fsr4-full\\amd_fidelityfx_loader_dx12.dll", 0 } };
