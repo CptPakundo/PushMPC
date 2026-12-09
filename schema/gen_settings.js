@@ -45,6 +45,8 @@ function rows(t) {
             if (rng && !(Number(rng[0]) <= n && n <= Number(rng[1]))) fail(`${f}: default ${d} out of range`);
             dv = real ? flt(n) : String(n);
         } else fail(`${f}: default ${JSON.stringify(d)} is no word and no number in range`);
+        if (r.ctype === 'string' && ![d, dv].every((s) => /^[\x20-\x7e]*$/.test(s)))   // Text<T>() widens byte by byte
+            fail(`${f}: string default ${JSON.stringify(d)} -> ${JSON.stringify(dv)} is not printable ASCII`);
         for (const x of r.reach) if (!t.routes.includes(x)) fail(`${f}: route ${x} unknown`);
         return { ...r, words, aliases, val, dv, rng, real };
     });

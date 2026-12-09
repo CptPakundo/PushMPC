@@ -14,7 +14,8 @@
 
 namespace pm::display {
 
-inline constexpr float kNitsBound = 50.0f;   // the validity bound below (full-frame floor, black-level ceiling)
+inline constexpr float kFullFrameFloorNits = 50.0f;   // a reported full-frame luminance below this is not plausible
+inline constexpr float kBlackCeilingNits = 50.0f;     // a reported black level at or above this is not plausible
 struct OutputLuminance {
     double raw = -1;               // MaxLuminance as reported; -1 = no output matched
     double peakNits = 0, fullFrameNits = 0, minNits = 0;   // validated; 0 = not reported
@@ -36,8 +37,8 @@ inline OutputLuminance ReadOutputLuminance(HMONITOR mon, const wchar_t* gdi = nu
                 r.raw = d.MaxLuminance;
                 if (d.MaxLuminance >= 100.0f && d.MaxLuminance <= 10000.0f) {
                     r.peakNits = d.MaxLuminance;
-                    r.fullFrameNits = d.MaxFullFrameLuminance >= kNitsBound && d.MaxFullFrameLuminance <= d.MaxLuminance ? d.MaxFullFrameLuminance : 0.0;
-                    r.minNits = d.MinLuminance > 0.0f && d.MinLuminance < kNitsBound ? d.MinLuminance : 0.0;
+                    r.fullFrameNits = d.MaxFullFrameLuminance >= kFullFrameFloorNits && d.MaxFullFrameLuminance <= d.MaxLuminance ? d.MaxFullFrameLuminance : 0.0;
+                    r.minNits = d.MinLuminance > 0.0f && d.MinLuminance < kBlackCeilingNits ? d.MinLuminance : 0.0;
                 }
             }
             if (o6) o6->Release();
