@@ -4252,8 +4252,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     int pollXefg(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         std::vector<pushmpc::xess::XefgStage::Output> outs;
         pushmpc::xess::XefgStage::Output o;
-        // a taken output cannot go back: the curve ring's free slots bound the take (curveRoom = the ring size before it is made)
-        const uint32_t room = std::min(capacity - count, curveRoom(curveRingSize()));
+        const uint32_t room = std::min(capacity - count, curveRoom(curveRingSize()));   // a taken output cannot go back
         while (outs.size() < room && xefg->take(o)) {
             if (o.dropped) { ++st.skippedGenerated; continue; }
             outs.push_back(o);
@@ -6429,15 +6428,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // D3D11 texture) or into the copy ring (COPY: a job for flushCopies, its readyValue set there). Nothing is touched
     // before the two early returns: kHandoutFull = the caller holds the whole copy ring (return frames first).
     static constexpr int kHandoutFull = 1;
-    // HDRC-6/8: the ONE answer "the curve pass runs on this output" (handOut records the pass by it, the poll's ring wait waits
-    // by it), free of side effects: the graph's egress and XeFG's outputs (Intel VPL FI outputs have no pass yet: on that route
-    // no frame gets it), HDR output in FP16/R10, the ring + pass not failed. -1 = no pass, else its mode. handOut makes the ring
+    // HDRC-6/8: the ONE answer "the curve pass runs on this output" (handOut, the poll's ring wait), no side effects: graph and
+    // XeFG outputs (Intel VPL FI outputs: no pass yet), HDR in FP16/R10, ring + pass not failed. -1 = none. handOut makes the ring
     int curveMode(const pushmpc::hdrcurve::Constants* k) const {
         return vplOn || curveFailed ? -1 : pushmpc::hdrcurve::Mode(k, hdrOut, graph->outputFormat());
     }
     uint32_t curveRingSize() const { return 2 * graphMultiplier + 2; }
-    // HDRC-2d2b: curve = the source frame's record (Batch::curve); no pass (off, SDR) = the two paths below unchanged
-    // src = the D3D12 frame the pass reads (the graph lease's texture, or XeFG's capture); none = no pass (Intel VPL)
+    // HDRC-2d2b/8: curve = the source frame's record; src = the D3D12 frame the pass reads (graph lease or XeFG capture; none: VPL)
     int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr,
                 const pushmpc::hdrcurve::Constants* curve = nullptr, ID3D12Resource* src = nullptr) {
         if (graphLease) src = (*graphLease)->texture.Get();
