@@ -52,7 +52,7 @@ async function close(p) {
 }
 // every process of this run, the browser part's included, names the scratch folder on its command line
 const left = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
-  `@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ? { $_.CommandLine -like '*${path.basename(dir)}*' }).Count`], { encoding: 'utf8', windowsHide: true }).stdout.trim();
+  `@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ? { $_.CommandLine -like '*${dir}*' }).Count`], { encoding: 'utf8', windowsHide: true }).stdout.trim();
 
 const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).Modules.ModuleName`], { encoding: 'utf8', windowsHide: true }).stdout.toLowerCase().split(/\s+/);
 
