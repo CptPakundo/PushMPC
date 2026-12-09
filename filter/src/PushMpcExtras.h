@@ -13,7 +13,7 @@
 #include "../../logic/vrr/policy.h"
 #include "../../platform/gpu/nvidia/drs_profile.h"
 #include "version.h"
-#include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"
 
 namespace pm {
 
@@ -287,13 +287,13 @@ inline void WriteUpdatePrefs(bool enabled, const std::wstring& channel)
     RegSetValueExW(k, L"Channel", 0, REG_SZ, (const BYTE*)channel.c_str(), DWORD((channel.size() + 1) * 2));
     RegCloseKey(k);
 }
-inline std::wstring UpdaterPath(const std::wstring& localAppData) { return pm::DataRootWin(localAppData) + L"\\" + pm::names::kUpdaterExe; }
+inline std::wstring UpdaterPath() { return pm::DataPath(pm::names::kUpdaterExe); }
 // detached, below-normal priority, no window; false when the updater is not installed. --parent-pid: the updater
 // stops (a download is cancelled, no install starts) when this player process exits, so nothing keeps running or
 // downloading once the player is closed.
-inline bool LaunchUpdater(const std::wstring& localAppData, const wchar_t* arg)
+inline bool LaunchUpdater(const wchar_t* arg)
 {
-    const std::wstring exe = UpdaterPath(localAppData);
+    const std::wstring exe = UpdaterPath();
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
     std::wstring cmd = L"\"" + exe + L"\" " + arg + L" --parent-pid " + std::to_wstring(GetCurrentProcessId());
     STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
@@ -308,11 +308,11 @@ inline bool LaunchUpdater(const std::wstring& localAppData, const wchar_t* arg)
 // administrator permission with a normal UAC prompt only when the Plex proxy or a libmpv swap must go back in). Started
 // once per player process when a PushMPC player starts, and only when one of those routes is installed. Replaces the
 // logon tasks with the highest rights of earlier builds (no task may run a user-writable script elevated).
-inline bool MaybeRecheckRoutes(const std::wstring& localAppData)
+inline bool MaybeRecheckRoutes()
 {
     static std::atomic<bool> s_done{ false };
-    if (localAppData.empty() || s_done.exchange(true)) return false;
-    const std::wstring base = pm::DataRootWin(localAppData);
+    const std::wstring base = pm::DataRoot();
+    if (base.empty() || s_done.exchange(true)) return false;
     auto has = [&](const wchar_t* rel) { return GetFileAttributesW((base + rel).c_str()) != INVALID_FILE_ATTRIBUTES; };
     const std::wstring script = base + L"\\filter\\pushmpc-install.ps1";
     if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
@@ -331,7 +331,7 @@ inline bool MaybeRecheckRoutes(const std::wstring& localAppData)
     return true;
 }
 // `--auto` at most once per 24 h (HKCU\Software\PushMPC\Update\LastAutoLaunch, FILETIME), when enabled
-inline bool MaybeAutoUpdate(const std::wstring& localAppData)
+inline bool MaybeAutoUpdate()
 {
     HKEY k = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, UpdateKey().c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
@@ -342,7 +342,7 @@ inline bool MaybeAutoUpdate(const std::wstring& localAppData)
     FILETIME ft; GetSystemTimeAsFileTime(&ft);
     const unsigned long long now = (unsigned long long(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
     bool launched = false;
-    if (en != 0 && (last == 0 || now - last >= 24ull * 3600ull * 10000000ull) && LaunchUpdater(localAppData, L"--auto")) {
+    if (en != 0 && (last == 0 || now - last >= 24ull * 3600ull * 10000000ull) && LaunchUpdater(L"--auto")) {
         RegSetValueExW(k, L"LastAutoLaunch", 0, REG_QWORD, (const BYTE*)&now, sizeof(now));
         launched = true;
     }

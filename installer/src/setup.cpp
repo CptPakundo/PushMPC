@@ -1012,7 +1012,7 @@ bool ParseArgs() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     ParseArgs();
     SetUserAgent(PM_kProductName_W L"-Setup/" PUSHMPC_SETUP_VERSION_W);
-    g_installDir = opt.installDir.empty() ? JoinPath(KnownLocalAppData(), PM_DATA_FOLDER_W) : opt.installDir;
+    g_installDir = opt.installDir.empty() ? pm::DataRoot() : opt.installDir;
     if (!opt.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g_installDir.c_str(), MAX_PATH * 4, full, nullptr)) g_installDir = full; }
     g_payload.load();
     g_installed = IsInstalled();
