@@ -51,7 +51,7 @@
 #include <format>
 #include <string>
 #include <vector>
-#include "PushMpcSettings.h"
+#include "../../logic/settings/settings.h"
 #include "PushMpcAnimeSr.h"   // anime upscalers: models, costs, PickAnimeSr
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
 #include "../../platform/display/vrr_query.h"   // ProbeVrr: the VRR state of the window's display (NVIDIA / AMD)

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 #include "PushMpcAuto.h"
+#include "PushMpcSettings.h"   // the stored settings (the hosts behind this file load them)
 #include "vs_options.h"     // the one settings-option list (ApplyOptions below)
 #include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
 #include "../../logic/settings/to_core.h"   // the one settings -> pushcore translation
