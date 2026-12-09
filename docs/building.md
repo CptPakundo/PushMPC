@@ -123,12 +123,13 @@ and approve pull requests", for the watch's branch and pull request.
 |---|---|
 | `release.yml` | the release: Windows build, Setup, component zips, signed manifest, Linux tarballs, and the separate downloads (VLC for macOS, the mpv AppImage, Kodi for Android, Plex for Mac); builds the VLC, mpv-native and Kodi pieces through their workflows (build jobs and one smoke test each; their full test suites run on their own pushes) |
 | `core.yml` | the Windows core build (pushcore, filter, updater, VapourSynth plugin), for `release.yml` and `intel-video.yml`, and on its own a quick Windows test build (below); its steps are the `pushmpc-core` and `pushmpc-package` actions |
+| `vendor-paths.yml` | the checks: the Auto rows, every module's contract checks, generated files and size limits, the vendors' pinned files (NVIDIA's wheels when started by hand) |
 | `intel-video.yml` | the Intel methods and the HUD Lock on Windows' software graphics adapter, on `core.yml`'s build |
 | `integrations.yml` | by its input `jobs`: `players`, the configuration writers, the players themselves and the Linux, winget and Scoop packages; `setup`, Setup on Windows and `setup.sh` on Linux with real players, including a clean uninstall; `apps`, the players that bundle their own mpv |
 | `vsplugin*.yml` | the VapourSynth route: the pushcore, portable CPU, Vulkan and Linux NVIDIA backends |
 | `mpv.yml` | PushMPC's own mpv build, the distro-mpv hook for every FFmpeg 6.0-9.1 release, the Plex proxies |
 | `vlc-plugin.yml`, `kodi-addon.yml` | the VLC module and the Kodi add-on, built and played headless |
-| `pmml.yml`, `nvidia-vfx.yml`, `vendor-paths.yml` | the PushFlow runtime layer, NVIDIA Video Effects on Linux, the vendor routes |
+| `pmml.yml` | the PushFlow runtime layer |
 | `apple.yml`, `apple-metal.yml` | the Homebrew formula, IINA bridge and Apple backends on macOS |
 | `pins.yml` | by its input `jobs`: `verify` (also on a push that changes a pin) checks the pinned downloads (Veyra's packages, PushFPS's zip, RIFE's models) against their official sources; `resolve` finds the newest VapourSynth, Python and mpv; `upstream` follows Veyra's and PushFPS's releases: a new Veyra tag, or PushFPS changes in the engine layer's files, opens an issue (the engine patch is carried over by hand; the bump commit also refreshes `tests/contract/hdr_curve.ref.txt` from the `hdr_curve.out.txt` the contract checks write, once its diff is reviewed); a PushFPS release that leaves those files alone opens a pull request that moves the pin |
 
