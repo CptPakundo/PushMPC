@@ -239,7 +239,7 @@
     "vsplugin/engines/gpu/vk_context.cpp": 1,
     "vsplugin/engines/ml/ml_backend.h": 13,
     "vsplugin/engines/nvidia-linux/nvl_ampere.cpp": 5,
-    "vsplugin/engines/nvidia-linux/nvl_auto.h": 81,
+    "vsplugin/engines/nvidia-linux/nvl_auto.h": 38,
     "vsplugin/engines/nvidia-linux/nvl_colour.h": 17,
     "vsplugin/engines/nvidia-linux/nvl_cutguard.h": 28,
     "vsplugin/engines/nvidia-linux/nvl_engine.cpp": 17,
