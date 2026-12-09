@@ -22,6 +22,7 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#include "../../../logic/picture/cut.h"
 #include "cadence.h"
 #include "gpu_engine.h"
 #include "region_repair.h"
@@ -32,32 +33,11 @@
 namespace pmvs::gpu {
 
 struct CutGuard {
-    // Calibrated on the CI benchmark's cut matrix (vsplugin.yml (gpu-* jobs): 20 junctions between 5 public clips, 300 motion pairs
-    // incl. rippling water, a fast pan, zooms, CG animation): forward-backward agreement was <= 0.014 at every junction
-    // and >= 0.818 on every motion pair. So:
-    //  - PushMPC's guard: a cut when the two fields disagree (agreement < maxAgreement), the picture changed (zero-motion
-    //    error > minChange) and motion leaves some of it unexplained (>= minUnexplained): 20/20 junctions, 0/300 false;
-    //  - PushFPS's rule (most blocks unexplained) is vetoed when the fields agree on real motion (agreement >=
-    //    vetoAgreement with >= vetoMoving of the blocks moving): it fired on 45 of 57 rippling-water pairs that motion
-    //    in fact explains (blend-like interpolation is right there), and on no junction the guard missed.
-    // Then the CC-BY film set (Tears of Steel, Sintel: 279 labelled cuts, 900 negative windows): the misses all had agreement
-    // <= 0.045 and a large change but under 10 % unexplained blocks (same-palette cuts), so the unexplained condition
-    // went and the agreement limit tightened to 0.15.
-    float maxAgreement = 0.15f, minChange = 8.0f, minUnexplained = 0.0f;
-    // (the film set: no labelled cut had agreement above 0.28; 33 of Big Buck Bunny's calm-shot negatives were cut by the
-    // rule while few blocks moved, so the veto no longer asks for moving blocks)
-    float vetoAgreement = 0.50f, vetoMoving = 0.0f;
-    bool enabled = true;
-    // returns 0 no cut, 1 PushFPS's rule, 2 the guard
-    int Decide(const PairStats& st)
+    // pm::cut::Verdict: 0 no cut, 1 PushFPS's rule, 2 the guard (the limits and their sources: logic/picture/cut.h)
+    int Decide(const PairStats& st) const
     {
-        if (!enabled) return st.cutRule ? 1 : 0;
-        const bool coherent = st.consistent >= vetoAgreement && st.moving >= vetoMoving;
-        if (st.cutRule && !coherent) return 1;
-        if (st.consistent < maxAgreement && st.zeroCost > minChange && std::max(st.unexplainedF, st.unexplainedB) >= minUnexplained) return 2;
-        return 0;
+        return pm::cut::Decide(pm::cut::kPortable, { st.cutRule, st.consistent, st.moving, st.zeroCost, st.unexplainedF, st.unexplainedB });
     }
-    void Reset() {}
 };
 
 // the decision for a pair of real frames (d0, d1), with the thumbnails of d0 - 1, d0, d1, d1 + 1 (any may be null):
@@ -270,7 +250,6 @@ private:
         m_lastDistinctSlot = -1;
         m_prevDistinct = -1;
         cadence.Reset();
-        guard.Reset();
         m_last = -1000000;
         repair.Reset();
         return ok;
