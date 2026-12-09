@@ -75,6 +75,8 @@ if ($ChangedFiles) {
     $changed = @(& git -C $Work diff --name-status --no-renames $oc $nc)
     if ($LASTEXITCODE -ne 0) { Fail 'git diff failed' }
     if ($Source -eq 'pushfps') {   # rule 2: an added file whose blob is the pinned Veyra tree's is Veyra's (merged upstream)
+        & git -C $Work cat-file -e "$($p.engine.commit)^{tree}" 2>$null   # not merged into this PushFPS: fetch Veyra's tree
+        if ($LASTEXITCODE -ne 0) { & git -C $Work fetch -q --depth=1 --filter=blob:none --no-tags "https://github.com/$($p.engine.repository).git" $p.engine.commit }
         $vb = @{}; & git -C $Work ls-tree -r $p.engine.commit | ForEach-Object { if ($_ -match '^\S+ blob (\S+)\t(.+)$') { $vb[$Matches[2]] = $Matches[1] } }
         if (-not $vb.Count) { Fail "Veyra $($p.engine.commit) is not in the fetched history: cannot tell its files" }
         & git -C $Work diff --raw --no-abbrev --no-renames --diff-filter=A $oc $nc | ForEach-Object { if ($_ -match '^:\S+ \S+ \S+ (\S+) A\t(.+)$' -and $vb[$Matches[2]] -ceq $Matches[1]) { $veyraOwned.Add($Matches[2]) | Out-Null } }
