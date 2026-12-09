@@ -56,6 +56,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include "../../filter/src/PushMpcNrWire.h"   // HdrCurveFillCore, pm::Settings: the hosts' settings fill
+#include "../../filter/src/PushMpcSettings.h"   // LoadSettings (--hdrcurve settings)
 #include <tlhelp32.h>
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")

@@ -7,7 +7,7 @@
 // whose gate fact is false; (5) a part slice at its def (bit set by a sibling) resolves as
 // the bit clear and compares as unset (a pin at def too: (2) counts 4 such words); (6) the flow fact as run (OfRun) and as a host compares it (MayOf: uncertain = holding).
 #include "logic_test.h"
-#include "../../filter/src/PushMpcSettings.h"
+#include "../../logic/settings/settings.h"
 #include "logic/settings/core_wire.h"
 #include "pushmpc/include/pushmpc/eabi_settings.h"
 #include <algorithm>

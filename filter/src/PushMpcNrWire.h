@@ -4,7 +4,7 @@
 #include <cstring>
 #include <format>
 #include <string>
-#include "PushMpcSettings.h"
+#include "../../logic/settings/settings.h"
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"
 
 namespace pm {

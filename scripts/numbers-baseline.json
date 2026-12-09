@@ -77,7 +77,6 @@
     "filter/src/PushMpcPacing.h": 3,
     "filter/src/PushMpcPassConvert.h": 2,
     "filter/src/PushMpcReload.h": 5,
-    "filter/src/PushMpcSettings.h": 15,
     "filter/src/PushMpcShows.h": 5,
     "filter/src/PushMpcSourceColour.h": 67,
     "filter/src/PushMpcTips.h": 1,

@@ -51,7 +51,7 @@
 #include <format>
 #include <string>
 #include <vector>
-#include "PushMpcSettings.h"
+#include "../../logic/settings/settings.h"
 #include "PushMpcAnimeSr.h"   // anime upscalers: models, costs, PickAnimeSr
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
 #include "../../platform/display/vrr_query.h"   // ProbeVrr: the VRR state of the window's display (NVIDIA / AMD)
@@ -62,7 +62,7 @@ namespace pm {
 struct Display {
     std::wstring name = L"display";   // monitor friendly name
     double refreshHz = 60.0;          // exact rational rate of the mode
-    UINT width = 1920, height = 1080; // desktop mode
+    uint32_t width = 1920, height = 1080; // desktop mode
     bool hdr = false;                 // Windows HDR (advanced colour) on for this display
     bool refreshRead = false, hdrRead = false;   // OSD-M7d: refresh / HDR state + bits came from their own query (false: defaults)
     int bitsPerColor = 0;             // OSD-M7b: the link's bits per colour channel (same advanced-colour call; 0 = unknown)
@@ -210,7 +210,7 @@ inline bool RouteGrowthApplies(uint32_t runningMultiplier, uint32_t newMultiplie
     return newMultiplier < runningMultiplier;
 }
 struct Source {
-    UINT w = 1920, h = 1080;
+    uint32_t w = 1920, h = 1080;
     double fps = 23.976;      // in stream time (playback rate included); the PLAN cadence = StepTracker::Plan, the fastest seen (whichever part plays)
     bool hdr = false;         // PQ / HLG
     double bppEq = -1;        // H.264-equivalent bits per pixel per frame (< 0 = unknown)
@@ -575,7 +575,7 @@ inline RestLearned LearnRest(Costs& c, double rest4k, bool signsRan, bool baseTh
 }
 
 struct Choice {               // resolved values for pushcore and the filter
-    bool sr = false; int srLevel = 0; bool artifactReduction = false; UINT outW = 0, outH = 0;
+    bool sr = false; int srLevel = 0; bool artifactReduction = false; uint32_t outW = 0, outH = 0;
     bool coreToneMap = false;            // HDR source, Windows HDR off: PushMPC tone-maps it to SDR (else the renderer); connect time
     std::wstring toneMapNote;
     int srFamily = 0;         // VsrStyle actually used (Standard for artifact reduction)
@@ -661,9 +661,9 @@ inline double HoldMs(const Display& d, double outFps)
     const double n = CadenceEven(d.refreshHz, outFps) ? std::round(k) : std::ceil(k);
     return std::max(1.0, n) * 1000.0 / d.refreshHz;
 }
-inline UINT Even(double v) { return UINT(v + 0.5) & ~1u; }
+inline uint32_t Even(double v) { return uint32_t(v + 0.5) & ~1u; }
 
-inline void TargetExtent(UpscaleTarget t, const Display& d, UINT& w, UINT& h)
+inline void TargetExtent(UpscaleTarget t, const Display& d, uint32_t& w, uint32_t& h)
 {
     if (t == UpscaleTarget::Screen) t = d.height <= 1440 ? UpscaleTarget::P1440 : d.height <= 2160 ? UpscaleTarget::K4 : UpscaleTarget::K5;
     if (t == UpscaleTarget::P1440) { w = 2560; h = 1440; } else if (t == UpscaleTarget::K5) { w = 5120; h = 2880; } else { w = 3840; h = 2160; }
@@ -674,7 +674,7 @@ inline UpscaleTarget ResolvedTarget(UpscaleTarget t, const Display& d)
     return d.height <= 1440 ? UpscaleTarget::P1440 : d.height <= 2160 ? UpscaleTarget::K4 : UpscaleTarget::K5;
 }
 
-inline double Pix(UINT w, UINT h) { return double(w) * double(h) / (3840.0 * 2160.0); }
+inline double Pix(uint32_t w, uint32_t h) { return double(w) * double(h) / (3840.0 * 2160.0); }
 
 // W4c: Neural Rendering's learned cost by the size it works at and its temporal flag.
 // The engine's NR work size (veyra pipeline::ResolutionPlan, read in the PushFPS 4.5.4 headers): size Native = the NR input;
@@ -789,7 +789,7 @@ inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family
     const double* table = ar ? c.vsrAr : family == int(VsrStyle::HighBitrate) ? c.vsrUpHb : family == int(VsrStyle::Streaming) ? c.vsrUpSt : c.vsrUp;
     return table[std::min(level, 4) - 1] * pix * c.vsrP95 * c.vsrScale * c.card;
 }
-inline double DebandCost(const Costs& c, int strength, UINT w, UINT h)
+inline double DebandCost(const Costs& c, int strength, uint32_t w, uint32_t h)
 {
     const double k = strength <= 0 ? 0.6 : strength == 3 ? 1.2 : strength >= 2 ? 1.8 : 1.0;   // 3: the anime preset (2 iterations, radius 24)
     return c.deband1080 * k * double(w) * double(h) / (1920.0 * 1080.0);
@@ -1163,11 +1163,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     bool rtxSr = method == Upscaler::Rtx;
 
     // --- output size: VSR to the target, or the source size (a source at or above the target: artifact reduction)
-    UINT tw, th; TargetExtent(s.target, d, tw, th);
+    uint32_t tw, th; TargetExtent(s.target, d, tw, th);
     const double scale = std::min(double(tw) / src.w, double(th) / src.h);
     const bool fillsScreen = s.target == UpscaleTarget::Screen && d.height < 1440 && std::min(double(d.width) / src.w, double(d.height) / src.h) <= 1.05;
     const bool atOutput = scale <= 1.05 || (fillsScreen && s.sharper == kAuto);
-    UINT upW = src.w, upH = src.h;
+    uint32_t upW = src.w, upH = src.h;
     if (!atOutput) { upW = Even(src.w * scale); upH = Even(src.h * scale); }
 
     // --- anime upscalers (PushMpcAnimeSr.h): animation only, and only when the picture is enlarged (they are 2x / 4x
