@@ -264,9 +264,6 @@ do_native() {
         sh "$ni" uninstall --target native >/dev/null 2>&1
     fi
 }
-# PushFlow's models: from PushFPS's release zip (the same files and pins as the Windows Setup takes)
-PF_ZIP_URL=https://github.com/DosukaSOL/PushFPS/releases/download/v4.7.1/PushFPS-4.7.1-win64.zip
-PF_ZIP_SHA=e65b90673b1163461fb0e808577d4aa5880bd829971237c5cb9f783ba68f243a
 # the runtime candidates for this GPU, "<ONNX Runtime flavors> <EPs> <ncnn: 1/0>" ('-' = none), or nothing; Auto
 # (pmml_cli auto, every candidate measured in its own process) then picks the one that does the most here
 pmml_eps() {
@@ -451,7 +448,7 @@ do_pmml() {
     if [ "$nopmml" = 1 ]; then say "PushFlow runtime: declined (--no-pmml)"; return 0; fi
     py=$(command -v python3 || true)
     if [ -z "$py" ]; then say "PushFlow runtime: needs python3 for its fetch (not found): not installed"; return 0; fi
-    for need in pmml/fetch_runtime.py pmml/ml-runtime-pin.json pmml/graphs/synth-yuv.onnx; do
+    for need in pmml/fetch_runtime.py pmml/ml-runtime-pin.json pmml/runtime-pins.json pmml/pmml-models.py pmml/graphs/synth-yuv.onnx; do
         [ -f "$here/$need" ] || { say "PushFlow runtime: this download has no $need: not installed"; return 0; }
     done
     arch=x64; case $(uname -m) in aarch64|arm64) arch=arm64 ;; esac
@@ -470,37 +467,8 @@ do_pmml() {
     fi
     # PushFlow's models (pushflow-fast / -quality with the grid and mask outputs) out of PushFPS's release zip; the ncnn
     # route needs them too: its network size and padding come from their settings (.onnx.txt, models.json)
-    if ! "$py" -I - "$PF_ZIP_URL" "$PF_ZIP_SHA" "$dl" "$pm/pmml.part/models" "$here/pmml/ml-runtime-pin.json" <<'PY'
-import hashlib, json, sys, urllib.request, zipfile, pathlib
-url, want, cache, dest, pin = sys.argv[1:6]
-cache = pathlib.Path(cache); cache.mkdir(parents=True, exist_ok=True); dest = pathlib.Path(dest); dest.mkdir(parents=True, exist_ok=True)
-z = cache / url.rsplit("/", 1)[1]
-def sha(p):
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
-    return h.hexdigest()
-if not (z.exists() and sha(z) == want):
-    req = urllib.request.Request(url, headers={"User-Agent": "pushmpc-setup/1"})
-    with urllib.request.urlopen(req, timeout=600) as r, open(z, "wb") as f:
-        while True:
-            b = r.read(1 << 20)
-            if not b: break
-            f.write(b)
-if sha(z) != want: sys.exit("PushFPS's release zip does not match its pinned SHA-256")
-models = json.load(open(pin))["models"]["pushflow"]
-need = {models[r]["file"]: models[r]["sha256"] for r in ("fast", "quality")}
-with zipfile.ZipFile(z) as a:
-    for n in a.namelist():
-        base = n.rsplit("/", 1)[-1]
-        if "/runtime/experimental/pushflow/" not in n.replace("\\", "/"): continue
-        if base in need or base in ("models.json", "RIFE_LICENSE.txt") or base in [f + ".txt" for f in need]:
-            out = dest / base
-            out.write_bytes(a.read(n))
-for f, s in need.items():
-    if not (dest / f).exists() or sha(dest / f) != s: sys.exit(f"{f}: missing or not the pinned model")
-print("ok      models: " + ", ".join(sorted(need)))
-PY
+    # (pmml-models.py, shared with Homebrew: the zip pin is runtime-pins.json PushFlow.zip, the same as the Windows Setup takes)
+    if ! "$py" -I "$here/pmml/pmml-models.py" "$pm/pmml.part/models" "$here/pmml/ml-runtime-pin.json" "$here/pmml/runtime-pins.json" "$dl"
     then say "  PushFlow's models could not be taken from PushFPS's release: PushFlow runtime not installed"; rm -rf "$pm/pmml.part" "$dl"; return 0; fi
     cp -R "$here/pmml/graphs" "$pm/pmml.part/graphs"
     [ -f "$here/pmml/pmml_cli" ] && install -m 755 "$here/pmml/pmml_cli" "$pm/pmml.part/pmml_cli"
