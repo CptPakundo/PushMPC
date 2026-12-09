@@ -1,4 +1,4 @@
-# Vendor paths: structural checks on hosted runners (no vendor GPU there).
+# The checks: structural checks on hosted runners (no vendor GPU there).
 #   - auto_test (every Auto row: vendor paths, Intel methods, learned costs, routes, ladders, VRR; its exit code counts them all);
 #   - the schema generator's --check (generated files match schema/); logic_test (tests/contract: every logic/ and platform/ module's contract checks) and scripts/check-size.ps1 (the big
 #     files only shrink). Its base is the rel/1.0 tip a change lands on: origin/rel/1.0 for a branch (merge-base = where it
@@ -10,10 +10,10 @@
 #   - NVIDIA's Video Effects wheels (Linux x64, Windows x64, Windows ARM64; by hand only: large downloads): the index's
 #     published hash, every file the pin lists, the Windows DLLs' machine types.
 #   Nothing third-party is uploaded.
-name: vendor-paths
+name: checks
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/checks.yml']
   workflow_dispatch:
 
 concurrency:
