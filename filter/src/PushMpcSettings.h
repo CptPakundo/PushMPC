@@ -32,7 +32,7 @@ enum class FgMethod { Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFr
 enum class VrrMode { Auto = 0, On = 1, Off = 2 };   // Auto: detected (NVIDIA G-SYNC state); On / Off: assume VRR / fixed refresh
 // RTX VSR on NVIDIA RTX; XeSS SR or Intel VSR on Intel when they fit; else FSR; Anime = AnimeModel through pmml. Auto: on
 // animation, the best fitting anime upscaler where RTX VSR is not
-enum class Upscaler { Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only)
+enum class Upscaler { Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7, Dlss = 9 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only; 8: plain resize, reported only)
 enum class UpscaleTarget { Screen = 0, P1440 = 1, K4 = 2, K5 = 3 };
 enum class CleanStrength { Subtle = 0, Balanced = 1, Strong = 2 };
 // Neural Rendering Auto's presets (registry NrAutoPreset). W4a: Custom's strength is shown as Light / Medium / Strong
@@ -222,7 +222,7 @@ inline const wchar_t* FgQualityStr(FgQuality q) { return q == FgQuality::High ? 
 inline const wchar_t* FgMethodStr(FgMethod m) { switch (m) { case FgMethod::Vfg: return L"VFG"; case FgMethod::Dlssg: return L"DLSSG"; case FgMethod::PushFlow: return L"PushFlow"; case FgMethod::Fsr: return L"FSR"; case FgMethod::AmdFrc: return L"AMDFRC"; case FgMethod::Nvof: return L"NVOF"; case FgMethod::XeFg: return L"XeFG"; case FgMethod::Vpl: return L"VPL"; case FgMethod::HelixFg: return L"HELIXFG"; default: return L"Auto"; } }
 inline const wchar_t* FgMethodLabel(FgMethod m) { switch (m) { case FgMethod::Vfg: return L"NVIDIA VFG"; case FgMethod::Dlssg: return L"DLSS-G"; case FgMethod::PushFlow: return L"PushFlow"; case FgMethod::Fsr: return L"FSR FG"; case FgMethod::AmdFrc: return L"AMD FRC"; case FgMethod::Nvof: return L"NVOF FG"; case FgMethod::XeFg: return L"XeSS FG"; case FgMethod::Vpl: return L"Intel VPL FI"; case FgMethod::HelixFg: return L"HelixSR FG"; default: return L"Auto"; } }
 inline const wchar_t* VrrStr(VrrMode v) { return v == VrrMode::On ? L"On" : v == VrrMode::Off ? L"Off" : L"Auto"; }
-inline const wchar_t* UpscalerStr(Upscaler u) { return u == Upscaler::Rtx ? L"RTX" : u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS" : u == Upscaler::IntelVsr ? L"IntelVSR" : u == Upscaler::Anime ? L"Anime" : L"Auto"; }
+inline const wchar_t* UpscalerStr(Upscaler u) { return u == Upscaler::Rtx ? L"RTX" : u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS" : u == Upscaler::IntelVsr ? L"IntelVSR" : u == Upscaler::Anime ? L"Anime" : u == Upscaler::Dlss ? L"DLSS" : L"Auto"; }
 inline const wchar_t* TargetStr(UpscaleTarget t) { return t == UpscaleTarget::P1440 ? L"1440p" : t == UpscaleTarget::K4 ? L"4K" : t == UpscaleTarget::K5 ? L"5K" : L"Screen"; }
 inline const wchar_t* StrengthStr(CleanStrength s) { return s == CleanStrength::Subtle ? L"Subtle" : s == CleanStrength::Balanced ? L"Balanced" : L"Strong"; }   // stored / option word
 // W4a: what the page and the logs show for Custom's strength (no preset name reused: Subtle / Balanced are NR Auto presets)
@@ -467,7 +467,7 @@ inline Settings LoadSettings()
     s.vrr = _wcsicmp(vr.c_str(), L"On") == 0 ? VrrMode::On : _wcsicmp(vr.c_str(), L"Off") == 0 ? VrrMode::Off : VrrMode::Auto;
     const std::wstring up = RegReadStr(k, L"Upscaler");
     s.upscaler = _wcsicmp(up.c_str(), L"RTX") == 0 ? Upscaler::Rtx : _wcsicmp(up.c_str(), L"FSR") == 0 ? Upscaler::Fsr : _wcsicmp(up.c_str(), L"NIS") == 0 ? Upscaler::Nis
-               : _wcsicmp(up.c_str(), L"XeSS") == 0 ? Upscaler::Xess : (_wcsicmp(up.c_str(), L"IntelVSR") == 0 || _wcsicmp(up.c_str(), L"IVSR") == 0) ? Upscaler::IntelVsr : _wcsicmp(up.c_str(), L"Anime") == 0 ? Upscaler::Anime : Upscaler::Auto;
+               : _wcsicmp(up.c_str(), L"XeSS") == 0 ? Upscaler::Xess : (_wcsicmp(up.c_str(), L"IntelVSR") == 0 || _wcsicmp(up.c_str(), L"IVSR") == 0) ? Upscaler::IntelVsr : _wcsicmp(up.c_str(), L"Anime") == 0 ? Upscaler::Anime : _wcsicmp(up.c_str(), L"DLSS") == 0 ? Upscaler::Dlss : Upscaler::Auto;
     s.animeModel = RegReadStr(k, L"AnimeModel");
     if (_wcsicmp(s.animeModel.c_str(), L"Auto") == 0) s.animeModel.clear();
     const std::wstring t = RegReadStr(k, L"UpscaleTarget");

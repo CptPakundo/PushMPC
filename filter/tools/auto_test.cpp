@@ -2075,8 +2075,10 @@ int main()
         check(CoreFgFor(FgMethod::XeFg) == 6u && CoreFgFor(FgMethod::Vpl) == 7u && CoreSrMethod(Upscaler::Xess) == 3u && CoreSrMethod(Upscaler::IntelVsr) == 4u
               && UpscalerOfCore(3) == Upscaler::Xess && UpscalerOfCore(4) == Upscaler::IntelVsr && UpscalerOfCore(5) == Upscaler::Rtx
               && UpscalerName(UpscalerOfCore(0), 4) == L"RTX VSR 4" && UpscalerName(UpscalerOfCore(3)) == L"XeSS SR" && UpscalerName(UpscalerOfCore(6), 0, 0) == AnimeSrModel(0).label
-              && UpscalerName(UpscalerOfCore(6)).empty() && UpscalerName(UpscalerOfCore(7)).empty() && UpscalerName(UpscalerOfCore(255)).empty(),
-              L"XeSS FG 6, VPL 7, XeSS SR 3, Intel VSR 4 (PUSHCORE_FG_* / SR_METHOD_*); the one upscaler name map (full names, nothing when none runs)");
+              && UpscalerName(UpscalerOfCore(6)).empty() && UpscalerName(UpscalerOfCore(7)).empty() && UpscalerName(UpscalerOfCore(255)).empty()
+              && CoreSrMethod(Upscaler::Dlss) == PUSHCORE_SR_METHOD_DLSS && UpscalerName(UpscalerOfCore(PUSHCORE_SR_METHOD_DLSS)) == L"DLSS SR"
+              && [&] { Gpu g; g.available |= 1u << kCapDlssSr; return Decide({}, film, d4k, cold, g).srMethod != Upscaler::Dlss; }(),
+              L"XeSS FG 6, VPL 7, XeSS SR 3, Intel VSR 4, DLSS SR 8 (PUSHCORE_FG_* / SR_METHOD_*); the one upscaler name map (full names, nothing when none runs); Auto never picks DLSS SR before its gate");
         Gpu vplArc = Family(kIntel, L"Intel(R) Arc(TM) A770 Graphics"); vplArc.available |= 1u << kCapVplFi; vplArc.reason[kCapVplFi] = L"gate passed ms=9.50 psnr=31.0 maxM=4";
         ReadMeasured(vplArc);
         check(vplArc.vplGate && vplArc.vplMs1080 > 9.4 && vplArc.vplMs1080 < 9.6 && FgOrder(vplArc).front() == FgMethod::Vpl, L"VPL's gate and cost read from the capability; VPL first once gated");

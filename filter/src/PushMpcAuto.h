@@ -371,8 +371,8 @@ private:
 // The GPU (pushcore_capabilities): family and what it can run with the installed files. Bit numbers = PUSHCORE_CAP_*.
 enum GpuFamily : uint32_t { kFamUnknown = 0, kRtx50, kRtx40, kRtx30, kRtx20, kGtx, kRdna4, kRdna3, kRdna2, kRdna1, kAmdOther, kIntel, kOtherGpu };
 enum Cap : uint32_t { kCapVfg = 0, kCapDlssg, kCapPushFlow, kCapFsrFg, kCapFsr4Fg, kCapFrc, kCapRtxVsr, kCapVsrFamilies, kCapFsrSr, kCapNis, kCapRtxHdr, kCapNr, kCapDlssgLite, kCapNvofFg,
-                     kCapXefg = 14, kCapVplFi = 15, kCapXessSr = 16, kCapIvsr = 17, kCapZludaVsr = 18, kCapHelixFg = 19, kCapHlxFsr4 = 20, kCapAnimeSr = 21,
-                     kCapCount };   // = PUSHCORE_CAP_* (PUSHCORE_CAP_COUNT 22)
+                     kCapXefg = 14, kCapVplFi = 15, kCapXessSr = 16, kCapIvsr = 17, kCapZludaVsr = 18, kCapHelixFg = 19, kCapHlxFsr4 = 20, kCapAnimeSr = 21, kCapDlssSr = 22,
+                     kCapCount };   // = PUSHCORE_CAP_* (PUSHCORE_CAP_COUNT 23)
 struct Gpu {
     uint32_t family = kRtx50;          // default for the headless test: this machine
     uint32_t available = 0xFFFFFFFFu;  // bit per Cap
@@ -1068,12 +1068,12 @@ inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uin
 // pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
 inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
 // pushcore's upscaler number (PushCoreStats.srMethod): 5 (RTX VSR through ZLUDA) is RTX VSR, 6 (PMML) the anime upscaler, 7 (plain resize) and 255 (none) no upscaler (Auto)
-inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 5u ? Upscaler::Rtx : m == 6u ? Upscaler::Anime : Upscaler::Auto; }
+inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u || m == PUSHCORE_SR_METHOD_DLSS ? Upscaler(int(m) + 1) : m == 5u ? Upscaler::Rtx : m == 6u ? Upscaler::Anime : Upscaler::Auto; }
 // the upscaler's visible name, the one map (status line, Decide's notes, VLC/Kodi bridge): full names, RTX VSR with its level (> 0), the anime model's label; nothing for none
 inline std::wstring UpscalerName(Upscaler u, int rtxLevel = 0, int animeModel = -1) {
     if (u == Upscaler::Rtx) return rtxLevel > 0 ? std::format(L"RTX VSR {}", rtxLevel) : std::wstring(L"RTX VSR");
     if (u == Upscaler::Anime) return animeModel >= 0 ? std::wstring(AnimeSrModel(animeModel).label) : std::wstring();
-    return u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS SR" : u == Upscaler::IntelVsr ? L"Intel VSR" : L"";
+    return u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS SR" : u == Upscaler::IntelVsr ? L"Intel VSR" : u == Upscaler::Dlss ? L"DLSS SR" : L"";
 }
 // The Intel methods' self-test numbers, which pushcore_capabilities puts in reason[] of an AVAILABLE capability ("ms4k="
 // Intel VSR / XeSS SR, "gate passed ... ms=" VPL FI): every route calls this after copying the reasons

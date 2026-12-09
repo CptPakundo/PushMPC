@@ -760,6 +760,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         const std::string miss = pushmpc::animeSrMissing(PUSHCORE_ANIME_SR_ARTCNN_C4F16, nvidia && rtx);
         set(PUSHCORE_CAP_ANIME_SR, true, miss.empty(), "", miss.c_str());
     }
+    set(PUSHCORE_CAP_DLSS_SR, nvidia && rtx, fileExists(runtimeDir / L"nvngx_dlss.dll"), "needs an NVIDIA RTX card", "nvngx_dlss.dll is not installed");
     set(PUSHCORE_CAP_RTX_HDR, nvidia && rtx, fileExists(runtimeDir / L"nvngx_truehdr.dll"), "needs an NVIDIA RTX card", "nvngx_truehdr.dll is not installed");
     // DLSS 5 Neural Rendering (NR): NVIDIA's original (RTX 50) or the community SF build (RTX 20-50); AMD: lmxxf (RX 9000) or the
     // RedDuke ZLUDA worker (RX 7000)
@@ -3228,6 +3229,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 runSr = PUSHCORE_SR_METHOD_RTX;
             }
         }
+        // DLSS SR: an RTX card and nvngx_dlss.dll (the rule of PUSHCORE_CAP_DLSS_SR); else RTX VSR, which the next rules map further
+        if (runSr == PUSHCORE_SR_METHOD_DLSS && !(nvidia && rtxFamily(family) && fileExists(std::filesystem::path(runtimeDir) / L"nvngx_dlss.dll"))) {
+            veyra::log::warn("pushcore", "DLSS SR not used: it needs an NVIDIA RTX card and nvngx_dlss.dll in the runtime; RTX VSR instead");
+            runSr = PUSHCORE_SR_METHOD_RTX;
+        }
         // G11: on an RX 7000 / 9000 "RTX VSR" (or ZLUDA VSR asked for by name) runs through ZLUDA when the unlock is on
         // (its self-test passed, or forced on) and it has not failed in this instance; else FSR, as on any non-NVIDIA GPU
         if (!nvidia && (runSr == PUSHCORE_SR_METHOD_RTX || runSr == PUSHCORE_SR_METHOD_ZLUDA_VSR))
@@ -3273,6 +3279,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             s.videoSrQuality = kVideoSrFsr;   // FidelityFX picks FSR 4.1 (ML / INT8) where the driver offers it
         } else if (runSr == PUSHCORE_SR_METHOD_NIS) {
             s.videoSrQuality = eabi.pick(pushmpc::eabi::Impl::Nis) == 1 ? kVideoSrNis : kVideoSrPushNis;   // E-ABI EXT_IMPL_PICK: Auto = PushFPS NisPass (id 100)
+        } else if (runSr == PUSHCORE_SR_METHOD_DLSS) {   // the engine's DLSS SR (videoSrQuality 0); srQuality = PUSHCORE_DLSS_SR_MODEL_* (else K = engine model 0)
+            s.videoSrQuality = 0;
+            s.dlssSrModel = settings.srQuality >= PUSHCORE_DLSS_SR_MODEL_K && settings.srQuality <= PUSHCORE_DLSS_SR_MODEL_L ? settings.srQuality - PUSHCORE_DLSS_SR_MODEL_K : 0;
         }
         if (runSr == PUSHCORE_SR_METHOD_XESS) {
             // G10: Intel XeSS SR in the graph's temporal upscaler slot (FSR's: the same flow motion, depth, reset rule and
@@ -3340,7 +3349,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             namespace mo = pm::motion;
             mo::Facts f;
             f.fg = mo::activeFg(tryFg, s.multiplier);
-            f.temporalSr = s.sr && (runSr == PUSHCORE_SR_METHOD_FSR || runSr == PUSHCORE_SR_METHOD_XESS);
+            f.temporalSr = s.sr && (runSr == PUSHCORE_SR_METHOD_FSR || runSr == PUSHCORE_SR_METHOD_XESS || runSr == PUSHCORE_SR_METHOD_DLSS);
             f.nrTemporal = s.nr && s.nrTemporal;   // NR at the engine's own extent (0)
             f.nr = s.nr;
             f.guardFlow = guardFlowMode() == 1;   // wanted; the rule's per-method table says if it is read. Mode 2 (calibration): after the rule
@@ -7250,7 +7259,7 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS | PUSHCORE_FEATURE2_IMPL_PICK; }
+uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS | PUSHCORE_FEATURE2_IMPL_PICK | PUSHCORE_FEATURE2_DLSS_SR; }
 uint32_t pushcore_settingsExtent(void) { return uint32_t(sizeof(PushCoreSettings)); }
 uint32_t pushcore_hdrCurvePresets(char* out, uint32_t size) { return pushmpc::hdrcurve::Presets(out, size); }
 uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE | PUSHCORE_FEATURE_FLASH_ONLY | pushmpc::selftest::features(); }

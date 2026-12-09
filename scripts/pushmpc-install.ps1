@@ -347,6 +347,7 @@ $RuntimeFilesByVendor = @{
         'runtime\config\ngx-local.json',                                     # NGX project id (required by the NGX core)
         'runtime\experimental\nvngx_vsr.dll',                                # RTX Video Super Resolution, standard family (NGX)
         'runtime\experimental\nvngx_truehdr.dll',                            # RTX Video HDR (NGX)
+        'runtime\experimental\nvngx_dlss.dll',                               # DLSS Super Resolution 310.7 (upscaler DLSS SR: models K / M / L)
         'runtime\experimental\nvngx_dlssg.dll',                              # DLSS frame generation 310.9.1 (the fallback / high-multiplier method)
         'runtime\experimental\nr-original\nvngx_dlssnr.dll',                 # DLSS 5 Neural Rendering (NVIDIA's original NR runtime, RTX 50)
         'runtime\nvidia-vfg\NVVideoEffects.dll', 'runtime\nvidia-vfg\NVCVImage.dll', 'runtime\nvidia-vfg\nvngxruntime.dll',
