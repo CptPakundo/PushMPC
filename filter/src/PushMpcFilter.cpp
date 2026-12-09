@@ -5009,7 +5009,7 @@ void CPushMpcFilter::CopierLoop()
                 FixHdrMin(s->side);
                 if (m_hlgOut.load() && !s->side.m.count(IID_MediaSideDataHDR)) SetHdr10Side(s->side, 1, 1000.0, 0.005, 1000, 0);   // HLG: the BT.2100 reference display
                 if (m_sceneCll.load()) SceneMaxCll(s->side);   // reads Dolby Vision L1 before a strip below
-                const pm::OutputSide rule = pm::OutputSideRule(m_dvP5, m_hlgOut.load(), m_oi.hdrOutput && m_oi.hdrMetaRewritten);
+                const pm::OutputSide rule = pm::OutputSideRule(m_dvP5 ? pm::DvIn::P5 : pm::DvIn::NotP5, m_hlgOut.load(), m_oi.hdrOutput && m_oi.hdrMetaRewritten);
                 ApplyOutputSide(s->side, rule, m_oi);   // m_oi: current per its generation (SyncOutputInfo)
                 if (!hdrIn && m_itmOn.load() && IsHdrFmt(s->fmt.fmt)) {   // SDR shown as HDR10: the curve's static metadata
                     std::lock_guard<std::mutex> il(m_itmLock);

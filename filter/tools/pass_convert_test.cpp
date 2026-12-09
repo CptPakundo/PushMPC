@@ -49,7 +49,7 @@ static void SideRows()
         { true,  false, core(420, 180), noDv,       "side data, HLG->PQ not rewritten: only Dolby Vision removed, source HDR10 / CLL / HDR10+ kept" },
         { false, true,  core(420, 180), block,      "side data, rewritten: exactly the core's mastering + CLL; HDR10+ and Dolby Vision gone" },
         { false, true,  core(0, 0),     blockNoCll, "side data, rewritten, core CLL 0: no CLL (the source's 1000/400 not kept: never a mix)" } };
-    for (const auto& r : rows) { SideData s = src; ApplyOutputSide(s, pm::OutputSideRule(false, r.hlg, r.rw), r.oi);
+    for (const auto& r : rows) { SideData s = src; ApplyOutputSide(s, pm::OutputSideRule(pm::DvIn::NotP5, r.hlg, r.rw), r.oi);
         Check(s.m == r.want.m, std::format("{} ({} entries, want {})", r.what, s.m.size(), r.want.m.size())); }
 }
 

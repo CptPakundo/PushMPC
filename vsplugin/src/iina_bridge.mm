@@ -52,7 +52,8 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
-#include <libavutil/mastering_display_metadata.h>   // pmeng.h's static-metadata fill (minor 6)
+#include <libavutil/dovi_meta.h>                  // pmeng.h's HDR fill (minor 6 + 8)
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/pixdesc.h>
 #include <mpv/client.h>
 
@@ -435,7 +436,7 @@ pmeng_image ImageOf(const AVFrame* f, uint32_t fmt)
     pmeng_image im{};
     im.mem = PMENG_MEM_CPU; im.fmt = fmt; im.width = uint32_t(f->width); im.height = uint32_t(f->height);
     im.range = f->color_range; im.matrix = f->colorspace; im.primaries = f->color_primaries; im.transfer = f->color_trc;
-    pmeng_image_static_meta(&im, f);
+    pmeng_image_hdr_meta(&im, f);
     for (int i = 0; i < 4; ++i) { im.data[i] = f->data[i]; im.linesize[i] = f->linesize[i]; }
     return im;
 }

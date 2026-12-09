@@ -34,6 +34,7 @@
 
 #include "libavutil/avassert.h"
 #include "libavutil/avstring.h"
+#include "libavutil/dovi_meta.h"
 #include "libavutil/frame.h"
 #include "libavutil/hwcontext.h"
 #include "libavutil/imgutils.h"
@@ -1165,7 +1166,7 @@ static int process(AVFilterContext *ctx, AVFrame *in)
     im.matrix = in->colorspace;
     im.primaries = in->color_primaries;
     im.transfer = in->color_trc;
-    pmeng_image_static_meta(&im, in);   /* minor 6: the frame's HDR10 static metadata (0 = none) */
+    pmeng_image_hdr_meta(&im, in);   /* minor 6 + 8: the frame's HDR10 static metadata (0 = none), its Dolby Vision RPU header */
 
     /* bookkeeping before submit: outputs of this frame may be ready right away */
     props = s->props[s->seq % PM_RING];

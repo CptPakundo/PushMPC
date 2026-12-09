@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -566,6 +567,7 @@ public:
         // the frame's own colour and HDR10 static metadata: reopen once if the guess was wrong (format of the pool stays;
         // tags follow the core). Unlike colour, a frame without static metadata means none (0), never the cached stream's.
         const std::array<float, 3> fm = { src.mastering_peak_nits, src.max_cll_nits, src.max_fall_nits };
+        m_dv = pm::DvOfRpu(src.dovi, src.dovi_rpu_profile, src.dovi_bl_full_range != 0);   // the newest frame's Dolby Vision (Fill)
         const std::array<float, 3> om = { m_st.mastering_peak_nits, m_st.max_cll_nits, m_st.max_fall_nits };
         const std::array<int32_t, 4> fc = { src.range ? src.range : m_col[0], src.matrix != 2 && src.matrix ? src.matrix : m_col[1],
                                             src.primaries != 2 && src.primaries ? src.primaries : m_col[2], src.transfer != 2 && src.transfer ? src.transfer : m_col[3] };
@@ -970,9 +972,10 @@ private:
         out.matrix = 0;                   // AVCOL_SPC_RGB
         out.primaries = hdr ? 9 : 1;      // BT.2020 / BT.709
         out.transfer = hdr ? 16 : 13;     // SMPTE 2084 / IEC 61966-2-1 (sRGB)
-        // the source's HDR side data per the hosts' one rule (side_trace.h): an HLG source turned PQ or a curved picture
-        // drops the per-frame metadata; curved: the core's static block replaces the source's (vf_pushmpc.c)
-        const pm::OutputSide rule = pm::OutputSideRule(false, hdr && m_col[3] == 18, hdr && oi.hdrMetaRewritten);
+        // the source's HDR side data per the hosts' one rule (side_trace.h): an HLG source turned PQ, a curved picture or a
+        // Dolby Vision profile not known (before the first frame, an older filter) drops the per-frame metadata; curved:
+        // the core's static block replaces the source's (vf_pushmpc.c)
+        const pm::OutputSide rule = pm::OutputSideRule(m_dv, hdr && m_col[3] == 18, hdr && oi.hdrMetaRewritten);
         out.keep_dynamic_hdr = hdr && rule.dv == pm::DvRpu::Keep && !rule.rewritten ? 1 : 0;
         out.replace_static_hdr = rule.rewritten ? 1 : 0;
         if (hdr) {
@@ -1128,6 +1131,7 @@ private:
     void* m_lockCtx = nullptr;
     pmeng_stream m_st{};
     std::array<int32_t, 4> m_col{};
+    std::atomic<pm::DvIn> m_dv{ pm::DvIn::Unknown };   // the source's Dolby Vision by the newest submitted frame
     pm::Settings m_settings;
     pm::Source m_src;
     pm::Display m_disp;

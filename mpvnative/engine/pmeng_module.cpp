@@ -66,7 +66,7 @@ namespace {
 struct Instance {
     pme::Backend* b = nullptr;
     std::string err;
-    bool staticMeta = false;   // the filter fills pmeng_image's static metadata (it sent pmeng_minor >= 6)
+    int minor = 0;             // what the filter fills (its pmeng_minor option): pmeng_image's fields of a later minor are absent
 #ifndef PME_SIDECAR
     // ContentDetect on this stream's frames (a sidecar module's frames are measured by the module that loaded it)
     std::unique_ptr<pme::ContentTap> tap;
@@ -394,7 +394,7 @@ void* OpenFull(const pmeng_device* dev, const pmeng_stream* st, const char* opti
         pme::Log(std::string("open: ") + out->engine + ": " + out->description);
         auto* inst = new Instance();
         inst->b = b;
-        inst->staticMeta = std::atoi(pme::Opt(o, "pmeng_minor", "0").c_str()) >= 6;
+        inst->minor = std::atoi(pme::Opt(o, "pmeng_minor", "0").c_str());
 #ifndef PME_SIDECAR
         // ContentDetect: what the picture is, measured on the frames (option content=off: not measured)
         if (pme::Opt(o, "content", "auto") != "off") { inst->tap = std::make_unique<pme::ContentTap>(); b->content = inst->tap.get(); }
@@ -413,9 +413,13 @@ int Submit(void* h, const pmeng_image* src, int64_t pts, uint32_t flags)
 {
     auto* in = static_cast<Instance*>(h);
     if (!in || !src) return PMENG_ERROR;
-    // minor 6: an older filter's pmeng_image ends before the static metadata: the backends see 0 (absent)
+    // an older filter's pmeng_image ends before minor 6's static metadata (the backends see 0: absent) or minor 8's
+    // Dolby Vision header (the backends see dovi 2: unknown)
     pmeng_image older{};
-    if (!in->staticMeta) { std::memcpy(&older, src, offsetof(pmeng_image, mastering_peak_nits)); src = &older; }
+    if (in->minor < 8) {
+        std::memcpy(&older, src, in->minor < 6 ? offsetof(pmeng_image, mastering_peak_nits) : offsetof(pmeng_image, dovi));
+        older.dovi = 2; src = &older;
+    }
     try {
         const int r = in->b->Submit(*src, pts, flags);
 #ifndef PME_SIDECAR
