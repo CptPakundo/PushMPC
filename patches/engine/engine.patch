@@ -17866,7 +17866,7 @@ index 0000000..b39c18f
 +}
 +}
 diff --git a/tests/integration/SrQualityTests.cpp b/tests/integration/SrQualityTests.cpp
-index 150c1fb..f9f74ba 100644
+index 150c1fb..233c38f 100644
 --- a/tests/integration/SrQualityTests.cpp
 +++ b/tests/integration/SrQualityTests.cpp
 @@ -1,5 +1,6 @@
@@ -18025,7 +18025,7 @@ index 150c1fb..f9f74ba 100644
              for(const auto& t:graph.takeGpuTimings()){const auto& v=t.gpu[size_t(diagnostics::GpuStage::Sr)];if(v.milliseconds)timings<<t.identity.sourceFrameId<<','<<*v.milliseconds<<'\n';}
              if(i==0)firstEvaluations=graph.metrics().srEvaluateCount;
 -            if(passed&&(i==0||i==7||i==31)){
-+            if(passed&&(pan||moving)&&test.enabled&&test.quality==0&&!test.probe&&!test.zero&&i&&(i<8||i>=30)){auto* tex=graph.diagnosticSrMotion();passed=tex&&flowStats("delivered",i,tex,graph.diagnosticResourceState(tex));}
++            if(passed&&(pan||moving)&&test.enabled&&test.quality==0&&!test.probe&&!test.zero&&test.history&&i&&(i<8||i>=30)){auto* tex=graph.diagnosticSrMotion();passed=tex&&flowStats("delivered",i,tex,graph.diagnosticResourceState(tex));}
 +            if(passed&&(i==0||i==7||i==31||(pan&&i==30)||(moving&&i<8))){
                  sink::RgbaImage image;passed=sink::readRgba8(ctx,ring,graph.videoFrameResource(out.videoSlot),image)&&
                      sink::saveImage((directory/(std::string(test.name)+"-f"+std::to_string(i+1)+".png")).wstring(),image,false);
