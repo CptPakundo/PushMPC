@@ -36,6 +36,7 @@
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../logic/auto/plan_types.h"   // Display, Source, Choice, the budget and bitrate constants (and the settings)
 #include "../../logic/auto/caps.h"     // Gpu, Caps: what the GPU and the loaded core can do; the per-family / per-method table
+#include "../../logic/auto/costs.h"    // the priors of Costs
 #include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
@@ -315,59 +316,49 @@ inline const wchar_t* FgMethodLabel(FgMethod m, const Gpu& g)
 // is the default of Costs.signs4k until this GPU measured it (round 12b, LearnRest).
 inline constexpr double kLineArtMs4k = 0.2, kSignsMs4k = 0.45;
 
-// Measured costs (RTX 5090), ms per source frame at p95 for a
-// 4K output; refined by measurement (fgScale per method and quality, PushFlow's own speed test).
+// This run's costs, ms per source frame at p95 for a 4K output: the priors (logic/auto/costs.h: one row each, with its
+// source), refined by measurement (fgScale per method and quality, PushFlow's own speed test).
 struct Costs {
-    // FG batch p95 per multiplier M = 2..16 at 3840x2160 after VSR (the slower of the two runs, 3840x2080 x 1/0.963;
-    // 3x and 7x interpolated). The old single 7.4 ms per frame was High's. 10x, 12x and 16x Medium: measured 2026-11-26
-    // the same way (RTX 5090, clip A 1080p -> 3840x2080 VSR 4, two runs; batch p95 26.6 / 31.9 / 42.3 ms, 8x 20.3 in the
-    // same runs: about 2.6 ms per generated frame); 9x, 11x, 13x-15x interpolated. High above 8x: 8x plus 9.4 ms per frame (not measured).
-    double vfgMedium[15] = { 4.22, 7.12, 10.02, 13.78, 14.91, 18.71, 22.51, 25.09, 27.66, 30.38, 33.09, 35.80, 38.51, 41.22, 43.93 };
-    // vfgHigh 10x-16x: extrapolated (8x + 9.4 ms per frame) until the phase-4 harness run (--backend vfg --q 2 --multiplier 10/12/16)
-    double vfgHigh[15]   = { 9.39, 17.72, 26.04, 34.74, 44.14, 53.50, 62.91, 72.32, 81.73, 91.14, 100.55, 109.96, 119.37, 128.78, 138.19 };
-    double vfgLowShare = 0.40;                      // VFG Low ~0.35-0.4 x Medium (1080p quality runs)
-    // DLSS-G with FidelityFX flow: flow + refine per source frame, then per generated frame (2x 1.47, 4x 3.87 p95)
-    double dlssgFlow = 1.8, dlssgPerFrame = 1.2;
-    // FG Lite: each generated frame skips the second network (the port's RTX 3070 figures: -29..-34 % per generated
-    // frame at 2x, -45 % at 4x); a prior until measured (fgScale[kKeyDlssgLite])
-    double dlssgLiteShare = 0.62;
-    // HelixSR frame generation (FidelityFX frame interpolation + its own work): the 2x frame about FSR FG's cost, each further
-    // generated frame ~0.3 of it (HelixSR's BC-250 1080p figures: 2.1 ms for 2x, 3.2 ms for all three of 4x); a prior
-    double helixNextShare = 0.3;
-    // PushFlow (4K p95, gpu-best 4b): first generated frame of a pair, each further one; Fast, Balanced, Quality
-    double pfFirst[3] = { 4.49, 5.68, 11.96 }, pfNext[3] = { 3.15, 3.93, 11.40 };
+    // VFG batch per multiplier M = 2..16; Low is a share of Medium
+    std::array<double, 15> vfgMedium = costs::priors<costs::Id::VfgMedium, 15>(), vfgHigh = costs::priors<costs::Id::VfgHigh, 15>();
+    double vfgLowShare = costs::prior<costs::Id::VfgLowShare>();
+    // DLSS-G with FidelityFX flow: flow + refine per source frame, then per generated frame; FG Lite's share of the latter
+    // (fgScale[kKeyDlssgLite] measures it)
+    double dlssgFlow = costs::prior<costs::Id::DlssgFlow>(), dlssgPerFrame = costs::prior<costs::Id::DlssgPerFrame>(), dlssgLiteShare = costs::prior<costs::Id::DlssgLiteShare>();
+    // HelixSR frame generation (FidelityFX frame interpolation + its own work): the 2x frame about FSR FG's cost, then this share of it
+    double helixNextShare = costs::prior<costs::Id::HelixNextShare>();
+    // PushFlow: first generated frame of a pair, each further one; Fast, Balanced, Quality
+    std::array<double, 3> pfFirst = costs::priors<costs::Id::PfFirst, 3>(), pfNext = costs::priors<costs::Id::PfNext, 3>();
     bool pfBenched = false;                         // replaced by PushFlowBench on this card (already absolute)
     // PushFlow above 4x (flow once, PUSHCORE_FEATURE_PUSHFLOW16): each frame of a pair after the first is a rebuild from
-    // the grids alone (one full-size pass, no network). Prior: not measured yet (an estimate for a 4K rebuild on the
-    // RTX 5090); the speed test measures it per tier (PfRebuild*, pfRebuildBenched) and fgScale learns the rest
-    double pfRebuild[3] = { 0.8, 0.8, 0.8 };
+    // the grids alone; the speed test measures it per tier (PfRebuild*, pfRebuildBenched) and fgScale learns the rest
+    std::array<double, 3> pfRebuild = costs::priors<costs::Id::PfRebuild, 3>();
     bool pfRebuildBenched = false;
-    double fsrFg = 4.2;                            // FSR 3.1 FG 2x incl. FidelityFX flow
+    double fsrFg = costs::prior<costs::Id::FsrFg>();   // FSR 3.1 FG 2x incl. FidelityFX flow
     // NVOF FG 2x: NVIDIA's optical-flow engine (fixed time per source frame, off the shaders; Turing's NVOFA about half
-    // the speed of Ampere+'s) + FSR 3.1's interpolation without its own flow (~60 % of fsrFg). RTX 5090, clip A 1080p ->
-    // 4K NIS, 2x: graph span 4.9-5.0 ms against FSR FG's 3.0 ms (T5b, 2026-11-25)
-    double nvofEngine = 2.0, nvofInterpShare = 0.6;
+    // the speed of Ampere+'s) + FSR 3.1's interpolation without its own flow
+    double nvofEngine = costs::prior<costs::Id::NvofEngine>(), nvofInterpShare = costs::prior<costs::Id::NvofInterpShare>();
     bool nvofTuring = false;                        // set by Decide for RTX 20 / GTX 16
-    double frc = 6.7;                               // AMD FRC 2x
+    double frc = costs::prior<costs::Id::AmdFrc>();   // AMD FRC 2x
     // Intel VPL AI frame interpolation: ms per source frame at 1080p 2x (an estimate for Arc until its self-test measured it;
     // then that number, absolute), per further generated frame the same again, with the output pixels
-    double vplFi = 12.0; bool vplMeasured = false;
-    // Intel VSR (the driver's video processor super resolution): ms for a 4K output (estimate; the self-test's measurement)
-    double ivsrSr = 2.0; bool ivsrMeasured = false;
+    double vplFi = costs::prior<costs::Id::VplFi>(); bool vplMeasured = false;
+    // Intel VSR (the driver's video processor super resolution): ms for a 4K output
+    double ivsrSr = costs::prior<costs::Id::IntelVsr>(); bool ivsrMeasured = false;
     double ivsrScale = 1.0; bool learnedIvsr = false;   // learned measured/prior ratio (pushcore's srMs while it runs)
     // Intel XeSS frame generation (headless swap chain): the graph's flow + refine per source frame (as DLSS-G's), XeFG's
     // interpolation per generated frame at 4K (estimate for Arc with the card factor; learned through fgScale)
-    double xefgFlow = 1.8, xefgPerFrame = 4.0; bool xefgMeasured = false;   // measured: per frame absolute (the self-test)
-    // Intel XeSS SR (temporal, XMX on Arc): ms for a 4K output (estimate; the self-test's measurement), learned ratio
-    double xessSr = 3.5; bool xessMeasured = false;
+    double xefgFlow = costs::prior<costs::Id::XefgFlow>(), xefgPerFrame = costs::prior<costs::Id::XefgPerFrame>(); bool xefgMeasured = false;   // measured: per frame absolute (the self-test)
+    // Intel XeSS SR (temporal, XMX on Arc): ms for a 4K output, learned ratio
+    double xessSr = costs::prior<costs::Id::XessSr>(); bool xessMeasured = false;
     double xessScale = 1.0; bool learnedXess = false;
-    double vsrUp[4] = { 0.61, 0.76, 1.59, 2.40 };   // RTX VSR standard 1080p -> 4K, median
-    double vsrUpHb[4] = { 1.19, 1.80, 2.73, 4.40 }; // VFX "high bitrate" 16..19 (measured, gpu-best 4b)
-    double vsrUpSt[4] = { 1.59, 1.59, 4.52, 4.52 }; // VFX "streaming" 21 (tiers 1-2) / 23 (tiers 3-4)
-    double vsrAr[4] = { 1.46, 3.60, 5.70, 7.77 };   // 4K -> 4K artifact reduction (L2, L3 interpolated)
-    double fsrSr = 0.65, nisSr = 0.19;              // FSR upscale incl. its flow, NIS (4K)
+    std::array<double, 4> vsrUp = costs::priors<costs::Id::VsrStandard, 4>();       // RTX VSR by level: standard
+    std::array<double, 4> vsrUpHb = costs::priors<costs::Id::VsrHighBitrate, 4>();  // VFX "high bitrate"
+    std::array<double, 4> vsrUpSt = costs::priors<costs::Id::VsrStreaming, 4>();    // VFX "streaming"
+    std::array<double, 4> vsrAr = costs::priors<costs::Id::VsrArtifact, 4>();       // 4K -> 4K artifact reduction
+    double fsrSr = costs::prior<costs::Id::FsrSr>(), nisSr = costs::prior<costs::Id::NisSr>();   // FSR upscale incl. its flow, NIS
     double deband1080 = 0.15;                       // deband pass at 1080p (medium), p95 prior
-    double vsrP95 = 1.20;
+    double vsrP95 = costs::prior<costs::Id::VsrP95>();
     double base4k = 0.45;                           // colour, conversion, upload (whole graph minus stages)
     double signs4k = kSignsMs4k;                    // the sign hold (the subtitle pass over the whole picture) at 4K: prior, then measured (LearnRest)
     double nrMs = 4.0;                             // Neural Rendering p95 (prior; per family below until measured)
@@ -676,7 +667,7 @@ inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family
     const UpRow& u = UpRowOf(UpRowOf(method).cost);
     if (u.ms) return c.*u.ms * pix * c.vsrP95 * (u.scale ? c.*u.scale : 1.0) * (u.measured && c.*u.measured ? 1.0 : c.card);
     if (u.v == Upscaler::Anime) return c.animeSrMs;   // absolute (PickAnimeSr)
-    const double* table = ar ? c.vsrAr : family == int(VsrStyle::HighBitrate) ? c.vsrUpHb : family == int(VsrStyle::Streaming) ? c.vsrUpSt : c.vsrUp;
+    const std::array<double, 4>& table = ar ? c.vsrAr : family == int(VsrStyle::HighBitrate) ? c.vsrUpHb : family == int(VsrStyle::Streaming) ? c.vsrUpSt : c.vsrUp;
     return table[std::min(level, 4) - 1] * pix * c.vsrP95 * c.vsrScale * c.card;
 }
 inline double DebandCost(const Costs& c, int strength, uint32_t w, uint32_t h)
@@ -799,7 +790,7 @@ inline std::vector<FgMethod> FgOrder(const Gpu& g);
 // name table (CardFactor) is a guess; PushFlow's speed test (pushcore_pushFlowBench, run once per card, cached in
 // HKCU\Software\PushMPC\Learned) is a measurement of this GPU's shader + ML throughput at the real size. Its Balanced
 // first-frame p95, normalised to 4K, against the RTX 5090's 5.68 ms, replaces the table once it exists.
-inline constexpr double kPfBalanced5090 = 5.68;
+inline constexpr double kPfBalanced5090 = costs::priors<costs::Id::PfFirst, 3>()[1];
 inline bool ApplyMeasuredCard(Costs& c)
 {
     if (!c.pfBenched || c.pfFirst[1] <= 0) return false;
