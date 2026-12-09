@@ -19,6 +19,13 @@
 
 namespace pm {
 
+// a stored / typed word (any case, aliases too) by the setting's generated list; an unknown or empty word = def: the ONE word -> value rule
+template <class E, size_t N> E FromWord(const settings::Word (&list)[N], std::wstring_view v, E def)
+{
+    const settings::Word* w = wire::FindWord(list, int(N), v);
+    return w ? E(int(w->v)) : def;
+}
+
 inline constexpr int kAuto = -1, kOff = 0;
 inline constexpr int kNrCustom = 1, kNrAuto = 2;   // Settings.cleanUp: Neural Rendering's own drop-down (never kAuto)
 inline constexpr int kMaxSmoother = 16;   // the largest fixed Smoother (NVIDIA VFG 16x; other methods stop lower)
@@ -78,7 +85,7 @@ enum class HdrToSdr { Auto = 0, Player = 1, PushMpc = 2 };   // HDR source, Wind
 enum class OsdMode { Off = 0, Brief = 1, Always = 2 };
 enum class OsdDetail { Basic = 0, Detailed = 1, Stats = 2 };   // P836: what the box holds (registry OsdDetail: Basic, Detailed, Stats)
 enum class OsdCorner { TopLeft = 0, TopRight = 1 };            // P873: where the box sits (registry OsdCorner: TopLeft, TopRight)
-inline OsdCorner ParseOsdCorner(const std::wstring& v) { return _wcsicmp(v.c_str(), L"TopRight") == 0 ? OsdCorner::TopRight : OsdCorner::TopLeft; }
+inline OsdCorner ParseOsdCorner(std::wstring_view v) { return FromWord(settings::kWords_osdCorner, v, OsdCorner::TopLeft); }
 inline const wchar_t* OsdCornerStr(OsdCorner c) { return c == OsdCorner::TopRight ? L"TopRight" : L"TopLeft"; }
 enum class BatteryMode { Light = 0, Same = 1 };
 
@@ -199,38 +206,23 @@ inline int HudLockValue(const Settings& s, bool supported)
 inline std::wstring ChoiceStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : std::to_wstring(v); }
 inline std::wstring OnOffStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : L"On"; }
 inline const wchar_t* NrPriorityStr(NrPriority p) { return p == NrPriority::Performance ? L"Performance" : L"Visuals"; }
-inline NrPriority ParseNrPriority(const std::wstring& v, NrPriority def)
-{
-    if (_wcsicmp(v.c_str(), L"Visuals") == 0 || _wcsicmp(v.c_str(), L"PreferVisuals") == 0) return NrPriority::Visuals;
-    if (_wcsicmp(v.c_str(), L"Performance") == 0 || _wcsicmp(v.c_str(), L"PreferPerformance") == 0) return NrPriority::Performance;
-    return def;
-}
+inline NrPriority ParseNrPriority(std::wstring_view v, NrPriority def) { return FromWord(settings::kWords_nrPriority, v, def); }
 inline const wchar_t* AutoPresetStr(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Smoothness" : L"Visuals"; }
 inline const wchar_t* AutoPresetLabel(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Prefer smoothness" : L"Prefer visuals"; }
 // Balanced (a third preset until 2026-12-03) reads as Visuals; Performance / PreferPerformance (the old name) as Smoothness
-inline AutoPreset ParseAutoPreset(const std::wstring& v, AutoPreset def)
-{
-    auto is = [&](const wchar_t* w) { return _wcsicmp(v.c_str(), w) == 0; };
-    if (is(L"Visuals") || is(L"PreferVisuals") || is(L"Balanced")) return AutoPreset::Visuals;
-    if (is(L"Smoothness") || is(L"PreferSmoothness") || is(L"Performance") || is(L"PreferPerformance")) return AutoPreset::Smoothness;
-    return def;
-}
+inline AutoPreset ParseAutoPreset(std::wstring_view v, AutoPreset def) { return FromWord(settings::kWords_preset, v, def); }
 inline const wchar_t* FgQualityStr(FgQuality q) { return q == FgQuality::High ? L"High" : q == FgQuality::Low ? L"Low" : q == FgQuality::Medium ? L"Medium" : L"Auto"; }
 inline const wchar_t* FgMethodStr(FgMethod m) { switch (m) { case FgMethod::Vfg: return L"VFG"; case FgMethod::Dlssg: return L"DLSSG"; case FgMethod::PushFlow: return L"PushFlow"; case FgMethod::Fsr: return L"FSR"; case FgMethod::AmdFrc: return L"AMDFRC"; case FgMethod::Nvof: return L"NVOF"; case FgMethod::XeFg: return L"XeFG"; case FgMethod::Vpl: return L"VPL"; case FgMethod::HelixFg: return L"HELIXFG"; default: return L"Auto"; } }
 inline const wchar_t* FgMethodLabel(FgMethod m) { switch (m) { case FgMethod::Vfg: return L"NVIDIA VFG"; case FgMethod::Dlssg: return L"DLSS-G"; case FgMethod::PushFlow: return L"PushFlow"; case FgMethod::Fsr: return L"FSR FG"; case FgMethod::AmdFrc: return L"AMD FRC"; case FgMethod::Nvof: return L"NVOF FG"; case FgMethod::XeFg: return L"XeSS FG"; case FgMethod::Vpl: return L"Intel VPL FI"; case FgMethod::HelixFg: return L"HelixSR FG"; default: return L"Auto"; } }
 inline const wchar_t* VrrStr(VrrMode v) { return v == VrrMode::On ? L"On" : v == VrrMode::Off ? L"Off" : L"Auto"; }
-inline Upscaler ParseUpscaler(std::wstring_view v) { const settings::Word* w = wire::FindWord(settings::kWords_upscaler, int(std::size(settings::kWords_upscaler)), v); return w ? Upscaler(int(w->v)) : Upscaler::Auto; }   // a stored / typed word (schema/settings.json, aliases too, any case)
+inline Upscaler ParseUpscaler(std::wstring_view v) { return FromWord(settings::kWords_upscaler, v, Upscaler::Auto); }
 inline const wchar_t* UpscalerStr(Upscaler u) { return u == Upscaler::Rtx ? L"RTX" : u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS" : u == Upscaler::IntelVsr ? L"IntelVSR" : u == Upscaler::Anime ? L"Anime" : u == Upscaler::Dlss ? L"DLSS" : L"Auto"; }
 inline const wchar_t* TargetStr(UpscaleTarget t) { return t == UpscaleTarget::P1440 ? L"1440p" : t == UpscaleTarget::K4 ? L"4K" : t == UpscaleTarget::K5 ? L"5K" : L"Screen"; }
 inline const wchar_t* StrengthStr(CleanStrength s) { return s == CleanStrength::Subtle ? L"Subtle" : s == CleanStrength::Balanced ? L"Balanced" : L"Strong"; }   // stored / option word
 // W4a: what the page and the logs show for Custom's strength (no preset name reused: Subtle / Balanced are NR Auto presets)
 inline const wchar_t* StrengthLabel(CleanStrength s) { return s == CleanStrength::Subtle ? L"Light" : s == CleanStrength::Balanced ? L"Medium" : L"Strong"; }
 // Custom's strength from a stored or option word: Subtle / Light, Balanced / Medium, anything else Strong (as before)
-inline CleanStrength ParseStrength(const std::wstring& w)
-{
-    auto is = [&](const wchar_t* x) { return _wcsicmp(w.c_str(), x) == 0; };
-    return is(L"Subtle") || is(L"Light") ? CleanStrength::Subtle : is(L"Balanced") || is(L"Medium") ? CleanStrength::Balanced : CleanStrength::Strong;
-}
+inline CleanStrength ParseStrength(std::wstring_view v) { return FromWord(settings::kWords_strength, v, CleanStrength::Strong); }
 inline const wchar_t* VsrStyleStr(VsrStyle v) { return v == VsrStyle::HighBitrate ? L"HighBitrate" : v == VsrStyle::Streaming ? L"Streaming" : v == VsrStyle::Standard ? L"Standard" : L"Auto"; }
 inline const wchar_t* VsrStyleLabel(VsrStyle v) { return v == VsrStyle::HighBitrate ? L"high bitrate (keeps detail)" : v == VsrStyle::Streaming ? L"streaming (cleans hardest)" : L"standard"; }
 inline const wchar_t* HdrBoostStr(HdrBoost b) { switch (b) { case HdrBoost::Off: return L"Off"; case HdrBoost::Low: return L"Low"; case HdrBoost::Medium: return L"Medium"; case HdrBoost::High: return L"High"; default: return L"Auto"; } }
@@ -241,10 +233,8 @@ inline const wchar_t* DebandStrengthStr(DebandStrength d) { return d == DebandSt
 inline int ParseChoice(const std::wstring& s, int lo, int hi, int def)
 {
     if (s.empty()) return def;
-    if (_wcsicmp(s.c_str(), L"Auto") == 0) return kAuto;
-    if (_wcsicmp(s.c_str(), L"Off") == 0) return kOff;
-    const int n = _wtoi(s.c_str());
-    return n >= lo && n <= hi ? n : def;
+    const long n = std::wcstol(s.c_str(), nullptr, 10);
+    return FromWord(settings::kWords_smoother, s, n >= lo && n <= hi ? int(n) : def);   // Auto / Off, else the leading number
 }
 // GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = the default (logic/picture/grain.h)
 inline double ParseGrainStrength(const std::wstring& s)
@@ -262,34 +252,19 @@ template <class T> std::wstring DecimalStr(T v)
     return b;
 }
 inline std::wstring GrainStrengthStr(double v) { return DecimalStr(v); }
-inline int ParseOnOff(const std::wstring& s, int def)
-{
-    if (s.empty()) return def;
-    if (_wcsicmp(s.c_str(), L"Auto") == 0) return kAuto;
-    if (_wcsicmp(s.c_str(), L"Off") == 0 || s == L"0") return kOff;
-    if (_wcsicmp(s.c_str(), L"On") == 0 || s == L"1") return 1;
-    return def;
-}
+inline int ParseOnOff(std::wstring_view v, int def) { return FromWord(settings::kWords_deband, v, def); }   // Auto / Off / On, 0 / 1: the same list for every such row
 // Neural Rendering, legacy names (registry CleanUp, option cleanup): Off or On (= Custom). Auto was a choice in older
 // versions; it is still accepted (old settings, scripts) and means Off: the general Auto never turns Neural Rendering on.
 // Anything else keeps def.
-inline int ParseNeuralRendering(const std::wstring& s, int def)
+inline int ParseNeuralRendering(std::wstring_view v, int def)
 {
-    if (_wcsicmp(s.c_str(), L"Custom") == 0) return kNrCustom;
     constexpr int kUnknown = 99;
-    const int v = ParseOnOff(s, kUnknown);
-    return v == kUnknown ? def : v == 1 ? kNrCustom : kOff;
+    const int m = FromWord(settings::kWords_cleanUp, v, kUnknown);
+    return m == kUnknown ? def : m == kNrAuto ? kOff : m;
 }
 // Neural Rendering's own drop-down (registry NeuralRendering, option neural_rendering): Off | Auto | Custom; On / 1 =
 // Custom, 0 = Off. Auto here is Neural Rendering's own Auto (kNrAuto). Anything else keeps def.
-inline int ParseNrMode(const std::wstring& s, int def)
-{
-    if (s.empty()) return def;
-    if (_wcsicmp(s.c_str(), L"Auto") == 0) return kNrAuto;
-    if (_wcsicmp(s.c_str(), L"Custom") == 0 || _wcsicmp(s.c_str(), L"On") == 0 || s == L"1") return kNrCustom;
-    if (_wcsicmp(s.c_str(), L"Off") == 0 || s == L"0") return kOff;
-    return def;
-}
+inline int ParseNrMode(std::wstring_view v, int def) { return FromWord(settings::kWords_cleanUp, v, def); }
 inline const wchar_t* NrModeStr(int v) { return v == kNrAuto ? L"Auto" : v == kNrCustom ? L"Custom" : L"Off"; }
 // The legacy mirror written next to NeuralRendering: Custom = On, NR's Auto = Auto (an older build and a Mac read that as
 // Off), Off = Off. On a Mac the same CleanUp key is the noise filter's switch
@@ -306,12 +281,7 @@ inline int NrFromStored(const std::wstring& neuralRendering, const std::wstring&
     return matches ? m : ParseNeuralRendering(cleanUp, kOff);
 }
 // Neural Rendering Auto's preset words (registry NrAutoPreset, option neural_rendering_preset); anything else keeps def
-inline NrPreset ParseNrPreset(const std::wstring& s, NrPreset def)
-{
-    auto is = [&](const wchar_t* w) { return _wcsicmp(s.c_str(), w) == 0; };
-    return is(L"Subtle") ? NrPreset::Subtle : is(L"Balanced") ? NrPreset::Balanced : is(L"Transformative") ? NrPreset::Transformative
-         : is(L"Maximum") ? NrPreset::Maximum : def;
-}
+inline NrPreset ParseNrPreset(std::wstring_view v, NrPreset def) { return FromWord(settings::kWords_nrPreset, v, def); }
 inline const wchar_t* NrPresetStr(NrPreset p)
 {
     return p == NrPreset::Subtle ? L"Subtle" : p == NrPreset::Transformative ? L"Transformative" : p == NrPreset::Maximum ? L"Maximum" : L"Balanced";
@@ -321,7 +291,9 @@ inline const wchar_t* NrPresetStr(NrPreset p)
 inline void ParseNrMenu(const std::wstring& s, int& mode, NrPreset& preset)
 {
     constexpr NrPreset kNone = NrPreset(-1);
-    const std::wstring w = s.size() > 5 && _wcsnicmp(s.c_str(), L"auto-", 5) == 0 ? s.substr(5) : s;
+    constexpr settings::Word kPrefix[] = { { "auto-", 0, nullptr } };
+    constexpr size_t kLen = 5;   // of "auto-"
+    const std::wstring w = s.size() > kLen && wire::FindWord(kPrefix, 1, std::wstring_view(s).substr(0, kLen)) ? s.substr(kLen) : s;
     const NrPreset p = ParseNrPreset(w, kNone);
     if (p != kNone) { mode = kNrAuto; preset = p; return; }
     if (w.size() == s.size()) mode = ParseNrMode(s, mode);   // auto-<unknown> keeps both

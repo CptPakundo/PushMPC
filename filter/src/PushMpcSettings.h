@@ -38,68 +38,50 @@ inline Settings LoadSettings()
     s.smoother = ParseChoice(RegReadStr(k, L"Smoother"), 2, kMaxSmoother, kAuto);
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
-    s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
     for (wchar_t ch : RegReadStr(k, L"HdrCurve")) if (ch > L' ' && ch <= L'~' && s.hdrCurve.size() < kHdrCurveIdMax) s.hdrCurve += char(ch);   // a printable ASCII id, as the core takes it
     if (_stricmp(s.hdrCurve.c_str(), "off") == 0) s.hdrCurve.clear();   // "Off" = absent (one Off item on the page)
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
-    s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);   // on: SDR video as HDR10 when Windows HDR is on
-    s.preset = ParseAutoPreset(RegReadStr(k, L"AutoPreset"), AutoPreset::Visuals);
-    const std::wstring q = RegReadStr(k, L"FgQuality");
-    s.fgQuality = _wcsicmp(q.c_str(), L"High") == 0 ? FgQuality::High : _wcsicmp(q.c_str(), L"Low") == 0 ? FgQuality::Low
-                : _wcsicmp(q.c_str(), L"Medium") == 0 ? FgQuality::Medium : FgQuality::Auto;
-    // settings saved before version 2 wrote "Medium" as the default: that is Auto now (Medium, High where it fits)
-    const int version = _wtoi(RegReadStr(k, L"SettingsVersion").c_str());
-    if (version < 2 && s.fgQuality == FgQuality::Medium) s.fgQuality = FgQuality::Auto;
-    const std::wstring fm = RegReadStr(k, L"FgMethod");
-    s.fgMethod = _wcsicmp(fm.c_str(), L"VFG") == 0 ? FgMethod::Vfg : (_wcsicmp(fm.c_str(), L"DLSSG") == 0 || _wcsicmp(fm.c_str(), L"DLSS-G") == 0) ? FgMethod::Dlssg
-               : _wcsicmp(fm.c_str(), L"PushFlow") == 0 ? FgMethod::PushFlow : _wcsicmp(fm.c_str(), L"FSR") == 0 ? FgMethod::Fsr
-               : (_wcsicmp(fm.c_str(), L"AMDFRC") == 0 || _wcsicmp(fm.c_str(), L"FRC") == 0) ? FgMethod::AmdFrc : _wcsicmp(fm.c_str(), L"NVOF") == 0 ? FgMethod::Nvof
-               : (_wcsicmp(fm.c_str(), L"XeFG") == 0 || _wcsicmp(fm.c_str(), L"XeSSFG") == 0) ? FgMethod::XeFg : _wcsicmp(fm.c_str(), L"VPL") == 0 ? FgMethod::Vpl
-               : _wcsicmp(fm.c_str(), L"HELIXFG") == 0 ? FgMethod::HelixFg : FgMethod::Auto;
-    const std::wstring vr = RegReadStr(k, L"Vrr");
-    s.vrr = _wcsicmp(vr.c_str(), L"On") == 0 ? VrrMode::On : _wcsicmp(vr.c_str(), L"Off") == 0 ? VrrMode::Off : VrrMode::Auto;
-    const std::wstring up = RegReadStr(k, L"Upscaler");
-    s.upscaler = ParseUpscaler(up);
+    auto word = [&](const wchar_t* name, const auto& list, auto& out) { out = FromWord(list, RegReadStr(k, name), out); };   // an absent / unknown word keeps the default
+    word(L"SdrToHdr", settings::kWords_sdrToHdr, s.sdrToHdr);   // on: SDR video as HDR10 when Windows HDR is on
+    word(L"NrPriority", settings::kWords_nrPriority, s.nrPriority);
+    word(L"AutoPreset", settings::kWords_preset, s.preset);
+    word(L"FgQuality", settings::kWords_fgQuality, s.fgQuality);
+    word(L"VsrStyle", settings::kWords_vsrStyle, s.vsrStyle);
+    // settings saved before version 2 wrote "Medium" / "Standard" as the default: that is Auto now (Medium, High where it fits)
+    if (_wtoi(RegReadStr(k, L"SettingsVersion").c_str()) < 2) {
+        if (s.fgQuality == FgQuality::Medium) s.fgQuality = FgQuality::Auto;
+        if (s.vsrStyle == VsrStyle::Standard) s.vsrStyle = VsrStyle::Auto;
+    }
+    word(L"FgMethod", settings::kWords_fgMethod, s.fgMethod);
+    word(L"Vrr", settings::kWords_vrr, s.vrr);
+    word(L"Upscaler", settings::kWords_upscaler, s.upscaler);
     s.animeModel = RegReadStr(k, L"AnimeModel");
     if (_wcsicmp(s.animeModel.c_str(), L"Auto") == 0) s.animeModel.clear();
-    const std::wstring t = RegReadStr(k, L"UpscaleTarget");
-    s.target = _wcsicmp(t.c_str(), L"1440p") == 0 ? UpscaleTarget::P1440 : _wcsicmp(t.c_str(), L"4K") == 0 ? UpscaleTarget::K4
-             : _wcsicmp(t.c_str(), L"5K") == 0 ? UpscaleTarget::K5 : UpscaleTarget::Screen;
-    const std::wstring c = RegReadStr(k, L"CleanUpStrength");
-    s.strength = ParseStrength(c);
-    const std::wstring v = RegReadStr(k, L"VsrStyle");
-    s.vsrStyle = (_wcsicmp(v.c_str(), L"HighBitrate") == 0 || _wcsicmp(v.c_str(), L"High bitrate") == 0) ? VsrStyle::HighBitrate
-               : _wcsicmp(v.c_str(), L"Streaming") == 0 ? VsrStyle::Streaming : _wcsicmp(v.c_str(), L"Standard") == 0 && version >= 2 ? VsrStyle::Standard : VsrStyle::Auto;
-    s.deband = ParseOnOff(RegReadStr(k, L"Deband"), kAuto);
-    s.grainRemoval = ParseOnOff(RegReadStr(k, L"GrainRemoval"), kAuto);
+    word(L"UpscaleTarget", settings::kWords_target, s.target);
+    word(L"CleanUpStrength", settings::kWords_strength, s.strength);
+    word(L"Deband", settings::kWords_deband, s.deband);
+    word(L"DebandStrength", settings::kWords_debandStrength, s.debandStrength);
+    word(L"GrainRemoval", settings::kWords_grainRemoval, s.grainRemoval);
     s.grainStrength = ParseGrainStrength(RegReadStr(k, L"GrainStrength"));
-    const std::wstring ds = RegReadStr(k, L"DebandStrength");
-    s.subtitleHold = ParseOnOff(RegReadStr(k, L"SubtitleHold"), kAuto);
-    s.hudLock = ParseOnOff(RegReadStr(k, L"HudLock"), kAuto);
-    s.animation = ParseOnOff(RegReadStr(k, L"Animation"), kAuto);
-    { const std::wstring am = RegReadStr(k, L"AnimationMode");
-      s.animMode = _wcsicmp(am.c_str(), L"Full") == 0 ? 0 : (_wcsicmp(am.c_str(), L"CameraOnly") == 0 || _wcsicmp(am.c_str(), L"Camera only") == 0) ? 1 : _wcsicmp(am.c_str(), L"Off") == 0 ? 2 : kAuto; }
-    s.holdTransients = ParseOnOff(RegReadStr(k, L"HoldTransients"), kAuto);
-    s.holdUnexplained = ParseOnOff(RegReadStr(k, L"HoldUnexplained"), kAuto);
-    s.lineArt = ParseOnOff(RegReadStr(k, L"LineArt"), kAuto);
-    s.debandStrength = _wcsicmp(ds.c_str(), L"Low") == 0 ? DebandStrength::Low : _wcsicmp(ds.c_str(), L"High") == 0 ? DebandStrength::High : DebandStrength::Medium;
-    const std::wstring hb = RegReadStr(k, L"HdrBoost");
-    s.hdrBoost = _wcsicmp(hb.c_str(), L"Off") == 0 ? HdrBoost::Off : _wcsicmp(hb.c_str(), L"Low") == 0 ? HdrBoost::Low
-               : _wcsicmp(hb.c_str(), L"Medium") == 0 ? HdrBoost::Medium : _wcsicmp(hb.c_str(), L"High") == 0 ? HdrBoost::High : HdrBoost::Auto;
-    const std::wstring hm = RegReadStr(k, L"HdrMethod");
-    s.hdrMethod = (_wcsicmp(hm.c_str(), L"RTX") == 0 || _wcsicmp(hm.c_str(), L"RTX Video HDR") == 0) ? HdrMethod::Rtx : HdrMethod::Auto;
+    word(L"SubtitleHold", settings::kWords_subtitleHold, s.subtitleHold);
+    word(L"HudLock", settings::kWords_hudLock, s.hudLock);
+    word(L"Animation", settings::kWords_animation, s.animation);
+    word(L"AnimationMode", settings::kWords_animMode, s.animMode);
+    word(L"HoldTransients", settings::kWords_holdTransients, s.holdTransients);
+    word(L"HoldUnexplained", settings::kWords_holdUnexplained, s.holdUnexplained);
+    word(L"LineArt", settings::kWords_lineArt, s.lineArt);
+    word(L"HdrBoost", settings::kWords_hdrBoost, s.hdrBoost);
+    word(L"HdrMethod", settings::kWords_hdrMethod, s.hdrMethod);
     s.sdrGamma24 = RegReadStr(k, L"SdrGamma") == L"2.4";
-    { const std::wstring h = RegReadStr(k, L"HdrToSdr");
-      s.hdrToSdr = (_wcsicmp(h.c_str(), L"Player") == 0 || _wcsicmp(h.c_str(), L"Renderer") == 0) ? HdrToSdr::Player
-                 : _wcsicmp(h.c_str(), L"PushMPC") == 0 ? HdrToSdr::PushMpc : HdrToSdr::Auto; }
+    word(L"HdrToSdr", settings::kWords_hdrToSdr, s.hdrToSdr);
     s.hdrLimit = RegReadBool(k, L"HdrLimit", true);
-    { const std::wstring h = RegReadStr(k, L"HdrPin"); s.hdrPin = _wcsicmp(h.c_str(), L"Off") == 0 ? 0 : _wcsicmp(h.c_str(), L"PushMPC") == 0 ? 1 : 2; }
+    word(L"HdrPin", settings::kWords_hdrPin, s.hdrPin);
     { const int p = _wtoi(RegReadStr(k, L"DisplayPeak").c_str()); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
-    { const std::wstring o = RegReadStr(k, L"Osd"); s.osd = _wcsicmp(o.c_str(), L"Off") == 0 ? OsdMode::Off : _wcsicmp(o.c_str(), L"Always") == 0 ? OsdMode::Always : OsdMode::Brief; }
-    { const std::wstring o = RegReadStr(k, L"OsdDetail"); s.osdDetail = _wcsicmp(o.c_str(), L"Detailed") == 0 ? OsdDetail::Detailed : _wcsicmp(o.c_str(), L"Stats") == 0 ? OsdDetail::Stats : OsdDetail::Basic; }
-    s.osdCorner = ParseOsdCorner(RegReadStr(k, L"OsdCorner"));   // P873
-    s.onBattery = _wcsicmp(RegReadStr(k, L"OnBattery").c_str(), L"Same") == 0 ? BatteryMode::Same : BatteryMode::Light;
+    word(L"Osd", settings::kWords_osd, s.osd);
+    word(L"OsdDetail", settings::kWords_osdDetail, s.osdDetail);
+    word(L"OsdCorner", settings::kWords_osdCorner, s.osdCorner);   // P873
+    word(L"OnBattery", settings::kWords_onBattery, s.onBattery);
     s.frameLog = RegReadBool(k, L"FrameLog", false);
     for (int i = 0; i < wire::kRowCount; ++i) wire::Parse(wire::kRows[i], std::wstring_view(RegReadStr(k, wire::Key(wire::kRows[i]).c_str())), s.*wire::kMembers<Settings>[i]);   // the wire rows (absent / unknown word = Auto)
     RegCloseKey(k);
