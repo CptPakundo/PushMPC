@@ -4,7 +4,7 @@
   sdli1995/dlssg_for_sm86), for RTX 20 owners, and GTX 1650 / 1660 owners (unproven there: the self-test decides).
 
 .DESCRIPTION
-  Setup downloads the port on RTX 20 cards (scripts\dlssg-port-fetch.ps1). pushcore runs its self-test the first time
+  Setup downloads the port on RTX 20 cards (Add-DlssgPort in scripts/pushmpc-install.ps1). pushcore runs its self-test the first time
   a video plays with DLSS-G on this card and driver: the port installs, DLSS-G starts and 240 generated frames come out
   valid = pass; anything else = fail, and PushMPC falls back to PushFlow / NVIDIA optical flow / FSR frame generation.
 

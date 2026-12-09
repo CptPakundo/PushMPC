@@ -28,12 +28,16 @@ inline bool Legal(const Row& r, int v) {
     return d.ranged && d.lo <= v && v <= d.hi;
 }
 
-// a stored / typed word of the row (its words and aliases, any case; Auto = kUnset) or an in-range number: true and the value.
-// One parser for the registry, the plugin options and the harness; an unknown word = false (the caller keeps its value)
+// the word of a generated list (its words and aliases, any case), or null: one lookup for the registry, the plugin options and the harness
+template <class C> const settings::Word* FindWord(const settings::Word* words, int n, std::basic_string_view<C> w) {
+    auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > kAsciiMax || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
+    for (int i = 0; i < n; ++i) if (same(words[i].word)) return words + i;
+    return nullptr;
+}
+// a stored / typed word of the row (Auto = kUnset) or an in-range number: true and the value; an unknown word = false (the caller keeps its value)
 template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) {
     const settings::Desc& d = settings::kTable[r.desc];
-    auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > kAsciiMax || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
-    for (int i = 0; i < d.nWords; ++i) if (same(d.words[i].word)) { out = d.words[i].v < 0 ? kUnset : int(d.words[i].v); return true; }
+    if (const settings::Word* k = FindWord(d.words, d.nWords, w)) { out = k->v < 0 ? kUnset : int(k->v); return true; }
     int v = 0; if (w.empty() || w.size() > kMaxDigits) return false;
     for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
     return Legal(r, v) ? (out = v, true) : false;
@@ -101,3 +105,16 @@ inline std::wstring KeyPart(const PushCoreSettings& p) {
 }
 
 } }  // namespace pm::wire
+
+namespace pm {
+// what a core without the feature cannot take, taken out (f, f2 = its pushcore_features(), pushcore_features2()): the ONE fit, for ToCore and for the hosts that
+// translated before their core was open. The anime deband preset: Medium; HUD Lock: none (such a core composes Auto as On); DLSS SR: RTX VSR;
+// P40: Animation Off's flash test alone (heldFrames 3): none
+inline void FitCore(PushCoreSettings& p, uint32_t f, uint32_t f2)
+{
+    if (p.debandStrength == PUSHCORE_DEBAND_ANIME && !(f & PUSHCORE_FEATURE_ANIME_HOLD)) p.debandStrength = PUSHCORE_DEBAND_MEDIUM;
+    if (!(f & PUSHCORE_FEATURE_HUD_LOCK)) p.hudLock = 0;
+    if (p.srMethod == PUSHCORE_SR_METHOD_DLSS && !(f2 & PUSHCORE_FEATURE2_DLSS_SR)) p.srMethod = PUSHCORE_SR_METHOD_RTX;
+    if (p.heldFrames == PUSHCORE_HELD_FLASH_ONLY && !(f & PUSHCORE_FEATURE_FLASH_ONLY)) { p.heldFrames = 0; p.animationMode = 0; p.holdFlags = 0; }
+}
+}  // namespace pm

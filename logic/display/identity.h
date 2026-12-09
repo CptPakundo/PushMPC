@@ -9,20 +9,11 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "../hdr/tier.h"
 
 namespace pm::display {
 
-// ---- TEMPORARY COPY (allowed for DISP-2 only) ----------------------------------------------------------------------
-// ScreenId and SameScreen live in pm::hdr on feat/hdr-pin (logic/hdr/tier.h, logic/hdr/profile_pin.h). Copied here
-// unchanged because the base (rel/1.0) does not have them yet. MERGE STEP (hdr-pin merge): the struct becomes
-// `using ScreenId = pm::hdr::ScreenId;`; SameText/SameScreen STAY here and profile_pin.h's copy is deleted (it includes this).
-struct ScreenId {                  // screen identity from the EDID base block
-    std::string maker;             // 3-letter PnP id
-    std::string name;              // monitor name descriptor
-    std::string serialText;        // serial string descriptor ("" = none)
-    uint32_t serial = 0;           // binary serial (some screens report a fixed dummy value)
-    uint16_t product = 0;          // product code: loose (one screen can report two codes), never required to match
-};
+using ScreenId = pm::hdr::ScreenId;   // maker, name, serials, product code: from the one EDID parser (logic/hdr/tier.h)
 inline bool SameText(const std::string& a, const std::string& b)
 {
     if (a.size() != b.size()) return false;
@@ -42,7 +33,6 @@ inline bool SameScreen(const ScreenId& a, const ScreenId& b)
     const bool serialOk = !a.serialText.empty() && !b.serialText.empty() ? a.serialText == b.serialText : a.serial == b.serial;
     return serialOk && (!a.name.empty() || a.product == b.product);
 }
-// ---- end of the temporary copy ------------------------------------------------------------------------------------
 
 enum class Transport { Unknown, Internal, Hdmi, Dp, DpMst, UsbTunnel, Wireless, IndirectWired, IndirectVirtual, Remote };
 enum class Kind { Physical, Virtual, Remote, Unknown };   // structural facts only, never names

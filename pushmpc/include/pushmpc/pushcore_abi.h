@@ -348,6 +348,13 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SR_METHOD_PLAIN 7u /* reported only (PushCoreStats.srMethod, never a setting): RTX VSR was asked for, the NGX passes
                                       refused 8-bit textures and Video Effects was unavailable or failed to run, so the graph resizes
                                       plainly (route-C refusal ladder; from the first frame or from the frame the fallback failed) */
+#define PUSHCORE_SR_METHOD_DLSS 8u /* pushcore_features2() PUSHCORE_FEATURE2_DLSS_SR: NVIDIA DLSS Super Resolution (nvngx_dlss.dll in the
+                                      runtime, RTX cards), temporal in the graph's DLSS slot (the same flow motion, depth and reset rule
+                                      as FSR / XeSS); srQuality picks the model (PUSHCORE_DLSS_SR_MODEL_*; 0 / out of range = the SDK model for the scale: M up to 2.5x, L above).
+                                      PUSHCORE_CAP_DLSS_SR off (not an RTX card, or the file missing): RTX VSR, as asked for RTX */
+#define PUSHCORE_DLSS_SR_MODEL_K 1u /* DLSS 4 (preset K) */
+#define PUSHCORE_DLSS_SR_MODEL_M 2u /* DLSS 4.5 (preset M; nvngx_dlss.dll 310.5+) */
+#define PUSHCORE_DLSS_SR_MODEL_L 3u /* DLSS 4.5 Ultra Performance (preset L; 310.5+) */
 #define PUSHCORE_SR_METHOD_NONE 255u /* reported only (PushCoreStats.srMethod): no upscaler runs (SR off, or no SR stage described, e.g. same size) */
 #define PUSHCORE_SR_METHOD_PMML 6u /* PUSHCORE_FEATURE_ANIME_SR: an anime upscaler (ArtCNN / CuNNy / AnimeSR, settings.animeSrModel)
                                       through pmml (ONNX Runtime: TensorRT-RTX on RTX, DirectML on any DirectX 12 GPU) in
@@ -675,6 +682,7 @@ PUSHCORE_API uint32_t pushcore_features(void); /* additive export; absent in old
 #define PUSHCORE_FEATURE2_EABI 2u  /* PushCoreSettings.extMask block (PUSHCORE_EXT_*) and pushcore_settingsExtent() */
 #define PUSHCORE_FEATURE2_NR_DIALS 4u /* PushCoreSettings.nrIntensity .. nrModel (PUSHCORE_EXT_NR_DIALS) */
 #define PUSHCORE_FEATURE2_IMPL_PICK 8u /* PushCoreSettings.implPick (PUSHCORE_EXT_IMPL_PICK): an older core runs Auto's picks */
+#define PUSHCORE_FEATURE2_DLSS_SR 16u /* srMethod PUSHCORE_SR_METHOD_DLSS, PUSHCORE_CAP_DLSS_SR */
 PUSHCORE_API uint32_t pushcore_features2(void);
 /* Additive export (GetProcAddress; absent in older builds = nothing past PUSHCORE_SETTINGS_SIZE_GRAIN is read): the largest
    PushCoreSettings size this core reads; a field is honoured iff offsetof(field) + sizeof(field) <= this value. */
@@ -730,7 +738,8 @@ PUSHCORE_API uint32_t pushcore_hdrCurvePresets(char* out, uint32_t size);
                                         (Full) and GTX 16 / 10 (Lite), after its self-test (unlock HlxFsr4); else FSR 3.1 */
 #define PUSHCORE_CAP_ANIME_SR 21u     /* PUSHCORE_FEATURE_ANIME_SR: pmml's runtime (TensorRT-RTX or DirectML) + the anime models */
 #define PUSHCORE_SELFTEST_ANIME_SR 256u /* self-test id: the chosen anime upscaler on a synthetic picture (pushmpc::animeSrSelfTest) */
-#define PUSHCORE_CAP_COUNT 22u       /* highest index + 1 (21 = PUSHCORE_CAP_ANIME_SR); PushCoreCaps.reason[] has this many rows */
+#define PUSHCORE_CAP_DLSS_SR 22u     /* PUSHCORE_SR_METHOD_DLSS: an NVIDIA RTX card + nvngx_dlss.dll in the runtime */
+#define PUSHCORE_CAP_COUNT 23u       /* highest index + 1 (22 = PUSHCORE_CAP_DLSS_SR); PushCoreCaps.reason[] has this many rows */
 typedef struct PushCoreCaps {
     uint32_t structSize;       /* sizeof(PushCoreCaps) */
     uint32_t vendorId, deviceId;

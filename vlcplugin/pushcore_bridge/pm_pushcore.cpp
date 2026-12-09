@@ -105,7 +105,6 @@ struct pm_pc {
     PushCoreStreamInfo si{};
     PushCoreSettings ps{};           // what pushcore runs
     pm::Choice c;
-    uint32_t target = PUSHCORE_SR_TARGET_4K;
     int updates = 0;
     bool reopened = false;           // pm_pc_reopen_drawn ran once (P431: also for an sr 1 open without the anime upscaler)
     int testOpenMaxK = 0;            // P427 test hook (PUSHMPC_TEST_PC_OPEN_MAX_K, WARP only): the open's multiplier capped
@@ -270,11 +269,18 @@ static bool ReadCfg(const pm_pc_cfg* in, pm_pc_cfg& out, std::string& e)
 
 // pushcore's upscaler target box that holds w x h (1440p, 4K, 5K: PUSHCORE_SR_TARGET_*); the output is the source fitted
 // into it, the shape kept
-static uint32_t TargetFor(uint32_t w, uint32_t h, pm::UpscaleTarget& t)
+static pm::UpscaleTarget TargetFor(uint32_t w, uint32_t h)
 {
-    if (w <= 2560 && h <= 1440) { t = pm::UpscaleTarget::P1440; return PUSHCORE_SR_TARGET_1440P; }
-    if (w <= 3840 && h <= 2160) { t = pm::UpscaleTarget::K4; return PUSHCORE_SR_TARGET_4K; }
-    t = pm::UpscaleTarget::K5; return PUSHCORE_SR_TARGET_5K;
+    return w <= 2560 && h <= 1440 ? pm::UpscaleTarget::P1440 : w <= 3840 && h <= 2160 ? pm::UpscaleTarget::K4 : pm::UpscaleTarget::K5;
+}
+// the route this configuration runs (data: schema/settings.json routes) and the user's settings as it sees them: the route's fixed
+// words, and with the upscaler the caller's output size as the target. A reopen can turn the upscaler on (pm_pc_reopen_drawn)
+static pm::RouteId RouteOf(const pm_pc_cfg& cfg) { return cfg.sr ? pm::kRoutePcBridgeSr : pm::kRoutePcBridgeFg; }
+static pm::Settings ViewOf(const pm_pc* pc, const pm_pc_cfg& cfg)
+{
+    pm::Settings s = pm::ForRoute(pc->s, RouteOf(cfg));
+    if (cfg.sr) s.target = TargetFor(cfg.out_width, cfg.out_height);
+    return s;
 }
 
 static pm::Upscaler DefaultSr(const pm::Gpu& g)
@@ -292,7 +298,7 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     CoreHost& host = CoreHost::Get();
     const uint32_t features = host.Features();
     const bool realOut = cfg.real_out != 0;
-    pm::Settings s = pc->s;
+    pm::Settings s = ViewOf(pc, cfg);
     pm::Source src = pc->src;
     src.contentClass = std::clamp(cfg.content_class, 0, 4);
     src.contentCg = src.contentClass == pushmpc::content::kDrawn && cfg.content_cg != 0;
@@ -300,9 +306,6 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     // deband: only where the real frames are pushcore's too (else generated frames alone would differ from the real ones)
     if (!realOut || cfg.deband == 0) s.deband = pm::kOff;
     else if (cfg.deband == 1) s.deband = 1;
-    pm::UpscaleTarget t = pm::UpscaleTarget::K4;
-    pc->target = cfg.sr ? TargetFor(cfg.out_width, cfg.out_height, t) : PUSHCORE_SR_TARGET_4K;
-    if (cfg.sr) s.target = t; else s.sharper = pm::kOff;
     // P416 guard: a caller without pushcore's upscaler (sr 0) never takes the anime upscaler's frame generation step
     // (Prefer visuals can lower it for the anime upscaler, PushMpcAuto.h AnimeSrOrFgStep): Auto decides as on a GPU
     // without the anime upscaler, the whole plan (multiplier, method, quality) of that decision
@@ -314,8 +317,8 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     pm::Gpu g = pc->g;
     if (!cfg.sr || !animeCan || !(animePinned || cfg.anime_model == PM_PC_ANIME_AUTO)) g.available &= ~(1u << pm::kCapAnimeSr);
     for (int pass = 0; pass < 2; ++pass) {
-        c = pm::Decide(s, src, pc->real, pc->costs, g);   // s: the route's view (pm::ForRoute at the open)
-        if (!cfg.sr) { c.sr = false; break; }
+        c = pm::Decide(s, src, pc->real, pc->costs, g);
+        if (!cfg.sr) break;
         const bool autoAnime = c.sr && c.srMethod == pm::Upscaler::Anime;
         // the output size is fixed for the stream: pushcore's upscaler always runs (Auto would only leave it out to make
         // room for frame generation, and the player shows this size anyway)
@@ -326,14 +329,7 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
         if (autoAnime && c.srMethod != pm::Upscaler::Anime && g.has(pm::kCapAnimeSr)) { g.available &= ~(1u << pm::kCapAnimeSr); continue; }
         break;
     }
-    c.nr = false; c.hdr = false;
-    if (!realOut) c.deband = false;
-    ps = ToCore(s, c, pc->disp, pc->w, pc->h, pc->src.hdr, pc->disp.hdr, nullptr, pm::kRoutePcBridge, features, host.Features2());   // c: no NR, no SDR to HDR, deband only with real_out (above)
-    if (cfg.sr) ps.srTarget = pc->target;
-    if (!cfg.sr) {   // no upscaler: its fields as one value, so a class change alone does not reload pushcore for nothing
-        ps.srMethod = PUSHCORE_SR_METHOD_RTX; ps.animeSrModel = 0; ps.srQuality = 2; ps.srFamily = PUSHCORE_SR_FAMILY_STANDARD;
-        ps.srTarget = PUSHCORE_SR_TARGET_4K;
-    }
+    ps = ToCore(s, c, pc->disp, pc->w, pc->h, pc->src.hdr, pc->disp.hdr, nullptr, RouteOf(cfg), features, host.Features2());
     if (open && !lowerOnly && pc->testOpenMaxK >= 1 && ps.multiplier > uint32_t(pc->testOpenMaxK)) ps.multiplier = uint32_t(pc->testOpenMaxK);
     if (!open || lowerOnly) {
         const PushCoreSettings& o = pc->ps;
@@ -452,19 +448,12 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     pc->testOpenMaxK = cfg->warp == 1 ? _wtoi(EnvStr(L"PUSHMPC_TEST_PC_OPEN_MAX_K").c_str()) : 0;
     const bool testNoAnime = cfg->warp == 1 && EnvStr(L"PUSHMPC_TEST_PC_NO_ANIME_SR") == L"1";   // the same, for the guard's row: a GPU without the anime upscaler
     if (cfg->smoother == 1) s.smoother = pm::kOff;
-    else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, std::max(2, pm::VfgCeiling()));   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
+    else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, pm::CapsOf(CoreHost::Get().Features()).vfg);   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
     if (cfg->hud_lock == 1) s.hudLock = 1; else if (cfg->hud_lock == 2) s.hudLock = pm::kOff;   // 0: the PushMPC setting
-    s = pm::ForRoute(s, pm::kRoutePcBridge);   // route data (logic/settings/to_core.h): NR and SDR to HDR off, the player tone-maps
     pm::Gpu& g = pc->g;
-    g.available = 0; g.hardware = 0; g.family = pm::kFamUnknown;
     PushCoreCaps caps;
-    if (host.Caps(caps)) {
-        g.family = caps.family; g.available = caps.available; g.hardware = caps.hardware; g.name = Widen(caps.adapter);
-        for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(caps.reason[i]);
-        pm::ReadMeasured(g);   // the Intel methods' self-test numbers
-        if (testNoAnime) g.available &= ~(1u << pm::kCapAnimeSr);
-    }
-    g.nrDials = (host.Features2() & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d (NR is Off on this route: cleanUp above)
+    g = pm::GpuOf(host.Caps(caps) ? &caps : nullptr, host.Features(), host.Features2(), [](const char* t) { return Widen(t); });
+    if (testNoAnime) g.available &= ~(1u << pm::kCapAnimeSr);
     pc->costs.card = pm::CardFactor(g.name, g.family);
     LoadLearned(pc->costs, g.name);
     pm::Source& src = pc->src;
@@ -500,8 +489,6 @@ static bool LoadFor(const pm_pc_cfg* cfgIn, pm_pc_cfg& cfgv, std::string& e)
     const std::wstring sh = paths.coreDir + L"\\shaders";
     if (GetFileAttributesW(sh.c_str()) != INVALID_FILE_ATTRIBUTES) paths.shaderDir = sh;
     if (!host.Load(paths, e)) return false;
-    pm::VfgCeiling() = (host.Features() & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;   // VFG above 8x only with a core that has it
-    pm::PushFlowCeiling() = (host.Features() & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) the same
     return true;
 }
 
@@ -663,12 +650,10 @@ extern "C" int pm_pc_reopen_drawn(pm_pc* pc, const pm_pc_cfg* cfgIn, int* kOut, 
     CoreHost& host = CoreHost::Get();
     std::lock_guard<std::mutex> lk(host.Lock());
     if (!host.Owns(pc->token)) { SetErr(err, errsize, "pushcore was taken over by another instance"); return -1; }
-    const uint32_t oldTarget = pc->target;
     pm::Choice c;
     PushCoreSettings ps;
     Build(pc, next, true, c, ps, true);   // first decision at the new size, the multiplier never above the open's
     if (!(ps.sr && ps.srMethod == PUSHCORE_SR_METHOD_PMML)) {
-        pc->target = oldTarget;
         const std::string why = c.animeSrNote.empty() ? std::string("Auto picks no anime upscaler for this picture") : Narrow(c.animeSrNote);
         SetErr(err, errsize, "not reopened, the open keeps running: " + why);
         Log("VLC: reopen at the drawn verdict: not reopened (" + why + ")");
@@ -700,7 +685,7 @@ extern "C" int pm_pc_reopen_drawn(pm_pc* pc, const pm_pc_cfg* cfgIn, int* kOut, 
     }
     if (!ok) {
         // back to what ran (the core reloads with it); the caller keeps playing as opened
-        pc->ps = oldPs; pc->c = oldC; pc->cfg = oldCfg; pc->realOut = oldCfg.real_out != 0; pc->target = oldTarget;
+        pc->ps = oldPs; pc->c = oldC; pc->cfg = oldCfg; pc->realOut = oldCfg.real_out != 0;
         std::string e2;
         if (!AcquireFor(pc, how, ms, e2)) { SetErr(err, errsize, "reopen failed (" + e + ") and the open settings did not come back: " + e2); return -2; }
         if (!pc->zc) {
@@ -901,9 +886,7 @@ extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
     if (pc->s.preset != pm::AutoPreset::Smoothness || pc->s.upscaler != pm::Upscaler::Auto) return 1;
     pm::Source src = pc->src;
     src.contentClass = pushmpc::content::kDrawn; src.contentCg = false; src.contentConf = 1.0f;
-    pm::Settings s = pc->s;
-    pm::UpscaleTarget t = pm::UpscaleTarget::K4;
-    if (pc->cfg.sr) { TargetFor(pc->cfg.out_width, pc->cfg.out_height, t); s.target = t; } else s.sharper = pm::kOff;   // as Build
+    const pm::Settings s = ViewOf(pc, pc->cfg);   // as Build
     pm::Settings sv = s; sv.preset = pm::AutoPreset::Visuals;
     const pm::Choice smooth = pm::Decide(s, src, pc->real, pc->costs, pc->g);
     const pm::Choice vis = pm::Decide(sv, src, pc->real, pc->costs, pc->g);

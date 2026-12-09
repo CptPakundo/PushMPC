@@ -10,6 +10,8 @@ rem                                       executables in <tree>; default tree <r
 rem                                       PUSHMPC_FILTER_CMAKE_ARGS; MPC Video Renderer source: the pinned commit (below)
 rem   build-pushmpc.cmd updater           the updater (repo updater\): <tree>\bin\PushMpcUpdater.exe; default tree
 rem                                       <repo>\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
+rem   build-pushmpc.cmd app               the companion app (repo app\host\): <tree>\bin\PushMP.exe; default tree
+rem                                       <repo>\app\host\build; more CMake options in PUSHMPC_APP_CMAKE_ARGS
 rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
 rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
 rem   build-pushmpc.cmd installer         Setup (repo installer\): <tree>\bin\PushMPC-Setup.exe; its payload (package
@@ -46,6 +48,7 @@ set _COMP=core& set "_CCAR=pushmpc\pushcore.dll"& set _CENG=
 if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
 if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe"& set _CENG=1)
 if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
+if /i "%~1"=="app" (set _COMP=app& set "_CSRC=app\host"& set "_CCAR=bin\PushMP.exe")
 if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
 if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
 if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=vsplugin"& set "_CCAR=bin\stub\pushcore.dll")
@@ -93,7 +96,7 @@ set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_FIDELITYFX2_ROOT=%SDK_FFX2_ROOT%" "-DVEY
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%SDK_CUDART_ROOT%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS:\=/%/pushflow/ort" "-DVEYRA_DIRECTML_ROOT=%DEPS:\=/%/pushflow/dml" "-DVEYRA_ORT_DML_ROOT=%DEPS:\=/%/pushflow""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_PMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" -DPMML_REQUIRE_PLUGIN_EPS=ON %DOVI% %VPL%"
-rem the GPU harness's FidelityFX runtime files, when there (scripts\fidelityfx-fetch.ps1 -Cache <deps>\fidelityfx lays them out)
+rem the GPU harness's FidelityFX runtime files, when there (<deps>\fidelityfx: the pinned files of runtime-pins.json FidelityFX)
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_FFX_RUNTIME_DIR=%DEPS:\=/%/fidelityfx""
 set "_SRC=%PUSHMPC_PUSHFPS_SRC%"
 rem a new tree: pushcore only, with the options release.yml uses (no PushFPS app, Qt or streaming clients)

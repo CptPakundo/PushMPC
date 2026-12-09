@@ -75,16 +75,9 @@ inline const wchar_t* FgFullName(FgMethod m, const Gpu& g)
 }
 inline std::wstring SrFullName(Upscaler u, int animeModel)
 {
-    switch (u) {
-    case Upscaler::Rtx: return L"RTX Video Super Resolution";
-    case Upscaler::Fsr: return L"AMD FSR";
-    case Upscaler::Nis: return L"NVIDIA Image Scaling";
-    case Upscaler::Xess: return L"Intel XeSS Super Resolution";
-    case Upscaler::IntelVsr: return L"Intel Video Super Resolution";
     // OSD-F1: the plain kind first, the model's name after (never a bare model code name)
-    case Upscaler::Anime: return animeModel >= 0 && animeModel < kAnimeSrModels ? L"Anime upscaler (" + std::wstring(AnimeSrModel(animeModel).label) + L")" : std::wstring(L"Anime upscaler");
-    default: return L"upscaling";
-    }
+    const std::wstring full = UpRowOf(u).full;
+    return u == Upscaler::Anime && animeModel >= 0 && animeModel < kAnimeSrModels ? full + L" (" + AnimeSrModel(animeModel).label + L")" : full;
 }
 
 // what runs, as the status thread sees it (versions read once per session by the filter; empty = unknown)

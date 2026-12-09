@@ -89,7 +89,7 @@ target_include_directories(pushcore_dll PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/incl
 # d3dcompiler: PushMPC's deband compute shader (PushCoreDeband.h) is compiled at open with the system's d3dcompiler_47.dll
 target_link_libraries(pushcore_dll PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d11 d3d12 dxgi d3dcompiler)
 # Vendor self-tests (pushcore_selfTest; PushCoreSelfTest.h: each method registers its own test and feature bits) and their
-# test tool (CI on WARP, testers on hardware: tests/xess-fg-manual.ps1, tests/intel-vsr-manual.ps1, tests/intel-vpl-manual.ps1)
+# test tool (CI on WARP, testers on hardware: tests/intel-selftest-manual.ps1)
 target_sources(pushcore_dll PRIVATE src/PushCoreSelfTest.cpp src/PushCoreSelfTest.h)
 add_executable(pushcore_selftest tools/pushcore_selftest.cpp)
 target_compile_features(pushcore_selftest PRIVATE cxx_std_20)
@@ -119,7 +119,7 @@ target_link_options(pushcore_gpu_harness PRIVATE /DELAYLOAD:avformat-63.dll /DEL
 # the harness's run folder is its own (its --pushfps default, beside pushcore.dll): the runtime files are placed there from
 # the deps this build uses, FFmpeg from VEYRA_FFMPEG_ROOT, the libdovi runtime the engine's configure found
 # (VEYRA_LIBDOVI_RUNTIME, as the old stage folders carried it) and the FidelityFX DLLs in PUSHMPC_FFX_RUNTIME_DIR when there
-# (scripts\fidelityfx-fetch.ps1) into runtime_local\amd\fidelityfx, so a GPU run needs no copied stage folder
+# (runtime-pins.json FidelityFX) into runtime_local\amd\fidelityfx, so a GPU run needs no copied stage folder
 file(GLOB _rt "${VEYRA_FFMPEG_ROOT}/bin/av*.dll" "${VEYRA_FFMPEG_ROOT}/bin/sw*.dll" "${VEYRA_LIBDOVI_RUNTIME}")
 file(GLOB _ffx "${PUSHMPC_FFX_RUNTIME_DIR}/amd_fidelityfx_*_dx12.dll")
 set(_ffxd "${CMAKE_CURRENT_BINARY_DIR}/runtime_local/amd/fidelityfx")

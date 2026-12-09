@@ -56,6 +56,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include "../../filter/src/PushMpcNrWire.h"   // HdrCurveFillCore, pm::Settings: the hosts' settings fill
+#include "../../filter/src/PushMpcSettings.h"   // LoadSettings (--hdrcurve settings)
 #include <tlhelp32.h>
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
@@ -338,7 +339,7 @@ int wmain(int argc, wchar_t** argv) {
         std::sort(out.begin(), out.end());
     };
     uint32_t grayWidth = 0;
-    // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr): the filter's route
+    // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr|dlss): the filter's route
     bool useSettings = false, pinned = false;
     pm::wire::Values pins;   // --setting: each wired row's pinned value, Auto (kUnset) by default
     bool animeWanted = false;
@@ -368,8 +369,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--q") { ps.vfgQuality = uint32_t(_wtoi(v.c_str())); ps.fgTier = ps.vfgQuality; continue; }
         if (k == L"--srq") { const int q = _wtoi(v.c_str()); ps.sr = q > 0; ps.srQuality = q > 0 ? uint32_t(q) : 2u; continue; }
-        if (k == L"--srmethod") { ps.srMethod = v == L"fsr" ? PUSHCORE_SR_METHOD_FSR : v == L"nis" ? PUSHCORE_SR_METHOD_NIS : v == L"xess" ? PUSHCORE_SR_METHOD_XESS
-                                                       : v == L"ivsr" ? PUSHCORE_SR_METHOD_IVSR : PUSHCORE_SR_METHOD_RTX; continue; }
+        if (k == L"--srmethod") {   // the name at index PUSHCORE_SR_METHOD_* (unknown: RTX)
+            static const wchar_t* const names[] = {L"rtx", L"fsr", L"nis", L"xess", L"ivsr", nullptr, nullptr, nullptr, L"dlss"};
+            ps.srMethod = PUSHCORE_SR_METHOD_RTX;
+            for (uint32_t i = 0; i < std::size(names); ++i) if (names[i] && v == names[i]) ps.srMethod = i;
+            continue;
+        }
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
         if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; swscanf_s(v.c_str(), L"%*d,%f,%f,%f", &synMeta[0], &synMeta[1], &synMeta[2]); continue; }
@@ -1236,7 +1241,7 @@ int wmain(int argc, wchar_t** argv) {
                                  "cuts counted {}\n", chk.gens, med, p90, tol, chk.noSquare, cutAt, chk.holdsOk, chk.holdsBad, s.cutGuardCuts);
     }
     {
-        const char* srNames[] = {"RTX VSR", "FSR", "NIS", "XeSS", "Intel VSR", "RTX VSR through ZLUDA", "anime upscaler", "plain resize"};
+        const char* srNames[] = {"RTX VSR", "FSR", "NIS", "XeSS", "Intel VSR", "RTX VSR through ZLUDA", "anime upscaler", "plain resize", "DLSS SR"};
         std::cout << std::format("METHOD frame generation {} (fallback {}: {}), upscaler {} ({}), picks run {:#x}\n", s.fgBackend, s.fgFallback, s.fgNote, s.srMethod,
                                  s.srMethod < std::size(srNames) ? srNames[s.srMethod] : s.srMethod == PUSHCORE_SR_METHOD_NONE ? "none" : "?", s.implRun);
     }

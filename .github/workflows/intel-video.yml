@@ -25,8 +25,8 @@ on:
     branches: ['track/vendor-intelvp', 'track/vendor-xess']
     paths: ['.github/workflows/intel-video.yml', 'pushmpc/src/PushCoreD3D11Bridge.*', 'pushmpc/src/PushCoreIntelVsr.*', 'pushmpc/src/PushCoreVplFi.*',
             'pushmpc/src/PushCoreIntel.*', 'pushmpc/src/PushCoreXe*', 'pushmpc/src/PushCoreSelfTest.*', 'pushmpc/tools/pushcore_selftest.cpp',
-            'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'platform/**', 'filter/tools/auto_test.cpp',
-            'tests/intel-*-manual.ps1', 'tests/xess-fg-manual.ps1']
+            'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'logic/auto/caps.h', 'platform/**', 'filter/tools/auto_test.cpp',
+            'tests/intel-*-manual.ps1']
   workflow_dispatch:
 # a push whose commit message contains [libvpl only] builds and uploads only libvpl's install (a developer convenience)
 
@@ -101,7 +101,7 @@ jobs:
 
       - name: Tester scripts parse
         run: |
-          foreach ($f in 'repo/tests/intel-selftest-manual.ps1', 'repo/tests/intel-vpl-manual.ps1', 'repo/tests/xess-fg-manual.ps1', 'repo/scripts/xess-fetch.ps1') {
+          foreach ($f in 'repo/tests/intel-selftest-manual.ps1', 'repo/scripts/xess-fetch.ps1') {
             $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
             if ($e) { $e | ForEach-Object { Write-Host "::error::$f $_" }; exit 1 }
             "$f parses"
@@ -307,13 +307,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-ChildItem "$root\runtime_local\intel\experimental" | Format-Table Name, Length
 
-      - name: fidelityfx-fetch.ps1 (Setup's FSR step, pinned) for the FSR upscaler probe
-        if: hashFiles('repo/scripts/fidelityfx-fetch.ps1') != ''
+      - name: FSR SDK 2.4.0 (Setup's pinned step, its own functions) for the FSR upscaler probe
         timeout-minutes: 10
         run: |
-          $root = "$env:RUNNER_TEMP\core-root"
-          ./repo/scripts/fidelityfx-fetch.ps1 -Dest "$root\runtime_local\amd\fidelityfx" -Cache "$env:RUNNER_TEMP\ffx-cache"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $root = "$env:RUNNER_TEMP\core-root"; $Machine = $true; $x = (Get-Content repo/scripts/runtime-pins.json -Raw | ConvertFrom-Json).FidelityFX
+          . ./repo/scripts/pm_fetch.ps1
+          $err = Save-PinnedMembers (Get-PinnedRow $x $x.files) "$root\runtime_local\amd\fidelityfx" "$env:RUNNER_TEMP\ffx-cache"; if ($err) { Write-Host "::error::$err"; exit 1 }
           Get-ChildItem "$root\runtime_local\amd\fidelityfx" | Format-Table Name, Length
 
       - name: WARP checks (bridge round trip, Intel VSR and VPL refusals, XeSS FG and SR self-tests)

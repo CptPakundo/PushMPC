@@ -2,6 +2,7 @@
 // and change lines: logic/hdr/watch.h).
 #pragma once
 #include "../../logic/hdr/watch.h"
+#include "../../logic/display/identity.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -25,10 +26,23 @@ struct ActiveDisplay {
     std::string how;               // read path / failure step
     LUID adapter = {};             // target adapter + source id: the mscms colour association key (hdr_profile.h)
     uint32_t sourceId = 0;
-    bool clone = false;            // another active path shows the same source
+    display::DisplayFacts facts;   // the display model's input (logic/display/identity.h): what this one walk read
 };
 
 namespace detail {
+inline display::Transport TransportOf(DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY t)
+{
+    using T = display::Transport;
+    switch (t) {
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL: case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED: case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS: return T::Internal;
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI: return T::Hdmi;
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL: return T::Dp;
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST: return T::Wireless;
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED: return T::IndirectWired;
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL: return T::IndirectVirtual;
+    default: return T::Unknown;    // with a valid EDID still a physical screen (Classify)
+    }
+}
 inline std::string Narrow(const wchar_t* w)
 {
     std::string s; for (; w && *w; ++w) s += (*w < 128) ? char(*w) : '?';
@@ -74,8 +88,9 @@ inline std::vector<ActiveDisplay> ReadActiveDisplays()
         char k[64]; std::snprintf(k, sizeof(k), "%08lx%08lx:%u", (unsigned long)t.adapterId.HighPart, (unsigned long)t.adapterId.LowPart, t.id);
         a.record.key = k;
         a.adapter = t.adapterId; a.sourceId = paths[i].sourceInfo.id;
+        bool clone = false;
         for (UINT32 j = 0; j < np; ++j)
-            a.clone |= j != i && paths[j].sourceInfo.id == a.sourceId && paths[j].sourceInfo.adapterId.LowPart == paths[i].sourceInfo.adapterId.LowPart
+            clone |= j != i && paths[j].sourceInfo.id == a.sourceId && paths[j].sourceInfo.adapterId.LowPart == paths[i].sourceInfo.adapterId.LowPart
                 && paths[j].sourceInfo.adapterId.HighPart == paths[i].sourceInfo.adapterId.HighPart;
         bool dup = false;
         for (const auto& o : out) dup |= o.record.key == a.record.key;
@@ -93,6 +108,15 @@ inline std::vector<ActiveDisplay> ReadActiveDisplays()
         ac.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; ac.header.size = sizeof(ac);
         ac.header.adapterId = t.adapterId; ac.header.id = t.id;
         if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) a.record.windowsHdr = ac.advancedColorEnabled && !ac.wideColorEnforced;
+        auto& f = a.facts;
+        f.session = k; f.attachment = a.record.instance; f.edid = a.record.edid.id; f.edidValid = a.record.edid.valid; f.edidPeak = a.record.edid.maxNits;
+        f.transport = detail::TransportOf(t.outputTechnology); f.remoteSession = GetSystemMetrics(SM_REMOTESESSION) != 0;
+        if (clone) f.mirrorGroup = std::to_string(a.sourceId) + "@" + std::to_string(a.adapter.HighPart) + ":" + std::to_string(a.adapter.LowPart);
+        if (const UINT32 m = paths[i].sourceInfo.modeInfoIdx; m < nm && modes[m].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            const auto& sm = modes[m].sourceMode;
+            f.desktop = { sm.position.x, sm.position.y, int64_t(sm.position.x) + sm.width, int64_t(sm.position.y) + sm.height };
+        }
+        f.refresh = { t.refreshRate.Numerator, t.refreshRate.Denominator }; f.hdrOn = a.record.windowsHdr;
         out.push_back(std::move(a));
     }
     return out;
@@ -104,8 +128,10 @@ class DisplayWatcher {
 public:
     using Log = std::function<void(const std::string&)>;
     using StateOf = std::function<DisplayState(const TierRecord&)>;
-    // the active screens on player start (started = true) and after a monitor arrival; e.g. the HDR profile pin's PinHook
-    using OnScreens = std::function<void(const std::vector<ActiveDisplay>&, bool started)>;
+    // every read of the active screens: on player start, after a screen joined (one the last read did not have: plugged in,
+    // or put back into the desktop), and after any other change; e.g. the HDR profile pin (hdr_pin_host.h)
+    enum class Seen { Start, Joined, Changed };
+    using OnScreens = std::function<void(Seen)>;
     ~DisplayWatcher() { Stop(); }
     bool Start(Log log, StateOf state, TitleTier title = TitleTier::Hdr10, Policy policy = {}, OnScreens onScreens = {})
     {
@@ -154,7 +180,9 @@ private:
         std::vector<TierRecord> now;
         const auto active = ReadActiveDisplays();
         for (auto& a : active) now.push_back(a.record);
-        if (m_screens && (mask == 0 || (mask & unsigned(WatchEvent::MonitorArrival)))) m_screens(active, mask == 0);   // mask 0 = start
+        bool joined = false;
+        for (const auto& n : now) joined |= std::none_of(m_records.begin(), m_records.end(), [&](const TierRecord& o) { return o.key == n.key && o.instance == n.instance; });
+        if (m_screens) m_screens(mask == 0 ? Seen::Start : joined ? Seen::Joined : Seen::Changed);   // mask 0 = start
         auto lines = ChangeLines(m_records, now, m_title, m_policy, m_state);
         ++m_decisions;
         if (m_log) {
@@ -165,7 +193,8 @@ private:
     }
     void Run(HANDLE ready)
     {
-        HINSTANCE inst = GetModuleHandleW(nullptr);
+        HMODULE inst = nullptr;   // this module, not the player's exe: two of our DLLs in one player must not share a window class
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&WndProc), &inst);
         WNDCLASSEXW wc = { sizeof(wc) };
         wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"PushMpcHdrWatch";
         RegisterClassExW(&wc);

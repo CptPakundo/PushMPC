@@ -1,0 +1,89 @@
+#pragma once
+// The settings page's rows: the ONE list that says which control holds which setting, used in both directions. PageShow
+// writes a Settings to the controls; PageRead starts from the stored Settings and takes over only the rows whose control
+// no longer shows the stored value. So a row without a control, a control without a row for the stored value (a combo with
+// nothing selected) and a value the control can only show rounded (an explicit Off shown as the default Off) all keep what
+// is stored: an Apply without a change gives back exactly the stored settings (tests/contract/settings_corpus.cpp).
+// Dlg = the controls: sel / set (combo index, -1 = nothing selected), checked / check, text / setText, curve / setCurve (the
+// HDR curve's id). The filter's is the dialog, the contract's a plain map.
+#include "PushMpcAuto.h"   // kUpRows: the upscaler combo's rows
+#include "resource.h"
+
+namespace pm {
+// combo index <-> value. Level: Auto 0, Off 1, then the levels from `First` on (Smoother 2 = 2x, Sharper and on/off 1)
+template <int First> struct Level {
+    static int idx(int v) { return v == kAuto ? 0 : v == kOff ? 1 : v + 2 - First; }
+    static int val(int i) { return i == 0 ? kAuto : i == 1 ? kOff : i - 2 + First; }
+};
+template <class E> struct Plain { static int idx(E v) { return int(v); } static E val(int i) { return E(i); } };                            // the enum's own order
+template <class E> struct AutoFirst { static int idx(E v) { return v == E::Auto ? 0 : int(v) + 1; } static E val(int i) { return i == 0 ? E::Auto : E(i - 1); } };   // Auto is the enum's last value
+struct NrHdrPin { static int idx(int v) { return PinIdx(v, kNrHdrProtectDefault); } static int val(int i) { return PinVal(i, kNrHdrProtectDefault); } };
+struct DrawnMotion { static int idx(int v) { return v < 0 ? 0 : v + 1; } static int val(int i) { return i == 0 ? kAuto : i - 1; } };
+struct UpscalerRow {
+    static int idx(Upscaler v) { return int(std::find_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v == v; }) - kUpRows); }
+    static Upscaler val(int i) { return kUpRows[i].v; }
+};
+
+template <class Dlg> struct PageShow {
+    Dlg& d;
+    template <class Map, class V> void combo(int id, const V& v) { d.set(id, Map::idx(v)); }
+    void check(int id, bool v) { d.check(id, v); }
+    void nrMenu(int id, int mode, NrPreset preset) { d.set(id, NrPageIndex(mode, preset)); }
+    void peak(int id, int nits) { d.setText(id, nits ? std::to_wstring(nits) : L"Auto"); }
+    void curve(const std::string& v) { d.setCurve(v); }
+};
+template <class Dlg> struct PageRead {
+    const Dlg& d;
+    template <class Map, class V> void combo(int id, V& v) { const int i = d.sel(id); if (i >= 0 && i != Map::idx(v)) v = Map::val(i); }
+    void check(int id, bool& v) { v = d.checked(id); }
+    void nrMenu(int id, int& mode, NrPreset& preset) { const int i = d.sel(id); if (i >= 0 && i != NrPageIndex(mode, preset)) NrFromPageIndex(i, preset, mode, preset); }   // Off and Custom keep the stored preset
+    void peak(int id, int& nits) { const int p = _wtoi(d.text(id).c_str()); nits = p >= kDisplayPeakMin && p <= kDisplayPeakMax ? p : 0; }
+    void curve(std::string& v) { v = d.curve(); }
+};
+// showPlaying: the "Drawn motion" row is that show's own choice then, not a setting of this list
+template <class Rows, class S> void PageRows(Rows r, S& s, bool showPlaying)
+{
+    using OnOff = Level<1>;
+    r.check(IDC_PM_ENABLE, s.enable);
+    r.template combo<Level<2>>(IDC_PM_SMOOTH, s.smoother);
+    r.template combo<Level<1>>(IDC_PM_SHARP, s.sharper);
+    r.nrMenu(IDC_PM_CLEAN, s.cleanUp, s.nrPreset);
+    r.template combo<NrHdrPin>(IDC_PM_NRHDR, s.nrHdrProtect);
+    r.curve(s.hdrCurve);
+    r.template combo<OnOff>(IDC_PM_HDR, s.sdrToHdr);
+    r.template combo<Plain<HdrBoost>>(IDC_PM_HDRBOOST, s.hdrBoost);
+    r.template combo<Plain<HdrMethod>>(IDC_PM_HDRMETHOD, s.hdrMethod);
+    r.peak(IDC_PM_DISPPEAK, s.displayPeak);
+    r.template combo<Plain<OsdMode>>(IDC_PM_OSD, s.osd);
+    r.template combo<Plain<OsdDetail>>(IDC_PM_OSDDETAIL, s.osdDetail);
+    r.template combo<Plain<BatteryMode>>(IDC_PM_BATTERY, s.onBattery);
+    r.template combo<Plain<OsdCorner>>(IDC_PM_OSDCORNER, s.osdCorner);
+    r.template combo<Plain<AutoPreset>>(IDC_PM_PRESET, s.preset);
+    r.template combo<AutoFirst<FgQuality>>(IDC_PM_FGQ, s.fgQuality);
+    r.template combo<Plain<FgMethod>>(IDC_PM_FGMETHOD, s.fgMethod);
+    r.template combo<Plain<VrrMode>>(IDC_PM_VRR, s.vrr);
+    r.template combo<UpscalerRow>(IDC_PM_UPSCALER, s.upscaler);
+    r.template combo<Plain<UpscaleTarget>>(IDC_PM_TARGET, s.target);
+    r.template combo<Plain<CleanStrength>>(IDC_PM_STRENGTH, s.strength);
+    r.template combo<AutoFirst<VsrStyle>>(IDC_PM_STYLE, s.vsrStyle);
+    r.template combo<OnOff>(IDC_PM_DEBAND, s.deband);
+    r.template combo<OnOff>(IDC_PM_GRAIN, s.grainRemoval);
+    r.template combo<Plain<DebandStrength>>(IDC_PM_DBSTR, s.debandStrength);
+    r.template combo<OnOff>(IDC_PM_SUBHOLD, s.subtitleHold);
+    r.template combo<OnOff>(IDC_PM_HUDLOCK, s.hudLock);
+    r.template combo<OnOff>(IDC_PM_ANIM, s.animation);
+    r.template combo<OnOff>(IDC_PM_FLASH, s.holdTransients);
+    r.template combo<OnOff>(IDC_PM_POPIN, s.holdUnexplained);
+    if (!showPlaying) r.template combo<DrawnMotion>(IDC_PM_ANIMMODE, s.animMode);
+    r.check(IDC_PM_FRAMELOG, s.frameLog);
+    r.check(IDC_PM_HDRLIMIT, s.hdrLimit);
+}
+// the page read back over the stored settings
+template <class Dlg> Settings ReadPage(const Dlg& d, const Settings& stored, bool showPlaying)
+{
+    Settings s = stored;
+    PageRows(PageRead<Dlg>{ d }, s, showPlaying);
+    KeepNrExact(s, stored);   // registry only: Custom's exact NrTone / NrStructure, while the strength is unchanged
+    return s;
+}
+}  // namespace pm

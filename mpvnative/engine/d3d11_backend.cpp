@@ -163,10 +163,6 @@ bool LoadCore(const Options& o, std::wstring& coreDir, std::string& why)
     const PushCoreApi* api = getApi ? getApi(PUSHCORE_ABI_VERSION) : nullptr;
     if (!api) { why = "pushcore.dll has no ABI " + std::to_string(PUSHCORE_ABI_VERSION) + " table"; return false; }
     w.dll = h; w.api = api; w.dllPath = dll;
-    // VFG above 8x only with a core that has it (PUSHCORE_FEATURE_VFG16)
-    const auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"));
-    pm::VfgCeiling() = feat && (feat() & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;
-    pm::PushFlowCeiling() = feat && (feat() & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) the same
     w.caps = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
     if (auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"))) w.features = feat();
     if (auto feat2 = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features2"))) w.features2 = feat2();
@@ -312,7 +308,6 @@ public:
         // the GPU and the display as Auto sees them
         // R-MN1: the query once ran with structSize 0 and the core folder as the root, so it always failed and Auto
         // fell to x1 with frame generation off. Now: the right struct, the runtime root, mpv's own adapter.
-        pm::Gpu g; g.available = 0; g.hardware = 0; g.family = pm::kFamUnknown;
         DXGI_ADAPTER_DESC ad{};
         const bool haveAdapter = AdapterOf(m_dev.Get(), ad);
         const uint64_t luid = haveAdapter ? (uint64_t(uint32_t(ad.AdapterLuid.HighPart)) << 32) | ad.AdapterLuid.LowPart : 0;
@@ -325,10 +320,8 @@ public:
             cr = SehCaps(w.caps, 0, runtimeRoot.c_str(), &caps);
         }
         m_assumedCaps = false;
+        pm::Gpu g = pm::GpuOf(cr == PUSHCORE_OK ? &caps : nullptr, w.features, w.features2, [](const char* t) { return Widen(t); });
         if (cr == PUSHCORE_OK) {
-            g.family = caps.family; g.available = caps.available; g.hardware = caps.hardware; g.name = Widen(caps.adapter);
-            for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(caps.reason[i]);
-            pm::ReadMeasured(g);   // the Intel methods' self-test numbers
             Log(std::format("d3d11: capabilities: {} ({}, vendor {:04X} device {:04X}), available 0x{:X}", caps.adapter,
                 Narrow(pm::FamilyName(g.family)), caps.vendorId, caps.deviceId, g.available));
         } else {
@@ -342,7 +335,6 @@ public:
                 w.caps ? "failed" : "missing", caps.reason[0][0] ? caps.reason[0] : "no reason given", Narrow(g.name),
                 Narrow(pm::FamilyName(g.family)), haveAdapter ? uint32_t(ad.VendorId) : 0u, g.available));
         }
-        g.nrDials = (w.features2 & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: an older core runs an NR Auto preset at the engine's default look
         pm::Costs costs;
         costs.card = pm::CardFactor(g.name, g.family);
         pmvs::LoadLearned(costs, g.name);
@@ -367,7 +359,7 @@ public:
         std::wstring note;
         m_ps = pmvs::ToCore(s, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, &note);
         // tests: a fixed multiplier whatever Auto says
-        m_forceK = std::clamp(std::atoi(Opt(o, "force_multiplier", "0").c_str()), 0, pm::CoreCeiling());
+        m_forceK = std::clamp(std::atoi(Opt(o, "force_multiplier", "0").c_str()), 0, m_gpu.core.Max());
         // tests: every written output compared with pushcore's frame it came from (Verify; a CPU readback per frame)
         { wchar_t v[4] = {}; m_verify = GetEnvironmentVariableW(L"PUSHMPC_ENGINE_VERIFY", v, 4) && v[0] == L'1' && !v[1]; }
         if (m_forceK) m_ps.multiplier = uint32_t(m_forceK);
@@ -750,7 +742,7 @@ private:
     {
         Warm& w = W();
         if (!w.core || w.quick || w.old || !w.api || !w.api->applySettings || w.device != m_dev.Get()) return false;
-        pmvs::FitCore(m_ps, w.features);   // P40: Animation Off's flash test only with a core that has it
+        pm::FitCore(m_ps, w.features, w.features2);   // what this core cannot take (logic/settings/to_core.h)
         const ULONGLONG t0 = GetTickCount64();
         Lock();
         int r = w.api->setSettings(w.core, &m_ps);
@@ -776,7 +768,7 @@ private:
         si.range = m_col[0]; si.matrix = m_col[1]; si.primaries = m_col[2]; si.transfer = m_col[3];
         si.masteringPeakNits = m_st.mastering_peak_nits; si.maxCllNits = m_st.max_cll_nits; si.maxFallNits = m_st.max_fall_nits;
         si.displayHdr = m_disp.hdr ? 1u : 0u;
-        pmvs::FitCore(m_ps, w.features);   // P40: Animation Off's flash test only with a core that has it
+        pm::FitCore(m_ps, w.features, w.features2);   // what this core cannot take (logic/settings/to_core.h)
         std::vector<uint8_t> settings(reinterpret_cast<const uint8_t*>(&m_ps), reinterpret_cast<const uint8_t*>(&m_ps) + sizeof(m_ps));
         std::vector<uint8_t> key(reinterpret_cast<const uint8_t*>(&si), reinterpret_cast<const uint8_t*>(&si) + sizeof(si));
         const ULONGLONG t0 = GetTickCount64();

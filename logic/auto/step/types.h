@@ -37,9 +37,9 @@ struct SwapFacts {
 enum class LoadTag : uint8_t { Unknown, Quiet, Shared, Throttled };
 struct LoadFacts { LoadTag tag = LoadTag::Unknown; bool othersBusy = false; double coreClkMHz = -1, memClkMHz = -1; };
 // Decide's inputs, all explicit (filled by the Decide move; placeholders until then)
-struct Settings; struct Source; struct Display; struct Gpu; struct Caps;
+struct Settings; struct Source; struct Display; struct Gpu;
 struct PlanFacts { const Settings* settings = nullptr; const Source* source = nullptr; const Display* display = nullptr;
-                   const Gpu* gpu = nullptr; const Caps* caps = nullptr; };
+                   const Gpu* gpu = nullptr; };   // Gpu carries the loaded core's Caps (logic/auto/caps.h)
 
 struct Facts {
     Ev ev = Ev::Window; Wake why = Wake::None; double nowMs = 0;

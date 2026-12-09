@@ -4,7 +4,8 @@
 // a CMake include (configure_file templates: .rc.in, addon.xml.in) and the app's pm_names.js; the players table
 // (schema/players.json: pm_players.h, .ps1, .sh; contract: loadPlayers()); the component list (schema/components.json:
 // pm_components.h; contract: loadComponents(), a release.json against it: checkRelease()); the settings table
-// (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b; its core column -> core_wire_table.h) and the Auto policy data (schema/auto/ ->
+// (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b; its core column -> core_wire_table.h,
+// its routes -> the app's pm_settings.js) and the Auto policy data (schema/auto/ ->
 // logic/auto/policy_builtin.h, embedded as exact bytes). `node schema/gen.js` writes what is stale; `--check` only
 // compares (exit 1 when any output is stale or a table breaks its contract); stale() is the same check for tests.
 // Outputs are LF, byte-exact, so the check is the same on every OS.
@@ -24,6 +25,7 @@ const OUT = {
     psh: 'scripts/pm_players.sh',
     comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
+    jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes and what each does with a row (PmSettings)
 };
 
 // the per-run overrides (env name after the prefix): DATA_DIR = the data root folder, REG_ROOT = the HKCU-relative registry
@@ -76,14 +78,17 @@ function genH(j) {
 }
 
 // C header: string-literal macros (PM_<id> narrow, PM_<id>_W wide), so C files and C++ files built without the STL
-// (mingw forks, FFmpeg's tree) compose paths by literal concatenation. PM_DATA_FOLDER_A/_W is the data-root folder,
-// derived from kDataRootWin here, once (the text after the first backslash): pm::DataRootWin(A) and pm_data_roots use it.
+// (mingw forks, FFmpeg's tree) compose paths by literal concatenation. A "~/" path exists only as PM_<id>_HOME, the part
+// after $HOME ("/.local/..."): no C code expands "~", and cutting it off a literal there is clang's -Wstring-plus-int.
+// PM_DATA_FOLDER_A/_W is the data-root folder, derived from kDataRootWin here, once (the text after the first backslash):
+// pm::DataRootWin(A) and pm_data_roots use it.
 function genC(j) {
     const L = [`/* ${HEAD} */`, '/* The names table as C macros (design v4 s2.8); C++ code uses pm_names.h / pm_root.h. */',
         '#ifndef PUSHMPC_PM_NAMES_C_H', '#define PUSHMPC_PM_NAMES_C_H', ''];
     for (const [g, list] of Object.entries(j.groups)) {
         L.push(`/* ---- ${g} */`);
         for (const e of list) {
+            if (e.value.startsWith('~/')) { L.push(`#define PM_${e.id}_HOME "${cEsc(e.value.slice(1))}"`); continue; }
             L.push(`#define PM_${e.id} "${cEsc(e.value)}"`);
             L.push(`#define PM_${e.id}_W L"${cEsc(e.value)}"`);
         }
@@ -98,8 +103,8 @@ function genC(j) {
     L.push(`#define PM_ENV_PREFIX "${cEsc(j.env.prefix)}"`);
     // the ONE data-root order (pm_root.h's DataRoots wraps it; C hosts call it): pure in its inputs, the #if only in the env wrapper
     L.push('', '#ifndef RC_INVOKED', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>', '#define PM_ROOT_CAP 1024',
-        '/* the data roots in search order: Windows <LOCALAPPDATA>\\<PM_DATA_FOLDER_A>; else (mac) the PM_kDataRootMac folder, then',
-        '   $XDG_DATA_HOME/<leaf of PM_kDataRootLinux> (absolute only, the XDG rule), then PM_kDataRootLinux under HOME. Writes up to 3',
+        '/* the data roots in search order: Windows <LOCALAPPDATA>\\<PM_DATA_FOLDER_A>; else (mac) PM_kDataRootMac_HOME under HOME, then',
+        '   $XDG_DATA_HOME/<leaf of PM_kDataRootLinux_HOME> (absolute only, the XDG rule), then that under HOME. Writes up to 3',
         '   roots to out (a root that would not fit is dropped) and returns the count. */',
         'static inline int pm_data_roots_for(const char *la, const char *home, const char *xdg, int win, int mac, char out[3][PM_ROOT_CAP])',
         '{',
@@ -108,9 +113,9 @@ function genC(j) {
         '        if (la && *la && (k = snprintf(out[n], PM_ROOT_CAP, "%s\\\\%s", la, PM_DATA_FOLDER_A)) > 0 && k < PM_ROOT_CAP) n++;',
         '        return n;',
         '    }',
-        '    if (mac && home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootMac + 1)) > 0 && k < PM_ROOT_CAP) n++;',
-        '    if (xdg && *xdg == \'/\' && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", xdg, strrchr(PM_kDataRootLinux, \'/\'))) > 0 && k < PM_ROOT_CAP) n++;',
-        '    if (home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootLinux + 1)) > 0 && k < PM_ROOT_CAP) n++;',
+        '    if (mac && home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootMac_HOME)) > 0 && k < PM_ROOT_CAP) n++;',
+        '    if (xdg && *xdg == \'/\' && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", xdg, strrchr(PM_kDataRootLinux_HOME, \'/\'))) > 0 && k < PM_ROOT_CAP) n++;',
+        '    if (home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootLinux_HOME)) > 0 && k < PM_ROOT_CAP) n++;',
         '    return n;',
         '}',
         '/* the override: env PM_DATA_DIR_ENV names the data root itself (tests and harnesses point it at a scratch folder); every',
@@ -166,12 +171,10 @@ function genSh(j) {
 }
 
 // app JS: one classic script (the pages' CSP allows 'self' scripts, no modules); values through JSON.stringify
-function genJs(j) {
-    const v = Object.fromEntries(Object.values(j.groups).flat().map((e) => [e.id, e.value]));
-    return [`// ${HEAD}`, '// Page: <script src="pm_names.js"> before the page scripts, then PmNames.kProductName etc.; node: require.',
-        `(() => { const n = Object.freeze(${JSON.stringify(v, null, 4)});`,
-        "if (typeof module !== 'undefined') module.exports = n; else window.PmNames = n; })();", ''].join('\n');
-}
+const jsFile = (hd, file, name, use, body) => [`// ${hd}`, `// Page: <script src="${file}"> before the page scripts, then ${use}; node: require.`,
+    `(() => { const n = Object.freeze(${body});`, `if (typeof module !== 'undefined') module.exports = n; else window.${name} = n; })();`, ''].join('\n');
+const genJs = (j) => jsFile(HEAD, 'pm_names.js', 'PmNames', 'PmNames.kProductName etc.',
+    JSON.stringify(Object.fromEntries(Object.values(j.groups).flat().map((e) => [e.id, e.value])), null, 4));
 
 // CMake include: set(PM_<id> [==[value]==]) bracket arguments (no escaping, no variable expansion), for configure_file
 // templates (@PM_<id>@ with @ONLY) and CMake code
@@ -382,8 +385,8 @@ function generate(j, p = loadPlayers(), c = loadComponents()) {
         [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.js]: genJs(j) };
 }
 
-// ---- settings table (schema/settings.json): a descriptor array plus three templates over the settings struct type
-// (ApplyDefaults, Poison, Diffs) and an arity check (BindAll: a structured binding with one name per row, so a struct member
+// ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type
+// (ApplyDefaults, Poison, Visit, Diffs) and an arity check (BindAll: a structured binding with one name per row, so a struct member
 // the table lacks fails to compile). Every in-memory default is derived from the row's default word through its own words
 // (or the number itself), never typed twice. The header is pure (no OS, no filter include).
 const SHEAD = head('schema/settings.json', 'the JSON');
@@ -450,7 +453,7 @@ function rows(t) {
         } else fail(`${f}: default ${JSON.stringify(d)} is no word and no number in range`);
         if (r.ctype === 'string' && ![d, dv].every((s) => /^[\x20-\x7e]*$/.test(s)))   // Text<T>() widens byte by byte
             fail(`${f}: string default ${JSON.stringify(d)} -> ${JSON.stringify(dv)} is not printable ASCII`);
-        for (const x of r.reach) if (!t.routes.includes(x)) fail(`${f}: route ${x} unknown`);
+        for (const x of r.reach) if (!hostsOfRoutes(t).includes(x)) fail(`${f}: host ${x} unknown`);
         const core = r.core ? coreTargets(r, val, words) : [];
         for (const x of core) {   // rows sharing a core field own disjoint slices
             const bits = (2 ** x.width - 1) * 2 ** x.shift, had = slices.get(x.field) || 0;
@@ -461,17 +464,47 @@ function rows(t) {
     });
 }
 
+// ---- the player routes (settings.json routes): what each does with a row, the one derivation for C++ and the app.
+// state: '' = used, 'unused', 'caller' (the caller's own configuration decides), else the word the route fixes
+const hostsOfRoutes = (t) => [...new Set(t.routes.flatMap((r) => r.hosts))];
+const camel = (id) => id.split('_').map((x) => x[0].toUpperCase() + x.slice(1)).join('');
+function routes(t, R = rows(t)) {
+    const byField = new Map(R.map((x) => [x.field, x])), stages = Object.keys(t.stages), seen = new Set();
+    const stageOf = new Map(Object.entries(t.stages).flatMap(([st, l]) => l.map((f) => [f, st])));
+    return t.routes.map((r) => {
+        const { forces = {}, caller = [], holds = [] } = r, has = (st) => r.stages.includes(st);
+        if (!/^[a-z_]+$/.test(r.id) || seen.has(r.id) || !/^[a-z_]+$/.test(r.engine) || !('stages' in r) === !('rows' in r)) fail(`route ${r.id}: id twice, engine, or not one of stages / rows`);
+        seen.add(r.id);
+        for (const f of [...stageOf.keys(), ...caller, ...(r.rows || []), ...Object.keys(forces)]) if (!byField.has(f)) fail(`route ${r.id}: row ${f} unknown`);
+        for (const [f, w] of Object.entries(forces)) if (!byField.get(f).val.has(w)) fail(`route ${r.id}: ${f} has no word ${w}`);
+        for (const x of [...holds.filter((h) => !t.holds.includes(h)), ...(r.stages || []).filter((st) => st === 'none' || !stages.includes(st))]) fail(`route ${r.id}: ${x} unknown`);
+        const used = (x) => (r.rows ? r.rows.includes(x.field)
+            : x.core.length ? has('core') && x.core.some((g) => !stages.includes(g.gate) || has(g.gate)) : !stageOf.has(x.field) || has(stageOf.get(x.field)));
+        const state = (x) => (x.field in forces ? forces[x.field] : caller.includes(x.field) ? 'caller' : used(x) ? '' : 'unused');
+        return { ...r, stages: r.stages || [], forces, caller, holds, state, name: 'kRoute' + camel(r.id) };
+    });
+}
+// the app's view: per route only the stored rows it does not take from the user
+function genSettingsJs(t) {
+    const R = rows(t).filter((x) => x.key), lines = routes(t).map((r) => {
+        const st = R.map((x) => [x.key, r.state(x)]).filter(([, v]) => v), of = (w) => st.filter(([, v]) => v === w).map(([k]) => k);
+        return '    ' + JSON.stringify({ id: r.id, label: r.label, engine: r.engine, hosts: r.hosts, unused: of('unused'), caller: of('caller'),
+            fixed: Object.fromEntries(st.filter(([, v]) => v !== 'unused' && v !== 'caller')) });
+    });
+    return jsFile(SHEAD, 'pm_settings.js', 'PmSettings', 'PmSettings.routes (by registry value name)', `{ routes: [\n${lines.join(',\n')}\n] }`);
+}
+
 function genSettings(t) {
-    const R = rows(t);
+    const R = rows(t), P = routes(t, R), engines = [...new Set(P.map((r) => r.engine))];
     const L = [`// ${SHEAD}`, '#pragma once', '', 'namespace pm { namespace settings {', ''];
-    t.routes.forEach((x, i) => L.push(`inline constexpr unsigned kRoute_${x} = 1u << ${i};`));
-    for (const [e, col] of t.engines) if (!/^[a-z_]+$/.test(e) || !['core', ''].includes(col)) fail(`engine ${e}: column ${col}`);
-    t.engines.forEach(([x], i) => L.push(`inline constexpr unsigned kEngine_${x} = 1u << ${i};`));   // engines: which honour a row (data)
+    const bits = (p, l) => l.forEach((x, i) => L.push(`inline constexpr unsigned ${p}_${x} = 1u << ${i};`));
+    const mask = (p, l) => l.map((x) => `${p}_${x}`).join(' | ') || '0u';
+    bits('kHost', hostsOfRoutes(t)); bits('kEngine', engines); bits('kStage', Object.keys(t.stages).filter((x) => x !== 'none')); bits('kHold', t.holds);
     L.push('', 'struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
         '    const Word* words; int nWords; bool ranged; double lo, hi;',
         '    const char* def; const char* migrate; unsigned reach; const char* label; const char* tip;',
-        '    unsigned engines;   // the engines that honour the row (settings.json engines; a core row: those reading the core column)', '};',
+        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
         `inline constexpr const char* kVersion = "${c(t.version.value)}";`, '');
     for (const x of R) {
@@ -485,11 +518,10 @@ function genSettings(t) {
     L.push('', 'inline constexpr Desc kTable[] = {');
     for (const x of R) {
         const n = x.words.length + x.aliases.length, [lo, hi] = x.rng || ['0', '0'];
-        const reach = x.reach.map((r) => 'kRoute_' + r).join(' | ') || '0u';
-        const engines = t.engines.filter(([, col]) => !x.core.length || col === 'core').map(([e]) => 'kEngine_' + e).join(' | ') || '0u';
+        const takes = P.map((r) => !r.state(x)), on = engines.filter((e) => P.some((r, i) => takes[i] && r.engine === e));
         L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
             + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, "${c(x.default)}", ${x.migrate ? `"${c(x.migrate)}"` : 'nullptr'}, `
-            + `${reach}, "${c(x.label)}", "${c(x.tip)}", ${engines}},`);
+            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u},`);
     }
     L.push('};', `inline constexpr int kCount = ${R.length};`, '');
 
@@ -506,12 +538,22 @@ function genSettings(t) {
     L.push('// sets every member to a value no default has (the contract\'s start): each default moved by kPoison',
         'inline constexpr int kPoison = 1000;', 'inline constexpr double kPoisonReal = 1000.5;',
         'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...R.map((x) => `    s.${x.field} = ${off(x)};`), '}');
+    L.push('// f(the member of row i): the one way from a row to its member', 'template <class S, class F> void Visit(S& s, int i, F&& f)', '{',
+        '    const auto row = [&](auto& m) { if (i-- == 0) f(m); };', ...R.map((x) => `    row(s.${x.field});`), '}');
     L.push('// how many members differ between a and b', 'template <class S> int Diffs(const S& a, const S& b)', '{', '    return 0',
         ...R.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
     L[L.length - 1] += ';';
     L.push('}', '// compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)',
         'template <class S> void BindAll(S& s)', '{',
-        `    [[maybe_unused]] auto& [${R.map((_, i) => 'm' + i).join(', ')}] = s;`, '}', '', '} }  // namespace pm::settings', '');
+        `    [[maybe_unused]] auto& [${R.map((_, i) => 'm' + i).join(', ')}] = s;`, '}', '', '}  // namespace settings', '',
+        '// ---- the player routes (schema/settings.json routes): host x engine', `enum RouteId { ${P.map((r) => r.name).join(', ')}, kRouteCount };`,
+        'struct Route {', '    const char* id; const char* label; const char* engine;', '    unsigned stages;      // settings::kStage_*: what a pushcore route runs (0: another engine)',
+        '    unsigned holds;       // settings::kHold_*: the Auto words it cannot take yet', '    bool callerTarget;    // the output size is the caller\'s, not the UpscaleTarget row\'s',
+        '    int forces;           // how many rows ForRoute fixes', '};', 'inline constexpr Route kRoutes[kRouteCount] = {',
+        ...P.map((r) => `    {"${c(r.id)}", "${c(r.label)}", "${r.engine}", ${mask('settings::kStage', r.stages)}, ${mask('settings::kHold', r.holds)}, ${r.caller.includes('target')}, ${Object.keys(r.forces).length}},`), '};',
+        '// the route\'s settings: its fixed words over the user\'s (an in-memory copy; the store is never written)', 'template <class S> S ForRoute(S s, RouteId r)', '{', '    switch (r) {',
+        ...P.filter((r) => Object.keys(r.forces).length).map((r) => `    case ${r.name}: ${R.filter((x) => x.field in r.forces).map((x) => `s.${x.field} = decltype(s.${x.field})(${x.val.get(r.forces[x.field])});`).join(' ')} break;`),
+        '    default: break;', '    }', '    return s;', '}', '', '}  // namespace pm', '');
     return L.join('\n');
 }
 
@@ -589,6 +631,7 @@ function genPolicy() {
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
 const all = () => ({ ...generate(load()), 'logic/settings/settings_table.h': genSettings(settingsTable()),
+    [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
     'logic/auto/policy_builtin.h': genPolicy() });
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs

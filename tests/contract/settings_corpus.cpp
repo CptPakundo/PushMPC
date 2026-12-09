@@ -7,6 +7,7 @@
 // sentinel written through HKCU must appear there before the first Save. (pm::Root() on feat/app replaces this once merged.)
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
+#include "../../filter/src/PushMpcPageRows.h"
 #include <cstdlib>
 #include <map>
 #include <vector>
@@ -46,7 +47,8 @@ Kv Fields(const Settings& s) {
     Kv m = { { "enable", std::to_string(s.enable) }, { "smoother", N(ChoiceStr(s.smoother)) }, { "sharper", N(ChoiceStr(s.sharper)) },
              { "cleanUp", N(NrModeStr(s.cleanUp)) }, { "nrTone", G(s.nrTone) }, { "nrStructure", G(s.nrStructure) }, { "sdrToHdr", oo(s.sdrToHdr) },
              { "hdrBoost", N(HdrBoostStr(s.hdrBoost)) }, { "hdrMethod", N(HdrMethodStr(s.hdrMethod)) }, { "sdrGamma24", std::to_string(s.sdrGamma24) },
-             { "hdrToSdr", N(HdrToSdrStr(s.hdrToSdr)) }, { "hdrLimit", std::to_string(s.hdrLimit) }, { "osd", std::to_string(int(s.osd)) },
+             { "hdrToSdr", N(HdrToSdrStr(s.hdrToSdr)) }, { "hdrLimit", std::to_string(s.hdrLimit) }, { "osd", std::to_string(int(s.osd)) }, { "osdDetail", std::to_string(int(s.osdDetail)) }, { "osdCorner", N(OsdCornerStr(s.osdCorner)) },
+             { "nrPreset", N(NrPresetStr(s.nrPreset)) }, { "nrPriority", N(NrPriorityStr(s.nrPriority)) },
              { "onBattery", std::to_string(int(s.onBattery)) }, { "displayPeak", std::to_string(s.displayPeak) }, { "hdrPin", std::to_string(s.hdrPin) }, { "fgQuality", N(FgQualityStr(s.fgQuality)) },
              { "preset", N(AutoPresetStr(s.preset)) }, { "fgMethod", N(FgMethodStr(s.fgMethod)) }, { "vrr", N(VrrStr(s.vrr)) },
              { "upscaler", N(UpscalerStr(s.upscaler)) }, { "animeModel", Shown(s.animeModel) }, { "target", N(TargetStr(s.target)) },
@@ -96,7 +98,7 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"FgQuality", { L"Auto", L"High", L"Medium", L"Low", L"high", L"medium" } },
     { L"FgMethod", { L"Auto", L"VFG", L"vfg", L"DLSSG", L"DLSS-G", L"PushFlow", L"FSR", L"AMDFRC", L"FRC", L"NVOF", L"XeFG", L"XeSSFG", L"VPL", L"HELIXFG", L"HelixFG", L"Helix" } },
     { L"Vrr", { L"Auto", L"On", L"Off", L"on", L"1" } },
-    { L"Upscaler", { L"Auto", L"RTX", L"rtx", L"FSR", L"NIS", L"XeSS", L"IntelVSR", L"IVSR", L"Anime", L"ZLUDA" } },
+    { L"Upscaler", { L"Auto", L"RTX", L"rtx", L"FSR", L"NIS", L"XeSS", L"IntelVSR", L"IVSR", L"Anime", L"DLSS", L"ZLUDA" } },
     { L"AnimeModel", { L"Auto", L"auto", L"artcnn-c4f16", L"cunny-8x32", L"animesr-v2-ds" } },
     { L"UpscaleTarget", { L"Screen", L"1440p", L"4K", L"4k", L"5K", L"8K", L"1440" } },
     { L"CleanUpStrength", { L"Subtle", L"Balanced", L"Strong", L"subtle" } },
@@ -113,6 +115,9 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"HdrPin", { L"Off", L"pushmpc", L"Everywhere" } },
     { L"NrHdrProtect", { L"Auto", L"Off", L"On" } }, { L"HdrCurve", { L"darkRoom", L"off", L"dark Room", L"darkAndBrightAndMore" } },
     { L"Osd", { L"Off", L"Brief", L"Always", L"always" } },
+    { L"OsdDetail", { L"Basic", L"Detailed", L"Stats", L"stats" } }, { L"OsdCorner", { L"TopLeft", L"TopRight", L"topright" } },
+    { L"NrAutoPreset", { L"Subtle", L"Balanced", L"Transformative", L"Maximum", L"maximum" } },
+    { L"NrPriority", { L"Visuals", L"Performance", L"PreferVisuals", L"PreferPerformance", L"performance" } },
     { L"OnBattery", { L"Light", L"Same", L"same" } },
     { L"FrameLog", { L"0", L"1", L"On", L"#7" } },
 };
@@ -122,6 +127,17 @@ const std::vector<const wchar_t*> kCleanUp = { nullptr, L"Off", L"On", L"Auto", 
 // the stored version numbers: absent (before version 2 existed), 1, 2, plus out-of-range ones that _wtoi still reads
 const std::vector<const wchar_t*> kVersions = { nullptr, L"1", L"2", L"3", L"0", L"2x", L"junk", L"#2" };
 
+struct PageMap {   // the settings page's controls as a map; blank = every combo without a selection (a stored value its list lacks)
+    bool blank; std::map<int, int> combo; std::map<int, bool> box; std::map<int, std::wstring> words; std::string curveId;
+    int sel(int id) const { return blank ? -1 : combo.at(id); }
+    void set(int id, int i) { combo[id] = i; }
+    bool checked(int id) const { return box.at(id); }
+    void check(int id, bool on) { box[id] = on; }
+    std::wstring text(int id) const { return words.at(id); }
+    void setText(int id, const std::wstring& s) { words[id] = s; }
+    std::string curve() const { return curveId; }
+    void setCurve(const std::string& id) { curveId = id; }
+};
 struct Redirect {   // HKCU -> HKCU\<path> for this process; ok only when a sentinel written through HKCU arrived there
     std::wstring path = L"Software\\PushMPC-test-a3-" + std::to_wstring(GetCurrentProcessId());
     HKEY root = nullptr; bool ok = false;
@@ -158,6 +174,7 @@ LOGIC_MODULE(settings) {
         CHECK(r.ok);
         if (!r.ok) return;   // never Save without the proven redirect
         const Kv def = Fields(Settings{});
+        std::string pageLost;   // the first stored value the page did not give back, with what it gave
         Kv defSaved;
         auto run = [&](const std::string& ver, const std::vector<In>& in, bool keyAbsent) {
             RegDeleteTreeW(r.root, SettingsKey().c_str());
@@ -170,6 +187,11 @@ LOGIC_MODULE(settings) {
                 RegCloseKey(k);
             }
             const Settings s1 = LoadSettings();
+            for (bool blank : { false, true })   // the page shown and read back with no change gives exactly the stored settings
+                for (bool show : { false, true }) {
+                    PageMap page{ blank }; PageRows(PageShow<PageMap>{ page }, s1, show);
+                    if (const Settings r = ReadPage(page, s1, show); !(r == s1) && pageLost.empty()) pageLost = ver + " | " + shown + " |" + Diff(Fields(r), Fields(s1));
+                }
             SaveSettings(s1);
             const Kv saved = Stored(r.root);
             const Settings s2 = LoadSettings();
@@ -216,6 +238,7 @@ LOGIC_MODULE(settings) {
             }
         }
         CHECK(bad == 0 && n > wire::kRowCount);
+        CHECK_EQ(pageLost, std::string());
     }
     const FILETIME after = RealKeyStamp();
     CHECK(CompareFileTime(&before, &after) == 0);   // the real key was not written

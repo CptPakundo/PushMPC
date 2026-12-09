@@ -1,10 +1,12 @@
 {
   "note": [
-    "The Veyra runtime packages' per-file pins, for NVIDIA and AMD: <path relative to the runtime root, with /> = '<SHA-256 in upper-case hex> <size in bytes>'. Read by scripts/pushmpc-install.ps1 (Setup; it travels next to it), .github/workflows/runtime-pins.yml (checks them against the official packages), scripts/nvidia-vfx-wheel.py, .github/workflows/vendor-paths.yml, and for the DLSS-G port's runtime (row runtime/experimental/dlssg-lite/nvngx_dlssg.dll, its one home) pushmpc/CMakeLists.txt (pushcore's constants) and tests/rtx20-dlssg-manual.ps1. Provenance:",
+    "The Veyra runtime packages' per-file pins, for NVIDIA and AMD: <path relative to the runtime root, with /> = '<SHA-256 in upper-case hex> <size in bytes>'. Read by scripts/pushmpc-install.ps1 (Setup; it travels next to it; also the PushFlow and HelixSR archive rows), .github/workflows/pins.yml (verify) (checks them against the official packages), scripts/nvidia-vfx-wheel.py, .github/workflows/vendor-paths.yml, and for the DLSS-G port's runtime (row runtime/experimental/dlssg-lite/nvngx_dlssg.dll, its one home) pushmpc/CMakeLists.txt (pushcore's constants) and tests/rtx20-dlssg-manual.ps1. Provenance:",
     "Per-file SHA-256 and size of each package's subset, hashed from the official packages (package SHA-256 = the GitHub release",
     "digest) at every bump since v2.1.9 (history: git log of this file). v2.2.5 extracted and hashed 2026-12-07: NVIDIA 55 of 55",
     "pinned files identical to 2.2.4; AMD 686 of 688, only runtime\\amd-nr-rdna3\\veyra_amd_nr_worker.exe and its manifest changed.",
     "Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.",
+    "NVIDIA table: runtime/experimental/nvngx_dlss.dll = the 2.2.5 package's copy, read from the package by pins.yml (verify) 2026-12-09: DLSS SR 310.9.16, the same file as the overlay row's, which then has nothing to fetch. A pin comes only from the official file, never from an installed copy (PushFPS's install holds DLSS SR 310.7.0.0 at this path).",
+    "overlay: <path relative to the runtime root, with /> = { component, url (the official file; its tag is the version upstream-check reads), pin '<SHA-256> <size>' }: a newer upstream file the installer (Add-UpstreamOverlay) fetches, checks and lays over the package's copy when the path is in that vendor's table; on any failure the package's copy stays. nvngx_dlss.dll 310.9.16 (2026-12-09): NVIDIA's repository file at tag v310.9.16 (size and blob hash = the repository's); output byte-identical to 310.7 on the DLSS video set.",
     "NVIDIA table: runtime\\vfg-dml (subset 4; Veyra 2.2.4): ONNX Runtime 1.24.4 read from the package and hashed 2026-12-06 (= RifeDownload.cpp's pins);",
     "NVIDIA table: DirectML.dll read and hashed the same day: the NuGet DirectML 1.15.4 file pinned for AMD and PushFlow.",
     "AMD table: runtime\\amd-vfg (subset 4): DirectML.dll = DirectML 1.15.4 x64 (CRC-32 92489BC5 in the package = the NuGet file's, SHA-256 below);",
@@ -49,6 +51,7 @@
     "runtime/experimental/fallback-dlssg-310.7/nvngx_dlssg.dll": "135EAF0733C1E37381A8C28ABCF7A862404A54132B81787C04E35D09EFC5E36F 7519856",
     "runtime/experimental/nr-ampere/nvngx_dlssnr.dll": "CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED 276162560",
     "runtime/experimental/nr-original/nvngx_dlssnr.dll": "E16BCF15E16E13F527491CDF7845B2FE6521A738D8F7C9C721866A8496E1FC8E 165840496",
+    "runtime/experimental/nvngx_dlss.dll": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E 58956912",
     "runtime/experimental/nvngx_dlssg.dll": "FF6E90EB78B827927DFF5B4ECC6B1C870C2E9BCA29ED9F48C7D348CC9E170B82 7460976",
     "runtime/experimental/nvngx_truehdr.dll": "9A80575F247190C05FE80EAC0C4BAA1D0D4D932348F26808310B5EC4BF9EEB4B 3955752",
     "runtime/experimental/nvngx_vsr.dll": "C3D88EEA5FF7A548EDEFA66414CF6E77464D0947277C904F324DD23ABF58A1ED 19140144",
@@ -760,7 +763,7 @@
     "vcruntime140_1.dll": "1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792"
   },
   "PushFlow": {
-    "note": "PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models), from PushFPS's release zip. zip = the release it comes from: asset PushFPS-<tag without v>-win64.zip, URL https://github.com/<repository>/releases/download/<tag>/<asset> (every reader derives both). Read by scripts/pushmpc-install.ps1 (Setup, updater), scripts/pushmpc-capture.ps1 (capture mode's PushFPS, same zip), integrations/linux/setup.sh and pmml/scripts/pmml-models.py (the models), .github/workflows/pmml.yml (the two model rows), .github/workflows/runtime-pins.yml (checks the zip and every file). files: <path under rel, with /> = '<SHA-256> <size>', identical in PushFPS 4.2.0 through 4.8.0 (the 4.8.0 zip, SHA-256 C6FF19A5...2BA30C2511, 140696918 bytes, holds the same 20 files: a move is the zip row only).",
+    "note": "PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models), from PushFPS's release zip. zip = the release it comes from: asset PushFPS-<tag without v>-win64.zip, URL https://github.com/<repository>/releases/download/<tag>/<asset> (every reader derives both). Read by scripts/pushmpc-install.ps1 (Setup, updater), scripts/pushmpc-capture.ps1 (capture mode's PushFPS, same zip), integrations/linux/setup.sh and pmml/scripts/pmml-models.py (the models), .github/workflows/pmml.yml (the two model rows), .github/workflows/pins.yml (verify) (checks the zip and every file). files: <path under rel, with /> = '<SHA-256> <size>', identical in PushFPS 4.2.0 through 4.8.0 (the 4.8.0 zip, SHA-256 C6FF19A5...2BA30C2511, 140696918 bytes, holds the same 20 files: a move is the zip row only).",
     "zip": { "repository": "DosukaSOL/PushFPS", "tag": "v4.7.1", "sha256": "E65B90673B1163461FB0E808577D4AA5880BD829971237C5CB9F783BA68F243A", "size": 138924046 },
     "rel": "runtime/experimental/pushflow",
     "files": {
@@ -786,7 +789,35 @@
       "models/pushflow-quality.onnx.txt": "6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61"
     }
   },
+  "FidelityFX": {
+    "note": "AMD FSR SDK 2.4.0's signed DLLs (upscaler 4.1.2.4555: FSR 4.1 INT8 also on RX 6000; frame generation 4.0.2.4555; loader 2.3.0.4555) from AMD's repository (GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, tag v2.4.0, Kits/FidelityFX/signedbin); not redistributed. Setup (Add-FidelityFxSdk -> Save-PinnedMembers, unlock Fsr4Int8) puts them in runtime_local/amd/fidelityfx over the package's 2.3.0 set, each pinned and Authenticode-signed by signer; the result goes to SelfTest\\Fsr4Int8. files: <name> = [<official URL>, '<SHA-256> <size>'] (pins from vendor-paths.yml job fsr-sdk, run 45611733275).",
+    "version": "2.4.0",
+    "signer": "Advanced Micro Devices",
+    "files": {
+      "amd_fidelityfx_upscaler_dx12.dll": ["https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll", "AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE 57664272"],
+      "amd_fidelityfx_framegeneration_dx12.dll": ["https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll", "E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6 29679376"],
+      "amd_fidelityfx_loader_dx12.dll": ["https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll", "E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB 39184"]
+    }
+  },
+  "HelixSR": {
+    "note": "HelixSR (github.com/lonewolf0622/HelixSR, HelixSR Freeware License; community work). Not redistributed: Setup (Add-HelixSr -> Save-PinnedMembers) downloads the official release zip on the PC, checks it (pin: SHA256SUMS.txt and GitHub's asset digest) and keeps only the asked parts' files, each checked, unmodified. parts: <path under runtime_local/community/helixsr> = [<zip entry>, '<SHA-256> <size>']; pushcore's PushCoreHelix.h has the same paths and sizes. AMD's FidelityFX loader (the runtime's pinned copy) is copied next to each HLX FSR 4 DLL.",
+    "version": "3.4.1",
+    "url": "https://github.com/lonewolf0622/HelixSR/releases/download/v3.4.1/HelixSR-3.4.1.zip",
+    "pin": "31AB3FCEE0AA385712C123C6717DC579C60AEAEFF40F705DBE91753F96AC46DA 294792182",
+    "parts": {
+      "Common": { "LICENSE": ["HelixSR-3.4.1/LICENSE", "8898AB9D1AE5E59F5E222ACA87E6A30BB073E0B927FE0971DD20C49B79FB81E6 2531"], "THIRD_PARTY_NOTICES.md": ["HelixSR-3.4.1/THIRD_PARTY_NOTICES.md", "9B6481E2A7AE58F2D54C7015ECB253C6EC21F2F9E10AD59E9DE279323A7F8F7B 14665"], "SOURCE.md": ["HelixSR-3.4.1/SOURCE.md", "49D56C50AB03F2396C35B209E8AD9D98704AEE0C0ECB5AF83D05DFE5D5EFDE9F 1110"] },
+      "Fg": { "anr/nvngx_dlssg.dll": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/nvngx_dlssg.dll", "81FBB36D5D318F2B2FDA254E87F69E641D67A2A2CC026F23031912B609B9EC8A 1256448"], "anr/helixsr.ini": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/helixsr.ini", "A386592DAA86FC05040A5E1F233896D06D62BF7227BCC2DF954228E9683834D8 618"] },
+      "Fsr4Full": { "fsr4-full/amd_fidelityfx_upscaler_dx12.dll": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll", "31D59A0F95BCDAF268D2F37ED6885C05037AD07B4D07131BB29835365D70FC57 22876979"], "fsr4-full/hlx_fsr4.ini": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/hlx_fsr4.ini", "D78DC1D929ED10B0D3FB2C9A9C5F8E420A9339A0F4FD5C261720EB49B392CAB7 1104"] },
+      "Fsr4Lite": { "fsr4/amd_fidelityfx_upscaler_dx12.dll": ["HelixSR-3.4.1/HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll", "8B3DEF5F363E3221C484EF6D196360C4695AC0EA66C02D8A88C26F51FC63FC94 58185808"] }
+    }
+  },
+  "overlay": {
+    "runtime/experimental/nvngx_dlss.dll": {"component": "DLSS Super Resolution", "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll", "pin": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E 58956912"}
+  },
   "upstream": [
-    {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "note": "the packages follow the engine tag (installer $Packages)", "releasesOnly": true}
+    {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "note": "the packages follow the engine tag (installer $Packages)", "releasesOnly": true},
+    {"name": "DLSS Super Resolution (nvngx_dlss.dll, overlay)", "pinned": "/overlay/runtime~1experimental~1nvngx_dlss.dll/url", "pinnedPattern": "/v(?P<v>\\d+(?:\\.\\d+)+)/", "git": "https://github.com/NVIDIA/DLSS", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "laid over the Veyra NVIDIA package's copy (overlay table)"},
+    {"name": "AMD FSR SDK 2.x signed DLLs (FidelityFX)", "pinned": "/FidelityFX/version", "git": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "pattern": "v(?P<v>2(?:\\.\\d+)+)", "note": "the 2.x line (signedbin); urls carry the tag"},
+    {"name": "HelixSR (community)", "pinned": "/HelixSR/version", "git": "https://github.com/lonewolf0622/HelixSR", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "release zip; url carries the tag"}
   ]
 }

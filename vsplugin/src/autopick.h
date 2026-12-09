@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 #include "PushMpcAuto.h"
+#include "PushMpcSettings.h"   // the stored settings (the hosts behind this file load them)
 #include "vs_options.h"     // the one settings-option list (ApplyOptions below)
 #include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
 #include "../../logic/settings/to_core.h"   // the one settings -> pushcore translation
@@ -46,20 +47,16 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     // what Auto spends the GPU on first: visuals | smoothness (performance = smoothness, balanced = visuals; unknown words
     // keep the setting)
     if (key == L"auto_preset") { s.preset = pm::ParseAutoPreset(v, s.preset); return true; }
-    if (key == L"fg_quality") { s.fgQuality = is(L"High") ? pm::FgQuality::High : is(L"Low") ? pm::FgQuality::Low : is(L"Medium") ? pm::FgQuality::Medium : pm::FgQuality::Auto; return true; }
-    if (key == L"fg_method") {
-        s.fgMethod = is(L"VFG") ? pm::FgMethod::Vfg : (is(L"DLSSG") || is(L"DLSS-G")) ? pm::FgMethod::Dlssg : is(L"PushFlow") ? pm::FgMethod::PushFlow
-                   : is(L"FSR") ? pm::FgMethod::Fsr : (is(L"AMDFRC") || is(L"FRC")) ? pm::FgMethod::AmdFrc : is(L"NVOF") ? pm::FgMethod::Nvof
-                   : (is(L"XeFG") || is(L"XeSSFG")) ? pm::FgMethod::XeFg : is(L"VPL") ? pm::FgMethod::Vpl : pm::FgMethod::Auto;
-        return true;
-    }
-    if (key == L"vrr") { s.vrr = is(L"On") ? pm::VrrMode::On : is(L"Off") ? pm::VrrMode::Off : pm::VrrMode::Auto; return true; }
-    if (key == L"upscaler") { s.upscaler = is(L"RTX") ? pm::Upscaler::Rtx : is(L"FSR") ? pm::Upscaler::Fsr : is(L"NIS") ? pm::Upscaler::Nis
-                                             : is(L"XeSS") ? pm::Upscaler::Xess : (is(L"IntelVSR") || is(L"IVSR")) ? pm::Upscaler::IntelVsr : is(L"Anime") ? pm::Upscaler::Anime : pm::Upscaler::Auto; return true; }
-    if (key == L"target") { s.target = is(L"1440p") ? pm::UpscaleTarget::P1440 : is(L"4K") ? pm::UpscaleTarget::K4 : is(L"5K") ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::Screen; return true; }
-    if (key == L"vsr_style") { s.vsrStyle = is(L"HighBitrate") ? pm::VsrStyle::HighBitrate : is(L"Streaming") ? pm::VsrStyle::Streaming : is(L"Standard") ? pm::VsrStyle::Standard : pm::VsrStyle::Auto; return true; }
+    // a setting's generated words; an unknown word = the default, as a stored one
+    auto word = [&](const auto& list, auto& out, auto def) { out = pm::FromWord(list, v, def); return true; };
+    if (key == L"fg_quality") return word(pm::settings::kWords_fgQuality, s.fgQuality, pm::FgQuality::Auto);
+    if (key == L"fg_method") return word(pm::settings::kWords_fgMethod, s.fgMethod, pm::FgMethod::Auto);
+    if (key == L"vrr") return word(pm::settings::kWords_vrr, s.vrr, pm::VrrMode::Auto);
+    if (key == L"upscaler") return word(pm::settings::kWords_upscaler, s.upscaler, pm::Upscaler::Auto);
+    if (key == L"target") return word(pm::settings::kWords_target, s.target, pm::UpscaleTarget::Screen);
+    if (key == L"vsr_style") return word(pm::settings::kWords_vsrStyle, s.vsrStyle, pm::VsrStyle::Auto);
     if (key == L"cleanup_strength" || key == L"neural_rendering_strength") { s.strength = pm::ParseStrength(v); return true; }   // Subtle / Light, Balanced / Medium, else Strong (W4a)
-    if (key == L"on_battery") { s.onBattery = is(L"Same") ? pm::BatteryMode::Same : pm::BatteryMode::Light; return true; }
+    if (key == L"on_battery") return word(pm::settings::kWords_onBattery, s.onBattery, pm::BatteryMode::Light);
     if (key == L"subtitle_hold") { s.subtitleHold = pm::ParseOnOff(v, s.subtitleHold); return true; }   // PushFPS 4.5 Subtitle Hold (Auto = off)
     if (key == L"hud_lock") { s.hudLock = pm::ParseOnOff(v, s.hudLock); return true; }   // Live HUD Lock, "Steady logos" (Auto = gated)
     if (key == L"flash_protection") { s.holdTransients = pm::ParseOnOff(v, s.holdTransients); return true; }   // HoldTransients, "Flash protection" (Auto = off, P51)
@@ -142,20 +139,15 @@ inline pm::Display ResolveDisplay(const pm::Display& queried, bool haveWindow, p
 
 // ------------------------------------------------------------------------------------------------ PushCoreSettings
 // the one translation (logic/settings/to_core.h) with this route's facts: srcW/srcH the visible source size; srcHdr a PQ/HLG source;
-// displayHdr what the output is presented as. The core is not open yet: all features, FitCore takes out what it lacks
+// displayHdr what the output is presented as. The core is not open yet: all features, pm::FitCore takes out what it lacks
 inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d, UINT srcW, UINT srcH, bool srcHdr, bool displayHdr, std::wstring* note,
-                               pm::CoreRouteId route = pm::kRoutePcHost, uint32_t features = ~0u, uint32_t features2 = ~0u)
+                               pm::RouteId route = pm::kRoutePcHost, uint32_t features = ~0u, uint32_t features2 = ~0u)
 {
     pm::CoreIn in; in.route = route; in.features = features; in.features2 = features2; in.display = &d; in.visW = srcW; in.visH = srcH;
     in.hdrOut = displayHdr; in.srcHdr = srcHdr;   // no display peak reading on these routes (DISP-1)
     in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;
     if (note && s.enable && c.hdr && c.hdrItm) *note = L"SDR to HDR: PushMPC's own curve is part of the MPC-HC filter, not of the VapourSynth route: off here (RTX Video HDR works)";
     return pm::ToCore<PushCoreSettings>(s, c, in);
-}
-// what the loaded core cannot take, taken out (features: its pushcore_features())
-inline void FitCore(PushCoreSettings& p, uint32_t features)
-{
-    if (p.heldFrames == PUSHCORE_HELD_FLASH_ONLY && !(features & PUSHCORE_FEATURE_FLASH_ONLY)) { p.heldFrames = 0; p.animationMode = 0; p.holdFlags = 0; }
 }
 
 // the learned costs the filter stores (HKCU\Software\PushMPC\Learned, model pm::learned::kModel: the saved values of

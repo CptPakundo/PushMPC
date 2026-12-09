@@ -15,8 +15,10 @@ bool Register(const char* name, ModuleFn fn);   // logic_test.cpp
 using ToolFn = int (*)(int argc, char** argv);
 bool RegisterTool(const char* name, ToolFn fn);
 // a module's whole text == its committed reference <leaf>.ref.txt next to `src` (env `refEnv` overrides the path); this run is
-// written next to the exe as <leaf>.out.txt; a failure names the first differing line (logic_test.cpp)
-void Golden(Counts& c, const std::string& text, const char* src, const char* leaf, const char* refEnv, int line);
+// written next to the exe as <leaf>.out.txt; a failure prints the first 5 differing lines and their count (logic_test.cpp).
+// groupFields > 0: the reference is a digest, one line "<group> <rows> <hash>" per group of rows whose first groupFields
+// '/'-separated id fields match (this run's: <leaf>.digest.txt); diff the two builds' .out.txt files for the rows
+void Golden(Counts& c, const std::string& text, const char* src, const char* leaf, const char* refEnv, int line, int groupFields = 0);
 
 inline void Report(Counts& c, bool ok, const char* expr, const char* file, int line, const std::string& detail = {}) {
     ++c.checks;

@@ -54,6 +54,7 @@ LOGIC_MODULE(osd)
         { Upscaler::Nis, 0, -1, L"NVIDIA Image Scaling" },
         { Upscaler::Xess, 0, -1, L"Intel XeSS Super Resolution" },
         { Upscaler::IntelVsr, 0, -1, L"Intel Video Super Resolution" },
+        { Upscaler::Dlss, 0, -1, L"DLSS Super Resolution" },
         { Upscaler::Anime, 0, 3, L"Anime upscaler (ArtCNN C4F32)" },   // OSD-F1: the plain kind first, the model after
     };
     for (const auto& r : srRows) {

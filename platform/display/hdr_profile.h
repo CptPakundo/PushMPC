@@ -91,8 +91,9 @@ inline std::vector<Profile> ReadProfiles(const std::filesystem::path& dir)
 {
     std::vector<Profile> out;
     std::error_code ec;
-    for (const auto& f : std::filesystem::directory_iterator(dir, ec)) {
-        if (!f.is_regular_file()) continue;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {   // never throws: runs on the player's threads
+        const auto& f = *it;
+        if (std::error_code e; !f.is_regular_file(e)) continue;
         std::ifstream in(f.path(), std::ios::binary);
         const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {});
         Profile p{ detail::Utf8(f.path().filename().wstring()), ParseProfileLum(b.data(), b.size()) };
@@ -117,21 +118,11 @@ inline HdrDefault ReadHdrDefault(const ActiveDisplay& a)
     if (FAILED(m.getScope(a.adapter, a.sourceId, &scope))) return d;
     d.userScope = scope == kUser;
     LPWSTR name = nullptr;
-    if (SUCCEEDED(m.getDefault(scope, a.adapter, a.sourceId, kIcc, kExtended, &name)) && name) d.osDefault = name;
+    const HRESULT hr = m.getDefault(scope, a.adapter, a.sourceId, kIcc, kExtended, &name);
+    if (SUCCEEDED(hr) && name) d.osDefault = name;
+    else if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) d.api = false;   // not read is not "none": no write follows
     if (name) LocalFree(name);
     return d;
-}
-
-// The rule's input for one live screen: identity from the one EDID parse, the OS facts, the instance's stored record.
-inline LiveScreen ToLiveScreen(const ActiveDisplay& a, const HdrDefault& d, const std::vector<PinRecord>& store)
-{
-    LiveScreen s;
-    s.id = a.record.edid.id;
-    s.api = d.api && detail::Mscms::Get().Writes();
-    s.userScope = d.userScope; s.clone = a.clone; s.osDefault = detail::Utf8(d.osDefault);
-    s.rec.instance = a.record.instance;
-    for (const auto& r : store) if (SameText(r.instance, a.record.instance)) s.rec = r;
-    return s;
 }
 
 // Read-only: the instance's per-user HDR list, raw: its driver key (DEVPKEY_Device_Driver) names the HKCU key
@@ -168,34 +159,20 @@ inline bool ReadIcmList(const std::string& instance, bool& present, std::vector<
     return ok;
 }
 
-// Called only by PinOnEvent on DecidePin's Write (R6 runs it once with the user present; never in tests or CI). One write
-// per event, per-user scope only. The raw restore record is taken first if the instance has none (critic #12); no record =
-// no write. A name the snapshot did not hold joins the written set (undo removes exactly that set).
-inline bool ApplyPin(const ActiveDisplay& a, const std::string& profile, const std::string& osDefault, int64_t now, PinRecord& r)
-{
-    const auto& m = detail::Mscms::Get();
-    if (!m.Writes()) return false;
-    if (!r.snapshotTaken) {
-        r.instance = a.record.instance;
-        if (!ReadIcmList(r.instance, r.listPresent, r.list)) return false;
-        r.prevDefault = osDefault; r.snapshotTaken = true;
-    }
-    if (FAILED(m.add(detail::kUser, detail::Wide(profile).c_str(), a.adapter, a.sourceId, TRUE, TRUE))) return false;
-    r.lastWritten = profile; r.lastWrittenAt = now;
-    bool known = detail::ListHas(r.list, profile);
-    for (const auto& w : r.written) known |= SameText(w, profile);
-    if (!known) r.written.push_back(profile);
-    return true;
-}
-
-// Called only by UndoAllPins (the "give Windows its old profiles back" path). Undo = remove every name PushMPC added
-// (the written set, never a profile the snapshot held) + the previous default back when there was one; true only when the
-// list then equals the snapshot byte for byte (mismatch: report, no retry; critic #12).
+// Called only by UndoAllPins (the "give Windows its old profiles back" path). Undo = remove every name PushMPC added (never one
+// the snapshot held; a name that is not there is no failure: a crash may have come before the write) and put the previous
+// default back, unless the user has chosen another one since (that choice stays). True = the list equals the snapshot byte for
+// byte, or the user's own choice is kept (mismatch: report, no retry; critic #12).
 inline bool UndoPin(const ActiveDisplay& a, const PinRecord& r)
 {
     const auto& m = detail::Mscms::Get();
-    if (!m.Writes() || !r.snapshotTaken || r.lastWritten.empty()) return false;
-    for (const auto& w : r.written) if (FAILED(m.remove(detail::kUser, detail::Wide(w).c_str(), a.adapter, a.sourceId, TRUE))) return false;
+    const HdrDefault now = ReadHdrDefault(a);
+    if (!m.Writes() || !now.api || !r.snapshotTaken) return false;
+    const std::string cur = detail::Utf8(now.osDefault);
+    bool ours = cur.empty() || SameText(cur, r.lastWritten) || SameText(cur, r.prevDefault);
+    for (const auto& w : r.written) ours |= SameText(cur, w);
+    for (const auto& w : r.written) m.remove(detail::kUser, detail::Wide(w).c_str(), a.adapter, a.sourceId, TRUE);
+    if (!ours) return true;
     if (!r.prevDefault.empty() && FAILED(m.setDefault(detail::kUser, detail::Wide(r.prevDefault).c_str(), detail::kIcc, detail::kExtended, a.adapter, a.sourceId))) return false;
     bool present = false; std::vector<uint8_t> list;
     return ReadIcmList(r.instance, present, list) && present == r.listPresent && list == r.list;
@@ -253,6 +230,11 @@ inline bool KeepDamagedStore()
     if (get(b.data()) != ERROR_SUCCESS) return false;
     return RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore.bad", type, b.data(), bytes) == ERROR_SUCCESS;
 }
+inline bool WritePinStore(const PinStore& st)   // only under UpdatePinStore's lock
+{
+    const std::wstring t = detail::Wide(SaveStore(st));
+    return RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, t.c_str(), DWORD((t.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
 // The ONE writer (player hook records, the page's picks, the give-back button): load -> fn -> save when fn changed it,
 // all under one cross-process mutex so no writer overwrites another's part. Lock not had in 2 s = Busy, no write. A damaged
 // store is moved aside (KeepDamagedStore) and fn starts from an empty one = Reset; if the copy fails nothing is replaced.
@@ -268,11 +250,7 @@ template <class F> inline PinSave UpdatePinStore(F&& fn)
         if (damaged) st = {};
         if (damaged && !KeepDamagedStore()) r = PinSave::WriteFailed;
         else if (!fn(st) && !damaged) r = PinSave::Unchanged;
-        else {
-            const std::wstring t = detail::Wide(SaveStore(st));
-            r = RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, t.c_str(), DWORD((t.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS
-                ? PinSave::WriteFailed : damaged ? PinSave::Reset : PinSave::Ok;
-        }
+        else r = !WritePinStore(st) ? PinSave::WriteFailed : damaged ? PinSave::Reset : PinSave::Ok;
         ReleaseMutex(m);
     }
     CloseHandle(m);
@@ -283,36 +261,20 @@ inline int64_t UnixMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-// The one entry for screen-appears / player-start: DecidePin per live screen, ApplyPin on Write (one write per screen per
-// event), the record's change-back count stored from these events only. Inert unless the setting is on AND a pairing
-// exists: it returns before reading anything else. True = the store changed (the caller saves it).
-inline bool PinOnEvent(PinMode mode, PinEvent ev, const std::vector<ActiveDisplay>& screens, PinStore& st)
+// The pin rule's view of this PC (logic PinOs). makeDefault is the only call that changes a colour association: one Add
+// (setAsDefault), per-user scope only (the rule writes only when the OS reports it). Built by hdr_pin_host.h; the companion
+// app's page builds it to read only (now, profiles).
+inline PinOs WinPinOs(const std::vector<ActiveDisplay>& live)
 {
-    if (mode == PinMode::Off || ev == PinEvent::MidPlay || st.pairings.empty()) return false;
-    const auto profiles = ReadProfiles(ColorDir());
-    bool changed = false;
-    for (const auto& a : screens) {
-        const LiveScreen s = ToLiveScreen(a, ReadHdrDefault(a), st.records);
-        const PinDecision d = DecidePin(mode, ev, st.pairings, profiles, s);
-        PinRecord r = s.rec;
-        bool mine = d.changeBacks != r.changeBacks;
-        r.changeBacks = d.changeBacks;
-        mine |= d.act == PinAct::Write && ApplyPin(a, d.profile, s.osDefault, UnixMs(), r);
-        if (!mine) continue;
-        changed = true;
-        auto it = std::find_if(st.records.begin(), st.records.end(), [&](const PinRecord& x) { return SameText(x.instance, r.instance); });
-        if (it != st.records.end()) *it = std::move(r); else st.records.push_back(std::move(r));
-    }
-    return changed;
-}
-// DisplayWatcher's OnScreens hook: player start and monitor arrival; the host's setting is read at each event (a give-back
-// that set Off stops a player that is already open).
-inline DisplayWatcher::OnScreens PinHook(std::function<PinMode()> mode)
-{
-    return [mode](const std::vector<ActiveDisplay>& screens, bool started) {
-        const PinMode m = mode();
-        if (m != PinMode::Off) UpdatePinStore([&](PinStore& st) { return PinOnEvent(m, started ? PinEvent::PlayerStart : PinEvent::ScreenAppears, screens, st); });
-    };
+    PinOs os;
+    os.profiles = [] { return ReadProfiles(ColorDir()); };
+    os.now = [&live](size_t i) { const HdrDefault d = ReadHdrDefault(live[i]); return PinOs::Now{ d.api && detail::Mscms::Get().Writes(), d.userScope, detail::Utf8(d.osDefault) }; };
+    os.snapshot = [](size_t, PinRecord& r) { return ReadIcmList(r.instance, r.listPresent, r.list); };
+    os.listed = [](const PinRecord& r, const std::string& name) { return detail::ListHas(r.list, name); };
+    os.save = &WritePinStore;
+    os.makeDefault = [&live](size_t i, const std::string& name) { return SUCCEEDED(detail::Mscms::Get().add(detail::kUser, detail::Wide(name).c_str(), live[i].adapter, live[i].sourceId, TRUE, TRUE)); };
+    os.clock = &UnixMs;
+    return os;
 }
 // Uninstall / "give Windows its old profiles back": live screens through the OS calls (UndoPin), absent ones from their saved
 // raw list (RestoreIcmList), under the store lock. Restored rows leave the store, pairings stay (the user can switch it back

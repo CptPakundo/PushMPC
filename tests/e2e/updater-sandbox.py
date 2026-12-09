@@ -10,10 +10,17 @@
 # then Setup again over an installed newer filter and core while a process holds core: both are kept and so is the runtime
 # that core requires (Setup's --kept), nothing moves, so nothing is refused and the installed units are checked. Nothing outside the work folder and the sandbox registry root is touched (PUSHMPC_REG_ROOT, which every child inherits; --install-dir,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
-#   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
-import ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
-EXE = os.path.abspath(sys.argv[1])
-WORK = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(tempfile.gettempdir(), 'pushmpc-updater-e2e'))
+# The runtime upstream overlay (runtime-pins.json "overlay"): the stub runtimes carry a stand-in for the package's file; a fresh
+# install (e), an update over an installed runtime of the package without it (d) end on the row's file with its pin in the manifest,
+# fetched once per install folder; a re-run (d's prepare-runtime, f) is current. Row a is the automatic path (the updater exe,
+# its runtime identity carries the overlay pins): first with the row's URL unreachable (one warning, the package's file stays,
+# no runtime staged), then the row's file laid, then a --check is UpToDate. The row points at a local stub file (offline)
+# unless --real-overlay (the official URL).
+#   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder] [--real-overlay] [--keep]      exit 0 = every case passed
+import ctypes, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
+EXE = os.path.abspath(ARGS[0])
+WORK = os.path.abspath(ARGS[1] if len(ARGS) > 1 else os.path.join(tempfile.gettempdir(), 'pushmpc-updater-e2e'))
 INS, STUBS, ROOT = os.path.join(WORK, 'install'), os.path.join(WORK, 'stubs'), r'Software\PushMPC-E2E-Sandbox'
 KEY = ROOT + r'\Update'   # the updater's status key under the sandbox root
 os.environ['PUSHMPC_REG_ROOT'] = ROOT   # the one registry override: the updater, the script and Setup follow it
@@ -21,6 +28,7 @@ APPS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC'   # read o
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stubs')
 REPO = os.path.abspath(os.path.join(SRC, '..', '..', '..'))
 ctypes.windll.kernel32.SetErrorMode(0x8003)   # no error boxes for us or the updater's children
+os.environ.update(PUSHMPC_TEST_GPU='10DE:2B85:test GPU', PUSHMPC_DISABLE_XESSFG='1', PUSHMPC_DISABLE_XESSSR='1')   # every script run, the updater's too
 sha = lambda b: hashlib.sha256(b).hexdigest().upper()
 fails = []
 
@@ -54,7 +62,7 @@ def manifest(unit, ver, files, extra=''):   # plexnative names a downloaded pack
 def write(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True); open(path, 'wb').write(data)
 
-def feed(ver, units, bad):
+def feed(ver, units, bad, rt=False):
     d, comps = os.path.join(WORK, f'feed-{ver}'), []
     for u in units:
         files = unit_files(u, ver, u == bad); m = manifest(u, ver, files); z = os.path.join(d, f'{u}-{ver}.zip')
@@ -63,18 +71,37 @@ def feed(ver, units, bad):
             zf.writestr('manifest.txt', m)
             for p, b in files.items(): zf.writestr(p, b)
         comps.append({'name': u, 'version': ver, 'url': f'{u}-{ver}.zip', 'sha256': sha(open(z, 'rb').read()), 'manifestSha256': sha(m)})
-    json.dump({'schema': 3, 'release': ver, 'channel': 'Stable', 'components': comps}, open(os.path.join(d, 'release.json'), 'w'))
+    json.dump({'schema': 3, 'release': ver, 'channel': 'Stable', 'components': [RTE] * rt + comps}, open(os.path.join(d, 'release.json'), 'w'))
     return d
 
 PS1 = open(os.path.join(REPO, 'scripts', 'pushmpc-install.ps1'), encoding='utf-8-sig').read()
 pin = {k: re.search(k + r"\s*=\s*'([^']+)'", PS1[PS1.index('NVIDIA = @{'):]).group(1) for k in ('Version', 'Sha256', 'Subset')}   # Prepare-Runtime takes a staged runtime of the pin
-def stage(ver, bad):   # an unpacked release: the installer script and the three files it reads beside filter\ core\ runtime\
+PINS = json.load(open(os.path.join(REPO, 'scripts', 'runtime-pins.json'), encoding='utf-8-sig'))
+OVR, OV = next(iter(PINS['overlay'].items())); OVF = os.path.join(WORK, 'overlay', OVR.rsplit('/', 1)[1])
+def runtime_stubs():   # after build_stubs: the package's copy and the offline overlay are stub DLLs (the updater loads runtime DLLs)
+    global OV, RT, RTM
+    if '--real-overlay' not in sys.argv:
+        write(OVF, open(os.path.join(STUBS, 'pushcore.dll'), 'rb').read()); OV = dict(OV, url='file:///' + OVF.replace('\\', '/'), pin=f'{sha(open(OVF, "rb").read())} {os.path.getsize(OVF)}')
+    RT = {'rt.txt': b'runtime stub\n', OVR.replace('/', '\\'): open(os.path.join(STUBS, 'filter-good.ax'), 'rb').read()}   # a runtime of the pinned package, no overlay= (paths as Write-Manifest writes them)
+    RTM = manifest('runtime', pin['Version'], RT, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n")
+    RTE.update(version=pin['Version'], subset=pin['Subset'], sha256=pin['Sha256'], overlay=OVR.replace('/', '\\') + ' ' + OV['pin'])
+    os.makedirs(os.path.join(WORK, 'scripts')); scripts(os.path.join(WORK, 'scripts'))
+def scripts(d, ov=None):   # the installer script and the files it reads (as Invoke-Package copies them); the copied pins carry OV
+    os.makedirs(d, exist_ok=True)
+    for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_fetch.ps1'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
+    json.dump(dict(PINS, overlay={OVR: ov or OV}), open(os.path.join(d, 'runtime-pins.json'), 'w'))
+RTE = {'name': 'runtime', 'vendor': 'NVIDIA', 'format': 'veyra-package', 'url': 'https://github.com/stub/stub/releases/download/stub/stub.zip'}   # the package of the stub runtimes
+def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
     d = os.path.join(WORK, f'setup-{ver}')
     for u in ('filter', 'core'): put(os.path.join(d, u), u, ver, u == bad, True)
-    write(os.path.join(d, 'runtime', 'rt.txt'), b'runtime stub\n')
-    write(os.path.join(d, 'runtime', 'manifest.txt'), manifest('runtime', pin['Version'], {'rt.txt': b'runtime stub\n'}, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n"))
-    for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'runtime-pins.json'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
+    for p, b in {**RT, 'manifest.txt': RTM}.items(): write(os.path.join(d, 'runtime', p), b)
+    scripts(d)
     return d
+def overlay_ok(seen={}):   # the installed runtime has OV's file and records its pin; its download is cached once per install folder
+    f, c = os.path.join(INS, 'runtime', OVR), glob.glob(os.path.join(INS, 'download', 'overlay-*', '*'))
+    seen.setdefault(INS, [os.path.getmtime(x) for x in c]); want = 'overlay=' + OVR.replace('/', '\\') + ' ' + OV['pin']
+    return (os.path.exists(f) and f'{sha(open(f, "rb").read())} {os.path.getsize(f)}' == OV['pin'] and len(c) == 1 and seen[INS] == [os.path.getmtime(x) for x in c]
+            and want in open(os.path.join(INS, 'runtime', 'manifest.txt'), encoding='utf-8').read().splitlines())
 
 def tree():   # the install's units (staging, downloads, logs and pending.json excluded)
     out = []
@@ -86,14 +113,15 @@ def tree():   # the install's units (staging, downloads, logs and pending.json e
 
 def upd(verb, fd):
     return subprocess.run([EXE, verb, '--install-dir', INS, '--feed', fd, '--allow-unsigned', '--no-register'],
-                          capture_output=True, timeout=180, creationflags=0x08000000).returncode
+                          capture_output=True, timeout=300, creationflags=0x08000000).returncode
+def rt_file():   # the installed runtime's file at the overlay path
+    return open(os.path.join(INS, 'runtime', OVR), 'rb').read()
 
 SETUP = ('install', '-Machine', '-Gpu', 'NVIDIA', '-Xess', 'No', '-FidelityFx', 'Package', '-NoMpcHc', '-NoMpcBe', '-NoPotPlayer', '-NoKodi', '-PlexSwap', 'No', '-NoMpv', '-NoVlc',
          '-MpvBuild', 'No', '-LibmpvSwap', 'No', '-AnimeUpscalers', 'No', '-Pmml', 'No', '-Capture', 'Off', '-NoTask')   # every step outside the install folder off
-def script(*a, ps1=os.path.join(REPO, 'scripts', 'pushmpc-install.ps1')):   # the installer script against the sandbox (its updater key follows the test root)
+def script(*a, ps1=os.path.join(WORK, 'scripts', 'pushmpc-install.ps1')):   # the installer script against the sandbox (its updater key follows the test root)
     return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1,
-                           *a, '-InstallDir', INS, '-NoRegister'], env=dict(os.environ, PUSHMPC_TEST_GPU='10DE:2B85:test GPU'),
-                          capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
+                           *a, '-InstallDir', INS, '-NoRegister'], capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
 
 def holding(run):   # run() while a process holds the installed core's dll (a player's stand-in)
     h = subprocess.Popen([sys.executable, '-I', '-B', '-c', f'import ctypes,sys; ctypes.WinDLL({os.path.join(INS, "core", "pushcore.dll")!r}); print(1, flush=True); sys.stdin.read()'],
@@ -138,17 +166,22 @@ INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
 subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
 try:
-    build_stubs()
+    build_stubs(); runtime_stubs()
     for u in ('core', 'filter', 'plexnative'): put(os.path.join(INS, u), u, '1.0.0')
-    rt = {'rt.txt': b'runtime stub\n'}   # present, in no release: never changes
-    write(os.path.join(INS, 'runtime', 'rt.txt'), rt['rt.txt'])
-    write(os.path.join(INS, 'runtime', 'manifest.txt'), manifest('runtime', '2.2.5', rt, 'vendor=NVIDIA\npackage-sha256=' + '0' * 64 + '\n'))
+    for p, b in {**RT, 'manifest.txt': RTM}.items(): write(os.path.join(INS, 'runtime', p), b)   # in no release before d
     shutil.copy(EXE, INS)   # an install has it at its root (the script runs that one)
+    scripts(os.path.join(INS, 'filter'), dict(OV, url='file:///' + os.path.join(WORK, 'missing', 'x.dll').replace('\\', '/')))   # the installed filter's script (the updater runs it): the overlay's URL unreachable first
     for case, ver, units, bad, mode, rc, after, status, failed, logs, newer, says in (c + ({}, [])[len(c) - 10:] for c in CASES):
         if mode == 'setup' and INS == INSES[0]:   # a fresh PC: empty install folder, no status key
             INS = os.path.join(WORK, 'fresh'); INSES.append(INS); os.makedirs(os.path.join(INS, 'logs'))
             subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
-        fd = stage(ver, bad) if mode == 'setup' else feed(ver, units, bad)
+        fd = stage(ver, bad) if mode == 'setup' else feed(ver, units, bad, case in 'ad')   # a and d: the release names the installed runtime's package (+ overlay)
+        if case == 'a':   # the automatic path, the overlay's URL unreachable: one warning, the package's file stays, no runtime staged; then the URL works
+            b0 = rt_file(); expect(case, 'unreachable overlay: download exit 0', upd('--download', fd) == 0)
+            lg = open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read(); pend = open(os.path.join(INS, 'pending.json'), encoding='utf-8-sig').read()
+            expect(case, 'unreachable overlay: one warning, the package\'s file stays, no runtime staged', lg.count("the package's copy stays") == 1 and rt_file() == b0 and '"runtime"' not in pend)
+            upd('--check', fd); expect(case, f'unreachable overlay: the next check offers the runtime again ("{reg().get("Message")}")', 'runtime' in reg().get('Message', ''))
+            scripts(os.path.join(INS, 'filter')); os.remove(os.path.join(INS, 'pending.json'))
         pj, setup = os.path.join(INS, 'pending.json'), lambda: script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1'))
         if mode == 'setup' and not bad and not newer:   # Setup while a process holds the installed core: refused (-Now), then the repair below
             st0 = reg(); refused(case, holding(setup), st0, [pj] + [os.path.join(INS, 'staging', f'{u}-{ver}') for u in units])
@@ -164,7 +197,7 @@ try:
         if mode == 'tamper':
             st = os.path.join(INS, 'staging', f'plexnative-{ver}', 'unit.txt'); b = bytearray(open(st, 'rb').read()); b[0] ^= 1; write(st, bytes(b))
         before, log0, apps0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log')) if os.path.exists(os.path.join(INS, 'logs', 'updater.log')) else 0, reg(key=APPS)
-        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned') if mode == 'script' else (holding(setup) if newer else setup()) if mode == 'setup' else None
+        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned', '-Xess', 'No') if mode == 'script' else (holding(setup) if newer else setup()) if mode == 'setup' else None
         expect(case, f'apply exit {rc}', (r.returncode if r else upd('--apply', fd)) == rc)
         if r and 'DisplayName' not in apps0: print(f'{case} NOT ASSERTED --no-register (no Apps entry in this hive)')
         elif r: expect(case, '-NoRegister reached the updater: the Apps entry kept its version and size', reg(key=APPS) == apps0)
@@ -184,6 +217,11 @@ try:
             expect(case, f'output has {says}', all(l in out for l in says))
         elif mode == 'tamper': expect(case, 'nothing changed: install, stale Failed value, package', tree() == before and os.path.exists(pkg))
         else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
+        if case in 'adef': expect(case, f'runtime has the overlay ({OV["url"]}), its pin in the manifest, fetched once', overlay_ok())
+        if case == 'a': upd('--check', fd); expect(case, f'a second automatic run: up to date ("{reg().get("Message")}")', reg().get('Status') == 'UpToDate')
+        if case == 'f': expect(case, 'a re-run: the runtime is current', f'@@info|runtime {pin["Version"]} (subset {pin["Subset"]}) is already installed' in out)
+        if mode == 'script':
+            r = script('prepare-runtime', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-Xess', 'No', '-Machine'); expect(case, 'a re-run: prepare-runtime says current', '@@result|current=1' in r.stdout)
         if bad and mode != 'setup':
             upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))
         if mode == 'script':   # the script's rollback (an in-use refusal: Setup's, row f)

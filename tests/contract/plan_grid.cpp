@@ -2,9 +2,9 @@
 // filter/src/PushMpcAuto.h, over one fixed scenario grid (GPU class x source x display x preset x content class x core
 // ceilings, plus a settings sub-grid). Pure: Decide only (no registry, no GPU, no window).
 //   - The table: decisions only (method, multiplier, quality, upscaler and level, style, output size, NR, deband, SDR to
-//     HDR, tone map, cut guard flow), never costs or times. Written to PLAN_GRID_OUT (default: plan_grid.out.txt next to
-//     logic_test.exe) and compared with the committed plan_grid.txt beside this file. A change of the plan shows as a
-//     diff; the brief names the rows it expects to change, and the new table is copied over plan_grid.txt by hand.
+//     HDR, tone map, cut guard flow), never costs or times. Golden (logic_test.h) compares it with the committed
+//     plan_grid.ref.txt. A change of the plan shows as a diff; the brief names the rows it expects to change, and the new
+//     table (plan_grid.out.txt next to logic_test.exe) is copied over the reference by hand.
 //   - The invariants: each is one aggregate check over the whole grid (violations counted, the first row printed). Their
 //     numbers come from the rule text (1.02, 0.85), not from the header's constants, so a changed constant trips them.
 #include "logic_test.h"
@@ -12,7 +12,6 @@
 #pragma comment(lib, "user32.lib")     // the Auto header's windows.h users (as CI's auto_test link line)
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
-#include <fstream>
 #include <map>
 #include <vector>
 
@@ -33,7 +32,8 @@ Gpu MakeGpu(const GpuRow& r)
     const uint32_t f = r.family;
     const bool rtx = f >= kRtx50 && f <= kRtx20, nv = f >= kRtx50 && f <= kGtx;
     if (f == kRtx50 || f == kRtx40 || f == kRtx30) on(kCapVfg);
-    if (rtx && f != kRtx20) on(kCapDlssg);
+    if (rtx) on(kCapDlssg);
+    if (f == kGtx) { on(kCapXessSr); on(kCapHlxFsr4); }   // both upscalers Auto weighs there, with their family factors
     on(kCapPushFlow); on(kCapFsrFg); on(kCapFsrSr); on(kCapNis);
     if (f == kRdna4) on(kCapFsr4Fg);
     if (!nv && f != kIntel) on(kCapFrc);
@@ -57,13 +57,8 @@ const DispRow kDisps[] = { { "4k240", Disp(239.96, 3840, 2160, false, false, fal
     { "4k240hdr", Disp(239.96, 3840, 2160, true, false, false) }, { "1440p144", Disp(144.0, 2560, 1440, false, false, false) },
     { "1080p60", Disp(60.0, 1920, 1080, false, false, false) }, { "4k120", Disp(119.88, 3840, 2160, false, false, false) },
     { "4k240bat", Disp(239.96, 3840, 2160, false, false, true) } };
-struct CeilRow { const char* id; int vfg, pf; };
-const CeilRow kCeils[] = { { "c16", 16, 16 }, { "c8", 8, 4 } };   // today's core; an older core (no VFG16 / PUSHFLOW16)
-struct Ceil {   // process-wide: set per row, restored after it
-    int v, p;
-    Ceil(const CeilRow& c) : v(VfgCeiling()), p(PushFlowCeiling()) { VfgCeiling() = c.vfg; PushFlowCeiling() = c.pf; }
-    ~Ceil() { VfgCeiling() = v; PushFlowCeiling() = p; }
-};
+struct CeilRow { const char* id; Caps core; };
+const CeilRow kCeils[] = { { "c16", {} }, { "c8", CapsOf(0) } };   // today's core; an older core (no VFG16 / PUSHFLOW16)
 struct VarRow { const char* id; void (*apply)(Settings&); };
 const VarRow kVars[] = {
     { "nrLegacyAuto", [](Settings& s) { s.cleanUp = kAuto; } }, { "nrAuto", [](Settings& s) { s.cleanUp = kNrAuto; } },
@@ -110,7 +105,6 @@ int AutoOffDef(const Settings& s, const wire::Values& got)
 struct Grid {
     std::map<std::string, Inv> inv;
     std::string text;
-    int rows = 0;
     void Expect(const char* key, const char* rule, bool applies, bool ok, const std::string& id)
     {
         Inv& v = inv[key]; v.rule = rule;
@@ -118,11 +112,12 @@ struct Grid {
         ++v.rows;
         if (!ok) v.bad.push_back(id);
     }
-    void Row(const std::string& id, const Settings& s, const Source& src, const Display& d, const Gpu& g, const CeilRow& ceil)
+    void Row(const std::string& id, const Settings& s, const Source& src, const Display& d, Gpu g, const Caps& core)
     {
+        g.core = core;
         Costs c; c.card = CardFactor(g.name, g.family);
         const Choice r = Decide(s, src, d, c, g);
-        text += Line(id, r); ++rows;
+        text += Line(id, r);
         const bool fg = r.multiplier >= 2, autoM = s.smoother == kAuto, light = d.battery && s.onBattery == BatteryMode::Light;
         const double fps = src.fps;
         // rule 1: output fits the display (fps x M <= refresh x 1.02); the budget is the source interval x 0.85; the plan's
@@ -130,8 +125,8 @@ struct Grid {
         Expect("r1.fit", "rule 1: Auto multiplier: fps x M <= refresh x 1.02", autoM && fg, fps * r.multiplier <= d.refreshHz * 1.02 + 1e-9, id);
         Expect("r1.budget", "rule 1: budget = source interval x 0.85", true, std::fabs(r.budgetMs - 1000.0 / fps * 0.85) < 1e-6, id);
         Expect("r1.cost", "rule 1: an Auto plan with frame generation fits its budget", autoM && fg && !light, r.predictedMs <= r.budgetMs + 1e-6, id);
-        const int ceilM = r.fgMethod == FgMethod::Vfg ? (g.nativeVfg() ? ceil.vfg : std::min(ceil.vfg, 8)) : r.fgMethod == FgMethod::PushFlow ? ceil.pf : 6;
-        Expect("r1.ceiling", "rule 1: M within the method's ceiling (VfgCeiling / PushFlowCeiling set for the row)", fg, r.multiplier <= ceilM, id);
+        const int ceilM = r.fgMethod == FgMethod::Vfg ? (g.nativeVfg() ? core.vfg : std::min(core.vfg, 8)) : r.fgMethod == FgMethod::PushFlow ? core.pushFlow : 6;
+        Expect("r1.ceiling", "rule 1: M within the method's ceiling (the row's core)", fg, r.multiplier <= ceilM, id);
         Expect("r1.avail", "rule 1: the method is available on this GPU", fg, g.has(CapOf(r.fgMethod)), id);
         // rule 2: the High upgrade never gives up a multiplier step (Prefer smoothness: the ladder the rule was written for;
         // Prefer visuals trades multiplier for VFG High by the user's 12-02 choice, PushMpcAuto.h Decide)
@@ -148,7 +143,7 @@ struct Grid {
         }
         // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks
         // (ToCore's multiplier and plan by AskMultOf; built too), so a new stream's first sustained cadence is no swap
-        { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, CoreCeiling()); AskMultOf(b, o, CoreCeiling());
+        { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, core.Max()); AskMultOf(b, o, core.Max());
           Expect("cad.sameAsk", "CAD-6: one seen cadence (= fps) asks what no seen cadence asks", true, SameAsk(a, b) && r.built == o.built,
                  id + " " + Narrow(FgMethodLabel(r.fgMethod)) + " x" + std::to_string(r.multiplier) + " b" + std::to_string(r.built) + " vs " + Narrow(FgMethodLabel(o.fgMethod)) + " x" + std::to_string(o.multiplier) + " b" + std::to_string(o.built)); }
         // rule 4: a source already at the output size gets no artifact reduction from Auto
@@ -218,30 +213,6 @@ struct Grid {
         }
     }
 };
-
-std::string FileText(const std::string& path)
-{
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return {};
-    std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()), o;
-    for (char ch : t) if (ch != '\r') o += ch;
-    return o;
-}
-std::string Env(const char* name) { char v[MAX_PATH] = {}; const DWORD n = GetEnvironmentVariableA(name, v, MAX_PATH); return n && n < MAX_PATH ? v : ""; }
-std::string OutPath()
-{
-    if (std::string e = Env("PLAN_GRID_OUT"); !e.empty()) return e;
-    char exe[MAX_PATH] = {};
-    GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    std::string p = exe;
-    return p.substr(0, p.find_last_of("\\/") + 1) + "plan_grid.out.txt";
-}
-std::string RefPath()
-{
-    if (std::string e = Env("PLAN_GRID_REF"); !e.empty()) return e;
-    std::string p = __FILE__;
-    return p.substr(0, p.find_last_of("\\/") + 1) + "plan_grid.txt";
-}
 }  // namespace
 
 LOGIC_MODULE(plan) {
@@ -256,10 +227,9 @@ LOGIC_MODULE(plan) {
     for (const auto& gr : kGpus) {
         const Gpu g = MakeGpu(gr);
         for (const auto& sr : kSrcs) for (const auto& dr : kDisps) for (int p = 0; p < 2; ++p) for (int cls : { 0, 1, 3 }) for (const auto& cr : kCeils) {
-            Ceil ceil(cr);
             Settings s; s.preset = AutoPreset(p);
             Source src = sr.s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
-            grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr);
+            grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr.core);
         }
     }
     // the settings sub-grid: each user setting a rule names, on a few GPUs, sources and displays (drawn content, today's core)
@@ -267,11 +237,12 @@ LOGIC_MODULE(plan) {
     const int subSrcs[] = { 1, 4, 6 };
     const int subDisps[] = { 0, 2, 4, 6 };
     for (const auto& vr : kVars) for (int gi : subGpus) for (int si : subSrcs) for (int di : subDisps) {
-        Ceil ceil(kCeils[0]);
         Settings s; vr.apply(s);
         Source src = kSrcs[si].s; src.contentClass = 1; src.contentConf = 0.9f;
-        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + "/vis/1/c16/" + vr.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), kCeils[0]);
+        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + "/vis/1/c16/" + vr.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
     }
+    // an upscaler picked on a card without it (DLSS SR: RTX VSR runs on an RTX card, FSR on a GTX): planned as what runs
+    for (int gi : { 2, 4 }) { Settings s; s.upscaler = Upscaler::Dlss; grid.Row(std::string(kGpus[gi].id) + "/bd1080/4k240/vis/0/c16/upDlss", s, kSrcs[0].s, kDisps[0].d, MakeGpu(kGpus[gi]), {}); }
     // the NR sub-grid (LAD-NR1): NR's own drop-down (Auto at each priority, Custom) on the GPUs with an NR runtime, live action
     // (NR Auto's presets run on it), both general presets, incl. the battery display
     // (LAD-NR2: + NR Auto Performance with a pinned 2x, the multiplier the size rung never moves)
@@ -279,10 +250,9 @@ LOGIC_MODULE(plan) {
     const NrVar nrVars[] = { { "nrAutoVis", kNrAuto, NrPriority::Visuals }, { "nrAutoPerf", kNrAuto, NrPriority::Performance }, { "nrCustom", kNrCustom, NrPriority::Visuals },
                              { "nrAutoPerfM2", kNrAuto, NrPriority::Performance, 2 } };
     for (const auto& nv : nrVars) for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) for (int p = 0; p < 2; ++p) {
-        Ceil ceil(kCeils[0]);
         Settings s; s.preset = AutoPreset(p); s.cleanUp = nv.mode; s.nrPriority = nv.pri; s.smoother = nv.smoother;
         Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
-        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), kCeils[0]);
+        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
     }
     // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
     // fps = StepTracker::Plan, cad = SeenFps), 4K 240 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every
@@ -318,7 +288,6 @@ LOGIC_MODULE(plan) {
         CHECK(reached);
         CHECK((r.built > r.multiplier) == arm.partB);
     }
-    CHECK(VfgCeiling() == 16 && PushFlowCeiling() == 16);   // every row restored the process-wide ceilings
     for (auto& [key, v] : grid.inv) {
         std::printf("  plan %-11s %5d rows, %zu violations  (%s)\n", key.c_str(), v.rows, v.bad.size(), v.rule);
         for (size_t i = 0; i < v.bad.size() && i < 5; ++i) std::printf("    %s %s\n", key.c_str(), v.bad[i].c_str());
@@ -326,21 +295,5 @@ LOGIC_MODULE(plan) {
         const auto known = kKnown.find(key);
         CHECK(v.bad == (known == kKnown.end() ? std::vector<std::string>{} : known->second));
     }
-    // the golden table: written for review, compared with the committed reference
-    const std::string out = OutPath(), ref = RefPath();
-    { std::ofstream f(out, std::ios::binary); f << grid.text; }
-    std::printf("  plan table: %d rows, %zu bytes -> %s\n", grid.rows, grid.text.size(), out.c_str());
-    const std::string want = FileText(ref);
-    if (want.empty()) std::printf("  plan: no reference at %s (copy the table there after review)\n", ref.c_str());
-    if (want != grid.text) {
-        int differ = 0; size_t a = 0, b = 0;
-        while (a < want.size() || b < grid.text.size()) {
-            const size_t ea = want.find('\n', a), eb = grid.text.find('\n', b);
-            const std::string la = a < want.size() ? want.substr(a, ea - a) : "", lb = b < grid.text.size() ? grid.text.substr(b, eb - b) : "";
-            if (la != lb && ++differ <= 5) { std::printf("  plan diff\n    want %s\n    got  %s\n", la.c_str(), lb.c_str()); }
-            a = ea == std::string::npos ? want.size() : ea + 1; b = eb == std::string::npos ? grid.text.size() : eb + 1;
-        }
-        std::printf("  plan: %d rows differ from the reference\n", differ);
-    }
-    CHECK(want == grid.text);
+    logic_test::Golden(lt_counts_, grid.text, __FILE__, "plan_grid", "PLAN_GRID_REF", __LINE__);
 }

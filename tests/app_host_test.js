@@ -1,0 +1,94 @@
+// One real run of the companion app, hidden: its own page in its own window, on a scratch registry root and data folder.
+//   node tests/app_host_test.js <PushMP.exe> <scratch folder>       (exit 0 = all pass)
+// The page is driven from outside through the web view's own debug port, opened for this run only by an environment
+// variable the browser part reads; the program itself has no test code and opens no port.
+'use strict';
+const { spawn, spawnSync } = require('child_process'), fs = require('fs'), path = require('path');
+const names = require('../app/ui/pm_names.js');
+const exe = path.resolve(process.argv[2]), dir = path.resolve(process.argv[3]);
+const key = names.kRegRoot + '-test-apphost-' + process.pid, hkcu = 'HKCU\\' + key;
+const data = names.kAppDataWin.replace('%LOCALAPPDATA%', () => dir);
+const env = { ...process.env, LOCALAPPDATA: dir, PUSHMPC_REG_ROOT: key, [names.kEnvNoWindow]: '1',
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0' };
+const reg = (...a) => spawnSync('reg.exe', a, { encoding: 'utf8', windowsHide: true });
+const seed = (name, v) => reg('add', hkcu, '/v', name, '/t', 'REG_SZ', '/d', v, '/f');
+const stored = name => (reg('query', hkcu, '/v', name).stdout.match(/REG_SZ\s+(\S+)/) || [])[1];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let failed = 0;
+const check = (what, ok, got) => { console.log((ok ? 'PASS ' : 'FAIL ') + what + (ok ? '' : '  (got ' + JSON.stringify(got) + ')')); failed += !ok; };
+async function until(what, f, ms = 30000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const v = await Promise.resolve().then(f).catch(() => null); if (v) return v; }
+  throw new Error('timed out: ' + what);
+}
+const start = () => { const p = spawn(exe, [], { env, windowsHide: true, stdio: 'ignore' }); p.done = new Promise(r => p.once('exit', r)); return p; };
+
+// the running app's page: run(js) evaluates in it
+async function page() {
+  const portFile = path.join(data, 'EBWebView', 'DevToolsActivePort');
+  const url = await until('the page', async () => {
+    const port = fs.readFileSync(portFile, 'utf8').split('\n')[0];
+    const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(x => x.type === 'page');
+    return t && t.webSocketDebuggerUrl;
+  });
+  const ws = new WebSocket(url), wait = new Map(); let id = 0;
+  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
+  ws.onmessage = m => { const r = JSON.parse(m.data); if (wait.has(r.id)) { wait.get(r.id)(r); wait.delete(r.id); } };
+  const run = async js => {
+    const r = await new Promise(ok => { wait.set(++id, ok); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: js, awaitPromise: true, returnByValue: true } })); });
+    return r.result.exceptionDetails ? 'threw ' + (r.result.exceptionDetails.exception || {}).description : r.result.result.value;
+  };
+  await until('the rows', () => run(`!!document.getElementById('s-Osd')`));
+  return { run, close: () => ws.close() };
+}
+const shown = `document.getElementById('s-Osd').value`;
+const pickOff = `{ const s = document.getElementById('s-Osd'); s.value = 'Off'; s.dispatchEvent(new Event('change')); }`;
+const ask = (name, args) => `Bridge.ask('${name}', ${JSON.stringify(args)}).then(() => 'accepted', e => e.message)`;
+// the same way a user closes it: WM_CLOSE to this process's window (taskkill without /F)
+async function close(p) {
+  spawnSync('taskkill.exe', ['/PID', String(p.pid)], { windowsHide: true });
+  const code = await Promise.race([p.done, sleep(10000).then(() => 'still running')]);
+  if (code === 'still running') p.kill();
+  return code;
+}
+// every process of this run, the browser part's included, names the scratch folder on its command line
+const left = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
+  `@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ? { $_.CommandLine -like '*${dir}*' }).Count`], { encoding: 'utf8', windowsHide: true }).stdout.trim();
+
+const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).Modules.ModuleName`], { encoding: 'utf8', windowsHide: true }).stdout.toLowerCase().split(/\s+/);
+
+(async () => {
+  fs.mkdirSync(dir, { recursive: true });
+  seed('Osd', 'Always');
+  seed('HdrPin', 'Off');   // the calibration page then asks Windows nothing about colour (proven below)
+  let app = start(), p = await page(), v;
+  check('the page shows the stored value', (v = await p.run(shown)) === 'Always', v);
+  await p.run(pickOff);
+  check('a pick in the page is stored', await until('the write', () => stored('Osd') === 'Off').catch(() => false), stored('Osd'));
+  const before = reg('query', hkcu).stdout;
+  for (const [js, want] of [[ask('settings.erase', {}), 'unknownRequest'], [ask('settings.write', { key: 'Osd', value: 'Purple' }), 'badValue'],
+    [`pmRequest('settings.read').then(r => r.error)`, 'badMessage'], [`pmRequest({ v: 9, name: 'settings.read' }).then(r => r.error)`, 'badVersion']])
+    check('refused: ' + want, (v = await p.run(js)) === want, v);
+  check('refused requests change nothing', reg('query', hkcu).stdout === before);
+  check('a script the page did not bring does not run', (v = await p.run(`{ const s = document.createElement('script'); s.textContent = 'window.foreign = 1'; document.head.append(s); } typeof window.foreign`)) === 'undefined', v);
+  seed('Osd', 'Brief');
+  const second = start();
+  check('a second start ends by itself', (v = await Promise.race([second.done, sleep(10000).then(() => 'still running')])) === 0, v);
+  check('and the first one is told: its page reads again', await until('the signal', async () => await p.run(shown) === 'Brief', 5000).catch(() => false), await p.run(shown));
+  await p.run(pickOff);
+  await until('the second write', () => stored('Osd') === 'Off');
+  check('the calibration block lists the screens, off', (v = await p.run(`Bridge.ask('hdrpin.read').then(m => [m.mode, m.screens.length > 0, document.querySelectorAll('.hp .hp-top').length, m.screens.every(s => !s.profiles.length && !s.windowsProfile)].join())`)) === 'off,true,2,true', v);
+  check('every drop-down has its caption, none offers 0 or 1, and nothing to give back = the button is off', (v = await p.run(`[[...document.querySelectorAll('select')].every(s => s.labels.length === 1 && s.labels[0].textContent), [...document.querySelectorAll('option')].some(o => /^[01]$/.test(o.text)), document.querySelector('.hp .btn:last-of-type').getAttribute('aria-disabled')].join()`)) === 'true,false,true', v);
+  check('and the colour library was never loaded', (v = modules(app.pid)).includes('kernel32.dll') && !v.includes('mscms.dll'), v);
+  check('the browser part runs while the window is open', (v = left()) !== '0' && v !== '', v);
+  p.close();
+  check('closing the window ends the program', (v = await close(app)) === 0, v);
+  check('and the browser part with it', await until('no process left', () => left() === '0', 15000).catch(() => false), left());
+  fs.rmSync(path.join(data, 'EBWebView', 'DevToolsActivePort'), { force: true });
+  app = start(); p = await page();
+  check('a later start reads what the page stored', (v = await p.run(shown)) === 'Off', v);
+  p.close(); await close(app);
+})().catch(e => { console.log('FAIL ' + e.message); ++failed; }).finally(() => {
+  reg('delete', hkcu, '/f');
+  console.log('app_host_test: ' + (failed ? failed + ' failed' : 'all passed'));
+  process.exit(failed ? 1 : 0);
+});

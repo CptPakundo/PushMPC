@@ -1,7 +1,8 @@
 """check-numbers.py: the bare-number ratchet beside check-size.ps1 (which calls it). Counts, per product source file, the
 numeric literals no name explains. Scope, excluded paths and the benign values are data in numbers-baseline.json, with the
 per-file counts. The total may only fall (numbers may move between existing files); a new file (not in the --base tree, renames excepted) must have none; a base
-older than the guard (no numbers-baseline.json there) is judged by the stored total only. Not counted: comments (blanked before the preprocessor pass), strings and char literals (format widths, version strings),
+older than the guard (no numbers-baseline.json there) is judged by the stored total only; a base whose scope lacks a file type
+counted here is judged by its stored total plus its own count of those files. Not counted: comments (blanked before the preprocessor pass), strings and char literals (format widths, version strings),
 preprocessor lines except a function-like #define's body, named definitions (a const/constexpr declaration's
 initializer, object-like #define, enum bodies), static_assert, array sizes/indexes [n], shift counts, hex/binary bit
 patterns, numbers next to a *version* name, and the benign values in the JSON (0, 1, 2, 0.5, 2^n, 2^n-1 ranges, powers of
@@ -121,11 +122,17 @@ def main(a):
             print(f'{f} : {c} bare numbers in a new file: name them'); bad += 1
     if sum(now.values()) > sum(files.values()):
         print(f'total {sum(now.values())} > baseline total {sum(files.values())}'); bad += 1
-    if r.returncode == 0 and sum(files.values()) > sum(json.loads(r.stdout.decode('utf-8'))['files'].values()):
+    then = json.loads(r.stdout.decode('utf-8')) if r.returncode == 0 else bl
+    wider = tuple(set(bl['extensions']) - set(then['extensions']))   # counted here, unseen at the base: its files there join its total
+    unseen = [f for f in git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)) if wider and f.endswith(wider)]
+    was = sum(then['files'].values()) + sum(count(git('show', f'{ref}:{f}').stdout.decode('utf-8', 'replace'), benign_values(bl)) for f in unseen)
+    if r.returncode == 0 and sum(files.values()) > was:
         print('baseline total raised against ' + ref); bad += 1   # the committed total only goes down
     if bad:
         print(f'check-numbers: {bad} over'); return 1
-    if '--update' in a:   # only lowers or drops entries; never raises one
+    if '--update' in a:   # the total never rises; an entry may (numbers moved between files): each one that does is named
+        for f in now:
+            if now[f] > files.get(f, 0): print(f'{f} : entry {files.get(f, 0)} -> {now[f]}')
         bl['files'] = {f: now[f] for f in sorted(now)}
         bl_path.write_bytes((json.dumps(bl, indent=2) + '\n').encode('utf-8'))
         print(f'check-numbers: baseline updated (total {sum(now.values())})'); return 0

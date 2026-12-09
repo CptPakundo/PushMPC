@@ -54,7 +54,7 @@ static void plog(const char *fmt, ...)
     const char *home = getenv("HOME");
     FILE *f;
     va_list ap;
-    snprintf(path, sizeof(path), "%s%s", home && *home ? home : "/tmp", PM_kLogRootMac + 1);
+    snprintf(path, sizeof(path), "%s%s", home && *home ? home : "/tmp", PM_kLogRootMac_HOME);
     mkdir(path, 0755);
     strncat(path, "/apps-mac.log", sizeof(path) - strlen(path) - 1);
     if (!(f = fopen(path, "a"))) return;

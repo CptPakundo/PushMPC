@@ -185,15 +185,18 @@ namespace fs = std::filesystem;
 const update::Rows kUnits(cl::kRows);
 std::wstring UnitDir(const cl::Row& r) { return Dir(Widen(r.folder).c_str()); }
 std::wstring ProductVersion() { return Widen(ReadManifest(Dir(L"filter")).get("version")); }   // PushMPC's own version = the filter's
-// a unit's build identity as the release names it: built = SHA-256 of manifest.txt; fetched = the package's SHA-256 (+ subset)
-std::string Identity(const std::string& sha, const std::string& subset) { return subset.empty() ? sha : sha + "|" + subset; }
+// a unit's build identity as the release names it: built = SHA-256 of manifest.txt; fetched = the package's SHA-256 (+ subset,
+// + the upstream overlay pins the runtime carries: a new overlay on an unchanged package is an update; prepare-runtime lays it)
+std::string Identity(const std::string& sha, const std::string& subset, const std::string& overlay) {
+    return (subset.empty() ? sha : sha + "|" + subset) + (overlay.empty() ? "" : "|" + overlay);
+}
 update::Installed InstalledUnit(const cl::Row& r) {
     const std::wstring dir = UnitDir(r);
     const Manifest m = ReadManifest(dir);
     update::Installed in{ m.valid, m.get("version") };
     if (!m.valid) return in;
     if (r.kind == cl::Kind::Built) Sha256File(JoinPath(dir, L"manifest.txt"), in.identity);
-    else in.identity = Identity(m.get("package-sha256"), m.get("subset"));
+    else in.identity = Identity(m.get("package-sha256"), m.get("subset"), m.get("overlay"));
     in.filesOk = CheckManifestFiles(dir, m, false).empty();
     return in;
 }
@@ -308,7 +311,7 @@ bool Check(Plan& plan) {
     std::vector<update::Entry> entries;
     for (auto& c : plan.rel.components) {
         const int i = update::IndexOf(kUnits, c.name);
-        entries.push_back({ c.name, c.version, c.vendor, i >= 0 && kUnits[i].kind == cl::Kind::Fetched ? Identity(c.sha256, c.subset) : c.manifestSha256 });
+        entries.push_back({ c.name, c.version, c.vendor, i >= 0 && kUnits[i].kind == cl::Kind::Fetched ? Identity(c.sha256, c.subset, c.overlay) : c.manifestSha256 });
     }
     const update::PlanResult pr = update::Plan(kUnits, entries, InstalledUnit, plan.vendor, g.force ? std::vector<update::Record>{} : ReadFailed());
     for (auto& ch : pr.changes) {
@@ -457,7 +460,6 @@ bool Download(Plan& plan) {
         int rc = RunScript(script, L"plan -ReleaseManifest " + QuoteArg(relJson) + vendorArg, kv);
         if (ParentGone()) return stopped(L"the runtime check");
         if (rc != 0 || kv["runtime"].empty()) { SetStatus(L"Error", Format(L"The runtime check failed (script exit %d); see the log.", rc)); return false; }
-        if (kv["runtime"] == "current") { Say(L"runtime " + Widen(c.version) + L" is already installed"); continue; }
         if (kv["runtime"] == "download") {
             std::wstring url = Widen(kv["runtime-url"]), file = Widen(kv["runtime-file"]), err;
             if (!ReleaseRuntimeUrlOk(url)) { SetStatus(L"Error", L"Refused runtime URL " + url); return false; }
@@ -480,7 +482,7 @@ bool Download(Plan& plan) {
         rc = RunScript(script, L"prepare-runtime -ReleaseManifest " + QuoteArg(relJson) + vendorArg + L" -PackageCache " + QuoteArg(dl), kv);
         if (ParentGone()) return stopped(L"preparing the runtime");
         if (rc != 0) { SetStatus(L"Error", Format(L"Preparing the runtime failed (script exit %d); see the log.", rc)); return false; }
-        if (kv["staging"].empty()) { Say(L"runtime: nothing to stage"); continue; }
+        if (kv["staging"].empty()) { Say(L"runtime " + Widen(c.version) + L" is already installed"); continue; }   // current (or its overlay fetch failed: warned)
         std::wstring staged = Widen(kv["staging"]);
         Manifest m = ReadManifest(staged);
         if (!m.valid || !CheckManifestFiles(staged, m, false).empty()) { SetStatus(L"Error", L"The prepared runtime is incomplete: " + staged); return false; }

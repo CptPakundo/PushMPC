@@ -5,7 +5,7 @@
   -Update lowers each entry to the file's current count when it shrank and never raises one (it refuses while a file is
   over); -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0).
   A source file under logic/, platform/ or tests/contract/ may have at most -Cap lines (default 1500; generated data such as
-  .inc tables is not capped). The working tree is measured (staged and unstaged edits count).
+  .inc tables is not capped); the same cap holds for an .inl file anywhere that has no entry above. The working tree is measured (staged and unstaged edits count).
   A CMakeLists.txt that includes cmake/build-stamp.cmake may not use a bare file(READ) (pm_read instead).
   It also runs check-numbers.py (the bare-number ratchet, numbers-baseline.json; -Base and -Update pass through).
   Exit code 0 = within limits (or updated), 1 = over a limit or a raised entry (listed), 3 = baseline missing or unreadable.
@@ -44,9 +44,9 @@ if ($Base) {   # the ratchet: no entry may be higher than on the release line, a
         if ([int]$bl.allow -gt [int]$oa) { Write-Host "allow raised $oa -> $($bl.allow) (vs $Base)"; $over++ }
     }
 }
-$listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- logic platform tests/contract
+$listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- logic platform tests/contract '*.inl'
 foreach ($g in ($listed -join '') -split "`0") {
-    if (-not $g -or $g -notmatch '\.(h|hpp|c|cc|cpp|mm|m)$') { continue }
+    if (-not $g -or $g -notmatch '\.(h|hpp|inl|c|cc|cpp|mm|m)$' -or $bl.files.PSObject.Properties[$g]) { continue }
     $p = Join-Path $Root ($g.Replace('/', '\'))
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
     $n = Get-Lines $p

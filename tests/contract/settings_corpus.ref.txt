@@ -311,6 +311,7 @@ v- | Upscaler=SZ:"XeSS" | load upscaler=XeSS | save Upscaler=SZ:"XeSS" | reload 
 v- | Upscaler=SZ:"IntelVSR" | load upscaler=IntelVSR | save Upscaler=SZ:"IntelVSR" | reload same
 v- | Upscaler=SZ:"IVSR" | load upscaler=IntelVSR | save Upscaler=SZ:"IntelVSR" | reload same
 v- | Upscaler=SZ:"Anime" | load upscaler=Anime | save Upscaler=SZ:"Anime" | reload same
+v- | Upscaler=SZ:"DLSS" | load upscaler=DLSS | save Upscaler=SZ:"DLSS" | reload same
 v- | Upscaler=SZ:"ZLUDA" | load - | save - | reload same
 v- | Upscaler=SZ:"" | load - | save - | reload same
 v- | Upscaler=SZ:"junk" | load - | save - | reload same
@@ -528,6 +529,51 @@ v- | Osd=DWORD:1 | load - | save - | reload same
 v- | Osd=EXPAND:"On" | load - | save - | reload same
 v- | Osd=BINARY:"On" | load - | save - | reload same
 v- | Osd=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | OsdDetail=SZ:"Basic" | load - | save - | reload same
+v- | OsdDetail=SZ:"Detailed" | load osdDetail=1 | save OsdDetail=SZ:"Detailed" | reload same
+v- | OsdDetail=SZ:"Stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
+v- | OsdDetail=SZ:"stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
+v- | OsdDetail=SZ:"" | load - | save - | reload same
+v- | OsdDetail=SZ:"junk" | load - | save - | reload same
+v- | OsdDetail=DWORD:0 | load - | save - | reload same
+v- | OsdDetail=DWORD:1 | load - | save - | reload same
+v- | OsdDetail=EXPAND:"On" | load - | save - | reload same
+v- | OsdDetail=BINARY:"On" | load - | save - | reload same
+v- | OsdDetail=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | OsdCorner=SZ:"TopLeft" | load - | save - | reload same
+v- | OsdCorner=SZ:"TopRight" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
+v- | OsdCorner=SZ:"topright" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
+v- | OsdCorner=SZ:"" | load - | save - | reload same
+v- | OsdCorner=SZ:"junk" | load - | save - | reload same
+v- | OsdCorner=DWORD:0 | load - | save - | reload same
+v- | OsdCorner=DWORD:1 | load - | save - | reload same
+v- | OsdCorner=EXPAND:"On" | load - | save - | reload same
+v- | OsdCorner=BINARY:"On" | load - | save - | reload same
+v- | OsdCorner=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | NrAutoPreset=SZ:"Subtle" | load nrPreset=Subtle | save NrAutoPreset=SZ:"Subtle" | reload same
+v- | NrAutoPreset=SZ:"Balanced" | load - | save - | reload same
+v- | NrAutoPreset=SZ:"Transformative" | load nrPreset=Transformative | save NrAutoPreset=SZ:"Transformative" | reload same
+v- | NrAutoPreset=SZ:"Maximum" | load nrPreset=Maximum | save NrAutoPreset=SZ:"Maximum" | reload same
+v- | NrAutoPreset=SZ:"maximum" | load nrPreset=Maximum | save NrAutoPreset=SZ:"Maximum" | reload same
+v- | NrAutoPreset=SZ:"" | load - | save - | reload same
+v- | NrAutoPreset=SZ:"junk" | load - | save - | reload same
+v- | NrAutoPreset=DWORD:0 | load - | save - | reload same
+v- | NrAutoPreset=DWORD:1 | load - | save - | reload same
+v- | NrAutoPreset=EXPAND:"On" | load - | save - | reload same
+v- | NrAutoPreset=BINARY:"On" | load - | save - | reload same
+v- | NrAutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | NrPriority=SZ:"Visuals" | load - | save - | reload same
+v- | NrPriority=SZ:"Performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v- | NrPriority=SZ:"PreferVisuals" | load - | save - | reload same
+v- | NrPriority=SZ:"PreferPerformance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v- | NrPriority=SZ:"performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v- | NrPriority=SZ:"" | load - | save - | reload same
+v- | NrPriority=SZ:"junk" | load - | save - | reload same
+v- | NrPriority=DWORD:0 | load - | save - | reload same
+v- | NrPriority=DWORD:1 | load - | save - | reload same
+v- | NrPriority=EXPAND:"On" | load - | save - | reload same
+v- | NrPriority=BINARY:"On" | load - | save - | reload same
+v- | NrPriority=SZ:"AAAA..."(300) | load - | save - | reload same
 v- | OnBattery=SZ:"Light" | load - | save - | reload same
 v- | OnBattery=SZ:"Same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
 v- | OnBattery=SZ:"same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
@@ -922,6 +968,7 @@ v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"XeSS" | load upscaler=XeSS | save Upsc
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"IntelVSR" | load upscaler=IntelVSR | save Upscaler=SZ:"IntelVSR" | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"IVSR" | load upscaler=IntelVSR | save Upscaler=SZ:"IntelVSR" | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"Anime" | load upscaler=Anime | save Upscaler=SZ:"Anime" | reload same
+v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"DLSS" | load upscaler=DLSS | save Upscaler=SZ:"DLSS" | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"ZLUDA" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"junk" | load - | save - | reload same
@@ -1139,6 +1186,51 @@ v=1 | SettingsVersion=SZ:"1" Osd=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=BINARY:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"Basic" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"Detailed" | load osdDetail=1 | save OsdDetail=SZ:"Detailed" | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"Stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"junk" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=DWORD:0 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=DWORD:1 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=EXPAND:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=BINARY:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"TopLeft" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"TopRight" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"topright" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"junk" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=DWORD:0 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=DWORD:1 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=EXPAND:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=BINARY:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"Subtle" | load nrPreset=Subtle | save NrAutoPreset=SZ:"Subtle" | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"Balanced" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"Transformative" | load nrPreset=Transformative | save NrAutoPreset=SZ:"Transformative" | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"Maximum" | load nrPreset=Maximum | save NrAutoPreset=SZ:"Maximum" | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"maximum" | load nrPreset=Maximum | save NrAutoPreset=SZ:"Maximum" | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"junk" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=DWORD:0 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=DWORD:1 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=EXPAND:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=BINARY:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"Visuals" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"Performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"PreferVisuals" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"PreferPerformance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"junk" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=DWORD:0 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=DWORD:1 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=EXPAND:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=BINARY:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"AAAA..."(300) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=SZ:"Light" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=SZ:"Same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=SZ:"same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
@@ -1533,6 +1625,7 @@ v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"XeSS" | load upscaler=XeSS | save Upsc
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"IntelVSR" | load upscaler=IntelVSR | save Upscaler=SZ:"IntelVSR" | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"IVSR" | load upscaler=IntelVSR | save Upscaler=SZ:"IntelVSR" | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"Anime" | load upscaler=Anime | save Upscaler=SZ:"Anime" | reload same
+v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"DLSS" | load upscaler=DLSS | save Upscaler=SZ:"DLSS" | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"ZLUDA" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"junk" | load - | save - | reload same
@@ -1750,6 +1843,51 @@ v=2 | SettingsVersion=SZ:"2" Osd=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=BINARY:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"Basic" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"Detailed" | load osdDetail=1 | save OsdDetail=SZ:"Detailed" | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"Stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"junk" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=DWORD:0 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=DWORD:1 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=EXPAND:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=BINARY:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"TopLeft" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"TopRight" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"topright" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"junk" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=DWORD:0 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=DWORD:1 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=EXPAND:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=BINARY:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"Subtle" | load nrPreset=Subtle | save NrAutoPreset=SZ:"Subtle" | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"Balanced" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"Transformative" | load nrPreset=Transformative | save NrAutoPreset=SZ:"Transformative" | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"Maximum" | load nrPreset=Maximum | save NrAutoPreset=SZ:"Maximum" | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"maximum" | load nrPreset=Maximum | save NrAutoPreset=SZ:"Maximum" | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"junk" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=DWORD:0 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=DWORD:1 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=EXPAND:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=BINARY:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"Visuals" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"Performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"PreferVisuals" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"PreferPerformance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"junk" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=DWORD:0 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=DWORD:1 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=EXPAND:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=BINARY:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"AAAA..."(300) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=SZ:"Light" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=SZ:"Same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=SZ:"same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
@@ -1850,5 +1988,5 @@ v=junk | SettingsVersion=SZ:"junk" VsrStyle=SZ:"Standard" | load - | save - | re
 v=#2 | SettingsVersion=DWORD:2 | load - | save - | reload same
 v=#2 | SettingsVersion=DWORD:2 FgQuality=SZ:"Medium" | load fgQuality=Medium | save FgQuality=SZ:"Medium" | reload same
 v=#2 | SettingsVersion=DWORD:2 VsrStyle=SZ:"Standard" | load vsrStyle=Standard | save VsrStyle=SZ:"Standard" | reload same
-# rows per stored version: v-=612 v=#2=3 v=0=3 v=1=611 v=2=611 v=2x=3 v=3=3 v=junk=3
-# values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrCurve=11 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 NeuralRendering x CleanUp=64 NrHdrProtect=10 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=17 Vrr=12 VsrStyle=13
+# rows per stored version: v-=658 v=#2=3 v=0=3 v=1=657 v=2=657 v=2x=3 v=3=3 v=junk=3
+# values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrCurve=11 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 NeuralRendering x CleanUp=64 NrAutoPreset=12 NrHdrProtect=10 NrPriority=12 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 OsdCorner=10 OsdDetail=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=18 Vrr=12 VsrStyle=13

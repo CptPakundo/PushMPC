@@ -97,7 +97,7 @@ param(
     [ValidateSet('Package', 'Wheel')]
     [string]$VfxSource = 'Package',
     # AMD's FidelityFX DLLs: Package = the runtime package's SDK 2.3.0 set, Sdk240 = AMD FSR SDK 2.4.0 (upscaler 4.1.2: FSR 4.1 on
-    # RX 6000 too; scripts\fidelityfx-fetch.ps1, pinned, AMD-signed), Auto = Sdk240 on an AMD GPU unless the unlock Fsr4Int8 is
+    # RX 6000 too; runtime-pins.json FidelityFX, pinned, AMD-signed), Auto = Sdk240 on an AMD GPU unless the unlock Fsr4Int8 is
     # switched off (PUSHMPC_DISABLE_FSR4INT8=1 or HKCU\Software\PushMPC\Unlocks Fsr4Int8 = 0)
     [ValidateSet('Auto', 'Package', 'Sdk240')]
     [string]$FidelityFx = 'Auto',
@@ -219,6 +219,12 @@ if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (a
 $PlayersFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_players.ps1'
 if (-not (Test-Path -LiteralPath $PlayersFile)) { Fail "pm_players.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $PlayersFile
+# the pinned downloads (hash, pin check, fetch, unpack), staged beside the names table; the workflows load the same file
+$FetchFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_fetch.ps1'
+if (-not (Test-Path -LiteralPath $FetchFile)) { Fail "pm_fetch.ps1 is missing next to ${NamesFile}: run the Setup again" }
+. $FetchFile
+# what travels with this script in every package
+$InstallerFiles = @('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_fetch.ps1', 'runtime-pins.json')
 # Every place a player can be, in the table's order (the rule is in schema/gen.js, DETECT_KEYS); the first is the one used
 function Find-PlayerFiles($row) {
     $d = $row.detect; if (-not $d) { return @() }
@@ -346,6 +352,7 @@ $RuntimeFilesByVendor = @{
         'runtime\config\ngx-local.json',                                     # NGX project id (required by the NGX core)
         'runtime\experimental\nvngx_vsr.dll',                                # RTX Video Super Resolution, standard family (NGX)
         'runtime\experimental\nvngx_truehdr.dll',                            # RTX Video HDR (NGX)
+        'runtime\experimental\nvngx_dlss.dll',                               # DLSS Super Resolution (Veyra 2.2.5's package: 310.9.16, the same file as runtime-pins.json overlay's)
         'runtime\experimental\nvngx_dlssg.dll',                              # DLSS frame generation 310.9.1 (the fallback / high-multiplier method)
         'runtime\experimental\nr-original\nvngx_dlssnr.dll',                 # DLSS 5 Neural Rendering (NVIDIA's original NR runtime, RTX 50)
         'runtime\nvidia-vfg\NVVideoEffects.dll', 'runtime\nvidia-vfg\NVCVImage.dll', 'runtime\nvidia-vfg\nvngxruntime.dll',
@@ -397,6 +404,8 @@ $pfAsset = "PushFPS-$($pfPin.zip.tag -replace '^v', '')-win64.zip"
 $PushFlow = @{ Asset = $pfAsset; Url = "https://github.com/$($pfPin.zip.repository)/releases/download/$($pfPin.zip.tag)/$pfAsset"; Sha256 = [string]$pfPin.zip.sha256
                Size = [int64]$pfPin.zip.size; Rel = $pfPin.rel.Replace('/', '\'); Files = @{} }
 foreach ($pp in $pfPin.files.PSObject.Properties) { $PushFlow.Files[$pp.Name.Replace('/', '\')] = $pp.Value }
+# Upstream overlays (runtime-pins.json "overlay", the one home; Add-UpstreamOverlay): newer official files laid over the package's copies
+$Overlays = @(foreach ($pp in $pinsJson.overlay.PSObject.Properties) { @{ Rel = $pp.Name.Replace('/', '\'); Name = $pp.Value.component; Url = $pp.Value.url; Pin = $pp.Value.pin } })
 # Candidates that are experimental extras when not NVIDIA-signed (checked, not assumed)
 $ExtraCandidates = @()    # (the community SF NR slot is in $RuntimeDirs now, kept by default)
 # Licence texts that go with the package's files
@@ -422,11 +431,6 @@ if ($GpuVendorChange -and $Action -in @('plan', 'gpu-vendor', 'install', 'update
 # progress of this script's own work, 0..100 (PushMPC-Setup.exe maps it into its bar)
 function Progress([int]$pct, [string]$t) { if ($Machine) { M "progress|$pct|$t" } }
 
-function Get-Sha256([string]$path) {
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $s = [System.IO.File]::OpenRead($path)
-    try { return ([System.BitConverter]::ToString($sha.ComputeHash($s))).Replace('-', '') } finally { $s.Dispose(); $sha.Dispose() }
-}
 
 # ------------------------------------------------------------------------------------------------ manifests
 function Read-Manifest([string]$dir) {
@@ -524,11 +528,41 @@ function Find-ExistingInstalls {
     foreach ($d in @((Join-Path $env:LOCALAPPDATA 'Programs\PushFPS'), (Join-Path $env:LOCALAPPDATA 'Programs\Veyra'))) { if (Test-Path $d) { $dirs += $d } }
     return @($dirs | ForEach-Object { (Resolve-Path $_).Path.TrimEnd('\') } | Select-Object -Unique)
 }
-function Test-PinnedFile([string]$path, [string]$pin) {
-    if (-not (Test-Path $path -PathType Leaf)) { return $false }
-    $sha, $size = $pin.Split(' ')
-    if ((Get-Item $path).Length -ne [int64]$size) { return $false }
-    return (Get-Sha256 $path) -ieq $sha
+# A self-test record (Setup's own checks): $PmKey\SelfTest\<name> { Key, Result pass / fail, Reason, When (UTC) }
+function Set-SelfTestRecord([string]$name, [string]$key, [bool]$pass, [string]$why) {
+    $k = "$PmKey\SelfTest\$name"; if (-not (Test-Path -LiteralPath $k)) { New-Item -Force $k | Out-Null }   # never -Force on an existing key: it would empty it
+    @{ Key = $key; Result = $(if ($pass) { 'pass' } else { 'fail' }); Reason = $why; When = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }.GetEnumerator() | ForEach-Object { Set-ItemProperty -LiteralPath $k $_.Key $_.Value }
+}
+# Upstream overlays: each row whose path is in this vendor's pin table and not yet at its pin is fetched (the download cache
+# first), checked and laid over the package's copy (-FetchOnly: into the cache only); any failure keeps the package's copy (one
+# line). Returns the number of rows that failed.
+function Add-UpstreamOverlay([string]$dest, [switch]$FetchOnly) {
+    $cache = if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }
+    $failed = 0
+    foreach ($o in @($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) })) {
+        $to = Join-Path $dest $o.Rel
+        if (Test-PinnedFile $to $o.Pin) { continue }   # e.g. an existing Veyra / PushFPS install that already has it
+        if ($DryRun) { Dry "would lay $($o.Name) from $($o.Url) over $($o.Rel) (pinned)"; continue }
+        $file = Join-Path $cache ("overlay-$($o.Pin.Substring(0, 12))\" + (Split-Path $o.Rel -Leaf))
+        $err = Save-PinnedUrl $o.Url $o.Pin $file
+        if ($err) { Warn "$($o.Name): $err; the package's copy stays"; $failed++; continue }
+        if ($FetchOnly) { continue }
+        Remove-Item -LiteralPath $to -Force -ErrorAction SilentlyContinue   # may be a hard link into an existing install (Copy-Existing): never write through it
+        Copy-Item -LiteralPath $file $to -Force
+        $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + $($o.Name) $($o.Url)"
+    }
+    return $failed
+}
+# The overlay rows a runtime carries ('<path> <pin>' of a vendor's rows, '|'-joined): with a folder, the rows whose file there
+# matches its pin (Write-RuntimeManifest records it as overlay=); without, every row (what a current runtime's manifest must record,
+# and the release's runtime entry "overlay": part of the updater's runtime identity)
+function Get-OverlayPins([string]$dir, $hashes = $RuntimeFileHashes) {
+    (@($Overlays | Where-Object { $hashes.ContainsKey($_.Rel) -and (-not $dir -or (Test-PinnedFile (Join-Path $dir $_.Rel) $_.Pin)) } | ForEach-Object { "$($_.Rel) $($_.Pin)" }) -join '|')
+}
+# A runtime file as pinned: the package's pin, or for an overlay path the overlay's (an install that already has the newer file)
+function Test-RuntimeFile([string]$root, [string]$rel) {
+    if ($RuntimeFileHashes.ContainsKey($rel) -and (Test-PinnedFile (Join-Path $root $rel) $RuntimeFileHashes[$rel])) { return $true }
+    return [bool](@($Overlays | Where-Object { $_.Rel -eq $rel -and (Test-PinnedFile (Join-Path $root $rel) $_.Pin) }).Count)
 }
 function Copy-Existing([string]$from, [string]$to) {
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
@@ -540,14 +574,8 @@ function Copy-Existing([string]$from, [string]$to) {
 # The runtime subset from an existing install: every required file must match its pinned SHA-256; the folders in
 # $RuntimeDirs (files with a pin must match it) and the licence texts come along when present. Returns $true when $dest was filled.
 function Get-ExistingRuntime([string]$dest, $pkg = $Runtime) {
-    if ($NoExisting) { return $false }
-    foreach ($dir in (Find-ExistingInstalls)) {
-        $ok = $true
-        foreach ($r in $RuntimeFiles) {
-            $p = Join-Path $dir $r
-            if (-not $RuntimeFileHashes.ContainsKey($r) -or -not (Test-PinnedFile $p $RuntimeFileHashes[$r])) { $ok = $false; break }
-        }
-        if (-not $ok) { Info "Existing install $dir : not the pinned runtime files (not used)"; continue }
+    $dir = Find-ExistingRuntimeDir
+    if ($dir) {
         Step "Runtime files from the existing install $dir ($(if ($LinkExisting) { 'hard links where possible' } else { 'copied' }); every file checked)"
         if ($DryRun) { Dry "would take $($RuntimeFiles.Count) files and $($RuntimeDirs -join ', ') from $dir"; return $true }
         $i = 0
@@ -558,7 +586,7 @@ function Get-ExistingRuntime([string]$dest, $pkg = $Runtime) {
             if (-not (Test-Path $src)) { continue }
             foreach ($f in Get-ChildItem $src -Recurse -File) {
                 $rel = $f.FullName.Substring($dir.Length + 1)
-                if ($RuntimeFileHashes.ContainsKey($rel) -and -not (Test-PinnedFile $f.FullName $RuntimeFileHashes[$rel])) { Warn "$rel differs from the package: not taken"; continue }
+                if ($RuntimeFileHashes.ContainsKey($rel) -and -not (Test-RuntimeFile $dir $rel)) { Warn "$rel differs from the package: not taken"; continue }
                 Copy-Existing $f.FullName (Join-Path $dest $rel)
             }
         }
@@ -593,10 +621,8 @@ function Add-PushFlow([string]$dest) {
         if ($DryRun) { Dry "would download $($PushFlow.Url) (PushFPS's release, for PushFlow only) and check every PushFlow file's SHA-256"; return "download $($PushFlow.Url)" }
         Step "Downloading PushFPS's release for PushFlow's runtime"
         Info $PushFlow.Url
-        New-Item -ItemType Directory -Force (Split-Path $own) | Out-Null
-        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-        if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -C - -o $own $PushFlow.Url; if ($LASTEXITCODE -ne 0) { Warn "PushFlow download failed (curl exit $LASTEXITCODE): PushFlow stays unavailable"; return '' } }
-        else { Invoke-WebRequest -Uri $PushFlow.Url -OutFile $own -UseBasicParsing }
+        $err = Save-PinnedUrl $PushFlow.Url "$($PushFlow.Sha256) $($PushFlow.Size)" $own
+        if ($err) { Warn "PushFlow: $err; PushFlow stays unavailable"; return '' }
         $zips += $own
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -658,13 +684,8 @@ function Get-RuntimePackage($pkg = $Runtime) {
     }
     Step "Downloading Veyra's runtime package (about $(if ($pkg.Vendor -eq 'AMD') { '990' } else { '800' }) MB) from Veyra's GitHub release"
     Info $pkg.Url
-    New-Item -ItemType Directory -Force (Split-Path $own) | Out-Null
-    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    if (Test-Path $curl) {
-        & $curl -L --fail --retry 3 --retry-delay 5 -C - -o $own $pkg.Url
-        if ($LASTEXITCODE -ne 0) { Fail "Download failed (curl exit $LASTEXITCODE). Check the internet connection and run the installer again; it continues where it stopped." }
-    } else { Invoke-WebRequest -Uri $pkg.Url -OutFile $own -UseBasicParsing }
-    if ((Get-Sha256 $own) -ine $pkg.Sha256) { Remove-Item $own -Force; Fail 'The downloaded package does not match the pinned SHA-256, so it was deleted. Run the installer again.' }
+    $err = Save-PinnedUrl $pkg.Url $pkg.Sha256 $own
+    if ($err) { Fail "$err. Check the internet connection and run the installer again; it continues where it stopped." }
     Info "SHA-256 verified: $($pkg.Sha256)"
     return $own
 }
@@ -899,21 +920,20 @@ function Build-RuntimeComponent([string]$zip, [string]$dest, $pkg = $Runtime) {
         if ($keep) { Info "Experimental extra kept by your choice: $x" } else { Remove-Item (Join-Path $dest $x) -Force; Info "Not installed: $x (install with -ExperimentalExtras Yes)" }
     }
     Get-ChildItem $dest -Recurse -Directory | Sort-Object FullName -Descending | Where-Object { -not (Get-ChildItem $_.FullName -Force) } | Remove-Item -Force
-    $extraNote = 'none'
-    if ($keep -and $extras.Count) { $extraNote = ($extras -join ';') }
+    Complete-Runtime $dest $pkg $(if ($keep -and $extras.Count) { $extras -join ';' } else { 'none' })
+    Info 'Licences: the package''s licence texts are in the runtime folder (LICENSE, THIRD_PARTY_NOTICES.md, licenses\).'
+}
+# After the package's files (from the package or an existing install): the upstream overlays, the add-ons, the manifest
+function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
     $baseDlls = @(Get-RuntimeDlls $dest)   # the package's DLLs: required; what the add-ons below bring is optional
-    Add-FidelityFxSdk $dest
-    Add-XessSdk $dest
-    Add-ZludaVsrFile $dest
-    Add-DlssgPort $dest
-    Add-HelixSr $dest
+    [void](Add-UpstreamOverlay $dest)
+    Add-FidelityFxSdk $dest; Add-XessSdk $dest; Add-ZludaVsrFile $dest; Add-DlssgPort $dest; Add-HelixSr $dest
     $pf = Add-PushFlow $dest
     Add-RifeRuntime $dest
     Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls
-    Info 'Licences: the package''s licence texts are in the runtime folder (LICENSE, THIRD_PARTY_NOTICES.md, licenses\).'
 }
-# AMD FSR SDK 2.4.0's signed DLLs over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is the fetch script's pin,
-# version and AMD-signature check, recorded in HKCU\Software\PushMPC\SelfTest\Fsr4Int8). A failure keeps the package's set.
+# AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
+# the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
 function Add-FidelityFxSdk([string]$dest) {
     $want = $FidelityFx
     if ($want -eq 'Auto') {
@@ -923,13 +943,12 @@ function Add-FidelityFxSdk([string]$dest) {
         if ($GpuVendor -eq 'AMD' -and $off) { Info 'FSR SDK 2.4.0: switched off (unlock Fsr4Int8): the package''s FidelityFX 2.3.0 stays' }
     }
     if ($want -ne 'Sdk240') { return }
-    $fetch = Join-Path $PSScriptRoot 'fidelityfx-fetch.ps1'
-    if (-not (Test-Path $fetch)) { Warn 'fidelityfx-fetch.ps1 is not next to the installer: the package''s FidelityFX 2.3.0 stays'; return }
-    if ($DryRun) { Dry "would replace runtime_local\amd\fidelityfx with AMD FSR SDK 2.4.0's signed DLLs (fidelityfx-fetch.ps1)"; return }
+    $x = $pinsJson.FidelityFX
+    if ($DryRun) { Dry "would replace runtime_local\amd\fidelityfx with AMD FSR SDK $($x.version)'s signed DLLs (pinned)"; return }
     Step 'AMD FSR SDK 2.4.0 (FSR 4.1 upscaling on RX 6000 / 7000 / 9000), from AMD''s repository, pinned'
-    $cache = if ($PackageCache) { Join-Path $PackageCache 'fidelityfx-v2.4.0' } else { Join-Path $InstallDir 'download\fidelityfx-v2.4.0' }
-    & $fetch -Dest (Join-Path $dest 'runtime_local\amd\fidelityfx') -Cache $cache -Record
-    if ($LASTEXITCODE -ne 0) { Warn "FSR SDK 2.4.0 not installed (fidelityfx-fetch.ps1 exit $LASTEXITCODE): the package's FidelityFX 2.3.0 stays" }
+    $err = Save-PinnedMembers (Get-PinnedRow $x $x.files) (Join-Path $dest 'runtime_local\amd\fidelityfx') (Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "fidelityfx-v$($x.version)")
+    Set-SelfTestRecord Fsr4Int8 "fidelityfx-v$($x.version)" (-not $err) $(if ($err) { $err } else { "AMD FSR SDK v$($x.version): upscaler 4.1.2.4555, frame generation 4.0.2.4555, loader 2.3.0.4555 (pinned, AMD-signed)" })
+    if ($err) { Warn "FSR SDK 2.4.0 not installed ($err): the package's FidelityFX 2.3.0 stays" }
     else { $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + FidelityFX SDK 2.4.0" }
 }
 # Intel's XeSS DLLs (G10: XeSS SR, XeSS frame generation): fetched pinned and checked by xess-fetch.ps1; pushcore decides
@@ -981,7 +1000,7 @@ function Add-ZludaVsrFile([string]$dest) {
 }
 # DLSS frame generation through the community port sdli1995/dlssg_for_sm86 on RTX 20 and GTX 16 (TU116 / TU117; unlock
 # TuringDlssg) and on RTX 30 (unlock AmpereDlssg: next to DlssgTransfusion, pushcore picks one per open from what it
-# measured; also FG Lite): downloaded from its GitHub release, pinned and hashed (scripts\dlssg-port-fetch.ps1), into
+# measured; also FG Lite): the port's own files from its GitHub release (Save-PinnedMembers), into
 # runtime\experimental\community\dlssg-sm75 (pins, version, folder: scripts\dlssg-port-pin.json), where pushcore looks for it; it runs on
 # the runtime package's dlssg-lite DLSS-G runtime. pushcore's first DLSS-G open on the port is the
 # self-test; a failure falls back to the next method. Off: -ExperimentalExtras No, PUSHMPC_DISABLE_TURINGDLSSG=1 /
@@ -997,28 +1016,29 @@ function Add-DlssgPort([string]$dest) {
     $off = $ExperimentalExtras -eq 'No' -or [Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($unlock.ToUpperInvariant())") -match '^(1|true|yes|on)$'
     try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name $unlock -ErrorAction Stop).$unlock -eq 0) { $off = $true } } catch {}
     if ($off) { Info "DLSS-G port: switched off (unlock $unlock or -ExperimentalExtras No)"; return }
-    $fetch = Join-Path $PSScriptRoot 'dlssg-port-fetch.ps1'
     $pinFile = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
-    if (-not (Test-Path $fetch) -or -not (Test-Path $pinFile)) { Warn 'dlssg-port-fetch.ps1 / dlssg-port-pin.json are not next to the installer: no DLSS-G on this card'; return }
+    if (-not (Test-Path $pinFile)) { Warn 'dlssg-port-pin.json is not next to the installer: no DLSS-G on this card'; return }
     $pin = Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json
     $port = "community port $($pin.repo) $($pin.version)"
     $exp = Join-Path $dest 'runtime\experimental'
     $target = Join-Path $exp ($pin.folder -replace '/', '\')
-    if ($DryRun) { Dry "would add the $port (pinned) in $target (dlssg-port-fetch.ps1)"; return }
+    if ($DryRun) { Dry "would add the $port (pinned) in $target"; return }
     # the port runs on the runtime package's dlssg-lite DLSS-G runtime (checked against the pin table above; pushcore checks the same row)
     $rt = Join-Path $exp ($pin.runtime.path -replace '/', '\')
     if (-not (Test-Path -LiteralPath $rt)) { Warn "The $port is not installed: it needs the DLSS-G runtime $($pin.runtime.version) in $rt, which this runtime package lacks"; return }
     Step "DLSS frame generation for RTX 20 / GTX 16 / RTX 30 ($port), from its GitHub release, pinned"
     $cache = Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "dlssg-port-$($pin.version)"
-    & $fetch -Dest $target -Cache $cache -PinFile $pinFile
-    if ($LASTEXITCODE -ne 0) { Warn "Community DLSS-G port not installed (dlssg-port-fetch.ps1 exit $LASTEXITCODE): the other frame generation methods stay" }
+    $row = @{ Url = $pin.zip.url; Pin = "$($pin.zip.sha256) $($pin.zip.size)"; Members = @{} }   # the port's own files (the pin's backend, kernels, texts)
+    foreach ($f in @($pin.backend, $pin.kernels) + @($pin.texts)) { $row.Members[$f.path] = "$($f.sha256) $($f.size)" }
+    $err = Save-PinnedMembers $row $target $cache
+    if ($err) { Warn "Community DLSS-G port not installed ($err): the other frame generation methods stay" }
     else {
         Info 'The community DLSS-G port turns on after a self-test on your card (during the first videos with DLSS-G)'
         $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + community DLSS-G port $($pin.version)"
     }
 }
 # HelixSR 3.4.1 (community, HelixSR Freeware License: free use; PushMPC does not redistribute it, Setup fetches the official
-# release on this PC, pinned and hashed, scripts\helixsr-fetch.ps1) into runtime_local\community\helixsr:
+# release on this PC, its pinned files only: runtime-pins.json HelixSR) into runtime_local\community\helixsr:
 #   its frame generation (2x-6x) on GPUs without DLSS-G / VFG (GTX, Radeon, Intel; unlock HelixFg);
 #   HLX FSR 4 (AMD's FSR 4 network as compute shaders) as the FSR upscaler on RX 5000 (Full) and GTX (Lite; unlock HlxFsr4).
 # pushcore runs each only after its self-test on the card; a failure falls back (FSR FG / PushFlow; AMD's FSR 3.1).
@@ -1028,24 +1048,6 @@ function Add-DlssgPort([string]$dest) {
 # them, RifeDownload.cpp). PushMPC fills runtime\rife: the runtime's own ONNX Runtime 1.24.4 + DirectML 1.15.4 trio (AMD package:
 # runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), and the two models Veyra uses
 # from vs-mlrt's external-models release (archive and model SHA-256 = RifeDownload.cpp's pins): 2X rife_v4.26, 3X rife_v4.22_lite.
-# Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma: this
-# Windows 11 build's does; older Windows 10 / Server 2022 / Windows 11 builds are believed not to), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
-# (the 7-Zip project's GitHub release, which 7-zip.org links; pinned below, SHA-256 checked before it runs), fetched into the
-# installer's staging folder, used only here and deleted afterwards; 7-Zip is never installed. PUSHMPC_RIFE_UNPACK=tar|7zip|7zr
-# forces that one tool (tests and CI). A failure leaves RIFE unavailable; nothing else changes.
-$SevenZr = @{ Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe'   # its banner: "7-Zip (r) 26.06 (x86)", 2026-11-06
-              Pin = 'E80DB2DAD715A6C5ADABE292D31ED54E11F4E9B99CA349827B50573B175891BC 600064' }
-$script:SevenZrDir = ''
-$RifeModels = @(
-    @{ File = 'rife_v4.26.onnx'; Asset = 'rife_v4.26.7z'; Member = 'rife_v2/rife_v4.26.onnx'
-       Url = 'https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.26.7z'
-       Sha256 = 'DFDABD84A2A3DB773F87604B8CC255E94A6A72F13550D910CCD3B4EE2606CD4F'   # 19,591,599 B
-       Pin = 'AF25762DFEC02A4BBB949DECEA63988B01FA56C46C0FF9DC66AC8E2F12CBB661 22748049' }
-    @{ File = 'rife_v4.22_lite.onnx'; Asset = 'rife_v4.22_lite.7z'; Member = 'rife_v2/rife_v4.22_lite.onnx'
-       Url = 'https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.22_lite.7z'
-       Sha256 = 'E7C3872FD217663911F0B89A5940BDC314F5A061FD5FA8639FD1674D31D2F1CF'   # 16,745,789 B
-       Pin = '2A1ECA144923E6F5D9B10C07F8355883361AE378D67539E50BBA1616EFFAA0CC 19539632' }
-)
 $RifeDlls = @('DirectML.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll')
 # The trio's sources in order: Veyra's ONNX Runtime 1.24.4 + DirectML 1.15.4 (pins: runtime-pins.json = Veyra's
 # RifeDownload.cpp manifest). The runtime always ships Veyra's pinned files (the updater keeps it matched to the core), so
@@ -1057,48 +1059,6 @@ function Get-RifeDllSource([string]$dest) {
         if ($pins.Count -ge 2 -and -not @($pins.Keys | Where-Object { -not (Test-PinnedFile (Join-Path (Join-Path $dest $r.Dir) $_) $pins[$_]) }).Count) { return @{ Dir = $r.Dir; Files = @($pins.Keys) } }
     }
     return $null
-}
-function Get-SevenZr {
-    # the pinned official 7zr.exe in a private staging folder (fetched once per run; Remove-SevenZr deletes it); '' when unavailable
-    if (-not $script:SevenZrDir) { $script:SevenZrDir = Join-Path $InstallDir ('staging\7zr-' + [guid]::NewGuid().ToString('N')) }
-    $e = Join-Path $script:SevenZrDir '7zr.exe'
-    if (Test-PinnedFile $e $SevenZr.Pin) { return $e }
-    New-Item -ItemType Directory -Force $script:SevenZrDir | Out-Null
-    Remove-Item $e -Force -ErrorAction SilentlyContinue
-    Step 'Downloading 7-Zip''s console extractor 7zr.exe to unpack the RIFE models (official release, pinned; removed afterwards)'
-    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $e $SevenZr.Url; if ($LASTEXITCODE -ne 0) { Warn "7zr.exe download failed (curl exit $LASTEXITCODE)"; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' } }
-    else { try { Invoke-WebRequest -Uri $SevenZr.Url -OutFile $e -UseBasicParsing } catch { Warn "7zr.exe download failed: $($_.Exception.Message)"; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' } }
-    if (-not (Test-PinnedFile $e $SevenZr.Pin)) { Warn '7zr.exe does not match its pinned SHA-256: not run'; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' }
-    return $e
-}
-function Remove-SevenZr {
-    if ($script:SevenZrDir) { Remove-Item $script:SevenZrDir -Recurse -Force -ErrorAction SilentlyContinue; $script:SevenZrDir = '' }
-}
-function Expand-RifeModel($m, [string]$arc, [string]$out) {
-    $x = Join-Path $InstallDir ('staging\rife-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force $x | Out-Null
-    try {
-        $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
-        $force = "$env:PUSHMPC_RIFE_UNPACK".Trim().ToLowerInvariant()   # tar | 7zip | 7zr: only that tool (tests, CI)
-        $f = Join-Path $x $m.Member.Replace('/', '\')
-        if (-not $force -or $force -eq 'tar') {
-            try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x $m.Member 2>&1 | Out-Null } catch { }
-        }
-        if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zip')) {
-            $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-            if ($sz) { try { & $sz x -y "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }   # no -bso/-bsp: 7-Zip 9.20 lacks them
-        }
-        if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zr')) {
-            $zr = Get-SevenZr
-            if ($zr) { try { & $zr x -y -bso0 -bsp0 "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }
-        }
-        $ErrorActionPreference = 'Stop'
-        if (-not (Test-PinnedFile $f $m.Pin)) { return $false }
-        New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
-        Move-Item $f $out -Force
-        return $true
-    } finally { $ErrorActionPreference = 'Stop'; Remove-Item $x -Recurse -Force -ErrorAction SilentlyContinue }
 }
 function Add-RifeRuntime([string]$dest) {
     $target = Join-Path $dest 'runtime\rife'
@@ -1114,14 +1074,9 @@ function Add-RifeRuntime([string]$dest) {
         $old = Join-Path $prev $m.File
         if ((Test-Path $old) -and (Test-PinnedFile $old $m.Pin)) { Copy-Item $old $out -Force; $ok++; continue }   # repair / update: the installed copy
         $arc = Join-Path $cache $m.Asset
-        if (-not ((Test-Path $arc) -and (Get-Sha256 $arc) -ieq $m.Sha256)) {
-            Step "Downloading the RIFE model $($m.Asset) (vs-mlrt's release, pinned)"
-            New-Item -ItemType Directory -Force $cache | Out-Null
-            $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-            if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $arc $m.Url; if ($LASTEXITCODE -ne 0) { Warn "RIFE model download failed (curl exit $LASTEXITCODE)"; continue } }
-            else { try { Invoke-WebRequest -Uri $m.Url -OutFile $arc -UseBasicParsing } catch { Warn "RIFE model download failed: $($_.Exception.Message)"; continue } }
-        }
-        if ((Get-Sha256 $arc) -ine $m.Sha256) { Warn "$($m.Asset) does not match its pinned SHA-256: not used"; Remove-Item $arc -Force -ErrorAction SilentlyContinue; continue }
+        if (-not (Test-PinnedFile $arc $m.Sha256)) { Step "Downloading the RIFE model $($m.Asset) (vs-mlrt's release, pinned)" }
+        $err = Save-PinnedUrl $m.Url $m.Sha256 $arc
+        if ($err) { Warn "RIFE model: $err"; continue }
         if (Expand-RifeModel $m $arc $out) { $ok++ } else { Warn "$($m.Asset): $($m.File) could not be unpacked or does not match its pin" }
     } } finally { Remove-SevenZr }
     if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $($src.Dir); RIFE 4.26 for 2X, 4.22 lite for 3X)" }
@@ -1137,18 +1092,21 @@ function Add-HelixSr([string]$dest) {
     if ($fam -in 'GTX', 'RX 9000', 'RX 7000', 'RX 6000', 'RX 5000', 'Radeon', 'Intel', 'other' -and -not (& $isOff 'HelixFg')) { $parts += 'Fg' }
     if (-not (& $isOff 'HlxFsr4')) { if ($fam -eq 'RX 5000') { $parts += 'Fsr4Full' } elseif ($fam -eq 'GTX') { $parts += 'Fsr4Lite' } }
     if (-not $parts.Count) { return }
-    $fetch = Join-Path $PSScriptRoot 'helixsr-fetch.ps1'
-    if (-not (Test-Path $fetch)) { Warn 'helixsr-fetch.ps1 is not next to the installer: HelixSR is not set up'; return }
+    $h = $pinsJson.HelixSR
     $target = Join-Path $dest 'runtime_local\community\helixsr'
-    $loader = Join-Path $dest 'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll'
-    if ($DryRun) { Dry "would add HelixSR 3.4.1 ($($parts -join ', '); pinned) in $target (helixsr-fetch.ps1)"; return }
-    Step "HelixSR 3.4.1 ($($parts -join ', ')), community work, from its GitHub release, pinned"
-    $cache = if ($PackageCache) { Join-Path $PackageCache 'helixsr-3.4.1' } else { Join-Path $InstallDir 'download\helixsr-3.4.1' }
-    & $fetch -Dest $target -Parts $parts -Loader $loader -Cache $cache
-    if ($LASTEXITCODE -ne 0) { Warn "HelixSR not installed (helixsr-fetch.ps1 exit $LASTEXITCODE): the other methods stay" }
+    $loader = Join-Path $dest 'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll'   # goes next to each HLX FSR 4 DLL
+    if ($DryRun) { Dry "would add HelixSR $($h.version) ($($parts -join ', '); pinned) in $target"; return }
+    if (@($parts -match '^Fsr4').Count -and -not (Test-Path -LiteralPath $loader)) { Warn "HelixSR not installed (HLX FSR 4 needs AMD's FidelityFX loader, $loader): the other methods stay"; return }
+    Step "HelixSR $($h.version) ($($parts -join ', ')), community work, from its GitHub release, pinned"
+    $err = Save-PinnedMembers (Get-PinnedRow $h @(@('Common') + $parts | ForEach-Object { $h.parts.$_ })) $target (Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "helixsr-$($h.version)")
+    foreach ($d in @('fsr4-full', 'fsr4' | Where-Object { -not $err -and (Test-Path -LiteralPath (Join-Path $target $_)) })) {   # the loader follows the runtime's copy
+        $to = Join-Path $target "$d\amd_fidelityfx_loader_dx12.dll"
+        if (-not (Test-PinnedFile $to (Get-Sha256 $loader))) { try { Copy-Item -LiteralPath $loader $to -Force -ErrorAction Stop } catch { $err = "AMD's loader could not be placed in $d" } }
+    }
+    if ($err) { Warn "HelixSR not installed ($err): the other methods stay" }
     else {
         Info 'HelixSR turns on after a self-test on your card (during the first videos that use it)'
-        $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + HelixSR 3.4.1"
+        $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + HelixSR $($h.version)"
     }
 }
 function Get-RuntimeDlls([string]$dir) {
@@ -1203,16 +1161,18 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
     }
     $lists = Get-RuntimeManifestLists -Now @(Get-RuntimeDlls $dest) -Base $baseDlls -Prev $prev -Common (Get-CommonRuntimeDlls $RuntimeFilesByVendor) -Vendor $pkg.Vendor -Dropped $RuntimeRemovedDlls
     Write-Manifest $dest @{ component = 'runtime'; version = $pkg.Version; vendor = $pkg.Vendor; subset = $Runtime.Subset; package = $pkg.Asset; 'package-url' = $pkg.Url
-                            'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote
+                            'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote; overlay = (Get-OverlayPins $dest)
                             optional = $lists.Optional; 'vendor-only' = $lists.VendorOnly; removed = $lists.Removed
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
-# Is the installed runtime this release's package with this installer's file list?
-function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime) {
+# Is the runtime in $dir this release's package with this installer's file list and the pins file's upstream overlays (manifest
+# overlay=)? -Package: the package part only (the overlays are then a small fetch, Prepare-Runtime).
+function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime, [switch]$Package) {
     $m = Read-Manifest $dir
     if (-not $m) { return $false }
     if ($m.kv['version'] -ne $pkg.Version -or $m.kv['package-sha256'] -ne $pkg.Sha256 -or $m.kv['subset'] -ne $Runtime.Subset) { return $false }
     if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later
+    if (-not $Package -and "$($m.kv['overlay'])" -ne (Get-OverlayPins)) { return $false }
     return -not (Test-ComponentFiles $dir)
 }
 # the installed runtime's vendor= (NVIDIA or AMD), '' when there is none
@@ -1261,25 +1221,30 @@ function Save-Choices($state) {
     Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ vendor = $GpuVendor; pmml = $pm; fsr = $fsr; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
         mpvbuild = $(if ($MpvBuild -eq 'No') { 'No' } else { 'Yes' }); libmpv = $(if ($LibmpvSwap -eq 'No') { 'No' } else { 'Yes' }) })
 }
-# Builds the runtime component for install/update into staging\runtime-<version>: from a staged runtime of the same
-# package and subset (developer builds), else from the package (cache, own download folder, or Veyra's release).
+# The runtime for install/update: the installed one when current (returned as is: nothing to do), else the staged copy when
+# current, else into staging\runtime-<version>: a runtime of this package already here (installed, then staged) with the upstream
+# overlays it lacks laid over a copy (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
+# install's files or the package (cache, own download folder, or Veyra's release), completed by Complete-Runtime.
 function Prepare-Runtime($pkg = $Runtime) {
-    $staged = Join-Path $StageDir 'runtime'
-    if (Test-RuntimeCurrent $staged $pkg) { Info "Runtime: the staged copy ($staged)"; return $staged }
     $dest = Join-Path $InstallDir "staging\runtime-$($pkg.Version)"
+    foreach ($base in @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))) {
+        if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
+        if (Test-RuntimeCurrent $base $pkg) { Info "Runtime: $base"; return $base }
+        Step "Runtime: $base with the upstream overlays"
+        if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { return $(if ($DryRun) { $null } else { $base }) }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
+        if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+        $root = (Resolve-Path $base).Path.TrimEnd('\')
+        foreach ($f in (Get-ChildItem $root -Recurse -File | Where-Object { $_.FullName -ne "$root\manifest.txt" })) { Copy-Existing $f.FullName (Join-Path $dest $f.FullName.Substring($root.Length + 1)) }
+        [void](Add-UpstreamOverlay $dest)   # from the cache
+        $kv = (Read-Manifest $base).kv; $kv['overlay'] = Get-OverlayPins $dest
+        Write-Manifest $dest $kv   # a new file: manifest.txt is never a link into $base
+        return $dest
+    }
     if (-not $DryRun) { if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }; New-Item -ItemType Directory -Force $dest | Out-Null }
     # an existing PushFPS / Veyra install with the pinned files first (no download), else the package
     if (Get-ExistingRuntime $dest $pkg) {
         if ($DryRun) { Add-PushFlow $dest | Out-Null; return $null }
-        $baseDlls = @(Get-RuntimeDlls $dest)
-        Add-FidelityFxSdk $dest
-        Add-XessSdk $dest
-        Add-ZludaVsrFile $dest
-        Add-DlssgPort $dest
-        Add-HelixSr $dest
-        $pf = Add-PushFlow $dest
-        Add-RifeRuntime $dest
-        Write-RuntimeManifest $dest $pkg 'none (from an existing install)' $pf $baseDlls
+        Complete-Runtime $dest $pkg 'none (from an existing install)'
         return $dest
     }
     $zip = Get-RuntimePackage $pkg
@@ -1305,13 +1270,12 @@ function Get-ReleaseRuntime($rel) {
     if ($c.subset -and $c.subset -ne $Runtime.Subset) { Warn "The release's runtime file list (subset $($c.subset)) differs from this installer's ($($Runtime.Subset)): this installer's list is used." }
     return @{ Version = $c.version; Vendor = $GpuVendor; Asset = $(if ($c.asset) { $c.asset } else { Split-Path $c.url -Leaf }); Url = $c.url; Sha256 = $c.sha256 }
 }
-# An existing PushFPS / Veyra install with every pinned runtime file (checked, nothing copied), or ''
+# An existing PushFPS / Veyra install with every pinned runtime file (package or overlay pin; checked, nothing copied), or ''
 function Find-ExistingRuntimeDir {
     if ($NoExisting) { return '' }
     foreach ($dir in (Find-ExistingInstalls)) {
-        $ok = $true
-        foreach ($r in $RuntimeFiles) { if (-not $RuntimeFileHashes.ContainsKey($r) -or -not (Test-PinnedFile (Join-Path $dir $r) $RuntimeFileHashes[$r])) { $ok = $false; break } }
-        if ($ok) { return $dir }
+        if (-not @($RuntimeFiles | Where-Object { -not (Test-RuntimeFile $dir $_) }).Count) { return $dir }
+        Info "Existing install $dir : not the pinned runtime files (not used)"
     }
     return ''
 }
@@ -1385,9 +1349,9 @@ function Invoke-Stage {
     $f = Join-Path $StageDir 'filter'; $c = Join-Path $StageDir 'core'; $r = Join-Path $StageDir 'runtime'
     New-Item -ItemType Directory -Force $f, $c, (Join-Path $c 'shaders'), $r | Out-Null
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
-    Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $f   # the installer travels with the filter (uninstall, update), the names table and the runtime pins with the scripts that read them
+    Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $f   # the installer travels with the filter (uninstall, update)
     # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'dlssg-port-pin.json', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
     foreach ($x in 'anime-models-fetch.ps1', 'anime-models-pin.json', 'content-model-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     $pg = $PmmlGraphs
@@ -1581,10 +1545,10 @@ function Invoke-Package {
     if ($DryRun) { Dry "would write $out (installer, filter\, core\), PushMPC-$fv.zip, the component zips and release.json"; return }
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
     New-Item -ItemType Directory -Force $out | Out-Null
-    Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $out   # the installer and the two files it reads
+    Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $out   # the installer and the files it reads
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
     foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'dlssg-port-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
     $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
              'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pushmpc-install.ps1" install %*', 'pause')
     [IO.File]::WriteAllText((Join-Path $out 'Install-PushMPC.cmd'), ($cmd -join "`r`n") + "`r`n")
@@ -1609,7 +1573,7 @@ function Invoke-Package {
         $p = $Packages[$vendor]
         # the runtime is Veyra's package, referenced, never hosted by PushMPC (one entry per GPU vendor)
         [ordered]@{ name = 'runtime'; vendor = $vendor; format = 'veyra-package'; version = $p.Version; subset = $p.Subset; asset = $p.Asset
-                    repository = "https://github.com/$($p.Repo)"; tag = $p.Tag; url = $p.Url; sha256 = $p.Sha256 }
+                    repository = "https://github.com/$($p.Repo)"; tag = $p.Tag; url = $p.Url; sha256 = $p.Sha256; overlay = (Get-OverlayPins '' $RuntimePins[$vendor]) }
     })
     $rel = [ordered]@{
         schema = 3
@@ -2193,9 +2157,8 @@ function Get-VapourSynthRuntime {
         if (-not $file) {
             $file = Join-Path $InstallDir "download\$leaf"
             Info "Downloading $($part.url)"
-            & (Join-Path $env:SystemRoot 'System32\curl.exe') -L --fail --retry 3 -s -o $file $part.url
-            if ($LASTEXITCODE -ne 0) { Warn "Download of $($part.url) failed: the mpv route is not set up."; return '' }
-            if ((Get-Sha256 $file) -ine $part.sha256) { Remove-Item $file -Force; Warn "$leaf does not match its pinned SHA-256: not used."; return '' }
+            $err = Save-PinnedUrl $part.url $part.sha256 $file
+            if ($err) { Warn "${err}: the mpv route is not set up."; return '' }
         }
         & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $file -C $stage
         if ($LASTEXITCODE -ne 0) { Warn "$leaf could not be unpacked."; return '' }
@@ -2958,13 +2921,9 @@ function Install-MpvBuild($state) {
     # the release asset already on disk: next to the stage, or PUSHMPC_MPVBUILD_ZIP (tests); its SHA-256 is checked either way
     $local = if ($env:PUSHMPC_MPVBUILD_ZIP -and (Test-Path -LiteralPath $env:PUSHMPC_MPVBUILD_ZIP)) { $env:PUSHMPC_MPVBUILD_ZIP } else { Join-Path $StageDir $mb.asset }
     if (Test-Path -LiteralPath $local) { Copy-Item -LiteralPath $local $zip -Force }
-    if (-not ((Test-Path -LiteralPath $zip) -and (Get-Sha256 $zip) -ieq $mb.sha256)) {
-        Info "Downloading PushMPC's mpv ($([math]::Round($mb.size / 1MB)) MB)"
-        $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        & (Join-Path $env:SystemRoot 'System32\curl.exe') -L --fail --retry 3 -C - -s -S -o $zip $mb.url 2>&1 | Out-Null
-        $ErrorActionPreference = $eap
-    }
-    if (-not (Test-Path -LiteralPath $zip) -or (Get-Sha256 $zip) -ine $mb.sha256) { Warn "PushMPC's mpv: the download failed or does not match its SHA-256: not installed"; Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue; return }
+    if (-not (Test-PinnedFile $zip $mb.sha256)) { Info "Downloading PushMPC's mpv ($([math]::Round($mb.size / 1MB)) MB)" }
+    $err = Save-PinnedUrl $mb.url $mb.sha256 $zip
+    if ($err) { Warn "PushMPC's mpv: $err; not installed"; return }
     $x = Join-Path $InstallDir 'staging\mpvbuild'
     if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force }
     Expand-Archive -LiteralPath $zip -DestinationPath $x -Force
@@ -3203,14 +3162,9 @@ switch ($Action) {
         # the runtime first: a download that fails leaves the installed filter and core untouched
         $rtDir = Join-Path $InstallDir 'runtime'
         if ($kept -contains 'runtime') { Info "runtime $((Read-Manifest $rtDir).kv['version']) stays (the installed PushMPC that uses it is newer than this setup's)" }
-        elseif (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
-        else {
-            $cur = Read-Manifest $rtDir
-            if ($cur) { Info "runtime: installed $($cur.kv['version']) subset $($cur.kv['subset']) -> $($Runtime.Version) subset $($Runtime.Subset)" }
-            $src = Prepare-Runtime
-            if ($src) { $units += [pscustomobject]@{ name = 'runtime'; version = $Runtime.Version; staging = $src; release = $rel } }
-            elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
-        }
+        elseif (($src = Prepare-Runtime) -eq $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
+        elseif ($src) { $units += [pscustomobject]@{ name = 'runtime'; version = $Runtime.Version; staging = $src; release = $rel } }
+        elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
         foreach ($n in @('filter', 'core')) {
             if ($kept -contains $n) { Info "$n $((Read-Manifest (Join-Path $InstallDir $n)).kv['version']) stays (newer than this setup's)"; continue }
             $new = Read-Manifest (Join-Path $StageDir $n)
@@ -3328,10 +3282,10 @@ switch ($Action) {
                 }
                 $pkg = $relRuntime
                 $rtDir = Join-Path $InstallDir 'runtime'
-                if (Test-RuntimeCurrent $rtDir $pkg) { Info "runtime $($c.version) is current"; continue }
-                Info "runtime: $curVer -> $($c.version) (Veyra's package $($pkg.Asset))"
                 $src = Prepare-Runtime $pkg
+                if ($src -eq $rtDir) { Info "runtime $($c.version) is current"; continue }
                 if (-not $src) { continue }   # dry run
+                Info "runtime: $(if ($curVer -eq $c.version) { "$curVer with $((@($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) }) | ForEach-Object Name) -join ', ') laid over the package's copy" } else { "$curVer -> $($c.version) (Veyra's package $($pkg.Asset))" })"
                 $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src; release = "$($rel.release)" }
                 continue
             }
@@ -3350,9 +3304,8 @@ switch ($Action) {
             $src = $c.url
             if ($src -match '^https?://') {
                 $dl = Join-Path $InstallDir "download\$(Split-Path $src -Leaf)"
-                New-Item -ItemType Directory -Force (Split-Path $dl) | Out-Null
-                & (Join-Path $env:SystemRoot 'System32\curl.exe') -L --fail --retry 3 -C - -o $dl $src
-                if ($LASTEXITCODE -ne 0) { Fail "Download of $src failed." }
+                $err = Save-PinnedUrl $src $c.sha256 $dl
+                if ($err) { Fail "$err." }
                 $src = $dl
             } elseif (-not [IO.Path]::IsPathRooted($src)) { $src = Join-Path (Split-Path $rmPath) $src }
             if ((Get-Sha256 $src) -ine $c.sha256) { Fail "$src does not match its SHA-256 in the release manifest." }
@@ -3405,6 +3358,17 @@ switch ($Action) {
                 if ($p.ExitCode -eq 0) { Info 'NVIDIA profiles of the players restored (G-SYNC setting as before PushMPC)' } else { Warn "The NVIDIA profile restore returned $($p.ExitCode); its backup stays in HKCU\Software\PushMPC\NvBackup" }
             }
         }
+        # Windows' HDR calibration profiles per screen, where PushMPC pinned one: given back by the filter itself (it removes each
+        # restored screen's record, a line "R..." in HdrPinStore; a record that stays is kept below)
+        $pinLeft = { (Get-ItemProperty $PmKey -Name HdrPinStore -ErrorAction SilentlyContinue).HdrPinStore | Where-Object { $_ -match '(?m)^R\t' } }
+        if ((Test-Path $ax) -and (& $pinLeft)) {
+            if ($DryRun) { Dry "would run rundll32 $ax,RestoreHdrProfiles" }
+            else {
+                Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\rundll32.exe') -ArgumentList @("`"$ax`",RestoreHdrProfiles") -Wait
+                if (& $pinLeft) { Warn 'A screen did not get its earlier HDR calibration profile back; its record is kept' } else { Info "Windows' HDR calibration profiles given back" }
+            }
+        }
+        $pinKeep = & $pinLeft
         if (Test-Path $ax) { Register-Filter $ax -Unregister }
         if ($NoMpcHc) { Info 'MPC-HC and MPC Video Renderer settings left as they are (-NoMpcHc)' }
         else { Remove-MpcHcEntry $state; Restore-MpcVrHdr }
@@ -3458,6 +3422,7 @@ switch ($Action) {
                     Get-Item 'HKCU:\Software\PushMPC' | Select-Object -ExpandProperty Property | ForEach-Object { Remove-ItemProperty 'HKCU:\Software\PushMPC' -Name $_ }
                     Warn 'Settings removed; HKCU\Software\PushMPC\NvBackup kept (the NVIDIA profile was not restored)'
                 } else { Remove-Item 'HKCU:\Software\PushMPC' -Recurse -Force; Info 'Settings removed' }
+                if ($pinKeep) { New-RegKey $PmKey; Set-ItemProperty $PmKey -Name HdrPinStore -Value $pinKeep }
             }
         }
         Progress 60 'Removing the files'
@@ -3516,8 +3481,8 @@ switch ($Action) {
         if ($ReleaseManifest) { $r = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json); if ($r) { $pkg = $r } }
         $out = [ordered]@{ vendor = $GpuVendor; 'runtime-version' = $pkg.Version; 'runtime-asset' = $pkg.Asset; 'runtime-url' = $pkg.Url; 'runtime-sha256' = $pkg.Sha256
                            'runtime-file' = (Join-Path $InstallDir "download\$($pkg.Asset)") }
-        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg) { $out.runtime = 'current' }
-        elseif (Test-RuntimeCurrent (Join-Path $StageDir 'runtime') $pkg) { $out.runtime = 'staged' }
+        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg -Package) { $out.runtime = 'current' }   # the overlays: a small fetch by install
+        elseif (Test-RuntimeCurrent (Join-Path $StageDir 'runtime') $pkg -Package) { $out.runtime = 'staged' }
         else {
             $ex = Find-ExistingRuntimeDir
             if ($ex) { $out.runtime = 'existing'; $out['runtime-existing'] = $ex }
@@ -3543,11 +3508,9 @@ switch ($Action) {
         if (-not $ReleaseManifest) { Fail 'prepare-runtime needs -ReleaseManifest <release.json>' }
         $pkg = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json)
         if (-not $pkg) { Fail 'The release manifest has no runtime for this GPU.' }
-        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg) { Info "runtime $($pkg.Version) is current"; if ($Machine) { M 'result|current=1' }; break }
-        Set-ChoicesVendor
-        if (-not $DryRun) { New-Item -ItemType Directory -Force (Join-Path $InstallDir 'staging') | Out-Null }
         $src = Prepare-Runtime $pkg
-        if ($src) { Info "runtime staged in $src"; if ($Machine) { M "result|staging=$src" } }
+        if ($src -eq (Join-Path $InstallDir 'runtime')) { Info "runtime $($pkg.Version) is current"; if ($Machine) { M 'result|current=1' } }
+        elseif ($src) { Set-ChoicesVendor; Info "runtime staged in $src"; if ($Machine) { M "result|staging=$src" } }
         elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
     }
 

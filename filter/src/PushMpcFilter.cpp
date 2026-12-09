@@ -63,6 +63,7 @@
 #include "resource.h"
 #include "version.h"
 #include "PushMpcSettings.h"
+#include "PushMpcPageRows.h"   // the settings page's rows: control <-> setting, both directions
 #include "PushMpcShows.h"
 #include "PushMpcAuto.h"
 #include "PushMpcOsdSources.h"      // P814: the on-screen status text and its box layout; OSD-M7b: the Detail view's outside facts
@@ -85,6 +86,7 @@
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
+#include "../../platform/display/hdr_pin_host.h"  // the HDR calibration pin: the one host object of every Windows host
 #include "../../platform/display/dxgi_output.h"   // the display module's DXGI walk: the screen's reported luminance
 #include "../../platform/renderer/mpcvr.h"   // MPC Video Renderer adapter: identity, proven layouts, session-only settings
 #include <sstream>
@@ -754,8 +756,6 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     if (auto feat = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features"))) g_coreFeatures = feat();
     if (auto feat2 = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features2"))) g_coreFeatures2 = feat2();
     if (auto curves = reinterpret_cast<uint32_t(*)(char*, uint32_t)>(GetProcAddress(h, "pushcore_hdrCurvePresets"))) { char b[256] = {}; curves(b, sizeof b); g_hdrCurvePresets = b; }
-    pm::VfgCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;
-    pm::PushFlowCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) only with a core that has it
     g_capsFn = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
     g_benchFn = reinterpret_cast<PushCoreFlowBenchFn>(GetProcAddress(h, "pushcore_pushFlowBench"));
     g_prewarmFn = reinterpret_cast<PushCorePrewarmFn>(GetProcAddress(h, "pushcore_prewarm"));
@@ -809,6 +809,7 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
     std::wstring err;
     if (!rt.error.empty() || !LoadApi(rt, err) || !g_capsFn) {
         g.family = pm::kFamUnknown;
+        if (g_api) g.core = pm::CapsOf(g_coreFeatures);   // a core without pushcore_capabilities
         for (auto& r : g.reason) r = L"PushMPC's core is not available";
         if (log) *log = L"capabilities unknown: " + (rt.error.empty() ? err : rt.error);
         return g;
@@ -816,11 +817,7 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
     PushCoreCaps c = {};
     c.structSize = sizeof(c);
     SehCaps(luid, rt.root.c_str(), &c);
-    g.family = c.family; g.available = c.available; g.hardware = c.hardware; g.name = Widen(c.adapter);
-    for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(c.reason[i]);
-    pm::ReadMeasured(g);   // the Intel methods' self-test numbers (reason[] of an available capability)
-    g.nrDials = (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: LoadApi read pushcore_features2 above
-    g.implPick = (g_coreFeatures2 & PUSHCORE_FEATURE2_IMPL_PICK) != 0;   // read only (SRC-2b); the UI round uses it
+    g = pm::GpuOf(&c, g_coreFeatures, g_coreFeatures2, Widen);   // LoadApi read the feature words above
     // NIS: pushcore_capabilities looks for the NIS shaders in PushFPS's shader folder, which pushcore's FIRST open in a
     // process sets (RuntimePaths override): before that open it looked next to mpc-hc64.exe and said "missing", after it
     // in core\shaders (RC1 F5: "not on this GPU" in the first filter of a process, available in a later one). Checked
@@ -837,7 +834,7 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
         std::wstring s = std::format(L"GPU {} ({}, vendor {:04X} device {:04X}): available", g.name, pm::FamilyName(g.family), c.vendorId, c.deviceId);
         static const wchar_t* names[] = { L"VFG", L"DLSS-G", L"PushFlow", L"FSR FG", L"FSR 4 FG", L"AMD FRC", L"RTX VSR", L"VSR styles", L"FSR SR", L"NIS", L"RTX HDR", L"Neural Rendering", L"DLSS-G Lite", L"NVOF FG",
                                           L"XeSS FG", L"Intel VPL FI", L"XeSS SR", L"Intel VSR", L"ZLUDA VSR",
-                                          L"HelixSR FG", L"HLX FSR 4", L"anime upscalers" };
+                                          L"HelixSR FG", L"HLX FSR 4", L"anime upscalers", L"DLSS SR" };
         static_assert(std::size(names) >= pm::kCapCount, "a name per capability");
         for (uint32_t i = 0; i < pm::kCapCount; ++i) if (g.has(i)) s += std::wstring(L" ") + names[i];
         s += L"; not:";
@@ -1196,6 +1193,7 @@ public:
         StopContent();   // ContentDetect's worker (the image model's thread ends with m_contentModel)
         if (!m_showKey.empty() && pm::CurrentShow() == m_showKey) pm::SetCurrentShow({});   // round 5: no show playing now
         StopThreads();
+        if (auto pin = m_pin.exchange(nullptr)) fs::Detach([pin = std::move(pin)]() mutable { pin.reset(); });   // a close never waits for a display call
         if (m_probeHeld) pm::PresentProbe::Release();   // after the deliverer (its only poller) stopped
         const int64_t q1 = Qpc();
         StopWatcher();
@@ -1916,6 +1914,7 @@ public:
     {
         m_quit = false; m_stopReq = false; m_needPreroll = true; m_discNext = true; m_coreDisc = true; m_eos = false; m_eosSeen = false;
         StartThreads();
+        if (!m_pin.load()) m_pin = pm::hdr::ScreenPin::Start([] { return pm::hdr::PinMode(pm::LoadSettings().hdrPin); }, [](const std::string& s) { Log(s); });
         return S_OK;
     }
     HRESULT StopStreaming() override
@@ -2129,7 +2128,9 @@ private:
     bool ItmDisplay(float& peak, float& fullFrame)
     {
         const pm::display::OutputLuminance l = pm::display::ReadOutputLuminance(MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST));
-        peak = float(l.peakNits); fullFrame = float(l.fullFrameNits); const float minL = float(l.minNits);
+        peak = float(l.peakNits); fullFrame = float(l.fullFrameNits); float minL = float(l.minNits);
+        const auto pin = m_pin.load(); const pm::hdr::PinView v = pin ? pin->On(pm::PlayerWindow()) : pm::hdr::PinView{}; m_osdSide.pin = int(v.word);
+        if (v.peakNits > 0) { peak = float(v.peakNits); minL = float(v.minNits); if (fullFrame > peak) fullFrame = peak; }   // the pinned calibration's own numbers
         dxgiPeak_ = peak; dxgiFull_ = fullFrame;
         // the user's display peak (a QD-OLED "True Black 400" mode reports what its 1000-nit mode reports)
         const bool set = m_cfg.user.displayPeak > 0;
@@ -2137,7 +2138,7 @@ private:
         m_osdSide.peakNits = peak; m_osdSide.fullFrameNits = fullFrame; m_osdSide.minNits = minL; m_osdSide.peakSetting = set;
         return peak > 0.0f;
     }
-    float dxgiPeak_ = 0.0f, dxgiFull_ = 0.0f;
+    float dxgiPeak_ = 0.0f, dxgiFull_ = 0.0f; std::atomic<std::shared_ptr<pm::hdr::ScreenPin>> m_pin;   // m_pin: null without a pick or when Off
     int64_t m_peakCheckQpc = 0;
     // MPC Video Renderer's HDR settings for an HDR display (user-approved, ManageMpcVr = 1, the default): its local tone
     // mapping on, type Spline (7), HdrDisplayNits = the display peak (the user's Display peak, else DXGI); one tone mapping,
@@ -2297,7 +2298,7 @@ private:
     void ProbeBitrate();
     pm::Choice DecideNow(const pm::Settings& s, const pm::Display& d);
     struct PlanSettings : PushCoreSettings { uint32_t plan = 0; };   // CAD-3b7: + part B's plan multiplier (pm::PlanMult), copied with the settings in the same statement + lock (not in the ABI struct)
-    PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
+    PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
     void PublishNotes(const pm::Settings& s, const pm::Choice& c);
     void LogChoice(const char* why, const pm::Choice& c);
     void StartAuto();
@@ -2420,8 +2421,7 @@ private:
         if (st.fg && m_osdFgVer.empty())
             m_osdFgVer = LoadedDllVersion(st.fgMethod == pm::FgMethod::Dlssg ? L"nvngx_dlssg.dll" : st.fgMethod == pm::FgMethod::Fsr ? L"amd_fidelityfx_framegeneration_dx12.dll" : nullptr);
         if (st.sr && m_osdSrVer.empty())
-            m_osdSrVer = LoadedDllVersion(st.srMethod == pm::Upscaler::Rtx ? L"nvngx_vsr.dll" : st.srMethod == pm::Upscaler::Xess ? L"libxess.dll"
-                                          : st.srMethod == pm::Upscaler::Fsr ? L"amd_fidelityfx_upscaler_dx12.dll" : nullptr);
+            m_osdSrVer = LoadedDllVersion(pm::UpRowOf(st.srMethod).dll);
     }
     std::atomic<double> m_osdUntilMs = 0.0;          // Brief: shown until this QpcMs
     std::atomic<bool> m_updateTried = false;         // the automatic update check ran in this playback
@@ -2629,7 +2629,7 @@ private:
             // with the NGX core for the settings Auto picks now (no VRR probe: the core does not depend on the multiplier)
             EnsureGpu(0);
             const pm::Display d = pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Off, m_gpu.nvidia());
-            PushCoreSettings ps = ToCore(m_cfg.user, DecideNow(m_cfg.user, d));
+            PushCoreSettings ps = ToCore(m_cfg.user, DecideNow(m_cfg.user, d), d);
             PushCoreConfig pc = {};
             pc.structSize = sizeof(pc); pc.abiVersion = PUSHCORE_ABI_VERSION;
             pc.pushfpsDir = m_rt.root.c_str();
@@ -3583,7 +3583,7 @@ bool CPushMpcFilter::ShouldDeferOpen()
     { std::lock_guard<std::mutex> lk(g_ngxLock); if (!g_haveNgx) return false; last = g_lastNgx; }
     EnsureGpu(m_gpuLuid);
     const pm::Display d = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
-    const NgxKey want = NgxKeyOf(ToCore(m_cfg.user, DecideNow(m_cfg.user, d)));
+    const NgxKey want = NgxKeyOf(ToCore(m_cfg.user, DecideNow(m_cfg.user, d), d));
     if (want == last) return false;
     m_openDeferred = true;
     m_deferQpc = Qpc();
@@ -3669,7 +3669,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         m_display = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
         m_leadHz = m_display.refreshHz;
         const pm::Choice c = DecideNow(m_cfg.user, m_display);
-        ps = ToCore(m_cfg.user, c);
+        ps = ToCore(m_cfg.user, c, m_display);
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !hdr); m_itmK = -1.0f;
           DXVA2_ExtendedFormat ex2; ex2.value = m_inCtrl;
           m_hlgOut = hdr && hdrFmt && m_inCtrl && ex2.VideoTransferFunction == kTransHLG;
@@ -6058,10 +6058,10 @@ static int LateralRank(const PushCoreSettings& a)
     const pm::FgMethod m = MethodOf(a.fgBackend);
     return m == pm::FgMethod::Vfg ? int(a.vfgQuality) : m == pm::FgMethod::PushFlow ? int(a.fgTier) : -1;
 }
-CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c)
+CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d)   // d: the display c was decided on
 {
     pm::CoreIn in;   // logic/settings/to_core.h: the one translation, with this filter's facts
-    in.features = g_coreFeatures; in.features2 = g_coreFeatures2; in.display = &m_display; in.visW = uint32_t(m_visW); in.visH = uint32_t(m_visH);
+    in.features = g_coreFeatures; in.features2 = g_coreFeatures2; in.display = &d; in.visW = uint32_t(m_visW); in.visH = uint32_t(m_visH);
     { std::lock_guard<std::mutex> lk(m_fmtLock); in.hdrOut = IsHdrFmt(m_outFmt.fmt); }
     in.srcHdr = InputHdr(); in.displayPeak = dxgiPeak_;
     in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;
@@ -6252,7 +6252,7 @@ void CPushMpcFilter::MaybeBenchPushFlow(UINT w, UINT h)
     if (!g_benchFn || m_rt.root.empty() || g_benchStarted.exchange(true)) return;
     // once per card; once more for a card measured before the flow-once rebuild was (PushFlow above 4x needs its cost)
     // (no periodic rerun: it would load the GPU while a file plays; a later run, when one happens, replaces a slower result)
-    { std::lock_guard<std::mutex> lk(m_autoLock); if (m_costs.pfBenched && (m_costs.pfRebuildBenched || pm::PushFlowCeiling() <= pm::kPushFlowOnceAbove)) return; }
+    { std::lock_guard<std::mutex> lk(m_autoLock); if (m_costs.pfBenched && (m_costs.pfRebuildBenched || m_gpu.core.pushFlow <= pm::kPushFlowOnceAbove)) return; }
     struct Ctx { std::wstring root, gpu; uint64_t luid; UINT w, h; HMODULE self; uint32_t session; };
     auto* ctx = new Ctx{ m_rt.root, m_gpuName, m_gpuLuid, std::max<UINT>(w, 640), std::max<UINT>(h, 360), nullptr, m_learnSession };
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Log), &ctx->self);
@@ -6318,7 +6318,7 @@ void CPushMpcFilter::LearnCosts()
     std::vector<double> sr, nr, hdr, rest;
     std::vector<pm::FgSample> fg;   // CAD-4h: each FG sample with the k its pair ran at (pm::FgFitRatio)
     int kOff = 0;   // CAD-4b3: FG samples whose pair ran at another k than the label (part B fits each at its own k)
-    const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(MethodOf(m_fgRun)));   // the label: the applied multiplier (capped for 2x-only methods) of what pushcore really runs (m_fgRun, after its own fallback)
+    const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(MethodOf(m_fgRun), m_gpu.core));   // the label: the applied multiplier (capped for 2x-only methods) of what pushcore really runs (m_fgRun, after its own fallback)
     for (const auto& s : m_autoTimings) {
         if (s.qpc < from) continue;
         if (a.multiplier >= 2 && s.fgLevel == 0 && s.t.fgBatchMs > 0) { fg.push_back({ s.t.pairMultiplier, s.t.fgBatchMs }); kOff += pm::TimingK(s.t.pairMultiplier, mult) != mult; }
@@ -6347,8 +6347,7 @@ void CPushMpcFilter::LearnCosts()
     if (const size_t n = fg.size(); n >= pm::kFgFitMinSamples && std::exchange(m_kOffLogGen, m_graphGen) != m_graphGen) LogW(std::format(L"Auto: {} of {} FG cost samples ran at another k than the label {}x ({}; once per graph)", kOff, n, mult, m_applied.plan ? L"each fitted at its own k" : L"kept as before, part A"));
     if (sr.size() >= 48 && a.srMethod != PUSHCORE_SR_METHOD_PMML) {   // the anime upscaler's samples are its own (below)
         pm::Costs prior = c; prior.vsrScale = 1.0; prior.ivsrScale = 1.0; prior.xessScale = 1.0;
-        const pm::Upscaler um = a.srMethod == PUSHCORE_SR_METHOD_FSR ? pm::Upscaler::Fsr : a.srMethod == PUSHCORE_SR_METHOD_NIS ? pm::Upscaler::Nis
-                              : a.srMethod == PUSHCORE_SR_METHOD_IVSR ? pm::Upscaler::IntelVsr : a.srMethod == PUSHCORE_SR_METHOD_XESS ? pm::Upscaler::Xess : pm::Upscaler::Rtx;
+        const pm::Upscaler um = pm::UpscalerOfCore(a.srMethod) == pm::Upscaler::Auto ? pm::Upscaler::Rtx : pm::UpscalerOfCore(a.srMethod);   // the one map (plain / none: RTX, as asked)
         const double base = pm::VsrCost(prior, int(a.srQuality), m_choice.artifactReduction, pix, int(a.srFamily), um);
         const double x = base > 0 ? p95(sr) / base : 0;
         if (x > 0.1 && x < 10 && um == pm::Upscaler::Rtx) { if (!c.learnedVsr) c.vsrScale = x; else ema(c.vsrScale, x); c.learnedVsr = true; m_sessionLearned[L"VsrScale"] = c.vsrScale; }
@@ -6455,7 +6454,7 @@ void CPushMpcFilter::OnSourceRateMeasured()
     const double fps = SourceInfo().fps;
     if (std::fabs(fps - m_openFps) / m_openFps <= pm::kFpsMovedFrac) return;
     const pm::Choice c = DecideNow(m_cfg.user, m_display);
-    const PlanSettings next = ToCore(m_cfg.user, c);
+    const PlanSettings next = ToCore(m_cfg.user, c, m_display);
     PlanSettings opened;
     { std::lock_guard<std::mutex> lk(m_autoLock); opened = m_applied; }
     // HDRC-2d6: the graph's shape only (pm::GraphPart): a live-only difference (Veyra's HDR curve, its peak once the display's
@@ -6913,8 +6912,8 @@ void CPushMpcFilter::AutoLoop()
         // CAD-19: the even tag is published at every exit of the tick, after any apply: a new ask's graph k (a lift) is tagged before it
         // lands, so the multiplier rung is there the moment the graph k changes (the delivery side checks it against m_halfGraphK)
         pm::AtExit halfEvenPub{ [&] {
-            int k = 0, t = 0; { std::lock_guard<std::mutex> lk(m_autoLock); k = int(m_applied.multiplier); t = pm::LadderNextLowerMult(k, int(m_applied.plan)); }
-            m_halfEvenFor = pm::HalfEvenFor(k, t, d.vrr, d.refreshHz, src.fps, src.cad, src.nCad, pm::CoreCeiling());   // CAD-3b5
+            int k = 0, t = 0, top = 0; { std::lock_guard<std::mutex> lk(m_autoLock); top = m_gpu.core.Max(); k = int(m_applied.multiplier); t = pm::LadderNextLowerMult(k, int(m_applied.plan)); }
+            m_halfEvenFor = pm::HalfEvenFor(k, t, d.vrr, d.refreshHz, src.fps, src.cad, src.nCad, top);   // CAD-3b5
         } };
         // P583 (E): until an arm / disarm held pm::kRouteDwellMs, Decide sees the route term Auto last settled on (not the live
         // one), so neither the measured-cost path nor an upgrade at a disarm acts on a state that may flap back
@@ -7033,7 +7032,7 @@ void CPushMpcFilter::AutoLoop()
                 liftFits = pm::GraphMultOf(tc) > ladTickWord.cap;
                 if (ladSwapLatch && !ladAskQpc) {
                     PlanSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
-                    realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos);   // S3e: the hold's verdict
+                    realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc, d), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos);   // S3e: the hold's verdict
                 }
             }
             if (m_ladLiftFits.exchange(liftFits) != liftFits && ladTickWord.cap > 0) Log(std::format("FG ladder: the half's lift {} on Auto's measured costs (no ladder cap; cap {}x) [CAD-22]", liftFits ? "fits" : "does not fit", ladTickWord.cap));
@@ -7069,13 +7068,13 @@ void CPushMpcFilter::AutoLoop()
         const std::wstring gpu = m_gpuMsNow > 0 ? std::format(L"GPU {:.1f} ms per source frame ({:.0f} % of {:.1f} ms)", m_gpuMsNow, 100.0 * m_gpuMsNow / interval, interval) : L"GPU time not measured yet";
         PushCoreSettings applied;
         pm::Gpu labelGpu; labelGpu.family = pm::kFamUnknown;   // P654: the method's name on this GPU (DirectML VFG off NVIDIA)
-        { std::lock_guard<std::mutex> lk(m_autoLock); applied = m_applied; if (m_gpuKnown) labelGpu.family = m_gpu.family; }
+        { std::lock_guard<std::mutex> lk(m_autoLock); applied = m_applied; labelGpu.core = m_gpu.core; if (m_gpuKnown) labelGpu.family = m_gpu.family; }
         std::wstring running = L"not running";
         if (m_mode == Mode::Active) {
             const pm::FgMethod rm = MethodOf(m_fgRun);
             const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
             running = !KnownFg(m_fgRun) || applied.multiplier < 2 ? std::wstring(L"off")
-                    : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm, labelGpu), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm)),
+                    : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm, labelGpu), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm, labelGpu.core)),
                                   *pm::QualityName(rm, rq) ? std::wstring(L" ") + pm::QualityName(rm, rq) : std::wstring(), m_cutGuardRun ? (c.guardNote.empty() ? std::wstring(L"on") : L"on, " + c.guardNote) : std::wstring(L"off"));
             if (applied.multiplier >= 2 && KnownFg(m_fgRun) && (m_subtitleState == 1 || m_subtitleState == 2 || m_subtitleState == 3))   // 4 = Auto, nothing holding: nothing to say
                 running += m_subtitleState == 1 ? (m_subtitlePixels ? std::format(L", subtitle hold on ({} px held)", m_subtitlePixels) : std::wstring(L", subtitle hold on"))
@@ -7231,7 +7230,7 @@ void CPushMpcFilter::AutoLoop()
 
         if (m_mode != Mode::Active || LegacyMode() || m_reloading || m_faulted || m_settingsPending || m_health.load()) continue;   // no new swap during an output-health incident
         if (m_planDropSerial.load() != ladDropSeen) continue;   // P765: a drop since this tick's top (bumped before the pending flag cleared): the next tick clears its state first
-        PlanSettings next = ToCore(s, c), cur;
+        PlanSettings next = ToCore(s, c, d), cur;
         pm::Settings appliedS; pm::Display appliedD; pm::AppliedSource appliedSrc;
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
@@ -7892,13 +7891,6 @@ static void FillCombo(HWND dlg, int id, std::initializer_list<const wchar_t*> it
 }
 static int ComboSel(HWND dlg, int id) { return int(SendDlgItemMessageW(dlg, id, CB_GETCURSEL, 0, 0)); }
 static void ComboSet(HWND dlg, int id, int i) { SendDlgItemMessageW(dlg, id, CB_SETCURSEL, WPARAM(i), 0); }
-// combo index <-> value: Smoother Auto 0, Off 1, n = n (2..16); Sharper Auto 0, Off 1, level n = n + 1; on/off Auto 0, Off 1, On 2
-static int SmoothIdx(int v) { return v == pm::kAuto ? 0 : v == pm::kOff ? 1 : v; }
-static int SmoothVal(int i) { return i <= 0 ? pm::kAuto : i == 1 ? pm::kOff : i; }
-static int SharpIdx(int v) { return v == pm::kAuto ? 0 : v == pm::kOff ? 1 : v + 1; }
-static int SharpVal(int i) { return i <= 0 ? pm::kAuto : i == 1 ? pm::kOff : i - 1; }
-static int OnOffIdx(int v) { return v == pm::kAuto ? 0 : v == pm::kOff ? 1 : 2; }
-static int OnOffVal(int i) { return i <= 0 ? pm::kAuto : i == 1 ? pm::kOff : 1; }
 
 // Nothing may throw across the COM / Win32 boundary into MPC-HC (RC1 F4: a std::regex_error from Copy diagnostics
 // ended MPC-HC): every property-page handler and exported function runs inside this.
@@ -8155,17 +8147,14 @@ private:
                                    item(L"XeSS FG (Intel)", pm::kCapXefg), item(L"Intel VPL frame interpolation", pm::kCapVplFi) };
         SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_RESETCONTENT, 0, 0);
         for (const auto& s : f) SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_ADDSTRING, 0, (LPARAM)s.c_str());
-        const std::wstring u[] = { L"Auto", item(L"RTX VSR", pm::kCapRtxVsr), item(L"FSR", pm::kCapFsrSr), item(L"NIS", pm::kCapNis),
-                                   item(L"XeSS SR (Intel)", pm::kCapXessSr), item(L"Intel VSR", pm::kCapIvsr),
-                                   item(L"Anime upscaler", pm::kCapAnimeSr) };
         SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_RESETCONTENT, 0, 0);
-        for (const auto& s : u) SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_ADDSTRING, 0, (LPARAM)s.c_str());
+        for (const pm::UpRow& r : pm::kUpRows) SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_ADDSTRING, 0, (LPARAM)(r.v == pm::Upscaler::Auto ? std::wstring(r.text) : item(r.text, r.cap)).c_str());
         if (fsel >= 0) ComboSet(m_Dlg, IDC_PM_FGMETHOD, fsel);
         if (usel >= 0) ComboSet(m_Dlg, IDC_PM_UPSCALER, usel);
         // the rows this GPU has nothing to choose in are greyed out
         auto count = [&](std::initializer_list<uint32_t> caps) { int n = 0; for (uint32_t c : caps) n += m_capsGpu.has(c) ? 1 : 0; return n; };
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_FGMETHOD), !m_capsKnown || count({ pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi }) > 0);
-        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_UPSCALER), !m_capsKnown || count({ pm::kCapRtxVsr, pm::kCapFsrSr, pm::kCapNis, pm::kCapXessSr, pm::kCapIvsr, pm::kCapAnimeSr }) > 1);
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_UPSCALER), !m_capsKnown || std::count_if(std::begin(pm::kUpRows), std::end(pm::kUpRows), [&](const pm::UpRow& r) { return r.v != pm::Upscaler::Auto && m_capsGpu.has(r.cap); }) > 1);
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STYLE), !m_capsKnown || m_capsGpu.has(pm::kCapVsrFamilies));
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDR), !m_capsKnown || true);
         FillCurve(CurveSel());
@@ -8178,9 +8167,8 @@ private:
         else {
             const int f = ComboSel(m_Dlg, IDC_PM_FGMETHOD), u = ComboSel(m_Dlg, IDC_PM_UPSCALER);
             const uint32_t fc[] = { 0, pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi };
-            const uint32_t uc[] = { 0, pm::kCapRtxVsr, pm::kCapFsrSr, pm::kCapNis, pm::kCapXessSr, pm::kCapIvsr, pm::kCapAnimeSr };
             if (f > 0 && f < int(std::size(fc)) && !m_capsGpu.has(fc[f])) note += std::format(L"{}: {}; Auto's method is used. ", f == 1 && !m_capsGpu.nativeVfg() ? L"DirectML VFG (Experimental)" : pm::FgMethodLabel(pm::FgMethod(f)), m_capsGpu.reason[fc[f]]);
-            if (u > 0 && u < int(std::size(uc)) && !m_capsGpu.has(uc[u])) note += std::format(L"Upscaler: {}; Auto's is used. ", m_capsGpu.reason[uc[u]]);
+            if (u > 0 && u < int(std::size(pm::kUpRows)) && !m_capsGpu.has(pm::kUpRows[u].cap)) note += std::format(L"Upscaler: {}; {} is used. ", m_capsGpu.reason[pm::kUpRows[u].cap], pm::UpscalerName(pm::UpscalerThatRuns(m_capsGpu, pm::kUpRows[u].v)));
             if (!m_capsGpu.has(pm::kCapVsrFamilies)) note += L"Upscale style: " + m_capsGpu.reason[pm::kCapVsrFamilies] + L". ";
             if (!m_capsGpu.has(pm::kCapNr)) note += L"Neural Rendering: " + m_capsGpu.reason[pm::kCapNr] + L". ";
             if (ComboSel(m_Dlg, IDC_PM_HDRMETHOD) == 1 && !m_capsGpu.has(pm::kCapRtxHdr)) note += L"RTX Video HDR: " + m_capsGpu.reason[pm::kCapRtxHdr] + L"; PushMPC's curve is used. ";
@@ -8195,96 +8183,33 @@ private:
         { std::lock_guard<std::mutex> lk(g_statusLock); known = g_gpuKnown; avail = g_gpu.available; }
         if (known != m_capsKnown || avail != m_capsGpu.available) { const bool was = m_loading; m_loading = true; FillCapsCombos(); m_loading = was; }
     }
+    struct Controls {   // the page's controls as PushMpcPageRows.h reads and writes them
+        CPushMpcPage& p;
+        int sel(int id) const { return ComboSel(p.m_Dlg, id); }
+        void set(int id, int i) { ComboSet(p.m_Dlg, id, i); }
+        bool checked(int id) const { return IsDlgButtonChecked(p.m_Dlg, id) == BST_CHECKED; }
+        void check(int id, bool on) { CheckDlgButton(p.m_Dlg, id, on ? BST_CHECKED : BST_UNCHECKED); }
+        std::wstring text(int id) const { wchar_t b[32] = {}; GetDlgItemTextW(p.m_Dlg, id, b, 32); return b; }
+        void setText(int id, const std::wstring& s) { SetDlgItemTextW(p.m_Dlg, id, s.c_str()); }
+        std::string curve() const { return p.CurveSel(); }
+        void setCurve(const std::string& id) { p.FillCurve(id); }
+    };
     void Show(const pm::Settings& s)
     {
-        CheckDlgButton(m_Dlg, IDC_PM_ENABLE, s.enable ? BST_CHECKED : BST_UNCHECKED);
-        ComboSet(m_Dlg, IDC_PM_SMOOTH, SmoothIdx(s.smoother));
-        ComboSet(m_Dlg, IDC_PM_SHARP, SharpIdx(s.sharper));
-        ComboSet(m_Dlg, IDC_PM_CLEAN, pm::NrPageIndex(s.cleanUp, s.nrPreset));
-        ComboSet(m_Dlg, IDC_PM_HDR, OnOffIdx(s.sdrToHdr));
-        ComboSet(m_Dlg, IDC_PM_HDRBOOST, int(s.hdrBoost));
-        ComboSet(m_Dlg, IDC_PM_HDRMETHOD, int(s.hdrMethod));
-        SetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, s.displayPeak ? std::to_wstring(s.displayPeak).c_str() : L"Auto");
-        ComboSet(m_Dlg, IDC_PM_OSD, int(s.osd));
-        ComboSet(m_Dlg, IDC_PM_OSDDETAIL, int(s.osdDetail));
-        ComboSet(m_Dlg, IDC_PM_BATTERY, int(s.onBattery));
-        ComboSet(m_Dlg, IDC_PM_OSDCORNER, int(s.osdCorner));   // P873
-        ComboSet(m_Dlg, IDC_PM_PRESET, int(s.preset));
-        ComboSet(m_Dlg, IDC_PM_FGQ, s.fgQuality == pm::FgQuality::Auto ? 0 : int(s.fgQuality) + 1);
-        ComboSet(m_Dlg, IDC_PM_FGMETHOD, int(s.fgMethod));
-        ComboSet(m_Dlg, IDC_PM_VRR, int(s.vrr));
-        ComboSet(m_Dlg, IDC_PM_UPSCALER, s.upscaler == pm::Upscaler::Anime ? 6 : int(s.upscaler));
-        ComboSet(m_Dlg, IDC_PM_TARGET, int(s.target));
-        ComboSet(m_Dlg, IDC_PM_STRENGTH, int(s.strength));
-        ComboSet(m_Dlg, IDC_PM_NRHDR, pm::PinIdx(s.nrHdrProtect, pm::kNrHdrProtectDefault));
-        FillCurve(s.hdrCurve);
-        ComboSet(m_Dlg, IDC_PM_STYLE, s.vsrStyle == pm::VsrStyle::Auto ? 0 : int(s.vsrStyle) + 1);
-        ComboSet(m_Dlg, IDC_PM_DEBAND, OnOffIdx(s.deband));
-        ComboSet(m_Dlg, IDC_PM_GRAIN, OnOffIdx(s.grainRemoval));
-        ComboSet(m_Dlg, IDC_PM_DBSTR, int(s.debandStrength));
-        ComboSet(m_Dlg, IDC_PM_SUBHOLD, OnOffIdx(s.subtitleHold));
-        ComboSet(m_Dlg, IDC_PM_HUDLOCK, OnOffIdx(s.hudLock));
-        ComboSet(m_Dlg, IDC_PM_ANIM, OnOffIdx(s.animation));
-        ComboSet(m_Dlg, IDC_PM_FLASH, OnOffIdx(s.holdTransients));
-        ComboSet(m_Dlg, IDC_PM_POPIN, OnOffIdx(s.holdUnexplained));
-        {   // the show playing now (its own choice), else the default for every show
-            const std::wstring show = pm::CurrentShow();
-            const int v = show.empty() ? s.animMode : pm::ReadShow(show).choice;
-            ComboSet(m_Dlg, IDC_PM_ANIMMODE, v < 0 ? 0 : v + 1);
-            SetDlgItemTextW(m_Dlg, IDC_PM_ANIMMODE_LBL, show.empty() ? L"Drawn motion" : L"This show");
-        }
-        CheckDlgButton(m_Dlg, IDC_PM_FRAMELOG, s.frameLog ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(m_Dlg, IDC_PM_HDRLIMIT, s.hdrLimit ? BST_CHECKED : BST_UNCHECKED);
+        const std::wstring show = pm::CurrentShow();   // the show playing now (its own choice), else the default for every show
+        Controls c{ *this };
+        pm::PageRows(pm::PageShow<Controls>{ c }, s, !show.empty());
+        if (!show.empty()) c.set(IDC_PM_ANIMMODE, pm::DrawnMotion::idx(pm::ReadShow(show).choice));
+        SetDlgItemTextW(m_Dlg, IDC_PM_ANIMMODE_LBL, show.empty() ? L"Drawn motion" : L"This show");
         UpdateNrRows();
     }
-    pm::Settings Read() const
+    pm::Settings Read()
     {
-        const pm::Settings stored = pm::LoadSettings();
-        pm::Settings s = stored;   // a row without a control here keeps its stored value: an Apply never resets a row the user did not touch (LineArt, GrainStrength, AnimationMode with a show playing, the wire rows, NrPriority, HdrPin, SdrGamma)
-        s.enable = IsDlgButtonChecked(m_Dlg, IDC_PM_ENABLE) == BST_CHECKED;
-        s.smoother = SmoothVal(ComboSel(m_Dlg, IDC_PM_SMOOTH));
-        s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));
-        // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
-        pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), stored.nrPreset, s.cleanUp, s.nrPreset);
-        s.nrHdrProtect = pm::PinVal(ComboSel(m_Dlg, IDC_PM_NRHDR), pm::kNrHdrProtectDefault);
-        s.hdrCurve = CurveSel();
-        s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
-        s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
-        s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));
-        s.osd = pm::OsdMode(std::clamp(ComboSel(m_Dlg, IDC_PM_OSD), 0, 2));
-        s.osdDetail = pm::OsdDetail(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDDETAIL), 0, 2));
-        s.onBattery = pm::BatteryMode(std::clamp(ComboSel(m_Dlg, IDC_PM_BATTERY), 0, 1));
-        s.osdCorner = pm::OsdCorner(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDCORNER), 0, 1));   // P873
-        { wchar_t b[32] = {}; GetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, b, 32); const int p = _wtoi(b); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
-        { const int pr = ComboSel(m_Dlg, IDC_PM_PRESET); s.preset = pr == int(pm::AutoPreset::Smoothness) ? pm::AutoPreset::Smoothness : pm::AutoPreset::Visuals; }
-        { const int q = ComboSel(m_Dlg, IDC_PM_FGQ); s.fgQuality = q <= 0 ? pm::FgQuality::Auto : pm::FgQuality(std::clamp(q - 1, 0, 2)); }
-        s.fgMethod = pm::FgMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_FGMETHOD), 0, int(pm::FgMethod::Vpl)));
-        s.vrr = pm::VrrMode(std::clamp(ComboSel(m_Dlg, IDC_PM_VRR), 0, 2));
-        {   // the combo's rows: Auto, RTX VSR, FSR, NIS, XeSS SR, Intel VSR, Anime (Upscaler::Anime = 7: index - 1 = PUSHCORE_SR_METHOD_PMML)
-            const int sel = ComboSel(m_Dlg, IDC_PM_UPSCALER);
-            s.upscaler = sel == 6 ? pm::Upscaler::Anime : pm::Upscaler(std::clamp(sel, 0, int(pm::Upscaler::IntelVsr)));
-        }
-        s.target = pm::UpscaleTarget(std::clamp(ComboSel(m_Dlg, IDC_PM_TARGET), 0, 3));
-        s.strength = pm::CleanStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_STRENGTH), 0, 2));
-        pm::KeepNrExact(s, stored);   // registry only: Custom's exact NrTone / NrStructure, while the strength is unchanged
+        const std::wstring show = pm::CurrentShow();
+        const Controls c{ *this };
+        pm::Settings s = pm::ReadPage(c, pm::LoadSettings(), !show.empty());
         pm::KeepNrImported(s, m_nrImported);      // after an Import: PushFPS's exact values win, while the strength is the imported one
-        { const int v = ComboSel(m_Dlg, IDC_PM_STYLE); s.vsrStyle = v <= 0 ? pm::VsrStyle::Auto : pm::VsrStyle(std::clamp(v - 1, 0, 2)); }
-        s.deband = OnOffVal(ComboSel(m_Dlg, IDC_PM_DEBAND));
-        s.grainRemoval = OnOffVal(ComboSel(m_Dlg, IDC_PM_GRAIN));
-        s.debandStrength = pm::DebandStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_DBSTR), 0, 2));
-        s.subtitleHold = OnOffVal(ComboSel(m_Dlg, IDC_PM_SUBHOLD));
-        s.hudLock = OnOffVal(ComboSel(m_Dlg, IDC_PM_HUDLOCK));
-        s.animation = OnOffVal(ComboSel(m_Dlg, IDC_PM_ANIM));
-        s.holdTransients = OnOffVal(ComboSel(m_Dlg, IDC_PM_FLASH));
-        s.holdUnexplained = OnOffVal(ComboSel(m_Dlg, IDC_PM_POPIN));
-        {
-            const int v = ComboSel(m_Dlg, IDC_PM_ANIMMODE) - 1;   // -1 Auto
-            const std::wstring show = pm::CurrentShow();
-            if (show.empty()) s.animMode = v < 0 ? pm::kAuto : v;
-            else pm::WriteShowDword(show, L"Choice", v);           // sticky for this show; the default stays as it is
-        }
-        s.frameLog = IsDlgButtonChecked(m_Dlg, IDC_PM_FRAMELOG) == BST_CHECKED;
-        s.hdrLimit = IsDlgButtonChecked(m_Dlg, IDC_PM_HDRLIMIT) == BST_CHECKED;
+        if (!show.empty()) pm::WriteShowDword(show, L"Choice", c.sel(IDC_PM_ANIMMODE) - 1);   // sticky for this show (-1 Auto); the default stays as it is
         return s;
     }
     // the G-SYNC row: Allow / Not now take the note's place while the gate waits for the user's OK (advanced view only)
@@ -8629,6 +8554,11 @@ static LONG SetStr(HKEY root, const std::wstring& key, const wchar_t* name, cons
 extern "C" void CALLBACK RestoreNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
     Guarded("RestoreNvProfile", 0, [] { std::wstring note; pm::NvGsyncRestore({ nullptr, pm::UpdaterPath() }, &note); Log("RestoreNvProfile: " + Narrow(note)); return 0; });
+}
+// RestoreHdrProfiles gives Windows its earlier HDR calibration profiles back (HdrPinStore's records; one not given back stays there)
+extern "C" void CALLBACK RestoreHdrProfiles(HWND, HINSTANCE, LPSTR, int)
+{
+    Guarded("RestoreHdrProfiles", 0, [] { bool all = false; const auto r = pm::hdr::UndoAllPins(all); Log(std::format("RestoreHdrProfiles: store result {}, every screen given back: {}", int(r), all)); return 0; });
 }
 extern "C" void CALLBACK ApplyNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
