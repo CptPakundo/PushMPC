@@ -3413,7 +3413,7 @@ int main()
             }
             {   // P721 T3: the landing swap keeps the cap: the tick top as one pure step (reset, clear, re-seed, signal, tick)
                 LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
-                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20;
+                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20; m.halfRetrips = 1; m.msSinceHalfUp = 5000.0;   // CAD-20: + the half's back-off
                 LadderCtl ctl = LadderCtlReseed({}, m);
                 std::atomic<uint64_t> wk{ LadderPack(w0) }, wc{ LadderPack(w0) };
                 const uint64_t seen = wk.load();
@@ -3429,7 +3429,8 @@ int main()
                 check(LadderUnpack(nk).costAsk == 4 && LadderUnpack(nk).costPending && a.reset && a.was.costAsk == 4 && a.nc.costPending && !a.publish
                       && g.reset && LadderUnpack(nc0).costAsk == 0 && g.publish
                       && l.reset && !l.nc.costPending && !l.nc.costDead && l.nc.costAsk == 4 && l.nc.costTaken == 4 && l.publish
-                      && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish,
+                      && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish
+                      && a.nc.halfRetrips == 1 && a.nc.msSinceHalfUp == 5250.0 && sc.nc.halfRetrips == 0 && sc.nc.msSinceHalfUp < 0.0,   // CAD-20: the half's back-off survives the swap, a source change clears it
                       L"ladder (P721): the landing swap keeps the cap: the new graph carries ask 4, the tick top re-seeds it with nothing to republish; Auto's answer on the new epoch lands it (ask 4 kept, taken 4); arms: a cleared word needs a republish (the gap); a source change clears it",
                       std::format(L"kept {} {} | pre: reset {} ask {} pending {} publish {} | gap: word ask {} publish {} | landed: pending {} dead {} ask {} taken {} | src: ask {} mem {} publish {}",
                                   LadderUnpack(nk).costAsk, LadderUnpack(nk).costPending, a.reset, a.was.costAsk, a.nc.costPending, a.publish, LadderUnpack(nc0).costAsk, g.publish,

@@ -487,12 +487,15 @@ inline LadderCtl LadderCtlNewGraph() { return {}; }
 // a fresh ask (pending false -> true), kept while it stays pending (B2b-2: landed = the capped plan runs on a later epoch)
 struct LadderCostMem { int ask = 0; bool pending = false; double pendingMs = 0.0; int taken = 0; bool dead = false; uint32_t askEpoch = 0;
                        bool lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0.0;   // P764/P773: survive a new graph (the retry timer too), cleared by a source change (as dead)
-                       int deadFails = 0; double deadRetryMs = 0.0; };   // P787: the dead bit's retry timer, the same lifetime
+                       int deadFails = 0; double deadRetryMs = 0.0;   // P787: the dead bit's retry timer, the same lifetime
+                       // CAD-20: the half's P629 re-trip back-off is per stretch, not per graph (a lift that returns as a swap must not reset it)
+                       int halfRetrips = 0; double msSinceHalfUp = -1.0; };
 inline LadderCostMem LadderCostMemOf(const LadderCtl& c, LadderCostMem m, uint32_t epoch)
 {
     if (c.costPending && !m.pending) m.askEpoch = epoch;
     m.ask = c.costAsk; m.pending = c.costPending; m.pendingMs = c.costPendingMs; m.taken = c.costTaken; m.dead = c.costDead; m.lowerDead = c.lowerDead;
     m.lowerFails = c.lowerFails; m.lowerRetryMs = c.lowerRetryMs; m.deadFails = c.deadFails; m.deadRetryMs = c.deadRetryMs;
+    m.halfRetrips = c.halfRetrips; m.msSinceHalfUp = c.msSinceHalfUp;
     return m;
 }
 inline LadderCostMem LadderCostMemFor(const LadderCostMem& m, bool sourceChanged) { return sourceChanged ? LadderCostMem{} : m; }
@@ -500,6 +503,7 @@ inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
 {
     c.costAsk = m.ask; c.costPending = m.pending; c.costPendingMs = m.pendingMs; c.costTaken = m.taken; c.costDead = m.dead; c.lowerDead = m.lowerDead;
     c.lowerFails = m.lowerFails; c.lowerRetryMs = m.lowerRetryMs; c.deadFails = m.deadFails; c.deadRetryMs = m.deadRetryMs;
+    c.halfRetrips = m.halfRetrips; c.msSinceHalfUp = m.msSinceHalfUp;
     return c;
 }
 // P690 (B2b-2a): Auto -> delivery: what Auto saw under the ask. epoch = the word's epoch of Auto's tick, code = the pending ask it planned
