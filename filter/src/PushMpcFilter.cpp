@@ -4822,12 +4822,14 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
     }
     if (m_mode == Mode::Active && !m_reloading) {
         if (DeviceGone()) { DeviceLost(2, "D3D11 device removed"); return S_OK; }
-        if (const int64_t q = Qpc(); m_firstInQpc <= m_lastCoreOutQpc) m_firstInQpc = q;   // output health: owed from here
         // back-pressure: the graph accepts a source frame once the outputs of the one two before are returned; it leaves
         // when the copier's output health shows source frames (one read per pass decides the path below too)
         struct HeldOff { std::atomic<bool>& h; ~HeldOff() { h = false; } } heldOff{ m_held };
         int can = 0; uint8_t health = 0;
         for (;;) {
+            // output health: owed from here, on every pass: a frame still waiting when an output passes it counts from that
+            // output and stays owed after ShowSource releases it (no "output resumes" without an output)
+            if (const int64_t q = Qpc(); m_firstInQpc <= m_lastCoreOutQpc) m_firstInQpc = q;
             if (m_flushing || m_stopReq || m_quit || m_mode != Mode::Active) return S_OK;
             if (m_reloading) break;
             health = m_health.load();

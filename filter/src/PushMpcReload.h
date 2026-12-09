@@ -372,7 +372,7 @@ struct Limits {
 struct HealthIn {
     double now = 0;
     double lastOut = -1;           // copier: the last FRESH output (a stale trickle below the shown mark does not count)
-    double firstInAfterOut = -1;   // Receive: the first source frame that arrived after lastOut
+    double firstInAfterOut = -1;   // Receive: the first source frame that arrived (or still waited) after lastOut
     bool held = false;             // Receive: a frame waits in back-pressure now
     double lastExcluded = -1;      // copier: the end of the last pause / seek / start / reload
     bool excluded = false;         // copier: paused, flushing, reloading, faulted or not yet active: nothing is owed
