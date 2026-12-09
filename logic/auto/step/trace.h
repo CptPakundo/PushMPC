@@ -1,7 +1,7 @@
 // pm::step trace reader: one line of the admission's per-window CSV (filter-adm-<pid>.csv, 51 columns, header
 // pm::kAdmCsvHeader in the filter) -> the facts it holds, the state the window left behind, and the recorded action.
 // S2a: a record line carries the tail pm::kAdmRecTail after scr_unknown (TraceRec; ev win | plan); old lines read as before.
-// S2a-2: a plan row may add Decide's inputs after scr_hist (the last 16 names of pm::kAdmRecTail, kTraceDecColumns values; TraceRec::dec).
+// S2a-2: a plan row may add Decide's inputs after scr_hist (the last 17 names of pm::kAdmRecTail, kTraceDecColumns values; TraceRec::dec).
 // Strict: a malformed field rejects the whole row with a reason; the header line (repeated when runs append) is no row.
 // Plain C++17, no I/O: the caller reads the file.
 #pragma once
@@ -24,7 +24,7 @@ struct TraceScr { uint32_t expected = 0, drawn = 0, rdrop = 0; int bits = 0; }; 
 struct TraceRec {
     bool has = false; std::string ev; int flags = 0; double swapAgeMs = -1; int lock = -1, graceIn = -1, histIn = -1, goodIn = -1; uint64_t ladWord = 0; TraceLad lad;
     double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0, scrN = 0; TraceScr scr[8];
-    bool hasDec = false; double dec[16] = {};   // S2a-2
+    bool hasDec = false; double dec[17] = {};   // S2a-2 (kTraceDecColumns)
 };
 struct TraceRow {
     WindowSample w; CostFacts cost; SwapFacts swap; TraceState after;
@@ -35,7 +35,7 @@ struct TraceRow {
 enum class TraceLine : uint8_t { Row, Header, Reject };
 struct TraceParse { TraceLine kind = TraceLine::Reject; TraceRow row; std::string reject; };
 
-inline constexpr int kTraceColumns = 51, kTraceRecColumns = 38, kTraceDecColumns = 16;
+inline constexpr int kTraceColumns = 51, kTraceRecColumns = 38, kTraceDecColumns = 17;   // CAD-18: + out_graph (a 16-value line still reads: the loop stops at its end)
 inline constexpr std::string_view kTraceHeaderStart = "qpc_ms,win_ms,level,mult,";
 
 namespace detail {
