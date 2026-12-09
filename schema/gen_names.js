@@ -168,7 +168,7 @@ const SRC_KEYS = ['kind', 'id', 'state', 'scope', 'packaging', 'allowHosts'];
 // prefix: InstallLocation, else the UninstallString's folder), path (%VAR% expanded; %Programs% = Program Files, Program
 // Files (x86), LOCALAPPDATA/Programs; %PATH% = each PATH folder); a folder counts when it holds a file (in file order), a
 // file when its name is in file (any file when file is absent); skip = folders never counted; appx = an installed package;
-// proc = its process names (Setup closes the rows that name them before it changes their settings)
+// proc = its Windows process names, identity only ('name' or 'name|arch'); roles hold / close come from roles() below
 const DETECT_KEYS = ['reg', 'uninstall', 'path', 'file', 'skip', 'appx', 'proc'];
 const CONF_KEYS = ['verb', 'undo', 'fn', 'script', 'target'];
 const HOST_RULES = ['row', 'feed', 'system'];   // row = each offered source lists its hosts; feed = our signed feed; system = the OS's package repos
@@ -179,6 +179,8 @@ function loadPlayers(file) {
     const oneOf = (r, f, v, list) => { if (!list.includes(v)) fail(r, `${f} '${v}' is not in enums`); };
     const strs = (r, f, a) => { if (!Array.isArray(a) || !a.length || a.some((x) => typeof x !== 'string' || !x)) fail(r, `${f} must be a list of strings`); };
     for (const [k, v] of Object.entries(p.kinds)) if (!(HOST_RULES.includes(v.hosts) || (Array.isArray(v.hosts) && v.hosts.length))) throw new Error(`players.json kind ${k}: bad hosts`);
+    for (const k of ['holdRoutes', 'closeRoutes']) { strs({}, k, p[k]); for (const v of p[k]) oneOf({}, k, v, E.route); }
+    strs({}, 'builtArch', p.builtArch); for (const v of p.builtArch) oneOf({}, 'builtArch', v, E.arch); oneOf({}, 'procArch', p.procArch, E.arch);
     const players = new Set(p.rows.map((r) => r.player)), seen = new Set();
     for (const r of p.rows) {
         only(r, r, ROW_KEYS, 'row');
@@ -191,7 +193,8 @@ function loadPlayers(file) {
         if (r.minVersion !== undefined && !/^\d+(\.\d+)*$/.test(r.minVersion)) fail(r, 'minVersion must be dotted numbers');
         if (r.needs) { strs(r, 'needs', r.needs); for (const n of r.needs) if (!players.has(n) && !E.dep.includes(n)) fail(r, `needs '${n}' is neither a player nor in enums.dep`); }
         if (r.detect) { only(r, r.detect, DETECT_KEYS, 'detect'); for (const [k, v] of Object.entries(r.detect)) strs(r, `detect.${k}`, v);
-            for (const g of r.detect.reg || []) if (!/^HK(CU|LM)\\[^|]+\|[^|]+$/.test(g)) fail(r, `detect.reg '${g}' must be HKCU|HKLM\\key|value`); }
+            for (const g of r.detect.reg || []) if (!/^HK(CU|LM)\\[^|]+\|[^|]+$/.test(g)) fail(r, `detect.reg '${g}' must be HKCU|HKLM\\key|value`);
+            for (const x of r.detect.proc || []) { if (!/^[^|]+(\|[^|]+)?$/.test(x)) fail(r, `detect.proc '${x}' must be name or name|arch`); if (x.includes('|')) oneOf(r, 'detect.proc arch', x.split('|')[1], E.arch); } }
         if (r.configure) { only(r, r.configure, CONF_KEYS, 'configure'); for (const [k, v] of Object.entries(r.configure)) if (typeof v !== 'string' || !v) fail(r, `configure.${k} empty`); }
         if (!Array.isArray(r.sources)) fail(r, 'sources must be a list');
         for (const s of r.sources) {
@@ -210,6 +213,11 @@ function loadPlayers(file) {
 // per offered source, what a consumer needs: hostRule list (hosts = the row's or the kind's) | feed | system
 const hostRule = (p, s) => (s.allowHosts || Array.isArray(p.kinds[s.kind].hosts) ? 'list' : p.kinds[s.kind].hosts);
 const hostsOf = (p, s) => s.allowHosts || (Array.isArray(p.kinds[s.kind].hosts) ? p.kinds[s.kind].hosts : []);
+// process names by role, from the rules: identity = every name; hold = Windows row, route in holdRoutes, arch built;
+// close = hold and route in closeRoutes. Consumers pick a list; none re-derives route or arch.
+const procs = (p, r) => ((r.detect && r.detect.proc) || []).map((x) => { const [name, arch = p.procArch] = x.split('|'); return { name, arch }; });
+const roleNames = (p, r, routes) => (r.os === 'win' && routes.includes(r.route) ? procs(p, r).filter((x) => p.builtArch.includes(x.arch)) : []).map((x) => x.name);
+const roles = (p, r) => ({ proc: procs(p, r).map((x) => x.name), hold: roleNames(p, r, p.holdRoutes), close: roleNames(p, r, p.holdRoutes.filter((x) => p.closeRoutes.includes(x))) });
 const PHEAD = HEAD.replace(/names\.json/g, 'players.json');
 
 // C++: narrow UTF-8 strings (the app builds on every OS); lists end in nullptr; absent text = nullptr
@@ -224,10 +232,11 @@ function genPlayersH(p) {
         '             const char* minVersion; const char* const* needs; const char* const* reg;',
         '             const char* const* uninstall; const char* const* path; const char* const* file; const char* const* skip;',
         '             const char* const* appx; const char* const* proc; const Source* sources; int sourceCount; const char* verb; const char* undo; const char* fn;',
-        '             const char* script; const char* target; };', ''];
+        '             const char* script; const char* target; const char* const* hold; const char* const* close; };',
+        '// proc = identity; hold = names that load PushMPC\'s files (holdRoutes, builtArch); close = names Setup and the updater close (closeRoutes)', ''];
     const list = (name, a) => { if (!a || !a.length) return 'nullptr'; L.push(`inline constexpr const char* ${name}[] = { ${a.map(q).join(', ')}, nullptr };`); return name; };
     const rows = p.rows.map((r, i) => {
-        const d = r.detect || {}, c = r.configure || {}, n = `kR${i}`;
+        const ro = roles(p, r), d = { ...(r.detect || {}), proc: ro.proc }, c = r.configure || {}, n = `kR${i}`;
         const lists = [list(`${n}Needs`, r.needs), ...DETECT_KEYS.map((k) => list(`${n}${k[0].toUpperCase()}${k.slice(1)}`, d[k]))];
         const src = r.sources.map((s, k) => {
             const off = s.state !== 'rejected';
@@ -235,7 +244,7 @@ function genPlayersH(p) {
         });
         if (src.length) L.push(`inline constexpr Source ${n}Src[] = { ${src.join(', ')} };`);
         return `    { ${[r.player, r.os, r.name, r.route, r.level, r.homepage, r.minVersion].map(q).join(', ')}, ${lists.join(', ')}, `
-            + `${src.length ? `${n}Src` : 'nullptr'}, ${src.length}, ${[c.verb, c.undo, c.fn, c.script, c.target].map(q).join(', ')} },`;
+            + `${src.length ? `${n}Src` : 'nullptr'}, ${src.length}, ${[c.verb, c.undo, c.fn, c.script, c.target].map(q).join(', ')}, ${list(`${n}Hold`, ro.hold)}, ${list(`${n}Close`, ro.close)} },`;
     });
     L.push('', 'inline constexpr Row kRows[] = {', ...rows, '};', `inline constexpr int kRowCount = ${p.rows.length};`, '',
         '// level texts (the Players page shows the text of a row\'s level)');
@@ -251,7 +260,7 @@ function psLit(v) {
     if (typeof v === 'object') return `[ordered]@{ ${Object.entries(v).map(([k, x]) => `${/^[A-Za-z_]\w*$/.test(k) ? k : psEsc(k)} = ${psLit(x)}`).join('; ')} }`;
     return psEsc(String(v));
 }
-const resolved = (p, r) => ({ ...r, sources: r.sources.map((s) => (s.state === 'rejected' ? s : { ...s, hostRule: hostRule(p, s), allowHosts: hostsOf(p, s) })) });
+const resolved = (p, r) => ({ ...r, ...(r.detect && r.detect.proc ? { detect: { ...r.detect, proc: roles(p, r).proc }, hold: roles(p, r).hold, close: roles(p, r).close } : {}), sources: r.sources.map((s) => (s.state === 'rejected' ? s : { ...s, hostRule: hostRule(p, s), allowHosts: hostsOf(p, s) })) });
 function genPlayersPs1(p) {
     const L = [`# ${PHEAD}`, '# Dot-source: . "$PSScriptRoot\\pm_players.ps1"; then $PmPlayers (rows) and $PmPlayerLevels.', '$PmPlayers = @('];
     for (const r of p.rows) L.push(`    ${psLit(resolved(p, r))}`);

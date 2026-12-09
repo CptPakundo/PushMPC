@@ -11,7 +11,8 @@ struct Row { const char* player; const char* os; const char* name; const char* r
              const char* minVersion; const char* const* needs; const char* const* reg;
              const char* const* uninstall; const char* const* path; const char* const* file; const char* const* skip;
              const char* const* appx; const char* const* proc; const Source* sources; int sourceCount; const char* verb; const char* undo; const char* fn;
-             const char* script; const char* target; };
+             const char* script; const char* target; const char* const* hold; const char* const* close; };
+// proc = identity; hold = names that load PushMPC's files (holdRoutes, builtArch); close = names Setup and the updater close (closeRoutes)
 
 inline constexpr const char* kR0Reg[] = { "HKCU\\Software\\MPC-HC\\MPC-HC|ExePath", nullptr };
 inline constexpr const char* kR0Uninstall[] = { "MPC-HC", nullptr };
@@ -21,6 +22,8 @@ inline constexpr const char* kR0Proc[] = { "mpc-hc64", "mpc-hc", nullptr };
 inline constexpr const char* kR0S0Hosts[] = { "github.com/clsid2/mpc-hc", nullptr };
 inline constexpr const char* kR0S1Hosts[] = { "github.com/clsid2/mpc-hc", nullptr };
 inline constexpr Source kR0Src[] = { { "winget", "clsid2.mpc-hc", "offer", "machine", "native", "list", kR0S0Hosts }, { "direct-url", "github.com/clsid2/mpc-hc/releases", "unverified", "machine", "native", "list", kR0S1Hosts } };
+inline constexpr const char* kR0Hold[] = { "mpc-hc64", "mpc-hc", nullptr };
+inline constexpr const char* kR0Close[] = { "mpc-hc64", "mpc-hc", nullptr };
 inline constexpr const char* kR1Reg[] = { "HKCU\\Software\\MPC-BE|ExePath", "HKLM\\Software\\MPC-BE|ExePath", nullptr };
 inline constexpr const char* kR1Uninstall[] = { "MPC-BE", nullptr };
 inline constexpr const char* kR1Path[] = { "%ProgramFiles%\\MPC-BE x64", "%ProgramFiles%\\MPC-BE", nullptr };
@@ -28,30 +31,42 @@ inline constexpr const char* kR1File[] = { "mpc-be64.exe", nullptr };
 inline constexpr const char* kR1Proc[] = { "mpc-be64", "mpc-be", nullptr };
 inline constexpr const char* kR1S0Hosts[] = { "github.com/Aleksoid1978/MPC-BE", nullptr };
 inline constexpr Source kR1Src[] = { { "winget", "MPC-BE.MPC-BE", "offer", "machine", "native", "list", kR1S0Hosts } };
+inline constexpr const char* kR1Hold[] = { "mpc-be64", "mpc-be", nullptr };
+inline constexpr const char* kR1Close[] = { "mpc-be64", "mpc-be", nullptr };
 inline constexpr const char* kR2Needs[] = { "lav-video", nullptr };
 inline constexpr const char* kR2Reg[] = { "HKCU\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKCU\\Software\\DAUM\\PotPlayer|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer|ProgramPath", nullptr };
 inline constexpr const char* kR2Uninstall[] = { "PotPlayer", nullptr };
 inline constexpr const char* kR2Path[] = { "%ProgramFiles%\\DAUM\\PotPlayer", nullptr };
 inline constexpr const char* kR2File[] = { "PotPlayerMini64.exe", "PotPlayer64.exe", nullptr };
-inline constexpr const char* kR2Proc[] = { "PotPlayerMini64", "PotPlayer64", nullptr };
+inline constexpr const char* kR2Proc[] = { "PotPlayerMini64", "PotPlayer64", "PotPlayerMini", "PotPlayer", nullptr };
 inline constexpr const char* kR2S0Hosts[] = { "t1.daumcdn.net", nullptr };
 inline constexpr Source kR2Src[] = { { "winget", "Daum.PotPlayer", "offer", "machine", "native", "list", kR2S0Hosts } };
+inline constexpr const char* kR2Hold[] = { "PotPlayerMini64", "PotPlayer64", nullptr };
+inline constexpr const char* kR2Close[] = { "PotPlayerMini64", "PotPlayer64", nullptr };
 inline constexpr const char* kR3Path[] = { "%PATH%", "%LOCALAPPDATA%\\Programs\\mpv", "%ProgramFiles%\\mpv", "%USERPROFILE%\\scoop\\apps\\mpv\\current", "%USERPROFILE%\\scoop\\apps\\mpv-git\\current", nullptr };
 inline constexpr const char* kR3File[] = { "mpv.exe", nullptr };
 inline constexpr const char* kR3Skip[] = { "%ProgramFiles%\\SVP 4\\mpv64", "%ProgramFiles(x86)%\\SVP 4\\mpv64", "%ProgramFiles%\\SMPlayer\\mpv", "%ProgramFiles(x86)%\\SMPlayer\\mpv", nullptr };
+inline constexpr const char* kR3Proc[] = { "mpv", nullptr };
 inline constexpr Source kR3Src[] = { { "bundled", "mpv-build", "offer", "user", "native", "feed", nullptr }, { "winget", "shinchiro.mpv", "rejected", nullptr, nullptr, nullptr, nullptr } };
+inline constexpr const char* kR3Hold[] = { "mpv", nullptr };
 inline constexpr const char* kR4Path[] = { "%Programs%\\mpv.net", "%USERPROFILE%\\scoop\\apps\\mpv.net\\current", nullptr };
 inline constexpr const char* kR4File[] = { "mpvnet.exe", nullptr };
+inline constexpr const char* kR4Proc[] = { "mpvnet", nullptr };
 inline constexpr const char* kR4S0Hosts[] = { "github.com/mpvnet-player/mpv.net", nullptr };
 inline constexpr Source kR4Src[] = { { "winget", "mpv.net", "offer", "either", "native", "list", kR4S0Hosts } };
+inline constexpr const char* kR4Hold[] = { "mpvnet", nullptr };
 inline constexpr const char* kR5Path[] = { "%Programs%\\SMPlayer", nullptr };
 inline constexpr const char* kR5File[] = { "smplayer.exe", nullptr };
+inline constexpr const char* kR5Proc[] = { "smplayer", nullptr };
 inline constexpr const char* kR5S0Hosts[] = { "github.com/smplayer-dev/smplayer", nullptr };
 inline constexpr Source kR5Src[] = { { "winget", "SMPlayer.SMPlayer", "offer", "machine", "native", "list", kR5S0Hosts } };
+inline constexpr const char* kR5Hold[] = { "smplayer", nullptr };
 inline constexpr const char* kR6Path[] = { "%Programs%\\mpc-qt", nullptr };
 inline constexpr const char* kR6File[] = { "mpc-qt.exe", nullptr };
+inline constexpr const char* kR6Proc[] = { "mpc-qt", nullptr };
 inline constexpr const char* kR6S0Hosts[] = { "github.com/mpc-qt/mpc-qt", nullptr };
 inline constexpr Source kR6Src[] = { { "winget", "mpc-qt.mpc-qt", "offer", "user", "native", "list", kR6S0Hosts } };
+inline constexpr const char* kR6Hold[] = { "mpc-qt", nullptr };
 inline constexpr const char* kR7Reg[] = { "HKLM\\Software\\VideoLAN\\VLC|InstallDir", "HKCU\\Software\\VideoLAN\\VLC|InstallDir", nullptr };
 inline constexpr const char* kR7Path[] = { "%Programs%\\VideoLAN\\VLC", nullptr };
 inline constexpr const char* kR7File[] = { "vlc.exe", nullptr };
@@ -64,12 +79,16 @@ inline constexpr const char* kR8S0Hosts[] = { "mirrors.kodi.tv", nullptr };
 inline constexpr Source kR8Src[] = { { "winget", "XBMCFoundation.Kodi", "offer", "user", "native", "list", kR8S0Hosts } };
 inline constexpr const char* kR9Path[] = { "%ProgramFiles%\\Plex\\Plex", nullptr };
 inline constexpr const char* kR9File[] = { "libmpv-2.dll", "mpv-2.dll", nullptr };
+inline constexpr const char* kR9Proc[] = { "Plex", nullptr };
 inline constexpr const char* kR9S0Hosts[] = { "downloads.plex.tv", nullptr };
 inline constexpr Source kR9Src[] = { { "winget", "Plex.Plex", "offer", "machine", "native", "list", kR9S0Hosts } };
+inline constexpr const char* kR9Hold[] = { "Plex", nullptr };
 inline constexpr const char* kR10Path[] = { "%ProgramFiles%\\Plex\\Plex HTPC", nullptr };
 inline constexpr const char* kR10File[] = { "libmpv-2.dll", "mpv-2.dll", nullptr };
+inline constexpr const char* kR10Proc[] = { "Plex HTPC", nullptr };
 inline constexpr const char* kR10S0Hosts[] = { "downloads.plex.tv", nullptr };
 inline constexpr Source kR10Src[] = { { "winget", "Plex.PlexHTPC", "offer", "machine", "native", "list", kR10S0Hosts } };
+inline constexpr const char* kR10Hold[] = { "Plex HTPC", nullptr };
 inline constexpr const char* kR11Path[] = { "%LOCALAPPDATA%\\Jellyfin Desktop\\profiles", nullptr };
 inline constexpr Source kR11Src[] = { { "winget", "Jellyfin.JellyfinMediaPlayer", "rejected", nullptr, nullptr, nullptr, nullptr } };
 inline constexpr const char* kR12Path[] = { "%Programs%\\Stremio", nullptr };
@@ -143,49 +162,49 @@ inline constexpr const char* kR40Path[] = { "%Programs%\\Emby Theater\\Emby.Thea
 inline constexpr const char* kR41Appx[] = { "Microsoft.ZuneMusic", nullptr };
 
 inline constexpr Row kRows[] = {
-    { "mpc-hc", "win", "MPC-HC", "dshow", "full", "https://github.com/clsid2/mpc-hc", nullptr, nullptr, kR0Reg, kR0Uninstall, kR0Path, kR0File, nullptr, nullptr, kR0Proc, kR0Src, 2, "install", nullptr, nullptr, nullptr, nullptr },
-    { "mpc-be", "win", "MPC-BE", "dshow", "full-preview", "https://github.com/Aleksoid1978/MPC-BE", nullptr, nullptr, kR1Reg, kR1Uninstall, kR1Path, kR1File, nullptr, nullptr, kR1Proc, kR1Src, 1, "mpcbe-apply", "mpcbe-remove", nullptr, nullptr, nullptr },
-    { "potplayer", "win", "PotPlayer", "dshow", "full-preview", "https://potplayer.tv/", nullptr, kR2Needs, kR2Reg, kR2Uninstall, kR2Path, kR2File, nullptr, nullptr, kR2Proc, kR2Src, 1, "potplayer-apply", "potplayer-remove", nullptr, nullptr, nullptr },
-    { "mpv", "win", "mpv", "mpv-vs", "full", "https://mpv.io/", nullptr, nullptr, nullptr, nullptr, kR3Path, kR3File, kR3Skip, nullptr, nullptr, kR3Src, 2, "mpv-apply", "mpv-remove", nullptr, nullptr, nullptr },
-    { "mpvnet", "win", "mpv.net", "mpv-vs", "full-preview", "https://github.com/mpvnet-player/mpv.net", nullptr, nullptr, nullptr, nullptr, kR4Path, kR4File, nullptr, nullptr, nullptr, kR4Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr },
-    { "smplayer", "win", "SMPlayer", "mpv-vs", "full-preview", "https://www.smplayer.info/", nullptr, nullptr, nullptr, nullptr, kR5Path, kR5File, nullptr, nullptr, nullptr, kR5Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr },
-    { "mpc-qt", "win", "MPC-QT", "mpv-vs", "full-preview", "https://mpc-qt.github.io/", nullptr, nullptr, nullptr, nullptr, kR6Path, kR6File, nullptr, nullptr, nullptr, kR6Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr },
-    { "vlc", "win", "VLC", "vlc", "full", "https://www.videolan.org/vlc/", nullptr, nullptr, kR7Reg, nullptr, kR7Path, kR7File, nullptr, nullptr, nullptr, kR7Src, 1, nullptr, "Uninstall-VlcRoute", "Install-VlcRoute", nullptr, nullptr },
-    { "kodi", "win", "Kodi", "kodi", "full", "https://kodi.tv/", nullptr, kR8Needs, nullptr, nullptr, kR8Path, kR8File, nullptr, nullptr, nullptr, kR8Src, 1, nullptr, nullptr, "Install-KodiRoute", nullptr, nullptr },
-    { "plex", "win", "Plex", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, kR9Path, kR9File, nullptr, nullptr, nullptr, kR9Src, 1, nullptr, nullptr, "Install-PlexRoute", nullptr, nullptr },
-    { "plex-htpc", "win", "Plex HTPC", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, kR10Path, kR10File, nullptr, nullptr, nullptr, kR10Src, 1, nullptr, nullptr, "Install-PlexRoute", nullptr, nullptr },
-    { "jellyfin-desktop", "win", "Jellyfin Desktop", "libmpv-hook", "full-preview", "https://github.com/jellyfin/jellyfin-desktop", nullptr, nullptr, nullptr, nullptr, kR11Path, nullptr, nullptr, nullptr, nullptr, kR11Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr },
-    { "stremio", "win", "Stremio", "libmpv-hook", "full-preview", "https://www.stremio.com/downloads", "5.0.28", nullptr, nullptr, nullptr, kR12Path, kR12File, nullptr, nullptr, nullptr, kR12Src, 2, "mpv-apply", nullptr, nullptr, nullptr, nullptr },
-    { "jellyfin-mpv-shim", "win", "Jellyfin MPV Shim", "mpv-vs", "full-preview", "https://github.com/jellyfin/jellyfin-mpv-shim", nullptr, kR13Needs, nullptr, nullptr, kR13Path, nullptr, nullptr, nullptr, nullptr, kR13Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr },
-    { "plex-mpv-shim", "win", "Plex MPV Shim", "mpv-vs", "full-preview", "https://github.com/iwalton3/plex-mpv-shim", nullptr, kR14Needs, nullptr, nullptr, kR14Path, nullptr, nullptr, nullptr, nullptr, kR14Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr },
-    { "mpv", "mac", "mpv", "mpv-vs", "full-preview", "https://mpv.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR15Src, 2, nullptr, nullptr, nullptr, "mpv-integration.sh", nullptr },
-    { "iina", "mac", "IINA", "libmpv-hook", "full-preview", "https://iina.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR16Src, 1, nullptr, nullptr, nullptr, "pushmpc-apps-mac.sh", "iina" },
-    { "vlc", "mac", "VLC", "vlc", "full-preview", "https://www.videolan.org/vlc/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR17Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "kodi", "mac", "Kodi", "kodi", "full-preview", "https://kodi.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR18Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "plex", "mac", "Plex", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR19Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "plex-htpc", "mac", "Plex HTPC", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR20Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "jellyfin-desktop", "mac", "Jellyfin Desktop", "libmpv-hook", "full-preview", "https://github.com/jellyfin/jellyfin-desktop", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR21Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "stremio", "mac", "Stremio", "libmpv-hook", "full-preview", "https://www.stremio.com/downloads", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR22Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "mpv", "linux", "mpv", "mpv-vs", "full", "https://mpv.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR23Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "smplayer", "linux", "SMPlayer", "mpv-vs", "full-preview", "https://www.smplayer.info/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR24Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "mpc-qt", "linux", "MPC-QT", "mpv-vs", "full-preview", "https://mpc-qt.github.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR25Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "celluloid", "linux", "Celluloid", "mpv-vs", "full-preview", "https://celluloid-player.github.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR26Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "haruna", "linux", "Haruna", "mpv-vs", "full-preview", "https://haruna.kde.org/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR27Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "vlc", "linux", "VLC", "vlc", "full", "https://www.videolan.org/vlc/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR28Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "kodi", "linux", "Kodi", "kodi", "full", "https://kodi.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR29Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "plex", "linux", "Plex", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR30Src, 2, nullptr, nullptr, nullptr, "pushmpc-apps-linux.sh", "plex-snap" },
-    { "plex-htpc", "linux", "Plex HTPC", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR31Src, 2, nullptr, nullptr, nullptr, "pushmpc-apps-linux.sh", "plex-snap" },
-    { "jellyfin-desktop", "linux", "Jellyfin Desktop", "libmpv-hook", "full-preview", "https://github.com/jellyfin/jellyfin-desktop", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR32Src, 2, nullptr, nullptr, nullptr, "pushmpc-apps-linux.sh", "jellyfin-desktop-flatpak" },
-    { "stremio", "linux", "Stremio", "libmpv-hook", "full-preview", "https://www.stremio.com/downloads", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR33Src, 1, nullptr, nullptr, nullptr, "pushmpc-apps-linux.sh", "stremio-flatpak" },
-    { "jellyfin-mpv-shim", "linux", "Jellyfin MPV Shim", "mpv-vs", "full-preview", "https://github.com/jellyfin/jellyfin-mpv-shim", nullptr, kR34Needs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR34Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "plex-mpv-shim", "linux", "Plex MPV Shim", "mpv-vs", "full-preview", "https://github.com/iwalton3/plex-mpv-shim", nullptr, kR35Needs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR35Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "kmplayer-64x", "win", "KMPlayer 64X", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR36Path, kR36File, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "kmplayer", "win", "KMPlayer", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR37Path, kR37File, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "gom-player", "win", "GOM Player", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR38Path, kR38File, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "zoom-player", "win", "Zoom Player", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR39Path, kR39File, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "emby-theater", "win", "Emby Theater", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR40Path, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "media-player", "win", "Media Player (Windows)", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR41Appx, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr },
-    { "other", "any", "Any other player", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "mpc-hc", "win", "MPC-HC", "dshow", "full", "https://github.com/clsid2/mpc-hc", nullptr, nullptr, kR0Reg, kR0Uninstall, kR0Path, kR0File, nullptr, nullptr, kR0Proc, kR0Src, 2, "install", nullptr, nullptr, nullptr, nullptr, kR0Hold, kR0Close },
+    { "mpc-be", "win", "MPC-BE", "dshow", "full-preview", "https://github.com/Aleksoid1978/MPC-BE", nullptr, nullptr, kR1Reg, kR1Uninstall, kR1Path, kR1File, nullptr, nullptr, kR1Proc, kR1Src, 1, "mpcbe-apply", "mpcbe-remove", nullptr, nullptr, nullptr, kR1Hold, kR1Close },
+    { "potplayer", "win", "PotPlayer", "dshow", "full-preview", "https://potplayer.tv/", nullptr, kR2Needs, kR2Reg, kR2Uninstall, kR2Path, kR2File, nullptr, nullptr, kR2Proc, kR2Src, 1, "potplayer-apply", "potplayer-remove", nullptr, nullptr, nullptr, kR2Hold, kR2Close },
+    { "mpv", "win", "mpv", "mpv-vs", "full", "https://mpv.io/", nullptr, nullptr, nullptr, nullptr, kR3Path, kR3File, kR3Skip, nullptr, kR3Proc, kR3Src, 2, "mpv-apply", "mpv-remove", nullptr, nullptr, nullptr, kR3Hold, nullptr },
+    { "mpvnet", "win", "mpv.net", "mpv-vs", "full-preview", "https://github.com/mpvnet-player/mpv.net", nullptr, nullptr, nullptr, nullptr, kR4Path, kR4File, nullptr, nullptr, kR4Proc, kR4Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, kR4Hold, nullptr },
+    { "smplayer", "win", "SMPlayer", "mpv-vs", "full-preview", "https://www.smplayer.info/", nullptr, nullptr, nullptr, nullptr, kR5Path, kR5File, nullptr, nullptr, kR5Proc, kR5Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, kR5Hold, nullptr },
+    { "mpc-qt", "win", "MPC-QT", "mpv-vs", "full-preview", "https://mpc-qt.github.io/", nullptr, nullptr, nullptr, nullptr, kR6Path, kR6File, nullptr, nullptr, kR6Proc, kR6Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, kR6Hold, nullptr },
+    { "vlc", "win", "VLC", "vlc", "full", "https://www.videolan.org/vlc/", nullptr, nullptr, kR7Reg, nullptr, kR7Path, kR7File, nullptr, nullptr, nullptr, kR7Src, 1, nullptr, "Uninstall-VlcRoute", "Install-VlcRoute", nullptr, nullptr, nullptr, nullptr },
+    { "kodi", "win", "Kodi", "kodi", "full", "https://kodi.tv/", nullptr, kR8Needs, nullptr, nullptr, kR8Path, kR8File, nullptr, nullptr, nullptr, kR8Src, 1, nullptr, nullptr, "Install-KodiRoute", nullptr, nullptr, nullptr, nullptr },
+    { "plex", "win", "Plex", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, kR9Path, kR9File, nullptr, nullptr, kR9Proc, kR9Src, 1, nullptr, nullptr, "Install-PlexRoute", nullptr, nullptr, kR9Hold, nullptr },
+    { "plex-htpc", "win", "Plex HTPC", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, kR10Path, kR10File, nullptr, nullptr, kR10Proc, kR10Src, 1, nullptr, nullptr, "Install-PlexRoute", nullptr, nullptr, kR10Hold, nullptr },
+    { "jellyfin-desktop", "win", "Jellyfin Desktop", "libmpv-hook", "full-preview", "https://github.com/jellyfin/jellyfin-desktop", nullptr, nullptr, nullptr, nullptr, kR11Path, nullptr, nullptr, nullptr, nullptr, kR11Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "stremio", "win", "Stremio", "libmpv-hook", "full-preview", "https://www.stremio.com/downloads", "5.0.28", nullptr, nullptr, nullptr, kR12Path, kR12File, nullptr, nullptr, nullptr, kR12Src, 2, "mpv-apply", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "jellyfin-mpv-shim", "win", "Jellyfin MPV Shim", "mpv-vs", "full-preview", "https://github.com/jellyfin/jellyfin-mpv-shim", nullptr, kR13Needs, nullptr, nullptr, kR13Path, nullptr, nullptr, nullptr, nullptr, kR13Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "plex-mpv-shim", "win", "Plex MPV Shim", "mpv-vs", "full-preview", "https://github.com/iwalton3/plex-mpv-shim", nullptr, kR14Needs, nullptr, nullptr, kR14Path, nullptr, nullptr, nullptr, nullptr, kR14Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "mpv", "mac", "mpv", "mpv-vs", "full-preview", "https://mpv.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR15Src, 2, nullptr, nullptr, nullptr, "mpv-integration.sh", nullptr, nullptr, nullptr },
+    { "iina", "mac", "IINA", "libmpv-hook", "full-preview", "https://iina.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR16Src, 1, nullptr, nullptr, nullptr, "pushmpc-apps-mac.sh", "iina", nullptr, nullptr },
+    { "vlc", "mac", "VLC", "vlc", "full-preview", "https://www.videolan.org/vlc/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR17Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "kodi", "mac", "Kodi", "kodi", "full-preview", "https://kodi.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR18Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "plex", "mac", "Plex", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR19Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "plex-htpc", "mac", "Plex HTPC", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR20Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "jellyfin-desktop", "mac", "Jellyfin Desktop", "libmpv-hook", "full-preview", "https://github.com/jellyfin/jellyfin-desktop", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR21Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "stremio", "mac", "Stremio", "libmpv-hook", "full-preview", "https://www.stremio.com/downloads", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR22Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "mpv", "linux", "mpv", "mpv-vs", "full", "https://mpv.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR23Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "smplayer", "linux", "SMPlayer", "mpv-vs", "full-preview", "https://www.smplayer.info/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR24Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "mpc-qt", "linux", "MPC-QT", "mpv-vs", "full-preview", "https://mpc-qt.github.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR25Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "celluloid", "linux", "Celluloid", "mpv-vs", "full-preview", "https://celluloid-player.github.io/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR26Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "haruna", "linux", "Haruna", "mpv-vs", "full-preview", "https://haruna.kde.org/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR27Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "vlc", "linux", "VLC", "vlc", "full", "https://www.videolan.org/vlc/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR28Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "kodi", "linux", "Kodi", "kodi", "full", "https://kodi.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR29Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "plex", "linux", "Plex", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR30Src, 2, nullptr, nullptr, nullptr, "pushmpc-apps-linux.sh", "plex-snap", nullptr, nullptr },
+    { "plex-htpc", "linux", "Plex HTPC", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR31Src, 2, nullptr, nullptr, nullptr, "pushmpc-apps-linux.sh", "plex-snap", nullptr, nullptr },
+    { "jellyfin-desktop", "linux", "Jellyfin Desktop", "libmpv-hook", "full-preview", "https://github.com/jellyfin/jellyfin-desktop", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR32Src, 2, nullptr, nullptr, nullptr, "pushmpc-apps-linux.sh", "jellyfin-desktop-flatpak", nullptr, nullptr },
+    { "stremio", "linux", "Stremio", "libmpv-hook", "full-preview", "https://www.stremio.com/downloads", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR33Src, 1, nullptr, nullptr, nullptr, "pushmpc-apps-linux.sh", "stremio-flatpak", nullptr, nullptr },
+    { "jellyfin-mpv-shim", "linux", "Jellyfin MPV Shim", "mpv-vs", "full-preview", "https://github.com/jellyfin/jellyfin-mpv-shim", nullptr, kR34Needs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR34Src, 2, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "plex-mpv-shim", "linux", "Plex MPV Shim", "mpv-vs", "full-preview", "https://github.com/iwalton3/plex-mpv-shim", nullptr, kR35Needs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR35Src, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "kmplayer-64x", "win", "KMPlayer 64X", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR36Path, kR36File, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "kmplayer", "win", "KMPlayer", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR37Path, kR37File, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "gom-player", "win", "GOM Player", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR38Path, kR38File, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "zoom-player", "win", "Zoom Player", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR39Path, kR39File, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "emby-theater", "win", "Emby Theater", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, kR40Path, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "media-player", "win", "Media Player (Windows)", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kR41Appx, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
+    { "other", "any", "Any other player", "capture", "capture", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr },
 };
 inline constexpr int kRowCount = 43;
 

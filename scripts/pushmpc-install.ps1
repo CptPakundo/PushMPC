@@ -1722,17 +1722,18 @@ function Write-SetupPayload([string]$releaseFolder, [string]$dest, [string]$vers
 }
 
 # ------------------------------------------------------------------------------------------------ MPC-HC
-# a player's running processes, by the players table's Windows row (detect.proc)
-function Get-PlayerProcesses([string]$player) {
-    $names = @($PmPlayers | Where-Object { $_.player -eq $player -and $_.os -eq 'win' } | ForEach-Object { $_.detect.proc })
+# players' running processes by the players table's names for a role: identity (detect.proc), hold (load our files) or
+# close (Setup closes them: they rewrite their settings); no player = every Windows row's
+function Get-PlayerProcesses([string[]]$player, [ValidateSet('identity', 'hold', 'close')][string]$role = 'identity') {
+    $names = @($PmPlayers | Where-Object { $_.os -eq 'win' -and (-not $player -or $_.player -in $player) } | ForEach-Object { if ($role -eq 'identity') { $_.detect.proc } else { $_[$role] } } | Where-Object { $_ })
     if (-not $names.Count) { return @() }
     @(Get-Process -Name $names -ErrorAction SilentlyContinue)
 }
-# processes that have a file of this component loaded
+# player processes that have a file of this component loaded (or whose modules cannot be read)
 function Get-Holders([string]$dir) {
     $full = [IO.Path]::GetFullPath($dir).TrimEnd('\') + '\'
     $h = @()
-    foreach ($p in @(Get-Process -Name 'mpc-hc64', 'mpc-hc', 'mpc-be64', 'mpc-be', 'PotPlayerMini64', 'PotPlayer64', 'mpv', 'smplayer', 'mpc-qt' -ErrorAction SilentlyContinue)) {
+    foreach ($p in (Get-PlayerProcesses -role hold)) {
         try { if ($p.Modules | Where-Object { $_.FileName -and $_.FileName.StartsWith($full, [StringComparison]::OrdinalIgnoreCase) }) { $h += $p } } catch { $h += $p }
     }
     return $h
@@ -1992,7 +1993,6 @@ function Restore-MpcBeDecoder {
 # potplayer-apply / potplayer-remove run only these steps.
 $PotOverride = Join-Path $PotRegRoot 'Override'
 $PotEndType = -2
-function Get-PotPlayerProcesses { @(Get-Process -Name 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer' -ErrorAction SilentlyContinue) }
 function Find-PotPlayerExe {
     if ($PotPlayerExe) { if (Test-Path -LiteralPath $PotPlayerExe -PathType Leaf) { return $PotPlayerExe }; return '' }
     return "$(Find-PlayerFile 'potplayer')"
@@ -2270,7 +2270,7 @@ function Install-MpvRoute($state) {
     else { Info "vsplugin $($new.kv['version']) installed" }
     $rt = Get-VapourSynthRuntime
     if (-not $rt) { Warn 'mpv route: mpv.conf / smplayer.ini not changed until the VapourSynth runtime is there (mpv would fail to load the filter).'; return }
-    $smRunning = -not $DryRun -and @(Get-Process -Name 'smplayer' -ErrorAction SilentlyContinue).Count
+    $smRunning = -not $DryRun -and (Get-PlayerProcesses 'smplayer').Count
     if ($smRunning) { Warn 'SMPlayer is running: its smplayer.ini is left alone (SMPlayer rewrites it when it closes); run setup again with SMPlayer closed.' }
     $rows = Invoke-MpvIntegration 'Install' -onPath:($rt -ne 'user') -noSm:$smRunning
     foreach ($r in $rows) { Info ("{0}: {1} ({2}){3}" -f $r.Player, $r.Result, $r.Config, $(if ($r.Note) { "; $($r.Note)" } else { '' })) }
@@ -2287,7 +2287,8 @@ function Uninstall-MpvRoute($state) {
     } else { Warn "mpv-integration.ps1 not found: mpv.conf / smplayer.ini changes (recorded in $MpvStateFile) are not undone" }
     foreach ($d in @($vs, $(if ($ours) { $VsRuntimeDir }))) {
         if (-not $d -or -not (Test-Path $d)) { continue }
-        if (@(Get-Holders $d).Count) { Warn "$d is in use (close mpv / SMPlayer): not removed"; continue }
+        $h = @(Get-Holders $d)
+        if ($h.Count) { Warn "$d is in use (close $((@($PmPlayers | Where-Object { $_.os -eq 'win' -and @($_.detect.proc | Where-Object { $h.ProcessName -contains $_ }).Count }).name) -join ', ')): not removed"; continue }
         if ($DryRun) { Dry "would remove $d" } else { Remove-Item $d -Recurse -Force; Info "removed $d" }
     }
     if ($state.PSObject.Properties['mpvRoute']) { $state.PSObject.Properties.Remove('mpvRoute') }
@@ -2800,7 +2801,7 @@ function Invoke-PlexCheck($state) {
     # an update brought new proxy files (another plexnative build than the one set up into Plex): refresh
     $refresh = (Get-PlexNativeBuild $dst) -ne (Get-StateValue $state 'plexNativeBuild')
     if (-not $refresh -and (Test-PlexNativeInPlace)) { return }
-    if (@(Get-Process -Name 'Plex', 'Plex HTPC' -ErrorAction SilentlyContinue).Count) { Info 'Plex is running: the proxy is set up again the next time a PushMPC player starts'; return }
+    if ((Get-PlayerProcesses 'plex', 'plex-htpc').Count) { Info 'Plex is running: the proxy is set up again the next time a PushMPC player starts'; return }
     if (Test-RecheckDeclined) { Info 'Plex: the proxy needs setting up again, but administrator permission was declined recently: run Setup''s Repair'; return }
     # refresh (uninstall, then install) rather than reapply: after a Plex update its installer's record of what it added
     # would otherwise miss the builds still in the folder, and uninstall would leave them
@@ -3216,9 +3217,9 @@ switch ($Action) {
         Write-Host "  Runtime: Veyra's package $($Runtime.Asset) (https://github.com/$($Runtime.Repo)/releases/tag/$($Runtime.Tag)), SHA-256 $($Runtime.Sha256)"
         foreach ($n in @('filter', 'core')) { $bad = Test-ComponentFiles (Join-Path $StageDir $n); if ($bad) { Fail "$StageDir\$n is not complete ($bad). From a source checkout run: pushmpc-install.ps1 stage" } }
         Show-Selection $StageDir
-        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc').Count) { Fail 'MPC-HC is running. Close it, then run the installer again (MPC-HC also rewrites its settings when it closes).' }
-        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be').Count) { Fail 'MPC-BE is running. Close it, then run the installer again (MPC-BE also rewrites its settings when it closes).' }
-        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PotPlayerProcesses).Count) { Fail 'PotPlayer is running. Close it, then run the installer again (PotPlayer also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc' close).Count) { Fail 'MPC-HC is running. Close it, then run the installer again (MPC-HC also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be' close).Count) { Fail 'MPC-BE is running. Close it, then run the installer again (MPC-BE also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PlayerProcesses 'potplayer' close).Count) { Fail 'PotPlayer is running. Close it, then run the installer again (PotPlayer also rewrites its settings when it closes).' }
         Progress 2 'Preparing the runtime'
         Step "Installing to $InstallDir"
         if (-not $DryRun) { New-Item -ItemType Directory -Force $InstallDir, (Join-Path $InstallDir 'logs') | Out-Null }
@@ -3417,9 +3418,9 @@ switch ($Action) {
     }
 
     'uninstall' {
-        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc').Count) { Fail 'MPC-HC is running. Close it first.' }
-        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be').Count) { Fail 'MPC-BE is running. Close it first.' }
-        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PotPlayerProcesses).Count) { Fail 'PotPlayer is running. Close it first.' }
+        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc' close).Count) { Fail 'MPC-HC is running. Close it first.' }
+        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be' close).Count) { Fail 'MPC-BE is running. Close it first.' }
+        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PlayerProcesses 'potplayer' close).Count) { Fail 'PotPlayer is running. Close it first.' }
         # the elevated logon tasks of earlier builds (Plex proxy, Plex libmpv, libmpv checks) go first: if one stays
         # (administrator prompt declined), stop before anything changes, so none is left running a deleted script
         $leftTasks = @(Remove-LegacyTasks)
