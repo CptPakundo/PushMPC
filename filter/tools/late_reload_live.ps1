@@ -68,7 +68,7 @@ if (-not $Ax) { $Ax = Join-Path $PSScriptRoot '..\bin\PushMpcFilter.ax' }
 if (-not $HostExe) { $HostExe = Join-Path $PSScriptRoot '..\build\late_reload_host.exe' }
 . (Join-Path $PSScriptRoot '..\..\scripts\pm_names.ps1')   # the names table: $PmNames.kRegRoot
 if (-not $PmNames -or -not $PmNames.kRegRoot) { throw "scripts\pm_names.ps1 did not load: nothing was changed" }
-$regRoot = "HKCU\$($PmNames.kRegRoot)"
+$regRoot = "HKCU\$PmRegRoot"   # the one registry root (pm_names.ps1: env PUSHMPC_REG_ROOT, else the table's)
 $core =Join-Path $CoreFolder 'pushcore.dll'
 foreach ($p in @($Clip, $Ax, $HostExe, $core, (Join-Path $CoreFolder 'manifest.txt'), (Join-Path $CoreFolder 'shaders'))) { if (-not (Test-Path -LiteralPath $p)) { throw "missing: $p" } }
 $coreItem = Get-Item -LiteralPath $core; $axItem = Get-Item -LiteralPath $Ax
