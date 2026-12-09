@@ -3,38 +3,19 @@
 // record in force at its submit (graph + VPL: the Batch; XeFG: its sequence ring) and the egress dispatch reads that stamp.
 #pragma once
 #include "pushmpc/pushcore_abi.h"
+#include "PushCoreHdrResolve.h"
 #include "veyra/Log.h"
-#include "veyra/engine/HdrOutputTuning.h"
 #include "veyra/pipeline/GpuPassUtils.h"
-#include <cstring>
 #include <format>
-#include <string>
+#include <vector>
 
 namespace pushmpc::hdrcurve {
 
-struct Constants { bool on = false; float c0[4]{}, c1[4]{}; };   // off = no pass on any path
-
-// s: as copySettings left it (bit clear = fields zeroed, id NUL-terminated). Empty or "standard" = off; unknown id = off + logged
+// s: as copySettings left it (bit clear = fields zeroed, id NUL-terminated); an unknown id is logged (once per settings change)
 inline Constants Resolve(const PushCoreSettings& s) {
-    namespace ve = veyra::engine;
-    Constants k;
-    if (!s.hdrCurve[0]) return k;
-    const ve::HdrTuningPreset* preset = ve::findHdrTuningPreset(s.hdrCurve);
-    if (!preset) { veyra::log::info("pushcore", std::format("HDR curve: unknown Veyra preset \"{}\": off", s.hdrCurve)); return k; }
-    ve::HdrCurveSettings curve; ve::HdrMetadataSettings meta;
-    const unsigned peak = s.hdrCurvePeakNits;
-    ve::resolveHdrTuning(*preset, 100, ve::resolveHdrDisplayPeakNits(0, peak, peak > 0), curve, meta);
-    k.on = ve::hdrCurveShaderConstants(curve, k.c0, k.c1);
-    return k;
-}
-
-// pushcore_hdrCurvePresets: Veyra's preset ids with a curve (kHdrTuningPresets is the one list; "standard" = off is not listed)
-inline uint32_t Presets(char* out, uint32_t size) {
-    std::string ids;
-    for (const auto& p : veyra::engine::kHdrTuningPresets) if (p.curve.enabled) ids += (ids.empty() ? "" : ",") + std::string(p.id);
-    if (out && size) out[0] = 0;
-    if (out && size > ids.size()) std::memcpy(out, ids.c_str(), ids.size() + 1);
-    return uint32_t(ids.size() + 1);
+    const Resolved r = ResolveCurve(s.hdrCurve, s.hdrCurvePeakNits);
+    if (!r.known) veyra::log::info("pushcore", std::format("HDR curve: unknown Veyra preset \"{}\": off", s.hdrCurve));
+    return r.k;
 }
 
 // HDRC-2d2b: the pass runs on HDR output only: mode 0 scRGB (FP16), 1 PQ (10-bit); -1 = no pass (off, SDR, another format)
