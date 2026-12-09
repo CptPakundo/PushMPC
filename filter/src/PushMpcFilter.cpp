@@ -5019,11 +5019,11 @@ void CPushMpcFilter::CopierLoop()
         using pm::reload::OutStep;
         OutStep hv;
         {   // output health: the ONE verdict (pm::reload::Health), evaluated and acted on here only; every input has one writer
-            const int64_t lo = m_lastCoreOutQpc, fi = m_firstInQpc; const double now = QpcMs(Qpc());
+            const int64_t lo = m_lastCoreOutQpc, fi = m_firstInQpc; const double now = QpcMs(Qpc()); const bool held = m_held;
             const bool excl = m_mode != Mode::Active || m_State != State_Running || m_flushing || m_reloading || m_faulted; bool openRunning = false;
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (m_swapJob) { std::lock_guard<std::mutex> jl(m_swapJob->lock); openRunning = !m_swapJob->done; }
-            const pm::reload::HealthStep v = health.Step(now, lo, lo ? QpcMs(lo) : -1, fi ? QpcMs(fi) : -1, m_held, excl, openRunning, QpcMs(m_swapQpc), m_lastSubmitPts, TestStuckOpen() == 2);
+            const pm::reload::HealthStep v = health.Step(now, lo, lo ? QpcMs(lo) : -1, fi ? QpcMs(fi) : -1, held, excl, openRunning, QpcMs(m_swapQpc), m_lastSubmitPts, TestStuckOpen() == 2);
             hv = v.out;
             if (v.open == pm::reload::OpenStep::Abandon) AbandonSwap("the new graph did not open within the bound", true);
             if (m_health.exchange(uint8_t(hv)) != uint8_t(hv)) Log(std::format("output health: {}{}", pm::reload::OutName(hv), simulatedStop ? " (SimulateNoOutput)" : ""));
