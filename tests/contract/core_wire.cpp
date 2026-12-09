@@ -44,12 +44,14 @@ LOGIC_MODULE(core_wire) {
     CHECK(std::memcmp(&p, &zero, sizeof p) == 0);
     w::Resolve(pm::Settings{}, core.v);
     CHECK(core == w::Values{});
+    w::Values pin;
     for (int i = 0; i < w::kRowCount; ++i) {
         const w::Row& r = w::kRows[i];
         const pm::settings::Desc& d = pm::settings::kTable[r.desc];
         std::vector<int> values;                                                 // the row's words (not Auto, not aliases), then its range
         for (int j = 0; j < d.nWords; ++j) if (!d.words[j].means && int(d.words[j].v) != w::kUnset) values.push_back(int(d.words[j].v));
         for (int v = int(d.lo); d.ranged && v <= int(d.hi); ++v) values.push_back(v);
+        pin.v[i] = values.front();                                               // (5)'s pin: the row's first legal value
         uint32_t bits = 0;
         for (int k = 0; k < r.nTargets; ++k) bits |= r.targets[k].bit;
         for (int v : values) {                                                   // (2) through the settings member and Resolve
@@ -97,5 +99,21 @@ LOGIC_MODULE(core_wire) {
             for (int j = 0; same && j < n; ++j) same = std::string(slot.providers[j]) == r.providers[j] && values[j] == j + 1;
         }
         CHECK(same);
+    }
+    // (5) the re-gate: every row pinned (its first legal value), filled under all facts; a host's rewrite takes one fact off the struct
+    // itself (FG: multiplier 1; VFG: another backend; SR; NR); Fill again with FactsOf(p) == a fresh Fill with those facts, byte
+    // for byte (idempotent: no stale bit or slice; a shared bit with a gate still on, IMPL_PICK via ImplNis, stays)
+    for (int off = 0; off <= 4; ++off) {                                         // off 0: no rewrite (Fill twice = once)
+        PushCoreSettings q = zero;
+        q.multiplier = off == 1 ? 1 : 2; q.fgBackend = off == 2 ? PUSHCORE_FG_DLSSG : PUSHCORE_FG_VFG; q.sr = off != 3; q.nr = off != 4;
+        PushCoreSettings planned = q;
+        planned.multiplier = 2; planned.fgBackend = PUSHCORE_FG_VFG; planned.sr = planned.nr = 1;
+        w::Fill(planned, pin.v, w::FactsOf(planned));
+        planned.multiplier = q.multiplier; planned.fgBackend = q.fgBackend; planned.sr = q.sr; planned.nr = q.nr;   // the rewrite
+        w::Fill(planned, pin.v, w::FactsOf(planned));
+        w::Fill(q, pin.v, w::FactsOf(q));
+        CHECK(std::memcmp(&planned, &q, sizeof q) == 0   // bytes equal: SameGraph and KeyPart equal too
+              && (off != 1 || !(q.extMask & PUSHCORE_EXT_HUD_PROTECT)) && (off != 4 || !(q.extMask & PUSHCORE_EXT_NR_HDR_PROTECT))
+              && (off != 1 || (q.extMask & PUSHCORE_EXT_IMPL_PICK)));
     }
 }

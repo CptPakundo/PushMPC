@@ -7520,6 +7520,7 @@ void CPushMpcFilter::AutoLoop()
             c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; pm::LivePlanOf(kept, c, m_halfLiveMax); c.holdFlags = cur.holdFlags; c.nr = false;
             next = kept;
         }
+        pm::wire::Fill(next, c.wire.v, pm::wire::FactsOf(next));   // the wire re-gate after the tick's last rewrite (7390 / 7508 / 7517), before every compare and key
         const bool planSame = SameGraph(next, cur);
         if (planSame) {
             // P690 (B2b-2a): Auto's view under the pending ask: the plan equals the running graph (no swap open, not the epoch it applied on)

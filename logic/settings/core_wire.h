@@ -33,9 +33,19 @@ struct Facts { bool fg, vfg, sr, nr; };   // what the run has: frame generation,
 // the ONE derivation, for every host: from the graph its ToCore asks (multiplier after the host's ceiling, its FG backend, sr, nr)
 inline Facts FactsOf(const PushCoreSettings& p) { const bool fg = p.multiplier > 1; return {fg, fg && p.fgBackend == PUSHCORE_FG_VFG, p.sr != 0, p.nr != 0}; }
 
-// each row with a value whose target's gate holds: its bit set, its value in its slice (other slices of a shared field kept)
+// each row with a value whose target's gate holds: its bit set, its value in its slice (other slices of a shared field kept).
+// Idempotent: every table slice and bit is cleared first, so Fill(p, core, FactsOf(p)) after a host's rewrite (NR or FG taken
+// off a planned graph) IS the re-gate: the struct equals a fresh Fill with the rewritten facts (contract core_wire (5))
 inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f) {
     const bool on[size_t(Gate::Count)] = {true, f.fg, f.vfg, f.sr, f.nr};
+    for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k) {
+        const Target& t = r.targets[k];
+        uint32_t v;
+        std::memcpy(&v, reinterpret_cast<const char*>(&p) + t.offset, sizeof v);
+        v &= ~t.mask;
+        std::memcpy(reinterpret_cast<char*>(&p) + t.offset, &v, sizeof v);
+        p.extMask &= ~t.bit;
+    }
     for (int i = 0; i < kRowCount; ++i) {
         if (core[i] == kUnset) continue;
         for (int k = 0; k < kRows[i].nTargets; ++k) {
