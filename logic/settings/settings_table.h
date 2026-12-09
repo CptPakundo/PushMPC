@@ -123,7 +123,7 @@ inline constexpr Desc kTable[] = {
     {"deband", "Deband", "int", "sz", kWords_deband, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Deband", "", kEngine_pushcore | kEngine_nvidia_vfx},
     {"debandStrength", "DebandStrength", "enum", "sz", kWords_debandStrength, 3, false, 0, 0, "Medium", nullptr, kRoute_dshow, "Deband strength", "", kEngine_pushcore | kEngine_nvidia_vfx},
     {"grainRemoval", "GrainRemoval", "int", "sz", kWords_grainRemoval, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Grain removal", "", kEngine_pushcore | kEngine_nvidia_vfx},
-    {"grainStrength", "GrainStrength", "double", "sz", nullptr, 0, true, 0.05, 2.0, "0.8", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"grainStrength", "GrainStrength", "double", "sz", nullptr, 0, true, 0.05, 2.0, "0.5", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
     {"subtitleHold", "SubtitleHold", "int", "sz", kWords_subtitleHold, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Subtitle hold", "Keeps burned-in subtitles steady in generated frames", kEngine_pushcore | kEngine_nvidia_vfx},
     {"hudLock", "HudLock", "int", "sz", kWords_hudLock, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Steady logos", "Keeps channel logos, scores and on-screen graphics steady", kEngine_pushcore | kEngine_nvidia_vfx},
     {"animation", "Animation", "int", "sz", kWords_animation, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Animation", "Protects cartoons and anime: signs and credits stay steady over pans", kEngine_pushcore | kEngine_nvidia_vfx},
@@ -192,7 +192,7 @@ template <class S> void ApplyDefaults(S& s)
     s.deband = decltype(s.deband)(-1);
     s.debandStrength = decltype(s.debandStrength)(1);
     s.grainRemoval = decltype(s.grainRemoval)(-1);
-    s.grainStrength = decltype(s.grainStrength)(0.8);
+    s.grainStrength = decltype(s.grainStrength)(0.5);
     s.subtitleHold = decltype(s.subtitleHold)(-1);
     s.hudLock = decltype(s.hudLock)(-1);
     s.animation = decltype(s.animation)(-1);

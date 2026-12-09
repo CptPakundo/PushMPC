@@ -102,7 +102,7 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"CleanUpStrength", { L"Subtle", L"Balanced", L"Strong", L"subtle" } },
     { L"VsrStyle", { L"Auto", L"Standard", L"standard", L"HighBitrate", L"High bitrate", L"Streaming" } },
     { L"DebandStrength", { L"Low", L"Medium", L"High", L"Anime", L"low" } },
-    { L"GrainStrength", { L"0.8", L"0.05", L"0.049", L"2", L"2.0", L"2.01", L"0.333", L"1.999", L"1e0", L"nan", L"-1" } },
+    { L"GrainStrength", { L"0.5", L"0.05", L"0.049", L"2", L"2.0", L"2.01", L"0.333", L"1.999", L"1e0", L"nan", L"-1" } },
     { L"AnimationMode", { L"Auto", L"Full", L"full", L"CameraOnly", L"Camera only", L"Off" } },
     { L"HdrBoost", { L"Auto", L"Off", L"Low", L"Medium", L"High", L"high" } },
     { L"HdrMethod", { L"Auto", L"RTX", L"rtx", L"RTX Video HDR" } },
