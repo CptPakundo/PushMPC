@@ -92,8 +92,8 @@ template <class P> inline P ToCore(const Settings& s, const Choice& c, const Cor
     constexpr uint32_t kUhdW = 3840, kUhdH = 2160;   // a source above 4K gets the 5K target: never a downscale
     if (c.artifactReduction) t = in.visH > kUhdH || in.visW > kUhdW ? UpscaleTarget::K5 : UpscaleTarget::K4;
     p.srTarget = t == UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
-    p.multiplier = uint32_t(std::clamp(c.multiplier, 1, CoreCeiling()));   // part B (the built multiplier + its plan): a plan-carrying P only
-    if constexpr (requires (P& q) { q.plan; }) { if (r.builtMult) AskMultOf(p, c, CoreCeiling()); }
+    p.multiplier = uint32_t(std::clamp(c.multiplier, 1, CapsOf(f).Max()));   // part B (the built multiplier + its plan): a plan-carrying P only
+    if constexpr (requires (P& q) { q.plan; }) { if (r.builtMult) AskMultOf(p, c, CapsOf(f).Max()); }
     p.fgBackend = CoreFg(c.fgMethod, int(p.multiplier));
     p.vfgQuality = c.fgMethod == FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgTier = c.fgMethod == FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;

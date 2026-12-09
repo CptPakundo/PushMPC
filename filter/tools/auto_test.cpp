@@ -509,7 +509,7 @@ int main()
                 check(h1.multiplier >= h0.multiplier, L"HelixSR FG reaches at least FSR FG's multiplier", std::format(L"{} vs {}", h1.multiplier, h0.multiplier));
                 Costs fast = cold; fast.card = 0.5;
                 check(Decide({}, sd, d144, fast, rxH).fgMethod == FgMethod::PushFlow, L"RX 6600 where PushFlow fits: PushFlow stays first", L"");
-                check(MaxMultiplier(FgMethod::HelixFg) == 6 && FgKeyOf(FgMethod::HelixFg, 1) == kKeyHelixFg && CapOf(FgMethod::HelixFg) == kCapHelixFg, L"HelixSR FG: up to 6x, own cost key, own capability bit");
+                check(MaxMultiplier(FgMethod::HelixFg, Caps{}) == 6 && FgKeyOf(FgMethod::HelixFg, 1) == kKeyHelixFg && CapOf(FgMethod::HelixFg) == kCapHelixFg, L"HelixSR FG: up to 6x, own cost key, own capability bit");
                 check(FgMethodStr(FgMethod::HelixFg) == std::wstring(L"HELIXFG") && int(FgMethod::HelixFg) - 1 == 8, L"HelixSR FG maps to PUSHCORE_FG_HELIXFG (8)");
                 // HLX FSR 4 on RX 5000: a higher FSR upscaler prior until measured, only where pushcore offers it
                 const Source sd720{ 1280, 720, 23.976, false, 0.5 };
@@ -728,9 +728,8 @@ int main()
             check(Decide(f16, clipA, w240, {}, {}).multiplier == 16, L"VFG16: Smoother 16x is honoured with VFG");
             Settings pf16 = f16; pf16.fgMethod = FgMethod::PushFlow;
             check(Decide(pf16, clipA, w240, {}, {}).multiplier == 16, L"PushFlow16: Smoother 16x with PushFlow is honoured (flow once above 4x)");
-            PushFlowCeiling() = 4;   // an older core (no PUSHCORE_FEATURE_PUSHFLOW16)
-            const int pfOld = Decide(pf16, clipA, w240, {}, {}).multiplier;
-            PushFlowCeiling() = 16;
+            Gpu oldCore; oldCore.core = CapsOf(0);   // a core without PUSHCORE_FEATURE_VFG16 / PUSHFLOW16
+            const int pfOld = Decide(pf16, clipA, w240, {}, oldCore).multiplier;
             check(pfOld == 4, L"PushFlow16: a core without it: Smoother 16x with PushFlow stops at 4x", std::format(L"{}x", pfOld));
             check(ParseChoice(L"16", 2, kMaxSmoother, kAuto) == 16 && ParseChoice(L"17", 2, kMaxSmoother, kAuto) == kAuto, L"VFG16: the Smoother setting reads 2..16");
             const Costs c0{};
@@ -748,9 +747,7 @@ int main()
             const Choice rx = Decide(Ladder(), clipA, w240, pfMeasured, Family(kRdna3, L"AMD Radeon RX 7900 XTX"));
             check(rx.fgMethod == FgMethod::PushFlow && rx.multiplier > 4 && rx.predictedMs <= rx.budgetMs,
                   L"PushFlow16: Radeon, clip A on 240 Hz: PushFlow above 4x (flow once)", rx.smootherNote + L" | " + rx.stoppedAt);
-            VfgCeiling() = 8;   // an older core (no PUSHCORE_FEATURE_VFG16)
-            const Choice o1 = Decide(Ladder(), clipA, w240, {}, {}), o2 = Decide(Ladder(), clipA, vrr240, {}, {}), o3 = Decide(f12, clipA, w240, {}, {});
-            VfgCeiling() = 16;
+            const Choice o1 = Decide(Ladder(), clipA, w240, {}, oldCore), o2 = Decide(Ladder(), clipA, vrr240, {}, oldCore), o3 = Decide(f12, clipA, w240, {}, oldCore);
             check(o1.multiplier == 5 && o2.multiplier == 8 && o3.multiplier == 8, L"VFG16: a core without 16x: 5x windowed, 8x VRR, Smoother 12x stops at 8x",
                   std::format(L"{}x / {}x / {}x", o1.multiplier, o2.multiplier, o3.multiplier));
         }
@@ -1752,7 +1749,7 @@ int main()
                         auto nrPlanAt = [&](const Costs& k, const Gpu& gg, int size, double& ms) {   // what Decide counts for that size
                             const double mpx = NrWorkMpx(3840, 2160, size);
                             double l = 0;
-                            if (NrPlanMs(k, mpx, true, l)) ms = NrPriorMeasured(gg.family) ? std::max(l, 4.0 * NrSizeScale(mpx)) : l * kNrLearnedUnderRead;
+                            if (NrPlanMs(k, mpx, true, l)) ms = FactsOf(gg.family).nrMeasured ? std::max(l, 4.0 * NrSizeScale(mpx)) : l * kNrLearnedUnderRead;
                             else ms = (gg.family == kRtx40 ? 6.0 : 4.0) * NrSizeScale(mpx);
                         };
                         bool okV = true, okP = true; std::wstring dV, dP;
@@ -2078,7 +2075,7 @@ int main()
                 check(sens, L"DirectML VFG: without the capability no VFG rung (sensitivity arm); at most 8x off NVIDIA");
                 bool nv = true;
                 for (uint32_t f : { kRtx50, kRtx40, kRtx30 }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b) && b.nativeVfg() && !DmlVfg(FgMethod::Vfg, b); }
-                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == VfgCeiling() && VfgCeiling() > 8, L"DirectML VFG: RTX 30 / 40 / 50 orders and native VFG ceiling unchanged (above 8x, sensitivity arm)");
+                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == Caps{}.vfg && Caps{}.vfg > 8, L"DirectML VFG: RTX 30 / 40 / 50 orders and native VFG ceiling unchanged (above 8x, sensitivity arm)");
                 {   // P832: RTX 20 and GTX (no native VFG) with the capability: DirectML VFG right after DLSS-G, before PushFlow; 8x; q 1..2; label
                     bool nn = true;
                     for (uint32_t f : { kRtx20, kGtx }) {

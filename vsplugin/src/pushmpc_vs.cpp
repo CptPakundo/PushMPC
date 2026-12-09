@@ -510,9 +510,6 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     std::string err;
     std::lock_guard<std::mutex> lk(h.Lock());
     if (!h.Load(paths, err) || !h.EnsureDevice(0, warp ? AdapterPick::Warp : AdapterPick::Auto, err)) { a->freeNode(node); delete d; return fail(err); }
-    // the multipliers the loaded core makes: VFG above 8x and PushFlow above 4x only with a core that has them
-    pm::VfgCeiling() = (h.Features() & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;
-    pm::PushFlowCeiling() = (h.Features() & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;
 
     // the colour to open with: the arguments, else what the last instance of this stream saw, else a guess
     const uint32_t w = uint32_t(vi->width), hh = uint32_t(vi->height);
@@ -524,14 +521,10 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     d->colourChecked = am >= 0 && at >= 0 && ap >= 0;   // all given: the arguments are the truth
 
     // the GPU as Auto sees it
-    pm::Gpu g; g.available = 0; g.hardware = 0; g.family = pm::kFamUnknown;
     PushCoreCaps caps;
-    if (h.Caps(caps)) {
-        g.family = caps.family; g.available = caps.available; g.hardware = caps.hardware; g.name = Widen(caps.adapter);
-        for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(caps.reason[i]);
-        pm::ReadMeasured(g);
-    } else for (auto& r : g.reason) r = L"pushcore_capabilities is not available";
-    g.nrDials = (h.Features2() & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: an older core runs an NR Auto preset at the engine's default look
+    const bool known = h.Caps(caps);
+    pm::Gpu g = pm::GpuOf(known ? &caps : nullptr, h.Features(), h.Features2(), [](const char* t) { return Widen(t); });
+    if (!known) for (auto& r : g.reason) r = L"pushcore_capabilities is not available";
     pm::Costs costs;
     costs.card = pm::CardFactor(g.name, g.family);
     LoadLearned(costs, g.name);
