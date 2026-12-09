@@ -94,11 +94,11 @@ LOGIC_MODULE(core_wire) {
             // the core's gate (eabi::Resolve, the one entry; hosts that skip the wire included): the struct filled under every fact
             // reaches the core under f: its slice reads Auto, its bit dropped unless another row's slice of that bit holds
             fill(kAll);
-            const PushCoreSettings g = ea::Gated(p, f);
+            const PushCoreSettings g = ea::Gated(p, f), every = ea::Gated(p, kAll);
             bool other = false;
             for (const w::Row& o : w::kRows) for (int j = 0; j < o.nTargets; ++j)
                 other = other || (&o != &r && o.targets[j].bit == t.bit && ea::Holds(o.targets[j].gate, f));
-            CHECK(ok && w::Raw(p, t) != 0 && std::memcmp(&ea::Gated(p, kAll), &p, sizeof p) == 0 && w::Raw(g, t) == 0
+            CHECK(ok && w::Raw(p, t) != 0 && std::memcmp(&every, &p, sizeof p) == 0 && w::Raw(g, t) == 0
                   && ((g.extMask & t.bit) != 0) == other && (other || !(ea::Resolve(p, f, true, false).mask & t.bit)));
         }
         if (!r.implType) continue;                                               // (3)
