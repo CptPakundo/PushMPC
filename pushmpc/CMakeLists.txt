@@ -1,6 +1,7 @@
 # PushMPC: PushFPS's enhancement graph as a library for an MPC-HC filter.
 # Built inside PushFPS's CMake tree (it needs veyra_engine): configure PushFPS with
 #   -DPUSHMPC_SOURCE_DIR=<this folder>
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pushcore STATIC src/PushCore.cpp include/pushmpc/PushCore.h)
 target_compile_features(pushcore PUBLIC cxx_std_20)
 target_compile_options(pushcore PRIVATE /utf-8)

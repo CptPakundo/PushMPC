@@ -21,6 +21,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_names.cmake")   # the names table
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/build-stamp.cmake")   # PUSHMPC_STAMP_H for the .rc template
 configure_file(res/setup.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/setup.manifest @ONLY)
 configure_file(res/setup.rc.in ${CMAKE_CURRENT_BINARY_DIR}/setup.rc @ONLY)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_executable(PushMpcSetup WIN32 src/setup.cpp ${UPD}/common/pm_common.cpp ${UPD}/common/pm_net.cpp ${UPD}/common/pm_release.cpp ${CMAKE_CURRENT_BINARY_DIR}/setup.rc)
 if(PUSHMPC_PAYLOAD)
   set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/setup.rc PROPERTIES OBJECT_DEPENDS "${PUSHMPC_PAYLOAD}")

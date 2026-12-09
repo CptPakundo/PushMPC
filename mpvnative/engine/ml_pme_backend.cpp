@@ -21,7 +21,7 @@
 #include "engine.h"
 #include "ml_backend.h"        // Planes16, LooksLikeCut
 #include "platform.h"          // ReadSetting, EnvA, ParseSmoother
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // pm::DataRoots (platform.h has it on Windows only)
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA, pm::DataRoots
 #include "backend.h"           // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
@@ -38,15 +38,11 @@ bool IsSemi(uint32_t f) { return f == PMENG_FMT_NV12 || f == PMENG_FMT_P010; }
 bool FileThere(const std::string& p) { if (FILE* f = std::fopen(p.c_str(), "rb")) { std::fclose(f); return true; } return false; }
 bool RuntimePresent(const std::string& d) { return !d.empty() && FileThere(d + "/graphs/synth-yuv.onnx"); }
 
+// the ml_runtime option, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs)
 std::string RuntimeDir(const Options& o)
 {
-    std::string d = Opt(o, "ml_runtime");
-    if (d.empty()) d = pmvs::ReadSetting("MlRuntime");
-    if (d.empty()) d = pmvs::EnvA("PMML_RUNTIME");
-    if (d.empty())
-        for (const std::string& c : pm::DataRoots("pmml"))
-            if (d.empty() && RuntimePresent(c)) d = c;
-    return d;
+    const std::string d = Opt(o, "ml_runtime");
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), pmvs::ReadSetting("MlRuntime")) : d;
 }
 
 // pmml's measured candidates for this size (the autobench cache; any device entry of this size)

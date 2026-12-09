@@ -2311,11 +2311,13 @@ function Test-Nvofa($g, [string]$fam) {
     if ($g.Device -ge 0x1F80 -and $g.Device -le 0x1FBF) { return $false }   # TU117 has no optical-flow unit
     return ($g.Device -ge 0x2180 -and $g.Device -le 0x21DF) -or "$($g.Name)" -match 'GTX 1660|1650 SUPER'
 }
-# the pmml runtime (PushFlow on other ONNX Runtime EPs; optional): -PmmlRuntime, PMML_RUNTIME, HKCU MlRuntime, <InstallDir>\pmml
+# the pmml runtime (PushFlow on other ONNX Runtime EPs; optional): the order of pm::MlRuntimeFolder (pm_data_root.h) after
+# the per-call -PmmlRuntime: a set -PmmlRuntime or PMML_RUNTIME is authoritative (that folder or none), HKCU MlRuntime,
+# <InstallDir>\pmml. Usable = holds one of the marks: pushcore's ONNX Runtime (ort\core|directml) or the ml backends' graphs.
 function Find-PmmlRuntime {
-    $c = @($PmmlRuntime, $env:PMML_RUNTIME, (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime, (Join-Path $InstallDir 'pmml'))
-    # pushcore needs ONNX Runtime and the EP (ort\core); the mpv route's ml backend also its graphs
-    foreach ($d in $c) { if ($d -and ((Test-Path -LiteralPath (Join-Path $d 'ort\core\onnxruntime.dll')) -or (Test-Path -LiteralPath (Join-Path $d 'graphs\synth-yuv.onnx')))) { return $d } }
+    $ok = { param($d) $d -and (@('ort\core\onnxruntime.dll', 'ort\directml\onnxruntime.dll', 'graphs\synth-yuv.onnx') | Where-Object { Test-Path -LiteralPath (Join-Path $d $_) }) }
+    foreach ($o in @($PmmlRuntime, $env:PMML_RUNTIME)) { if ($o) { if (& $ok $o) { return $o }; return '' } }   # an explicit pick: it or none
+    foreach ($d in @((Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime, (Join-Path $InstallDir 'pmml'))) { if (& $ok $d) { return $d } }
     return ''
 }
 # The pmml runtime Setup installs for this GPU (the quality path for PushFlow; default on, -Pmml No declines it):

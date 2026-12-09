@@ -29,6 +29,7 @@ endif()
 
 set(VS "${CMAKE_CURRENT_SOURCE_DIR}/../vsplugin")
 find_package(Threads REQUIRED)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pm_pushfps_portable STATIC "${VS}/third_party/pushfps-portable/src/Motion.cpp" "${VS}/third_party/pushfps-portable/src/Interpolate.cpp")
 target_include_directories(pm_pushfps_portable PUBLIC "${VS}/third_party/pushfps-portable/include")
 add_library(pm_engine_portable STATIC "${VS}/engines/portable/portable_engine.cpp" src/engine_portable.cpp src/pm_comb.cpp src/pm_deint.cpp src/pm_ivtc.cpp)

@@ -12,8 +12,7 @@
 // host round trip (readback buffer, CPU wait, upload buffer).
 // Any failure makes it lost(): the graph resizes plainly from that frame on and pushcore runs RTX VSR / FSR from its
 // next rebuild. Files: <pmml runtime>\graphs\sr_*.onnx and <pmml runtime>\graphs\anime-sr\ (Setup's
-// anime-models-fetch.ps1, pinned by SHA-256). The pmml runtime: PMML_RUNTIME, HKCU\Software\PushMPC MlRuntime, else
-// <install>\pmml next to pushcore's own folder.
+// anime-models-fetch.ps1, pinned by SHA-256). The pmml runtime: pm::MlRuntimeFolder() (pm_data_root.h).
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/pm_data_root.h"
 
@@ -56,28 +55,6 @@ inline const char* animeSrModelId(uint32_t m) {
     return m < PUSHCORE_ANIME_SR_COUNT ? ids[m] : ids[0];
 }
 
-// The pmml runtime folder (with ort\<flavor>\onnxruntime.dll), "" when there is none.
-inline std::filesystem::path animeSrRuntime() {
-    namespace fs = std::filesystem;
-    auto ok = [](const fs::path& p) {
-        std::error_code ec;
-        return !p.empty() && (fs::exists(p / L"ort" / L"core" / L"onnxruntime.dll", ec) || fs::exists(p / L"ort" / L"directml" / L"onnxruntime.dll", ec));
-    };
-    if (const wchar_t* e = _wgetenv(L"PMML_RUNTIME"); e && *e && ok(e)) return e;
-    wchar_t buf[1024]{};
-    DWORD size = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, pm::Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && ok(buf)) return buf;
-    HMODULE self = nullptr;   // <install>\core\pushcore.dll -> <install>\pmml
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&animeSrRuntime), &self)) {
-        wchar_t path[MAX_PATH]{};
-        GetModuleFileNameW(self, path, MAX_PATH);
-        for (fs::path p = fs::path(path).parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path())
-            if (ok(p / L"pmml")) return p / L"pmml";
-    }
-    if (const std::wstring d = pm::DataPath(L"pmml"); !d.empty() && ok(d)) return d;
-    return {};
-}
-
 // The backend pmml runs the upscaler on: TensorRT-RTX (NVIDIA RTX, its plugin EP installed), DirectML (any DirectX 12
 // GPU, the directml flavor installed); "" = none (the CPU is never used for playback). PMML_ANIME_SR_BACKEND overrides.
 inline std::string animeSrBackend(const std::filesystem::path& rt, bool nvidiaRtx) {
@@ -95,7 +72,7 @@ inline std::string animeSrMissing(uint32_t model, bool nvidiaRtx) {
     (void)model; (void)nvidiaRtx;
     return "this pushcore was built without pmml";
 #else
-    const auto rt = animeSrRuntime();
+    const auto rt = pm::MlRuntimeFolder();
     if (rt.empty()) return "pmml's runtime is not installed (Setup: anime upscalers)";
     if (animeSrBackend(rt, nvidiaRtx).empty()) return "pmml's runtime has no GPU backend (TensorRT-RTX or DirectML)";
     pmml::UpscaleOptions o;
@@ -141,7 +118,7 @@ public:
         inBytes_ = std::max<UINT64>(inBytes_, inFp_.Offset + pmml::rgbaTensorBytes(int(inFp_.Footprint.RowPitch / 4), int(inH)));
         outBytes_ = std::max<UINT64>(outBytes_, outFp_.Offset + pmml::rgbaTensorBytes(int(outFp_.Footprint.RowPitch / 4), int(outH)));
 #endif
-        const auto rt = animeSrRuntime();
+        const auto rt = pm::MlRuntimeFolder();
         pmml::UpscaleOptions o;
         o.runtimeDir = rt.string();
         o.graphsDir = (rt / L"graphs").string();
@@ -483,7 +460,7 @@ inline bool animeSrSelfTest(uint32_t model, bool nvidiaRtx, std::string* why) {
     const std::string miss = animeSrMissing(model, nvidiaRtx);
     if (!miss.empty()) { if (why) *why = miss; return false; }
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML
-    const auto rt = animeSrRuntime();
+    const auto rt = pm::MlRuntimeFolder();
     pmml::UpscaleOptions o;
     o.runtimeDir = rt.string();
     o.graphsDir = (rt / L"graphs").string();

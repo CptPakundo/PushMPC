@@ -26,6 +26,7 @@
 #include "../../platform/os/crash_store.h"
 #include "../../platform/gpu/nvidia/hdr_gaming.h"
 #include "../../logic/hdr/side_trace.h"
+#include <shlobj.h>   // the data-root row reads the known folder itself (SHGetKnownFolderPath)
 #ifdef PM_NVAPI_SDK
 #include <nvapi.h>
 #endif

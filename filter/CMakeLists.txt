@@ -17,6 +17,7 @@ endif()
 set(BASECLASSES_DIR "${PUSHMPC_MPCVR_DIR}/external/BaseClasses")
 file(GLOB BASECLASSES_SRC "${BASECLASSES_DIR}/*.cpp")
 list(FILTER BASECLASSES_SRC EXCLUDE REGEX "stdafx\\.cpp$")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(baseclasses STATIC ${BASECLASSES_SRC})
 target_include_directories(baseclasses PUBLIC "${BASECLASSES_DIR}")
 target_compile_definitions(baseclasses PUBLIC UNICODE _UNICODE NOMINMAX WIN64 _WIN64 _CRT_SECURE_NO_WARNINGS)

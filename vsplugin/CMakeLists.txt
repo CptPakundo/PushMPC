@@ -41,6 +41,7 @@ else()
 endif()
 
 # PushFPS's portable core (motion estimation, interpolation reference), GPL-3, copied unmodified
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pushfps_portable STATIC "${PFP}/src/Motion.cpp" "${PFP}/src/Interpolate.cpp")
 target_include_directories(pushfps_portable PUBLIC "${PFP}/include")
 target_link_libraries(pushfps_portable PUBLIC Threads::Threads)
