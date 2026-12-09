@@ -965,7 +965,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     pushmpc::eabi::Resolved eabi;         // buildFromPushMpc: the E-ABI values of this graph (mask 0 = none applied)
     bool fg = false;
     bool hdrIn = false, hdrOut = false;
-    bool hdrHint = false;
+    bool hdrRewritten = false;   // resolveHdrHint: hdrMeta is the curve-clamped one
     pushmpc::hdrcurve::Resolved hdrCurve;   // HDRC-2: Resolve(settings) at each settings change; Batch::curve stamps its k
     DXGI_HDR_METADATA_HDR10 hdrMeta{};
 
@@ -4305,28 +4305,27 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             veyra::log::warn("amd-frc", std::format("System32 d3dcompiler_47.dll did not load (error {})", GetLastError()));
         else veyra::log::info("amd-frc", "d3dcompiler_47.dll from System32 loaded before AMF");
     }
-    // VideoPresenter::applyHdrMetadata: the HDR10 metadata hint goes out only when the user's PushFPS setting asks for
-    // it (off by default: PushFPS then clears the swap chain's metadata) and the output is HDR10. The ONE resolve point (open,
-    // applySettingsLive). HDRC-8: the output curve does not touch the metadata (no cap)
+    // PASS-2: the ONE place for the output's HDR10 static metadata (hosts only copy it: PushCoreOutputInfo.hdr10Metadata).
+    // Every HDR10 output; curve off: the source's own values (0 = absent: hosts keep the source's side data). Curve pass on
+    // an HDR source: Veyra's resolve (its fallbacks + overrides; not its swap-chain "send" gate: PushMPC's hosts own no swap
+    // chain) through Veyra's clampMetadataToCurve (CLL/FALL to the curve's cap) and hdrMetaRewritten, so hosts replace the static metadata and drop HDR10+ / Dolby Vision (they describe
+    // the un-curved picture; pm::OutputSideRule). Resolved at open and applySettingsLive, as the curve is.
     void resolveHdrHint() {
         using namespace veyra::engine;
-        hdrHint = false; hdrMeta = {};
-        if (!graph) return;   // setSettings before open: pushcore_open resolves it
-        const HdrMetadataSettings& meta = gd.hdrMetadata;
-        const bool hdr10 = gd.hdrOutput && (gd.enableFg || gd.hdrOutputMode == HdrOutputMode::Hdr10);
-        const bool forced = meta.masteringPeakNits || meta.maxCllNits || meta.maxFallNits;
-        hdrHint = meta.enabled && hdr10 && (gd.hdrInput || forced);
-        if (!hdrHint) return;
+        hdrRewritten = false; hdrMeta = {};
+        if (!graph || !graph->hdr10Output()) return;   // setSettings before open: pushcore_open resolves it
         HdrSourceMetadata src;
         src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
-        const auto light = resolveHdrMetadataLuminance(meta, src);
-        hdrMeta.RedPrimary[0] = 35400; hdrMeta.RedPrimary[1] = 14600;     // BT.2020 + D65, as PushFPS sends them
+        hdrRewritten = gd.hdrInput && curveMode(&hdrCurve.k) >= 0;
+        HdrMetadataLuminance light{ src.peak, 0, src.cll, src.fall };   // curve off: the source's values as they are (0 = absent)
+        if (hdrRewritten) light = clampMetadataToCurve(resolveHdrMetadataLuminance(gd.hdrMetadata, src), hdrCurve.base, {});
+        hdrMeta.RedPrimary[0] = 35400; hdrMeta.RedPrimary[1] = 14600;     // BT.2020 + D65, as Veyra sends them
         hdrMeta.GreenPrimary[0] = 8500; hdrMeta.GreenPrimary[1] = 39850;
         hdrMeta.BluePrimary[0] = 6550; hdrMeta.BluePrimary[1] = 2300;
         hdrMeta.WhitePoint[0] = 15635; hdrMeta.WhitePoint[1] = 16450;
         hdrMeta.MaxMasteringLuminance = light.peak; hdrMeta.MinMasteringLuminance = light.minX10000;
         hdrMeta.MaxContentLightLevel = uint16_t(light.cll); hdrMeta.MaxFrameAverageLightLevel = uint16_t(light.fall);
-        veyra::log::info("display-color", std::format("HDR10 hint: peak={} cll={} fall={}", light.peak, light.cll, light.fall));
+        veyra::log::info("display-color", std::format("output HDR10 metadata: peak={} cll={} fall={} rewritten={}", light.peak, light.cll, light.fall, int(hdrRewritten)));
     }
 
     int buildEgress() {
@@ -7453,7 +7452,7 @@ int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
     info->adapterLuid = core->ctx.adapter().luid;
     info->hdrInput = core->hdrIn ? 1 : 0;
     info->hdrOutput = core->graph->hdr10Output() ? 1 : 0;
-    info->hdrMetadataHint = core->hdrHint ? 1 : 0;
+    info->hdrMetaRewritten = core->hdrRewritten ? 1 : 0;
     static_assert(sizeof(info->hdr10Metadata) == sizeof(DXGI_HDR_METADATA_HDR10), "HDR10 metadata layout");
     std::memcpy(&info->hdr10Metadata, &core->hdrMeta, sizeof(core->hdrMeta));
     const size_t n = std::min(core->description.size(), sizeof(info->description) - 1);

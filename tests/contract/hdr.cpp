@@ -819,10 +819,15 @@ static void Checks()
         check(pm::SideTraceLine(n) == "in,0.000,-1.000,-,-1.000000,-,-,-1,0,0,0.0000", "HDV2 trace line format (no side data: every field absent)", pm::SideTraceLine(n));
         check(std::string(pm::kSideTraceHeader).find("h10p_maxscl") != std::string::npos && std::count(want.begin(), want.end(), ',') == std::count(pm::kSideTraceHeader, pm::kSideTraceHeader + std::strlen(pm::kSideTraceHeader), ','),
               "HDV2 trace header has as many columns as a line");
-        check(pm::DvRpuRule(false, true) == pm::DvRpu::StripHlgBase, "HDV2 Dolby Vision 8.4 (HLG base, output PQ): RPU removed");
-        check(pm::DvRpuRule(false, false) == pm::DvRpu::Keep, "HDV2 Dolby Vision 8.1 / 7 (HDR10 base): RPU kept on every sample");
-        check(pm::DvRpuRule(true, false) == pm::DvRpu::P5Convert && pm::DvRpuRule(true, true) == pm::DvRpu::P5Convert, "HDV2 Dolby Vision 5: converted (removed at submit), whatever the transfer flag");
-        check(pm::DvRpuRule(false, true) != pm::DvRpuRule(false, false), "HDV2 sensitivity: the HLG-to-PQ flag alone changes the rule (8.4 row FAILS without it)");
+        using pm::DvRpu; const auto R = [](bool p5, bool hlg, bool rw) { const auto o = pm::OutputSideRule(p5, hlg, rw); return int(o.dv) * 2 + int(o.rewritten); };
+        // {dvP5, hlgToPq, rewritten} -> dv * 2 + rewritten: 8.1/7 keep, 8.4 HLG->PQ strip, P5 converted whatever the transfer,
+        // curved (PASS-2): DV stripped + HDR10+ dropped + static replaced; sensitivity: each flag alone changes the row
+        const struct { bool p5, hlg, rw; int want; const char* what; } rows[] = {
+            { false, false, false, int(DvRpu::Keep) * 2,          "HDV2 Dolby Vision 8.1 / 7, HDR10+, static: kept on every sample" },
+            { false, true,  false, int(DvRpu::Strip) * 2,         "HDV2 Dolby Vision 8.4 (HLG base, output PQ): RPU removed" },
+            { true,  true,  false, int(DvRpu::P5Convert) * 2,     "HDV2 Dolby Vision 5: converted (removed at submit), whatever the transfer flag" },
+            { false, false, true,  int(DvRpu::Strip) * 2 + 1,     "PASS-2 curve on: DV + HDR10+ dropped, static metadata replaced by the core's" } };
+        for (const auto& r : rows) check(R(r.p5, r.hlg, r.rw) == r.want, r.what);
 }
 }  // namespace side_t
 

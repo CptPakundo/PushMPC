@@ -45,13 +45,19 @@ inline std::string SideTraceLine(const SideTraceRec& r)
         r.h10pMaxscl, hx(r.dovi, r.doviHash), hx(r.rpu, r.rpuHash), r.l1MaxPq, r.maxCll, r.maxFall, r.mdlMax);
 }
 
-// What happens to the Dolby Vision data on an output sample:
-// - profile 5 (converted from the RPU by pushcore): the RPU is used up and removed at submit (P5Convert);
+// The ONE side-data rule for an output sample's HDR metadata (every host calls it; user rule: DV / HDR10+ pass through,
+// else DV -> HDR10+ -> HDR10):
+// - rewritten (the core's hdrMetaRewritten: the HDR curve changed the picture): HDR10+ and Dolby Vision describe the
+//   un-curved picture, so both go and the static metadata is REPLACED by the core's hdr10Metadata (the fallback ends at HDR10);
+// - Dolby Vision profile 5 (converted from the RPU by pushcore): the RPU is used up and removed at submit (P5Convert);
 // - an HLG base (profile 8.4) whose pixels went HLG -> PQ into an HDR10 output: the RPU describes the HLG base, not the PQ
-//   picture, so it is removed (StripHlgBase); MPC Video Renderer with "prefer Dolby Vision" would otherwise reshape the
-//   PQ picture with it;
-// - otherwise (8.1 / 7: HDR10 base, unchanged transfer): kept on every sample (Keep).
-enum class DvRpu { Keep, P5Convert, StripHlgBase };
-inline DvRpu DvRpuRule(bool dvP5, bool hlgToPq) { return dvP5 ? DvRpu::P5Convert : hlgToPq ? DvRpu::StripHlgBase : DvRpu::Keep; }
+//   picture, so it is removed (Strip); MPC Video Renderer with "prefer Dolby Vision" would otherwise reshape the PQ picture;
+// - otherwise (8.1 / 7: HDR10 base, unchanged transfer): everything kept on every sample (Keep).
+enum class DvRpu { Keep, P5Convert, Strip };
+struct OutputSide { DvRpu dv; bool rewritten; };   // rewritten: drop HDR10+, replace the static metadata
+inline OutputSide OutputSideRule(bool dvP5, bool hlgToPq, bool rewritten)
+{
+    return { dvP5 ? DvRpu::P5Convert : (hlgToPq || rewritten) ? DvRpu::Strip : DvRpu::Keep, rewritten };
+}
 
 } // namespace pm

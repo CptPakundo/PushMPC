@@ -1042,7 +1042,7 @@ class CPushMpcFilter;
 // Side data (IMediaSideData, LAV's contract) travels with the sample: HDR mastering metadata and content light level
 // for MPC-VR's HDR passthrough/tone mapping; HDR10+ and the Dolby Vision RPU go on every processed sample (a generated
 // frame carries the earlier source frame's), except where the RPU no longer fits the picture: profile 5 (converted,
-// ToP5Output) and an HLG base converted to PQ (pm::DvRpuRule); the 3D offset as it came.
+// ToP5Output), an HLG base converted to PQ and a curved picture (pm::OutputSideRule); the 3D offset as it came.
 static const GUID* const kSideGuids[] = { &IID_MediaSideDataHDR, &IID_MediaSideDataHDRContentLightLevel, &IID_MediaSideDataHDR10Plus,
     &IID_MediaSideDataDOVIMetadataV2, &IID_MediaSideDataDOVIRPU, &IID_MediaSideData3DOffset };
 struct SideData {
@@ -4694,7 +4694,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 // trims, with "prefer Dolby Vision") applies to the processed frames as it would to the decoded ones;
                 // without "prefer Dolby Vision" MPC-VR plays the HDR10 base with its static metadata, as stock does.
                 // Profile 8.4 (HLG base): pushcore turns the HLG picture into HDR10 PQ, which the RPU does not describe:
-                // it is removed from those output samples (pm::DvRpuRule in the copier).
+                // it is removed from those output samples (pm::OutputSideRule in the copier).
                 DXVA2_ExtendedFormat exb; exb.value = m_inCtrl;
                 Log(exb.VideoTransferFunction == kTransHLG
                     ? "Dolby Vision RPU with an HLG base layer: processed as HDR10 (HLG converted to PQ), the RPU is removed from the HDR10 output samples"
@@ -5058,10 +5058,18 @@ void CPushMpcFilter::CopierLoop()
                 FixHdrMin(s->side);
                 if (m_hlgOut.load() && !s->side.m.count(IID_MediaSideDataHDR)) SetHdr10Side(s->side, 1, 1000.0, 0.005, 1000, 0);   // HLG: the BT.2100 reference display
                 if (m_sceneCll.load()) SceneMaxCll(s->side);   // reads Dolby Vision L1 before a strip below
-                if (pm::DvRpuRule(m_dvP5, m_hlgOut.load()) == pm::DvRpu::StripHlgBase) {
-                    // Dolby Vision 8.4: the RPU describes the HLG base, the picture is PQ now (profile 5 lost it at submit)
+                const pm::OutputSide rule = pm::OutputSideRule(m_dvP5, m_hlgOut.load(), m_oi.hdrOutput && m_oi.hdrMetaRewritten);
+                if (rule.dv == pm::DvRpu::Strip) {   // the RPU no longer describes the picture (profile 5 lost it at submit)
                     s->side.m.erase(IID_MediaSideDataDOVIMetadataV2);
                     s->side.m.erase(IID_MediaSideDataDOVIRPU);
+                }
+                if (rule.rewritten) {   // HDR curve: the core's output metadata (m_oi, re-read after every live apply)
+                    const auto& h = m_oi.hdr10Metadata;
+                    s->side.m.erase(IID_MediaSideDataHDR10Plus);
+                    // the source's mastering block stays (Veyra's clamp keeps the peak; the core has no primaries or min)
+                    if (!s->side.m.count(IID_MediaSideDataHDR)) SetHdr10Side(s->side, 1, h.maxMasteringLuminance, h.minMasteringLuminance / 10000.0, 0, 0);
+                    const MediaSideDataHDRContentLightLevel l = { h.maxContentLightLevel, h.maxFrameAverageLightLevel };
+                    s->side.m[IID_MediaSideDataHDRContentLightLevel] = std::vector<BYTE>((const BYTE*)&l, (const BYTE*)&l + sizeof(l));
                 }
                 if (!hdrIn && m_itmOn.load() && IsHdrFmt(s->fmt.fmt)) {   // SDR shown as HDR10: the curve's static metadata
                     std::lock_guard<std::mutex> il(m_itmLock);

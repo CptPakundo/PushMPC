@@ -41,7 +41,7 @@
 //   --backend none, for a K-times frame generation run of the same scene
 // --dump N: every output of source frame >= N appended to dump.raw (uint32 width, height; then per output uint32
 //   source, subframe, kind (0 real, 1 generated) and the RGBA8 pixels); scored by tests/hud-lock-score.py
-// --synth-hdr 1: with synthetic:WxH, a static P010 PQ BT.2020 frame instead: top half a grey ramp (PQ 0.05..10000 nits,
+// --synth-hdr 1[,PEAK,CLL,FALL]: (optional: the stream's static metadata; OUTPUT META prints the core's output metadata) with synthetic:WxH, a static P010 PQ BT.2020 frame instead: top half a grey ramp (PQ 0.05..10000 nits,
 //   linear in PQ code across x), bottom half BT.2020 R, G, B at 10000 nits and R at 1000 nits (HDR curve proof, HDRC-2d2b2)
 // --runtime DIR: PushCoreConfig.runtimeDir (PushFlow's files in DIR\pushflow)
 #include "pushmpc/pushcore_abi.h"
@@ -335,7 +335,7 @@ int wmain(int argc, wchar_t** argv) {
     // (--record 1 stores the hardware results; tools/pushcore_selftest is the stand-alone version)
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0; bool synHdr = false, checkMotion = false, selfTestRecord = false;
+    uint64_t cutAt = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false;
     uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t nrDialsAt = 0; PushCoreSettings nrDialsAtSet{};   // TEST ONLY --nr-dials-at: the NR dials (only those fields are read)
     PushCoreSettings ps{};
@@ -357,7 +357,7 @@ int wmain(int argc, wchar_t** argv) {
                                                        : v == L"ivsr" ? PUSHCORE_SR_METHOD_IVSR : PUSHCORE_SR_METHOD_RTX; continue; }
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
-        if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; continue; }
+        if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; swscanf_s(v.c_str(), L"%*d,%f,%f,%f", &synMeta[0], &synMeta[1], &synMeta[2]); continue; }
         if (k == L"--check") { checkMotion = _wtoi(v.c_str()) != 0; continue; }
         if (k == L"--selftest") { selfTest = v; continue; }
         if (k == L"--record") { selfTestRecord = _wtoi(v.c_str()) != 0; continue; }
@@ -681,7 +681,8 @@ int wmain(int argc, wchar_t** argv) {
     if (synthetic) {
         si.width = syn.W; si.height = syn.H; si.format = PUSHCORE_INPUT_NV12; si.fpsNum = 30 * fine; si.fpsDen = 1;
         si.range = AVCOL_RANGE_MPEG; si.matrix = AVCOL_SPC_BT709; si.primaries = AVCOL_PRI_BT709; si.transfer = AVCOL_TRC_BT709;
-        if (synHdr) { si.format = PUSHCORE_INPUT_P010; si.matrix = AVCOL_SPC_BT2020_NCL; si.primaries = AVCOL_PRI_BT2020; si.transfer = AVCOL_TRC_SMPTE2084; }
+        if (synHdr) { si.format = PUSHCORE_INPUT_P010; si.matrix = AVCOL_SPC_BT2020_NCL; si.primaries = AVCOL_PRI_BT2020; si.transfer = AVCOL_TRC_SMPTE2084;
+                      si.masteringPeakNits = synMeta[0]; si.maxCllNits = synMeta[1]; si.maxFallNits = synMeta[2]; }
     } else {
     if (decoded->format != AV_PIX_FMT_D3D11) { std::cout << "decoder did not produce D3D11 frames\n"; return 1; }
     sw = AVPixelFormat(reinterpret_cast<AVHWFramesContext*>(decoded->hw_frames_ctx->data)->sw_format);
@@ -793,6 +794,8 @@ int wmain(int argc, wchar_t** argv) {
     api->outputInfo(core, &oi);
     std::cout << "pushcore: " << oi.description << std::format("\nopen {:.0f} ms, egress {}, output format {}\n", openMs,
                                                                  oi.egressMode == PUSHCORE_EGRESS_DIRECT ? "direct" : "copy", oi.dxgiFormat);
+    if (oi.hdrOutput) std::cout << std::format("OUTPUT META: rewritten={} peak={} min={} cll={} fall={}\n", oi.hdrMetaRewritten, oi.hdr10Metadata.maxMasteringLuminance,
+                                               oi.hdr10Metadata.minMasteringLuminance, oi.hdr10Metadata.maxContentLightLevel, oi.hdr10Metadata.maxFrameAverageLightLevel);
     const uint32_t m = oi.multiplier;
 
     // "Backbuffer": what MPC-VR's presenter would draw into.
