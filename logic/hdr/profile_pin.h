@@ -9,34 +9,18 @@
 // in the scope the OS reports (system scope = no write, never elevate), never in clone mode, never without the API;
 // the raw restore record of a live instance is taken before the first write to it.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include "tier.h"
+#include <functional>
 #include <string>
 #include <vector>
+#include "../display/identity.h"
 
 namespace pm::hdr {
 
-// ---- screen identity: an alias set per physical screen ------------------------------------------------------------
-inline bool SameText(const std::string& a, const std::string& b)
-{
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        char x = a[i], y = b[i];
-        if (x >= 'A' && x <= 'Z') x = char(x - 'A' + 'a');
-        if (y >= 'A' && y <= 'Z') y = char(y - 'A' + 'a');
-        if (x != y) return false;
-    }
-    return true;
-}
-// Same physical screen: maker + name + serial (string when both have one, else the binary serial). Port, adapter and
-// device instance are never part of it; the product code only decides when a screen has no name at all.
-inline bool SameScreen(const ScreenId& a, const ScreenId& b)
-{
-    if (a.maker.empty() || a.maker != b.maker || !SameText(a.name, b.name)) return false;
-    const bool serialOk = !a.serialText.empty() && !b.serialText.empty() ? a.serialText == b.serialText : a.serial == b.serial;
-    return serialOk && (!a.name.empty() || a.product == b.product);
-}
+using display::SameText;     // the display model's identity rule (logic/display/identity.h)
+using display::SameScreen;
 
 // ---- inputs -------------------------------------------------------------------------------------------------------
 struct ProfileLum {                // a profile's stored luminance (ParseProfileLum)
@@ -53,7 +37,7 @@ struct Pairing {                   // the user's confirmed pick for one physical
 };
 struct PinRecord {                 // PushMPC's stored state per OS device instance (one row of the PinStore)
     std::string instance;          // OS device instance (restore records are per instance)
-    std::string lastWritten;       // what PushMPC last wrote for this instance ("" = never)
+    std::string lastWritten;       // the pick as PushMPC last wrote it here, or found it already set ("" = never): a different default later is the user's hand
     std::vector<std::string> written;   // every name PushMPC added to this instance's list (undo removes exactly these)
     int64_t lastWrittenAt = 0;     // Unix ms; older than the pick = re-paired since, not ours
     int changeBacks = 0;           // events that found the default changed back since our write (critic #7)
@@ -61,12 +45,16 @@ struct PinRecord {                 // PushMPC's stored state per OS device insta
     bool listPresent = false;      // the raw value existed at snapshot time
     std::vector<uint8_t> list;     // raw ICMProfileAC bytes at snapshot time (never logged)
     std::string prevDefault;       // the OS's HDR default at snapshot time ("" = none)
+    std::string seen;              // the OS's HDR default at the moment of the pick ("" = none)
+    int64_t seenAt = 0;            // that pick's confirmedAt; any other value = not recorded for the current pick
 };
 struct LiveScreen {
     ScreenId id;
     bool api = true;               // the OS calls were found (GetProcAddress); false = PushMPC-only numbers
     bool userScope = true;         // the OS reports per-user associations for this screen
     bool clone = false;            // its source drives more than one target
+    bool physical = true;          // display::Kind::Physical with an identity; virtual, remote and unknown screens are never pinned
+    bool twin = false;             // an identical screen (same identity) is connected too: the pick cannot tell them apart
     std::string osDefault;         // the OS's current HDR default profile ("" = none)
     PinRecord rec;                 // this instance's stored state (empty = never seen)
 };
@@ -83,6 +71,7 @@ struct PinDecision {
     NumbersFrom from = NumbersFrom::Os;
     double peakNits = 0, minNits = 0;
     int changeBacks = 0;           // the instance's count after this event (the host stores it)
+    bool inPlace = false;          // the OS uses the pick on this screen now (found so, or written and read back)
     const char* why = "";
 };
 
@@ -104,14 +93,14 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
     d.changeBacks = s.rec.changeBacks;
     auto numbers = [&](const Profile* p, NumbersFrom f) { d.from = f; d.peakNits = p->lum.peakNits; d.minNits = p->lum.minNits; };
     if (mode == PinMode::Off) { d.why = "off"; return d; }
-    const Pairing* pair = FindPairing(pairings, s.id);
+    const Pairing* pair = s.physical ? FindPairing(pairings, s.id) : nullptr;
     if (!pair) { d.why = "no confirmed pick"; return d; }
     const Profile* pin = FindProfile(profiles, pair->profile);
     if (!pin || !pin->lum.mhc2) { d.why = "picked profile missing"; return d; }
     numbers(pin, NumbersFrom::Pin);
     const bool ours = !s.rec.lastWritten.empty() && s.rec.lastWrittenAt >= pair->confirmedAt;   // a re-pair resets the record
     if (!ours) d.changeBacks = 0;
-    if (SameText(s.osDefault, pin->name)) { d.why = "already set"; return d; }
+    if (SameText(s.osDefault, pin->name)) { d.inPlace = true; d.why = "already set"; return d; }
     // a calibration made after the pick and paired to no screen: never reverted, the OS's numbers meanwhile
     const Profile* cur = s.osDefault.empty() ? nullptr : FindProfile(profiles, s.osDefault);
     bool curPaired = false;
@@ -125,17 +114,21 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
     // changed back (not distinct changes); a mid-play numbers query never counts
     if (ours && SameText(s.rec.lastWritten, pin->name)) { d.changeBacks += ev != PinEvent::MidPlay; d.act = PinAct::AskKeepMine; d.profile = s.osDefault; d.why = "changed since our write"; return d; }
     if (mode != PinMode::Everywhere) { d.why = "PushMPC only"; return d; }
-    if (ev == PinEvent::MidPlay) { d.why = "mid-play"; return d; }
     if (!s.api) { d.why = "no OS calls"; return d; }
     if (s.clone) { d.why = "clone mode"; return d; }
+    if (s.twin) { d.why = "identical screens"; return d; }
     if (!s.userScope) { d.why = "system scope"; return d; }
+    // the user switched Windows between the pick and our first write: kept, like a switch after it
+    if (!ours && s.rec.seenAt == pair->confirmedAt && !SameText(s.osDefault, s.rec.seen)) { d.act = PinAct::AskKeepMine; d.profile = s.osDefault; d.why = "changed since the pick"; return d; }
+    if (ev == PinEvent::MidPlay) { d.why = "mid-play"; return d; }
     d.act = PinAct::Write; d.profile = pin->name; d.snapshotFirst = !s.rec.snapshotTaken; d.why = "write";
     return d;
 }
 
 // ---- the one store: the user's pairings + PushMPC's per-instance records -----------------------------------------
 // Text, one row per line, tab-split fields: "P profile confirmedAt [maker name serialText serial product]..." and
-// "R instance lastWritten lastWrittenAt changeBacks snapshotTaken listPresent base64(list) prevDefault [written]...".
+// "R instance lastWritten lastWrittenAt changeBacks snapshotTaken listPresent base64(list) prevDefault [written]...",
+// followed by "S seenAt seen" when the default was recorded at the pick (that row belongs to the R row before it).
 // Text fields escape '%', tab and newline as %25 %09 %0A. Load rejects anything malformed (the writer moves it aside, see UpdatePinStore).
 struct PinStore { std::vector<Pairing> pairings; std::vector<PinRecord> records; };
 // What the one writer (UpdatePinStore) did, and the page's note key for it (the ONE mapping; null = no note).
@@ -220,6 +213,7 @@ inline std::string SaveStore(const PinStore& st)
            + "\t" + std::to_string(int(r.snapshotTaken)) + "\t" + std::to_string(int(r.listPresent)) + "\t" + B64(r.list) + "\t" + Esc(r.prevDefault);
         for (const auto& w : r.written) o += "\t" + Esc(w);
         o += "\n";
+        if (r.seenAt) o += "S\t" + std::to_string(r.seenAt) + "\t" + Esc(r.seen) + "\n";
     }
     return o;
 }
@@ -244,10 +238,104 @@ inline bool LoadStore(const std::string& text, PinStore& st)
                 if (!UnB64(f[7], r.list)) throw 0;
                 for (size_t i = 9; i < f.size(); ++i) r.written.push_back(Unesc(f[i]));
                 st.records.push_back(std::move(r));
+            } else if (f[0] == "S" && f.size() == 3 && !st.records.empty()) {
+                st.records.back().seenAt = std::stoll(f[1]); st.records.back().seen = Unesc(f[2]);
             } else throw 0;
         }
     } catch (...) { st = {}; return false; }
     return true;
+}
+
+// ---- one event on all live screens ----------------------------------------------------------------------------------
+// What the pin asks of the OS (Windows: hdr_profile.h WinPinOs; a fake in the contract). Screens are indexes into the list.
+struct PinOs {
+    struct Now { bool api = false, userScope = false; std::string osDefault; };
+    std::function<std::vector<Profile>()> profiles;
+    std::function<Now(size_t)> now;                                        // read-only
+    std::function<bool(size_t, PinRecord&)> snapshot;                      // read-only: listPresent + list
+    std::function<bool(const PinRecord&, const std::string&)> listed;      // the snapshot already held this name
+    std::function<bool(const PinStore&)> save;                             // the store, now (the caller holds its lock)
+    std::function<bool(size_t, const std::string&)> makeDefault;           // the ONE write to the OS
+    std::function<int64_t()> clock;                                        // Unix ms
+};
+inline LiveScreen ToLiveScreen(const display::Display& d, const PinOs::Now& n, const std::vector<PinRecord>& store)
+{
+    LiveScreen s;
+    s.id = d.f.edid; s.api = n.api; s.userScope = n.userScope; s.osDefault = n.osDefault;
+    s.clone = !d.f.mirrorGroup.empty(); s.twin = d.id == display::IdState::Ambiguous;
+    s.physical = d.kind == display::Kind::Physical && d.id != display::IdState::None;
+    s.rec.instance = d.f.attachment;
+    for (const auto& r : store) if (SameText(r.instance, d.f.attachment)) s.rec = r;
+    return s;
+}
+// Why a screen may not be pinned, as the page's key (hdrpin.js WHY, the same five keys); null = it may.
+inline const char* PinBlocked(const display::Display& d)
+{
+    if (d.kind == display::Kind::Virtual) return "virtual";
+    if (d.kind == display::Kind::Remote) return "remote";
+    if (d.kind == display::Kind::Unknown || d.id == display::IdState::None) return "unknown";
+    if (!d.f.mirrorGroup.empty()) return "cloned";
+    return d.id == display::IdState::Ambiguous ? "identical" : nullptr;
+}
+// The page's pick on a connected screen: PickProfile plus the OS's default at that moment, kept with the connection (DecidePin
+// then sees a switch made before our first write). False = the screen may not be pinned, nothing stored.
+inline bool PickOnScreen(PinStore& st, const display::Display& d, const PinOs::Now& n, const std::string& profile, int64_t now)
+{
+    if (PinBlocked(d)) return false;
+    PickProfile(st, d.f.edid, profile, now);
+    if (profile.empty() || !n.api || d.f.attachment.empty()) return true;
+    auto r = std::find_if(st.records.begin(), st.records.end(), [&](const PinRecord& x) { return SameText(x.instance, d.f.attachment); });
+    if (r == st.records.end()) { st.records.emplace_back(); r = st.records.end() - 1; r->instance = d.f.attachment; }
+    r->seen = n.osDefault; r->seenAt = now;
+    return true;
+}
+// DecidePin per live screen and at most one write each. The restore record (raw list, previous default, the name about to be
+// added) is SAVED before the OS is touched: a crash at any step leaves either nothing changed or a record that undoes it. The
+// record is stamped as ours only after the OS took the write, or when the pick was found already set. Returns one decision
+// per screen (inPlace = the OS uses the pick now); changed = the caller saves the store once more.
+inline std::vector<PinDecision> PinOnEvent(PinMode mode, PinEvent ev, const std::vector<display::Display>& screens, PinStore& st,
+                                           const PinOs& os, bool& changed)
+{
+    std::vector<PinDecision> out(screens.size());
+    if (mode == PinMode::Off || st.pairings.empty()) return out;
+    const auto profiles = os.profiles();
+    for (size_t i = 0; i < screens.size(); ++i) {
+        const LiveScreen s = ToLiveScreen(screens[i], os.now(i), st.records);
+        PinDecision& d = out[i] = DecidePin(mode, ev, st.pairings, profiles, s);
+        if (ev == PinEvent::MidPlay || mode != PinMode::Everywhere || (d.act == PinAct::None && !d.inPlace)) continue;
+        if (d.act == PinAct::AskKeepMine && d.changeBacks == s.rec.changeBacks) continue;   // nothing new to keep
+        PinRecord r = s.rec;
+        auto put = [&] {
+            changed = true;
+            for (auto& x : st.records) if (SameText(x.instance, r.instance)) { x = r; return; }
+            st.records.push_back(r);
+        };
+        const Pairing& pair = *FindPairing(st.pairings, s.id);
+        if (d.act == PinAct::Write) {
+            if (!r.snapshotTaken) {
+                if (!os.snapshot(i, r)) { d.why = "no restore record"; continue; }
+                r.prevDefault = s.osDefault; r.snapshotTaken = true;
+            }
+            bool known = os.listed(r, d.profile);
+            for (const auto& w : r.written) known |= SameText(w, d.profile);
+            if (!known) r.written.push_back(d.profile);
+            r.changeBacks = d.changeBacks;
+            put();
+            if (!os.save(st)) { d.why = "store not saved"; continue; }
+            if (!os.makeDefault(i, d.profile)) { d.why = "the OS refused"; continue; }
+            d.inPlace = SameText(os.now(i).osDefault, d.profile);
+        } else if (d.inPlace && SameText(r.lastWritten, pair.profile) && r.lastWrittenAt >= pair.confirmedAt) continue;   // known right
+        r.changeBacks = d.changeBacks;
+        if (d.act != PinAct::AskKeepMine) { r.lastWritten = pair.profile; r.lastWrittenAt = os.clock(); }
+        put();
+    }
+    return out;
+}
+// The status line's word for the screen the picture is on.
+enum class PinWord { None, Pinned, OwnOnly, Changed };
+inline PinWord WordOf(const PinDecision& d)
+{
+    return d.from == NumbersFrom::Os ? PinWord::None : d.act == PinAct::AskKeepMine ? PinWord::Changed : d.inPlace ? PinWord::Pinned : PinWord::OwnOnly;
 }
 
 // ---- profile luminance: ICC tag table -> MHC2 (min/peak, s15Fixed16) + lumi (XYZ, Y) ---------------------------------

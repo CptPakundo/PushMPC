@@ -5,13 +5,17 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
 #include <iterator>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 #include "../../logic/hdr/profile_pin.h"
-#include "../../platform/display/hdr_profile.h"
+#include "../../platform/display/hdr_pin_host.h"
 
 using namespace pm::hdr;
+namespace display = pm::display;
 
 namespace {
 // a minimal ICC buffer: header ("acsp" at 36), tag table, an MHC2 tag and a lumi tag (big endian, s15Fixed16)
@@ -115,13 +119,13 @@ LOGIC_MODULE(hdr_pin)
     // with every byte value mod 256, escapes in names, two aliases, a written set); malformed text = empty store ----
     { PinStore st; st.pairings = { { { tv1, ScreenId{ "BBB", "TV\tB%", "", 4242, 0x2223 } }, "tv cal.icc", 1765000000123 } };
       PinRecord r; r.instance = "DISPLAY\\X\\1"; r.lastWritten = "tv cal.icc"; r.written = { "tv cal.icc", "a%b.icc" }; r.lastWrittenAt = 1765000000456;
-      r.changeBacks = 3; r.snapshotTaken = r.listPresent = true; for (int i = 0; i < 146; ++i) r.list.push_back(uint8_t(i * 7 + 1)); r.prevDefault = "mon-cal.icc";
+      r.changeBacks = 3; r.snapshotTaken = r.listPresent = true; for (int i = 0; i < 146; ++i) r.list.push_back(uint8_t(i * 7 + 1)); r.prevDefault = "mon-cal.icc"; r.seen = "tv\tcal.icc"; r.seenAt = 1765000000123;
       st.records = { r, PinRecord{ "i2" } };
       const std::string text = SaveStore(st); PinStore back;
       CHECK(LoadStore(text, back)); CHECK_EQ(SaveStore(back), text);
       CHECK(back.pairings.size() == 1 && back.pairings[0].aliases.size() == 2 && SameScreen(back.pairings[0].aliases[0], tv1) && back.pairings[0].aliases[1].name == "TV\tB%");
       CHECK(back.records.size() == 2 && back.records[0].list == r.list && back.records[0].written == r.written && back.records[0].lastWrittenAt == r.lastWrittenAt
-            && back.records[0].changeBacks == 3 && back.records[0].prevDefault == r.prevDefault && back.records[1].list.empty() && !back.records[1].listPresent);
+            && back.records[0].changeBacks == 3 && back.records[0].prevDefault == r.prevDefault && back.records[0].seen == r.seen && back.records[0].seenAt == r.seenAt && !back.records[1].seenAt && back.records[1].list.empty() && !back.records[1].listPresent);
       CHECK(!LoadStore("R\tx\ty\t1\t0\t1\t1\tnot*b64\t\n", back) && back.records.empty() && back.pairings.empty());
       // the pick (only setter of confirmedAt): new screen -> new pairing; a second identity joins via sameAs; re-pick updates
       PinStore p; PickProfile(p, mon, "a.icc", 1); PickProfile(p, tv1, "b.icc", 2); PickProfile(p, other, "b.icc", 2, &tv1); PickProfile(p, tv2, "c.icc", 3);
@@ -132,10 +136,88 @@ LOGIC_MODULE(hdr_pin)
             live(mon, "")).why == std::string("no confirmed pick") && LoadStore(SaveStore(p), q) && SaveStore(q) == SaveStore(p));
       CHECK(!PinSaveNote(PinSave::Ok) && !PinSaveNote(PinSave::Unchanged) && PinSaveNote(PinSave::Busy) == std::string("busy")
             && PinSaveNote(PinSave::Reset) == std::string("reset") && PinSaveNote(PinSave::WriteFailed) == std::string("busy")); }
-#ifdef _WIN32
-    // inert without a pairing: the event entry on the live screens writes nothing and leaves the store empty
-    { PinStore none; CHECK(!PinOnEvent(PinMode::Everywhere, PinEvent::PlayerStart, ReadActiveDisplays(), none) && none.records.empty()); }
-#endif
+
+    // ---- events on a made-up PC (FakePc: screens, per-connection defaults, the saved store; every save goes through the text form)
+    // steps: start / join / play = an event; hand=X the user switches screen 0 in Windows; pick=X a new pick for it; mode=off|own;
+    // plug = the second screen is connected; dieSave / dieSet / refuse / noSave = the next event: the player dies right after
+    // the record is saved, right after Windows took the write, Windows refuses, the store cannot be saved.
+    // expect: each screen's default at the end, writes to Windows, the status word for screen 0.
+    const auto real = [](const char* port, const ScreenId& id) { display::DisplayFacts f; f.session = f.attachment = port; f.edid = id; f.edidValid = true; f.transport = display::Transport::Hdmi; return f; };
+    const auto with = [](display::DisplayFacts f, void (*m)(display::DisplayFacts&)) { m(f); return f; };
+    const auto clone = [](display::DisplayFacts& f) { f.mirrorGroup = "g"; };
+    const auto a = real("p1", mon), b = real("p2", tv1);
+    struct PcRow { const char* what; std::vector<display::DisplayFacts> live; std::vector<std::string> def; const char* steps; std::vector<std::string> end; int writes; PinWord word; };
+    const PcRow pc[] = {
+        { "wrong at start: set once; a second player finds it done", { a }, { "tv-cal.icc" }, "start start", { "mon-cal.icc" }, 1, PinWord::Pinned },
+        { "already right: nothing written", { a }, { "mon-cal.icc" }, "start", { "mon-cal.icc" }, 0, PinWord::Pinned },
+        { "both connected screens are right before the window moves", { a, b }, { "tv-cal.icc", "mon-cal.icc" }, "start", { "mon-cal.icc", "tv-cal.icc" }, 2, PinWord::Pinned },
+        { "mid-play: never written", { a }, { "tv-cal.icc" }, "play", { "tv-cal.icc" }, 0, PinWord::OwnOnly },
+        { "switched by hand after our write: kept", { a }, { "tv-cal.icc" }, "start hand=old-unpaired.icc play start start", { "old-unpaired.icc" }, 1, PinWord::Changed },
+        { "switched by hand after it was found right: kept", { a }, { "mon-cal.icc" }, "start hand=tv-cal.icc start start", { "tv-cal.icc" }, 0, PinWord::Changed },
+        { "a new pick ends the user's own switch", { a }, { "mon-cal.icc" }, "start hand=tv-cal.icc start pick=mon-cal.icc start", { "mon-cal.icc" }, 1, PinWord::Pinned },
+        { "switched by hand between the pick and the first start: kept", { a }, { "tv-cal.icc" }, "pick=mon-cal.icc hand=old-unpaired.icc play start start", { "old-unpaired.icc" }, 0, PinWord::Changed },
+        { "the same, with no default at the pick", { a }, { "" }, "pick=mon-cal.icc hand=tv-cal.icc start", { "tv-cal.icc" }, 0, PinWord::Changed },
+        { "picked and left alone: set once", { a }, { "tv-cal.icc" }, "pick=mon-cal.icc start start", { "mon-cal.icc" }, 1, PinWord::Pinned },
+        { "a screen plugged in while playing", { a, b }, { "mon-cal.icc", "mon-cal.icc" }, "unplug start plug join", { "mon-cal.icc", "tv-cal.icc" }, 1, PinWord::Pinned },
+        { "the TV's other identity on a new connection", { real("p3", tv2) }, { "" }, "start", { "tv-cal.icc" }, 1, PinWord::Pinned },
+        { "two identical screens: not told apart, not written", { b, real("p3", tv1) }, { "", "" }, "start", { "", "" }, 0, PinWord::OwnOnly },
+        { "virtual screen with a copied identity", { with(a, [](display::DisplayFacts& f) { f.transport = display::Transport::IndirectVirtual; }) }, { "tv-cal.icc" }, "start", { "tv-cal.icc" }, 0, PinWord::None },
+        { "remote session", { with(a, [](display::DisplayFacts& f) { f.remoteSession = true; }) }, { "tv-cal.icc" }, "start", { "tv-cal.icc" }, 0, PinWord::None },
+        { "cloned desktop", { with(a, clone), with(b, clone) }, { "tv-cal.icc", "" }, "start", { "tv-cal.icc", "" }, 0, PinWord::OwnOnly },
+        { "no screens", {}, {}, "start", {}, 0, PinWord::None },
+        { "player dies before the write: the next start does it", { a }, { "tv-cal.icc" }, "dieSave start start", { "mon-cal.icc" }, 1, PinWord::Pinned },
+        { "player dies after the write: recognised, a later hand switch kept", { a }, { "tv-cal.icc" }, "dieSet start hand=tv-cal.icc start", { "tv-cal.icc" }, 1, PinWord::Changed },
+        { "the record cannot be saved: not written", { a }, { "tv-cal.icc" }, "noSave", { "tv-cal.icc" }, 0, PinWord::OwnOnly },
+        { "Windows refuses: own numbers, tried again at the next start", { a }, { "tv-cal.icc" }, "refuse start", { "mon-cal.icc" }, 1, PinWord::Pinned },
+        { "PushMPC only", { a }, { "tv-cal.icc" }, "mode=own start", { "tv-cal.icc" }, 0, PinWord::OwnOnly },
+        { "off: a player already open stops pinning", { a, b }, { "tv-cal.icc", "" }, "unplug start mode=off plug join", { "mon-cal.icc", "" }, 1, PinWord::None },
+    };
+    // a screen that may not be pinned: the page's key, and the pick stores nothing
+    const auto f = [&](void (*m)(display::DisplayFacts&)) { return display::Resolve({ with(a, m) })[0]; };
+    const std::pair<display::Display, const char*> blocked[] = {
+        { f([](display::DisplayFacts& x) { x.transport = display::Transport::IndirectVirtual; }), "virtual" }, { f([](display::DisplayFacts& x) { x.remoteSession = true; }), "remote" },
+        { f([](display::DisplayFacts& x) { x.edidValid = false; }), "unknown" }, { f(clone), "cloned" }, { display::Resolve({ b, real("p3", tv1) })[0], "identical" } };
+    for (const auto& x : blocked) { PinStore st; const char* why = PinBlocked(x.first); CHECK_EQ(std::string(why ? why : ""), std::string(x.second)); CHECK(!PickOnScreen(st, x.first, { true, true, "" }, "mon-cal.icc", 1) && st.pairings.empty() && st.records.empty()); }
+    CHECK(!PinBlocked(display::Resolve({ a })[0]));
+    for (const PcRow& r : pc) {
+        struct Dies {};
+        std::vector<display::DisplayFacts> now = r.live; std::vector<std::string> def = r.def;
+        std::string disk = SaveStore({ pairs, {} }); PinMode mode = PinMode::Everywhere; PinWord word = PinWord::None;
+        int writes = 0; int64_t t = 300; bool undoable = true; std::map<size_t, std::string> before;   // before our first write
+        for (std::istringstream in(r.steps); !in.eof();) {
+            std::string step; in >> step;
+            const std::string arg = step.substr((std::min)(step.size(), step.find('=') + 1));
+            ++t;
+            if (step.rfind("hand=", 0) == 0) { def[0] = arg; continue; }
+            if (step.rfind("pick=", 0) == 0) { PinStore st; LoadStore(disk, st); PickOnScreen(st, display::Resolve(now)[0], { true, true, def[0] }, arg, t); disk = SaveStore(st); continue; }
+            if (step.rfind("mode=", 0) == 0) { mode = arg == "off" ? PinMode::Off : PinMode::OwnNumbers; continue; }
+            if (step == "unplug") { now.resize(1); continue; }
+            if (step == "plug") { now = r.live; continue; }
+            PinOs os;
+            os.profiles = [&] { return profiles; };
+            os.now = [&](size_t i) { return PinOs::Now{ true, true, def[i] }; };
+            os.snapshot = [&](size_t i, PinRecord& rec) { rec.listPresent = !def[i].empty(); rec.list.assign(def[i].begin(), def[i].end()); return true; };
+            os.listed = [](const PinRecord& rec, const std::string& n) { return SameText(std::string(rec.list.begin(), rec.list.end()), n); };
+            os.save = [&](const PinStore& st) { if (step == "noSave") return false; disk = SaveStore(st); if (step == "dieSave") throw Dies{}; return true; };
+            os.makeDefault = [&](size_t i, const std::string& n) {
+                before.emplace(i, def[i]);
+                PinStore st; LoadStore(disk, st); bool rec = false;   // the way back is on disk before Windows is touched
+                for (const auto& x : st.records) rec |= x.instance == now[i].attachment && x.snapshotTaken && x.prevDefault == before[i] && x.written == std::vector<std::string>{ n };
+                undoable &= rec;
+                if (step == "refuse") return false;
+                def[i] = n; ++writes; if (step == "dieSet") throw Dies{}; return true; };
+            os.clock = [&] { return t; };
+            PinStore st; LoadStore(disk, st); bool changed = false;
+            try {
+                const auto d = PinOnEvent(mode, step == "join" ? PinEvent::ScreenAppears : step == "play" ? PinEvent::MidPlay : PinEvent::PlayerStart, display::Resolve(now), st, os, changed);
+                word = d.empty() ? PinWord::None : WordOf(d[0]);
+                if (changed && step != "noSave") disk = SaveStore(st);
+            } catch (const Dies&) {}
+        }
+        std::string got; for (const auto& x : def) got += x + " ";
+        const bool ok = def == r.end && writes == r.writes && word == r.word && undoable;
+        logic_test::Report(lt_counts_, ok, r.what, __FILE__, __LINE__, ok ? "" : "got " + got + "writes " + std::to_string(writes) + " word " + std::to_string(int(word)) + (undoable ? "" : " NO RECORD BEFORE A WRITE"));
+    }
 }
 
 // Read-only: the stored luminance of every profile in a folder (default: the Windows colour folder), then per live
@@ -148,9 +230,17 @@ LOGIC_TOOL(hdr_profile_lum)
     const std::filesystem::path dir = argc >= 1 ? std::filesystem::path(argv[0]) : ColorDir();
     const auto profiles = ReadProfiles(dir);
     for (const auto& p : profiles) std::printf("%s: peak %.1f min %.4f lumi %.1f\n", p.name.c_str(), p.lum.peakNits, p.lum.minNits, p.lum.lumiNits);
-    for (const auto& a : ReadActiveDisplays()) {
-        const HdrDefault d = ReadHdrDefault(a);
-        const LiveScreen s = ToLiveScreen(a, d, {});
+    const auto live = ReadActiveDisplays();
+    std::vector<pm::display::DisplayFacts> facts;
+    for (const auto& a : live) facts.push_back(a.facts);
+    const auto screens = pm::display::Resolve(facts);
+    for (size_t i = 0; i < live.size(); ++i) {
+        const ActiveDisplay& a = live[i];
+        const LiveScreen s = ToLiveScreen(screens[i], WinPinOs(live).now(i), {});
+        const auto& f = screens[i].f;
+        std::printf("screen %zu: kind %d identity %d pin %s transport %d desktop %lld,%lld-%lld,%lld %.3f Hz hdr %d\n", i + 1, int(screens[i].kind), int(screens[i].id),
+            pm::display::Eligible(pm::display::Feature::HdrPin, screens[i]) && !s.twin ? "yes" : "no", int(f.transport), (long long)f.desktop.left, (long long)f.desktop.top,
+            (long long)f.desktop.right, (long long)f.desktop.bottom, f.refresh.den ? double(f.refresh.num) / f.refresh.den : 0.0, f.hdrOn);
         const auto& id = s.id;
         bool present = false; std::vector<uint8_t> list;
         const bool read = ReadIcmList(s.rec.instance, present, list);

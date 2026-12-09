@@ -18,6 +18,7 @@ struct OsdSources {
     // its brightness in nits (ItmDisplay: DXGI_OUTPUT_DESC1 of the output showing the player; 0 = not reported); peakSetting: the
     // user's Display peak setting replaces the reported peak (the value PushMPC and MPC-VR use)
     float peakNits = 0, fullFrameNits = 0, minNits = 0; bool peakSetting = false;
+    int pin = 0;   // the HDR calibration pin on this screen (pm::hdr::PinWord)
     // MPC-VR's HDR tone map as it runs (IVideoRenderer::GetSettings, proven layouts only): its type number (PropPage's list) and nits; 0 = off / not read;
     // vrDvOwn: its Dolby Vision method is not the HDR method (ST 2094-10 when the stream has L1 metadata, which PushMPC cannot see)
     int vrToneMapType = 0, vrToneMapNits = 0; bool vrDvOwn = false;
@@ -55,6 +56,7 @@ inline int OsdLavDecoderIndex(const wchar_t* name)
 struct OsdSeen {
     std::atomic<bool> sideRead{ false }, hdr10Plus{ false }, peakSetting{ false };   // HDR10+ stays seen for the connection (not every frame carries it)
     std::atomic<int> maxCll{ 0 }, maxFall{ 0 }, masteringNits{ 0 }, decoder{ -1 }, vrToneMap{ 0 };
+    std::atomic<int> pin{ 0 };
     std::atomic<float> peakNits{ 0 }, fullFrameNits{ 0 }, minNits{ 0 };
     std::atomic<unsigned long long> dest{ 0 };
 };
@@ -69,7 +71,7 @@ inline OsdSources OsdSourcesRead(const Display& d, UINT inColour, int dvProfile,
     s.vrrKnown = d.vrrKnown; s.vrr = d.vrr; s.vrrReach = d.vrrReach;
     const unsigned long long dest = h.dest; s.destW = unsigned(dest >> 32); s.destH = unsigned(dest & 0xFFFFFFFFu);
     if (const int i = h.decoder; i >= 0 && i < kOsdLavUnlisted) s.decoding = kOsdLavDecoders[i].second;
-    s.peakNits = h.peakNits; s.fullFrameNits = h.fullFrameNits; s.minNits = h.minNits; s.peakSetting = h.peakSetting;
+    s.peakNits = h.peakNits; s.fullFrameNits = h.fullFrameNits; s.minNits = h.minNits; s.peakSetting = h.peakSetting; s.pin = h.pin;
     const int tm = h.vrToneMap; s.vrToneMapType = (tm >> 16) & 0xFF; s.vrDvOwn = (tm >> 15) & 1; s.vrToneMapNits = tm & 0x7FFF;
     if (inColour) { DXVA2_ExtendedFormat ex; ex.value = inColour; s.matrix = int(ex.VideoTransferMatrix); s.range = int(ex.NominalRange); s.transfer = int(ex.VideoTransferFunction); }
     s.dvProfile = std::max(0, dvProfile);
@@ -159,7 +161,8 @@ inline std::vector<OsdSeg> OsdDisplayRow(const OsdSources& s)
     std::wstring hz;
     if (s.refreshHz > 0) { swprintf(b, 32, std::fabs(s.refreshHz - std::round(s.refreshHz)) < 0.05 ? L"%.0f Hz" : L"%.2f Hz", s.refreshHz); hz = b; }
     for (const std::wstring& w : { hz, s.displayBits > 0 ? std::to_wstring(s.displayBits) + L"-bit" : std::wstring(),
-                                   s.hdrKnown ? std::wstring(s.displayHdr ? L"HDR on" : L"HDR off") : std::wstring(), OsdVrrText(s) })
+                                   s.hdrKnown ? std::wstring(s.displayHdr ? L"HDR on" : L"HDR off") : std::wstring(),
+                                   OsdWord({ { 1, L"calibration pinned" }, { 2, L"calibration pinned for PushMPC only" }, { 3, L"calibration changed in Windows" } }, s.pin), OsdVrrText(s) })
         v.push_back({ w, L"", L"" });
     return OsdRow(L"Display", std::move(v));
 }
