@@ -31,7 +31,7 @@ jobs:
         with: { path: repo, fetch-depth: 0, filter: 'blob:none' }   # origin/rel/1.0 for check-size's ratchet (its size-baseline.json); blobs on demand
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
         with: { arch: x64 }
-      - name: schema generator up to date (gen.js --check: every generated file)
+      - name: "schema generator up to date (gen.js --check: every generated file)"
         run: node repo/schema/gen.js --check
       - name: auto_test (every Auto row) and logic_test (the build entry's contract component), one loop
         timeout-minutes: 15
