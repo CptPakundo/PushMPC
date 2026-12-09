@@ -16,8 +16,9 @@ foreach ($e in $Exe) {
     $a = @(if ($argsOf[$n]) { & $argsOf[$n] (Split-Path $e) })
     $x = $e; if ($e -like '*.js') { $x = 'node'; $a = @($e) + $a }
     $out = (& $x @a 2>&1 | Out-String).TrimEnd() -split "\r?\n"; $rc = $LASTEXITCODE
-    $out | Where-Object { $_ -match '\[FAIL\]|^FAIL' }; $out | Select-Object -Last 3
-    if ($rc -ne 0 -or -not ($out -match $m)) { $bad += "$n (exit $rc)" }
+    $ok = $rc -eq 0 -and ($out -match $m); $rows = @($out -cmatch '\[FAIL\]|^\s*FAIL'); $rows
+    if ($ok -or $rows) { $out | Select-Object -Last 3 } else { $out }   # red without a failing row (a crash, no verdict): the whole output
+    if (-not $ok) { $bad += "$n (exit $rc)" }
 }
 if ($bad) { Write-Host "::error::failed: $($bad -join ', ')"; exit 1 }
 "run-tests: $($Exe.Count) passed"
