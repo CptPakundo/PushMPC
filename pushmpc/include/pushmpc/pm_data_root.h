@@ -59,24 +59,36 @@ inline std::wstring DataPath(const std::wstring& sub)
 #endif
 }
 
-// pmml's runtime folder (ort\<flavor>\ with an ONNX Runtime library), the pick on given inputs (pure: the contract rows pass
-// temp folders): a set env is authoritative (that folder or none: a test's or user's override never silently picks another),
-// else the stored setting, else the first <dir>\pmml walking up from walkFrom's folder, else the first of data. Empty when
-// none holds a runtime.
+// a usable pmml runtime folder holds any of these files (relative). The default: an ONNX Runtime (ort\<core|directml>\);
+// a host whose backends need no ONNX Runtime passes its own (ncnn / webgpu: graphs/synth-yuv.onnx).
+using MlMarks = std::vector<std::filesystem::path>;
+inline MlMarks OrtMarks()
+{
+#if defined(_WIN32)
+    const char* lib = "onnxruntime.dll";
+#elif defined(__APPLE__)
+    const char* lib = "libonnxruntime.dylib";
+#else
+    const char* lib = "libonnxruntime.so";
+#endif
+    return {std::filesystem::path("ort") / "core" / lib, std::filesystem::path("ort") / "directml" / lib};
+}
+// the hosts' checks: pmml's graphs (the ncnn / webgpu / ORT ml backends); the anime upscaler model (Kodi, VLC 3)
+inline MlMarks GraphMarks() { return {std::filesystem::path("graphs") / "synth-yuv.onnx"}; }
+inline MlMarks AnimeSrMarks() { return {std::filesystem::path("graphs") / "anime-sr" / "ArtCNN_C4F16.onnx"}; }
+
+// pmml's runtime folder, the pick on given inputs (pure: the contract rows pass temp folders): a set env is authoritative
+// (that folder or none: a test's or user's override never silently picks another), else the stored setting, else the first
+// <dir>\pmml walking up from walkFrom's folder, else the first of data. Empty when none is usable (holds one of marks).
 inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& env, const std::filesystem::path& reg,
-                                             const std::filesystem::path& walkFrom, const std::vector<std::filesystem::path>& data)
+                                             const std::filesystem::path& walkFrom, const std::vector<std::filesystem::path>& data,
+                                             const MlMarks& marks = OrtMarks())
 {
     namespace fs = std::filesystem;
-    const auto ok = [](const fs::path& p) {
+    const auto ok = [&marks](const fs::path& p) {
         std::error_code ec;
-        for (const char* f : {"core", "directml"})
-#if defined(_WIN32)
-            if (!p.empty() && fs::is_regular_file(p / "ort" / f / "onnxruntime.dll", ec)) return true;
-#elif defined(__APPLE__)
-            if (!p.empty() && fs::is_regular_file(p / "ort" / f / "libonnxruntime.dylib", ec)) return true;
-#else
-            if (!p.empty() && fs::is_regular_file(p / "ort" / f / "libonnxruntime.so", ec)) return true;
-#endif
+        for (const fs::path& m : marks)
+            if (!p.empty() && fs::is_regular_file(p / m, ec)) return true;
         return false;
     };
     if (!env.empty()) return ok(env) ? env : fs::path();
@@ -99,9 +111,10 @@ inline std::filesystem::path StoredMlRuntime()
 #endif
 }
 
-// The live pick, the same order on every OS: PMML_RUNTIME, the stored setting (default StoredMlRuntime(); a host passes its
-// own ReadSetting("MlRuntime")), the calling module (<install>\core\pushcore.dll -> <install>\pmml; Windows), the data roots.
-inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored = StoredMlRuntime())
+// The live pick, the same order on every OS and host: PMML_RUNTIME, the stored setting (default StoredMlRuntime(); a host
+// passes its own ReadSetting("MlRuntime")), the calling module (<install>\core\pushcore.dll -> <install>\pmml; Windows), the
+// data roots; usable = holds one of marks (the host's check). A per-call option (a host's ml_runtime) stays above this.
+inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored = StoredMlRuntime(), const MlMarks& marks = OrtMarks())
 {
     namespace fs = std::filesystem;
 #if defined(_WIN32)
@@ -110,11 +123,23 @@ inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(&StoredMlRuntime), &self))
         GetModuleFileNameW(self, path, MAX_PATH);
-    return MlRuntimeFolder(EnvW(L"PMML_RUNTIME"), stored, path, {DataPath(L"pmml")});
+    return MlRuntimeFolder(EnvW(L"PMML_RUNTIME"), stored, path, {DataPath(L"pmml")}, marks);
 #else
     const char* e = std::getenv("PMML_RUNTIME");
     const std::vector<std::string> d = DataRoots("pmml");
-    return MlRuntimeFolder(e ? fs::path(e) : fs::path(), stored, {}, std::vector<fs::path>(d.begin(), d.end()));
+    return MlRuntimeFolder(e ? fs::path(e) : fs::path(), stored, {}, std::vector<fs::path>(d.begin(), d.end()), marks);
+#endif
+}
+
+// the same pick for a host's narrow file APIs. storedOffWindows: the host's ReadSetting("MlRuntime") (its settings file);
+// on Windows that is the registry value StoredMlRuntime() reads wide. Empty when none is usable or the folder has no
+// narrow form.
+inline std::string MlRuntimeDirA(const MlMarks& marks, [[maybe_unused]] const std::string& storedOffWindows = {})
+{
+#if defined(_WIN32)
+    try { return MlRuntimeFolder(StoredMlRuntime(), marks).string(); } catch (...) { return {}; }
+#else
+    return MlRuntimeFolder(storedOffWindows, marks).string();
 #endif
 }
 
