@@ -1,10 +1,12 @@
 """check-numbers.py: the bare-number ratchet beside check-size.ps1 (which calls it). Counts, per product source file, the
 numeric literals no name explains. Scope, excluded paths and the benign values are data in numbers-baseline.json, with the
-per-file counts. The total may only fall (numbers may move between existing files); a new file must have none. Not counted: comments, strings and char literals (format widths, version strings),
+per-file counts. The total may only fall (numbers may move between existing files); a new file (not in the --base tree) must have none; a base
+older than the guard (no numbers-baseline.json there) is judged by the stored total only. Not counted: comments, strings and char literals (format widths, version strings),
 preprocessor lines except a function-like #define's body, named definitions (a const/constexpr declaration's
 initializer, object-like #define, enum bodies), static_assert, array sizes/indexes [n], shift counts, hex/binary bit
 patterns, numbers next to a *version* name, and the benign values in the JSON (0, 1, 2, 0.5, 2^n, 2^n-1 ranges, powers of
-ten as unit conversions). Exit 0 ok, 1 a count rose, 3 baseline unreadable.
+ten as unit conversions). Exit 0 ok, 1 a count rose, 3 baseline unreadable or base
+not found.
     py -3 -I -B check-numbers.py [--root R] [--base REF] [--update] [--list FILE (line: literal)]"""
 import json, re, subprocess, sys
 from pathlib import Path
@@ -107,14 +109,16 @@ def main(a):
         print('\n'.join(hits)); return 0
     now, files, bad = scan(root, bl), bl['files'], 0
     ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'   # new = not in the base (HEAD) tree
-    old = set(subprocess.run(['git', '-C', str(root), 'ls-tree', '-r', '--name-only', '-z', ref], capture_output=True)
-              .stdout.decode('utf-8').split(chr(0)))
+    git = lambda *c: subprocess.run(['git', '-C', str(root), *c], capture_output=True)
+    if git('rev-parse', '--verify', '-q', ref + '^{commit}').returncode:
+        print(f'check-numbers: base {ref} not found'); return 3
+    r = git('show', ref + ':scripts/numbers-baseline.json')   # absent: the guard did not exist at the base, so only the
+    old = set(git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)))   # stored baseline judges
     for f, c in now.items():   # a new file starts clean; an existing one may take numbers as long as the total falls
-        if f not in old:
+        if r.returncode == 0 and f not in old:
             print(f'{f} : {c} bare numbers in a new file: name them'); bad += 1
     if sum(now.values()) > sum(files.values()):
         print(f'total {sum(now.values())} > baseline total {sum(files.values())}'); bad += 1
-    r = subprocess.run(['git', '-C', str(root), 'show', ref + ':scripts/numbers-baseline.json'], capture_output=True)
     if r.returncode == 0 and sum(files.values()) > sum(json.loads(r.stdout.decode('utf-8'))['files'].values()):
         print('baseline total raised against ' + ref); bad += 1   # the committed total only goes down
     if bad:
