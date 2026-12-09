@@ -260,7 +260,7 @@ class Pushmpc < Formula
     end
     resource("pmml-graphs").stage { (pkgshare/"pmml/graphs").install Dir["*.onnx", "**/*.onnx"].uniq }
     (pkgshare/"pmml").install "scripts/runtime-pins.json"
-    libexec.install "packaging/homebrew/pmml-models.py"
+    libexec.install "pmml/scripts/pmml-models.py"
     # VFG-EMA's weight table (Experimental): packaging/homebrew/vfg-table.py makes the same cut as pmml_cli
     # vfg-weights --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
     vfg_py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"

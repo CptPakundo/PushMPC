@@ -818,7 +818,7 @@ jobs:
         run: |
           set -eu
           t=/tmp/su; mkdir -p "$t/pmml/graphs" "$HOME/su-home"
-          cp integrations/linux/setup.sh "$t/"; cp pmml/scripts/fetch_runtime.py scripts/ml-runtime-pin.json scripts/runtime-pins.json packaging/homebrew/pmml-models.py "$t/pmml/"
+          cp integrations/linux/setup.sh "$t/"; cp pmml/scripts/fetch_runtime.py scripts/ml-runtime-pin.json scripts/runtime-pins.json pmml/scripts/pmml-models.py "$t/pmml/"
           cp /tmp/pmml-graphs/*.onnx "$t/pmml/graphs/"; cp build-engine/out/pmml_cli "$t/pmml/"
           HOME=$HOME/su-home XDG_DATA_HOME= sh "$t/setup.sh" pmml | tee /tmp/pmml-setup.txt
           p=$HOME/su-home/.local/share/pushmpc/pmml
