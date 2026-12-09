@@ -162,12 +162,13 @@ inline int LadderHalfPublished(int prevHalf, int ladderCap, int k, bool autoOwns
 {
     return ladderCap > 0 ? prevHalf : LadderHalfMult(k, autoOwnsMult, liveOk, evenCadence, plan);
 }
-// P663: the half-step's inputs from their sources. k = the APPLIED multiplier (on screen, m_mult), not the built one.
+// P663: the half-step's inputs from their sources. k = the running GRAPH k (CAD-18/19: the applied ask's graph multiplier, m_halfGraphK;
+// under part B the plan k is lower), not the plan k (m_mult).
 // liveMultMax: PushCoreStats.liveMultiplierMax as the delivery tick cached it (0 = an older core, a failed call, no live path);
 // statsOk: that cache was taken on this graph (its ladder epoch); handover: an old graph was still attached when it was taken
-// (the stats then describe the NEW graph while m_mult is still the old one's: no half). autoOwnsMult: Auto's s.smoother == kAuto
-// (pinned values win). evenFor: the applied multiplier whose half Auto found even on the display (Decide's own test at k/2:
-// d.vrr || CadenceEven(refresh, fps * k/2)), 0 = none; a value for another multiplier (a stale Auto tick) counts as uneven.
+// (the stats then describe the NEW graph while the cached k is still the old one's: no half). autoOwnsMult: Auto's s.smoother == kAuto
+// (pinned values win). evenFor: the graph k whose next lower multiplier Auto found even on the display (Decide's own test at
+// LadderNextLowerMult: d.vrr || CadenceEven(refresh, fps * t)), 0 = none; a value for another multiplier (a stale Auto tick) counts as uneven.
 struct LadderHalfSrc { int appliedMult = 0; bool statsOk = false; int liveMultMax = 0; bool handover = false; bool autoOwnsMult = false; int evenFor = 0; int plan = 0; };   // CAD-18: appliedMult = the GRAPH k, plan = its plan (0 = part A)
 // the one reader of the core field: 0 for a failed call or an older core (structSize below the live multiplier block, liveMultSize =
 // PUSHCORE_STATS_SIZE_LIVE_MULT), which never half-steps

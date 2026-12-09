@@ -2931,10 +2931,10 @@ private:
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
     pm::LadderCtl m_ladder;
     std::atomic<bool> m_ladderReset = false;     // P645: Rung2NewGraph's request, consumed at the admission tick top
-    // P663: the half-step's sources (pm::LadderHalfSrc). Auto publishes what only it knows (written every Auto tick after the
+    // P663: the half-step's sources (pm::LadderHalfSrc; k = the running GRAPH k, m_halfGraphK). Auto publishes what only it knows (written every Auto tick after the
     // display and source are read); the delivery tick caches its last locked stats (its stats call runs only with the lock)
     std::atomic<bool> m_autoOwnsMult = false;    // Auto: s.smoother == pm::kAuto (a pinned multiplier never half-steps)
-    std::atomic<int> m_halfEvenFor = 0;          // Auto: the applied multiplier whose half is even on the display, 0 = none
+    std::atomic<int> m_halfEvenFor = 0;          // Auto: the applied ask's graph k whose next lower multiplier is even on the display, 0 = none
     // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderUpCapNext: a cheaper plan at the running multiplier, method and
     // quality), 0 = none / pinned / not running FG. Written every Auto tick; the deliverer does not read it yet (B2: RungAvail.cost)
     std::atomic<int> m_ladderCostNext = 0;
@@ -5495,7 +5495,7 @@ void CPushMpcFilter::AdmissionTick()
         // P721: reset (P699: an epoch-only bump is no reset), clear, re-seed, pos + cap from the word, the cost signal (P690: inert
         // unless a cost ask is pending), the tick, the sweep and the publish signal: one pure step (LadderTickTop)
         ladTop = pm::LadderTickTop(m_ladder, m_ladCostMem, resetRaised, m_ladSeen, wNow, epochOnlyTo, srcChanged,
-                                   pm::LadderCostSeenUnpack(m_ladCostSeen.load()), m_trSwapOpen.load(), int(m_mult.load()), ladDtMs);
+                                   pm::LadderCostSeenUnpack(m_ladCostSeen.load()), m_trSwapOpen.load(), m_halfGraphK.load(), ladDtMs);   // CAD-19: the graph k (P648 landed, P667 lift)
         m_ladSeen = wNow;
         if (ladTop.reset) m_ladHalfPub = 0;   // P663: no frozen half survives a new graph
         m_ladCostMem = ladTop.mem;
@@ -5740,7 +5740,7 @@ void CPushMpcFilter::AdmissionTick()
         if (!avail && m_ladder.pos.rung2On) if (pm::LadderCtl nc = m_ladder; nc.pos.rung2On = false, LadderStore(nc)) { m_rung2Change = q; Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
     }
     {
-        // P663: the half-step from its sources (k = the applied multiplier, one load; a busy-lock window uses the last locked
+        // P663: the half-step from its sources (k = the running graph k, one load; a busy-lock window uses the last locked
         // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
         const pm::LadderHalfSrc hs{ m_halfGraphK.load(), m_halfStatsOk && m_halfStatsEpoch == pm::LadderUnpack(m_ladSeen).epoch, m_halfLiveMax,
                                     m_halfHandover, m_autoOwnsMult.load(), m_halfEvenFor.load(), m_halfPlanK };   // CAD-18: the graph k + plan (part B -> part A)
@@ -6997,7 +6997,7 @@ void CPushMpcFilter::AutoLoop()
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
             nrCoreRead = ok && (g_coreFeatures & PUSHCORE_FEATURE_CUT_COUNT); nrCoreNow = nrCoreRead ? st.cutGuardCuts : 0;   // W3c-2
-            builtMultNow = ok ? int(st.heldGraphMultiplier) : 0;   // P667: LadderTrialIsSwap's built multiplier
+            builtMultNow = pm::LadderLiveMultMax(ok, st.structSize, PUSHCORE_STATS_SIZE_LIVE_MULT, st.liveMultiplierMax);   // P667: LadderTrialIsSwap's live ceiling; CAD-19: the core's one owner (heldGraphMultiplier is the running per-span k: part A on a 5x graph read 4, so the live 4 -> 5 raise read as a swap and dropped the ladder cap)
             const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
             {
@@ -7109,12 +7109,16 @@ void CPushMpcFilter::AutoLoop()
         {
             // P663: the half-step's Auto-side sources, written every tick (a pinned setting or a display change never leaves a
             // stale yes): Auto owns the multiplier (filter's delivery-cap gate below; Decide's pinned path "pinned values win"),
-            // and Decide's own cadence test at the half of the APPLIED multiplier, tagged with that multiplier
+            // and Decide's own cadence test at the next lower multiplier of the applied ask's GRAPH k, tagged with that graph k
             m_autoOwnsMult = s.smoother == pm::kAuto;
-            int k = 0, t = 0; { std::lock_guard<std::mutex> lk(m_autoLock); k = int(m_applied.multiplier); t = pm::LadderNextLowerMult(k, int(m_applied.plan)); }   // CAD-18: the graph k, its next lower
+        }
+        // CAD-19: the even tag is published at every exit of the tick, after any apply: a new ask's graph k (a lift) is tagged before it
+        // lands, so the multiplier rung is there the moment the graph k changes (the delivery side checks it against m_halfGraphK)
+        pm::AtExit halfEvenPub{ [&] {
+            int k = 0, t = 0; { std::lock_guard<std::mutex> lk(m_autoLock); k = int(m_applied.multiplier); t = pm::LadderNextLowerMult(k, int(m_applied.plan)); }
             const bool even = t >= 2 && (d.vrr || pm::CadenceEven(d.refreshHz, src.fps * double(t))) && (!src.nCad || pm::BuiltMult(src.fps * double(t), src.cad, src.nCad, pm::CoreCeiling()));   // CAD-3b5
             m_halfEvenFor = even ? k : 0;
-        }
+        } };
         // P583 (E): until an arm / disarm held pm::kRouteDwellMs, Decide sees the route term Auto last settled on (not the live
         // one), so neither the measured-cost path nor an upgrade at a disarm acts on a state that may flap back
         {
@@ -7900,7 +7904,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         if (ladderStep) Log(std::format("FG ladder: half-step {}x -> {}x landed live (the ladder keeps its rung; history and grace cleared) [P667]", graphWas, run.multiplier));
         if (rs.newGraph && lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
-        Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation x{} (was x{}) on the running graph: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.multiplier, was, oi.description, oi.width, oi.height, oi.multiplier));
+        Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation graph x{} plan x{} (was graph x{} plan x{}) on the running graph: {}; output {}x{}", QpcMs(Qpc() - t0), run.multiplier, m_mult.load(), graphWas, was, oi.description, oi.width, oi.height));   // CAD-19: graph k + plan k
     } else {
         // P694: a live apply under the FG ladder's pending upscaler step moves the epoch so the ask can land. P699 (orchestrator 12-06): the
         // epoch ONLY (the FG graph keeps its model: rung 2, the half-dead flag, the level, grace and window history stay)
