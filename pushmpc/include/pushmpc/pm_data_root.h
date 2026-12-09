@@ -10,6 +10,9 @@
 #include <vector>
 #include "pm_root.h"
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX   // std::min / std::max in every includer
+#endif
 #include <windows.h>
 #include <shlobj.h>
 #include <knownfolders.h>
@@ -57,8 +60,9 @@ inline std::wstring DataPath(const std::wstring& sub)
 }
 
 // pmml's runtime folder (ort\<flavor>\ with an ONNX Runtime library), the pick on given inputs (pure: the contract rows pass
-// temp folders): env, else the registry value, else the first <dir>\pmml walking up from walkFrom's folder, else the first of
-// data. Empty when none holds a runtime.
+// temp folders): a set env is authoritative (that folder or none: a test's or user's override never silently picks another),
+// else the stored setting, else the first <dir>\pmml walking up from walkFrom's folder, else the first of data. Empty when
+// none holds a runtime.
 inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& env, const std::filesystem::path& reg,
                                              const std::filesystem::path& walkFrom, const std::vector<std::filesystem::path>& data)
 {
@@ -75,7 +79,7 @@ inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& env, c
 #endif
         return false;
     };
-    if (ok(env)) return env;
+    if (!env.empty()) return ok(env) ? env : fs::path();
     if (ok(reg)) return reg;
     for (fs::path p = walkFrom.parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path())
         if (ok(p / "pmml")) return p / "pmml";
@@ -83,24 +87,34 @@ inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& env, c
     return {};
 }
 
-// The live pick: PMML_RUNTIME, HKCU <root> MlRuntime, the calling module (<install>\core\pushcore.dll -> <install>\pmml),
-// DataPath("pmml"); elsewhere PMML_RUNTIME, then DataRoots("pmml").
-inline std::filesystem::path MlRuntimeFolder()
+// the stored MlRuntime setting: HKCU <root> MlRuntime on Windows; elsewhere none here (a host passes its settings file's value)
+inline std::filesystem::path StoredMlRuntime()
+{
+#if defined(_WIN32)
+    wchar_t buf[1024]{};
+    DWORD size = sizeof(buf);
+    return RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS ? buf : L"";
+#else
+    return {};
+#endif
+}
+
+// The live pick, the same order on every OS: PMML_RUNTIME, the stored setting (default StoredMlRuntime(); a host passes its
+// own ReadSetting("MlRuntime")), the calling module (<install>\core\pushcore.dll -> <install>\pmml; Windows), the data roots.
+inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored = StoredMlRuntime())
 {
     namespace fs = std::filesystem;
 #if defined(_WIN32)
-    wchar_t buf[1024]{}, path[MAX_PATH]{};
-    DWORD size = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS) buf[0] = 0;
+    wchar_t path[MAX_PATH]{};
     HMODULE self = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(static_cast<fs::path (*)()>(&MlRuntimeFolder)), &self))
+                           reinterpret_cast<LPCWSTR>(&StoredMlRuntime), &self))
         GetModuleFileNameW(self, path, MAX_PATH);
-    return MlRuntimeFolder(EnvW(L"PMML_RUNTIME"), buf, path, {DataPath(L"pmml")});
+    return MlRuntimeFolder(EnvW(L"PMML_RUNTIME"), stored, path, {DataPath(L"pmml")});
 #else
     const char* e = std::getenv("PMML_RUNTIME");
     const std::vector<std::string> d = DataRoots("pmml");
-    return MlRuntimeFolder(e ? fs::path(e) : fs::path(), {}, {}, std::vector<fs::path>(d.begin(), d.end()));
+    return MlRuntimeFolder(e ? fs::path(e) : fs::path(), stored, {}, std::vector<fs::path>(d.begin(), d.end()));
 #endif
 }
 
