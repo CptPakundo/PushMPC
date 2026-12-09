@@ -18,6 +18,7 @@ else()
   set(PUSHMPC_PAYLOAD_LINE "")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_names.cmake")   # the names table (PM_<id>) for the configure_file templates
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/build-stamp.cmake")   # PUSHMPC_STAMP_H for the .rc template
 configure_file(res/setup.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/setup.manifest @ONLY)
 configure_file(res/setup.rc.in ${CMAKE_CURRENT_BINARY_DIR}/setup.rc @ONLY)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here

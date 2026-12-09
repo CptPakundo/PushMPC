@@ -12,6 +12,7 @@ option(PUSHMPC_UPDATER_DEV "developer build: unsigned release manifests allowed 
 set(PUSHMPC_UPDATER_SRC "${CMAKE_CURRENT_SOURCE_DIR}")
 string(REPLACE "\\" "/" PUSHMPC_RELEASE_KEY "${PUSHMPC_RELEASE_KEY}")
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_names.cmake")   # the names table (PM_<id>) for the configure_file templates
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/build-stamp.cmake")   # PUSHMPC_STAMP_H for the .rc template
 configure_file(res/updater.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/updater.manifest @ONLY)
 configure_file(res/updater.rc.in ${CMAKE_CURRENT_BINARY_DIR}/updater.rc @ONLY)
 

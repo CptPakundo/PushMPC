@@ -1,4 +1,5 @@
 #include <winres.h>
+#include "@PUSHMPC_STAMP_H@"
 #include "@PUSHMPC_UPDATER_SRC@/src/version.h"
 1 RT_MANIFEST "@CMAKE_CURRENT_BINARY_DIR@/updater.manifest"
 RELEASEKEY RCDATA "@PUSHMPC_RELEASE_KEY@"
@@ -20,7 +21,7 @@ BEGIN
       VALUE "ProductVersion", PUSHMPC_UPDATER_VERSION_STR
       VALUE "LegalCopyright", "GPL-3.0-or-later, @PM_kRepoUrl@"
       VALUE "OriginalFilename", "@PM_kUpdaterExe@"
-      VALUE "BuildStamp", "@PUSHMPC_BUILD_STAMP@"
+      VALUE "BuildStamp", PUSHMPC_BUILD_STAMP
     END
   END
   BLOCK "VarFileInfo"

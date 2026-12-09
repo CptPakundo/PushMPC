@@ -7,7 +7,7 @@ name: vlc-plugin
 on:
   push:
     branches: ['track/vlc', 'track/vlc-2', 'track/vlc-3', 'track/vlc-4', 'track/vlc-hwfmt', 'track/vlc-hwfix', 'track/vlcship']
-    paths: ['vlcplugin/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'pushmpc/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
+    paths: ['vlcplugin/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'scripts/run-tests.ps1', 'pushmpc/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
   # release.yml builds the release's VLC module through this workflow (artifacts plugin-win64, plugin-linux, clips)
   workflow_call:
     inputs:
@@ -733,26 +733,16 @@ jobs:
           cp "$(find bb -name pm_pushcore.dll | head -1)" out/
           cp "$(find bs vsplugin/bin -name pushcore.dll 2>/dev/null | head -1)" out/stub/
           ls -la out out/stub
-      - name: Zero copy (pushcore on the player's D3D11 device, texture slices in and out) on WARP with the stub core
-        shell: bash
+      # zero copy (slices in/out); the configuration ABI (ABI 2 callers, ABI 3 upscaler, updates); the D3D11 output's upscaler
+      # sharing the core with the filter (Auto's switch, the draw). Arguments and pass markers live in the one runner.
+      - name: The bridge on WARP with the stub core (zero copy, configuration ABI, the D3D11 output's upscaler)
+        shell: pwsh
+        timeout-minutes: 10
         run: |
-          set -u
-          t=$(find bb -name pm_pc_zc_test.exe | head -1)
-          timeout 120 "$t" "$(cygpath -aw out/pm_pushcore.dll)" "$(cygpath -aw out/stub)"
-      - name: The bridge's configuration ABI (ABI 2 callers; ABI 3 upscaler, real frames out, updates) on WARP with the stub core
-        shell: bash
-        run: |
-          set -u
-          t=$(find bb -name pm_pc_abi_test.exe | head -1)
-          mkdir -p abi-scratch
-          timeout 180 "$t" "$(cygpath -aw out/pm_pushcore.dll)" "$(cygpath -aw out/stub)" "$(cygpath -aw abi-scratch)"
-      - name: The Direct3D 11 output's pushcore upscaler sharing the core with the filter (Auto's switch, the draw) on WARP with the stub core
-        shell: bash
-        run: |
-          set -u
-          t=$(find bb -name pm_pcsr_test.exe | head -1)
-          mkdir -p pcsr-scratch
-          timeout 300 "$t" "$(cygpath -aw out/pm_pushcore.dll)" "$(cygpath -aw out/stub)" "$(cygpath -aw pcsr-scratch)"
+          $d = Split-Path (Get-ChildItem bb -Recurse -Filter pm_pc_abi_test.exe)[0].FullName
+          $env:PUSHCORE_STUB_DIR = "$PWD\out\stub"; $env:PM_TEST_SCRATCH = $env:RUNNER_TEMP
+          & scripts/run-tests.ps1 "$d\pm_pc_zc_test.exe" "$d\pm_pc_abi_test.exe" "$d\pm_pcsr_test.exe"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: PushMPC's content library (pushmpc_content.dll, MSVC; ContentDetect + the image model through pmml) and its CPU test
         shell: bash
         run: |
