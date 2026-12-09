@@ -116,11 +116,13 @@ jobs:
       - name: Build it as a developer does (build-pushmpc.cmd app)
         run: $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\app"; cmd /c "scripts\build-pushmpc.cmd app"; exit $LASTEXITCODE
       # A runner's shell has administrator rights, and WebView2 takes neither its data folder nor the test's debug port from the
-      # environment of such a program: the run gets the rights a user's own start has (runas, trust level "basic user")
+      # environment of such a program: the run gets the rights a user's own start has (runas: no administrator group; the label
+      # on the program: medium integrity)
       - name: One real run, hidden, without administrator rights (tests/app_host_test.js)
         run: |
           $d = "$env:LOCALAPPDATA\pushmp-host"; New-Item -ItemType Directory $d | Out-Null; $exe = (Get-Item "$env:RUNNER_TEMP\app\bin\*.exe").FullName
           Set-Content "$d\run.cmd" "@cd /d `"$PWD`" & node tests\app_host_test.js `"$exe`" `"$d\run`" > `"$d\out.txt`" 2>&1 & echo ended> `"$d\ended.txt`""
+          icacls $exe /setintegritylevel M | Out-Null
           runas /trustlevel:0x20000 "cmd /c $d\run.cmd"
           for ($n = 0; $n -lt 180 -and -not (Test-Path "$d\ended.txt"); $n++) { Start-Sleep 1 }
           Get-Content "$d\out.txt"
