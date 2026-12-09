@@ -545,6 +545,10 @@ struct Costs {
     // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
     // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
     int ladderUpCap = 0;
+    // CAD-23 (orchestrator (a), not a cost): the FG ladder half's k while its cap is on and the P603/P607 latch holds (runtime only, never
+    // learned or saved). Auto's multiplier pick never goes below it (the half already IS the multiplier rung; the rest is per-frame cost).
+    // Pinned multipliers ignore it. 0 = none.
+    int ladderFloor = 0;
     // NRS7 (not a cost): the running graph's NR work size (PushCoreSettings.nrSize, -1 = no NR running / unknown). Set by the caller
     // from the applied settings (SetRunningTier); never learned or saved. Decide's NR-size step (NR priority Performance) needs
     // kNrSizeUpSpareMs more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce).
@@ -1510,6 +1514,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                                         : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m, g));
         if (best >= 2 && !bestEven) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, bestHold, brk);
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
+        if (const int fl = std::min(c.ladderFloor, maxM); fl > best) { brk = std::format(L"{}x: the FG ladder's half holds it (multiplier floor, per-frame cost first); {}", fl, brk); best = fl; }   // CAD-23
         stop = pass && src.nCad ? L"part A, no whole count for every seen cadence; " + brk : brk;
         return best;
     };

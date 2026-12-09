@@ -2907,7 +2907,7 @@ private:
     {
         m_rung2Avail = false;
         m_ladderReset = true;   // P645: m_ladder at the next admission tick top (raised before the word, so the tick re-reads)
-        m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
+        m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0; m_ladLiftFits = false;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
         // P721: the new graph keeps the cost ask + pending unless a source change is pending (closes the one-tick gap where Auto read ask 0
         // between the landing swap's retire and the next admission tick's re-seed; the re-seed brought the same bits back)
         if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level, !m_ladCostClear.load())).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
@@ -2919,7 +2919,7 @@ private:
     std::atomic<uint32_t> m_ladEpochOnlyTo = 0;
     void LadderEpochOnly()
     {
-        m_ladderCostNext = 0;
+        m_ladderCostNext = 0; m_ladLiftFits = false;   // CAD-23: the lift fit is republished for the new graph with the cost code
         pm::LadderWordEpochOnly(m_ladWord, m_ladEpochOnlyTo);
         m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial
         m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
@@ -7230,10 +7230,15 @@ void CPushMpcFilter::AutoLoop()
             // delivery cap only says whether dropping the ladder cap would need a new graph (LadderTrialIsSwap; built multiplier 0 = a swap)
             // CAD-22: the same trial (no ladder cap, the hold kept) also says whether the half's lift fits: a k above the cap on Auto's
             // measured costs within its budget margin (m_ladLiftFits, the half's up gate after a re-trip). One trial, two readers
+            // CAD-23: the trial costs WITHOUT rung 2 (the tier the lifted k must hold once the ladder lets rung 2 go; as the latch costs).
+            // While the latch holds with the cap on, the half's k is Auto's multiplier floor (Costs.ladderFloor): the latched Decide takes
+            // per-frame cost, never a k below the half; its re-raise is this trial's fit (the one up gate, LadderHalfUpOk)
+            if (m_mode == Mode::Active && ladSwapLatch && ladTickWord.cap > 0) costs.ladderFloor = ladTickWord.cap;
             bool realSwap = false, liftFits = false;
             if (ladTickWord.cap > 0 && m_mode == Mode::Active) {
                 pm::Settings ts = s; ts.autoCap = pm::LadderMultHoldCap(m_autoCap, m_ladMultHold);   // P707: + the hold
-                const pm::Choice tc = pm::Decide(ts, src, d, costs, g);
+                pm::Costs tcost = costs; tcost.rung2Loaded = false;
+                const pm::Choice tc = pm::Decide(ts, src, d, tcost, g);
                 liftFits = pm::GraphMultOf(tc) > ladTickWord.cap;
                 if (ladSwapLatch && !ladAskQpc) {
                     PlanSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
