@@ -64,7 +64,7 @@
     "filter/src/PushMpcAdmission.h": 27,
     "filter/src/PushMpcAnimeKeepUp.h": 5,
     "filter/src/PushMpcAnimeSr.h": 4,
-    "filter/src/PushMpcAuto.h": 77,
+    "filter/src/PushMpcAuto.h": 70,
     "filter/src/PushMpcExtras.h": 5,
     "filter/src/PushMpcFastStart.h": 4,
     "filter/src/PushMpcFilter.cpp": 276,

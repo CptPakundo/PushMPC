@@ -314,7 +314,7 @@ inline const wchar_t* FgMethodLabel(FgMethod m, const Gpu& g)
 // Budget priors of line-art protection (compose on every generated frame, ms per generated frame at 4K) and of the sign
 // FIND (ms per source frame at 4K work size); research §9: 1-2 ms per source frame at 8x 4K, 0.3-0.6 ms. The sign hold's
 // is the default of Costs.signs4k until this GPU measured it (round 12b, LearnRest).
-inline constexpr double kLineArtMs4k = 0.2, kSignsMs4k = 0.45;
+inline constexpr double kLineArtMs4k = costs::prior<costs::Id::LineArt4k>(), kSignsMs4k = costs::prior<costs::Id::Signs4k>();
 
 // This run's costs, ms per source frame at p95 for a 4K output: the priors (logic/auto/costs.h: one row each, with its
 // source), refined by measurement (fgScale per method and quality, PushFlow's own speed test).
@@ -357,29 +357,24 @@ struct Costs {
     std::array<double, 4> vsrUpSt = costs::priors<costs::Id::VsrStreaming, 4>();    // VFX "streaming"
     std::array<double, 4> vsrAr = costs::priors<costs::Id::VsrArtifact, 4>();       // 4K -> 4K artifact reduction
     double fsrSr = costs::prior<costs::Id::FsrSr>(), nisSr = costs::prior<costs::Id::NisSr>();   // FSR upscale incl. its flow, NIS
-    double deband1080 = 0.15;                       // deband pass at 1080p (medium), p95 prior
+    double deband1080 = costs::prior<costs::Id::Deband1080>();   // deband pass at 1080p (medium), p95
     double vsrP95 = costs::prior<costs::Id::VsrP95>();
-    double base4k = 0.45;                           // colour, conversion, upload (whole graph minus stages)
+    double base4k = costs::prior<costs::Id::Base4k>();   // colour, conversion, upload (whole graph minus stages)
     double signs4k = kSignsMs4k;                    // the sign hold (the subtitle pass over the whole picture) at 4K: prior, then measured (LearnRest)
-    double nrMs = 4.0;                             // Neural Rendering p95 (prior; per family below until measured)
+    double nrMs = costs::prior<costs::Id::Nr>();   // Neural Rendering p95 (prior; per family below until measured)
     // W4c: NR measured per processed megapixel, by work-size class (kNrCostClassMpx) and temporal flag ([class][temporal]);
     // the old learned "NrMs" counts as the 1080p temporal-off class (NrPlanMs)
     double nrPerMpx[4][2] = {};
     bool nrLearnedAt[4][2] = {};
     // W4e: the work size (Mpx) each nrPerMpx value was measured at (0 = unknown, an older key: the class representative)
     double nrAtMpx[4][2] = {};
-    double hdr4k = 2.0;                             // RTX Video HDR at 4K (prior)
-    double itm4k = 0.2;                             // PushMPC's inverse tone map in the filter (estimate)
-    // The renderer's work per SHOWN frame at 4K (MPC Video Renderer, RTX 5090), seen as the extra VFG batch time at 10x in
-    // the 2026-11-26 MPC-HC runs (harness without a renderer 26.6 ms p95): clip A SDR fullscreen 27.2, windowed 30.5;
-    // a 4K HDR10 episode on the SDR desktop fullscreen 31.0, windowed 34.0. So about 0.33 ms per shown frame for the desktop
-    // composition of a window and 0.38 ms for the renderer's HDR to SDR tone map. Priors until the phase-4 A/B (MPC-VR's
-    // own Times(ms) line, Y410 vs PushMPC's tone map).
-    double rendererTm4k = 0.38;                     // the renderer's HDR to SDR tone map, per shown frame
-    double compose4k = 0.33;                        // desktop composition of a windowed player, per shown frame
-    double coreTm4k = 0.10;                         // PushMPC's tone map at ingress (PushFPS BT.2390), per source frame (estimate)
-    double guardScore = 0.3;                        // the cut guard's own test per source frame (scene score + Fourier-Mellin: 0.25-0.29 ms, round 5)
-    double guardFlow = 1.0;                         // the cut guard's NVOF pass per source frame: +1.0 ms graph time at 1080p, RTX 5090 (round 4)
+    double hdr4k = costs::prior<costs::Id::Hdr4k>();   // RTX Video HDR at 4K
+    double itm4k = costs::prior<costs::Id::Itm4k>();   // PushMPC's inverse tone map in the filter
+    // The renderer's work per SHOWN frame at 4K (MPC Video Renderer): its HDR to SDR tone map, the desktop composition of a window
+    double rendererTm4k = costs::prior<costs::Id::RendererToneMap4k>(), compose4k = costs::prior<costs::Id::Compose4k>();
+    double coreTm4k = costs::prior<costs::Id::CoreToneMap4k>();   // PushMPC's tone map at ingress (PushFPS BT.2390), per source frame
+    double guardScore = costs::prior<costs::Id::GuardScore>();    // the cut guard's own test per source frame
+    double guardFlow = costs::prior<costs::Id::GuardFlow>();      // the cut guard's NVOF pass per source frame
     double card = 1.0;                              // CardFactor for the priors (or the measured one, ApplyMeasuredCard)
     bool cardMeasured = false;                      // card comes from this GPU's own speed test, not the name table
     double vsrScale = 1.0;                          // learned measured/prior ratio for VSR

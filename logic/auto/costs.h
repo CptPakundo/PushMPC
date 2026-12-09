@@ -70,6 +70,7 @@ enum class Id : uint8_t {
     VsrStandard, VsrHighBitrate, VsrStreaming, VsrArtifact, VsrP95, FsrSr, NisSr, IntelVsr, XessSr,
     VfgMedium, VfgHigh, VfgLowShare, DlssgFlow, DlssgPerFrame, DlssgLiteShare, HelixNextShare, PfFirst, PfNext, PfRebuild,
     FsrFg, NvofEngine, NvofInterpShare, AmdFrc, VplFi, XefgFlow, XefgPerFrame,
+    Deband1080, Base4k, Signs4k, LineArt4k, Nr, Hdr4k, Itm4k, CoreToneMap4k, GuardScore, GuardFlow, RendererToneMap4k, Compose4k,
     Count   // last
 };
 inline constexpr size_t kMaxPoints = 15;   // the frame generation curves: multipliers 2x to 16x
@@ -105,6 +106,20 @@ inline constexpr Prior kPriors[] = {
     { Id::VplFi, { 12.0 }, "no measurement cited; estimate for Arc at 1080p per generated frame, until the self-test measured it" },
     { Id::XefgFlow, { 1.8 }, "no measurement cited; taken as DlssgFlow" },
     { Id::XefgPerFrame, { 4.0 }, "no measurement cited; estimate for Arc with the card factor" },
+    // the rest of the graph and of the screen
+    { Id::Deband1080, { 0.15 }, "no measurement cited; medium strength at 1080p, p95" },
+    { Id::Base4k, { 0.45 }, "no measurement cited; colour, conversion, upload: the graph minus its stages" },
+    { Id::Signs4k, { 0.45 }, "no measurement cited; the sign hold's pass over the whole picture (a study's range: 0.3 to 0.6 ms)" },
+    { Id::LineArt4k, { 0.2 }, "no measurement cited; per generated frame (a study's range: 1 to 2 ms per source frame at 8x)" },
+    { Id::Nr, { 4.0 }, "no measurement cited; at 1080p work size, p95; logic/auto/caps.h has the families' own" },
+    { Id::Hdr4k, { 2.0 }, "no measurement cited" },
+    { Id::Itm4k, { 0.2 }, "no measurement cited; estimate" },
+    { Id::CoreToneMap4k, { 0.10 }, "no measurement cited; estimate (BT.2390 at ingress)" },
+    { Id::GuardScore, { 0.3 }, "0.25 to 0.29 ms: scene score + Fourier-Mellin (round 5; GPU not on record)" },
+    { Id::GuardFlow, { 1.0 }, "RTX 5090 at 1080p: +1.0 ms graph time (round 4)" },
+    // per SHOWN frame: the extra batch time of VFG 10x in MPC-HC against 26.6 ms p95 in the harness, RTX 5090, 2026-11-26
+    { Id::RendererToneMap4k, { 0.38 }, "4K HDR10 on the SDR desktop, fullscreen: 31.0 ms" },
+    { Id::Compose4k, { 0.33 }, "SDR fullscreen 27.2 ms, windowed 30.5 ms; HDR10 31.0 and 34.0 ms" },
 };   // kPriors
 constexpr size_t points(const Prior& p) { size_t n = 0; while (n < kMaxPoints && p.v[n] > 0) ++n; return n; }
 constexpr bool complete()   // every id has its row, in the enum's order, with a value and a source
