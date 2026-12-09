@@ -2409,6 +2409,7 @@ private:
     size_t ReadySize() { std::lock_guard<std::mutex> lk(m_readyLock); return m_ready.size(); }
     ID3D11ShaderResourceView* SrvFor(ID3D11Texture2D* t);
     void CopierLoop();
+    bool SyncOutputInfo(PushCore* c);
     void DelivererLoop();
     bool WaitUntil(REFERENCE_TIME due, uint32_t gen);
     bool StreamNow(REFERENCE_TIME& t)
@@ -4973,6 +4974,7 @@ void CPushMpcFilter::CopierLoop()
             const int64_t qP2 = Qpc();
             src = m_oldCore ? m_oldCore : m_core;
             if (src) pr = m_api->poll(src, fr, 8, &n, 0);
+            if (n && src == m_core) SyncOutputInfo(src);   // m_oi is the current core's: a failed curve pass reaches the side data too
             if (const int64_t qP3 = Qpc(); QpcMs(qP3 - qP0) > StallLogMs())
                 Log(std::format("P419 copier: slow poll step {:.1f} ms (core lock wait {:.1f}, SwapDrainOld {:.1f}, pushcore_poll {:.1f}), {} frame(s)",
                     QpcMs(qP3 - qP0), QpcMs(qP1 - qP0), QpcMs(qP2 - qP1), QpcMs(qP3 - qP2), n));
@@ -7786,17 +7788,29 @@ void CPushMpcFilter::AdoptLate()
     Log(std::format("settings reload: the late reload ({:.0f} ms) is taken over: {}; output {}x{} x{}", ms, oi.description, oi.width, oi.height, oi.multiplier));
     SetStatus(L"active: " + Widen(oi.description) + std::format(L" (settings reloaded {}x, late)", m_reloads));
 }
+// PASS-4: the one re-read of the running core's output info (copier thread, under m_coreLock): m_oi takes it when its
+// generation moved (the core publishes one at open, at every live apply and on a failed HDR curve pass)
+bool CPushMpcFilter::SyncOutputInfo(PushCore* c)
+{
+    PushCoreOutputInfo oi = {};
+    if (!c || m_api->outputInfo(c, &oi) != PUSHCORE_OK) return false;
+    if (oi.generation == m_oi.generation) return true;
+    if (oi.hdrOutput) Log(std::format("output info generation {} (was {}): HDR metadata rewritten={} peak={} min={} cll={} fall={}", oi.generation, m_oi.generation,
+        oi.hdrMetaRewritten, oi.hdr10Metadata.maxMasteringLuminance, oi.hdr10Metadata.minMasteringLuminance, oi.hdr10Metadata.maxContentLightLevel, oi.hdr10Metadata.maxFrameAverageLightLevel));
+    m_oi = oi;
+    return true;
+}
 // Copier thread: PushFPS's live path (pushcore_applySettings: no rebuild, nothing dropped); true = applied
 bool CPushMpcFilter::TryApplyLive(int64_t t0)
 {
     int lr = PUSHCORE_NEEDS_REBUILD;
-    PushCoreOutputInfo oi = {};
     bool haveOi = false;
     {
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
-        if (lr == PUSHCORE_OK && m_core) haveOi = m_api->outputInfo(m_core, &oi) == PUSHCORE_OK;
+        if (lr == PUSHCORE_OK && m_core) haveOi = SyncOutputInfo(m_core);   // the apply published a new generation
     }
+    const PushCoreOutputInfo& oi = m_oi;
     if (lr != PUSHCORE_OK) return false;
     ++m_reloads;
     // round 15a: a new frame generation multiplier no higher than the graph's own runs on the graph as it is (pushcore's
@@ -7805,10 +7819,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
     const uint32_t was = m_mult.load();
     const bool multChanged = haveOi && oi.multiplier && oi.multiplier != was;
-    if (haveOi) {
-        m_oi = oi;
-        m_mult = oi.multiplier ? oi.multiplier : 1;
-    }
+    if (haveOi) m_mult = oi.multiplier ? oi.multiplier : 1;
     // P667: the ladder's own half-step (down: its cap landed; up: its lift) keeps the ladder (no Rung2NewGraph / AdmissionNewGraph level),
     // only on the graph (word epoch) whose cap Auto carried; the window history and grace still clear (LadderLiveApplyReset)
     int carried = 0; uint32_t carriedEpoch = 0;

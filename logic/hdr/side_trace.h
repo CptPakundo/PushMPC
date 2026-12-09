@@ -48,7 +48,7 @@ inline std::string SideTraceLine(const SideTraceRec& r)
 // The ONE side-data rule for an output sample's HDR metadata (every host calls it; user rule: DV / HDR10+ pass through,
 // else DV -> HDR10+ -> HDR10):
 // - rewritten (the core's hdrMetaRewritten: the HDR curve changed the picture): HDR10+ and Dolby Vision describe the
-//   un-curved picture, so both go and the static metadata is REPLACED by the core's hdr10Metadata (the fallback ends at HDR10);
+//   un-curved picture, so both go and the whole static block (mastering + CLL/FALL) is REPLACED by the core's hdr10Metadata;
 // - Dolby Vision profile 5 (converted from the RPU by pushcore): the RPU is used up and removed at submit (P5Convert);
 // - an HLG base (profile 8.4) whose pixels went HLG -> PQ into an HDR10 output: the RPU describes the HLG base, not the PQ
 //   picture, so it is removed (Strip); MPC Video Renderer with "prefer Dolby Vision" would otherwise reshape the PQ picture;

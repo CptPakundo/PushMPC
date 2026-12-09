@@ -74,6 +74,7 @@ struct PushCore {
 // larger stays the source size)
 static void OutSize(PushCore* c)
 {
+    ++c->oi.generation;   // the output info's change counter (pushcore_abi.h): >= 1 after open, +1 per publish
     c->oi.width = c->si.width; c->oi.height = c->si.height;
     if (!EnvInt("PUSHCORE_STUB_SR", 0) || !c->ps.sr) return;
     const uint32_t tw = c->ps.srTarget == PUSHCORE_SR_TARGET_1440P ? 2560u : c->ps.srTarget == PUSHCORE_SR_TARGET_5K ? 5120u : 3840u;

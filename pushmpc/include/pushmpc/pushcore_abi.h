@@ -384,9 +384,12 @@ typedef struct PushCoreOutputInfo {
     uint32_t hdrOutput;        /* 1 = HDR10 output (R10G10B10A2, PQ, BT.2020): present with
                                   DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; 0 = SDR (sRGB-encoded RGB8, tone-mapped
                                   by PushFPS when hdrInput): present with DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 */
-    uint32_t reserved0;        /* always 0 (was hdrMetadataHint: Veyra's swap-chain setting; hosts own no swap chain) */
+    uint32_t generation;       /* PASS-4 (was reserved0, same offset): the output info's change counter: 0 = never
+                                  resolved, >= 1 after open, +1 every time the core publishes its output HDR info (open,
+                                  a live settings apply, a failed HDR curve pass), together with it (one lock). Hosts
+                                  compare it (inequality) on their frame path and re-read the output info on a change */
     uint32_t hdrMetaRewritten; /* PASS-2 (was the reserved, always-0 hdrCurveNotApplied, same offset): 1 = the HDR curve
-                                  changed the picture: hosts REPLACE the CLL (and mastering, if the sample has none) with
+                                  changed the picture: hosts REPLACE the whole static block (mastering + CLL/FALL) with
                                   hdr10Metadata and drop HDR10+ / Dolby Vision (logic/hdr/side_trace.h OutputSideRule);
                                   0 = the source's own side data stands */
     struct {                   /* the output's HDR10 static metadata (the core's one resolve) on every HDR output: the

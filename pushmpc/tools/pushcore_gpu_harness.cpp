@@ -797,7 +797,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto outputMeta = [&](const char* when) {   // at open and after the run (a failed curve pass re-resolves it)
         PushCoreOutputInfo i{};
         if (api->outputInfo(core, &i) == PUSHCORE_OK && i.hdrOutput) std::cout << std::format("OUTPUT META{}: rewritten={} peak={} min={} cll={} fall={}\n", when,
-            i.hdrMetaRewritten, i.hdr10Metadata.maxMasteringLuminance, i.hdr10Metadata.minMasteringLuminance, i.hdr10Metadata.maxContentLightLevel, i.hdr10Metadata.maxFrameAverageLightLevel);
+            i.hdrMetaRewritten, i.hdr10Metadata.maxMasteringLuminance, i.hdr10Metadata.minMasteringLuminance, i.hdr10Metadata.maxContentLightLevel, i.hdr10Metadata.maxFrameAverageLightLevel, i.generation);
     };
     outputMeta("");
     const uint32_t m = oi.multiplier;

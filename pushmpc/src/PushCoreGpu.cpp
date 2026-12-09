@@ -965,9 +965,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     pushmpc::eabi::Resolved eabi;         // buildFromPushMpc: the E-ABI values of this graph (mask 0 = none applied)
     bool fg = false;
     bool hdrIn = false, hdrOut = false;
-    bool hdrRewritten = false;   // resolveHdrHint: hdrMeta is the curve-clamped one
     pushmpc::hdrcurve::Resolved hdrCurve;   // HDRC-2: Resolve(settings) at each settings change; Batch::curve stamps its k
+    // PASS-4: the output HDR info resolveHdrHint publishes (open, live apply, a failed curve pass: any thread) and
+    // pushcore_outputInfo reads; hdrGen = PushCoreOutputInfo.generation (+1 per publish). Only under hdrLock
+    std::mutex hdrLock;
+    bool hdrRewritten = false;   // hdrMeta is the curve-clamped one
     DXGI_HDR_METADATA_HDR10 hdrMeta{};
+    uint32_t hdrGen = 0;
 
     // ---- FG admission (PushFPS EngineController admitFg for a file, simplified: see admit()) ----
     struct Inflight { double finishMs; uint64_t fenceValue; };
@@ -4314,20 +4318,25 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // and a failed curve pass (Egress::curveReady: then not rewritten, the source's values).
     void resolveHdrHint() {
         using namespace veyra::engine;
-        hdrRewritten = false; hdrMeta = {};
-        if (!graph || !graph->hdr10Output()) return;   // setSettings before open: pushcore_open resolves it
-        HdrSourceMetadata src;
-        src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
-        hdrRewritten = gd.hdrInput && curveMode(&hdrCurve.k) >= 0;
-        HdrMetadataLuminance light{ src.peak, 0, src.cll, src.fall };   // curve off: the source's values as they are (0 = absent)
-        if (hdrRewritten) light = clampMetadataToCurve(resolveHdrMetadataLuminance(hdrCurve.meta, src), hdrCurve.base, {});
-        hdrMeta.RedPrimary[0] = 35400; hdrMeta.RedPrimary[1] = 14600;     // BT.2020 + D65, as Veyra sends them
-        hdrMeta.GreenPrimary[0] = 8500; hdrMeta.GreenPrimary[1] = 39850;
-        hdrMeta.BluePrimary[0] = 6550; hdrMeta.BluePrimary[1] = 2300;
-        hdrMeta.WhitePoint[0] = 15635; hdrMeta.WhitePoint[1] = 16450;
-        hdrMeta.MaxMasteringLuminance = light.peak; hdrMeta.MinMasteringLuminance = light.minX10000;
-        hdrMeta.MaxContentLightLevel = uint16_t(light.cll); hdrMeta.MaxFrameAverageLightLevel = uint16_t(light.fall);
-        veyra::log::info("display-color", std::format("output HDR10 metadata: peak={} cll={} fall={} rewritten={}", light.peak, light.cll, light.fall, int(hdrRewritten)));
+        bool rewritten = false;
+        DXGI_HDR_METADATA_HDR10 m{};
+        if (graph && graph->hdr10Output()) {   // else (setSettings before open: pushcore_open resolves it) all 0
+            HdrSourceMetadata src;
+            src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
+            rewritten = gd.hdrInput && curveMode(&hdrCurve.k) >= 0;
+            HdrMetadataLuminance light{ src.peak, 0, src.cll, src.fall };   // curve off: the source's values as they are (0 = absent)
+            if (rewritten) light = clampMetadataToCurve(resolveHdrMetadataLuminance(hdrCurve.meta, src), hdrCurve.base, {});
+            m.RedPrimary[0] = 35400; m.RedPrimary[1] = 14600;     // BT.2020 + D65, as Veyra sends them
+            m.GreenPrimary[0] = 8500; m.GreenPrimary[1] = 39850;
+            m.BluePrimary[0] = 6550; m.BluePrimary[1] = 2300;
+            m.WhitePoint[0] = 15635; m.WhitePoint[1] = 16450;
+            m.MaxMasteringLuminance = light.peak; m.MinMasteringLuminance = light.minX10000;
+            m.MaxContentLightLevel = uint16_t(light.cll); m.MaxFrameAverageLightLevel = uint16_t(light.fall);
+        }
+        uint32_t gen;
+        { std::lock_guard<std::mutex> lk(hdrLock); hdrRewritten = rewritten; hdrMeta = m; gen = ++hdrGen; }
+        veyra::log::info("display-color", std::format("output HDR10 metadata (generation {}): peak={} min={} cll={} fall={} rewritten={}", gen,
+            m.MaxMasteringLuminance, m.MinMasteringLuminance, m.MaxContentLightLevel, m.MaxFrameAverageLightLevel, int(rewritten)));
     }
 
     int buildEgress() {
@@ -6827,9 +6836,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         }
         loadedSettings = s;
         options = next;
-        resolveHdrHint();
         const uint32_t kWas = multiplier;
         if (liveK) setLiveMultiplier(askK);
+        resolveHdrHint();   // after the multiplier: a host that sees the new generation reads the new multiplier too
         veyra::log::info("pushcore", std::format("settings {} in {:.1f} ms (no rebuild){}", videoChanged || liveK ? "applied live" : "stored, nothing on the GPU changed", msSince(t),
             liveK ? std::format(": frame generation {}x per source frame (was {}x) on the graph built for {}x; the upscaler, the NGX core, the sign hold and HUD Lock stay as they are", multiplier, kWas, graphMultiplier) : std::string()));
         // round 15a: a host that drained for this change (mpv's re-decide: pushcore_drain before it) gets no reload now,
@@ -7454,9 +7463,13 @@ int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
     info->adapterLuid = core->ctx.adapter().luid;
     info->hdrInput = core->hdrIn ? 1 : 0;
     info->hdrOutput = core->graph->hdr10Output() ? 1 : 0;
-    info->hdrMetaRewritten = core->hdrRewritten ? 1 : 0;
     static_assert(sizeof(info->hdr10Metadata) == sizeof(DXGI_HDR_METADATA_HDR10), "HDR10 metadata layout");
-    std::memcpy(&info->hdr10Metadata, &core->hdrMeta, sizeof(core->hdrMeta));
+    {
+        std::lock_guard<std::mutex> lk(core->hdrLock);
+        info->generation = core->hdrGen;
+        info->hdrMetaRewritten = core->hdrRewritten ? 1 : 0;
+        std::memcpy(&info->hdr10Metadata, &core->hdrMeta, sizeof(core->hdrMeta));
+    }
     const size_t n = std::min(core->description.size(), sizeof(info->description) - 1);
     std::memcpy(info->description, core->description.data(), n);
     return PUSHCORE_OK;
