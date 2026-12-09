@@ -18,7 +18,8 @@
 //   ("-" = absent), so a check can tell the traced samples from the delivered ones (the trace is written before the
 //   filter's late drops) and check the side data the renderer would get, independently of the filter's own trace lines.
 // Test switches (environment): PUSHMPC_TEST_SPLIT_TAP=<csv>: an in-place tap between the source's video output and the decoder
-//   writes start/stop (ms), discontinuity and sync point of the first 300 samples (the splitter's times, ahead of the decoder);
+//   writes start/stop (ms), discontinuity and sync point of every sample (the splitter's times, ahead of the decoder) and
+//   counts samples before / after the host's Stop call and deliveries the downstream refused;
 //   PUSHMPC_TEST_PTS_POISON=<n>: that tap sets sample n's start to kWild (the LOCK-R4b i2 value), stop = start + its duration
 //   (the known answer for the filter's input-time check); PUSHMPC_TEST_SINK_PASS=1: the sink takes NV12/P010 instead of the
 //   processed types, so the filter connects its pass-through (exit 2).
@@ -61,10 +62,12 @@ class CSink;
 // the split tap (PUSHMPC_TEST_SPLIT_TAP / PUSHMPC_TEST_PTS_POISON): video only, any subtype, samples passed on untouched except poison
 const CLSID kTap = { 0x6E7C1D3A, 0x2B8F, 0x4C55, { 0x9D, 0x61, 0x3A, 0x0F, 0x5B, 0x2E, 0x7C, 0x12 } };
 constexpr REFERENCE_TIME kWild = 690000000000000;   // 6.9e10 ms in 100 ns
+std::atomic<bool> g_stopping{ false };   // set by the host just before Stop: the tap counts the samples that still arrive
 class CTap : public CTransInPlaceFilter {
 public:
     CTap(HRESULT* phr, long poison) : CTransInPlaceFilter(L"PushMPC test tap", nullptr, kTap, phr, false), m_poison(poison) {}
     HRESULT CheckInputType(const CMediaType* mt) override { return *mt->Type() == MEDIATYPE_Video ? S_OK : VFW_E_TYPE_NOT_ACCEPTED; }
+    HRESULT Receive(IMediaSample* s) override { const HRESULT hr = CTransInPlaceFilter::Receive(s); if (hr != S_OK) ++m_refused; return hr; }
     HRESULT Transform(IMediaSample* s) override
     {
         Row r{ ++m_n };
@@ -73,7 +76,8 @@ public:
         if (m_n == m_poison && SUCCEEDED(hr)) { t1 = kWild + (hr == S_OK ? t1 - t0 : 0); t0 = kWild; s->SetTime(&t0, hr == S_OK ? &t1 : nullptr); r.poisoned = true; }
         r.timed = SUCCEEDED(hr); r.stopped = hr == S_OK; r.t0 = t0; r.t1 = t1;
         r.disc = s->IsDiscontinuity() == S_OK; r.sync = s->IsSyncPoint() == S_OK;
-        if (m_rows.size() < 300) m_rows.push_back(r);   // streaming thread only; read after Stop
+        if (g_stopping) ++m_after; else if (r.timed) m_lastBefore = t0;
+        m_rows.push_back(r);   // streaming thread only; read after Stop
         return S_OK;
     }
     void Write(const wchar_t* path) const
@@ -87,12 +91,14 @@ public:
             std::fprintf(f, "%d,%d,%d\n", r.disc, r.sync, r.poisoned);
         }
         std::fclose(f);
-        std::printf("split tap: %ld samples (first %zu) -> %ls\n", m_n, m_rows.size(), path);
+        std::printf("split tap: %ld samples, %ld before Stop (last time %.3f ms), %ld after; %ld refused downstream -> %ls\n",
+                    m_n, m_n - m_after, m_lastBefore / 1e4, m_after, m_refused, path);
     }
 private:
     struct Row { long n = 0; bool timed = false, stopped = false, disc = false, sync = false, poisoned = false; REFERENCE_TIME t0 = 0, t1 = 0; };
     std::vector<Row> m_rows;
-    long m_n = 0, m_poison = 0;
+    long m_n = 0, m_poison = 0, m_after = 0, m_refused = 0;
+    REFERENCE_TIME m_lastBefore = 0;
 };
 
 class CSinkPin : public CRendererInputPin, public ID3D11DecoderConfiguration {
@@ -311,6 +317,7 @@ int wmain(int argc, wchar_t** argv)
                 Sleep(20);
             }
             const ULONGLONG s0 = GetTickCount64();
+            g_stopping = true;
             mc->Stop();
             std::printf("stop took %llu ms\n", GetTickCount64() - s0);
         }
