@@ -348,7 +348,7 @@ static void TestSettings()
             const Settings ini = LoadSettings([&](const char* n) { return std::string(name == n ? w : ""); });
             Settings args = d, low = d; args.wire.v[i] = low.wire.v[i] = 99;
             ApplyArgs(args, [&](const std::string& k) { return std::string(k == name ? w : ""); });
-            all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want) && ApplyArg(low, LowerAscii(name), w)
+            all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want) && ApplyArg(low, pmvs::LowerAscii(name), w)
                   && ini.wire.v[i] == want && args.wire.v[i] == want && low.wire.v[i] == want;
         }
     }
