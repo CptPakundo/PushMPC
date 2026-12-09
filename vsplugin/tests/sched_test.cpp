@@ -373,7 +373,7 @@ static void TestMpImage()
         // read back as mpv's next filter would see it (_ColorSpace 1 for BT.709 now): SDR sRGB BT.709
         r = ParseMpImage(b.data(), b.size(), 1920, 1080, 1, 1, 1, 1); CHECK(r.ok && r.transfer == 13 && r.primaries == 1 && r.matrix == 1);
         // SDR to HDR10 with a peak (RTX Video HDR on Linux): PQ BT.2020, max_luma set
-        b = blob(t); MpOutColour h; h.plPrimaries = 6; h.plTransfer = 12; h.plSystem = 4; h.plLevels = 1; h.maxLuma = 1000;
+        b = blob(t); MpHdr10 pk; pk.maxLuma = 1000; MpOutColour h; h.plPrimaries = 6; h.plTransfer = 12; h.plSystem = 4; h.plLevels = 1; h.hdr10 = &pk;
         CHECK(PatchMpImage(b, 1, 1, 1, 1, h, &why));
         std::memcpy(&t, b.data(), sizeof t); CHECK(t.params.color.transfer == 12 && t.params.color.hdr.maxL == 1000 && t.params.color.hdr.minL == 0 && t.params.trcOrig == 12);
         // refused: the source's props disagree (validated before the backend writes its own), an out-of-range light,
@@ -391,6 +391,13 @@ static void TestMpImage()
             mpimg::Image g{}; std::memcpy(&g, b.data(), sizeof g);
             CHECK(g.params.repr.sys == 2 && g.params.repr.levels == 1 && g.params.sysOrig == 2 && g.params.color.transfer == 1 && g.params.color.primaries == 3);
             CHECK(g.params.light == 1 && g.params.repr.dovi == f.params.repr.dovi && g.params.color.hdr.maxL == 1000 && g.params.trcOrig == 1);
+            // the core rewrote the HDR10 block (PQ in, PQ out, HDR curve on): the whole block is the core's, HDR10+ / OOTF /
+            // CIE-y and Dolby Vision gone; transfer, primaries and light stay the source's (never a mix)
+            mpimg::Image q = s; q.params.color.transfer = 12; q.params.trcOrig = 12; q.params.color.hdr.sceneAvg = 300; q.params.color.hdr.cll = 1000;
+            b = blob(q); MpHdr10 blk; blk.prim[0] = 0.708f; blk.prim[7] = 0.329f; blk.minLuma = 0.005f; blk.maxLuma = 360; blk.cll = 420; blk.fall = 180;
+            k.hdr10 = &blk; CHECK(PatchMpImage(b, 1, 1, 9, 1, k, &why)); k.hdr10 = nullptr;
+            std::memcpy(&g, b.data(), sizeof g); mpimg::Hdr want{}; want.prim.r.x = 0.708f; want.prim.w.y = 0.329f; want.minL = 0.005f; want.maxL = 360; want.cll = 420; want.fall = 180;
+            CHECK(std::memcmp(&g.params.color.hdr, &want, sizeof want) == 0 && g.params.repr.dovi == nullptr && g.params.color.transfer == 12 && g.params.color.primaries == 6 && g.params.light == 2);
             // Dolby Vision (system 8): kept as it is in this mode
             f.params.repr.sys = 8; f.params.repr.levels = 1; b = blob(f); const std::vector<uint8_t> before = b;
             CHECK(PatchMpImage(b, 1, 1, 2, 1, k, &why) && b == before);

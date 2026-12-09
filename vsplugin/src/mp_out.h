@@ -14,8 +14,8 @@ namespace pmvs {
 // / _Range: the blob is validated against the source's). H.273 codes; transfer and primaries -1: the source's are kept
 // (only the matrix and the range are written); range: 0 full, 1 limited. false + why when the blob does not validate
 // (the frame then keeps the source's blob, as before); *absent is set when there is none (not mpv: nothing to do).
-// chromaLoc: VapourSynth's _ChromaLocation code of the output (0 left, 1 centre, ...), -1 = the source's.
-inline bool TagMpOutput(const VSAPI* a, VSMap* p, int transfer, int primaries, int matrix, int range, float maxLuma, std::string* why, bool* absent = nullptr, int chromaLoc = -1)
+// hdr10: the output's HDR10 block (MpOutColour.hdr10), nullptr = none. chromaLoc: VapourSynth's _ChromaLocation code of the output (0 left, 1 centre, ...), -1 = the source's.
+inline bool TagMpOutput(const VSAPI* a, VSMap* p, int transfer, int primaries, int matrix, int range, const MpHdr10* hdr10, std::string* why, bool* absent = nullptr, int chromaLoc = -1)
 {
     if (absent) *absent = false;
     int e = 0;
@@ -28,7 +28,7 @@ inline bool TagMpOutput(const VSAPI* a, VSMap* p, int transfer, int primaries, i
     MpOutColour o;
     o.plTransfer = transfer < 0 ? -1 : H273TransferToPl(transfer); o.plPrimaries = primaries < 0 ? -1 : H273PrimariesToPl(primaries); o.plSystem = H273MatrixToPlSystem(matrix);
     if ((transfer < 0) != (primaries < 0) || (transfer >= 0 && (o.plTransfer < 0 || o.plPrimaries < 0))) { if (why) *why = "no libplacebo value for the output colour"; return false; }
-    o.plLevels = range == 0 ? 2 : 1; o.maxLuma = maxLuma;
+    o.plLevels = range == 0 ? 2 : 1; o.hdr10 = hdr10;
     o.plChroma = chromaLoc >= 0 && chromaLoc <= 5 ? chromaLoc + 1 : -1;   // vf_vapoursynth: _ChromaLocation = pl - 1
     if (!PatchMpImage(b, int(prop("_SARNum", 0)), int(prop("_SARDen", 0)), int(prop("_ColorSpace", -1)), int(prop("_ColorRange", -1)), o, why)) return false;
     a->mapSetData(p, "_MP_IMAGE", reinterpret_cast<const char*>(b.data()), int(b.size()), dtBinary, maReplace);
