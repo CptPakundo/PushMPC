@@ -14,6 +14,7 @@ cmake_minimum_required(VERSION 3.21)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "minimum macOS")
 project(PushMpcVsPlugin C CXX)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/msvc-loop-guard.cmake")   # MSVC loop optimiser bug guard (/d2NoLUR)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/build-stamp.cmake")   # pm_read, the build stamp (Windows: RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,6 +41,7 @@ else()
 endif()
 
 # PushFPS's portable core (motion estimation, interpolation reference), GPL-3, copied unmodified
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pushfps_portable STATIC "${PFP}/src/Motion.cpp" "${PFP}/src/Interpolate.cpp")
 target_include_directories(pushfps_portable PUBLIC "${PFP}/include")
 target_link_libraries(pushfps_portable PUBLIC Threads::Threads)
@@ -74,7 +76,7 @@ set(PMVS_VOLK_DIR "" CACHE PATH "a volk checkout (holds volk.c, volk.h)")
 set(PMVS_GLSLANG "" CACHE FILEPATH "glslangValidator: compile the shaders at build time")
 set(PMVS_GPU_ON OFF)
 if(PMVS_GPU)
-  file(READ "${CMAKE_SOURCE_DIR}/engines/gpu/gpu-pins.json" _pins)
+  pm_read(_pins "${CMAKE_SOURCE_DIR}/engines/gpu/gpu-pins.json")
   if(PMVS_FETCH_GPU_DEPS AND (NOT PMVS_VULKAN_HEADERS_DIR OR NOT PMVS_VOLK_DIR))
     include(FetchContent)
     string(JSON _vh_url GET "${_pins}" vulkanHeaders url)
@@ -245,7 +247,6 @@ if(WIN32)
   set_target_properties(pushcore_stub PROPERTIES OUTPUT_NAME pushcore RUNTIME_OUTPUT_DIRECTORY "${PMVS_BIN}/stub" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PMVS_BIN}/stub")
   target_include_directories(pushcore_stub PRIVATE "${PUSHMPC_CORE_INCLUDE}")
   target_link_libraries(pushcore_stub PRIVATE d3d11 dxgi)
-  include("${CMAKE_SOURCE_DIR}/../cmake/build-stamp.cmake")
   pushmpc_build_stamp(pushcore_stub)
 
   # unit tests of the scheduling and Auto glue

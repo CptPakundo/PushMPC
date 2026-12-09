@@ -23,7 +23,6 @@ namespace pm {
 constexpr const wchar_t* kRepoUrl = names::kRepoUrl;                          // the names table (pm_names.h)
 constexpr const wchar_t* kRepoApiReleases = names::kRepoApiReleases;
 constexpr const wchar_t* kDefaultFeed = names::kDefaultFeed;
-constexpr const wchar_t* kSettingsKey = names::kRegRoot;                      // HKCU (the names table)
 inline std::wstring UpdateKeyDefault() { return RegKey(names::kRegSubUpdate); } // HKCU: LastCheck, Status, AvailableVersion, Message, ...
 constexpr const wchar_t* kUninstallKey = names::kUninstallKey;                // HKCU
 constexpr const wchar_t* kFilterClsid = names::kFilterClsid;

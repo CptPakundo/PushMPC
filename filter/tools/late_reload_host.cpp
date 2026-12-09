@@ -61,13 +61,13 @@ IPin* FindPin(IBaseFilter* f, PIN_DIRECTION want)
 std::wstring RegGet(const wchar_t* name)
 {
     wchar_t b[256] = {}; DWORD n = sizeof(b);
-    if (RegGetValueW(HKEY_CURRENT_USER, pm::names::kRegRoot, name, RRF_RT_REG_SZ, nullptr, b, &n) != ERROR_SUCCESS) return std::wstring();
+    if (RegGetValueW(HKEY_CURRENT_USER, pm::Root().c_str(), name, RRF_RT_REG_SZ, nullptr, b, &n) != ERROR_SUCCESS) return std::wstring();
     return b;
 }
 void RegPut(const wchar_t* name, const std::wstring& v)
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, pm::names::kRegRoot, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, pm::Root().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     if (v.empty()) RegDeleteValueW(k, name);
     else RegSetValueExW(k, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(k);

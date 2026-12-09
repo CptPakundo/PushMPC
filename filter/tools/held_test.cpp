@@ -2629,6 +2629,11 @@ static void TestVfgFastModel()
     Check(FastModelEnabled(nullptr, false, true) && FastModelEnabled("1", false, true) && FastModelEnabled("", false, true), "VFG fast (P583): on by default (unset, 1, empty)");
     Check(!FastModelEnabled("0", false, true), "VFG fast (P583): PUSHMPC_TEST_VFG_FAST=0 turns it off");
     Check(!FastModelEnabled(nullptr, true, true) && !FastModelEnabled(nullptr, false, false), "VFG fast (P583): not on the quick-start graph, not without FG");
+    {   // WIRE-A2b-4k: the VfgFastFallback pin decides both askers; truth table over (wanted, veyra) = 00 01 10 11, bit = asked
+        int t[3] = {};
+        for (int pin = -1; pin <= 1; ++pin) for (int i = 0; i < 4; ++i) t[pin + 1] |= int(FastAsked(pin, i & 2, i & 1)) << i;
+        Check(t[0] == 0b1100 && t[1] == 0 && t[2] == 0b1110, "VFG fast pin: Auto = the per-pair asker, Off = never, On = either asker (three distinct)");
+    }
     Check(FastModelWanted(FastModelEnabled(nullptr, false, true), true, 1, false, 8000, px4k) && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 0, false, 20000, px4k)
           && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 2, true, 20000, px4k) && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 1, false, 4299, px4k),
           "VFG fast (P583): default on loads at Medium/High; Low, mixed and short VRAM still none");

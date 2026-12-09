@@ -33,7 +33,8 @@
 // --hudlock 0|1|2: PushCoreSettings.hudLock (settings route); the HUD LOCK line reports its state and what it found
 // --hdrcurve ID[:PEAK] | settings: Veyra's HDR curve preset through the hosts' one fill (PushMpcNrWire.h HdrCurveFillCore; PEAK as
 //   the user's Display peak); settings = HdrCurve + DisplayPeak read from the registry as the hosts read them; HDR output only
-// --implpick W: PushCoreSettings.implPick + PUSHCORE_EXT_IMPL_PICK (4 bits per slot, PUSHCORE_IMPL_*_SHIFT); --holdflags N: holdFlags
+// --setting Key=Word (repeatable): a wired row of schema/settings.json (core column) pinned to one of its words or an in-range
+// number, sent through wire::Fill as every host sends it (the core alone drops what its run does not use); --holdflags N: holdFlags
 // --scene logo|ticker|translucent|noise|null|slowpan|startmove: with synthetic:WxH, a textured background that pans under
 //   static overlays composited before the NV12 conversion, as broadcast video has them (HudScene below); mask.raw = the
 //   overlay's pixels (uint32 width, height, then one byte per pixel, 1 = overlay)
@@ -62,6 +63,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -337,7 +339,8 @@ int wmain(int argc, wchar_t** argv) {
     };
     uint32_t grayWidth = 0;
     // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr|dlss): the filter's route
-    bool useSettings = false;
+    bool useSettings = false, pinned = false;
+    pm::wire::Values pins;   // --setting: each wired row's pinned value, Auto (kUnset) by default
     bool animeWanted = false;
     // G10: --adapter nvidia (default) | intel | amd | any | warp (Windows' software GPU, sets PUSHMPC_TEST_WARP=1 for pushcore);
     // <video> = synthetic:WxH = no file: a textured square moving over a textured background, a hard cut at --cut N
@@ -348,6 +351,7 @@ int wmain(int argc, wchar_t** argv) {
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
     uint64_t cutAt = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false;
     uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
+    uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
     std::vector<std::pair<uint64_t, std::function<void(PushCoreSettings&)>>> live;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live changes (after source N)
     PushCoreSettings ps{};
     ps.structSize = sizeof(ps); ps.source = PUSHCORE_SETTINGS_PUSHMPC; ps.sr = 1; ps.srQuality = 4; ps.srTarget = PUSHCORE_SR_TARGET_4K;
@@ -463,7 +467,15 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--subtitles") { useSettings = true; ps.subtitleHold = _wtoi(v.c_str()); continue; }
         if (k == L"--held") { useSettings = true; ps.heldFrames = _wtoi(v.c_str()); continue; }
         if (k == L"--hudlock") { useSettings = true; ps.hudLock = _wtoi(v.c_str()); continue; }
-        if (k == L"--implpick") { useSettings = true; ps.implPick = uint32_t(std::wcstoul(v.c_str(), nullptr, 0)); ps.extMask |= PUSHCORE_EXT_IMPL_PICK; continue; }
+        if (k == L"--setting") {   // Key=Word: the row by its schema key, the value by the row's words or range (wire::Legal)
+            useSettings = pinned = true;
+            const std::string kv = utf8(v), key = kv.substr(0, kv.find('=')), word = kv.substr(std::min(kv.size(), key.size() + 1));
+            int row = -1;
+            for (int r = 0; r < pm::wire::kRowCount; ++r) if (_stricmp(key.c_str(), pm::settings::kTable[pm::wire::kRows[r].desc].key) == 0) row = r;
+            if (row >= 0 && pm::wire::Parse(pm::wire::kRows[row], std::string_view(word), pins.v[row])) continue;
+            std::cout << "--setting " << kv << ": not a wired key with one of its words or an in-range number (schema/settings.json)\n";
+            return 2;
+        }
         if (k == L"--hdrcurve") {   // Veyra preset id[:display peak nits] (PUSHCORE_EXT_HDR_CURVE); runs on HDR output only
             useSettings = true; pm::Settings st = v == L"settings" ? pm::LoadSettings() : pm::Settings{};
             if (v != L"settings") { st.hdrCurve = utf8(v.substr(0, v.find(L':'))); st.displayPeak = v.find(L':') != std::wstring::npos ? _wtoi(v.c_str() + v.find(L':') + 1) : 0; }
@@ -496,6 +508,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
         else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
+        else if (k == L"--disc-at") discAt = uint64_t(_wtoi64(v.c_str()));   // P675g TEST ONLY, see discAt
         else if (k == L"--step-mode") stepMode = unsigned(_wtoi(v.c_str()));   // 1 seek (flush), 2 drain + reload (seamless swap), 3 drain before the close
         else if (k == L"--idle") idleMs = unsigned(_wtoi(v.c_str()));   // keep the open core idle this long before the close (idle cost)
         else if (k == L"--save") {
@@ -746,16 +759,7 @@ int wmain(int argc, wchar_t** argv) {
     cfg.flags = copy ? PUSHCORE_FLAG_EGRESS_COPY : 0;
     if (useSettings) {
         if (mult >= 1) ps.multiplier = uint32_t(mult);
-        // TEST ONLY: PUSHMPC_TEST_EXT_MASK = PushCoreSettings.extMask (decimal or 0x hex) with fixed non-default E-ABI values,
-        // so each switch can be traced to its engine field in the core log. Unset = the block stays zero (mask 0).
-        if (const char* e = std::getenv("PUSHMPC_TEST_EXT_MASK"); e && *e) {
-            // the NR dials bit only from --nr-dials (a mask like 0xfff must not turn them on with zero values)
-            ps.extMask = (ps.extMask & PUSHCORE_EXT_NR_DIALS) | (uint32_t(std::strtoul(e, nullptr, 0)) & ~PUSHCORE_EXT_NR_DIALS);
-            ps.vfgFlowRes = 1080; ps.vfgHighFlowRes = 384; ps.vfgMixed = 3; ps.vsrStrength = 50; ps.smartSr = 1; ps.deblur = 2;
-            ps.fsrSharpness = 80; ps.nisSharpness = 70; ps.fgGuards = 3; ps.hudProtect = 1; ps.videoDenoise = 1;
-            std::cout << std::format("TEST ONLY PUSHMPC_TEST_EXT_MASK: extMask {:#x} (flow 1080, high 384, mixed 3, VSR 50, smart 1, deblur 2, RCAS 80, NIS 70, "
-                                     "guards 3, HUD 1, denoise 1)\n", ps.extMask);
-        }
+        if (pinned) pm::wire::Fill(ps, pins.v);   // the hosts' one fill: every pin sent (bit + slice), Auto rows nothing
         cfg.settings = &ps; cfg.dataDir = haveData ? data.c_str() : L""; cfg.sr = cfg.fg = cfg.multiplier = -1;
         std::cout << std::format("settings: backend {} x{} quality/tier {} SR {} (method {}, level {}) cut guard {} subtitle hold {} hud lock {} impl pick {:#x} hold flags {:#x}\n", ps.fgBackend,
                                  ps.multiplier, ps.vfgQuality, ps.sr, ps.srMethod, ps.srQuality, ps.cutGuard, ps.subtitleHold, ps.hudLock, ps.implPick, ps.holdFlags);
@@ -1068,6 +1072,7 @@ int wmain(int argc, wchar_t** argv) {
     while (!failed) {
         // ingest: one decoded frame at a time, as soon as the graph has a free slot
         if (haveFrame && submitted < maxFrames && api->canSubmit(core)) {
+            if (discAt && submitted == discAt && !stepDone) nextDisc = true;   // P675g TEST ONLY (--disc-at): stays set over BUSY resubmits until OK
             const int64_t pts = synthetic ? (fine > 1 ? int64_t(synIndex) * 10000000 / (30 * int64_t(fine)) : int64_t(synIndex) * 333333) + 10000000 : av_rescale_q(decoded->best_effort_timestamp, st->time_base, AVRational{1, 10000000});
             const auto t = Clock::now();
             int r;

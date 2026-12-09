@@ -288,14 +288,14 @@ void TestRefusals()
     Check(pmz::LayoutFromReason(pass.reason) == 2 && std::fabs(pmz::MsFromReason(pass.reason) - 7.25) < 1e-6, "the record: layout and ms read back");
     Check(pmz::LayoutFromReason(L"no layout") == 0 && pmz::MsFromReason(L"nothing") < 0, "the record: absent values");
     // the registry round trip on a scratch root (never the user's key)
-    RegBase() = std::wstring(pm::names::kRegRoot) + L"-zluda_vsr_test";
+    const std::wstring found = pm::SetRoot(pm::Root() + L"\\zluda_vsr_test");
     const std::wstring key = SelfTestKey(0x1002, 0x744C, L"32.0.21025.1000");
     WriteSelfTest(Unlock::ZludaVsr, key, true, L"pass layout=1 ms=5.000 at 960x540 x2");
     const auto back = ReadSelfTest(Unlock::ZludaVsr, key);
     Check(back.known && back.passed && pmz::LayoutFromReason(back.reason) == 1, "registry: the record round trip (scratch key)");
     Check(!ReadSelfTest(Unlock::ZludaVsr, SelfTestKey(0x1002, 0x744C, L"32.0.21025.2000")).known, "registry: another driver = no result (the test runs again)");
-    RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(pm::names::kRegRoot) + L"-zluda_vsr_test").c_str());
-    RegBase() = pm::names::kRegRoot;
+    RegDeleteTreeW(HKEY_CURRENT_USER, pm::Root().c_str());
+    pm::SetRoot(found);
 }
 
 // ---- the worker round trip with the stub, on WARP
@@ -443,18 +443,17 @@ void TestStub(const std::wstring& stub)
         pmz::WorkerClient::Config big = cfg; big.outW = 1024;
         Check(!c.Open(g.dev.Get(), big) && c.Error().find("range") != std::string::npos, "a size outside RTX VSR's range is refused before any worker starts");
     }
-    // the self-test through the stub on WARP, recorded on a scratch key
+    // the self-test through the stub on WARP, recorded on a scratch root (the worker inherits it through the env)
     {
-        const std::wstring regBase = std::wstring(pm::names::kRegRoot) + L"-zluda_vsr_test";
+        const std::wstring found = pm::SetRoot(pm::Root() + L"\\zluda_vsr_test");
         auto run = [&](const std::wstring& extra) {
-            std::wstring cmd = std::format(L"\"{}\" --self-test --warp 1 --any-vendor --width 128 --height 96 --scale 2 --zluda \"{}\" --vsr \"{}\" --cache \"{}\" --record 1002:744C:test --regbase \"{}\"{}",
-                                           stub, tmp.wstring(), (tmp / "nvngx_vsr.dll").wstring(), tmp.wstring(), regBase, extra);
+            std::wstring cmd = std::format(L"\"{}\" --self-test --warp 1 --any-vendor --width 128 --height 96 --scale 2 --zluda \"{}\" --vsr \"{}\" --cache \"{}\" --record 1002:744C:test{}",
+                                           stub, tmp.wstring(), (tmp / "nvngx_vsr.dll").wstring(), tmp.wstring(), extra);
             STARTUPINFOW si{ sizeof(si) }; PROCESS_INFORMATION pi{};
             if (!CreateProcessW(stub.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return -1;
             WaitForSingleObject(pi.hProcess, 60000); DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
             return int(code);
         };
-        pmu::RegBase() = regBase;
         Check(run(L"") == 0, "the self-test (stub) passes on WARP");
         auto t = pmu::ReadSelfTest(pmu::Unlock::ZludaVsr, L"1002:744C:test");
         Check(t.known && t.passed && t.reason.find(L"layout=0") != std::wstring::npos && pmz::MsFromReason(t.reason) > 0, "the self-test recorded pass, layout 0 and its time");
@@ -468,8 +467,8 @@ void TestStub(const std::wstring& stub)
         t = pmu::ReadSelfTest(pmu::Unlock::ZludaVsr, L"1002:744C:test");
         Check(t.known && !t.passed && t.reason.find(L"blank") != std::wstring::npos, "the failure is recorded with its reason");
         Env(L"PUSHMPC_ZLUDA_STUB_BLANK", nullptr);
-        RegDeleteTreeW(HKEY_CURRENT_USER, regBase.c_str());
-        pmu::RegBase() = pm::names::kRegRoot;
+        RegDeleteTreeW(HKEY_CURRENT_USER, pm::Root().c_str());
+        pm::SetRoot(found);
     }
     std::filesystem::remove_all(tmp, ec);
 }

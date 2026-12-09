@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include "../../../logic/settings/core_wire.h"   // pm::wire::Values (path-independent, like hud_lock.h)
 
 namespace pmvs::nvl {
 
@@ -158,6 +159,8 @@ struct Settings {
     double hdrPeak = 1000;  // RTX Video HDR peak (cd/m2)
     bool hdrPeakSet = false;    // the user chose it (else the display's peak when mpv reports one)
     int hudLock = 2;        // HUD Lock (pushmpc::hud::Mode): 0 off, 1 on, 2 Auto (the default)
+    pm::wire::Values wire;  // the wire rows (pushcore's E-ABI settings, logic/settings/core_wire.h), read as every host reads them;
+                            // this engine is not a pushcore host, so none of them has a consumer here yet (Auto = kUnset)
 };
 struct Source { int w = 1920, h = 1080; double fps = 23.976; bool hdr = false; bool tenBit = false; double bpp = -1; };
 // refreshHz <= 0: unknown. vrr: not detectable on Linux (fixed refresh assumed). fullscreen: mpv's fullscreen property

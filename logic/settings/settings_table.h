@@ -9,12 +9,15 @@ inline constexpr unsigned kRoute_vapoursynth = 1u << 2;
 inline constexpr unsigned kRoute_vlc = 1u << 3;
 inline constexpr unsigned kRoute_kodi = 1u << 4;
 inline constexpr unsigned kRoute_capture = 1u << 5;
+inline constexpr unsigned kEngine_pushcore = 1u << 0;
+inline constexpr unsigned kEngine_nvidia_vfx = 1u << 1;
 
 struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for
 struct Desc {
     const char* field; const char* key; const char* ctype; const char* store;
     const Word* words; int nWords; bool ranged; double lo, hi;
     const char* def; const char* migrate; unsigned reach; const char* label; const char* tip;
+    unsigned engines;   // the engines that honour the row (settings.json engines; a core row: those reading the core column)
 };
 inline constexpr const char* kVersionKey = "SettingsVersion";
 inline constexpr const char* kVersion = "2";
@@ -45,7 +48,7 @@ inline constexpr Word kWords_fgQuality[] = { {"Low", 0, nullptr}, {"Medium", 1, 
 inline constexpr Word kWords_preset[] = { {"Visuals", 0, nullptr}, {"Smoothness", 1, nullptr}, {"PreferVisuals", 0, "Visuals"}, {"Balanced", 0, "Visuals"}, {"PreferSmoothness", 1, "Smoothness"}, {"Performance", 1, "Smoothness"}, {"PreferPerformance", 1, "Smoothness"} };
 inline constexpr Word kWords_fgMethod[] = { {"Auto", 0, nullptr}, {"VFG", 1, nullptr}, {"DLSSG", 2, nullptr}, {"PushFlow", 3, nullptr}, {"FSR", 4, nullptr}, {"AMDFRC", 5, nullptr}, {"NVOF", 6, nullptr}, {"XeFG", 7, nullptr}, {"VPL", 8, nullptr}, {"HELIXFG", 9, nullptr}, {"DLSS-G", 2, "DLSSG"}, {"FRC", 5, "AMDFRC"}, {"XeSSFG", 7, "XeFG"} };
 inline constexpr Word kWords_vrr[] = { {"Auto", 0, nullptr}, {"On", 1, nullptr}, {"Off", 2, nullptr} };
-inline constexpr Word kWords_upscaler[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr}, {"FSR", 2, nullptr}, {"NIS", 3, nullptr}, {"XeSS", 4, nullptr}, {"IntelVSR", 5, nullptr}, {"Anime", 7, nullptr}, {"IVSR", 5, "IntelVSR"} };
+inline constexpr Word kWords_upscaler[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr}, {"FSR", 2, nullptr}, {"NIS", 3, nullptr}, {"XeSS", 4, nullptr}, {"IntelVSR", 5, nullptr}, {"Anime", 7, nullptr}, {"DLSS", 9, nullptr}, {"IVSR", 5, "IntelVSR"} };
 inline constexpr Word kWords_animeModel[] = { {"Auto", 0, nullptr} };
 inline constexpr Word kWords_target[] = { {"Screen", 0, nullptr}, {"1440p", 1, nullptr}, {"4K", 2, nullptr}, {"5K", 3, nullptr} };
 inline constexpr Word kWords_strength[] = { {"Subtle", 0, nullptr}, {"Balanced", 1, nullptr}, {"Strong", 2, nullptr}, {"Light", 0, "Subtle"}, {"Medium", 1, "Balanced"} };
@@ -61,57 +64,95 @@ inline constexpr Word kWords_holdTransients[] = { {"Auto", -1, nullptr}, {"Off",
 inline constexpr Word kWords_holdUnexplained[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_lineArt[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_frameLog[] = { {"0", 0, nullptr}, {"1", 1, nullptr}, {"Off", 0, "0"}, {"On", 1, "1"} };
+inline constexpr Word kWords_fgBorderGuard[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_fgAntiFlicker[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_vsrStrength[] = { {"Auto", -1, nullptr} };
+inline constexpr Word kWords_upscalerSharpness[] = { {"Auto", -1, nullptr} };
+inline constexpr Word kWords_smartSr[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_deblur[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr} };
+inline constexpr Word kWords_videoDenoise[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_hudProtect[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"Center", 1, nullptr}, {"Regions", 2, nullptr} };
+inline constexpr Word kWords_vfgFlowRes[] = { {"Auto", -1, nullptr}, {"540", 540, nullptr}, {"720", 720, nullptr}, {"864", 864, nullptr}, {"1080", 1080, nullptr} };
+inline constexpr Word kWords_vfgHighFlowRes[] = { {"Auto", -1, nullptr}, {"540", 540, nullptr}, {"480", 480, nullptr}, {"448", 448, nullptr}, {"416", 416, nullptr}, {"384", 384, nullptr} };
+inline constexpr Word kWords_vfgMixedTiers[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_vfgFastFallback[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_flowQuality[] = { {"Auto", -1, nullptr}, {"Performance", 0, nullptr}, {"Balanced", 1, nullptr}, {"Quality", 2, nullptr} };
+inline constexpr Word kWords_nvidiaFlowGrid[] = { {"Auto", -1, nullptr}, {"1", 1, nullptr}, {"2", 2, nullptr}, {"4", 4, nullptr} };
+inline constexpr Word kWords_amdFlowHalfRes[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_implHud[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr}, {"Veyra", 2, nullptr}, {"VeyraDynamic", 3, nullptr} };
+inline constexpr Word kWords_implSubtitle[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr}, {"Veyra", 2, nullptr} };
+inline constexpr Word kWords_implRife[] = { {"Auto", -1, nullptr}, {"PushFlow", 1, nullptr}, {"RifeDml", 2, nullptr} };
+inline constexpr Word kWords_implNis[] = { {"Auto", -1, nullptr}, {"Nis", 1, nullptr}, {"VeyraNis", 2, nullptr} };
 
 // a string member value from a narrow literal, for std::string and std::wstring alike (ASCII ids)
 template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
 
 inline constexpr Desc kTable[] = {
-    {"enable", "Enable", "bool", "dword", kWords_enable, 4, false, 0, 0, "1", nullptr, kRoute_dshow, "Enable PushMPC", ""},
-    {"smoother", "Smoother", "int", "sz", kWords_smoother, 2, true, 2, 16, "Auto", nullptr, kRoute_dshow, "Smoother", ""},
-    {"autoCap", "", "int", "none", nullptr, 0, false, 0, 0, "0", nullptr, 0u, "", ""},
-    {"sharper", "Sharper", "int", "sz", kWords_sharper, 2, true, 1, 4, "Auto", nullptr, kRoute_dshow, "Sharper", ""},
-    {"cleanUp", "NeuralRendering", "int", "sz", kWords_cleanUp, 6, false, 0, 0, "Off", "nr-legacy-cleanup", kRoute_dshow, "Neural Rendering", ""},
-    {"nrTone", "NrTone", "float", "sz", kWords_nrTone, 1, true, 0, 1, "", nullptr, kRoute_dshow, "", ""},
-    {"nrStructure", "NrStructure", "float", "sz", kWords_nrStructure, 1, true, 0, 1, "", nullptr, kRoute_dshow, "", ""},
-    {"nrPreset", "NrAutoPreset", "enum", "sz", kWords_nrPreset, 4, false, 0, 0, "Balanced", nullptr, kRoute_dshow, "", ""},
-    {"nrPriority", "NrPriority", "enum", "sz", kWords_nrPriority, 4, false, 0, 0, "Visuals", nullptr, kRoute_dshow, "", ""},
-    {"nrHdrProtect", "NrHdrProtect", "int", "sz", kWords_nrHdrProtect, 6, false, 0, 0, "", nullptr, kRoute_dshow, "", ""},
-    {"hdrCurve", "HdrCurve", "string", "sz", kWords_hdrCurve, 2, false, 0, 0, "", nullptr, kRoute_dshow, "", ""},
-    {"sdrToHdr", "SdrToHdr", "int", "sz", kWords_sdrToHdr, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "SDR to HDR", ""},
-    {"hdrBoost", "HdrBoost", "enum", "sz", kWords_hdrBoost, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "HDR boost", ""},
-    {"hdrMethod", "HdrMethod", "enum", "sz", kWords_hdrMethod, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "HDR method", ""},
-    {"sdrGamma24", "SdrGamma", "bool", "read", kWords_sdrGamma24, 2, false, 0, 0, "2.2", nullptr, kRoute_dshow, "", ""},
-    {"hdrToSdr", "HdrToSdr", "enum", "read", kWords_hdrToSdr, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
-    {"hdrLimit", "HdrLimit", "bool", "dword", kWords_hdrLimit, 4, false, 0, 0, "1", nullptr, kRoute_dshow, "Limit brightness on bright scenes", ""},
-    {"osd", "Osd", "enum", "sz", kWords_osd, 3, false, 0, 0, "Brief", nullptr, kRoute_dshow, "On-screen status", ""},
-    {"osdDetail", "OsdDetail", "enum", "sz", kWords_osdDetail, 3, false, 0, 0, "Basic", nullptr, kRoute_dshow, "Detail", ""},
-    {"osdCorner", "OsdCorner", "enum", "sz", kWords_osdCorner, 2, false, 0, 0, "TopLeft", nullptr, kRoute_dshow, "Status corner", ""},
-    {"onBattery", "OnBattery", "enum", "sz", kWords_onBattery, 2, false, 0, 0, "Light", nullptr, kRoute_dshow, "On battery", ""},
-    {"hdrPin", "HdrPin", "int", "sz", kWords_hdrPin, 3, false, 0, 0, "Everywhere", nullptr, kRoute_dshow, "", ""},
-    {"displayPeak", "DisplayPeak", "int", "sz", kWords_displayPeak, 1, true, 100, 10000, "Auto", nullptr, kRoute_dshow, "Display peak", ""},
-    {"fgQuality", "FgQuality", "enum", "sz", kWords_fgQuality, 4, false, 0, 0, "Auto", "v2-medium-is-auto", kRoute_dshow, "FG quality", ""},
-    {"preset", "AutoPreset", "enum", "sz", kWords_preset, 7, false, 0, 0, "Visuals", nullptr, kRoute_dshow, "Auto aims for", ""},
-    {"fgMethod", "FgMethod", "enum", "sz", kWords_fgMethod, 13, false, 0, 0, "Auto", nullptr, kRoute_dshow, "FG method", ""},
-    {"vrr", "Vrr", "enum", "sz", kWords_vrr, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Refresh (VRR)", ""},
-    {"upscaler", "Upscaler", "enum", "sz", kWords_upscaler, 8, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Upscaler", ""},
-    {"animeModel", "AnimeModel", "string", "sz", kWords_animeModel, 1, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
-    {"target", "UpscaleTarget", "enum", "sz", kWords_target, 4, false, 0, 0, "Screen", nullptr, kRoute_dshow, "Upscale to", ""},
-    {"strength", "CleanUpStrength", "enum", "sz", kWords_strength, 5, false, 0, 0, "Strong", nullptr, kRoute_dshow, "Neural Rendering strength", ""},
-    {"vsrStyle", "VsrStyle", "enum", "sz", kWords_vsrStyle, 5, false, 0, 0, "Auto", "v2-standard-is-auto", kRoute_dshow, "Upscale style", ""},
-    {"deband", "Deband", "int", "sz", kWords_deband, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Deband", ""},
-    {"debandStrength", "DebandStrength", "enum", "sz", kWords_debandStrength, 3, false, 0, 0, "Medium", nullptr, kRoute_dshow, "Deband strength", ""},
-    {"grainRemoval", "GrainRemoval", "int", "sz", kWords_grainRemoval, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Grain removal", ""},
-    {"grainStrength", "GrainStrength", "double", "sz", nullptr, 0, true, 0.05, 2.0, "0.8", nullptr, kRoute_dshow, "", ""},
-    {"subtitleHold", "SubtitleHold", "int", "sz", kWords_subtitleHold, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Subtitle hold", "Keeps burned-in subtitles steady in generated frames"},
-    {"hudLock", "HudLock", "int", "sz", kWords_hudLock, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Steady logos", "Keeps channel logos, scores and on-screen graphics steady"},
-    {"animation", "Animation", "int", "sz", kWords_animation, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Animation", "Protects cartoons and anime: signs and credits stay steady over pans"},
-    {"animMode", "AnimationMode", "int", "sz", kWords_animMode, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Drawn motion", "Camera only: pans stay smooth, drawings change as drawn"},
-    {"holdTransients", "HoldTransients", "int", "sz", kWords_holdTransients, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Flash protection", "On: camera flashes and anime impact frames shown as they are, not smoothed"},
-    {"holdUnexplained", "HoldUnexplained", "int", "sz", kWords_holdUnexplained, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Pop-in protection", "Anime: smears and things that pop into view shown as drawn, not morphed"},
-    {"lineArt", "LineArt", "int", "sz", kWords_lineArt, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
-    {"frameLog", "FrameLog", "bool", "dword", kWords_frameLog, 4, false, 0, 0, "0", nullptr, kRoute_dshow, "Write a frame log (for troubleshooting)", ""},
+    {"enable", "Enable", "bool", "dword", kWords_enable, 4, false, 0, 0, "1", nullptr, kRoute_dshow, "Enable PushMPC", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"smoother", "Smoother", "int", "sz", kWords_smoother, 2, true, 2, 16, "Auto", nullptr, kRoute_dshow, "Smoother", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"autoCap", "", "int", "none", nullptr, 0, false, 0, 0, "0", nullptr, 0u, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"sharper", "Sharper", "int", "sz", kWords_sharper, 2, true, 1, 4, "Auto", nullptr, kRoute_dshow, "Sharper", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"cleanUp", "NeuralRendering", "int", "sz", kWords_cleanUp, 6, false, 0, 0, "Off", "nr-legacy-cleanup", kRoute_dshow, "Neural Rendering", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"nrTone", "NrTone", "float", "sz", kWords_nrTone, 1, true, 0, 1, "", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"nrStructure", "NrStructure", "float", "sz", kWords_nrStructure, 1, true, 0, 1, "", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"nrPreset", "NrAutoPreset", "enum", "sz", kWords_nrPreset, 4, false, 0, 0, "Balanced", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"nrPriority", "NrPriority", "enum", "sz", kWords_nrPriority, 4, false, 0, 0, "Visuals", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"nrHdrProtect", "NrHdrProtect", "int", "sz", kWords_nrHdrProtect, 6, false, 0, 0, "", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"hdrCurve", "HdrCurve", "string", "sz", kWords_hdrCurve, 2, false, 0, 0, "", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"sdrToHdr", "SdrToHdr", "int", "sz", kWords_sdrToHdr, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "SDR to HDR", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"hdrBoost", "HdrBoost", "enum", "sz", kWords_hdrBoost, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "HDR boost", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"hdrMethod", "HdrMethod", "enum", "sz", kWords_hdrMethod, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "HDR method", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"sdrGamma24", "SdrGamma", "bool", "read", kWords_sdrGamma24, 2, false, 0, 0, "2.2", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"hdrToSdr", "HdrToSdr", "enum", "read", kWords_hdrToSdr, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"hdrLimit", "HdrLimit", "bool", "dword", kWords_hdrLimit, 4, false, 0, 0, "1", nullptr, kRoute_dshow, "Limit brightness on bright scenes", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"osd", "Osd", "enum", "sz", kWords_osd, 3, false, 0, 0, "Brief", nullptr, kRoute_dshow, "On-screen status", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"osdDetail", "OsdDetail", "enum", "sz", kWords_osdDetail, 3, false, 0, 0, "Basic", nullptr, kRoute_dshow, "Detail", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"osdCorner", "OsdCorner", "enum", "sz", kWords_osdCorner, 2, false, 0, 0, "TopLeft", nullptr, kRoute_dshow, "Status corner", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"onBattery", "OnBattery", "enum", "sz", kWords_onBattery, 2, false, 0, 0, "Light", nullptr, kRoute_dshow, "On battery", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"hdrPin", "HdrPin", "int", "sz", kWords_hdrPin, 3, false, 0, 0, "Everywhere", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"displayPeak", "DisplayPeak", "int", "sz", kWords_displayPeak, 1, true, 100, 10000, "Auto", nullptr, kRoute_dshow, "Display peak", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"fgQuality", "FgQuality", "enum", "sz", kWords_fgQuality, 4, false, 0, 0, "Auto", "v2-medium-is-auto", kRoute_dshow, "FG quality", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"preset", "AutoPreset", "enum", "sz", kWords_preset, 7, false, 0, 0, "Visuals", nullptr, kRoute_dshow, "Auto aims for", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"fgMethod", "FgMethod", "enum", "sz", kWords_fgMethod, 13, false, 0, 0, "Auto", nullptr, kRoute_dshow, "FG method", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"vrr", "Vrr", "enum", "sz", kWords_vrr, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Refresh (VRR)", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"upscaler", "Upscaler", "enum", "sz", kWords_upscaler, 9, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Upscaler", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"animeModel", "AnimeModel", "string", "sz", kWords_animeModel, 1, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"target", "UpscaleTarget", "enum", "sz", kWords_target, 4, false, 0, 0, "Screen", nullptr, kRoute_dshow, "Upscale to", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"strength", "CleanUpStrength", "enum", "sz", kWords_strength, 5, false, 0, 0, "Strong", nullptr, kRoute_dshow, "Neural Rendering strength", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"vsrStyle", "VsrStyle", "enum", "sz", kWords_vsrStyle, 5, false, 0, 0, "Auto", "v2-standard-is-auto", kRoute_dshow, "Upscale style", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"deband", "Deband", "int", "sz", kWords_deband, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Deband", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"debandStrength", "DebandStrength", "enum", "sz", kWords_debandStrength, 3, false, 0, 0, "Medium", nullptr, kRoute_dshow, "Deband strength", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"grainRemoval", "GrainRemoval", "int", "sz", kWords_grainRemoval, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Grain removal", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"grainStrength", "GrainStrength", "double", "sz", nullptr, 0, true, 0.05, 2.0, "0.5", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"subtitleHold", "SubtitleHold", "int", "sz", kWords_subtitleHold, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Subtitle hold", "Keeps burned-in subtitles steady in generated frames", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"hudLock", "HudLock", "int", "sz", kWords_hudLock, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Steady logos", "Keeps channel logos, scores and on-screen graphics steady", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"animation", "Animation", "int", "sz", kWords_animation, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Animation", "Protects cartoons and anime: signs and credits stay steady over pans", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"animMode", "AnimationMode", "int", "sz", kWords_animMode, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Drawn motion", "Camera only: pans stay smooth, drawings change as drawn", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"holdTransients", "HoldTransients", "int", "sz", kWords_holdTransients, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Flash protection", "On: camera flashes and anime impact frames shown as they are, not smoothed", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"holdUnexplained", "HoldUnexplained", "int", "sz", kWords_holdUnexplained, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Pop-in protection", "Anime: smears and things that pop into view shown as drawn, not morphed", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"lineArt", "LineArt", "int", "sz", kWords_lineArt, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"frameLog", "FrameLog", "bool", "dword", kWords_frameLog, 4, false, 0, 0, "0", nullptr, kRoute_dshow, "Write a frame log (for troubleshooting)", "", kEngine_pushcore | kEngine_nvidia_vfx},
+    {"fgBorderGuard", "FgBorderGuard", "int", "sz", kWords_fgBorderGuard, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"fgAntiFlicker", "FgAntiFlicker", "int", "sz", kWords_fgAntiFlicker, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"vsrStrength", "VsrStrength", "int", "sz", kWords_vsrStrength, 1, true, 0, 100, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"upscalerSharpness", "UpscalerSharpness", "int", "sz", kWords_upscalerSharpness, 1, true, 0, 100, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"smartSr", "SmartSr", "int", "sz", kWords_smartSr, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"deblur", "Deblur", "int", "sz", kWords_deblur, 2, true, 1, 4, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"videoDenoise", "VideoDenoise", "int", "sz", kWords_videoDenoise, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"hudProtect", "HudProtect", "int", "sz", kWords_hudProtect, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"vfgFlowRes", "VfgFlowRes", "int", "sz", kWords_vfgFlowRes, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"vfgHighFlowRes", "VfgHighFlowRes", "int", "sz", kWords_vfgHighFlowRes, 6, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"vfgMixedTiers", "VfgMixedTiers", "int", "sz", kWords_vfgMixedTiers, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"vfgFastFallback", "VfgFastFallback", "int", "sz", kWords_vfgFastFallback, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"flowQuality", "FlowQuality", "int", "sz", kWords_flowQuality, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"nvidiaFlowGrid", "NvidiaFlowGrid", "int", "sz", kWords_nvidiaFlowGrid, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"amdFlowHalfRes", "AmdFlowHalfRes", "int", "sz", kWords_amdFlowHalfRes, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"implHud", "ImplHud", "int", "sz", kWords_implHud, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"implSubtitle", "ImplSubtitle", "int", "sz", kWords_implSubtitle, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"implRife", "ImplRife", "int", "sz", kWords_implRife, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
+    {"implNis", "ImplNis", "int", "sz", kWords_implNis, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", "", kEngine_pushcore},
 };
-inline constexpr int kCount = 44;
+inline constexpr int kCount = 63;
 
 // sets every member to its default
 template <class S> void ApplyDefaults(S& s)
@@ -151,7 +192,7 @@ template <class S> void ApplyDefaults(S& s)
     s.deband = decltype(s.deband)(-1);
     s.debandStrength = decltype(s.debandStrength)(1);
     s.grainRemoval = decltype(s.grainRemoval)(-1);
-    s.grainStrength = decltype(s.grainStrength)(0.8);
+    s.grainStrength = decltype(s.grainStrength)(0.5);
     s.subtitleHold = decltype(s.subtitleHold)(-1);
     s.hudLock = decltype(s.hudLock)(-1);
     s.animation = decltype(s.animation)(-1);
@@ -160,54 +201,95 @@ template <class S> void ApplyDefaults(S& s)
     s.holdUnexplained = decltype(s.holdUnexplained)(-1);
     s.lineArt = decltype(s.lineArt)(-1);
     s.frameLog = decltype(s.frameLog)(0);
+    s.fgBorderGuard = decltype(s.fgBorderGuard)(-1);
+    s.fgAntiFlicker = decltype(s.fgAntiFlicker)(-1);
+    s.vsrStrength = decltype(s.vsrStrength)(-1);
+    s.upscalerSharpness = decltype(s.upscalerSharpness)(-1);
+    s.smartSr = decltype(s.smartSr)(-1);
+    s.deblur = decltype(s.deblur)(-1);
+    s.videoDenoise = decltype(s.videoDenoise)(-1);
+    s.hudProtect = decltype(s.hudProtect)(-1);
+    s.vfgFlowRes = decltype(s.vfgFlowRes)(-1);
+    s.vfgHighFlowRes = decltype(s.vfgHighFlowRes)(-1);
+    s.vfgMixedTiers = decltype(s.vfgMixedTiers)(-1);
+    s.vfgFastFallback = decltype(s.vfgFastFallback)(-1);
+    s.flowQuality = decltype(s.flowQuality)(-1);
+    s.nvidiaFlowGrid = decltype(s.nvidiaFlowGrid)(-1);
+    s.amdFlowHalfRes = decltype(s.amdFlowHalfRes)(-1);
+    s.implHud = decltype(s.implHud)(-1);
+    s.implSubtitle = decltype(s.implSubtitle)(-1);
+    s.implRife = decltype(s.implRife)(-1);
+    s.implNis = decltype(s.implNis)(-1);
 }
-// sets every member to a value no default has (the contract's start)
+// sets every member to a value no default has (the contract's start): each default moved by kPoison
+inline constexpr int kPoison = 1000;
+inline constexpr double kPoisonReal = 1000.5;
 template <class S> void Poison(S& s)
 {
-    s.enable = !decltype(s.enable)(1);
-    s.smoother = decltype(s.smoother)(999);
-    s.autoCap = decltype(s.autoCap)(1000);
-    s.sharper = decltype(s.sharper)(999);
-    s.cleanUp = decltype(s.cleanUp)(1000);
-    s.nrTone = decltype(s.nrTone)(999.5);
-    s.nrStructure = decltype(s.nrStructure)(999.5);
-    s.nrPreset = decltype(s.nrPreset)(1001);
-    s.nrPriority = decltype(s.nrPriority)(1000);
-    s.nrHdrProtect = decltype(s.nrHdrProtect)(999);
+    ApplyDefaults(s);
+    s.enable = !s.enable;
+    s.smoother = decltype(s.smoother)(int(s.smoother) + kPoison);
+    s.autoCap = decltype(s.autoCap)(int(s.autoCap) + kPoison);
+    s.sharper = decltype(s.sharper)(int(s.sharper) + kPoison);
+    s.cleanUp = decltype(s.cleanUp)(int(s.cleanUp) + kPoison);
+    s.nrTone = decltype(s.nrTone)(s.nrTone + kPoisonReal);
+    s.nrStructure = decltype(s.nrStructure)(s.nrStructure + kPoisonReal);
+    s.nrPreset = decltype(s.nrPreset)(int(s.nrPreset) + kPoison);
+    s.nrPriority = decltype(s.nrPriority)(int(s.nrPriority) + kPoison);
+    s.nrHdrProtect = decltype(s.nrHdrProtect)(int(s.nrHdrProtect) + kPoison);
     s.hdrCurve = Text<decltype(s.hdrCurve)>("\x01poison");
-    s.sdrToHdr = decltype(s.sdrToHdr)(999);
-    s.hdrBoost = decltype(s.hdrBoost)(1000);
-    s.hdrMethod = decltype(s.hdrMethod)(1000);
-    s.sdrGamma24 = !decltype(s.sdrGamma24)(0);
-    s.hdrToSdr = decltype(s.hdrToSdr)(1000);
-    s.hdrLimit = !decltype(s.hdrLimit)(1);
-    s.osd = decltype(s.osd)(1001);
-    s.osdDetail = decltype(s.osdDetail)(1000);
-    s.osdCorner = decltype(s.osdCorner)(1000);
-    s.onBattery = decltype(s.onBattery)(1000);
-    s.hdrPin = decltype(s.hdrPin)(1002);
-    s.displayPeak = decltype(s.displayPeak)(1000);
-    s.fgQuality = decltype(s.fgQuality)(1003);
-    s.preset = decltype(s.preset)(1000);
-    s.fgMethod = decltype(s.fgMethod)(1000);
-    s.vrr = decltype(s.vrr)(1000);
-    s.upscaler = decltype(s.upscaler)(1000);
+    s.sdrToHdr = decltype(s.sdrToHdr)(int(s.sdrToHdr) + kPoison);
+    s.hdrBoost = decltype(s.hdrBoost)(int(s.hdrBoost) + kPoison);
+    s.hdrMethod = decltype(s.hdrMethod)(int(s.hdrMethod) + kPoison);
+    s.sdrGamma24 = !s.sdrGamma24;
+    s.hdrToSdr = decltype(s.hdrToSdr)(int(s.hdrToSdr) + kPoison);
+    s.hdrLimit = !s.hdrLimit;
+    s.osd = decltype(s.osd)(int(s.osd) + kPoison);
+    s.osdDetail = decltype(s.osdDetail)(int(s.osdDetail) + kPoison);
+    s.osdCorner = decltype(s.osdCorner)(int(s.osdCorner) + kPoison);
+    s.onBattery = decltype(s.onBattery)(int(s.onBattery) + kPoison);
+    s.hdrPin = decltype(s.hdrPin)(int(s.hdrPin) + kPoison);
+    s.displayPeak = decltype(s.displayPeak)(int(s.displayPeak) + kPoison);
+    s.fgQuality = decltype(s.fgQuality)(int(s.fgQuality) + kPoison);
+    s.preset = decltype(s.preset)(int(s.preset) + kPoison);
+    s.fgMethod = decltype(s.fgMethod)(int(s.fgMethod) + kPoison);
+    s.vrr = decltype(s.vrr)(int(s.vrr) + kPoison);
+    s.upscaler = decltype(s.upscaler)(int(s.upscaler) + kPoison);
     s.animeModel = Text<decltype(s.animeModel)>("\x01poison");
-    s.target = decltype(s.target)(1000);
-    s.strength = decltype(s.strength)(1002);
-    s.vsrStyle = decltype(s.vsrStyle)(1003);
-    s.deband = decltype(s.deband)(999);
-    s.debandStrength = decltype(s.debandStrength)(1001);
-    s.grainRemoval = decltype(s.grainRemoval)(999);
-    s.grainStrength = decltype(s.grainStrength)(1001.3);
-    s.subtitleHold = decltype(s.subtitleHold)(999);
-    s.hudLock = decltype(s.hudLock)(999);
-    s.animation = decltype(s.animation)(999);
-    s.animMode = decltype(s.animMode)(999);
-    s.holdTransients = decltype(s.holdTransients)(999);
-    s.holdUnexplained = decltype(s.holdUnexplained)(999);
-    s.lineArt = decltype(s.lineArt)(999);
-    s.frameLog = !decltype(s.frameLog)(0);
+    s.target = decltype(s.target)(int(s.target) + kPoison);
+    s.strength = decltype(s.strength)(int(s.strength) + kPoison);
+    s.vsrStyle = decltype(s.vsrStyle)(int(s.vsrStyle) + kPoison);
+    s.deband = decltype(s.deband)(int(s.deband) + kPoison);
+    s.debandStrength = decltype(s.debandStrength)(int(s.debandStrength) + kPoison);
+    s.grainRemoval = decltype(s.grainRemoval)(int(s.grainRemoval) + kPoison);
+    s.grainStrength = decltype(s.grainStrength)(s.grainStrength + kPoisonReal);
+    s.subtitleHold = decltype(s.subtitleHold)(int(s.subtitleHold) + kPoison);
+    s.hudLock = decltype(s.hudLock)(int(s.hudLock) + kPoison);
+    s.animation = decltype(s.animation)(int(s.animation) + kPoison);
+    s.animMode = decltype(s.animMode)(int(s.animMode) + kPoison);
+    s.holdTransients = decltype(s.holdTransients)(int(s.holdTransients) + kPoison);
+    s.holdUnexplained = decltype(s.holdUnexplained)(int(s.holdUnexplained) + kPoison);
+    s.lineArt = decltype(s.lineArt)(int(s.lineArt) + kPoison);
+    s.frameLog = !s.frameLog;
+    s.fgBorderGuard = decltype(s.fgBorderGuard)(int(s.fgBorderGuard) + kPoison);
+    s.fgAntiFlicker = decltype(s.fgAntiFlicker)(int(s.fgAntiFlicker) + kPoison);
+    s.vsrStrength = decltype(s.vsrStrength)(int(s.vsrStrength) + kPoison);
+    s.upscalerSharpness = decltype(s.upscalerSharpness)(int(s.upscalerSharpness) + kPoison);
+    s.smartSr = decltype(s.smartSr)(int(s.smartSr) + kPoison);
+    s.deblur = decltype(s.deblur)(int(s.deblur) + kPoison);
+    s.videoDenoise = decltype(s.videoDenoise)(int(s.videoDenoise) + kPoison);
+    s.hudProtect = decltype(s.hudProtect)(int(s.hudProtect) + kPoison);
+    s.vfgFlowRes = decltype(s.vfgFlowRes)(int(s.vfgFlowRes) + kPoison);
+    s.vfgHighFlowRes = decltype(s.vfgHighFlowRes)(int(s.vfgHighFlowRes) + kPoison);
+    s.vfgMixedTiers = decltype(s.vfgMixedTiers)(int(s.vfgMixedTiers) + kPoison);
+    s.vfgFastFallback = decltype(s.vfgFastFallback)(int(s.vfgFastFallback) + kPoison);
+    s.flowQuality = decltype(s.flowQuality)(int(s.flowQuality) + kPoison);
+    s.nvidiaFlowGrid = decltype(s.nvidiaFlowGrid)(int(s.nvidiaFlowGrid) + kPoison);
+    s.amdFlowHalfRes = decltype(s.amdFlowHalfRes)(int(s.amdFlowHalfRes) + kPoison);
+    s.implHud = decltype(s.implHud)(int(s.implHud) + kPoison);
+    s.implSubtitle = decltype(s.implSubtitle)(int(s.implSubtitle) + kPoison);
+    s.implRife = decltype(s.implRife)(int(s.implRife) + kPoison);
+    s.implNis = decltype(s.implNis)(int(s.implNis) + kPoison);
 }
 // how many members differ between a and b
 template <class S> int Diffs(const S& a, const S& b)
@@ -256,12 +338,31 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.holdTransients == b.holdTransients))
         + int(!(a.holdUnexplained == b.holdUnexplained))
         + int(!(a.lineArt == b.lineArt))
-        + int(!(a.frameLog == b.frameLog));
+        + int(!(a.frameLog == b.frameLog))
+        + int(!(a.fgBorderGuard == b.fgBorderGuard))
+        + int(!(a.fgAntiFlicker == b.fgAntiFlicker))
+        + int(!(a.vsrStrength == b.vsrStrength))
+        + int(!(a.upscalerSharpness == b.upscalerSharpness))
+        + int(!(a.smartSr == b.smartSr))
+        + int(!(a.deblur == b.deblur))
+        + int(!(a.videoDenoise == b.videoDenoise))
+        + int(!(a.hudProtect == b.hudProtect))
+        + int(!(a.vfgFlowRes == b.vfgFlowRes))
+        + int(!(a.vfgHighFlowRes == b.vfgHighFlowRes))
+        + int(!(a.vfgMixedTiers == b.vfgMixedTiers))
+        + int(!(a.vfgFastFallback == b.vfgFastFallback))
+        + int(!(a.flowQuality == b.flowQuality))
+        + int(!(a.nvidiaFlowGrid == b.nvidiaFlowGrid))
+        + int(!(a.amdFlowHalfRes == b.amdFlowHalfRes))
+        + int(!(a.implHud == b.implHud))
+        + int(!(a.implSubtitle == b.implSubtitle))
+        + int(!(a.implRife == b.implRife))
+        + int(!(a.implNis == b.implNis));
 }
 // compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)
 template <class S> void BindAll(S& s)
 {
-    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43] = s;
+    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58, m59, m60, m61, m62] = s;
 }
 
 } }  // namespace pm::settings

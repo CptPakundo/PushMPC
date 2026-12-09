@@ -288,11 +288,10 @@ public:
 
         // settings: registry, then the options (same words as the VapourSynth route's arguments)
         pm::Settings s = pm::LoadSettings();
-        static const char* keys[] = { "enable", "auto_preset", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
-                                      "neural_rendering", "neural_rendering_preset", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
-        std::string overrides;
-        for (const char* k : keys)
-            if (const std::string v = Opt(o, k); !v.empty() && pmvs::ApplyOverride(s, Widen(k), Widen(v))) overrides += std::format(" {}={}", k, v);
+        const std::string overrides = Narrow(pmvs::ApplyOptions(s, [&](std::wstring k) {   // the hosts' one option list; mpv lower-cases option keys
+            for (wchar_t& c : k) c = wchar_t(towlower(c));
+            return Widen(Opt(o, Narrow(k).c_str()));
+        }));
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
 
         // colour: the frame's when known (first frame), else the last instance of this stream, else a guess
@@ -362,7 +361,7 @@ public:
         if (m_file.empty() || !w.nrSeen || m_file != w.nrFile || !(s == w.nrSettings) || !(m_disp == w.nrDisp)) w.nrCut.NewFile();
         w.nrFile = m_file; w.nrSettings = s; w.nrDisp = m_disp; w.nrSeen = true;
         m_src.nrCut = w.nrCut.hold.state;
-        m_choice = pm::Decide(pmvs::WithToneMapBy(s, true), m_src, m_disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
+        m_choice = pm::Decide(pm::ForRoute(s, pm::kRoutePcHost), m_src, m_disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
         m_settings = s; m_costs = costs; m_gpu = g;
         m_limited = col[0] != 2;
         std::wstring note;
@@ -485,7 +484,7 @@ public:
             // next cut; released: off); at the release no frame generation raise rides it (pm::NrDueRouteMultiplier)
             m_src.nrCut = w.nrCut.Step(m_settings.cleanUp == pm::kNrAuto && m_gpu.has(pm::kCapNr), m_settings.nrPreset, m_src.contentClass, m_src.contentCg, m_ps.nr != 0);
             const bool nrDue = pm::NrCutDue(m_src.nrCut, m_ps.nr != 0);
-            pm::Choice c = pm::Decide(pmvs::WithToneMapBy(m_settings, true), m_src, m_disp, m_costs, m_gpu);
+            pm::Choice c = pm::Decide(pm::ForRoute(m_settings, pm::kRoutePcHost), m_src, m_disp, m_costs, m_gpu);
             if (nrDue) c.multiplier = int(pm::NrDueRouteMultiplier(true, uint32_t(m_choice.multiplier), uint32_t(c.multiplier)));
             PushCoreSettings ps = pmvs::ToCore(m_settings, c, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);

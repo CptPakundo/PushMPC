@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f321e85..c85b7ed 100644
+index f321e851..c85b7ed3 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -528,15 +528,26 @@ veyra_add_compute_shader(veyra_shader_present_motion PresentMotion)
@@ -61,7 +61,7 @@ index f321e85..c85b7ed 100644
 +include(cmake/pushfps-layer.cmake)
 diff --git a/cmake/pushfps-layer-tests.cmake b/cmake/pushfps-layer-tests.cmake
 new file mode 100644
-index 0000000..b8e3a88
+index 00000000..b8e3a889
 --- /dev/null
 +++ b/cmake/pushfps-layer-tests.cmake
 @@ -0,0 +1,25 @@
@@ -92,7 +92,7 @@ index 0000000..b8e3a88
 +  veyra_push_flow_predict_tests veyra_push_flow_guard_tests veyra_push_flow2_tests)
 diff --git a/cmake/pushfps-layer.cmake b/cmake/pushfps-layer.cmake
 new file mode 100644
-index 0000000..ed37067
+index 00000000..ed370670
 --- /dev/null
 +++ b/cmake/pushfps-layer.cmake
 @@ -0,0 +1,69 @@
@@ -167,10 +167,10 @@ index 0000000..ed37067
 +include(${CMAKE_CURRENT_LIST_DIR}/pushfps-layer-tests.cmake)
 diff --git a/cmake/pushmpc-layer.cmake b/cmake/pushmpc-layer.cmake
 new file mode 100644
-index 0000000..efaf787
+index 00000000..0be50b68
 --- /dev/null
 +++ b/cmake/pushmpc-layer.cmake
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,50 @@
 +# PushMPC engine additions on Veyra + the PushFPS layer (route C, layer 2): everything our patch adds to the build.
 +# Included from cmake/pushfps-layer.cmake before the pushmpc hook, because pushmpc/CMakeLists.txt asks for TARGET pmml.
 +
@@ -194,7 +194,7 @@ index 0000000..efaf787
 +target_compile_features(veyra_vfg_ema32_builder_tests PRIVATE cxx_std_20)
 +target_compile_definitions(veyra_vfg_ema32_builder_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 +
-+# The DirectML VFG route's eligibility table and runtime search order (PushMpcDmlVfg.h), CPU only, on temp folders.
++# The DirectML VFG route's eligibility table (PushMpcDmlVfg.h), CPU only.
 +add_executable(veyra_pushmpc_dmlvfg_tests tests/unit/PushMpcDmlVfgTests.cpp)
 +target_compile_features(veyra_pushmpc_dmlvfg_tests PRIVATE cxx_std_20)
 +target_include_directories(veyra_pushmpc_dmlvfg_tests PRIVATE include)
@@ -214,12 +214,15 @@ index 0000000..efaf787
 +if(PUSHMPC_SOURCE_DIR AND PUSHMPC_PMML_ORT_INCLUDE AND EXISTS "${PUSHMPC_SOURCE_DIR}/../pmml/CMakeLists.txt")
 +  set(PMML_ORT_INCLUDE "${PUSHMPC_PMML_ORT_INCLUDE}" CACHE STRING "" FORCE)
 +  add_subdirectory("${PUSHMPC_SOURCE_DIR}/../pmml" pmml EXCLUDE_FROM_ALL)
-+  target_link_libraries(veyra_pipeline PRIVATE pmml)
-+  target_compile_definitions(veyra_pipeline PRIVATE VEYRA_HAVE_PMML=1)
++  # PushFlow, DML VFG (pipeline) and RIFE (gfx) load the process's one DirectML runtime through pmml (PushMpcMlRuntime.h)
++  foreach(t veyra_pipeline veyra_gfx)
++    target_link_libraries(${t} PRIVATE pmml)
++    target_compile_definitions(${t} PRIVATE VEYRA_HAVE_PMML=1)
++  endforeach()
 +  message(STATUS "PushFlow: pmml (any ONNX Runtime EP) from ${PUSHMPC_SOURCE_DIR}/../pmml")
 +endif()
 diff --git a/include/veyra/RuntimePaths.h b/include/veyra/RuntimePaths.h
-index 81c1515..16f45b3 100644
+index 81c15154..16f45b3b 100644
 --- a/include/veyra/RuntimePaths.h
 +++ b/include/veyra/RuntimePaths.h
 @@ -17,4 +17,12 @@ std::filesystem::path logsDirectory();
@@ -235,8 +238,41 @@ index 81c1515..16f45b3 100644
 +void setShaderDirectoryOverride(const std::filesystem::path& dir);
 +
  } // namespace veyra::runtime
+diff --git a/include/veyra/base/PushMpcMlRuntime.h b/include/veyra/base/PushMpcMlRuntime.h
+new file mode 100644
+index 00000000..54388947
+--- /dev/null
++++ b/include/veyra/base/PushMpcMlRuntime.h
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// PushMPC (local addition): the engine's DirectML consumers (DML VFG, RIFE, PushFlow) take the player process's ONE DirectML
++// runtime from PushMPC's pmml (pmml/runtime.h: the pair picked from the installed folders, the latch on the loaded modules).
++// The engine only hands over its two folder facts: the application root and the graph's runtime folder.
++#pragma once
++
++#include "veyra/RuntimePaths.h"
++
++#include <pmml/runtime.h>
++
++namespace veyra::pushmpc {
++
++inline pmml::RuntimeRoots directMlRoots(const std::filesystem::path& runtimeDir = {}) {
++    return pmml::installedMlRoots({}, runtime::applicationRoot(), runtimeDir.is_absolute() ? runtimeDir : runtime::localRuntimeDirectory());
++}
++// what would be loaded (availability, folders shown); loads nothing
++inline pmml::RuntimePair directMlPair(const std::filesystem::path& runtimeDir = {}) {
++    return pmml::pickMlRuntime("directml", directMlRoots(runtimeDir), pmml::systemMlLoader().exists);
++}
++// the process's DirectML runtime: .ort / .dml module handles (both null and *err set when none can be loaded)
++inline pmml::MlRuntime acquireDirectMl(std::string* err, const std::filesystem::path& runtimeDir = {}) {
++    pmml::MlRuntime r = pmml::acquireMlRuntime("directml", directMlRoots(runtimeDir), err);
++    if (r.ort && !r.dml && err) *err = "onnxruntime.dll is loaded without a DirectML.dll";
++    return r.dml ? r : pmml::MlRuntime{};
++}
++
++} // namespace veyra::pushmpc
 diff --git a/include/veyra/engine/EnhancementSettings.h b/include/veyra/engine/EnhancementSettings.h
-index 723a9c9..caf3f9f 100644
+index 723a9c92..caf3f9f6 100644
 --- a/include/veyra/engine/EnhancementSettings.h
 +++ b/include/veyra/engine/EnhancementSettings.h
 @@ -51,7 +51,9 @@ inline bool validNrReuseMode(NrReuseMode v) {
@@ -370,7 +406,7 @@ index 723a9c9..caf3f9f 100644
          // cannot ask a driver for a nonsense rate.
          if(exportBitrateMbps>300)return "export bitrate out of range";
 diff --git a/include/veyra/engine/ExportFeaturePolicy.h b/include/veyra/engine/ExportFeaturePolicy.h
-index 9f89b4c..3918601 100644
+index 9f89b4c2..39186012 100644
 --- a/include/veyra/engine/ExportFeaturePolicy.h
 +++ b/include/veyra/engine/ExportFeaturePolicy.h
 @@ -45,7 +45,8 @@ inline EnhancementSettings freezeExportSettings(EnhancementSettings settings) {
@@ -384,7 +420,7 @@ index 9f89b4c..3918601 100644
  }
  }
 diff --git a/include/veyra/engine/GraphDescription.h b/include/veyra/engine/GraphDescription.h
-index 99f3b0b..e70e970 100644
+index 99f3b0b5..e70e9706 100644
 --- a/include/veyra/engine/GraphDescription.h
 +++ b/include/veyra/engine/GraphDescription.h
 @@ -5,6 +5,10 @@
@@ -469,7 +505,7 @@ index 99f3b0b..e70e970 100644
      for(uint32_t i=0;i<chain.nodeCount;++i){
          auto& node=chain.nodes[i];
 diff --git a/include/veyra/engine/HdrOutputTuning.h b/include/veyra/engine/HdrOutputTuning.h
-index 79f08a1..1d2d5f2 100644
+index 79f08a17..1d2d5f2b 100644
 --- a/include/veyra/engine/HdrOutputTuning.h
 +++ b/include/veyra/engine/HdrOutputTuning.h
 @@ -486,7 +486,7 @@ inline void setHdrHighlightLevel(HdrCurveSettings& curve, unsigned level) {
@@ -505,7 +541,7 @@ index 79f08a1..1d2d5f2 100644
  inline constexpr unsigned kHdrCurveGraphPoints = 48;
 diff --git a/include/veyra/engine/PushResponse.h b/include/veyra/engine/PushResponse.h
 new file mode 100644
-index 0000000..f939314
+index 00000000..f939314a
 --- /dev/null
 +++ b/include/veyra/engine/PushResponse.h
 @@ -0,0 +1,126 @@
@@ -636,7 +672,7 @@ index 0000000..f939314
 +
 +} // namespace veyra::engine::response
 diff --git a/include/veyra/gfx/D3D12DeviceContext.h b/include/veyra/gfx/D3D12DeviceContext.h
-index 3ce7db5..e0a25da 100644
+index 3ce7db59..e0a25dab 100644
 --- a/include/veyra/gfx/D3D12DeviceContext.h
 +++ b/include/veyra/gfx/D3D12DeviceContext.h
 @@ -319,4 +319,10 @@ private:
@@ -651,7 +687,7 @@ index 3ce7db5..e0a25da 100644
 +
  } // namespace veyra::gfx
 diff --git a/include/veyra/gfx/FsrFgPresenter.h b/include/veyra/gfx/FsrFgPresenter.h
-index 7c5d79e..58b828e 100644
+index 7c5d79e1..58b828e9 100644
 --- a/include/veyra/gfx/FsrFgPresenter.h
 +++ b/include/veyra/gfx/FsrFgPresenter.h
 @@ -4,6 +4,9 @@
@@ -678,7 +714,7 @@ index 7c5d79e..58b828e 100644
      bool available() const;
      bool failed() const;
 diff --git a/include/veyra/gfx/FsrSrBackend.h b/include/veyra/gfx/FsrSrBackend.h
-index a4e7706..cd2495a 100644
+index a4e77060..cd2495a4 100644
 --- a/include/veyra/gfx/FsrSrBackend.h
 +++ b/include/veyra/gfx/FsrSrBackend.h
 @@ -52,6 +52,23 @@ public:
@@ -706,7 +742,7 @@ index a4e7706..cd2495a 100644
  
  private:
 diff --git a/include/veyra/gfx/RifeDmlBackend.h b/include/veyra/gfx/RifeDmlBackend.h
-index cbfe7cd..3e5485f 100644
+index cbfe7cdd..3e5485fd 100644
 --- a/include/veyra/gfx/RifeDmlBackend.h
 +++ b/include/veyra/gfx/RifeDmlBackend.h
 @@ -53,6 +53,9 @@ public:
@@ -720,7 +756,7 @@ index cbfe7cd..3e5485f 100644
      const std::string& modelName() const;
      void shutdown();
 diff --git a/include/veyra/ngx/DlssSrBackend.h b/include/veyra/ngx/DlssSrBackend.h
-index 62ebc04..057ff9c 100644
+index 62ebc04b..057ff9c9 100644
 --- a/include/veyra/ngx/DlssSrBackend.h
 +++ b/include/veyra/ngx/DlssSrBackend.h
 @@ -38,6 +38,9 @@ public:
@@ -734,7 +770,7 @@ index 62ebc04..057ff9c 100644
  
      struct EvalDesc {
 diff --git a/include/veyra/ngx/NvOfSession.h b/include/veyra/ngx/NvOfSession.h
-index fe8fd73..471ea9b 100644
+index fe8fd738..471ea9b6 100644
 --- a/include/veyra/ngx/NvOfSession.h
 +++ b/include/veyra/ngx/NvOfSession.h
 @@ -32,6 +32,11 @@ public:
@@ -781,7 +817,7 @@ index fe8fd73..471ea9b 100644
      void* dll_ = nullptr;             // nvofapi64.dll
      FnList* fn_ = nullptr;
 diff --git a/include/veyra/ngx/VideoSrBackend.h b/include/veyra/ngx/VideoSrBackend.h
-index ef35140..bf2e06f 100644
+index ef35140c..bf2e06f4 100644
 --- a/include/veyra/ngx/VideoSrBackend.h
 +++ b/include/veyra/ngx/VideoSrBackend.h
 @@ -15,12 +15,19 @@ public:
@@ -805,7 +841,7 @@ index ef35140..bf2e06f 100644
  };
  }
 diff --git a/include/veyra/pipeline/DolbyVisionP5.h b/include/veyra/pipeline/DolbyVisionP5.h
-index 0f501aa..ad0d574 100644
+index 0f501aa8..ad0d5747 100644
 --- a/include/veyra/pipeline/DolbyVisionP5.h
 +++ b/include/veyra/pipeline/DolbyVisionP5.h
 @@ -34,7 +34,7 @@ inline void packDolbyVisionP5Constants(const DolbyVisionP5& dv, float* out) {
@@ -818,7 +854,7 @@ index 0f501aa..ad0d574 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919..443bda6 100644
+index bcfd919c..443bda63 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -1196,7 +1232,7 @@ index bcfd919..443bda6 100644
      // Constant far depth and zero motion for the temporal SR passes. The source
 diff --git a/include/veyra/pipeline/ExternalSr.h b/include/veyra/pipeline/ExternalSr.h
 new file mode 100644
-index 0000000..f6714aa
+index 00000000..f6714aac
 --- /dev/null
 +++ b/include/veyra/pipeline/ExternalSr.h
 @@ -0,0 +1,22 @@
@@ -1223,7 +1259,7 @@ index 0000000..f6714aa
 +};
 +}
 diff --git a/include/veyra/pipeline/FrameBatch.h b/include/veyra/pipeline/FrameBatch.h
-index 7e6ded2..d0e77b5 100644
+index 7e6ded23..d0e77b58 100644
 --- a/include/veyra/pipeline/FrameBatch.h
 +++ b/include/veyra/pipeline/FrameBatch.h
 @@ -39,12 +39,12 @@ struct BatchFrame {
@@ -1242,7 +1278,7 @@ index 7e6ded2..d0e77b5 100644
      uint32_t count=0;
      static int64_t interpolate(int64_t a,int64_t b,uint32_t j,uint32_t n) {
 diff --git a/include/veyra/pipeline/FramePacket.h b/include/veyra/pipeline/FramePacket.h
-index 11a4428..6b78c55 100644
+index 11a44286..6b78c551 100644
 --- a/include/veyra/pipeline/FramePacket.h
 +++ b/include/veyra/pipeline/FramePacket.h
 @@ -136,6 +136,13 @@ struct DolbyVisionP5 {
@@ -1261,7 +1297,7 @@ index 11a4428..6b78c55 100644
  // Where a resolved transfer function came from. A stream that declares nothing is
 diff --git a/include/veyra/pipeline/NisPass.h b/include/veyra/pipeline/NisPass.h
 new file mode 100644
-index 0000000..d74057c
+index 00000000..d74057c2
 --- /dev/null
 +++ b/include/veyra/pipeline/NisPass.h
 @@ -0,0 +1,51 @@
@@ -1318,7 +1354,7 @@ index 0000000..d74057c
 +}
 diff --git a/include/veyra/pipeline/NisSettings.h b/include/veyra/pipeline/NisSettings.h
 new file mode 100644
-index 0000000..ce2a87a
+index 00000000..ce2a87ae
 --- /dev/null
 +++ b/include/veyra/pipeline/NisSettings.h
 @@ -0,0 +1,28 @@
@@ -1352,7 +1388,7 @@ index 0000000..ce2a87a
 +}
 diff --git a/include/veyra/pipeline/PushHudLock.h b/include/veyra/pipeline/PushHudLock.h
 new file mode 100644
-index 0000000..5dc225c
+index 00000000..5dc225c9
 --- /dev/null
 +++ b/include/veyra/pipeline/PushHudLock.h
 @@ -0,0 +1,103 @@
@@ -1461,7 +1497,7 @@ index 0000000..5dc225c
 +}
 diff --git a/include/veyra/pipeline/PushHudStill.h b/include/veyra/pipeline/PushHudStill.h
 new file mode 100644
-index 0000000..f1117a1
+index 00000000..f1117a16
 --- /dev/null
 +++ b/include/veyra/pipeline/PushHudStill.h
 @@ -0,0 +1,124 @@
@@ -1591,7 +1627,7 @@ index 0000000..f1117a1
 +} // namespace veyra::pipeline::hudstill
 diff --git a/include/veyra/pipeline/PushMpcCutGuard.h b/include/veyra/pipeline/PushMpcCutGuard.h
 new file mode 100644
-index 0000000..a1f9cc3
+index 00000000..a1f9cc39
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcCutGuard.h
 @@ -0,0 +1,134 @@
@@ -1731,35 +1767,22 @@ index 0000000..a1f9cc3
 +}
 diff --git a/include/veyra/pipeline/PushMpcDmlVfg.h b/include/veyra/pipeline/PushMpcDmlVfg.h
 new file mode 100644
-index 0000000..c9495d1
+index 00000000..6dde2d47
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcDmlVfg.h
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,46 @@
 +// SPDX-License-Identifier: GPL-3.0-only
-+// PushMPC (local addition): the DirectML VFG route's (VfgAmdDmlBackend) eligibility and runtime search order as pure
-+// functions, so both are unit-tested without a GPU (tests/unit/PushMpcDmlVfgTests.cpp).
++// PushMPC (local addition): the DirectML VFG route's (VfgAmdDmlBackend) eligibility as a pure function, unit-tested without
++// a GPU (tests/unit/PushMpcDmlVfgTests.cpp). Its runtime (DirectML.dll + onnxruntime.dll) is the process's one DirectML pair
++// from PushMPC's pmml (veyra/base/PushMpcMlRuntime.h).
 +//
 +// Eligibility (in place of Veyra's AMD-only gate; notes-p60 design 2.2-a). Allowed: AMD (0x1002), Intel (0x8086), every
 +// other hardware vendor (Qualcomm and others), and NVIDIA cards with no native VFG (the host says so: RTX 20, GTX 16/10,
 +// RTX 30 without the Ampere unlock). Refused: a software adapter (WARP) unless PUSHMPC_TEST_WARP=1, and an NVIDIA card
 +// with native VFG unless PUSHMPC_TEST_DMLVFG_ANY=1 (test knob). Auto never picks this route over native VFG.
-+//
-+// Runtime search order (design 2.2-b): DirectML.dll and onnxruntime.dll always come from ONE candidate (one folder, or
-+// one component's own pair), never one file from here and the other from there:
-+//   1. PUSHMPC_DMLVFG_RUNTIME (test override)        2. VEYRA_AMD_VFG_RUNTIME (Veyra's override, kept working)
-+//   3. <runtime>\amd-vfg next to the graph's runtime folder (ORT 1.24.4, the AMD package)
-+//   4. <application>\runtime\amd-vfg (Veyra's place)  5. <user data>\components\amd-vfg (Veyra's component)
-+//   6. pmml's ort\directml (pinned 1.24.4) when present
-+//   7. Veyra's RIFE component: dml-1.15.4 + ort-1.24.4 (one component's versioned pair), then its flat folder, then the
-+//      application's runtime\rife
-+//   8. PushFlow's runtime\experimental\pushflow (ORT 1.20, wherever PushFlow is installed)
 +#pragma once
 +
 +#include <cstdint>
-+#include <filesystem>
-+#include <functional>
-+#include <string>
-+#include <vector>
 +
 +namespace veyra::pipeline::pushmpc_dmlvfg {
 +
@@ -1793,74 +1816,10 @@ index 0000000..c9495d1
 +    return "?";
 +}
 +
-+struct RuntimePair {
-+    std::filesystem::path dml, ort;
-+    std::string origin;
-+    bool empty() const { return dml.empty() || ort.empty(); }
-+};
-+
-+struct RuntimeRoots {
-+    std::filesystem::path testOverride;   // PUSHMPC_DMLVFG_RUNTIME (absolute, else ignored)
-+    std::filesystem::path veyraOverride;  // VEYRA_AMD_VFG_RUNTIME (absolute, else ignored)
-+    std::filesystem::path runtimeRoot;    // the graph's runtime folder (EnhanceGraphDesc::runtimeAbsPath = <app>\runtime\experimental)
-+    std::filesystem::path appRoot;        // runtime::applicationRoot()
-+    std::filesystem::path userData;       // runtime::userDataDirectory()
-+    std::filesystem::path pmml;           // pmml's runtime folder (holds ort\<flavor>\), empty when unknown
-+    std::filesystem::path vfgDmlOverride; // VEYRA_VFG_DML_RUNTIME (Veyra 2.2.4's unified VFG DirectML override; absolute, else ignored)
-+};
-+
-+inline std::vector<RuntimePair> runtimeCandidates(const RuntimeRoots& r) {
-+    namespace fs = std::filesystem;
-+    std::vector<RuntimePair> v;
-+    const auto dir = [&](const fs::path& d, const char* origin) {
-+        if (d.empty() || !d.is_absolute()) return;
-+        const auto n = d.lexically_normal();
-+        for (const auto& c : v) if (c.dml == n / L"DirectML.dll" && c.ort == n / L"onnxruntime.dll") return;   // same folder twice
-+        v.push_back({n / L"DirectML.dll", n / L"onnxruntime.dll", origin});
-+    };
-+    dir(r.testOverride, "PUSHMPC_DMLVFG_RUNTIME");
-+    dir(r.vfgDmlOverride, "VEYRA_VFG_DML_RUNTIME");
-+    dir(r.veyraOverride, "VEYRA_AMD_VFG_RUNTIME");
-+    if (!r.runtimeRoot.empty()) dir(r.runtimeRoot.parent_path() / L"amd-vfg", "runtime\\amd-vfg");
-+    // Veyra 2.2.4's unified VFG folders (runtime\vfg-dml, runtime\nvidia-vfg) around its runtime\amd-vfg, as one-folder pairs
-+    if (!r.appRoot.empty()) dir(r.appRoot / L"runtime" / L"vfg-dml", "application runtime\\vfg-dml");
-+    if (!r.appRoot.empty()) dir(r.appRoot / L"runtime" / L"amd-vfg", "application runtime\\amd-vfg");
-+    if (!r.appRoot.empty()) dir(r.appRoot / L"runtime" / L"nvidia-vfg", "application runtime\\nvidia-vfg");
-+    if (!r.userData.empty()) dir(r.userData / L"components" / L"amd-vfg", "components\\amd-vfg");
-+    if (!r.pmml.empty()) dir(r.pmml / L"ort" / L"directml", "pmml ort\\directml");
-+    if (!r.userData.empty() && r.userData.is_absolute()) {
-+        const auto rife = (r.userData / L"components" / L"rife").lexically_normal();
-+        v.push_back({rife / L"dml-1.15.4" / L"DirectML.dll", rife / L"ort-1.24.4" / L"onnxruntime.dll", "components\\rife (dml-1.15.4 + ort-1.24.4)"});
-+        dir(rife, "components\\rife");
-+    }
-+    if (!r.appRoot.empty()) dir(r.appRoot / L"runtime" / L"rife", "application runtime\\rife");
-+    if (!r.runtimeRoot.empty()) dir(r.runtimeRoot / L"pushflow", "PushFlow runtime\\experimental\\pushflow");
-+    return v;
-+}
-+
-+// The first candidate whose two files both exist; empty when none.
-+inline RuntimePair pickRuntime(const std::vector<RuntimePair>& candidates, const std::function<bool(const std::filesystem::path&)>& exists) {
-+    for (const auto& c : candidates) if (exists(c.dml) && exists(c.ort)) return c;
-+    return {};
-+}
-+
-+// pmml's runtime folder for candidate 6: PMML_RUNTIME, else the first <dir>\pmml (holding ort\directml\onnxruntime.dll)
-+// walking up from the runtime folder (pushcore's <install>\pmml layout).
-+inline std::filesystem::path pmmlRuntimeFolder(const std::filesystem::path& envValue, const std::filesystem::path& runtimeRoot,
-+                                               const std::function<bool(const std::filesystem::path&)>& exists) {
-+    namespace fs = std::filesystem;
-+    const auto ok = [&](const fs::path& p) { return !p.empty() && exists(p / L"ort" / L"directml" / L"onnxruntime.dll"); };
-+    if (envValue.is_absolute() && ok(envValue)) return envValue.lexically_normal();
-+    if (!runtimeRoot.is_absolute()) return {};
-+    for (fs::path p = runtimeRoot.lexically_normal(); !p.empty() && p != p.root_path(); p = p.parent_path())
-+        if (ok(p / L"pmml")) return (p / L"pmml").lexically_normal();
-+    return {};
-+}
-+
 +} // namespace veyra::pipeline::pushmpc_dmlvfg
 diff --git a/include/veyra/pipeline/PushMpcLinePass.h b/include/veyra/pipeline/PushMpcLinePass.h
 new file mode 100644
-index 0000000..3063916
+index 00000000..30639162
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcLinePass.h
 @@ -0,0 +1,62 @@
@@ -1928,7 +1887,7 @@ index 0000000..3063916
 +}
 diff --git a/include/veyra/pipeline/PushMpcNrCut.h b/include/veyra/pipeline/PushMpcNrCut.h
 new file mode 100644
-index 0000000..5265ce8
+index 00000000..5265ce8c
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcNrCut.h
 @@ -0,0 +1,40 @@
@@ -1974,7 +1933,7 @@ index 0000000..5265ce8
 +}  // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/PushOverlay.h b/include/veyra/pipeline/PushOverlay.h
 new file mode 100644
-index 0000000..1b4c21a
+index 00000000..1b4c21a6
 --- /dev/null
 +++ b/include/veyra/pipeline/PushOverlay.h
 @@ -0,0 +1,558 @@
@@ -2538,7 +2497,7 @@ index 0000000..1b4c21a
 +}
 diff --git a/include/veyra/pipeline/PushOverlayPass.h b/include/veyra/pipeline/PushOverlayPass.h
 new file mode 100644
-index 0000000..bfd3ea3
+index 00000000..bfd3ea3d
 --- /dev/null
 +++ b/include/veyra/pipeline/PushOverlayPass.h
 @@ -0,0 +1,114 @@
@@ -2657,7 +2616,7 @@ index 0000000..bfd3ea3
 +};
 +}
 diff --git a/include/veyra/pipeline/SubtitleHold.h b/include/veyra/pipeline/SubtitleHold.h
-index 298aff4..79669cd 100644
+index 298aff48..79669cd6 100644
 --- a/include/veyra/pipeline/SubtitleHold.h
 +++ b/include/veyra/pipeline/SubtitleHold.h
 @@ -4,14 +4,13 @@
@@ -2700,7 +2659,7 @@ index 298aff4..79669cd 100644
      ID3D12Resource* real_[2]{};
      ID3D12Resource* detection_[2]{};
 diff --git a/include/veyra/pipeline/SubtitleHoldRule.h b/include/veyra/pipeline/SubtitleHoldRule.h
-index 5ecba1c..c089599 100644
+index 5ecba1c7..c0895996 100644
 --- a/include/veyra/pipeline/SubtitleHoldRule.h
 +++ b/include/veyra/pipeline/SubtitleHoldRule.h
 @@ -1,105 +1,4 @@
@@ -2813,7 +2772,7 @@ index 5ecba1c..c089599 100644
 +// so both names resolve to the one PushFPS definition.
 +#include "veyra/pipeline/PushOverlay.h"
 diff --git a/include/veyra/pipeline/VfgAmdDmlBackend.h b/include/veyra/pipeline/VfgAmdDmlBackend.h
-index 57e7440..10a46c2 100644
+index 57e74401..aaa28a9a 100644
 --- a/include/veyra/pipeline/VfgAmdDmlBackend.h
 +++ b/include/veyra/pipeline/VfgAmdDmlBackend.h
 @@ -19,6 +19,8 @@
@@ -2829,21 +2788,19 @@ index 57e7440..10a46c2 100644
      // Build & runtime availability probes (file checks only; no GPU/DLL init).
      static bool compiledIn();
      static bool dmlRuntimeAvailable();
-+    static bool dmlRuntimeAvailable(const std::wstring& runtimeRoot);   // PushMPC: with runtime\amd-vfg and PushFlow's folder
++    static bool dmlRuntimeAvailable(const std::wstring& runtimeRoot);   // PushMPC: with the graph's runtime folder (PushFlow's pair)
      static bool modelDllAvailable(const std::wstring& runtimeRoot);
      static bool shadersAvailable();
      static bool mediumShadersAvailable();
-@@ -43,6 +46,9 @@ public:
+@@ -43,6 +46,7 @@ public:
      static std::wstring runtimeDirectory(const std::wstring& runtimeRoot);
      static std::filesystem::path findDirectMlDll();
      static std::filesystem::path findOrtDll();
-+    // PushMPC: DirectML + ONNX Runtime from one candidate (PushMpcDmlVfg.h order); empty when none has both
-+    static pushmpc_dmlvfg::RuntimePair findRuntimePair(const std::wstring& runtimeRoot);
 +    static pushmpc_dmlvfg::Knobs dmlVfgKnobs();   // PUSHMPC_TEST_DMLVFG_ANY / PUSHMPC_TEST_WARP
      static std::filesystem::path findModelDll(const std::wstring& runtimeRoot);
  
      static uint64_t estimatedVramBytes(uint32_t width, uint32_t height, uint32_t flowResolution = 540u, uint32_t quality = 2u);
-@@ -59,10 +65,14 @@ public:
+@@ -59,10 +63,14 @@ public:
                      DXGI_FORMAT format,
                      unsigned multiplier,
                      unsigned flowResolution = 540u,
@@ -2860,7 +2817,7 @@ index 57e7440..10a46c2 100644
  
      // Caller transitions `texture` to COPY_SOURCE before and back to COMMON after.
 diff --git a/include/veyra/pipeline/VfgBackend.h b/include/veyra/pipeline/VfgBackend.h
-index 1fedfe2..6feae46 100644
+index 1fedfe2e..6feae463 100644
 --- a/include/veyra/pipeline/VfgBackend.h
 +++ b/include/veyra/pipeline/VfgBackend.h
 @@ -5,6 +5,7 @@
@@ -2916,7 +2873,7 @@ index 1fedfe2..6feae46 100644
  private:
      struct Impl;
 diff --git a/include/veyra/pipeline/VfxSrBackend.h b/include/veyra/pipeline/VfxSrBackend.h
-index e63179c..aa83748 100644
+index e63179c7..aa837485 100644
 --- a/include/veyra/pipeline/VfxSrBackend.h
 +++ b/include/veyra/pipeline/VfxSrBackend.h
 @@ -19,8 +19,9 @@ public:
@@ -2932,7 +2889,7 @@ index e63179c..aa83748 100644
      // Call after the list holding copyIn() was submitted on this queue.
 diff --git a/include/veyra/pushflow/PushFlow2.h b/include/veyra/pushflow/PushFlow2.h
 new file mode 100644
-index 0000000..5a6e336
+index 00000000..5a6e336b
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlow2.h
 @@ -0,0 +1,126 @@
@@ -3064,7 +3021,7 @@ index 0000000..5a6e336
 +} // namespace veyra::pushflow2
 diff --git a/include/veyra/pushflow/PushFlowBackend.h b/include/veyra/pushflow/PushFlowBackend.h
 new file mode 100644
-index 0000000..e6cf57e
+index 00000000..e6cf57e7
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlowBackend.h
 @@ -0,0 +1,171 @@
@@ -3241,7 +3198,7 @@ index 0000000..e6cf57e
 +} // namespace veyra::pushflow
 diff --git a/include/veyra/pushflow/PushFlowGuard.h b/include/veyra/pushflow/PushFlowGuard.h
 new file mode 100644
-index 0000000..31969ba
+index 00000000..31969ba2
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlowGuard.h
 @@ -0,0 +1,83 @@
@@ -3330,7 +3287,7 @@ index 0000000..31969ba
 +} // namespace veyra::pushflow::guard
 diff --git a/include/veyra/pushflow/PushFlowMotion.h b/include/veyra/pushflow/PushFlowMotion.h
 new file mode 100644
-index 0000000..4244f9e
+index 00000000..4244f9e2
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlowMotion.h
 @@ -0,0 +1,179 @@
@@ -3515,7 +3472,7 @@ index 0000000..4244f9e
 +} // namespace veyra::pushflow::motion
 diff --git a/include/veyra/pushflow/PushFlowPredict.h b/include/veyra/pushflow/PushFlowPredict.h
 new file mode 100644
-index 0000000..e20b7ce
+index 00000000..e20b7ce6
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlowPredict.h
 @@ -0,0 +1,106 @@
@@ -3627,7 +3584,7 @@ index 0000000..e20b7ce
 +} // namespace veyra::pushflow::predict
 diff --git a/scripts/pushflow/prepare_runtime.py b/scripts/pushflow/prepare_runtime.py
 new file mode 100644
-index 0000000..5d156b9
+index 00000000..5d156b95
 --- /dev/null
 +++ b/scripts/pushflow/prepare_runtime.py
 @@ -0,0 +1,1399 @@
@@ -5032,7 +4989,7 @@ index 0000000..5d156b9
 +    main()
 diff --git a/scripts/pushflow/rife_graph.py b/scripts/pushflow/rife_graph.py
 new file mode 100644
-index 0000000..24de38b
+index 00000000..24de38b5
 --- /dev/null
 +++ b/scripts/pushflow/rife_graph.py
 @@ -0,0 +1,254 @@
@@ -5291,7 +5248,7 @@ index 0000000..24de38b
 +                queue.append(i)
 +    return "\n".join(lines)
 diff --git a/shaders/FlowAdapt.hlsl b/shaders/FlowAdapt.hlsl
-index cccf7c3..fd6f3a0 100644
+index cccf7c3b..fd6f3a03 100644
 --- a/shaders/FlowAdapt.hlsl
 +++ b/shaders/FlowAdapt.hlsl
 @@ -1,8 +1,16 @@
@@ -5315,7 +5272,7 @@ index cccf7c3..fd6f3a0 100644
 +    outputFlow[id.xy]=flow*float2(outW,outH)/float2(sourceW,sourceH);
  }
 diff --git a/shaders/HdrColor.hlsli b/shaders/HdrColor.hlsli
-index 0c39ce7..2124198 100644
+index 0c39ce7a..21241986 100644
 --- a/shaders/HdrColor.hlsli
 +++ b/shaders/HdrColor.hlsli
 @@ -39,6 +39,65 @@ float3 HdrRestore(float3 base,float3 proxy,float3 enhanced,bool protectHighlight
@@ -5386,7 +5343,7 @@ index 0c39ce7..2124198 100644
  // visible ordered pattern, so the quantisation error of an 8/10-bit write
 diff --git a/shaders/HdrCurve.hlsli b/shaders/HdrCurve.hlsli
 new file mode 100644
-index 0000000..a72d8c3
+index 00000000..a72d8c3f
 --- /dev/null
 +++ b/shaders/HdrCurve.hlsli
 @@ -0,0 +1,100 @@
@@ -5492,7 +5449,7 @@ index 0000000..a72d8c3
 +}
 diff --git a/shaders/HdrCurveApply.hlsl b/shaders/HdrCurveApply.hlsl
 new file mode 100644
-index 0000000..7bb4f80
+index 00000000..7bb4f800
 --- /dev/null
 +++ b/shaders/HdrCurveApply.hlsl
 @@ -0,0 +1,20 @@
@@ -5517,7 +5474,7 @@ index 0000000..7bb4f80
 +    destination[p.xy] = c;
 +}
 diff --git a/shaders/HdrToSdr.hlsli b/shaders/HdrToSdr.hlsli
-index 19c8c35..5ec7e07 100644
+index 19c8c35d..5ec7e071 100644
 --- a/shaders/HdrToSdr.hlsli
 +++ b/shaders/HdrToSdr.hlsli
 @@ -36,9 +36,18 @@ float3 ToneGamut(float3 rgb,float y) {
@@ -5541,7 +5498,7 @@ index 19c8c35..5ec7e07 100644
 +    return float3(ToneFor22Display(sdr.r),ToneFor22Display(sdr.g),ToneFor22Display(sdr.b));
  }
 diff --git a/shaders/HdrVideoSrRestore.hlsl b/shaders/HdrVideoSrRestore.hlsl
-index 1090688..bb0c0bb 100644
+index 10906880..bb0c0bb1 100644
 --- a/shaders/HdrVideoSrRestore.hlsl
 +++ b/shaders/HdrVideoSrRestore.hlsl
 @@ -11,7 +11,12 @@ RWTexture2D<float4> outputTex:register(u0);
@@ -5587,7 +5544,7 @@ index 1090688..bb0c0bb 100644
 +    outputTex[id.xy]=float4(r,1);
  }
 diff --git a/shaders/Lanczos2Reduce.hlsli b/shaders/Lanczos2Reduce.hlsli
-index 576233f..f3826f3 100644
+index 576233fb..f3826f3c 100644
 --- a/shaders/Lanczos2Reduce.hlsli
 +++ b/shaders/Lanczos2Reduce.hlsli
 @@ -66,8 +66,10 @@ struct FilterSum {
@@ -5670,7 +5627,7 @@ index 576233f..f3826f3 100644
  #else
 diff --git a/shaders/NisColor.hlsl b/shaders/NisColor.hlsl
 new file mode 100644
-index 0000000..e24d3f4
+index 00000000..e24d3f40
 --- /dev/null
 +++ b/shaders/NisColor.hlsl
 @@ -0,0 +1,42 @@
@@ -5718,7 +5675,7 @@ index 0000000..e24d3f4
 +}
 diff --git a/shaders/NisScaler.hlsl b/shaders/NisScaler.hlsl
 new file mode 100644
-index 0000000..fc48313
+index 00000000..fc483135
 --- /dev/null
 +++ b/shaders/NisScaler.hlsl
 @@ -0,0 +1,75 @@
@@ -5798,7 +5755,7 @@ index 0000000..fc48313
 +    NVScaler(blockIdx.xy, threadIdx.x);
 +}
 diff --git a/shaders/NrDownsample.hlsl b/shaders/NrDownsample.hlsl
-index d2e0aff..b6ae215 100644
+index d2e0affd..b6ae2153 100644
 --- a/shaders/NrDownsample.hlsl
 +++ b/shaders/NrDownsample.hlsl
 @@ -7,5 +7,4 @@ cbuffer Dims : register(b0) {
@@ -5808,7 +5765,7 @@ index d2e0aff..b6ae215 100644
 -#define VEYRA_REDUCE_DERING_SDR 1
  #include "Lanczos2Reduce.hlsli"
 diff --git a/shaders/NrDownsampleEncode.hlsl b/shaders/NrDownsampleEncode.hlsl
-index 07d7f5c..fa60890 100644
+index 07d7f5c0..fa608901 100644
 --- a/shaders/NrDownsampleEncode.hlsl
 +++ b/shaders/NrDownsampleEncode.hlsl
 @@ -1,6 +1,8 @@
@@ -5839,7 +5796,7 @@ index 07d7f5c..fa60890 100644
      float3 mapped;
 diff --git a/shaders/NrDownsampleLegacy.hlsl b/shaders/NrDownsampleLegacy.hlsl
 new file mode 100644
-index 0000000..7e6c187
+index 00000000..7e6c1879
 --- /dev/null
 +++ b/shaders/NrDownsampleLegacy.hlsl
 @@ -0,0 +1,15 @@
@@ -5859,7 +5816,7 @@ index 0000000..7e6c187
 +    nrInput[id.xy]=sum/max(weights,1e-6);
 +}
 diff --git a/shaders/NrResidualComposite.hlsl b/shaders/NrResidualComposite.hlsl
-index 0573395..b4cfd08 100644
+index 05733959..b4cfd08e 100644
 --- a/shaders/NrResidualComposite.hlsl
 +++ b/shaders/NrResidualComposite.hlsl
 @@ -189,8 +189,12 @@ float hdrPerceptualGuide(float3 c) {
@@ -5878,7 +5835,7 @@ index 0573395..b4cfd08 100644
      } else {
          WriteNrOutput(id.xy, float4(max(0, result), base.a));
 diff --git a/shaders/PresentBlit.hlsl b/shaders/PresentBlit.hlsl
-index f054b96..f108568 100644
+index f054b96b..f1085685 100644
 --- a/shaders/PresentBlit.hlsl
 +++ b/shaders/PresentBlit.hlsl
 @@ -135,102 +135,7 @@ float3 DoviExpand(float3 nits, float4 dvp)
@@ -5987,7 +5944,7 @@ index f054b96..f108568 100644
  
 diff --git a/shaders/PushFlowPack.hlsl b/shaders/PushFlowPack.hlsl
 new file mode 100644
-index 0000000..28dd189
+index 00000000..28dd1894
 --- /dev/null
 +++ b/shaders/PushFlowPack.hlsl
 @@ -0,0 +1,58 @@
@@ -6051,7 +6008,7 @@ index 0000000..28dd189
 +}
 diff --git a/shaders/PushFlowReconstruct.hlsl b/shaders/PushFlowReconstruct.hlsl
 new file mode 100644
-index 0000000..22f263a
+index 00000000..22f263aa
 --- /dev/null
 +++ b/shaders/PushFlowReconstruct.hlsl
 @@ -0,0 +1,95 @@
@@ -6152,7 +6109,7 @@ index 0000000..22f263a
 +}
 diff --git a/shaders/PushFlowUnpack.hlsl b/shaders/PushFlowUnpack.hlsl
 new file mode 100644
-index 0000000..16473eb
+index 00000000..16473ebb
 --- /dev/null
 +++ b/shaders/PushFlowUnpack.hlsl
 @@ -0,0 +1,34 @@
@@ -6192,7 +6149,7 @@ index 0000000..16473eb
 +}
 diff --git a/shaders/PushGuard.hlsl b/shaders/PushGuard.hlsl
 new file mode 100644
-index 0000000..e3b1354
+index 00000000..e3b13542
 --- /dev/null
 +++ b/shaders/PushGuard.hlsl
 @@ -0,0 +1,182 @@
@@ -6380,7 +6337,7 @@ index 0000000..e3b1354
 +}
 diff --git a/shaders/PushHudLockCompose.hlsl b/shaders/PushHudLockCompose.hlsl
 new file mode 100644
-index 0000000..c7277b8
+index 00000000..c7277b8f
 --- /dev/null
 +++ b/shaders/PushHudLockCompose.hlsl
 @@ -0,0 +1,65 @@
@@ -6451,7 +6408,7 @@ index 0000000..c7277b8
 +}
 diff --git a/shaders/PushHudLockUpdate.hlsl b/shaders/PushHudLockUpdate.hlsl
 new file mode 100644
-index 0000000..c734151
+index 00000000..c734151e
 --- /dev/null
 +++ b/shaders/PushHudLockUpdate.hlsl
 @@ -0,0 +1,56 @@
@@ -6513,7 +6470,7 @@ index 0000000..c734151
 +}
 diff --git a/shaders/PushHudStill.hlsl b/shaders/PushHudStill.hlsl
 new file mode 100644
-index 0000000..b69a0a0
+index 00000000..b69a0a0f
 --- /dev/null
 +++ b/shaders/PushHudStill.hlsl
 @@ -0,0 +1,43 @@
@@ -6562,7 +6519,7 @@ index 0000000..b69a0a0
 +}
 diff --git a/shaders/PushMpcHudCount.hlsl b/shaders/PushMpcHudCount.hlsl
 new file mode 100644
-index 0000000..354f6ab
+index 00000000..354f6ab6
 --- /dev/null
 +++ b/shaders/PushMpcHudCount.hlsl
 @@ -0,0 +1,40 @@
@@ -6608,7 +6565,7 @@ index 0000000..354f6ab
 +}
 diff --git a/shaders/PushMpcLine.hlsl b/shaders/PushMpcLine.hlsl
 new file mode 100644
-index 0000000..61454a1
+index 00000000..61454a1b
 --- /dev/null
 +++ b/shaders/PushMpcLine.hlsl
 @@ -0,0 +1,98 @@
@@ -6712,7 +6669,7 @@ index 0000000..61454a1
 +}
 diff --git a/shaders/PushMpcLineDepth.hlsl b/shaders/PushMpcLineDepth.hlsl
 new file mode 100644
-index 0000000..3930b06
+index 00000000..3930b067
 --- /dev/null
 +++ b/shaders/PushMpcLineDepth.hlsl
 @@ -0,0 +1,44 @@
@@ -6761,7 +6718,7 @@ index 0000000..3930b06
 +    depthOut[p] = c - s[(tid.y + 2) * SIDE + tid.x + 2] > tau ? nearDepth : farDepth;
 +}
 diff --git a/shaders/PushOverlay.hlsl b/shaders/PushOverlay.hlsl
-index 587ab08..be91df5 100644
+index 587ab080..be91df54 100644
 --- a/shaders/PushOverlay.hlsl
 +++ b/shaders/PushOverlay.hlsl
 @@ -1,23 +1,22 @@
@@ -7368,7 +7325,7 @@ index 587ab08..be91df5 100644
      }
  }
 diff --git a/shaders/PushOverlayCompose.hlsl b/shaders/PushOverlayCompose.hlsl
-index 25b21bc..23ae122 100644
+index 25b21bc3..23ae1222 100644
 --- a/shaders/PushOverlayCompose.hlsl
 +++ b/shaders/PushOverlayCompose.hlsl
 @@ -1,109 +1,51 @@
@@ -7511,7 +7468,7 @@ index 25b21bc..23ae122 100644
 +    outTex[p + zone] = float4(a + (b - a) * t + m * (g.rgb - (fa + (fb - fa) * t)), g.a);
  }
 diff --git a/shaders/PushOverlayFill.hlsl b/shaders/PushOverlayFill.hlsl
-index a100972..5d7ec6b 100644
+index a100972e..5d7ec6b4 100644
 --- a/shaders/PushOverlayFill.hlsl
 +++ b/shaders/PushOverlayFill.hlsl
 @@ -9,20 +9,17 @@ Texture2D<float4> maskTex : register(t1);    // the mask (the zone's size)
@@ -7558,7 +7515,7 @@ index a100972..5d7ec6b 100644
          if (!(weight>0)) return;
 diff --git a/shaders/PushPredict.hlsl b/shaders/PushPredict.hlsl
 new file mode 100644
-index 0000000..7dfea2a
+index 00000000..7dfea2a0
 --- /dev/null
 +++ b/shaders/PushPredict.hlsl
 @@ -0,0 +1,126 @@
@@ -7689,7 +7646,7 @@ index 0000000..7dfea2a
 +    }
 +}
 diff --git a/shaders/ScaleBlit.hlsl b/shaders/ScaleBlit.hlsl
-index 41f6884..03a9ea3 100644
+index 41f6884a..03a9ea39 100644
 --- a/shaders/ScaleBlit.hlsl
 +++ b/shaders/ScaleBlit.hlsl
 @@ -51,6 +51,9 @@ void main(uint3 globalId : SV_DispatchThreadID)
@@ -7703,7 +7660,7 @@ index 41f6884..03a9ea3 100644
      // The dither runs in the *coded* domain, so it must be applied after the
      // transfer encode of whichever 8/10-bit target the graph is writing.
 diff --git a/shaders/SrResolve.hlsl b/shaders/SrResolve.hlsl
-index 4493cd8..5cb9302 100644
+index 4493cd8f..5cb9302b 100644
 --- a/shaders/SrResolve.hlsl
 +++ b/shaders/SrResolve.hlsl
 @@ -14,20 +14,33 @@ cbuffer Dims : register(b0) {
@@ -7746,7 +7703,7 @@ index 4493cd8..5cb9302 100644
  #include "Lanczos2Reduce.hlsli"
 diff --git a/shaders/VfgFourierMellin.hlsl b/shaders/VfgFourierMellin.hlsl
 new file mode 100644
-index 0000000..eeb8dac
+index 00000000..eeb8dac8
 --- /dev/null
 +++ b/shaders/VfgFourierMellin.hlsl
 @@ -0,0 +1,174 @@
@@ -7925,7 +7882,7 @@ index 0000000..eeb8dac
 +    }
 +}
 diff --git a/shaders/VfgShotChange.hlsl b/shaders/VfgShotChange.hlsl
-index d5a5ab6..07b1faa 100644
+index d5a5ab69..07b1faad 100644
 --- a/shaders/VfgShotChange.hlsl
 +++ b/shaders/VfgShotChange.hlsl
 @@ -1,16 +1,82 @@
@@ -9007,7 +8964,7 @@ index d5a5ab6..07b1faa 100644
      }
  }
 diff --git a/shaders/YuvToLinearRgb.hlsl b/shaders/YuvToLinearRgb.hlsl
-index a610227..9bbe314 100644
+index a610227c..9bbe3149 100644
 --- a/shaders/YuvToLinearRgb.hlsl
 +++ b/shaders/YuvToLinearRgb.hlsl
 @@ -120,6 +120,8 @@ float DvReshape(float3 curve,float x)
@@ -9067,7 +9024,7 @@ index a610227..9bbe314 100644
      // the base layer proves the enhancement layer took part; a frame without one
      // renders pure black here.
 diff --git a/src/base/RuntimePaths.cpp b/src/base/RuntimePaths.cpp
-index a2f66c2..9ad157a 100644
+index a2f66c2b..9ad157a6 100644
 --- a/src/base/RuntimePaths.cpp
 +++ b/src/base/RuntimePaths.cpp
 @@ -5,8 +5,22 @@
@@ -9110,7 +9067,7 @@ index a2f66c2..9ad157a 100644
 +
  } // namespace veyra::runtime
 diff --git a/src/gfx/D3D12DeviceContext.cpp b/src/gfx/D3D12DeviceContext.cpp
-index cd294ed..a22a1ed 100644
+index cd294ed0..a22a1eda 100644
 --- a/src/gfx/D3D12DeviceContext.cpp
 +++ b/src/gfx/D3D12DeviceContext.cpp
 @@ -22,6 +22,17 @@ namespace veyra::gfx {
@@ -9182,7 +9139,7 @@ index cd294ed..a22a1ed 100644
 +
  } // namespace veyra::gfx
 diff --git a/src/gfx/FsrFgPresenter.cpp b/src/gfx/FsrFgPresenter.cpp
-index f3769c7..977efa6 100644
+index f3769c71..977efa6a 100644
 --- a/src/gfx/FsrFgPresenter.cpp
 +++ b/src/gfx/FsrFgPresenter.cpp
 @@ -185,6 +185,7 @@ const char* returnName(ffxReturnCode_t code) {
@@ -9239,7 +9196,7 @@ index f3769c7..977efa6 100644
  #endif
  }
 diff --git a/src/gfx/FsrSrBackend.cpp b/src/gfx/FsrSrBackend.cpp
-index e74c08a..1b1390f 100644
+index e74c08ae..1b1390fe 100644
 --- a/src/gfx/FsrSrBackend.cpp
 +++ b/src/gfx/FsrSrBackend.cpp
 @@ -5,6 +5,7 @@
@@ -9370,10 +9327,18 @@ index e74c08a..1b1390f 100644
      auto& p = *p_;
      if (p.context != nullptr) {
 diff --git a/src/gfx/RifeDmlBackend.cpp b/src/gfx/RifeDmlBackend.cpp
-index 16b9785..5175195 100644
+index 16b97851..6c2eb56a 100644
 --- a/src/gfx/RifeDmlBackend.cpp
 +++ b/src/gfx/RifeDmlBackend.cpp
-@@ -14,6 +14,7 @@
+@@ -3,6 +3,7 @@
+ 
+ #include "veyra/Log.h"
+ #include "veyra/RuntimePaths.h"
++#include "veyra/base/PushMpcMlRuntime.h"   // PushMPC: the process's one DirectML runtime (pmml)
+ #include "veyra/pipeline/GpuPassUtils.h"
+ 
+ #include <windows.h>
+@@ -14,6 +15,7 @@
  #include <filesystem>
  #include <format>
  #include <initializer_list>
@@ -9381,7 +9346,61 @@ index 16b9785..5175195 100644
  #include <mutex>
  #include <optional>
  #include <unordered_map>
-@@ -203,6 +204,7 @@ struct RifeDmlBackend::Impl {
+@@ -41,16 +43,6 @@ std::filesystem::path findFile(std::initializer_list<std::filesystem::path> cand
+         if (std::filesystem::is_regular_file(p, ec)) return p;
+     return {};
+ }
+-std::filesystem::path findDirectMlDll() {
+-    const auto dl = manualUserDirectory();
+-    const auto app = appRuntimeDirectory();
+-    return findFile({dl / L"dml-1.15.4" / L"DirectML.dll", dl / L"DirectML.dll", app / L"DirectML.dll"});
+-}
+-std::filesystem::path findOrtDll() {
+-    const auto dl = manualUserDirectory();
+-    const auto app = appRuntimeDirectory();
+-    return findFile({dl / L"ort-1.24.4" / L"onnxruntime.dll", dl / L"onnxruntime.dll", app / L"onnxruntime.dll"});
+-}
+ std::filesystem::path findModelFile(const std::string& name) {
+     const auto dl = manualUserDirectory();
+     const auto app = appRuntimeDirectory();
+@@ -93,9 +85,8 @@ uint64_t workingSetBytes(uint32_t width, uint32_t height, unsigned multiplier, b
+ 
+ std::filesystem::path RifeDmlBackend::downloadRoot() { return manualUserDirectory(); }
+ std::filesystem::path RifeDmlBackend::runtimeDirectory() {
+-    const auto ort = findOrtDll();
+-    if (!ort.empty()) return ort.parent_path();
+-    return appRuntimeDirectory();
++    const auto ort = pushmpc::directMlPair().ort;   // PushMPC: the process's DirectML pair (pmml)
++    return ort.empty() ? appRuntimeDirectory() : ort.parent_path();
+ }
+ 
+ #ifdef VEYRA_HAS_RIFE_DML
+@@ -114,18 +105,12 @@ Runtime runtime() {
+     std::lock_guard lock(mutex);
+     if (r.api) return r;
+     r.error.clear();
+-    const auto dmlPath = findDirectMlDll();
+-    const auto ortPath = findOrtDll();
+-    if (dmlPath.empty() || ortPath.empty()) {
+-        r.error = "RIFE DirectML / ONNX Runtime DLLs not installed";
+-        return r;
+-    }
+-    // DirectML first by absolute path: onnxruntime.dll then binds the already
+-    // loaded module, never the older System32 DirectML.dll.
+-    constexpr DWORD kDmlFlags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+-    HMODULE directMl = LoadLibraryExW(dmlPath.c_str(), nullptr, kDmlFlags);
+-    HMODULE ort = directMl ? LoadLibraryExW(ortPath.c_str(), nullptr, kDmlFlags) : nullptr;
+-    if (!directMl || !ort) { r.error = std::format("RIFE DLLs not loaded err={}", GetLastError()); return r; }
++    // PushMPC: the process's one DirectML runtime (pmml loads DirectML.dll first by absolute path, never System32's)
++    const auto mlrt = pushmpc::acquireDirectMl(&r.error);
++    if (!mlrt.ort) return r;
++    const auto directMl = static_cast<HMODULE>(mlrt.dml), ort = static_cast<HMODULE>(mlrt.ort);
++    const auto& dmlPath = mlrt.pair.dml;
++    const auto& ortPath = mlrt.pair.ort;
+     r.createDevice = reinterpret_cast<decltype(&DMLCreateDevice)>(GetProcAddress(directMl, "DMLCreateDevice"));
+     auto base = reinterpret_cast<const OrtApiBase*(ORT_API_CALL*)()>(GetProcAddress(ort, "OrtGetApiBase"));
+     r.api = base ? base()->GetApi(ORT_API_VERSION) : nullptr;
+@@ -203,6 +188,7 @@ struct RifeDmlBackend::Impl {
      unsigned current = 1;      // planes index written by the last capture
      bool haveFrame = false;    // a capture since the last reset
      bool havePrevious = false; // ... and one before it: planes hold a real pair
@@ -9389,7 +9408,16 @@ index 16b9785..5175195 100644
      bool timesFilled = false, ok = false;
  
      unsigned steps() const { return timestepSlots(multiplier); }
-@@ -474,7 +476,8 @@ bool RifeDmlBackend::capture(ID3D12GraphicsCommandList* list, ID3D12Resource* co
+@@ -300,7 +286,7 @@ RifeDmlBackend::RifeDmlBackend() : p_(std::make_unique<Impl>()) {}
+ RifeDmlBackend::~RifeDmlBackend() { shutdown(); }
+ 
+ bool RifeDmlBackend::runtimeInstalled() {
+-    return !findOrtDll().empty() && !findDirectMlDll().empty() &&
++    return !pushmpc::directMlPair().empty() &&
+            !findModelFile(defaultModel(2)).empty() && !findModelFile(defaultModel(3)).empty();
+ }
+ 
+@@ -474,7 +460,8 @@ bool RifeDmlBackend::capture(ID3D12GraphicsCommandList* list, ID3D12Resource* co
      Impl::transition(list, p.cut.Get(), p.cutState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
      // Median best-match error above 0.07: continuous 30 fps GTA pairs stay below
      // 0.043, cuts reach 0.12-0.13 (RifeShotChange.hlsl).
@@ -9399,7 +9427,7 @@ index 16b9785..5175195 100644
      D3D12_RESOURCE_BARRIER workWritten{};
      workWritten.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; workWritten.UAV.pResource = p.work.Get();
      for (uint32_t mode = 0; mode < 3; ++mode) {
-@@ -560,6 +563,7 @@ bool RifeDmlBackend::copyOutputSlot(ID3D12GraphicsCommandList* list, ID3D12Resou
+@@ -560,6 +547,7 @@ bool RifeDmlBackend::copyOutputSlot(ID3D12GraphicsCommandList* list, ID3D12Resou
  
  void RifeDmlBackend::reset() { p_->haveFrame = p_->havePrevious = false; }
  bool RifeDmlBackend::hasPair() const { return p_->havePrevious; }
@@ -9407,7 +9435,7 @@ index 16b9785..5175195 100644
  bool RifeDmlBackend::ready() const { return p_->ok; }
  const std::string& RifeDmlBackend::modelName() const { return p_->model; }
  
-@@ -600,6 +604,7 @@ bool RifeDmlBackend::generateSlot(unsigned) { return false; }
+@@ -600,6 +588,7 @@ bool RifeDmlBackend::generateSlot(unsigned) { return false; }
  bool RifeDmlBackend::copyOutputSlot(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned) { return false; }
  void RifeDmlBackend::reset() {}
  bool RifeDmlBackend::hasPair() const { return false; }
@@ -9416,7 +9444,7 @@ index 16b9785..5175195 100644
  const std::string& RifeDmlBackend::modelName() const { return p_->model; }
  void RifeDmlBackend::shutdown() {}
 diff --git a/src/ngx/DlssSrBackend.cpp b/src/ngx/DlssSrBackend.cpp
-index 2086587..9fde88f 100644
+index 2086587e..9fde88f2 100644
 --- a/src/ngx/DlssSrBackend.cpp
 +++ b/src/ngx/DlssSrBackend.cpp
 @@ -113,13 +113,13 @@ bool DlssSrBackend::create(NgxCoreHost& coreHost,
@@ -9438,7 +9466,7 @@ index 2086587..9fde88f 100644
      // DLAA/Quality/Balanced, M for Performance, L for Ultra Performance), so pin
      // every mode to the chosen one. M and L are the DLSS 4.5 second-generation
 diff --git a/src/ngx/NgxCoreHost.cpp b/src/ngx/NgxCoreHost.cpp
-index e3230d7..fc12648 100644
+index e3230d76..fc126485 100644
 --- a/src/ngx/NgxCoreHost.cpp
 +++ b/src/ngx/NgxCoreHost.cpp
 @@ -4,6 +4,8 @@
@@ -9530,7 +9558,7 @@ index e3230d7..fc12648 100644
      device_ = nullptr;
      initialized_ = false;
 diff --git a/src/ngx/NvOfSession.cpp b/src/ngx/NvOfSession.cpp
-index 5a6d1a9..57d963c 100644
+index 5a6d1a92..57d963c8 100644
 --- a/src/ngx/NvOfSession.cpp
 +++ b/src/ngx/NvOfSession.cpp
 @@ -29,6 +29,8 @@ namespace {
@@ -9644,7 +9672,7 @@ index 5a6d1a9..57d963c 100644
      inFence_ = outFence_ = nullptr;
      nextOutValue_ = 1;
 diff --git a/src/ngx/NvOfSessionStub.cpp b/src/ngx/NvOfSessionStub.cpp
-index 6340197..650cc22 100644
+index 63401973..650cc220 100644
 --- a/src/ngx/NvOfSessionStub.cpp
 +++ b/src/ngx/NvOfSessionStub.cpp
 @@ -8,6 +8,8 @@
@@ -9673,7 +9701,7 @@ index 6340197..650cc22 100644
  {
      status = Status::DeviceFailure;
 diff --git a/src/ngx/VideoSrBackend.cpp b/src/ngx/VideoSrBackend.cpp
-index b4591a4..724abd0 100644
+index b4591a4e..724abd08 100644
 --- a/src/ngx/VideoSrBackend.cpp
 +++ b/src/ngx/VideoSrBackend.cpp
 @@ -46,13 +46,17 @@ bool VideoSrBackend::evaluate(ID3D12GraphicsCommandList* list,ID3D12Resource* in
@@ -9712,7 +9740,7 @@ index b4591a4..724abd0 100644
 +}
  }
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index 2bd0379..31ed07c 100644
+index 2bd03793..31ed07c7 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
 @@ -8,6 +8,7 @@
@@ -12414,7 +12442,7 @@ index 2bd0379..31ed07c 100644
  } // namespace veyra::pipeline
 diff --git a/src/pipeline/NisPass.cpp b/src/pipeline/NisPass.cpp
 new file mode 100644
-index 0000000..8cd71d4
+index 00000000..8cd71d46
 --- /dev/null
 +++ b/src/pipeline/NisPass.cpp
 @@ -0,0 +1,141 @@
@@ -12561,7 +12589,7 @@ index 0000000..8cd71d4
 +}
 diff --git a/src/pipeline/PushHudLock.cpp b/src/pipeline/PushHudLock.cpp
 new file mode 100644
-index 0000000..3d499a4
+index 00000000..3d499a4d
 --- /dev/null
 +++ b/src/pipeline/PushHudLock.cpp
 @@ -0,0 +1,265 @@
@@ -12832,7 +12860,7 @@ index 0000000..3d499a4
 +}
 diff --git a/src/pipeline/PushMpcCutGuard.cpp b/src/pipeline/PushMpcCutGuard.cpp
 new file mode 100644
-index 0000000..7c6f9c3
+index 00000000..7c6f9c3c
 --- /dev/null
 +++ b/src/pipeline/PushMpcCutGuard.cpp
 @@ -0,0 +1,431 @@
@@ -13269,7 +13297,7 @@ index 0000000..7c6f9c3
 +}  // namespace veyra::pipeline
 diff --git a/src/pipeline/PushMpcLinePass.cpp b/src/pipeline/PushMpcLinePass.cpp
 new file mode 100644
-index 0000000..e731251
+index 00000000..e7312519
 --- /dev/null
 +++ b/src/pipeline/PushMpcLinePass.cpp
 @@ -0,0 +1,140 @@
@@ -13415,7 +13443,7 @@ index 0000000..e731251
 +}
 diff --git a/src/pipeline/PushOverlayPass.cpp b/src/pipeline/PushOverlayPass.cpp
 new file mode 100644
-index 0000000..e05258e
+index 00000000..e05258e5
 --- /dev/null
 +++ b/src/pipeline/PushOverlayPass.cpp
 @@ -0,0 +1,292 @@
@@ -13712,7 +13740,7 @@ index 0000000..e05258e
 +}
 +}
 diff --git a/src/pipeline/SubtitleHold.cpp b/src/pipeline/SubtitleHold.cpp
-index 49f46b3..03c37a7 100644
+index 49f46b38..03c37a7a 100644
 --- a/src/pipeline/SubtitleHold.cpp
 +++ b/src/pipeline/SubtitleHold.cpp
 @@ -9,9 +9,11 @@ namespace veyra::pipeline {
@@ -13911,18 +13939,19 @@ index 49f46b3..03c37a7 100644
      tracker.queueTransition(list, generated, D3D12_RESOURCE_STATE_COMMON);
      for (ID3D12Resource* r : reads) tracker.queueTransition(list, r, D3D12_RESOURCE_STATE_COMMON);
 diff --git a/src/pipeline/VfgAmdDmlBackend.cpp b/src/pipeline/VfgAmdDmlBackend.cpp
-index 430a448..3affe09 100644
+index 430a4489..3a5e4570 100644
 --- a/src/pipeline/VfgAmdDmlBackend.cpp
 +++ b/src/pipeline/VfgAmdDmlBackend.cpp
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,8 @@
  // AMD-ONLY VFG DirectML + HLSL frame generation backend (VendorId == 0x1002).
  // Strictly separated from NVIDIA native CUDA VfgBackend (VendorId == 0x10DE).
  #include "veyra/pipeline/VfgAmdDmlBackend.h"
-+#include "veyra/pipeline/PushMpcDmlVfg.h"   // PushMPC: eligibility + runtime search order
++#include "veyra/pipeline/PushMpcDmlVfg.h"   // PushMPC: eligibility
++#include "veyra/base/PushMpcMlRuntime.h"   // PushMPC: the process's one DirectML runtime (pmml)
  #include "veyra/pipeline/VfgBackend.h"
  #include "veyra/pipeline/FrameBatch.h"
  #include "veyra/pipeline/GpuPassUtils.h"
-@@ -19,6 +20,7 @@
+@@ -19,6 +21,7 @@
  
  #include <algorithm>
  #include <array>
@@ -13930,7 +13959,7 @@ index 430a448..3affe09 100644
  #include <chrono>
  #include <cmath>
  #include <cstring>
-@@ -28,6 +30,7 @@
+@@ -28,6 +31,7 @@
  #include <mutex>
  #include <new>
  #include <string>
@@ -13938,7 +13967,7 @@ index 430a448..3affe09 100644
  #include <unordered_map>
  #include <vector>
  
-@@ -43,6 +46,15 @@ namespace fs = std::filesystem;
+@@ -43,6 +47,15 @@ namespace fs = std::filesystem;
  namespace {
  
  constexpr uint32_t kAmdVendorId = 0x1002u;
@@ -13954,7 +13983,7 @@ index 430a448..3affe09 100644
  constexpr uint32_t kNvidiaVendorId = 0x10DEu;
  constexpr uint64_t kShotChangeBytes = 256u;
  constexpr uint32_t kShotChangeConstants = 10u;
-@@ -118,52 +130,28 @@ void transitionBarrier(D3D12_RESOURCE_BARRIER& b, ID3D12Resource* r,
+@@ -118,52 +131,15 @@ void transitionBarrier(D3D12_RESOURCE_BARRIER& b, ID3D12Resource* r,
  
  } // namespace
  
@@ -13978,19 +14007,9 @@ index 430a448..3affe09 100644
 -        rifeUsr / L"DirectML.dll",
 -        rifeApp / L"DirectML.dll",
 -    });
-+// PushMPC: DirectML.dll and onnxruntime.dll from ONE candidate of PushMpcDmlVfg.h's order (Veyra searched each file on its
-+// own, so the two could come from different folders); runtime\amd-vfg (ORT 1.24.4) first after the overrides.
-+pushmpc_dmlvfg::RuntimePair VfgAmdDmlBackend::findRuntimePair(const std::wstring& runtimeRoot) {
-+    pushmpc_dmlvfg::RuntimeRoots r;
-+    r.testOverride = envOverrideDir(L"PUSHMPC_DMLVFG_RUNTIME");
-+    r.veyraOverride = envOverrideDir(L"VEYRA_AMD_VFG_RUNTIME");
-+    if (fs::path(runtimeRoot).is_absolute()) r.runtimeRoot = fs::path(runtimeRoot);
-+    r.appRoot = runtime::applicationRoot();
-+    r.userData = runtime::userDataDirectory();
-+    r.pmml = pushmpc_dmlvfg::pmmlRuntimeFolder(envOverrideDir(L"PMML_RUNTIME"), r.runtimeRoot, regularFile);
-+    r.vfgDmlOverride = envOverrideDir(L"VEYRA_VFG_DML_RUNTIME");   // Veyra 2.2.4 unified VFG DirectML override
-+    return pushmpc_dmlvfg::pickRuntime(pushmpc_dmlvfg::runtimeCandidates(r), regularFile);
- }
+-}
++// PushMPC: DirectML.dll + onnxruntime.dll are the process's one DirectML pair (pmml/runtime.h, through PushMpcMlRuntime.h).
++fs::path VfgAmdDmlBackend::findDirectMlDll() { return pushmpc::directMlPair().dml; }
  
 -fs::path VfgAmdDmlBackend::findOrtDll() {
 -    const auto dmlOv = envOverrideDir(L"VEYRA_VFG_DML_RUNTIME");
@@ -14013,9 +14032,7 @@ index 430a448..3affe09 100644
 -        rifeApp / L"onnxruntime.dll",
 -    });
 -}
-+fs::path VfgAmdDmlBackend::findDirectMlDll() { return findRuntimePair({}).dml; }
-+
-+fs::path VfgAmdDmlBackend::findOrtDll() { return findRuntimePair({}).ort; }
++fs::path VfgAmdDmlBackend::findOrtDll() { return pushmpc::directMlPair().ort; }
  
  fs::path VfgAmdDmlBackend::findModelDll(const std::wstring& runtimeRoot) {
 +    const auto pmOv = envOverrideDir(L"PUSHMPC_DMLVFG_RUNTIME");   // PushMPC: test override, then runtime\amd-vfg
@@ -14024,7 +14041,7 @@ index 430a448..3affe09 100644
      const auto ov = envOverrideDir(L"VEYRA_AMD_VFG_RUNTIME");
      const auto vfgOv = envOverrideDir(L"VEYRA_VFG_RUNTIME");
      const auto vfgDmlApp = appVfgDmlDir();
-@@ -173,7 +161,9 @@ fs::path VfgAmdDmlBackend::findModelDll(const std::wstring& runtimeRoot) {
+@@ -173,7 +149,9 @@ fs::path VfgAmdDmlBackend::findModelDll(const std::wstring& runtimeRoot) {
      const auto vfgDir = VfgBackend::runtimeDirectory(runtimeRoot);
      const fs::path rootPath = fs::path(runtimeRoot).is_absolute() ? fs::path(runtimeRoot) : fs::path{};
      return findFirstFile({
@@ -14034,7 +14051,7 @@ index 430a448..3affe09 100644
          ov.empty() ? fs::path{} : ov / L"nvVFXVideoFrameGeneration.dll",
          vfgDmlApp / L"nvVFXVideoFrameGeneration.dll",
          app / L"nvVFXVideoFrameGeneration.dll",
-@@ -186,8 +176,17 @@ fs::path VfgAmdDmlBackend::findModelDll(const std::wstring& runtimeRoot) {
+@@ -186,8 +164,17 @@ fs::path VfgAmdDmlBackend::findModelDll(const std::wstring& runtimeRoot) {
      });
  }
  
@@ -14045,15 +14062,15 @@ index 430a448..3affe09 100644
 +
  bool VfgAmdDmlBackend::dmlRuntimeAvailable() {
 -    return !findDirectMlDll().empty() && !findOrtDll().empty();
-+    return !findRuntimePair({}).empty();
++    return !pushmpc::directMlPair().empty();
 +}
 +
 +bool VfgAmdDmlBackend::dmlRuntimeAvailable(const std::wstring& runtimeRoot) {
-+    return !findRuntimePair(runtimeRoot).empty();
++    return !pushmpc::directMlPair(runtimeRoot).empty();
  }
  
  bool VfgAmdDmlBackend::modelDllAvailable(const std::wstring& runtimeRoot) {
-@@ -214,7 +213,7 @@ bool VfgAmdDmlBackend::mediumShadersAvailable() {
+@@ -214,7 +201,7 @@ bool VfgAmdDmlBackend::mediumShadersAvailable() {
  }
  
  bool VfgAmdDmlBackend::runtimeAvailable(const std::wstring& runtimeRoot) {
@@ -14062,7 +14079,7 @@ index 430a448..3affe09 100644
  }
  
  bool VfgAmdDmlBackend::mediumRuntimeAvailable(const std::wstring& runtimeRoot) {
-@@ -266,17 +265,18 @@ struct SharedDmlRuntime {
+@@ -266,27 +253,16 @@ struct SharedDmlRuntime {
      std::string error;
  };
  
@@ -14078,26 +14095,34 @@ index 430a448..3affe09 100644
 -    const auto ortPath = VfgAmdDmlBackend::findOrtDll();
 -    if (dmlPath.empty() || ortPath.empty()) {
 -        rt.error = "DirectML.dll or onnxruntime.dll not found";
-+    const auto pair = VfgAmdDmlBackend::findRuntimePair(runtimeRoot);   // PushMPC: one candidate's pair
-+    const auto dmlPath = pair.dml;
-+    const auto ortPath = pair.ort;
-+    if (pair.empty()) {
-+        rt.error = "DirectML.dll + onnxruntime.dll not found together in any runtime folder";
-         return rt;
-     }
+-        return rt;
+-    }
+-
+-    constexpr DWORD kFlags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+-    HMODULE hDml = LoadLibraryExW(dmlPath.c_str(), nullptr, kFlags);
+-    HMODULE hOrt = hDml ? LoadLibraryExW(ortPath.c_str(), nullptr, kFlags) : nullptr;
+-    if (!hDml || !hOrt) {
+-        rt.error = std::format("failed loading DirectML/ORT DLLs win32={}", GetLastError());
+-        return rt;
+-    }
++    const auto mlrt = pushmpc::acquireDirectMl(&rt.error, runtimeRoot);   // PushMPC: the process's one DirectML runtime
++    if (!mlrt.ort) return rt;
++    const auto hDml = static_cast<HMODULE>(mlrt.dml), hOrt = static_cast<HMODULE>(mlrt.ort);
  
-@@ -332,8 +332,8 @@ SharedDmlRuntime acquireSharedRuntime() {
+     rt.createDevice = reinterpret_cast<PFN_DMLCreateDevice>(GetProcAddress(hDml, "DMLCreateDevice"));
+     auto pOrtBase = reinterpret_cast<PFN_OrtGetApiBase>(GetProcAddress(hOrt, "OrtGetApiBase"));
+@@ -332,8 +308,8 @@ SharedDmlRuntime acquireSharedRuntime() {
          return rt;
      }
  
 -    log::info("amd-vfg", std::format("DirectML/ORT runtime loaded dml={} ort={} ver={}",
 -        runtime::pathUtf8(dmlPath), runtime::pathUtf8(ortPath), base->GetVersionString()));
 +    log::info("amd-vfg", std::format("DirectML/ORT runtime loaded dml={} ort={} ver={} from={}",
-+        runtime::pathUtf8(dmlPath), runtime::pathUtf8(ortPath), base->GetVersionString(), pair.origin));
++        runtime::pathUtf8(mlrt.pair.dml), runtime::pathUtf8(mlrt.pair.ort), base->GetVersionString(), mlrt.pair.origin));
      return rt;
  }
  
-@@ -481,6 +481,7 @@ struct VfgAmdDmlBackend::Impl {
+@@ -481,6 +457,7 @@ struct VfgAmdDmlBackend::Impl {
      bool failed = false;
      bool haveFrame = false;
      bool havePair = false;
@@ -14105,7 +14130,7 @@ index 430a448..3affe09 100644
      bool backboneValid = false;
      unsigned lastPairParity = 2u;
      bool timestepUploaded = false;
-@@ -1015,7 +1016,9 @@ struct VfgAmdDmlBackend::Impl {
+@@ -1015,7 +992,9 @@ struct VfgAmdDmlBackend::Impl {
          return submitMiniSlot(slot);
      }
  
@@ -14116,7 +14141,7 @@ index 430a448..3affe09 100644
          if (cutState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
              D3D12_RESOURCE_BARRIER b{};
              transitionBarrier(b, cutResults.Get(), cutState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-@@ -1023,9 +1026,10 @@ struct VfgAmdDmlBackend::Impl {
+@@ -1023,9 +1002,10 @@ struct VfgAmdDmlBackend::Impl {
              cutState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
          }
          const core::SceneCadenceAnalyzer::Config scene{};
@@ -14129,7 +14154,7 @@ index 430a448..3affe09 100644
              float(scene.flashSadThreshold), float(scene.flashHistogramThreshold)
          };
          std::array<uint32_t, kShotChangeConstants> consts = {width, height, parity, compare ? 1u : 0u};
-@@ -1154,16 +1158,22 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
+@@ -1154,16 +1134,22 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
                                    DXGI_FORMAT format,
                                    unsigned multiplier,
                                    unsigned flowResolution,
@@ -14160,7 +14185,7 @@ index 430a448..3affe09 100644
      }
  
      if (quality != 1u && quality != 2u) {
-@@ -1171,13 +1181,18 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
+@@ -1171,13 +1157,18 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
          return false;
      }
  
@@ -14180,7 +14205,7 @@ index 430a448..3affe09 100644
      if (!Impl::reapDeferred()) {
          log::error("amd-vfg", "Previous AMD VFG GPU work is still in flight");
          return false;
-@@ -1188,7 +1203,9 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
+@@ -1188,7 +1179,9 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
          : (engine::validVfgHighFlowResolution(flowResolution) ? flowResolution : 540u);
      if (quality == 2u) {
          wchar_t envBuf[16]{};
@@ -14191,7 +14216,7 @@ index 430a448..3affe09 100644
              const unsigned v = unsigned(std::clamp(_wtoi(envBuf), 384, 540));
              if (engine::validVfgHighFlowResolution(v)) targetFlowRes = v;
          }
-@@ -1206,7 +1223,7 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
+@@ -1206,7 +1199,7 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
          shutdown();
          return false;
      };
@@ -14200,7 +14225,7 @@ index 430a448..3affe09 100644
      if (!p.rt.ort) {
          log::error("amd-vfg", std::format("DirectML/ORT runtime unavailable: {}", p.rt.error));
          return fail();
-@@ -1644,6 +1661,7 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
+@@ -1644,6 +1637,7 @@ bool VfgAmdDmlBackend::initialize(gfx::D3D12DeviceContext& context,
  
  bool VfgAmdDmlBackend::created() const { return impl_ && impl_->ready; }
  bool VfgAmdDmlBackend::hasPair() const { return created() && impl_->havePair; }
@@ -14208,7 +14233,7 @@ index 430a448..3affe09 100644
  bool VfgAmdDmlBackend::failed() const { return impl_ && impl_->failed; }
  
  bool VfgAmdDmlBackend::capture(ID3D12GraphicsCommandList* list,
-@@ -1690,7 +1708,7 @@ bool VfgAmdDmlBackend::capture(ID3D12GraphicsCommandList* list,
+@@ -1690,7 +1684,7 @@ bool VfgAmdDmlBackend::capture(ID3D12GraphicsCommandList* list,
          p.inputStates[prevIdx] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
      }
  
@@ -14217,7 +14242,7 @@ index 430a448..3affe09 100644
  
      if (!canCompare) {
          p.haveFrame = true;
-@@ -1745,6 +1763,10 @@ bool VfgAmdDmlBackend::generate(unsigned parity, unsigned subframe, unsigned mul
+@@ -1745,6 +1739,10 @@ bool VfgAmdDmlBackend::generate(unsigned parity, unsigned subframe, unsigned mul
          multiplier < 2u || multiplier > p.maxMultiplier || subframe < 1u || subframe >= multiplier) {
          return false;
      }
@@ -14228,7 +14253,7 @@ index 430a448..3affe09 100644
  
      const float timestep = float(subframe) / float(multiplier);
  
-@@ -1935,12 +1957,13 @@ bool VfgAmdDmlBackend::compiledIn() { return false; }
+@@ -1935,12 +1933,13 @@ bool VfgAmdDmlBackend::compiledIn() { return false; }
  struct VfgAmdDmlBackend::Impl {};
  VfgAmdDmlBackend::VfgAmdDmlBackend() = default;
  VfgAmdDmlBackend::~VfgAmdDmlBackend() = default;
@@ -14244,7 +14269,7 @@ index 430a448..3affe09 100644
  bool VfgAmdDmlBackend::capture(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, CaptureMode) { return false; }
  bool VfgAmdDmlBackend::generate(unsigned, unsigned, unsigned, bool, const std::function<void()>&) { return false; }
 diff --git a/src/pipeline/VfgBackend.cpp b/src/pipeline/VfgBackend.cpp
-index 35c6578..38f8b24 100644
+index 35c6578e..38f8b244 100644
 --- a/src/pipeline/VfgBackend.cpp
 +++ b/src/pipeline/VfgBackend.cpp
 @@ -1,6 +1,7 @@
@@ -14838,7 +14863,7 @@ index 35c6578..38f8b24 100644
              if(p.inputSemaphore)p.cu(p.cuDestroyExternalSemaphoreFn(p.inputSemaphore),"destroy input semaphore");
              if(p.stream)p.cu(p.cuStreamDestroyFn(p.stream),"cuStreamDestroy");
 diff --git a/src/pipeline/VfxSrBackend.cpp b/src/pipeline/VfxSrBackend.cpp
-index 2c8e213..02a53e8 100644
+index 2c8e2134..02a53e8f 100644
 --- a/src/pipeline/VfxSrBackend.cpp
 +++ b/src/pipeline/VfxSrBackend.cpp
 @@ -8,7 +8,9 @@
@@ -14999,10 +15024,10 @@ index 2c8e213..02a53e8 100644
  }
 diff --git a/src/pushflow/PushFlowBackend.cpp b/src/pushflow/PushFlowBackend.cpp
 new file mode 100644
-index 0000000..6b2e938
+index 00000000..b8799401
 --- /dev/null
 +++ b/src/pushflow/PushFlowBackend.cpp
-@@ -0,0 +1,1589 @@
+@@ -0,0 +1,1593 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Copyright (C) 2026 DosukaSOL and the PushFPS contributors. Part of PushFPS, a modified version of Veyra.
 +// PushFlow: RIFE through ONNX Runtime + DirectML on the graph's D3D12 queue (see PushFlowBackend.h).
@@ -15011,6 +15036,7 @@ index 0000000..6b2e938
 +#include "veyra/pipeline/GpuPassUtils.h"
 +#include "veyra/Log.h"
 +#include "veyra/RuntimePaths.h"
++#include "veyra/base/PushMpcMlRuntime.h"   // PushMPC: the process's one DirectML runtime (pmml)
 +
 +#include <windows.h>
 +#include <algorithm>
@@ -15691,9 +15717,10 @@ index 0000000..6b2e938
 +        if (altUpload && altOut) altUpload->Unmap(0, nullptr);
 +        altReadback.Reset(); altUpload.Reset(); altIn = altOut = nullptr;
 +        const auto fail = [&](const std::string& what) { veyra::log::error("pushflow", "DirectML after pmml: " + what); status.ready = false; return false; };
-+        dmlModule = LoadLibraryExW((altDir / L"DirectML.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-+        ortModule = LoadLibraryExW((altDir / L"onnxruntime.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-+        if (!dmlModule || !ortModule) return fail(std::format("LoadLibrary failed error={}", GetLastError()));
++        std::string rtErr;
++        const auto mlrt = veyra::pushmpc::acquireDirectMl(&rtErr, altDir.parent_path());
++        dmlModule = static_cast<HMODULE>(mlrt.dml); ortModule = static_cast<HMODULE>(mlrt.ort);
++        if (!ortModule) return fail(rtErr);
 +        using CreateDml = HRESULT(WINAPI*)(ID3D12Device*, DML_CREATE_DEVICE_FLAGS, REFIID, void**);
 +        using GetBase = const OrtApiBase*(ORT_API_CALL*)();
 +        auto createDml = reinterpret_cast<CreateDml>(reinterpret_cast<void*>(GetProcAddress(dmlModule, "DMLCreateDevice")));
@@ -16001,10 +16028,12 @@ index 0000000..6b2e938
 +    const uint64_t plane = uint64_t(p.status.padW) * p.status.padH;
 +    uint64_t floats[5] = {plane * 7, plane * 3, plane * 2, plane * 2, plane};
 +    if (!altActive) {
-+    // DirectML first, from our folder, so ONNX Runtime and we use the same (redistributed) copy.
-+    p.dmlModule = LoadLibraryExW((dir / L"DirectML.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-+    p.ortModule = LoadLibraryExW((dir / L"onnxruntime.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-+    if (!p.dmlModule || !p.ortModule) { veyra::log::error("pushflow", std::format("LoadLibrary failed error={}", GetLastError())); return false; }
++    // PushMPC: the process's one DirectML runtime (pmml: this folder's pair unless an installed one ranks first or one is loaded)
++    std::string rtErr;
++    const auto mlrt = veyra::pushmpc::acquireDirectMl(&rtErr, runtimeDir);
++    p.dmlModule = static_cast<HMODULE>(mlrt.dml); p.ortModule = static_cast<HMODULE>(mlrt.ort);
++    if (!p.ortModule) { veyra::log::error("pushflow", "DirectML runtime: " + rtErr); return false; }
++    veyra::log::info("pushflow", "DirectML runtime " + veyra::runtime::pathUtf8(mlrt.pair.ort) + " (" + mlrt.pair.origin + ")");
 +    using CreateDml = HRESULT(WINAPI*)(ID3D12Device*, DML_CREATE_DEVICE_FLAGS, REFIID, void**);
 +    using GetBase = const OrtApiBase*(ORT_API_CALL*)();
 +    auto createDml = reinterpret_cast<CreateDml>(reinterpret_cast<void*>(GetProcAddress(p.dmlModule, "DMLCreateDevice")));
@@ -16593,7 +16622,7 @@ index 0000000..6b2e938
 +
 +} // namespace veyra::pushflow
 diff --git a/tests/integration/FgMotionBoundaryTests.cpp b/tests/integration/FgMotionBoundaryTests.cpp
-index 1c0964a..2a23314 100644
+index 1c0964aa..2a233140 100644
 --- a/tests/integration/FgMotionBoundaryTests.cpp
 +++ b/tests/integration/FgMotionBoundaryTests.cpp
 @@ -19,6 +19,7 @@
@@ -16647,7 +16676,7 @@ index 1c0964a..2a23314 100644
              for(UINT y=0;y<fd.Height;++y)for(UINT x=0;x<fd.Width;++x){
                  const int sx=std::min(int((x+.5f)*scale),W-1),sy=std::min(int((y+.5f)*scale),H-1);
 diff --git a/tests/integration/LmxxfNrGraphTests.cpp b/tests/integration/LmxxfNrGraphTests.cpp
-index ae0bff8..d361422 100644
+index ae0bff86..d3614223 100644
 --- a/tests/integration/LmxxfNrGraphTests.cpp
 +++ b/tests/integration/LmxxfNrGraphTests.cpp
 @@ -9,6 +9,9 @@
@@ -16798,7 +16827,7 @@ index ae0bff8..d361422 100644
      // Keep both identity modules resident so per-model creation counters span
 diff --git a/tests/integration/PushMpcDmlVfgGpuTests.cpp b/tests/integration/PushMpcDmlVfgGpuTests.cpp
 new file mode 100644
-index 0000000..b8cb90a
+index 00000000..b8cb90a4
 --- /dev/null
 +++ b/tests/integration/PushMpcDmlVfgGpuTests.cpp
 @@ -0,0 +1,332 @@
@@ -17136,7 +17165,7 @@ index 0000000..b8cb90a
 +}
 diff --git a/tests/integration/PushOverlayGpuTests.cpp b/tests/integration/PushOverlayGpuTests.cpp
 new file mode 100644
-index 0000000..161a56b
+index 00000000..161a56b9
 --- /dev/null
 +++ b/tests/integration/PushOverlayGpuTests.cpp
 @@ -0,0 +1,659 @@
@@ -17801,7 +17830,7 @@ index 0000000..161a56b
 +}
 diff --git a/tests/integration/SrMotionProbe.h b/tests/integration/SrMotionProbe.h
 new file mode 100644
-index 0000000..b39c18f
+index 00000000..b39c18f5
 --- /dev/null
 +++ b/tests/integration/SrMotionProbe.h
 @@ -0,0 +1,60 @@
@@ -17866,7 +17895,7 @@ index 0000000..b39c18f
 +}
 +}
 diff --git a/tests/integration/SrQualityTests.cpp b/tests/integration/SrQualityTests.cpp
-index 150c1fb..d64595a 100644
+index 150c1fb4..d64595af 100644
 --- a/tests/integration/SrQualityTests.cpp
 +++ b/tests/integration/SrQualityTests.cpp
 @@ -1,5 +1,6 @@
@@ -18076,7 +18105,7 @@ index 150c1fb..d64595a 100644
      }
      const bool baseline=argc>2&&std::wstring_view(argv[2])==L"baseline";
 diff --git a/tests/integration/SrReconstructionTests.cpp b/tests/integration/SrReconstructionTests.cpp
-index e36d97b..8ddd0a9 100644
+index e36d97b7..8ddd0a9a 100644
 --- a/tests/integration/SrReconstructionTests.cpp
 +++ b/tests/integration/SrReconstructionTests.cpp
 @@ -21,36 +21,20 @@ uint64_t hash(const sink::RgbaImage& image){uint64_t v=14695981039346656037ull;f
@@ -18129,7 +18158,7 @@ index e36d97b..8ddd0a9 100644
                  for(unsigned c=0;c<3;++c){const size_t i=(size_t(y)*W+x)*3+c;const int error=int(image.pixels[(size_t(y)*W+x)*4+c])-int(gt[(size_t(y)*W+x)*4+c]);currentError[i]=int16_t(error);const unsigned a=unsigned(std::abs(error));absolute+=a;squared+=uint64_t(a)*a;++samples;maximum=std::max(maximum,a);
                      if(frame>=4){warmAbsolute+=a;++warmSamples;}
 diff --git a/tests/unit/NrReuseTests.cpp b/tests/unit/NrReuseTests.cpp
-index 24beb93..2950f83 100644
+index 24beb937..2950f83e 100644
 --- a/tests/unit/NrReuseTests.cpp
 +++ b/tests/unit/NrReuseTests.cpp
 @@ -4,6 +4,7 @@
@@ -18161,7 +18190,7 @@ index 24beb93..2950f83 100644
  }
 diff --git a/tests/unit/PushFlow2Tests.cpp b/tests/unit/PushFlow2Tests.cpp
 new file mode 100644
-index 0000000..92513a4
+index 00000000..92513a43
 --- /dev/null
 +++ b/tests/unit/PushFlow2Tests.cpp
 @@ -0,0 +1,81 @@
@@ -18248,7 +18277,7 @@ index 0000000..92513a4
 +}
 diff --git a/tests/unit/PushFlowGuardTests.cpp b/tests/unit/PushFlowGuardTests.cpp
 new file mode 100644
-index 0000000..bbae4de
+index 00000000..bbae4de2
 --- /dev/null
 +++ b/tests/unit/PushFlowGuardTests.cpp
 @@ -0,0 +1,92 @@
@@ -18346,7 +18375,7 @@ index 0000000..bbae4de
 +}
 diff --git a/tests/unit/PushFlowMotionTests.cpp b/tests/unit/PushFlowMotionTests.cpp
 new file mode 100644
-index 0000000..03df521
+index 00000000..03df5212
 --- /dev/null
 +++ b/tests/unit/PushFlowMotionTests.cpp
 @@ -0,0 +1,221 @@
@@ -18573,7 +18602,7 @@ index 0000000..03df521
 +}
 diff --git a/tests/unit/PushFlowPredictTests.cpp b/tests/unit/PushFlowPredictTests.cpp
 new file mode 100644
-index 0000000..14ce9a4
+index 00000000..14ce9a4c
 --- /dev/null
 +++ b/tests/unit/PushFlowPredictTests.cpp
 @@ -0,0 +1,105 @@
@@ -18684,7 +18713,7 @@ index 0000000..14ce9a4
 +}
 diff --git a/tests/unit/PushHudStillTests.cpp b/tests/unit/PushHudStillTests.cpp
 new file mode 100644
-index 0000000..40a1a64
+index 00000000..40a1a645
 --- /dev/null
 +++ b/tests/unit/PushHudStillTests.cpp
 @@ -0,0 +1,147 @@
@@ -18837,23 +18866,17 @@ index 0000000..40a1a64
 +}
 diff --git a/tests/unit/PushMpcDmlVfgTests.cpp b/tests/unit/PushMpcDmlVfgTests.cpp
 new file mode 100644
-index 0000000..f4b4be8
+index 00000000..11ad2012
 --- /dev/null
 +++ b/tests/unit/PushMpcDmlVfgTests.cpp
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,38 @@
 +// SPDX-License-Identifier: GPL-3.0-only
-+// PushMPC (local addition): CPU checks of the DirectML VFG route's eligibility table and runtime search order
-+// (include/veyra/pipeline/PushMpcDmlVfg.h). No GPU, no DLL is loaded: the search runs on temp folders with empty files.
++// PushMPC (local addition): CPU checks of the DirectML VFG route's eligibility table (include/veyra/pipeline/PushMpcDmlVfg.h).
++// No GPU, no DLL. The runtime pick is pmml's contract (pmml/tests/pmml_unit.cpp mlRuntime).
 +#include "veyra/pipeline/PushMpcDmlVfg.h"
 +
-+#include <windows.h>
-+
 +#include <cstdio>
-+#include <filesystem>
-+#include <fstream>
-+#include <string>
 +
-+namespace fs = std::filesystem;
 +namespace d = veyra::pipeline::pushmpc_dmlvfg;
 +
 +namespace {
@@ -18863,8 +18886,6 @@ index 0000000..f4b4be8
 +    if (!ok) { ++gFailed; std::printf("FAIL %s\n", label); }
 +    else std::printf("ok   %s\n", label);
 +}
-+void touch(const fs::path& p) { fs::create_directories(p.parent_path()); std::ofstream(p, std::ios::binary) << "x"; }
-+bool exists(const fs::path& p) { std::error_code ec; return fs::is_regular_file(p, ec); }
 +}
 +
 +int wmain() {
@@ -18884,79 +18905,12 @@ index 0000000..f4b4be8
 +        check(d::eligibility({0x1002, false, true}, any) == E::Allowed && d::eligibility({0x1002, false, true}, warp) == E::Allowed, "knobs never refuse an allowed adapter");
 +        static_assert(d::eligibility({0x10DE, false, true}, {}) == E::RefusedNativeVfg, "constexpr");
 +    }
-+    // 2. Runtime search order on temp folders
-+    const auto tmp = fs::temp_directory_path() / L"pushmpc-dmlvfg-search-test";
-+    std::error_code ec;
-+    fs::remove_all(tmp, ec);
-+    const auto app = tmp / L"app", rt = app / L"runtime" / L"experimental", usr = app / L"runtime_local", ov = tmp / L"ov", vov = tmp / L"veyra-ov";
-+    const auto pmmlDir = app / L"pmml";
-+    const auto roots = [&] { d::RuntimeRoots r; r.runtimeRoot = rt; r.appRoot = app; r.userData = usr; r.pmml = d::pmmlRuntimeFolder({}, rt, exists); return r; };
-+    const auto pick = [&](d::RuntimeRoots r) { return d::pickRuntime(d::runtimeCandidates(r), exists); };
-+    const auto pair = [](const fs::path& dir) { return std::make_pair(dir / L"DirectML.dll", dir / L"onnxruntime.dll"); };
-+    const auto put = [&](const fs::path& dir) { touch(dir / L"DirectML.dll"); touch(dir / L"onnxruntime.dll"); };
-+    const auto is = [&](const d::RuntimePair& p, const fs::path& dir) { return !p.empty() && p.dml == pair(dir).first.lexically_normal() && p.ort == pair(dir).second.lexically_normal(); };
-+    {
-+        check(pick(roots()).empty(), "nothing installed: no runtime");
-+        put(rt / L"pushflow");
-+        auto p = pick(roots());
-+        check(is(p, rt / L"pushflow"), "only PushFlow installed: PushFlow's ORT 1.20 folder");
-+        std::printf("     origin: %s\n", p.origin.c_str());
-+        put(app / L"runtime" / L"amd-vfg");
-+        p = pick(roots());
-+        check(is(p, app / L"runtime" / L"amd-vfg"), "runtime\\amd-vfg (ORT 1.24.4) before PushFlow");
-+        check(p.origin == "runtime\\amd-vfg", "origin names runtime\\amd-vfg");
-+        // one file only in amd-vfg: never mixed with another folder's file
-+        fs::remove(app / L"runtime" / L"amd-vfg" / L"onnxruntime.dll");
-+        p = pick(roots());
-+        check(is(p, rt / L"pushflow"), "amd-vfg with DirectML.dll only is skipped as a whole (no mixed pair)");
-+        put(pmmlDir / L"ort" / L"directml");
-+        p = pick(roots());
-+        check(is(p, pmmlDir / L"ort" / L"directml"), "pmml ort\\directml (found by walking up from the runtime folder) before PushFlow");
-+        check(roots().pmml == pmmlDir.lexically_normal(), "pmml folder found as <app>\\pmml");
-+        put(usr / L"components" / L"amd-vfg");
-+        check(is(pick(roots()), usr / L"components" / L"amd-vfg"), "Veyra's components\\amd-vfg before pmml");
-+        put(app / L"runtime" / L"amd-vfg");
-+        check(is(pick(roots()), app / L"runtime" / L"amd-vfg"), "runtime\\amd-vfg complete again: first");
-+        put(vov);
-+        auto r = roots(); r.veyraOverride = vov;
-+        check(is(pick(r), vov), "VEYRA_AMD_VFG_RUNTIME before runtime\\amd-vfg");
-+        put(ov);
-+        r.testOverride = ov;
-+        check(is(pick(r), ov), "PUSHMPC_DMLVFG_RUNTIME first");
-+        r.testOverride = L"relative\\dir";
-+        check(is(pick(r), vov), "a relative override is ignored");
-+        // Veyra's RIFE component: its own versioned pair (dml-1.15.4 + ort-1.24.4) is one candidate
-+        fs::remove_all(tmp, ec);
-+        touch(usr / L"components" / L"rife" / L"dml-1.15.4" / L"DirectML.dll");
-+        touch(usr / L"components" / L"rife" / L"ort-1.24.4" / L"onnxruntime.dll");
-+        put(rt / L"pushflow");
-+        p = pick(roots());
-+        check(!p.empty() && p.dml.filename() == L"DirectML.dll" && p.dml.parent_path().filename() == L"dml-1.15.4" &&
-+              p.ort.parent_path().filename() == L"ort-1.24.4", "Veyra's RIFE component pair before PushFlow");
-+        // order of the whole list
-+        const auto c = d::runtimeCandidates(roots());
-+        std::printf("     candidates:");
-+        for (const auto& x : c) std::printf(" [%s]", x.origin.c_str());
-+        std::printf("\n");
-+        check(c.size() >= 6 && c.front().origin == "runtime\\amd-vfg" && c.back().origin == "PushFlow runtime\\experimental\\pushflow",
-+              "no override: runtime\\amd-vfg first, PushFlow last");
-+        // a runtime folder that is also the application layout: runtime\amd-vfg listed once
-+        d::RuntimeRoots same; same.runtimeRoot = app / L"runtime" / L"experimental"; same.appRoot = app;
-+        const auto cs = d::runtimeCandidates(same);
-+        unsigned amd = 0;
-+        for (const auto& x : cs) amd += x.dml.parent_path().filename() == L"amd-vfg";
-+        check(amd == 1, "runtime\\amd-vfg listed once when both roots point at it");
-+        // PMML_RUNTIME env value wins over the walk
-+        put(tmp / L"pmml-env" / L"ort" / L"directml");
-+        check(d::pmmlRuntimeFolder(tmp / L"pmml-env", rt, exists) == (tmp / L"pmml-env").lexically_normal(), "PMML_RUNTIME value used when it holds ort\\directml");
-+    }
-+    fs::remove_all(tmp, ec);
 +    std::printf("PushMpcDmlVfgTests: %u checks, %u failures\n", gChecks, gFailed);
 +    return gFailed ? 1 : 0;
 +}
 diff --git a/tests/unit/PushOverlayTests.cpp b/tests/unit/PushOverlayTests.cpp
 new file mode 100644
-index 0000000..478d8b1
+index 00000000..478d8b13
 --- /dev/null
 +++ b/tests/unit/PushOverlayTests.cpp
 @@ -0,0 +1,455 @@
@@ -19417,7 +19371,7 @@ index 0000000..478d8b1
 +}
 diff --git a/tests/unit/VfgEma32BuilderTests.cpp b/tests/unit/VfgEma32BuilderTests.cpp
 new file mode 100644
-index 0000000..e71c016
+index 00000000..e71c016a
 --- /dev/null
 +++ b/tests/unit/VfgEma32BuilderTests.cpp
 @@ -0,0 +1,285 @@
@@ -19708,7 +19662,7 @@ index 0000000..e71c016
 +}
 diff --git a/third_party/nis/LICENSE.txt b/third_party/nis/LICENSE.txt
 new file mode 100644
-index 0000000..68a4742
+index 00000000..68a4742e
 --- /dev/null
 +++ b/third_party/nis/LICENSE.txt
 @@ -0,0 +1,20 @@
@@ -19735,7 +19689,7 @@ index 0000000..68a4742
 \ No newline at end of file
 diff --git a/third_party/nis/PUSHFPS_ORIGIN.md b/third_party/nis/PUSHFPS_ORIGIN.md
 new file mode 100644
-index 0000000..e217212
+index 00000000..e217212d
 --- /dev/null
 +++ b/third_party/nis/PUSHFPS_ORIGIN.md
 @@ -0,0 +1,23 @@

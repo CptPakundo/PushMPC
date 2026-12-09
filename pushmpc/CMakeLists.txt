@@ -1,6 +1,7 @@
 # PushMPC: PushFPS's enhancement graph as a library for an MPC-HC filter.
 # Built inside PushFPS's CMake tree (it needs veyra_engine): configure PushFPS with
 #   -DPUSHMPC_SOURCE_DIR=<this folder>
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pushcore STATIC src/PushCore.cpp include/pushmpc/PushCore.h)
 target_compile_features(pushcore PUBLIC cxx_std_20)
 target_compile_options(pushcore PRIVATE /utf-8)
@@ -35,16 +36,14 @@ else()
 endif()
 execute_process(COMMAND git -C ${CMAKE_SOURCE_DIR} rev-parse --short=7 HEAD OUTPUT_VARIABLE PUSHMPC_PUSHFPS_COMMIT
                 OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/build-stamp.cmake")   # PUSHMPC_STAMP_H for the .rc template, pm_read
 configure_file(res/pushcore.rc.in ${CMAKE_CURRENT_BINARY_DIR}/pushcore.rc @ONLY)
 # the community DLSS-G port's pins -> dlssg_port_pin.h for src/PushCoreDlssgPort.h (paths with backslashes, SHA-256 in
 # lower-case hex as the core compares them). scripts/dlssg-port-pin.json (Setup reads it too): version, folder, the port's
 # own files. The DLSS-G runtime it runs on is the runtime package's file, so its pin is that file's NVIDIA row in
 # scripts/runtime-pins.json (its one home; Setup checks the same row). A missing or malformed pin stops the configure.
-set(_dp_file "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/dlssg-port-pin.json")
-set(_rp_file "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/runtime-pins.json")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dp_file}" "${_rp_file}")
-file(READ "${_dp_file}" _dp)
-file(READ "${_rp_file}" _rp)
+pm_read(_dp "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/dlssg-port-pin.json")
+pm_read(_rp "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/runtime-pins.json")
 foreach(_k version folder)
   string(JSON _dp_${_k} GET "${_dp}" ${_k})
 endforeach()

@@ -335,8 +335,24 @@ static void TestSettings()
     ApplyArg(s, "smoother", "off"); ApplyArg(s, "sharper", "3"); ApplyArg(s, "fg_quality", "auto");
     CHECK(s.smoother == 1 && s.sharper == 3 && s.fgQuality == -1, "arguments override");
     Settings d = LoadSettings([](const char*) { return std::string(); });
-    CHECK(d.smoother == 0 && d.sharper == 0 && d.fgQuality == -1 && d.sdrToHdr == 0 && d.targetH == 2160, "defaults are Auto");
+    CHECK(d.smoother == 0 && d.sharper == 0 && d.fgQuality == -1 && d.sdrToHdr == 0 && d.targetH == 2160 && d.wire == pm::wire::Values{}, "defaults are Auto");
     CHECK(d.targetScreen && !d.hdrPeakSet && !s.targetScreen && s.hdrPeakSet, "Screen target and the peak: the display decides unless set");
+    // the wire rows, one table: every row's every word lands what wire::Parse gives through settings.ini (the registry name),
+    // the hosts' argument list (ApplyArgs: the exact name, as VapourSynth passes it) and a lower-cased key (mpv's options)
+    bool all = true;
+    for (int i = 0; i < pm::wire::kRowCount; ++i) {
+        const pm::settings::Desc& dd = pm::settings::kTable[pm::wire::kRows[i].desc];
+        const std::string name = pm::wire::Name(pm::wire::kRows[i]);
+        for (int j = 0; j < dd.nWords; ++j) {
+            const std::string w = dd.words[j].word; int want = 0;
+            const Settings ini = LoadSettings([&](const char* n) { return std::string(name == n ? w : ""); });
+            Settings args = d, low = d; args.wire.v[i] = low.wire.v[i] = 99;
+            ApplyArgs(args, [&](const std::string& k) { return std::string(k == name ? w : ""); });
+            all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want) && ApplyArg(low, pmvs::LowerAscii(name), w)
+                  && ini.wire.v[i] == want && args.wire.v[i] == (w.empty() ? 99 : want) && low.wire.v[i] == want;   // an empty argument = not given
+        }
+    }
+    CHECK(all, "every wire row: settings.ini, the argument list and a lower-cased key land wire::Parse");
 }
 
 

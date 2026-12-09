@@ -1,36 +1,82 @@
 <#
-  build-stamp.ps1: the ONE build stamp (writer and check) for every PushMPC build tree.
-    -Id    -Build <dir> -Tree <repo> [-Engine <engine tree>] -Carrier <file under dir>...   writes
-           <dir>\build-stamp.pending.json, prints the id; the build entry passes the id into the carriers' version resource
-           (BuildStamp) and moves the file to <dir>\build-stamp.json only after a green build. Options line =
-           $env:PUSHMPC_CFG; SDK pins = the *_COMMIT lines of <dir>\sdk.env (core builds).
-    -Check -Build <dir or stamp file> [-Tree <repo>]        exit 0 + prints the id when the stamp matches the tree's current
-           state (branch, content of the worktree, and of the engine tree + the SDK pins it names when the build has one)
-           and every carrier carries the same id; 1 = mismatch (printed), 2 = no stamp.
+  build-stamp.ps1: the ONE build stamp (writer and check) for every PushMPC build tree (v2, 12-09 STAMP-2).
+    -Id    -Build <dir> [-Targets <ninja targets>] [-Tree <repo>] -Carrier <file under dir>... [-Out <file>]
+           prints the id, writes it to <dir>\build_stamp.h (only when it differs: the carriers' resources include it) and
+           the stamp to <dir>\build-stamp.pending.json (-Out: the json there, nothing in the tree). The build entry runs it
+           before ninja (predict) and after (seal), builds again only when the id moved, then renames the json.
+    -Check -Build <dir or stamp file> [-Tree <repo>] [-Output <file under dir>]   exit 0 + prints the id when the inputs the
+           tree's OWN build record names still digest to the sealed id, every carrier carries that id and -Output (if given)
+           is an output of the sealed targets; 1 = mismatch (printed; an old-format stamp: "rebuild once"), 2 = no stamp.
     -Read <file>    prints the file's own BuildStamp ('' when empty or absent).
-  Identity of a tree = git write-tree of its whole working state (tracked + untracked, .gitignore honoured) through a
-  temporary index, so the real index is never touched; dirty = that tree differs from HEAD's.
+  Inputs of a tree = (a) ninja -t inputs <targets> + (b) the compiler/RC-recorded headers of those objects (ninja -t deps)
+  + (c) the RERUN_CMAKE inputs of build.ninja (CMake files, templates, CONFIGURE_DEPENDS files), each hashed by content,
+  plus every non-INTERNAL/STATIC cache entry, the toolchain files and a live re-run of each CONFIGURE_DEPENDS glob.
+  Paths are keyed {root, relative path}: <src> = the worktree the record names, <tip> = the build dir's parent (engine),
+  <build> = the build dir (its files are derived, never hashed); so the id is a pure function of the inputs: the same inputs
+  in two trees give the same id, a reverted edit returns the old one. -Tree reads <src> (files, glob folders) from another
+  worktree.
 #>
-param([switch]$Id, [switch]$Check, [string]$Build = '', [string]$Read = '', [string]$Tree = '', [string]$Engine = '', [string[]]$Carrier = @())
-$ErrorActionPreference = 'Stop'
+param([switch]$Id, [switch]$Check, [string]$Build = '', [string]$Read = '', [string]$Tree = '', [string[]]$Targets = @('all'),
+      [string[]]$Carrier = @(), [string]$Output = '', [string]$Out = '')
+$ErrorActionPreference = 'Stop'; $Targets = @($Targets -split '[, ]+' -ne '')   # -File passes 'a,b' as one string
+$ninja = 'C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
 
-function Get-TreeState([string]$Repo) {
-    $idx = git -C $Repo rev-parse --path-format=absolute --git-path index
-    $tmp = [IO.Path]::GetTempFileName()
-    try {
-        if (Test-Path -LiteralPath $idx) { Copy-Item -LiteralPath $idx $tmp -Force } else { Remove-Item $tmp }
-        $env:GIT_INDEX_FILE = $tmp
-        git -C $Repo add -A 2>$null | Out-Null
-        $t = (git -C $Repo write-tree).Trim()
-    } finally { Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue; Remove-Item $tmp -ErrorAction SilentlyContinue }
-    $c = (git -C $Repo rev-parse HEAD).Trim()
-    [ordered]@{ path = (Resolve-Path -LiteralPath $Repo).Path; branch = "$(git -C $Repo branch --show-current)".Trim()
-                commit = $c; tree = $t; dirty = ($t -ne (git -C $Repo rev-parse "HEAD^{tree}").Trim()) }
-}
-function Get-StampId($s) {
-    $key = ($s.source.branch, $s.source.tree, $s.engine.tree, (($s.sdk.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';'), $s.options) -join '|'
-    $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key))).Replace('-', '').Substring(0, 8).ToLower()
-    $s.source.commit.Substring(0, 7) + $(if ($s.source.dirty) { '+d' } else { '' }) + '-' + $h
+function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
+    $Bld = [IO.Path]::GetFullPath($Bld).TrimEnd('\')
+    $full = { param($p) [IO.Path]::GetFullPath([IO.Path]::Combine($Bld, $p)) }
+    $cache = [IO.File]::ReadAllLines("$Bld\CMakeCache.txt")
+    $srcDir = (@($cache -match '^PUSHMPC_SOURCE_DIR:') + @($cache -match '^CMAKE_HOME_DIRECTORY:'))[0] -replace '^[^=]*='
+    $src = "$(git -C $srcDir rev-parse --show-toplevel)".Trim()
+    # roots, longest first: the build dir (derived, excluded), its parent <tip> (engine sibling), <src> read from -Tree if given
+    $fp = { param($p) [IO.Path]::GetFullPath($p).TrimEnd('\') -replace '\\', '/' }
+    $sr = @{ t = '<src>'; p = (& $fp $src); r = (& $fp $(if ($From) { $From } else { $src })) }
+    $roots = @(@{ t = '<build>'; p = (& $fp $Bld) }, @{ t = '<tip>'; p = (& $fp (Split-Path $Bld)) }, $sr) | Sort-Object { -$_.p.Length }
+    $tok = { param($f) $k = $f -replace '\\', '/'; foreach ($r in $roots) { if ($k.StartsWith($r.p + '/', 'OrdinalIgnoreCase')) { return @($r.t, $k.Substring($r.p.Length + 1)) } }; @('', $k) }
+    $norm = { param($s) foreach ($r in $roots) { $s = [regex]::Replace($s, ([regex]::Escape($r.p) -replace '/', '[\\/]'), $r.t, 'IgnoreCase') }; $s }
+    # (a) every input of the sealed targets (intermediates included: they filter (b) and are the outputs -Output may name)
+    $inA = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($l in & $ninja -C $Bld -t inputs @Tgt) { if ($l -and $l -ne '.') { [void]$inA.Add((& $full $l)) } }
+    foreach ($t in $Tgt) { [void]$inA.Add((& $full $t)) }
+    $files = [Collections.Generic.HashSet[string]]::new($inA, [StringComparer]::OrdinalIgnoreCase)
+    # (b) compiler/RC-recorded headers of objects in (a) (the whole dep log is kept: -Check's freshness rule reads it)
+    $deps = @{}; $o = $null
+    foreach ($l in & $ninja -C $Bld -t deps) {
+        if ($l -match '^(\S.*): #deps') { $o = [Collections.Generic.List[string]]::new(); $deps[(& $full $Matches[1])] = $o }
+        elseif ($null -ne $o -and $l -match '^\s+(\S.*)$') { $o.Add((& $full $Matches[1])) }
+    }
+    foreach ($k in $deps.Keys) { if ($inA.Contains($k)) { foreach ($h in $deps[$k]) { [void]$files.Add($h) } } }
+    # (c) the RERUN_CMAKE edge's implicit inputs (ninja escapes: '$ ' space, '$:' colon, '$'+newline continuation)
+    $edge = @(([IO.File]::ReadAllText("$Bld\build.ninja") -replace '\$\r?\n\s*', '') -split "`n" -match '^build build\.ninja.*: RERUN_CMAKE')[0]
+    foreach ($t in (($edge -split ' \| ', 2)[1] -replace '\$ ', "`0" -split ' ')) { $t = $t.Trim() -replace '\$:', ':' -replace "`0", ' '; if ($t) { [void]$files.Add((& $full $t)) } }
+    # file lines keyed {root, rel}; build-dir paths are derived and dropped; contents hashed in ONE batch with the toolchain files
+    $keyed = [Collections.Generic.SortedDictionary[string, string]]::new([StringComparer]::Ordinal)
+    foreach ($f in $files) {
+        $rt = & $tok $f; if ($rt[0] -eq '<build>' -or [IO.Directory]::Exists($f)) { continue }
+        $read = if ($rt[0] -eq '<src>') { "$($sr.r)/$($rt[1])" } else { $f }
+        $keyed["$($rt[0])/$($rt[1])".TrimStart('/').ToLowerInvariant()] = $read
+    }
+    $tools = @(Get-ChildItem "$Bld\CMakeFiles\*\CMake*Compiler.cmake" | Sort-Object Name)
+    $paths = [Collections.Generic.List[string]]::new(); $lines = [Collections.Generic.List[string]]::new()
+    foreach ($kv in $keyed.GetEnumerator()) { if ([IO.File]::Exists($kv.Value)) { $paths.Add($kv.Value) } }
+    foreach ($t in $tools) { $paths.Add($t.FullName) }
+    $blobs = @($paths | git -C $PSScriptRoot hash-object --no-filters --stdin-paths); $i = 0
+    if ($blobs.Count -ne $paths.Count) { throw "build-stamp: git hash-object gave $($blobs.Count) hashes for $($paths.Count) files" }
+    foreach ($kv in $keyed.GetEnumerator()) { if ([IO.File]::Exists($kv.Value)) { $lines.Add("$($kv.Key) $($blobs[$i])"); $i++ } else { $lines.Add("$($kv.Key) missing") } }
+    foreach ($t in $tools) { $lines.Add("tool $($t.Name) $($blobs[$i])"); $i++ }
+    # configure arguments: every user-visible cache entry (all -D args + detected tools) except the stamp, roots as tokens
+    foreach ($l in $cache) { if ($l -match '^[^#/][^:]*:(?!INTERNAL|STATIC)\w+=' -and $l -notlike 'PUSHMPC_BUILD_STAMP:*') { $lines.Add('arg ' + (& $norm $l)) } }
+    # CONFIGURE_DEPENDS globs re-run here (read-only), so a new file stales the stamp before anyone builds
+    $vg = "$Bld\CMakeFiles\VerifyGlobs.cmake"
+    if ([IO.File]::Exists($vg)) {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($vg), 'file\(GLOB(_RECURSE)? NEW_GLOB (LIST_DIRECTORIES (true|false) )?"([^"]+)"\)')) {
+            $pat = $m.Groups[4].Value; $rt = & $tok $pat; $dir = Split-Path $(if ($rt[0] -eq '<src>') { "$($sr.r)/$($rt[1])" } else { $pat })
+            $now = [string[]]@(Get-ChildItem $dir -Filter (Split-Path $pat -Leaf) -Recurse:($m.Groups[1].Success) -File:($m.Groups[3].Value -eq 'false') | ForEach-Object { $_.FullName.Substring((& $fp $dir).Length + 1) -replace '\\', '/' })
+            [Array]::Sort($now, [StringComparer]::Ordinal)
+            $lines.Add('glob ' + (& $norm "$pat $($now -join ';')"))
+        }
+    }
+    $sha = -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))) | ForEach-Object { $_.ToString('x2') })
+    [pscustomobject]@{ id = 's-' + $sha.Substring(0, 10); digest = $sha; lines = $lines; outputs = $inA; src = $src; deps = $deps }
 }
 
 # a carrier's stamp = the String "BuildStamp" of the file's OWN version resource (Windows version API; payloads such as
@@ -55,36 +101,43 @@ function Get-CarrierStamp([string]$Path) {
 if ($Read) { Get-CarrierStamp $Read; exit 0 }
 
 if ($Id) {
-    $sdk = [ordered]@{}
-    foreach ($l in @(if ($Engine -and (Test-Path -LiteralPath (Join-Path $Build 'sdk.env'))) { Get-Content -LiteralPath (Join-Path $Build 'sdk.env') })) { if ($l -match '^\W*(\w+_COMMIT)=(.+)$') { $sdk[$Matches[1]] = $Matches[2] } }
-    $s = [pscustomobject][ordered]@{ id = ''; built = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz'); source = [pscustomobject](Get-TreeState $Tree)
-                                     engine = $(if ($Engine) { [pscustomobject](Get-TreeState $Engine) }); sdk = [pscustomobject]$sdk
-                                     options = "$env:PUSHMPC_CFG".Trim(); carriers = $Carrier }
-    $s.id = Get-StampId $s
-    $s | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Build 'build-stamp.pending.json') -Encoding utf8
-    $s.id; exit 0
+    $now = Get-Inputs $Build $Targets $Tree
+    $src = if ($Tree) { $Tree } else { $now.src }
+    $s = [ordered]@{ v = 2; id = $now.id; digest = $now.digest; targets = $Targets; carriers = $Carrier; built = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+                     source = [ordered]@{ path = (Resolve-Path -LiteralPath $src).Path; branch = "$(git -C $src branch --show-current)".Trim()
+                                          commit = "$(git -C $src rev-parse HEAD)".Trim(); dirty = [bool](git -C $src --no-optional-locks status --porcelain) }
+                     inputs = $now.lines }
+    $s | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $(if ($Out) { $Out } else { Join-Path $Build 'build-stamp.pending.json' }) -Encoding utf8
+    $h = Join-Path $Build 'build_stamp.h'; $c = "#define PUSHMPC_BUILD_STAMP `"$($now.id)`"`n"
+    if (-not $Out -and -not ((Test-Path -LiteralPath $h) -and [IO.File]::ReadAllText($h) -ceq $c)) { [IO.File]::WriteAllText($h, $c) }
+    $now.id; exit 0
 }
 
 $f = if (Test-Path -LiteralPath $Build -PathType Leaf) { $Build } else { Join-Path $Build 'build-stamp.json' }
 if (-not (Test-Path -LiteralPath $f)) { "build-stamp: no stamp in $Build"; exit 2 }
 $s = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json
-if (-not $Tree) { $Tree = $s.source.path }
+if ($s.v -ne 2) { "build-stamp: old stamp format in ${f}: rebuild once"; exit 1 }
+$dir = Split-Path -Parent $f
+$now = Get-Inputs $dir @($s.targets) $Tree
 $bad = @()
-if ((Get-StampId $s) -ne $s.id) { $bad += 'stamp file altered' }
-$now = Get-TreeState $Tree
-foreach ($k in 'branch', 'commit', 'tree') { if ($now[$k] -ne $s.source.$k) { $bad += "source $k $($s.source.$k) -> $($now[$k])" } }
-if ($s.engine.path) {
-    $eng = Get-TreeState $s.engine.path
-    foreach ($k in 'commit', 'tree') { if ($eng[$k] -ne $s.engine.$k) { $bad += "engine $k $($s.engine.$k) -> $($eng[$k])" } }
-    if (@($s.sdk.PSObject.Properties).Count) { $pins = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Tree 'scripts\engine-sdks.ps1') -EngineRoot $s.engine.path -Pin (Join-Path $Tree 'scripts\engine-pin.json') | Where-Object { $_ -match '^\w+_COMMIT=' }
-    $was = $s.sdk.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }
-    if ((@($pins) -join ';') -ne (@($was) -join ';')) { $bad += 'SDK pins changed' } }   # core builds (sdk.env); contract: none
+if ($now.digest -ne $s.digest -or $s.id -ne "s-$($s.digest.Substring(0, 10))") {
+    $bad += "inputs changed ($($now.id)): " + ((Compare-Object @($s.inputs) @($now.lines) | Select-Object -First 5 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ', ')
 }
+# every .exe/.dll the tree's build record names and holds, sealed target or not, must be no older than its own inputs (ninja's
+# rule: sources, objects, libraries, their recorded headers), so a test exe the sealed targets left behind never passes as built
+$mt = @{}; $age = { param($p) if (-not $mt.ContainsKey($p)) { $mt[$p] = if ([IO.File]::Exists($p)) { [IO.File]::GetLastWriteTimeUtc($p) } else { [datetime]::MinValue } }; $mt[$p] }
+foreach ($l in & $ninja -C $dir -t targets all) {
+    if ($l -notmatch '^(.+\.(exe|dll)): ' -or -not [IO.File]::Exists(($b = [IO.Path]::GetFullPath([IO.Path]::Combine($dir, $Matches[1]))))) { continue }
+    $t = & $age $b; $n = $Matches[1]
+    $new = @(& $ninja -C $dir -t inputs $n | ForEach-Object { $i = [IO.Path]::GetFullPath([IO.Path]::Combine($dir, $_)); $i; $now.deps[$i] } | Where-Object { $_ -and (& $age $_) -gt $t } | Select-Object -First 1)
+    if ($new) { $bad += "$n is older than its input $($new[0]): stale, rebuild it" }
+}
+if ($Output -and -not $now.outputs.Contains([IO.Path]::GetFullPath([IO.Path]::Combine($dir, $Output)))) { $bad += "$Output is not an output of the sealed targets ($($s.targets -join ' ')): rebuild with that target" }
 if (-not $s.carriers) { $bad += 'no carrier named' }
 foreach ($c in @($s.carriers)) {
-    $p = Join-Path (Split-Path -Parent $f) $c
+    $p = Join-Path $dir $c
     $v = if (Test-Path -LiteralPath $p) { Get-CarrierStamp $p } else { 'nothing (missing)' }
     if ($v -ne $s.id) { $bad += "$c carries '$v', not $($s.id)" }
 }
-if ($bad) { "build-stamp: $($s.id) does NOT match ${Tree}: " + ($bad -join '; '); exit 1 }
+if ($bad) { "build-stamp: $($s.id) does NOT match ${dir}: " + ($bad -join '; '); exit 1 }
 $s.id; exit 0

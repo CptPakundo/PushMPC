@@ -248,18 +248,17 @@ function Find-PlayerFiles($row) {
 }
 function Find-PlayerFile([string]$id) { @(Find-PlayerFiles ($PmPlayers | Where-Object { $_.player -eq $id -and $_.os -eq 'win' }))[0] }
 # the roots from the table: the per-user data root (the -InstallDir default; mpv's NVIDIA runtime lives under it whatever
-# -InstallDir says), the machine-wide root (made elevated: the Plex proxy records) and the settings key
+# -InstallDir says) and the machine-wide root (made elevated: the Plex proxy records)
 $PmDataRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin)
 $PmMachineRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kMachineRootWin)
-$PmRegRoot = "HKCU:\$($PmNames.kRegRoot)"
 if (-not $InstallDir) { $InstallDir = $PmDataRoot }
 # A registry key, created only when it is missing: New-Item -Force on an existing key replaces it with an EMPTY key
 # (every value and subkey goes; R-REG1 wiped HKCU\Software\PushMPC this way). Never call New-Item -Force on a key directly.
 function New-RegKey([string]$Key) { if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null } }
-# Setup's own settings key (MlRuntime, MlModels, Unlocks). Tests only: PUSHMPC_TEST_REGKEY="HKCU:\Software\<test key>" reads
-# and writes that key instead, so a test run never sees (or changes) this PC's own values.
-$PmKey = if ("$env:PUSHMPC_TEST_REGKEY" -match '^HKCU:\\Software\\[^\\]+') { $env:PUSHMPC_TEST_REGKEY } else { $PmRegRoot }
-$UpdKey = "$PmKey\$($PmNames.kRegSubUpdate)"   # the updater's status key (passed to it as --reg-key, so a test root reaches it too)
+# Setup's own settings key (MlRuntime, MlModels, Unlocks): the one registry root (pm_names.ps1: env PUSHMPC_REG_ROOT, else the
+# table's), so a test run on its own root never sees (or changes) this PC's own values; the updater inherits the env.
+$PmKey = "HKCU:\$PmRegRoot"
+$UpdKey = "$PmKey\$($PmNames.kRegSubUpdate)"   # the updater's status key
 $ProgressPreference = 'SilentlyContinue'
 
 # ------------------------------------------------------------------------------------------------ constants
@@ -2395,11 +2394,13 @@ function Test-Nvofa($g, [string]$fam) {
     if ($g.Device -ge 0x1F80 -and $g.Device -le 0x1FBF) { return $false }   # TU117 has no optical-flow unit
     return ($g.Device -ge 0x2180 -and $g.Device -le 0x21DF) -or "$($g.Name)" -match 'GTX 1660|1650 SUPER'
 }
-# the pmml runtime (PushFlow on other ONNX Runtime EPs; optional): -PmmlRuntime, PMML_RUNTIME, HKCU MlRuntime, <InstallDir>\pmml
+# the pmml runtime (PushFlow on other ONNX Runtime EPs; optional): the order of pm::MlRuntimeFolder (pm_data_root.h) after
+# the per-call -PmmlRuntime: a set -PmmlRuntime or PMML_RUNTIME is authoritative (that folder or none), HKCU MlRuntime,
+# <InstallDir>\pmml. Usable = holds one of the marks: pushcore's ONNX Runtime (ort\core|directml) or the ml backends' graphs.
 function Find-PmmlRuntime {
-    $c = @($PmmlRuntime, $env:PMML_RUNTIME, (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime, (Join-Path $InstallDir 'pmml'))
-    # pushcore needs ONNX Runtime and the EP (ort\core); the mpv route's ml backend also its graphs
-    foreach ($d in $c) { if ($d -and ((Test-Path -LiteralPath (Join-Path $d 'ort\core\onnxruntime.dll')) -or (Test-Path -LiteralPath (Join-Path $d 'graphs\synth-yuv.onnx')))) { return $d } }
+    $ok = { param($d) $d -and (@('ort\core\onnxruntime.dll', 'ort\directml\onnxruntime.dll', 'graphs\synth-yuv.onnx') | Where-Object { Test-Path -LiteralPath (Join-Path $d $_) }) }
+    foreach ($o in @($PmmlRuntime, $env:PMML_RUNTIME)) { if ($o) { if (& $ok $o) { return $o }; return '' } }   # an explicit pick: it or none
+    foreach ($d in @((Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime, (Join-Path $InstallDir 'pmml'))) { if (& $ok $d) { return $d } }
     return ''
 }
 # The pmml runtime Setup installs for this GPU (the quality path for PushFlow; default on, -Pmml No declines it):
@@ -3206,7 +3207,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
         }
     }
     [IO.File]::WriteAllText((Join-Path $InstallDir 'pending.json'), (ConvertTo-Json -InputObject @($entries)), (New-Object Text.UTF8Encoding $false))
-    $a = @('--apply', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") + @(if ($NoRegister) { '--no-register' }) +
+    $a = @('--apply', '--install-dir', "`"$InstallDir`"") + @(if ($NoRegister) { '--no-register' }) +
          @(if ($Install) { '--setup' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
     $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
     $rc = (Start-Process -FilePath $tool -ArgumentList $a -Wait -PassThru -WindowStyle Hidden).ExitCode
@@ -3276,7 +3277,7 @@ switch ($Action) {
         $own = (@('filter', 'core' | ForEach-Object { "$_=$((Read-Manifest (Join-Path $StageDir $_)).kv['version'])" }) + "runtime=$($Runtime.Version)") -join '|'
         $null = Invoke-PendingApply -First -Setup $own
         # the update module's keep-or-take rule (as an update's plan), before anything is fetched: a kept unit stays as installed
-        $kept = @(if (Test-Path $rootUpd) { & $rootUpd --kept $own --install-dir $InstallDir --reg-key $UpdKey.Substring(6) | ForEach-Object Trim })
+        $kept = @(if (Test-Path $rootUpd) { & $rootUpd --kept $own --install-dir $InstallDir | ForEach-Object Trim })
         $rel = (Read-Manifest (Join-Path $StageDir 'filter')).kv['version']; $units = @()
         # the runtime first: a download that fails leaves the installed filter and core untouched
         $rtDir = Join-Path $InstallDir 'runtime'
@@ -3350,7 +3351,7 @@ switch ($Action) {
                 if ($NoTask) { Info 'Logon task skipped (-NoTask)' }
                 else {
                     $auto = (Get-ItemProperty $UpdKey -Name Enabled -ErrorAction SilentlyContinue).Enabled -ne 0
-                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") -Wait -PassThru -WindowStyle Hidden
+                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"") -Wait -PassThru -WindowStyle Hidden
                     if ($p.ExitCode -ne 0) { Warn "The logon task could not be set up (exit $($p.ExitCode)); updates still install when the filter next checks." }
                     elseif ($auto) { Info 'Updates: PushMpcUpdater.exe and the logon task \PushMPC\Apply pending update (automatic updates are on)' }
                     else { Info 'Updates: PushMpcUpdater.exe; automatic updates are off, so no logon task' }

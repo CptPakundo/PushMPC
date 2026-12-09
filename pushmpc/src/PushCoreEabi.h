@@ -14,7 +14,8 @@ inline void Apply(veyra::engine::EnhancementSettings& s, const Resolved& e, uint
     namespace ve = veyra::engine;
     const uint32_t m = e.mask;
     if (m & PUSHCORE_EXT_VFG_FLOW) s.vfgFlowResolution = e.vfgFlowRes;
-    if (m & PUSHCORE_EXT_VFG_HIGH_FLOW) s.vfgHighFlowResolution = e.vfgHighFlowRes;
+    if (m & PUSHCORE_EXT_VFG_HIGH_FLOW)   // one fact: AMD's DirectML VFG reads its flow resolution from its own engine field
+        (s.frameGenerationBackend == ve::FrameGenerationBackend::AmdVfg ? s.amdVfgFlowResolution : s.vfgHighFlowResolution) = e.vfgHighFlowRes;
     if (m & PUSHCORE_EXT_VSR_STRENGTH) s.vsrStrength = e.vsrStrength;
     if (m & PUSHCORE_EXT_SMART_SR) s.smartSr = e.smartSr;
     if (m & PUSHCORE_EXT_DEBLUR) s.videoSrQuality = ve::videoSrQualityFor(ve::VideoSrFamily::Deblur, e.deblurTier);
@@ -23,11 +24,14 @@ inline void Apply(veyra::engine::EnhancementSettings& s, const Resolved& e, uint
     if (m & PUSHCORE_EXT_FG_GUARDS) { s.fgAntiFlicker = e.antiFlicker; s.fgBorderGuard = e.borderGuard; }
     if (m & PUSHCORE_EXT_HUD_PROTECT) s.hudProtect = ve::HudProtectMode(e.hudProtect);
     if (m & PUSHCORE_EXT_VIDEO_DENOISE) s.videoDenoiseEnabled = e.videoDenoise;
+    if (m & PUSHCORE_EXT_FLOW_QUALITY) s.flow = ve::FlowQuality(e.flowQuality);
+    if (m & PUSHCORE_EXT_FLOW_GRID) s.nvidiaFlowGrid = e.nvidiaFlowGrid;
+    if (m & PUSHCORE_EXT_FLOW_HALF) s.amdFlowHalfResolution = e.amdFlowHalfRes;
     if (asked != 0)
         veyra::log::info("pushcore", std::format("E-ABI: asked {:#x}, applied {:#x}: VFG flow {} / high {}, VFG quality cap {}, fast fallback {}, VSR strength {}, "
-            "Smart SR {}, deblur {}, FSR RCAS {}, NIS {}, anti-flicker {}, border guard {}, HUD protect {}, video denoise {}, picks {:#x}",
-            asked, m, e.vfgFlowRes, e.vfgHighFlowRes, e.vfgQualityCap, e.fastFallback, e.vsrStrength, e.smartSr, e.deblurTier,
-            e.fsrSharpness, e.nisSharpness, e.antiFlicker, e.borderGuard, e.hudProtect, e.videoDenoise, e.implKey()));
+            "Smart SR {}, deblur {}, FSR RCAS {}, NIS {}, anti-flicker {}, border guard {}, HUD protect {}, video denoise {}, flow {} / grid {} / half {}, picks {:#x}",
+            asked, m, e.vfgFlowRes, e.vfgHighFlowRes, e.vfgQualityCap, int(e.fastFallback), e.vsrStrength, e.smartSr, e.deblurTier,
+            e.fsrSharpness, e.nisSharpness, e.antiFlicker, e.borderGuard, e.hudProtect, e.videoDenoise, e.flowQuality, e.nvidiaFlowGrid, e.amdFlowHalfRes, e.implKey()));
     if ((asked & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) & ~m)
         veyra::log::info("pushcore", std::format("E-ABI: Smart SR / deblur not applied ({})", !rtxReal ? "needs RTX VSR on an NVIDIA GPU" : enlarges ? "deblur: an upscale is needed" : "value out of range"));
 }

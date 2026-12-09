@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # static CRT: one self-contained DLL
 set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pm_pushcore SHARED pm_pushcore.cpp "${ROOT}/vsplugin/src/corehost.cpp")
 target_include_directories(pm_pushcore PRIVATE . "${ROOT}/vsplugin/src" "${ROOT}/filter/src" "${ROOT}/pushmpc/include" "${ROOT}/mpvnative/include")
 target_compile_definitions(pm_pushcore PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

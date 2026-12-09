@@ -16,6 +16,7 @@ on:
       - 'logic/**'
       - 'platform/**'
       - 'pushmpc/**'
+      - 'cmake/pm_data_root.cmake'
       - 'updater/**'
       - 'installer/**'
       - 'patches/**'

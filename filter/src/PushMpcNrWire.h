@@ -15,11 +15,9 @@ static_assert(kNrSizeNative == int(PUSHCORE_NR_SIZE_NATIVE), "NrDials.size must 
 // (eabi_settings.h ResolveNr's fallback; an older core's own range check is unread, so no out-of-range value is sent), never
 // Custom's look. Decide's note says so (Choice.nrCoreDials).
 inline constexpr float kNrEngineTone = 1.0f, kNrEngineStructure = 1.0f;
-// HL-1: HDR highlight protection has its own bit and goes with NR on in every mode (Auto presets and Custom).
-inline void NrFillCore(PushCoreSettings& p, bool nrAuto, const NrDials& d, bool coreHasDials, bool hdrProtect)
+inline void NrFillCore(PushCoreSettings& p, bool nrAuto, const NrDials& d, bool coreHasDials)   // HDR highlight protection: the wire row NrHdrProtect
 {
     if (!p.nr) return;
-    p.extMask |= PUSHCORE_EXT_NR_HDR_PROTECT; p.nrHdrProtect = hdrProtect ? 1u : 0u;
     if (!nrAuto) return;
     if (!coreHasDials) { p.nrTone = kNrEngineTone; p.nrStructure = kNrEngineStructure; return; }
     p.extMask |= PUSHCORE_EXT_NR_DIALS;
@@ -33,7 +31,6 @@ inline bool NrSameDials(const PushCoreSettings& a, const PushCoreSettings& b)
 {
     if (!a.nr) return true;
     if (a.nrTone != b.nrTone || a.nrStructure != b.nrStructure) return false;
-    if ((a.extMask & PUSHCORE_EXT_NR_HDR_PROTECT) != (b.extMask & PUSHCORE_EXT_NR_HDR_PROTECT) || a.nrHdrProtect != b.nrHdrProtect) return false;
     if ((a.extMask & PUSHCORE_EXT_NR_DIALS) != (b.extMask & PUSHCORE_EXT_NR_DIALS)) return false;
     if (!(a.extMask & PUSHCORE_EXT_NR_DIALS)) return true;
     return a.nrIntensity == b.nrIntensity && a.nrSkin == b.nrSkin && a.nrResidualTotal == b.nrResidualTotal && a.nrStyle == b.nrStyle &&
@@ -59,6 +56,7 @@ inline void CopyLivePart(PushCoreSettings& to, const PushCoreSettings& from)
     to.deband = from.deband; to.debandStrength = from.debandStrength; to.grainRemoval = from.grainRemoval; to.grainStrength = from.grainStrength;
     to.extMask = (to.extMask & ~uint32_t(PUSHCORE_EXT_HDR_CURVE)) | (from.extMask & PUSHCORE_EXT_HDR_CURVE);
     std::memcpy(to.hdrCurve, from.hdrCurve, sizeof(to.hdrCurve)); to.hdrCurvePeakNits = from.hdrCurvePeakNits;
+    wire::CopyLive(to, from);   // + the wire rows marked live (schema/settings.json)
 }
 template <class S> inline S GraphPart(S p) { CopyLivePart(p, PushCoreSettings{}); return p; }   // S keeps a host's own fields (the filter's PlanSettings: its plan)
 inline bool LiveSame(const PushCoreSettings& a, const PushCoreSettings& b) { PushCoreSettings x = a; CopyLivePart(x, b); return std::memcmp(&x, &a, sizeof(a)) == 0; }
@@ -67,7 +65,6 @@ inline std::wstring NrKeyPart(const PushCoreSettings& p)
 {
     if (!p.nr) return std::wstring();
     std::wstring k = std::format(L" nrt{} nrs{}", p.nrTone, p.nrStructure);
-    if (p.extMask & PUSHCORE_EXT_NR_HDR_PROTECT) k += std::format(L" nrhp{}", p.nrHdrProtect);
     if (p.extMask & PUSHCORE_EXT_NR_DIALS)
         k += std::format(L" nri{} nrk{} nrr{} nrst{} nrm{} nrtp{} nrsz{} nrmd{}", p.nrIntensity, p.nrSkin, p.nrResidualTotal, p.nrStyle,
                          p.nrAutoMask, p.nrTemporal, p.nrSize, p.nrModel);

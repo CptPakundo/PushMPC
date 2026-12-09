@@ -512,6 +512,24 @@ int mergeMode(char** a)
             std::printf("ARM\t%s\t%s\treject_pct %.6f\tw_mean %.6f\n", arm.c_str(), mode == 0 ? "chain" : "wsin", rp, wm); } }
     std::fflush(stdout); return 0;
 }
+// P594g --mergeR <dir> <tag> <H> <W> <s0y> <s0x> <s1y> <s1x>: as --merge (flows + warped neighbours only) on a non-square H x W frame dump
+// (<tag>.frames.f32 = 3 H W) with the integer seeds GIVEN (no phasecorr): the per-stage reference for the in-product FULL chain. Writes .cppR.fl.f32, .cppR.ws.f32.
+int mergeRMode(char** a)
+{
+    std::string pre = std::string(a[0]) + "/" + a[1]; const int H = std::atoi(a[2]), W = std::atoi(a[3]); const int sd[2][2] = {{std::atoi(a[4]), std::atoi(a[5])}, {std::atoi(a[6]), std::atoi(a[7])}};
+    std::ifstream f(pre + ".frames.f32", std::ios::binary | std::ios::ate); const size_t P = (size_t)H * W; if (!f || H <= 0 || W <= 0 || (size_t)f.tellg() != 3 * P * 4) return 2;
+    f.seekg(0); std::vector<float> fr(3 * P); f.read((char*)fr.data(), (std::streamsize)(3 * P * 4)); if (!f) return 2;
+    Img I[3]; for (int k = 0; k < 3; ++k) I[k] = Img{H, W, std::vector<float>(fr.begin() + k * P, fr.begin() + (k + 1) * P)};
+    const Img& Gt = I[1]; std::ofstream fl(pre + ".cppR.fl.f32", std::ios::binary), ws(pre + ".cppR.ws.f32", std::ios::binary);
+    for (int k = 0; k < 2; ++k) { const Img& Nb = I[k == 0 ? 0 : 2]; std::vector<Rec> rec; std::vector<double> es;
+        auto fv = align(Gt, Nb, sd[k][0], sd[k][1], kRemoverRC, kRemoverRF, rec, &es); Img cw = warp_bic(Nb, fv.first, fv.second);
+        fl.write((char*)fv.first.data(), (std::streamsize)(P * 4)); fl.write((char*)fv.second.data(), (std::streamsize)(P * 4)); ws.write((char*)cw.v.data(), (std::streamsize)(P * 4));
+        { std::ofstream c(pre + ".cppR.calls" + std::to_string(k) + ".bin", std::ios::binary);   // P604g: pick records (as --alignf) for the near-tie attribution
+          for (auto& r : rec) { int32_t h[3] = {r.ny, r.nx, r.R}; c.write((char*)h, 12); c.write((char*)r.k.data(), (std::streamsize)(r.k.size() * 4));
+            c.write((char*)r.bc.data(), (std::streamsize)(r.bc.size() * 4)); c.write((char*)r.sc.data(), (std::streamsize)(r.sc.size() * 4)); } }
+        double em = 0; for (double e : es) em = std::max(em, e); std::printf("FLOWR\t%d\t%dx%d\tRC %d RF %d\tseed %d %d (given)\tedge_max %.2f\n", k, W, H, kRemoverRC, kRemoverRF, sd[k][0], sd[k][1], em); }
+    std::fflush(stdout); return 0;
+}
 // --alignf <frames.f32> <slotG> <slotN> <outprefix> <RF>: C x C float32 frame dump (as --merge); phasecorr seed + align; writes .calls.bin
 // (per call: ny nx R int32, k int32, bc f32, sc f32 = second-best cost), .fy.bin, .fx.bin. Near-tie attribution (P378).
 int alignfMode(char** a)
@@ -557,6 +575,7 @@ int main(int argc, char** argv)
     if (argc == 9 && std::string(argv[1]) == "--align") return fe::alignMode(argv + 2);
     if (argc == 5 && std::string(argv[1]) == "--front") return fe::frontMode(argv + 2);
     if (argc == 4 && std::string(argv[1]) == "--merge") return fe::mergeMode(argv + 2);
+    if (argc == 10 && std::string(argv[1]) == "--mergeR") return fe::mergeRMode(argv + 2);
     if (argc == 7 && std::string(argv[1]) == "--alignf") return fe::alignfMode(argv + 2);
     if (argc != 3) { std::fprintf(stderr, "usage: grain_meter_ref --selftest | <dir> <none|G3>\n"); return 2; }
     std::string dir = std::string(argv[1]) + "/"; size_t n = 0; double khp = 0;

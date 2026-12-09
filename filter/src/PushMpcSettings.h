@@ -14,6 +14,8 @@
 #include <cwchar>
 #include <cmath>
 #include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../logic/settings/core_wire.h"   // the settings -> core wire (the rows below, Choice.wire, the hosts' Fill)
+#include "../../logic/picture/grain.h"   // GrainStrength: its default and range (the one strength rule)
 
 namespace pm {
 
@@ -123,7 +125,7 @@ struct Settings {
     int deband = kAuto;     // kAuto, kOff, 1 = on: PushMPC's own deband pass (8-bit SDR sources)
     DebandStrength debandStrength = DebandStrength::Medium;
     int grainRemoval = kAuto;  // kAuto, kOff, 1 = on: film-grain removal (pushcore grainRemoval 2 / 0 / 1); Auto = on while the grain meter has evidence, both Auto presets
-    double grainStrength = 0.8; // GrainStrength: factor on the measured grain level (pushcore grainStrength)
+    double grainStrength = pm::grain::kStrengthDefault; // GrainStrength: factor on the measured grain level (pushcore grainStrength)
     int subtitleHold = kAuto;  // kAuto, kOff, 1 = on (PushFPS 4.5's Subtitle Hold, only while frame generation runs)
     int hudLock = kAuto;       // kAuto, kOff, 1 = on: Live HUD Lock ("Steady logos", pushcore hudLock; only while frame generation runs)
     int animation = kAuto;     // kAuto, kOff, 1 = on: held-frame re-timing (pushcore heldFrames) and Auto's animation tuning; Auto = when the picture is found to be animation
@@ -132,6 +134,11 @@ struct Settings {
     int holdUnexplained = kAuto;  // kAuto, kOff, 1 = on ("Pop-in protection", P55; Auto = on; before P55 Flash protection carried it)
     int lineArt = kAuto;          // kAuto, kOff, 1 = on: line contrast of generated frames kept at the drawing's (animation); Auto = off since P27; dropped first when the GPU is short
     bool frameLog = false;   // the per-frame CSVs (about 150 kB a minute): for troubleshooting, off unless asked for
+    // the engine switches the settings -> core wire carries (schema/settings.json `core` column; logic/settings/core_wire.h):
+    // kAuto = nothing sent (the engine's own default), else the word's value as the core reads it
+    int fgBorderGuard = kAuto, fgAntiFlicker = kAuto, vsrStrength = kAuto, upscalerSharpness = kAuto, smartSr = kAuto, deblur = kAuto,
+        videoDenoise = kAuto, hudProtect = kAuto, vfgFlowRes = kAuto, vfgHighFlowRes = kAuto, vfgMixedTiers = kAuto,
+        vfgFastFallback = kAuto, flowQuality = kAuto, nvidiaFlowGrid = kAuto, amdFlowHalfRes = kAuto, implHud = kAuto, implSubtitle = kAuto, implRife = kAuto, implNis = kAuto;
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)
@@ -248,12 +255,11 @@ inline int ParseChoice(const std::wstring& s, int lo, int hi, int def)
     const int n = _wtoi(s.c_str());
     return n >= lo && n <= hi ? n : def;
 }
-// GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = 0.8
+// GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = the default (logic/picture/grain.h)
 inline double ParseGrainStrength(const std::wstring& s)
 {
-    if (s.empty()) return 0.8;
-    wchar_t* end = nullptr; const double v = std::wcstod(s.c_str(), &end);
-    return end != s.c_str() && v >= 0.05 && v <= 2.0 ? v : 0.8;
+    wchar_t* end = nullptr; const double v = s.empty() ? 0.0 : std::wcstod(s.c_str(), &end);
+    return end != s.c_str() ? pm::grain::StrengthOf(v) : pm::grain::kStrengthDefault;
 }
 // The one writer of the decimal settings: two decimals when they read back exactly (as a hand-edited value looks),
 // else the fewest significant digits that read back as the same float / double, so Load(Save(v)) == v
@@ -444,7 +450,6 @@ inline Settings LoadSettings()
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
-    s.nrHdrProtect = ParseOnOff(RegReadStr(k, L"NrHdrProtect"), kAuto);
     for (wchar_t ch : RegReadStr(k, L"HdrCurve")) if (ch > L' ' && ch <= L'~' && s.hdrCurve.size() < kHdrCurveIdMax) s.hdrCurve += char(ch);   // a printable ASCII id, as the core takes it
     if (_stricmp(s.hdrCurve.c_str(), "off") == 0) s.hdrCurve.clear();   // "Off" = absent (one Off item on the page)
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
@@ -508,6 +513,7 @@ inline Settings LoadSettings()
     s.osdCorner = ParseOsdCorner(RegReadStr(k, L"OsdCorner"));   // P873
     s.onBattery = _wcsicmp(RegReadStr(k, L"OnBattery").c_str(), L"Same") == 0 ? BatteryMode::Same : BatteryMode::Light;
     s.frameLog = RegReadBool(k, L"FrameLog", false);
+    for (int i = 0; i < wire::kRowCount; ++i) wire::Parse(wire::kRows[i], std::wstring_view(RegReadStr(k, wire::Key(wire::kRows[i]).c_str())), s.*wire::kMembers<Settings>[i]);   // the wire rows (absent / unknown word = Auto)
     RegCloseKey(k);
     return s;
 }
@@ -525,7 +531,6 @@ inline bool SaveSettings(const Settings& s)
     str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off), every preset
     str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
     str(L"NrPriority", NrPriorityStr(s.nrPriority));   // NRS7: always written, like the preset
-    if (s.nrHdrProtect != kAuto) str(L"NrHdrProtect", s.nrHdrProtect == 1 ? L"On" : L"Off"); else RegDeleteValueW(k, L"NrHdrProtect");   // pinned only
     if (!s.hdrCurve.empty()) str(L"HdrCurve", std::wstring(s.hdrCurve.begin(), s.hdrCurve.end())); else RegDeleteValueW(k, L"HdrCurve");   // Off = absent
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
@@ -562,6 +567,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"OnBattery", s.onBattery == BatteryMode::Same ? L"Same" : L"Light");
     // SdrGamma and HdrToSdr are registry-only (never written here, so the page keeps them)
     dw(L"FrameLog", s.frameLog);
+    for (int i = 0; i < wire::kRowCount; ++i) if (const std::string w = wire::Word(wire::kRows[i], s.*wire::kMembers<Settings>[i]); !w.empty()) str(wire::Key(wire::kRows[i]).c_str(), std::wstring(w.begin(), w.end())); else RegDeleteValueW(k, wire::Key(wire::kRows[i]).c_str());   // the wire rows: a pin's word; Auto = no value
     RegCloseKey(k);
     return true;
 }

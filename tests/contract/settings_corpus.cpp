@@ -43,7 +43,7 @@ void Put(HKEY k, const In& i) {
 using Kv = std::map<std::string, std::string>;
 Kv Fields(const Settings& s) {
     auto oo = [](int v) { return N(OnOffStr(v)); };
-    return { { "enable", std::to_string(s.enable) }, { "smoother", N(ChoiceStr(s.smoother)) }, { "sharper", N(ChoiceStr(s.sharper)) },
+    Kv m = { { "enable", std::to_string(s.enable) }, { "smoother", N(ChoiceStr(s.smoother)) }, { "sharper", N(ChoiceStr(s.sharper)) },
              { "cleanUp", N(NrModeStr(s.cleanUp)) }, { "nrTone", G(s.nrTone) }, { "nrStructure", G(s.nrStructure) }, { "sdrToHdr", oo(s.sdrToHdr) },
              { "hdrBoost", N(HdrBoostStr(s.hdrBoost)) }, { "hdrMethod", N(HdrMethodStr(s.hdrMethod)) }, { "sdrGamma24", std::to_string(s.sdrGamma24) },
              { "hdrToSdr", N(HdrToSdrStr(s.hdrToSdr)) }, { "hdrLimit", std::to_string(s.hdrLimit) }, { "osd", std::to_string(int(s.osd)) },
@@ -54,7 +54,12 @@ Kv Fields(const Settings& s) {
              { "debandStrength", N(DebandStrengthStr(s.debandStrength)) }, { "grainRemoval", oo(s.grainRemoval) }, { "grainStrength", G(s.grainStrength) },
              { "subtitleHold", oo(s.subtitleHold) }, { "hudLock", oo(s.hudLock) }, { "animation", oo(s.animation) }, { "animMode", std::to_string(s.animMode) },
              { "holdTransients", oo(s.holdTransients) }, { "holdUnexplained", oo(s.holdUnexplained) }, { "lineArt", oo(s.lineArt) },
-             { "frameLog", std::to_string(s.frameLog) }, { "nrHdrProtect", oo(s.nrHdrProtect) }, { "hdrCurve", "\"" + s.hdrCurve + "\"" } };
+             { "frameLog", std::to_string(s.frameLog) }, { "hdrCurve", "\"" + s.hdrCurve + "\"" } };
+    for (int i = 0; i < wire::kRowCount; ++i) {   // the wire rows from the table: the stored word, Auto when unset
+        const std::string w = wire::Word(wire::kRows[i], s.*wire::kMembers<Settings>[i]);
+        m[pm::settings::kTable[wire::kRows[i].desc].field] = w.empty() ? "Auto" : w;
+    }
+    return m;
 }
 Kv Stored(HKEY root) {
     Kv m; HKEY k = nullptr;
@@ -91,13 +96,13 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"FgQuality", { L"Auto", L"High", L"Medium", L"Low", L"high", L"medium" } },
     { L"FgMethod", { L"Auto", L"VFG", L"vfg", L"DLSSG", L"DLSS-G", L"PushFlow", L"FSR", L"AMDFRC", L"FRC", L"NVOF", L"XeFG", L"XeSSFG", L"VPL", L"HELIXFG", L"HelixFG", L"Helix" } },
     { L"Vrr", { L"Auto", L"On", L"Off", L"on", L"1" } },
-    { L"Upscaler", { L"Auto", L"RTX", L"rtx", L"FSR", L"NIS", L"XeSS", L"IntelVSR", L"IVSR", L"Anime", L"ZLUDA" } },
+    { L"Upscaler", { L"Auto", L"RTX", L"rtx", L"FSR", L"NIS", L"XeSS", L"IntelVSR", L"IVSR", L"Anime", L"DLSS", L"ZLUDA" } },
     { L"AnimeModel", { L"Auto", L"auto", L"artcnn-c4f16", L"cunny-8x32", L"animesr-v2-ds" } },
     { L"UpscaleTarget", { L"Screen", L"1440p", L"4K", L"4k", L"5K", L"8K", L"1440" } },
     { L"CleanUpStrength", { L"Subtle", L"Balanced", L"Strong", L"subtle" } },
     { L"VsrStyle", { L"Auto", L"Standard", L"standard", L"HighBitrate", L"High bitrate", L"Streaming" } },
     { L"DebandStrength", { L"Low", L"Medium", L"High", L"Anime", L"low" } },
-    { L"GrainStrength", { L"0.8", L"0.05", L"0.049", L"2", L"2.0", L"2.01", L"0.333", L"1.999", L"1e0", L"nan", L"-1" } },
+    { L"GrainStrength", { L"0.5", L"0.05", L"0.049", L"2", L"2.0", L"2.01", L"0.333", L"1.999", L"1e0", L"nan", L"-1" } },
     { L"AnimationMode", { L"Auto", L"Full", L"full", L"CameraOnly", L"Camera only", L"Off" } },
     { L"HdrBoost", { L"Auto", L"Off", L"Low", L"Medium", L"High", L"high" } },
     { L"HdrMethod", { L"Auto", L"RTX", L"rtx", L"RTX Video HDR" } },
@@ -195,6 +200,22 @@ LOGIC_MODULE(settings) {
                     if (!v) ++perName["NeuralRendering x CleanUp"];
                 }
         }
+        // the wire rows: every legal value of every row (its words, a ranged row's lo / hi) survives Save -> Load, Auto stores no
+        // value and reads back as Auto; one table-driven check over the scratch key (the redirect above)
+        int bad = 0, n = 0;
+        for (int i = 0; i < wire::kRowCount; ++i) {
+            const pm::settings::Desc& d = pm::settings::kTable[wire::kRows[i].desc];
+            std::vector<int> vals = { kAuto };
+            for (int j = 0; j < d.nWords; ++j) if (wire::Legal(wire::kRows[i], int(d.words[j].v))) vals.push_back(int(d.words[j].v));
+            if (d.ranged) { vals.push_back(int(d.lo)); vals.push_back(int(d.hi)); }
+            for (int v : vals) {
+                Settings s; s.*wire::kMembers<Settings>[i] = v;
+                SaveSettings(s);
+                const bool stored = Stored(r.root).count(d.key) != 0;
+                bad += !(LoadSettings() == s && stored == (v != kAuto)); ++n;
+            }
+        }
+        CHECK(bad == 0 && n > wire::kRowCount);
     }
     const FILETIME after = RealKeyStamp();
     CHECK(CompareFileTime(&before, &after) == 0);   // the real key was not written

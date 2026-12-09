@@ -16,6 +16,7 @@ endif()
 
 enable_testing()
 # the model-free parts (protocol, integrator, cut meter, status): no pmml, no runtime
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_executable(content_helper_test content_helper_test.cpp)
 target_include_directories(content_helper_test PRIVATE "${PM_ROOT}/pushmpc/include")
 add_test(NAME content_helper_test COMMAND content_helper_test)

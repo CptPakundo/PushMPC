@@ -908,7 +908,8 @@ int wmain(int argc, wchar_t** argv)
     if (argc < 4) { std::printf("usage: pm_pc_abi_test <pm_pushcore.dll> <stub core folder> <scratch folder>\n"); return 2; }
     g_stub = argv[2];
     g_log = std::wstring(argv[3]) + L"\\pm_pc_abi_stub.log";
-    DeleteFileW(g_log.c_str());
+    CreateDirectoryW(argv[3], nullptr);   // made here: a missing folder must not read as empty-log row failures
+    FILE* lf = nullptr; if (_wfopen_s(&lf, g_log.c_str(), L"wb") || !lf) { std::printf("pm_pc_abi_test: cannot write the stub log %ls\n", g_log.c_str()); return 1; } fclose(lf);
     SetEnvironmentVariableW(L"PUSHCORE_STUB_LOG", g_log.c_str());
     SetEnvironmentVariableW(L"PUSHCORE_STUB_SR", L"1");
     SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);   // rows 1-5 as every caller before P416 (no hook)

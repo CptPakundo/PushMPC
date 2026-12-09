@@ -1,8 +1,11 @@
 // pm_root.h: the one root seam (design v4 s2.8 Group 2). pm::Root(kind) is where PushMPC keeps its state; every
 // registry path is pm::RegKey(names::kRegSub...) or pm::Root(). Today only the registry root is here (round N2); the
 // ini, data and log roots and PUSHMP_HOME join in N3/N4. Values come from the names table (pm_names.h), so the rename
-// is one table edit. Tests may point the root at a scratch key (Root() = L"Software\\...-test") and set it back.
+// is one table edit. One override: env PUSHMPC_REG_ROOT (PM_REG_ROOT_ENV) points a whole run, child processes included,
+// at another HKCU-relative root; tests use SetRoot (in-process + env) and put back the root they found.
 #pragma once
+#include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include "pm_names.h"
@@ -12,19 +15,47 @@ namespace pm {
 
 enum class RootKind : int { Registry };
 
-// the HKCU-relative registry root (default names::kRegRoot)
+// the HKCU-relative registry root: env PM_REG_ROOT_ENV when set (read once), else names::kRegRoot
 inline std::wstring& Root(RootKind kind = RootKind::Registry)
 {
     (void)kind;
-    static std::wstring reg = names::kRegRoot;
+    static std::wstring reg = [] {
+#if defined(_WIN32)
+        wchar_t b[512]; size_t n = 0;
+        if (_wgetenv_s(&n, b, L"" PM_REG_ROOT_ENV) == 0 && n > 1) return std::wstring(b);
+#endif
+        return std::wstring(names::kRegRoot);
+    }();
     return reg;
+}
+
+// points this process and its later children (through the env) at root v; returns the root it replaced, to put back
+inline std::wstring SetRoot(const std::wstring& v)
+{
+    std::wstring old = Root();
+    Root() = v;
+#if defined(_WIN32)
+    _wputenv_s(L"" PM_REG_ROOT_ENV, v == names::kRegRoot ? L"" : v.c_str());
+#endif
+    return old;
 }
 
 // <root>\<sub> (sub without a leading backslash; may hold further levels)
 inline std::wstring RegKey(const std::wstring& sub) { return Root() + L"\\" + sub; }
 
-// the root is the shipped default (not redirected by a test)
-inline bool RootIsDefault() { return Root() == names::kRegRoot; }
+// a named kernel object (mutex, pipe) of this root: base for the default root (the shipped names), else
+// base-<FNV-1a of the root>, so parent and child of one run agree and two runs never share one
+inline std::wstring ScopedName(const std::wstring& base)
+{
+    if (Root() == names::kRegRoot) return base;
+    constexpr uint32_t kFnvBasis = 2166136261u, kFnvPrime = 16777619u;   // FNV-1a 32-bit
+    constexpr int kHexDigits = 8;
+    uint32_t h = kFnvBasis;
+    for (wchar_t c : Root()) h = (h ^ uint32_t(c)) * kFnvPrime;
+    std::wstring s = base + L"-";
+    for (int i = kHexDigits - 1; i >= 0; --i) s += L"0123456789abcdef"[(h >> (4 * i)) & 0xF];
+    return s;
+}
 
 // the Windows data root under a given %LOCALAPPDATA%: <la>\<PM_DATA_FOLDER> (the folder derived once, by the generator, from
 // names::kDataRootWin; pm_data_roots uses the same macro), wide and narrow

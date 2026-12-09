@@ -38,6 +38,9 @@ ok(ps1.includes("kAppPipeWin = '\\\\.\\pipe\\PushMP.App'"), 'ps1 keeps backslash
 ok(sh.includes("PM_kAppSocketLinux='$XDG_RUNTIME_DIR/pushmp/app.sock'"), "sh keeps '$' literal (single quotes)");
 ok(gen.shEsc("a'b") === "'a'\\''b'" && gen.psEsc("a'b") === "'a''b'", 'quote escaping in sh and ps1');
 ok(!/\r/.test(h + ps1 + sh + ch), 'outputs are LF only');
+ok(ch.includes('#define PM_REG_ROOT_ENV PM_ENV_PREFIX "REG_ROOT"\n') && ps1.includes("$PmRegRoot = if ($env:PUSHMPC_REG_ROOT) { $env:PUSHMPC_REG_ROOT } else { $PmNames.kRegRoot }\n")
+    && sh.includes('PM_REG_ROOT="${PUSHMPC_REG_ROOT:-$PM_kRegRoot}"\n') && j.env.names.includes('PUSHMPC_REG_ROOT') && j.env.names.includes('PUSHMPC_DATA_DIR'),
+    'registry-root override: C macro, ps1 $PmRegRoot and sh $PM_REG_ROOT resolve env PUSHMPC_REG_ROOT else kRegRoot; both overrides listed');
 const cmk = files[gen.OUT.cmake];
 let cmkRefused = false;
 try { gen.cmakeEsc('a]==]b'); } catch { cmkRefused = true; }

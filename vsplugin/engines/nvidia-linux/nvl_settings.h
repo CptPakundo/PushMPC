@@ -1,9 +1,11 @@
 // pushmpc.Enhance, backend "nvidia" on Linux: the settings, from ~/.config/pushmpc/settings.ini (platform.h; the same
 // names and words as the Windows registry values the MPC-HC filter writes) and then the plugin arguments (the same
-// argument names as on Windows). Pure C++: nvl_test.cpp checks the parsing.
+// argument names as on Windows; the wire rows by the one table, core_wire.h). Pure C++: nvl_test.cpp checks the parsing.
 #pragma once
 #include <cstdlib>
 #include <string>
+#include <string_view>
+#include <vector>
 #include "nvl_auto.h"
 #include "../../../pushmpc/include/pushmpc/hud_lock.h"   // hud::ParseMode (path-independent: capture and Kodi include this file)
 #include "platform.h"
@@ -59,7 +61,14 @@ template <class Get> Settings LoadSettings(Get&& get)
     if (peak >= 400 && peak <= 2000) { s.hdrPeak = peak; s.hdrPeakSet = true; }
     // HUD Lock: Auto / On / Off (also -1 / 1 / 0, the registry's words); anything else keeps Auto
     s.hudLock = pushmpc::hud::ParseMode(TrimAscii(get("HudLock")).c_str(), pushmpc::hud::kAuto);
+    for (int i = 0; i < pm::wire::kRowCount; ++i) pm::wire::Parse(pm::wire::kRows[i], std::string_view(TrimAscii(get(pm::wire::Name(pm::wire::kRows[i])))), s.wire.v[i]);   // the wire rows (absent / unknown = Auto)
     return s;
+}
+// the wire row an argument names (its registry name, any case), else -1
+inline int WireRow(const std::string& key)
+{
+    for (int i = 0; i < pm::wire::kRowCount; ++i) if (LowerAscii(key) == LowerAscii(pm::wire::Name(pm::wire::kRows[i]))) return i;
+    return -1;
 }
 // the plugin arguments over it (key as the plugin's argument names)
 inline bool ApplyArg(Settings& s, const std::string& key, const std::string& v)
@@ -75,7 +84,23 @@ inline bool ApplyArg(Settings& s, const std::string& key, const std::string& v)
     if (key == "target") { const std::string t = LowerAscii(v); s.targetH = t == "1440p" ? 1440 : t == "5k" ? 2880 : 2160; s.targetScreen = !(t == "1440p" || t == "4k" || t == "5k"); return true; }
     if (key == "hdr_peak") { const double p = std::atof(v.c_str()); if (p >= 400 && p <= 2000) { s.hdrPeak = p; s.hdrPeakSet = true; } return true; }
     if (key == "hud_lock") { s.hudLock = pushmpc::hud::ParseMode(TrimAscii(v).c_str(), s.hudLock); return true; }
+    if (const int i = WireRow(key); i >= 0) { pm::wire::Parse(pm::wire::kRows[i], std::string_view(TrimAscii(v)), s.wire.v[i]); return true; }   // an unknown word keeps the value
     return false;
+}
+// the arguments every host of this engine reads (VapourSynth, mpv's engines), in order: the named ones, then every wire row by its
+// registry name. get(key) = the argument's text ("" = not given; mpv's options have lower-case keys). Returns " key=value" per
+// argument applied; a wire row's is marked, as nothing of this engine reads it yet
+template <class Get> std::string ApplyArgs(Settings& s, Get&& get)
+{
+    static const std::vector<std::string> keys = [] {
+        std::vector<std::string> k = { "enable", "auto_preset", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method", "hud_lock" };
+        for (const pm::wire::Row& r : pm::wire::kRows) k.push_back(pm::wire::Name(r));
+        return k;
+    }();
+    std::string applied;
+    for (const std::string& k : keys)
+        if (const std::string v = get(k); !v.empty() && ApplyArg(s, k, v)) applied += " " + k + "=" + v + (WireRow(k) >= 0 ? " (not used by this engine)" : "");
+    return applied;
 }
 
 } // namespace pmvs::nvl

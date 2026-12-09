@@ -2,6 +2,7 @@
 // checks the same rule pushcore applies (buildFromPushMpc / buildGraphOnce assign an engine field only when its bit is
 // in `mask` below; mask 0 leaves every engine value as before the block).
 #pragma once
+#include "eabi_gates.h"
 #include "pushcore_abi.h"
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +20,9 @@ inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
         {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
         {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
         {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick) + 4}, {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
-        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}, {PUSHCORE_EXT_HDR_CURVE, offsetof(PushCoreSettings, hdrCurvePeakNits) + 4}};
+        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}, {PUSHCORE_EXT_HDR_CURVE, offsetof(PushCoreSettings, hdrCurvePeakNits) + 4},
+        {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality) + 4}, {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid) + 4},
+        {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes) + 4}, {PUSHCORE_EXT_VFG_FAST, offsetof(PushCoreSettings, vfgFast) + 4}};
     if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
     uint32_t out = 0;
     for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
@@ -44,7 +47,7 @@ struct Resolved {
     uint32_t mask = 0;               // the bits that set an engine field (input bits that are valid and allowed here)
     uint32_t vfgFlowRes = 540, vfgHighFlowRes = 540;
     uint32_t vfgQualityCap = 2;      // VFG: 2 (today) or 5 (mixed tiers)
-    bool fastFallback = false;
+    int8_t fastFallback = -1;        // EXT_VFG_FAST: -1 Auto (the core's default asker), 0 Off, 1 On (pmvfgfast::FastAsked)
     uint32_t vsrStrength = 100;
     bool smartSr = false;
     uint32_t deblurTier = 0;         // 1..4 -> engine videoSrQuality 11 + tier (VideoSrFamily::Deblur)
@@ -52,26 +55,69 @@ struct Resolved {
     bool antiFlicker = false, borderGuard = false;
     uint32_t hudProtect = 0;
     bool videoDenoise = false;
+    uint32_t flowQuality = 1, nvidiaFlowGrid = 4;   // the engine's FlowQuality (Balanced) and NVIDIA grid defaults
+    bool amdFlowHalfRes = false;
     uint8_t impl[size_t(Impl::Count)] = {};   // EXT_IMPL_PICK: index into kImplSlots[slot].providers (0 = Auto = shipped)
     uint8_t pick(Impl i) const { return impl[size_t(i)]; }
     uint32_t implKey() const { uint32_t k = 0; for (size_t i = 0; i < size_t(Impl::Count); ++i) k |= uint32_t(impl[i]) << (4 * i); return k; }   // graph rebuild key
 };
 
+// What the graph has: frame generation in the graph, VFG as its method, an SR stage, NR, an optical-flow pass. The one derivation
+// (OfRun: the run's fg / FG method / sr / SR method / nr) serves the compares (MayOf: every run the asked graph may become) and the
+// core (its graph's own: VPL / XeFG on the present path, an FG fallback, the ceiling: the graph makes no frames = no fg).
+// flow = the engine's flowUsed (EnhancementSettings::active()) over what the core sets: NR (its motion = optical flow), a temporal
+// SR as run (FSR / XeSS, srMotion = optical flow; RTX, ZLUDA VSR, the anime SR and Intel VSR run at the engine's videoSrQuality
+// 1..4, NIS at 24 / 100: temporalVideoSr false, no flow), an FG that reads flow (all but VFG / AMD VFG / PushFlow / AMD FRC / VPL: errs to true
+// for XeFG), the border guard pinned on in-graph FG. DLAA: the core never enables it.
+struct Facts { bool fg, vfg, sr, nr, flow; };
+inline Facts OfRun(const PushCoreSettings& p, bool fg, uint32_t fgm, bool sr, uint32_t srm, bool nr) {
+    const bool fgFlow = fg && fgm != PUSHCORE_FG_VFG && fgm != PUSHCORE_FG_PUSHFLOW && fgm != PUSHCORE_FG_AMDFRC && fgm != PUSHCORE_FG_VPL;
+    const bool guard = fg && (p.extMask & PUSHCORE_EXT_FG_GUARDS) && (p.fgGuards & 2u);
+    return {fg, fg && fgm == PUSHCORE_FG_VFG, sr, nr, nr || (sr && (srm == PUSHCORE_SR_METHOD_FSR || srm == PUSHCORE_SR_METHOD_XESS)) || fgFlow || guard};
+}
+// A host's compare facts (wire Slice: SameGraph, KeyPart). A host knows the ASKED methods; the core may run others: any FG method
+// (fallbackChain), and FSR for every SR method but NIS (RTX / ZLUDA VSR / the anime SR off NVIDIA, Intel VSR and XeSS when they do
+// not start). A gate holds when it holds for the asked methods or a substitute: uncertain = holding (a compare may rebuild
+// needlessly, never miss a change). Hosts send every pin (wire::Fill); only the core (Gated, on its run facts) drops one.
+inline Facts MayOf(const PushCoreSettings& p) {
+    const bool fg = p.multiplier > 1, sr = p.sr != 0, nr = p.nr != 0;
+    const uint32_t srAlt = p.srMethod == PUSHCORE_SR_METHOD_NIS ? p.srMethod : PUSHCORE_SR_METHOD_FSR;
+    Facts f = OfRun(p, fg, p.fgBackend, sr, p.srMethod, nr);
+    const uint32_t fgAlt[] = {PUSHCORE_FG_VFG, PUSHCORE_FG_FSR};   // a non-flow and a flow FG
+    for (const uint32_t fgm : fgAlt) { const Facts g = OfRun(p, fg, fgm, sr, srAlt, nr); f.vfg |= g.vfg; f.flow |= g.flow; }
+    return f;
+}
+inline bool Holds(Gate g, const Facts& f) { const bool on[size_t(Gate::Count)] = {true, f.fg, f.vfg, f.sr, f.nr, f.flow}; return on[size_t(g)]; }
+// The gate (schema/settings.json's gate column, generated as kGateSlices): a slice whose gate fails reads 0 (Auto); an E-ABI bit
+// none of whose slices holds is dropped. One rule for every host (the GPU harness included): a graph without FG carries no HUD bits.
+inline PushCoreSettings Gated(const PushCoreSettings& s, const Facts& f) {
+    PushCoreSettings g = s;
+    uint32_t keep = 0, all = 0;
+    for (const GateSlice& x : kGateSlices) {
+        all |= x.bit;
+        if (Holds(x.gate, f)) keep |= x.bit; else *reinterpret_cast<uint32_t*>(reinterpret_cast<char*>(&g) + x.offset) &= ~x.mask;
+    }
+    g.extMask &= ~(all & ~keep);
+    return g;
+}
+
+// f: the graph's facts (Gated; f.vfg also lifts the mixed tiers: VFG only, PushFlow keeps its tier clamp).
 // rtxOnRealNvidia: the run's upscaler is RTX VSR on an NVIDIA adapter (not ZLUDA, not the anime route).
-// vfg: the run's frame generation is VFG (the mixed-tier lift applies to VFG only; PushFlow keeps its tier clamp).
 // enlarges: the SR stage must upscale (deblur runs at the source size only).
-inline Resolved Resolve(const PushCoreSettings& s, bool rtxOnRealNvidia, bool vfg, bool enlarges) {
+inline Resolved Resolve(const PushCoreSettings& in, const Facts& f, bool rtxOnRealNvidia, bool enlarges) {
     Resolved r;
+    const PushCoreSettings s = Gated(in, f);
     const uint32_t m = s.extMask;
+    const bool vfg = f.vfg;
     auto medium = [](uint32_t v) { return v == 540 || v == 720 || v == 864 || v == 1080; };
     auto high = [](uint32_t v) { return v == 540 || v == 480 || v == 448 || v == 416 || v == 384; };
     if ((m & PUSHCORE_EXT_VFG_FLOW) && medium(s.vfgFlowRes)) { r.vfgFlowRes = s.vfgFlowRes; r.mask |= PUSHCORE_EXT_VFG_FLOW; }
     if ((m & PUSHCORE_EXT_VFG_HIGH_FLOW) && high(s.vfgHighFlowRes)) { r.vfgHighFlowRes = s.vfgHighFlowRes; r.mask |= PUSHCORE_EXT_VFG_HIGH_FLOW; }
     if (m & PUSHCORE_EXT_VFG_MIXED) {
         if (vfg && (s.vfgMixed & 1u)) r.vfgQualityCap = 5;
-        r.fastFallback = (s.vfgMixed & 2u) != 0;
         r.mask |= PUSHCORE_EXT_VFG_MIXED;
     }
+    if ((m & PUSHCORE_EXT_VFG_FAST) && s.vfgFast <= 1) { r.fastFallback = int8_t(s.vfgFast); r.mask |= PUSHCORE_EXT_VFG_FAST; }
     if (m & PUSHCORE_EXT_VSR_STRENGTH) { r.vsrStrength = s.vsrStrength > 100 ? 100 : s.vsrStrength; r.mask |= PUSHCORE_EXT_VSR_STRENGTH; }
     if ((m & PUSHCORE_EXT_SMART_SR) && rtxOnRealNvidia) { r.smartSr = s.smartSr != 0; r.mask |= PUSHCORE_EXT_SMART_SR; }
     if ((m & PUSHCORE_EXT_DEBLUR) && rtxOnRealNvidia && !enlarges && s.deblur >= 1 && s.deblur <= 4) { r.deblurTier = uint32_t(s.deblur); r.mask |= PUSHCORE_EXT_DEBLUR; }
@@ -80,6 +126,9 @@ inline Resolved Resolve(const PushCoreSettings& s, bool rtxOnRealNvidia, bool vf
     if (m & PUSHCORE_EXT_FG_GUARDS) { r.antiFlicker = (s.fgGuards & 1u) != 0; r.borderGuard = (s.fgGuards & 2u) != 0; r.mask |= PUSHCORE_EXT_FG_GUARDS; }
     if ((m & PUSHCORE_EXT_HUD_PROTECT) && s.hudProtect <= 2) { r.hudProtect = s.hudProtect; r.mask |= PUSHCORE_EXT_HUD_PROTECT; }
     if (m & PUSHCORE_EXT_VIDEO_DENOISE) { r.videoDenoise = s.videoDenoise != 0; r.mask |= PUSHCORE_EXT_VIDEO_DENOISE; }
+    if ((m & PUSHCORE_EXT_FLOW_QUALITY) && s.flowQuality <= 2) { r.flowQuality = s.flowQuality; r.mask |= PUSHCORE_EXT_FLOW_QUALITY; }
+    if ((m & PUSHCORE_EXT_FLOW_GRID) && (s.nvidiaFlowGrid == 1 || s.nvidiaFlowGrid == 2 || s.nvidiaFlowGrid == 4)) { r.nvidiaFlowGrid = s.nvidiaFlowGrid; r.mask |= PUSHCORE_EXT_FLOW_GRID; }
+    if ((m & PUSHCORE_EXT_FLOW_HALF) && s.amdFlowHalfRes <= 1) { r.amdFlowHalfRes = s.amdFlowHalfRes != 0; r.mask |= PUSHCORE_EXT_FLOW_HALF; }
     if (m & PUSHCORE_EXT_IMPL_PICK) {
         for (size_t i = 0; i < size_t(Impl::Count); ++i) {
             const uint32_t v = (s.implPick >> kImplSlots[i].shift) & 15u;
