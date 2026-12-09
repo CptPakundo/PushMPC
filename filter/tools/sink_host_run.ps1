@@ -2,10 +2,11 @@
 # writes its settings key during a run (Learned costs, Shows, Session), and its log retention (PushMpcLogs.h, the last 20
 # sessions within 50 MB) deletes the oldest files in %LOCALAPPDATA%\PushMPC\logs when it starts, so every sink_host run
 # goes through this script:
-#   1. the run's root HKCU\Software\PushMPC-run\sink_host-<pid> (env PUSHMPC_REG_ROOT, which sink_host and the filter
-#      follow) is copied from -Seed (default: the settings key in this process's view); the settings key is never written
-#   2. the logs folder (-LogsDir, default %LOCALAPPDATA%\PushMPC\logs) copied to <Out>\logs-before with a SHA256 manifest
+#   1. the logs folder (-LogsDir, default %LOCALAPPDATA%\PushMPC\logs) copied to <Out>\logs-before with a SHA256 manifest
 #      (<Out>\logs-before.csv); the copy is hash-checked and the run refused (exit 3) if it does not match
+#   2. then the run's root HKCU\Software\PushMPC-run\sink_host-<pid>@<unix time> (env PUSHMPC_REG_ROOT, which sink_host and
+#      the filter follow; the time lets the stale run-key sweep judge its age) is copied from -Seed (default: the settings
+#      key in this process's view); the settings key is never written
 #   3. -Set Name=Value (string values in the run's root, e.g. Smoother=Off), applied after the copy
 #   4. %LOCALAPPDATA%\PushMPC listed (path, size, time)
 #   5. sink_host.exe <ax> <clip> <seconds> <trace> [--start=<-StartSec>]  (its output -> <Out>\host.out)
@@ -53,7 +54,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $PmNames -or -not $PmNames.kRegRoot) { throw "scripts\pm_names.ps1 did not load: nothing was changed" }
 # the run's own registry root (the one override, env PUSHMPC_REG_ROOT): seeded, run, deleted; the settings key stays as it is
 if (-not $Seed) { $Seed = "HKCU\$($PmNames.kRegRoot)" }
-$env:PUSHMPC_REG_ROOT = "$($PmNames.kRegRoot)-run\sink_host-$PID"; $Key = "HKCU\$env:PUSHMPC_REG_ROOT"
+$env:PUSHMPC_REG_ROOT = "$($PmNames.kRegRoot)-run\sink_host-$PID@$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"; $Key = "HKCU\$env:PUSHMPC_REG_ROOT"
 $PmDataRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin)
 function Invoke-Native([string]$exe, [string[]]$argv, [string]$what) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
