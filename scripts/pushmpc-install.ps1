@@ -559,7 +559,9 @@ function Add-UpstreamOverlay([string]$dest) {
         $file = Join-Path $cache ("overlay-$($o.Pin.Substring(0, 12))\" + (Split-Path $o.Rel -Leaf))
         $err = Save-PinnedUrl $o.Url $o.Pin $file
         if ($err) { Warn "$($o.Name): $err; the package's copy stays"; continue }
-        Copy-Item -LiteralPath $file (Join-Path $dest $o.Rel) -Force
+        $to = Join-Path $dest $o.Rel
+        Remove-Item -LiteralPath $to -Force -ErrorAction SilentlyContinue   # may be a hard link into an existing install (Copy-Existing): never write through it
+        Copy-Item -LiteralPath $file $to -Force
         $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + $($o.Name) $($o.Url)"
     }
 }
@@ -1228,9 +1230,7 @@ function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime) {
     $m = Read-Manifest $dir
     if (-not $m) { return $false }
     if ($m.kv['version'] -ne $pkg.Version -or $m.kv['package-sha256'] -ne $pkg.Sha256 -or $m.kv['subset'] -ne $Runtime.Subset) { return $false }
-    if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later
-    foreach ($o in @($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) })) { $f = Join-Path $dir $o.Rel; if ((Test-Path -LiteralPath $f) -and -not (Test-PinnedFile $f $o.Pin)) { return $false } }   # an overlay moved (or its fetch failed last time)
-    return -not (Test-ComponentFiles $dir)
+    if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later    return -not (Test-ComponentFiles $dir)
 }
 # the installed runtime's vendor= (NVIDIA or AMD), '' when there is none
 function Get-InstalledRuntimeVendor {
