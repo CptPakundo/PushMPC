@@ -888,14 +888,6 @@ inline int& PushFlowCeiling() { static int v = 16; return v; }
 inline constexpr int kPushFlowOnceAbove = 4;
 // the largest multiplier any method of the loaded core makes (the clamp on what goes to pushcore)
 inline int CoreCeiling() { return std::max(VfgCeiling(), PushFlowCeiling()); }
-// The no-output guard (the filter): source frames keep going into pushcore while none has come out for this long (and for
-// this many submits) -> the filter shows the source frames itself, so a stuck engine never leaves a black picture
-inline constexpr double kNoOutputMs = 1500.0;
-inline constexpr int kNoOutputSubmits = 24;
-inline bool CoreOutputStalled(double msSinceOutput, int submitsSinceOutput, bool running)
-{
-    return running && submitsSinceOutput >= kNoOutputSubmits && msSinceOutput >= kNoOutputMs;
-}
 // The delivery check (the filter, every 10 s of playback): this many generated frames dropped or shown late in the window
 // means the multiplier does not hold here even when the GPU timings fit (the renderer's own per-frame work, for one, is
 // not in them): Auto caps the multiplier one step lower (DeliveryCap below)

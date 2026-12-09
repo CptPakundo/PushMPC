@@ -1159,8 +1159,6 @@ int main()
             check(AnimeSrModelIndex(L"ARTCNN-C4F32") == 3 && AnimeSrModelIndex(L"apisr") == -1 && AnimeSrModel(10).scale == 4, L"anime SR: model table");
             check(!Decide(Ladder(), bd, d, {}, rdna3).sameGraph(Decide(Ladder(), dvd, d, {}, rdna3)), L"anime SR: another model is another graph");
         }
-        check(!CoreOutputStalled(800, 40, true) && !CoreOutputStalled(5000, 10, true) && !CoreOutputStalled(5000, 40, false) && CoreOutputStalled(1600, 24, true),
-              L"no-output guard: source frames shown after 1.5 s and 24 frames in, nothing out (playing)");
         {   // the delivery check: late frames at 10x cap Auto one step lower; at 240 Hz fixed that is 5x (the even cadence), VRR 9x
             check(!DeliveryOverloaded(9, 100) && !DeliveryOverloaded(20, 4000) && DeliveryOverloaded(30, 2400), L"delivery check: 1 % late (and at least 10 frames) in 10 s");
             Settings capped; capped.preset = AutoPreset::Smoothness; capped.autoCap = 9;

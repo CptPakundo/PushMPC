@@ -176,7 +176,7 @@ int wmain(int argc, wchar_t** argv)
     // over should it still succeed": the first host counted that as a take-over)
     const char* kBound = "settings reload: bound ", *kAbandoned = "settings reload did not finish after ", *kHanded = "its graph is handed to the filter",
               *kTaken = ") is taken over: ", *kVetoed = "is not taken over", *kReloaded = "settings reloaded in ", *kFallback = "runtime fallback: ",
-              *kGuard = "no-output guard: ", *kLost = "device lost (", *kStop = "Stop done in ", *kClosedLate = "the abandoned reload returned ";   // abandoned and closed (failed, given up, or no rebuild)
+              *kGuard = "output health: ", *kLost = "device lost (", *kStop = "Stop done in ", *kClosedLate = "the abandoned reload returned ";   // abandoned and closed (failed, given up, or no rebuild)
     const char* keys[] = { kBound, kAbandoned, kHanded, kTaken, kVetoed, kReloaded, kFallback, kGuard, kLost, kStop, kClosedLate };
     if (!log.empty()) {
         std::ifstream f(log);

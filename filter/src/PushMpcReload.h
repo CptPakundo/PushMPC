@@ -51,8 +51,8 @@ inline double MsSince(Clock::time_point t) { return std::chrono::duration<double
 //   ReloadLate  the stream clock passed the last source frame given to pushcore by a frame: whatever is left would be
 //               late anyway (the deliverer drops late frames), so the reload goes ahead and drops it (as before);
 //   ReloadNoDrain  a core without the drain, or an error from it: the reload as before.
-// No fixed time limit: a paused stream (no clock) waits for the GPU; a GPU that stops giving frames is the no-output
-// guard's case (it falls back): the copier arms it at every waiting step (no submit arms it during a drain).
+// No fixed time limit: a paused stream (no clock) waits for the GPU; a GPU that stops giving frames is output health's case
+// (Health: the frames inside are owed output, so the copier shows the source frames after noOutputMs).
 enum class DrainStep { Reload, Wait, ReloadLate, ReloadNoDrain };
 inline DrainStep DrainVerdict(bool haveDrain, int drainResult, bool clockRunning, int64_t now100ns, int64_t lastSubmitPts100ns, int64_t frame100ns)
 {
