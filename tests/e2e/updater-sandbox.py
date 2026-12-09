@@ -12,7 +12,9 @@
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 # The runtime upstream overlay (runtime-pins.json "overlay"): the stub runtimes carry a stand-in for the package's file; a fresh
 # install (e), an update over an installed runtime of the package without it (d) end on the row's file with its pin in the manifest,
-# fetched once per install folder; a re-run (d's prepare-runtime, f) is current. The row points at a local stub file (offline)
+# fetched once per install folder; a re-run (d's prepare-runtime, f) is current. Row a is the automatic path (the updater exe,
+# its runtime identity carries the overlay pins): first with the row's URL unreachable (one warning, the package's file stays,
+# no runtime staged), then the row's file laid, then a --check is UpToDate. The row points at a local stub file (offline)
 # unless --real-overlay (the official URL).
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder] [--real-overlay] [--keep]      exit 0 = every case passed
 import ctypes, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
@@ -24,6 +26,7 @@ APPS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC'   # read o
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stubs')
 REPO = os.path.abspath(os.path.join(SRC, '..', '..', '..'))
 ctypes.windll.kernel32.SetErrorMode(0x8003)   # no error boxes for us or the updater's children
+os.environ.update(PUSHMPC_TEST_REGKEY='HKCU:\\' + KEY.rsplit('\\', 1)[0], PUSHMPC_TEST_GPU='10DE:2B85:test GPU', PUSHMPC_DISABLE_XESSFG='1', PUSHMPC_DISABLE_XESSSR='1')   # every script run, the updater's too
 sha = lambda b: hashlib.sha256(b).hexdigest().upper()
 fails = []
 
@@ -57,7 +60,7 @@ def manifest(unit, ver, files, extra=''):   # plexnative names a downloaded pack
 def write(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True); open(path, 'wb').write(data)
 
-def feed(ver, units, bad):
+def feed(ver, units, bad, rt=False):
     d, comps = os.path.join(WORK, f'feed-{ver}'), []
     for u in units:
         files = unit_files(u, ver, u == bad); m = manifest(u, ver, files); z = os.path.join(d, f'{u}-{ver}.zip')
@@ -66,7 +69,7 @@ def feed(ver, units, bad):
             zf.writestr('manifest.txt', m)
             for p, b in files.items(): zf.writestr(p, b)
         comps.append({'name': u, 'version': ver, 'url': f'{u}-{ver}.zip', 'sha256': sha(open(z, 'rb').read()), 'manifestSha256': sha(m)})
-    json.dump({'schema': 3, 'release': ver, 'channel': 'Stable', 'components': comps}, open(os.path.join(d, 'release.json'), 'w'))
+    json.dump({'schema': 3, 'release': ver, 'channel': 'Stable', 'components': [RTE] * rt + comps}, open(os.path.join(d, 'release.json'), 'w'))
     return d
 
 PS1 = open(os.path.join(REPO, 'scripts', 'pushmpc-install.ps1'), encoding='utf-8-sig').read()
@@ -79,10 +82,13 @@ def runtime_stubs():   # after build_stubs: the package's copy and the offline o
         write(OVF, open(os.path.join(STUBS, 'pushcore.dll'), 'rb').read()); OV = dict(OV, url='file:///' + OVF.replace('\\', '/'), pin=f'{sha(open(OVF, "rb").read())} {os.path.getsize(OVF)}')
     RT = {'rt.txt': b'runtime stub\n', OVR.replace('/', '\\'): open(os.path.join(STUBS, 'filter-good.ax'), 'rb').read()}   # a runtime of the pinned package, no overlay= (paths as Write-Manifest writes them)
     RTM = manifest('runtime', pin['Version'], RT, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n")
+    RTE.update(version=pin['Version'], subset=pin['Subset'], sha256=pin['Sha256'], overlay=OVR.replace('/', '\\') + ' ' + OV['pin'])
     os.makedirs(os.path.join(WORK, 'scripts')); scripts(os.path.join(WORK, 'scripts'))
-def scripts(d):   # the installer script and the files it reads (as Invoke-Package copies them); the copied pins carry OV
+def scripts(d, ov=None):   # the installer script and the files it reads (as Invoke-Package copies them); the copied pins carry OV
+    os.makedirs(d, exist_ok=True)
     for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
-    json.dump(dict(PINS, overlay={OVR: OV}), open(os.path.join(d, 'runtime-pins.json'), 'w'))
+    json.dump(dict(PINS, overlay={OVR: ov or OV}), open(os.path.join(d, 'runtime-pins.json'), 'w'))
+RTE = {'name': 'runtime', 'vendor': 'NVIDIA', 'format': 'veyra-package', 'url': 'https://github.com/stub/stub/releases/download/stub/stub.zip'}   # the package of the stub runtimes
 def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
     d = os.path.join(WORK, f'setup-{ver}')
     for u in ('filter', 'core'): put(os.path.join(d, u), u, ver, u == bad, True)
@@ -105,14 +111,15 @@ def tree():   # the install's units (staging, downloads, logs and pending.json e
 
 def upd(verb, fd):
     return subprocess.run([EXE, verb, '--install-dir', INS, '--reg-key', KEY, '--feed', fd, '--allow-unsigned', '--no-register'],
-                          capture_output=True, timeout=180, creationflags=0x08000000).returncode
+                          capture_output=True, timeout=300, creationflags=0x08000000).returncode
+def rt_file():   # the installed runtime's file at the overlay path
+    return open(os.path.join(INS, 'runtime', OVR), 'rb').read()
 
 SETUP = ('install', '-Machine', '-Gpu', 'NVIDIA', '-Xess', 'No', '-FidelityFx', 'Package', '-NoMpcHc', '-NoMpcBe', '-NoPotPlayer', '-NoKodi', '-PlexSwap', 'No', '-NoMpv', '-NoVlc',
          '-MpvBuild', 'No', '-LibmpvSwap', 'No', '-AnimeUpscalers', 'No', '-Pmml', 'No', '-Capture', 'Off', '-NoTask')   # every step outside the install folder off
 def script(*a, ps1=os.path.join(WORK, 'scripts', 'pushmpc-install.ps1')):   # the installer script against the sandbox (its updater key follows the test root)
     return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1,
-                           *a, '-InstallDir', INS, '-NoRegister'], env=dict(os.environ, PUSHMPC_TEST_REGKEY='HKCU:\\' + KEY.rsplit('\\', 1)[0], PUSHMPC_TEST_GPU='10DE:2B85:test GPU'),
-                          capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
+                           *a, '-InstallDir', INS, '-NoRegister'], capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
 
 def holding(run):   # run() while a process holds the installed core's dll (a player's stand-in)
     h = subprocess.Popen([sys.executable, '-I', '-B', '-c', f'import ctypes,sys; ctypes.WinDLL({os.path.join(INS, "core", "pushcore.dll")!r}); print(1, flush=True); sys.stdin.read()'],
@@ -161,14 +168,18 @@ try:
     for u in ('core', 'filter', 'plexnative'): put(os.path.join(INS, u), u, '1.0.0')
     for p, b in {**RT, 'manifest.txt': RTM}.items(): write(os.path.join(INS, 'runtime', p), b)   # in no release before d
     shutil.copy(EXE, INS)   # an install has it at its root (the script runs that one)
+    scripts(os.path.join(INS, 'filter'), dict(OV, url='file:///' + os.path.join(WORK, 'missing', 'x.dll').replace('\\', '/')))   # the installed filter's script (the updater runs it): the overlay's URL unreachable first
     for case, ver, units, bad, mode, rc, after, status, failed, logs, newer, says in (c + ({}, [])[len(c) - 10:] for c in CASES):
         if mode == 'setup' and INS == INSES[0]:   # a fresh PC: empty install folder, no status key
             INS = os.path.join(WORK, 'fresh'); INSES.append(INS); os.makedirs(os.path.join(INS, 'logs'))
             subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
-        fd = stage(ver, bad) if mode == 'setup' else feed(ver, units, bad)
-        if mode == 'script':   # the installed runtime's package as the release's runtime: the update lays the overlay over it
-            rj = os.path.join(fd, 'release.json'); rl = json.load(open(rj)); json.dump(dict(rl, components=[{'name': 'runtime', 'version': pin['Version'], 'vendor': 'NVIDIA',
-                'format': 'veyra-package', 'url': 'https://github.com/stub/stub/releases/download/stub/stub.zip', 'sha256': pin['Sha256']}] + rl['components']), open(rj, 'w'))
+        fd = stage(ver, bad) if mode == 'setup' else feed(ver, units, bad, case in 'ad')   # a and d: the release names the installed runtime's package (+ overlay)
+        if case == 'a':   # the automatic path, the overlay's URL unreachable: one warning, the package's file stays, no runtime staged; then the URL works
+            b0 = rt_file(); expect(case, 'unreachable overlay: download exit 0', upd('--download', fd) == 0)
+            lg = open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read(); pend = open(os.path.join(INS, 'pending.json'), encoding='utf-8-sig').read()
+            expect(case, 'unreachable overlay: one warning, the package\'s file stays, no runtime staged', lg.count("the package's copy stays") == 1 and rt_file() == b0 and '"runtime"' not in pend)
+            upd('--check', fd); expect(case, f'unreachable overlay: the next check offers the runtime again ("{reg().get("Message")}")', 'runtime' in reg().get('Message', ''))
+            scripts(os.path.join(INS, 'filter')); os.remove(os.path.join(INS, 'pending.json'))
         pj, setup = os.path.join(INS, 'pending.json'), lambda: script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1'))
         if mode == 'setup' and not bad and not newer:   # Setup while a process holds the installed core: refused (-Now), then the repair below
             st0 = reg(); refused(case, holding(setup), st0, [pj] + [os.path.join(INS, 'staging', f'{u}-{ver}') for u in units])
@@ -204,7 +215,8 @@ try:
             expect(case, f'output has {says}', all(l in out for l in says))
         elif mode == 'tamper': expect(case, 'nothing changed: install, stale Failed value, package', tree() == before and os.path.exists(pkg))
         else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
-        if case in 'def': expect(case, f'runtime has the overlay ({OV["url"]}), its pin in the manifest, fetched once', overlay_ok())
+        if case in 'adef': expect(case, f'runtime has the overlay ({OV["url"]}), its pin in the manifest, fetched once', overlay_ok())
+        if case == 'a': upd('--check', fd); expect(case, f'a second automatic run: up to date ("{reg().get("Message")}")', reg().get('Status') == 'UpToDate')
         if case == 'f': expect(case, 'a re-run: the runtime is current', f'@@info|runtime {pin["Version"]} (subset {pin["Subset"]}) is already installed' in out)
         if mode == 'script':
             r = script('prepare-runtime', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-Xess', 'No', '-Machine'); expect(case, 'a re-run: prepare-runtime says current', '@@result|current=1' in r.stdout)

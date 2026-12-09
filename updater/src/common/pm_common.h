@@ -119,7 +119,7 @@ std::wstring SystemExe(const wchar_t* name);       // %SystemRoot%\System32\<nam
 // ------------------------------------------------------------------ JSON: logic/json.h (the one parser; pure)
 // ------------------------------------------------------------------ release manifest (release.json, schema 2 and 3)
 struct ReleaseComponent {
-    std::string name, version, url, sha256, vendor, format, asset, subset, repository, tag, pushfps;
+    std::string name, version, url, sha256, vendor, format, asset, subset, overlay, repository, tag, pushfps;   // overlay: the runtime's upstream overlay pins (installer Get-OverlayPins)
     std::string manifestSha256;   // SHA-256 of the component's manifest.txt (since 0.6.0): a same-version rebuild differs
 };
 struct Release {

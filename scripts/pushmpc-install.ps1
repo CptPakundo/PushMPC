@@ -550,25 +550,36 @@ function Save-PinnedUrl([string]$url, [string]$pin, [string]$out) {
     Move-Item -LiteralPath $part $out -Force
     return ''
 }
-# Upstream overlays: each row whose path is in this vendor's pin table is fetched (the download cache first), checked and laid
-# over the package's copy; any failure keeps the package's copy (one line).
-function Add-UpstreamOverlay([string]$dest) {
+# Upstream overlays: each row whose path is in this vendor's pin table and not yet at its pin is fetched (the download cache
+# first), checked and laid over the package's copy (-FetchOnly: into the cache only); any failure keeps the package's copy (one
+# line). Returns the number of rows that failed.
+function Add-UpstreamOverlay([string]$dest, [switch]$FetchOnly) {
     $cache = if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }
+    $failed = 0
     foreach ($o in @($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) })) {
+        $to = Join-Path $dest $o.Rel
+        if (Test-PinnedFile $to $o.Pin) { continue }   # e.g. an existing Veyra / PushFPS install that already has it
         if ($DryRun) { Dry "would lay $($o.Name) from $($o.Url) over $($o.Rel) (pinned)"; continue }
         $file = Join-Path $cache ("overlay-$($o.Pin.Substring(0, 12))\" + (Split-Path $o.Rel -Leaf))
         $err = Save-PinnedUrl $o.Url $o.Pin $file
-        if ($err) { Warn "$($o.Name): $err; the package's copy stays"; continue }
-        $to = Join-Path $dest $o.Rel
+        if ($err) { Warn "$($o.Name): $err; the package's copy stays"; $failed++; continue }
+        if ($FetchOnly) { continue }
         Remove-Item -LiteralPath $to -Force -ErrorAction SilentlyContinue   # may be a hard link into an existing install (Copy-Existing): never write through it
         Copy-Item -LiteralPath $file $to -Force
         $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + $($o.Name) $($o.Url)"
     }
+    return $failed
 }
-# The overlay rows a runtime carries ('<path> <pin>' of this vendor's rows, '|'-joined): with a folder, the rows whose file there
-# matches its pin (Write-RuntimeManifest records it as overlay=); without, every row (what a current runtime's manifest must record)
-function Get-OverlayPins([string]$dir) {
-    (@($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) -and (-not $dir -or (Test-PinnedFile (Join-Path $dir $_.Rel) $_.Pin)) } | ForEach-Object { "$($_.Rel) $($_.Pin)" }) -join '|')
+# The overlay rows a runtime carries ('<path> <pin>' of a vendor's rows, '|'-joined): with a folder, the rows whose file there
+# matches its pin (Write-RuntimeManifest records it as overlay=); without, every row (what a current runtime's manifest must record,
+# and the release's runtime entry "overlay": part of the updater's runtime identity)
+function Get-OverlayPins([string]$dir, $hashes = $RuntimeFileHashes) {
+    (@($Overlays | Where-Object { $hashes.ContainsKey($_.Rel) -and (-not $dir -or (Test-PinnedFile (Join-Path $dir $_.Rel) $_.Pin)) } | ForEach-Object { "$($_.Rel) $($_.Pin)" }) -join '|')
+}
+# A runtime file as pinned: the package's pin, or for an overlay path the overlay's (an install that already has the newer file)
+function Test-RuntimeFile([string]$root, [string]$rel) {
+    if ($RuntimeFileHashes.ContainsKey($rel) -and (Test-PinnedFile (Join-Path $root $rel) $RuntimeFileHashes[$rel])) { return $true }
+    return [bool](@($Overlays | Where-Object { $_.Rel -eq $rel -and (Test-PinnedFile (Join-Path $root $rel) $_.Pin) }).Count)
 }
 function Copy-Existing([string]$from, [string]$to) {
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
@@ -580,14 +591,8 @@ function Copy-Existing([string]$from, [string]$to) {
 # The runtime subset from an existing install: every required file must match its pinned SHA-256; the folders in
 # $RuntimeDirs (files with a pin must match it) and the licence texts come along when present. Returns $true when $dest was filled.
 function Get-ExistingRuntime([string]$dest, $pkg = $Runtime) {
-    if ($NoExisting) { return $false }
-    foreach ($dir in (Find-ExistingInstalls)) {
-        $ok = $true
-        foreach ($r in $RuntimeFiles) {
-            $p = Join-Path $dir $r
-            if (-not $RuntimeFileHashes.ContainsKey($r) -or -not (Test-PinnedFile $p $RuntimeFileHashes[$r])) { $ok = $false; break }
-        }
-        if (-not $ok) { Info "Existing install $dir : not the pinned runtime files (not used)"; continue }
+    $dir = Find-ExistingRuntimeDir
+    if ($dir) {
         Step "Runtime files from the existing install $dir ($(if ($LinkExisting) { 'hard links where possible' } else { 'copied' }); every file checked)"
         if ($DryRun) { Dry "would take $($RuntimeFiles.Count) files and $($RuntimeDirs -join ', ') from $dir"; return $true }
         $i = 0
@@ -598,7 +603,7 @@ function Get-ExistingRuntime([string]$dest, $pkg = $Runtime) {
             if (-not (Test-Path $src)) { continue }
             foreach ($f in Get-ChildItem $src -Recurse -File) {
                 $rel = $f.FullName.Substring($dir.Length + 1)
-                if ($RuntimeFileHashes.ContainsKey($rel) -and -not (Test-PinnedFile $f.FullName $RuntimeFileHashes[$rel])) { Warn "$rel differs from the package: not taken"; continue }
+                if ($RuntimeFileHashes.ContainsKey($rel) -and -not (Test-RuntimeFile $dir $rel)) { Warn "$rel differs from the package: not taken"; continue }
                 Copy-Existing $f.FullName (Join-Path $dest $rel)
             }
         }
@@ -938,7 +943,7 @@ function Build-RuntimeComponent([string]$zip, [string]$dest, $pkg = $Runtime) {
 # After the package's files (from the package or an existing install): the upstream overlays, the add-ons, the manifest
 function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
     $baseDlls = @(Get-RuntimeDlls $dest)   # the package's DLLs: required; what the add-ons below bring is optional
-    Add-UpstreamOverlay $dest
+    [void](Add-UpstreamOverlay $dest)
     Add-FidelityFxSdk $dest; Add-XessSdk $dest; Add-ZludaVsrFile $dest; Add-DlssgPort $dest; Add-HelixSr $dest
     $pf = Add-PushFlow $dest
     Add-RifeRuntime $dest
@@ -1296,13 +1301,12 @@ function Prepare-Runtime($pkg = $Runtime) {
         if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
         if (Test-RuntimeCurrent $base $pkg) { Info "Runtime: $base"; return $base }
         Step "Runtime: $base with the upstream overlays"
-        if ($DryRun) { Add-UpstreamOverlay $base; return $null }
+        if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { return $(if ($DryRun) { $null } else { $base }) }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
         $root = (Resolve-Path $base).Path.TrimEnd('\')
         foreach ($f in (Get-ChildItem $root -Recurse -File | Where-Object { $_.FullName -ne "$root\manifest.txt" })) { Copy-Existing $f.FullName (Join-Path $dest $f.FullName.Substring($root.Length + 1)) }
-        Add-UpstreamOverlay $dest
+        [void](Add-UpstreamOverlay $dest)   # from the cache
         $kv = (Read-Manifest $base).kv; $kv['overlay'] = Get-OverlayPins $dest
-        if ($kv['overlay'] -ne (Get-OverlayPins)) { Remove-Item $dest -Recurse -Force; return $base }   # the package's copy stays (warned)
         Write-Manifest $dest $kv   # a new file: manifest.txt is never a link into $base
         return $dest
     }
@@ -1336,13 +1340,12 @@ function Get-ReleaseRuntime($rel) {
     if ($c.subset -and $c.subset -ne $Runtime.Subset) { Warn "The release's runtime file list (subset $($c.subset)) differs from this installer's ($($Runtime.Subset)): this installer's list is used." }
     return @{ Version = $c.version; Vendor = $GpuVendor; Asset = $(if ($c.asset) { $c.asset } else { Split-Path $c.url -Leaf }); Url = $c.url; Sha256 = $c.sha256 }
 }
-# An existing PushFPS / Veyra install with every pinned runtime file (checked, nothing copied), or ''
+# An existing PushFPS / Veyra install with every pinned runtime file (package or overlay pin; checked, nothing copied), or ''
 function Find-ExistingRuntimeDir {
     if ($NoExisting) { return '' }
     foreach ($dir in (Find-ExistingInstalls)) {
-        $ok = $true
-        foreach ($r in $RuntimeFiles) { if (-not $RuntimeFileHashes.ContainsKey($r) -or -not (Test-PinnedFile (Join-Path $dir $r) $RuntimeFileHashes[$r])) { $ok = $false; break } }
-        if ($ok) { return $dir }
+        if (-not @($RuntimeFiles | Where-Object { -not (Test-RuntimeFile $dir $_) }).Count) { return $dir }
+        Info "Existing install $dir : not the pinned runtime files (not used)"
     }
     return ''
 }
@@ -1640,7 +1643,7 @@ function Invoke-Package {
         $p = $Packages[$vendor]
         # the runtime is Veyra's package, referenced, never hosted by PushMPC (one entry per GPU vendor)
         [ordered]@{ name = 'runtime'; vendor = $vendor; format = 'veyra-package'; version = $p.Version; subset = $p.Subset; asset = $p.Asset
-                    repository = "https://github.com/$($p.Repo)"; tag = $p.Tag; url = $p.Url; sha256 = $p.Sha256 }
+                    repository = "https://github.com/$($p.Repo)"; tag = $p.Tag; url = $p.Url; sha256 = $p.Sha256; overlay = (Get-OverlayPins '' $RuntimePins[$vendor]) }
     })
     $rel = [ordered]@{
         schema = 3
@@ -3350,7 +3353,7 @@ switch ($Action) {
                 $src = Prepare-Runtime $pkg
                 if ($src -eq $rtDir) { Info "runtime $($c.version) is current"; continue }
                 if (-not $src) { continue }   # dry run
-                Info "runtime: $curVer -> $($c.version) (Veyra's package $($pkg.Asset))"
+                Info "runtime: $(if ($curVer -eq $c.version) { "$curVer with $((@($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) }) | ForEach-Object Name) -join ', ') laid over the package's copy" } else { "$curVer -> $($c.version) (Veyra's package $($pkg.Asset))" })"
                 $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src; release = "$($rel.release)" }
                 continue
             }
@@ -3561,11 +3564,9 @@ switch ($Action) {
         if (-not $ReleaseManifest) { Fail 'prepare-runtime needs -ReleaseManifest <release.json>' }
         $pkg = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json)
         if (-not $pkg) { Fail 'The release manifest has no runtime for this GPU.' }
-        Set-ChoicesVendor
-        if (-not $DryRun) { New-Item -ItemType Directory -Force (Join-Path $InstallDir 'staging') | Out-Null }
         $src = Prepare-Runtime $pkg
         if ($src -eq (Join-Path $InstallDir 'runtime')) { Info "runtime $($pkg.Version) is current"; if ($Machine) { M 'result|current=1' } }
-        elseif ($src) { Info "runtime staged in $src"; if ($Machine) { M "result|staging=$src" } }
+        elseif ($src) { Set-ChoicesVendor; Info "runtime staged in $src"; if ($Machine) { M "result|staging=$src" } }
         elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
     }
 
