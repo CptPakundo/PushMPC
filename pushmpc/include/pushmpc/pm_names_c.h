@@ -189,6 +189,8 @@ static inline int pm_data_roots_for(const char *la, const char *home, const char
 /* the override: env PM_DATA_DIR_ENV names the data root itself (tests and harnesses point it at a scratch folder); every
    component resolves its per-user data through pm_data_roots or pm::DataRoot (pm_data_root.h), so the override reaches all */
 #define PM_DATA_DIR_ENV PM_ENV_PREFIX "DATA_DIR"
+/* the registry override: env PM_REG_ROOT_ENV names the HKCU-relative root (default PM_kRegRoot); pm::Root() reads it */
+#define PM_REG_ROOT_ENV PM_ENV_PREFIX "REG_ROOT"
 /* the same for this process's environment and platform; the override, when set, is the only root */
 static inline int pm_data_roots(char out[3][PM_ROOT_CAP])
 {
