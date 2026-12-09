@@ -11,7 +11,7 @@
 #                     is built (PMML_ORT_INCLUDE); nvl on Linux when the nvidia backend is (pmvs_nvl); apple on macOS.
 #   pmc_vk_check      every OS with PMVS_GPU_ON (Windows included; by name): cap_vk.cpp and cap_gpu.cpp compiled (not linked) so
 #                     a Windows build checks the Vulkan code too. Shaders: made by glslang when it is there, else the
-#                     checked-in SPIR-V (capture/spv, the pinned glslang 16.6.0's output; vsplugin-gpu.yml compares it).
+#                     checked-in SPIR-V (capture/spv, the pinned glslang 16.6.0's output; vsplugin.yml (gpu-* jobs) compares it).
 # Ubuntu / Debian packages: libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev
 #   libpipewire-0.3-dev libwayland-dev wayland-protocols glslang-tools; Fedora / Alma: libX11-devel libXcomposite-devel
 #   libXdamage-devel libXext-devel libXrandr-devel dbus-devel pipewire-devel wayland-devel wayland-protocols-devel glslang

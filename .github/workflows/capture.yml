@@ -165,7 +165,7 @@ jobs:
         with: { name: capture-linux-x11-logs, path: /tmp/capture-*.log, if-no-files-found: ignore }
 
   # the nvl engine (NVIDIA Video Effects) compiled in: the kernels' fatbin from the newest green run of the workflow that
-  # builds it (nvl-kernels.yml when it exists, else vsplugin-nvidia-linux.yml: artifact nvl-kernels-fatbin), else
+  # builds it (mpv.yml job nvl-kernels, else vsplugin.yml job nvl-linux: artifact nvl-kernels-fatbin), else
   # nvcc from NVIDIA's apt repository builds it here. No GPU on the runner: the probe must refuse cleanly.
   linux-nvl:
     runs-on: ubuntu-24.04
@@ -186,7 +186,7 @@ jobs:
         run: |
           set -u
           mkdir -p fatbin
-          for wf in nvl-kernels.yml vsplugin-nvidia-linux.yml; do
+          for wf in mpv.yml vsplugin.yml; do
             id=$(gh api "repos/$REPO/actions/workflows/$wf/runs?status=success&per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null || true)
             [ -n "$id" ] && [ "$id" != null ] || continue
             # an artifact from before HUD Lock's exact module (no nvl_hudlock.fatbin) is not taken: nvcc then builds both

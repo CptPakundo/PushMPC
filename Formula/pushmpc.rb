@@ -55,7 +55,7 @@ class Pushmpc < Formula
     # (one on_macos block per formula, before the resources: the Mac-only archives sit here too; update-formula.py
     # replaces or removes each part between its >>> / <<< markers)
     # >>> plex-mac
-    # PushMPC for Plex for Mac / Plex HTPC (mpv-native.yml builds it, release.yml attaches it): the universal proxy
+    # PushMPC for Plex for Mac / Plex HTPC (mpv.yml builds it, release.yml attaches it): the universal proxy
     # libavfilter.8.dylib, the vf_pushmpc builds, the engines (VideoToolbox, Vulkan on MoltenVK, CPU), the
     # self-test and pushmpc-plex-mac.sh. Kept as the archive (Homebrew does not relocate or re-sign what goes into
     # Plex); pushmpc-setup unpacks it and puts it into the Plex apps. A release without that asset leaves it out
