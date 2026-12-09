@@ -1294,9 +1294,8 @@ jobs:
         run: |
           "OS arch: $env:PROCESSOR_ARCHITECTURE; $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version)" | Tee-Object "$env:RUNNER_TEMP\arm.txt"
           . scripts/ci-players.ps1
-          Install-MpcHc | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
-          # PushMPC needs it downstream; MPC-HC's installer does not register one
-          Install-MpcVideoRenderer | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
+          # MPC Video Renderer first, so MPC-HC's first start finds it: PushMPC needs it downstream, MPC-HC's installer registers none
+          (Install-MpcVideoRenderer), (Install-MpcHc) | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
           Invoke-WebRequest $env:CLIP_URL -OutFile "$env:RUNNER_TEMP\clip.mp4"
       - name: PushMPC-Setup.exe /S (x64 under Prism)
         timeout-minutes: 20
