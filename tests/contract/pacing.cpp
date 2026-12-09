@@ -1,9 +1,10 @@
 // Module "pacing": the cadence and part-B multiplier rules of filter/src/PushMpcPacing.h and the source interval tracker
-// (StepTracker, LiveMax in filter/src/PushMpcAuto.h). Pure helpers only: no Decide, no filter, no GPU (moved from
+// (StepTracker + the input-time check In in logic/measure/step.h, LiveMax in filter/src/PushMpcAuto.h). Pure helpers only: no Decide, no filter, no GPU (moved from
 // filter/tools/auto_test.cpp's CAD-3a / 3b2 row, CAD-4e). Each CHECK carries its intent as the comment above it.
 #include "logic_test.h"
 #include "../../filter/src/PushMpcAuto.h"
 #include "../../filter/src/PushMpcPacing.h"
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -136,5 +137,34 @@ LOGIC_MODULE(pacing) {
             CHECK(!stretch.cur || std::fabs(tracker.Step(stretch.rate) - stretch.cur) < 0.15);
         }
         CHECK_EQ(planChanges, 1);
+    }
+    // the input-time check (TS-1, StepTracker::In): one row per input sequence (ms; the first sample flagged as a discontinuity), and
+    // which samples must be replaced (shown at the previous output + one step); every other output == its input. Rows: LOCK-R4b i2's
+    // real wild sequence -> all but the first on the step grid (the media type's 41.7083 ms: nothing measurable); the largest measured
+    // legitimate gap (kMaxGapMs) after 1-ms-rounded 23.976 -> untouched; mixed 24/30 -> untouched; 4 wild times inside 23.976 -> replaced
+    // with the first true time after them (its step is from a wild one), then back on the original times
+    const auto stamps = [](std::vector<double> v, double ms, int n) { for (int i = 0; i < n; ++i) v.push_back(std::round(v.back() + ms)); return v; };
+    const std::vector<double> clean24 = stamps({ 0 }, kMs24, 20);
+    std::vector<double> gap = clean24, burst = clean24;
+    gap.push_back(gap.back() + StepTracker::kMaxGapMs);
+    for (double w : { 69388935484.836, -45689569767.424, 3647220961.003, 0.0, std::round(clean24.back() + 5 * kMs24) }) burst.push_back(w);   // 4 wild, then the true time
+    const struct { std::vector<double> ms; std::vector<int> wild; } inputs[] = {
+        { { 0, 0, 69388935484.836, -45689569767.424, 3647220961.003, 73036156445.839, -42042348806.421, 7294441922.006, 76683377406.842,
+            10941662883.009, 14588883844.012, 83977819328.848 }, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } },
+        { stamps(gap, kMs24, 20), {} },
+        { stamps(stamps({ 0 }, kMs24, 40), kMs30, 40), {} },
+        { stamps(burst, kMs24, 10), { 21, 22, 23, 24, 25 } },
+    };
+    for (const auto& row : inputs) {
+        StepTracker t;
+        long long prevOut = 0;
+        for (size_t i = 0; i < row.ms.size(); ++i) {
+            const long long pts = std::llround(row.ms[i] * 1e4), step = t.base > 0 ? std::llround(t.Step(1.0) * 1e4) : 417083;
+            const bool wild = std::count(row.wild.begin(), row.wild.end(), int(i)) > 0;
+            const auto out = t.In(pts, true, i == 0, 1.0, 417083);
+            CHECK(out.replaced == wild && out.pts == (wild ? prevOut + step : pts));
+            prevOut = out.pts;
+        }
+        CHECK_EQ(t.replaced, (unsigned long long)row.wild.size());
     }
 }
