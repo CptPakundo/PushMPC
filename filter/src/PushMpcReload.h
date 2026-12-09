@@ -356,11 +356,14 @@ inline Outcome Wait(Job& job, const std::function<bool()>& quit, const std::func
     }
 }
 
+// Output owed this long -> source frames. Measured: SWAP-2 GapHist healthy max gap 1516 ms (n=1372, p99.9 719 ms); held
+// at 2000 until seek / start / pause samples exist, never below the healthy max.
+inline constexpr double kOwedOutputMs = 2000;
 struct Limits {
     double timeoutMs = 20000;      // the ONE bound: a reload (closes, then the rebuild), a swap's open, each dead-engine step
     double quitGraceMs = 1000;     // Stop: how long a nearly finished reload may still take
     double closesWaitMs = 15000;   // how long the reload waits for earlier closes before it gives up
-    double noOutputMs = 2000;      // output owed this long -> source frames (SWAP-2 GapHist: healthy max gap 1516 ms, n=1372)
+    double noOutputMs = kOwedOutputMs;
 };
 
 // Output health: the never-freeze guarantee as ONE pure verdict, evaluated by the copier only. Every input timestamp has
