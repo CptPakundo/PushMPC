@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <vector>
+#include "../../filter/src/PushMpcAnimeSr.h"   // the anime models: the one list, plain data
 #include "../../logic/settings/settings_table.h"
 #include "bridge.h"
 
@@ -43,6 +45,20 @@ inline std::optional<double> ValueOf(const Desc& d, const std::string& w)
     return v;
 }
 
+// the words a text row takes beside the table's own, from the list its users read: the stored id and the text to show
+struct Listed { std::string id, text; };
+struct TextRow { const char* key; int n; Listed (*at)(int); };
+inline constexpr TextRow kTextRows[] = {
+    { "AnimeModel", kAnimeSrModels, [](int i) { const auto ascii = [](std::wstring_view w) { std::string s; for (wchar_t c : w) s += char(c); return s; };
+        const AnimeSrModelInfo& m = AnimeSrModel(i); return Listed{ ascii(m.id), ascii(m.label) }; } },
+};
+inline std::vector<Listed> ListOf(const Desc& d)
+{
+    std::vector<Listed> l;
+    for (const TextRow& t : kTextRows) if (std::string_view(t.key) == d.key) for (int i = 0; i < t.n; ++i) l.push_back(t.at(i));
+    return l;
+}
+
 template <class Store> Reply SettingsRead(const JValue&)
 {
     typename Store::Settings s = Store::Load();
@@ -50,11 +66,12 @@ template <class Store> Reply SettingsRead(const JValue&)
     for (int i = 0; i < settings::kCount; ++i) {
         const Desc& d = settings::kTable[i];
         if (!Stored(d)) continue;
-        std::string words;
+        std::string words, texts;
         for (int w = 0; w < d.nWords; ++w) if (!d.words[w].means) words += (words.empty() ? "" : ",") + Text(d.words[w].word);
+        for (const Listed& l : ListOf(d)) { words += "," + Text(l.id); texts += (texts.empty() ? "" : ",") + Text(l.id) + ":" + Text(l.text); }
         settings::Visit(s, i, [&](auto& m) {
             o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":" + Text(d.key) + ",\"label\":" + Text(d.label) + ",\"tip\":" + Text(d.tip)
-               + ",\"value\":" + Text(WordOf(d, m)) + ",\"default\":" + Text(d.def) + ",\"words\":[" + words + "]"
+               + ",\"value\":" + Text(WordOf(d, m)) + ",\"default\":" + Text(d.def) + ",\"words\":[" + words + "]" + (texts.empty() ? "" : ",\"texts\":{" + texts + "}")
                + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + ",\"writable\":" + (Writable(d) ? "true" : "false") + "}";
         });
     }
@@ -72,14 +89,16 @@ template <class Store> Reply SettingsWrite(const JValue& args)
     const Desc& d = settings::kTable[row];
     if (!Writable(d)) return { {}, kReadOnly };
     const std::optional<double> v = ValueOf(d, value->s);
-    if (!v) return { {}, kBadValue };
+    bool listed = false;
+    for (const Listed& l : ListOf(d)) listed |= l.id == value->s;
+    if (!v && !listed) return { {}, kBadValue };
     const typename Store::Lock lock;
     if (!lock.held()) return { {}, kBusy };
     const typename Store::Settings was = Store::Load();
     typename Store::Settings now = was;
     settings::Visit(now, row, [&](auto& m) {
         using M = std::remove_reference_t<decltype(m)>;
-        if constexpr (requires { m.empty(); }) m.clear();   // a text row's words all mean "none"; other texts are no table words
+        if constexpr (requires { m.empty(); }) { m.clear(); if (listed) m.assign(value->s.begin(), value->s.end()); }   // the table's words all mean "none"
         else if constexpr (std::is_enum_v<M>) m = M(int(*v));
         else if constexpr (std::is_same_v<M, bool>) m = *v != 0;
         else m = M(*v);

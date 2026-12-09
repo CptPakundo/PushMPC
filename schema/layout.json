@@ -1,0 +1,30 @@
+{
+  "about": "The companion app's tabs: tab > cards > rows, in the order shown. A row = a setting by its stored name (schema/settings.json), or a named block of the page (app/ui/app.js) with the settings it holds. fold = the card starts closed. notShown = stored settings no tab can offer, each with the reason. schema/gen.js fails unless every stored setting stands here exactly once.",
+  "tabs": [
+    { "id": "picture", "label": "Picture", "cards": [
+      { "rows": ["Enable", "AutoPreset", "NeuralRendering"] },
+      { "label": "Motion", "rows": ["Smoother", "FgQuality", "FgMethod"] },
+      { "label": "Upscaling", "rows": ["Upscaler", "Sharper", "UpscaleTarget", "VsrStyle", "AnimeModel"] },
+      { "label": "Clean-up", "rows": ["Deband", "DebandStrength", "GrainRemoval", "GrainStrength"] },
+      { "label": "Anime and overlays", "fold": true, "rows": ["Animation", "AnimationMode", "LineArt", "HoldUnexplained", "HoldTransients", "SubtitleHold", "HudLock"] },
+      { "label": "Neural Rendering details", "fold": true, "rows": ["CleanUpStrength", "NrTone", "NrStructure", "NrAutoPreset", "NrPriority", "NrHdrProtect"] }
+    ] },
+    { "id": "hdr", "label": "HDR", "cards": [
+      { "label": "SDR video", "rows": ["SdrToHdr", "HdrBoost", "HdrMethod", "HdrLimit"] },
+      { "label": "Screens", "rows": ["DisplayPeak", { "block": "hdrpin", "holds": ["HdrPin"] }] }
+    ] },
+    { "id": "onscreen", "label": "On-screen", "cards": [
+      { "rows": ["Osd", "OsdDetail", "OsdCorner"] }
+    ] },
+    { "id": "advanced", "label": "Advanced", "cards": [
+      { "rows": ["Vrr", "OnBattery", "FrameLog"] },
+      { "label": "Upscaling details", "fold": true, "rows": ["VsrStrength", "SmartSr", "Deblur", "UpscalerSharpness", "VideoDenoise", "ImplNis"] },
+      { "label": "Motion details", "fold": true, "rows": ["FlowQuality", "VfgFlowRes", "VfgHighFlowRes", "VfgMixedTiers", "VfgFastFallback", "NvidiaFlowGrid", "AmdFlowHalfRes", "FgBorderGuard", "FgAntiFlicker", "HudProtect", "ImplHud", "ImplSubtitle", "ImplRife"] }
+    ] }
+  ],
+  "notShown": {
+    "SdrGamma": "read from the store, never written by it",
+    "HdrToSdr": "read from the store, never written by it",
+    "HdrCurve": "the installed core lists its words without starting an engine, but finding and loading that core is still the filter's own code"
+  }
+}

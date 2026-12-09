@@ -5,15 +5,16 @@
   const tip = document.createElement('div');
   tip.id = 'tip'; tip.setAttribute('role', 'tooltip'); tip.hidden = true;
   let owner = null;
+  const said = el => el.querySelector('select,input') || el;   // what has the focus is what a screen reader describes
   const show = el => {
     owner = el; tip.textContent = el.dataset.tip; tip.hidden = false;
-    el.setAttribute('aria-describedby', 'tip');
+    said(el).setAttribute('aria-describedby', 'tip');
     const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
     const below = r.bottom + 8 + h <= innerHeight;
     tip.style.left = Math.max(4, Math.min(r.left, innerWidth - w - 4)) + 'px';
     tip.style.top = (below ? r.bottom + 8 : r.top - 8 - h) + 'px';
   };
-  const hide = () => { if (owner) owner.removeAttribute('aria-describedby'); owner = null; tip.hidden = true; };
+  const hide = () => { if (owner) said(owner).removeAttribute('aria-describedby'); owner = null; tip.hidden = true; };
   const target = e => e.target.closest && e.target.closest('[data-tip]');
   const on = e => { const el = target(e); if (el && el !== owner) show(el); };
   const off = e => { const el = target(e); if (el === owner && !(e.relatedTarget && el.contains(e.relatedTarget))) hide(); };

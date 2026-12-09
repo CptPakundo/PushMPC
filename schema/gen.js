@@ -5,7 +5,7 @@
 // (schema/players.json: pm_players.h, .ps1, .sh; contract: loadPlayers()); the component list (schema/components.json:
 // pm_components.h; contract: loadComponents(), a release.json against it: checkRelease()); the settings table
 // (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b; its core column -> core_wire_table.h,
-// its routes -> the app's pm_settings.js) and the Auto policy data (schema/auto/ ->
+// its routes and the app's layout, schema/layout.json -> the app's pm_settings.js) and the Auto policy data (schema/auto/ ->
 // logic/auto/policy_builtin.h, embedded as exact bytes). `node schema/gen.js` writes what is stale; `--check` only
 // compares (exit 1 when any output is stale or a table breaks its contract); stale() is the same check for tests.
 // Outputs are LF, byte-exact, so the check is the same on every OS.
@@ -25,7 +25,7 @@ const OUT = {
     psh: 'scripts/pm_players.sh',
     comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
-    jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes and what each does with a row (PmSettings)
+    jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes, the page's texts per row and its tabs (PmSettings)
 };
 
 // the per-run overrides (env name after the prefix): DATA_DIR = the data root folder, REG_ROOT = the HKCU-relative registry
@@ -441,6 +441,8 @@ function rows(t) {
         const k = 'kind' in r ? kinds[r.kind] : {};
         const words = r.words || k.words || [], aliases = r.aliases || k.aliases || [];
         const val = new Map(words);
+        for (const w of Object.keys(r.say || {})) if (!val.has(w)) fail(`${f}: say names ${w}, no word of the row`);
+        if (r.range && /float|double/.test(r.ctype) && !(Number(r.step) > 0)) fail(`${f}: a fraction has a step`);
         for (const [a, to] of aliases) if (!val.has(to) || val.has(a)) fail(`${f}: alias ${a} -> ${to}`);
         const rng = r.range, d = r.default, real = r.ctype === 'float' || r.ctype === 'double';
         let dv;
@@ -484,14 +486,40 @@ function routes(t, R = rows(t)) {
         return { ...r, stages: r.stages || [], forces, caller, holds, state, name: 'kRoute' + camel(r.id) };
     });
 }
-// the app's view: per route only the stored rows it does not take from the user
-function genSettingsJs(t) {
-    const R = rows(t).filter((x) => x.key), lines = routes(t).map((r) => {
+// the app's tabs (schema/layout.json): every stored setting stands in one place exactly once (a tab, a block, or notShown with its reason)
+const layoutJson = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/layout.json'), 'utf8'));
+function layout(l, R) {
+    const left = new Set(R.map((x) => x.key)), ids = new Set();
+    const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${R.some((x) => x.key === k) ? 'stands twice' : 'is no stored setting'}`); };
+    for (const t of l.tabs) {
+        if (!/^[a-z]+$/.test(t.id) || ids.has(t.id) || !t.label || !t.cards.some((x) => x.rows.length)) fail(`layout: tab ${t.id}: id twice, no label or nothing in it`);
+        ids.add(t.id);
+        for (const x of t.cards) {
+            if (x.fold && !x.label) fail(`layout: ${t.id}: a fold has a label`);
+            for (const r of x.rows) if (typeof r === 'string') { place(r); const s = R.find((y) => y.key === r); if (!s.label || !s.tip) fail(`layout: ${r} has no label or no tip`); } else {
+                if (!fs.existsSync(path.join(root, 'app/ui', r.block + '.js'))) fail(`layout: block ${r.block} has no page script`);
+                r.holds.forEach(place);
+            }
+        }
+    }
+    for (const [k, why] of Object.entries(l.notShown)) { place(k); if (!why) fail(`layout: ${k}: no reason`); }
+    if (left.size) fail(`layout: in no tab: ${[...left].join(', ')}`);
+    return l.tabs;
+}
+// the app's view: per route only the stored rows it does not take from the user; per row what the host's table does not carry
+// (players = those with no route that takes it); the tabs
+function genSettingsJs(t, l = layoutJson()) {
+    const R = rows(t).filter((x) => x.key), P = routes(t), tabs = layout(l, R);
+    for (const x of hostsOfRoutes(t)) if (!t.hosts[x]) fail(`host ${x} has no name`);
+    const of = (x) => ({ notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
+        ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}) });
+    const texts = R.map((x) => `    ${JSON.stringify(x.key)}:${JSON.stringify(of(x))}`);
+    const lines = P.map((r) => {
         const st = R.map((x) => [x.key, r.state(x)]).filter(([, v]) => v), of = (w) => st.filter(([, v]) => v === w).map(([k]) => k);
         return '    ' + JSON.stringify({ id: r.id, label: r.label, engine: r.engine, hosts: r.hosts, unused: of('unused'), caller: of('caller'),
             fixed: Object.fromEntries(st.filter(([, v]) => v !== 'unused' && v !== 'caller')) });
     });
-    return jsFile(SHEAD, 'pm_settings.js', 'PmSettings', 'PmSettings.routes (by registry value name)', `{ routes: [\n${lines.join(',\n')}\n] }`);
+    return jsFile(SHEAD, 'pm_settings.js', 'PmSettings', 'PmSettings.routes, .rows (by registry value name), .tabs', `{ routes: [\n${lines.join(',\n')}\n], rows: {\n${texts.join(',\n')}\n}, tabs: [\n${tabs.map((x) => '    ' + JSON.stringify(x)).join(',\n')}\n] }`);
 }
 
 function genSettings(t) {
@@ -637,7 +665,7 @@ const all = () => ({ ...generate(load()), 'logic/settings/settings_table.h': gen
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });
 
-module.exports = { load, loadPlayers, loadComponents, checkRelease, generate, stale, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
+module.exports = { settingsTable, layoutJson, genSettingsJs, load, loadPlayers, loadComponents, checkRelease, generate, stale, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
 
 if (require.main === module) {
     const check = process.argv.includes('--check'), files = all(), st = stale(files);
