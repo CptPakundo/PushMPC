@@ -27,7 +27,7 @@ constexpr PinnedFile kFsr4LiteFiles[] = { { L"fsr4\\amd_fidelityfx_upscaler_dx12
 // <runtime_local>\community\helixsr (runtime_local = veyra::runtime::localDataDirectory())
 inline std::filesystem::path Root(const std::filesystem::path& localData) { return localData / L"community" / L"helixsr"; }
 
-// the files are there with the pinned sizes (size 0 = any size: AMD's loader, pinned by fidelityfx-fetch / the package)
+// the files are there with the pinned sizes (size 0 = any size: AMD's loader, pinned by runtime-pins.json / the package)
 template <size_t N> bool Present(const std::filesystem::path& root, const PinnedFile (&files)[N])
 {
     for (const auto& f : files) {

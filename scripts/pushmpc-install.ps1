@@ -97,7 +97,7 @@ param(
     [ValidateSet('Package', 'Wheel')]
     [string]$VfxSource = 'Package',
     # AMD's FidelityFX DLLs: Package = the runtime package's SDK 2.3.0 set, Sdk240 = AMD FSR SDK 2.4.0 (upscaler 4.1.2: FSR 4.1 on
-    # RX 6000 too; scripts\fidelityfx-fetch.ps1, pinned, AMD-signed), Auto = Sdk240 on an AMD GPU unless the unlock Fsr4Int8 is
+    # RX 6000 too; runtime-pins.json FidelityFX, pinned, AMD-signed), Auto = Sdk240 on an AMD GPU unless the unlock Fsr4Int8 is
     # switched off (PUSHMPC_DISABLE_FSR4INT8=1 or HKCU\Software\PushMPC\Unlocks Fsr4Int8 = 0)
     [ValidateSet('Auto', 'Package', 'Sdk240')]
     [string]$FidelityFx = 'Auto',
@@ -550,29 +550,31 @@ function Save-PinnedUrl([string]$url, [string]$pin, [string]$out) {
     Move-Item -LiteralPath $part $out -Force
     return ''
 }
-# An archive's pinned members ($row: Url + Pin of the archive, Members { '<path under dest>' = pin }, optional From { same path =
-# '<entry in the archive>' } (default: the same path), optional Signer = a
-# subject pattern its DLLs / EXEs must be validly signed by): the archive through Save-PinnedUrl into $cache, the members into
-# <dest>.new, each checked, then <dest> replaced as a whole; all members already at pin = nothing to do. Returns '' or one error line.
+# Pinned members ($row: Members { '<path under dest>' = pin }, optional From { same path = source } (default: the same path), optional
+# Signer = a subject pattern its DLLs / EXEs must be validly signed by; Url + Pin = an archive whose entries the sources are, else
+# each source is the member's own URL): every download through Save-PinnedUrl into $cache, the members into <dest>.new, each
+# checked, then <dest> replaced as a whole; all members already at pin = nothing to do. Returns '' or one error line.
 function Save-PinnedMembers($row, [string]$dest, [string]$cache) {
     if (-not @($row.Members.Keys | Where-Object { -not (Test-PinnedFile (Join-Path $dest $_) $row.Members[$_]) }).Count) { return '' }
-    $zip = Join-Path $cache (Split-Path $row.Url -Leaf)
-    $err = Save-PinnedUrl $row.Url $row.Pin $zip
-    if ($err) { return $err }
+    $z = $null
+    if ($row.Url) {
+        $zip = Join-Path $cache (Split-Path $row.Url -Leaf)
+        $err = Save-PinnedUrl $row.Url $row.Pin $zip
+        if ($err) { return $err }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead($zip)
+    }
     $tmp = "$dest.new"; Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $z = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         foreach ($m in $row.Members.Keys) {
-            $e = $z.GetEntry($(if ($row.From) { $row.From[$m] } else { $m })); $out = Join-Path $tmp $m
-            if (-not $e) { $err = "$zip has no $m"; break }
+            $src = if ($row.From) { $row.From[$m] } else { $m }; $out = Join-Path $tmp $m
             New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true)
+            if ($z) { $e = $z.GetEntry($src); if (-not $e) { $err = "$zip has no $m"; break }; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true) }
+            else { $f = Join-Path $cache (Split-Path $src -Leaf); $err = Save-PinnedUrl $src $row.Members[$m] $f; if ($err) { break }; Copy-Item -LiteralPath $f $out }
             if (-not (Test-PinnedFile $out $row.Members[$m])) { $err = "$m does not match its pin"; break }
             $s = if ($row.Signer -and $m -match '\.(dll|exe)$') { Get-AuthenticodeSignature -FilePath $out }
             if ($s -and ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch $row.Signer)) { $err = "$m is not validly signed by $($row.Signer) ($($s.Status))"; break }
         }
-    } finally { $z.Dispose() }
+    } finally { if ($z) { $z.Dispose() } }
     if ($err) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return $err }
     # <dest> moves aside whole (members may be hard links: never written through, never half-deleted); Windows refuses the move
     # while a file in it is open (a player holding a DLL): then nothing changes and the line says so
@@ -584,6 +586,17 @@ function Save-PinnedMembers($row, [string]$dest, [string]$cache) {
     } catch { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return "$dest could not be replaced ($($_.Exception.GetBaseException().Message.Trim())): left as it was" }
     Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
     return ''
+}
+# A Save-PinnedMembers row from a runtime-pins.json entry (url / pin of an archive if any, signer) and its file sets { <path> = [<source>, pin] }
+function Get-PinnedRow($j, $sets) {
+    $row = @{ Url = $j.url; Pin = $j.pin; Signer = $j.signer; Members = @{}; From = @{} }
+    foreach ($f in @($sets | ForEach-Object { $_.PSObject.Properties })) { $row.Members[$f.Name] = $f.Value[1]; $row.From[$f.Name] = $f.Value[0] }
+    $row
+}
+# A self-test record (Setup's own checks): $PmKey\SelfTest\<name> { Key, Result pass / fail, Reason, When (UTC) }
+function Set-SelfTestRecord([string]$name, [string]$key, [bool]$pass, [string]$why) {
+    $k = "$PmKey\SelfTest\$name"; if (-not (Test-Path -LiteralPath $k)) { New-Item -Force $k | Out-Null }   # never -Force on an existing key: it would empty it
+    @{ Key = $key; Result = $(if ($pass) { 'pass' } else { 'fail' }); Reason = $why; When = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }.GetEnumerator() | ForEach-Object { Set-ItemProperty -LiteralPath $k $_.Key $_.Value }
 }
 # Upstream overlays: each row whose path is in this vendor's pin table and not yet at its pin is fetched (the download cache
 # first), checked and laid over the package's copy (-FetchOnly: into the cache only); any failure keeps the package's copy (one
@@ -984,8 +997,8 @@ function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
     Add-RifeRuntime $dest
     Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls
 }
-# AMD FSR SDK 2.4.0's signed DLLs over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is the fetch script's pin,
-# version and AMD-signature check, recorded in HKCU\Software\PushMPC\SelfTest\Fsr4Int8). A failure keeps the package's set.
+# AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
+# the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
 function Add-FidelityFxSdk([string]$dest) {
     $want = $FidelityFx
     if ($want -eq 'Auto') {
@@ -995,13 +1008,12 @@ function Add-FidelityFxSdk([string]$dest) {
         if ($GpuVendor -eq 'AMD' -and $off) { Info 'FSR SDK 2.4.0: switched off (unlock Fsr4Int8): the package''s FidelityFX 2.3.0 stays' }
     }
     if ($want -ne 'Sdk240') { return }
-    $fetch = Join-Path $PSScriptRoot 'fidelityfx-fetch.ps1'
-    if (-not (Test-Path $fetch)) { Warn 'fidelityfx-fetch.ps1 is not next to the installer: the package''s FidelityFX 2.3.0 stays'; return }
-    if ($DryRun) { Dry "would replace runtime_local\amd\fidelityfx with AMD FSR SDK 2.4.0's signed DLLs (fidelityfx-fetch.ps1)"; return }
+    $x = $pinsJson.FidelityFX
+    if ($DryRun) { Dry "would replace runtime_local\amd\fidelityfx with AMD FSR SDK $($x.version)'s signed DLLs (pinned)"; return }
     Step 'AMD FSR SDK 2.4.0 (FSR 4.1 upscaling on RX 6000 / 7000 / 9000), from AMD''s repository, pinned'
-    $cache = if ($PackageCache) { Join-Path $PackageCache 'fidelityfx-v2.4.0' } else { Join-Path $InstallDir 'download\fidelityfx-v2.4.0' }
-    & $fetch -Dest (Join-Path $dest 'runtime_local\amd\fidelityfx') -Cache $cache -Record
-    if ($LASTEXITCODE -ne 0) { Warn "FSR SDK 2.4.0 not installed (fidelityfx-fetch.ps1 exit $LASTEXITCODE): the package's FidelityFX 2.3.0 stays" }
+    $err = Save-PinnedMembers (Get-PinnedRow $x $x.files) (Join-Path $dest 'runtime_local\amd\fidelityfx') (Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "fidelityfx-v$($x.version)")
+    Set-SelfTestRecord Fsr4Int8 "fidelityfx-v$($x.version)" (-not $err) $(if ($err) { $err } else { "AMD FSR SDK v$($x.version): upscaler 4.1.2.4555, frame generation 4.0.2.4555, loader 2.3.0.4555 (pinned, AMD-signed)" })
+    if ($err) { Warn "FSR SDK 2.4.0 not installed ($err): the package's FidelityFX 2.3.0 stays" }
     else { $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + FidelityFX SDK 2.4.0" }
 }
 # Intel's XeSS DLLs (G10: XeSS SR, XeSS frame generation): fetched pinned and checked by xess-fetch.ps1; pushcore decides
@@ -1207,9 +1219,7 @@ function Add-HelixSr([string]$dest) {
     if ($DryRun) { Dry "would add HelixSR $($h.version) ($($parts -join ', '); pinned) in $target"; return }
     if (@($parts -match '^Fsr4').Count -and -not (Test-Path -LiteralPath $loader)) { Warn "HelixSR not installed (HLX FSR 4 needs AMD's FidelityFX loader, $loader): the other methods stay"; return }
     Step "HelixSR $($h.version) ($($parts -join ', ')), community work, from its GitHub release, pinned"
-    $row = @{ Url = $h.url; Pin = $h.pin; Members = @{}; From = @{} }   # the asked parts' files: <path> = [<zip entry>, pin]
-    foreach ($f in @(@('Common') + $parts | ForEach-Object { $h.parts.$_.PSObject.Properties })) { $row.Members[$f.Name] = $f.Value[1]; $row.From[$f.Name] = $f.Value[0] }
-    $err = Save-PinnedMembers $row $target (Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "helixsr-$($h.version)")
+    $err = Save-PinnedMembers (Get-PinnedRow $h @(@('Common') + $parts | ForEach-Object { $h.parts.$_ })) $target (Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "helixsr-$($h.version)")
     foreach ($d in @('fsr4-full', 'fsr4' | Where-Object { -not $err -and (Test-Path -LiteralPath (Join-Path $target $_)) })) {   # the loader follows the runtime's copy
         $to = Join-Path $target "$d\amd_fidelityfx_loader_dx12.dll"
         if (-not (Test-PinnedFile $to (Get-Sha256 $loader))) { try { Copy-Item -LiteralPath $loader $to -Force -ErrorAction Stop } catch { $err = "AMD's loader could not be placed in $d" } }
@@ -1462,7 +1472,7 @@ function Invoke-Stage {
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
     Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $f   # the installer travels with the filter (uninstall, update), the names table and the runtime pins with the scripts that read them
     # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-pin.json', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'dlssg-port-pin.json', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
     foreach ($x in 'anime-models-fetch.ps1', 'anime-models-pin.json', 'content-model-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     $pg = $PmmlGraphs
@@ -1659,7 +1669,7 @@ function Invoke-Package {
     Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $out   # the installer and the two files it reads
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
     foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'dlssg-port-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
     $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
              'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pushmpc-install.ps1" install %*', 'pause')
     [IO.File]::WriteAllText((Join-Path $out 'Install-PushMPC.cmd'), ($cmd -join "`r`n") + "`r`n")

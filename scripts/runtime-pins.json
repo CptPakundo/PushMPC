@@ -789,6 +789,16 @@
       "models/pushflow-quality.onnx.txt": "6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61"
     }
   },
+  "FidelityFX": {
+    "note": "AMD FSR SDK 2.4.0's signed DLLs (upscaler 4.1.2.4555: FSR 4.1 INT8 also on RX 6000; frame generation 4.0.2.4555; loader 2.3.0.4555) from AMD's repository (GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, tag v2.4.0, Kits/FidelityFX/signedbin); not redistributed. Setup (Add-FidelityFxSdk -> Save-PinnedMembers, unlock Fsr4Int8) puts them in runtime_local/amd/fidelityfx over the package's 2.3.0 set, each pinned and Authenticode-signed by signer; the result goes to SelfTest\\Fsr4Int8. files: <name> = [<official URL>, '<SHA-256> <size>'] (pins from vendor-paths.yml job fsr-sdk, run 45611733275).",
+    "version": "2.4.0",
+    "signer": "Advanced Micro Devices",
+    "files": {
+      "amd_fidelityfx_upscaler_dx12.dll": ["https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll", "AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE 57664272"],
+      "amd_fidelityfx_framegeneration_dx12.dll": ["https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll", "E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6 29679376"],
+      "amd_fidelityfx_loader_dx12.dll": ["https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll", "E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB 39184"]
+    }
+  },
   "HelixSR": {
     "note": "HelixSR (github.com/lonewolf0622/HelixSR, HelixSR Freeware License; community work). Not redistributed: Setup (Add-HelixSr -> Save-PinnedMembers) downloads the official release zip on the PC, checks it (pin: SHA256SUMS.txt and GitHub's asset digest) and keeps only the asked parts' files, each checked, unmodified. parts: <path under runtime_local/community/helixsr> = [<zip entry>, '<SHA-256> <size>']; pushcore's PushCoreHelix.h has the same paths and sizes. AMD's FidelityFX loader (the runtime's pinned copy) is copied next to each HLX FSR 4 DLL.",
     "version": "3.4.1",
@@ -806,6 +816,8 @@
   },
   "upstream": [
     {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "note": "the packages follow the engine tag (installer $Packages)", "releasesOnly": true},
-    {"name": "DLSS Super Resolution (nvngx_dlss.dll, overlay)", "pinned": "/overlay/runtime~1experimental~1nvngx_dlss.dll/url", "pinnedPattern": "/v(?P<v>\\d+(?:\\.\\d+)+)/", "git": "https://github.com/NVIDIA/DLSS", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "laid over the Veyra NVIDIA package's copy (overlay table)"}
+    {"name": "DLSS Super Resolution (nvngx_dlss.dll, overlay)", "pinned": "/overlay/runtime~1experimental~1nvngx_dlss.dll/url", "pinnedPattern": "/v(?P<v>\\d+(?:\\.\\d+)+)/", "git": "https://github.com/NVIDIA/DLSS", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "laid over the Veyra NVIDIA package's copy (overlay table)"},
+    {"name": "AMD FSR SDK 2.x signed DLLs (FidelityFX)", "pinned": "/FidelityFX/version", "git": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "pattern": "v(?P<v>2(?:\\.\\d+)+)", "note": "the 2.x line (signedbin); urls carry the tag"},
+    {"name": "HelixSR (community)", "pinned": "/HelixSR/version", "git": "https://github.com/lonewolf0622/HelixSR", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "release zip; url carries the tag"}
   ]
 }

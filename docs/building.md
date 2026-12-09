@@ -199,7 +199,7 @@ Setup (`PushMPC-Setup.exe`) runs `scripts/pushmpc-install.ps1 install` from its 
   Intel, MIGraphX on Linux AMD with ROCm. Other GPUs keep DirectML. `pmml.txt` in the runtime's
   `runtime\experimental\pushflow` folder tells pushcore which provider to use (a measurement in `pmml-autobench.json`
   wins). Switches: `-Pmml No`, `--no-pmml`.
-- **AMD FSR SDK 2.4:** `scripts/fidelityfx-fetch.ps1` on Radeon RX 6000-9000 (`-FidelityFx Package` declines it).
+- **AMD FSR SDK 2.4:** Setup fetches it (pinned, AMD-signed; `scripts/runtime-pins.json` "FidelityFX") on Radeon RX 6000-9000 (`-FidelityFx Package` declines it).
 - **Repair and update keep the first install's choices:** every install records `choices` (pmml, fsr, plex) in its
   state; a later run whose options are still `Auto` (Setup's Repair and Update, quiet or not) follows them, so it never
   adds a download the first install did not have. `-Pmml Yes` / `-PlexSwap Yes` ask for one explicitly.

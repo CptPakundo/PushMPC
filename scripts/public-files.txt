@@ -73,7 +73,6 @@ vsplugin/models/**
 scripts/nvidia-vfx-wheel.py
 scripts/nvidia-vfx-fetch.sh
 scripts/slang-pin.json
-scripts/fidelityfx-fetch.ps1
 scripts/pushmpc-capture.ps1
 scripts/pm_names.ps1
 scripts/pm_players.ps1

@@ -307,13 +307,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-ChildItem "$root\runtime_local\intel\experimental" | Format-Table Name, Length
 
-      - name: fidelityfx-fetch.ps1 (Setup's FSR step, pinned) for the FSR upscaler probe
-        if: hashFiles('repo/scripts/fidelityfx-fetch.ps1') != ''
+      - name: FSR SDK 2.4.0 (Setup's pinned step, its own functions) for the FSR upscaler probe
         timeout-minutes: 10
         run: |
-          $root = "$env:RUNNER_TEMP\core-root"
-          ./repo/scripts/fidelityfx-fetch.ps1 -Dest "$root\runtime_local\amd\fidelityfx" -Cache "$env:RUNNER_TEMP\ffx-cache"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $root = "$env:RUNNER_TEMP\core-root"; $Machine = $true; $x = (Get-Content repo/scripts/runtime-pins.json -Raw | ConvertFrom-Json).FidelityFX
+          foreach ($f in [Management.Automation.Language.Parser]::ParseFile("$pwd/repo/scripts/pushmpc-install.ps1", [ref]$null, [ref]$null).FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Get-Sha256', 'Test-PinnedFile', 'Save-PinnedUrl', 'Save-PinnedMembers', 'Get-PinnedRow' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }
+          $err = Save-PinnedMembers (Get-PinnedRow $x $x.files) "$root\runtime_local\amd\fidelityfx" "$env:RUNNER_TEMP\ffx-cache"; if ($err) { Write-Host "::error::$err"; exit 1 }
           Get-ChildItem "$root\runtime_local\amd\fidelityfx" | Format-Table Name, Length
 
       - name: WARP checks (bridge round trip, Intel VSR and VPL refusals, XeSS FG and SR self-tests)
