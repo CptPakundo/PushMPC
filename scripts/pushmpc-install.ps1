@@ -347,7 +347,7 @@ $RuntimeFilesByVendor = @{
         'runtime\config\ngx-local.json',                                     # NGX project id (required by the NGX core)
         'runtime\experimental\nvngx_vsr.dll',                                # RTX Video Super Resolution, standard family (NGX)
         'runtime\experimental\nvngx_truehdr.dll',                            # RTX Video HDR (NGX)
-        'runtime\experimental\nvngx_dlss.dll',                               # DLSS Super Resolution 310.7 (upscaler DLSS SR: models K / M / L)
+        'runtime\experimental\nvngx_dlss.dll',                               # DLSS Super Resolution (package 310.7; NVIDIA's newer file laid over it: runtime-pins.json overlay)
         'runtime\experimental\nvngx_dlssg.dll',                              # DLSS frame generation 310.9.1 (the fallback / high-multiplier method)
         'runtime\experimental\nr-original\nvngx_dlssnr.dll',                 # DLSS 5 Neural Rendering (NVIDIA's original NR runtime, RTX 50)
         'runtime\nvidia-vfg\NVVideoEffects.dll', 'runtime\nvidia-vfg\NVCVImage.dll', 'runtime\nvidia-vfg\nvngxruntime.dll',
@@ -399,6 +399,8 @@ $pfAsset = "PushFPS-$($pfPin.zip.tag -replace '^v', '')-win64.zip"
 $PushFlow = @{ Asset = $pfAsset; Url = "https://github.com/$($pfPin.zip.repository)/releases/download/$($pfPin.zip.tag)/$pfAsset"; Sha256 = [string]$pfPin.zip.sha256
                Size = [int64]$pfPin.zip.size; Rel = $pfPin.rel.Replace('/', '\'); Files = @{} }
 foreach ($pp in $pfPin.files.PSObject.Properties) { $PushFlow.Files[$pp.Name.Replace('/', '\')] = $pp.Value }
+# Upstream overlays (runtime-pins.json "overlay", the one home; Add-UpstreamOverlay): newer official files laid over the package's copies
+$Overlays = @(foreach ($pp in $pinsJson.overlay.PSObject.Properties) { @{ Rel = $pp.Name.Replace('/', '\'); Name = $pp.Value.component; Url = $pp.Value.url; Pin = $pp.Value.pin } })
 # Candidates that are experimental extras when not NVIDIA-signed (checked, not assumed)
 $ExtraCandidates = @()    # (the community SF NR slot is in $RuntimeDirs now, kept by default)
 # Licence texts that go with the package's files
@@ -528,9 +530,38 @@ function Find-ExistingInstalls {
 }
 function Test-PinnedFile([string]$path, [string]$pin) {
     if (-not (Test-Path $path -PathType Leaf)) { return $false }
-    $sha, $size = $pin.Split(' ')
-    if ((Get-Item $path).Length -ne [int64]$size) { return $false }
+    $sha, $size = $pin.Split(' ')   # '<SHA-256> <size>' or '<SHA-256>'
+    if ($size -and (Get-Item $path).Length -ne [int64]$size) { return $false }
     return (Get-Sha256 $path) -ieq $sha
+}
+# The ONE download of a pinned file: $url through <out>.part (resumable) to $out, moved into place only when it matches $pin
+# (Test-PinnedFile's form); a mismatch deletes it. Returns '' or one error line; the caller decides Fail or Warn.
+function Save-PinnedUrl([string]$url, [string]$pin, [string]$out) {
+    if (Test-PinnedFile $out $pin) { return '' }
+    New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+    $part = "$out.part"; $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1: curl's stderr is no error
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    try {
+        if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 $(if ($Machine) { '-sS' } else { '-#' }) -C - -o $part $url; $rc = "curl exit $LASTEXITCODE" }
+        else { try { Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing; $rc = 'curl exit 0' } catch { $rc = $_.Exception.Message } }
+    } finally { $ErrorActionPreference = $eap }
+    if ($rc -ne 'curl exit 0') { return "Download of $url failed ($rc)" }
+    if (-not (Test-PinnedFile $part $pin)) { Remove-Item -LiteralPath $part -Force; return "$url does not match its pinned SHA-256 / size (deleted)" }
+    Move-Item -LiteralPath $part $out -Force
+    return ''
+}
+# Upstream overlays: each row whose path is in this vendor's pin table is fetched (the download cache first), checked and laid
+# over the package's copy; any failure keeps the package's copy (one line).
+function Add-UpstreamOverlay([string]$dest) {
+    $cache = if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }
+    foreach ($o in @($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) })) {
+        if ($DryRun) { Dry "would lay $($o.Name) from $($o.Url) over $($o.Rel) (pinned)"; continue }
+        $file = Join-Path $cache ("overlay-$($o.Pin.Substring(0, 12))\" + (Split-Path $o.Rel -Leaf))
+        $err = Save-PinnedUrl $o.Url $o.Pin $file
+        if ($err) { Warn "$($o.Name): $err; the package's copy stays"; continue }
+        Copy-Item -LiteralPath $file (Join-Path $dest $o.Rel) -Force
+        $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + $($o.Name) $($o.Url)"
+    }
 }
 function Copy-Existing([string]$from, [string]$to) {
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
@@ -595,10 +626,8 @@ function Add-PushFlow([string]$dest) {
         if ($DryRun) { Dry "would download $($PushFlow.Url) (PushFPS's release, for PushFlow only) and check every PushFlow file's SHA-256"; return "download $($PushFlow.Url)" }
         Step "Downloading PushFPS's release for PushFlow's runtime"
         Info $PushFlow.Url
-        New-Item -ItemType Directory -Force (Split-Path $own) | Out-Null
-        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-        if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -C - -o $own $PushFlow.Url; if ($LASTEXITCODE -ne 0) { Warn "PushFlow download failed (curl exit $LASTEXITCODE): PushFlow stays unavailable"; return '' } }
-        else { Invoke-WebRequest -Uri $PushFlow.Url -OutFile $own -UseBasicParsing }
+        $err = Save-PinnedUrl $PushFlow.Url "$($PushFlow.Sha256) $($PushFlow.Size)" $own
+        if ($err) { Warn "PushFlow: $err; PushFlow stays unavailable"; return '' }
         $zips += $own
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -660,13 +689,8 @@ function Get-RuntimePackage($pkg = $Runtime) {
     }
     Step "Downloading Veyra's runtime package (about $(if ($pkg.Vendor -eq 'AMD') { '990' } else { '800' }) MB) from Veyra's GitHub release"
     Info $pkg.Url
-    New-Item -ItemType Directory -Force (Split-Path $own) | Out-Null
-    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    if (Test-Path $curl) {
-        & $curl -L --fail --retry 3 --retry-delay 5 -C - -o $own $pkg.Url
-        if ($LASTEXITCODE -ne 0) { Fail "Download failed (curl exit $LASTEXITCODE). Check the internet connection and run the installer again; it continues where it stopped." }
-    } else { Invoke-WebRequest -Uri $pkg.Url -OutFile $own -UseBasicParsing }
-    if ((Get-Sha256 $own) -ine $pkg.Sha256) { Remove-Item $own -Force; Fail 'The downloaded package does not match the pinned SHA-256, so it was deleted. Run the installer again.' }
+    $err = Save-PinnedUrl $pkg.Url $pkg.Sha256 $own
+    if ($err) { Fail "$err. Check the internet connection and run the installer again; it continues where it stopped." }
     Info "SHA-256 verified: $($pkg.Sha256)"
     return $own
 }
@@ -901,18 +925,17 @@ function Build-RuntimeComponent([string]$zip, [string]$dest, $pkg = $Runtime) {
         if ($keep) { Info "Experimental extra kept by your choice: $x" } else { Remove-Item (Join-Path $dest $x) -Force; Info "Not installed: $x (install with -ExperimentalExtras Yes)" }
     }
     Get-ChildItem $dest -Recurse -Directory | Sort-Object FullName -Descending | Where-Object { -not (Get-ChildItem $_.FullName -Force) } | Remove-Item -Force
-    $extraNote = 'none'
-    if ($keep -and $extras.Count) { $extraNote = ($extras -join ';') }
+    Complete-Runtime $dest $pkg $(if ($keep -and $extras.Count) { $extras -join ';' } else { 'none' })
+    Info 'Licences: the package''s licence texts are in the runtime folder (LICENSE, THIRD_PARTY_NOTICES.md, licenses\).'
+}
+# After the package's files (from the package or an existing install): the upstream overlays, the add-ons, the manifest
+function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
     $baseDlls = @(Get-RuntimeDlls $dest)   # the package's DLLs: required; what the add-ons below bring is optional
-    Add-FidelityFxSdk $dest
-    Add-XessSdk $dest
-    Add-ZludaVsrFile $dest
-    Add-DlssgPort $dest
-    Add-HelixSr $dest
+    Add-UpstreamOverlay $dest
+    Add-FidelityFxSdk $dest; Add-XessSdk $dest; Add-ZludaVsrFile $dest; Add-DlssgPort $dest; Add-HelixSr $dest
     $pf = Add-PushFlow $dest
     Add-RifeRuntime $dest
     Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls
-    Info 'Licences: the package''s licence texts are in the runtime folder (LICENSE, THIRD_PARTY_NOTICES.md, licenses\).'
 }
 # AMD FSR SDK 2.4.0's signed DLLs over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is the fetch script's pin,
 # version and AMD-signature check, recorded in HKCU\Software\PushMPC\SelfTest\Fsr4Int8). A failure keeps the package's set.
@@ -1065,13 +1088,9 @@ function Get-SevenZr {
     if (-not $script:SevenZrDir) { $script:SevenZrDir = Join-Path $InstallDir ('staging\7zr-' + [guid]::NewGuid().ToString('N')) }
     $e = Join-Path $script:SevenZrDir '7zr.exe'
     if (Test-PinnedFile $e $SevenZr.Pin) { return $e }
-    New-Item -ItemType Directory -Force $script:SevenZrDir | Out-Null
-    Remove-Item $e -Force -ErrorAction SilentlyContinue
     Step 'Downloading 7-Zip''s console extractor 7zr.exe to unpack the RIFE models (official release, pinned; removed afterwards)'
-    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $e $SevenZr.Url; if ($LASTEXITCODE -ne 0) { Warn "7zr.exe download failed (curl exit $LASTEXITCODE)"; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' } }
-    else { try { Invoke-WebRequest -Uri $SevenZr.Url -OutFile $e -UseBasicParsing } catch { Warn "7zr.exe download failed: $($_.Exception.Message)"; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' } }
-    if (-not (Test-PinnedFile $e $SevenZr.Pin)) { Warn '7zr.exe does not match its pinned SHA-256: not run'; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' }
+    $err = Save-PinnedUrl $SevenZr.Url $SevenZr.Pin $e
+    if ($err) { Warn "7zr.exe: $err; not run"; return '' }
     return $e
 }
 function Remove-SevenZr {
@@ -1116,14 +1135,9 @@ function Add-RifeRuntime([string]$dest) {
         $old = Join-Path $prev $m.File
         if ((Test-Path $old) -and (Test-PinnedFile $old $m.Pin)) { Copy-Item $old $out -Force; $ok++; continue }   # repair / update: the installed copy
         $arc = Join-Path $cache $m.Asset
-        if (-not ((Test-Path $arc) -and (Get-Sha256 $arc) -ieq $m.Sha256)) {
-            Step "Downloading the RIFE model $($m.Asset) (vs-mlrt's release, pinned)"
-            New-Item -ItemType Directory -Force $cache | Out-Null
-            $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-            if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $arc $m.Url; if ($LASTEXITCODE -ne 0) { Warn "RIFE model download failed (curl exit $LASTEXITCODE)"; continue } }
-            else { try { Invoke-WebRequest -Uri $m.Url -OutFile $arc -UseBasicParsing } catch { Warn "RIFE model download failed: $($_.Exception.Message)"; continue } }
-        }
-        if ((Get-Sha256 $arc) -ine $m.Sha256) { Warn "$($m.Asset) does not match its pinned SHA-256: not used"; Remove-Item $arc -Force -ErrorAction SilentlyContinue; continue }
+        if (-not (Test-PinnedFile $arc $m.Sha256)) { Step "Downloading the RIFE model $($m.Asset) (vs-mlrt's release, pinned)" }
+        $err = Save-PinnedUrl $m.Url $m.Sha256 $arc
+        if ($err) { Warn "RIFE model: $err"; continue }
         if (Expand-RifeModel $m $arc $out) { $ok++ } else { Warn "$($m.Asset): $($m.File) could not be unpacked or does not match its pin" }
     } } finally { Remove-SevenZr }
     if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $($src.Dir); RIFE 4.26 for 2X, 4.22 lite for 3X)" }
@@ -1215,6 +1229,7 @@ function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime) {
     if (-not $m) { return $false }
     if ($m.kv['version'] -ne $pkg.Version -or $m.kv['package-sha256'] -ne $pkg.Sha256 -or $m.kv['subset'] -ne $Runtime.Subset) { return $false }
     if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later
+    foreach ($o in @($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) })) { $f = Join-Path $dir $o.Rel; if ((Test-Path -LiteralPath $f) -and -not (Test-PinnedFile $f $o.Pin)) { return $false } }   # an overlay moved (or its fetch failed last time)
     return -not (Test-ComponentFiles $dir)
 }
 # the installed runtime's vendor= (NVIDIA or AMD), '' when there is none
@@ -1273,15 +1288,7 @@ function Prepare-Runtime($pkg = $Runtime) {
     # an existing PushFPS / Veyra install with the pinned files first (no download), else the package
     if (Get-ExistingRuntime $dest $pkg) {
         if ($DryRun) { Add-PushFlow $dest | Out-Null; return $null }
-        $baseDlls = @(Get-RuntimeDlls $dest)
-        Add-FidelityFxSdk $dest
-        Add-XessSdk $dest
-        Add-ZludaVsrFile $dest
-        Add-DlssgPort $dest
-        Add-HelixSr $dest
-        $pf = Add-PushFlow $dest
-        Add-RifeRuntime $dest
-        Write-RuntimeManifest $dest $pkg 'none (from an existing install)' $pf $baseDlls
+        Complete-Runtime $dest $pkg 'none (from an existing install)'
         return $dest
     }
     $zip = Get-RuntimePackage $pkg
@@ -2195,9 +2202,8 @@ function Get-VapourSynthRuntime {
         if (-not $file) {
             $file = Join-Path $InstallDir "download\$leaf"
             Info "Downloading $($part.url)"
-            & (Join-Path $env:SystemRoot 'System32\curl.exe') -L --fail --retry 3 -s -o $file $part.url
-            if ($LASTEXITCODE -ne 0) { Warn "Download of $($part.url) failed: the mpv route is not set up."; return '' }
-            if ((Get-Sha256 $file) -ine $part.sha256) { Remove-Item $file -Force; Warn "$leaf does not match its pinned SHA-256: not used."; return '' }
+            $err = Save-PinnedUrl $part.url $part.sha256 $file
+            if ($err) { Warn "${err}: the mpv route is not set up."; return '' }
         }
         & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $file -C $stage
         if ($LASTEXITCODE -ne 0) { Warn "$leaf could not be unpacked."; return '' }
@@ -2958,13 +2964,9 @@ function Install-MpvBuild($state) {
     # the release asset already on disk: next to the stage, or PUSHMPC_MPVBUILD_ZIP (tests); its SHA-256 is checked either way
     $local = if ($env:PUSHMPC_MPVBUILD_ZIP -and (Test-Path -LiteralPath $env:PUSHMPC_MPVBUILD_ZIP)) { $env:PUSHMPC_MPVBUILD_ZIP } else { Join-Path $StageDir $mb.asset }
     if (Test-Path -LiteralPath $local) { Copy-Item -LiteralPath $local $zip -Force }
-    if (-not ((Test-Path -LiteralPath $zip) -and (Get-Sha256 $zip) -ieq $mb.sha256)) {
-        Info "Downloading PushMPC's mpv ($([math]::Round($mb.size / 1MB)) MB)"
-        $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        & (Join-Path $env:SystemRoot 'System32\curl.exe') -L --fail --retry 3 -C - -s -S -o $zip $mb.url 2>&1 | Out-Null
-        $ErrorActionPreference = $eap
-    }
-    if (-not (Test-Path -LiteralPath $zip) -or (Get-Sha256 $zip) -ine $mb.sha256) { Warn "PushMPC's mpv: the download failed or does not match its SHA-256: not installed"; Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue; return }
+    if (-not (Test-PinnedFile $zip $mb.sha256)) { Info "Downloading PushMPC's mpv ($([math]::Round($mb.size / 1MB)) MB)" }
+    $err = Save-PinnedUrl $mb.url $mb.sha256 $zip
+    if ($err) { Warn "PushMPC's mpv: $err; not installed"; return }
     $x = Join-Path $InstallDir 'staging\mpvbuild'
     if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force }
     Expand-Archive -LiteralPath $zip -DestinationPath $x -Force
@@ -3350,9 +3352,8 @@ switch ($Action) {
             $src = $c.url
             if ($src -match '^https?://') {
                 $dl = Join-Path $InstallDir "download\$(Split-Path $src -Leaf)"
-                New-Item -ItemType Directory -Force (Split-Path $dl) | Out-Null
-                & (Join-Path $env:SystemRoot 'System32\curl.exe') -L --fail --retry 3 -C - -o $dl $src
-                if ($LASTEXITCODE -ne 0) { Fail "Download of $src failed." }
+                $err = Save-PinnedUrl $src $c.sha256 $dl
+                if ($err) { Fail "$err." }
                 $src = $dl
             } elseif (-not [IO.Path]::IsPathRooted($src)) { $src = Join-Path (Split-Path $rmPath) $src }
             if ((Get-Sha256 $src) -ine $c.sha256) { Fail "$src does not match its SHA-256 in the release manifest." }

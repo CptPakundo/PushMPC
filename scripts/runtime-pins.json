@@ -5,7 +5,8 @@
     "digest) at every bump since v2.1.9 (history: git log of this file). v2.2.5 extracted and hashed 2026-12-07: NVIDIA 55 of 55",
     "pinned files identical to 2.2.4; AMD 686 of 688, only runtime\\amd-nr-rdna3\\veyra_amd_nr_worker.exe and its manifest changed.",
     "Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.",
-    "NVIDIA table: runtime/experimental/nvngx_dlss.dll (DLSS SR 310.7.0.0, versions; 2026-12-09) hashed from an installed copy of the 2.2.5 package layout, not yet from the package itself: runtime-pins.yml confirms it.",
+    "NVIDIA table: runtime/experimental/nvngx_dlss.dll = the package's copy (DLSS SR 310.7.0.0; 2026-12-09) hashed from an installed copy of the 2.2.5 package layout, not yet from the package itself: runtime-pins.yml confirms it.",
+    "overlay: <path relative to the runtime root, with /> = { component, url (the official file; its tag is the version upstream-check reads), pin '<SHA-256> <size>' }: a newer upstream file the installer (Add-UpstreamOverlay) fetches, checks and lays over the package's copy when the path is in that vendor's table; on any failure the package's copy stays. nvngx_dlss.dll 310.9.16 (2026-12-09): NVIDIA's repository file at tag v310.9.16 (size and blob hash = the repository's); output byte-identical to 310.7 on the DLSS video set.",
     "NVIDIA table: runtime\\vfg-dml (subset 4; Veyra 2.2.4): ONNX Runtime 1.24.4 read from the package and hashed 2026-12-06 (= RifeDownload.cpp's pins);",
     "NVIDIA table: DirectML.dll read and hashed the same day: the NuGet DirectML 1.15.4 file pinned for AMD and PushFlow.",
     "AMD table: runtime\\amd-vfg (subset 4): DirectML.dll = DirectML 1.15.4 x64 (CRC-32 92489BC5 in the package = the NuGet file's, SHA-256 below);",
@@ -788,9 +789,11 @@
       "models/pushflow-quality.onnx.txt": "6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61"
     }
   },
-  "versions": {"nvngx_dlss.dll": "310.7.0"},
+  "overlay": {
+    "runtime/experimental/nvngx_dlss.dll": {"component": "DLSS Super Resolution", "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll", "pin": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E 58956912"}
+  },
   "upstream": [
     {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "note": "the packages follow the engine tag (installer $Packages)", "releasesOnly": true},
-    {"name": "DLSS Super Resolution (nvngx_dlss.dll, NVIDIA table)", "pinned": "/versions/nvngx_dlss.dll", "git": "https://github.com/NVIDIA/DLSS", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "inside the Veyra NVIDIA runtime package; official source: NVIDIA's DLSS repository (lib/Windows_x86_64/rel)"}
+    {"name": "DLSS Super Resolution (nvngx_dlss.dll, overlay)", "pinned": "/overlay/runtime~1experimental~1nvngx_dlss.dll/url", "pinnedPattern": "/v(?P<v>\\d+(?:\\.\\d+)+)/", "git": "https://github.com/NVIDIA/DLSS", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "laid over the Veyra NVIDIA package's copy (overlay table)"}
   ]
 }
