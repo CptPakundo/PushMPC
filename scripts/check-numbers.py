@@ -1,7 +1,7 @@
 """check-numbers.py: the bare-number ratchet beside check-size.ps1 (which calls it). Counts, per product source file, the
 numeric literals no name explains. Scope, excluded paths and the benign values are data in numbers-baseline.json, with the
 per-file counts. The total may only fall (numbers may move between existing files); a new file (not in the --base tree) must have none; a base
-older than the guard (no numbers-baseline.json there) is judged by the stored total only. Not counted: comments, strings and char literals (format widths, version strings),
+older than the guard (no numbers-baseline.json there) is judged by the stored total only. Not counted: comments (blanked before the preprocessor pass), strings and char literals (format widths, version strings),
 preprocessor lines except a function-like #define's body, named definitions (a const/constexpr declaration's
 initializer, object-like #define, enum bodies), static_assert, array sizes/indexes [n], shift counts, hex/binary bit
 patterns, numbers next to a *version* name, and the benign values in the JSON (0, 1, 2, 0.5, 2^n, 2^n-1 ranges, powers of
@@ -16,8 +16,9 @@ LEX = re.compile(r'''(?P<skip>//[^\n]*|/\*.*?\*/|R"(?P<d>[^(\s]{0,16})\(.*?\)(?P
                  r'''|(?P<id>[A-Za-z_]\w*)|(?P<op><<=?|>>=?|==|!=|<=|>=|[^\s\w])''', re.S)
 
 def tokens(text):
-    out, pp, cont, body = [], [], False, False
-    for line in text.replace('\r\n', '\n').split('\n'):   # preprocessor: only a function-like #define's body is scanned
+    out, pp, cont, body = [], [], False, False   # comments first (as C does; a "//" in a string stays text), as blanks
+    text = LEX.sub(lambda m: re.sub(r'[^\n]', ' ', m[0]) if m[0][:2] in ('//', '/*') else m[0], text.replace('\r\n', '\n'))
+    for line in text.split('\n'):   # preprocessor: only a function-like #define's body is scanned
         s = line.lstrip()
         if cont:   # a directive's continuation line
             line = line if body else ''

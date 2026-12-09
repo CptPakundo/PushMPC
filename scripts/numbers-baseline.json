@@ -161,7 +161,7 @@
     "pushmpc/include/pushmpc/grain_meter_capture.h": 2,
     "pushmpc/include/pushmpc/hud_lock.h": 14,
     "pushmpc/include/pushmpc/hud_scene.h": 83,
-    "pushmpc/include/pushmpc/pushcore_abi.h": 9,
+    "pushmpc/include/pushmpc/pushcore_abi.h": 2,
     "pushmpc/include/pushmpc/unlocks.h": 2,
     "pushmpc/include/pushmpc/zluda_vsr.h": 64,
     "pushmpc/src/HeldFrames.h": 58,
