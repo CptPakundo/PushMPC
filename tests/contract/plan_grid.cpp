@@ -241,6 +241,8 @@ LOGIC_MODULE(plan) {
         Source src = kSrcs[si].s; src.contentClass = 1; src.contentConf = 0.9f;
         grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + "/vis/1/c16/" + vr.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
     }
+    // an upscaler picked on a card without it (DLSS SR: RTX VSR runs on an RTX card, FSR on a GTX): planned as what runs
+    for (int gi : { 2, 4 }) { Settings s; s.upscaler = Upscaler::Dlss; grid.Row(std::string(kGpus[gi].id) + "/bd1080/4k240/vis/0/c16/upDlss", s, kSrcs[0].s, kDisps[0].d, MakeGpu(kGpus[gi]), {}); }
     // the NR sub-grid (LAD-NR1): NR's own drop-down (Auto at each priority, Custom) on the GPUs with an NR runtime, live action
     // (NR Auto's presets run on it), both general presets, incl. the battery display
     // (LAD-NR2: + NR Auto Performance with a pinned 2x, the multiplier the size rung never moves)

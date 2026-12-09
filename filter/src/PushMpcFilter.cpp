@@ -2421,8 +2421,7 @@ private:
         if (st.fg && m_osdFgVer.empty())
             m_osdFgVer = LoadedDllVersion(st.fgMethod == pm::FgMethod::Dlssg ? L"nvngx_dlssg.dll" : st.fgMethod == pm::FgMethod::Fsr ? L"amd_fidelityfx_framegeneration_dx12.dll" : nullptr);
         if (st.sr && m_osdSrVer.empty())
-            m_osdSrVer = LoadedDllVersion(st.srMethod == pm::Upscaler::Rtx ? L"nvngx_vsr.dll" : st.srMethod == pm::Upscaler::Xess ? L"libxess.dll"
-                                          : st.srMethod == pm::Upscaler::Fsr ? L"amd_fidelityfx_upscaler_dx12.dll" : st.srMethod == pm::Upscaler::Dlss ? L"nvngx_dlss.dll" : nullptr);
+            m_osdSrVer = LoadedDllVersion(pm::UpRowOf(st.srMethod).dll);
     }
     std::atomic<double> m_osdUntilMs = 0.0;          // Brief: shown until this QpcMs
     std::atomic<bool> m_updateTried = false;         // the automatic update check ran in this playback
@@ -8169,7 +8168,7 @@ private:
             const int f = ComboSel(m_Dlg, IDC_PM_FGMETHOD), u = ComboSel(m_Dlg, IDC_PM_UPSCALER);
             const uint32_t fc[] = { 0, pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi };
             if (f > 0 && f < int(std::size(fc)) && !m_capsGpu.has(fc[f])) note += std::format(L"{}: {}; Auto's method is used. ", f == 1 && !m_capsGpu.nativeVfg() ? L"DirectML VFG (Experimental)" : pm::FgMethodLabel(pm::FgMethod(f)), m_capsGpu.reason[fc[f]]);
-            if (u > 0 && u < int(std::size(pm::kUpRows)) && !m_capsGpu.has(pm::kUpRows[u].cap)) note += std::format(L"Upscaler: {}; Auto's is used. ", m_capsGpu.reason[pm::kUpRows[u].cap]);
+            if (u > 0 && u < int(std::size(pm::kUpRows)) && !m_capsGpu.has(pm::kUpRows[u].cap)) note += std::format(L"Upscaler: {}; {} is used. ", m_capsGpu.reason[pm::kUpRows[u].cap], pm::UpscalerName(pm::UpscalerThatRuns(m_capsGpu, pm::kUpRows[u].v)));
             if (!m_capsGpu.has(pm::kCapVsrFamilies)) note += L"Upscale style: " + m_capsGpu.reason[pm::kCapVsrFamilies] + L". ";
             if (!m_capsGpu.has(pm::kCapNr)) note += L"Neural Rendering: " + m_capsGpu.reason[pm::kCapNr] + L". ";
             if (ComboSel(m_Dlg, IDC_PM_HDRMETHOD) == 1 && !m_capsGpu.has(pm::kCapRtxHdr)) note += L"RTX Video HDR: " + m_capsGpu.reason[pm::kCapRtxHdr] + L"; PushMPC's curve is used. ";
