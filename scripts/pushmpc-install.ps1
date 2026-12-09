@@ -1722,7 +1722,12 @@ function Write-SetupPayload([string]$releaseFolder, [string]$dest, [string]$vers
 }
 
 # ------------------------------------------------------------------------------------------------ MPC-HC
-function Get-MpcHcProcesses { @(Get-Process -Name 'mpc-hc64', 'mpc-hc' -ErrorAction SilentlyContinue) }
+# a player's running processes, by the players table's Windows row (detect.proc)
+function Get-PlayerProcesses([string]$player) {
+    $names = @($PmPlayers | Where-Object { $_.player -eq $player -and $_.os -eq 'win' } | ForEach-Object { $_.detect.proc })
+    if (-not $names.Count) { return @() }
+    @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+}
 # processes that have a file of this component loaded
 function Get-Holders([string]$dir) {
     $full = [IO.Path]::GetFullPath($dir).TrimEnd('\') + '\'
@@ -1858,7 +1863,6 @@ function Restore-MpcVrHdr {
 # that counts as installed), -MpcBeBackupKey; actions mpcbe-apply / mpcbe-remove run only these steps.
 $MpcBeFilters = Join-Path $MpcBeRegRoot 'ExternalFilters'
 $MpcBeDecoderKey = Join-Path $MpcBeRegRoot 'Filters\MPC Video Decoder'
-function Get-MpcBeProcesses { @(Get-Process -Name 'mpc-be64', 'mpc-be' -ErrorAction SilentlyContinue) }
 function Set-StateValue($state, [string]$name, $value) { $state | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force }
 function Get-StateValue($state, [string]$name) { if ($state.PSObject.Properties[$name]) { return $state.$name }; return '' }
 # the installed mpc-be64.exe (same rules as the filter's MpcBeInstalled()), or '' when MPC-BE is not here
@@ -3212,8 +3216,8 @@ switch ($Action) {
         Write-Host "  Runtime: Veyra's package $($Runtime.Asset) (https://github.com/$($Runtime.Repo)/releases/tag/$($Runtime.Tag)), SHA-256 $($Runtime.Sha256)"
         foreach ($n in @('filter', 'core')) { $bad = Test-ComponentFiles (Join-Path $StageDir $n); if ($bad) { Fail "$StageDir\$n is not complete ($bad). From a source checkout run: pushmpc-install.ps1 stage" } }
         Show-Selection $StageDir
-        if (-not $DryRun -and -not $NoMpcHc -and (Get-MpcHcProcesses).Count) { Fail 'MPC-HC is running. Close it, then run the installer again (MPC-HC also rewrites its settings when it closes).' }
-        if (-not $DryRun -and -not $NoMpcBe -and (Get-MpcBeProcesses).Count) { Fail 'MPC-BE is running. Close it, then run the installer again (MPC-BE also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc').Count) { Fail 'MPC-HC is running. Close it, then run the installer again (MPC-HC also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be').Count) { Fail 'MPC-BE is running. Close it, then run the installer again (MPC-BE also rewrites its settings when it closes).' }
         if (-not $DryRun -and -not $NoPotPlayer -and (Get-PotPlayerProcesses).Count) { Fail 'PotPlayer is running. Close it, then run the installer again (PotPlayer also rewrites its settings when it closes).' }
         Progress 2 'Preparing the runtime'
         Step "Installing to $InstallDir"
@@ -3413,8 +3417,8 @@ switch ($Action) {
     }
 
     'uninstall' {
-        if (-not $DryRun -and -not $NoMpcHc -and (Get-MpcHcProcesses).Count) { Fail 'MPC-HC is running. Close it first.' }
-        if (-not $DryRun -and -not $NoMpcBe -and (Get-MpcBeProcesses).Count) { Fail 'MPC-BE is running. Close it first.' }
+        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc').Count) { Fail 'MPC-HC is running. Close it first.' }
+        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be').Count) { Fail 'MPC-BE is running. Close it first.' }
         if (-not $DryRun -and -not $NoPotPlayer -and (Get-PotPlayerProcesses).Count) { Fail 'PotPlayer is running. Close it first.' }
         # the elevated logon tasks of earlier builds (Plex proxy, Plex libmpv, libmpv checks) go first: if one stays
         # (administrator prompt declined), stop before anything changes, so none is left running a deleted script
