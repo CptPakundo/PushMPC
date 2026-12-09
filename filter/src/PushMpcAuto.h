@@ -665,7 +665,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int fgQuality = 1;        // VFG model 0..2, or PushFlow tier 0..2
     bool deband = false; int debandStrength = 1; wire::Values wire;   // wire: the wire rows' pinned values (Decide's wire::Resolve; kUnset = Auto)
     int grainRemoval = 0;      // pushcore grainRemoval: 0 off, 1 on (pinned), 2 Auto (on while the grain meter has evidence)
-    double grainStrength = 0.8;
+    double grainStrength = pm::grain::kStrengthDefault;
     std::wstring grainNote;
     bool animation = false;   // treated as animation (Settings.animation On, or Auto: measured as hand-drawn animation)
     bool drawnCg = false;     // Auto: drawn, measured as rendered 3D CG (kPolicyDrawnCg: no sign hold, line art, anime deband, _DS)

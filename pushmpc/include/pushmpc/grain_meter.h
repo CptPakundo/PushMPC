@@ -11,6 +11,7 @@
 // Header-only so the filter's auto_test checks it on the reference tiles without a GPU.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -55,6 +56,7 @@ constexpr double FLOOR = 1.5;
 struct Block { double pb; float fm; double ge, lvl; int64_t t, j; };
 struct Band {
     int n = 0, nTrip = 0, nTiles5 = 0; bool decidable = false;
+    int tc[16] = {};   // P790g TEST ONLY: flat blocks per tile in this band (logged with PUSHMPC_TEST_GRAIN_METER_TILE_COUNTS=1)
     double sigma = NAN, ciLo = NAN, ciHi = NAN, level = 0, levelOut = 0, nanShare = 0;
     std::string state, stateOut;
 };
@@ -114,6 +116,7 @@ inline Result meter(const std::vector<Block>& all, double khp, bool g3)
         Band& e = res.b[m]; std::set<int64_t> trips; std::map<int64_t, int> tc; double sum = 0;
         for (size_t i = 0; i < k.size(); ++i) if (bi[i] == m) { ++e.n; trips.insert(k[i]->t); ++tc[k[i]->j]; sum += k[i]->pb; }
         e.nTrip = int(trips.size());
+        for (const auto& [q, c] : tc) if (q >= 0 && q < 16) e.tc[q] = c;
         for (int64_t q : tiles) if (tc[q] >= 5) ++e.nTiles5;
         e.decidable = e.n >= 20 && e.nTrip >= 3 && e.nTiles5 >= 2;
         if (e.n) {
@@ -481,6 +484,45 @@ inline std::pair<int, int> phasecorr(const Img& A, const Img& Bm, double* gap = 
     if (gap) *gap = b1 - b2;
     int iy = int(bi / qw), ix = int(bi % qw); int dy = iy < qh / 2 ? iy : iy - qh, dx = ix < qw / 2 ? ix : ix - qw; return {4 * dy, 4 * dx};
 }
+// P810g (grain SD path R1; NOTHING calls it yet): the SD seed of s784.py (s775.seed_fix): phasecorr on the centred power-of-two crop of the
+// active picture, then a cost check on the quarter-mean grid overlap: candidates {seed, (0,0)}; (0,0) only when its mean squared difference
+// is strictly lower (ties and an empty overlap keep the seed). cost = s775.cost: quarter means (4x4, as phasecorr: double sum, then float),
+// the neighbour shifted by shift_int (edge clamp), margin max(|s|) // 4 + 1 quarter pixels per candidate, float difference squared in double,
+// numpy pairwise mean. The tile path keeps plain phasecorr (its seeds feed the 4K / 1080p fnv gates).
+static double nppairwise(const double* a, size_t n)   // numpy pairwise_sum (float64, contiguous): blocks of <= 128 as npsum, halves split at a multiple of 8
+{
+    if (n < 8) { double r = 0; for (size_t i = 0; i < n; ++i) r += a[i]; return r; }
+    if (n <= 128) { double r[8]; for (int k = 0; k < 8; ++k) r[k] = a[k]; size_t i = 8;
+        for (; i < n - (n % 8); i += 8) for (int k = 0; k < 8; ++k) r[k] += a[i + k];
+        double res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7])); for (; i < n; ++i) res += a[i]; return res; }
+    size_t n2 = n / 2; n2 -= n2 % 8; return nppairwise(a, n2) + nppairwise(a + n2, n - n2);
+}
+inline std::vector<float> sdQmean(const Img& Z, int sy, int sx)   // quarter means of Z shifted by (sy, sx) with edge clamp (m0c.shift_int)
+{
+    const int qh = Z.H / 4, qw = Z.W / 4; std::vector<float> q((size_t)qh * qw);
+    for (int y = 0; y < qh; ++y) for (int x = 0; x < qw; ++x) { double s = 0;
+        for (int a = 0; a < 4; ++a) for (int b = 0; b < 4; ++b) s += Z.at(clampi(4 * y + a + sy, 0, Z.H - 1), clampi(4 * x + b + sx, 0, Z.W - 1));
+        q[(size_t)y * qw + x] = (float)(s / 16.0); }
+    return q;
+}
+inline double sdSeedCost(const Img& A, const Img& Bm, int sy, int sx)
+{
+    const int qh = A.H / 4, qw = A.W / 4, m = std::max(std::abs(sy), std::abs(sx)) / 4 + 1;
+    if (qh - 2 * m <= 0 || qw - 2 * m <= 0) return NAN;   // numpy: the mean of an empty overlap is nan (never lower)
+    const std::vector<float> qa = sdQmean(A, 0, 0), qb = sdQmean(Bm, sy, sx); std::vector<double> d;
+    d.reserve((size_t)(qh - 2 * m) * (qw - 2 * m));
+    for (int y = m; y < qh - m; ++y) for (int x = m; x < qw - m; ++x) { const double v = (double)(float)(qa[(size_t)y * qw + x] - qb[(size_t)y * qw + x]); d.push_back(v * v); }
+    return nppairwise(d.data(), d.size()) / double(d.size());
+}
+struct SdSeedOut { int s[2] = {}; bool fallback = false; int raw[2] = {}; double gap = 0; };
+inline SdSeedOut SdSeed(const Img& A, const Img& Bm)
+{
+    const Crop c = Pow2Crop(A.W, A.H); Img ca{c.h, c.w, std::vector<float>((size_t)c.h * c.w)}, cb = ca;
+    for (int y = 0; y < c.h; ++y) for (int x = 0; x < c.w; ++x) { ca.v[(size_t)y * c.w + x] = A.at(c.y + y, c.x + x); cb.v[(size_t)y * c.w + x] = Bm.at(c.y + y, c.x + x); }
+    SdSeedOut o; const auto s = phasecorr(ca, cb, &o.gap); o.raw[0] = o.s[0] = s.first; o.raw[1] = o.s[1] = s.second;
+    if (s != std::pair<int, int>{0, 0} && sdSeedCost(A, Bm, 0, 0) < sdSeedCost(A, Bm, s.first, s.second)) { o.s[0] = o.s[1] = 0; o.fallback = true; }
+    return o;
+}
 // np.gradient (edge_order 1, unit spacing) along y and x; T = float (float32 input) or double.
 template <class T> void gradient(const std::vector<T>& f, int H, int W, std::vector<T>& gy, std::vector<T>& gx)
 {
@@ -517,6 +559,24 @@ inline Unit frontUnit(const Img& G, const Img& N0, const Img& N1, bool full, int
         if (recOut) recOut->insert(recOut->end(), rec.begin(), rec.end()); for (double e : es) u.edgeMax = std::max(u.edgeMax, e);
         u.fl[k][0] = std::move(fl.first); u.fl[k][1] = std::move(fl.second); }
     return frontRest(std::move(u), G, N0, N1, full);
+}
+// P826g (grain SD path R2): one SD unit = the whole (active) picture: per neighbour the SD seed (SdSeed: pow2 crop phasecorr + {seed, 0} cost
+// check, s775.seed_fix), then align and frontRest as frontUnit. j (out) = SdLabel of each flat block (2x2 cell; frontRest's grid: EV 96, B 16).
+// A picture under 208 px in a dimension has no blocks: an empty unit (frontRest's percentile needs one block).
+inline Unit frontUnitSd(const Img& G, const Img& N0, const Img& N1, std::vector<int64_t>& j, int path = 0)
+{
+    Unit u; const Img* N[2] = {&N0, &N1}; j.clear();
+    if (G.H < 2 * 96 + 16 || G.W < 2 * 96 + 16) return u;
+    const bool fast = path == 2 || (path == 0 && !VerbatimSearch());
+    for (int k = 0; k < 2; ++k) {
+        const SdSeedOut s = SdSeed(G, *N[k]); u.seed[k][0] = s.s[0]; u.seed[k][1] = s.s[1]; u.pcgap[k] = s.gap; std::vector<Rec> rec; std::vector<double>& es = u.es[k];
+        auto fl = align(G, *N[k], s.s[0], s.s[1], kMeterRC, kMeterRF, rec, &es, fast);
+        for (double e : es) u.edgeMax = std::max(u.edgeMax, e);
+        u.fl[k][0] = std::move(fl.first); u.fl[k][1] = std::move(fl.second); }
+    u = frontRest(std::move(u), G, N0, N1, false);
+    const int nx = (G.W - 2 * 96 - 16) / 16 + 1;
+    for (int i : u.fb) j.push_back(SdLabel(96 + (i % nx) * 16, 96 + (i / nx) * 16, 16, G.W, G.H));
+    return u;
 }
 // seeds / gaps as the GPU seed stage read them back; fl[k][0] = fy, fl[k][1] = fx of neighbour k (0 = N0, 1 = N1), H x W each (moved in).
 // edgeMax = -1 and es empty: the search-edge share is not read back from the GPU (the worker does not use it).
@@ -623,11 +683,11 @@ public:
     ~Worker()   // P404: an open shot is dropped at close, but said so in the log (shot, triplets measured, tiles done, triplets still waiting)
     {
         { std::lock_guard l(mu_); stop_ = true; abort_.store(true); } cv_.notify_all(); th_.join();
-        const size_t waiting = raw_.size() + work_.size();
+        const size_t waiting = raw_.size() + work_.size() + blk_.size();
         const int partial = work_.empty() ? 0 : work_.front().next;
         if (trips_ > 0 || waiting > 0)
             log_(std::format("TEST ONLY grain meter: shot {} dropped at close, no table ({} triplet(s) measured, {} tile(s) of the next done, {} triplet(s) waiting)",
-                             waiting ? (work_.empty() ? raw_.front().shot : work_.front().shot) : shot_, trips_, partial, waiting));
+                             waiting ? (!work_.empty() ? work_.front().shot : !raw_.empty() ? raw_.front().shot : blk_.front().shot) : shot_, trips_, partial, waiting));
     }
     Worker(const Worker&) = delete; Worker& operator=(const Worker&) = delete;
 
@@ -643,6 +703,42 @@ public:
         {   // P523: the queue-full check first, so a refused Submit reads nothing (also with released null); the test copy under the same lock
             std::lock_guard l(mu_); if (raw_.size() + work_.size() >= size_t(kTriplets)) return false;
             if (!released) { const size_t rows = size_t(kSlots) * 2048; r.own.assign(data, data + pitch * rows); r.data = r.own.data(); }
+            raw_.push_back(std::move(r)); ++inFlight_; }
+        cv_.notify_all();
+        return true;
+    }
+    // P728g TEST ONLY (meter (c)): a triplet's flat blocks already derived from the GPU table (pb, fm, ge, lvl, j; t is set to kCentre[triplet]),
+    // into the same meter() + Levels() as Submit. False when a shot's 4 triplets already wait (the caller counts it).
+    // P826g: sd = an SD shot's triplet (0..13): t = SdCentre(triplet), queue limit kSdTriplets, SD close / early-publish rule.
+    bool SubmitBlocks(uint64_t shot, int triplet, std::vector<ref::Block> blocks, std::chrono::steady_clock::time_point shotStart = {}, bool sd = false)
+    {
+        { std::lock_guard l(mu_); if (raw_.size() + work_.size() + blk_.size() >= size_t(sd ? kSdTriplets : kTriplets)) return false;
+          blk_.push_back({shot, triplet, std::move(blocks), shotStart, sd}); ++inFlight_; }
+        cv_.notify_all();
+        return true;
+    }
+    // P826g (grain SD path R2): an SD triplet (0..13) as its three W x H luma pictures in codes (slot 0 = centre - 1, 1 = centre, 2 = centre + 1),
+    // the whole active picture each: ONE unit per triplet (frontUnitSd, 2x2 cell labels), t = SdCentre(triplet). The SD shot closes at its 14th
+    // triplet, a newer shot or Drain. False (nothing taken) when 14 triplets already wait. R3 feeds it from the capture's SD staging read.
+    bool SubmitSd(uint64_t shot, int triplet, std::array<ref::fe::Img, kSlots> pics, std::chrono::steady_clock::time_point shotStart = {})
+    {
+        Trip t{shot, triplet, {}, 0, {}, shotStart, true};
+        for (int s = 0; s < kSlots; ++s) t.slot[s].push_back(std::move(pics[size_t(s)]));
+        { std::lock_guard l(mu_); if (raw_.size() + work_.size() + blk_.size() >= size_t(kSdTriplets)) return false;
+          work_.push_back(std::move(t)); ++inFlight_; }
+        cv_.notify_all();
+        return true;
+    }
+    // P833g (grain SD path R3a): an SD triplet (0..13) in the capture's SD staging layout: one W x 3H luma plane, slot s (0..2) = the FULL W x H picture
+    // at row SdSlotRow(s, H) (stride H rows), pitch bytes a row. The worker reads it (ConvertSd: the active rect over the triplet, even, each slot cropped
+    // to it), stores 1 in *released, then measures it as SubmitSd. released null: copied when accepted (tests). False (nothing read) when 14 triplets wait.
+    bool SubmitSdRaw(uint64_t shot, int triplet, const uint8_t* data, size_t pitch, Sample fmt, int w, int h, std::atomic<int>* released,
+                     std::chrono::steady_clock::time_point shotStart = {})
+    {
+        if (w <= 0 || h <= 0) return false;
+        Raw r{shot, triplet, data, pitch, fmt, released, {}, {}, shotStart, w, h};
+        {   std::lock_guard l(mu_); if (raw_.size() + work_.size() + blk_.size() >= size_t(kSdTriplets)) return false;
+            if (!released) { const size_t rows = size_t(kSlots) * size_t(h); r.own.assign(data, data + pitch * rows); r.data = r.own.data(); }
             raw_.push_back(std::move(r)); ++inFlight_; }
         cv_.notify_all();
         return true;
@@ -677,7 +773,7 @@ public:
     void KeepBlocks() { std::lock_guard l(mu_); keepBlocks_ = true; }
     std::vector<std::pair<uint64_t, std::vector<ref::Block>>> ShotBlocks() { std::lock_guard l(mu_); return shotBlocks_; }
     // P499 (2b-2): the merge levels of `shot` = the per-band levelOut of that shot's table (one frame-wide vector, never per tile);
-    // P551: the merge's strength is grainmerge::MergeStrength of these (kGrainMergeStrengthScale x level), applied at the merge, not here.
+    // P551: the merge's strength is pm::grain::MergeStrength of these (GrainStrength x level, logic/picture/grain.h), applied at the merge, not here.
     // False and sd = 0 (merge off, exact passthrough) before the shot's table exists (its 4th triplet, frames 21-23, + worker time),
     // for any other shot, when the clip abstained, and (P513) when every level is 0 (clean).
     bool Levels(uint64_t shot, double sd[6]) { std::lock_guard l(mu_); return LevelsOf(lvShot_, lvOk_ ? lvSd_ : nullptr, shot, sd); }
@@ -700,8 +796,9 @@ public:
 
 private:
     struct Raw { uint64_t shot; int triplet; const uint8_t* data; size_t pitch; Sample fmt; std::atomic<int>* released; std::vector<uint8_t> own;
-                 std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart; };
-    struct Trip { uint64_t shot; int triplet; std::vector<ref::fe::Img> slot[kSlots]; int next = 0; std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart{}; };
+                 std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart; int sdW = 0, sdH = 0; };   // P833g: sdW > 0 = an SD raw triplet
+    struct Trip { uint64_t shot; int triplet; std::vector<ref::fe::Img> slot[kSlots]; int next = 0; std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart{};
+                  bool sd = false; };   // P826g: an SD triplet (slot[s] = one W x H picture)
     std::chrono::steady_clock::time_point shotStart_{}; std::atomic<int> gpuTiles_{0}, cpuTiles_{0}; bool firstTimed_ = false;   // P520 (worker thread; counters also helpers)
     ref::fe::Unit TileUnit(Trip& t, int j)   // P520: the GPU flows when the tile has them, else the CPU phasecorr + align (the default)
     {
@@ -732,12 +829,55 @@ private:
     std::chrono::steady_clock::time_point shotT0_{};   // P506: the shot's first tile (worker thread only)
     std::mutex mu_; std::condition_variable cv_, done_;
     std::deque<Raw> raw_; std::deque<Trip> work_;
+    struct Blk { uint64_t shot; int triplet; std::vector<ref::Block> b; std::chrono::steady_clock::time_point shotStart; bool sd = false; };
+    std::deque<Blk> blk_;   // P728g TEST ONLY (meter (c)): derived block lists
+    void Blocks(Blk& k)   // P728g: one derived triplet, the same shot bookkeeping as Unit / Triplet
+    {
+        if (k.shot != shot_) { CloseShot(); shot_ = k.shot; }
+        if (trips_ == 0 && blocks_.empty()) { shotT0_ = std::chrono::steady_clock::now(); shotStart_ = k.shotStart; firstTimed_ = false; gpuTiles_.store(0); cpuTiles_.store(0); }
+        for (ref::Block& b : k.b) { b.t = int64_t(k.sd ? SdCentre(k.triplet) : kCentre[k.triplet]); blocks_.push_back(b); }
+        TripletDone(k.triplet, k.sd);
+    }
     bool stop_ = false, drain_ = false; int inFlight_ = 0;   // P502: triplets submitted and not yet fully measured
     uint64_t shot_ = 0; std::vector<ref::Block> blocks_; int trips_ = 0;
     std::vector<std::pair<uint64_t, ref::Result>> results_;
     uint64_t lvShot_ = 0; bool lvOk_ = false; double lvSd_[6] = {};   // P499: the newest shot's levels (under mu_)
     std::thread th_;   // last: starts after the members above exist
 
+    // P833g (SD R3a): the SD staging read: codes per slot (NV12 << 2, P010 >> 6, U16 as is), the active rect over the triplet (judgedec temporal max,
+    // 10-bit thresholds, even corners; a whole-dark triplet = the full picture), each slot cropped to it; FNV-1a per slot over the full slot's raw bytes.
+    Trip ConvertSd(const Raw& r)
+    {
+        Trip t{r.shot, r.triplet, {}, 0, {}, r.shotStart, true};
+        const int W = r.sdW, H = r.sdH; const size_t bpp = r.fmt == Sample::NV12 ? 1 : 2;
+        std::vector<uint16_t> codes[kSlots]; const uint16_t* planes[kSlots]; std::string sums;
+        for (int s = 0; s < kSlots; ++s) {
+            codes[s].resize(size_t(W) * H); uint32_t h = 2166136261u;
+            for (int y = 0; y < H; ++y) {
+                const uint8_t* p = r.data + (size_t(SdSlotRow(s, H)) + y) * r.pitch;
+                h = Fnv1a(p, size_t(W) * bpp, h);
+                uint16_t* o = codes[s].data() + size_t(y) * W;
+                for (int x = 0; x < W; ++x) {
+                    if (bpp == 1) o[x] = uint16_t(uint32_t(p[x]) << 2);
+                    else { const uint16_t u = uint16_t(p[2 * x] | (p[2 * x + 1] << 8)); o[x] = uint16_t(r.fmt == Sample::P010 ? u >> 6 : u); }
+                }
+            }
+            planes[s] = codes[s].data();
+            sums += std::format(" {:08x}", h);
+        }
+        if (r.released) r.released->store(1, std::memory_order_release);
+        Rect a = ActiveRect(planes, kSlots, W, H, size_t(W), 10, true);
+        if (a.y1 <= a.y0 || a.x1 <= a.x0) a = Rect{ 0, H, 0, W, true, false };   // a 1-row/col rect rounded away: the full picture (frontUnitSd: < 208 px = no blocks)
+        for (int s = 0; s < kSlots; ++s) {
+            ref::fe::Img im; im.H = a.y1 - a.y0; im.W = a.x1 - a.x0; im.v.resize(size_t(im.H) * im.W);
+            for (int y = 0; y < im.H; ++y) { const uint16_t* p = codes[s].data() + size_t(a.y0 + y) * W + a.x0; float* o = im.v.data() + size_t(y) * im.W;
+                for (int x = 0; x < im.W; ++x) o[x] = float(p[x]); }
+            t.slot[s].push_back(std::move(im));
+        }
+        log_(std::format("TEST ONLY grain meter: shot {} SD triplet {} (frames {}-{} since the shot start) taken by the worker; {}x{}, active rows {}:{} cols {}:{}{}; luma FNV-1a per slot (full picture):{}",
+                         r.shot, r.triplet, SdCentre(r.triplet) - 1, SdCentre(r.triplet) + 1, W, H, a.y0, a.y1, a.x0, a.x1, a.dark ? " (dark: full picture)" : a.bars ? " (bars)" : "", sums));
+        return t;
+    }
     Trip Convert(const Raw& r)
     {
         Trip t{r.shot, r.triplet, {}, 0, r.flows, r.shotStart};
@@ -774,31 +914,46 @@ private:
         const ref::Result res = ref::meter(blocks_, kKhp, true);
         double sdTmp[6]; const bool pub = Publishable(res, sdTmp);
         log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3, levels {}){}", shot_, trips_, blocks_.size(), PublishWord(res, pub), FormatResult(res)));
+        if (const char* tce = std::getenv("PUSHMPC_TEST_GRAIN_METER_TILE_COUNTS"); tce && std::strcmp(tce, "1") == 0)   // P790g TEST ONLY: per band, flat blocks per tile 0..15
+            for (int m = 0; m < ref::NB; ++m) { std::string l; for (int q = 0; q < 16; ++q) l += std::format(" {}", res.b[m].tc[q]);
+                log_(std::format("TEST ONLY grain meter tile counts (P790g): shot {} band {} n {} tiles>=5 {}:{}", shot_, ref::NAMES[m], res.b[m].n, res.b[m].nTiles5, l)); }
         log_(std::format("TEST ONLY grain meter: shot {} table after {:.1f} s of worker time since its first tile ({} tile thread(s), front end {})", shot_, ShotSeconds(), threads_, ref::fe::FastPathName()));
         if (!firstTimed_) { firstTimed_ = true; TimeLine("first", pub); }
         TimeLine("final", pub);
         { std::lock_guard l(mu_); results_.emplace_back(shot_, res); lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); if (keepBlocks_) shotBlocks_.emplace_back(shot_, blocks_); }
-        blocks_.clear(); trips_ = 0;
+        blocks_.clear(); trips_ = 0; sdDecided_ = false;
     }
     // P506: a triplet's 16 tiles are done: the 4th closes the shot (unchanged); from the 3rd measured triplet on, rule A can decide (nTrip >= 3):
     // the levels so far are published as soon as the clip is not abstain (the 4th refines them); nothing is published while it abstains
-    void TripletDone(int triplet)
+    // P826g SD (P793g schedule): the table is read and logged after EVERY SD triplet from the 3rd; only the FIRST decided one (clip not abstain)
+    // publishes (when Publishable); later early reads do not re-publish; the 14th triplet (or a newer shot / Drain) closes and re-publishes the final.
+    bool sdDecided_ = false;   // P826g: the open SD shot's first decided early table was seen (worker thread)
+    void TripletDone(int triplet, bool sd = false)
     {
         ++trips_;
-        if (triplet == kTriplets - 1) { CloseShot(); return; }
+        if (triplet == (sd ? kSdTriplets : kTriplets) - 1) { CloseShot(); return; }
         if (trips_ < 3) return;
         const ref::Result res = ref::meter(blocks_, kKhp, true);
         double sdTmp[6]; const bool pub = Publishable(res, sdTmp);   // P513: the same rule as the final table (abstain or every level 0 -> nothing)
         log_(std::format("TEST ONLY grain meter: shot {} early levels ({} triplet(s), {} flat blocks, rule G3, {:.1f} s since its first tile, {} tile thread(s)): {}{}", shot_, trips_,
-                         blocks_.size(), ShotSeconds(), threads_, PublishWord(res, pub), FormatResult(res)));
+                         blocks_.size(), ShotSeconds(), threads_, sd && sdDecided_ ? "read only (SD: the first decided table stays published)" : PublishWord(res, pub), FormatResult(res)));
         if (!firstTimed_) { firstTimed_ = true; TimeLine("first", pub); }
         std::lock_guard l(mu_); early_.push_back({shot_, trips_, res});
+        if (sd) { if (sdDecided_ || res.clip == "abstain") return; sdDecided_ = true; }
         if (pub) { lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); }
+    }
+    // P826g: an SD triplet = one unit (the whole active picture; CPU seed + align), blocks labelled by their 2x2 cell, t = SdCentre(triplet)
+    void SdUnit(Trip& t)
+    {
+        std::vector<int64_t> jj; const ref::fe::Unit u = ref::fe::frontUnitSd(t.slot[1][0], t.slot[0][0], t.slot[2][0], jj); cpuTiles_.fetch_add(1);
+        for (size_t i = 0; i < u.fb.size(); ++i) blocks_.push_back({u.pb[i], u.fm[i], u.ge[i], u.lvl[i], int64_t(SdCentre(t.triplet)), jj[i]});
+        t.next = kTiles; TripletDone(t.triplet, true);
     }
     void Unit(Trip& t)   // one tile of the triplet: centre slot 1, neighbours slots 0 and 2
     {
         if (t.shot != shot_) { CloseShot(); shot_ = t.shot; }
         if (trips_ == 0 && t.next == 0 && blocks_.empty()) { shotT0_ = std::chrono::steady_clock::now(); ShotStartOf(t); }
+        if (t.sd) { SdUnit(t); return; }
         const int j = t.next;
         const ref::fe::Unit u = TileUnit(t, j);
         for (size_t i = 0; i < u.fb.size(); ++i) blocks_.push_back({u.pb[i], u.fm[i], u.ge[i], u.lvl[i], int64_t(kCentre[t.triplet]), int64_t(j)});
@@ -811,6 +966,7 @@ private:
     {
         if (t.shot != shot_) { CloseShot(); shot_ = t.shot; }
         if (trips_ == 0 && blocks_.empty()) { shotT0_ = std::chrono::steady_clock::now(); ShotStartOf(t); }
+        if (t.sd) { if (abort_.load()) return false; SdUnit(t); return true; }   // P826g: one unit, no helper threads
         std::vector<std::vector<ref::Block>> per(kTiles); std::atomic<int> next{0}, done{0};
         auto body = [&] {
             for (int j; !abort_.load() && (j = next.fetch_add(1)) < kTiles;) {
@@ -833,11 +989,17 @@ private:
     {
         std::unique_lock l(mu_);
         for (;;) {
-            cv_.wait(l, [this] { return stop_ || drain_ || !raw_.empty() || !work_.empty(); });
+            cv_.wait(l, [this] { return stop_ || drain_ || !raw_.empty() || !work_.empty() || !blk_.empty(); });
             if (stop_) return;
+            if (!blk_.empty()) {   // P728g: a derived triplet (meter (c)); before the drain branch, so a drain closes the shot after it
+                Blk k = std::move(blk_.front()); blk_.pop_front();
+                l.unlock(); Blocks(k); l.lock();
+                if (inFlight_ > 0) --inFlight_; done_.notify_all();
+                continue;
+            }
             if (!raw_.empty()) {   // read the caller's buffer first, so it is released before any meter maths
                 Raw r = std::move(raw_.front()); raw_.pop_front();
-                l.unlock(); Trip t = Convert(r); l.lock();
+                l.unlock(); Trip t = r.sdW > 0 ? ConvertSd(r) : Convert(r); l.lock();   // P833g: SD raw triplets read apart (tile Convert unchanged)
                 work_.push_back(std::move(t));
                 continue;
             }
@@ -857,5 +1019,31 @@ private:
         }
     }
 };
+
+// P723g TEST ONLY (R7b, PUSHMPC_TEST_GRAIN_METER_C=1): meter (c)'s host derivation from the GPU block table (PushCoreGrain.h kHlslMc record:
+// 6400 x 11 doubles gx1 gy1 gx2 gy2 sp se sl f0y f0x f1y f1x, tile-major, 400 blocks a tile) the way meter_c.front / frontRest do it:
+// em = max of hypot over the two largest squared gradients, per tile flat = em <= numpy 40th percentile of the tile's 400 em,
+// pb / ge / lvl = sum / 256, fm = max over the 4 flow means (float of sum / 256) of |m - nearbyint(m)|.
+struct McDerived { double em[6400]; uint8_t flat[6400]; float fm[6400]; double pb[6400], ge[6400], lvl[6400]; double thr[16]; int nflat = 0; };
+inline void McDerive(const double* rec, McDerived& d)
+{
+    d.nflat = 0;
+    for (int j = 0; j < 16; ++j) {
+        std::vector<double> e(400);
+        for (int b = 0; b < 400; ++b) { const double* r = rec + size_t(j * 400 + b) * 11; e[b] = std::max(std::hypot(r[0], r[1]), std::hypot(r[2], r[3])); d.em[j * 400 + b] = e[b]; }
+        d.thr[j] = ref::fe::nppct(e, 40);
+        for (int b = 0; b < 400; ++b) { const int i = j * 400 + b; const double* r = rec + size_t(i) * 11; d.flat[i] = d.em[i] <= d.thr[j] ? 1 : 0; d.nflat += d.flat[i];
+            d.pb[i] = r[4] / 256.0; d.ge[i] = r[5] / 256.0; d.lvl[i] = r[6] / 256.0;
+            float f = 0; for (int q = 0; q < 4; ++q) { float m = (float)(r[7 + q] / 256.0); f = std::max(f, std::fabs(m - std::nearbyint(m))); } d.fm[i] = f; }
+    }
+}
+// FNV-1a over the derived flat blocks (index, pb, fm, ge, lvl in block order), for ring vs blocking-read checks
+inline uint32_t McFnv(const McDerived& d)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 6400; ++i) { if (!d.flat[i]) continue; h = Fnv1a(reinterpret_cast<const uint8_t*>(&i), 4, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&d.pb[i]), 8, h);
+        h = Fnv1a(reinterpret_cast<const uint8_t*>(&d.fm[i]), 4, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&d.ge[i]), 8, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&d.lvl[i]), 8, h); }
+    return h;
+}
 
 }   // namespace pushmpc::grainmeter

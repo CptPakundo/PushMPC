@@ -44,7 +44,7 @@
     { "field": "deband", "key": "Deband", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "Deband", "tip": "" },
     { "field": "debandStrength", "key": "DebandStrength", "ctype": "enum", "store": "sz", "words": [["Low", 0], ["Medium", 1], ["High", 2]], "default": "Medium", "reach": ["dshow"], "label": "Deband strength", "tip": "" },
     { "field": "grainRemoval", "key": "GrainRemoval", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "Grain removal", "tip": "" },
-    { "field": "grainStrength", "key": "GrainStrength", "ctype": "double", "store": "sz", "range": [0.05, 2.0], "default": "0.8", "reach": ["dshow"], "label": "", "tip": "" },
+    { "field": "grainStrength", "key": "GrainStrength", "ctype": "double", "store": "sz", "range": [0.05, 2.0], "default": "0.5", "reach": ["dshow"], "label": "", "tip": "" },
     { "field": "subtitleHold", "key": "SubtitleHold", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "Subtitle hold", "tip": "Keeps burned-in subtitles steady in generated frames" },
     { "field": "hudLock", "key": "HudLock", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "Steady logos", "tip": "Keeps channel logos, scores and on-screen graphics steady" },
     { "field": "animation", "key": "Animation", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "Animation", "tip": "Protects cartoons and anime: signs and credits stay steady over pans" },

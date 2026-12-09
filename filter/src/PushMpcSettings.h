@@ -15,6 +15,7 @@
 #include <cmath>
 #include "../../pushmpc/include/pushmpc/pm_root.h"
 #include "../../logic/settings/core_wire.h"   // the settings -> core wire (the rows below, Choice.wire, the hosts' Fill)
+#include "../../logic/picture/grain.h"   // GrainStrength: its default and range (the one strength rule)
 
 namespace pm {
 
@@ -124,7 +125,7 @@ struct Settings {
     int deband = kAuto;     // kAuto, kOff, 1 = on: PushMPC's own deband pass (8-bit SDR sources)
     DebandStrength debandStrength = DebandStrength::Medium;
     int grainRemoval = kAuto;  // kAuto, kOff, 1 = on: film-grain removal (pushcore grainRemoval 2 / 0 / 1); Auto = on while the grain meter has evidence, both Auto presets
-    double grainStrength = 0.8; // GrainStrength: factor on the measured grain level (pushcore grainStrength)
+    double grainStrength = pm::grain::kStrengthDefault; // GrainStrength: factor on the measured grain level (pushcore grainStrength)
     int subtitleHold = kAuto;  // kAuto, kOff, 1 = on (PushFPS 4.5's Subtitle Hold, only while frame generation runs)
     int hudLock = kAuto;       // kAuto, kOff, 1 = on: Live HUD Lock ("Steady logos", pushcore hudLock; only while frame generation runs)
     int animation = kAuto;     // kAuto, kOff, 1 = on: held-frame re-timing (pushcore heldFrames) and Auto's animation tuning; Auto = when the picture is found to be animation
@@ -254,12 +255,11 @@ inline int ParseChoice(const std::wstring& s, int lo, int hi, int def)
     const int n = _wtoi(s.c_str());
     return n >= lo && n <= hi ? n : def;
 }
-// GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = 0.8
+// GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = the default (logic/picture/grain.h)
 inline double ParseGrainStrength(const std::wstring& s)
 {
-    if (s.empty()) return 0.8;
-    wchar_t* end = nullptr; const double v = std::wcstod(s.c_str(), &end);
-    return end != s.c_str() && v >= 0.05 && v <= 2.0 ? v : 0.8;
+    wchar_t* end = nullptr; const double v = s.empty() ? 0.0 : std::wcstod(s.c_str(), &end);
+    return end != s.c_str() ? pm::grain::StrengthOf(v) : pm::grain::kStrengthDefault;
 }
 // The one writer of the decimal settings: two decimals when they read back exactly (as a hand-edited value looks),
 // else the fewest significant digits that read back as the same float / double, so Load(Save(v)) == v
