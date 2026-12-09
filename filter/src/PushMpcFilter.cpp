@@ -7930,7 +7930,7 @@ public:
         for (int id : { IDC_PM_FGMETHOD, IDC_PM_UPSCALER, IDC_PM_HDRMETHOD }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(175), 0);
         m_scrollY = 0;
         m_nrImported = {};
-        Show(pm::LoadSettings());
+        Show(m_shown = pm::LoadSettings());
         m_pushFpsData = PushFpsDataDir();
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_IMPORT), m_pushFpsData.empty() ? SW_HIDE : SW_SHOW);
         // the G-SYNC offer: NVIDIA, a VRR-capable display, and MPC-HC's driver profile without G-SYNC for windowed and full screen
@@ -8056,16 +8056,13 @@ public:
     }
     HRESULT ApplyImpl()
     {
-        const pm::Settings s = Read();
-        const pm::VrrMode was = pm::LoadSettings().vrr;
-        if (pm::SaveSettings(s)) pm::NrImportApplied(m_nrImported);   // saved: the import's exact values live in the registry now
+        pm::Settings s; pm::VrrMode was = {};
+        const pm::StoreSave saved = pm::UpdateSettings([&](pm::Settings& now) { was = now.vrr; Read(now); s = now; });
         g_settingsSerial++;
-        Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
-            "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {}, Veyra's HDR curve {}, Neural Rendering highlight protection {})",
-            s.enable, Narrow(pm::AutoPresetStr(s.preset)), Narrow(pm::ChoiceStr(s.smoother)), Narrow(pm::ChoiceStr(s.sharper)), Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))), Narrow(pm::OnOffStr(s.sdrToHdr)),
-            Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthLabel(s.strength)),
-            Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
-            Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler)), s.hdrCurve.empty() ? "Off" : s.hdrCurve, pm::NrHdrProtectOn(s.nrHdrProtect) ? "on" : "off"));
+        Log("property page: " + pm::SavedLine(saved, s));
+        if (saved == pm::StoreSave::Busy || saved == pm::StoreSave::Failed) return E_FAIL;   // the page stays as it is, Apply stays on
+        pm::NrImportApplied(m_nrImported);   // the import's exact values live in the registry now
+        m_loading = true; Show(m_shown = s); m_loading = false;   // what another writer changed meanwhile shows too
         // VRR turned off: NVIDIA's settings go back as PushMPC found them (the gated ones through Windows' permission)
         if (s.vrr == pm::VrrMode::Off && was != pm::VrrMode::Off) { std::wstring n; pm::NvGsyncRestore({ m_Dlg, pm::UpdaterPath() }, &n); Log("VRR off, NVIDIA restore: " + Narrow(n)); }
         return S_OK;
@@ -8084,6 +8081,7 @@ private:
     pm::NoteRow m_noteRow{ IDC_PM_GSYNC_NOTE };
     std::vector<std::wstring> m_gated;   // the players NVIDIA's gate keeps off (from the last G-SYNC click)
     pm::PageTips m_tips;
+    pm::Settings m_shown;   // the stored settings the page showed: Apply writes only what differs from them (an import is not stored yet)
     pm::NrImported m_nrImported;   // PushFPS's exact tone / structure from the last Import (Read keeps them while the strength is unchanged)
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
     void UpdateNrRows()
@@ -8170,16 +8168,15 @@ private:
         pm::PageRows(pm::PageShow<Controls>{ c }, s, !show.empty());
         if (!show.empty()) c.set(IDC_PM_ANIMMODE, pm::DrawnMotion::idx(pm::ReadShow(show).choice));
         SetDlgItemTextW(m_Dlg, IDC_PM_ANIMMODE_LBL, show.empty() ? L"Drawn motion" : L"This show");
-        UpdateNrRows();
+        UpdateNrRows(); UpdateCapsNote();
     }
-    pm::Settings Read()
+    void Read(pm::Settings& s)   // the user's changes in the page, onto s
     {
         const std::wstring show = pm::CurrentShow();
         const Controls c{ *this };
-        pm::Settings s = pm::ReadPage(c, pm::LoadSettings(), !show.empty());
+        pm::ReadPage(c, m_shown, s, !show.empty());
         pm::KeepNrImported(s, m_nrImported);      // after an Import: PushFPS's exact values win, while the strength is the imported one
         if (!show.empty()) pm::WriteShowDword(show, L"Choice", c.sel(IDC_PM_ANIMMODE) - 1);   // sticky for this show (-1 Auto); the default stays as it is
-        return s;
     }
     // the G-SYNC row: Allow / Not now take the note's place while the gate waits for the user's OK (advanced view only)
     void GsyncAsk(bool ask)
@@ -8271,7 +8268,7 @@ private:
             SetDlgItemTextW(m_Dlg, IDC_PM_IMPORT_NOTE, (L"Not imported: " + Widen(eb)).c_str());
             return;
         }
-        pm::Settings s = Read();
+        pm::Settings s = m_shown; Read(s);
         s.smoother = in.multiplier >= 2 ? std::min(int(in.multiplier), pm::kMaxSmoother) : pm::kOff;
         s.sharper = !in.sr ? pm::kOff : in.srQuality >= 1 && in.srQuality <= 4 ? int(in.srQuality) : pm::kAuto;
         s.cleanUp = in.nr ? pm::kNrCustom : pm::kOff;

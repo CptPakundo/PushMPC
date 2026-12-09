@@ -40,8 +40,12 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 /* the list of a .dd: a native <select> laid invisibly over the field (keyboard + list for free; value text stays the field's) */
 .dd>select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;font:inherit}.dd[aria-disabled="true"]>select{cursor:default}
 
+/* ONE number control: a native slider (keys for free) with its figure; grey, the ring is the shared one */
+.num{display:inline-flex;align-items:center;gap:var(--gap);width:240px;height:var(--h)}.num>output{flex:none;width:64px}
+.num>input{flex:1;min-width:0;height:16px;margin:0;accent-color:var(--nb);cursor:pointer;outline:none;border-radius:var(--r)}
+
 /* ONE button set: secondary (default), primary (.p, one per view, only when it can act), quiet (.q); never a chevron */
-.btn{display:inline-flex;align-items:center;justify-content:center;height:var(--h);padding:0 var(--pad);font-size:var(--fs-m)}
+.btn{white-space:nowrap;flex:none;display:inline-flex;align-items:center;justify-content:center;height:var(--h);padding:0 var(--pad);font-size:var(--fs-m)}
 .btn.p{background:var(--pri);border-color:var(--pribd);color:var(--white)}
 .btn.q{background:transparent;border-color:transparent;color:var(--t2);padding:0 6px}
 .btn.sm{height:var(--h-sm);padding:0 var(--pad-sm)}
@@ -51,7 +55,7 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .seg>button{height:28px;padding:0 12px;background:transparent;font-size:var(--fs-m);border-radius:0;position:relative}
 .seg>button+button{border-left:0}
 .seg>button:first-child{border-radius:var(--r) 0 0 var(--r)}.seg>button:last-child{border-radius:0 var(--r) var(--r) 0}
-.seg>button:is([aria-pressed="true"],[aria-checked="true"]){background:var(--seg-on);color:var(--white)}
+.seg>button:is([aria-pressed="true"],[aria-checked="true"],[aria-selected="true"]){background:var(--seg-on);color:var(--white)}
 .seg.sm>button{height:24px;padding:0 var(--pad-sm)}
 
 /* ONE tick box: <label class="cb" data-tip="..."><input type="checkbox"> Text</label> */
@@ -68,8 +72,8 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .btn.p:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]){background:var(--prih)}
 .btn.p:is(:active,.is-press):not(:disabled,[aria-disabled="true"]){background:var(--prip)}
 .btn.q:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]){color:var(--tx)}
-.seg>button:is([aria-pressed="true"],[aria-checked="true"]):is(:hover,.is-hover,:active,.is-press){background:var(--seg-on)}
-.dd:is(:focus-visible,.is-focus,:has(>select:focus-visible)),.btn:is(:focus-visible,.is-focus),.row>.rh:is(:focus-visible,.is-focus),.rng>.kn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
+.seg>button:is([aria-pressed="true"],[aria-checked="true"],[aria-selected="true"]):is(:hover,.is-hover,:active,.is-press){background:var(--seg-on)}
+.dd:is(:focus-visible,.is-focus,:has(>select:focus-visible)),.num>input:focus-visible,.btn:is(:focus-visible,.is-focus),.row>.rh:is(:focus-visible,.is-focus),.rng>.kn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
   box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--blue);z-index:1}
 /* disabled: one dim per control (the tick box dims through its label only); aria-disabled keeps focus, so its tooltip can say why */
 :is(.dd,.btn,.seg>button):is(:disabled,[aria-disabled="true"]),.cb:has(>input:disabled){opacity:var(--dis);cursor:default}
@@ -152,6 +156,13 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 
 /* HDR calibration block (hdrpin.js): mode field, one line per screen (name, profile field, screen max), keep-mine line,
    give-back button; inline notes beside the control they are about */
-.hp-top{display:flex;align-items:center;gap:var(--gap) 14px;margin:0 0 12px}.hp-top>label{width:130px}
-.hp-grid{display:grid;grid-template-columns:130px auto 1fr;align-items:center;gap:8px 14px;margin:0 0 16px}.hp .dd{width:240px}
-.hp-ask{grid-column:2/4;display:flex;align-items:center;gap:8px}.hp-note{color:var(--t2);font-size:var(--fs-m)}
+.hp-top{display:flex;align-items:center;gap:var(--gap) 14px;margin:0 0 12px}.hp-top>label{width:var(--name)}
+.hp-grid{display:grid;grid-template-columns:var(--name) auto 1fr;align-items:center;gap:8px 14px;margin:0 0 16px}.hp .dd{width:240px}
+.hp-ask{grid-column:2/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px}.hp-note{color:var(--t2);font-size:var(--fs-m)}
+
+/* Settings (app.js): the tabs (a .seg), one panel per tab, its cards; a heading or a fold per card, equal spacing. Narrow windows:
+   a smaller name column, a row's note under its control */
+.hp{--name:170px;min-width:0}.tabs{margin:0 0 20px}.card{margin:0 0 22px}.card>.hp-grid,.card .hp-top:last-child{margin-bottom:0}
+.card>.hp-grid+.hp{margin-top:12px}.card.fold>summary{margin-bottom:10px;color:var(--tx);font-size:var(--fs-h2);font-weight:600}.hp-grid>.hp-note:empty{display:none}
+.hp-grid>label{grid-column:1}
+@media (max-width:640px){.hp{--name:124px}.hp-grid{grid-template-columns:var(--name) 1fr}.hp-grid>:is(.t2,.hp-note){grid-column:2}.hp-top{flex-wrap:wrap}body>.pg{padding:16px}}

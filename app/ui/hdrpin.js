@@ -17,12 +17,14 @@
 
   function render(el, m) {
     const send = x => m.onChange && m.onChange(x), off = m.mode === 'off', gb = m.giveBack || { saved: false, state: 'idle', failedScreens: [] };
+    const at = el.contains(document.activeElement) && document.activeElement.id;   // drawn anew: the focus goes back to the same control
     el.textContent = ''; el.classList.add('hp');
     const top = h('div', 'hp-top');
     const mode = select(MODES, m.mode,
       'Keeps each screen on the HDR calibration profile you pick. Use everywhere: Windows uses it in every app, from the next time a player opens. ' +
       'Use for ' + P + ' only: ' + P + ' takes the profile\'s brightness, Windows stays as it is. Off: nothing is changed.',
       v => send({ mode: v }));
+    mode.sel.id = 'pin-mode';
     top.append(label('', 'HDR calibration', mode), mode);
     if (m.error) top.append(h('span', 'hp-note', ERR[m.error]));
     el.append(top);
@@ -33,6 +35,7 @@
       const dd = select(opts, s.blocked ? '' : s.chosen || '', WHY[s.blocked] || 'Calibration profile for ' + s.name + '. The figure is the peak brightness stored in ' +
         'the profile; screen max is what the screen itself reports. None leaves this screen alone.' +
         (off ? ' Turn HDR calibration on to pick.' : ''), v => send({ screen: s.id, profile: v }), off || !!s.blocked);
+      dd.sel.id = 'pin-' + s.id;
       grid.append(label('hp-name', s.name, dd), dd, h('span', 't2', s.edidMaxNits ? 'screen max ' + nits(s.edidMaxNits) : ''));
       if (s.decision === 'askKeepMine' && !off && !s.blocked) {
         const k = h('div', 'hp-ask');
@@ -44,12 +47,13 @@
     });
     el.append(grid);
     const end = h('div', 'hp-top');
-    end.append(btn('btn', 'Give Windows its old profiles back', gb.saved ? 'Turns HDR calibration off and sets every screen back to the ' +
+    end.append(btn('btn', 'Restore Windows profiles', gb.saved ? 'Turns HDR calibration off and sets every screen back to the ' +
       'profile it had before ' + P + ' changed it.' : 'Nothing to give back: ' + P + ' has not changed a screen\'s profile.', () => send({ giveBack: true }), !gb.saved));
     const name = id => ((m.screens || []).find(s => s.id === id) || { name: 'a screen not connected now' }).name;
     if (gb.state === 'done') end.append(h('span', 'hp-note', 'Done'));
     else if (gb.state === 'partial') end.append(h('span', 'hp-note', 'Not given back: ' + gb.failedScreens.map(name).join(', ')));
     el.append(end);
+    const to = at && document.getElementById(at); if (to) to.focus({ preventScroll: true });
   }
   const api = { render };
   if (typeof module !== 'undefined') module.exports = api; else window.HdrPin = api;
