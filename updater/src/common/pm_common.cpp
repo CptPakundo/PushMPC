@@ -350,18 +350,12 @@ void Log::Writef(const wchar_t* fmt, ...) {
 
 // ================================================================== processes
 namespace {
-bool IsPlayerName(const wchar_t* exe) {
-    // the players whose settings PushMPC changes (closed by Setup: each rewrites its settings when it closes): the process
-    // names (detect.proc) of the players table's Windows rows
+bool IsPlayerProc(const wchar_t* exe, bool closeOnly) {
+    // the players table's Windows process names (detect.proc): any of them may hold our files (the mpv route loads
+    // pushmpc_vs.dll and pushcore.dll); closeOnly = the rows Setup and the updater close (Row::close: they rewrite their
+    // settings when they close)
     for (const auto& r : pm::players::kRows)
-        if (!strcmp(r.os, "win")) for (auto p = r.proc; p && *p; ++p) if (!_wcsicmp(exe, (Widen(*p) + L".exe").c_str())) return true;
-    return false;
-}
-bool IsMpvFamilyName(const wchar_t* exe) {
-    // the mpv route (vsplugin): these load pushmpc_vs.dll and pushcore.dll; not closed by Setup (mpv does not rewrite
-    // mpv.conf, and the script leaves smplayer.ini alone while SMPlayer runs), but held files count as in use
-    static const wchar_t* names[] = { L"mpv.exe", L"mpvnet.exe", L"smplayer.exe", L"mpc-qt.exe" };
-    for (auto n : names) if (!_wcsicmp(exe, n)) return true;
+        if (!strcmp(r.os, "win") && (r.close || !closeOnly)) for (auto p = r.proc; p && *p; ++p) if (!_wcsicmp(exe, (Widen(*p) + L".exe").c_str())) return true;
     return false;
 }
 DWORD SessionOf(DWORD pid) { DWORD s = 0; ProcessIdToSessionId(pid, &s); return s; }
@@ -376,7 +370,7 @@ std::vector<Holder> FindHolders(const std::vector<std::wstring>& dirs0) {
     PROCESSENTRY32W pe{ sizeof(pe) };
     for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
         if (pe.th32ProcessID == me || pe.th32ProcessID <= 4) continue;
-        bool player = IsPlayerName(pe.szExeFile) || IsMpvFamilyName(pe.szExeFile);
+        bool player = IsPlayerProc(pe.szExeFile, false);
         HANDLE ms = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pe.th32ProcessID);
         if (ms == INVALID_HANDLE_VALUE) {
             if (player) out.push_back({ pe.th32ProcessID, pe.szExeFile, L"(modules not readable)" });
@@ -401,7 +395,7 @@ std::vector<DWORD> FindPlayerProcesses() {
     if (snap == INVALID_HANDLE_VALUE) return out;
     PROCESSENTRY32W pe{ sizeof(pe) };
     for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
-        if (IsPlayerName(pe.szExeFile) && SessionOf(pe.th32ProcessID) == mySession) out.push_back(pe.th32ProcessID);
+        if (IsPlayerProc(pe.szExeFile, true) && SessionOf(pe.th32ProcessID) == mySession) out.push_back(pe.th32ProcessID);
     CloseHandle(snap);
     return out;
 }

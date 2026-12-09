@@ -168,7 +168,7 @@ const SRC_KEYS = ['kind', 'id', 'state', 'scope', 'packaging', 'allowHosts'];
 // prefix: InstallLocation, else the UninstallString's folder), path (%VAR% expanded; %Programs% = Program Files, Program
 // Files (x86), LOCALAPPDATA/Programs; %PATH% = each PATH folder); a folder counts when it holds a file (in file order), a
 // file when its name is in file (any file when file is absent); skip = folders never counted; appx = an installed package;
-// proc = its process names (Setup closes the rows that name them before it changes their settings)
+// proc = its Windows process names (all hold our files; closeRoutes picks the rows Setup and the updater close: close)
 const DETECT_KEYS = ['reg', 'uninstall', 'path', 'file', 'skip', 'appx', 'proc'];
 const CONF_KEYS = ['verb', 'undo', 'fn', 'script', 'target'];
 const HOST_RULES = ['row', 'feed', 'system'];   // row = each offered source lists its hosts; feed = our signed feed; system = the OS's package repos
@@ -179,6 +179,7 @@ function loadPlayers(file) {
     const oneOf = (r, f, v, list) => { if (!list.includes(v)) fail(r, `${f} '${v}' is not in enums`); };
     const strs = (r, f, a) => { if (!Array.isArray(a) || !a.length || a.some((x) => typeof x !== 'string' || !x)) fail(r, `${f} must be a list of strings`); };
     for (const [k, v] of Object.entries(p.kinds)) if (!(HOST_RULES.includes(v.hosts) || (Array.isArray(v.hosts) && v.hosts.length))) throw new Error(`players.json kind ${k}: bad hosts`);
+    strs({}, 'closeRoutes', p.closeRoutes); for (const v of p.closeRoutes) oneOf({}, 'closeRoutes', v, E.route);
     const players = new Set(p.rows.map((r) => r.player)), seen = new Set();
     for (const r of p.rows) {
         only(r, r, ROW_KEYS, 'row');
@@ -210,6 +211,8 @@ function loadPlayers(file) {
 // per offered source, what a consumer needs: hostRule list (hosts = the row's or the kind's) | feed | system
 const hostRule = (p, s) => (s.allowHosts || Array.isArray(p.kinds[s.kind].hosts) ? 'list' : p.kinds[s.kind].hosts);
 const hostsOf = (p, s) => s.allowHosts || (Array.isArray(p.kinds[s.kind].hosts) ? p.kinds[s.kind].hosts : []);
+// the one close rule: a Windows row with process names whose route is in closeRoutes
+const closes = (p, r) => r.os === 'win' && !!(r.detect && r.detect.proc) && p.closeRoutes.includes(r.route);
 const PHEAD = HEAD.replace(/names\.json/g, 'players.json');
 
 // C++: narrow UTF-8 strings (the app builds on every OS); lists end in nullptr; absent text = nullptr
@@ -224,7 +227,7 @@ function genPlayersH(p) {
         '             const char* minVersion; const char* const* needs; const char* const* reg;',
         '             const char* const* uninstall; const char* const* path; const char* const* file; const char* const* skip;',
         '             const char* const* appx; const char* const* proc; const Source* sources; int sourceCount; const char* verb; const char* undo; const char* fn;',
-        '             const char* script; const char* target; };', ''];
+        '             const char* script; const char* target; bool close; };   // close: Setup and the updater close its processes (closeRoutes)', ''];
     const list = (name, a) => { if (!a || !a.length) return 'nullptr'; L.push(`inline constexpr const char* ${name}[] = { ${a.map(q).join(', ')}, nullptr };`); return name; };
     const rows = p.rows.map((r, i) => {
         const d = r.detect || {}, c = r.configure || {}, n = `kR${i}`;
@@ -235,7 +238,7 @@ function genPlayersH(p) {
         });
         if (src.length) L.push(`inline constexpr Source ${n}Src[] = { ${src.join(', ')} };`);
         return `    { ${[r.player, r.os, r.name, r.route, r.level, r.homepage, r.minVersion].map(q).join(', ')}, ${lists.join(', ')}, `
-            + `${src.length ? `${n}Src` : 'nullptr'}, ${src.length}, ${[c.verb, c.undo, c.fn, c.script, c.target].map(q).join(', ')} },`;
+            + `${src.length ? `${n}Src` : 'nullptr'}, ${src.length}, ${[c.verb, c.undo, c.fn, c.script, c.target].map(q).join(', ')}, ${closes(p, r)} },`;
     });
     L.push('', 'inline constexpr Row kRows[] = {', ...rows, '};', `inline constexpr int kRowCount = ${p.rows.length};`, '',
         '// level texts (the Players page shows the text of a row\'s level)');

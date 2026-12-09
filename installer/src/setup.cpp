@@ -561,10 +561,10 @@ Result RunOp(Op op, bool autoUpdates) {
 }
 
 // ================================================================== the players whose settings change must be closed
-// (the players table's Windows rows with process names, detect.proc; FindPlayerProcesses looks for the same names)
+// (the players table's rows Setup closes, Row::close; FindPlayerProcesses looks for the same rows' process names)
 std::wstring ClosedPlayerNames() {
     std::vector<std::wstring> n;
-    for (const pp::Row& r : pp::kRows) if (!strcmp(r.os, "win") && r.proc) n.push_back(Widen(r.name));
+    for (const pp::Row& r : pp::kRows) if (r.close) n.push_back(Widen(r.name));
     std::wstring s;
     for (size_t i = 0; i < n.size(); i++) s += (i ? (i + 1 == n.size() ? L" or " : L", ") : L"") + n[i];
     return s;

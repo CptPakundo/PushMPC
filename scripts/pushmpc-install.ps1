@@ -1722,17 +1722,17 @@ function Write-SetupPayload([string]$releaseFolder, [string]$dest, [string]$vers
 }
 
 # ------------------------------------------------------------------------------------------------ MPC-HC
-# a player's running processes, by the players table's Windows row (detect.proc)
+# a player's running processes, by the players table's Windows row (detect.proc); no player = every Windows row's
 function Get-PlayerProcesses([string]$player) {
-    $names = @($PmPlayers | Where-Object { $_.player -eq $player -and $_.os -eq 'win' } | ForEach-Object { $_.detect.proc })
+    $names = @($PmPlayers | Where-Object { $_.os -eq 'win' -and (-not $player -or $_.player -eq $player) } | ForEach-Object { $_.detect.proc } | Where-Object { $_ })
     if (-not $names.Count) { return @() }
     @(Get-Process -Name $names -ErrorAction SilentlyContinue)
 }
-# processes that have a file of this component loaded
+# player processes that have a file of this component loaded (or whose modules cannot be read)
 function Get-Holders([string]$dir) {
     $full = [IO.Path]::GetFullPath($dir).TrimEnd('\') + '\'
     $h = @()
-    foreach ($p in @(Get-Process -Name 'mpc-hc64', 'mpc-hc', 'mpc-be64', 'mpc-be', 'PotPlayerMini64', 'PotPlayer64', 'mpv', 'smplayer', 'mpc-qt' -ErrorAction SilentlyContinue)) {
+    foreach ($p in (Get-PlayerProcesses)) {
         try { if ($p.Modules | Where-Object { $_.FileName -and $_.FileName.StartsWith($full, [StringComparison]::OrdinalIgnoreCase) }) { $h += $p } } catch { $h += $p }
     }
     return $h
@@ -2287,7 +2287,8 @@ function Uninstall-MpvRoute($state) {
     } else { Warn "mpv-integration.ps1 not found: mpv.conf / smplayer.ini changes (recorded in $MpvStateFile) are not undone" }
     foreach ($d in @($vs, $(if ($ours) { $VsRuntimeDir }))) {
         if (-not $d -or -not (Test-Path $d)) { continue }
-        if (@(Get-Holders $d).Count) { Warn "$d is in use (close mpv / SMPlayer): not removed"; continue }
+        $h = @(Get-Holders $d)
+        if ($h.Count) { Warn "$d is in use (close $((@($PmPlayers | Where-Object { $_.os -eq 'win' -and @($_.detect.proc | Where-Object { $h.ProcessName -contains $_ }).Count }).name) -join ', ')): not removed"; continue }
         if ($DryRun) { Dry "would remove $d" } else { Remove-Item $d -Recurse -Force; Info "removed $d" }
     }
     if ($state.PSObject.Properties['mpvRoute']) { $state.PSObject.Properties.Remove('mpvRoute') }
