@@ -39,6 +39,7 @@ enum P { PPyr0, PPyrDown, PDedup, PMe, PMeFinal, PMad, PFb, PInterp, PNis, PEasu
 constexpr VkDescriptorType CIS = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SI = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SB = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                            SBD = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, UB = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SMP = VK_DESCRIPTOR_TYPE_SAMPLER,
                            SIM = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+constexpr veyra::portable::MotionSettings kBlocks{};   // the block rule's floor, ratio and share: the CPU engine's (Motion.h)
 struct PipeDesc { const uint32_t* code; size_t bytes; std::vector<VkDescriptorType> types; uint32_t push; };
 std::vector<PipeDesc> Descs()
 {
@@ -1156,7 +1157,7 @@ bool Engine::Impl::MotionDir(Job& j, int sa, int sb, const Pair* prev, bool forw
         }
         parent = outGrid; pbx = bx; pby = by;
     }
-    struct { int bx, by; float scale, cutFloor, cutRatio; int merge; float mergeSpread, mergeGain; } pf{ fbx, fby, float(1 << finest), 5.0f, 0.6f,
+    struct { int bx, by; float scale, cutFloor, cutRatio; int merge; float mergeSpread, mergeGain; } pf{ fbx, fby, float(1 << finest), kBlocks.sceneCutFloor, kBlocks.sceneCutRatio,
         finest == 0 && cfg.merge ? 1 : 0, cfg.mergeSpread, cfg.mergeGain };
     if (!Bind(*this, j, PMeFinal).Buf(0, *parent).Buf(1, forward ? pr.fieldF : pr.fieldK).Buf(2, forward ? pr.costF : pr.costK).Buf(3, pr.stats, forward ? 0 : 256, 256)
              .Run(&pf, uint32_t((fbx + 7) / 8), uint32_t((fby + 7) / 8), err)) return false;
@@ -1215,7 +1216,7 @@ bool Engine::Impl::MotionOf(int sa, int sb, Pair& pr, bool fresh, bool hint, std
     const int tbx = hint ? ofGw : fbx, tby = hint ? ofGh : fby, tbs = hint ? (4 << ofLevel) : fbs;
     const int dense = hint || (cfg.nvofDense && fbx == ofGw && fby == ofGh) ? 1 : 0;
     struct { int w, h, bx, by, bs, gw, gh, ofScale, dense, useCost; float maxCost, cutFloor, cutRatio; } pc{
-        cfg.width, cfg.height, tbx, tby, tbs, ofGw, ofGh, 1 << ofLevel, dense, s.cost ? 1 : 0, cfg.nvofMaxCost, 5.0f, 0.6f };
+        cfg.width, cfg.height, tbx, tby, tbs, ofGw, ofGh, 1 << ofLevel, dense, s.cost ? 1 : 0, cfg.nvofMaxCost, kBlocks.sceneCutFloor, kBlocks.sceneCutRatio };
     const Buffer& outF = hint ? hintF : pr.fieldF; const Buffer& outK = hint ? hintK : pr.fieldK;
     const Buffer& cF = hint ? hintCost : pr.costF; const Buffer& cK = hint ? hintCost : pr.costK;
     const Buffer& stb = hint ? hintStats : pr.stats;
@@ -1300,7 +1301,7 @@ bool Engine::EstimateEnd(int pair, PairStats& st, std::string& err)
     st.unexplainedB = float(s[64] / std::max(1.0, double(s[66]))); st.meanCostB = float(s[65] / 256.0 / std::max(1.0, double(s[66])));
     st.zeroCost = float(double(s[128]) / (double(I.lw[size_t(I.finest)]) * double(I.lh[size_t(I.finest)])));
     st.consistent = float(s[192] / n); st.moving = float(s[193] / n);
-    st.cutRule = double(s[0]) > n * 0.5 || double(s[64]) > std::max(1.0, double(s[66])) * 0.5;
+    st.cutRule = double(s[0]) > n * kBlocks.sceneCutShare || double(s[64]) > std::max(1.0, double(s[66])) * kBlocks.sceneCutShare;
     // the global motion of this pair: the next pair's candidate (none across a cut)
     if (st.cutRule || st.consistent < 0.3f) { I.globalF.valid = I.globalK.valid = false; }
     else {

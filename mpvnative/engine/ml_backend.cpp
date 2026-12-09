@@ -29,6 +29,7 @@
 #include <dlfcn.h>
 #include "engine.h"
 #include "platform.h"
+#include "../../logic/picture/cut.h"   // SmallPictureCut
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA, pm::DataRoots
 #include "backend.h"   // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
 #include "yuv_io.h"
@@ -324,7 +325,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
         }
         m_cut = m_held = false;
         if (contiguous) {
-            m_cut = LooksLikeCut(m_pic[prev], m_pic[cur]);
+            m_cut = pm::cut::SmallPictureCut(Words(m_pic[prev], 0), Words(m_pic[cur], 0), m_w, m_h, m_bits);
             if (m_cut) ++m_cuts;
             else if (Held(m_pic[prev], m_pic[cur])) { m_held = true; ++m_heldPairs; }   // a held drawing: the cut branch, never the generator (backend.h HeldPair)
             else {
@@ -410,22 +411,6 @@ private:
         const uint16_t* const pb[3] = { Words(b, 0), Words(b, 1), Words(b, 2) };
         const size_t n[3] = { b.p[0].size() / 2, b.p[1].size() / 2, b.p[2].size() / 2 };
         return pmvs::HeldPair(pa, pb, n);
-    }
-    // the mean absolute luma difference of 1/8-size pictures above 12 % of full scale (ml_backend.h LooksLikeCut)
-    bool LooksLikeCut(const yuv::Planes& a, const yuv::Planes& b) const
-    {
-        const int f = 8, w = m_w / f, h = m_h / f;
-        if (w < 4 || h < 4) return false;
-        const uint16_t* pa = Words(a, 0); const uint16_t* pb = Words(b, 0);
-        double sum = 0;
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x) {
-                double sa = 0, sb = 0;
-                for (int dy = 0; dy < f; dy += 2)
-                    for (int dx = 0; dx < f; dx += 2) { const size_t i = size_t(y * f + dy) * m_w + x * f + dx; sa += pa[i]; sb += pb[i]; }
-                sum += std::fabs(sa - sb) / 16.0;
-            }
-        return sum / (double(w) * h) / double((1 << m_bits) - 1) > 0.12;
     }
 
     std::unique_ptr<pmml::Interpolator> m_interp;

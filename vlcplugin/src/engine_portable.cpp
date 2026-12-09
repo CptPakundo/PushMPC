@@ -28,7 +28,7 @@
 #include <utility>
 #include <vector>
 #ifdef PMVS_GPU
-#include "gpu_backend.h"   // CutGuard, CalibrateGpu, RegionRepair (region_repair.h)
+#include "gpu_backend.h"   // DecideCut, CalibrateGpu, RegionRepair (region_repair.h)
 #endif
 #if __has_include("../../pushmpc/src/HeldRepair.h")
 #include "../../pushmpc/src/HeldRepair.h"   // the repair's scheduler, the CPU cell grid and composite
@@ -61,7 +61,6 @@ struct pm_engine {
     pmvs::portable::Engine cpu;
 #ifdef PMVS_GPU
     std::unique_ptr<pmvs::gpu::Engine> g;
-    pmvs::gpu::CutGuard guard;
     int slotPrev = -1, slotCur = -1, pair = -1;
     bool cut = false;
     pm_engine_stats st{};
@@ -303,7 +302,7 @@ static int PushNow(pm_engine *e, const pm_yuv *src, int contiguous, char *err, s
         e->slotCur = slot;
         e->pair = pair;
         if (pair < 0) { SetErr(err, errsize, why); return -1; }
-        e->cut = e->guard.Decide(ps) != 0;
+        e->cut = pmvs::gpu::DecideCut(ps) != 0;
         e->st.pairs++;
         if (e->cut) e->st.cuts++;
         e->st.me_ms += (ps.ms - e->st.me_ms) / double(e->st.pairs);
@@ -635,7 +634,7 @@ extern "C" int pm_engine_push_dmabuf(pm_engine *e, const pm_dmabuf *src, int con
     e->slotCur = slot;
     e->pair = pair;
     if (pair < 0) { SetErr(err, errsize, why); return -1; }
-    e->cut = e->guard.Decide(ps) != 0;
+    e->cut = pmvs::gpu::DecideCut(ps) != 0;
     e->st.pairs++;
     if (e->cut) e->st.cuts++;
     e->st.me_ms += (ps.ms - e->st.me_ms) / double(e->st.pairs);
@@ -902,7 +901,7 @@ static int GpuAdvance(pm_engine *e, const pm_engine::LagItem &it, char *err, siz
     e->slotCur = slot;
     e->pair = pair;
     if (pair < 0) { SetErr(err, errsize, why); return -1; }
-    e->cut = e->guard.Decide(ps) != 0;
+    e->cut = pmvs::gpu::DecideCut(ps) != 0;
     e->st.pairs++;
     if (e->cut) e->st.cuts++;
     e->st.me_ms += (ps.ms - e->st.me_ms) / double(e->st.pairs);

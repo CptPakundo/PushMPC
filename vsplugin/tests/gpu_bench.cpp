@@ -198,7 +198,6 @@ static void BenchInterp(Y4m& clip)
         std::ofstream y4m;
         if (!g_y4mOut.empty()) { y4m.open(g_y4mOut + "/" + g_clip + "_" + m.name + ".y4m", std::ios::binary); y4m << clip.header << '\n'; }
         double ps = 0, ss = 0, ms = 0; int n = 0, cuts = 0;
-        CutGuard guard;
         int prevPair = -1, prevSlotA = -1;
         int slotPrev = -1;
         veyra::portable::MotionField lastF, lastK;
@@ -215,7 +214,7 @@ static void BenchInterp(Y4m& clip)
                 PairStats st;
                 pr = e.Estimate(sa, sb, prevPair, st, err);
                 if (pr < 0) { std::printf("estimate: %s\n", err.c_str()); break; }
-                cut = guard.Decide(st);   // the backend's decision (PushFPS's rule + the guard)
+                cut = DecideCut(st);   // the backend's decision (PushFPS's rule + the guard)
                 cuts += cut ? 1 : 0;
                 if (prevPair >= 0) e.ReleasePair(prevPair);
                 if (prevSlotA >= 0) e.ReleaseSlot(prevSlotA);
@@ -393,7 +392,6 @@ static void BenchWindows(Y4m& clip, const std::string& labelsPath)
     Engine e;
     std::string err;
     if (!MakeEngine(e, c, err)) { std::printf("windows: %s\n", err.c_str()); return; }
-    CutGuard guard;
     TransitionRules rules; rules.holdFlashes = true;   // Flash protection On: the flash-hold column counts (off by default, P51)
     std::map<std::string, std::array<int, 6>> tally;   // per label: windows, interpolated, rule cut, guard cut, flash hold, blend
     double negMinAgree = 1.0; int negLowAgree = 0;
@@ -404,7 +402,7 @@ static void BenchWindows(Y4m& clip, const std::string& labelsPath)
         const int p = sa >= 0 && sb >= 0 ? e.Estimate(sa, sb, -1, st, err) : -1;
         if (p < 0) { std::printf("windows: %s\n", err.c_str()); return; }
         const Thumb t2 = Thumb::Of(f[2].View()), t3 = Thumb::Of(f[3].View()), t4 = Thumb::Of(f[4].View()), t5 = Thumb::Of(f[5].View());
-        const int d = DecidePair(guard, st, rules, &t2, &t3, &t4, &t5);
+        const int d = DecidePair(st, rules, &t2, &t3, &t4, &t5);
         if (labels[w] == "hard" && d != 1 && d != 2)
             std::printf("MISS %s window %zu unexpl %.3f %.3f cost %.2f %.2f zero %.2f agree %.3f moving %.3f rule %d decided %d\n", g_clip.c_str(), w, st.unexplainedF, st.unexplainedB,
                         st.meanCostF, st.meanCostB, st.zeroCost, st.consistent, st.moving, st.cutRule ? 1 : 0, d);
@@ -534,7 +532,6 @@ static void BenchCuts(Y4m& clip, Y4m* other)
         std::string err;
         if (!MakeEngine(e, c, err)) { std::printf("cuts: %s\n", err.c_str()); return; }
         if (useOf && !e.OpticalFlowActive()) return;
-        CutGuard guard;
         int falseRule = 0, falseGuard = 0, pairs = 0;
         double sumCons = 0;
         int prev = -1, slotA = e.Upload(clip.frames[0].View(), err);
@@ -544,7 +541,7 @@ static void BenchCuts(Y4m& clip, Y4m* other)
             const int p = e.Estimate(slotA, sb, prev, st, err);
             if (p < 0) { std::printf("cuts: %s\n", err.c_str()); return; }
             std::printf("STAT %s %s pair %zu unexpl %.3f %.3f cost %.2f %.2f zero %.2f agree %.3f moving %.3f rule %d\n", g_clip.c_str(), useOf ? "nvof" : "blocks", i, st.unexplainedF, st.unexplainedB, st.meanCostF, st.meanCostB, st.zeroCost, st.consistent, st.moving, st.cutRule ? 1 : 0);
-            const int d = guard.Decide(st);
+            const int d = DecideCut(st);
             falseRule += d == 1 ? 1 : 0; falseGuard += d == 2 ? 1 : 0; ++pairs; sumCons += st.consistent;
             if (prev >= 0) e.ReleasePair(prev);
             e.ReleaseSlot(slotA);
@@ -557,7 +554,7 @@ static void BenchCuts(Y4m& clip, Y4m* other)
             PairStats st;
             const int p = e.Estimate(slotA, sb, prev, st, err);
             std::printf("STAT %s %s junction unexpl %.3f %.3f cost %.2f %.2f zero %.2f agree %.3f moving %.3f rule %d\n", g_clip.c_str(), useOf ? "nvof" : "blocks", st.unexplainedF, st.unexplainedB, st.meanCostF, st.meanCostB, st.zeroCost, st.consistent, st.moving, st.cutRule ? 1 : 0);
-            const int d = p >= 0 ? guard.Decide(st) : -1;
+            const int d = p >= 0 ? DecideCut(st) : -1;
             note += std::string("; junction: ") + (d == 1 ? "cut (rule)" : d == 2 ? "cut (guard)" : "MISSED") + " (unexplained " + std::to_string(int(100 * std::max(st.unexplainedF, st.unexplainedB))) + " %)";
         }
         Row("cuts", useOf ? "gpu-nvof" : "gpu-blocks", 0, 0, 0, note);

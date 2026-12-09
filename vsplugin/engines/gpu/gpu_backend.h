@@ -5,10 +5,7 @@
 // frame unchanged (byte for byte); generated frames and upscaled real frames come from the GPU, each with its own
 // ticket, and are copied out when the GPU has them (Poll), so the CPU copies one while the GPU makes the next.
 //
-// The cut guard: PushFPS's scene-cut rule (most blocks changed and motion explains little of it), and
-// PushMPC's guard (the idea of the pushcore guard, with this engine's own measures): forward and backward fields that
-// disagree on a changed picture make a cut; fields that agree on real motion veto the rule (see CutGuard). A cut
-// pair's outputs show the nearer real frame (no morph).
+// The cut guard (the rule and its limits: logic/picture/cut.h): a cut pair's outputs show the nearer real frame (no morph).
 #pragma once
 #include <algorithm>
 #include <chrono>
@@ -32,20 +29,15 @@
 
 namespace pmvs::gpu {
 
-struct CutGuard {
-    // pm::cut::Verdict: 0 no cut, 1 PushFPS's rule, 2 the guard (the limits and their sources: logic/picture/cut.h)
-    int Decide(const PairStats& st) const
-    {
-        return pm::cut::Decide(pm::cut::kPortable, { st.cutRule, st.consistent, st.moving, st.zeroCost, st.unexplainedF, st.unexplainedB });
-    }
-};
+// pm::cut::Verdict: 0 no cut, 1 PushFPS's rule, 2 the guard
+inline int DecideCut(const PairStats& st) { return pm::cut::Decide(pm::cut::kPortable, st.cutRule, st.consistent, st.zeroCost); }
 
 // the decision for a pair of real frames (d0, d1), with the thumbnails of d0 - 1, d0, d1, d1 + 1 (any may be null):
 // 0 interpolate, 1 cut by PushFPS's rule, 2 cut by the guard, 3 a flash on either side (hold; only with r.holdFlashes), 4 a dissolve or fade that
 // a cut rule fired on (the plain blend instead of a jump). transitions.h says why.
-inline int DecidePair(CutGuard& guard, const PairStats& st, const TransitionRules& r, const Thumb* t0m, const Thumb* t0, const Thumb* t1, const Thumb* t1p)
+inline int DecidePair(const PairStats& st, const TransitionRules& r, const Thumb* t0m, const Thumb* t0, const Thumb* t1, const Thumb* t1p)
 {
-    int cut = guard.Decide(st);
+    int cut = DecideCut(st);
     if (cut && ((t0m && t0 && t1 && LinearTransition(*t0m, *t0, *t1, r)) || (t0 && t1 && t1p && LinearTransition(*t0, *t1, *t1p, r)))) cut = 4;
     if (r.holdFlashes && ((t0m && t0 && t1 && Flash(*t0m, *t0, *t1, r)) || (t0 && t1 && t1p && Flash(*t0, *t1, *t1p, r)))) cut = 3;
     return cut;
@@ -126,7 +118,6 @@ public:
     Engine engine;
     Cadence cadence;
     Grid grid;
-    CutGuard guard;
     bool dedup = true, subtitleHold = true;
     // HUD Lock (pushmpc::hud::Mode: 0 off, 1 on, 2 Auto): applied to the engine before the first frame (Engine::SetHudLock)
     // when it differs from the engine's Config::hudLock; Engine::Hud() has its state
@@ -292,7 +283,7 @@ private:
         const int id = it->second.id;
         if (!engine.EstimateEnd(id, st, err)) return false;
         PairInfo pi; pi.id = id;
-        pi.cut = transitionRules ? DecidePair(guard, st, transitions, ThumbAt(d0 - 1), ThumbAt(d0), ThumbAt(d1), ThumbAt(d1 + 1)) : guard.Decide(st);
+        pi.cut = transitionRules ? DecidePair(st, transitions, ThumbAt(d0 - 1), ThumbAt(d0), ThumbAt(d1), ThumbAt(d1 + 1)) : DecideCut(st);
         if (pi.cut == 4) stats.linearBlends++;
         if (pi.cut == 3) stats.flashes++;
         stats.pairs++; stats.meMs += st.ms;

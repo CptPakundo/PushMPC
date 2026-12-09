@@ -5,7 +5,7 @@
 // flow once and the multiplier within the frame budget; without a measurement the first accelerated EP in quality order,
 // Fast, x2 (x the display's multiple when smoother= / display_fps= ask for more and flow once makes it affordable).
 // The output keeps the input's format and size; real frames are copied unchanged. A hard cut shows the nearer real frame
-// (ml_backend.h LooksLikeCut: RIFE has no cut awareness of its own).
+// (logic/picture/cut.h SmallPictureCut: RIFE has no cut awareness of its own).
 // Where pmml lives: option ml_runtime, else the MlRuntime setting, else PMML_RUNTIME, else %LOCALAPPDATA%\PushMPC\pmml
 // (Setup: ort\core, eps\qnn, graphs\, models\).
 #include <algorithm>
@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 #include "engine.h"
-#include "ml_backend.h"        // Planes16, LooksLikeCut
+#include "ml_backend.h"        // Planes16, SmallPictureCut
 #include "platform.h"          // ReadSetting, EnvA, ParseSmoother
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA, pm::DataRoots
 #include "backend.h"           // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
@@ -260,7 +260,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
         if (m_hud.On()) m_hud.Real(HudIn(m_cur), HudIn(contiguous ? m_prev : m_cur), m_w & ~1, m_h & ~1, !contiguous);
         m_pairCut = m_pairHeld = false;
         if (contiguous) {
-            m_pairCut = pmvs::ml::LooksLikeCut(m_prev, m_cur, m_bits);
+            m_pairCut = pm::cut::SmallPictureCut(m_prev.p[0].data(), m_cur.p[0].data(), m_prev.w, m_prev.h, m_bits);
             if (m_pairCut) ++m_cuts;
             else if (Held()) { m_pairHeld = true; ++m_held; }   // a held drawing: the cut branch, never the generator (backend.h HeldPair)
             else {

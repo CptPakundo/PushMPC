@@ -137,7 +137,7 @@ public:
             pmvs::gpu::PairStats st;
             m_pair = m_e.Estimate(m_curSlot, slot, oldPair, st, err);
             if (m_pair < 0) { if (oldPair >= 0) m_e.ReleasePair(oldPair); m_e.ReleaseSlot(slot); return false; }
-            m_cut = m_guard.Decide(st) != 0;
+            m_cut = pmvs::gpu::DecideCut(st) != 0;
             ++m_stats.pairs;
             if (m_cut) ++m_stats.cuts;
             m_stats.meMs += (st.ms - m_stats.meMs) / double(m_stats.pairs);
@@ -240,7 +240,6 @@ private:
     }
     EngineCfg m_cfg;
     pmvs::gpu::Engine m_e;
-    pmvs::gpu::CutGuard m_guard;
     int m_curSlot = -1, m_prevSlot = -1, m_prevPrevPending = -1, m_pair = -1;
     bool m_cut = false;
     EngineStats m_stats;
