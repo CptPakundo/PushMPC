@@ -1,7 +1,7 @@
 // Module "core_wire": the settings -> core wire (logic/settings/core_wire.h over the generated core_wire_table.h) against the
 // core's E-ABI rule (pushmpc/eabi_settings.h ClampMask + Resolve), one pass over every row and word: (1) all Auto = the struct
-// every host sent before the wire, byte for byte; (2) each legal value sets exactly its row's bits, survives ClampMask (and a
-// struct one byte short of a target's field drops its bit) and comes back from eabi::Resolve in its slice, every other byte
+// every host sent before the wire, byte for byte; (2) each legal value sets exactly its row's bits, survives ClampMask (a struct
+// ending at a target's field keeps its bit, one byte short drops it) and comes back from eabi::Resolve in its slice, every other byte
 // untouched; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
 // providers in order); (4) a target whose gate fact is false sends nothing.
 #include "logic_test.h"
@@ -61,6 +61,7 @@ LOGIC_MODULE(core_wire) {
             for (int k = 0; k < r.nTargets; ++k) {
                 const w::Target& t = r.targets[k];
                 ok = ok && Word(p, t.offset) == uint32_t(v) << t.shift && (ReadBack(got, t.offset) & t.mask) == uint32_t(v) << t.shift
+                     && ea::ClampMask(t.bit, uint32_t(t.offset + sizeof(uint32_t))) == t.bit
                      && ea::ClampMask(t.bit, uint32_t(t.offset + sizeof(uint32_t) - 1)) == 0;
                 std::memset(reinterpret_cast<char*>(&rest) + t.offset, 0, sizeof(uint32_t));
             }
