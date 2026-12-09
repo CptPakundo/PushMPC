@@ -16,14 +16,20 @@
 
 namespace pm {
 
+#if defined(_WIN32)
+// an environment value, wide (read live; empty when unset or longer than 1023 characters)
+inline std::wstring EnvW(const wchar_t* name)
+{
+    wchar_t b[1024];
+    const DWORD n = GetEnvironmentVariableW(name, b, 1024);
+    return n && n < 1024 ? std::wstring(b, n) : std::wstring();
+}
+#endif
+
 inline std::wstring DataRoot()
 {
 #if defined(_WIN32)
-    const auto env = [](const wchar_t* name) {
-        wchar_t b[1024];
-        const DWORD n = GetEnvironmentVariableW(name, b, 1024);
-        return n && n < 1024 ? std::wstring(b, n) : std::wstring();
-    };
+    const auto env = EnvW;
     const std::string ovr = PM_DATA_DIR_ENV;
     if (std::wstring o = env(std::wstring(ovr.begin(), ovr.end()).c_str()); !o.empty()) return o;
     PWSTR p = nullptr;
@@ -67,8 +73,8 @@ inline std::filesystem::path MlRuntimeFolder()
 #endif
         return false;
     };
-    if (const char* e = std::getenv("PMML_RUNTIME"); e && *e && ok(fs::u8path(e))) return fs::u8path(e);
 #if defined(_WIN32)
+    if (const fs::path e = EnvW(L"PMML_RUNTIME"); ok(e)) return e;
     wchar_t buf[1024]{};
     DWORD size = sizeof(buf);
     if (RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && ok(buf)) return buf;
@@ -81,6 +87,7 @@ inline std::filesystem::path MlRuntimeFolder()
     }
     if (const fs::path d = DataPath(L"pmml"); ok(d)) return d;
 #else
+    if (const char* e = std::getenv("PMML_RUNTIME"); e && *e && ok(fs::path(e))) return fs::path(e);
     for (const auto& d : DataRoots("pmml")) if (ok(d)) return d;
 #endif
     return {};

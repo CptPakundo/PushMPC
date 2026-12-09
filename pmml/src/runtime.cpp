@@ -75,13 +75,16 @@ const MlLoader& systemMlLoader() {
     return l;
 }
 
-RuntimeRoots installedMlRoots(const fs::path& fallbackPmml) {
+RuntimeRoots installedMlRoots(const fs::path& fallbackPmml, const fs::path& app, const fs::path& runtime) {
     RuntimeRoots r;
-    for (const char* e : {"PUSHMPC_DMLVFG_RUNTIME", "VEYRA_VFG_DML_RUNTIME", "VEYRA_AMD_VFG_RUNTIME"})
-        if (const char* v = std::getenv(e); v && *v) r.overrides.push_back(fs::u8path(v));
+#if defined(_WIN32)
+    for (const wchar_t* e : {L"PUSHMPC_DMLVFG_RUNTIME", L"VEYRA_VFG_DML_RUNTIME", L"VEYRA_AMD_VFG_RUNTIME"})
+        if (const std::wstring v = pm::EnvW(e); !v.empty()) r.overrides.push_back(v);
+#endif
     r.pmml = pm::MlRuntimeFolder();
     if (r.pmml.empty()) r.pmml = fallbackPmml.empty() ? fs::path() : fs::absolute(fallbackPmml);
-    r.app = pm::DataPath(L"runtime");
+    r.app = app.empty() ? fs::path(pm::DataPath(L"runtime")) : app;
+    r.runtime = runtime;
     return r;
 }
 
@@ -99,15 +102,16 @@ MlRuntime acquireMlRuntime(const std::string& flavor, const RuntimeRoots& roots,
     const auto dmls = L.loaded(L"DirectML.dll");
     for (const auto& [p, h] : L.loaded(ortFileName()))   // the latch: a flavor already in the process (core/directml by API, others by path)
         if ((dml || core) ? L.accepts(h, dml) : p.lexically_normal() == want.ort)
-            return {h, {dml ? (dmls.empty() ? p.parent_path() / L"DirectML.dll" : dmls.front().first) : fs::path(), p, "already loaded"}};
+            return {h, dml && !dmls.empty() ? dmls.front().second : nullptr, {dml && !dmls.empty() ? dmls.front().first : fs::path(), p, "already loaded"}};
     if (want.empty()) { if (err) *err = "no ONNX Runtime '" + flavor + "' installed (pmml " + roots.pmml.u8string() + ")"; return {}; }
     RuntimePair got = want;
-    if (dml && !dmls.empty()) got.dml = dmls.front().first;   // one DirectML.dll per process (every install ships the same 1.15.4)
-    else if (dml && !L.load(got.dml)) { if (err) *err = "cannot load " + got.dml.u8string(); return {}; }
+    void* hd = nullptr;
+    if (dml && !dmls.empty()) got.dml = dmls.front().first, hd = dmls.front().second;   // one DirectML.dll per process (every install ships the same 1.15.4)
+    else if (dml && !(hd = L.load(got.dml))) { if (err) *err = "cannot load " + got.dml.u8string(); return {}; }
     void* h = L.load(got.ort);
     if (!h) { if (err) *err = "cannot load " + got.ort.u8string(); return {}; }
     if ((dml || core) && !L.accepts(h, dml)) { if (err) *err = got.ort.u8string() + " is not an API 20+ '" + flavor + "' ONNX Runtime"; return {}; }
-    return {h, got};
+    return {h, hd, got};
 }
 
 }  // namespace pmml

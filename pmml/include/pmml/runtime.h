@@ -23,6 +23,7 @@ struct RuntimeRoots {
     std::vector<std::filesystem::path> overrides;   // directml only: folders holding the pair (absolute, else ignored)
     std::filesystem::path pmml;                     // pmml's runtime folder (ort\<flavor>\)
     std::filesystem::path app;                      // the engine's application root (<data root>\runtime)
+    std::filesystem::path runtime;                  // the graph's runtime folder (PushFlow's is <runtime>\pushflow); empty = <app>\runtime\experimental
 };
 
 inline const wchar_t* ortFileName() {
@@ -54,7 +55,7 @@ inline RuntimePair pickMlRuntime(const std::string& flavor, const RuntimeRoots& 
         pair(comp / L"rife" / L"dml-1.15.4", comp / L"rife" / L"ort-1.24.4", "components\\rife (dml-1.15.4 + ort-1.24.4)");
         dir(comp / L"rife", "components\\rife");
         dir(rt / L"rife", "runtime\\rife");
-        dir(rt / L"experimental" / L"pushflow", "PushFlow runtime\\experimental\\pushflow");
+        dir((r.runtime.empty() ? rt / L"experimental" : r.runtime) / L"pushflow", "PushFlow <runtime>\\pushflow");
     }
     for (const auto& p : c) if (exists(p.ort) && (p.dml.empty() || exists(p.dml))) return p;
     return {};
@@ -71,12 +72,14 @@ const MlLoader& systemMlLoader();
 
 struct MlRuntime {
     void* ort = nullptr;        // onnxruntime module handle
+    void* dml = nullptr;        // directml: the process's DirectML.dll module (the one ORT binds), else null
     RuntimePair pair;           // what the process runs (origin "already loaded" when reused)
 };
 
 // The installed roots: overrides from PUSHMPC_DMLVFG_RUNTIME / VEYRA_VFG_DML_RUNTIME / VEYRA_AMD_VFG_RUNTIME, pmml =
-// pm::MlRuntimeFolder() (else fallbackPmml while hosts still pass their own folder), app = pm::DataPath("runtime").
-RuntimeRoots installedMlRoots(const std::filesystem::path& fallbackPmml);
+// pm::MlRuntimeFolder() (else fallbackPmml while hosts still pass their own folder), app = the engine's application root (empty:
+// pm::DataPath("runtime"), the install's), runtime = the graph's runtime folder (empty: <app>\runtime\experimental).
+RuntimeRoots installedMlRoots(const std::filesystem::path& fallbackPmml, const std::filesystem::path& app = {}, const std::filesystem::path& runtime = {});
 
 // The flavor's runtime for this process: one already loaded (any module) is reused; otherwise pickMlRuntime's pair is loaded
 // (DirectML.dll first: an already loaded DirectML.dll is reused, never a second). Never a second load of a flavor.

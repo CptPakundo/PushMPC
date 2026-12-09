@@ -854,14 +854,20 @@ static void mlRuntime() {
     struct Row { const char* flavor; std::vector<int> installed; int dmlDir, ortDir; const char* intent; };   // -1 = none; indexes into dirs
     const Row rows[] = {
         {"directml", {}, -1, -1, "nothing installed: no runtime"},
-        {"directml", {8}, 8, 8, "PushFlow only: its folder"},
-        {"directml", {3, 8}, 3, 3, "vfg-dml before PushFlow"},
-        {"directml", {1, 2, 3, 8}, 1, 1, "pmml ort\directml before the VFG folders"},
-        {"directml", {0, 1, 8}, 0, 0, "the override first (a relative override is ignored)"},
-        {"directml", {6, 8}, 6, 6, "components\rife before PushFlow"},
         {"directml", {9}, -1, -1, "a core runtime never serves directml"},
         {"core", {1, 3, 8}, -1, -1, "core: never a DirectML folder"},
-        {"core", {1, 9}, -1, 9, "core: pmml ort\core"},
+        {"core", {1, 9}, -1, 9, "core: pmml ort/core"},
+        // the whole directml order, one rank per row: with dirs[k..8] installed, dirs[k] wins (override, pmml ort/directml,
+        // runtime/{amd-vfg,vfg-dml,nvidia-vfg}, components/amd-vfg, components/rife, runtime/rife, PushFlow last)
+        {"directml", {0, 1, 2, 3, 4, 5, 6, 7, 8}, 0, 0, "rank 0: the override (a relative one is ignored)"},
+        {"directml", {1, 2, 3, 4, 5, 6, 7, 8}, 1, 1, "rank 1: pmml ort/directml"},
+        {"directml", {2, 3, 4, 5, 6, 7, 8}, 2, 2, "rank 2: runtime/amd-vfg"},
+        {"directml", {3, 4, 5, 6, 7, 8}, 3, 3, "rank 3: runtime/vfg-dml"},
+        {"directml", {4, 5, 6, 7, 8}, 4, 4, "rank 4: runtime/nvidia-vfg"},
+        {"directml", {5, 6, 7, 8}, 5, 5, "rank 5: components/amd-vfg"},
+        {"directml", {6, 7, 8}, 6, 6, "rank 6: components/rife"},
+        {"directml", {7, 8}, 7, 7, "rank 7: runtime/rife"},
+        {"directml", {8}, 8, 8, "rank 8: PushFlow's folder last"},
     };
     for (const Row& r : rows) {
         std::vector<fs::path> files;
@@ -891,7 +897,7 @@ static void mlRuntime() {
     pmml::RuntimeRoots vfgFirst{{}, {}, app};
     const pmml::MlRuntime a = pmml::acquireMlRuntime("directml", vfgFirst, &err, fake);
     const pmml::MlRuntime b = pmml::acquireMlRuntime("directml", roots, &err, fake);   // pmml ort\directml would now be picked
-    CHECK(a.ort && a.ort == b.ort && loads == 2 && a.pair.dml == dirs[3] / "DirectML.dll" && b.pair.dml == a.pair.dml);
+    CHECK(a.ort && a.ort == b.ort && a.dml && a.dml == b.dml && loads == 2 && a.pair.dml == dirs[3] / "DirectML.dll" && b.pair.dml == a.pair.dml);
     const pmml::MlRuntime c = pmml::acquireMlRuntime("core", roots, &err, fake);
     CHECK(c.ort && c.ort != a.ort && loads == 3 && c.pair.ort == dirs[9] / pmml::ortFileName());
 }
