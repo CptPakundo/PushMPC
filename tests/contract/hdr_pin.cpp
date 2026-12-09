@@ -117,13 +117,13 @@ LOGIC_MODULE(hdr_pin)
 
     // ---- the one store: identity arm (Save -> Load -> Save byte-identical) + known answer (every field, a 146-byte list (base64 pad)
     // with every byte value mod 256, escapes in names, two aliases, a written set); malformed text = empty store ----
-    { PinStore st; st.pairings = { { { tv1, ScreenId{ "BBB", "TV\tB%", "", 4242, 0x2223 } }, "tv cal.icc", 1765000000123 } };
+    { PinStore st; st.pairings = { { { tv1, ScreenId{ "BBB", "TV\tB%", "", 4242, 0x2223 } }, "tv cal.icc", 1765000000123, "DISPLAY\\X\t1" } };
       PinRecord r; r.instance = "DISPLAY\\X\\1"; r.lastWritten = "tv cal.icc"; r.written = { "tv cal.icc", "a%b.icc" }; r.lastWrittenAt = 1765000000456;
       r.changeBacks = 3; r.snapshotTaken = r.listPresent = true; for (int i = 0; i < 146; ++i) r.list.push_back(uint8_t(i * 7 + 1)); r.prevDefault = "mon-cal.icc"; r.seen = "tv\tcal.icc"; r.seenAt = 1765000000123;
       st.records = { r, PinRecord{ "i2" } };
-      const std::string text = SaveStore(st); PinStore back;
+      const std::string text = SaveStore(st); PinStore back, q0;
       CHECK(LoadStore(text, back)); CHECK_EQ(SaveStore(back), text);
-      CHECK(back.pairings.size() == 1 && back.pairings[0].aliases.size() == 2 && SameScreen(back.pairings[0].aliases[0], tv1) && back.pairings[0].aliases[1].name == "TV\tB%");
+      CHECK(back.pairings.size() == 1 && back.pairings[0].aliases.size() == 2 && SameScreen(back.pairings[0].aliases[0], tv1) && back.pairings[0].aliases[1].name == "TV\tB%" && back.pairings[0].connection == st.pairings[0].connection && !LoadStore("C\tx\n", q0));
       CHECK(back.records.size() == 2 && back.records[0].list == r.list && back.records[0].written == r.written && back.records[0].lastWrittenAt == r.lastWrittenAt
             && back.records[0].changeBacks == 3 && back.records[0].prevDefault == r.prevDefault && back.records[0].seen == r.seen && back.records[0].seenAt == r.seenAt && !back.records[1].seenAt && back.records[1].list.empty() && !back.records[1].listPresent);
       CHECK(!LoadStore("R\tx\ty\t1\t0\t1\t1\tnot*b64\t\n", back) && back.records.empty() && back.pairings.empty());
@@ -138,7 +138,7 @@ LOGIC_MODULE(hdr_pin)
             && PinSaveNote(PinSave::Reset) == std::string("reset") && PinSaveNote(PinSave::WriteFailed) == std::string("busy")); }
 
     // ---- events on a made-up PC (FakePc: screens, per-connection defaults, the saved store; every save goes through the text form)
-    // steps: start / join / play = an event; hand=X the user switches screen 0 in Windows; pick=X a new pick for it; mode=off|own;
+    // steps: start / join / play = an event; hand=X the user switches screen 0 in Windows; pick=X (pick2=X) a new pick for screen 0 (1); mode=off|own;
     // plug = the second screen is connected; dieSave / dieSet / refuse / noSave = the next event: the player dies right after
     // the record is saved, right after Windows took the write, Windows refuses, the store cannot be saved.
     // expect: each screen's default at the end, writes to Windows, the status word for screen 0.
@@ -161,6 +161,9 @@ LOGIC_MODULE(hdr_pin)
         { "a screen plugged in while playing", { a, b }, { "mon-cal.icc", "mon-cal.icc" }, "unplug start plug join", { "mon-cal.icc", "tv-cal.icc" }, 1, PinWord::Pinned },
         { "the TV's other identity on a new connection", { real("p3", tv2) }, { "" }, "start", { "tv-cal.icc" }, 1, PinWord::Pinned },
         { "two identical screens: not told apart, not written", { b, real("p3", tv1) }, { "", "" }, "start", { "", "" }, 0, PinWord::OwnOnly },
+        { "two identical screens, one pick each: both set", { b, real("p3", tv1) }, { "", "" }, "pick=tv-cal.icc pick2=tv-bright.icc start", { "tv-cal.icc", "tv-bright.icc" }, 2, PinWord::Pinned },
+        { "only one of them picked: the other is left alone", { b, real("p3", tv1) }, { "", "" }, "pick2=tv-bright.icc start", { "", "tv-bright.icc" }, 1, PinWord::OwnOnly },
+        { "one of them alone later keeps its own pick", { b, real("p3", tv1) }, { "", "" }, "pick=tv-bright.icc pick2=tv-cal.icc unplug start", { "tv-bright.icc", "" }, 1, PinWord::Pinned },
         { "virtual screen with a copied identity", { with(a, [](display::DisplayFacts& f) { f.transport = display::Transport::IndirectVirtual; }) }, { "tv-cal.icc" }, "start", { "tv-cal.icc" }, 0, PinWord::None },
         { "remote session", { with(a, [](display::DisplayFacts& f) { f.remoteSession = true; }) }, { "tv-cal.icc" }, "start", { "tv-cal.icc" }, 0, PinWord::None },
         { "cloned desktop", { with(a, clone), with(b, clone) }, { "tv-cal.icc", "" }, "start", { "tv-cal.icc", "" }, 0, PinWord::OwnOnly },
@@ -176,7 +179,7 @@ LOGIC_MODULE(hdr_pin)
     const auto f = [&](void (*m)(display::DisplayFacts&)) { return display::Resolve({ with(a, m) })[0]; };
     const std::pair<display::Display, const char*> blocked[] = {
         { f([](display::DisplayFacts& x) { x.transport = display::Transport::IndirectVirtual; }), "virtual" }, { f([](display::DisplayFacts& x) { x.remoteSession = true; }), "remote" },
-        { f([](display::DisplayFacts& x) { x.edidValid = false; }), "unknown" }, { f(clone), "cloned" }, { display::Resolve({ b, real("p3", tv1) })[0], "identical" } };
+        { f([](display::DisplayFacts& x) { x.edidValid = false; }), "unknown" }, { f(clone), "cloned" }, { display::Resolve({ b, b })[0], "unknown" } };
     for (const auto& x : blocked) { PinStore st; const char* why = PinBlocked(x.first); CHECK_EQ(std::string(why ? why : ""), std::string(x.second)); CHECK(!PickOnScreen(st, x.first, { true, true, "" }, "mon-cal.icc", 1) && st.pairings.empty() && st.records.empty()); }
     CHECK(!PinBlocked(display::Resolve({ a })[0]));
     for (const PcRow& r : pc) {
@@ -189,7 +192,7 @@ LOGIC_MODULE(hdr_pin)
             const std::string arg = step.substr((std::min)(step.size(), step.find('=') + 1));
             ++t;
             if (step.rfind("hand=", 0) == 0) { def[0] = arg; continue; }
-            if (step.rfind("pick=", 0) == 0) { PinStore st; LoadStore(disk, st); PickOnScreen(st, display::Resolve(now)[0], { true, true, def[0] }, arg, t); disk = SaveStore(st); continue; }
+            if (step.rfind("pick", 0) == 0) { const size_t i = step[4] == '2'; PinStore st; LoadStore(disk, st); PickOnScreen(st, display::Resolve(now)[i], { true, true, def[i] }, arg, t); disk = SaveStore(st); continue; }
             if (step.rfind("mode=", 0) == 0) { mode = arg == "off" ? PinMode::Off : PinMode::OwnNumbers; continue; }
             if (step == "unplug") { now.resize(1); continue; }
             if (step == "plug") { now = r.live; continue; }

@@ -54,9 +54,12 @@ async function close(p) {
 const left = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
   `@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ? { $_.CommandLine -like '*${path.basename(dir)}*' }).Count`], { encoding: 'utf8', windowsHide: true }).stdout.trim();
 
+const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).Modules.ModuleName`], { encoding: 'utf8', windowsHide: true }).stdout.toLowerCase().split(/\s+/);
+
 (async () => {
   fs.mkdirSync(dir, { recursive: true });
   seed('Osd', 'Always');
+  seed('HdrPin', 'Off');   // the calibration page then asks Windows nothing about colour (proven below)
   let app = start(), p = await page(), v;
   check('the page shows the stored value', (v = await p.run(shown)) === 'Always', v);
   await p.run(pickOff);
@@ -73,6 +76,8 @@ const left = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
   check('and the first one is told: its page reads again', await until('the signal', async () => await p.run(shown) === 'Brief', 5000).catch(() => false), await p.run(shown));
   await p.run(pickOff);
   await until('the second write', () => stored('Osd') === 'Off');
+  check('the calibration block lists the screens, off', (v = await p.run(`Bridge.ask('hdrpin.read').then(m => [m.mode, m.screens.length > 0, document.querySelectorAll('.hp .hp-top').length, m.screens.every(s => !s.profiles.length && !s.windowsProfile)].join())`)) === 'off,true,2,true', v);
+  check('and the colour library was never loaded', (v = modules(app.pid)).includes('kernel32.dll') && !v.includes('mscms.dll'), v);
   check('the browser part runs while the window is open', (v = left()) !== '0' && v !== '', v);
   p.close();
   check('closing the window ends the program', (v = await close(app)) === 0, v);

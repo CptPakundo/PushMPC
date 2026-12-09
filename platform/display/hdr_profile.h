@@ -262,7 +262,8 @@ inline int64_t UnixMs()
 }
 
 // The pin rule's view of this PC (logic PinOs). makeDefault is the only call that changes a colour association: one Add
-// (setAsDefault), per-user scope only (the rule writes only when the OS reports it). Built only by hdr_pin_host.h.
+// (setAsDefault), per-user scope only (the rule writes only when the OS reports it). Built by hdr_pin_host.h; the companion
+// app's page builds it to read only (now, profiles).
 inline PinOs WinPinOs(const std::vector<ActiveDisplay>& live)
 {
     PinOs os;

@@ -109,7 +109,7 @@ inline std::vector<ActiveDisplay> ReadActiveDisplays()
         ac.header.adapterId = t.adapterId; ac.header.id = t.id;
         if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) a.record.windowsHdr = ac.advancedColorEnabled && !ac.wideColorEnforced;
         auto& f = a.facts;
-        f.session = k; f.attachment = a.record.instance; f.edid = a.record.edid.id; f.edidValid = a.record.edid.valid;
+        f.session = k; f.attachment = a.record.instance; f.edid = a.record.edid.id; f.edidValid = a.record.edid.valid; f.edidPeak = a.record.edid.maxNits;
         f.transport = detail::TransportOf(t.outputTechnology); f.remoteSession = GetSystemMetrics(SM_REMOTESESSION) != 0;
         if (clone) f.mirrorGroup = std::to_string(a.sourceId) + "@" + std::to_string(a.adapter.HighPart) + ":" + std::to_string(a.adapter.LowPart);
         if (const UINT32 m = paths[i].sourceInfo.modeInfoIdx; m < nm && modes[m].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {

@@ -34,6 +34,7 @@ struct Pairing {                   // the user's confirmed pick for one physical
     std::vector<ScreenId> aliases;
     std::string profile;
     int64_t confirmedAt = 0;       // Unix ms; set ONLY by a real user pick (that is the re-pair reset)
+    std::string connection;        // OS device instance, set when an identical screen was connected at the pick; "" = on any connection
 };
 struct PinRecord {                 // PushMPC's stored state per OS device instance (one row of the PinStore)
     std::string instance;          // OS device instance (restore records are per instance)
@@ -54,7 +55,7 @@ struct LiveScreen {
     bool userScope = true;         // the OS reports per-user associations for this screen
     bool clone = false;            // its source drives more than one target
     bool physical = true;          // display::Kind::Physical with an identity; virtual, remote and unknown screens are never pinned
-    bool twin = false;             // an identical screen (same identity) is connected too: the pick cannot tell them apart
+    bool twin = false;             // an identical screen (same identity) is connected too: only a pick with this connection may be written
     std::string osDefault;         // the OS's current HDR default profile ("" = none)
     PinRecord rec;                 // this instance's stored state (empty = never seen)
 };
@@ -80,10 +81,15 @@ inline const Profile* FindProfile(const std::vector<Profile>& v, const std::stri
     for (const auto& p : v) if (SameText(p.name, name)) return &p;
     return nullptr;
 }
-inline const Pairing* FindPairing(const std::vector<Pairing>& v, const ScreenId& id)
+// the pick made for this very connection, else the one that holds on any connection
+inline const Pairing* FindPairing(const std::vector<Pairing>& v, const ScreenId& id, const std::string& connection)
 {
-    for (const auto& p : v) for (const auto& a : p.aliases) if (SameScreen(a, id)) return &p;
-    return nullptr;
+    const Pairing* any = nullptr;
+    for (const auto& p : v) for (const auto& a : p.aliases) if (SameScreen(a, id)) {
+        if (p.connection.empty()) any = any ? any : &p;
+        else if (SameText(p.connection, connection)) return &p;
+    }
+    return any;
 }
 
 inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairing>& pairings,
@@ -93,7 +99,7 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
     d.changeBacks = s.rec.changeBacks;
     auto numbers = [&](const Profile* p, NumbersFrom f) { d.from = f; d.peakNits = p->lum.peakNits; d.minNits = p->lum.minNits; };
     if (mode == PinMode::Off) { d.why = "off"; return d; }
-    const Pairing* pair = s.physical ? FindPairing(pairings, s.id) : nullptr;
+    const Pairing* pair = s.physical ? FindPairing(pairings, s.id, s.rec.instance) : nullptr;
     if (!pair) { d.why = "no confirmed pick"; return d; }
     const Profile* pin = FindProfile(profiles, pair->profile);
     if (!pin || !pin->lum.mhc2) { d.why = "picked profile missing"; return d; }
@@ -116,7 +122,7 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
     if (mode != PinMode::Everywhere) { d.why = "PushMPC only"; return d; }
     if (!s.api) { d.why = "no OS calls"; return d; }
     if (s.clone) { d.why = "clone mode"; return d; }
-    if (s.twin) { d.why = "identical screens"; return d; }
+    if (s.twin && pair->connection.empty()) { d.why = "identical screens"; return d; }
     if (!s.userScope) { d.why = "system scope"; return d; }
     // the user switched Windows between the pick and our first write: kept, like a switch after it
     if (!ours && s.rec.seenAt == pair->confirmedAt && !SameText(s.osDefault, s.rec.seen)) { d.act = PinAct::AskKeepMine; d.profile = s.osDefault; d.why = "changed since the pick"; return d; }
@@ -126,7 +132,8 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
 }
 
 // ---- the one store: the user's pairings + PushMPC's per-instance records -----------------------------------------
-// Text, one row per line, tab-split fields: "P profile confirmedAt [maker name serialText serial product]..." and
+// Text, one row per line, tab-split fields: "P profile confirmedAt [maker name serialText serial product]..." (then
+// "C connection" when that pick holds on one connection only) and
 // "R instance lastWritten lastWrittenAt changeBacks snapshotTaken listPresent base64(list) prevDefault [written]...",
 // followed by "S seenAt seen" when the default was recorded at the pick (that row belongs to the R row before it).
 // Text fields escape '%', tab and newline as %25 %09 %0A. Load rejects anything malformed (the writer moves it aside, see UpdatePinStore).
@@ -143,12 +150,13 @@ inline const char* PinSaveNote(PinSave r)
 // alias set. "Keep mine" = pick the OS's new default; "switch" = pick the paired profile again: both are this call.
 // An empty profile ("None" in the page, or keep-mine when Windows has no default) = PushMPC does not pin this screen: the
 // pairing goes (DecidePin then says "no confirmed pick"); its records stay for the give-back.
-inline void PickProfile(PinStore& st, const ScreenId& id, const std::string& profile, int64_t now, const ScreenId* sameAs = nullptr)
+// connection = the pick is for that connection only (Pairing::connection): it never touches the picks of other connections.
+inline void PickProfile(PinStore& st, const ScreenId& id, const std::string& profile, int64_t now, const ScreenId* sameAs = nullptr, const std::string& connection = {})
 {
     Pairing* p = nullptr;
-    for (auto& x : st.pairings) for (const auto& a : x.aliases) if (SameScreen(a, id) || (sameAs && SameScreen(a, *sameAs))) p = &x;
+    for (auto& x : st.pairings) if (SameText(x.connection, connection)) for (const auto& a : x.aliases) if (SameScreen(a, id) || (sameAs && SameScreen(a, *sameAs))) p = &x;
     if (profile.empty()) { if (p) st.pairings.erase(st.pairings.begin() + (p - st.pairings.data())); return; }
-    if (!p) { st.pairings.push_back({ { id }, profile, now }); return; }
+    if (!p) { st.pairings.push_back({ { id }, profile, now, connection }); return; }
     bool known = false;
     for (const auto& a : p->aliases) known |= SameScreen(a, id);
     if (!known) p->aliases.push_back(id);
@@ -207,6 +215,7 @@ inline std::string SaveStore(const PinStore& st)
         for (const auto& a : p.aliases)
             o += "\t" + Esc(a.maker) + "\t" + Esc(a.name) + "\t" + Esc(a.serialText) + "\t" + std::to_string(a.serial) + "\t" + std::to_string(a.product);
         o += "\n";
+        if (!p.connection.empty()) o += "C\t" + Esc(p.connection) + "\n";
     }
     for (const auto& r : st.records) {
         o += "R\t" + Esc(r.instance) + "\t" + Esc(r.lastWritten) + "\t" + std::to_string(r.lastWrittenAt) + "\t" + std::to_string(r.changeBacks)
@@ -232,6 +241,8 @@ inline bool LoadStore(const std::string& text, PinStore& st)
                 for (size_t i = 3; i < f.size(); i += 5)
                     p.aliases.push_back({ Unesc(f[i]), Unesc(f[i + 1]), Unesc(f[i + 2]), uint32_t(std::stoul(f[i + 3])), uint16_t(std::stoul(f[i + 4])) });
                 st.pairings.push_back(std::move(p));
+            } else if (f[0] == "C" && f.size() == 2 && !st.pairings.empty()) {
+                st.pairings.back().connection = Unesc(f[1]);
             } else if (f[0] == "R" && f.size() >= 9) {
                 PinRecord r; r.instance = Unesc(f[1]); r.lastWritten = Unesc(f[2]); r.lastWrittenAt = std::stoll(f[3]); r.changeBacks = std::stoi(f[4]);
                 r.snapshotTaken = f[5] == "1"; r.listPresent = f[6] == "1"; r.prevDefault = Unesc(f[8]);
@@ -268,21 +279,24 @@ inline LiveScreen ToLiveScreen(const display::Display& d, const PinOs::Now& n, c
     for (const auto& r : store) if (SameText(r.instance, d.f.attachment)) s.rec = r;
     return s;
 }
-// Why a screen may not be pinned, as the page's key (hdrpin.js WHY, the same five keys); null = it may.
+// Why a screen may not be pinned, as the page's key (hdrpin.js WHY, the same four keys); null = it may. Identical screens
+// may: each pick is kept with its connection (two without distinct connections have no identity: unknown).
 inline const char* PinBlocked(const display::Display& d)
 {
     if (d.kind == display::Kind::Virtual) return "virtual";
     if (d.kind == display::Kind::Remote) return "remote";
     if (d.kind == display::Kind::Unknown || d.id == display::IdState::None) return "unknown";
-    if (!d.f.mirrorGroup.empty()) return "cloned";
-    return d.id == display::IdState::Ambiguous ? "identical" : nullptr;
+    return d.f.mirrorGroup.empty() ? nullptr : "cloned";
 }
 // The page's pick on a connected screen: PickProfile plus the OS's default at that moment, kept with the connection (DecidePin
-// then sees a switch made before our first write). False = the screen may not be pinned, nothing stored.
+// then sees a switch made before our first write). Beside an identical screen the pick holds on this connection only; "None" ends
+// the pick this screen follows now. False = the screen may not be pinned, nothing stored.
 inline bool PickOnScreen(PinStore& st, const display::Display& d, const PinOs::Now& n, const std::string& profile, int64_t now)
 {
     if (PinBlocked(d)) return false;
-    PickProfile(st, d.f.edid, profile, now);
+    const Pairing* had = FindPairing(st.pairings, d.f.edid, d.f.attachment);
+    const bool own = (had && !had->connection.empty()) || (d.id == display::IdState::Ambiguous && !profile.empty());
+    PickProfile(st, d.f.edid, profile, now, nullptr, own ? d.f.attachment : std::string());
     if (profile.empty() || !n.api || d.f.attachment.empty()) return true;
     auto r = std::find_if(st.records.begin(), st.records.end(), [&](const PinRecord& x) { return SameText(x.instance, d.f.attachment); });
     if (r == st.records.end()) { st.records.emplace_back(); r = st.records.end() - 1; r->instance = d.f.attachment; }
@@ -310,7 +324,7 @@ inline std::vector<PinDecision> PinOnEvent(PinMode mode, PinEvent ev, const std:
             for (auto& x : st.records) if (SameText(x.instance, r.instance)) { x = r; return; }
             st.records.push_back(r);
         };
-        const Pairing& pair = *FindPairing(st.pairings, s.id);
+        const Pairing& pair = *FindPairing(st.pairings, s.id, s.rec.instance);
         if (d.act == PinAct::Write) {
             if (!r.snapshotTaken) {
                 if (!os.snapshot(i, r)) { d.why = "no restore record"; continue; }
