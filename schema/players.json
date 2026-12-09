@@ -42,7 +42,7 @@
       ],
       "configure": { "verb": "mpcbe-apply", "undo": "mpcbe-remove" } },
     { "player": "potplayer", "os": "win", "name": "PotPlayer", "route": "dshow", "level": "full-preview", "homepage": "https://potplayer.tv/", "needs": ["lav-video"],
-      "detect": { "reg": ["HKCU\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKCU\\Software\\DAUM\\PotPlayer|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer|ProgramPath"], "uninstall": ["PotPlayer"], "path": ["%ProgramFiles%\\DAUM\\PotPlayer"], "file": ["PotPlayerMini64.exe", "PotPlayer64.exe"], "proc": ["PotPlayerMini64", "PotPlayer64"] },
+      "detect": { "reg": ["HKCU\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKCU\\Software\\DAUM\\PotPlayer|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer|ProgramPath"], "uninstall": ["PotPlayer"], "path": ["%ProgramFiles%\\DAUM\\PotPlayer"], "file": ["PotPlayerMini64.exe", "PotPlayer64.exe"], "proc": ["PotPlayerMini64", "PotPlayer64", "PotPlayerMini", "PotPlayer"] },
       "sources": [
         { "kind": "winget", "id": "Daum.PotPlayer", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["t1.daumcdn.net"] }
       ],
@@ -85,13 +85,13 @@
       ],
       "configure": { "fn": "Install-KodiRoute" } },
     { "player": "plex", "os": "win", "name": "Plex", "route": "plex", "level": "full-preview", "homepage": "https://www.plex.tv/",
-      "detect": { "path": ["%ProgramFiles%\\Plex\\Plex"], "file": ["libmpv-2.dll", "mpv-2.dll"] },
+      "detect": { "path": ["%ProgramFiles%\\Plex\\Plex"], "file": ["libmpv-2.dll", "mpv-2.dll"], "proc": ["Plex"] },
       "sources": [
         { "kind": "winget", "id": "Plex.Plex", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["downloads.plex.tv"] }
       ],
       "configure": { "fn": "Install-PlexRoute" } },
     { "player": "plex-htpc", "os": "win", "name": "Plex HTPC", "route": "plex", "level": "full-preview", "homepage": "https://www.plex.tv/",
-      "detect": { "path": ["%ProgramFiles%\\Plex\\Plex HTPC"], "file": ["libmpv-2.dll", "mpv-2.dll"] },
+      "detect": { "path": ["%ProgramFiles%\\Plex\\Plex HTPC"], "file": ["libmpv-2.dll", "mpv-2.dll"], "proc": ["Plex HTPC"] },
       "sources": [
         { "kind": "winget", "id": "Plex.PlexHTPC", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["downloads.plex.tv"] }
       ],

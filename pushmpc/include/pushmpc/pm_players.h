@@ -33,7 +33,7 @@ inline constexpr const char* kR2Reg[] = { "HKCU\\Software\\DAUM\\PotPlayer64|Pro
 inline constexpr const char* kR2Uninstall[] = { "PotPlayer", nullptr };
 inline constexpr const char* kR2Path[] = { "%ProgramFiles%\\DAUM\\PotPlayer", nullptr };
 inline constexpr const char* kR2File[] = { "PotPlayerMini64.exe", "PotPlayer64.exe", nullptr };
-inline constexpr const char* kR2Proc[] = { "PotPlayerMini64", "PotPlayer64", nullptr };
+inline constexpr const char* kR2Proc[] = { "PotPlayerMini64", "PotPlayer64", "PotPlayerMini", "PotPlayer", nullptr };
 inline constexpr const char* kR2S0Hosts[] = { "t1.daumcdn.net", nullptr };
 inline constexpr Source kR2Src[] = { { "winget", "Daum.PotPlayer", "offer", "machine", "native", "list", kR2S0Hosts } };
 inline constexpr const char* kR3Path[] = { "%PATH%", "%LOCALAPPDATA%\\Programs\\mpv", "%ProgramFiles%\\mpv", "%USERPROFILE%\\scoop\\apps\\mpv\\current", "%USERPROFILE%\\scoop\\apps\\mpv-git\\current", nullptr };
@@ -68,10 +68,12 @@ inline constexpr const char* kR8S0Hosts[] = { "mirrors.kodi.tv", nullptr };
 inline constexpr Source kR8Src[] = { { "winget", "XBMCFoundation.Kodi", "offer", "user", "native", "list", kR8S0Hosts } };
 inline constexpr const char* kR9Path[] = { "%ProgramFiles%\\Plex\\Plex", nullptr };
 inline constexpr const char* kR9File[] = { "libmpv-2.dll", "mpv-2.dll", nullptr };
+inline constexpr const char* kR9Proc[] = { "Plex", nullptr };
 inline constexpr const char* kR9S0Hosts[] = { "downloads.plex.tv", nullptr };
 inline constexpr Source kR9Src[] = { { "winget", "Plex.Plex", "offer", "machine", "native", "list", kR9S0Hosts } };
 inline constexpr const char* kR10Path[] = { "%ProgramFiles%\\Plex\\Plex HTPC", nullptr };
 inline constexpr const char* kR10File[] = { "libmpv-2.dll", "mpv-2.dll", nullptr };
+inline constexpr const char* kR10Proc[] = { "Plex HTPC", nullptr };
 inline constexpr const char* kR10S0Hosts[] = { "downloads.plex.tv", nullptr };
 inline constexpr Source kR10Src[] = { { "winget", "Plex.PlexHTPC", "offer", "machine", "native", "list", kR10S0Hosts } };
 inline constexpr const char* kR11Path[] = { "%LOCALAPPDATA%\\Jellyfin Desktop\\profiles", nullptr };
@@ -156,8 +158,8 @@ inline constexpr Row kRows[] = {
     { "mpc-qt", "win", "MPC-QT", "mpv-vs", "full-preview", "https://mpc-qt.github.io/", nullptr, nullptr, nullptr, nullptr, kR6Path, kR6File, nullptr, nullptr, kR6Proc, kR6Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, false },
     { "vlc", "win", "VLC", "vlc", "full", "https://www.videolan.org/vlc/", nullptr, nullptr, kR7Reg, nullptr, kR7Path, kR7File, nullptr, nullptr, nullptr, kR7Src, 1, nullptr, "Uninstall-VlcRoute", "Install-VlcRoute", nullptr, nullptr, false },
     { "kodi", "win", "Kodi", "kodi", "full", "https://kodi.tv/", nullptr, kR8Needs, nullptr, nullptr, kR8Path, kR8File, nullptr, nullptr, nullptr, kR8Src, 1, nullptr, nullptr, "Install-KodiRoute", nullptr, nullptr, false },
-    { "plex", "win", "Plex", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, kR9Path, kR9File, nullptr, nullptr, nullptr, kR9Src, 1, nullptr, nullptr, "Install-PlexRoute", nullptr, nullptr, false },
-    { "plex-htpc", "win", "Plex HTPC", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, kR10Path, kR10File, nullptr, nullptr, nullptr, kR10Src, 1, nullptr, nullptr, "Install-PlexRoute", nullptr, nullptr, false },
+    { "plex", "win", "Plex", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, kR9Path, kR9File, nullptr, nullptr, kR9Proc, kR9Src, 1, nullptr, nullptr, "Install-PlexRoute", nullptr, nullptr, false },
+    { "plex-htpc", "win", "Plex HTPC", "plex", "full-preview", "https://www.plex.tv/", nullptr, nullptr, nullptr, nullptr, kR10Path, kR10File, nullptr, nullptr, kR10Proc, kR10Src, 1, nullptr, nullptr, "Install-PlexRoute", nullptr, nullptr, false },
     { "jellyfin-desktop", "win", "Jellyfin Desktop", "libmpv-hook", "full-preview", "https://github.com/jellyfin/jellyfin-desktop", nullptr, nullptr, nullptr, nullptr, kR11Path, nullptr, nullptr, nullptr, nullptr, kR11Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, false },
     { "stremio", "win", "Stremio", "libmpv-hook", "full-preview", "https://www.stremio.com/downloads", "5.0.28", nullptr, nullptr, nullptr, kR12Path, kR12File, nullptr, nullptr, nullptr, kR12Src, 2, "mpv-apply", nullptr, nullptr, nullptr, nullptr, false },
     { "jellyfin-mpv-shim", "win", "Jellyfin MPV Shim", "mpv-vs", "full-preview", "https://github.com/jellyfin/jellyfin-mpv-shim", nullptr, kR13Needs, nullptr, nullptr, kR13Path, nullptr, nullptr, nullptr, nullptr, kR13Src, 1, "mpv-apply", nullptr, nullptr, nullptr, nullptr, false },
