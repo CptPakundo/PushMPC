@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 #include "PushMpcAuto.h"
+#include "vs_options.h"     // the one settings-option list (ApplyOptions below)
 #include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
 #include "PushMpcLearned.h"   // the Learned key's model (pm::learned::kModel) and its rules
 #include "pushmpc/pushcore_abi.h"
@@ -74,12 +75,7 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
 // get(key) = the option's text ("" = not given; mpv's options have lower-case keys); returns " key=value" per option applied
 template <class Get> std::wstring ApplyOptions(pm::Settings& s, Get&& get)
 {
-    static const std::vector<std::wstring> keys = [] {
-        std::vector<std::wstring> k = { L"enable", L"auto_preset", L"smoother", L"sharper", L"cleanup", L"sdr_to_hdr", L"deband", L"fg_quality", L"fg_method", L"vrr", L"upscaler", L"target", L"vsr_style", L"cleanup_strength",
-                                        L"on_battery", L"subtitle_hold", L"hud_lock", L"neural_rendering", L"neural_rendering_preset", L"neural_rendering_strength", L"neural_rendering_tone", L"neural_rendering_structure", L"flash_protection", L"popin_protection" };
-        for (const pm::wire::Row& r : pm::wire::kRows) k.push_back(pm::wire::Key(r));
-        return k;
-    }();
+    static const std::vector<std::wstring> keys = [] { std::vector<std::wstring> k; ForEachOption([&](const char* n) { k.emplace_back(n, n + std::strlen(n)); }); return k; }();
     std::wstring applied;
     for (const std::wstring& k : keys)
         if (const std::wstring v = get(k); !v.empty() && ApplyOverride(s, k, v)) applied += std::format(L" {}={}", k, v);

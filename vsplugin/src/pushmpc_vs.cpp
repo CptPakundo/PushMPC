@@ -49,7 +49,7 @@ static_assert(pmvs::kPortableMaxK == int(PUSHCORE_MAX_MULTIPLIER), "the portable
 #include "mp_params.h"   // mpv's frame-0 colour from the init dummy's _MP_IMAGE (pushmpc.MpvColour)
 #include "mp_out.h"      // the output's colour in _MP_IMAGE (F1: mpv reads nothing else)
 #include "player_file.h" // the player's file number (the mpv scripts' side file)
-#include "../../logic/settings/core_wire.h"   // every wire row is an Enhance option (the registration below, every platform)
+#include "vs_options.h"   // the settings options (named + every wire row): the registration below, every platform
 #include <cstdio>
 #include <cstdlib>
 #ifndef _WIN32
@@ -939,17 +939,13 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
 {
     vspapi->configPlugin("com.pushmpc.enhance", "pushmpc", "PushMPC: frame generation (pushcore on NVIDIA RTX; PushFPS's portable core elsewhere), RTX VSR, scene-cut guard",
                          VS_MAKE_VERSION(1, 1), VAPOURSYNTH_API_VERSION, 0, plugin);
-    static const std::string wireArgs = [] { std::string w; for (const pm::wire::Row& r : pm::wire::kRows) w += std::string(pm::wire::Name(r)) + ":data:opt;"; return w; }();
     vspapi->registerFunction("Enhance",
-        ("clip:vnode;enable:data:opt;auto_preset:data:opt;smoother:data:opt;sharper:data:opt;cleanup:data:opt;sdr_to_hdr:data:opt;deband:data:opt;fg_quality:data:opt;"
-        "fg_method:data:opt;vrr:data:opt;upscaler:data:opt;target:data:opt;vsr_style:data:opt;cleanup_strength:data:opt;on_battery:data:opt;subtitle_hold:data:opt;hud_lock:data:opt;"
-        "neural_rendering:data:opt;neural_rendering_preset:data:opt;neural_rendering_strength:data:opt;neural_rendering_tone:data:opt;neural_rendering_structure:data:opt;flash_protection:data:opt;popin_protection:data:opt;"
-        "chroma:data:opt;adapter:data:opt;core_dir:data:opt;runtime_dir:data:opt;display_fps:float:opt;display_hdr:int:opt;"
+        ("clip:vnode;" + DataOpts(false) + "chroma:data:opt;adapter:data:opt;core_dir:data:opt;runtime_dir:data:opt;display_fps:float:opt;display_hdr:int:opt;"
         "matrix:int:opt;transfer:int:opt;primaries:int:opt;range:int:opt;wait_ms:int:opt;"
         "backend:data:opt;portable_quality:data:opt;portable_threads:data:opt;portable_device:data:opt;dedup:data:opt;motion:data:opt;sharpness:float:opt;"
         "display_w:int:opt;display_h:int:opt;display_fs:int:opt;apple_sr:data:opt;apple_fi:data:opt;cuda_device:int:opt;hdr_peak:data:opt;display_peak:float:opt;"
         "ml_runtime:data:opt;ml_models:data:opt;ml_backend:data:opt;ml_tier:data:opt;ml_flow_once:data:opt;ml_line_art:data:opt;ml_vfg_weights:data:opt;anime_model:data:opt;animation:data:opt;playback:int:opt;"
-        "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;reloads_left:int:opt;" + wireArgs).c_str(),
+        "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;reloads_left:int:opt;" + DataOpts(true)).c_str(),
         "clip:vnode;", EnhanceCreate, nullptr, plugin);
     vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;telecine:int;why:data;", InterlaceCreate, nullptr, plugin);
     vspapi->registerFunction("MpvColour", "clip:vnode;mpvver:data:opt;", "ok:int;matrix:int;transfer:int;primaries:int;range:int;why:data;", MpvColourCreate, nullptr, plugin);

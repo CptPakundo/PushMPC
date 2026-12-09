@@ -15,6 +15,8 @@
 namespace pm { namespace wire {
 
 inline constexpr int kUnset = -1;   // Auto: the row sends nothing
+inline constexpr unsigned kAsciiMax = 0x7F;   // words are ASCII: a wider character never matches
+inline constexpr size_t kMaxDigits = 9;      // the most decimal digits that always fit an int (2^31 - 1 has 10)
 // a run's value per row; its constructor fills kUnset, so a `{}` (Choice{}, Values{}) sends nothing, never 0 (= every bit)
 struct Values { int v[kRowCount]; constexpr Values() : v{} { for (int& x : v) x = kUnset; } bool operator==(const Values&) const = default; };
 
@@ -30,9 +32,9 @@ inline bool Legal(const Row& r, int v) {
 // One parser for the registry, the plugin options and the harness; an unknown word = false (the caller keeps its value)
 template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) {
     const settings::Desc& d = settings::kTable[r.desc];
-    auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > 127 || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
+    auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > kAsciiMax || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
     for (int i = 0; i < d.nWords; ++i) if (same(d.words[i].word)) { out = d.words[i].v < 0 ? kUnset : int(d.words[i].v); return true; }
-    int v = 0; if (w.empty() || w.size() > 9) return false;
+    int v = 0; if (w.empty() || w.size() > kMaxDigits) return false;
     for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
     return Legal(r, v) ? (out = v, true) : false;
 }
@@ -93,7 +95,7 @@ inline std::wstring KeyPart(const PushCoreSettings& p) {
     std::wstring k;
     for (const Row& r : kRows) {
         const Target& t = r.targets[0];
-        if (Slice(p, t)) k += std::format(L" {}={}", std::wstring(settings::kTable[r.desc].key, settings::kTable[r.desc].key + std::strlen(settings::kTable[r.desc].key)), Raw(p, t) >> t.shift);
+        if (Slice(p, t)) k += std::format(L" {}={}", Key(r), Raw(p, t) >> t.shift);
     }
     return k;
 }

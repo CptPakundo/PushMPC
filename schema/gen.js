@@ -465,10 +465,13 @@ function genSettings(t) {
     const R = rows(t);
     const L = [`// ${SHEAD}`, '#pragma once', '', 'namespace pm { namespace settings {', ''];
     t.routes.forEach((x, i) => L.push(`inline constexpr unsigned kRoute_${x} = 1u << ${i};`));
+    for (const [e, col] of t.engines) if (!/^[a-z_]+$/.test(e) || !['core', ''].includes(col)) fail(`engine ${e}: column ${col}`);
+    t.engines.forEach(([x], i) => L.push(`inline constexpr unsigned kEngine_${x} = 1u << ${i};`));   // engines: which honour a row (data)
     L.push('', 'struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
         '    const Word* words; int nWords; bool ranged; double lo, hi;',
-        '    const char* def; const char* migrate; unsigned reach; const char* label; const char* tip;', '};',
+        '    const char* def; const char* migrate; unsigned reach; const char* label; const char* tip;',
+        '    unsigned engines;   // the engines that honour the row (settings.json engines; a core row: those reading the core column)', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
         `inline constexpr const char* kVersion = "${c(t.version.value)}";`, '');
     for (const x of R) {
@@ -483,9 +486,10 @@ function genSettings(t) {
     for (const x of R) {
         const n = x.words.length + x.aliases.length, [lo, hi] = x.rng || ['0', '0'];
         const reach = x.reach.map((r) => 'kRoute_' + r).join(' | ') || '0u';
+        const engines = t.engines.filter(([, col]) => !x.core.length || col === 'core').map(([e]) => 'kEngine_' + e).join(' | ') || '0u';
         L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
             + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, "${c(x.default)}", ${x.migrate ? `"${c(x.migrate)}"` : 'nullptr'}, `
-            + `${reach}, "${c(x.label)}", "${c(x.tip)}"},`);
+            + `${reach}, "${c(x.label)}", "${c(x.tip)}", ${engines}},`);
     }
     L.push('};', `inline constexpr int kCount = ${R.length};`, '');
 
