@@ -30,13 +30,13 @@ template <class S> void Resolve(const S& s, int out[kRowCount]) {
     for (int i = 0; i < kRowCount; ++i) out[i] = Legal(kRows[i], s.*kMembers<S>[i]) ? s.*kMembers<S>[i] : kUnset;
 }
 
-// what the run has (frame generation, VFG as its method, an SR stage, NR) and the ONE derivation from the graph a host asks: the core's
-using pushmpc::eabi::Facts; using pushmpc::eabi::FactsOf; using pushmpc::eabi::Holds;
+// the run facts a target's gate reads (eabi_settings.h): the host compares under MayOf (uncertain = holding), the core gates on its own
+using pushmpc::eabi::Facts; using pushmpc::eabi::MayOf; using pushmpc::eabi::Holds;
 
-// each row with a value whose target's gate holds: its bit set, its value in its slice (other slices of a shared field kept;
-// every table slice and bit cleared first). A host's later rewrite (NR or FG taken off) needs no re-Fill: Slice and the core's
-// eabi::Resolve gate under the struct's own facts (contract core_wire (5))
-inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f) {
+// each row with a value: its bit set, its value in its slice (other slices of a shared field kept; every table slice and bit
+// cleared first). No gate here: a host sends every pin and the core's eabi::Resolve drops what its run does not use (contract
+// core_wire (4)), so a host's later rewrite (NR or FG taken off) needs no re-Fill
+inline void Fill(PushCoreSettings& p, const int core[kRowCount]) {
     for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k) {
         const Target& t = r.targets[k];
         uint32_t v;
@@ -49,7 +49,6 @@ inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f)
         if (core[i] == kUnset) continue;
         for (int k = 0; k < kRows[i].nTargets; ++k) {
             const Target& t = kRows[i].targets[k];
-            if (!Holds(t.gate, f)) continue;
             uint32_t v;
             std::memcpy(&v, reinterpret_cast<const char*>(&p) + t.offset, sizeof v);
             v = (v & ~t.mask) | ((uint32_t(core[i]) << t.shift) & t.mask);
@@ -59,10 +58,10 @@ inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f)
     }
 }
 
-// one target's slice, in place (Raw), and as compared: with a bit-set flag (bit clear, or its gate fails under the struct's
-// own facts: reads 0, as the core's Resolve gates it)
+// one target's slice, in place (Raw), and as compared: with a bit-set flag (bit clear, or its gate cannot hold in any run of the
+// struct (MayOf): reads 0, as the core's Resolve gates it)
 inline uint32_t Raw(const PushCoreSettings& p, const Target& t) { uint32_t v; std::memcpy(&v, reinterpret_cast<const char*>(&p) + t.offset, sizeof v); return v & t.mask; }
-inline uint64_t Slice(const PushCoreSettings& p, const Target& t) { return (p.extMask & t.bit) && Holds(t.gate, FactsOf(p)) ? Raw(p, t) | 0x100000000ull : 0u; }
+inline uint64_t Slice(const PushCoreSettings& p, const Target& t) { return (p.extMask & t.bit) && Holds(t.gate, MayOf(p)) ? Raw(p, t) | 0x100000000ull : 0u; }
 // the graph part: every target that is not live (a change of one rebuilds); the live part: the rest (setSettings alone)
 inline bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b) {
     for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k)

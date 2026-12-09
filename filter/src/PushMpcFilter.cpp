@@ -6092,7 +6092,7 @@ CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const
     // an Auto preset's dials (Custom: NrLook above); an older core: the engine's default look (W3d, Decide's note says so)
     pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0);
     pm::HdrCurveFillCore(p, s, dxgiPeak_);   // Veyra's HDR curve: the user's Display peak, else ItmDisplay's reading
-    pm::wire::Fill(p, c.wire.v, pm::wire::FactsOf(p));   // the settings -> core wire (pinned rows; Auto sends nothing)
+    pm::wire::Fill(p, c.wire.v);   // the settings -> core wire (every pinned row; Auto sends nothing; the core gates)
     bool hdrFmt = false;
     { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
     p.videoHdr = c.hdr && !c.hdrItm && hdrFmt && !InputHdr() ? 1 : 0;   // PushMPC's curve runs in the filter instead

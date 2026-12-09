@@ -63,10 +63,11 @@ struct Resolved {
 };
 
 // What the graph has: frame generation in the graph, VFG as its method, an SR stage, NR, an optical-flow pass. The one derivation
-// (OfRun: the run's fg / FG method / sr / SR method / nr) serves the host's wire and compares (FactsOf: what the host asks) and the
+// (OfRun: the run's fg / FG method / sr / SR method / nr) serves the compares (MayOf: every run the asked graph may become) and the
 // core (its graph's own: VPL / XeFG on the present path, an FG fallback, the ceiling: the graph makes no frames = no fg).
 // flow = the engine's flowUsed (EnhancementSettings::active()) over what the core sets: NR (its motion = optical flow), a temporal
-// SR (FSR / XeSS, srMotion = optical flow), an FG that reads flow (all but VFG / AMD VFG / PushFlow / AMD FRC / VPL: errs to true
+// SR as run (FSR / XeSS, srMotion = optical flow; RTX, ZLUDA VSR, the anime SR and Intel VSR run at the engine's videoSrQuality
+// 1..4, NIS at 24 / 100: temporalVideoSr false, no flow), an FG that reads flow (all but VFG / AMD VFG / PushFlow / AMD FRC / VPL: errs to true
 // for XeFG), the border guard pinned on in-graph FG. DLAA: the core never enables it.
 struct Facts { bool fg, vfg, sr, nr, flow; };
 inline Facts OfRun(const PushCoreSettings& p, bool fg, uint32_t fgm, bool sr, uint32_t srm, bool nr) {
@@ -74,7 +75,18 @@ inline Facts OfRun(const PushCoreSettings& p, bool fg, uint32_t fgm, bool sr, ui
     const bool guard = fg && (p.extMask & PUSHCORE_EXT_FG_GUARDS) && (p.fgGuards & 2u);
     return {fg, fg && fgm == PUSHCORE_FG_VFG, sr, nr, nr || (sr && (srm == PUSHCORE_SR_METHOD_FSR || srm == PUSHCORE_SR_METHOD_XESS)) || fgFlow || guard};
 }
-inline Facts FactsOf(const PushCoreSettings& p) { return OfRun(p, p.multiplier > 1, p.fgBackend, p.sr != 0, p.srMethod, p.nr != 0); }
+// A host's compare facts (wire Slice: SameGraph, KeyPart). A host knows the ASKED methods; the core may run others: any FG method
+// (fallbackChain), and FSR for every SR method but NIS (RTX / ZLUDA VSR / the anime SR off NVIDIA, Intel VSR and XeSS when they do
+// not start). A gate holds when it holds for the asked methods or a substitute: uncertain = holding (a compare may rebuild
+// needlessly, never miss a change). Hosts send every pin (wire::Fill); only the core (Gated, on its run facts) drops one.
+inline Facts MayOf(const PushCoreSettings& p) {
+    const bool fg = p.multiplier > 1, sr = p.sr != 0, nr = p.nr != 0;
+    const uint32_t srAlt = p.srMethod == PUSHCORE_SR_METHOD_NIS ? p.srMethod : PUSHCORE_SR_METHOD_FSR;
+    Facts f = OfRun(p, fg, p.fgBackend, sr, p.srMethod, nr);
+    const uint32_t fgAlt[] = {PUSHCORE_FG_VFG, PUSHCORE_FG_FSR};   // a non-flow and a flow FG
+    for (const uint32_t fgm : fgAlt) { const Facts g = OfRun(p, fg, fgm, sr, srAlt, nr); f.vfg |= g.vfg; f.flow |= g.flow; }
+    return f;
+}
 inline bool Holds(Gate g, const Facts& f) { const bool on[size_t(Gate::Count)] = {true, f.fg, f.vfg, f.sr, f.nr, f.flow}; return on[size_t(g)]; }
 // The gate (schema/settings.json's gate column, generated as kGateSlices): a slice whose gate fails reads 0 (Auto); an E-ABI bit
 // none of whose slices holds is dropped. One rule for every host (the GPU harness included): a graph without FG carries no HUD bits.
