@@ -69,6 +69,10 @@ LOGIC_MODULE(app_bridge) {
         { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Maybe"}}])", Err(app::kBadValue), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":""}}])", Err(app::kBadValue), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Smoother","value":"17"}}])", Err(app::kBadValue), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Smoother","value":"2.5"}}])", Err(app::kBadValue), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"AnimeModel","value":"some text"}}])", Err(app::kBadValue), nullptr },
+        // a text row with a list: the ids are its words, each with its name; a listed id is stored, the table's word takes it back
+        { R"([{"v":1,"name":"settings.read"}])", R"("cunny-8x32":"CuNNy 8x32")", nullptr },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"AnimeModel","value":"cunny-8x32"}}])", R"("value":"cunny-8x32","changed":true)", [](Settings& s) { s.animeModel = L"cunny-8x32"; } },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"AnimeModel","value":"Auto"}}])", R"("value":"Auto","changed":true)", [](Settings& s) { s.animeModel.clear(); } },
     };
     for (const Row& r : rows) {
         const std::string got = Ask(r.message);

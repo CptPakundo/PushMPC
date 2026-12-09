@@ -78,6 +78,15 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   await until('the second write', () => stored('Osd') === 'Off');
   check('the calibration block lists the screens, off', (v = await p.run(`Bridge.ask('hdrpin.read').then(m => [m.mode, m.screens.length > 0, document.querySelectorAll('.hp .hp-top').length, m.screens.every(s => !s.profiles.length && !s.windowsProfile)].join())`)) === 'off,true,2,true', v);
   check('every drop-down has its caption, none offers 0 or 1, and nothing to give back = the button is off', (v = await p.run(`[[...document.querySelectorAll('select')].every(s => s.labels.length === 1 && s.labels[0].textContent), [...document.querySelectorAll('option')].some(o => /^[01]$/.test(o.text)), document.querySelector('.hp .btn:last-of-type').getAttribute('aria-disabled')].join()`)) === 'true,false,true', v);
+  check('tabs: one panel shows, the arrow key moves to the next, every setting of the layout has its control with a caption and a tip', (v = await p.run(`(() => {
+    const panels = () => [...document.querySelectorAll('[role=tabpanel]')].filter(x => !x.hidden).map(x => x.id).join(), was = panels(), one = document.querySelector('[role=tab][aria-selected=true]');
+    one.focus(); one.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    const keys = PmSettings.tabs.flatMap(t => t.cards.flatMap(c => c.rows)).filter(r => typeof r === 'string'), bad = keys.filter(k => { const c = document.getElementById('s-' + k); return !c || c.labels.length !== 1 || !c.closest('[data-tip]'); });
+    return [was, panels(), document.activeElement.id, keys.length > 50, bad.join(' ')].join(); })()`)) === 'p-picture,p-hdr,t-hdr,true,', v);
+  // the slider's places: Auto, Off, then 2 to 16; moving shows the figure, letting go stores it
+  check('a slider shows its figure while it moves', (v = await p.run(`{ const s = document.getElementById('s-Smoother'); s.value = 4; s.dispatchEvent(new Event('input')); } document.getElementById('s-Smoother').getAttribute('aria-valuetext')`)) === '4x' && stored('Smoother') !== '4', [v, stored('Smoother')]);
+  await p.run(`document.getElementById('s-Smoother').dispatchEvent(new Event('change'))`);
+  check('and stores it when let go', await until('the number', () => stored('Smoother') === '4', 5000).catch(() => false), stored('Smoother'));
   check('and the colour library was never loaded', (v = modules(app.pid)).includes('kernel32.dll') && !v.includes('mscms.dll'), v);
   check('the browser part runs while the window is open', (v = left()) !== '0' && v !== '', v);
   p.close();
