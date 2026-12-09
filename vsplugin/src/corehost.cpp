@@ -6,6 +6,7 @@
 #include <format>
 #include <thread>
 #include "vslog.h"
+#include "pushmpc/pushcore_outinfo.h"   // SyncOutputInfo: the one re-read of the output info by its generation
 #include "../../filter/src/PushMpcNrWire.h"   // HDRC-2d6: pm::GraphPart, the live-only class (DecideReuse: Live)
 
 namespace pmvs {
@@ -629,6 +630,8 @@ bool CoreHost::Poll(uint32_t timeoutMs, std::vector<Out<void*>>& out, std::strin
         fr[kept++] = fr[i];
     }
     n = kept;
+    // the output info (HDR metadata, multiplier) re-read once per poll that delivers the core's frames, before they are tagged
+    if (src == m_core && n) SyncOutputInfo(m_api, m_core, m_out, [](const std::string& s) { Log(s); });
     bool retire = false;
     for (uint32_t i = 0; i < n; ++i) if (src == m_old && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) retire = true;
     if (rawOut) {      // zero copy: the caller converts on the device; nothing is read back
