@@ -45,13 +45,30 @@ inline std::string SideTraceLine(const SideTraceRec& r)
         r.h10pMaxscl, hx(r.dovi, r.doviHash), hx(r.rpu, r.rpuHash), r.l1MaxPq, r.maxCll, r.maxFall, r.mdlMax);
 }
 
-// What happens to the Dolby Vision data on an output sample:
-// - profile 5 (converted from the RPU by pushcore): the RPU is used up and removed at submit (P5Convert);
+// The ONE side-data rule for an output sample's HDR metadata (every host calls it; user rule: DV / HDR10+ pass through,
+// else DV -> HDR10+ -> HDR10):
+// - rewritten (the core's hdrMetaRewritten: the HDR curve changed the picture): HDR10+ and Dolby Vision describe the
+//   un-curved picture, so both go and the whole static block (mastering + CLL/FALL) is REPLACED by the core's hdr10Metadata;
+// - Dolby Vision profile 5 (converted from the RPU by pushcore): the RPU is used up and removed at submit (P5Convert);
+// - a profile the host cannot tell (DvIn::Unknown): the RPU is removed (Strip), never passed on unverified;
 // - an HLG base (profile 8.4) whose pixels went HLG -> PQ into an HDR10 output: the RPU describes the HLG base, not the PQ
-//   picture, so it is removed (StripHlgBase); MPC Video Renderer with "prefer Dolby Vision" would otherwise reshape the
-//   PQ picture with it;
-// - otherwise (8.1 / 7: HDR10 base, unchanged transfer): kept on every sample (Keep).
-enum class DvRpu { Keep, P5Convert, StripHlgBase };
-inline DvRpu DvRpuRule(bool dvP5, bool hlgToPq) { return dvP5 ? DvRpu::P5Convert : hlgToPq ? DvRpu::StripHlgBase : DvRpu::Keep; }
+//   picture, so it is removed (Strip); MPC Video Renderer with "prefer Dolby Vision" would otherwise reshape the PQ picture;
+// - otherwise (8.1 / 7: HDR10 base, unchanged transfer): everything kept on every sample (Keep).
+enum class DvRpu { Keep, P5Convert, Strip };
+enum class DvIn { NotP5, P5, Unknown };            // the source's Dolby Vision as the host knows it (none counts as NotP5)
+struct OutputSide { DvRpu dv; bool rewritten; };   // rewritten: drop HDR10+, replace the static metadata
+inline OutputSide OutputSideRule(DvIn dv, bool hlgToPq, bool rewritten)
+{
+    return { dv == DvIn::P5 ? DvRpu::P5Convert : (dv == DvIn::Unknown || hlgToPq || rewritten) ? DvRpu::Strip : DvRpu::Keep, rewritten };
+}
+// The Dolby Vision input from a decoder's parsed RPU header (mpv-native: pmeng.h pmeng_image.dovi: 0 none, 1 parsed, 2 an
+// RPU left unparsed or a filter too old to say), by FFmpeg's own profile guess (libavcodec ff_dovi_guess_profile_hevc):
+// RPU profile 0 with a full-range base layer = 5, RPU profile 1 = 4 / 7 / 8, anything else unknown.
+inline DvIn DvOfRpu(unsigned dovi, unsigned rpuProfile, bool blFullRange)
+{
+    if (dovi == 0) return DvIn::NotP5;
+    if (dovi != 1) return DvIn::Unknown;
+    return rpuProfile == 0 && blFullRange ? DvIn::P5 : rpuProfile == 1 ? DvIn::NotP5 : DvIn::Unknown;
+}
 
 } // namespace pm

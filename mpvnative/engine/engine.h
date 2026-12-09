@@ -47,6 +47,7 @@ public:
     virtual int Flush() = 0;
     virtual std::string Stats() = 0;
     virtual int Finish() { return PMENG_OK; }   // end of stream (engines that hold outputs back)
+    virtual int Describe(pmeng_output& out) { (void)out; return 0; }   // pmeng.h describe: 0 = the open-time description stands
     std::string err;
 };
 

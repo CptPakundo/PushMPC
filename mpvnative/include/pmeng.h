@@ -35,11 +35,14 @@ extern "C" {
  *   minor 6: pmeng_image's HDR10 static metadata (mastering_peak_nits, max_cll_nits, max_fall_nits). pmeng_image has no
  *            struct_size: the module reads them only when the filter sent the option pmeng_minor=6 (or later); for an older
  *            filter it copies the image up to them and leaves them 0 (pmeng_module.cpp Submit).
+ *   minor 7: pmeng_output.replace_static_hdr and describe (the output's HDR fields re-read live, per emitted frame).
+ *   minor 8: pmeng_image's Dolby Vision RPU header (dovi, dovi_rpu_profile, dovi_bl_full_range), read like minor 6's fields:
+ *            for an older filter the module sets dovi 2 (unknown), so the output never passes on an RPU it cannot place.
  * A module that does not know a memory kind answers through pmeng_output.mem (PMENG_MEM_CPU: the filter's copy
  * fallback) or fails open (the filter retries with PMENG_MEM_CPU). New fields of pmeng_device and pmeng_output are read
  * only when struct_size covers them; pmeng_image's CUDA fields only when mem is PMENG_MEM_CUDA (which only a filter of
  * minor 1 or later sends). */
-#define PMENG_ABI_MINOR 6u
+#define PMENG_ABI_MINOR 8u
 
 #if defined(_WIN32)
 #define PMENG_EXPORT __declspec(dllexport)
@@ -101,20 +104,30 @@ typedef struct pmeng_image {
     /* Appended (minor 6, input only): this frame's HDR10 static metadata (mastering display peak, MaxCLL, MaxFALL);
        0 = the frame has none (absent, never the previous stream's) */
     float mastering_peak_nits, max_cll_nits, max_fall_nits;
+    /* Appended (minor 8, input only): this frame's Dolby Vision RPU as the decoder parsed it (libavutil dovi_meta.h
+       AVDOVIRpuDataHeader). dovi: 0 = none, 1 = parsed (vdr_rpu_profile, bl_video_full_range_flag below), 2 = an RPU the
+       decoder left unparsed (profile unknown). What the output keeps: logic/hdr/side_trace.h DvOfRpu + OutputSideRule. */
+    uint32_t dovi, dovi_rpu_profile, dovi_bl_full_range;
 } pmeng_image;
 
-/* The one fill of those fields from an FFmpeg frame, for every host that has one (vf_pushmpc, the IINA bridge): defined
-   only where the host already includes libavutil's frame.h and mastering_display_metadata.h, so pmeng.h stays FFmpeg-free. */
-#if defined(AVUTIL_FRAME_H) && defined(AVUTIL_MASTERING_DISPLAY_METADATA_H)
-static inline void pmeng_image_static_meta(pmeng_image* im, const AVFrame* f)
+/* The one fill of those fields (minor 6 + 8) from an FFmpeg frame, for every host that has one (vf_pushmpc, the IINA bridge):
+   defined only where the host already includes libavutil's frame.h, mastering_display_metadata.h and dovi_meta.h, so
+   pmeng.h stays FFmpeg-free. */
+#if defined(AVUTIL_FRAME_H) && defined(AVUTIL_MASTERING_DISPLAY_METADATA_H) && defined(AVUTIL_DOVI_META_H)
+static inline void pmeng_image_hdr_meta(pmeng_image* im, const AVFrame* f)
 {
     const AVFrameSideData* m = av_frame_get_side_data(f, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
     const AVFrameSideData* c = av_frame_get_side_data(f, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+    const AVFrameSideData* d = av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_METADATA);
     const AVMasteringDisplayMetadata* md = m ? (const AVMasteringDisplayMetadata*)m->data : NULL;
     const AVContentLightMetadata* cl = c ? (const AVContentLightMetadata*)c->data : NULL;
+    const AVDOVIRpuDataHeader* h = d ? av_dovi_get_header((const AVDOVIMetadata*)d->data) : NULL;
     im->mastering_peak_nits = md && md->has_luminance && md->max_luminance.den ? (float)av_q2d(md->max_luminance) : 0.0f;
     im->max_cll_nits = cl ? (float)cl->MaxCLL : 0.0f;
     im->max_fall_nits = cl ? (float)cl->MaxFALL : 0.0f;
+    im->dovi = h ? 1u : av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_RPU_BUFFER) ? 2u : 0u;
+    im->dovi_rpu_profile = h ? h->vdr_rpu_profile : 0u;
+    im->dovi_bl_full_range = h ? h->bl_video_full_range_flag : 0u;
 }
 #endif
 
@@ -169,6 +182,9 @@ typedef struct pmeng_output {
        output frames with it (frame metadata pushmpc.want_depth); the mpv hook then converts the stream to 10 bits ahead
        of the filter. 0 = nothing wanted. */
     uint32_t want_out_depth;
+    /* Appended (minor 7): 1 = the engine rewrote the picture's HDR (pushcore's hdrMetaRewritten): the frame's mastering and
+       content light level side data are REPLACED by the static metadata above (logic/hdr/side_trace.h OutputSideRule) */
+    uint32_t replace_static_hdr;
 } pmeng_output;
 
 typedef struct pmeng_out_info {
@@ -226,6 +242,10 @@ typedef struct pmeng_api {
        = doubled-ambiguous, not a still. Present when struct_size covers them. */
     void (*comb_flag)(void* c, int flag);
     int (*comb_skipped)(void* c);
+    /* minor 7: the output description as it stands now (pushcore: its output info by generation, e.g. a live HDR curve
+       change). 1 = *out filled, 0 = the engine's open-time description stands. The filter takes only the HDR fields
+       (keep_dynamic_hdr, the static metadata, replace_static_hdr) per emitted frame. Present when struct_size covers it. */
+    int (*describe)(void* h, pmeng_output* out);
 } pmeng_api;
 
 typedef const pmeng_api* (*pmeng_get_api_fn)(uint32_t abi_version);

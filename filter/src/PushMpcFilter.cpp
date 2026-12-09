@@ -933,53 +933,11 @@ struct OutFmt {
 class CPushMpcFilter;
 
 // ------------------------------------------------------------------------------------------------ D3D11 sample + allocator
-// Side data (IMediaSideData, LAV's contract) travels with the sample: HDR mastering metadata and content light level
-// for MPC-VR's HDR passthrough/tone mapping; HDR10+ and the Dolby Vision RPU go on every processed sample (a generated
-// frame carries the earlier source frame's), except where the RPU no longer fits the picture: profile 5 (converted,
-// ToP5Output) and an HLG base converted to PQ (pm::DvRpuRule); the 3D offset as it came.
-static const GUID* const kSideGuids[] = { &IID_MediaSideDataHDR, &IID_MediaSideDataHDRContentLightLevel, &IID_MediaSideDataHDR10Plus,
-    &IID_MediaSideDataDOVIMetadataV2, &IID_MediaSideDataDOVIRPU, &IID_MediaSideData3DOffset };
-struct SideData {
-    uint32_t pairK = 0;   // CAD-4b: the k sent with this source frame = the k of the pair ENDING at it (0 = none: the deliverer paces at m_mult)
-    std::map<GUID, std::vector<BYTE>, bool(*)(const GUID&, const GUID&)> m{ [](const GUID& a, const GUID& b) { return memcmp(&a, &b, sizeof(GUID)) < 0; } };
-    void CopyFrom(IUnknown* src, bool all)
-    {
-        m.clear();
-        ComPtr<IMediaSideData> sd;
-        if (!src || FAILED(src->QueryInterface(__uuidof(IMediaSideData), (void**)&sd))) return;
-        for (const GUID* g : kSideGuids) {
-            if (!all && *g != IID_MediaSideDataHDR && *g != IID_MediaSideDataHDRContentLightLevel) continue;
-            const BYTE* p = nullptr; size_t n = 0;
-            if (SUCCEEDED(sd->GetSideData(*g, &p, &n)) && p && n) m[*g] = std::vector<BYTE>(p, p + n);
-        }
-    }
-};
+
 
 
 #include "PushMpcSourceColour.h"  // what colour the source signals: Dolby Vision profile 5 (DvP5, BuildDvP5), the HEVC SPS colour (FindHevcSpsColour, CtrlFromH273)
-// One HDR10 static metadata builder for every path that makes its own (Dolby Vision P5, SDR to HDR, HLG): mastering
-// display (primaries: 0 = P3-D65, 1 = BT.2020; max / min cd/m2, min never 0: MPC-VR then ignores MaxCLL) and content
-// light levels (cll 0 = none)
-static void SetHdr10Side(SideData& s, int primaries, double maxLum, double minLum, unsigned cll, unsigned fall)
-{
-    MediaSideDataHDR h = {};
-    if (primaries == 1) { h.display_primaries_x[0] = 0.170; h.display_primaries_y[0] = 0.797; h.display_primaries_x[1] = 0.131; h.display_primaries_y[1] = 0.046;
-                          h.display_primaries_x[2] = 0.708; h.display_primaries_y[2] = 0.292; }   // G, B, R
-    else { h.display_primaries_x[0] = 0.265; h.display_primaries_y[0] = 0.690; h.display_primaries_x[1] = 0.150; h.display_primaries_y[1] = 0.060;
-           h.display_primaries_x[2] = 0.680; h.display_primaries_y[2] = 0.320; }
-    h.white_point_x = 0.3127; h.white_point_y = 0.3290;
-    h.max_display_mastering_luminance = maxLum; h.min_display_mastering_luminance = minLum > 0.0 ? minLum : 0.0001;
-    s.m[IID_MediaSideDataHDR] = std::vector<BYTE>((const BYTE*)&h, (const BYTE*)&h + sizeof(h));
-    if (cll) { MediaSideDataHDRContentLightLevel l = { cll, fall }; s.m[IID_MediaSideDataHDRContentLightLevel] = std::vector<BYTE>((const BYTE*)&l, (const BYTE*)&l + sizeof(l)); }
-}
-// a source's mastering metadata with min 0 ("unknown"): 0.0001, so MPC-VR uses its MaxCLL (it skips MaxCLL when min is 0)
-static void FixHdrMin(SideData& s)
-{
-    auto it = s.m.find(IID_MediaSideDataHDR);
-    if (it == s.m.end() || it->second.size() != sizeof(MediaSideDataHDR)) return;
-    auto* h = reinterpret_cast<MediaSideDataHDR*>(it->second.data());
-    if (h->min_display_mastering_luminance <= 0.0) h->min_display_mastering_luminance = 0.0001;
-}
+#include "PushMpcHdrOut.h"       // the output samples' side data (SideData, the HDR10 builder, the core's block per OutputSideRule)
 static double PqToNits(double e)
 {
     const double p = std::pow(std::clamp(e, 0.0, 1.0), 1.0 / 78.84375);
@@ -4617,7 +4575,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 // trims, with "prefer Dolby Vision") applies to the processed frames as it would to the decoded ones;
                 // without "prefer Dolby Vision" MPC-VR plays the HDR10 base with its static metadata, as stock does.
                 // Profile 8.4 (HLG base): pushcore turns the HLG picture into HDR10 PQ, which the RPU does not describe:
-                // it is removed from those output samples (pm::DvRpuRule in the copier).
+                // it is removed from those output samples (pm::OutputSideRule in the copier).
                 DXVA2_ExtendedFormat exb; exb.value = m_inCtrl;
                 Log(exb.VideoTransferFunction == kTransHLG
                     ? "Dolby Vision RPU with an HLG base layer: processed as HDR10 (HLG converted to PQ), the RPU is removed from the HDR10 output samples"
@@ -4898,6 +4856,7 @@ void CPushMpcFilter::CopierLoop()
             const int64_t qP2 = Qpc();
             src = m_oldCore ? m_oldCore : m_core;
             if (src) pr = m_api->poll(src, fr, 8, &n, 0);
+            if (n && src == m_core) SyncOutputInfo(m_api, src, m_oi, Log);   // m_oi is the current core's: a failed curve pass reaches the side data too
             if (const int64_t qP3 = Qpc(); QpcMs(qP3 - qP0) > StallLogMs())
                 Log(std::format("P419 copier: slow poll step {:.1f} ms (core lock wait {:.1f}, SwapDrainOld {:.1f}, pushcore_poll {:.1f}), {} frame(s)",
                     QpcMs(qP3 - qP0), QpcMs(qP1 - qP0), QpcMs(qP2 - qP1), QpcMs(qP3 - qP2), n));
@@ -4995,11 +4954,8 @@ void CPushMpcFilter::CopierLoop()
                 FixHdrMin(s->side);
                 if (m_hlgOut.load() && !s->side.m.count(IID_MediaSideDataHDR)) SetHdr10Side(s->side, 1, 1000.0, 0.005, 1000, 0);   // HLG: the BT.2100 reference display
                 if (m_sceneCll.load()) SceneMaxCll(s->side);   // reads Dolby Vision L1 before a strip below
-                if (pm::DvRpuRule(m_dvP5, m_hlgOut.load()) == pm::DvRpu::StripHlgBase) {
-                    // Dolby Vision 8.4: the RPU describes the HLG base, the picture is PQ now (profile 5 lost it at submit)
-                    s->side.m.erase(IID_MediaSideDataDOVIMetadataV2);
-                    s->side.m.erase(IID_MediaSideDataDOVIRPU);
-                }
+                const pm::OutputSide rule = pm::OutputSideRule(m_dvP5 ? pm::DvIn::P5 : pm::DvIn::NotP5, m_hlgOut.load(), m_oi.hdrOutput && m_oi.hdrMetaRewritten);
+                ApplyOutputSide(s->side, rule, m_oi);   // m_oi: current per its generation (SyncOutputInfo)
                 if (!hdrIn && m_itmOn.load() && IsHdrFmt(s->fmt.fmt)) {   // SDR shown as HDR10: the curve's static metadata
                     std::lock_guard<std::mutex> il(m_itmLock);
                     for (const auto& kv : m_itmSide.m) s->side.m[kv.first] = kv.second;
@@ -7764,15 +7720,16 @@ void CPushMpcFilter::AdoptLate()
 bool CPushMpcFilter::TryApplyLive(int64_t t0)
 {
     int lr = PUSHCORE_NEEDS_REBUILD;
-    PushCoreOutputInfo oi = {}; PlanSettings run = {};
+    PlanSettings run = {};
     bool haveOi = false; int graphWas = 0;
     {
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
-        if (lr == PUSHCORE_OK && m_core) haveOi = m_api->outputInfo(m_core, &oi) == PUSHCORE_OK;
+        if (lr == PUSHCORE_OK && m_core) haveOi = SyncOutputInfo(m_api, m_core, m_oi, Log);   // a changed multiplier / HDR info = a new generation
         run = m_asked;   // CAD-3b9: what setSettings got (the live path applied it), not a re-read of m_pending
         graphWas = int(m_runSettings.multiplier);   // CAD-18: the graph k before (part B 5 -> part A 4 keeps the plan k 4)
     }
+    const PushCoreOutputInfo& oi = m_oi;
     if (lr != PUSHCORE_OK) return false;
     ++m_reloads;
     // round 15a: a new frame generation multiplier no higher than the graph's own runs on the graph as it is (pushcore's
@@ -7781,10 +7738,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
     const uint32_t was = m_mult.load();
     const bool multChanged = haveOi && oi.multiplier && (PlanMult(oi, run) != was || int(run.multiplier) != graphWas);   // CAD-18: + a graph k change at the same plan k
-    if (haveOi) {
-        m_oi = oi;
-        m_mult = PlanMult(oi, run);
-    }
+    if (haveOi) m_mult = PlanMult(oi, run);
     // P667: the ladder's own half-step (down: its cap landed; up: its lift) keeps the ladder (no Rung2NewGraph / AdmissionNewGraph level),
     // only on the graph (word epoch) whose cap Auto carried; the window history and grace still clear (LadderLiveApplyReset)
     int carried = 0; uint32_t carriedEpoch = 0;

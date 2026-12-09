@@ -144,13 +144,19 @@ inline bool MpVersion(const std::string& s, int& major, int& minor)
 //   (MP_CSP_LIGHT_AUTO 0 .. SCENE_1_2 4, the same at every tag), enum pl_chroma_location chroma_location S + R + 16
 //   (right after light at v0.39.0 .. v0.42.0; libplacebo v6.338.2 .. master: UNKNOWN 0, LEFT 1, CENTER 2 .. BOTTOM_CENTER
 //   6; mpv prints LEFT as "mpeg2/4/h264", CENTER as "mpeg1/jpeg"; vf_vapoursynth's _ChromaLocation = it - 1);
-//   pl_hdr_metadata at anchor + 28 .. + 176, max_luma at + 28 + 36.
+//   pl_hdr_metadata at anchor + 28 .. + 176 (MpHdr10 its first 48 bytes).
+// pl_hdr_metadata's HDR10 part (anchor + 28: prim x/y red, green, blue, white; min_luma +32, max_luma +36, max_cll +40,
+// max_fall +44; cd/m2, 0 = unknown)
+struct MpHdr10 { float prim[8] = {}; float minLuma = 0, maxLuma = 0, cll = 0, fall = 0; };
+static_assert(sizeof(MpHdr10) == 48, "pl_hdr_metadata's HDR10 part");
 struct MpOutColour {
     // libplacebo values. plTransfer and plPrimaries -1 together: the transfer is the source's (the HDR metadata, light
     // and Dolby Vision stay), only the matrix (system) and the levels are written
     int plPrimaries = -1, plTransfer = -1, plSystem = -1, plLevels = -1;
     int plChroma = -1;                                                     // chroma location (both modes); -1 = the source's
-    float maxLuma = 0;                                                     // cd/m2 for an HDR output; 0 = mpv's default
+    // the output's whole HDR10 block (both modes): replaces the source's (HDR10+, OOTF and CIE-y fields cleared, no Dolby
+    // Vision reshaping); nullptr = the source's stays (keep-transfer) / cleared (a new transfer: mpv's default)
+    const MpHdr10* hdr10 = nullptr;
 };
 // H.273 / FFmpeg codes -> libplacebo (the plugin's outputs only use these); -1 = no mapping
 inline int H273TransferToPl(int t) { switch (t) { case 1: return 1; case 13: return 2; case 8: return 3; case 4: return 6; case 5: return 9; case 16: return 12; case 18: return 13; default: return -1; } }
@@ -181,18 +187,20 @@ inline bool PatchMpImage(std::vector<uint8_t>& b, int sarNum, int sarDen, int co
     if (o.plChroma > 6) return no("no libplacebo value for the chroma location");
     auto put = [&](size_t off, int32_t v) { std::memcpy(b.data() + off, &v, 4); };
     if (o.plChroma >= 0) put(chroma, o.plChroma);
+    if (keepTransfer && src.plSystem == 8) return true;   // Dolby Vision: mpv reshapes after the filter from repr.dovi; left as it is
+    if (!keepTransfer || o.hdr10) {   // the source's HDR metadata does not describe the output: cleared, the output's block in
+        std::memset(b.data() + a + 28, 0, 148);
+        if (o.hdr10) std::memcpy(b.data() + a + 28, o.hdr10, sizeof(MpHdr10));
+        std::memset(b.data() + dovi, 0, ptrSize);                          // no Dolby Vision reshaping of the output
+    }
     if (keepTransfer) {   // the matrix and the levels only (sys_orig with them, as vf_format does)
-        if (src.plSystem == 8) return true;   // Dolby Vision: mpv reshapes after the filter from repr.dovi; left as it is
         put(s, o.plSystem); put(s + 4, o.plLevels); put(orig + 8, o.plSystem);
         return true;
     }
     put(a + 20, o.plPrimaries);
     put(a + 24, o.plTransfer);
-    std::memset(b.data() + a + 28, 0, 148);                                // the source's HDR metadata does not describe the output
-    if (o.maxLuma > 0) std::memcpy(b.data() + a + 28 + 36, &o.maxLuma, 4);
     put(s, o.plSystem);
     put(s + 4, o.plLevels);
-    std::memset(b.data() + dovi, 0, ptrSize);                              // no Dolby Vision reshaping of the output
     put(orig, o.plPrimaries); put(orig + 4, o.plTransfer); put(orig + 8, o.plSystem);
     put(light, 0);                                                         // MP_CSP_LIGHT_AUTO: mpv infers it from the transfer
     return true;
