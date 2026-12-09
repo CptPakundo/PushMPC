@@ -254,7 +254,7 @@ LOGIC_MODULE(plan) {
         for (const auto& sr : kSrcs) for (const auto& dr : kDisps) for (int p = 0; p < 2; ++p) for (int cls : { 0, 1, 3 }) for (const auto& cr : kCeils) {
             Settings s; s.preset = AutoPreset(p);
             Source src = sr.s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
-            grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr);
+            grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr.core);
         }
     }
     // the settings sub-grid: each user setting a rule names, on a few GPUs, sources and displays (drawn content, today's core)
