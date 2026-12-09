@@ -402,11 +402,13 @@ inline bool DropOutput(int64_t pts, bool isNewGraph, int64_t handoverUpTo, int64
 {
     return (isNewGraph && pts <= handoverUpTo) || pts <= shownUpTo;
 }
-// A dropped output is still FRESH (it moves lastOut) when no source frame was shown or it lies within the back-pressure depth
-// (2 source frames) below the shown mark: the graph works, its pair was shown as source; a stale trickle below that does not.
-inline bool FreshDrop(int64_t pts, int64_t shownUpTo, int64_t srcFrame)
+// An output is FRESH (it moves lastOut) when no source frame was shown or it lies within the back-pressure depth (2 source
+// frames) below the shown mark: the graph works, its pair was shown as source; a stale trickle below that does not. During an
+// incident (from its first ShowSource) only frames submitted after it count: the in-flight tail (pts <= incidentFrom, the last
+// frame submitted then) never ends ShowSource. INT64_MIN = no mark / no incident.
+inline bool FreshOutput(int64_t pts, int64_t shownUpTo, int64_t srcFrame, int64_t incidentFrom)
 {
-    return shownUpTo == INT64_MIN || pts >= shownUpTo - 2 * srcFrame;
+    return pts > incidentFrom && (shownUpTo == INT64_MIN || pts >= shownUpTo - 2 * srcFrame);
 }
 struct Hooks {
     CloseFn close = nullptr;

@@ -4973,7 +4973,7 @@ void CPushMpcFilter::CopierLoop()
     m_device->CreateDeferredContext(0, &def);
     int64_t lastStats = Qpc();
     uint64_t copied = 0;
-    double lastExcl = -1, lastOpenEnd = -1; bool openWas = false; int64_t rebuiltAt = -1;   // output health: the copier's own inputs
+    double lastExcl = -1, lastOpenEnd = -1; bool openWas = false; int64_t rebuiltAt = -1, incidentFrom = INT64_MIN;   // output health: the copier's own inputs
     while (!m_quit) {
         CpStage(1);
         if (m_mode != Mode::Active || m_State != State_Running || m_flushing || m_reloading || m_faulted) lastExcl = QpcMs(Qpc());
@@ -5042,6 +5042,7 @@ void CPushMpcFilter::CopierLoop()
             const pm::reload::HealthStep v = pm::reload::Health(hi, {}); hv = TestStuckOpen() == 2 && v.out == OutStep::ShowSource ? OutStep::Healthy : v.out;
             if (v.open == pm::reload::OpenStep::Abandon) AbandonSwap("the new graph did not open within the bound", true);
             static const char* kOut[] = { "output resumes", "the source frames are shown (ShowSource)", "the graph is rebuilt in place", "the rebuilt graph gave no frames either" };
+            if (hv == OutStep::Healthy) incidentFrom = INT64_MIN; else if (incidentFrom == INT64_MIN) incidentFrom = m_lastSubmitPts;   // the incident's start (FreshOutput)
             if (m_health.exchange(uint8_t(hv)) != uint8_t(hv)) Log(std::format("output health: {}{}", kOut[uint8_t(hv)], simulatedStop ? " (SimulateNoOutput)" : ""));
             if (hv == OutStep::Rebuild) { if (m_oldCore) RetireOld("no output"); AbandonSwap("no output", false); m_swap = false; SwapTraceEnd(); m_quickPhase = false; rebuiltAt = lo; }
         }
@@ -5071,7 +5072,7 @@ void CPushMpcFilter::CopierLoop()
                 if (src != m_core && src != m_oldCore) break;
                 if (pm::reload::DropOutput(fr[i].pts100ns, src == m_core, m_discardUpTo, m_shownUpTo)) {
                     m_api->presented(src, fr[i].lease, nullptr); SetEvent(m_hLease);
-                    if (pm::reload::FreshDrop(fr[i].pts100ns, m_shownUpTo, m_atpf)) m_lastCoreOutQpc = Qpc();
+                    if (pm::reload::FreshOutput(fr[i].pts100ns, m_shownUpTo, m_atpf, incidentFrom)) m_lastCoreOutQpc = Qpc();
                     if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("its last frame shown as source");
                     continue;
                 }
@@ -5143,7 +5144,7 @@ void CPushMpcFilter::CopierLoop()
                 Log(std::format("P419 copier: frame pts {:.3f} ms body {:.1f} ms (discard check {:.1f}, GetFree {:.1f}, core lock wait {:.1f}, ctx Wait {:.1f}, draw {:.1f}, presented {:.1f}, side+PushReady {:.1f})",
                     fr[i].pts100ns / 1e4, QpcMs(qF7 - qF0), QpcMs(qF1 - qF0), QpcMs(qF2 - qF1), QpcMs(qF3 - qF2), QpcMs(qF4 - qF3), QpcMs(qF5 - qF4), QpcMs(qF6 - qF5), QpcMs(qF7 - qF6)));
             copied++;
-            m_lastCoreOutQpc = Qpc();
+            if (pm::reload::FreshOutput(fr[i].pts100ns, m_shownUpTo, m_atpf, incidentFrom)) m_lastCoreOutQpc = Qpc();
             if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("after its last frame");
         }
         if (n == 0 && src) {
@@ -7451,7 +7452,7 @@ void CPushMpcFilter::AutoLoop()
             d.name, d.refreshHz, d.hdr ? L", Windows HDR on" : L"", d.vrr ? L"on" : L"off", d.vrrHow,
             c.stoppedAt.empty() ? L"-" : c.stoppedAt, m_dropGen, m_dropReal, c.batteryNote.empty() ? std::wstring() : L"\r\n" + c.batteryNote));
 
-        if (m_mode != Mode::Active || LegacyMode() || m_reloading || m_faulted || m_settingsPending) continue;
+        if (m_mode != Mode::Active || LegacyMode() || m_reloading || m_faulted || m_settingsPending || m_health.load()) continue;   // no new swap during an output-health incident
         if (m_planDropSerial.load() != ladDropSeen) continue;   // P765: a drop since this tick's top (bumped before the pending flag cleared): the next tick clears its state first
         PlanSettings next = ToCore(s, c), cur;
         pm::Settings appliedS; pm::Display appliedD; pm::AppliedSource appliedSrc;
