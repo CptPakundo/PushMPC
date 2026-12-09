@@ -17,6 +17,11 @@
 //   the sample answers IMediaSideData (1/0) and the pm::Fnv1a32 hashes of its HDR10+, Dolby Vision metadata and RPU bytes
 //   ("-" = absent), so a check can tell the traced samples from the delivered ones (the trace is written before the
 //   filter's late drops) and check the side data the renderer would get, independently of the filter's own trace lines.
+// Test switches (environment): PUSHMPC_TEST_SPLIT_TAP=<csv>: an in-place tap between the source's video output and the decoder
+//   writes start/stop (ms), discontinuity and sync point of the first 300 samples (the splitter's times, ahead of the decoder);
+//   PUSHMPC_TEST_PTS_POISON=<n>: that tap sets sample n's start to kWild (the LOCK-R4b i2 value), stop = start + its duration
+//   (the known answer for the filter's input-time check); PUSHMPC_TEST_SINK_PASS=1: the sink takes NV12/P010 instead of the
+//   processed types, so the filter connects its pass-through (exit 2).
 // Prints "result ..." with the samples the sink received and the counted filter log lines.
 // Exit 0: played and the filter's processed path was connected; 2: played in pass-through; 1: did not play.
 // Build: filter/CMakeLists.txt target sink_host (BaseClasses from the MPC Video Renderer source tree)
@@ -52,6 +57,43 @@ const GUID kY410 = { 0x30313459, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00,
 const GUID kY416 = { 0x36313459, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
 
 class CSink;
+
+// the split tap (PUSHMPC_TEST_SPLIT_TAP / PUSHMPC_TEST_PTS_POISON): video only, any subtype, samples passed on untouched except poison
+const CLSID kTap = { 0x6E7C1D3A, 0x2B8F, 0x4C55, { 0x9D, 0x61, 0x3A, 0x0F, 0x5B, 0x2E, 0x7C, 0x12 } };
+constexpr REFERENCE_TIME kWild = 690000000000000;   // 6.9e10 ms in 100 ns
+class CTap : public CTransInPlaceFilter {
+public:
+    CTap(HRESULT* phr, long poison) : CTransInPlaceFilter(L"PushMPC test tap", nullptr, kTap, phr, false), m_poison(poison) {}
+    HRESULT CheckInputType(const CMediaType* mt) override { return *mt->Type() == MEDIATYPE_Video ? S_OK : VFW_E_TYPE_NOT_ACCEPTED; }
+    HRESULT Transform(IMediaSample* s) override
+    {
+        Row r{ ++m_n };
+        REFERENCE_TIME t0 = 0, t1 = 0;
+        const HRESULT hr = s->GetTime(&t0, &t1);
+        if (m_n == m_poison && SUCCEEDED(hr)) { t1 = kWild + (hr == S_OK ? t1 - t0 : 0); t0 = kWild; s->SetTime(&t0, hr == S_OK ? &t1 : nullptr); r.poisoned = true; }
+        r.timed = SUCCEEDED(hr); r.stopped = hr == S_OK; r.t0 = t0; r.t1 = t1;
+        r.disc = s->IsDiscontinuity() == S_OK; r.sync = s->IsSyncPoint() == S_OK;
+        if (m_rows.size() < 300) m_rows.push_back(r);   // streaming thread only; read after Stop
+        return S_OK;
+    }
+    void Write(const wchar_t* path) const
+    {
+        FILE* f = _wfopen(path, L"w");
+        if (!f) return;
+        std::fprintf(f, "n,start_ms,stop_ms,disc,sync,poisoned\n");
+        for (const Row& r : m_rows) {
+            if (r.timed) std::fprintf(f, "%ld,%.3f,", r.n, r.t0 / 1e4); else std::fprintf(f, "%ld,-,", r.n);
+            if (r.stopped) std::fprintf(f, "%.3f,", r.t1 / 1e4); else std::fprintf(f, "-,");
+            std::fprintf(f, "%d,%d,%d\n", r.disc, r.sync, r.poisoned);
+        }
+        std::fclose(f);
+        std::printf("split tap: %ld samples (first %zu) -> %ls\n", m_n, m_rows.size(), path);
+    }
+private:
+    struct Row { long n = 0; bool timed = false, stopped = false, disc = false, sync = false, poisoned = false; REFERENCE_TIME t0 = 0, t1 = 0; };
+    std::vector<Row> m_rows;
+    long m_n = 0, m_poison = 0;
+};
 
 class CSinkPin : public CRendererInputPin, public ID3D11DecoderConfiguration {
 public:
@@ -101,7 +143,9 @@ public:
         ++typeChecks;
         if (*mt->Type() != MEDIATYPE_Video) return VFW_E_TYPE_NOT_ACCEPTED;
         const GUID& s = *mt->Subtype();
-        if (s == kY416 || s == kY410 || s == MEDIASUBTYPE_ARGB32) { lastSubtype = s; return S_OK; }
+        static const bool pass = _wgetenv(L"PUSHMPC_TEST_SINK_PASS") != nullptr;   // the pass-through leg: the source formats only
+        static const GUID kP010 = { 0x30313050, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
+        if (pass ? (s == MEDIASUBTYPE_NV12 || s == kP010) : (s == kY416 || s == kY410 || s == MEDIASUBTYPE_ARGB32)) { lastSubtype = s; return S_OK; }
         ++refused;
         return VFW_E_TYPE_NOT_ACCEPTED;
     }
@@ -210,6 +254,10 @@ int wmain(int argc, wchar_t** argv)
         HRESULT shr = S_OK;
         CSink* sink = new CSink(&shr);
         sink->AddRef();
+        const wchar_t* tapCsv = _wgetenv(L"PUSHMPC_TEST_SPLIT_TAP");
+        const long poison = _wgetenv(L"PUSHMPC_TEST_PTS_POISON") ? _wtol(_wgetenv(L"PUSHMPC_TEST_PTS_POISON")) : 0;
+        CTap* tap = (tapCsv || poison > 0) ? new CTap(&shr, poison) : nullptr;
+        if (tap) tap->AddRef();
         Com<IGraphBuilder> graph; Com<IBaseFilter> source, pm; Com<IClassFactory> cf;
         auto step = [&](HRESULT hr, const char* what) { if (FAILED(hr)) { char b[160]; std::snprintf(b, sizeof(b), "%s failed 0x%08lX", what, hr); state = b; } return SUCCEEDED(hr); };
         bool ok = step(shr, "sink")
@@ -218,7 +266,8 @@ int wmain(int argc, wchar_t** argv)
                && step(getObj(kPushMpc, IID_IClassFactory, reinterpret_cast<void**>(&cf)), "DllGetClassObject (the build's filter)")
                && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance " PM_kFilterName)
                && step(graph->AddFilter(pm.p, PM_kFilterName_W),"AddFilter PushMPC")
-               && step(graph->AddFilter(sink, L"PushMPC test sink"), "AddFilter sink");
+               && step(graph->AddFilter(sink, L"PushMPC test sink"), "AddFilter sink")
+               && (!tap || step(graph->AddFilter(tap, L"PushMPC test tap"), "AddFilter tap"));
         Com<IPin> pmIn, pmOut;
         if (ok) { pmIn.p = FindPin(pm.p, PINDIR_INPUT); ok = pmIn.p != nullptr; if (!ok) state = "no filter input pin"; }
         if (ok) {
@@ -228,12 +277,12 @@ int wmain(int argc, wchar_t** argv)
                 IPin* pin = nullptr;
                 while (e->Next(1, &pin, nullptr) == S_OK) {
                     PIN_DIRECTION d; pin->QueryDirection(&d);
-                    if (d == PINDIR_OUTPUT && !linked && SUCCEEDED(graph->Connect(pin, pmIn.p))) linked = true;
+                    if (d == PINDIR_OUTPUT && !linked && SUCCEEDED(graph->Connect(pin, tap ? tap->GetPin(0) : pmIn.p))) linked = true;
                     pin->Release();   // other pins stay unconnected (no audio)
                 }
             }
-            ok = linked;
-            if (!ok) state = "no source pin connects to the filter";
+            ok = linked && (!tap || SUCCEEDED(graph->Connect(tap->GetPin(1), pmIn.p)));   // the decoder goes after the tap
+            if (!ok) state = linked ? "the tap does not connect to the filter" : "no source pin connects to the filter";
         }
         if (ok) {
             pmOut.p = FindPin(pm.p, PINDIR_OUTPUT);
@@ -280,8 +329,10 @@ int wmain(int argc, wchar_t** argv)
                 std::printf("delivered list: %zu samples -> %ls.sink.csv\n", pts.size(), argv[4]);
             }
         }
-        if (graph) { graph->RemoveFilter(sink); }
+        if (tap && tapCsv) tap->Write(tapCsv);
+        if (graph) { graph->RemoveFilter(sink); if (tap) graph->RemoveFilter(tap); }
         sink->Release();
+        if (tap) tap->Release();
     }   // graph and filter released here
     const std::wstring log = FilterLog();
     std::map<std::string, int> count;
