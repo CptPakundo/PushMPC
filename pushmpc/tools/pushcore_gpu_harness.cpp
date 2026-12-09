@@ -725,7 +725,7 @@ int wmain(int argc, wchar_t** argv) {
             std::cout << std::format("TEST ONLY PUSHMPC_TEST_EXT_MASK: extMask {:#x} (flow 1080, high 384, mixed 3, VSR 50, smart 1, deblur 2, RCAS 80, NIS 70, "
                                      "guards 3, HUD 1, denoise 1)\n", ps.extMask);
         }
-        cfg.settings = &ps; cfg.dataDir = L""; cfg.sr = cfg.fg = cfg.multiplier = -1;
+        cfg.settings = &ps; cfg.dataDir = haveData ? data.c_str() : L""; cfg.sr = cfg.fg = cfg.multiplier = -1;
         std::cout << std::format("settings: backend {} x{} quality/tier {} SR {} (method {}, level {}) cut guard {} subtitle hold {} hud lock {} impl pick {:#x} hold flags {:#x}\n", ps.fgBackend,
                                  ps.multiplier, ps.vfgQuality, ps.sr, ps.srMethod, ps.srQuality, ps.cutGuard, ps.subtitleHold, ps.hudLock, ps.implPick, ps.holdFlags);
         if (ps.nr)

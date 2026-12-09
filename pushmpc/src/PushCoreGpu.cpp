@@ -4304,14 +4304,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         else veyra::log::info("amd-frc", "d3dcompiler_47.dll from System32 loaded before AMF");
     }
     // VideoPresenter::applyHdrMetadata: the HDR10 metadata hint goes out only when the user's PushFPS setting asks for
-    // it (off by default: PushFPS then clears the swap chain's metadata) and the output is HDR10.
+    // it (off by default: PushFPS then clears the swap chain's metadata) and the output is HDR10. HDRC-7: the ONE resolve
+    // point, re-run wherever an input of curveMode or the hint changes (open, applySettingsLive, setSettings, vplFailed)
     void resolveHdrHint() {
         using namespace veyra::engine;
+        hdrHint = false; hdrMeta = {};
+        if (!graph) return;   // setSettings before open: pushcore_open resolves it
         const HdrMetadataSettings& meta = gd.hdrMetadata;
         const bool hdr10 = gd.hdrOutput && (gd.enableFg || gd.hdrOutputMode == HdrOutputMode::Hdr10);
         const bool forced = meta.masteringPeakNits || meta.maxCllNits || meta.maxFallNits;
         hdrHint = meta.enabled && hdr10 && (gd.hdrInput || forced);
-        hdrMeta = {};
         if (!hdrHint) return;
         HdrSourceMetadata src;
         src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
@@ -6561,6 +6563,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         vplOn = false; runFg = PUSHCORE_FG_NONE; multiplier = 1; fgFellBack = true; cutGuardOn = false;
         fgNote = "Intel VPL failed mid-stream (" + why.substr(0, 100) + "): none";
         vpl.dropJobs();
+        resolveHdrHint();   // vplOn was an input of curveMode: the real frames get the pass from now on
     }
 
     int poll(PushCoreFrame* frames, uint32_t capacity, uint32_t* countOut, uint32_t timeoutMs) {
@@ -7439,6 +7442,7 @@ int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
     core->haveSettings = settings != nullptr;
     core->hdrCurve = core->haveSettings ? pushmpc::hdrcurve::Resolve(core->settings) : pushmpc::hdrcurve::Resolved{};
+    core->resolveHdrHint();   // the curve is an input of the hint's cap
     return PUSHCORE_OK;   // the deband choice applies from the next submit; the rest with applySettings / reload
 }
 int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
