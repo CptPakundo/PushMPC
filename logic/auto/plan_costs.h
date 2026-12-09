@@ -88,7 +88,7 @@ struct Costs {
     bool learnedVsr = false, learnedNr = false, learnedHdr = false, learnedDeband = false;
     bool learnedBase = false;                       // base4k from the measured graph minus its stages (LearnCosts)
     bool learnedSigns = false;                      // signs4k measured (LearnRest): the graph's rest minus base4k while the sign hold runs
-    // anime upscalers (PushMpcAnimeSr.h): measured ms per input megapixel on this card per model (< 0 = not yet)
+    // anime upscalers (anime_sr.h): measured ms per input megapixel on this card per model (< 0 = not yet)
     double animeSrLearned[11] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     double animeSrMs = 0;                           // set by Decide: the chosen anime upscaler's cost a frame
     // ---- NOT COSTS: facts of the running graph and the ladder, down to the end. They go to the stepper's State (step a02-4).

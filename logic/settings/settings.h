@@ -121,7 +121,7 @@ struct Settings {
     FgMethod fgMethod = FgMethod::Auto;
     VrrMode vrr = VrrMode::Auto;
     Upscaler upscaler = Upscaler::Auto;
-    std::wstring animeModel;   // AnimeModel: "" = Auto (the best that fits the source and this GPU), else a pmml model id (PushMpcAnimeSr.h)
+    std::wstring animeModel;   // AnimeModel: "" = Auto (the best that fits the source and this GPU), else a pmml model id (anime_sr.h)
     UpscaleTarget target = UpscaleTarget::Screen;
     CleanStrength strength = CleanStrength::Strong;   // Neural Rendering strength (CleanUpStrength): PushFPS's presets, Strong its default
     VsrStyle vsrStyle = VsrStyle::Auto;

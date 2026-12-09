@@ -20,7 +20,7 @@
 #include "ml_backend.h"
 #include "vs_content.h"
 #include "pmml/upscale.h"
-#include "../../filter/src/PushMpcAnimeSr.h"   // the anime upscalers: model table, costs, Auto's pick
+#include "../../logic/auto/anime_sr.h"   // the anime upscalers: model table, costs, Auto's pick
 #include "../../filter/src/PushMpcAnimeKeepUp.h"   // ... whether Auto's pick keeps up in playback
 #include "platform.h"
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA

@@ -33,7 +33,7 @@ extern "C" {
 #endif
 #include "tonemap.h"
 #include "kodi_engine.h"
-#include "../../filter/src/PushMpcAnimeSr.h"   // the anime upscalers: models, costs, Auto's pick
+#include "../../logic/auto/anime_sr.h"   // the anime upscalers: models, costs, Auto's pick
 #include "../../filter/src/PushMpcAnimeKeepUp.h"   // ... whether Auto's pick keeps up here, what runs when not
 #include "kodi_platform.h"
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // what the picture is, interlacing: measured, never from names or flags
@@ -662,7 +662,7 @@ private:
               (m_settings.upscale == 0 ? " (Auto)" : " (your setting)") + hdrNote;
     }
 
-    // pmml's model id of an anime upscaler (PushMpcAnimeSr.h's table)
+    // pmml's model id of an anime upscaler (anime_sr.h's table)
     static std::string AnimeModelId(int model)
     {
         const std::wstring id = pm::AnimeSrModel(model).id;

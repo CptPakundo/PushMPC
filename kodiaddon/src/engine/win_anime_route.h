@@ -27,7 +27,7 @@
 namespace pmk {
 
 // ---------------------------------------------------------------------------------------------------- models
-// pmml's model ids (filter/src/PushMpcAnimeSr.h): the denoise + sharpen variants end in "-ds"; only the two ArtCNN C
+// pmml's model ids (logic/auto/anime_sr.h): the denoise + sharpen variants end in "-ds"; only the two ArtCNN C
 // models have one
 inline bool AnimeModelIsDs(const std::string& id) { return id.size() > 3 && id.compare(id.size() - 3, 3, "-ds") == 0; }
 inline std::string AnimeModelPlain(const std::string& id) { return AnimeModelIsDs(id) ? id.substr(0, id.size() - 3) : id; }
@@ -176,7 +176,7 @@ inline bool PushcoreWorth(int smoother, const WinAnimePlan& plan) { return smoot
 // (DrawnPolicy holdRepair: hand-drawn and drawn CG), switched at most once per kDrawnGapS (the first time at once);
 // the override (PUSHMPC_KODI_DRAWN: 0 off, 1 on from the open) replaces the measurement. While the class is still
 // being measured nothing changes.
-// modelIndex: the model id as the bridge takes it (PUSHCORE_ANIME_SR_*, the order of PushMpcAnimeSr.h), -1 = none.
+// modelIndex: the model id as the bridge takes it (PUSHCORE_ANIME_SR_*, the order of anime_sr.h), -1 = none.
 class PushcoreContentGate {
 public:
     static constexpr double kMinGapS = 10.0;

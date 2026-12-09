@@ -67,7 +67,7 @@ struct StageLaw {
 // are these rows; a measurement of this PC replaces the copy's value, never the row.
 // "harness" = pushcore's GPU harness on an RTX 5090, 1080p -> 4K, D3D12 time stamps (gpu-best 4b).
 enum class Id : uint8_t {
-    VsrStandard, VsrHighBitrate, VsrStreaming, VsrArtifact, VsrP95, FsrSr, NisSr, IntelVsr, XessSr,
+    VsrStandard, VsrHighBitrate, VsrStreaming, VsrArtifact, VsrP95, FsrSr, NisSr, IntelVsr, XessSr, AnimeSr, AnimeSrTransfer,
     VfgMedium, VfgHigh, VfgLowShare, DlssgFlow, DlssgPerFrame, DlssgLiteShare, HelixNextShare, PfFirst, PfNext, PfRebuild,
     FsrFg, NvofEngine, NvofInterpShare, AmdFrc, VplFi, XefgFlow, XefgPerFrame,
     VfgSize, PfSize, Deband1080, DebandStrength, Base4k, Signs4k, LineArt4k, Nr, Hdr4k, Itm4k, CoreToneMap4k, GuardScore, GuardFlow, RendererToneMap4k, Compose4k,
@@ -86,6 +86,8 @@ inline constexpr Prior kPriors[] = {
     { Id::NisSr, { 0.19 }, "harness (median)" },
     { Id::IntelVsr, { 2.0 }, "no measurement cited; estimate until the self-test measured it" },
     { Id::XessSr, { 3.5 }, "no measurement cited; estimate for Arc (XMX) until the self-test measured it" },
+    { Id::AnimeSr, { 0.5, 0.5, 0.5, 1.5, 1.5, 1.5, 29.0, 0.3, 0.5, 2.5, 25.0 }, "ms per INPUT megapixel (DirectML / TensorRT-RTX, FP16), by anime_sr.h's models; scaled from a published RealESRGAN-compact speed figure" },
+    { Id::AnimeSrTransfer, { 0.35 }, "no measurement cited; host round trip per megapixel (source in + output out, PCIe 4/5), no card factor" },
     // frame generation, p95. VFG: the batch at 2x, 3x ... 16x; PushFlow: Fast, Balanced, Quality
     { Id::VfgMedium, { 4.22, 7.12, 10.02, 13.78, 14.91, 18.71, 22.51, 25.09, 27.66, 30.38, 33.09, 35.80, 38.51, 41.22, 43.93 },
       "RTX 5090, 3840x2080 after VSR 4 x 1/0.963, the slower of two runs (10x, 12x, 16x: 2026-11-26, 26.6 / 31.9 / 42.3 ms; 8x 20.3 in the same runs); 3x, 7x, 9x, 11x, 13x to 15x interpolated" },

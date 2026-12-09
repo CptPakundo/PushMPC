@@ -92,7 +92,7 @@ struct Choice {               // resolved values for pushcore and the filter
     std::wstring toneMapNote;
     int srFamily = 0;         // VsrStyle actually used (Standard for artifact reduction)
     Upscaler srMethod = Upscaler::Rtx;
-    int animeModel = -1;      // srMethod Anime: the model (PushMpcAnimeSr.h index = PUSHCORE_ANIME_SR_*)
+    int animeModel = -1;      // srMethod Anime: the model (anime_sr.h index = PUSHCORE_ANIME_SR_*)
     int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
     std::wstring animeSrNote; // what Auto made of the anime upscalers
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (cadence.h BuiltMult), else part A
