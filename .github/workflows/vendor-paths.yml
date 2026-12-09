@@ -115,7 +115,7 @@ jobs:
         shell: pwsh
         run: |
           $Machine = $true; $x = (Get-Content repo/scripts/runtime-pins.json -Raw | ConvertFrom-Json).FidelityFX
-          foreach ($f in [Management.Automation.Language.Parser]::ParseFile("$pwd/repo/scripts/pushmpc-install.ps1", [ref]$null, [ref]$null).FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Get-Sha256', 'Test-PinnedFile', 'Save-PinnedUrl', 'Save-PinnedMembers', 'Get-PinnedRow' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }
+          . ./repo/scripts/pm_fetch.ps1
           $err = Save-PinnedMembers (Get-PinnedRow $x $x.files) "$env:RUNNER_TEMP\ffx240" "$env:RUNNER_TEMP\ffx240-cache"; if ($err) { Write-Host "::error::$err"; exit 1 }
           Get-ChildItem "$env:RUNNER_TEMP\ffx240" | ForEach-Object { "{0} {1} {2}" -f $_.Name, $_.VersionInfo.FileVersion, $_.Length }
           Remove-Item "$env:RUNNER_TEMP\ffx240", "$env:RUNNER_TEMP\ffx240-cache" -Recurse -Force

@@ -219,6 +219,12 @@ if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (a
 $PlayersFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_players.ps1'
 if (-not (Test-Path -LiteralPath $PlayersFile)) { Fail "pm_players.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $PlayersFile
+# the pinned downloads (hash, pin check, fetch, unpack), staged beside the names table; the workflows load the same file
+$FetchFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_fetch.ps1'
+if (-not (Test-Path -LiteralPath $FetchFile)) { Fail "pm_fetch.ps1 is missing next to ${NamesFile}: run the Setup again" }
+. $FetchFile
+# what travels with this script in every package
+$InstallerFiles = @('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_fetch.ps1', 'runtime-pins.json')
 # Every place a player can be, in the table's order (the rule is in schema/gen.js, DETECT_KEYS); the first is the one used
 function Find-PlayerFiles($row) {
     $d = $row.detect; if (-not $d) { return @() }
@@ -346,7 +352,7 @@ $RuntimeFilesByVendor = @{
         'runtime\config\ngx-local.json',                                     # NGX project id (required by the NGX core)
         'runtime\experimental\nvngx_vsr.dll',                                # RTX Video Super Resolution, standard family (NGX)
         'runtime\experimental\nvngx_truehdr.dll',                            # RTX Video HDR (NGX)
-        'runtime\experimental\nvngx_dlss.dll',                               # DLSS Super Resolution (package 310.7; NVIDIA's newer file laid over it: runtime-pins.json overlay)
+        'runtime\experimental\nvngx_dlss.dll',                               # DLSS Super Resolution (Veyra 2.2.5's package: 310.9.16, the same file as runtime-pins.json overlay's)
         'runtime\experimental\nvngx_dlssg.dll',                              # DLSS frame generation 310.9.1 (the fallback / high-multiplier method)
         'runtime\experimental\nr-original\nvngx_dlssnr.dll',                 # DLSS 5 Neural Rendering (NVIDIA's original NR runtime, RTX 50)
         'runtime\nvidia-vfg\NVVideoEffects.dll', 'runtime\nvidia-vfg\NVCVImage.dll', 'runtime\nvidia-vfg\nvngxruntime.dll',
@@ -425,11 +431,6 @@ if ($GpuVendorChange -and $Action -in @('plan', 'gpu-vendor', 'install', 'update
 # progress of this script's own work, 0..100 (PushMPC-Setup.exe maps it into its bar)
 function Progress([int]$pct, [string]$t) { if ($Machine) { M "progress|$pct|$t" } }
 
-function Get-Sha256([string]$path) {
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $s = [System.IO.File]::OpenRead($path)
-    try { return ([System.BitConverter]::ToString($sha.ComputeHash($s))).Replace('-', '') } finally { $s.Dispose(); $sha.Dispose() }
-}
 
 # ------------------------------------------------------------------------------------------------ manifests
 function Read-Manifest([string]$dir) {
@@ -526,71 +527,6 @@ function Find-ExistingInstalls {
     }
     foreach ($d in @((Join-Path $env:LOCALAPPDATA 'Programs\PushFPS'), (Join-Path $env:LOCALAPPDATA 'Programs\Veyra'))) { if (Test-Path $d) { $dirs += $d } }
     return @($dirs | ForEach-Object { (Resolve-Path $_).Path.TrimEnd('\') } | Select-Object -Unique)
-}
-function Test-PinnedFile([string]$path, [string]$pin) {
-    if (-not (Test-Path $path -PathType Leaf)) { return $false }
-    $sha, $size = $pin.Split(' ')   # '<SHA-256> <size>' or '<SHA-256>'
-    if ($size -and (Get-Item $path).Length -ne [int64]$size) { return $false }
-    return (Get-Sha256 $path) -ieq $sha
-}
-# The ONE download of a pinned file: $url through <out>.part (resumable) to $out, moved into place only when it matches $pin
-# (Test-PinnedFile's form); a mismatch deletes it. Returns '' or one error line; the caller decides Fail or Warn.
-function Save-PinnedUrl([string]$url, [string]$pin, [string]$out) {
-    if (Test-PinnedFile $out $pin) { return '' }
-    New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
-    $part = "$out.part"; $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1: curl's stderr is no error
-    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    try {
-        if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 $(if ($Machine) { '-sS' } else { '-#' }) -C - -o $part $url; $rc = "curl exit $LASTEXITCODE" }
-        else { try { Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing; $rc = 'curl exit 0' } catch { $rc = $_.Exception.Message } }
-    } finally { $ErrorActionPreference = $eap }
-    if ($rc -ne 'curl exit 0') { return "Download of $url failed ($rc)" }
-    if (-not (Test-PinnedFile $part $pin)) { Remove-Item -LiteralPath $part -Force; return "$url does not match its pinned SHA-256 / size (deleted)" }
-    Move-Item -LiteralPath $part $out -Force
-    return ''
-}
-# Pinned members ($row: Members { '<path under dest>' = pin }, optional From { same path = source } (default: the same path), optional
-# Signer = a subject pattern its DLLs / EXEs must be validly signed by; Url + Pin = an archive whose entries the sources are, else
-# each source is the member's own URL): every download through Save-PinnedUrl into $cache, the members into <dest>.new, each
-# checked, then <dest> replaced as a whole; all members already at pin = nothing to do. Returns '' or one error line.
-function Save-PinnedMembers($row, [string]$dest, [string]$cache) {
-    if (-not @($row.Members.Keys | Where-Object { -not (Test-PinnedFile (Join-Path $dest $_) $row.Members[$_]) }).Count) { return '' }
-    $z = $null
-    if ($row.Url) {
-        $zip = Join-Path $cache (Split-Path $row.Url -Leaf)
-        $err = Save-PinnedUrl $row.Url $row.Pin $zip
-        if ($err) { return $err }
-        Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead($zip)
-    }
-    $tmp = "$dest.new"; Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    try {
-        foreach ($m in $row.Members.Keys) {
-            $src = if ($row.From) { $row.From[$m] } else { $m }; $out = Join-Path $tmp $m
-            New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
-            if ($z) { $e = $z.GetEntry($src); if (-not $e) { $err = "$zip has no $m"; break }; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true) }
-            else { $f = Join-Path $cache (Split-Path $src -Leaf); $err = Save-PinnedUrl $src $row.Members[$m] $f; if ($err) { break }; Copy-Item -LiteralPath $f $out }
-            if (-not (Test-PinnedFile $out $row.Members[$m])) { $err = "$m does not match its pin"; break }
-            $s = if ($row.Signer -and $m -match '\.(dll|exe)$') { Get-AuthenticodeSignature -FilePath $out }
-            if ($s -and ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch $row.Signer)) { $err = "$m is not validly signed by $($row.Signer) ($($s.Status))"; break }
-        }
-    } finally { if ($z) { $z.Dispose() } }
-    if ($err) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return $err }
-    # <dest> moves aside whole (members may be hard links: never written through, never half-deleted); Windows refuses the move
-    # while a file in it is open (a player holding a DLL): then nothing changes and the line says so
-    $old = "$dest.old"; Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
-    try {
-        if (Test-Path -LiteralPath $old) { throw "$old is left from an earlier run and in use" }
-        if (Test-Path -LiteralPath $dest) { [IO.Directory]::Move($dest, $old) }
-        try { [IO.Directory]::Move($tmp, $dest) } catch { if (Test-Path -LiteralPath $old) { [IO.Directory]::Move($old, $dest) }; throw }
-    } catch { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return "$dest could not be replaced ($($_.Exception.GetBaseException().Message.Trim())): left as it was" }
-    Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
-    return ''
-}
-# A Save-PinnedMembers row from a runtime-pins.json entry (url / pin of an archive if any, signer) and its file sets { <path> = [<source>, pin] }
-function Get-PinnedRow($j, $sets) {
-    $row = @{ Url = $j.url; Pin = $j.pin; Signer = $j.signer; Members = @{}; From = @{} }
-    foreach ($f in @($sets | ForEach-Object { $_.PSObject.Properties })) { $row.Members[$f.Name] = $f.Value[1]; $row.From[$f.Name] = $f.Value[0] }
-    $row
 }
 # A self-test record (Setup's own checks): $PmKey\SelfTest\<name> { Key, Result pass / fail, Reason, When (UTC) }
 function Set-SelfTestRecord([string]$name, [string]$key, [bool]$pass, [string]$why) {
@@ -1112,24 +1048,6 @@ function Add-DlssgPort([string]$dest) {
 # them, RifeDownload.cpp). PushMPC fills runtime\rife: the runtime's own ONNX Runtime 1.24.4 + DirectML 1.15.4 trio (AMD package:
 # runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), and the two models Veyra uses
 # from vs-mlrt's external-models release (archive and model SHA-256 = RifeDownload.cpp's pins): 2X rife_v4.26, 3X rife_v4.22_lite.
-# Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma: this
-# Windows 11 build's does; older Windows 10 / Server 2022 / Windows 11 builds are believed not to), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
-# (the 7-Zip project's GitHub release, which 7-zip.org links; pinned below, SHA-256 checked before it runs), fetched into the
-# installer's staging folder, used only here and deleted afterwards; 7-Zip is never installed. PUSHMPC_RIFE_UNPACK=tar|7zip|7zr
-# forces that one tool (tests and CI). A failure leaves RIFE unavailable; nothing else changes.
-$SevenZr = @{ Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe'   # its banner: "7-Zip (r) 26.06 (x86)", 2026-11-06
-              Pin = 'E80DB2DAD715A6C5ADABE292D31ED54E11F4E9B99CA349827B50573B175891BC 600064' }
-$script:SevenZrDir = ''
-$RifeModels = @(
-    @{ File = 'rife_v4.26.onnx'; Asset = 'rife_v4.26.7z'; Member = 'rife_v2/rife_v4.26.onnx'
-       Url = 'https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.26.7z'
-       Sha256 = 'DFDABD84A2A3DB773F87604B8CC255E94A6A72F13550D910CCD3B4EE2606CD4F'   # 19,591,599 B
-       Pin = 'AF25762DFEC02A4BBB949DECEA63988B01FA56C46C0FF9DC66AC8E2F12CBB661 22748049' }
-    @{ File = 'rife_v4.22_lite.onnx'; Asset = 'rife_v4.22_lite.7z'; Member = 'rife_v2/rife_v4.22_lite.onnx'
-       Url = 'https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.22_lite.7z'
-       Sha256 = 'E7C3872FD217663911F0B89A5940BDC314F5A061FD5FA8639FD1674D31D2F1CF'   # 16,745,789 B
-       Pin = '2A1ECA144923E6F5D9B10C07F8355883361AE378D67539E50BBA1616EFFAA0CC 19539632' }
-)
 $RifeDlls = @('DirectML.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll')
 # The trio's sources in order: Veyra's ONNX Runtime 1.24.4 + DirectML 1.15.4 (pins: runtime-pins.json = Veyra's
 # RifeDownload.cpp manifest). The runtime always ships Veyra's pinned files (the updater keeps it matched to the core), so
@@ -1141,44 +1059,6 @@ function Get-RifeDllSource([string]$dest) {
         if ($pins.Count -ge 2 -and -not @($pins.Keys | Where-Object { -not (Test-PinnedFile (Join-Path (Join-Path $dest $r.Dir) $_) $pins[$_]) }).Count) { return @{ Dir = $r.Dir; Files = @($pins.Keys) } }
     }
     return $null
-}
-function Get-SevenZr {
-    # the pinned official 7zr.exe in a private staging folder (fetched once per run; Remove-SevenZr deletes it); '' when unavailable
-    if (-not $script:SevenZrDir) { $script:SevenZrDir = Join-Path $InstallDir ('staging\7zr-' + [guid]::NewGuid().ToString('N')) }
-    $e = Join-Path $script:SevenZrDir '7zr.exe'
-    if (Test-PinnedFile $e $SevenZr.Pin) { return $e }
-    Step 'Downloading 7-Zip''s console extractor 7zr.exe to unpack the RIFE models (official release, pinned; removed afterwards)'
-    $err = Save-PinnedUrl $SevenZr.Url $SevenZr.Pin $e
-    if ($err) { Warn "7zr.exe: $err; not run"; return '' }
-    return $e
-}
-function Remove-SevenZr {
-    if ($script:SevenZrDir) { Remove-Item $script:SevenZrDir -Recurse -Force -ErrorAction SilentlyContinue; $script:SevenZrDir = '' }
-}
-function Expand-RifeModel($m, [string]$arc, [string]$out) {
-    $x = Join-Path $InstallDir ('staging\rife-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force $x | Out-Null
-    try {
-        $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
-        $force = "$env:PUSHMPC_RIFE_UNPACK".Trim().ToLowerInvariant()   # tar | 7zip | 7zr: only that tool (tests, CI)
-        $f = Join-Path $x $m.Member.Replace('/', '\')
-        if (-not $force -or $force -eq 'tar') {
-            try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x $m.Member 2>&1 | Out-Null } catch { }
-        }
-        if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zip')) {
-            $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-            if ($sz) { try { & $sz x -y "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }   # no -bso/-bsp: 7-Zip 9.20 lacks them
-        }
-        if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zr')) {
-            $zr = Get-SevenZr
-            if ($zr) { try { & $zr x -y -bso0 -bsp0 "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }
-        }
-        $ErrorActionPreference = 'Stop'
-        if (-not (Test-PinnedFile $f $m.Pin)) { return $false }
-        New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
-        Move-Item $f $out -Force
-        return $true
-    } finally { $ErrorActionPreference = 'Stop'; Remove-Item $x -Recurse -Force -ErrorAction SilentlyContinue }
 }
 function Add-RifeRuntime([string]$dest) {
     $target = Join-Path $dest 'runtime\rife'
@@ -1469,7 +1349,7 @@ function Invoke-Stage {
     $f = Join-Path $StageDir 'filter'; $c = Join-Path $StageDir 'core'; $r = Join-Path $StageDir 'runtime'
     New-Item -ItemType Directory -Force $f, $c, (Join-Path $c 'shaders'), $r | Out-Null
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
-    Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $f   # the installer travels with the filter (uninstall, update), the names table and the runtime pins with the scripts that read them
+    Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $f   # the installer travels with the filter (uninstall, update)
     # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
     foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'dlssg-port-pin.json', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
@@ -1665,7 +1545,7 @@ function Invoke-Package {
     if ($DryRun) { Dry "would write $out (installer, filter\, core\), PushMPC-$fv.zip, the component zips and release.json"; return }
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
     New-Item -ItemType Directory -Force $out | Out-Null
-    Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $out   # the installer and the two files it reads
+    Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $out   # the installer and the files it reads
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
     foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
     foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'dlssg-port-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }

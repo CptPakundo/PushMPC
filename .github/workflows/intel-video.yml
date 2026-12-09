@@ -311,7 +311,7 @@ jobs:
         timeout-minutes: 10
         run: |
           $root = "$env:RUNNER_TEMP\core-root"; $Machine = $true; $x = (Get-Content repo/scripts/runtime-pins.json -Raw | ConvertFrom-Json).FidelityFX
-          foreach ($f in [Management.Automation.Language.Parser]::ParseFile("$pwd/repo/scripts/pushmpc-install.ps1", [ref]$null, [ref]$null).FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Get-Sha256', 'Test-PinnedFile', 'Save-PinnedUrl', 'Save-PinnedMembers', 'Get-PinnedRow' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }
+          . ./repo/scripts/pm_fetch.ps1
           $err = Save-PinnedMembers (Get-PinnedRow $x $x.files) "$root\runtime_local\amd\fidelityfx" "$env:RUNNER_TEMP\ffx-cache"; if ($err) { Write-Host "::error::$err"; exit 1 }
           Get-ChildItem "$root\runtime_local\amd\fidelityfx" | Format-Table Name, Length
 
