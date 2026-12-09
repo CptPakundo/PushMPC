@@ -2,6 +2,7 @@
 // checks the same rule pushcore applies (buildFromPushMpc / buildGraphOnce assign an engine field only when its bit is
 // in `mask` below; mask 0 leaves every engine value as before the block).
 #pragma once
+#include "eabi_gates.h"
 #include "pushcore_abi.h"
 #include <cstddef>
 #include <cstdint>
@@ -57,12 +58,37 @@ struct Resolved {
     uint32_t implKey() const { uint32_t k = 0; for (size_t i = 0; i < size_t(Impl::Count); ++i) k |= uint32_t(impl[i]) << (4 * i); return k; }   // graph rebuild key
 };
 
+// What the graph has: frame generation in the graph, VFG as its method, an SR stage, NR. The one derivation from a struct
+// (FactsOf: what the host asks) serves the host's wire and compares; the core passes its graph's own facts (VPL / XeFG on the
+// present path, an FG fallback, the ceiling: the graph makes no frames = no fg).
+struct Facts { bool fg, vfg, sr, nr; };
+inline Facts FactsOf(const PushCoreSettings& p) { const bool fg = p.multiplier > 1; return {fg, fg && p.fgBackend == PUSHCORE_FG_VFG, p.sr != 0, p.nr != 0}; }
+inline bool Holds(Gate g, const Facts& f) { const bool on[size_t(Gate::Count)] = {true, f.fg, f.vfg, f.sr, f.nr}; return on[size_t(g)]; }
+// The gate (schema/settings.json's gate column, generated as kGateSlices): a slice whose gate fails reads 0 (Auto); an E-ABI bit
+// none of whose slices holds is dropped unless its field still carries a value outside the table's slices (not the table's to
+// gate: vfgMixed's fast-fallback bit). One rule for every host (the GPU harness included): a graph without FG carries no HUD bits.
+inline PushCoreSettings Gated(const PushCoreSettings& s, const Facts& f) {
+    PushCoreSettings g = s;
+    auto word = [&g](size_t at) -> uint32_t& { return *reinterpret_cast<uint32_t*>(reinterpret_cast<char*>(&g) + at); };
+    uint32_t keep = 0, all = 0;
+    for (const GateSlice& x : kGateSlices) { all |= x.bit; if (Holds(x.gate, f)) keep |= x.bit; else word(x.offset) &= ~x.mask; }
+    for (const GateSlice& x : kGateSlices) {
+        uint32_t cover = 0;
+        for (const GateSlice& y : kGateSlices) if (y.offset == x.offset) cover |= y.mask;
+        if (word(x.offset) & ~cover) keep |= x.bit;
+    }
+    g.extMask &= ~(all & ~keep);
+    return g;
+}
+
+// f: the graph's facts (Gated; f.vfg also lifts the mixed tiers: VFG only, PushFlow keeps its tier clamp).
 // rtxOnRealNvidia: the run's upscaler is RTX VSR on an NVIDIA adapter (not ZLUDA, not the anime route).
-// vfg: the run's frame generation is VFG (the mixed-tier lift applies to VFG only; PushFlow keeps its tier clamp).
 // enlarges: the SR stage must upscale (deblur runs at the source size only).
-inline Resolved Resolve(const PushCoreSettings& s, bool rtxOnRealNvidia, bool vfg, bool enlarges) {
+inline Resolved Resolve(const PushCoreSettings& in, const Facts& f, bool rtxOnRealNvidia, bool enlarges) {
     Resolved r;
+    const PushCoreSettings s = Gated(in, f);
     const uint32_t m = s.extMask;
+    const bool vfg = f.vfg;
     auto medium = [](uint32_t v) { return v == 540 || v == 720 || v == 864 || v == 1080; };
     auto high = [](uint32_t v) { return v == 540 || v == 480 || v == 448 || v == 416 || v == 384; };
     if ((m & PUSHCORE_EXT_VFG_FLOW) && medium(s.vfgFlowRes)) { r.vfgFlowRes = s.vfgFlowRes; r.mask |= PUSHCORE_EXT_VFG_FLOW; }

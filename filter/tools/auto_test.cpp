@@ -638,13 +638,13 @@ int main()
             // mask 0 (zero-init caller, or garbage in the fields): no engine field set, every value as today
             PushCoreSettings z{}; z.structSize = sizeof(PushCoreSettings);
             PushCoreSettings junk = z; junk.vfgFlowRes = 720; junk.vsrStrength = 10; junk.smartSr = 1; junk.deblur = 2; junk.nisSharpness = 90; junk.fgGuards = 3; junk.hudProtect = 1; junk.videoDenoise = 1; junk.vfgMixed = 3;
-            const ea::Resolved r0 = ea::Resolve(z, true, true, false), rj = ea::Resolve(junk, true, true, false);
+            const ea::Resolved r0 = ea::Resolve(z, {true, true, true, true}, true, false), rj = ea::Resolve(junk, {true, true, true, true}, true, false);
             auto today = [](const ea::Resolved& r) { return r.mask == 0 && r.vfgFlowRes == 540 && r.vfgHighFlowRes == 540 && r.vfgQualityCap == 2 && !r.fastFallback && r.vsrStrength == 100
                 && !r.smartSr && r.deblurTier == 0 && r.fsrSharpness == 0 && r.nisSharpness == 25 && !r.antiFlicker && !r.borderGuard && r.hudProtect == 0 && !r.videoDenoise; };
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
             // the gates: Smart SR / deblur only for RTX VSR on a real NVIDIA GPU; deblur not when an upscale is needed; mixed tiers VFG only
             PushCoreSettings g = z; g.extMask = PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR | PUSHCORE_EXT_VFG_MIXED; g.smartSr = 1; g.deblur = 2; g.vfgMixed = 3;
-            const ea::Resolved notRtx = ea::Resolve(g, false, true, false), up = ea::Resolve(g, true, true, true), pf = ea::Resolve(g, true, false, false);
+            const ea::Resolved notRtx = ea::Resolve(g, {true, true, true, true}, false, false), up = ea::Resolve(g, {true, true, true, true}, true, true), pf = ea::Resolve(g, {true, false, true, true}, true, false);
             check(!notRtx.smartSr && notRtx.deblurTier == 0 && (notRtx.mask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) == 0
                   && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5 && pf.fastFallback,
                   L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only; the fast-fallback bit read on any method (each value per bit: tests/contract/core_wire.cpp)");

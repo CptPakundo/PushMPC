@@ -3189,7 +3189,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         cap = std::min(cap, tryMultiplierCap);
         // VFG: the NvVFX model (0..2); PushFlow: its tier (EnhancementSettings keeps PushFlow's tier in vfgQuality)
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
-        eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
+        {   // the asked FG (the graph's own facts resolve below)
+            const bool fgAsked = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE;
+            eabi = pushmpc::eabi::Resolve(settings, {fgAsked, fgAsked && tryFg == PUSHCORE_FG_VFG, settings.sr != 0, settings.nr != 0}, false, true);
+        }
         if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1) {   // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): installed, 2x-3x, SDR output only
             const char* why = !veyra::gfx::RifeDmlBackend::compiledIn() || !veyra::gfx::RifeDmlBackend::runtimeInstalled() ? "not installed" : hdrOutWanted ? "HDR output (RIFE is SDR only)" : nullptr;
             if (!why) { s.frameGenerationBackend = FrameGenerationBackend::Rife; cap = std::min(cap, 3u); } else if (!settingsProbe) veyra::log::info("pushcore", std::format("fg.method veyra.rife asked: PushFlow runs ({})", why)); }
@@ -3296,7 +3299,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         {
             const bool rtxReal = nvidia && runSr == PUSHCORE_SR_METHOD_RTX && s.sr;
             const bool enlarges = veyra::pipeline::srStageExtents({stream.width, stream.height}, s.srTarget).enlarges();
-            eabi = pushmpc::eabi::Resolve(settings, rtxReal, tryFg == PUSHCORE_FG_VFG, enlarges);
+            const bool fg = s.multiplier > 1;   // the graph makes frames (not VPL / XeFG on the present path, not an FG fallback)
+            eabi = pushmpc::eabi::Resolve(settings, {fg, fg && tryFg == PUSHCORE_FG_VFG, bool(s.sr), settings.nr != 0}, rtxReal, enlarges);
             pushmpc::eabi::Apply(s, eabi, settings.extMask, rtxReal, enlarges);
         }
         s.nr = settings.nr != 0;
@@ -3690,7 +3694,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     }
     veyra::engine::FailedBackend lastFailed = veyra::engine::FailedBackend::None;
     pmu::DlssgRoute lastRouteFailed = pmu::DlssgRoute::None;   // RTX 30: the backend whose start just failed
-    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return pushmpc::eabi::Resolve(s, false, false, true).implKey(); }   // E-ABI EXT_IMPL_PICK, as resolved (gate included)
+    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return pushmpc::eabi::Resolve(s, pushmpc::eabi::FactsOf(s), false, true).implKey(); }   // E-ABI EXT_IMPL_PICK, as resolved (gate included)
     bool builtIntelSr = false, settingsProbe = false; uint32_t builtIntelTarget = 0, builtIntelMult = 0;   // Intel VSR / VPL rebuild test; probe = no stage side effects
     int buildGraph() {
         builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0; builtImpl = implOf(settings);

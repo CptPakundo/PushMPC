@@ -3,7 +3,8 @@
 // every host sent before the wire, byte for byte (a default Values too); (2) each legal value sets exactly its row's bits, survives ClampMask (a struct
 // ending at a target's field keeps its bit, one byte short drops it) and comes back from eabi::Resolve in its slice, every other byte
 // untouched, the graph compare (SameGraph) sees it and the graph key (KeyPart) prints it raw; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
-// providers in order); (4) a target whose gate fact is false sends nothing.
+// providers in order); (4) a target whose gate fact is false sends nothing, and the core's own gate (eabi::Gated in Resolve) drops it from
+// a struct filled under every fact; (5) a host's rewrite needs no re-gate call.
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
 #include "logic/settings/core_wire.h"
@@ -18,8 +19,9 @@ namespace {
 namespace ea = pushmpc::eabi;
 namespace w = pm::wire;
 // what the core resolved, as the field word it read (the one hand list: a reader per E-ABI field)
-uint32_t ReadBack(const PushCoreSettings& p, size_t at) {
-    const ea::Resolved r = ea::Resolve(p, true, true, false);            // RTX VSR on NVIDIA, VFG, no enlargement: every core gate open
+constexpr ea::Facts kAll{true, true, true, true};
+uint32_t ReadBack(const PushCoreSettings& p, size_t at, const ea::Facts& f = kAll) {
+    const ea::Resolved r = ea::Resolve(p, f, true, false);               // RTX VSR on NVIDIA, no enlargement: every other core gate open
     uint32_t impl = 0;
     for (size_t i = 0; i < size_t(ea::Impl::Count); ++i) impl |= uint32_t(r.impl[i] + 1) << ea::kImplSlots[i].shift;
     const std::pair<size_t, uint32_t> fields[] = {{offsetof(PushCoreSettings, vfgFlowRes), r.vfgFlowRes},
@@ -28,7 +30,7 @@ uint32_t ReadBack(const PushCoreSettings& p, size_t at) {
         {offsetof(PushCoreSettings, fsrSharpness), r.fsrSharpness}, {offsetof(PushCoreSettings, nisSharpness), r.nisSharpness},
         {offsetof(PushCoreSettings, fgGuards), uint32_t(r.antiFlicker) | uint32_t(r.borderGuard) << 1}, {offsetof(PushCoreSettings, hudProtect), r.hudProtect},
         {offsetof(PushCoreSettings, videoDenoise), r.videoDenoise}, {offsetof(PushCoreSettings, implPick), impl},
-        {offsetof(PushCoreSettings, nrHdrProtect), uint32_t(ea::ResolveNr(p).hdrProtect)}};
+        {offsetof(PushCoreSettings, nrHdrProtect), uint32_t(ea::ResolveNr(ea::Gated(p, f)).hdrProtect)}};   // ResolveNr runs only on an NR graph
     for (auto& [o, v] : fields) if (o == at) return v;
     return ~0u;   // a field without a reader fails every comparison
 }
@@ -86,8 +88,18 @@ LOGIC_MODULE(core_wire) {
             if (t.gate == w::Gate::None) continue;                               // (4) core = the row's last value
             bool on[size_t(w::Gate::Count)] = {true, true, true, true, true};
             on[size_t(t.gate)] = false;
-            fill({on[size_t(w::Gate::Fg)], on[size_t(w::Gate::Vfg)], on[size_t(w::Gate::Sr)], on[size_t(w::Gate::Nr)]});
-            CHECK((p.extMask & t.bit) == 0 && Word(p, t.offset) == 0);
+            const ea::Facts f{on[size_t(w::Gate::Fg)], on[size_t(w::Gate::Vfg)], on[size_t(w::Gate::Sr)], on[size_t(w::Gate::Nr)]};
+            fill(f);
+            bool ok = (p.extMask & t.bit) == 0 && Word(p, t.offset) == 0;
+            // the core's gate (eabi::Resolve, the one entry; hosts that skip the wire included): the struct filled under every fact
+            // reaches the core under f: its slice reads Auto, its bit dropped unless another row's slice of that bit holds
+            fill(kAll);
+            const PushCoreSettings g = ea::Gated(p, f);
+            bool other = false;
+            for (const w::Row& o : w::kRows) for (int j = 0; j < o.nTargets; ++j)
+                other = other || (&o != &r && o.targets[j].bit == t.bit && ea::Holds(o.targets[j].gate, f));
+            CHECK(ok && w::Raw(p, t) != 0 && std::memcmp(&ea::Gated(p, kAll), &p, sizeof p) == 0 && w::Raw(g, t) == 0
+                  && ((g.extMask & t.bit) != 0) == other && (other || !(ea::Resolve(p, f, true, false).mask & t.bit)));
         }
         if (!r.implType) continue;                                               // (3)
         bool same = false;
@@ -100,20 +112,25 @@ LOGIC_MODULE(core_wire) {
         }
         CHECK(same);
     }
-    // (5) the re-gate: every row pinned (its first legal value), filled under all facts; a host's rewrite takes one fact off the struct
-    // itself (FG: multiplier 1; VFG: another backend; SR; NR); Fill again with FactsOf(p) == a fresh Fill with those facts, byte
-    // for byte (idempotent: no stale bit or slice; a shared bit with a gate still on, IMPL_PICK via ImplNis, stays)
-    for (int off = 0; off <= 4; ++off) {                                         // off 0: no rewrite (Fill twice = once)
+    // (5) no re-gate call in any host: every row pinned (its first legal value), filled under all facts; a host's rewrite takes one
+    // fact off the struct itself (FG: multiplier 1; VFG: another backend; SR; NR) and sends it as is. Against a fresh Fill with those
+    // facts: the same graph compare, graph key and core resolve (every table slice as read back); FG off -> the core gets no HUD
+    // protect bit although the stale struct carries it (IMPL_PICK stays via ImplNis on SR); NR off -> no NR HDR protect bit
+    for (int off = 0; off <= 4; ++off) {                                         // off 0: no rewrite
         PushCoreSettings q = zero;
         q.multiplier = off == 1 ? 1 : 2; q.fgBackend = off == 2 ? PUSHCORE_FG_DLSSG : PUSHCORE_FG_VFG; q.sr = off != 3; q.nr = off != 4;
         PushCoreSettings planned = q;
         planned.multiplier = 2; planned.fgBackend = PUSHCORE_FG_VFG; planned.sr = planned.nr = 1;
         w::Fill(planned, pin.v, w::FactsOf(planned));
         planned.multiplier = q.multiplier; planned.fgBackend = q.fgBackend; planned.sr = q.sr; planned.nr = q.nr;   // the rewrite
-        w::Fill(planned, pin.v, w::FactsOf(planned));
         w::Fill(q, pin.v, w::FactsOf(q));
-        CHECK(std::memcmp(&planned, &q, sizeof q) == 0   // bytes equal: SameGraph and KeyPart equal too
-              && (off != 1 || !(q.extMask & PUSHCORE_EXT_HUD_PROTECT)) && (off != 4 || !(q.extMask & PUSHCORE_EXT_NR_HDR_PROTECT))
-              && (off != 1 || (q.extMask & PUSHCORE_EXT_IMPL_PICK)));
+        const ea::Facts f = ea::FactsOf(q);
+        bool same = w::SameGraph(planned, q) && w::SameGraph(q, planned) && w::KeyPart(planned) == w::KeyPart(q)
+                    && ea::Resolve(planned, f, true, false).mask == ea::Resolve(q, f, true, false).mask;
+        for (const w::Row& r : w::kRows) for (int k = 0; k < r.nTargets; ++k)
+            same = same && ReadBack(planned, r.targets[k].offset, f) == ReadBack(q, r.targets[k].offset, f);
+        const uint32_t sent = ea::Gated(planned, f).extMask;
+        CHECK(same && (off != 1 || ((planned.extMask & PUSHCORE_EXT_HUD_PROTECT) && !(sent & PUSHCORE_EXT_HUD_PROTECT) && (sent & PUSHCORE_EXT_IMPL_PICK)))
+              && (off != 4 || ((planned.extMask & PUSHCORE_EXT_NR_HDR_PROTECT) && !(sent & PUSHCORE_EXT_NR_HDR_PROTECT))));
     }
 }

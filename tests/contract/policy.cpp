@@ -128,7 +128,7 @@ LOGIC_MODULE(policy) {
         PushCoreSettings s{}; s.extMask = PUSHCORE_EXT_IMPL_PICK; s.hudLock = s.subtitleHold = 1;
         for (uint32_t v = 0; v <= 15; ++v) {                         // 0 and out of range = Auto; n = the n-th provider
             s.implPick = v << slot.shift;
-            const ea::Resolved res = ea::Resolve(s, false, false, true);
+            const ea::Resolved res = ea::Resolve(s, ea::Facts{true, true, true, true}, false, true);
             if (res.pick(id) != (v >= 1 && v <= count ? v - 1 : 0)) return 4;
             // 6 graph run (PicksRun; the engine describes PushFPS's pass when PushSubtitlesWanted): in the graph, the asked provider runs and nothing reads replaced; out of it, 0 and no
             // replaced line; the sign hold's PushFPS pass described: a Veyra subtitle pick yields (runs PushFPS's, replaced, yielded);
@@ -143,11 +143,11 @@ LOGIC_MODULE(policy) {
                 || ea::PushBandOn(0, true) || !ea::PushBandOn(1, false) || ea::PushBandOn(2, false) || !ea::PushBandOn(2, true) || !ea::PushBandOn(3, false)) return 6;
         }
         s.extMask = 0; s.implPick = 2u << slot.shift;               // an older caller (bit absent): Auto
-        if (ea::Resolve(s, false, false, true).pick(id) != 0) return 4;
+        if (ea::Resolve(s, ea::Facts{true, true, true, true}, false, true).pick(id) != 0) return 4;
         s.extMask = PUSHCORE_EXT_IMPL_PICK; s.hudLock = s.subtitleHold = 2;   // the setting on Auto: only the providers in autoRuns (a literal) run
         for (uint32_t v = 1; v <= count; ++v) {
             s.implPick = v << slot.shift;
-            if (ea::Resolve(s, false, false, true).pick(id) != ((autoRuns >> (v - 1)) & 1u ? v - 1 : 0)) return 5;
+            if (ea::Resolve(s, ea::Facts{true, true, true, true}, false, true).pick(id) != ((autoRuns >> (v - 1)) & 1u ? v - 1 : 0)) return 5;
         }
         return 0;
     };

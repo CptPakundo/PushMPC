@@ -505,9 +505,9 @@ function genSettings(t) {
 const WHEAD = head('schema/settings.json (core column)', 'the JSON');
 function genCoreWire(t) {
     const R = rows(t), C = R.map((x, i) => ({ ...x, desc: i })).filter((x) => x.core.length);
-    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../pushmpc/include/pushmpc/pushcore_abi.h"', '',
+    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../pushmpc/include/pushmpc/eabi_gates.h"', '',
         'namespace pm { namespace wire {', '',
-        'enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Count };   // the run fact a target needs (None: always)',
+        'using Gate = pushmpc::eabi::Gate;   // the run fact a target needs (None: always); the core gates with the same table',
         'struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; };   // mask = the slice, in place',
         'struct Row { int desc; const Target* targets; int nTargets; const char* implType; const char* const* providers; int nProviders; };', ''];
     const gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
@@ -523,6 +523,20 @@ function genCoreWire(t) {
         `template <class S> inline constexpr int S::* kMembers[kRowCount] = { ${C.map((x) => '&S::' + x.field).join(', ')} };`,
         '', '} }  // namespace pm::wire', '');
     return L.join('\n');
+}
+
+// the same targets' gates for the core (pushmpc/include/pushmpc/eabi_gates.h, read by eabi::Resolve): per slice, since one E-ABI
+// field can carry slices of different gates (implPick: FG picks + the NIS pick on SR)
+function genEabiGates(t) {
+    const C = rows(t).filter((x) => x.core.length), gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
+    return [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "pushcore_abi.h"', '',
+        'namespace pushmpc::eabi {', '',
+        'enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Count };   // the graph fact a slice needs (None: always)',
+        'struct GateSlice { uint32_t bit; size_t offset; uint32_t mask; Gate gate; };',
+        'inline constexpr GateSlice kGateSlices[] = {',
+        ...C.flatMap((x) => x.core.map((g) => `    {PUSHCORE_EXT_${g.bit}, offsetof(PushCoreSettings, ${g.field}), `
+            + `0x${(((2 ** g.width) - 1) * 2 ** g.shift).toString(16)}u, ${gate(g.gate)}},   // ${x.field}`)),
+        '};', '', '}  // namespace pushmpc::eabi', ''].join('\n');
 }
 
 // ---- Auto policy data (schema/auto/types.json + schema/auto/policy/*.json, ARC1 2.2 amendment: built-in presets are run-time
@@ -559,7 +573,8 @@ function genPolicy() {
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
 const all = () => ({ ...generate(load()), 'logic/settings/settings_table.h': genSettings(settingsTable()),
-    'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'logic/auto/policy_builtin.h': genPolicy() });
+    'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
+    'logic/auto/policy_builtin.h': genPolicy() });
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });
 

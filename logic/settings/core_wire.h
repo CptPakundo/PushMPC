@@ -8,6 +8,7 @@
 #include <format>
 #include <string>
 #include "core_wire_table.h"
+#include "../../pushmpc/include/pushmpc/eabi_settings.h"
 #include "settings_table.h"
 
 namespace pm { namespace wire {
@@ -29,15 +30,13 @@ template <class S> void Resolve(const S& s, int out[kRowCount]) {
     for (int i = 0; i < kRowCount; ++i) out[i] = Legal(kRows[i], s.*kMembers<S>[i]) ? s.*kMembers<S>[i] : kUnset;
 }
 
-struct Facts { bool fg, vfg, sr, nr; };   // what the run has: frame generation, VFG as its method, an SR stage, NR
-// the ONE derivation, for every host: from the graph its ToCore asks (multiplier after the host's ceiling, its FG backend, sr, nr)
-inline Facts FactsOf(const PushCoreSettings& p) { const bool fg = p.multiplier > 1; return {fg, fg && p.fgBackend == PUSHCORE_FG_VFG, p.sr != 0, p.nr != 0}; }
+// what the run has (frame generation, VFG as its method, an SR stage, NR) and the ONE derivation from the graph a host asks: the core's
+using pushmpc::eabi::Facts; using pushmpc::eabi::FactsOf; using pushmpc::eabi::Holds;
 
-// each row with a value whose target's gate holds: its bit set, its value in its slice (other slices of a shared field kept).
-// Idempotent: every table slice and bit is cleared first, so Fill(p, core, FactsOf(p)) after a host's rewrite (NR or FG taken
-// off a planned graph) IS the re-gate: the struct equals a fresh Fill with the rewritten facts (contract core_wire (5))
+// each row with a value whose target's gate holds: its bit set, its value in its slice (other slices of a shared field kept;
+// every table slice and bit cleared first). A host's later rewrite (NR or FG taken off) needs no re-Fill: Slice and the core's
+// eabi::Resolve gate under the struct's own facts (contract core_wire (5))
 inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f) {
-    const bool on[size_t(Gate::Count)] = {true, f.fg, f.vfg, f.sr, f.nr};
     for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k) {
         const Target& t = r.targets[k];
         uint32_t v;
@@ -50,7 +49,7 @@ inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f)
         if (core[i] == kUnset) continue;
         for (int k = 0; k < kRows[i].nTargets; ++k) {
             const Target& t = kRows[i].targets[k];
-            if (!on[size_t(t.gate)]) continue;
+            if (!Holds(t.gate, f)) continue;
             uint32_t v;
             std::memcpy(&v, reinterpret_cast<const char*>(&p) + t.offset, sizeof v);
             v = (v & ~t.mask) | ((uint32_t(core[i]) << t.shift) & t.mask);
@@ -60,9 +59,10 @@ inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f)
     }
 }
 
-// one target's slice, in place (Raw), and as compared: with a bit-set flag (bit clear: reads 0)
+// one target's slice, in place (Raw), and as compared: with a bit-set flag (bit clear, or its gate fails under the struct's
+// own facts: reads 0, as the core's Resolve gates it)
 inline uint32_t Raw(const PushCoreSettings& p, const Target& t) { uint32_t v; std::memcpy(&v, reinterpret_cast<const char*>(&p) + t.offset, sizeof v); return v & t.mask; }
-inline uint64_t Slice(const PushCoreSettings& p, const Target& t) { return (p.extMask & t.bit) ? Raw(p, t) | 0x100000000ull : 0u; }
+inline uint64_t Slice(const PushCoreSettings& p, const Target& t) { return (p.extMask & t.bit) && Holds(t.gate, FactsOf(p)) ? Raw(p, t) | 0x100000000ull : 0u; }
 // the graph part: every target that is not live (a change of one rebuilds); the live part: the rest (setSettings alone)
 inline bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b) {
     for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k)
@@ -86,7 +86,7 @@ inline std::wstring KeyPart(const PushCoreSettings& p) {
     std::wstring k;
     for (const Row& r : kRows) {
         const Target& t = r.targets[0];
-        if (p.extMask & t.bit) k += std::format(L" {}={}", std::wstring(settings::kTable[r.desc].key, settings::kTable[r.desc].key + std::strlen(settings::kTable[r.desc].key)), Raw(p, t) >> t.shift);
+        if (Slice(p, t)) k += std::format(L" {}={}", std::wstring(settings::kTable[r.desc].key, settings::kTable[r.desc].key + std::strlen(settings::kTable[r.desc].key)), Raw(p, t) >> t.shift);
     }
     return k;
 }

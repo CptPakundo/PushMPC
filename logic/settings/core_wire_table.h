@@ -2,11 +2,11 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
+#include "../../pushmpc/include/pushmpc/eabi_gates.h"
 
 namespace pm { namespace wire {
 
-enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Count };   // the run fact a target needs (None: always)
+using Gate = pushmpc::eabi::Gate;   // the run fact a target needs (None: always); the core gates with the same table
 struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; };   // mask = the slice, in place
 struct Row { int desc; const Target* targets; int nTargets; const char* implType; const char* const* providers; int nProviders; };
 
