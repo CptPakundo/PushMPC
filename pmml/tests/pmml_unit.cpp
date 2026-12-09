@@ -4,6 +4,7 @@
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
 #include "pmml/runtime.h"
+#define NOMINMAX   // pm_data_root.h brings windows.h; std::min / std::max below
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeFolder
 #include "pmml/upscale.h"
 #include "VfgEma32OnnxBuilder.h"
