@@ -1,7 +1,7 @@
 # Homebrew formula
 
 This repository is its own Homebrew tap: the formula is [`Formula/pushmpc.rb`](../../Formula/pushmpc.rb) (Homebrew
-looks in `Formula/`). This folder keeps its helper, `pmml-models.py`.
+looks in `Formula/`). PushFlow's models come through `pmml/scripts/pmml-models.py`, shared with the Linux setup.
 
     brew tap CptPakundo/pushmpc https://github.com/CptPakundo/PushMPC
     brew install CptPakundo/pushmpc/pushmpc

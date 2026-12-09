@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""PushFlow's RIFE models for pmml (the ml backend), out of PushFPS's release zip (pinned), checked against the model
-pins in ml-runtime-pin.json. Used by Homebrew's pushmpc-setup (the Linux setup.sh does the same).
+"""PushFlow's RIFE models for pmml (the ml backend), out of PushFPS's release zip (its pin: runtime-pins.json PushFlow.zip,
+the one home; asset and URL derived from repository + tag), each model checked against its row in PushFlow.files
+(models/pushflow-<role>.onnx, also the one home). Used by Homebrew's pushmpc-setup and the Linux setup.sh.
 
-    pmml-models.py <models dir> <ml-runtime-pin.json> <download cache>
+    pmml-models.py <models dir> <runtime-pins.json> <download cache>
 """
 import hashlib
 import json
@@ -11,9 +12,6 @@ import pathlib
 import sys
 import urllib.request
 import zipfile
-
-ZIP_URL = "https://github.com/DosukaSOL/PushFPS/releases/download/v4.7.1/PushFPS-4.7.1-win64.zip"
-ZIP_SHA = "e65b90673b1163461fb0e808577d4aa5880bd829971237c5cb9f783ba68f243a"
 
 
 def sha(p: pathlib.Path) -> str:
@@ -25,24 +23,28 @@ def sha(p: pathlib.Path) -> str:
 
 
 def main() -> int:
-    dest, pin, cache = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+    dest, cache = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[3])
+    pf = json.load(open(sys.argv[2]))["PushFlow"]
+    zp = pf["zip"]
+    asset = "PushFPS-%s-win64.zip" % zp["tag"][zp["tag"].startswith("v"):]
+    zip_url = "https://github.com/%s/releases/download/%s/%s" % (zp["repository"], zp["tag"], asset)
+    zip_sha = zp["sha256"].lower()
     dest.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
-    models = json.load(open(pin))["models"]["pushflow"]
-    need = {models[r]["file"]: models[r]["sha256"] for r in ("fast", "quality")}
+    need = {"pushflow-%s.onnx" % r: pf["files"]["models/pushflow-%s.onnx" % r].split()[0].lower() for r in ("fast", "quality")}
     if all((dest / f).exists() and sha(dest / f) == s for f, s in need.items()):
         print("PushFlow's models are in place")
         return 0
-    z = cache / ZIP_URL.rsplit("/", 1)[1]
-    if not (z.exists() and sha(z) == ZIP_SHA):
-        req = urllib.request.Request(ZIP_URL, headers={"User-Agent": "pushmpc-setup/1"})
+    z = cache / asset
+    if not (z.exists() and sha(z) == zip_sha):
+        req = urllib.request.Request(zip_url, headers={"User-Agent": "pushmpc-setup/1"})
         with urllib.request.urlopen(req, timeout=600) as r, open(z, "wb") as f:
             while True:
                 b = r.read(1 << 20)
                 if not b:
                     break
                 f.write(b)
-    if sha(z) != ZIP_SHA:
+    if sha(z) != zip_sha:
         print("PushFPS's release zip does not match its pinned SHA-256", file=sys.stderr)
         return 1
     keep = set(need) | {"models.json", "RIFE_LICENSE.txt"} | {f + ".txt" for f in need}

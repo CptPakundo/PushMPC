@@ -46,15 +46,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# capture mode's PushFPS (the release PushMPC's engine is built from)
-$PushFps = @{
-    Version = '4.7.1'
-    Asset   = 'PushFPS-4.7.1-win64.zip'
-    Url     = 'https://github.com/DosukaSOL/PushFPS/releases/download/v4.7.1/PushFPS-4.7.1-win64.zip'
-    Sha256  = 'E65B90673B1163461FB0E808577D4AA5880BD829971237C5CB9F783BA68F243A'
-    Size    = 138924046
-}
-
 function M([string]$t) { [Console]::Out.WriteLine("@@$t"); [Console]::Out.Flush() }
 function Info([string]$t) { if ($Machine) { M "info|$t" } else { Write-Host "    $t" } }
 function Warn([string]$t) { if ($Machine) { M "warn|$t" } else { Write-Host "    $t" -ForegroundColor Yellow } }
@@ -64,6 +55,14 @@ function Fail([string]$t) { if ($Machine) { M "fail|$t" } else { Write-Host "  $
 $NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
 . $NamesFile
+# capture mode's PushFPS: the same release zip as PushFlow's, pinned in runtime-pins.json (PushFlow.zip, its one home; beside this
+# script in every package, else the repo's scripts folder); asset and URL derived from repository + tag
+$PinsFile = @("$PSScriptRoot\runtime-pins.json", "$PSScriptRoot\..\..\scripts\runtime-pins.json") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $PinsFile) { Fail "runtime-pins.json is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
+$zp = (Get-Content -LiteralPath $PinsFile -Raw | ConvertFrom-Json).PushFlow.zip
+if (-not $zp.tag -or -not $zp.sha256 -or -not $zp.size) { Fail "runtime-pins.json has no PushFlow zip pin: run the Setup again" }
+$PushFps = @{ Version = $zp.tag -replace '^v', ''; Sha256 = ([string]$zp.sha256).ToUpperInvariant(); Size = [int64]$zp.size }
+$PushFps.Asset = "PushFPS-$($PushFps.Version)-win64.zip"; $PushFps.Url = "https://github.com/$($zp.repository)/releases/download/$($zp.tag)/$($PushFps.Asset)"
 if (-not $InstallDir) { $InstallDir = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin) }
 if (-not $StartMenu) { $StartMenu = Join-Path ([Environment]::GetFolderPath('Programs')) $PmNames.kProductName }
 $CaptureDir = Join-Path $InstallDir 'capture'
