@@ -27,6 +27,7 @@ inline constexpr Word kWords_nrTone[] = { {"", -1, nullptr} };
 inline constexpr Word kWords_nrStructure[] = { {"", -1, nullptr} };
 inline constexpr Word kWords_nrPreset[] = { {"Subtle", 0, nullptr}, {"Balanced", 1, nullptr}, {"Transformative", 2, nullptr}, {"Maximum", 3, nullptr} };
 inline constexpr Word kWords_nrPriority[] = { {"Visuals", 0, nullptr}, {"Performance", 1, nullptr}, {"PreferVisuals", 0, "Visuals"}, {"PreferPerformance", 1, "Performance"} };
+inline constexpr Word kWords_nrHdrProtect[] = { {"", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"Auto", -1, ""}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_sdrToHdr[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_hdrBoost[] = { {"Auto", 0, nullptr}, {"Off", 1, nullptr}, {"Low", 2, nullptr}, {"Medium", 3, nullptr}, {"High", 4, nullptr} };
 inline constexpr Word kWords_hdrMethod[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr}, {"RTX Video HDR", 1, "RTX"} };
@@ -34,7 +35,10 @@ inline constexpr Word kWords_sdrGamma24[] = { {"2.2", 0, nullptr}, {"2.4", 1, nu
 inline constexpr Word kWords_hdrToSdr[] = { {"Auto", 0, nullptr}, {"Player", 1, nullptr}, {"PushMPC", 2, nullptr}, {"Renderer", 1, "Player"} };
 inline constexpr Word kWords_hdrLimit[] = { {"0", 0, nullptr}, {"1", 1, nullptr}, {"Off", 0, "0"}, {"On", 1, "1"} };
 inline constexpr Word kWords_osd[] = { {"Off", 0, nullptr}, {"Brief", 1, nullptr}, {"Always", 2, nullptr} };
+inline constexpr Word kWords_osdDetail[] = { {"Basic", 0, nullptr}, {"Detailed", 1, nullptr}, {"Stats", 2, nullptr} };
+inline constexpr Word kWords_osdCorner[] = { {"TopLeft", 0, nullptr}, {"TopRight", 1, nullptr} };
 inline constexpr Word kWords_onBattery[] = { {"Light", 0, nullptr}, {"Same", 1, nullptr} };
+inline constexpr Word kWords_hdrPin[] = { {"Off", 0, nullptr}, {"PushMPC", 1, nullptr}, {"Everywhere", 2, nullptr} };
 inline constexpr Word kWords_displayPeak[] = { {"Auto", 0, nullptr} };
 inline constexpr Word kWords_fgQuality[] = { {"Low", 0, nullptr}, {"Medium", 1, nullptr}, {"High", 2, nullptr}, {"Auto", 3, nullptr} };
 inline constexpr Word kWords_preset[] = { {"Visuals", 0, nullptr}, {"Smoothness", 1, nullptr}, {"PreferVisuals", 0, "Visuals"}, {"Balanced", 0, "Visuals"}, {"PreferSmoothness", 1, "Smoothness"}, {"Performance", 1, "Smoothness"}, {"PreferPerformance", 1, "Smoothness"} };
@@ -67,6 +71,7 @@ inline constexpr Desc kTable[] = {
     {"nrStructure", "NrStructure", "float", "sz", kWords_nrStructure, 1, true, 0, 1, "", nullptr, kRoute_dshow, "", ""},
     {"nrPreset", "NrAutoPreset", "enum", "sz", kWords_nrPreset, 4, false, 0, 0, "Balanced", nullptr, kRoute_dshow, "", ""},
     {"nrPriority", "NrPriority", "enum", "sz", kWords_nrPriority, 4, false, 0, 0, "Visuals", nullptr, kRoute_dshow, "", ""},
+    {"nrHdrProtect", "NrHdrProtect", "int", "sz", kWords_nrHdrProtect, 6, false, 0, 0, "", nullptr, kRoute_dshow, "", ""},
     {"sdrToHdr", "SdrToHdr", "int", "sz", kWords_sdrToHdr, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "SDR to HDR", ""},
     {"hdrBoost", "HdrBoost", "enum", "sz", kWords_hdrBoost, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "HDR boost", ""},
     {"hdrMethod", "HdrMethod", "enum", "sz", kWords_hdrMethod, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "HDR method", ""},
@@ -74,7 +79,10 @@ inline constexpr Desc kTable[] = {
     {"hdrToSdr", "HdrToSdr", "enum", "read", kWords_hdrToSdr, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"hdrLimit", "HdrLimit", "bool", "dword", kWords_hdrLimit, 4, false, 0, 0, "1", nullptr, kRoute_dshow, "Limit brightness on bright scenes", ""},
     {"osd", "Osd", "enum", "sz", kWords_osd, 3, false, 0, 0, "Brief", nullptr, kRoute_dshow, "On-screen status", ""},
+    {"osdDetail", "OsdDetail", "enum", "sz", kWords_osdDetail, 3, false, 0, 0, "Basic", nullptr, kRoute_dshow, "Detail", ""},
+    {"osdCorner", "OsdCorner", "enum", "sz", kWords_osdCorner, 2, false, 0, 0, "TopLeft", nullptr, kRoute_dshow, "Status corner", ""},
     {"onBattery", "OnBattery", "enum", "sz", kWords_onBattery, 2, false, 0, 0, "Light", nullptr, kRoute_dshow, "On battery", ""},
+    {"hdrPin", "HdrPin", "int", "sz", kWords_hdrPin, 3, false, 0, 0, "Everywhere", nullptr, kRoute_dshow, "", ""},
     {"displayPeak", "DisplayPeak", "int", "sz", kWords_displayPeak, 1, true, 100, 10000, "Auto", nullptr, kRoute_dshow, "Display peak", ""},
     {"fgQuality", "FgQuality", "enum", "sz", kWords_fgQuality, 4, false, 0, 0, "Auto", "v2-medium-is-auto", kRoute_dshow, "FG quality", ""},
     {"preset", "AutoPreset", "enum", "sz", kWords_preset, 7, false, 0, 0, "Visuals", nullptr, kRoute_dshow, "Auto aims for", ""},
@@ -98,7 +106,7 @@ inline constexpr Desc kTable[] = {
     {"lineArt", "LineArt", "int", "sz", kWords_lineArt, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"frameLog", "FrameLog", "bool", "dword", kWords_frameLog, 4, false, 0, 0, "0", nullptr, kRoute_dshow, "Write a frame log (for troubleshooting)", ""},
 };
-inline constexpr int kCount = 39;
+inline constexpr int kCount = 43;
 
 // sets every member to its default
 template <class S> void ApplyDefaults(S& s)
@@ -112,6 +120,7 @@ template <class S> void ApplyDefaults(S& s)
     s.nrStructure = decltype(s.nrStructure)(-1);
     s.nrPreset = decltype(s.nrPreset)(1);
     s.nrPriority = decltype(s.nrPriority)(0);
+    s.nrHdrProtect = decltype(s.nrHdrProtect)(-1);
     s.sdrToHdr = decltype(s.sdrToHdr)(-1);
     s.hdrBoost = decltype(s.hdrBoost)(0);
     s.hdrMethod = decltype(s.hdrMethod)(0);
@@ -119,7 +128,10 @@ template <class S> void ApplyDefaults(S& s)
     s.hdrToSdr = decltype(s.hdrToSdr)(0);
     s.hdrLimit = decltype(s.hdrLimit)(1);
     s.osd = decltype(s.osd)(1);
+    s.osdDetail = decltype(s.osdDetail)(0);
+    s.osdCorner = decltype(s.osdCorner)(0);
     s.onBattery = decltype(s.onBattery)(0);
+    s.hdrPin = decltype(s.hdrPin)(2);
     s.displayPeak = decltype(s.displayPeak)(0);
     s.fgQuality = decltype(s.fgQuality)(3);
     s.preset = decltype(s.preset)(0);
@@ -155,6 +167,7 @@ template <class S> void Poison(S& s)
     s.nrStructure = decltype(s.nrStructure)(999.5);
     s.nrPreset = decltype(s.nrPreset)(1001);
     s.nrPriority = decltype(s.nrPriority)(1000);
+    s.nrHdrProtect = decltype(s.nrHdrProtect)(999);
     s.sdrToHdr = decltype(s.sdrToHdr)(999);
     s.hdrBoost = decltype(s.hdrBoost)(1000);
     s.hdrMethod = decltype(s.hdrMethod)(1000);
@@ -162,7 +175,10 @@ template <class S> void Poison(S& s)
     s.hdrToSdr = decltype(s.hdrToSdr)(1000);
     s.hdrLimit = !decltype(s.hdrLimit)(1);
     s.osd = decltype(s.osd)(1001);
+    s.osdDetail = decltype(s.osdDetail)(1000);
+    s.osdCorner = decltype(s.osdCorner)(1000);
     s.onBattery = decltype(s.onBattery)(1000);
+    s.hdrPin = decltype(s.hdrPin)(1002);
     s.displayPeak = decltype(s.displayPeak)(1000);
     s.fgQuality = decltype(s.fgQuality)(1003);
     s.preset = decltype(s.preset)(1000);
@@ -199,6 +215,7 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.nrStructure == b.nrStructure))
         + int(!(a.nrPreset == b.nrPreset))
         + int(!(a.nrPriority == b.nrPriority))
+        + int(!(a.nrHdrProtect == b.nrHdrProtect))
         + int(!(a.sdrToHdr == b.sdrToHdr))
         + int(!(a.hdrBoost == b.hdrBoost))
         + int(!(a.hdrMethod == b.hdrMethod))
@@ -206,7 +223,10 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.hdrToSdr == b.hdrToSdr))
         + int(!(a.hdrLimit == b.hdrLimit))
         + int(!(a.osd == b.osd))
+        + int(!(a.osdDetail == b.osdDetail))
+        + int(!(a.osdCorner == b.osdCorner))
         + int(!(a.onBattery == b.onBattery))
+        + int(!(a.hdrPin == b.hdrPin))
         + int(!(a.displayPeak == b.displayPeak))
         + int(!(a.fgQuality == b.fgQuality))
         + int(!(a.preset == b.preset))
@@ -233,7 +253,7 @@ template <class S> int Diffs(const S& a, const S& b)
 // compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)
 template <class S> void BindAll(S& s)
 {
-    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38] = s;
+    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42] = s;
 }
 
 } }  // namespace pm::settings
