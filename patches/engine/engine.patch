@@ -17780,7 +17780,7 @@ index 0000000..b39c18f
 +}
 +}
 diff --git a/tests/integration/SrQualityTests.cpp b/tests/integration/SrQualityTests.cpp
-index 150c1fb..67a5e50 100644
+index 150c1fb..20b1904 100644
 --- a/tests/integration/SrQualityTests.cpp
 +++ b/tests/integration/SrQualityTests.cpp
 @@ -1,5 +1,6 @@
@@ -17790,7 +17790,7 @@ index 150c1fb..67a5e50 100644
  #include "veyra/engine/GraphDescription.h"
  #include "veyra/gfx/D3D12DeviceContext.h"
  #include "veyra/gfx/CommandSlotRing.h"
-@@ -22,23 +23,35 @@
+@@ -22,23 +23,37 @@
  extern "C" {
  #include <libavutil/frame.h>
  #include <libavutil/pixfmt.h>
@@ -17811,7 +17811,7 @@ index 150c1fb..67a5e50 100644
      gfx::D3D12DeviceContext ctx;gfx::CommandSlotRing ring;Status status;
      if(!ctx.initialize({},status)||!ring.initialize(ctx.device(),ctx.directQueue(),ctx.fence(),ctx.fenceEvent(),4,status))return 2;
 -    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;};
-+    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;float vectors=0;bool probe=true,refined=false,validate=true;};
++    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;float vectors=0;bool probe=true,refined=false,validate=true,zero=false,resetEach=false;};
      bool ok=true;
 -    const std::vector<Case> cases=models
 +    // product-flow arms (pan and real motion): flow, validation off, refined, refined + validation off
@@ -17821,7 +17821,9 @@ index 150c1fb..67a5e50 100644
 +    const std::vector<Case> cases=pan
 +        ?withFlow({{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},
 +            {"dlss-M",0,false,true,1,1},{"dlss-M-zero",0,false,true,1,0},{"dlss-M-neg",0,false,true,1,-1}})
-+        :moving?withFlow({{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true}})
++        :moving?withFlow({{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},
++            // floors: zero vectors (history kept); reset every frame (DLSS as a spatial upscaler)
++            {"dlss-M-zero",0,false,true,1,0,false,false,true,true},{"dlss-M-reset",0,false,true,1,1,false,false,true,false,true}})
 +        :models
          ?std::vector<Case>{{"dlss-K",0,false,true,0},{"dlss-M",0,false,true,1},{"dlss-L",0,false,true,2}}
          :xessOnly?std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"xess",engine::kVideoSrXess,false,true}}
@@ -17831,8 +17833,12 @@ index 150c1fb..67a5e50 100644
      for(const auto test:cases){
          source::MediaFileSource media;source::SourceOpenDesc open;open.path=path;open.preferHardwareDecode=false;
          if(!media.open(open)||!media.seek({seconds,1}))return 2;
-@@ -52,8 +65,21 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
-         settings.nrPolicy=pipeline::NrSizePolicy::Native;settings.srMotion=zeroMotion?engine::MotionSource::Zero:engine::MotionSource::OpticalFlow;
+@@ -49,11 +64,24 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+         const double startPts=packet.pts.toDouble();
+         engine::EnhancementSettings settings;settings.nr=false;settings.sr=!test.reference;settings.multiplier=1;
+         settings.videoSrQuality=test.quality;settings.dlssSrModel=test.model;settings.srTarget=outputHeight==1440?pipeline::SrTarget::Qhd:pipeline::SrTarget::Uhd4K;
+-        settings.nrPolicy=pipeline::NrSizePolicy::Native;settings.srMotion=zeroMotion?engine::MotionSource::Zero:engine::MotionSource::OpticalFlow;
++        settings.nrPolicy=pipeline::NrSizePolicy::Native;settings.srMotion=zeroMotion||test.zero?engine::MotionSource::Zero:engine::MotionSource::OpticalFlow;
          engine::StageRequest request;request.height=test.reference?outputHeight:inputHeight;request.width=request.height*16/9;request.sr=settings.sr;
          pipeline::EnhanceGraphDesc desc;engine::describeStages(request,settings,desc);
 -        desc.enableSr=test.enabled;desc.rgbInput=true;desc.runtimeAbsPath=runtime::localRuntimeDirectory().wstring();
@@ -17855,10 +17861,11 @@ index 150c1fb..67a5e50 100644
          graph.recordGpuTimings();std::ofstream timings(directory/(std::string(test.name)+"-gpu.csv"));timings<<"frame,srMs\n";
          auto freeFrame=[](AVFrame* frame){av_frame_free(&frame);};
          std::unique_ptr<AVFrame,decltype(freeFrame)> owned(av_frame_alloc(),freeFrame);auto* frame=owned.get();
-@@ -69,27 +95,82 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+@@ -69,27 +97,88 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
          const int* coefficients=sws_getCoefficients(matrix);
          if(sws_setColorspaceDetails(scaler,coefficients,natural->color_range==AVCOL_RANGE_JPEG,
              coefficients,1,0,1<<16,1<<16)<0){sws_freeContext(scaler);return 2;}
+-        bool passed=true;uint64_t firstEvaluations=0;double lastPts=0;
 +        // pan: the decoded frame once at full size (the same colour conversion), shifted per frame, then the same Lanczos down.
 +        std::unique_ptr<AVFrame,decltype(freeFrame)> base(pan?av_frame_alloc():nullptr,freeFrame),shifted(pan?av_frame_alloc():nullptr,freeFrame);
 +        SwsContext* panScaler=nullptr;const int panFlags=SWS_LANCZOS|SWS_FULL_CHR_H_INP|SWS_FULL_CHR_H_INT|SWS_ACCURATE_RND|SWS_BITEXACT;
@@ -17870,7 +17877,7 @@ index 150c1fb..67a5e50 100644
 +            sws_freeContext(full);
 +            if(!test.reference&&!(panScaler=sws_getContext(base->width,base->height,AV_PIX_FMT_RGBA,frame->width,frame->height,AV_PIX_FMT_RGBA,panFlags,nullptr,nullptr,nullptr)))return 2;
 +        }
-         bool passed=true;uint64_t firstEvaluations=0;double lastPts=0;
++        bool passed=true;uint64_t firstEvaluations=0;double lastPts=0;std::vector<uint8_t> prevIn;
 +        // motion field stats on the E1 mask (output px; the block + 32 px is not background): medians, means, zero / near-expected /
 +        // off-quarter-pel shares, block interior medians. Expected current->previous: background (-pan, -(i odd)), block (+5,-3).
 +        auto flowStats=[&](const char* what,unsigned i,ID3D12Resource* tex,D3D12_RESOURCE_STATES state){
@@ -17917,15 +17924,22 @@ index 150c1fb..67a5e50 100644
 +                if(motion.texture&&test.vectors==1&&i==30&&!flowStats("probe-selftest",i,motion.texture.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)){passed=false;break;}
 +            }
 +            else if(sws_scale(scaler,natural->data,natural->linesize,0,natural->height,frame->data,frame->linesize)!=frame->height){passed=false;break;}
++            if(moving&&!test.enabled){   // input fingerprint (repeats / near-still pairs): FNV-1a of the RGBA rows, mean abs diff vs previous
++                const size_t row=size_t(frame->width)*4;std::vector<uint8_t> cur(row*size_t(frame->height));uint64_t hash=1469598103934665603ull;double mad=0;
++                for(int y=0;y<frame->height;++y)std::memcpy(cur.data()+row*size_t(y),frame->data[0]+size_t(y)*frame->linesize[0],row);
++                for(size_t k=0;k<cur.size();++k){hash=(hash^cur[k])*1099511628211ull;if(!prevIn.empty())mad+=std::abs(int(cur[k])-int(prevIn[k]));}
++                std::cout<<"SR_INPUT case="<<test.name<<" i="<<i<<" pts="<<packet.pts.toDouble()<<" hash="<<std::hex<<hash<<std::dec<<" madPrev="<<(prevIn.empty()?-1.:mad/double(cur.size()))<<std::endl;prevIn.swap(cur);
++            }
              frame->color_range=AVCOL_RANGE_JPEG;frame->color_primaries=natural->color_primaries;frame->color_trc=natural->color_trc;frame->colorspace=AVCOL_SPC_RGB;
              pipeline::EnhanceGraph::FrameOutputs out;
              lastPts=moving?packet.pts.toDouble():seconds+i/30.0;
-             passed=graph.process(frame,lastPts*1000,i==0,out,i+1)&&ring.waitIdle();
+-            passed=graph.process(frame,lastPts*1000,i==0,out,i+1)&&ring.waitIdle();
++            passed=graph.process(frame,lastPts*1000,i==0||test.resetEach,out,i+1)&&ring.waitIdle();
              for(const auto& t:graph.takeGpuTimings()){const auto& v=t.gpu[size_t(diagnostics::GpuStage::Sr)];if(v.milliseconds)timings<<t.identity.sourceFrameId<<','<<*v.milliseconds<<'\n';}
              if(i==0)firstEvaluations=graph.metrics().srEvaluateCount;
 -            if(passed&&(i==0||i==7||i==31)){
-+            if(passed&&(pan||moving)&&test.enabled&&test.quality==0&&!test.probe&&i&&(i<8||i>=30)){auto* tex=graph.diagnosticSrMotion();passed=tex&&flowStats("delivered",i,tex,graph.diagnosticResourceState(tex));}
-+            if(passed&&(i==0||i==7||i==31||(pan&&i==30))){
++            if(passed&&(pan||moving)&&test.enabled&&test.quality==0&&!test.probe&&!test.zero&&i&&(i<8||i>=30)){auto* tex=graph.diagnosticSrMotion();passed=tex&&flowStats("delivered",i,tex,graph.diagnosticResourceState(tex));}
++            if(passed&&(i==0||i==7||i==31||(pan&&i==30)||(moving&&i<8))){
                  sink::RgbaImage image;passed=sink::readRgba8(ctx,ring,graph.videoFrameResource(out.videoSlot),image)&&
                      sink::saveImage((directory/(std::string(test.name)+"-f"+std::to_string(i+1)+".png")).wstring(),image,false);
              }
@@ -17944,7 +17958,7 @@ index 150c1fb..67a5e50 100644
          ring.drainQueue();graph.shutdown();media.close();
      }
      ring.shutdown();ctx.shutdown();return ok?0:1;
-@@ -939,7 +1020,7 @@ int wmain(int argc,wchar_t** argv){
+@@ -939,7 +1028,7 @@ int wmain(int argc,wchar_t** argv){
          if(mode.starts_with(L"legacy-"))return 2; // withdrawn experiment; no production toggle remains
          const int result=referenceTest(argv[1],argv[3],std::stoi(argv[4]),mode.ends_with(L"moving"),mode.starts_with(L"zero-"),
              mode.find(L"p720")!=std::wstring_view::npos?720:1080,mode.find(L"qhd")!=std::wstring_view::npos?1440:2160,
