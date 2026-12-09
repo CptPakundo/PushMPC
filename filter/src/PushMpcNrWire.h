@@ -59,7 +59,7 @@ inline void CopyLivePart(PushCoreSettings& to, const PushCoreSettings& from)
     to.extMask = (to.extMask & ~uint32_t(PUSHCORE_EXT_HDR_CURVE)) | (from.extMask & PUSHCORE_EXT_HDR_CURVE);
     std::memcpy(to.hdrCurve, from.hdrCurve, sizeof(to.hdrCurve)); to.hdrCurvePeakNits = from.hdrCurvePeakNits;
 }
-inline PushCoreSettings GraphPart(PushCoreSettings p) { CopyLivePart(p, PushCoreSettings{}); return p; }
+template <class S> inline S GraphPart(S p) { CopyLivePart(p, PushCoreSettings{}); return p; }   // S keeps a host's own fields (the filter's PlanSettings: its plan)
 inline bool LiveSame(const PushCoreSettings& a, const PushCoreSettings& b) { PushCoreSettings x = a; CopyLivePart(x, b); return std::memcmp(&x, &a, sizeof(a)) == 0; }
 // GraphKey's Neural Rendering part (empty with NR off or without the dials): the log and the failed-upgrade map tell presets apart
 inline std::wstring NrKeyPart(const PushCoreSettings& p)

@@ -134,6 +134,8 @@ struct Settings {
     bool frameLog = false;   // the per-frame CSVs (about 150 kB a minute): for troubleshooting, off unless asked for
     bool operator==(const Settings&) const = default;
 };
+// CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)
+inline bool SameExceptCap(Settings a, const Settings& b) { a.autoCap = b.autoCap; return a == b; }
 
 // PushFPS's look presets (qml/Veyra/PushQuickSetup.qml): tone / structure
 inline void StrengthValues(CleanStrength s, float& tone, float& structure)

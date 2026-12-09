@@ -1,6 +1,6 @@
 """check-numbers.py: the bare-number ratchet beside check-size.ps1 (which calls it). Counts, per product source file, the
 numeric literals no name explains. Scope, excluded paths and the benign values are data in numbers-baseline.json, with the
-per-file counts. The total may only fall (numbers may move between existing files); a new file (not in the --base tree) must have none; a base
+per-file counts. The total may only fall (numbers may move between existing files); a new file (not in the --base tree, renames excepted) must have none; a base
 older than the guard (no numbers-baseline.json there) is judged by the stored total only. Not counted: comments (blanked before the preprocessor pass), strings and char literals (format widths, version strings),
 preprocessor lines except a function-like #define's body, named definitions (a const/constexpr declaration's
 initializer, object-like #define, enum bodies), static_assert, array sizes/indexes [n], shift counts, hex/binary bit
@@ -115,6 +115,7 @@ def main(a):
         print(f'check-numbers: base {ref} not found'); return 3
     r = git('show', ref + ':scripts/numbers-baseline.json')   # absent: the guard did not exist at the base, so only the
     old = set(git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)))   # stored baseline judges
+    old |= set(git('diff', '-M', '--name-only', '--diff-filter=R', '-z', ref).stdout.decode('utf-8').split(chr(0)))   # a renamed file is not new
     for f, c in now.items():   # a new file starts clean; an existing one may take numbers as long as the total falls
         if r.returncode == 0 and f not in old:
             print(f'{f} : {c} bare numbers in a new file: name them'); bad += 1

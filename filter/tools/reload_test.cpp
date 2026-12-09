@@ -198,18 +198,65 @@ static void TestSwapVerdict()
     Check(rl::SwapVerdict(ok) == SS::Swap, "swap: a settings change with room for a second graph swaps");
     { auto i = ok; i.enabled = false; Check(rl::SwapVerdict(i) == SS::Off, "swap: SeamlessReload 0 tears down"); }
     { auto i = ok; i.legacy = true; Check(rl::SwapVerdict(i) == SS::Legacy, "swap: the legacy chain session tears down"); }
-    { auto i = ok; i.settingsOnly = false; Check(rl::SwapVerdict(i) == SS::NotSettings, "swap: a forced reload, a display / rate change, a step back or a failed swap tears down"); }
+    { auto i = ok; i.settingsOnly = false; Check(rl::SwapVerdict(i) == SS::NotSettings, "swap: a forced reload, a display change or a step back with no generated frames tears down"); }
     { auto i = ok; i.haveCore = false; Check(rl::SwapVerdict(i) == SS::NoCore, "swap: no running graph tears down"); }
     { auto i = ok; i.busy = true; Check(rl::SwapVerdict(i) == SS::Busy, "swap: a handover in progress tears down"); }
     { auto i = ok; i.memoryKnown = false; Check(rl::SwapVerdict(i) == SS::NoMemory, "swap: unknown video memory tears down"); }
     { auto i = ok; i.roomBytes = need4k8 + rl::kSwapMarginBytes - 1; Check(rl::SwapVerdict(i) == SS::NoMemory, "swap: room one byte short of graph + 1 GB margin tears down"); }
     { auto i = ok; i.roomBytes = need4k8 + rl::kSwapMarginBytes; Check(rl::SwapVerdict(i) == SS::Swap, "swap: room exactly graph + 1 GB margin swaps"); }
     Check(std::string(rl::SwapWhy(SS::NoMemory)).find("video memory") != std::string::npos, "swap: the log names the reason");
+    // CAD-11: only a refusal with a running graph keeps it (Busy, NoMemory); the rest tear down. One plan's tries: back-off 5 s, 10 s, then off
+    { bool keep[8], user = false; for (int i = 0; i < 8; ++i) keep[i] = rl::SwapKeepsRunning(SS(i), false), user |= rl::SwapKeepsRunning(SS(i), true);
+      Check(keep[int(SS::Busy)] && keep[int(SS::NoMemory)] && keep[int(SS::Failed)] && !keep[int(SS::Swap)] && !keep[int(SS::Off)] && !keep[int(SS::Legacy)] && !keep[int(SS::NotSettings)] && !keep[int(SS::NoCore)] && !user,
+            "swap refused (busy, no memory) or failed for Auto's plan: the running graph plays on (no tear-down); off, legacy, not settings, no graph, and the user's own change: in place"); }
+    { rl::SwapRetry r; r.Fail(7, 0);
+      Check(r.Holds(7, 4999) && !r.Holds(7, 5000) && !r.Holds(8, 0), "swap refused -> keep + retry: the plan waits 5 s, then is tried again; another plan is never held");
+      r.Fail(7, 5000); const bool second = r.Holds(7, 14999) && !r.Holds(7, 15000); r.Fail(7, 15000);
+      Check(second && r.Holds(7, 1e12) && !r.Holds(8, 1e12), "swap abandoned -> keep: back-off doubles (10 s), after the third failure the plan stays off and the running graph plays on");
+      using G = rl::SwapRetry::Gate; rl::SwapRetry d; d.Fail(7, 0);
+      const bool due = d.At(7, 4999, false) == G::Hold && d.At(8, 5000, false) == G::None && d.At(7, 5000, false) == G::Due && d.At(7, 5001, false) == G::Due;
+      d.Asked(8, true); const bool other = d.At(7, 5001, false) == G::Due; d.Asked(7, true); const bool taken = d.At(7, 5001, false) == G::None;
+      d.Asked(7, false); const bool rearm = d.At(7, 5001, false) == G::Due; d.Asked(7, true);
+      d.Fail(7, 5001); const bool again = d.At(7, 15001, false) == G::Due && other && taken && rearm;
+      Check(due && again && r.At(7, 1e12, false) == G::Hold && r.At(7, 1e12, true) == G::None && !r.Holds(7, 1e12),
+            "Auto's gate: a dropped plan waits its back-off, is asked again at it until it is handed over (Due; consumed by Asked at the apply, re-armed by a drop before it ran), stays off after the third; an input change starts the tries afresh"); }
     using HS = rl::HoldsStep;
     Check(rl::HoldsOnlyRoute(true, false, false) == HS::Swap, "holds only: through the seamless swap when it can be tried");
     Check(rl::HoldsOnlyRoute(false, false, false) == HS::Defer, "holds only: SeamlessReload 0 keeps them as they run");
     Check(rl::HoldsOnlyRoute(true, true, false) == HS::Defer, "holds only: the legacy session keeps them as they run");
     Check(rl::HoldsOnlyRoute(true, false, true) == HS::Defer, "holds only: a swap refused since the last input change keeps them as they run (no retry every tick)");
+}
+
+// The never-freeze contract (PushMpcReload.h Health + DropOutput, SWAP-D design 5): one table, both failure replays.
+static void TestHealth()
+{
+    using O = rl::OutStep; using W = rl::OpenStep; using H = rl::HealthIn;
+    const rl::Limits lim; const double N = lim.noOutputMs, T = lim.timeoutMs;
+    auto is = [&](const H& in, O out, W open = W::Wait) { const auto s = rl::Health(in, lim); return s.out == out && s.open == open; };
+    constexpr int64_t none = INT64_MIN;
+    const struct { const char* what; bool ok; } rows[] = {
+        { "1 paused: nothing owed", is(H{ .now = 30000, .firstInAfterOut = 0, .held = true, .excluded = true }, O::Healthy) },
+        { "2 no frame since the last output (starved decoder / end of file)", is(H{ .now = 30100, .lastOut = 100, .firstInAfterOut = 50 }, O::Healthy) },
+        { "3 owed, 1 ms short of noOutputMs", is(H{ .now = 100 + N - 1, .lastOut = 0, .firstInAfterOut = 100 }, O::Healthy) },
+        { "4 owed noOutputMs -> source frames", is(H{ .now = 100 + N, .lastOut = 0, .firstInAfterOut = 100 }, O::ShowSource) },
+        { "5 SWAP-2 s1 replay: held frame, outputs released after it arrived", is(H{ .now = 100 + N, .lastOut = 100, .firstInAfterOut = 0, .held = true }, O::ShowSource) },
+        { "5b frames each held briefly: the clock runs from the first arrival", is(H{ .now = 500 + N, .lastOut = 0, .firstInAfterOut = 500 }, O::ShowSource) },
+        { "6 = 5, 1 ms earlier", is(H{ .now = 100 + N - 1, .lastOut = 100, .firstInAfterOut = 0, .held = true }, O::Healthy) },
+        { "7 ST-HANG replay: catch-up only, stuck open -> source frames + abandon", is(H{ .now = T, .lastOut = 0, .firstInAfterOut = 40, .openRunning = true, .openStart = 0 }, O::ShowSource, W::Abandon) },
+        { "8a start/seek grace: clock from the exclusion's end", is(H{ .now = 5000 + N - 1, .lastOut = 0, .firstInAfterOut = 40, .lastExcluded = 5000 }, O::Healthy) },
+        { "8b start/seek grace over", is(H{ .now = 5000 + N, .lastOut = 0, .firstInAfterOut = 40, .lastExcluded = 5000 }, O::ShowSource) },
+        { "9a open ended: the graph gets timeoutMs alone", is(H{ .now = 2 * T - 1, .lastOut = 0, .firstInAfterOut = 40, .lastOpenEnd = T }, O::ShowSource) },
+        { "9b dead engine -> the one rebuild", is(H{ .now = 2 * T, .lastOut = 0, .firstInAfterOut = 40, .lastOpenEnd = T }, O::Rebuild) },
+        { "10 rebuilt: source frames at once, still dead -> give up (source frames to the end)", is(H{ .now = 40 + T, .lastOut = 0, .firstInAfterOut = 40, .rebuiltForStall = true }, O::GiveUp)
+            && is(H{ .now = 41, .lastOut = 0, .firstInAfterOut = 40, .lastExcluded = 40, .rebuiltForStall = true }, O::ShowSource) },
+        { "11 a fresh output resumes", is(H{ .now = 5 * T, .lastOut = 4 * T, .firstInAfterOut = 40, .rebuiltForStall = true }, O::Healthy) },
+        { "D1 new graph: its copy of the handover frame drops", rl::DropOutput(100, true, 100, none) && !rl::DropOutput(101, true, 100, none) },
+        { "D2 old graph: delivers its tail up to the handover frame", !rl::DropOutput(100, false, 100, none) },
+        { "D3 any graph: a frame shown as source drops (fresh within 2 source frames, in an incident only frames submitted after it), later (generated) frames deliver", rl::DropOutput(100, false, none, 100) && !rl::DropOutput(101, false, none, 100)
+            && rl::FreshOutput(80, 100, 10, none) && !rl::FreshOutput(79, 100, 10, none) && rl::FreshOutput(0, none, 10, none)
+            && !rl::FreshOutput(90, 100, 10, 90) && rl::FreshOutput(91, 100, 10, 90) },
+    };
+    for (const auto& r : rows) Check(r.ok, std::string("health: ") + r.what);
 }
 
 int main()
@@ -218,6 +265,7 @@ int main()
     { char b[8] = {}; g_coarse = GetEnvironmentVariableA("PUSHMPC_TEST_COARSE_TIMER", b, sizeof(b)) > 0 && b[0] == '1'; }
     TestDrainVerdict();
     TestSwapVerdict();
+    TestHealth();
 
     {   // 1. a fast reload: the same instance back in the slot, quickly, as before
         Reset();
@@ -534,6 +582,18 @@ int main()
         const unsigned char* p4 = reinterpret_cast<const unsigned char*>(&m2c);
         bool untouched4 = true; for (size_t k = PUSHCORE_STATS_SIZE_M2C; k < sizeof(m2c); ++k) untouched4 = untouched4 && p4[k] == 0xCD;
         Check(m2c.st.structSize == PUSHCORE_STATS_SIZE_M2C && untouched4, "stats ABI: an M2c caller (144 bytes) gets 144, nothing past them");
+    }
+    {
+        // CAD-4b3: PushCoreGpuTiming grew 64 -> 72 (pairMultiplier) with no structSize; takeGpuTimings copies with pushmpc::CopyTimingSample at the
+        // caller's sample size: an ABI-3 caller (64) gets sample 2 at byte 64 in its old layout, nothing past 2 x 64; a 72-byte caller gets k in both
+        unsigned char o[2 * sizeof(PushCoreGpuTiming) + 16], n[sizeof o]; std::memset(o, 0xCD, sizeof o); std::memset(n, 0xCD, sizeof n);
+        PushCoreGpuTiming t{}; t.videoHdrMs = 1.5; t.pairMultiplier = 8;
+        for (uint32_t i = 0; i < 2; ++i) { t.sourceFrameId = 5 + i; pushmpc::CopyTimingSample(o, i, PUSHCORE_GPU_TIMING_SIZE_ABI3, t); pushmpc::CopyTimingSample(n, i, uint32_t(sizeof t), t); }
+        PushCoreGpuTiming o1{}, n0{}, n1{}; std::memcpy(&o1, o + PUSHCORE_GPU_TIMING_SIZE_ABI3, PUSHCORE_GPU_TIMING_SIZE_ABI3); std::memcpy(&n0, n, sizeof t); std::memcpy(&n1, n + sizeof t, sizeof t);
+        bool untouched = true; for (size_t k = 2 * PUSHCORE_GPU_TIMING_SIZE_ABI3; k < sizeof o; ++k) untouched = untouched && o[k] == 0xCD;
+        for (size_t k = 2 * sizeof t; k < sizeof n; ++k) untouched = untouched && n[k] == 0xCD;
+        Check(o1.sourceFrameId == 6 && o1.videoHdrMs == 1.5 && o1.pairMultiplier == 0 && untouched && n0.sourceFrameId == 5 && n0.pairMultiplier == 8 && n1.sourceFrameId == 6 && n1.pairMultiplier == 8,
+              "GPU timing ABI: a 64-byte caller reads sample 2 at byte 64 in its old layout, nothing past 2 x 64; a 72-byte caller gets k in both samples");
     }
     {
         // the cost study: PushCoreStats grew 552 -> 752 (the stage block), the same copy rule both ways

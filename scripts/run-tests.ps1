@@ -1,5 +1,5 @@
 # run-tests.ps1: the ONE CI test loop. Each test executable runs once; it passes when it exits 0 AND prints its pass
-# marker (a run that stops early without its verdict line fails too); one verdict over all of them. CI and local rounds
+# marker (a run that stops early without its verdict line fails too; a listed test that is absent fails, named); one verdict over all of them. CI and local rounds
 # both call it, so each test's marker and arguments live here only (.js files run through node).
 #   run-tests.ps1 <exe|js> [<exe|js>...]
 param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Exe)
@@ -8,7 +8,7 @@ $marker = @{ auto_test = '^auto_test: 0 failed'; logic_test = '^logic_test: \d+ 
 $argsOf = @{ zluda_vsr_test = { param($d) '--stub', "$d\zluda_vsr_stub_worker.exe", '--real', "$d\pushcore_zluda_vsr_worker.exe" } }
 $bad = @()
 foreach ($e in $Exe) {
-    $n = [IO.Path]::GetFileNameWithoutExtension($e); $m = if ($marker[$n]) { $marker[$n] } else { '^RESULT PASS' }
+    $n = [IO.Path]::GetFileNameWithoutExtension($e); $m = if ($marker[$n]) { $marker[$n] } else { '^RESULT PASS' }; if (-not (Test-Path -LiteralPath $e)) { $bad += "$n (missing: $e)"; continue }
     $a = @(if ($argsOf[$n]) { & $argsOf[$n] (Split-Path $e) })
     $x = $e; if ($e -like '*.js') { $x = 'node'; $a = @($e) + $a }
     $out = (& $x @a 2>&1 | Out-String).TrimEnd() -split "\r?\n"; $rc = $LASTEXITCODE

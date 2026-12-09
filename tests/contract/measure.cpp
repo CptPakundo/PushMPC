@@ -62,7 +62,7 @@ static bool load(Arm& a) {
         std::stringstream ss(line);
         std::string cell;
         while (std::getline(ss, cell, ',')) r.push_back(std::atof(cell.c_str()));
-        if (r.size() == 6 && r[0] > 30) rows.push_back(r);  // the harness's own warm-up rule (source frames > 30)
+        if (r.size() >= 6 && r[0] > 30) rows.push_back(r);  // the harness's own warm-up rule (source frames > 30)
     }
     a.color = col(rows, 1); a.sr = col(rows, 2); a.fg = col(rows, 3); a.graph = col(rows, 5);
     return !a.graph.empty();

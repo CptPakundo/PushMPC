@@ -1,6 +1,8 @@
-// PushMpcDolbyVision.h: the filter's Dolby Vision profile 5 conversion from LAV's parsed RPU (MediaSideDataDOVIMetadata,
-// IMediaSideData.h) to the per-submit data pushcore and the warm-up shaders apply. Moved verbatim out of PushMpcFilter.cpp
-// (FILTER-ROOM) and included there at the spot it sat, after the side data types; no includes of its own.
+// PushMpcSourceColour.h: what colour the source signals, the filter's one owner of it: the Dolby Vision profile 5
+// conversion from LAV's parsed RPU (MediaSideDataDOVIMetadata, IMediaSideData.h) to the per-submit data pushcore and the
+// warm-up shaders apply, and the colour description of an HEVC SPS (connect time, before the first sample). Both moved
+// verbatim out of PushMpcFilter.cpp (FILTER-ROOM) and included there at the spot the first sat, after the side data types
+// and the colour enums (kTransPQ, kTransHLG); no includes of its own.
 #pragma once
 // ------------------------------------------------------------------------------------------------ Dolby Vision profile 5
 // PushFPS's own player converts a profile-5 base layer per frame from its RPU (include/veyra/source/DolbyVisionRpu.h,
@@ -134,4 +136,107 @@ static DvP5 BuildDvP5(const MediaSideDataDOVIMetadata& m)
     out.exact = DvPackExact(m, out.exactCurve);
     if (out.exact) { out.usable = true; out.unsupported = false; out.placeholder = false; }
     return out;
+}
+
+// ------------------------------------------------------------------------------------------------ HEVC SPS colour
+// The colour description in an HEVC sequence parameter set's VUI (ITU-T H.265 7.3.2.2 / E.2.1), for streams whose
+// container carries none: the splitter's type holds the SPS (hvcC arrays or Annex B), so the HDR10 output format can be
+// chosen at connect time, before LAV's first sample. Returns false when no complete SPS with a colour description parses.
+struct SpsColour { int primaries = 2, transfer = 2, matrix = 2; bool full = false; uint32_t w = 0, h = 0; };
+class BitReader
+{
+public:
+    BitReader(const BYTE* p, size_t n) { rbsp.reserve(n); for (size_t i = 0; i < n; i++) { if (i >= 2 && p[i] == 3 && p[i - 1] == 0 && p[i - 2] == 0 && rbsp.size() >= 2 && rbsp[rbsp.size() - 1] == 0 && rbsp[rbsp.size() - 2] == 0) continue; rbsp.push_back(p[i]); } }
+    uint32_t u(int n) { uint32_t v = 0; while (n-- > 0) { if (pos >= rbsp.size() * 8) { bad = true; return 0; } v = (v << 1) | ((rbsp[pos >> 3] >> (7 - (pos & 7))) & 1); pos++; } return v; }
+    uint32_t ue() { int z = 0; while (!bad && u(1) == 0) { if (++z > 31) { bad = true; return 0; } } return z ? ((1u << z) - 1 + u(z)) : 0; }
+    int32_t se() { const uint32_t v = ue(); return (v & 1) ? int32_t((v + 1) / 2) : -int32_t(v / 2); }
+    bool bad = false;
+private:
+    std::vector<BYTE> rbsp;
+    size_t pos = 0;
+};
+static bool ParseHevcSps(const BYTE* p, size_t n, SpsColour& c)
+{
+    BitReader b(p, n);
+    if (b.u(1) != 0 || b.u(6) != 33) return false; // forbidden zero, nal_unit_type SPS
+    b.u(6); b.u(3);                               // nuh_layer_id, temporal_id_plus1
+    b.u(4);
+    const uint32_t maxSub = b.u(3);
+    b.u(1);
+    b.u(32); b.u(32); b.u(32); // general profile_tier_level: 88 bits + level_idc 8
+    std::vector<int> prof(maxSub), lev(maxSub);
+    for (uint32_t i = 0; i < maxSub; i++) { prof[i] = b.u(1); lev[i] = b.u(1); }
+    if (maxSub > 0) for (uint32_t i = maxSub; i < 8; i++) b.u(2);
+    for (uint32_t i = 0; i < maxSub; i++) { if (prof[i]) { b.u(32); b.u(32); b.u(24); } if (lev[i]) b.u(8); }
+    b.ue();
+    const uint32_t chroma = b.ue();
+    if (chroma == 3) b.u(1);
+    c.w = b.ue(); c.h = b.ue();
+    if (b.u(1)) { b.ue(); b.ue(); b.ue(); b.ue(); }
+    b.ue(); b.ue();
+    const uint32_t log2PocLsb = b.ue() + 4;
+    const uint32_t ordering = b.u(1);
+    for (uint32_t i = ordering ? 0 : maxSub; i <= maxSub; i++) { b.ue(); b.ue(); b.ue(); }
+    b.ue(); b.ue(); b.ue(); b.ue(); b.ue(); b.ue();
+    if (b.u(1) && b.u(1)) { // scaling_list_enabled, sps_scaling_list_data_present
+        for (int sizeId = 0; sizeId < 4; sizeId++)
+            for (int m = 0; m < 6; m += sizeId == 3 ? 3 : 1) {
+                if (!b.u(1)) b.ue();
+                else { const int num = std::min(64, 1 << (4 + (sizeId << 1))); if (sizeId > 1) b.se(); for (int k = 0; k < num && !b.bad; k++) b.se(); }
+            }
+    }
+    b.u(1); b.u(1);
+    if (b.u(1)) { b.u(4); b.u(4); b.ue(); b.ue(); b.u(1); } // pcm
+    const uint32_t numSets = b.ue();
+    if (numSets > 64) return false;
+    std::vector<uint32_t> numDelta(numSets, 0);
+    for (uint32_t i = 0; i < numSets && !b.bad; i++) {
+        if (i != 0 && b.u(1)) { // inter_ref_pic_set_prediction_flag
+            b.u(1); b.ue();
+            uint32_t cnt = 0;
+            for (uint32_t j = 0; j <= numDelta[i - 1] && !b.bad; j++) { const uint32_t used = b.u(1); const uint32_t useDelta = used ? 1 : b.u(1); if (used || useDelta) cnt++; }
+            numDelta[i] = cnt;
+        } else {
+            const uint32_t neg = b.ue(), pos = b.ue();
+            if (neg > 16 || pos > 16) return false;
+            for (uint32_t k = 0; k < neg + pos && !b.bad; k++) { b.ue(); b.u(1); }
+            numDelta[i] = neg + pos;
+        }
+    }
+    if (b.u(1)) { const uint32_t lt = b.ue(); if (lt > 32) return false; for (uint32_t i = 0; i < lt && !b.bad; i++) { b.u(int(log2PocLsb)); b.u(1); } }
+    b.u(1); b.u(1);
+    if (!b.u(1)) return false; // no VUI
+    if (b.u(1)) { if (b.u(8) == 255) { b.u(16); b.u(16); } }
+    if (b.u(1)) b.u(1);
+    if (!b.u(1)) return false; // no video_signal_type
+    b.u(3);
+    c.full = b.u(1) != 0;
+    if (!b.u(1)) return false; // no colour description
+    c.primaries = int(b.u(8)); c.transfer = int(b.u(8)); c.matrix = int(b.u(8));
+    return !b.bad;
+}
+// scans a format block for an HEVC SPS NAL (hvcC: 16-bit length before it; Annex B: start code before it)
+static bool FindHevcSpsColour(const BYTE* p, size_t n, SpsColour& c)
+{
+    for (size_t i = 2; i + 4 < n; i++) {
+        if (p[i] != 0x42 || p[i + 1] != 0x01) continue; // nal_unit_type 33, layer 0, tid 1
+        size_t len = 0;
+        const size_t l16 = (size_t(p[i - 2]) << 8) | p[i - 1];
+        if (l16 >= 8 && i + l16 <= n) len = l16;
+        else if (i >= 3 && p[i - 1] == 1 && p[i - 2] == 0 && p[i - 3] == 0) { len = n - i; for (size_t k = i + 2; k + 2 < n; k++) if (p[k] == 0 && p[k + 1] == 0 && (p[k + 2] == 1 || p[k + 2] == 0)) { len = k - i; break; } }
+        if (!len) continue;
+        if (ParseHevcSps(p + i, len, c)) return true;
+    }
+    return false;
+}
+// H.273 code points -> the DXVA2_ExtendedFormat fields the media types carry
+static DWORD CtrlFromH273(const SpsColour& c)
+{
+    DXVA2_ExtendedFormat ex; ex.value = 0;
+    ex.SampleFormat = AMCONTROL_USED | AMCONTROL_COLORINFO_PRESENT;
+    ex.NominalRange = c.full ? DXVA2_NominalRange_0_255 : DXVA2_NominalRange_16_235;
+    ex.VideoTransferMatrix = c.matrix == 9 || c.matrix == 10 ? 4 : c.matrix == 5 || c.matrix == 6 ? 2 : c.matrix == 7 ? 3 : 1;
+    ex.VideoPrimaries = c.primaries == 9 ? 9 : c.primaries == 5 ? 4 : c.primaries == 6 ? 5 : c.primaries == 7 ? 6 : 2;
+    ex.VideoTransferFunction = c.transfer == 16 ? kTransPQ : c.transfer == 18 ? kTransHLG : c.transfer == 8 ? 1 : 5;
+    return ex.value;
 }
