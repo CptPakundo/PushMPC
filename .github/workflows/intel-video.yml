@@ -8,11 +8,11 @@
 #     capability reason), VPL frame interpolation's self-test (no Intel runtime -> a clean refusal), the procedural
 #     material's 50/50 blend baseline (calibration of the VPL quality gate), XeSS FG's self-test (its square test through
 #     pushcore's XefgStage on the headless swap chain), XeSS SR's self-test (runs or a clean refusal);
-#   - Live HUD Lock on WARP: PushFPS's pass tests (veyra_push_gpu_tests, VEYRA_PUSH_GPU_TESTS=hud: the lock, the still
-#     rule, PushMPC's count and compose gate), then the real pushcore graph with PushFlow (Fast) on WARP over synthetic
-#     scenes with static overlays, lock off / on / Auto, scored against a ground truth rendered at twice the rate
-#     (tests/hud-lock-score.py; fidelity only, never speed: WARP is a software adapter). The pass tests' program left the
-#     engine with the move to Veyra: shard null-slowpan stays red until the tests have a new home.
+#   - Live HUD Lock on WARP: the engine's passes against the plain C++ rule (pushmpc/tools/hud_lock_pass_test.cpp: lock,
+#     release, proof, count, Auto's gate) and Veyra's own lock (its veyra_hud_lock_gpu_tests), then the real pushcore
+#     graph with PushFlow (Fast) on WARP over synthetic scenes with static overlays, lock off / on / Auto, scored against
+#     a ground truth rendered at twice the rate (tests/hud-lock-score.py; fidelity only, never speed: WARP is a software
+#     adapter).
 # Jobs: core -> warp (the WARP checks) beside hud (the HUD Lock runs in three shards, split by scene) -> hud-score (the
 # scores over every shard's runs). The test programs and what they load are core-out\harness (the pushmpc-core action).
 # Artifact intel-selftest: the self-test for testers with Intel hardware (tests/intel-selftest-manual.ps1).
@@ -129,7 +129,7 @@ jobs:
   # scene's ground truth, lock off / on / Auto, its repeat for the run-to-run floor and the logo control come from one
   # runner, as before. The scores (the rules, then all) are taken in hud-score over every shard's runs.
   #   logo          gt-logo, logo-on (first: the GRAPH check), logo-off, logo-off-r2, logo-auto, the logo control
-  #   null-slowpan  the pass tests (veyra_push_gpu_tests), gt-null, gt-slowpan, their runs, null-auto
+  #   null-slowpan  the pass tests, gt-null, gt-slowpan, their runs, null-auto
   #   rest          ticker, translucent, noise, startmove
   hud:
     needs: core
@@ -172,18 +172,15 @@ jobs:
           Get-ChildItem "$run\rt\pushflow" -Recurse | Select-Object -First 12 | ForEach-Object { $_.FullName.Substring($run.Length) }
           $fail = 0
           "| check | result |`n|---|---|" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          # 1. the pass on WARP (PushFPS's GPU tests, only HUD Lock's: the lock, the still rule, the count and the gate);
-          #    the engine has no such program any more (see the header): reported as a failure, the graph still runs
+          # 1. the passes on WARP: PushFPS's lock against the plain C++ rule (Auto's and On's pick), Veyra's lock (the
+          #    other pick under On)
           if ('${{ matrix.pass }}' -eq 'true') {
-            if (-not (Test-Path "$run\veyra_push_gpu_tests.exe")) { Write-Host "::error::HUD Lock's pass tests have no program: the engine has no veyra_push_gpu_tests any more"; $fail++; $passText = 'no program' }
-            else {
-              $env:VEYRA_PUSH_GPU_TESTS = 'hud'
-              & "$run\veyra_push_gpu_tests.exe" 2>&1 | Tee-Object -FilePath "$out\pass-tests.txt"
-              $pc = $LASTEXITCODE
-              Remove-Item Env:VEYRA_PUSH_GPU_TESTS
-              if ($pc -ne 0) { Write-Host "::error::HUD Lock pass tests on WARP failed (exit $pc)"; $fail++; $passText = "FAIL (exit $pc)" } else { "HUD LOCK PASS TESTS OK"; $passText = 'pass' }
+            foreach ($t in 'hud_lock_pass_test', 'veyra_hud_lock_gpu_tests') {
+              $sw = [Diagnostics.Stopwatch]::StartNew(); $global:LASTEXITCODE = -1   # a program that is not there fails
+              & "$run\$t.exe" 2>&1 | Tee-Object -Append -FilePath "$out\pass-tests.txt" | Out-Host
+              $passText = if ($LASTEXITCODE -eq 0) { 'pass' } else { "FAIL (exit $LASTEXITCODE)"; Write-Host "::error::$t on WARP failed (exit $LASTEXITCODE)"; $fail++ }
+              "| $t on WARP ($([math]::Round($sw.Elapsed.TotalSeconds)) s) | $passText |" | Tee-Object -Append -FilePath "$out\pass-tests.txt" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
             }
-            "| HUD Lock pass tests on WARP (lock, still rule, PushMPC's count and gate) | $passText |" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           }
           # 2. the graph: synthetic scenes at 448x256, PushFlow Fast x2 on WARP; the ground truth at twice the rate
           $common = @('--pushfps', $run, '--shaders', "$run\shaders", '--runtime', "$run\rt", '--adapter', 'warp', '--srq', '0', '--deband', 'off',
@@ -329,7 +326,7 @@ jobs:
           if ((Invoke-Score 'rules') -ne 0) { Write-Host "::error::the HUD Lock scorer failed"; $fail++ }
           Get-ChildItem $parts | Move-Item -Destination $out
           if ((Invoke-Score 'all') -ne 0) { Write-Host "::error::the HUD Lock scorer failed"; $fail++ }
-          if (Test-Path "$out\pass-tests.txt") { "pass tests (null-slowpan shard): $((Get-Content "$out\pass-tests.txt" | Select-Object -Last 1))" }
+          if (Test-Path "$out\pass-tests.txt") { Get-Content "$out\pass-tests.txt" | Select-String '^\|' }
           if ($fail) { exit 1 }
           exit 0
       - uses: actions/upload-artifact@v4

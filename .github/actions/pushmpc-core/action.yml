@@ -354,7 +354,7 @@ runs:
         $env:PUSHMPC_COMPILER_CACHE = $env:SCCACHE_EXE; $env:PUSHMPC_NVOF_SDK = $env:NVOF_SDK_ROOT
         if (-not (Test-Path "$env:DEPS\libdovi\bin\dolby_vision.dll")) { Write-Host '::warning::libdovi was not built: no Dolby Vision RPU parsing in this build' }
         if (-not (Test-Path "$env:DEPS\vpl\lib\vpl.lib")) { Write-Host '::warning::no libvpl: Intel VPL frame interpolation not in this build' }
-        cmd /c "repo\scripts\build-pushmpc.cmd core pushcore_selftest"   # + the vendor self-test runner (intel-video.yml's WARP checks)
+        cmd /c "repo\scripts\build-pushmpc.cmd core pushcore_selftest hud_lock_pass_test veyra_hud_lock_gpu_tests"   # + intel-video.yml's WARP checks: the vendor self-tests, HUD Lock's passes (PushFPS's, Veyra's)
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Write-Host "$((Get-ChildItem "$env:BUILD\shaders" -Recurse -Filter *.dxil).Count) .dxil files"
         Get-Item "$env:BUILD\pushmpc\pushcore.dll" | Format-List Name, Length, VersionInfo
@@ -504,8 +504,8 @@ runs:
         foreach ($x in 'pushcore_zluda_vsr_worker.exe', 'pmml_winml_ep.exe') { if (Test-Path "$env:BUILD\pushmpc\$x") { Copy-Item "$env:BUILD\pushmpc\$x" "$o\build\pushmpc" } }   # G11 (staged into core\)
         if (Test-Path "$env:BUILD\pushmpc\licenses") { Copy-Item "$env:BUILD\pushmpc\licenses" "$o\build\pushmpc" -Recurse }   # libvpl, XeSS SDK notices
         Copy-Item "$env:BUILD\shaders" "$o\build\shaders" -Recurse
-        # harness\: what the tests without a GPU run (never staged): the two runners, FFmpeg's DLLs, the PushFlow runtime
+        # harness\: what the tests without a GPU run (never staged): the test programs, FFmpeg's DLLs, the PushFlow runtime
         New-Item -ItemType Directory -Force "$o\harness" | Out-Null
-        Copy-Item "$env:BUILD\pushmpc\pushcore_gpu_harness.exe", "$env:BUILD\pushmpc\pushcore_selftest.exe", "$env:DEPS\vcpkg\installed\x64-windows\bin\*.dll" "$o\harness"
+        Copy-Item "$env:BUILD\pushmpc\pushcore_gpu_harness.exe", "$env:BUILD\pushmpc\pushcore_selftest.exe", "$env:BUILD\pushmpc\hud_lock_pass_test.exe", "$env:BUILD\veyra_hud_lock_gpu_tests.exe", "$env:DEPS\vcpkg\installed\x64-windows\bin\*.dll" "$o\harness"
         Copy-Item "$env:DEPS\pushflow\runtime\pushflow" "$o\harness\pushflow" -Recurse
         Get-ChildItem $o -Recurse -File | Measure-Object Length -Sum | ForEach-Object { "{0} files, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB) }
