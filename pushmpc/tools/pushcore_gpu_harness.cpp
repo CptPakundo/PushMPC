@@ -796,7 +796,7 @@ int wmain(int argc, wchar_t** argv) {
                                                                  oi.egressMode == PUSHCORE_EGRESS_DIRECT ? "direct" : "copy", oi.dxgiFormat);
     const auto outputMeta = [&](const char* when) {   // at open and after the run (a failed curve pass re-resolves it)
         PushCoreOutputInfo i{};
-        if (api->outputInfo(core, &i) == PUSHCORE_OK && i.hdrOutput) std::cout << std::format("OUTPUT META{}: rewritten={} peak={} min={} cll={} fall={}\n", when,
+        if (api->outputInfo(core, &i) == PUSHCORE_OK && i.hdrOutput) std::cout << std::format("OUTPUT META{}: rewritten={} peak={} min={} cll={} fall={} gen={}\n", when,
             i.hdrMetaRewritten, i.hdr10Metadata.maxMasteringLuminance, i.hdr10Metadata.minMasteringLuminance, i.hdr10Metadata.maxContentLightLevel, i.hdr10Metadata.maxFrameAverageLightLevel, i.generation);
     };
     outputMeta("");
