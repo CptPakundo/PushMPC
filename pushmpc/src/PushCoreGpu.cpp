@@ -396,8 +396,11 @@ bool grainMergeFullKnob() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MER
 // P588g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDIAN=exact (with FULL=1): the exact median of the whole previous-level field instead of the strided stand-in
 bool grainMergeMedKnob() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_MEDIAN", "exact"); return on; }
 // P620g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_CUT=raw = the cut statistic on the RAW neighbours everywhere (HEAD 676ad7a, reproducible); unset = the FULL
-// chain's statistic on the WARPED neighbours (after the warp; epoch, host read-back and the GmV2 gate all use it), seed-shifted ones where it does not run.
+// chain's statistic on the WARPED neighbours (after the warp; epoch, host read-back and the GmV2 gate all use it). =g is reserved (F2, not built yet).
 bool grainMergeCutRaw() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_CUT", "raw"); return on; }
+// P632g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_CUT=g (F2): on ring-stage centres that do not defer to the FULL chain, GmCut reads each neighbour at
+// pixel + that neighbour's GPU phasecorr seed of this centre (computed on the ring stage, no read-back). Unset = as before.
+bool grainMergeCutG() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_CUT", "g"); return on; }
 // P637g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_NOHOLD=<k> = the first k non-warm-up submits run without the hold (the merge runs with the shown frame unused,
 // as under frame generation); later submits hold as usual. Unset = 0 = unchanged. A harness driver for the no-hold path on clips where FG does not open.
 int grainMergeNoHold() {
