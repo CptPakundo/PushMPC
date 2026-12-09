@@ -22,7 +22,7 @@
 #include <map>
 #include <string>
 #include <vector>
-#include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"
 #include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kFilterName (names table)
 
 #pragma comment(lib, "strmiids.lib")
@@ -76,10 +76,8 @@ void RegPut(const wchar_t* name, const std::wstring& v)
 // this process's filter log: %LOCALAPPDATA%\PushMPC\logs\filter-<date>-<time>-<pid>.log
 std::wstring FilterLog()
 {
-    PWSTR la = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) return std::wstring();
-    const std::wstring dir = pm::DataRootWin(std::wstring(la)) + L"\\logs\\";
-    CoTaskMemFree(la);
+    const std::wstring dir = pm::DataPath(L"logs\\");
+    if (dir.empty()) return dir;
     WIN32_FIND_DATAW fd{};
     const std::wstring pat = dir + L"filter-2*-" + std::to_wstring(GetCurrentProcessId()) + L".log";
     HANDLE h = FindFirstFileW(pat.c_str(), &fd);

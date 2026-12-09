@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 #include "../../../logic/json.h"                    // JValue, JsonParse, JsonEscape (pure)
-#include "../../../pushmpc/include/pushmpc/pm_root.h"   // the names table (pm::names) and the registry root seam
+#include "../../../pushmpc/include/pushmpc/pm_data_root.h"   // the names table, the registry root seam, pm::DataRoot
 namespace pm {
 
 // ------------------------------------------------------------------ constants (the contract with the filter and the docs)
@@ -50,7 +50,6 @@ std::wstring JoinPath(const std::wstring& a, const std::wstring& b);
 std::wstring ParentDir(const std::wstring& p);
 std::wstring FileName(const std::wstring& p);
 std::wstring ModulePath(HMODULE m = nullptr);
-std::wstring KnownLocalAppData();
 std::wstring TempDir();
 bool FileExists(const std::wstring& p);
 bool DirExists(const std::wstring& p);

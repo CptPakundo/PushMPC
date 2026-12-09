@@ -277,16 +277,12 @@
   },
   "models": {
     "pushflow": {
-      "what": "PushFlow's RIFE models exactly as PushFPS ships them: scripts/pushflow/prepare_runtime.py at the PushFPS layer tag in scripts/engine-pin.json (pushfpsLayer) (vs-mlrt external-models rife_v4.25_lite / rife_v4.26, MIT weights by hzwer, with the grid and mask outputs added). An installed PushFPS (runtime/experimental/pushflow) is used as is when its models.json hashes match.",
+      "what": "PushFlow's RIFE models exactly as PushFPS ships them: scripts/pushflow/prepare_runtime.py at the PushFPS layer tag in scripts/engine-pin.json (pushfpsLayer) (vs-mlrt external-models rife_v4.25_lite / rife_v4.26, MIT weights by hzwer, with the grid and mask outputs added). An installed PushFPS (runtime/experimental/pushflow) is used as is when its models.json hashes match. The files (pushflow-<role>.onnx) and their SHA-256 live in scripts/runtime-pins.json PushFlow.files (models/pushflow-<role>.onnx), their one home; here only where each came from (from, archiveSha256).",
       "fast": {
-        "file": "pushflow-fast.onnx",
-        "sha256": "d352aa847c9a88cdc006616d5727c5f57d470caf2352673eda813bc4bebef111",
         "from": "rife_v4.25_lite.7z",
         "archiveSha256": "7d53e29fff5e67345b19f4ce97dfd1e34b490eedc752df2236904fda1a13842c"
       },
       "quality": {
-        "file": "pushflow-quality.onnx",
-        "sha256": "c0b5803ba07da68643760094ed0a84988a39237b506b82c851f73e681a4d0d5f",
         "from": "rife_v4.26.7z",
         "archiveSha256": "dfdabd84a2a3db773f87604b8cc255e94a6a72f13550d910ccd3b4ee2606cd4f"
       }

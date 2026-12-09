@@ -41,6 +41,7 @@ fi
 if [ -n "${PUSHMPC_PMML_GRAPHS:-}" ] && [ -f "$PUSHMPC_PMML_GRAPHS/synth-yuv.onnx" ]; then
     mkdir -p "$d/pmml/graphs"; cp "$PUSHMPC_PMML_GRAPHS"/*.onnx "$d/pmml/graphs/"
     install -m 644 pmml/scripts/fetch_runtime.py "$d/pmml/fetch_runtime.py"; install -m 644 scripts/ml-runtime-pin.json "$d/pmml/ml-runtime-pin.json"
+    install -m 644 scripts/runtime-pins.json "$d/pmml/runtime-pins.json"; install -m 644 pmml/scripts/pmml-models.py "$d/pmml/pmml-models.py"
     # pmml_cli (PUSHMPC_PMML_CLI): Auto's measurement of every PushFlow candidate on the user's GPU (setup.sh starts it)
     if [ -n "${PUSHMPC_PMML_CLI:-}" ] && [ -f "$PUSHMPC_PMML_CLI" ]; then install -m 755 "$PUSHMPC_PMML_CLI" "$d/pmml/pmml_cli"; fi
     # the anime upscalers: the model graphs (no weights) and the pin setup.sh fetches them by

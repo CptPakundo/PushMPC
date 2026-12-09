@@ -108,7 +108,7 @@ std::wstring FileVersionOf(const std::wstring& exe) {
     return Format(L"%u.%u.%u", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS));
 }
 // Every player from the players table (pm_players.h, schema/players.json): one detect rule for all rows, the same as
-// pushmpc-install.ps1 Find-PlayerFiles (DETECT_KEYS in schema/gen_names.js). Candidates in order: reg (key|value: an exe
+// pushmpc-install.ps1 Find-PlayerFiles (DETECT_KEYS in schema/gen.js). Candidates in order: reg (key|value: an exe
 // or its folder), uninstall (DisplayName prefix: InstallLocation, else the UninstallString's folder; both registry
 // views), path (%VAR% expanded; %Programs% = Program Files, Program Files (x86), LOCALAPPDATA\Programs; %PATH% = each
 // PATH folder); file-major: a candidate counts when it is that file or a folder holding it (any existing path when the
@@ -1012,7 +1012,7 @@ bool ParseArgs() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     ParseArgs();
     SetUserAgent(PM_kProductName_W L"-Setup/" PUSHMPC_SETUP_VERSION_W);
-    g_installDir = opt.installDir.empty() ? JoinPath(KnownLocalAppData(), PM_DATA_FOLDER_W) : opt.installDir;
+    g_installDir = opt.installDir.empty() ? pm::DataRoot() : opt.installDir;
     if (!opt.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g_installDir.c_str(), MAX_PATH * 4, full, nullptr)) g_installDir = full; }
     g_payload.load();
     g_installed = IsInstalled();
