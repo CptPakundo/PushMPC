@@ -2,19 +2,21 @@
 # throwaway install and local feeds: download, swap, the real checks (child process, LoadLibrary) on two stub DLLs, rollback,
 # the failure record and the status. The module contract (tests/contract) covers the plan/apply logic on fakes; this covers
 # the Windows glue it cannot; row d goes through the installer script (update, then a rollback; its test root
-# PUSHMPC_TEST_REGKEY, -NoRegister); rows e-g are Setup's install from an unpacked
+# PUSHMPC_REG_ROOT, -NoRegister); rows e-g are Setup's install from an unpacked
 # release (a script copy beside a stub stage, no content-model fetch files: that step skips offline) into an empty folder:
 # a first install whose filter fails its check keeps it (exit 0, Error shown as a warning, FailedVersion kept), then a Setup refused
 # while a process holds core (nothing left pending), then a repair: of the waiting update, the filter Setup carries a newer one of is
 # superseded and the newer core fails against the installed bad filter (rolled back, dropped); Setup installs its own and clears every record;
 # then Setup again over an installed newer filter and core while a process holds core: both are kept and so is the runtime
-# that core requires (Setup's --kept), nothing moves, so nothing is refused and the installed units are checked. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
+# that core requires (Setup's --kept), nothing moves, so nothing is refused and the installed units are checked. Nothing outside the work folder and the sandbox registry root is touched (PUSHMPC_REG_ROOT, which every child inherits; --install-dir,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
 import ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 EXE = os.path.abspath(sys.argv[1])
 WORK = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(tempfile.gettempdir(), 'pushmpc-updater-e2e'))
-INS, STUBS, KEY = os.path.join(WORK, 'install'), os.path.join(WORK, 'stubs'), r'Software\PushMPC-E2E-Sandbox\Update'
+INS, STUBS, ROOT = os.path.join(WORK, 'install'), os.path.join(WORK, 'stubs'), r'Software\PushMPC-E2E-Sandbox'
+KEY = ROOT + r'\Update'   # the updater's status key under the sandbox root
+os.environ['PUSHMPC_REG_ROOT'] = ROOT   # the one registry override: the updater, the script and Setup follow it
 APPS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC'   # read only: written by the updater unless --no-register
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stubs')
 REPO = os.path.abspath(os.path.join(SRC, '..', '..', '..'))
@@ -66,12 +68,12 @@ def feed(ver, units, bad):
 
 PS1 = open(os.path.join(REPO, 'scripts', 'pushmpc-install.ps1'), encoding='utf-8-sig').read()
 pin = {k: re.search(k + r"\s*=\s*'([^']+)'", PS1[PS1.index('NVIDIA = @{'):]).group(1) for k in ('Version', 'Sha256', 'Subset')}   # Prepare-Runtime takes a staged runtime of the pin
-def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
+def stage(ver, bad):   # an unpacked release: the installer script and the three files it reads beside filter\ core\ runtime\
     d = os.path.join(WORK, f'setup-{ver}')
     for u in ('filter', 'core'): put(os.path.join(d, u), u, ver, u == bad, True)
     write(os.path.join(d, 'runtime', 'rt.txt'), b'runtime stub\n')
     write(os.path.join(d, 'runtime', 'manifest.txt'), manifest('runtime', pin['Version'], {'rt.txt': b'runtime stub\n'}, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n"))
-    for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'runtime-pins.json'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
+    for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'runtime-pins.json'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
     return d
 
 def tree():   # the install's units (staging, downloads, logs and pending.json excluded)
@@ -83,14 +85,14 @@ def tree():   # the install's units (staging, downloads, logs and pending.json e
     return out
 
 def upd(verb, fd):
-    return subprocess.run([EXE, verb, '--install-dir', INS, '--reg-key', KEY, '--feed', fd, '--allow-unsigned', '--no-register'],
+    return subprocess.run([EXE, verb, '--install-dir', INS, '--feed', fd, '--allow-unsigned', '--no-register'],
                           capture_output=True, timeout=180, creationflags=0x08000000).returncode
 
 SETUP = ('install', '-Machine', '-Gpu', 'NVIDIA', '-Xess', 'No', '-FidelityFx', 'Package', '-NoMpcHc', '-NoMpcBe', '-NoPotPlayer', '-NoKodi', '-PlexSwap', 'No', '-NoMpv', '-NoVlc',
          '-MpvBuild', 'No', '-LibmpvSwap', 'No', '-AnimeUpscalers', 'No', '-Pmml', 'No', '-Capture', 'Off', '-NoTask')   # every step outside the install folder off
 def script(*a, ps1=os.path.join(REPO, 'scripts', 'pushmpc-install.ps1')):   # the installer script against the sandbox (its updater key follows the test root)
     return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1,
-                           *a, '-InstallDir', INS, '-NoRegister'], env=dict(os.environ, PUSHMPC_TEST_REGKEY='HKCU:\\' + KEY.rsplit('\\', 1)[0], PUSHMPC_TEST_GPU='10DE:2B85:test GPU'),
+                           *a, '-InstallDir', INS, '-NoRegister'], env=dict(os.environ, PUSHMPC_TEST_GPU='10DE:2B85:test GPU'),
                           capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
 
 def holding(run):   # run() while a process holds the installed core's dll (a player's stand-in)
@@ -134,7 +136,7 @@ CASES = [
 ]
 INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
-subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
+subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
 try:
     build_stubs()
     for u in ('core', 'filter', 'plexnative'): put(os.path.join(INS, u), u, '1.0.0')
@@ -145,7 +147,7 @@ try:
     for case, ver, units, bad, mode, rc, after, status, failed, logs, newer, says in (c + ({}, [])[len(c) - 10:] for c in CASES):
         if mode == 'setup' and INS == INSES[0]:   # a fresh PC: empty install folder, no status key
             INS = os.path.join(WORK, 'fresh'); INSES.append(INS); os.makedirs(os.path.join(INS, 'logs'))
-            subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
+            subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
         fd = stage(ver, bad) if mode == 'setup' else feed(ver, units, bad)
         pj, setup = os.path.join(INS, 'pending.json'), lambda: script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1'))
         if mode == 'setup' and not bad and not newer:   # Setup while a process holds the installed core: refused (-Now), then the repair below
@@ -189,7 +191,7 @@ try:
             expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
     expect('all', 'no regsvr32 call', not any('regsvr32' in open(os.path.join(i, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read() for i in INSES))
 finally:
-    subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
+    subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
     if '--keep' not in sys.argv: shutil.rmtree(WORK, ignore_errors=True)
 print('updater-sandbox:', 'PASS' if not fails else f'{len(fails)} FAILED: ' + '; '.join(fails))
 sys.exit(1 if fails else 0)

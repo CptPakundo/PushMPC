@@ -11,7 +11,7 @@
 // Command line: [--uninstall | --repair | --update] [--quiet] [--install-dir <dir>] [--dry-run] [--package-cache <dir>]
 //               [--no-existing] [--sandbox] [--mirror <base url>] [--mpv-build] [--no-mpv-build]
 //   --sandbox: a test install that touches nothing outside the install folder (no regsvr32, no MPC-HC or MPC-VR or
-//              NVIDIA settings, no logon task; Apps entry "PushMPC-Sandbox"; settings key Software\PushMPC-Sandbox).
+//              NVIDIA settings, no logon task; Apps entry "PushMPC-Sandbox"; registry root <root>-Sandbox, inherited by the updater).
 //   --mirror:  developer tests: fetch the runtime and PushFlow packages from <base url>/<asset> (same SHA-256 checks).
 #include "common/pm_common.h"
 #include "version.h"
@@ -45,7 +45,6 @@ struct Options {
 
 std::wstring g_installDir;
 std::wstring AppsKey() { return opt.sandbox ? std::wstring(kUninstallKey) + L"-Sandbox" : std::wstring(kUninstallKey); }
-std::wstring UpdateKey() { return opt.sandbox ? std::wstring(names::kRegRoot) + L"-Sandbox\\" + names::kRegSubUpdate : UpdateKeyDefault(); }
 
 // ------------------------------------------------------------------ the payload: "PMPAYLD1", count, {len, path, size, bytes}...
 struct Payload {
@@ -367,7 +366,7 @@ void SyncUpdateTask() {
     std::wstring upd = JoinPath(g_installDir, kUpdaterExe);
     if (!FileExists(upd)) return;
     int rc = RunHidden(QuoteArg(upd) + L" --sync-task --install-dir " + QuoteArg(g_installDir), nullptr);
-    Log::Writef(L"updater --sync-task -> %d (automatic updates %s)", rc, RegGetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", 1) ? L"on" : L"off");
+    Log::Writef(L"updater --sync-task -> %d (automatic updates %s)", rc, RegGetDword(HKEY_CURRENT_USER, UpdateKeyDefault(), L"Enabled", 1) ? L"on" : L"off");
 }
 
 std::wstring ScratchDir() { return JoinPath(TempDir(), Format(PM_kProductName_W L"-Setup-%lu", GetCurrentProcessId())); }
@@ -449,9 +448,9 @@ Result DoInstall(Op op, bool autoUpdates) {
         WriteAppsEntry(Widen(v));
         // always written: the wizard's checkbox, or with --quiet the current value (absent = on). A quiet install thus
         // leaves the same Update\Enabled as the default checkbox, and a repair keeps the user's choice.
-        RegSetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", autoUpdates ? 1 : 0);
+        RegSetDword(HKEY_CURRENT_USER, UpdateKeyDefault(), L"Enabled", autoUpdates ? 1 : 0);
         SyncUpdateTask();
-        RegSetStr(HKEY_CURRENT_USER, UpdateKey(), L"InstalledVersion", Widen(v));
+        RegSetStr(HKEY_CURRENT_USER, UpdateKeyDefault(), L"InstalledVersion", Widen(v));
         if (downloadedRuntime) {   // the package (~760 MB NVIDIA, ~960 MB AMD) is no longer needed once the runtime is in place
             std::wstring pkg = Widen(plan["runtime-file"]);
             if (ReadManifest(JoinPath(g_installDir, L"runtime")).get("package-sha256") == plan["runtime-sha256"]) DeleteFileW(pkg.c_str());
@@ -475,7 +474,7 @@ Result DoUpdate() {
     std::wstring upd = JoinPath(g_installDir, kUpdaterExe);
     if (!FileExists(upd)) upd = JoinPath(g_installDir, std::wstring(L"filter\\") + kUpdaterExe);
     if (!FileExists(upd)) { res.message = L"The updater is missing: use Repair first."; return res; }
-    std::wstring base = QuoteArg(upd) + L" --machine --install-dir " + QuoteArg(g_installDir) + (opt.sandbox ? L" --no-register --reg-key " + QuoteArg(UpdateKey()) : L"");
+    std::wstring base = QuoteArg(upd) + L" --machine --install-dir " + QuoteArg(g_installDir) + (opt.sandbox ? L" --no-register" : L"");
     if (opt.dryRun) {   // even the updater's --check records LastCheck / Status and writes its log: a dry run runs nothing
         UiLine(L"[dry run] would run " + base + L" --download --force, then --apply");
         res.ok = true; res.message = L"Dry run finished: nothing was changed.";
@@ -499,7 +498,7 @@ Result DoUpdate() {
     rc = RunHidden(base + L" --apply", onLine);
     res.ok = rc == 0;
     res.message = message;
-    if (rc == 2) res.message += RegGetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", 1)
+    if (rc == 2) res.message += RegGetDword(HKEY_CURRENT_USER, UpdateKeyDefault(), L"Enabled", 1)
         ? L"\r\nClose MPC-HC (or MPC-BE), then run Update again (or it installs at your next sign-in)."
         : L"\r\nClose MPC-HC (or MPC-BE), then run Update again.";
     if (res.ok) UiProgress(100, L"Updated");
@@ -853,7 +852,7 @@ void OnNext() {
         else g_op = Op::Repair;
         // the maintenance page's update checkbox; a dry run writes nothing (it left Update\Enabled=1 behind, U-1)
         if ((g_op == Op::Repair || g_op == Op::Update) && !opt.dryRun)
-            RegSetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", Button_GetCheck(C(IDC_AUTOUPD)) == BST_CHECKED ? 1 : 0);
+            RegSetDword(HKEY_CURRENT_USER, UpdateKeyDefault(), L"Enabled", Button_GetCheck(C(IDC_AUTOUPD)) == BST_CHECKED ? 1 : 0);
         StartOp();
         break;
     }
@@ -877,7 +876,7 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         mk(L"STATIC", L"", 0, IDC_BODY);
         mk(L"STATIC", L"", 0, IDC_WARN);
         HWND au = mk(L"BUTTON", L"Check for updates automatically (at most once a day, in the background)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_AUTOUPD);
-        Button_SetCheck(au, RegGetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", 1) ? BST_CHECKED : BST_UNCHECKED);
+        Button_SetCheck(au, RegGetDword(HKEY_CURRENT_USER, UpdateKeyDefault(), L"Enabled", 1) ? BST_CHECKED : BST_UNCHECKED);
         HWND lic = mk(L"EDIT", Licence().c_str(), ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_TABSTOP, IDC_LICENCE, WS_EX_CLIENTEDGE);
         (void)lic;
         mk(L"BUTTON", L"I accept the licence terms", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_ACCEPT);
@@ -995,7 +994,7 @@ bool ParseArgs() {
         else if (a == L"--update") opt.update = true;
         else if (a == L"--quiet" || a == L"/S" || a == L"/quiet") opt.quiet = true;
         else if (a == L"--dry-run") opt.dryRun = true;
-        else if (a == L"--sandbox") opt.sandbox = true;
+        else if (a == L"--sandbox") { opt.sandbox = true; pm::SetRoot(pm::Root() + L"-Sandbox"); }   // the whole run and its children
         else if (a == L"--no-existing") opt.noExisting = true;
         else if (a == L"--mpv-build") g_mpvBuild = g_mpvBuildForce = true;   // scripted installs: PushMPC's own mpv in any case
         else if (a == L"--no-mpv-build") g_mpvBuild = g_mpvBuildForce = false;
@@ -1032,7 +1031,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         });
         Op op = opt.uninstall ? Op::Uninstall : opt.update ? Op::Update : (g_installed ? Op::Repair : Op::Install);
         if (!EnsurePlayersClosed(nullptr)) { Log::Write(L"MPC-HC, MPC-BE or PotPlayer is running: close it and run setup again."); return 5; }
-        Result r = RunOp(op, RegGetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", 1) != 0);
+        Result r = RunOp(op, RegGetDword(HKEY_CURRENT_USER, UpdateKeyDefault(), L"Enabled", 1) != 0);
         return r.ok ? 0 : r.cancelled ? 1223 : 1;
     }
 

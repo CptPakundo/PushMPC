@@ -47,7 +47,7 @@ add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp 
 # the vendored VFG-EMA builder keeps Veyra's namespace (veyra::pipeline::amd_vfg_detail); the engine library linked into
 # pushcore has its own copy of the same functions, so pmml's copy is renamed (one-definition rule, LNK2005 otherwise)
 target_compile_definitions(pmml PRIVATE amd_vfg_detail=pmml_vfg_ema_detail)
-target_include_directories(pmml PUBLIC include PRIVATE src third_party/vfg-ema32 ${PMML_ORT_INCLUDE})
+target_include_directories(pmml PUBLIC include PRIVATE src third_party/vfg-ema32 ${PMML_ORT_INCLUDE} "${CMAKE_CURRENT_LIST_DIR}/../pushmpc/include")
 # VFG-EMA (third_party/vfg-ema32): the FP16 weights become graph constants bit for bit on every OS; no FMA contraction
 # in the builder (its float tables, e.g. the warp grid, must match across compilers)
 if(NOT MSVC)
@@ -83,7 +83,7 @@ target_link_libraries(pmml_cli PRIVATE pmml)
 add_executable(pmml_unit tests/pmml_unit.cpp)
 target_link_libraries(pmml_unit PRIVATE pmml)
 target_compile_definitions(pmml_unit PRIVATE amd_vfg_detail=pmml_vfg_ema_detail)   # as pmml (above)
-target_include_directories(pmml_unit PRIVATE src third_party/vfg-ema32)
+target_include_directories(pmml_unit PRIVATE src third_party/vfg-ema32 "${CMAKE_CURRENT_LIST_DIR}/../pushmpc/include")
 # C++20 for the test alone: it includes vsplugin/src/backend.h (VFG-EMA Auto policy rows), which pulls the filter's headers on MSVC
 set_target_properties(pmml_unit PROPERTIES CXX_STANDARD 20)
 target_compile_definitions(pmml_unit PRIVATE "PMML_PIN_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/../scripts/anime-models-pin.json\"")

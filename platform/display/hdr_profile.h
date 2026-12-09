@@ -258,7 +258,7 @@ inline bool KeepDamagedStore()
 // store is moved aside (KeepDamagedStore) and fn starts from an empty one = Reset; if the copy fails nothing is replaced.
 template <class F> inline PinSave UpdatePinStore(F&& fn)
 {
-    const HANDLE m = CreateMutexW(nullptr, FALSE, L"Local\\PushMPC.HdrPinStore");
+    const HANDLE m = CreateMutexW(nullptr, FALSE, ScopedName(names::kHdrPinMutexWin).c_str());
     if (!m) return PinSave::WriteFailed;
     const DWORD w = WaitForSingleObject(m, 2000);
     PinSave r = PinSave::Busy;

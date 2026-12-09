@@ -66,7 +66,7 @@ namespace {
 struct Instance {
     pme::Backend* b = nullptr;
     std::string err;
-    bool staticMeta = false;   // the filter fills pmeng_image's static metadata (it sent pmeng_minor >= 6)
+    int minor = 0;             // what the filter fills (its pmeng_minor option): pmeng_image's fields of a later minor are absent
 #ifndef PME_SIDECAR
     // ContentDetect on this stream's frames (a sidecar module's frames are measured by the module that loaded it)
     std::unique_ptr<pme::ContentTap> tap;
@@ -162,6 +162,7 @@ public:
     int Flush() override { return Check(m_api->flush(m_h)); }
     int Finish() override { return m_api->struct_size >= offsetof(pmeng_api, finish) + sizeof(m_api->finish) && m_api->finish ? Check(m_api->finish(m_h)) : PMENG_OK; }
     std::string Stats() override { char b[512] = {}; m_api->stats(m_h, b, sizeof(b)); return b; }
+    int Describe(pmeng_output& out) override { return m_api->struct_size >= offsetof(pmeng_api, describe) + sizeof(m_api->describe) && m_api->describe ? Check(m_api->describe(m_h, &out)) : 0; }
 private:
     int Check(int r) { if (r < 0) err = m_api->last_error(m_h); return r; }
     const pmeng_api* m_api;
@@ -302,16 +303,20 @@ pme::Backend* OpenSoftware(const pmeng_stream& st, const pme::Options& o, pmeng_
 #endif
 
 void* OpenFull(const pmeng_device* dev, const pmeng_stream* st, const char* options, pmeng_output* out, char* err, uint32_t errSize);
-// an older filter's pmeng_output is shorter (no want_out_depth): never write past its struct_size
+// an older filter's pmeng_output is shorter (no want_out_depth): never write past its struct_size (open and describe)
+void CopyOut(pmeng_output* out, pmeng_output full)
+{
+    const size_t minimal = offsetof(pmeng_output, want_out_depth);   // minor 0's whole struct
+    const size_t cap = out->struct_size < minimal ? minimal : std::min<size_t>(out->struct_size, sizeof(pmeng_output));
+    full.struct_size = uint32_t(cap);
+    std::memcpy(out, &full, cap);
+}
 void* Open(const pmeng_device* dev, const pmeng_stream* st, const char* options, pmeng_output* out, char* err, uint32_t errSize)
 {
     if (!out) return OpenFull(dev, st, options, out, err, errSize);
-    const size_t minimal = offsetof(pmeng_output, want_out_depth);   // minor 0's whole struct
-    const size_t cap = out->struct_size < minimal ? minimal : std::min<size_t>(out->struct_size, sizeof(pmeng_output));
     pmeng_output full{};
     void* h = OpenFull(dev, st, options, &full, err, errSize);
-    full.struct_size = uint32_t(cap);
-    std::memcpy(out, &full, cap);
+    CopyOut(out, full);
     return h;
 }
 void* OpenFull(const pmeng_device* dev, const pmeng_stream* st, const char* options, pmeng_output* out, char* err, uint32_t errSize)
@@ -389,7 +394,7 @@ void* OpenFull(const pmeng_device* dev, const pmeng_stream* st, const char* opti
         pme::Log(std::string("open: ") + out->engine + ": " + out->description);
         auto* inst = new Instance();
         inst->b = b;
-        inst->staticMeta = std::atoi(pme::Opt(o, "pmeng_minor", "0").c_str()) >= 6;
+        inst->minor = std::atoi(pme::Opt(o, "pmeng_minor", "0").c_str());
 #ifndef PME_SIDECAR
         // ContentDetect: what the picture is, measured on the frames (option content=off: not measured)
         if (pme::Opt(o, "content", "auto") != "off") { inst->tap = std::make_unique<pme::ContentTap>(); b->content = inst->tap.get(); }
@@ -408,9 +413,13 @@ int Submit(void* h, const pmeng_image* src, int64_t pts, uint32_t flags)
 {
     auto* in = static_cast<Instance*>(h);
     if (!in || !src) return PMENG_ERROR;
-    // minor 6: an older filter's pmeng_image ends before the static metadata: the backends see 0 (absent)
+    // an older filter's pmeng_image ends before minor 6's static metadata (the backends see 0: absent) or minor 8's
+    // Dolby Vision header (the backends see dovi 2: unknown)
     pmeng_image older{};
-    if (!in->staticMeta) { std::memcpy(&older, src, offsetof(pmeng_image, mastering_peak_nits)); src = &older; }
+    if (in->minor < 8) {
+        std::memcpy(&older, src, in->minor < 6 ? offsetof(pmeng_image, mastering_peak_nits) : offsetof(pmeng_image, dovi));
+        older.dovi = 2; src = &older;
+    }
     try {
         const int r = in->b->Submit(*src, pts, flags);
 #ifndef PME_SIDECAR
@@ -479,6 +488,16 @@ int Finish(void* h)
     if (!in) return PMENG_ERROR;
     GUARD(in->b->Finish())
 }
+int DescribeFull(Instance* in, pmeng_output& full) { GUARD(in->b->Describe(full)) }
+int Describe(void* h, pmeng_output* out)
+{
+    auto* in = static_cast<Instance*>(h);
+    if (!in || !out) return PMENG_ERROR;
+    pmeng_output full{}; full.struct_size = sizeof(full);
+    const int r = DescribeFull(in, full);
+    if (r == 1) CopyOut(out, full);
+    return r;
+}
 int Stats(void* h, char* buf, uint32_t size)
 {
     auto* in = static_cast<Instance*>(h);
@@ -544,7 +563,7 @@ void CombOrder(void* c, int* judged, int* top, int* bottom)   // minor 4
 }
 
 const pmeng_api kApi = { sizeof(pmeng_api), PMENG_ABI_VERSION, Version, Open, Submit, Peek, Write, Skip, Pending, Flush, Close, LastError, Stats, Finish,
-                         CombNew, CombPush, CombCounts, CombFree, CombCadence, CombOrder, CombFlag, CombSkipped };
+                         CombNew, CombPush, CombCounts, CombFree, CombCadence, CombOrder, CombFlag, CombSkipped, Describe };
 
 } // namespace
 

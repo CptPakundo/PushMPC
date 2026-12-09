@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // pmml unit tests (no runtime, no GPU): sizes, the grid mapping, parsing, Auto's choice and cache, the CPU graphs.
+#include "pushmpc/pm_names_c.h"   // PM_DATA_DIR_ENV
 #include "internal.h"
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
@@ -226,18 +227,19 @@ static void vfgWeightsSearch() {
         fs::create_directories(root / "runtime" / "amd-vfg");
         auto touch = [](const fs::path& p) { FILE* f = std::fopen(p.string().c_str(), "wb"); if (f) { std::fputs("x", f); std::fclose(f); } };
         const std::string pm = (root / "pmml").string();
-        const char* la = std::getenv("LOCALAPPDATA");
-        const std::string keepLa = la ? la : "";
-        setEnv("LOCALAPPDATA", "");   // this PC's own install must not answer first
+        const char* dd = std::getenv(PM_DATA_DIR_ENV);
+        const std::string keepDd = dd ? dd : "";
+        setEnv(PM_DATA_DIR_ENV, root.string().c_str());   // the data root is this scratch root, never this PC's own install
         std::string t2;
         CHECK(pmml::vfgEmaFindWeights(pm, &t2).empty());
         CHECK(t2.find("runtime/amd-vfg/nvVFXVideoFrameGeneration.dll") != std::string::npos);
         touch(root / "runtime" / "amd-vfg" / "nvVFXVideoFrameGeneration.dll");
         CHECK(pmml::vfgEmaFindWeights(pm).find("../runtime/amd-vfg/") != std::string::npos);
+        CHECK(pmml::vfgEmaFindWeights("").find(root.string()) == 0);   // no pmml folder: found through the data root
         fs::create_directories(root / "runtime" / "nvidia-vfg");
         touch(root / "runtime" / "nvidia-vfg" / "nvVFXVideoFrameGeneration.dll");
         CHECK(pmml::vfgEmaFindWeights(pm).find("../runtime/nvidia-vfg/") != std::string::npos);
-        setEnv("LOCALAPPDATA", keepLa.c_str());
+        setEnv(PM_DATA_DIR_ENV, keepDd.c_str());
         fs::remove_all(root);
     }
 #endif
