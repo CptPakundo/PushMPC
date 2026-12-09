@@ -69,6 +69,7 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -337,7 +338,7 @@ int wmain(int argc, wchar_t** argv) {
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
     uint64_t cutAt = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false;
     uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
-    uint64_t nrDialsAt = 0; PushCoreSettings nrDialsAtSet{};   // TEST ONLY --nr-dials-at: the NR dials (only those fields are read)
+    uint64_t liveAt = 0; std::function<void(PushCoreSettings&)> liveEdit;   // TEST ONLY --nr-dials-at / --hdrcurve-at: the one live change
     PushCoreSettings ps{};
     ps.structSize = sizeof(ps); ps.source = PUSHCORE_SETTINGS_PUSHMPC; ps.sr = 1; ps.srQuality = 4; ps.srTarget = PUSHCORE_SR_TARGET_4K;
     ps.multiplier = 4; ps.vfgQuality = 1; ps.nrTone = ps.nrStructure = 1; ps.fgBackend = PUSHCORE_FG_VFG; ps.fgTier = 1;
@@ -367,19 +368,34 @@ int wmain(int argc, wchar_t** argv) {
         // tone, structure, skin, style, auto mask, residual total, temporal 0|1, NrSizePolicy number, model 0 B | 1 A) sets
         // PUSHCORE_EXT_NR_DIALS (and NR on)
         if (k == L"--nr") { useSettings = true; ps.nr = _wtoi(v.c_str()) != 0 ? 1 : 0; continue; }
-        // TEST ONLY: --nr-dials-at "N:<the 10 --nr-dials values>": right after source N, the run's settings with these NR dials go
-        // through pushcore_setSettings + pushcore_applySettings (the live path a player uses); the returns and the frames inside
-        // are printed, the core's log says whether it applied live or needs a rebuild. No reload follows (the run stays on its graph).
+        // TEST ONLY live change, once: right after source N the run's settings with this edit go through pushcore_setSettings +
+        // pushcore_applySettings (a player's live path); the returns, the frames inside and the output info are printed (LIVE-AT),
+        // the core's log says whether it applied live. No reload follows. --nr-dials-at "N:<the 10 --nr-dials values>" (NR on +
+        // these dials); --hdrcurve-at "N:<Veyra preset id[:display peak]>" or "N:off" (only the HDR curve fields: the live-only class)
         if (k == L"--nr-dials-at") {
             float f[10]{}; unsigned long long at = 0;
             if (swscanf_s(v.c_str(), L"%llu:%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &at, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8], &f[9]) != 11 || at == 0) {
                 std::cout << "--nr-dials-at needs N:<10 comma-separated --nr-dials values>, N >= 1\n";
                 return 1;
             }
-            nrDialsAt = uint64_t(at);
-            nrDialsAtSet.nrIntensity = f[0]; nrDialsAtSet.nrTone = f[1]; nrDialsAtSet.nrStructure = f[2]; nrDialsAtSet.nrSkin = f[3];
-            nrDialsAtSet.nrStyle = uint32_t(int(f[4])); nrDialsAtSet.nrAutoMask = uint32_t(int(f[5])); nrDialsAtSet.nrResidualTotal = f[6];
-            nrDialsAtSet.nrTemporal = uint32_t(int(f[7])); nrDialsAtSet.nrSize = uint32_t(int(f[8])); nrDialsAtSet.nrModel = uint32_t(int(f[9]));
+            liveAt = uint64_t(at);
+            liveEdit = [f](PushCoreSettings& s2) {
+                s2.nr = 1; s2.extMask |= PUSHCORE_EXT_NR_DIALS; s2.nrIntensity = f[0]; s2.nrTone = f[1]; s2.nrStructure = f[2]; s2.nrSkin = f[3];
+                s2.nrStyle = uint32_t(int(f[4])); s2.nrAutoMask = uint32_t(int(f[5])); s2.nrResidualTotal = f[6];
+                s2.nrTemporal = uint32_t(int(f[7])); s2.nrSize = uint32_t(int(f[8])); s2.nrModel = uint32_t(int(f[9]));
+            };
+            continue;
+        }
+        if (k == L"--hdrcurve-at") {
+            const size_t c = v.find(L':');
+            liveAt = c == std::wstring::npos ? 0 : uint64_t(_wtoi64(v.substr(0, c).c_str()));
+            if (!liveAt) { std::cout << "--hdrcurve-at needs N:<preset[:peak]> or N:off, N >= 1\n"; return 1; }
+            pm::Settings st; const std::wstring id = v.substr(c + 1);
+            if (id != L"off") { st.hdrCurve = utf8(id.substr(0, id.find(L':'))); st.displayPeak = id.find(L':') != std::wstring::npos ? _wtoi(id.c_str() + id.find(L':') + 1) : 0; }
+            liveEdit = [st](PushCoreSettings& s2) {
+                s2.extMask &= ~uint32_t(PUSHCORE_EXT_HDR_CURVE); std::memset(s2.hdrCurve, 0, sizeof(s2.hdrCurve)); s2.hdrCurvePeakNits = 0;
+                pm::HdrCurveFillCore(s2, st, 0.0f);
+            };
             continue;
         }
         if (k == L"--nr-dials") {
@@ -734,8 +750,8 @@ int wmain(int argc, wchar_t** argv) {
                 ? std::format(" dials intensity {} skin {} style {} mask {} residual {} temporal {} size {} model {}", ps.nrIntensity, ps.nrSkin, ps.nrStyle,
                               ps.nrAutoMask, ps.nrResidualTotal, ps.nrTemporal, ps.nrSize, ps.nrModel) : std::string());
     }
-    if (nrDialsAt && (!useSettings || !api->setSettings || !api->applySettings)) {
-        std::cout << "--nr-dials-at needs the settings route (--nr / --nr-dials / --backend) and a core with setSettings + applySettings\n";
+    if (liveAt && (!useSettings || !api->setSettings || !api->applySettings)) {
+        std::cout << "--nr-dials-at / --hdrcurve-at need the settings route (--nr / --nr-dials / --backend / --hdrcurve) and a core with setSettings + applySettings\n";
         return 1;
     }
     char err[1024]{};
@@ -1059,21 +1075,15 @@ int wmain(int argc, wchar_t** argv) {
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
                 sourcePts.push_back(pts); perSource.push_back(0); ++submitted; nextDisc = false;
-                if (nrDialsAt && submitted == nrDialsAt) {   // TEST ONLY --nr-dials-at: the live settings path, once
-                    PushCoreSettings s2 = ps;
-                    s2.nr = 1; s2.extMask |= PUSHCORE_EXT_NR_DIALS;
-                    s2.nrIntensity = nrDialsAtSet.nrIntensity; s2.nrTone = nrDialsAtSet.nrTone; s2.nrStructure = nrDialsAtSet.nrStructure; s2.nrSkin = nrDialsAtSet.nrSkin;
-                    s2.nrStyle = nrDialsAtSet.nrStyle; s2.nrAutoMask = nrDialsAtSet.nrAutoMask; s2.nrResidualTotal = nrDialsAtSet.nrResidualTotal;
-                    s2.nrTemporal = nrDialsAtSet.nrTemporal; s2.nrSize = nrDialsAtSet.nrSize; s2.nrModel = nrDialsAtSet.nrModel;
+                if (liveAt && submitted == liveAt) {   // TEST ONLY --nr-dials-at / --hdrcurve-at: the live settings path, once
+                    PushCoreSettings s2 = ps; liveEdit(s2);
                     const uint64_t inside = pending();
                     const auto t0 = Clock::now();
                     const int rs = api->setSettings(core, &s2), ra = api->applySettings(core);
-                    std::cout << std::format("NR-DIALS-AT after source {}: {} frame(s) inside; setSettings {}, applySettings {} ({}) in {:.1f} ms; dials intensity {} tone {} structure {} "
-                                             "skin {} style {} mask {} residual {} temporal {} size {} model {}\n", submitted, inside, rs, ra,
-                                             ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now()),
-                                             s2.nrIntensity, s2.nrTone, s2.nrStructure, s2.nrSkin, s2.nrStyle, s2.nrAutoMask, s2.nrResidualTotal, s2.nrTemporal, s2.nrSize, s2.nrModel)
-                              << std::flush;
-                    if (ra == PUSHCORE_ERROR) std::cout << "NR-DIALS-AT error: " << api->lastError(core) << "\n";
+                    std::cout << std::format("LIVE-AT after source {}: {} frame(s) inside; setSettings {}, applySettings {} ({}) in {:.1f} ms\n", submitted, inside, rs, ra,
+                                             ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now())) << std::flush;
+                    if (ra == PUSHCORE_ERROR) std::cout << "LIVE-AT error: " << api->lastError(core) << "\n";
+                    outputMeta(" LIVE-AT");
                 }
                 if (stepAt && stepMode && !stepDone && submitted == stepAt) { stepDone = true; if (!step()) { std::cout << "STEP FAILED: " << api->lastError(core) << "\n"; failed = true; break; } }
                 if (donor && submitted == twoGraphAt) {   // P294: the handover, as HandOverVideoSr runs it (release old, upgrade new, close old)
