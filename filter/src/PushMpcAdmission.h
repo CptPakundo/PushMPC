@@ -138,13 +138,14 @@ inline LadderPos LadderUpList(const LadderPos& p, const RungAvail& a)
     if (r == 2) return { 0, a.fast, false };
     return { 0, false, false };
 }
-// the half-step multiplier for a built (or Auto-chosen) multiplier k: k/2 when k is even and k/2 >= 2, Auto owns the multiplier
-// (not pinned), the backend can change it live (pushcore liveMultiplierOk) and the half-step's cadence is even on the display
-// (Decide's EveryRefresh / cadence rule, passed in); else 0 (no half-step on this graph)
-inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadence)
+// CAD-18: the ladder's multiplier rung goes to the NEXT LOWER multiplier of the graph k: part B (plan below the graph) -> part A at the
+// plan (graph 5x, plan 4 -> 4x: 120 -> 96 fps on 24p, the same graph, live by liveMultiplierOk); part A (plan 0) -> k/2 (even k >= 4); else 0
+inline int LadderNextLowerMult(int k, int plan) { return plan >= 2 && k > plan ? plan : k >= 4 && !(k & 1) ? k / 2 : 0; }
+// the half-step multiplier for a graph k (+ its plan): LadderNextLowerMult when Auto owns the multiplier (not pinned), the backend can
+// change it live (pushcore liveMultiplierOk) and its cadence is even on the display (Decide's EveryRefresh / cadence rule, passed in)
+inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadence, int plan = 0)
 {
-    if (!autoOwnsMult || !liveOk || !evenCadence || k < 4 || (k & 1)) return 0;
-    return k / 2;
+    return autoOwnsMult && liveOk && evenCadence ? LadderNextLowerMult(k, plan) : 0;
 }
 // P613: the half-step is a LIVE rung on the SAME graph (a live multiplier change stamps no teardown): the live-rung time the swap
 // needs (LiveRungAccum) keeps running across fast -> half, and with no fast model the swap runs behind the half-step
@@ -157,17 +158,18 @@ inline int LadderHalfAvail(int halfMult, int appliedMult, int ladderCap)
 }
 // P613: the published half is frozen while the ladder cap is on (from the UNCAPPED k: after 8x -> 4x, recomputing from the applied
 // multiplier would give 2); with the cap off it follows k
-inline int LadderHalfPublished(int prevHalf, int ladderCap, int k, bool autoOwnsMult, bool liveOk, bool evenCadence)
+inline int LadderHalfPublished(int prevHalf, int ladderCap, int k, bool autoOwnsMult, bool liveOk, bool evenCadence, int plan = 0)
 {
-    return ladderCap > 0 ? prevHalf : LadderHalfMult(k, autoOwnsMult, liveOk, evenCadence);
+    return ladderCap > 0 ? prevHalf : LadderHalfMult(k, autoOwnsMult, liveOk, evenCadence, plan);
 }
-// P663: the half-step's inputs from their sources. k = the APPLIED multiplier (on screen, m_mult), not the built one.
+// P663: the half-step's inputs from their sources. k = the running GRAPH k (CAD-18/19: the applied ask's graph multiplier, m_halfGraphK;
+// under part B the plan k is lower), not the plan k (m_mult).
 // liveMultMax: PushCoreStats.liveMultiplierMax as the delivery tick cached it (0 = an older core, a failed call, no live path);
 // statsOk: that cache was taken on this graph (its ladder epoch); handover: an old graph was still attached when it was taken
-// (the stats then describe the NEW graph while m_mult is still the old one's: no half). autoOwnsMult: Auto's s.smoother == kAuto
-// (pinned values win). evenFor: the applied multiplier whose half Auto found even on the display (Decide's own test at k/2:
-// d.vrr || CadenceEven(refresh, fps * k/2)), 0 = none; a value for another multiplier (a stale Auto tick) counts as uneven.
-struct LadderHalfSrc { int appliedMult = 0; bool statsOk = false; int liveMultMax = 0; bool handover = false; bool autoOwnsMult = false; int evenFor = 0; };
+// (the stats then describe the NEW graph while the cached k is still the old one's: no half). autoOwnsMult: Auto's s.smoother == kAuto
+// (pinned values win). evenFor: the graph k whose next lower multiplier Auto found even on the display (Decide's own test at
+// LadderNextLowerMult: d.vrr || CadenceEven(refresh, fps * t)), 0 = none; a value for another multiplier (a stale Auto tick) counts as uneven.
+struct LadderHalfSrc { int appliedMult = 0; bool statsOk = false; int liveMultMax = 0; bool handover = false; bool autoOwnsMult = false; int evenFor = 0; int plan = 0; };   // CAD-18: appliedMult = the GRAPH k, plan = its plan (0 = part A)
 // the one reader of the core field: 0 for a failed call or an older core (structSize below the live multiplier block, liveMultSize =
 // PUSHCORE_STATS_SIZE_LIVE_MULT), which never half-steps
 inline int LadderLiveMultMax(bool statsOk, uint32_t structSize, uint32_t liveMultSize, uint32_t liveMultiplierMax) { return statsOk && structSize >= liveMultSize ? int(liveMultiplierMax) : 0; }
@@ -175,7 +177,7 @@ inline bool LadderHalfLiveOk(const LadderHalfSrc& s) { return s.statsOk && !s.ha
 inline bool LadderHalfEven(const LadderHalfSrc& s) { return s.evenFor > 0 && s.evenFor == s.appliedMult; }
 inline int LadderHalfFromSrc(int prevHalf, int ladderCap, const LadderHalfSrc& s)
 {
-    return LadderHalfPublished(prevHalf, ladderCap, s.appliedMult, s.autoOwnsMult, LadderHalfLiveOk(s), LadderHalfEven(s));
+    return LadderHalfPublished(prevHalf, ladderCap, s.appliedMult, s.autoOwnsMult, LadderHalfLiveOk(s), LadderHalfEven(s), s.plan);
 }
 // the ladder's cap merged with the delivery check's own (both 0 = none): the lower non-zero wins. The ladder never writes into
 // the delivery check's DeliveryCap (its 60 s lift rule and failure counts stay its own)
@@ -268,6 +270,11 @@ inline bool LadderCostLowerHeld(const LadderCtl& c, const LadderCostSig& s) { re
 inline LadderCtl LadderCostWithdraw(LadderCtl c) { c.costPending = false; c.costPendingMs = 0.0; c.costAsk = c.costTaken; c.costHeld = false; c.costWithdrawn = true; return c; }
 // P629 (decision 0): the clean-time rule for half -> up, damped by re-entries of the half soon after leaving it upward: 16, 64, 120 windows
 inline int LadderHalfUpWins(const LadderCtl& c) { return Rung2UpCleanWinsFor(c.halfRetrips); }
+// CAD-21/22 (orchestrator 12-09, decision A): ONE timed retry per stretch. The clean-window count measures nothing about the lifted k (the
+// running graph's cost is the capped k's), so after a re-trip of the half (halfRetrips >= 1, sticky for the stretch: LadderCtlDown /
+// LadderCtlUp below; a source change clears it) the lift also needs liftFits = Auto's Decide WITHOUT the ladder cap plans a k above the
+// cap on its measured costs (its own budget margin; published every Auto tick, m_ladLiftFits). The clean windows stay as the hysteresis
+inline bool LadderHalfUpOk(const LadderCtl& c, int goodWins, bool liftFits) { return goodWins >= LadderHalfUpWins(c) && (c.halfRetrips == 0 || liftFits); }
 // invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
 inline bool LadderCapOk(const LadderPos& p, int cap) { return cap <= 0 || LadderRank(p) >= 2; }
 // the one-line sweep at the top of the admission tick: full / fast with no half pending and a cap still set -> clear the cap
@@ -290,7 +297,7 @@ inline RungAvail LadderAvailLive(const LadderCtl& c, bool fast, int halfPub, int
 inline constexpr bool kLadderCostLive = true;
 // P733 (orchestrator 12-06 14:22): the code the delivery side passes. While ANY swap is open (the same span LadderWindowPath holds) the
 // cost rung waits until it closes (never two rebuilds at once); past the 3.5 s hold cap a counted window follows the P289 / P302 rules and
-// may take a frame-rate rung as the stuck-swap fallback (Auto's LadderCostCodeBlocked is the publish side; this closes the publish lag)
+// may take a frame-rate rung as the stuck-swap fallback (Auto's LadderCostStepOpen is the publish side; this closes the publish lag)
 inline int LadderCostDeliverCode(bool live, int next, bool swapOpen) { return live && !swapOpen ? next : 0; }
 // P745 (retire lag): Auto's 1 s tick wakes early on a playback-rate change OR a ladder new graph / epoch-only landing (the cost code is
 // zeroed there and republished only by Auto's tick: waking it within ~50 ms keeps the first post-landing step from skipping the cost rung)
@@ -337,14 +344,10 @@ inline bool LadderCostHoldReleased(bool costPending, bool anySwapOpen, double ms
 inline bool LadderStepHeld(const LadderCtl& c, bool backstop, bool costRelease = false) { return !backstop && (c.pending || (c.costPending && !c.costHeld && !costRelease)); }
 // P738: a FRESH cost ask (stepDown's "upscaler step asked" branch): pending after the step, not before (a released step keeps it pending)
 inline bool LadderCostAskedNow(const LadderCtl& before, const LadderCtl& after) { return !before.costPending && after.costPending; }
-// P681 (rebuild rule, orchestrator 12-06): never two rebuilds at once. A pending cost rung goes first (no frame-rate change): the swap
-// latch (next = Rung2SwapLatch's value) yields to it unless its own rebuild is already in flight (asked or a swap open); Auto publishes
-// no cost code while a latch rebuild is in flight (the filter's Auto tick)
-inline bool LadderSwapLatchCostFirst(bool next, bool costPending, bool rebuildInFlight) { return next && (!costPending || rebuildInFlight); }
 // P757/P765: the ladder word's cost ask or its pending bit moved since a plan was made (the plan's word vs now)
 inline bool LadderPlanAskMoved(int askT, bool pendT, int askN, bool pendN) { return askN != askT || pendN != pendT; }
 // P757: the Auto tick's plan is stale when the ladder word moved since its one read (P667: epoch or cap; P757: the cost ask or its pending
-// bit too). Else a cost ask made between the word read and the apply misses the latch's yield (LadderSwapLatchCostFirst read the old
+// bit too). Else a cost ask made between the word read and the apply misses the latch's yield (LadderSwapLatchTick read the old
 // bit) and the apply goes out without it: the ask's own rebuild then follows the latch's swap back to back. Scalars (LadderWord is
 // defined further down)
 inline bool LadderPlanStale(uint32_t epT, int capT, int askT, bool pendT, uint32_t epN, int capN, int askN, bool pendN)
@@ -379,7 +382,7 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool cos
     LadderPos n = LadderDownList(c.pos, a);
     if (n.halfOn && !c.pos.halfOn) {
         n.rung2On = c.pos.rung2On; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
-        c.halfRetrips = Rung2RetripsAfterEntry(c.halfRetrips, c.msSinceHalfUp);   // P629: a down entry soon after leaving it upward
+        if (c.halfRetrips == 0) c.halfRetrips = Rung2RetripsAfterEntry(0, c.msSinceHalfUp);   // P629: a down entry soon after leaving it upward; CAD-21: sticky
     }
     c.pos = n;
     return c;
@@ -434,8 +437,9 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
 // P721 (B2b-2b part 1b): no up-step while the half OR the per-frame-cost step is pending (the up would fight the step still landing);
 // one predicate for every up-step caller (half up, rung-2 return, level > 0 up)
 inline bool LadderUpOk(const LadderCtl& c) { return !c.pending && !c.costPending; }
-// P721: no cost code while ANY swap is open (two rebuilds never at once), or while the latch's own rebuild is asked
-inline bool LadderCostCodeBlocked(bool latch, bool asked, bool swapOpen) { return swapOpen || (latch && asked); }
+// P676/P721: Auto offers the cost step only Active, at a running FG multiplier the plan keeps, and never while ANY swap is open (two
+// rebuilds never at once) or the latch's own rebuild is asked
+inline bool LadderCostStepOpen(bool active, int runMult, int planMult, bool latch, bool asked, bool swapOpen) { return active && runMult >= 2 && planMult == runMult && !swapOpen && !(latch && asked); }
 inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 {
     if (!LadderUpOk(c)) return c;
@@ -443,7 +447,7 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
     if (c.cap > 0) a.half = c.cap;
     const LadderPos n = LadderUpList(c.pos, a);
     if (LadderRank(c.pos) == 2) { c.liftedCap = c.cap; c.cap = 0; c.msSinceHalfUp = 0.0; }   // P629: left the half upward (gate: LadderHalfUpWins)
-    else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; c.halfRetrips = Rung2RetripsAtOtherEntry(c.halfRetrips, c.msSinceHalfUp); }
+    else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }   // CAD-21: an entry from below keeps the re-trip count
     c.pos = n;
     return c;
 }
@@ -488,12 +492,15 @@ inline LadderCtl LadderCtlNewGraph() { return {}; }
 // a fresh ask (pending false -> true), kept while it stays pending (B2b-2: landed = the capped plan runs on a later epoch)
 struct LadderCostMem { int ask = 0; bool pending = false; double pendingMs = 0.0; int taken = 0; bool dead = false; uint32_t askEpoch = 0;
                        bool lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0.0;   // P764/P773: survive a new graph (the retry timer too), cleared by a source change (as dead)
-                       int deadFails = 0; double deadRetryMs = 0.0; };   // P787: the dead bit's retry timer, the same lifetime
+                       int deadFails = 0; double deadRetryMs = 0.0;   // P787: the dead bit's retry timer, the same lifetime
+                       // CAD-20: the half's P629 re-trip back-off is per stretch, not per graph (a lift that returns as a swap must not reset it)
+                       int halfRetrips = 0; double msSinceHalfUp = -1.0; };
 inline LadderCostMem LadderCostMemOf(const LadderCtl& c, LadderCostMem m, uint32_t epoch)
 {
     if (c.costPending && !m.pending) m.askEpoch = epoch;
     m.ask = c.costAsk; m.pending = c.costPending; m.pendingMs = c.costPendingMs; m.taken = c.costTaken; m.dead = c.costDead; m.lowerDead = c.lowerDead;
     m.lowerFails = c.lowerFails; m.lowerRetryMs = c.lowerRetryMs; m.deadFails = c.deadFails; m.deadRetryMs = c.deadRetryMs;
+    m.halfRetrips = c.halfRetrips; m.msSinceHalfUp = c.msSinceHalfUp;
     return m;
 }
 inline LadderCostMem LadderCostMemFor(const LadderCostMem& m, bool sourceChanged) { return sourceChanged ? LadderCostMem{} : m; }
@@ -501,6 +508,7 @@ inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
 {
     c.costAsk = m.ask; c.costPending = m.pending; c.costPendingMs = m.pendingMs; c.costTaken = m.taken; c.costDead = m.dead; c.lowerDead = m.lowerDead;
     c.lowerFails = m.lowerFails; c.lowerRetryMs = m.lowerRetryMs; c.deadFails = m.deadFails; c.deadRetryMs = m.deadRetryMs;
+    c.halfRetrips = m.halfRetrips; c.msSinceHalfUp = m.msSinceHalfUp;
     return c;
 }
 // P690 (B2b-2a): Auto -> delivery: what Auto saw under the ask. epoch = the word's epoch of Auto's tick, code = the pending ask it planned
@@ -661,17 +669,8 @@ inline const typename Map::mapped_type* RateGraphRecall(const Map& m, int key, c
     const auto it = m.find(key);
     return it != m.end() && it->second.settings == s && it->second.display == d ? &it->second : nullptr;
 }
-// P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is live-able when it is the same graph
-// once its multiplier is set to the running one, and its multiplier is no higher than the graph's built one (the ~7080 rule pushcore
-// applySettings enforces). sameGraph = the filter's SameGraph (static there; it compares the multiplier first, hence the substitution)
-template <class S, class SameG>
-inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph)
-{
-    S t = trial; t.multiplier = cur.multiplier;
-    return !(sameGraph(t, cur) && int(trial.multiplier) <= builtMult);
-}
 // the cap lift, LEVEL-triggered: owed while the ladder cap is 0 and the applied multiplier still sits on the cap the last live apply
-// carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeld (half -> up
+// carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeldLadder (half -> up
 // turns rung 2 on) and the failed-upgrade block, and must NOT stamp m_lastUpgradeQpc (P333 would read rung 2 as a failed upgrade)
 struct LadderLift { bool owed = false, bypassHeld = false, bypassFailed = false, stampAllowed = true; };
 inline LadderLift LadderLiftApply(const LadderCapRead& capRead, int appliedMult, int capAtLastLiveApply, bool capOnlyRaise, int nextMult)
@@ -711,6 +710,16 @@ inline bool Rung2SwapLatch(bool latched, bool liveRungOn, double msLiveRungOn, b
     if (latched) return !retiredSinceLatch && (liveRungOn || swapping || (msSinceAsk >= 0 && msSinceAsk < kSwapAskHoldMs));
     return SwapRungAllowed(liveRungOn, msLiveRungOn, swapping, msSinceRetire);
 }
+// P603/P681: the Auto tick's one latch verdict: Rung2SwapLatch, then the rebuild rule (orchestrator 12-06: never two rebuilds at once):
+// a pending cost rung goes first unless the latch's own rebuild is in flight (asked or a swap open). ev: what the loop logs; a set the
+// yield vetoes is kLatchKept (nothing logged or reset), kLatchYield = the yield alone cleared a held latch
+enum SwapLatchEv { kLatchKept, kLatchSet, kLatchYield, kLatchCleared }; struct SwapLatchTick { bool on; SwapLatchEv ev; };
+inline SwapLatchTick LadderSwapLatchTick(bool was, bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire, bool retiredSinceLatch,
+                                         double msSinceAsk, bool costPending, bool rebuildInFlight)
+{
+    const bool raw = Rung2SwapLatch(was, liveRungOn, msLiveRungOn, swapping, msSinceRetire, retiredSinceLatch, msSinceAsk), on = raw && (!costPending || rebuildInFlight);
+    return {on, on == was ? kLatchKept : on ? kLatchSet : raw ? kLatchYield : kLatchCleared};
+}
 // P607 (R-a): the live-rung time that SwapRungAllowed needs is ACCUMULATED across re-entries: added while the live rung is on
 // (dt clamped, so a stalled tick cannot latch at once), kept through offs shorter than kLiveGapResetMs (longer than the P508 30 s
 // re-trip window: a load that comes back every 35 s with a 4 s dwell each time still reaches 10 s), zeroed after a 120 s off gap
@@ -725,15 +734,24 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
     else { a.offMs += dt; if (a.offMs >= kLiveGapResetMs) a.onMs = 0.0; }
     return a;
 }
-// P501: no Auto upgrade while rung 2 (the fast model) carries the load: the upgrade waits (re-decided on a later tick) instead of
-// counting as "not an upgrade" (which would skip the budget check and the 5-minute block). User input changes still apply.
-// true = hold the upgrade now
-inline bool AutoUpgradeHeld(bool up, bool inputs, bool rung2On) { return up && !inputs && rung2On; }
-// P756 (C1): + the ladder off full (level > 0: 2X or no generated frames) holds the upgrade too, and an input that is ONLY the delivery
-// cap's change (a ladder cap lift) does not bypass it while off full; any other input (settings, display, frame rate, the cost ask) still applies
-inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, bool rung2OrHalf, bool offFull)
+// P501/P756: no Auto upgrade while the ladder is off full (rung 2 carries the load, the half-step, level > 0: 2X or no generated
+// frames): the upgrade waits (re-decided on a later tick) instead of counting as "not an upgrade" (which would skip the budget check
+// and the 5-minute block). An input that is ONLY the delivery cap's change (a ladder cap lift) does not bypass it while level > 0;
+// any other input (settings, display, frame rate, the cost ask) and every step-down apply. true = hold the upgrade now
+inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p)
 {
-    return up && (inputs ? (capOnlyInput && offFull) : (rung2OrHalf || offFull));
+    return up && (inputs ? (capOnlyInput && p.level > 0) : (p.rung2On || p.halfOn || p.level > 0));
+}
+// P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is no swap when it applies live (the
+// same graph at the running multiplier, multiplier up to built: the ~7080 rule pushcore applySettings enforces) or when the upgrade
+// hold keeps it (S3e: ONE upgrade check for both: the hold's own verdict, isUpgrade = the filter's IsUpgrade; dropping the cap is a
+// cap-only input, so the hold keeps an upgrade only off full groups): then the merged cap stays and the cost step stays offered.
+// sameGraph = the filter's SameGraph (it compares the multiplier first, hence the substitution); built 0 (unknown) = not live
+template <class S, class SameG, class Up>
+inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph, Up isUpgrade, const LadderPos& p)
+{
+    S t = trial; t.multiplier = cur.multiplier;
+    return !((sameGraph(t, cur) && trial.multiplier <= builtMult) || AutoUpgradeHeldLadder(isUpgrade(cur, trial), true, true, p));   // an input: only offFull counts
 }
 // P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
 // from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
@@ -1276,9 +1294,81 @@ constexpr const char* kAdmCsvHeader =
     "stats_ok,busy_run,full_recent_ms,full_recent_n,reduced_recent_ms,reduced_recent_n,ratio,route_ms,predicted_full,budget,cost_known,cost_over,cost_age_ms,"
     "swap_open,old_attached,quick_phase,tr_open,ms_since_swap_start,ms_since_handover,ms_since_teardown,transition,hold_excused,held_net_on,grace,hist_n,"
     "probing,good_run,backoff_s,hold_until_left_ms,suspicion,gate,action,why,scr_unknown";
-inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why)
+// S2a: the record tail (log-only, nothing in the product reads it), appended after scr_unknown: the inputs the 51 columns lack,
+// so a replay can feed the stepper every fact of both Auto loops (ev win = an admission window, plan = a 1 s Auto tick)
+enum AdmRecFlag : int { kRecAdmOn = 1, kRecReloading = 2, kRecActive = 4, kRecRunning = 8, kRecFlushed = 16, kRecRateChanged = 32,
+                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512 };   // kRecCtl: the whole ctl, else from the word
+struct AdmRec {
+    const char* ev = "win"; int flags = 0; double swapAgeMs = -1; int lock = -1;   // swap age: the core's m_swapQpc clock; lock -1 not reached, 0 busy, 1 taken
+    int graceIn = -1, histIn = -1, goodIn = -1;   // at the tick's entry: a between-window change = the previous row's after vs these
+    uint64_t ladWord = 0; LadderCtl lad; double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0;
+    ScreenGate scr;
+    const double* dec = nullptr;   // S2a-2: a plan row's Decide inputs (kDecIn values, AutoTag::dec), written after scr_hist
+};
+// S2a-2: Decide's inputs as the tick's real Decide call saw them (-1 = not reached this tick: an early exit)
+inline constexpr int kDecIn = 17;
+// P324: from this many admission windows in a row with the core lock busy, a window is judged from the delivery counts
+// with the last locked window's swap state (the filter's delivery thread and the replay classifier read this one value)
+inline constexpr int kAdmBusyJudgeAfter = 3;
+constexpr const char* kAdmRecTail =
+    "ev,flags,swap_age_ms,lock,grace_in,hist_n_in,good_in,lad_word,lad_level,rung2_on,half_on,cap,pending,pending_ms,half_dead,half_retrips,ms_since_half_up,"
+    "lifted_cap,cost_pending,cost_pending_ms,cost_ask,cost_taken,cost_dead,lower_dead,lower_fails,lower_retry_ms,dead_fails,dead_retry_ms,cost_held,"
+    "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist,"
+    "set_serial,cap,src_w,src_h,src_fps,src_hdr,src_class,disp_hz,disp_w,disp_h,disp_hdr,disp_vrr,learn_session,cost_ms,budget_ms,out_mult,out_graph";
+inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
 {
-    return std::snprintf(buf, cap,
+    LadderCtl l = r.lad;
+    if (!(r.flags & kRecCtl)) { const LadderWord w = LadderUnpack(r.ladWord); l = {}; l.pos = w.pos; l.cap = w.cap; l.costAsk = w.costAsk; l.costPending = w.costPending; }
+    int n = std::snprintf(buf, cap, ",%s,%d,%.1f,%d,%d,%d,%d,%llu,%d,%d,%d,%d,%d,%.1f,%d,%d,%.1f,%d,%d,%.1f,%d,%d,%d,%d,%d,%.1f,%d,%.1f,%d,%d,%.1f,%.1f,%.1f,%d,%d,%d,%d,",
+        r.ev, r.flags, r.swapAgeMs, r.lock, r.graceIn, r.histIn, r.goodIn, (unsigned long long)r.ladWord, l.pos.level, int(l.pos.rung2On), int(l.pos.halfOn), l.cap,
+        int(l.pending), l.pendingMs, int(l.halfDead), l.halfRetrips, l.msSinceHalfUp, l.liftedCap, int(l.costPending), l.costPendingMs, l.costAsk, l.costTaken,
+        int(l.costDead), int(l.lowerDead), l.lowerFails, l.lowerRetryMs, l.deadFails, l.deadRetryMs, int(l.costHeld), int(l.costWithdrawn),
+        r.sinceUpMs, r.sinceDownMs, r.sinceProbeMs, r.changes, r.rung2Retrips, r.costLowerRetrips, r.scr.n);
+    for (int i = 0; i < r.scr.n && n > 0 && size_t(n) < cap; ++i) {   // h[0] newest; bits qpOk 1, costKnown 2, costOver 4, transition 8, unknown << 4
+        const ScrWin& w = r.scr.h[i];
+        n += std::snprintf(buf + n, cap - size_t(n), "%s%u/%u/%u/%d", i ? ";" : "", w.expected, w.drawn, w.rdrop,
+                           int(w.qpOk) | int(w.costKnown) << 1 | int(w.costOver) << 2 | int(w.transition) << 3 | int(w.unknown) << 4);
+    }
+    for (int i = 0; r.dec && i < kDecIn && n > 0 && size_t(n) < cap; ++i) n += std::snprintf(buf + n, cap - size_t(n), ",%.3f", r.dec[i]);
+    return n > 0 && size_t(n) + 1 < cap ? n + std::snprintf(buf + n, cap - size_t(n), "\n") : -1;
+}
+inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why, const AdmRec* rec = nullptr);
+// S2a: one record line (the 51 columns + the tail) to the admission file; both Auto loops write through it (fwrite locks the stream)
+inline void AdmRecWrite(FILE* f, const AdmCsvRow& row, const AdmRec& rec, const char* action, const char* why)
+{
+    char buf[2048];
+    const int len = f ? AdmCsvLine(buf, sizeof buf, row, action, why, &rec) : -1;
+    if (len > 0) std::fwrite(buf, 1, size_t(len) < sizeof buf ? size_t(len) : sizeof buf - 1, f);
+}
+template <class F> struct AtExit { F f; ~AtExit() { f(); } };   // S2a: the Auto tick's record row at every exit of the tick
+// S2a-2: the 1 s Auto loop's actions, one bit per kind. Every action site in AutoLoop tags its tick (recTag(kAct...)), and the
+// tick's plan row carries the kinds ('|'-joined in the action column, "hold" = none), apply's reason as the why, and Decide's inputs
+enum AutoAct : uint32_t { kActApply = 1, kActCapSet = 2, kActCapLift = 4, kActNoCap = 8, kActSettle = 16, kActLatchSet = 32, kActLatchClear = 64,
+                          kActRoute = 128, kActRouteDwell = 256, kActReCost = 512, kActUpgradeFailed = 1024, kActKept = 2048, kActMultHold = 4096, kActNrHold = 8192 };
+inline constexpr const char* kAutoActNames[] = { "apply", "cap set", "cap lift", "no cap", "settle", "latch set", "latch clear", "route", "route dwell",
+                                                 "re-cost", "failed upgrade", "kept", "mult hold", "nr hold" };
+struct AutoTag {
+    uint32_t acts = 0; std::string why; double dec[kDecIn];
+    static constexpr size_t kWhyMax = 240;   // the apply reason's cap in the record line (a bounded field for the reader)
+    AutoTag() { std::fill(dec, dec + kDecIn, -1.0); }
+    void operator()(uint32_t a, std::string_view w = {}) {   // why: apply's reason (no quote: the reader splits on it), at most 240 chars
+        acts |= a;
+        if (!w.empty()) { why.assign(w.substr(0, kWhyMax)); std::replace(why.begin(), why.end(), '"', '\''); }
+    }
+    template <class S, class Src, class D, class C> void In(uint32_t serial, const S& s, const Src& src, const D& d, uint32_t learn, const C& c) {
+        const double v[kDecIn] = { double(serial), double(s.autoCap), double(src.w), double(src.h), src.fps, double(src.hdr), double(src.contentClass), d.refreshHz,
+                                   double(d.width), double(d.height), double(d.hdr), double(d.vrr), double(learn), c.predictedMs, c.budgetMs, double(c.multiplier), double(GraphMultOf(c)) };   // CAD-18: + the graph k (part B: its built k)
+        std::copy(v, v + kDecIn, dec);
+    }
+    std::string Action() const {
+        std::string a;
+        for (size_t i = 0; i < std::size(kAutoActNames); ++i) if (acts >> i & 1) a += (a.empty() ? "" : "|") + std::string(kAutoActNames[i]);
+        return a.empty() ? "hold" : a;
+    }
+};
+inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why, const AdmRec* rec)
+{
+    const int n = std::snprintf(buf, cap,
         "%.3f,%.1f,%d,%u,%.3f,%.3f,%llu,%llu,%llu,%llu,%llu,%d,%d,%u,%u,%u,%.1f,"
         "%d,%d,%.2f,%d,%.2f,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%.0f,"
         "%d,%d,%d,%d,%.0f,%.0f,%.0f,%d,%d,%d,%d,%d,"
@@ -1289,6 +1379,9 @@ inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* act
         int(r.scr.costKnown), int(r.scr.costOver), r.costAgeMs,
         r.swapOpen, r.oldAttached, r.quickPhase, r.trOpen, r.msSinceSwapStart, r.msSinceHandover, r.msSinceTeardown, int(r.scr.transition), r.holdExcused, r.heldNetOn,
         r.grace, r.histN, r.probing, r.goodRun, r.backoffS, r.holdUntilLeftMs, r.suspicion, ScrWhyText(r.gate), action, why ? why : "", int(r.scr.unknown));
+    if (!rec || n <= 0 || size_t(n) >= cap) return n;
+    const int t = AdmRecTail(buf + n - 1, cap - size_t(n) + 1, *rec);   // over the base line's '\n'
+    return t > 0 ? n - 1 + t : -1;
 }
 // The frames the clock expects on screen in a window: output rate at the level (0 = the full multiplier, 1 = 2X midpoints,
 // 2 = source frames only), capped at the display's refresh when known

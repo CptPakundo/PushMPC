@@ -15,15 +15,15 @@ constexpr Files kNoModel{true, true, false, true};
 constexpr Files kNoShaders{true, true, true, false};
 constexpr uint32_t kAmd = 0x1002, kIntel = 0x8086, kQualcomm = 0x5143, kNvidia = 0x10DE;
 
-// NVIDIA never routes here (native VFG unchanged), whatever the files and the unlock say
-static_assert(!Decide(kNvidia, false, kAll, false, true).route && !Decide(kNvidia, false, kAll, false, true).available);
-static_assert(!Decide(kNvidia, false, kAll, false, true).hardware);
+// NVIDIA with native VFG (RTX 30/40/50) never routes here, whatever the files and the unlock say
+static_assert(!Decide(kNvidia, false, kAll, false, true, true).route && !Decide(kNvidia, false, kAll, false, true, true).available);
+static_assert(!Decide(kNvidia, false, kAll, false, true, true).hardware);
 // software adapters never
-static_assert(!Decide(0x1414, false, kAll, false, true).available && !Decide(kAmd, true, kAll, false, true).available);
-static_assert(!Decide(0, false, kAll, false, true).route);
+static_assert(!Decide(0x1414, false, kAll, false, true, false).available && !Decide(kAmd, true, kAll, false, true, false).available);
+static_assert(!Decide(0, false, kAll, false, true, false).route);
 
 constexpr bool Row(uint32_t vendor, Files f, bool off, bool allows, bool hw, bool avail) {
-    const Decision d = Decide(vendor, false, f, off, allows);
+    const Decision d = Decide(vendor, false, f, off, allows, false);
     return d.route && d.hardware == hw && d.available == avail && (avail ? d.reason[0] == 0 : d.reason[0] != 0);
 }
 // vendor x files complete / each piece missing x unlock off / pending-or-passed (allows) / failed (!allows)

@@ -37,6 +37,7 @@
 #include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
+#include "PushMpcPacing.h"   // kCadenceTolerance, WholeMult / CadenceEven (the one cadence rule)
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -208,7 +209,7 @@ inline bool RouteGrowthApplies(uint32_t runningMultiplier, uint32_t newMultiplie
 }
 struct Source {
     UINT w = 1920, h = 1080;
-    double fps = 23.976;      // in stream time (playback rate included)
+    double fps = 23.976;      // in stream time (playback rate included); the PLAN cadence = StepTracker::Plan, the fastest seen (whichever part plays)
     bool hdr = false;         // PQ / HLG
     double bppEq = -1;        // H.264-equivalent bits per pixel per frame (< 0 = unknown)
     bool tenBit = false;      // P010 input (10-bit)
@@ -219,6 +220,7 @@ struct Source {
     bool contentCg = false;   // drawn, and rendered 3D CG (cel-shaded / toon-rendered) rather than hand-drawn (ContentDetect)
     int showChoice = -1;      // the user's own mode for this show (0 Full, 1 Camera only, 2 Off; -1 none): a preference, not detection
     RouteCost route;          // the held-frame route's measured work while it is armed (nothing measured / not armed: no term)
+    double cad[4] = {}; size_t nCad = 0;   // CAD-3b5: the seen cadences (fps, rate included; StepTracker::seen); none = part A. fps is their fastest, so Decide's multiplier is the smallest k (CAD-4f)
     int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
                               // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
 };
@@ -543,6 +545,10 @@ struct Costs {
     // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
     // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
     int ladderUpCap = 0;
+    // CAD-23 (orchestrator (a), not a cost): the FG ladder half's k while its cap is on and the P603/P607 latch holds (runtime only, never
+    // learned or saved). Auto's multiplier pick never goes below it (the half already IS the multiplier rung; the rest is per-frame cost).
+    // Pinned multipliers ignore it. 0 = none.
+    int ladderFloor = 0;
     // NRS7 (not a cost): the running graph's NR work size (PushCoreSettings.nrSize, -1 = no NR running / unknown). Set by the caller
     // from the applied settings (SetRunningTier); never learned or saved. Decide's NR-size step (NR priority Performance) needs
     // kNrSizeUpSpareMs more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce).
@@ -644,7 +650,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int animeModel = -1;      // srMethod Anime: the model (PushMpcAnimeSr.h index = PUSHCORE_ANIME_SR_*)
     int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
     std::wstring animeSrNote; // what Auto made of the anime upscalers
-    int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false;
+    int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (PushMpcPacing.h BuiltMult), else part A
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);
     bool nrHdrProtect = kNrHdrProtectDefault; // HL-1: NVIDIA Neural Rendering's HDR highlight protection (NrHdrProtectOn of Settings.nrHdrProtect), Auto and Custom
@@ -695,7 +701,6 @@ inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
 // ------------------------------------------------------------------------------------------------ rules
 inline constexpr double kBudgetShare = 0.85;      // 15 % headroom against the p95 cost
 inline constexpr double kRefreshSlack = 1.02;     // output fps <= refresh x 1.02
-inline constexpr double kCadenceTolerance = 0.02; // refresh / output fps within 2 % of a whole number
 inline constexpr double kHighSpareMs = 3.0;       // High (PushFlow Quality) only with this much p95 to spare
 // Fixed refresh (no VRR): a multiplier whose output reaches one new frame per refresh (refresh / fps < 1.5) has no slack
 // for a late frame (it repeats a whole refresh, the hold doubles), so it must fit with this much more to spare. Measured
@@ -714,12 +719,6 @@ inline constexpr double kDebandAnimeLowBpp = 0.5;
 // VSR style Auto: Blu-ray class at or above this (1080p H.264 remux 0.5-0.7, UHD HEVC ~0.68): high bitrate
 inline constexpr double kHighBitrateBpp = 0.40;
 
-inline bool CadenceEven(double refresh, double outFps)
-{
-    if (outFps <= 0) return false;
-    const double r = refresh / outFps, k = std::round(r);
-    return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance;
-}
 // The longest time one output frame stays on screen (ms): with VRR 1 / fps; on a fixed refresh round(k) refreshes for an
 // even cadence and ceil(k) for an uneven one (k = refresh / fps).
 inline double HoldMs(const Display& d, double outFps)
@@ -889,14 +888,6 @@ inline int& PushFlowCeiling() { static int v = 16; return v; }
 inline constexpr int kPushFlowOnceAbove = 4;
 // the largest multiplier any method of the loaded core makes (the clamp on what goes to pushcore)
 inline int CoreCeiling() { return std::max(VfgCeiling(), PushFlowCeiling()); }
-// The no-output guard (the filter): source frames keep going into pushcore while none has come out for this long (and for
-// this many submits) -> the filter shows the source frames itself, so a stuck engine never leaves a black picture
-inline constexpr double kNoOutputMs = 1500.0;
-inline constexpr int kNoOutputSubmits = 24;
-inline bool CoreOutputStalled(double msSinceOutput, int submitsSinceOutput, bool running)
-{
-    return running && submitsSinceOutput >= kNoOutputSubmits && msSinceOutput >= kNoOutputMs;
-}
 // The delivery check (the filter, every 10 s of playback): this many generated frames dropped or shown late in the window
 // means the multiplier does not hold here even when the GPU timings fit (the renderer's own per-frame work, for one, is
 // not in them): Auto caps the multiplier one step lower (DeliveryCap below)
@@ -1048,6 +1039,7 @@ inline std::vector<FgMethod> FgOrder(const Gpu& g)
 }
 // DirectML VFG makes at most 8x (the engine's limit); native NVIDIA VFG (RTX 30+) up to VfgCeiling()
 inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
+inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : CoreCeiling(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? std::min(4, MaxMultiplier(m, g)) : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
 inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 {
     switch (g.family) {
@@ -1465,23 +1457,30 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     bool nrAboveRunning = false;
     auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(c, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
     auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(c, m, q, mm); };
+    auto costAt = [&](FgMethod m, int q, int mm, double base) { return base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs; };   // the plan at mm (pickFor, fitsAt)
+    const int liveCap = d.battery && s.onBattery == BatteryMode::Light ? 2 : s.autoCap;   // CAD-4e: Auto's caps as ONE value (delivery cap, battery Light 2x) for part B's live max: pass 0 and the outcome gate
+    // CAD-7: part B's built multiplier at mm x fps (pass 0 and the outcome gate): u = the whole count for every seen cadence (0 = none); the live cap
+    // (LiveMax) binds only where k must change live (u above mm); one seen cadence = fps (u = mm) is never capped, so it asks what none asks
+    auto builtAt = [&](FgMethod m, int mm) { const int u = BuiltMult(fps * mm, src.cad, src.nCad, CoreCeiling()); return u > mm && u > LiveMax(m, g, r.sr && r.srMethod == Upscaler::IntelVsr, liveCap) ? 0 : u; };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
         // VRR 1 / fps, so the largest). A tie (within 0.05 ms) goes to the cadence-even one, then to the larger. So an
         // even multiplier wins whenever it is as smooth (5x over 6x-8x at 240 Hz), but Auto never drops to a much lower
         // multiplier just for evenness (High at 240 Hz: 4x, uneven, holds 12.5 ms; 2x, even, would hold 20.8 ms).
-        int best = 1, lastFit = 1;
+        int best = 1, lastFit = 1, skipped = 0;
         double bestHold = HoldMs(d, fps);
         bool bestEven = true;
         std::wstring brk;
         const int maxM = s.autoCap >= 2 ? std::min(MaxMultiplier(m, g), s.autoCap) : MaxMultiplier(m, g);
+        int pass = src.nCad ? 0 : 1;   // CAD-3b6: pass 0 keeps only a whole count for every seen cadence (part B); none kept but some skipped: pass 1 = part A (today's loop)
+        for (;; ++pass, best = lastFit = 1, bestHold = HoldMs(d, fps), bestEven = true, brk.clear()) {
         for (int mm = 2; mm <= maxM; ++mm) {
             const double out = fps * mm;
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
-            const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
+            const double cost = costAt(m, q, mm, base);
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
             const double tierHold = tierHoldFor(m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
             if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
@@ -1495,27 +1494,27 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), margin);
                 break;
             }
+            if (!pass && !builtAt(m, mm) && ++skipped) continue;
             lastFit = mm;
             const double h = HoldMs(d, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
             const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && (even && !bestEven || even == bestEven));
             if (best == 1 || better) { best = mm; bestHold = h; bestEven = even; }
         }
-        if (brk.empty()) brk = maxM < MaxMultiplier(m, g) ? std::format(L"{}x: frames came late at {}x during this file (delivery measured)", maxM, maxM + 1)
+        if (pass || best >= 2 || !skipped) break; }
+        if (brk.empty()) brk = maxM < MaxMultiplier(m, g) ? std::format(L"{}x: Auto's cap after late frames in this file (delivery check or FG ladder hold)", maxM)
                                                         : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m, g));
         if (best >= 2 && !bestEven) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, bestHold, brk);
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
-        stop = brk;
+        if (const int fl = std::min(c.ladderFloor, maxM); fl > best) { brk = std::format(L"{}x: the FG ladder's half holds it (multiplier floor, per-frame cost first); {}", fl, brk); best = fl; }   // CAD-23
+        stop = pass && src.nCad ? L"part A, no whole count for every seen cadence; " + brk : brk;
         return best;
     };
     // Prefer visuals' VFG quality (set below): 0 High; 1 Medium (no RTX VSR level lets VFG High reach 2x); 2 Low (no level
     // lets VFG Medium reach 2x either)
     int visTier = 0;
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
-    auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
-        const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
-        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm);   // P583 tier hold; NRS6 margin
-    };
+    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm); };   // P583 tier hold; NRS6 margin
     // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
     auto chooseFgIn = [&](double base, FgMethod only) {
         Pick p;
@@ -1848,6 +1847,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
     } else r.guardNote = r.multiplier >= 2 ? L"scene score only (no NVIDIA optical flow)" : L"";
+    if (const int b = s.smoother == kAuto ? builtAt(r.fgMethod, r.multiplier) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate, builtAt: the same rule as pass 0)
     // on battery (OnBattery = Light): frame generation 2x at most, VSR level 2 at most, no Neural Rendering / deband, SDR to HDR
     // boost Low, the cut guard without optical flow
     if (d.battery && s.onBattery == BatteryMode::Light) {
@@ -1861,7 +1861,6 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // P820: the predicted cost describes the plan that runs (it was the pre-clamp plan's, so the FG ladder's base, Decide under
         // the resolved / hold cap, could cost a higher multiplier than every 2x trial). Same terms as fixedCost / VSR / the guard above
         debandMs = 0;
-        r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
         r.predictedMs = baseCost(false) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs
                       + (r.sr ? VsrCost(c, r.srLevel, atOutput, pixOut, r.srFamily, method) : 0.0) + (r.multiplier >= 2 ? c.guardScore * c.card : 0.0);
     }
@@ -1885,28 +1884,43 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 }
 
 // ------------------------------------------------------------------------------------------------ source frame interval
-// The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value:
-// the median of the first kFirst steps (LAV delivers them within a few hundred ms), times the playback rate they were
-// made at (the splitter divides timestamps by the rate), so `base` is the interval at 1.0x. A rate change only divides
-// `base` by the new rate (no estimate converging over seconds). After the first value, only a large (> 10 %) mismatch
-// sustained over 3 windows of kWindow steps (~4 s at 24 fps) re-measures it (a file whose frame rate really changes).
-// Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
+// The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value: Interval() of
+// the first kFirst steps (LAV delivers them within a few hundred ms) times the playback rate they were made at (the splitter divides
+// timestamps by it), so `base` (cur: what plays now) is at 1.0x; a rate change only divides by the new rate. Then 3 windows in a row of
+// kWindow steps whose median is not the same cadence (~4 s at 24 fps) re-measure `base` (a file whose frame rate really changes). A
+// value re-measured or confirmed by 3 agreeing windows (the same count) is sustained: `seen` = the distinct sustained cadences (CAD-1
+// part B), Plan() = the shortest (part A: the first value is provisional until sustained; never relaxes, kept over a seek; a new stream
+// is a new StepTracker). Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
 struct StepTracker {
     static constexpr size_t kFirst = 8, kWindow = 32;
+    // the same cadence = within 10 %, the gate AND Interval()'s band: 1-ms-rounded stamps put one cadence on neighbours 3 % apart (33/34,
+    // 41/42 ms), 24p/30p are 25 % apart; S3j: the wider 0.5..1.5 band blended a 24p burst into a stuck 30p value (CAD-3a table row)
+    static constexpr double kSameCadence = 0.10;
     double base = 0;                 // the interval at 1.0x in ms, 0 = not measured yet
     long long last = LLONG_MIN;      // the previous timestamp (100 ns)
-    long long winFrom = LLONG_MIN;   // the timestamp the first window's steps start at
-    std::vector<double> win;
-    int mismatch = 0;
+    std::vector<double> win, seen;   // seen: sustained intervals at 1.0x, each more than kSameCadence from the others
+    int mismatch = 0, agree = 0;
     enum Event { None, First, Remeasured };
-    void Reset() { last = LLONG_MIN; winFrom = LLONG_MIN; win.clear(); mismatch = 0; }
+    void Reset() { last = LLONG_MIN; win.clear(); mismatch = agree = 0; }
+    static bool Same(double a, double b) { return std::fabs(a - b) / b <= kSameCadence; }
     static double Median(std::vector<double> v)
     {
         if (v.empty()) return 0;
         std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
         return v[v.size() / 2];
     }
+    // the ONE estimator (first value and re-measure): the median rejects a dropped or repeated frame and the other cadence; the mean of
+    // the steps of its cadence averages out 1-ms rounding and jitter (rounded 23.976: 41.71 over 32 steps, not 42.0)
+    static double Interval(const std::vector<double>& v)
+    {
+        const double med = Median(v); double s = 0; int n = 0;
+        for (double x : v) if (Same(x, med)) s += x, ++n;
+        return n ? s / n : med;
+    }
     double Step(double rate) const { return base > 0 ? base / (rate > 0 ? rate : 1.0) : 0; }
+    double Plan(double rate) const { return seen.empty() ? Step(rate) : *std::min_element(seen.begin(), seen.end()) / (rate > 0 ? rate : 1.0); }
+    double Seen(double ms) const { double c = 0; for (double s : seen) if (Same(ms, s) && (!c || std::fabs(ms - s) < std::fabs(ms - c))) c = s; return c; }   // CAD-4b (B1): the seen cadence nearest a 1.0x pair span within kSameCadence, 0 = none (a gap, a drop)
+    void Sustained() { if (std::none_of(seen.begin(), seen.end(), [&](double c) { return Same(base, c); })) seen.push_back(base); }
     Event Add(long long pts, bool disc, double rate)
     {
         if (rate <= 0) rate = 1.0;
@@ -1915,26 +1929,22 @@ struct StepTracker {
         if (disc || prev == LLONG_MIN || pts <= prev) return None;
         const double step = double(pts - prev) / 1e4;
         if (step < 1.0 || step > 250.0) return None;
-        if (win.empty() || winFrom == LLONG_MIN) winFrom = prev;
         win.push_back(step);
         if (base <= 0) {
             if (win.size() < kFirst) return None;
-            // the median finds the frame interval (a dropped or repeated frame does not move it); when every step is
-            // near it, the span over all steps is the finer value (timestamps rounded or jittering by a ms or so)
-            const double med = Median(win);
-            bool allNear = true;
-            for (double v : win) allNear = allNear && v > med * 0.5 && v < med * 1.5;
-            base = (allNear ? double(pts - winFrom) / 1e4 / double(win.size()) : med) * rate;
-            win.clear(); winFrom = LLONG_MIN;
+            base = Interval(win) * rate;
+            win.clear();
             return First;
         }
         if (win.size() < kWindow) return None;
-        const double med = Median(win), expect = base / rate;
-        win.clear(); winFrom = LLONG_MIN;
-        if (std::fabs(med - expect) / expect <= 0.10) { mismatch = 0; return None; }
+        const double med = Median(win), next = Interval(win) * rate;
+        win.clear();
+        if (Same(med, base / rate)) { mismatch = 0; if (++agree == 3) Sustained(); return None; }
+        agree = 0;
         if (++mismatch < 3) return None;
         mismatch = 0;
-        base = med * rate;
+        base = next;
+        Sustained();
         return Remeasured;
     }
 };

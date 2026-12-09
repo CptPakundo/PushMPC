@@ -270,7 +270,7 @@ inline const wchar_t* OsdWhyText(OsdWhy w)
 // decision is made, before the inputs are marked as seen) and both its log line and the on-screen change line come from this
 // record; no second chain of checks. Dyn names the log texts the loop formats itself (route ms, NR menu word, ladder step name).
 struct AutoWhyIn {
-    bool inputs = false, inputsBase = false, askLowered = false;      // any input / an input other than the ladder's cost ask
+    bool inputs = false, inputsBase = false, ask = false, askLowered = false;   // any input / an input other than the ladder's cost ask or a seen-cadence move / the cost ask
     bool settings = false, capChanged = false, capDown = false;       // settings changed; the delivery check's cap moved (set or lowered)
     bool display = false, battery = false, onBattery = false, vrr = false;
     bool rate = false, rateRecalled = false;                          // playback speed changed (its earlier graph recalled)
@@ -294,7 +294,8 @@ inline AutoWhy AutoWhyOf(const AutoWhyIn& in)
         if (in.up) return { OsdWhy::GpuRoom, L"", "measured GPU cost: room for more" };
         return in.down ? AutoWhy{ OsdWhy::GpuOver, L"", "measured GPU cost: over budget" } : AutoWhy{ OsdWhy::GpuCost, L"", "measured GPU cost" };
     }
-    if (!in.inputsBase) return { in.askLowered ? OsdWhy::GpuRoom : OsdWhy::GpuOver, L"", "", AutoWhyDyn::Ladder };   // P690 / P756
+    if (!in.inputsBase) return in.ask ? AutoWhy{ in.askLowered ? OsdWhy::GpuRoom : OsdWhy::GpuOver, L"", "", AutoWhyDyn::Ladder }   // P690 / P756
+                               : AutoWhy{ OsdWhy::SourceRate, L"", "measured frame rate (the seen cadences changed)" };   // CAD-10: a seen-cadence move alone (was an empty reason)
     if (in.settings) return in.capChanged ? AutoWhy{ in.capDown ? OsdWhy::DeliveryCheck : OsdWhy::DeliveryOk, L"", "delivery check" }
                                           : AutoWhy{ OsdWhy::Setting, L"", "settings" };
     if (in.display) return { in.battery ? (in.onBattery ? OsdWhy::Battery : OsdWhy::Mains) : in.vrr ? OsdWhy::Vrr : OsdWhy::Display, L"", "display" };

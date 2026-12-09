@@ -636,7 +636,8 @@ LOGIC_MODULE(osd)
         const AutoWhy sr = rec([](AutoWhyIn& in) { in.inputs = in.inputsBase = true; in.rate = true; in.rateRecalled = true; });
         check(sr.osd == OsdWhy::PlaybackRate && std::strcmp(sr.log, "playback rate (the graph this rate ran before)") == 0, L"OSD-M2 speed change back to a known rate: same reason, the recall named in the log", OsdWhyText(sr.osd));
         const AutoWhy fr = rec([](AutoWhyIn& in) { in.inputs = in.inputsBase = true; });
-        check(fr.osd == OsdWhy::SourceRate, L"OSD-M2 input with no setting, display or speed change: the video's frame rate", OsdWhyText(fr.osd));
+        const AutoWhy fs = rec([](AutoWhyIn& in) { in.inputs = true; });   // CAD-10: a seen-cadence move alone (no ask): a named reason, never empty
+        check(fr.osd == OsdWhy::SourceRate && fs.osd == OsdWhy::SourceRate && *fs.log, L"OSD-M2 input with no setting, display or speed change (or a seen-cadence move alone): the video's frame rate", OsdWhyText(fs.osd));
         // NR off at the scene cut (hand-drawn): the record's Content reason with its content word; the log text is the loop's NR line
         const AutoWhy nr = rec([](AutoWhyIn& in) { in.nrCut = true; in.contentClass = 3; });
         check(nr.osd == OsdWhy::Content && std::wstring(nr.what) == L"hand-drawn animation" && nr.dyn == AutoWhyDyn::Nr, L"OSD-M2 NR off at the cut: picture measured, hand-drawn animation", nr.what);
@@ -644,8 +645,8 @@ LOGIC_MODULE(osd)
         const AutoWhy he = rec([](AutoWhyIn& in) { in.heldEnd = true; });
         check(he.osd == OsdWhy::GpuRoom && he.dyn == AutoWhyDyn::Ladder, L"OSD-M2 held ladder lowering lands: the GPU has room for more", OsdWhyText(he.osd));
         // the ladder's cost ask alone: a step = the GPU could not keep up; a lowered ask (recovery) = room for more
-        const AutoWhy ls = rec([](AutoWhyIn& in) { in.inputs = true; });
-        const AutoWhy lr = rec([](AutoWhyIn& in) { in.inputs = true; in.askLowered = true; });
+        const AutoWhy ls = rec([](AutoWhyIn& in) { in.inputs = in.ask = true; });
+        const AutoWhy lr = rec([](AutoWhyIn& in) { in.inputs = in.ask = true; in.askLowered = true; });
         check(ls.osd == OsdWhy::GpuOver && lr.osd == OsdWhy::GpuRoom && ls.dyn == AutoWhyDyn::Ladder && lr.dyn == AutoWhyDyn::Ladder,
               L"OSD-M2 ladder step: could not keep up; its recovery: room for more", std::wstring(OsdWhyText(ls.osd)) + L" / " + OsdWhyText(lr.osd));
     }

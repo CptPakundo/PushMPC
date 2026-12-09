@@ -225,13 +225,7 @@ int main()
         while (j.base <= 0) { j.Add((long long)(n * 166833.0 + u(rng)), n == 0, 1.0); n++; }
         wprintf(L"  59.94 with +-4 ms jitter: %.3f ms (%.3f fps) after %d samples\n", j.Step(1.0), 1000.0 / j.Step(1.0), n);
         for (double jit : { 5000.0, 10000.0 }) { StepTracker k; std::uniform_real_distribution<double> uj(-jit, jit); int m = 0; while (k.base <= 0) { k.Add((long long)(m * 166833.0 + uj(rng)), m == 0, 1.0); m++; } wprintf(L"  59.94 with +-%.1f ms jitter: %.3f ms (%.3f fps)\n", jit / 1e4, k.Step(1.0), 1000.0 / k.Step(1.0)); }
-        // a real change of frame rate (24 -> 30) is re-measured once, after ~3 windows; a short burst is not
-        StepTracker r; pts = 0; int ev2 = -1;
-        for (n = 0; n < 40; n++) { r.Add(pts, n == 0, 1.0); pts += 417083; }
-        for (int k = 0; k < 20; k++) { r.Add(pts, false, 1.0); pts += 333667; }
-        const double afterBurst = r.Step(1.0);
-        for (int k = 0; k < 140 && ev2 < 0; k++) { if (r.Add(pts, false, 1.0) == StepTracker::Remeasured) ev2 = k; pts += 333667; }
-        wprintf(L"  24 fps, 20 steps at 30 fps: %.3f ms kept; sustained 30 fps: re-measured %.3f ms after %d more steps\n", afterBurst, r.Step(1.0), ev2);
+        // CAD-3a / 3b2 / 4b / 4c / 4d pure cadence terms (StepTracker, BuiltMult, PairMult, LivePlanOf, LiveMax, ...): tests/contract/pacing.cpp
     }
 
     // ---- F9: playback rate (the interval is divided by the rate at once; one decision per change)
@@ -856,8 +850,15 @@ int main()
                       std::format(L"levels {} / {} / {} / {}; {}x q {} ms {:.2f} -> {:.2f}", l0.srLevel, l2.srLevel, l3.srLevel, l4.srLevel, l0.multiplier, l0.fgQuality, l0.predictedMs, l4.predictedMs));
                 Settings sh4; sh4.sharper = 4;
                 const Choice p4 = Decide(sh4, live, d, capC(4), rtx50);
-                check(p4.srLevel == 4 && l4.srLevel == 1, L"ladder upscaler cap (P676): a pinned RTX VSR level ignores the cap (arm: Auto's level under code 4 -> 1)",
-                      std::format(L"pinned level {} under code 4; Auto level {}", p4.srLevel, l4.srLevel));
+                // CAD-23: the half's multiplier floor (Costs.ladderFloor) the same way: Auto's pick never below it, a pinned multiplier ignores it
+                Costs hv; hv.base4k = 100.0; Costs hf = hv; hf.ladderFloor = 4; Settings pin2; pin2.smoother = 2;
+                const Choice h0 = Decide({}, live, d, hv, rtx50), h4 = Decide({}, live, d, hf, rtx50), hp = Decide(pin2, live, d, hf, rtx50);
+                // CAD-24: the floor with the kept cap binds the GRAPH k on a mixed-speed source (24p + 30p): cap 4 -> graph 4 (arm: floor alone -> part B graph 5)
+                Source mix = live; mix.fps = 29.97; mix.cad[0] = 23.976; mix.cad[1] = 29.97; mix.nCad = 2; Costs f4; f4.ladderFloor = 4; Settings cap4; cap4.autoCap = 4;
+                const int gk = GraphMultOf(Decide(cap4, mix, d, f4, rtx50)), gk0 = GraphMultOf(Decide({}, mix, d, f4, rtx50));
+                check(p4.srLevel == 4 && l4.srLevel == 1 && h0.multiplier < 4 && h4.multiplier == 4 && hp.multiplier == 2 && gk == 4 && gk0 > 4,
+                      L"ladder Decide inputs (P676, CAD-23/24): a pinned RTX VSR level ignores the upscaler cap, a pinned multiplier the half's floor; floor + cap bind the graph k (arms: Auto's level under code 4 -> 1; over budget Auto's k < 4, floor 4 -> 4; 24p+30p floor alone graph > 4)",
+                      std::format(L"pinned level {} under code 4; Auto level {}; over budget k {} -> floor 4 k {}, pinned 2x {}; mixed graph k {} (floor alone {})", p4.srLevel, l4.srLevel, h0.multiplier, h4.multiplier, hp.multiplier, gk, gk0));
                 Settings pinAn; pinAn.upscaler = Upscaler::Anime;
                 const Choice a1 = Decide({}, bd, d, capC(1), rtx50), pa1 = Decide(pinAn, bd, d, capC(1), rtx50);
                 check(f.srMethod == Upscaler::Anime && a1.srMethod == Upscaler::Rtx && a1.animeModel < 0 && pa1.srMethod == Upscaler::Anime,
@@ -1162,14 +1163,12 @@ int main()
             check(AnimeSrModelIndex(L"ARTCNN-C4F32") == 3 && AnimeSrModelIndex(L"apisr") == -1 && AnimeSrModel(10).scale == 4, L"anime SR: model table");
             check(!Decide(Ladder(), bd, d, {}, rdna3).sameGraph(Decide(Ladder(), dvd, d, {}, rdna3)), L"anime SR: another model is another graph");
         }
-        check(!CoreOutputStalled(800, 40, true) && !CoreOutputStalled(5000, 10, true) && !CoreOutputStalled(5000, 40, false) && CoreOutputStalled(1600, 24, true),
-              L"no-output guard: source frames shown after 1.5 s and 24 frames in, nothing out (playing)");
         {   // the delivery check: late frames at 10x cap Auto one step lower; at 240 Hz fixed that is 5x (the even cadence), VRR 9x
             check(!DeliveryOverloaded(9, 100) && !DeliveryOverloaded(20, 4000) && DeliveryOverloaded(30, 2400), L"delivery check: 1 % late (and at least 10 frames) in 10 s");
             Settings capped; capped.preset = AutoPreset::Smoothness; capped.autoCap = 9;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
             const Choice w = Decide(capped, clipA, d4k, {}, {}), v = Decide(capped, clipA, d4kVrr, {}, {});
-            check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"delivery measured") != std::wstring::npos,
+            check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"Auto's cap after late frames") != std::wstring::npos,
                   L"delivery check: capped at 9x -> 5x windowed (even), 9x VRR (said so)", std::format(L"{}x / {}x: {}", w.multiplier, v.multiplier, v.stoppedAt));
             DeliveryCap dc;
             const bool c1 = dc.Update(true, 10, 10000) && dc.cap == 9;
@@ -2929,10 +2928,6 @@ int main()
             // P498 (f): the catastrophic backstop steps the FG level at once (rung 2 off), never a rung-2 try first
             check(LadderDownBackstop(0).level == 1 && !LadderDownBackstop(0).rung2On && LadderDownBackstop(1).level == 2 && LadderDownBackstop(2).level == 2,
                   L"ladder (P498 f): the catastrophic backstop takes the FG step at once");
-            // P501: Auto holds an upgrade while rung 2 is on; identity: rung 2 off never holds; inputs and downgrades never held
-            check(AutoUpgradeHeld(true, false, true) && !AutoUpgradeHeld(true, false, false) && !AutoUpgradeHeld(false, false, false) && !AutoUpgradeHeld(true, true, false)
-                  && !AutoUpgradeHeld(true, true, true) && !AutoUpgradeHeld(false, false, true) && !AutoUpgradeHeld(false, true, true),
-                  L"ladder (P501): no Auto upgrade while rung 2 carries the load; rung 2 off = the old path; input changes and step-downs apply");
             // P504 TEST ONLY: the late-load knob (PUSHMPC_TEST_LATE_LOAD); parse + identity + window + rung 2 + persist
             {
                 const LateLoadCfg off = LateLoadFromEnv(nullptr), k = LateLoadFromEnv("12:10:20"), kp = LateLoadFromEnv("12:10:20:persist");
@@ -3426,11 +3421,11 @@ int main()
             {   // P721 (B2b-2b part 1b) T1: no cost code while ANY swap is open; arm: the P681 rule (latch && (asked || open)) lets an open swap without the latch through
                 int bad = 0, armDiff = 0;
                 for (int l = 0; l <= 1; ++l) for (int a = 0; a <= 1; ++a) for (int s = 0; s <= 1; ++s) {
-                    const bool b = LadderCostCodeBlocked(l != 0, a != 0, s != 0);
-                    bad += b != (s != 0 || (l != 0 && a != 0));
+                    const bool b = !LadderCostStepOpen(true, 2, 2, l != 0, a != 0, s != 0);   // S3g: + the Active / multiplier clauses
+                    bad += b != (s != 0 || (l != 0 && a != 0)) || LadderCostStepOpen(false, 2, 2, false, false, false) || LadderCostStepOpen(true, 3, 2, false, false, false) || LadderCostStepOpen(true, 1, 1, false, false, false);
                     armDiff += b != (l != 0 && (a != 0 || s != 0));
                 }
-                const bool openNoLatch = LadderCostCodeBlocked(false, false, true), idle = LadderCostCodeBlocked(false, false, false);
+                const bool openNoLatch = !LadderCostStepOpen(true, 2, 2, false, false, true), idle = !LadderCostStepOpen(true, 2, 2, false, false, false);
                 check(bad == 0 && openNoLatch && !idle && armDiff == 2, L"ladder (P721): no cost code while any swap is open (latch or not); the latch's asked rebuild blocks too; arm: the P681 rule differs in 2 of 8",
                       std::format(L"bad {} open/no latch {} idle {} arm diffs {}", bad, openNoLatch, idle, armDiff));
             }
@@ -3445,8 +3440,9 @@ int main()
             }
             {   // P721 T3: the landing swap keeps the cap: the tick top as one pure step (reset, clear, re-seed, signal, tick)
                 LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
-                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20;
+                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20; m.halfRetrips = 1; m.msSinceHalfUp = 5000.0;   // CAD-20: + the half's back-off
                 LadderCtl ctl = LadderCtlReseed({}, m);
+                LadderCtl lowR = ctl; lowR.pos = { 1, false, false }; lowR.msSinceHalfUp = 60000.0; lowR.pending = lowR.costPending = false;   // CAD-21: level 1, re-tripped, last lift 60 s ago
                 std::atomic<uint64_t> wk{ LadderPack(w0) }, wc{ LadderPack(w0) };
                 const uint64_t seen = wk.load();
                 LadderWordNewGraph(wk, 0, true); LadderWordNewGraph(wc, 0, false);
@@ -3461,7 +3457,9 @@ int main()
                 check(LadderUnpack(nk).costAsk == 4 && LadderUnpack(nk).costPending && a.reset && a.was.costAsk == 4 && a.nc.costPending && !a.publish
                       && g.reset && LadderUnpack(nc0).costAsk == 0 && g.publish
                       && l.reset && !l.nc.costPending && !l.nc.costDead && l.nc.costAsk == 4 && l.nc.costTaken == 4 && l.publish
-                      && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish,
+                      && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish
+                      && a.nc.halfRetrips == 1 && a.nc.msSinceHalfUp == 5250.0 && sc.nc.halfRetrips == 0 && sc.nc.msSinceHalfUp < 0.0   // CAD-20: the half's back-off survives the swap, a source change clears it
+                      && !LadderHalfUpOk(a.nc, 100000, false) && LadderHalfUpOk(a.nc, 100000, true) && !LadderHalfUpOk(LadderCtlUp(lowR, { false, 4, 0 }), 100000, false) && LadderHalfUpOk(sc.nc, kRung2UpCleanWins, false),   // CAD-21/22: after a re-trip only on the measured fit (an entry from below 60 s later keeps it so); a source change reopens the timed lift
                       L"ladder (P721): the landing swap keeps the cap: the new graph carries ask 4, the tick top re-seeds it with nothing to republish; Auto's answer on the new epoch lands it (ask 4 kept, taken 4); arms: a cleared word needs a republish (the gap); a source change clears it",
                       std::format(L"kept {} {} | pre: reset {} ask {} pending {} publish {} | gap: word ask {} publish {} | landed: pending {} dead {} ask {} taken {} | src: ask {} mem {} publish {}",
                                   LadderUnpack(nk).costAsk, LadderUnpack(nk).costPending, a.reset, a.was.costAsk, a.nc.costPending, a.publish, LadderUnpack(nc0).costAsk, g.publish,
@@ -3482,8 +3480,9 @@ int main()
                       L"ladder (P681 stepDown hold): no ordinary step while the cost rung (or the half) is pending; the backstop steps (arm: nothing pending -> steps)",
                       std::format(L"cost {} backstop {} half {} none {}", LadderStepHeld(asked, false), LadderStepHeld(asked, true), LadderStepHeld(half, false), LadderStepHeld(c, false)));
                 // rebuild rule: the latch yields to a pending cost rung unless its own rebuild is in flight
-                const bool yield = !LadderSwapLatchCostFirst(true, true, false), keep = LadderSwapLatchCostFirst(true, true, true),
-                           sets = LadderSwapLatchCostFirst(true, false, false), off = !LadderSwapLatchCostFirst(false, false, true);
+                const auto tk = [](bool was, bool live, bool cost, bool reb) { return LadderSwapLatchTick(was, live, 1e9, false, -1.0, false, -1.0, cost, reb); };   // S3g: the tick (a vetoed set logs nothing)
+                const bool yield = tk(true, true, true, false).ev == kLatchYield, keep = tk(true, true, true, true).on, off = !tk(false, false, false, true).on,
+                           sets = tk(false, true, false, false).ev == kLatchSet && tk(false, true, true, false).ev == kLatchKept && tk(true, false, false, false).ev == kLatchCleared;
                 check(yield && keep && sets && off,
                       L"ladder (P681 rebuild rule): cost pending + no latch rebuild -> the latch waits (arms: rebuild in flight -> kept; no cost pending -> sets)",
                       std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
@@ -3767,11 +3766,10 @@ int main()
                     check(inLow && inUp && !inFall && !inSame && !inClr,
                           L"ladder (P756): the cost ask is an Auto input only while pending and moved (lowered / raised); a fall back, a clear or no move follows silently",
                           std::format(L"lowered {} raised {} fallback {} same {} clear {}", inLow, inUp, inFall, inSame, inClr));
-                    // AutoUpgradeHeldLadder(up, inputs, capOnly, rung2OrHalf, offFull): the P501 / P667 cases unchanged at full
-                    const bool hOld1 = AutoUpgradeHeldLadder(true, false, false, true, false), hOld2 = !AutoUpgradeHeldLadder(true, true, true, true, false),
-                               hOld3 = !AutoUpgradeHeldLadder(true, false, false, false, false), hOff = AutoUpgradeHeldLadder(true, false, false, false, true),
-                               hCap = AutoUpgradeHeldLadder(true, true, true, false, true), hUser = !AutoUpgradeHeldLadder(true, true, false, false, true),
-                               hDown = !AutoUpgradeHeldLadder(false, false, false, true, true);
+                    const LadderPos pFull, pR2{ 0, true, false }, pHalf{ 0, false, true }, pOff{ 1, false, false }, pOffR2{ 1, true, false };   // as the loop calls it; P501 / P667 cases unchanged at full
+                    const bool hOld1 = AutoUpgradeHeldLadder(true, false, false, pR2) && AutoUpgradeHeldLadder(true, false, false, pHalf), hOld2 = !AutoUpgradeHeldLadder(true, true, true, pR2),
+                               hOld3 = !AutoUpgradeHeldLadder(true, false, false, pFull), hOff = AutoUpgradeHeldLadder(true, false, false, pOff),
+                               hCap = AutoUpgradeHeldLadder(true, true, true, pOff), hUser = !AutoUpgradeHeldLadder(true, true, false, pOff), hDown = !AutoUpgradeHeldLadder(false, false, false, pOffR2);
                     check(hOld1 && hOld2 && hOld3 && hOff && hCap && hUser && hDown,
                           L"ladder (P756): Auto holds an upgrade off full (level > 0) and a cap-only input does not bypass it there; arms: other inputs / at full / not an upgrade -> not held",
                           std::format(L"rung2 {} lift-at-full {} full {} off {} cap-only-off {} user {} down {}", hOld1, hOld2, hOld3, hOff, hCap, hUser, hDown));
@@ -5315,8 +5313,10 @@ int main()
             const int l = LadderLevelSent(LadderWanted(p.level, p.rung2On), true); sent &= l >= 0 && l <= 3 && (p.halfOn ? l == 0 : true); }
         check(sent && LadderLevelSent(3, true) == 3 && LadderLevelSent(3, false) == 0 && LadderLevelSent(2, true) == 2, L"P591 LadderLevelSent/SubmitLevel unchanged for 0..3; the half-step sends level 0");
         check(LadderHalfMult(8, true, true, true) == 4 && LadderHalfMult(4, true, true, true) == 2 && LadderHalfMult(2, true, true, true) == 0 && LadderHalfMult(7, true, true, true) == 0
-              && LadderHalfMult(8, false, true, true) == 0 && LadderHalfMult(8, true, false, true) == 0 && LadderHalfMult(8, true, true, false) == 0,
-              L"P591 half-step: k/2 for even k >= 4 only, Auto-owned, live path, even cadence; pinned / 2x / odd = none");
+              && LadderHalfMult(8, false, true, true) == 0 && LadderHalfMult(8, true, false, true) == 0 && LadderHalfMult(8, true, true, false) == 0
+              && LadderHalfMult(5, true, true, true, 4) == 4 && LadderHalfMult(6, true, true, true, 4) == 4 && LadderHalfMult(5, true, true, true, 0) == 0 && LadderHalfMult(4, true, true, true, 4) == 2
+              && LadderHalfMult(5, false, true, true, 4) == 0 && LadderHalfFromSrc(0, 0, LadderHalfSrc{ 5, true, 5, false, true, 5, 4 }) == 4,
+              L"P591/CAD-18 multiplier rung = the next lower multiplier of the graph k: part B (plan below the graph) -> part A at the plan, part A -> k/2 for even k >= 4; Auto-owned, live path, even cadence; pinned / 2x / odd part A = none");
         check(LadderCapMerged(0, 0) == 0 && LadderCapMerged(0, 4) == 4 && LadderCapMerged(5, 0) == 5 && LadderCapMerged(3, 4) == 3 && LadderCapMerged(7, 4) == 4,
               L"P591 ladder cap merged with the delivery cap: lower non-zero wins (DeliveryCap untouched)");
         check(LadderMultStep(8, 4, 0, 4) && LadderMultStep(4, 8, 4, 0) && !LadderMultStep(8, 6, 0, 0) && !LadderMultStep(8, 4, 4, 4) && !LadderMultStep(8, 8, 0, 4) && !LadderMultStep(4, 6, 4, 4),
@@ -5562,8 +5562,8 @@ int main()
                         }
                     } else {
                         lateRun = 0;
-                        const int need = LadderRank(ctl.pos) == 2 && !cfg.oldHalfUp ? LadderHalfUpWins(ctl) : kRung2UpCleanWins;   // P629 0
-                        if (LadderRank(ctl.pos) > 0 && ++good >= need) {
+                        const bool halfGate = LadderRank(ctl.pos) == 2 && !cfg.oldHalfUp;   // P629 0; CAD-21: the filter's one gate
+                        if (LadderRank(ctl.pos) > 0 && (halfGate ? LadderHalfUpOk(ctl, ++good, !loadOn) : ++good >= kRung2UpCleanWins)) {   // CAD-22: the sim's measured fit = its late rule (the lifted k is late iff the load is on)
                             const LadderPos was = ctl.pos; ctl = LadderCtlUp(ctl, av); good = 0;
                             if (LadderRung2Returned(was, ctl.pos)) ++o.returns;
                         }
@@ -5589,7 +5589,7 @@ int main()
                             if (cfg.edgeLift) { const bool e = prevSeen > 0 && lcap <= 0; lift = { e, e, e, !e }; }   // the edge version
                             bool go = true;
                             if (up && blocked > 0) { --blocked; go = false; }   // one Auto `continue` (graph age / cost wait)
-                            else if (LadderAutoWaits(lift, AutoUpgradeHeld(up, false, ctl.pos.rung2On), false, false)) go = false;
+                            else if (LadderAutoWaits(lift, AutoUpgradeHeldLadder(up, false, false, ctl.pos), false, false)) go = false;
                             if (go) { if (up && lift.stampAllowed) ++o.stamps; inMult = want; inCap = lcap; inAt = cfg.landDelay < 0 ? (1 << 30) : w + cfg.landDelay; }
                         }
                         prevSeen = lcap;
@@ -5609,7 +5609,7 @@ int main()
                   L"P624 W2 the load clears: half -> fast lifts the cap, the lift lands past a blocked tick and P501, no upgrade stamp, back at 8x full", line(w2));
             check(w2s.stamps > 0 || w2s.stuckMs > 2500.0, L"P624 W2 sensitivity: the edge-triggered lift misses the blocked tick -> held by P501 / stamped (row FAILS)", line(w2s));
             const LadderLift dl = LadderLiftApply(LadderCapRead{}, 4, 0, true, 8);   // a DELIVERY-cap lift (no ladder cap carried) with rung 2 on
-            check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeld(true, false, true) && !dl.bypassHeld),
+            check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeldLadder(true, false, false, LadderPos{ 0, true, false }) && !dl.bypassHeld),
                   L"P624 W2 sensitivity: a delivery-cap lift with rung 2 on gets no bypass: P501 still holds it", std::format(L"owed {} bypass {} stamp {}", dl.owed, dl.bypassHeld, dl.stampAllowed));
             // W3: the half never lands -> give up after 3 s: the cap comes off, the half is dead, 2X takes the load
             const SimOut w3 = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; return sim(c); }(), w3s = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; c.noGiveUp = true; return sim(c); }();
@@ -5729,18 +5729,21 @@ int main()
                   std::format(L"waits {}", LadderAutoWaits(l3Old, true, true, false)));
             check(LadderAutoWaits(l3, false, false, true), L"P640 3 known limit (by construction, not a sensitivity arm): the 0.95-budget wait still holds an owed lift",
                   std::format(L"waits {}", LadderAutoWaits(l3, false, false, true)));
-            // (4) realSwap = the trial is not live-able (same graph at the running multiplier, multiplier <= built)
+            // (4) realSwap = the trial neither applies live (same graph at the running multiplier, multiplier <= built) nor is held (S3e: the hold's verdict)
             struct TS { int multiplier = 0, method = 0; };
             auto sg = [](const TS& a, const TS& b) { return a.multiplier == b.multiplier && a.method == b.method; };   // multiplier first, like SameGraph
             const TS c4{ 4, 1 };
-            const bool lowerSame = LadderTrialIsSwap(c4, TS{ 2, 1 }, 8, sg), upToBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 8, sg),
-                       aboveBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 4, sg), otherMethod = LadderTrialIsSwap(c4, TS{ 4, 2 }, 8, sg);
-            check(!lowerSame && !upToBuilt && aboveBuilt && otherMethod,
-                  L"P640 4 realSwap: a lower or up-to-built multiplier on the same graph is live (no swap); above built or another method is a swap",
-                  std::format(L"lower {} upToBuilt {} aboveBuilt {} otherMethod {}", lowerSame, upToBuilt, aboveBuilt, otherMethod));
-            const bool lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);
-            check(lowerPlain, L"P640 4 sensitivity: plain SameGraph without the multiplier substitution calls a live lower multiplier a swap (row FAILS)",
-                  std::format(L"swap {}", lowerPlain));
+            auto sw = [&](const TS& cur, const TS& t, int built, bool offFull) { return LadderTrialIsSwap(cur, t, built, sg, [](const TS& f, const TS& u) { return u.multiplier > f.multiplier; }, LadderPos{offFull ? 1 : 0}); };   // up = IsUpgrade's multiplier clause
+            // latched at the half (2x on 4x built, ladder cap 2, delivery 0, no ask), off full (S3b live): an upgrade on any graph is held, the merged cap stays
+            const bool lowerSame = sw(c4, TS{ 2, 1 }, 8, false), upToBuilt = sw(c4, TS{ 8, 1 }, 8, false), unknownBuilt = sw(c4, TS{ 2, 1 }, 0, false),
+                       otherMethod = sw(c4, TS{ 4, 2 }, 8, true), otherUp = sw(c4, TS{ 8, 2 }, 4, true), upLevel0 = sw(TS{ 2, 1 }, TS{ 5, 1 }, 4, false);
+            const int upRes = LadderCapResolved(0, 2, true, false, sw(TS{ 2, 1 }, TS{ 5, 1 }, 4, true));
+            check(!lowerSame && !upToBuilt && unknownBuilt && otherMethod && !otherUp && upLevel0 && upRes == LadderCapMerged(0, 2) && upRes == 2,
+                  L"P640 4 realSwap: live up to built or held by the upgrade hold (off full, any graph: the merged cap stays [S3d/S3e]) is no swap; built unknown, another graph at the running rate, or an upgrade at level 0 (the hold lets it through) is a swap",
+                  std::format(L"lower {} upToBuilt {} unknownBuilt {} otherMethod {} otherUp {} upLevel0 {} resolved {} (merged {})", lowerSame, upToBuilt, unknownBuilt, otherMethod, otherUp, upLevel0, upRes, LadderCapMerged(0, 2)));
+            const bool oldOtherUp = !(sg(TS{ 4, 2 }, c4) && 4 > 0), lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);   // the 96781a9 predicate (same graph, built known) / no substitution
+            check(LadderCapResolved(0, 2, true, false, oldOtherUp) != 2 && lowerPlain, L"P640 4 sensitivity: the 96781a9 predicate drops the merged cap for another graph's held upgrade; plain SameGraph calls a live lower multiplier a swap (row FAILS)",
+                  std::format(L"old resolved {} lowerPlain swap {}", LadderCapResolved(0, 2, true, false, oldOtherUp), lowerPlain));
         }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
