@@ -242,7 +242,6 @@
         return true;
     }
     bool d11Doubles() const { return pushmpc::grainshaders::Doubles(d11.Get()); }
-    pushmpc::grainshaders::Arm grainArm(const Gm2State& g) const { return { g.meter, g.alignDbl, grainMergeFull(), grainMergeMedExact(), grainMergeCutG(), gmBlockPerturb() }; }
     // P418: hold-one-frame on the direct path while the merge runs: frame t waits for t+1's submit, gets the merged
     // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
     // seek/reload/close drop it. Counts in pendingOut().
@@ -611,6 +610,7 @@
         // P609g TEST ONLY: the FULLDUMP prefix while the dump frame's chain runs (else empty): gm2Chain appends every pick's Call to <prefix>.calls<n>.bin
         std::string callDump;
     } gm2, gmA;   // P515: gmA = the TEST ONLY GPU meter align set (PUSHMPC_TEST_GPU_METER_ALIGN=1; gmAInit), own shaders, buffers and pool
+    pushmpc::grainshaders::Arm grainArm(const Gm2State& g) const { return { g.meter, g.alignDbl, grainMergeFull(), grainMergeMedExact(), grainMergeCutG(), gmBlockPerturb() }; }
     static constexpr uint32_t kGm2X = 1184, kGm2Y = 554, kGm2C = 512;
     static constexpr int kGm2RC = 8, kGm2RF = 4;   // search radius at the coarsest level / the finer levels (gm2Run's rf, <= RC: Bq holds 17^2 offsets)
     // P515 (step 3b part 1, TEST ONLY): the meter path's align set: double kernels (bit-exact vs the meter's CPU align, P512), RC/RF = the meter's
