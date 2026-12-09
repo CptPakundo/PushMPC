@@ -526,9 +526,9 @@ static void TestAuto()
         CHECK(ToCore(pp, pm::Decide(pp, src, d, costs, g), d, src.w, src.h, false, false, nullptr).holdFlags == (ca.holdFlags & ~PUSHCORE_HOLD_UNEXPLAINED));
         pm::Settings fo = an; fo.holdTransients = 1; PushCoreSettings po = ToCore(fo, cf, d, src.w, src.h, false, false, nullptr);
         CHECK(po.heldFrames == PUSHCORE_HELD_FLASH_ONLY && po.animationMode == 0 && po.holdFlags == live);
-        PushCoreSettings old = po; FitCore(old, PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_HOLD);
+        PushCoreSettings old = po; pm::FitCore(old, PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_HOLD);
         CHECK(old.heldFrames == 0 && old.animationMode == 0 && old.holdFlags == 0);
-        FitCore(po, PUSHCORE_FEATURE_FLASH_ONLY); CHECK(po.heldFrames == PUSHCORE_HELD_FLASH_ONLY);
+        pm::FitCore(po, PUSHCORE_FEATURE_FLASH_ONLY); CHECK(po.heldFrames == PUSHCORE_HELD_FLASH_ONLY);
         pm::Settings nt = an; nt.holdTransients = pm::kOff; const pm::Choice cn = pm::Decide(nt, src, d, costs, g);
         CHECK(ToCore(nt, cn, d, src.w, src.h, false, false, nullptr).heldFrames == 0);
         pm::Choice c1 = c; c1.multiplier = 1; CHECK(ToCore(s3, c1, d, src.w, src.h, false, false, nullptr).heldFrames == 0);

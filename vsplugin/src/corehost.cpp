@@ -267,13 +267,10 @@ void CoreHost::Handover(ID3D11Texture2D* tex, uint32_t slice, int64_t pts)
 }
 uint64_t CoreHost::Acquire(const CoreKey& keyIn, const PushCoreStreamInfo& si, const PushCoreSettings& psIn, Reuse& how, double& ms, std::string& err)
 {
-    // a core without the HUD Lock gate would compose Auto (2) as On: no "Steady logos" there
     PushCoreSettings ps = psIn;
+    pm::FitCore(ps, m_features);
     CoreKey key = keyIn;   // HDRC-2d6: + the settings minus the live-only class (one place for every host: mpv, VLC)
     { const PushCoreSettings g = pm::GraphPart(psIn); key.graph.assign(reinterpret_cast<const uint8_t*>(&g), reinterpret_cast<const uint8_t*>(&g) + sizeof(g)); }
-    if (!(m_features & PUSHCORE_FEATURE_HUD_LOCK)) ps.hudLock = 0;
-    // P40: Animation Off's flash test alone (heldFrames 3) only with a core that has it (autopick.h FitCore, as here)
-    if (ps.heldFrames == PUSHCORE_HELD_FLASH_ONLY && !(m_features & PUSHCORE_FEATURE_FLASH_ONLY)) { ps.heldFrames = 0; ps.animationMode = 0; ps.holdFlags = 0; }
     const uint64_t t0 = GetTickCount64();
     if (m_owner) Log("a new script instance takes the core over from the previous one (mpv reload)");
     m_owner = 0;

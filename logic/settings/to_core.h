@@ -13,7 +13,7 @@
 namespace pm {
 
 // the host's facts. features / features2: the loaded core's pushcore_features(2); a host that translates before its core is open
-// passes all bits and takes out what the core lacks after (FitCore)
+// passes all bits and takes out what the core lacks after (FitCore, core_wire.h)
 struct CoreIn {
     RouteId route = kRouteDshow;
     uint32_t features = ~0u, features2 = ~0u;
@@ -73,9 +73,7 @@ template <class P> inline P ToCore(const Settings& s, const Choice& c, const Cor
         }
     }
     p.deband = c.deband ? 1 : 0;
-    // the anime preset (3) only on cores with PUSHCORE_FEATURE_ANIME_HOLD; an older core gets Medium
-    p.debandStrength = c.debandStrength == int(PUSHCORE_DEBAND_ANIME) ? ((f & PUSHCORE_FEATURE_ANIME_HOLD) ? PUSHCORE_DEBAND_ANIME : PUSHCORE_DEBAND_MEDIUM)
-                                                     : uint32_t(std::clamp(c.debandStrength, 0, 2));
+    p.debandStrength = uint32_t(std::clamp(c.debandStrength, 0, int(PUSHCORE_DEBAND_ANIME)));   // 3 = the anime preset (FitCore below)
     p.multiplier = uint32_t(std::clamp(c.multiplier, 1, CoreCeiling()));   // part B (the built multiplier + its plan): a plan-carrying P only
     if constexpr (requires (P& q) { q.plan; }) { if (!(r.holds & settings::kHold_builtMult)) AskMultOf(p, c, CoreCeiling()); }
     p.fgBackend = CoreFg(c.fgMethod, int(p.multiplier));
@@ -93,11 +91,12 @@ template <class P> inline P ToCore(const Settings& s, const Choice& c, const Cor
     p.videoHdrPeak = uint32_t(c.rtxHdrPeak);   // HDR boost: RTX Video HDR's peak
     // Subtitle Hold and "Steady logos" (Live HUD Lock): only with frame generation; Auto = held only while found
     p.subtitleHold = (f & PUSHCORE_FEATURE_SUBTITLE_HOLD) && p.multiplier > 1 ? SubtitleHoldValue(s, (f & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) != 0, in.subtitleAutoUnlock) : 0;
-    p.hudLock = (f & PUSHCORE_FEATURE_HUD_LOCK) && p.multiplier > 1 ? HudLockValue(s, true) : 0;
+    p.hudLock = p.multiplier > 1 ? HudLockValue(s, true) : 0;
     // film-grain removal (settings plumbing: pushcore reads and logs it, no pass acts on it yet); 0 for a core without it
     p.grainRemoval = (f2 & PUSHCORE_FEATURE2_GRAIN) ? c.grainRemoval : 0;
     p.grainStrength = float(c.grainStrength);
     HeldFill(p, s, c, f);
+    FitCore(p, f);
     return p;
 }
 
