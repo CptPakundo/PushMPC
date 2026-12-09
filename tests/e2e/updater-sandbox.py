@@ -68,12 +68,12 @@ def feed(ver, units, bad):
 
 PS1 = open(os.path.join(REPO, 'scripts', 'pushmpc-install.ps1'), encoding='utf-8-sig').read()
 pin = {k: re.search(k + r"\s*=\s*'([^']+)'", PS1[PS1.index('NVIDIA = @{'):]).group(1) for k in ('Version', 'Sha256', 'Subset')}   # Prepare-Runtime takes a staged runtime of the pin
-def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
+def stage(ver, bad):   # an unpacked release: the installer script and the three files it reads beside filter\ core\ runtime\
     d = os.path.join(WORK, f'setup-{ver}')
     for u in ('filter', 'core'): put(os.path.join(d, u), u, ver, u == bad, True)
     write(os.path.join(d, 'runtime', 'rt.txt'), b'runtime stub\n')
     write(os.path.join(d, 'runtime', 'manifest.txt'), manifest('runtime', pin['Version'], {'rt.txt': b'runtime stub\n'}, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n"))
-    for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'runtime-pins.json'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
+    for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'runtime-pins.json'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
     return d
 
 def tree():   # the install's units (staging, downloads, logs and pending.json excluded)

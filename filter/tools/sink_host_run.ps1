@@ -232,11 +232,11 @@ if (-not $HostExe) { $HostExe = Join-Path $PSScriptRoot '..\build\sink_host.exe'
 foreach ($p in @($Clip, $Ax, $HostExe)) { if (-not $p -or -not (Test-Path -LiteralPath $p)) { throw "missing: $p" } }
 $helperLine = Test-ExitHelper $Ax; $helperLine
 $sets = @(foreach ($s in $Set) { $i = $s.IndexOf('='); if ($i -lt 1) { throw "-Set needs Name=Value: $s" }; [pscustomobject]@{ N = $s.Substring(0, $i); V = $s.Substring($i + 1) } })
-Invoke-Native reg @('copy', $Seed, $Key, '/s', '/f') "reg copy $Seed -> $Key"
-if ($script:lastRc -ne 0) { "cannot seed ${Key}: nothing run"; exit 3 }
 $logsCopy = Join-Path $Out 'logs-before'
 Save-Logs $LogsDir $logsCopy (Join-Path $Out 'logs-before.csv')
 if (-not $script:logsSaved) { "logs copy not verified: nothing changed, nothing run"; exit 3 }
+Invoke-Native reg @('copy', $Seed, $Key, '/s', '/f') "reg copy $Seed -> $Key"
+if ($script:lastRc -ne 0) { "cannot seed ${Key}: nothing run"; exit 3 }
 $la = $PmDataRoot
 $filesBefore = List-Folder $la
 $rc = 1
