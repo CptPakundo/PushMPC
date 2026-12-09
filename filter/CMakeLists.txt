@@ -7,9 +7,13 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/msvc-loop-guard.cmake")   # MSVC loo
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # /MT like pushcore.dll and MPC-VR
 
-# Paths relative to this folder (repository layout: filter/, pushmpc/, MpcVideoRenderer/); override on the command line.
+# pushcore headers relative to this folder; the MPC Video Renderer source is the folder pinned in scripts/engine-pin.json, which
+# scripts/build-pushmpc.cmd filter fetches and checks (scripts/engine-sdks.ps1) and passes as PUSHMPC_MPCVR_DIR.
 set(PUSHMPC_CORE_INCLUDE "${CMAKE_SOURCE_DIR}/../pushmpc/include" CACHE PATH "pushcore ABI headers")
-set(PUSHMPC_MPCVR_DIR "${CMAKE_SOURCE_DIR}/../MpcVideoRenderer" CACHE PATH "MPC Video Renderer source (BaseClasses, ID3DVideoMemoryConfiguration.h, IMediaSideData.h)")
+set(PUSHMPC_MPCVR_DIR "" CACHE PATH "MPC Video Renderer source at the pinned commit (BaseClasses, ID3DVideoMemoryConfiguration.h, IMediaSideData.h)")
+if(NOT EXISTS "${PUSHMPC_MPCVR_DIR}/external/BaseClasses")
+    message(FATAL_ERROR "PUSHMPC_MPCVR_DIR ('${PUSHMPC_MPCVR_DIR}') has no external/BaseClasses: build with scripts/build-pushmpc.cmd filter, which passes the pinned MPC Video Renderer folder")
+endif()
 set(BASECLASSES_DIR "${PUSHMPC_MPCVR_DIR}/external/BaseClasses")
 file(GLOB BASECLASSES_SRC "${BASECLASSES_DIR}/*.cpp")
 list(FILTER BASECLASSES_SRC EXCLUDE REGEX "stdafx\\.cpp$")
