@@ -45,12 +45,12 @@
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
-#include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
+#include "pushmpc/grain_meter_capture.h"   // P384: the grain meter's tile capture
 #include "PushCoreHdrCurve.h"           // HDRC-2: Veyra's HDR output curve (settings -> per-batch shader constants)
 #include "PushCoreHdrOut.h"             // PASS-5: the curve record in force + the published output HDR info (one lock)
 #include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
 #include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
-#include "pushmpc/PushCoreGrain.h"         // P410 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE=1, the grain merge on the frame path
+#include "pushmpc/PushCoreGrain.h"         // P410: the grain merge on the frame path
 #include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
 #include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
@@ -340,16 +340,14 @@ bool testOff(const char* part) {
 // TEST ONLY (P151, the P147 repro step 2; no host sets it and it is no user setting): PUSHMPC_TEST_ARMED_READ_DEFER set
 // (not "0") stops submit's own tail pump from reading held-frame test results, so the reads (and a route disarm) land
 // in canSubmit's or poll's pump. Read once per process. Unset: no effect.
-// TEST ONLY (P384): PUSHMPC_TEST_GRAIN_METER=1 (grain_meter_capture.h). Read once per process; off: nothing created.
-bool grainMeterTest() {
+bool envIs(const char* name, const char* word) { const char* e = std::getenv(name); return e && std::strcmp(e, word) == 0; }
+// TEST ONLY override (P384): PUSHMPC_TEST_GRAIN_METER=1 runs the grain meter with the setting off and logs every triplet. Read once per process.
+bool grainMeterKnob() {
     static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
     return on;
 }
 // TEST ONLY (P712g, R7a): PUSHMPC_TEST_GRAIN_METER_C=1 = meter (c)'s block table on the GPU (FULL merge arm). Off: nothing created or run.
-bool grainMeterCTest() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_METER_C"); return e && std::strcmp(e, "1") == 0; }();
-    return on;
-}
+bool grainMeterCTest() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_METER_C", "1"); return on; }
 // P591: pin EnhancementSettings::vfgPerfOptimized = false on NVIDIA where the engine has the field (Veyra 2.2.4+); a no-op
 // on older engines. Compile-proven only on g6eng (no field there).
 template <class S> inline void PinVfgPerfOptimized(S& s, bool nvidia)
@@ -382,46 +380,27 @@ bool mcTiles() {
     static const bool on = grainMeterCTest() && gpuMeterFlowsFeed() && pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER_C_TILES"));
     return on;
 }
-// TEST ONLY (P410): PUSHMPC_TEST_GRAIN_MERGE=1 (PushCoreGrain.h). Read once per process; off: nothing created, nothing run.
-// P452 (R7b-5): PUSHMPC_TEST_GRAIN_MERGE=2 = the chain arm (seed -> GPU align -> GPU warp -> merge) on the meter tile when
-// PUSHMPC_TEST_GRAIN_MERGE_TILE=1 (the frame grid is R7b-6); 1 = the R7a path (wsin), unchanged; anything else: off.
-int grainMergeMode() {
+// TEST ONLY override (P410, P452): PUSHMPC_TEST_GRAIN_MERGE=1 the R7a path (wsin), 2 the chain (seed -> GPU align -> GPU warp -> merge); else 0 = the
+// setting decides (PushCoreGrainStage.inl grainMergeMode). Read once per process.
+int grainMergeKnob() {
     static const int m = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE"); return pushmpc::grainmerge::KnobOn(e) ? 1 : (e && std::strcmp(e, "2") == 0 ? 2 : 0); }();
     return m;
 }
-bool grainMergeTest() { return grainMergeMode() != 0; }
 // P675g TEST ONLY: PUSHMPC_TEST_SEQ_LOG=1: one log line per routeFeed call (the per-seq detection record, gate G3). Read once per process; unset: nothing.
 bool seqLogTest() { static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_SEQ_LOG"); return e && std::strcmp(e, "1") == 0; }(); return on; }
 // P619g (R3a): the PRODUCT path = =2 WITHOUT the TILE=1 test knob: the aligned FULL chain with the EXACT median (was: =2 alone ran as =1).
 // The test arms keep their old spelling and meaning, reachable only with TILE=1: crop arm (TILE=1), FULL stand-in (+ FULL=1), FULL exact (+ MEDIAN=exact).
-bool grainMergeTileKnob() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_TILE"); return e && std::strcmp(e, "1") == 0; }();
-    return on;
-}
-bool grainMergeProduct() { return grainMergeMode() == 2 && !grainMergeTileKnob(); }
-bool grainMergeTileOnly() { return grainMergeTileKnob() || grainMergeProduct(); }
+bool grainMergeTileKnob() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_TILE", "1"); return on; }
 // P560 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_FULL=1 (with =2 and TILE=1): the =2 chain on the FULL frame (seed from the tile, median = strided stand-in)
-bool grainMergeFull() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULL"); return e && std::strcmp(e, "1") == 0; }();
-    return on || grainMergeProduct();
-}
+bool grainMergeFullKnob() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_FULL", "1"); return on; }
 // P588g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDIAN=exact (with FULL=1): the exact median of the whole previous-level field instead of the strided stand-in
-bool grainMergeMedExact() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_MEDIAN"); return e && std::strcmp(e, "exact") == 0; }();
-    return on || grainMergeProduct();
-}
+bool grainMergeMedKnob() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_MEDIAN", "exact"); return on; }
 // P620g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_CUT=raw = the cut statistic on the RAW neighbours everywhere (HEAD 676ad7a, reproducible); unset = the FULL
 // chain's statistic on the WARPED neighbours (after the warp; epoch, host read-back and the GmV2 gate all use it). =g is reserved (F2, not built yet).
-bool grainMergeCutRaw() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CUT"); return e && std::strcmp(e, "raw") == 0; }();
-    return on;
-}
+bool grainMergeCutRaw() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_CUT", "raw"); return on; }
 // P632g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_CUT=g (F2): on ring-stage centres that do not defer to the FULL chain, GmCut reads each neighbour at
 // pixel + that neighbour's GPU phasecorr seed of this centre (computed on the ring stage, no read-back). Unset = as before.
-bool grainMergeCutG() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CUT"); return e && std::strcmp(e, "g") == 0; }();
-    return on;
-}
+bool grainMergeCutG() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_CUT", "g"); return on; }
 // P637g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_NOHOLD=<k> = the first k non-warm-up submits run without the hold (the merge runs with the shown frame unused,
 // as under frame generation); later submits hold as usual. Unset = 0 = unchanged. A harness driver for the no-hold path on clips where FG does not open.
 int grainMergeNoHold() {
@@ -430,10 +409,7 @@ int grainMergeNoHold() {
 }
 // P594g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDSYN=1 (with FULL=1): before each FULL median dispatch of the first 40 chain runs, Fm is overwritten
 // with a synthetic field of distinct shuffled values (the median known-answer arm; the output after it is garbage by design)
-bool grainMergeMedSyn() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_MEDSYN"); return e && std::strcmp(e, "1") == 0; }();
-    return on;
-}
+bool grainMergeMedSyn() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_MEDSYN", "1"); return on; }
 bool armedReadDefer() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_ARMED_READ_DEFER"); return e && *e && std::string(e) != "0"; }();
     return on;
@@ -452,7 +428,7 @@ bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     // HDR curve: an old host (or the bit clear) = off; the id is a host buffer, terminated here before any lookup
     if (!(s.extMask & PUSHCORE_EXT_HDR_CURVE)) { std::memset(s.hdrCurve, 0, sizeof(s.hdrCurve)); s.hdrCurvePeakNits = 0; }
     s.hdrCurve[sizeof(s.hdrCurve) - 1] = 0;
-    // grain removal (settings plumbing; no pass acts on it yet): clamp to 0..2 and a sane factor
+    // grain removal (PushCoreGrainStage.inl grainOn): clamp to 0..2 and a sane factor
     if (s.grainRemoval < 0 || s.grainRemoval > 2) s.grainRemoval = 0;
     s.grainStrength = float(pm::grain::StrengthOf(s.grainStrength));   // the one strength rule (logic/picture/grain.h)
     if (testOff("lineart")) s.holdFlags &= ~PUSHCORE_HOLD_LINE_ART;
@@ -2129,8 +2105,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             settings.hudLock == 2 ? "Auto (while a static overlay over a moving picture is found)" : settings.hudLock ? "on" : "off")
             // round 17: the held-frame route's setting on every graph (a log that ends early still says it)
             + (flashOnly() ? ", held frames: Animation Off (flash / impact test only)" : settings.heldFrames >= 2 ? ", held frames: Animation On" : settings.heldFrames == 1 ? ", held frames: (Animation Auto)" : ", held frames: Animation Off")
-            // grain removal: settings plumbing only, nothing acts on it yet
-            + std::format(", grain removal {} (strength {:.2f}; pass not in this build)", settings.grainRemoval == 2 ? "Auto" : settings.grainRemoval ? "on" : "off", settings.grainStrength));
+            + std::format(", grain removal {} (strength {:.2f} x the measured level)", settings.grainRemoval == 2 ? "Auto" : settings.grainRemoval ? "on" : "off", settings.grainStrength));
         return true;
     }
 
@@ -3309,12 +3284,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         }
     }
 
-    // P671g TEST ONLY (knob on): every BUSY answer of submit with its site (1 canSubmit no, 2 direct-path slot guard, 3 hold-off waits
+    // P671g: every BUSY answer of submit, counted by site with grain removal on and logged with the TEST knob (1 canSubmit no, 2 direct-path slot guard, 3 hold-off waits
     // for the graph slot, 4 hold-off at the route switch, 5 other hold-off); knob off: ++st.busy and BUSY, as before
     int busyAt(int site, int64_t pts) {
         ++st.busy;
-        if (grainMergeTest()) {
-            ++gmBusySite[site];
+        if (grainMergeOn()) ++gmBusySite[site];
+        if (grainMergeKnob()) {
             const auto now = Clock::now(); if (pts != gmBusyPts) { gmBusyPts = pts; gmBusyT0 = now; }
             veyra::log::info("pushcore", std::format("TEST ONLY busy: site {} pts {} (submitted {}), queueOn {}, held {} (pts {}), slot free {}, queued {}, {:.3f} ms since the first BUSY of this pts",
                 site, pts, st.submitted, queueOn(), gmHeld.on, gmHeld.pts, graph && graph->nextFrameSlotAvailable(), queuedFrames(), std::chrono::duration<double, std::milli>(now - gmBusyT0).count()));
@@ -3354,36 +3329,26 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         src->GetDesc(&sd);
         if (slice >= sd.ArraySize) return fail("array slice out of range");
 
-        // P418 (TEST ONLY): hold-one-frame on the direct path (knob on, P010, no quick VSR, no held-frame test, not the warm-up)
+        // P418: hold-one-frame on the direct path (grain removal on, P010, no quick VSR, no held-frame test, not the warm-up)
         // P566 (N11): NV12 too. P567 (N12): with the deband wanted, merge first, then the deband: the frame goes into its slot raw, and the deband
         // runs once on the held frame (the merged centre, or the raw frame when it was not merged) with its pts before it goes out (gmDebandHeld)
         const bool gmNv12Ok = sd.Format == DXGI_FORMAT_NV12;
-        const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active()   // P686g (route Q): the queue path holds too
-            && !(grainMergeTest() && !warming && grainMergeNoHold() > 0 && gmNoHoldSeen++ < grainMergeNoHold());   // P637g TEST ONLY driver
+        const bool gmHold = grainMergeOn() && !gmm.broken && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active()   // P686g (route Q): the queue path holds too
+            && !(grainMergeOn() && !warming && grainMergeNoHold() > 0 && gmNoHoldSeen++ < grainMergeNoHold());   // P637g TEST ONLY driver
         if (gmHeld.on && (!gmHold || gmHeld.q != queueOn())) {   // the conditions went off or the route switched: the held frame goes out now
             if (gmHeld.q) {   // P686g (route Q): the queue-entered held frame goes into the queue, never straight to the graph
                 const bool disarm = !queueOn(), disc = (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0;
                 const bool canMerge = !gpuOnlyInput && !warming && !qvsr.active() && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok);
                 bool merged = false; uint64_t cv = gmHeld.copyValue;
                 if (disarm && !disc && canMerge) {   // the route switch to direct: merged with this frame as its neighbour (mirror of the arm)
-                    const int64_t centre = gmm.prevPts;
-                    grainMergeRun(src, D3D11CalcSubresource(0, slice, sd.MipLevels), sd, pts, submitFlags, true);
-                    gmSkipPts = pts;
-                    if (gmm.merged && centre == gmHeld.pts) {
-                        D3D11_TEXTURE2D_DESC hd{}; inSlots[gmHeld.slot].tex->GetDesc(&hd);
-                        const D3D11_BOX box{0, 0, 0, std::min(hd.Width, gmm.w) & ~1u, std::min(hd.Height, gmm.h) & ~1u, 1};
-                        imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, gmm.shown.Get(), 0, &box);
-                        gmDebandHeld();
-                        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(held merge)")) return PUSHCORE_ERROR;
-                        cv = value11; merged = true;
-                    }
+                    if (!gmMergeHeldNow(src, D3D11CalcSubresource(0, slice, sd.MipLevels), sd, pts, submitFlags, merged, cv)) return PUSHCORE_ERROR;
                 }
                 const bool sw = disarm && (canMerge || disc);
                 if (sw) {
-                    veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off (route switch to direct), the held frame (pts {}) goes into the queue {}; this frame (pts {}) waits: BUSY", gmHeld.pts, merged ? "merged" : disc ? "unmerged (cut: discontinuity)" : "unmerged (cut)", pts));
+                    veyra::log::info("pushcore", std::format("grain merge: hold off (route switch to direct), the held frame (pts {}) goes into the queue {}; this frame (pts {}) waits: BUSY", gmHeld.pts, merged ? "merged" : disc ? "unmerged (cut: discontinuity)" : "unmerged (cut)", pts));
                     ++(merged ? gmSwitchMerged : gmSwitchCut);
                 } else
-                    veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off, the held frame (pts {}) goes into the queue unmerged; this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
+                    veyra::log::info("pushcore", std::format("grain merge: hold off, the held frame (pts {}) goes into the queue unmerged; this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
                 if (const int r = gmQOut(merged, cv); r != PUSHCORE_OK) return r;
                 if (disarm) { if (const int r = pumpHeld(true); r != PUSHCORE_OK) return r; }   // the queue is off: it drains (the held frame last)
                 return busyAt(sw ? 4 : 5, pts);
@@ -3394,19 +3359,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             // P664g (decision 3): the route switch (the queue turned on) sends the held frame out MERGED, with this frame as its
             // neighbour; a cut (discontinuity, or the merge's own verdict) sends it as it is. Other reasons: as before (unmerged)
             if (queueOn() && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) && !gpuOnlyInput && !warming && !qvsr.active() && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok)) {
-                const int64_t centre = gmm.prevPts;
-                grainMergeRun(src, D3D11CalcSubresource(0, slice, sd.MipLevels), sd, pts, submitFlags, true);
-                gmSkipPts = pts;
                 bool merged = false; uint64_t cv = gmHeld.copyValue;
-                if (gmm.merged && centre == gmHeld.pts) {
-                    D3D11_TEXTURE2D_DESC hd{}; inSlots[gmHeld.slot].tex->GetDesc(&hd);
-                    const D3D11_BOX box{0, 0, 0, std::min(hd.Width, gmm.w) & ~1u, std::min(hd.Height, gmm.h) & ~1u, 1};
-                    imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, gmm.shown.Get(), 0, &box);
-                    gmDebandHeld();
-                    if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(held merge)")) return PUSHCORE_ERROR;
-                    cv = value11; merged = true;
-                }
-                veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off (route switch), the held frame (pts {}) goes out {}; this frame (pts {}) waits: BUSY", gmHeld.pts, merged ? "merged" : "unmerged (cut)", pts));
+                if (!gmMergeHeldNow(src, D3D11CalcSubresource(0, slice, sd.MipLevels), sd, pts, submitFlags, merged, cv)) return PUSHCORE_ERROR;
+                veyra::log::info("pushcore", std::format("grain merge: hold off (route switch), the held frame (pts {}) goes out {}; this frame (pts {}) waits: BUSY", gmHeld.pts, merged ? "merged" : "unmerged (cut)", pts));
                 ++(merged ? gmSwitchMerged : gmSwitchCut);
                 if (const int r = gmHeldOut(merged, cv, t0); r != PUSHCORE_OK) return r;
                 return busyAt(4, pts);
@@ -3414,13 +3369,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             // P675g: the route switch on a cut (this frame is a discontinuity): unmerged, counted as the route switch's cut (log/counters only)
             const bool gmSwitchDisc = queueOn() && (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY);
             if (gmSwitchDisc) {
-                veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off (route switch), the held frame (pts {}) goes out unmerged (cut: discontinuity); this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
+                veyra::log::info("pushcore", std::format("grain merge: hold off (route switch), the held frame (pts {}) goes out unmerged (cut: discontinuity); this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
                 ++gmSwitchCut;
             } else
-            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off, the held frame (pts {}) goes out unmerged; this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
+            veyra::log::info("pushcore", std::format("grain merge: hold off, the held frame (pts {}) goes out unmerged; this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
             if (const int r = gmHeldOut(false, gmHeld.copyValue, t0); r != PUSHCORE_OK) return r;
             return busyAt(gmSwitchDisc ? 4 : 5, pts);
         }
+        if (!grainMergeOn() && gmm.init) grainReset();   // switched off live (the held frame left above): no stale ring, clock or memory stays
         bool gmSlotMerged = false, gmDebandAfterHeld = false;   // P567 (N12)
         const uint32_t slotIndex = uint32_t(inIndex % kIngressSlots);
         auto& slot = inSlots[slotIndex];
@@ -3432,11 +3388,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         const UINT srcSub = D3D11CalcSubresource(0, slice, sd.MipLevels);
         UINT copySub = srcSub;
         if (gmSkipPts != INT64_MIN && gmSkipPts == pts && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) { gmSkipPts = INT64_MIN; gmm.merged = false; }   // P664g: merged in the hold-off branch already
-        else if (grainMergeTest() && !warming) { gmSkipPts = INT64_MIN; grainMergeRun(src, srcSub, sd, pts, submitFlags, gmHold); }   // TEST ONLY (P410), before the deband; off: this test only
+        else if (grainMergeOn() && !warming) { gmSkipPts = INT64_MIN; grainMergeRun(src, srcSub, sd, pts, submitFlags, gmHold); }   // before the deband; off: this test only
         const bool debandNow = debandWanted() && deband.ready();
         const bool gmDebandAfter = gmHold && debandNow && sd.Format == DXGI_FORMAT_NV12;   // P567 (N12): this frame's deband runs when it is the held frame
         gmDebandAfterHeld = gmDebandAfter;
-        if (gmDebandAfter && !gmNv12DebandLogged) { gmNv12DebandLogged = true; veyra::log::info("pushcore", "TEST ONLY grain merge: NV12 with the deband on: merge first, then the deband on the held frame"); }
+        if (gmDebandAfter && !gmNv12DebandLogged) { gmNv12DebandLogged = true; veyra::log::info("pushcore", "grain merge: NV12 with the deband on: merge first, then the deband on the held frame"); }
         bool debanded = false;
         if (debandNow && !gmDebandAfter && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
         // round 19 (HeldFrames.h SourceRing): the tests read the source, not the deband's output (with the driver's quick VSR
@@ -3460,11 +3416,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             imm->CopySubresourceRegion(slot.tex.Get(), 0, 0, 0, 0, copySrc, copySub, nullptr);
         }
         if (gmHold && gmHeld.on && gmm.merged) {   // P418: the merged centre (= the held frame t) into t's slot, not handed out yet
-            D3D11_TEXTURE2D_DESC hd{}; inSlots[gmHeld.slot].tex->GetDesc(&hd);
-            const D3D11_BOX box{0, 0, 0, std::min(hd.Width, gmm.w) & ~1u, std::min(hd.Height, gmm.h) & ~1u, 1};
-            imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, gmm.shown.Get(), 0, &box);
+            const D3D11_BOX box = gmShownToSlot();
             gmSlotMerged = true;
-            gmDebandHeld();   // P567 (N12): the deband on the merged centre (no-op unless the held frame's deband is pending)
             if (gmm.slotState == 0 && !gmm.dump.empty() && gmm.stageState >= 1 && gmm.centrePts == gmHeld.pts && box.right >= gmm.dx + 512 && box.bottom >= gmm.dy + 512) {   // P423: the shown slot's tile (P556: at gmm.dx/dy)
                 const D3D11_BOX tb{gmm.dx, gmm.dy, 0, gmm.dx + 512, gmm.dy + 512, 1};
                 imm->CopySubresourceRegion(gmm.slotStage.Get(), 0, 0, 0, 0, inSlots[gmHeld.slot].tex.Get(), 0, &tb);
@@ -3472,7 +3425,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 gmm.slotState = 1; gmm.slotPts = gmHeld.pts;
             }
         } else if (gmHold && gmHeld.on) gmDebandHeld();   // P567 (N12): not merged: the deband on the raw held frame
-        if (grainMeterTest() && !gmBroken && !warming) { if (gmTsWatch) gmTsCap0 = Clock::now(); grainMeterCapture(src, srcSub, sd, submitFlags); if (gmTsWatch) gmTsCap1 = Clock::now(); }   // TEST ONLY (P384); off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1)
+        if (grainMeterOn() && !gmBroken && !warming) { if (gmTsWatch) gmTsCap0 = Clock::now(); grainMeterCapture(src, srcSub, sd, submitFlags); if (gmTsWatch) gmTsCap1 = Clock::now(); }   // off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1)
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
         }   // gpuOnlyInput (PUSHCORE_FLAG_WARMUP_GPU_ONLY warm-up): the slot as it is, no D3D11 work, no new fence value
         const uint64_t copyValue = value11;
@@ -3491,7 +3444,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         }
         const bool discIn = (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0;
         if (queueOn()) {
-            if (grainMergeTest() && !detPending.empty()) detectorRead();   // P664g: no result of a frame that left through the grain-merge hold stays behind
+            if (grainMergeOn() && !detPending.empty()) detectorRead();   // P664g: no result of a frame that left through the grain-merge hold stays behind
             // the held-frame test against the source frame before (same size, no discontinuity); the frame waits in
             // the queue until its result is read. With the live transient test also against the frame two before.
             Pending p;
@@ -5389,7 +5342,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
         // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
         if (gmHeld.on && msSince(lastIngest) > 250.0 && graph && (gmHeld.q || graph->nextFrameSlotAvailable())) {   // P686g: the q held frame goes into the queue (no slot needed)   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is (P423: slot free only)
-            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: no submit for 250 ms, the held frame (pts {}) goes out unmerged (end/pause flush); merged {} unmerged {} so far", gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
+            veyra::log::info("pushcore", std::format("grain merge: no submit for 250 ms, the held frame (pts {}) goes out unmerged (end/pause flush); merged {} unmerged {} so far", gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
             if (gmHeldOut(false, gmHeld.copyValue, Clock::now()) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         bool fin = false;
@@ -5546,8 +5499,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         if (haveSettings && settings.heldFrames != 0)   // P181 evidence (this instance so far)
             veyra::log::info("pushcore", std::format("route disarms by pump (this instance so far): canSubmit {}, poll {}, submit tail {}, drain {}, other {}; canSubmit's own pump switched the queue off {} time(s), the slot rule refused {} of them ({} the answer before the fix let in); direct-path slot guard BUSY {}",
                 disarmsBy[kSiteCanSubmit], disarmsBy[kSitePoll], disarmsBy[kSiteSubmitTail], disarmsBy[kSiteDrain], disarmsBy[kSiteOther], canSubmitQueueOff, canSubmitQueueOffRefused, canSubmitQueueOffOldYes, directSlotBusy));
-        if (grainMergeTest())   // P671g TEST ONLY: the hold's closed totals at the end of the stream (entered = merged + unmerged + dropped + held now)
-            veyra::log::info("pushcore", std::format("TEST ONLY grain merge totals (this instance): entered {} = merged {} + unmerged {} + dropped {} + held now {} ({}); route-switch merged {} cut {}; BUSY by site 1..5: {} {} {} {} {} (sum {}, st.busy {}); canSubmit refusals by the queue-held frame {}",
+        if (gmHeldEntered)   // P671g: the hold's closed totals at the end of the stream (entered = merged + unmerged + dropped + held now)
+            veyra::log::info("pushcore", std::format("grain merge totals (this instance): entered {} = merged {} + unmerged {} + dropped {} + held now {} ({}); route-switch merged {} cut {}; BUSY by site 1..5: {} {} {} {} {} (sum {}, st.busy {}); canSubmit refusals by the queue-held frame {}",
                 gmHeldEntered, gmHeldMerged, gmHeldPlain, gmHeldDropped, gmHeld.on ? 1 : 0, gmHeldEntered == gmHeldMerged + gmHeldPlain + gmHeldDropped + (gmHeld.on ? 1u : 0u) ? "closed" : "OPEN: count mismatch",
                 gmSwitchMerged, gmSwitchCut, gmBusySite[1], gmBusySite[2], gmBusySite[3], gmBusySite[4], gmBusySite[5], gmBusySite[1] + gmBusySite[2] + gmBusySite[3] + gmBusySite[4] + gmBusySite[5], uint64_t(st.busy), gmQHeldRefused));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
@@ -5840,15 +5793,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         }
         if (grainMeterCTest()) mc = McState{};   // P728g: the (c) worker goes with the stream (the shot clock restarts at shot 1)
         if (mcTiles()) mcT = McState{};   // P790g
-        if (grainMeterTest() && gmWorker) {   // TEST ONLY (P412): close waits up to 3 s for the worker to finish the shot in hand and log its table
+        if (grainMeterKnob() && gmWorker) {   // TEST ONLY (P412; the product never waits at close): close waits up to 3 s for the worker to finish the shot in hand and log its table
             const auto t0 = Clock::now();
             const bool done = gmWorker->DrainFor(std::chrono::milliseconds(3000));
-            veyra::log::info("pushcore", std::format("TEST ONLY grain meter: close drain {} after {} ms", done ? "done" : "timed out (the open shot is dropped)",
+            veyra::log::info("pushcore", std::format("grain meter: close drain {} after {} ms", done ? "done" : "timed out (the open shot is dropped)",
                                                      std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()));
         }
-        gmResetStages();   // knob unset: no worker exists; set: an open shot the drain did not finish is dropped (logged by the worker)
-        gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset(); gmDedupe.Reset();
-        if (grainMergeTest()) { gmHeldDrop("close"); gmm = GmmState{}; gm2 = Gm2State{}; }   // TEST ONLY (P410, P418, P452)
+        gmHeldDrop("close"); grainReset();   // an open shot the drain did not finish is dropped (logged by the worker)
         if (gpuMeterAlignTest()) { gmA = Gm2State{}; gmF = Gm2State{}; gmADone = 0; gmFK0 = 0; }   // TEST ONLY (P515): the meter align set is rebuilt on the next capture
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
@@ -6155,9 +6106,9 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
-        if (grainMeterTest()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_METER=1: the grain meter's tile capture and read-back, its maths on a worker thread (per-band table once per shot)");
+        if (grainMeterKnob()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_METER=1: the grain meter's tile capture and read-back, its maths on a worker thread (per-band table once per shot)");
         core->gmClock.Reset(); core->gmDedupe.Reset();
-        if (grainMergeTest()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_MERGE=1: the grain merge on the raw P010 source (test texture, not in the slot)");
+        if (grainMergeKnob()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_MERGE: the grain merge whatever the setting says");
         if (armedReadDefer()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_ARMED_READ_DEFER: submit's tail pump reads no held-frame test results");
         {
             // AMD NR on RX 9000 (lmxxf) runs PushFPS's HIP self-test in a child process first (issue 88); PushFPS uses its

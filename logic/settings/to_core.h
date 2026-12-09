@@ -53,6 +53,7 @@ struct CoreIn {
 // (heldFrames 3 runs that test alone). The animation mode and the holds come with it (pushcore plans holds only with heldFrames)
 template <class P> inline void HeldFill(P& p, const Settings& s, const Choice& c, uint32_t f, bool wait = true, int pin = 0)
 {
+    if (!wait) p.grainRemoval = 0;   // its merge waits for the next source frame too
     const bool can = (f & PUSHCORE_FEATURE_HELD_FRAMES) && p.multiplier > 1 && s.enable;
     p.heldFrames = !can ? 0 : pin > 0 ? std::clamp(pin, 1, 2) : wait && s.animation != kOff ? (s.animation == kAuto ? 1 : 2) : 0;
     p.animationMode = 0; p.holdFlags = 0;
@@ -110,7 +111,7 @@ template <class P> inline P ToCore(const Settings& s, const Choice& c, const Cor
     // Subtitle Hold and "Steady logos" (Live HUD Lock): only with frame generation; Auto = held only while found
     p.subtitleHold = (f & PUSHCORE_FEATURE_SUBTITLE_HOLD) && p.multiplier > 1 ? SubtitleHoldValue(s, (f & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) != 0, in.subtitleAutoUnlock) : 0;
     p.hudLock = (f & PUSHCORE_FEATURE_HUD_LOCK) && p.multiplier > 1 ? HudLockValue(s, true) : 0;
-    // film-grain removal (settings plumbing: pushcore reads and logs it, no pass acts on it yet); 0 for a core without it
+    // film-grain removal; 0 for a core without it
     p.grainRemoval = (f2 & PUSHCORE_FEATURE2_GRAIN) ? c.grainRemoval : 0;
     p.grainStrength = float(c.grainStrength);
     HeldFill(p, s, c, f);

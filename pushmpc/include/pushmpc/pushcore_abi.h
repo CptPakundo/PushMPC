@@ -203,9 +203,9 @@ typedef struct PushCoreSettings {
        and counts on every frame and composes only while a static overlay over a moving picture is found
        (PushCoreStats.hudLockState 4 = running, waiting for an overlay); default 0 (a smaller struct). */
     int32_t hudLock;
-    /* Appended (pushcore_features2() PUSHCORE_FEATURE2_GRAIN; settings plumbing only: read and logged, no pass acts on it
-       yet): film-grain removal on the source before the graph. 0 = off, 1 = on, 2 = Auto (on while the grain meter has
-       evidence); grainStrength = the factor on the measured grain level (0 or out of range = 0.5, 1.0 = the full
+    /* Appended (pushcore_features2() PUSHCORE_FEATURE2_GRAIN): film-grain removal on the NV12 / P010 source before the graph.
+       0 = off, 1 = on, 2 = Auto: both at the level the grain meter measures per shot (no evidence: unchanged picture). A
+       source frame then goes on one submit later (its next frame is a merge input; after 250 ms without one, as it is); grainStrength = the factor on the measured grain level (0 or out of range = 0.5, 1.0 = the full
        measured level; logic/picture/grain.h). A smaller struct gets 0 / 0.5. */
     int32_t grainRemoval;
     float grainStrength;
@@ -671,7 +671,7 @@ typedef struct PushCoreSubmitTiming {
 PUSHCORE_API uint32_t pushcore_features(void); /* additive export; absent in older builds (= 0) */
 /* The SECOND feature word (pushcore_features() has no free bit left but 15, promised to the NR dials). Additive export;
    absent in older builds (= 0). Bits in use: 0-3. */
-#define PUSHCORE_FEATURE2_GRAIN 1u /* PushCoreSettings.grainRemoval / grainStrength (read and logged; the pass is not in yet) */
+#define PUSHCORE_FEATURE2_GRAIN 1u /* PushCoreSettings.grainRemoval / grainStrength */
 #define PUSHCORE_FEATURE2_EABI 2u  /* PushCoreSettings.extMask block (PUSHCORE_EXT_*) and pushcore_settingsExtent() */
 #define PUSHCORE_FEATURE2_NR_DIALS 4u /* PushCoreSettings.nrIntensity .. nrModel (PUSHCORE_EXT_NR_DIALS) */
 #define PUSHCORE_FEATURE2_IMPL_PICK 8u /* PushCoreSettings.implPick (PUSHCORE_EXT_IMPL_PICK): an older core runs Auto's picks */

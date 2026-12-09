@@ -30,6 +30,7 @@
 // VfgShotChange and YuvToLinearRgb), so the cut guard and the DV P5 path would not be what the filter runs.
 // --start defaults to 1752 s (clip A's motion scene): a shorter clip needs --start 0, else "no first frame".
 // Live HUD Lock's fidelity test (synthetic only: real content has no ground truth):
+// --grain N[,AT:M ...]: PushCoreSettings.grainRemoval (settings route), changed live to M after source AT
 // --hudlock 0|1|2: PushCoreSettings.hudLock (settings route); the HUD LOCK line reports its state and what it found
 // --hdrcurve ID[:PEAK] | settings: Veyra's HDR curve preset through the hosts' one fill (PushMpcNrWire.h HdrCurveFillCore; PEAK as
 //   the user's Display peak); settings = HdrCurve + DisplayPeak read from the registry as the hosts read them; HDR output only
@@ -462,6 +463,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--subtitles") { useSettings = true; ps.subtitleHold = _wtoi(v.c_str()); continue; }
         if (k == L"--held") { useSettings = true; ps.heldFrames = _wtoi(v.c_str()); continue; }
+        if (k == L"--grain") {   // N[,AT:M ...]: grainRemoval N, then M live after source AT
+            useSettings = true; ps.grainRemoval = _wtoi(v.c_str());
+            for (size_t c = v.find(L','); c != std::wstring::npos; c = v.find(L',', c + 1))
+                live.emplace_back(uint64_t(_wtoi(v.c_str() + c + 1)), [m = _wtoi(v.c_str() + v.find(L':', c) + 1)](PushCoreSettings& s2) { s2.grainRemoval = m; });
+            continue;
+        }
         if (k == L"--hudlock") { useSettings = true; ps.hudLock = _wtoi(v.c_str()); continue; }
         if (k == L"--setting") {   // Key=Word: the row by its schema key, the value by the row's words or range (wire::Legal)
             useSettings = pinned = true;
