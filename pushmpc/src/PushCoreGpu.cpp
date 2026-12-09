@@ -4305,10 +4305,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         else veyra::log::info("amd-frc", "d3dcompiler_47.dll from System32 loaded before AMF");
     }
     // PASS-2: the ONE place for the output's HDR10 static metadata (hosts only copy it: PushCoreOutputInfo.hdr10Metadata):
-    // the one resolve of the output HDR info (PushCoreHdrOut.h State::Publish): open, applySettingsLive (after the multiplier) and a
-    // failed curve pass (Egress::curveReady, poll thread); every call publishes a new generation
+    // the one resolve of the output HDR info (PushCoreHdrOut.h State::Publish): open, setSettings, applySettingsLive (after the
+    // multiplier) and a failed curve pass (Egress::curveReady, poll thread); a new generation only when the content changed
     void resolveHdrHint() {
-        hdrInfo.Publish(graph && graph->hdr10Output(), gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits,
+        hdrInfo.Publish(graph && graph->hdr10Output(), gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits, multiplier,
                         [this](const pushmpc::hdrcurve::Constants& k) { return curveMode(&k); });
     }
 
@@ -7424,6 +7424,7 @@ int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
     core->haveSettings = settings != nullptr;
     core->hdrInfo.setCurve(core->haveSettings ? pushmpc::hdrcurve::Resolve(core->settings) : pushmpc::hdrcurve::Resolved{});   // under the resolve's lock
+    if (core->graph) core->resolveHdrHint();   // PASS-6: a curve change is published here (hosts may call setSettings alone)
     return PUSHCORE_OK;   // the deband choice applies from the next submit; the rest with applySettings / reload
 }
 int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {

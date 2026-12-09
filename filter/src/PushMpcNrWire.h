@@ -50,7 +50,8 @@ inline void HdrCurveFillCore(PushCoreSettings& p, const Settings& s, float displ
     p.hdrCurvePeakNits = s.displayPeak > 0 ? uint32_t(s.displayPeak) : displayReading > 0 ? uint32_t(displayReading + 0.5f) : 0u;
 }
 // HDRC-2d6/2d7: the live-only class, defined once (this list): the fields pushcore takes through setSettings alone (PushCoreGpu.cpp
-// pushcore_setSettings resolves the curve; the deband reads its fields per submit; applySettingsLive checks none of them).
+// pushcore_setSettings resolves the curve and publishes the output info: a new generation when its content changed; the deband
+// reads its fields per submit; applySettingsLive checks none of them).
 // The hosts decide a reopen / reload / measured-cost pacing on GraphPart and a setSettings on LiveSame, so a change of these
 // alone (Veyra's HDR curve id or peak, deband, grain removal) never reopens, rebuilds or waits
 inline void CopyLivePart(PushCoreSettings& to, const PushCoreSettings& from)

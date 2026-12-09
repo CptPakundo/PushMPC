@@ -1079,7 +1079,9 @@ int wmain(int argc, wchar_t** argv) {
                     PushCoreSettings s2 = ps; liveEdit(s2);
                     const uint64_t inside = pending();
                     const auto t0 = Clock::now();
-                    const int rs = api->setSettings(core, &s2), ra = api->applySettings(core);
+                    const int rs = api->setSettings(core, &s2);
+                    outputMeta(" LIVE-SET");   // setSettings alone (the hosts' live-only class) publishes a changed output info
+                    const int ra = api->applySettings(core);
                     std::cout << std::format("LIVE-AT after source {}: {} frame(s) inside; setSettings {}, applySettings {} ({}) in {:.1f} ms\n", submitted, inside, rs, ra,
                                              ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now())) << std::flush;
                     if (ra == PUSHCORE_ERROR) std::cout << "LIVE-AT error: " << api->lastError(core) << "\n";

@@ -1,7 +1,7 @@
 // The core's output HDR state (PASS-5, one owner, one lock): the HDR curve record in force (Resolve(settings) at open and at
 // every pushcore_setSettings) and the output HDR info the one resolve publishes for hosts (PushCoreOutputInfo: hdrMetaRewritten,
-// hdr10Metadata, generation). Writers: open + setSettings (setCurve), the resolve at open / applySettingsLive / a failed curve
-// pass on the poll thread (Publish); readers: submit (the Batch's curve stamp), pushcore_outputInfo (Read). All under `lock`.
+// hdr10Metadata, generation). Writers: open + setSettings (setCurve), the resolve at open / setSettings / applySettingsLive / a
+// failed curve pass on the poll thread (Publish); readers: submit (the Batch's curve stamp), pushcore_outputInfo (Read). All under `lock`.
 #pragma once
 #include "PushCoreHdrCurve.h"
 #include <cstring>
@@ -19,13 +19,16 @@ struct State {
     // source (mode(k) >= 0: the egress's curveMode): Veyra's resolve of the preset's metadata block (hdrCurve.meta, the one Veyra
     // sends with its curve, VideoPresenter.cpp:560 + 1717-1718; not its swap-chain "send" gate: hosts own no swap chain) through
     // clampMetadataToCurve (CLL/FALL to the curve's cap): rewritten, so hosts replace the static block and drop HDR10+ / Dolby Vision
-    // (pm::OutputSideRule). hdr10Out false (no graph yet / SDR output): all 0. Returns the new generation (+1 per call, never skipped:
-    // hosts take the multiplier of a live apply on it too)
+    // (pm::OutputSideRule). hdr10Out false (no graph yet / SDR output): all 0. The generation (PASS-6) = "the output info's
+    // content changed": +1 only when {rewritten, the block, the multiplier} differs from the last published (or none was yet);
+    // the multiplier is part of it because hosts take a live apply's multiplier on the generation (the filter's TryApplyLive).
+    // Returns the generation in force
     template <class ModeFn>
-    uint32_t Publish(bool hdr10Out, bool hdrIn, double peak, double cll, double fall, ModeFn mode) {
+    uint32_t Publish(bool hdr10Out, bool hdrIn, double peak, double cll, double fall, uint32_t multiplier, ModeFn mode) {
         using namespace veyra::engine;
         std::lock_guard<std::mutex> lk(lock);
-        rewritten = false; meta = {};
+        const bool wasRewritten = rewritten; const DXGI_HDR_METADATA_HDR10 wasMeta = meta; const uint32_t wasK = k_;
+        rewritten = false; meta = {}; k_ = multiplier;
         if (hdr10Out) {
             HdrSourceMetadata src;
             src.observe(1, hdrIn, peak, cll, fall);
@@ -37,9 +40,11 @@ struct State {
             meta.MaxMasteringLuminance = light.peak; meta.MinMasteringLuminance = light.minX10000;
             meta.MaxContentLightLevel = uint16_t(light.cll); meta.MaxFrameAverageLightLevel = uint16_t(light.fall);
         }
-        veyra::log::info("display-color", std::format("output HDR10 metadata (generation {}): peak={} min={} cll={} fall={} rewritten={}", gen + 1,
-            meta.MaxMasteringLuminance, meta.MinMasteringLuminance, meta.MaxContentLightLevel, meta.MaxFrameAverageLightLevel, int(rewritten)));
-        return ++gen;
+        const bool changed = gen == 0 || rewritten != wasRewritten || k_ != wasK || std::memcmp(&meta, &wasMeta, sizeof meta) != 0;
+        if (changed) ++gen;
+        veyra::log::info("display-color", std::format("output HDR10 metadata (generation {}{}): peak={} min={} cll={} fall={} rewritten={}", gen,
+            changed ? "" : ", unchanged", meta.MaxMasteringLuminance, meta.MinMasteringLuminance, meta.MaxContentLightLevel, meta.MaxFrameAverageLightLevel, int(rewritten)));
+        return gen;
     }
     void Read(PushCoreOutputInfo& info) const {
         static_assert(sizeof(info.hdr10Metadata) == sizeof(DXGI_HDR_METADATA_HDR10), "HDR10 metadata layout");
@@ -53,6 +58,7 @@ private:
     hdrcurve::Resolved curve;
     bool rewritten = false;   // meta is the curve-clamped one
     DXGI_HDR_METADATA_HDR10 meta{};
+    uint32_t k_ = 0;          // the multiplier published with it (compared only: pushcore_outputInfo reads the live one)
     uint32_t gen = 0;         // PushCoreOutputInfo.generation
 };
 

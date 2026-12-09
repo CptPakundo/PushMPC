@@ -7764,7 +7764,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     {
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
-        if (lr == PUSHCORE_OK && m_core) haveOi = SyncOutputInfo(m_api, m_core, m_oi, Log);   // the apply published a new generation
+        if (lr == PUSHCORE_OK && m_core) haveOi = SyncOutputInfo(m_api, m_core, m_oi, Log);   // a changed multiplier / HDR info = a new generation
     }
     const PushCoreOutputInfo& oi = m_oi;
     if (lr != PUSHCORE_OK) return false;
