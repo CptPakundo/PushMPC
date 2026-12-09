@@ -66,13 +66,10 @@ std::wstring RegFilterStr(const wchar_t* name)
     if (RegGetValueW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubFilter).c_str(), name, RRF_RT_REG_SZ, &type, buf, &size) != ERROR_SUCCESS) return {};
     return buf;
 }
-// pushcore's own log on this route (as the filter's and the VapourSynth route's): PUSHMPC_CORE_LOG, else
-// %LOCALAPPDATA%\PushMPC\logs\pushcore-engine-mpv.log
+// pushcore's own log on this route (as the filter's and the VapourSynth route's): <data root>\logs\pushcore-engine-mpv.log
+// (pm::DataRoot: tests point PUSHMPC_DATA_DIR at a scratch root)
 std::wstring CoreLogPath()
 {
-    wchar_t b[1024] = {};
-    const DWORD n = GetEnvironmentVariableW(L"PUSHMPC_CORE_LOG", b, 1024);
-    if (n && n < 1024) return std::wstring(b, n);
     std::wstring d = pm::DataRoot();
     if (d.empty()) return {};
     CreateDirectoryW(d.c_str(), nullptr);
