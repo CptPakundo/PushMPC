@@ -126,7 +126,7 @@ jobs:
           runas /trustlevel:0x20000 "cmd /c $d\run.cmd"
           for ($n = 0; $n -lt 180 -and -not (Test-Path "$d\ended.txt"); $n++) { Start-Sleep 1 }
           Get-Content "$d\out.txt"
-          if (-not (Select-String "$d\out.txt" -SimpleMatch 'app_host_test: all passed')) { Write-Host '::error::the host test did not pass'; exit 1 }
+          if (-not (Select-String -LiteralPath "$d\out.txt" -SimpleMatch -Pattern 'app_host_test: all passed')) { Write-Host '::error::the host test did not pass'; exit 1 }
 
   # ---------------------------------------------------------------------------------------------------- Windows
   # the filter and the VapourSynth plugin from this commit (the SDK headers are in the repository; MPC-VR's base
