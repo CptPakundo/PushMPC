@@ -38,12 +38,13 @@ function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     foreach ($l in & $ninja -C $Bld -t inputs @Tgt) { if ($l -and $l -ne '.') { [void]$inA.Add((& $full $l)) } }
     foreach ($t in $Tgt) { [void]$inA.Add((& $full $t)) }
     $files = [Collections.Generic.HashSet[string]]::new($inA, [StringComparer]::OrdinalIgnoreCase)
-    # (b) compiler/RC-recorded headers of objects in (a)
-    $keep = $false
+    # (b) compiler/RC-recorded headers of objects in (a) (the whole dep log is kept: -Check's freshness rule reads it)
+    $deps = @{}; $o = $null
     foreach ($l in & $ninja -C $Bld -t deps) {
-        if ($l -match '^(\S.*): #deps') { $keep = $inA.Contains((& $full $Matches[1])) }
-        elseif ($keep -and $l -match '^\s+(\S.*)$') { [void]$files.Add((& $full $Matches[1])) }
+        if ($l -match '^(\S.*): #deps') { $o = [Collections.Generic.List[string]]::new(); $deps[(& $full $Matches[1])] = $o }
+        elseif ($null -ne $o -and $l -match '^\s+(\S.*)$') { $o.Add((& $full $Matches[1])) }
     }
+    foreach ($k in $deps.Keys) { if ($inA.Contains($k)) { foreach ($h in $deps[$k]) { [void]$files.Add($h) } } }
     # (c) the RERUN_CMAKE edge's implicit inputs (ninja escapes: '$ ' space, '$:' colon, '$'+newline continuation)
     $edge = @(([IO.File]::ReadAllText("$Bld\build.ninja") -replace '\$\r?\n\s*', '') -split "`n" -match '^build build\.ninja.*: RERUN_CMAKE')[0]
     foreach ($t in (($edge -split ' \| ', 2)[1] -replace '\$ ', "`0" -split ' ')) { $t = $t.Trim() -replace '\$:', ':' -replace "`0", ' '; if ($t) { [void]$files.Add((& $full $t)) } }
@@ -75,7 +76,7 @@ function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
         }
     }
     $sha = -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))) | ForEach-Object { $_.ToString('x2') })
-    [pscustomobject]@{ id = 's-' + $sha.Substring(0, 10); digest = $sha; lines = $lines; outputs = $inA; src = $src }
+    [pscustomobject]@{ id = 's-' + $sha.Substring(0, 10); digest = $sha; lines = $lines; outputs = $inA; src = $src; deps = $deps }
 }
 
 # a carrier's stamp = the String "BuildStamp" of the file's OWN version resource (Windows version API; payloads such as
@@ -121,6 +122,15 @@ $now = Get-Inputs $dir @($s.targets) $Tree
 $bad = @()
 if ($now.digest -ne $s.digest -or $s.id -ne "s-$($s.digest.Substring(0, 10))") {
     $bad += "inputs changed ($($now.id)): " + ((Compare-Object @($s.inputs) @($now.lines) | Select-Object -First 5 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ', ')
+}
+# every .exe/.dll the tree's build record names and holds, sealed target or not, must be no older than its own inputs (ninja's
+# rule: sources, objects, libraries, their recorded headers), so a test exe the sealed targets left behind never passes as built
+$mt = @{}; $age = { param($p) if (-not $mt.ContainsKey($p)) { $mt[$p] = if ([IO.File]::Exists($p)) { [IO.File]::GetLastWriteTimeUtc($p) } else { [datetime]::MinValue } }; $mt[$p] }
+foreach ($l in & $ninja -C $dir -t targets all) {
+    if ($l -notmatch '^(.+\.(exe|dll)): ' -or -not [IO.File]::Exists(($b = [IO.Path]::GetFullPath([IO.Path]::Combine($dir, $Matches[1]))))) { continue }
+    $t = & $age $b; $n = $Matches[1]
+    $new = @(& $ninja -C $dir -t inputs $n | ForEach-Object { $i = [IO.Path]::GetFullPath([IO.Path]::Combine($dir, $_)); $i; $now.deps[$i] } | Where-Object { $_ -and (& $age $_) -gt $t } | Select-Object -First 1)
+    if ($new) { $bad += "$n is older than its input $($new[0]): stale, rebuild it" }
 }
 if ($Output -and -not $now.outputs.Contains([IO.Path]::GetFullPath([IO.Path]::Combine($dir, $Output)))) { $bad += "$Output is not an output of the sealed targets ($($s.targets -join ' ')): rebuild with that target" }
 if (-not $s.carriers) { $bad += 'no carrier named' }

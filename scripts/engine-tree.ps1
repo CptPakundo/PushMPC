@@ -4,6 +4,9 @@
     2. git apply engine.patch (one combined patch: the PushFPS engine layer and PushMPC's changes; pins without it:
        pushfpsLayer.patch, then pushmpc.patch): no --3way, no rejects, in that order,
     3. the tree check: `git write-tree` of the result must equal engine.tree.
+  A folder made before (one engine tree per branch tip) is brought to the pin in place: kept when it holds the pinned tree,
+  else reset and made again from step 1, when it is the script's own: a git tree whose work tree equals its index, with
+  nothing untracked, and whose index is a tree scripts/engine-pin.json has named (git history); anything else is refused.
   A patch file that is not there yet is skipped with a note, and the tree is then printed but not checked; -Strict
   (CI) fails on a missing patch or an unset engine.tree instead.
     engine-tree.ps1 -Out <new folder> [-Source <git URL or local repository>] [-Pin <file>] [-Patch <files>]
@@ -31,18 +34,24 @@ function Invoke-Git { & git.exe -C $Out @args; if ($LASTEXITCODE -ne 0) { Fail "
 $tag = $p.engine.tag; $commit = $p.engine.commit
 if (-not $tag -or -not $commit) { Fail "$Pin has no engine.tag / engine.commit" }
 if (-not $Source) { $Source = "https://github.com/$($p.engine.repository).git" }
-if ((Test-Path -LiteralPath $Out) -and (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1)) {
-    # made before (one engine tree per branch tip): kept while its index still holds the pinned tree
+$old = (Test-Path -LiteralPath $Out) -and (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1)
+if ($old) {
     $have = if (Test-Path -LiteralPath (Join-Path $Out '.git')) { "$(& git -C $Out write-tree)".Trim() } else { '' }
-    if ($have -and $have -eq $p.engine.tree -and -not $Patch.Count -and -not $ExpectTree) { Write-Host "engine-tree: $Out = pinned tree $have (made before)"; exit 0 }
-    Fail "$Out exists and is not empty$(if ($have) { " (tree $have, pinned $($p.engine.tree))" })"
+    $odd = if (-not $have) { 'is not a git tree' } elseif (& git -C $Out diff --name-only) { 'has changes outside its index' } `
+           elseif (& git -C $Out ls-files -o --exclude-standard) { 'has untracked files' } `
+           elseif ($have -ne $p.engine.tree -and -not (& git -C $repo log --all --format=%h -S $have -- scripts/engine-pin.json)) { "holds tree $have, which no engine pin named" }
+    if ($odd) { Fail "$Out ${odd}: refused, not as this script made it (move it away to make a new one)" }
+    if ($have -eq $p.engine.tree -and -not $Patch.Count -and -not $ExpectTree) { Write-Host "engine-tree: $Out = pinned tree $have (made before)"; exit 0 }
+    Write-Host "engine-tree: $Out holds tree $have (made before): brought to the pin"
+    Invoke-Git reset -q --hard
+} else {
+    New-Item -ItemType Directory -Force $Out | Out-Null
+    & git init -q $Out; if ($LASTEXITCODE -ne 0) { Fail "git init $Out failed" }
+    Invoke-Git config core.autocrlf false
+    Invoke-Git config core.eol lf
 }
-New-Item -ItemType Directory -Force $Out | Out-Null
 
 # 1. the tag, byte for byte (no line-ending conversion: the patches and their blob ids depend on it)
-& git init -q $Out; if ($LASTEXITCODE -ne 0) { Fail "git init $Out failed" }
-Invoke-Git config core.autocrlf false
-Invoke-Git config core.eol lf
 Invoke-Git fetch -q --depth 1 --no-tags $Source "+refs/tags/$($tag):refs/tags/$tag"
 $head = (& git -C $Out rev-parse "refs/tags/$tag^{commit}").Trim()
 if ($head -ne $commit) { Fail "$tag is $head, pinned $commit (tag moved?)" }
