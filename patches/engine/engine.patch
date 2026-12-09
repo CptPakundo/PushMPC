@@ -17665,7 +17665,7 @@ index 0000000..7a58f19
 +};
 +}
 diff --git a/tests/integration/SrQualityTests.cpp b/tests/integration/SrQualityTests.cpp
-index 150c1fb..52e6553 100644
+index 150c1fb..49a7731 100644
 --- a/tests/integration/SrQualityTests.cpp
 +++ b/tests/integration/SrQualityTests.cpp
 @@ -1,5 +1,6 @@
@@ -17675,7 +17675,7 @@ index 150c1fb..52e6553 100644
  #include "veyra/engine/GraphDescription.h"
  #include "veyra/gfx/D3D12DeviceContext.h"
  #include "veyra/gfx/CommandSlotRing.h"
-@@ -22,19 +23,26 @@
+@@ -22,19 +23,28 @@
  extern "C" {
  #include <libavutil/frame.h>
  #include <libavutil/pixfmt.h>
@@ -17687,36 +17687,38 @@ index 150c1fb..52e6553 100644
  // Readbacks are restricted to this test; these are not playback timings.
 -static int referenceTest(const std::filesystem::path& directory,const std::wstring& path,int seconds,bool moving,bool zeroMotion,int inputHeight,int outputHeight,bool models=false,bool xessOnly=false){
 +// pan>0 (oracle-motion ceiling): one decoded 4K frame shifted right by pan px per frame (edge clamped), the same
-+// Lanczos path to the input, and DLSS fed the exact vectors (current->previous, output pixels) through srMotionProbe.
-+static int referenceTest(const std::filesystem::path& directory,const std::wstring& path,int seconds,bool moving,bool zeroMotion,int inputHeight,int outputHeight,bool models=false,bool xessOnly=false,int pan=0){
++// Lanczos path to the input, and DLSS fed the exact vectors (current->previous, output pixels) through srMotionProbe;
++// the probe=false case reads the product's own motion (srMotion=OpticalFlow). object: a 512 px block of the frame moves
++// (-5,+3) px per frame over the pan (exact per-pixel vectors).
++static int referenceTest(const std::filesystem::path& directory,const std::wstring& path,int seconds,bool moving,bool zeroMotion,int inputHeight,int outputHeight,bool models=false,bool xessOnly=false,int pan=0,bool object=false){
      using namespace veyra;
      std::filesystem::create_directories(directory);Logger::instance().openFile((directory/L"engine.log").wstring());
      gfx::D3D12DeviceContext ctx;gfx::CommandSlotRing ring;Status status;
      if(!ctx.initialize({},status)||!ring.initialize(ctx.device(),ctx.directQueue(),ctx.fence(),ctx.fenceEvent(),4,status))return 2;
 -    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;};
-+    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;float vectors=0;};
++    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;float vectors=0;bool probe=true;};
      bool ok=true;
 -    const std::vector<Case> cases=models
 +    const std::vector<Case> cases=pan
 +        ?std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},
-+            {"dlss-M",0,false,true,1,1},{"dlss-M-zero",0,false,true,1,0},{"dlss-M-neg",0,false,true,1,-1},
++            {"dlss-M",0,false,true,1,1},{"dlss-M-flow",0,false,true,1,1,false},{"dlss-M-zero",0,false,true,1,0},{"dlss-M-neg",0,false,true,1,-1},
 +            {"dlss-M-half",0,false,true,1,.5f},{"dlss-M-double",0,false,true,1,2}}
 +        :models
          ?std::vector<Case>{{"dlss-K",0,false,true,0},{"dlss-M",0,false,true,1},{"dlss-L",0,false,true,2}}
          :xessOnly?std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"xess",engine::kVideoSrXess,false,true}}
          :std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},
-@@ -52,7 +60,9 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+@@ -52,7 +62,9 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
          settings.nrPolicy=pipeline::NrSizePolicy::Native;settings.srMotion=zeroMotion?engine::MotionSource::Zero:engine::MotionSource::OpticalFlow;
          engine::StageRequest request;request.height=test.reference?outputHeight:inputHeight;request.width=request.height*16/9;request.sr=settings.sr;
          pipeline::EnhanceGraphDesc desc;engine::describeStages(request,settings,desc);
 -        desc.enableSr=test.enabled;desc.rgbInput=true;desc.runtimeAbsPath=runtime::localRuntimeDirectory().wstring();
 +        desc.enableSr=test.enabled;desc.rgbInput=true;if(pan)desc.outputDitherStep=0;desc.runtimeAbsPath=runtime::localRuntimeDirectory().wstring();
 +        testing::SrMotionProbe motion;
-+        if(pan&&test.enabled&&test.quality==0){if(!motion.create(ctx.device(),desc.workWidth,desc.workHeight))return 2;desc.srMotionProbe=motion.texture.Get();}
++        if(pan&&test.enabled&&test.quality==0&&test.probe){if(!motion.create(ctx.device(),desc.workWidth,desc.workHeight))return 2;desc.srMotionProbe=motion.texture.Get();}
          pipeline::EnhanceGraph graph(ctx,ring);if(!graph.initialize(desc)||!graph.createViews())return 2;
          graph.recordGpuTimings();std::ofstream timings(directory/(std::string(test.name)+"-gpu.csv"));timings<<"frame,srMs\n";
          auto freeFrame=[](AVFrame* frame){av_frame_free(&frame);};
-@@ -69,25 +79,48 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+@@ -69,27 +81,53 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
          const int* coefficients=sws_getCoefficients(matrix);
          if(sws_setColorspaceDetails(scaler,coefficients,natural->color_range==AVCOL_RANGE_JPEG,
              coefficients,1,0,1<<16,1<<16)<0){sws_freeContext(scaler);return 2;}
@@ -17740,11 +17742,14 @@ index 150c1fb..52e6553 100644
 +                const int step=pan*int(i),down=int(i+1)/2;
 +                for(int y=0;y<base->height;++y){const auto* s=base->data[0]+size_t(std::max(0,y-down))*base->linesize[0];auto* d=shifted->data[0]+size_t(y)*shifted->linesize[0];
 +                    for(int x=0;x<base->width;++x)std::memcpy(d+size_t(x)*4,s+size_t(std::max(0,x-step))*4,4);}
++                constexpr int kB=512;const int ox=2400-5*int(i),oy=600+3*int(i);
++                if(object)for(int y=0;y<kB;++y)std::memcpy(shifted->data[0]+size_t(oy+y)*shifted->linesize[0]+size_t(ox)*4,base->data[0]+size_t(824+y)*base->linesize[0]+size_t(1664)*4,size_t(kB)*4);
 +                if(test.reference)av_image_copy_plane(frame->data[0],frame->linesize[0],shifted->data[0],shifted->linesize[0],frame->width*4,frame->height);
 +                else if(sws_scale(panScaler,shifted->data,shifted->linesize,0,shifted->height,frame->data,frame->linesize)!=frame->height){passed=false;break;}
 +                // Exact vectors: content moved +pan px, so current->previous is -pan (zero on the first frame).
 +                const uint16_t dx=i&&test.vectors?DirectX::PackedVector::XMConvertFloatToHalf(-pan*test.vectors):0,dy=i%2&&test.vectors?DirectX::PackedVector::XMConvertFloatToHalf(-test.vectors):0;
-+                if(motion.texture&&!motion.write(ring,status,[&](unsigned,unsigned,uint16_t* p){p[0]=dx;p[1]=dy;})){passed=false;break;}
++                const uint16_t bx=i&&test.vectors?DirectX::PackedVector::XMConvertFloatToHalf(5*test.vectors):0,by=i&&test.vectors?DirectX::PackedVector::XMConvertFloatToHalf(-3*test.vectors):0;
++                if(motion.texture&&!motion.write(ring,status,[&](unsigned x,unsigned y,uint16_t* p){const bool in=object&&int(x)>=ox&&int(x)<ox+kB&&int(y)>=oy&&int(y)<oy+kB;p[0]=in?bx:dx;p[1]=in?by:dy;})){passed=false;break;}
 +            }
 +            else if(sws_scale(scaler,natural->data,natural->linesize,0,natural->height,frame->data,frame->linesize)!=frame->height){passed=false;break;}
              frame->color_range=AVCOL_RANGE_JPEG;frame->color_primaries=natural->color_primaries;frame->color_trc=natural->color_trc;frame->colorspace=AVCOL_SPC_RGB;
@@ -17768,14 +17773,17 @@ index 150c1fb..52e6553 100644
 +        passed=passed&&evaluations==(test.enabled?32u:0u)&&(!pan||resets==1);ok=passed&&ok;
 +        std::cout<<"SR_REFERENCE case="<<test.name<<" moving="<<moving<<" zeroMotion="<<zeroMotion<<" pan="<<pan<<" vectors="<<(motion.texture?test.vectors:9.f)<<" resets="<<resets<<" source="<<request.width<<'x'<<request.height
                   <<" target="<<desc.workWidth<<'x'<<desc.workHeight<<" sourceStartPts="<<startPts<<" sourceEndPts="<<packet.pts.toDouble()
-                  <<" firstEvaluations="<<firstEvaluations<<" evaluations="<<evaluations<<" passed="<<passed<<std::endl;
+-                 <<" firstEvaluations="<<firstEvaluations<<" evaluations="<<evaluations<<" passed="<<passed<<std::endl;
++                 <<" firstEvaluations="<<firstEvaluations<<" evaluations="<<evaluations<<" nvof="<<graph.metrics().nvofExecuteCount<<" nvofFailures="<<graph.metrics().nvofFrameFailures<<" passed="<<passed<<std::endl;
          ring.drainQueue();graph.shutdown();media.close();
-@@ -939,7 +972,7 @@ int wmain(int argc,wchar_t** argv){
+     }
+     ring.shutdown();ctx.shutdown();return ok?0:1;
+@@ -939,7 +977,7 @@ int wmain(int argc,wchar_t** argv){
          if(mode.starts_with(L"legacy-"))return 2; // withdrawn experiment; no production toggle remains
          const int result=referenceTest(argv[1],argv[3],std::stoi(argv[4]),mode.ends_with(L"moving"),mode.starts_with(L"zero-"),
              mode.find(L"p720")!=std::wstring_view::npos?720:1080,mode.find(L"qhd")!=std::wstring_view::npos?1440:2160,
 -            std::wstring_view(argv[2])==L"models",std::wstring_view(argv[2])==L"xess-reference");
-+            std::wstring_view(argv[2])==L"models",std::wstring_view(argv[2])==L"xess-reference",mode==L"pan"?3:0);
++            std::wstring_view(argv[2])==L"models",std::wstring_view(argv[2])==L"xess-reference",mode.starts_with(L"pan")?3:0,mode==L"pan-object");
          CoUninitialize();return result;
      }
      const bool baseline=argc>2&&std::wstring_view(argv[2])==L"baseline";
