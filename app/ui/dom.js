@@ -34,6 +34,8 @@
   // inert as in dd: the button stays focusable, so its tooltip can say why; it may change later (the attribute decides at the click)
   const btn = (cls, txt, tip, act, inert) => { const b = h('button', cls, txt, tip); b.type = 'button'; b.setAttribute('aria-disabled', String(!!inert));
     b.onclick = () => b.getAttribute('aria-disabled') !== 'true' && act(); return b; };
-  const api = { h, dd, num, label, btn };
+  // a control under el is in the user's hand: an open list, a slider or a button being pressed (:is = a browser part without :open skips it)
+  const held = el => !!el.querySelector(':is(select:open, input:active, button:active)');
+  const api = { h, dd, num, label, btn, held };
   if (typeof module !== 'undefined') module.exports = api; else window.Dom = api;
 })();

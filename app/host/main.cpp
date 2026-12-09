@@ -14,11 +14,11 @@ static int Run()
         webview::webview view(false, os::MakeWindow());
         os::Fill(view.widget().value());
         view.bind("pmRequest", [](const std::string& message) { return Serve(kRequests, message); }).ensure_ok();
-        os::OnSecondStart([&] { view.eval("window.dispatchEvent(new Event('pm-shown'))"); });
+        os::OnReadAgain([&] { view.eval("window.dispatchEvent(new Event('pm-read'))"); });
         view.set_html(page).ensure_ok();
         os::Show();
         view.run().ensure_ok();
-        os::OnSecondStart({});
+        os::OnReadAgain({});
     } catch (const std::exception& e) { os::Fail(e.what()); return 1; }
     return 0;
 }
