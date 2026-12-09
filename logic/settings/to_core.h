@@ -66,7 +66,7 @@ template <class P> inline P ToCore(const Settings& s, const Choice& c, const Cor
         p.srMethod = anime ? PUSHCORE_SR_METHOD_PMML : c.srMethod == Upscaler::Anime ? PUSHCORE_SR_METHOD_RTX : CoreSrMethod(c.srMethod);
         if (anime) p.animeSrModel = uint32_t(c.animeModel);
         if (!r.callerTarget) {
-            UpscaleTarget t = ResolvedTarget(s.target, *in.display);
+            UpscaleTarget t = ResolvedTarget(s.target, in.display->height);
             constexpr uint32_t kUhdW = 3840, kUhdH = 2160;   // a source above 4K gets the 5K target: never a downscale
             if (c.artifactReduction) t = in.visH > kUhdH || in.visW > kUhdW ? UpscaleTarget::K5 : UpscaleTarget::K4;
             p.srTarget = coreTarget(t);

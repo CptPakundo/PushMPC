@@ -17,6 +17,7 @@
 #include <string>
 #include "../../../logic/auto/cadence.h"         // the cadence rule, the hold, the budget share: the same as the Windows plan
 #include "../../../logic/auto/costs.h"           // the cost priors: the same rows as the Windows plan
+#include "../../../logic/auto/sizes.h"           // Pix, Even, the upscale targets
 #include "../../../logic/settings/core_wire.h"   // pm::wire::Values (path-independent, like hud_lock.h)
 
 namespace pmvs::nvl {
@@ -94,7 +95,6 @@ inline double NvofCost(const Costs& c, int m, double srcPix1080, double pixOut)
 }
 // NVIDIA VFG up to 16x (the SDK multiplier mode to 8x, its timestep mode above; nvl_engine.cpp); the optical-flow tier to 8x
 inline constexpr int kVfgMaxK = 16;
-inline double Pix(int w, int h) { return double(w) * double(h) / (3840.0 * 2160.0); }
 inline double VfgCost(const Costs& c, int quality, int m, double pix)
 {
     if (m < 2) return 0;
@@ -161,10 +161,8 @@ struct Plan {
     std::string why;
 };
 
-// UpscaleTarget Screen with a known display height: the Windows rule (PushMpcAuto.h TargetExtent): up to 1440 -> 1440p,
-// up to 2160 -> 4K, above -> 5K
-inline int TargetForDisplay(int displayHeight) { return displayHeight <= 0 ? 2160 : displayHeight <= 1440 ? 1440 : displayHeight <= 2160 ? 2160 : 2880; }
-inline int EvenUp(double v) { return int(v + 0.5) & ~1; }
+// UpscaleTarget Screen (sizes.h ScreenTarget); an unknown display height: 4K
+inline int TargetForDisplay(int displayHeight) { return int(pm::kTargets[displayHeight <= 0 ? pm::kTarget4k : pm::ScreenTarget(uint32_t(displayHeight))].h); }
 
 inline Plan Decide(const Settings& s, const Source& src, const Display& d, const Caps& caps, Costs c)
 {
@@ -177,7 +175,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     const double scale = double(s.targetH) / double(src.h);
     const bool atOutput = scale <= 1.05;
     int upW = src.w, upH = src.h;
-    if (!atOutput) { upW = EvenUp(src.w * scale); upH = EvenUp(src.h * scale); }
+    if (!atOutput) { upW = int(pm::Even(src.w * scale)); upH = int(pm::Even(src.h * scale)); }
     const bool wantVsr = caps.vsr && s.sharper != -1 && !atOutput;
     // --- style: Auto = high bitrate at every bitrate, never streaming (Windows rule: the standard style at level 4
     // flickers on still areas, the streaming style rings; measured on an RTX 5090, 2026-12-02)
@@ -187,7 +185,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     r.hdr = caps.hdr && !src.hdr && (s.sdrToHdr == 1 || (s.sdrToHdr == 0 && d.hdr));
     if (s.sdrToHdr >= 0 && !src.hdr && d.hdr && !caps.hdr) notes += "; RTX Video HDR not available";
     const int outW = wantVsr ? upW : src.w, outH = wantVsr ? upH : src.h;
-    const double pixOut = Pix(outW, outH);
+    const double pixOut = pm::Pix(outW, outH);
     const double base = (r.hdr ? c.hdr4k * pixOut * c.card : 0.0);
     auto vsr = [&](int level) { return wantVsr ? VsrCost(c, level, style, pixOut) : 0.0; };
     // per shown frame: this route's conversion and readback, the window's composition, mpv's tone map of an HDR source

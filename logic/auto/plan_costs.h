@@ -5,11 +5,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include "../settings/settings.h"   // FgMethod
+#include "../settings/settings.h"   // FgMethod, UpscaleTarget
 #include "caps.h"                   // kFgKeys
 #include "costs.h"
+#include "sizes.h"
 
 namespace pm {
+
+static_assert(int(UpscaleTarget::Screen) == 0 && int(UpscaleTarget::P1440) == 1 && int(UpscaleTarget::K4) == 1 + int(kTarget4k) && int(UpscaleTarget::K5) == int(kTargetRows), "sizes.h kTargets: the settings' order");
 
 // Budget priors of line-art protection (compose on every generated frame, ms per generated frame at 4K) and of the sign
 // FIND (ms per source frame at 4K work size); research s9: 1-2 ms per source frame at 8x 4K, 0.3-0.6 ms. The sign hold's
@@ -123,9 +126,9 @@ inline bool Rung2Carries(const Costs& c, FgMethod m, int q, int mm)
 }
 // P583 (design notes-p579 3E): Auto's memory of the running FG tier. A candidate that LOWERS the running FG quality must beat
 // it by more than kTierHoldMs: the running (method, quality) gets that much more budget at multipliers up to the running one
-// (the cut guard's kGuardFlowHoldMs idiom). Raises get no slack (they keep the 5 , costs::kMaxPoints> spare). 1.5 ms: the 12-06 logs showed
+// (the cut guard's kGuardFlowHoldMs idiom). Raises get no slack (they keep the 5 % spare). 1.5 ms: the 12-06 logs showed
 // Medium 8x predicted 27.3-28.1 of 28.4 ms with sub-ms row-to-row drift of the learned terms (a knife edge of <= 0.8 ms);
-// 1.5 ms covers about twice that and is about 5 , costs::kMaxPoints> of that budget. From logs + replay, not from a perf number on this PC.
+// 1.5 ms covers about twice that and is about 5 % of that budget. From logs + replay, not from a perf number on this PC.
 constexpr double kTierHoldMs = 1.5;
 // the running graph's FG tier (method, quality, multiplier up to the running one): TierHoldMs' slack and the NR margin's waiver
 inline bool IsRunningTier(const Costs& c, FgMethod m, int q, int mm)
@@ -134,18 +137,6 @@ inline bool IsRunningTier(const Costs& c, FgMethod m, int q, int mm)
     return int(m) == c.fgRunningMethod && q == c.fgRunningQ && mm <= c.fgRunningMult;
 }
 inline double TierHoldMs(const Costs& c, FgMethod m, int q, int mm) { return IsRunningTier(c, m, q, mm) ? kTierHoldMs : 0.0; }
-// NRS6: frame generation beside NR, a margin at every FG fit test (pickFor, fitsAt), waived for the running tier (its in-session
-// learned costs already carry the rise; a margin there would step the running graph down by itself). NRS4 measured, native 4K
-// 59.94p, RTX 5090: with FG beside NR the learned Base4kMs rose 1.55 -> ~3.5 ms and NR 1.034 -> ~1.15 ms per Mpx (+~1.0 ms at
-// 8.29 Mpx), ~3 ms in all, which the plan did not count. 2.5 ms at 4K, scaled by the frame size the base term uses (pixFg) [I:
-// one clip, one card; the split between the base and NR terms is not separated]. Only nr && multiplier >= 2; x1 never sees it.
-constexpr double kNrFgMargin4kMs = 2.5;
-// NRS6: the learned NR (the NR stage's own timing) under-read the graph's NR by 19-26 , costs::kMaxPoints> (NRS2; NRS4: native 4K 1.034 ms per Mpx =
-// 8.58 ms vs the harness's 60p graph p95 11.59 ms on the same clip). Where the NR prior is a guess, a learned value is planned x 1.25.
-constexpr double kNrLearnedUnderRead = 1.25;
-// NRS6: only a family whose NR prior is measured (FamilyFacts.nrMeasured) plans NR at no less than the prior x the size scale (the NRS5
-// floor); a guessed prior never overrides a real measurement.
-
 // Round 12b: what the graph's measured rest (its span minus the timed stages, the cut guard and deband; ms at 4K per card
 // factor, as base4k is kept) teaches. The sign hold (PUSHCORE_HOLD_SIGNS: the subtitle pass over the whole picture) runs
 // inside that rest, and Decide counts it apart (signs4k), so:

@@ -37,6 +37,8 @@
 #include "../../logic/auto/plan_types.h"   // Display, Source, Choice, the budget and bitrate constants (and the settings)
 #include "../../logic/auto/caps.h"     // Gpu, Caps: what the GPU and the loaded core can do; the per-family / per-method table
 #include "../../logic/auto/plan_costs.h"   // Costs: this run's copy of the priors, what a measurement teaches it
+#include "../../logic/auto/nr_cost.h"      // Neural Rendering's work sizes and cost
+#include "../../logic/auto/sizes.h"        // Pix, Even, the upscale targets
 #include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
@@ -351,123 +353,6 @@ inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
 }
 
 // ------------------------------------------------------------------------------------------------ rules
-inline uint32_t Even(double v) { return uint32_t(v + 0.5) & ~1u; }
-
-inline void TargetExtent(UpscaleTarget t, const Display& d, uint32_t& w, uint32_t& h)
-{
-    if (t == UpscaleTarget::Screen) t = d.height <= 1440 ? UpscaleTarget::P1440 : d.height <= 2160 ? UpscaleTarget::K4 : UpscaleTarget::K5;
-    if (t == UpscaleTarget::P1440) { w = 2560; h = 1440; } else if (t == UpscaleTarget::K5) { w = 5120; h = 2880; } else { w = 3840; h = 2160; }
-}
-inline UpscaleTarget ResolvedTarget(UpscaleTarget t, const Display& d)
-{
-    if (t != UpscaleTarget::Screen) return t;
-    return d.height <= 1440 ? UpscaleTarget::P1440 : d.height <= 2160 ? UpscaleTarget::K4 : UpscaleTarget::K5;
-}
-
-inline double Pix(uint32_t w, uint32_t h) { return double(w) * double(h) / (3840.0 * 2160.0); }
-
-// W4c: Neural Rendering's learned cost by the size it works at and its temporal flag.
-// The engine's NR work size (veyra pipeline::ResolutionPlan, read in the PushFPS 4.5.4 headers): size Native = the NR input;
-// Realtime (the engine default: Custom and an older core) / Auto / P480..P1440 fit it into a 16:9 box of that height, never
-// enlarged. W4f: the input is NR's INPUT = the SR OUTPUT (pushcore logs "[pipeline-order] SR -> NR -> residual -> FG"; a
-// 1080p source with SR to 4K and the Native dials logs "nr=3840x2160", harness route, NRT1): Decide passes the enlarged size
-// when the plan enlarges, else the source; LearnCosts passes the running graph's output size (pushcore's output = the SR
-// output). Every size policy takes that input (Realtime too: the engine fits the NR input into its box; for a source below
-// 1080p with SR this is inferred from the engine's ResolutionPlan, not seen in a log). Recording and planning both use this
-// function, so one configuration round-trips exactly at or above its measured work size (W4e: the size is kept with the
-// value; an older value without it floors at its class representative and over-counts below it, W4d). A value a W4c-W4e
-// build stored while SR enlarged was divided by the source's Mpx: it now plans high (e.g. ~4x for 1080p -> 4K Native).
-inline constexpr int kNrSizeRealtime = 0;
-inline constexpr int kNrCostClasses = 4;
-inline constexpr double kNrCostClassMpx[kNrCostClasses] = { 1920.0 * 1080 / 1e6, 2560.0 * 1440 / 1e6, 3840.0 * 2160 / 1e6, 7680.0 * 4320 / 1e6 };
-inline constexpr int kNrCostClassH[kNrCostClasses] = { 1080, 1440, 2160, 4320 };
-static_assert(sizeof(Costs{}.nrPerMpx) / sizeof(Costs{}.nrPerMpx[0]) == kNrCostClasses, "Costs.nrPerMpx: one row per class");
-inline double NrWorkMpx(double w, double h, int size)
-{
-    if (w <= 0 || h <= 0) return 0;
-    const int lim = size == kNrSizeRealtime || size == 6 ? 1080 : size == 2 ? 480 : size == 3 ? 720 : size == 4 ? 900 : size == 5 ? 1440 : 0;
-    if (lim > 0) {
-        const double fit = std::min({ 1.0, lim * 16.0 / 9.0 / w, lim / h });
-        if (fit < 1.0) { w = double(std::max(1u, uint32_t(w * fit) & ~1u)); h = double(std::max(1u, uint32_t(h * fit) & ~1u)); }
-    }
-    return w * h / 1e6;
-}
-// W4f: the unmeasured prior's size scale (work Mpx over 1080p's). Measured (NRT1, RTX 5090, harness, model B, one clip):
-// 4K / 1080p work = 2.84x for 4x the pixels (10.18 vs 3.59 ms; 2.7-2.9 across the grids), so sub-linear; the orchestrator's
-// call: 3.0 at 4K, rounded up for caution. 1080p..4K: r^(ln 3 / ln 4) (1 at 1080p, 3 at 4K); above 4K nothing is measured,
-// so no further discount: linear from the 4K point (3 x r / 4); never below 1. 1440p 1.578, 5K 5.333, 8K 12.
-inline constexpr double kNrSizeScaleK = 0.7924812503605781;   // ln 3 / ln 4
-inline double NrSizeScale(double mpx)
-{
-    const double r = mpx / kNrCostClassMpx[0];
-    if (!(r > 1.0)) return 1.0;
-    return r <= 4.0 ? std::pow(r, kNrSizeScaleK) : 3.0 * r / 4.0;
-}
-// NRS7: NR priority Performance's work-size steps, largest first (engine NrSizePolicy numbers: Native, 1440p, the 1080p box =
-// Realtime). Auto lowers NR's work size along these before any frame generation multiplier step-down; NR priority Visuals and a
-// size the presets do not set (Custom / an older core: the engine's default) never move. The quiet-PC measurement may re-size
-// the costs (kNrFgMargin4kMs, the NR priors); these are the only copies of the steps and the raise spare.
-inline constexpr int kNrSizeSteps[] = { kNrSizeNative, 5, kNrSizeRealtime };
-// NRS7: a size above the running one needs this much more room (the kTierHoldMs idiom: 1.5 ms covers twice the 12-06 row-to-row
-// drift of the learned terms), so a step down does not flip back on the next re-plan
-constexpr double kNrSizeUpSpareMs = 1.5;
-// NRS7: a work-size order for the apply gate (larger = more NR work); a manual percent (125..200) by its percent
-inline int NrSizeRank(int size)
-{
-    return size == kNrSizeNative ? 100000 : size == 5 ? 1440 : size == kNrSizeRealtime || size == 6 ? 1080 : size == 4 ? 900 : size == 3 ? 720 : size == 2 ? 480
-         : size >= 125 && size <= 200 ? (size - 100) * 2160 / 100 : 0;
-}
-inline const wchar_t* NrSizeLabel(int size) { return size == kNrSizeNative ? L"native" : size == 5 ? L"1440p" : size == kNrSizeRealtime || size == 6 ? L"1080p" : size == 4 ? L"900p" : size == 3 ? L"720p" : size == 2 ? L"480p" : L"manual"; }
-// W4g: the learned cross-class scale's curve: NrSizeScale above 1080p (the prior's curve), linear in pixels at or below it
-// (a value measured below 1080p scales up by its pixels to 1080p first: the over-count-safe side; NrSizeScale's floor of 1
-// would plan a 720p measurement at 4K at only 3x its own ms)
-inline double NrSizeCurve(double mpx)
-{
-    const double r = std::max(1e-6, mpx) / kNrCostClassMpx[0];
-    return r <= 1.0 ? r : NrSizeScale(mpx);
-}
-// the work-size class: the nearest representative by pixel ratio
-inline int NrCostClass(double mpx)
-{
-    int best = 0; double bd = 1e30;
-    for (int i = 0; i < kNrCostClasses; ++i) { const double d = std::abs(std::log(std::max(1e-6, mpx) / kNrCostClassMpx[i])); if (d < bd) { bd = d; best = i; } }
-    return best;
-}
-inline std::wstring NrCostSlotName(int cls, bool temporal) { return std::format(L"NrMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
-// W4e: the companion value: the work Mpx the slot's value was measured at (PushMpcLearned.h pairs it by session)
-inline std::wstring NrAtSlotName(int cls, bool temporal) { return std::format(L"NrAtMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
-inline constexpr double kNrAtMpxLo = 0.01, kNrAtMpxHi = 50;
-// The learned NR ms for a plan at `mpx` work megapixels: the same class + temporal flag -> its per-Mpx value x mpx, never below
-// per-Mpx x the size it was measured at (W4e: nrAtMpx; a value without a stored size - an older key - floors at the class
-// representative as in W4d: the old NrMs never plans below itself, and such a value measured below its class size plans above
-// its own measurement); else the nearest measured class of the same flag, its measured ms scaled by the size curve (W4g:
-// NrSizeCurve, the prior's NrSizeScale above 1080p, pixels below; was the pixel ratio) but never below that measured ms; else
-// the other flag the same way. The same class stays linear per Mpx (a small step at class boundaries).
-// Temporal on with only temporal-off measurements: NOT MODELLED (no factor): the temporal-off number, so the temporal pass's own
-// cost is under-counted until a temporal-on graph is measured. The reverse (only temporal-on measured) over-counts. The old
-// "NrMs" (one ms value, recorded without size / temporal) counts as the 1080p temporal-off class at 1920x1080 when that class has
-// no new value (the old route's Realtime size fit; a smaller source then was smaller work: unknowable, taken as 1080p).
-// false: nothing learned (the caller uses the priors).
-inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
-{
-    double per[kNrCostClasses][2], at[kNrCostClasses][2]; bool has[kNrCostClasses][2];
-    for (int i = 0; i < kNrCostClasses; ++i)
-        for (int t = 0; t < 2; ++t) {
-            per[i][t] = c.nrPerMpx[i][t]; has[i][t] = c.nrLearnedAt[i][t] && c.nrPerMpx[i][t] > 0;
-            at[i][t] = c.nrAtMpx[i][t] > 0 ? c.nrAtMpx[i][t] : kNrCostClassMpx[i];   // W4e: the measured size, else the class
-        }
-    if (!has[0][0] && c.learnedNr && c.nrMs > 0) { per[0][0] = c.nrMs / kNrCostClassMpx[0]; at[0][0] = kNrCostClassMpx[0]; has[0][0] = true; }
-    const int want = NrCostClass(mpx);
-    for (int pass = 0; pass < 2; ++pass) {
-        const int t = (pass == 0) == temporal ? 1 : 0;
-        if (has[want][t]) { out = per[want][t] * std::max(mpx, at[want][t]); return true; }   // W4d/W4e: never below its measured ms
-        int best = -1; double bd = 1e30;
-        for (int i = 0; i < kNrCostClasses; ++i)
-            if (has[i][t]) { const double d = std::abs(std::log(kNrCostClassMpx[i] / kNrCostClassMpx[want])); if (d < bd) { bd = d; best = i; } }
-        if (best >= 0) { out = per[best][t] * at[best][t] * std::max(1.0, NrSizeCurve(mpx) / NrSizeCurve(at[best][t])); return true; }   // W4g
-    }
-    return false;
-}
 // The upscalers in the settings page's order, ONE row each: the page's text, the short and the full name, the capability it needs, its DLL
 // (version line), and its cost: whose law it counts (itself, or a stand-in's: DLSS SR has NO MEASURED COST of its own, RTX VSR's is counted),
 // that law's ms for a 4K output, the learned ratio, and the flag that makes the ms this GPU's own. No ms: RTX VSR's level tables, the anime model's.
@@ -860,8 +745,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     bool rtxSr = method == Upscaler::Rtx;
 
     // --- output size: VSR to the target, or the source size (a source at or above the target: artifact reduction)
-    uint32_t tw, th; TargetExtent(s.target, d, tw, th);
-    const double scale = std::min(double(tw) / src.w, double(th) / src.h);
+    const Extent target = TargetExtent(s.target, d.height);
+    const double scale = std::min(double(target.w) / src.w, double(target.h) / src.h);
     const bool fillsScreen = s.target == UpscaleTarget::Screen && d.height < 1440 && std::min(double(d.width) / src.w, double(d.height) / src.h) <= 1.05;
     const bool atOutput = scale <= 1.05 || (fillsScreen && s.sharper == kAuto);
     uint32_t upW = src.w, upH = src.h;
