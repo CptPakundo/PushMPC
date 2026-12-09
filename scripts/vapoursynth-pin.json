@@ -1,5 +1,5 @@
 {
-  "note": "The VapourSynth runtime PushMPC's installer fetches for the mpv route (vsplugin), and the packages the vsplugin CI workflows use. Resolved and hashed by .github/workflows/pins.yml on GitHub's runners (2026-11-23; 12-08: Python 3.14.10 and shinchiro 20261208 hashed by hand from the same sources). An entry whose version, URL or SHA-256 says TODO is never downloaded.",
+  "note": "The VapourSynth runtime PushMPC's installer fetches for the mpv route (vsplugin), and the packages the vsplugin CI workflows use. Resolved and hashed by .github/workflows/pins.yml on GitHub's runners (2026-11-23; 12-08: Python 3.14.10 and shinchiro 20261208 hashed by hand from the same sources; 12-09: shinchiro 20261209 from the GitHub release asset digests). An entry whose version, URL or SHA-256 says TODO is never downloaded.",
   "installDir": "%LOCALAPPDATA%\\PushMPC\\vapoursynth",
   "python": {
     "what": "Python embeddable package (amd64), PSF licence; the Python minor VapourSynth's own portable installer targets (R82: 3.14), newest patch with an embed zip",
@@ -49,13 +49,13 @@
   "shinchiroMpv": {
     "what": "shinchiro mpv (x86_64, VapourSynth + Lua), one release for both uses: the mpv build for the vsplugin CI workflows (url) and the libmpv (mpv-dev) that scripts/pushmpc-plex.ps1 puts into Plex's folder on the user's machine (libmpv)",
     "repository": "shinchiro/mpv-winbuild-cmake",
-    "tag": "20261208",
-    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261208/mpv-x86_64-20261208-git-afd386480c.7z",
-    "sha256": "FEC0497E6BAADCFBDA036A3934D40DE9B9D1647371E71227102D218EBD3F7C41",
+    "tag": "20261209",
+    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261209/mpv-x86_64-20261209-git-afd386480c.7z",
+    "sha256": "0CCCB9D22B802D041D32C5D607D8BA8096C7275C114ED3403340359099373166",
     "libmpv": {
-      "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261208/mpv-dev-x86_64-20261208-git-afd386480c.7z",
-      "sha256": "D538B2FA4CB23CCCBC8CACBA2971C6D44CE3B04087503A72EA9EAF3A8FEC256D",
-      "size": 32115084
+      "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261209/mpv-dev-x86_64-20261209-git-afd386480c.7z",
+      "sha256": "D35CA20B1E431CCEE2FC2D3BA0DA37D7F8734656AF4377EEC1315AC3F199E69B",
+      "size": 32151177
     }
   },
   "upstream": [

@@ -21,8 +21,8 @@
 #pragma once
 #include <windows.h>
 #include <d3d11_4.h>
-#include <d3dcompiler.h>
 #include <wrl/client.h>
+#include "PushCoreShaderBlobs.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -143,6 +143,7 @@ void CS_RepairUV(uint3 id : SV_DispatchThreadID)
     outUV[id.xy] = c;
 }
 )HLSL";
+inline constexpr shaders::Pass kRegionShaders{kRegionHlsl, "PushMpcRegion", {"CS_ToRgb", "CS_RepairY", "CS_RepairUV"}};   // its shaders, in init order (the prewarm compiles the same list)
 
 class RegionRepair {
 public:
@@ -151,14 +152,7 @@ public:
     {
         dev_ = device;
         if (FAILED(dev_.As(&dev3_))) return failWith("no ID3D11Device3 (plane views)");
-        auto compile = [&](const char* entry, Microsoft::WRL::ComPtr<ID3D11ComputeShader>& cs) {
-            Microsoft::WRL::ComPtr<ID3DBlob> b, err;
-            if (FAILED(D3DCompile(kRegionHlsl, std::strlen(kRegionHlsl), "PushMpcRegion", nullptr, nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err)))
-                return failWith(std::string("compile ") + entry + ": " + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"));
-            if (FAILED(dev_->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &cs))) return failWith("CreateComputeShader");
-            return true;
-        };
-        if (!compile("CS_ToRgb", toRgb_) || !compile("CS_RepairY", repY_) || !compile("CS_RepairUV", repUV_)) return false;
+        if (std::string err; !shaders::ComputeShaders(dev_.Get(), kRegionShaders, &err, toRgb_, repY_, repUV_)) return failWith(err);
         D3D11_BUFFER_DESC bd{};
         bd.ByteWidth = 64; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cb_))) return failWith("CreateBuffer(region)");

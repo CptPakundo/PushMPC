@@ -248,6 +248,11 @@ typedef struct PushCoreSettings {
     /* Appended (PUSHCORE_EXT_NR_HDR_PROTECT, its own bit: Auto presets and Custom alike): NVIDIA NR's HDR highlight protection
        (the engine's NrModel.hdrHighlightProtection; ignored by AMD NR and the residual stack). 0 off, 1 on (else the engine default) */
     uint32_t nrHdrProtect;
+    /* Appended (PUSHCORE_EXT_HDR_CURVE): Veyra's HDR output curve on HDR output. hdrCurve = Veyra's preset id (empty, "standard"
+       or an unknown id = off; unknown logged); hdrCurvePeakNits = the display peak the preset is rescaled to (the user's Display
+       peak, else the display's reading; 0 = unknown: the presets' 1000-nit reference) */
+    char hdrCurve[16];
+    uint32_t hdrCurvePeakNits;
 } PushCoreSettings;
 #define PUSHCORE_EXT_VFG_FLOW 1u
 #define PUSHCORE_EXT_VFG_HIGH_FLOW 2u
@@ -263,7 +268,8 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_EXT_NR_DIALS 2048u
 #define PUSHCORE_EXT_NR_HDR_PROTECT 4096u
 #define PUSHCORE_EXT_IMPL_PICK 8192u
-#define PUSHCORE_EXT_ALL 16383u
+#define PUSHCORE_EXT_HDR_CURVE 16384u
+#define PUSHCORE_EXT_ALL 32767u
 #define PUSHCORE_IMPL_HUD_SHIFT 0u        /* hud.lock: PushFPS / Veyra / Veyra dynamic */
 #define PUSHCORE_IMPL_SUBTITLE_SHIFT 4u   /* subtitle.hold: PushFPS overlay / Veyra */
 #define PUSHCORE_IMPL_RIFE_SHIFT 8u       /* fg.method PushFlow: PushFlow / Veyra RifeDml */
@@ -295,6 +301,7 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SETTINGS_SIZE_EABI 192u     /* ... up to extReserved */
 #define PUSHCORE_SETTINGS_SIZE_NR 224u       /* ... up to nrModel (the NR dials) */
 #define PUSHCORE_SETTINGS_SIZE_NR_HDR 228u   /* ... up to nrHdrProtect */
+#define PUSHCORE_SETTINGS_SIZE_HDR_CURVE 248u /* ... up to hdrCurvePeakNits */
 #define PUSHCORE_FG_VFG 0u         /* NVIDIA Video Effects frame generation (RTX 40/50; RTX 30 through VfgAmpereCompat) */
 #define PUSHCORE_FG_DLSSG 1u       /* NVIDIA DLSS frame generation, FidelityFX optical flow (RTX 40/50; RTX 30 unlocked) */
 #define PUSHCORE_FG_PUSHFLOW 2u    /* PushFlow (RIFE on DirectML), any DirectX 12 GPU, up to 4x (PUSHCORE_MAX_MULTIPLIER with PUSHCORE_FEATURE_PUSHFLOW16) */
@@ -381,7 +388,7 @@ typedef struct PushCoreOutputInfo {
                                   DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; 0 = SDR (sRGB-encoded RGB8, tone-mapped
                                   by PushFPS when hdrInput): present with DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 */
     uint32_t hdrMetadataHint;  /* 1 = send hdr10Metadata (PushFPS's "HDR metadata" setting); 0 = clear the swap chain's */
-    uint32_t hdrCurveNotApplied; /* 1 = the saved PushFPS HDR curve is on; it lives in PushFPS's present shader, not here */
+    uint32_t hdrCurveNotApplied; /* reserved, always 0 (the slot keeps hdr10Metadata's offset) */
     struct {                   /* same layout as DXGI_HDR_METADATA_HDR10 */
         uint16_t redPrimary[2], greenPrimary[2], bluePrimary[2], whitePoint[2];
         uint32_t maxMasteringLuminance, minMasteringLuminance;
@@ -621,8 +628,7 @@ typedef struct PushCoreSubmitTiming {
                                                   the live flash / impact hold, still shots only) */
 /* pushcore_features() bits IN USE (one bit space; a branch adding a feature takes a free bit and updates this list):
    0-14, 16-31 (15 = 32768 is free). Taken last: DRAIN 1 << 28, QUICK_GRAPH 1 << 29, ROUTE_STATE 1 << 30, FLASH_ONLY 1 << 31.
-   track/nr-live's PUSHCORE_FEATURE_NR_DIALS was written as 1 << 28 and collides with DRAIN: it must renumber to a free
-   bit (15) when it merges. The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
+   The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
    QUICK_VSR 4096, QUICK_GRAPH 1 << 29) share this space; the older flags are 1, 2 and 4. */
 #define PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO 512u /* PushCoreSettings.subtitleHold = 2: held only while burned-in text is found */
 #define PUSHCORE_FEATURE_XEFG (1u << 20)    /* fgBackend = PUSHCORE_FG_XEFG, PUSHCORE_CAP_XEFG, PUSHCORE_SELFTEST_XEFG */
@@ -647,6 +653,10 @@ PUSHCORE_API uint32_t pushcore_features2(void);
 /* Additive export (GetProcAddress; absent in older builds = nothing past PUSHCORE_SETTINGS_SIZE_GRAIN is read): the largest
    PushCoreSettings size this core reads; a field is honoured iff offsetof(field) + sizeof(field) <= this value. */
 PUSHCORE_API uint32_t pushcore_settingsExtent(void);
+/* Additive export (GetProcAddress; absent = the core has no HDR curve stage): the ids of Veyra's HDR curve presets this core
+   applies (PushCoreSettings.hdrCurve), comma-separated, in Veyra's order, "Off" not listed. Writes a NUL-terminated list when
+   `size` holds it (else ""); returns the size it needs, NUL included. */
+PUSHCORE_API uint32_t pushcore_hdrCurvePresets(char* out, uint32_t size);
 
 /* What this GPU and the installed runtime can run (PUSHCORE_FEATURE_FG_METHODS). No instance and no D3D12 device needed;
    only file and adapter checks. rootDir = the runtime root (as PushCoreConfig.pushfpsDir). */

@@ -17,6 +17,7 @@
 #include "version.h"
 #include "resource.h"
 #include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kProductName_W, PM_DATA_FOLDER_W (names table)
+#include "../../pushmpc/include/pushmpc/pm_players.h"   // the players table (schema/players.json): how each player is found
 
 #include <windowsx.h>
 #include <commctrl.h>
@@ -106,167 +107,121 @@ std::wstring FileVersionOf(const std::wstring& exe) {
     if (!VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&fi), &len) || !fi) return {};
     return Format(L"%u.%u.%u", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS));
 }
-struct MpcHc { bool settings = false; std::wstring exe, version; };
-MpcHc DetectMpcHc() {
-    MpcHc m;
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\MPC-HC\\MPC-HC", 0, KEY_READ, &k) == ERROR_SUCCESS) { m.settings = true; RegCloseKey(k); }
-    std::vector<std::wstring> cands;
-    std::wstring e = RegGetStr(HKEY_CURRENT_USER, L"Software\\MPC-HC\\MPC-HC", L"ExePath");
-    if (!e.empty()) cands.push_back(e);
-    // the MPC-HC installer's uninstall entry (InstallLocation)
-    for (HKEY root : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER }) {
-        HKEY u;
-        if (RegOpenKeyExW(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ | KEY_WOW64_64KEY, &u) != ERROR_SUCCESS) continue;
-        wchar_t name[256];
-        for (DWORD i = 0; RegEnumKeyW(u, i, name, 256) == ERROR_SUCCESS; i++) {
-            std::wstring sub = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\") + name;
-            std::wstring dn = RegGetStr(root, sub, L"DisplayName");
-            if (dn.rfind(L"MPC-HC", 0) != 0) continue;
-            std::wstring loc = RegGetStr(root, sub, L"InstallLocation");
-            if (!loc.empty()) { cands.push_back(JoinPath(loc, L"mpc-hc64.exe")); cands.push_back(JoinPath(loc, L"mpc-hc.exe")); }
-        }
-        RegCloseKey(u);
-    }
-    wchar_t pf[MAX_PATH]{}; GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH);
-    if (pf[0]) cands.push_back(JoinPath(pf, L"MPC-HC\\mpc-hc64.exe"));
-    for (auto& c : cands) if (FileExists(c)) { m.exe = c; m.version = FileVersionOf(c); break; }
-    return m;
+// Every player from the players table (pm_players.h, schema/players.json): one detect rule for all rows, the same as
+// pushmpc-install.ps1 Find-PlayerFiles (DETECT_KEYS in schema/gen_names.js). Candidates in order: reg (key|value: an exe
+// or its folder), uninstall (DisplayName prefix: InstallLocation, else the UninstallString's folder; both registry
+// views), path (%VAR% expanded; %Programs% = Program Files, Program Files (x86), LOCALAPPDATA\Programs; %PATH% = each
+// PATH folder); file-major: a candidate counts when it is that file or a folder holding it (any existing path when the
+// row lists no file); skip = folders never counted. appx rows (an installed package) are left to the install script.
+namespace pp = pm::players;
+HKEY RegRootOf(std::wstring& s) {   // "HKCU\key" -> HKEY_CURRENT_USER, s = "key"
+    HKEY r = s.rfind(L"HKLM\\", 0) == 0 ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+    s = s.substr(5); return r;
 }
-// MPC-BE x64 (round 2): its registry ExePath (HKCU/HKLM Software\MPC-BE), an Uninstall entry named MPC-BE with
-// InstallLocation, else Program Files\MPC-BE x64 or \MPC-BE (the filter's MpcBeInstalled() and the script use the same rules)
-MpcHc DetectMpcBe() {
-    MpcHc m;
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\MPC-BE", 0, KEY_READ, &k) == ERROR_SUCCESS) { m.settings = true; RegCloseKey(k); }
-    std::vector<std::wstring> cands;
-    for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
-        std::wstring e = RegGetStr(root, L"Software\\MPC-BE", L"ExePath");
-        if (!e.empty()) { cands.push_back(e); cands.push_back(JoinPath(e, L"mpc-be64.exe")); }
-        for (REGSAM view : { REGSAM(KEY_WOW64_64KEY), REGSAM(KEY_WOW64_32KEY) }) {
+std::vector<std::wstring> ExpandDetectPath(const char* spec) {
+    auto env = [](const std::wstring& s) { wchar_t b[32768]; DWORD n = ExpandEnvironmentStringsW(s.c_str(), b, 32768); return n && n <= 32768 ? std::wstring(b) : std::wstring(); };
+    const std::wstring s = Widen(spec);
+    std::vector<std::wstring> all, out;
+    if (s == L"%PATH%") { const std::wstring p = env(L"%PATH%"); for (size_t a = 0, b; a <= p.size(); a = b + 1) { b = p.find(L';', a); if (b == std::wstring::npos) b = p.size(); all.push_back(p.substr(a, b - a)); } }
+    else if (s.rfind(L"%Programs%", 0) == 0) for (auto r : { L"%ProgramFiles%", L"%ProgramFiles(x86)%", L"%LOCALAPPDATA%\\Programs" }) all.push_back(env(r) + s.substr(10));
+    else all.push_back(env(s));
+    for (auto& e : all) {
+        std::wstring t = e; while (!t.empty() && (t.back() == L'\\' || t.back() == L'/')) t.pop_back();
+        if (!t.empty() && t.find(L'%') == std::wstring::npos) out.push_back(t);
+    }
+    return out;
+}
+std::vector<std::wstring> FindPlayerFiles(const pp::Row& r) {
+    std::vector<std::wstring> cands, skip, hits;
+    for (auto g = r.reg; g && *g; ++g) {
+        std::wstring k = Widen(*g); const size_t bar = k.find(L'|'); const HKEY root = RegRootOf(k);
+        cands.push_back(RegGetStr(root, k.substr(0, bar - 5), k.substr(bar - 4)));
+    }
+    for (auto pre = r.uninstall; pre && *pre; ++pre) {
+        const std::wstring w = Widen(*pre);
+        for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) for (REGSAM view : { REGSAM(KEY_WOW64_64KEY), REGSAM(KEY_WOW64_32KEY) }) {
             HKEY u;
             if (RegOpenKeyExW(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ | view, &u) != ERROR_SUCCESS) continue;
             wchar_t name[256];
-            for (DWORD i = 0; RegEnumKeyW(u, i, name, 256) == ERROR_SUCCESS; i++) {
-                HKEY s;
-                if (RegOpenKeyExW(u, name, 0, KEY_READ | view, &s) != ERROR_SUCCESS) continue;
-                wchar_t dn[256]{}, loc[MAX_PATH]{}; DWORD a = sizeof(dn) - sizeof(wchar_t), b = sizeof(loc) - sizeof(wchar_t);
-                const bool ok = RegQueryValueExW(s, L"DisplayName", nullptr, nullptr, reinterpret_cast<BYTE*>(dn), &a) == ERROR_SUCCESS &&
-                                _wcsnicmp(dn, L"MPC-BE", 6) == 0 &&
-                                RegQueryValueExW(s, L"InstallLocation", nullptr, nullptr, reinterpret_cast<BYTE*>(loc), &b) == ERROR_SUCCESS && loc[0];
-                RegCloseKey(s);
-                if (ok) cands.push_back(JoinPath(loc, L"mpc-be64.exe"));
+            for (DWORD i = 0, n = 256; RegEnumKeyExW(u, i, name, &n, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS; i++, n = 256) {
+                auto val = [&](const wchar_t* v) { wchar_t b[1024]{}; DWORD sz = sizeof(b) - sizeof(wchar_t);
+                    return RegGetValueW(u, name, v, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND | (view == KEY_WOW64_32KEY ? RRF_SUBKEY_WOW6432KEY : RRF_SUBKEY_WOW6464KEY), nullptr, b, &sz) == ERROR_SUCCESS ? std::wstring(b) : std::wstring(); };
+                const std::wstring dn = val(L"DisplayName");
+                if (dn.size() < w.size() || _wcsnicmp(dn.c_str(), w.c_str(), w.size())) continue;
+                std::wstring loc = val(L"InstallLocation");
+                if (loc.empty()) { loc = val(L"UninstallString"); while (!loc.empty() && loc.front() == L'"') loc.erase(0, 1); while (!loc.empty() && loc.back() == L'"') loc.pop_back();
+                                   const size_t s = loc.find_last_of(L"\\/"); loc = s == std::wstring::npos ? std::wstring() : loc.substr(0, s); }
+                cands.push_back(loc);
             }
             RegCloseKey(u);
         }
     }
-    for (const wchar_t* var : { L"ProgramW6432", L"ProgramFiles" }) {
-        wchar_t pf[MAX_PATH]{};
-        if (GetEnvironmentVariableW(var, pf, MAX_PATH)) { cands.push_back(JoinPath(pf, L"MPC-BE x64\\mpc-be64.exe")); cands.push_back(JoinPath(pf, L"MPC-BE\\mpc-be64.exe")); }
+    for (auto p = r.path; p && *p; ++p) for (auto& e : ExpandDetectPath(*p)) cands.push_back(e);
+    for (auto p = r.skip; p && *p; ++p) for (auto& e : ExpandDetectPath(*p)) skip.push_back(e);
+    auto same = [](const std::wstring& a, const std::wstring& b) { return !_wcsicmp(a.c_str(), b.c_str()); };
+    auto add = [&](const std::wstring& h) { for (auto& x : hits) if (same(x, h)) return; hits.push_back(h); };
+    const char* const any[] = { "", nullptr };
+    for (auto f = r.file ? r.file : any; *f; ++f) for (auto& c : cands) {
+        std::wstring t = c; while (!t.empty() && t.back() == L'\\') t.pop_back();
+        if (c.empty() || std::any_of(skip.begin(), skip.end(), [&](const std::wstring& s) { return same(s, t); })) continue;
+        const std::wstring fw = Widen(*f), leaf = c.substr(c.find_last_of(L"\\/") + 1);
+        if (!fw.empty() && same(leaf, fw) && FileExists(c)) add(c);
+        else if (!fw.empty() && FileExists(JoinPath(c, fw))) add(JoinPath(c, fw));
+        else if (fw.empty() && GetFileAttributesW(c.c_str()) != INVALID_FILE_ATTRIBUTES) add(c);
     }
-    for (auto& c : cands) if (c.size() > 12 && _wcsicmp(c.c_str() + c.size() - 12, L"mpc-be64.exe") == 0 && FileExists(c)) { m.exe = c; m.version = FileVersionOf(c); break; }
-    return m;
+    return hits;
 }
-// mpv-family players (the mpv route, preview): the same places integrations\mpv\mpv-integration.ps1 looks in. SVP's
-// own mpv (SVP manages it) and SMPlayer's bundled mpv are not listed as mpv.
-struct MpvPlayer { std::wstring player, exe; };
-std::vector<MpvPlayer> DetectMpvFamily() {
-    auto env = [](const wchar_t* v) { wchar_t b[MAX_PATH]{}; GetEnvironmentVariableW(v, b, MAX_PATH); return std::wstring(b); };
-    std::wstring la = env(L"LOCALAPPDATA"), pf = env(L"ProgramW6432"), pf86 = env(L"ProgramFiles(x86)"), up = env(L"USERPROFILE");
-    if (pf.empty()) pf = env(L"ProgramFiles");
-    std::vector<MpvPlayer> out;
-    auto add = [&](const wchar_t* who, const std::wstring& exe) {
-        if (exe.empty() || !FileExists(exe)) return;
-        for (auto& o : out) if (!_wcsicmp(o.exe.c_str(), exe.c_str())) return;
-        out.push_back({ who, exe });
-    };
-    auto skipDir = [&](const std::wstring& d) {
-        for (auto& s : { JoinPath(pf86, L"SVP 4\\mpv64"), JoinPath(pf, L"SVP 4\\mpv64"), JoinPath(pf, L"SMPlayer\\mpv"), JoinPath(pf86, L"SMPlayer\\mpv") })
-            if (!_wcsicmp(d.c_str(), s.c_str())) return true;
-        return false;
-    };
-    std::wstring path = env(L"PATH");
-    {   // PATH can be longer than MAX_PATH
-        DWORD n = GetEnvironmentVariableW(L"PATH", nullptr, 0);
-        if (n) { path.resize(n); path.resize(GetEnvironmentVariableW(L"PATH", path.data(), n)); }
-    }
-    for (size_t a = 0; a <= path.size();) {
-        size_t b = path.find(L';', a); if (b == std::wstring::npos) b = path.size();
-        std::wstring d = path.substr(a, b - a);
-        while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
-        if (!d.empty() && !skipDir(d)) add(L"mpv", JoinPath(d, L"mpv.exe"));
-        a = b + 1;
-    }
-    for (auto& d : { JoinPath(la, L"Programs\\mpv"), JoinPath(pf, L"mpv"), JoinPath(up, L"scoop\\apps\\mpv\\current"), JoinPath(up, L"scoop\\apps\\mpv-git\\current") })
-        add(L"mpv", JoinPath(d, L"mpv.exe"));
-    const bool anyMpv = !out.empty();   // a plain mpv: the external player for Kodi and the shims
-    for (auto& d : { JoinPath(la, L"Programs\\mpv.net"), JoinPath(pf, L"mpv.net"), JoinPath(up, L"scoop\\apps\\mpv.net\\current") }) add(L"mpv.net", JoinPath(d, L"mpvnet.exe"));
-    for (auto& d : { JoinPath(pf, L"SMPlayer"), JoinPath(pf86, L"SMPlayer") }) add(L"SMPlayer", JoinPath(d, L"smplayer.exe"));
-    for (auto& d : { JoinPath(pf, L"mpc-qt"), JoinPath(la, L"Programs\\mpc-qt"), JoinPath(pf86, L"mpc-qt") }) add(L"MPC-QT", JoinPath(d, L"mpc-qt.exe"));
-    // external-player hosts: set up only when a plain mpv is there (mpv-integration.ps1 does the same)
-    std::wstring ad = env(L"APPDATA");
-    for (auto& d : { JoinPath(pf, L"Kodi"), JoinPath(pf86, L"Kodi") }) if (FileExists(JoinPath(d, L"kodi.exe"))) { out.push_back({ anyMpv ? L"Kodi" : L"Kodi (needs mpv)", JoinPath(d, L"kodi.exe") }); break; }
-    if (FileExists(JoinPath(ad, L"jellyfin-mpv-shim\\conf.json"))) out.push_back({ anyMpv ? L"Jellyfin MPV Shim" : L"Jellyfin MPV Shim (needs mpv)", JoinPath(ad, L"jellyfin-mpv-shim") });
-    if (FileExists(JoinPath(ad, L"plex-mpv-shim\\conf.json"))) out.push_back({ anyMpv ? L"Plex-MPV-Shim" : L"Plex-MPV-Shim (needs mpv)", JoinPath(ad, L"plex-mpv-shim") });
-    if (DirExists(JoinPath(la, L"Jellyfin Desktop\\profiles"))) out.push_back({ L"Jellyfin Desktop", JoinPath(la, L"Jellyfin Desktop") });   // its libmpv has VapourSynth
-    return out;
-}
-// The other players Setup knows: VLC, Stremio, Plex (native routes of their own) and players with no native route,
-// which capture mode covers (pushmpc-install.ps1 Find-CaptureOnlyPlayers looks in the same places). capture = no
-// frame generation route of PushMPC's own.
-struct OtherPlayer { std::wstring player, exe; bool capture = false; std::wstring how; };
-std::vector<OtherPlayer> DetectOtherPlayers(bool vlcModule) {
-    auto env = [](const wchar_t* v) { wchar_t b[MAX_PATH]{}; GetEnvironmentVariableW(v, b, MAX_PATH); return std::wstring(b); };
-    std::wstring la = env(L"LOCALAPPDATA"), pf = env(L"ProgramW6432"), pf86 = env(L"ProgramFiles(x86)");
-    if (pf.empty()) pf = env(L"ProgramFiles");
-    std::vector<OtherPlayer> out;
-    auto first = [&](std::initializer_list<std::wstring> c) { for (auto& p : c) if (!p.empty() && FileExists(p)) return p; return std::wstring(); };
-    const wchar_t* cap = L"capture mode (works with any player; slightly delayed, copy-protected video stays black)";
-    std::wstring vlc;
-    for (HKEY root : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER }) { std::wstring d = RegGetStr(root, L"Software\\VideoLAN\\VLC", L"InstallDir"); if (!d.empty() && FileExists(JoinPath(d, L"vlc.exe"))) { vlc = JoinPath(d, L"vlc.exe"); break; } }
-    if (vlc.empty()) vlc = first({ JoinPath(pf, L"VideoLAN\\VLC\\vlc.exe"), JoinPath(pf86, L"VideoLAN\\VLC\\vlc.exe") });
-    if (!vlc.empty()) out.push_back({ L"VLC", vlc, !vlcModule, vlcModule ? L"the " PM_kProductName_W L" add-on for VLC" : cap });
-    std::wstring st = first({ JoinPath(la, L"Programs\\Stremio\\stremio-shell-ng.exe"), JoinPath(pf, L"Stremio\\stremio-shell-ng.exe"), JoinPath(la, L"Programs\\Stremio\\stremio.exe"), JoinPath(pf, L"Stremio\\stremio.exe") });
-    if (!st.empty()) {
-        // the built-in route needs Stremio's mpv config file setting: stremio-shell-ng 5.0.28 and newer (the install
-        // script's rule, mpv-integration.ps1); older versions go through capture mode
-        unsigned a = 0, b = 0, c = 0;
-        const std::wstring v = FileVersionOf(st);
-        const bool shellNg = st.size() >= 20 && _wcsicmp(st.c_str() + st.size() - 20, L"stremio-shell-ng.exe") == 0;
-        const bool native = shellNg && swscanf_s(v.c_str(), L"%u.%u.%u", &a, &b, &c) == 3 && (a > 5 || (a == 5 && (b > 0 || c >= 28)));
-        if (native) out.push_back({ L"Stremio", st, false, L"set up automatically" });
-        else out.push_back({ L"Stremio", st, true, std::wstring(cap) + L"; Stremio 5.0.28 or newer gets the built-in route" + (v.empty() ? L"" : L" (this is " + v + L")") });
-    }
-    for (auto& d : { JoinPath(pf, L"Plex\\Plex"), JoinPath(pf, L"Plex\\Plex HTPC") })
-        if (FileExists(JoinPath(d, L"libmpv-2.dll")) || FileExists(JoinPath(d, L"mpv-2.dll")))
-            out.push_back({ d.find(L"HTPC") != std::wstring::npos ? L"Plex HTPC" : L"Plex", d, false,
-                            L"smoother motion inside Plex (tested Plex versions; others: capture mode)" });
-    struct P { const wchar_t* name; std::vector<const wchar_t*> rel; };
-    const std::vector<P> probes = { P{ L"KMPlayer 64X", { L"KMPlayer 64X\\KMPlayer64.exe" } }, P{ L"GOM Player", { L"GRETECH\\GomPlayer\\GOM.exe", L"GRETECH\\GOMPlayer\\GOM.exe" } },
-                                    P{ L"Emby Theater", { L"Emby Theater\\Emby.Theater.exe", L"Emby-Theater\\Emby.Theater.exe" } } };
-    const std::wstring roots[] = { pf, pf86, JoinPath(la, L"Programs") };
-    for (const P& p : probes) {
-        std::wstring hit;
-        for (auto* r : p.rel) { for (auto& root : roots) if (!root.empty() && FileExists(JoinPath(root, r))) { hit = JoinPath(root, r); break; } if (!hit.empty()) break; }
-        if (!hit.empty()) out.push_back({ p.name, hit, true, cap });
+// one entry per table row found here: its first hit and that file's version
+struct Found { const pp::Row* row; std::wstring exe, version; };
+std::vector<Found> DetectPlayers() {
+    std::vector<Found> out;
+    for (const pp::Row& r : pp::kRows) {
+        if (strcmp(r.os, "win")) continue;
+        const auto hits = FindPlayerFiles(r);
+        if (hits.empty()) continue;
+        out.push_back({ &r, hits[0], FileVersionOf(hits[0]) });
     }
     return out;
 }
-// PotPlayer x64 (filter priority list in HKCU\Software\DAUM\PotPlayerMini64; the script's Find-PotPlayerExe rules)
-MpcHc DetectPotPlayer() {
-    MpcHc m;
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\DAUM\\PotPlayerMini64", 0, KEY_READ, &k) == ERROR_SUCCESS) { m.settings = true; RegCloseKey(k); }
-    std::vector<std::wstring> cands;
-    for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
-        std::wstring e = RegGetStr(root, L"Software\\DAUM\\PotPlayer64", L"ProgramPath");
-        if (!e.empty()) cands.push_back(e);
+// the groups Setup shows: DirectShow players, the mpv family (mpv route, external-mpv hosts, libmpv hooks without a
+// version floor), and the others (VLC, Plex, version-gated hosts, capture-only players)
+enum class Group { Dshow, Mpv, Other };
+Group GroupOf(const pp::Row& r) {
+    const std::string route = r.route;
+    if (route == "dshow") return Group::Dshow;
+    if (!r.minVersion && (route == "mpv-vs" || route == "kodi" || route == "libmpv-hook")) return Group::Mpv;
+    return Group::Other;
+}
+// dotted version >= floor (row.minVersion); an unknown version never is
+bool VersionAtLeast(const std::wstring& v, const char* floor) {
+    unsigned a[4]{}, b[4]{};
+    if (swscanf_s(v.c_str(), L"%u.%u.%u.%u", &a[0], &a[1], &a[2], &a[3]) < 1) return false;
+    sscanf_s(floor, "%u.%u.%u.%u", &b[0], &b[1], &b[2], &b[3]);
+    return !std::lexicographical_compare(a, a + 4, b, b + 4);
+}
+// the row's name, plus "(needs X)" for each player it needs that is not here (Kodi and the shims need a plain mpv)
+std::wstring Label(const Found& f, const std::vector<Found>& all, std::wstring* missing = nullptr) {
+    std::wstring s = Widen(f.row->name);
+    for (auto n = f.row->needs; n && *n; ++n)
+        for (const pp::Row& r : pp::kRows)
+            if (!strcmp(r.player, *n) && !strcmp(r.os, "win") && std::none_of(all.begin(), all.end(), [&](const Found& o) { return o.row == &r; })) {
+                s += L" (needs " + Widen(r.name) + L")"; if (missing && missing->empty()) *missing = Widen(r.name);
+            }
+    return s;
+}
+// the log line of a group: every DirectShow row (found or not), or the mpv family found
+std::wstring FoundLog(const std::vector<Found>& all, bool dshow) {
+    std::wstring s;
+    if (dshow) {
+        for (const pp::Row& r : pp::kRows) {
+            if (strcmp(r.os, "win") || GroupOf(r) != Group::Dshow) continue;
+            auto f = std::find_if(all.begin(), all.end(), [&](const Found& o) { return o.row == &r; });
+            s += (s.empty() ? L"" : L", ") + Widen(r.name) + L" " + (f == all.end() ? std::wstring(L"not found") : f->version + L" (" + f->exe + L")");
+        }
+        return L"players: " + s;
     }
-    wchar_t pf[MAX_PATH]{};
-    for (const wchar_t* var : { L"ProgramW6432", L"ProgramFiles" })
-        if (GetEnvironmentVariableW(var, pf, MAX_PATH)) cands.push_back(JoinPath(pf, L"DAUM\\PotPlayer\\PotPlayerMini64.exe"));
-    for (auto& c : cands) if (c.size() > 19 && _wcsicmp(c.c_str() + c.size() - 19, L"PotPlayerMini64.exe") == 0 && FileExists(c)) { m.exe = c; m.version = FileVersionOf(c); break; }
-    return m;
+    for (auto& f : all) if (GroupOf(*f.row) == Group::Mpv) s += (s.empty() ? L"" : L", ") + Label(f, all) + L" (" + f.exe + L")";
+    return L"mpv-family players: " + (s.empty() ? std::wstring(L"none") : s) + (g_payload.vsplugin ? L"" : L"; this setup has no mpv route component");
 }
 std::wstring GpuName() {
     IDXGIFactory1* f = nullptr;
@@ -589,13 +544,9 @@ Result RunOp(Op op, bool autoUpdates) {
                 op == Op::Install ? L"install" : op == Op::Repair ? L"repair" : op == Op::Update ? L"update" : L"uninstall", g_installDir.c_str(),
                 opt.sandbox ? L" (sandbox)" : L"", opt.dryRun ? L" (dry run)" : L"");
     {   // round 2: which players are here (the script adds PushMPC to each one found)
-        const MpcHc hc = DetectMpcHc(), be = DetectMpcBe(), pot = DetectPotPlayer();
-        Log::Write(L"players: MPC-HC " + (hc.exe.empty() ? std::wstring(L"not found") : hc.version + L" (" + hc.exe + L")") +
-                   L", MPC-BE " + (be.exe.empty() ? std::wstring(L"not found") : be.version + L" (" + be.exe + L")") +
-                   L", PotPlayer " + (pot.exe.empty() ? std::wstring(L"not found") : pot.exe));
-        std::wstring mf;
-        for (auto& m : DetectMpvFamily()) mf += (mf.empty() ? L"" : L", ") + m.player + L" (" + m.exe + L")";
-        Log::Write(L"mpv-family players: " + (mf.empty() ? std::wstring(L"none") : mf) + (g_payload.vsplugin ? L"" : L"; this setup has no mpv route component"));
+        const auto found = DetectPlayers();
+        Log::Write(FoundLog(found, true));
+        Log::Write(FoundLog(found, false));
     }
     Result r;
     try {
@@ -609,13 +560,21 @@ Result RunOp(Op op, bool autoUpdates) {
     return r;
 }
 
-// ================================================================== MPC-HC and MPC-BE must be closed
+// ================================================================== the players whose settings change must be closed
+// (the players table's rows Setup closes, Row::close; FindPlayerProcesses looks for the same rows' process names)
+std::wstring ClosedPlayerNames() {
+    std::vector<std::wstring> n;
+    for (const pp::Row& r : pp::kRows) if (r.close) n.push_back(Widen(r.name));   // r.close: the row's close names (nullptr = none)
+    std::wstring s;
+    for (size_t i = 0; i < n.size(); i++) s += (i ? (i + 1 == n.size() ? L" or " : L", ") : L"") + n[i];
+    return s;
+}
 bool EnsurePlayersClosed(HWND owner) {
-    if (opt.sandbox || opt.dryRun) return true;   // nothing in MPC-HC or MPC-BE is touched then
+    if (opt.sandbox || opt.dryRun) return true;   // no player's settings are touched then
     while (!FindPlayerProcesses().empty()) {
-        if (opt.quiet) { Log::Write(L"MPC-HC, MPC-BE or PotPlayer is running: closing it"); if (ClosePlayersGracefully(20000)) return true; Log::Write(L"the player did not close"); return false; }
-        int a = MessageBoxW(owner, L"MPC-HC, MPC-BE or PotPlayer is running. It must be closed during setup, because it saves its settings when it closes.\r\n\r\n"
-                                   L"Close it now? Anything playing stops; the player keeps your position if \"Remember file position\" is on.",
+        if (opt.quiet) { Log::Write(ClosedPlayerNames() + L" is running: closing it"); if (ClosePlayersGracefully(20000)) return true; Log::Write(L"the player did not close"); return false; }
+        int a = MessageBoxW(owner, (ClosedPlayerNames() + L" is running. It must be closed during setup, because it saves its settings when it closes.\r\n\r\n"
+                                   L"Close it now? Anything playing stops; the player keeps your position if \"Remember file position\" is on.").c_str(),
                             PM_kProductName_W L" setup", MB_OKCANCEL | MB_ICONINFORMATION);
         if (a != IDOK) return false;
         if (ClosePlayersGracefully(15000)) return true;
@@ -638,12 +597,9 @@ Page g_page = PWelcome;
 Op g_op = Op::Install;
 bool g_busy = false, g_done = false, g_installed = false;
 Result g_result;
-MpcHc g_mpc, g_mpcBe;
-std::vector<MpvPlayer> g_mpvs;
-std::vector<OtherPlayer> g_others;
+std::vector<Found> g_found;
 std::wstring g_gpu;
-MpcHc g_pot;
-bool NoPlayerFound() { return g_mpc.exe.empty() && g_mpcBe.exe.empty() && g_pot.exe.empty() && g_mpvs.empty() && g_others.empty(); }
+bool NoPlayerFound() { return g_found.empty(); }
 // a Radeon that FSR SDK 2.4's FSR 4.1 INT8 upscaler serves (RX 6000 / 7000 / 9000; pushcore's familyOf digit rule)
 // PushFlow's runtime pmml installs for this GPU and its download size (pushmpc-install.ps1 Get-PmmlEps; the sizes are
 // the pinned archives': ONNX Runtime 149 MB plus the EP), or empty when PushFlow stays on DirectML
@@ -654,7 +610,35 @@ std::wstring PmmlOffer() {
     if (n.find(L"INTEL") != std::wstring::npos) return L"about 220 MB";
     return L"";
 }
-bool PlexFound() { for (auto& o : g_others) if (o.player.rfind(L"Plex", 0) == 0) return true; return false; }
+bool PlexFound() { return std::any_of(g_found.begin(), g_found.end(), [](const Found& f) { return !strcmp(f.row->route, "plex"); }); }
+// the welcome page's list of the players found, one line each, grouped as GroupOf; the sentences that are not in the
+// players table (what Setup does for each DirectShow player, per route for the others) stay here
+std::wstring FoundText() {
+    const wchar_t* cap = L"capture mode (works with any player; slightly delayed, copy-protected video stays black)";
+    std::wstring w;
+    auto line = [&](const std::wstring& s) { w += (w.empty() ? L"" : L"\r\n") + s; };
+    for (Group g : { Group::Dshow, Group::Mpv, Group::Other }) for (auto& f : g_found) {
+        if (GroupOf(*f.row) != g) continue;
+        const std::string id = f.row->player, route = f.row->route;
+        const std::wstring name = Widen(f.row->name);
+        if (g == Group::Dshow)
+            line(name + L" " + f.version + L" found: " + f.exe
+                 + (id == "mpc-be" ? L" (" PM_kProductName_W L" is added to it and its video decoder is set to D3D11 copy-back)"
+                  : id == "potplayer" ? L" (" PM_kProductName_W L" is added to its filter list; choose MPC Video Renderer and a copy-back decoder in PotPlayer)" : L""));
+        else if (g == Group::Mpv) {
+            std::wstring missing; const std::wstring label = Label(f, g_found, &missing);
+            line(label + L" found: " + f.exe + L" (" + (!missing.empty() ? L"install " + missing + L" first, then run setup again"
+                 : !g_payload.vsplugin ? std::wstring(L"not supported by this release yet")
+                 : std::wstring(L"preview: " PM_kProductName_W L" is added through VapourSynth once its runtime is installed")) + L")");
+        } else if (route == "vlc") line(name + L" found: " + (g_payload.vlc ? L"the " PM_kProductName_W L" add-on for VLC" : cap));
+        else if (route == "plex") line(name + L" found: smoother motion inside Plex (tested Plex versions; others: capture mode)");
+        else if (f.row->minVersion && VersionAtLeast(f.version, f.row->minVersion)) line(name + L" found: set up automatically");
+        else if (f.row->minVersion) line(name + L" found: " + cap + L"; " + name + L" " + Widen(f.row->minVersion) + L" or newer gets the built-in route"
+                                         + (f.version.empty() ? L"" : L" (this is " + f.version + L")"));
+        else line(name + L" found: " + cap);
+    }
+    return w;
+}
 bool FsrSdkGpu() {
     std::wstring n = g_gpu; for (auto& c : n) c = wchar_t(towupper(c));
     if (n.find(L"RADEON") == std::wstring::npos && n.find(L"AMD") == std::wstring::npos) return false;
@@ -719,18 +703,7 @@ void ShowPage(Page p) {
             SetText(IDC_WARN, L"No supported player was found. Install one first (MPC-HC: github.com/clsid2/mpc-hc/releases, or mpv, VLC, Kodi), "
                               L"or continue and run setup again later: it sets up every player it finds then.");
         } else {
-            std::wstring w;
-            if (!g_mpc.exe.empty()) w += L"MPC-HC " + g_mpc.version + L" found: " + g_mpc.exe + (g_mpc.settings ? L"" : L"\r\nMPC-HC has not saved settings yet: start and close it once before setup, so " PM_kProductName_W L" can be added to it.");
-            if (!g_mpcBe.exe.empty()) w += (w.empty() ? L"" : L"\r\n") + std::wstring(L"MPC-BE ") + g_mpcBe.version + L" found: " + g_mpcBe.exe + L" (" PM_kProductName_W L" is added to it and its video decoder is set to D3D11 copy-back)";
-            if (!g_pot.exe.empty()) w += (w.empty() ? L"" : L"\r\n") + std::wstring(L"PotPlayer found: ") + g_pot.exe + L" (" PM_kProductName_W L" is added to its filter list; choose MPC Video Renderer and a copy-back decoder in PotPlayer)";
-            for (auto& m : g_mpvs) {
-                std::wstring how = m.player.find(L"needs mpv") != std::wstring::npos ? L"install mpv (shinchiro build) first, then run setup again"
-                                 : !g_payload.vsplugin ? L"not supported by this release yet"
-                                 : L"preview: " PM_kProductName_W L" is added through VapourSynth once its runtime is installed";
-                w += (w.empty() ? L"" : L"\r\n") + m.player + L" found: " + m.exe + L" (" + how + L")";
-            }
-            for (auto& o : g_others) w += (w.empty() ? L"" : L"\r\n") + o.player + L" found: " + o.how;
-            SetText(IDC_WARN, w);
+            SetText(IDC_WARN, FoundText());
         }
         Show(IDC_WARN, true);
         Show(IDC_AUTOUPD, true);
@@ -1072,11 +1045,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     LOGFONTW lf = ncm.lfMessageFont; lf.lfHeight = -MulDiv(15, g_dpi, 72); lf.lfWeight = FW_SEMIBOLD;
     g_titleFont = CreateFontIndirectW(&lf);
     g_white = CreateSolidBrush(RGB(255, 255, 255));
-    g_mpc = DetectMpcHc();
-    g_mpcBe = DetectMpcBe();
-    g_pot = DetectPotPlayer();
-    g_mpvs = DetectMpvFamily();
-    g_others = DetectOtherPlayers(g_payload.vlc);
+    g_found = DetectPlayers();
     g_gpu = GpuName();
 
     WNDCLASSEXW wc{ sizeof(wc) };

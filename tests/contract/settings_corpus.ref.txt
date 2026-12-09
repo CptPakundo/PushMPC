@@ -496,6 +496,27 @@ v- | HdrPin=DWORD:1 | load - | save - | reload same
 v- | HdrPin=EXPAND:"On" | load - | save - | reload same
 v- | HdrPin=BINARY:"On" | load - | save - | reload same
 v- | HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | NrHdrProtect=SZ:"Auto" | load - | save - | reload same
+v- | NrHdrProtect=SZ:"Off" | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
+v- | NrHdrProtect=SZ:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v- | NrHdrProtect=SZ:"" | load - | save - | reload same
+v- | NrHdrProtect=SZ:"junk" | load - | save - | reload same
+v- | NrHdrProtect=DWORD:0 | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
+v- | NrHdrProtect=DWORD:1 | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v- | NrHdrProtect=EXPAND:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v- | NrHdrProtect=BINARY:"On" | load - | save - | reload same
+v- | NrHdrProtect=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HdrCurve=SZ:"darkRoom" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
+v- | HdrCurve=SZ:"off" | load - | save - | reload same
+v- | HdrCurve=SZ:"dark Room" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
+v- | HdrCurve=SZ:"darkAndBrightAndMore" | load hdrCurve="darkAndBrightAn" | save HdrCurve=SZ:"darkAndBrightAn" | reload same
+v- | HdrCurve=SZ:"" | load - | save - | reload same
+v- | HdrCurve=SZ:"junk" | load hdrCurve="junk" | save HdrCurve=SZ:"junk" | reload same
+v- | HdrCurve=DWORD:0 | load hdrCurve="0" | save HdrCurve=SZ:"0" | reload same
+v- | HdrCurve=DWORD:1 | load hdrCurve="1" | save HdrCurve=SZ:"1" | reload same
+v- | HdrCurve=EXPAND:"On" | load hdrCurve="On" | save HdrCurve=SZ:"On" | reload same
+v- | HdrCurve=BINARY:"On" | load - | save - | reload same
+v- | HdrCurve=SZ:"AAAA..."(300) | load - | save - | reload same
 v- | Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v- | Osd=SZ:"Brief" | load - | save - | reload same
 v- | Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -1086,6 +1107,27 @@ v=1 | SettingsVersion=SZ:"1" HdrPin=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=BINARY:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"Auto" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"Off" | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"junk" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=DWORD:0 | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=DWORD:1 | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=EXPAND:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=BINARY:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"darkRoom" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"off" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"dark Room" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"darkAndBrightAndMore" | load hdrCurve="darkAndBrightAn" | save HdrCurve=SZ:"darkAndBrightAn" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"junk" | load hdrCurve="junk" | save HdrCurve=SZ:"junk" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=DWORD:0 | load hdrCurve="0" | save HdrCurve=SZ:"0" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=DWORD:1 | load hdrCurve="1" | save HdrCurve=SZ:"1" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=EXPAND:"On" | load hdrCurve="On" | save HdrCurve=SZ:"On" | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=BINARY:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"AAAA..."(300) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Brief" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -1676,6 +1718,27 @@ v=2 | SettingsVersion=SZ:"2" HdrPin=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=BINARY:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"Auto" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"Off" | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"junk" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=DWORD:0 | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=DWORD:1 | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=EXPAND:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=BINARY:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"darkRoom" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"off" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"dark Room" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"darkAndBrightAndMore" | load hdrCurve="darkAndBrightAn" | save HdrCurve=SZ:"darkAndBrightAn" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"junk" | load hdrCurve="junk" | save HdrCurve=SZ:"junk" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=DWORD:0 | load hdrCurve="0" | save HdrCurve=SZ:"0" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=DWORD:1 | load hdrCurve="1" | save HdrCurve=SZ:"1" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=EXPAND:"On" | load hdrCurve="On" | save HdrCurve=SZ:"On" | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=BINARY:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"AAAA..."(300) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Brief" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -1787,5 +1850,5 @@ v=junk | SettingsVersion=SZ:"junk" VsrStyle=SZ:"Standard" | load - | save - | re
 v=#2 | SettingsVersion=DWORD:2 | load - | save - | reload same
 v=#2 | SettingsVersion=DWORD:2 FgQuality=SZ:"Medium" | load fgQuality=Medium | save FgQuality=SZ:"Medium" | reload same
 v=#2 | SettingsVersion=DWORD:2 VsrStyle=SZ:"Standard" | load vsrStyle=Standard | save VsrStyle=SZ:"Standard" | reload same
-# rows per stored version: v-=591 v=#2=3 v=0=3 v=1=590 v=2=590 v=2x=3 v=3=3 v=junk=3
-# values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 NeuralRendering x CleanUp=64 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=17 Vrr=12 VsrStyle=13
+# rows per stored version: v-=612 v=#2=3 v=0=3 v=1=611 v=2=611 v=2x=3 v=3=3 v=junk=3
+# values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrCurve=11 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 NeuralRendering x CleanUp=64 NrHdrProtect=10 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=17 Vrr=12 VsrStyle=13

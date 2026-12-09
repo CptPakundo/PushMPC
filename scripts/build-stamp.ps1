@@ -56,7 +56,7 @@ if ($Read) { Get-CarrierStamp $Read; exit 0 }
 
 if ($Id) {
     $sdk = [ordered]@{}
-    foreach ($l in @(if ($Engine) { Get-Content -LiteralPath (Join-Path $Build 'sdk.env') })) { if ($l -match '^\W*(\w+_COMMIT)=(.+)$') { $sdk[$Matches[1]] = $Matches[2] } }
+    foreach ($l in @(if ($Engine -and (Test-Path -LiteralPath (Join-Path $Build 'sdk.env'))) { Get-Content -LiteralPath (Join-Path $Build 'sdk.env') })) { if ($l -match '^\W*(\w+_COMMIT)=(.+)$') { $sdk[$Matches[1]] = $Matches[2] } }
     $s = [pscustomobject][ordered]@{ id = ''; built = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz'); source = [pscustomobject](Get-TreeState $Tree)
                                      engine = $(if ($Engine) { [pscustomobject](Get-TreeState $Engine) }); sdk = [pscustomobject]$sdk
                                      options = "$env:PUSHMPC_CFG".Trim(); carriers = $Carrier }
@@ -76,9 +76,9 @@ foreach ($k in 'branch', 'commit', 'tree') { if ($now[$k] -ne $s.source.$k) { $b
 if ($s.engine.path) {
     $eng = Get-TreeState $s.engine.path
     foreach ($k in 'commit', 'tree') { if ($eng[$k] -ne $s.engine.$k) { $bad += "engine $k $($s.engine.$k) -> $($eng[$k])" } }
-    $pins = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Tree 'scripts\engine-sdks.ps1') -EngineRoot $s.engine.path -Pin (Join-Path $Tree 'scripts\engine-pin.json') | Where-Object { $_ -match '^\w+_COMMIT=' }
+    if (@($s.sdk.PSObject.Properties).Count) { $pins = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Tree 'scripts\engine-sdks.ps1') -EngineRoot $s.engine.path -Pin (Join-Path $Tree 'scripts\engine-pin.json') | Where-Object { $_ -match '^\w+_COMMIT=' }
     $was = $s.sdk.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }
-    if ((@($pins) -join ';') -ne (@($was) -join ';')) { $bad += 'SDK pins changed' }
+    if ((@($pins) -join ';') -ne (@($was) -join ';')) { $bad += 'SDK pins changed' } }   # core builds (sdk.env); contract: none
 }
 if (-not $s.carriers) { $bad += 'no carrier named' }
 foreach ($c in @($s.carriers)) {

@@ -78,6 +78,10 @@
 #define IDC_PM_OSDCORNER     1123
 #define IDC_PM_GSYNC_ALLOW   1124
 #define IDC_PM_GSYNC_NOTNOW  1125
+#define IDC_PM_NRHDR_LBL     1126
+#define IDC_PM_NRHDR         1127
+#define IDC_PM_HDRCURVE_LBL  1128
+#define IDC_PM_HDRCURVE      1129
 #define IDC_AB_DIAG          1106
 #define IDC_AB_DIAG_NOTE     1107
 #define IDC_AB_UPDATE        1108

@@ -8,6 +8,9 @@
 #pragma once
 #include <windows.h>
 #include <string>
+#include <vector>
+#include <algorithm>
+#include <cwctype>
 #include <cwchar>
 #include <cmath>
 #include "../../pushmpc/include/pushmpc/pm_root.h"
@@ -92,6 +95,7 @@ struct Settings {
     NrPreset nrPreset = NrPreset::Balanced;      // Neural Rendering Auto's preset (NrAutoPreset); kept while Off / Custom
     NrPriority nrPriority = NrPriority::Visuals; // NRS7: Neural Rendering's priority (NrPriority); kept while Off / Custom
     int nrHdrProtect = kAuto;                    // HL-1: NrHdrProtect 1 / kOff; kAuto = absent = kNrHdrProtectDefault (NrHdrProtectOn)
+    std::string hdrCurve;                        // HDRC-2: HdrCurve = Veyra's HDR output curve preset id; empty = Off (the default)
     int sdrToHdr = kAuto;   // kAuto, kOff, 1 = on
     HdrBoost hdrBoost = HdrBoost::Auto;
     HdrMethod hdrMethod = HdrMethod::Auto;
@@ -344,6 +348,30 @@ inline void NrFromPageIndex(int idx, NrPreset storedPreset, int& mode, NrPreset&
     mode = idx == kNrPageCustom ? kNrCustom : kOff;
     preset = storedPreset;
 }
+// HDRC-2e: the NR rows under the combo: strength for Custom only, highlight protection whenever Neural Rendering is on
+struct NrRows { bool strength, hdrProtect; };
+inline NrRows NrRowsOn(int idx) { return { idx == kNrPageCustom, idx > 0 }; }
+// An Off / On row over an Auto-default value (kAuto = absent = def): the default's item stays unpinned, so an untouched Apply writes nothing
+inline int PinIdx(int v, bool def) { return (v == kAuto ? def : v == 1) ? 1 : 0; }
+inline int PinVal(int idx, bool def) { return (idx == 1) == def ? kAuto : idx == 1 ? 1 : kOff; }
+// HDRC-2e: the HDR curve combo's ids: Off ("") first, then the core's list (pushcore_hdrCurvePresets, Veyra's table); a stored
+// id the list lacks (core not loaded yet, or another core) stays as its own item, so Apply never drops it
+inline std::vector<std::string> HdrCurveItems(const std::string& coreList, const std::string& stored)
+{
+    std::vector<std::string> ids{ "" };
+    for (size_t a = 0, b; a < coreList.size(); a = b + 1) { b = std::min(coreList.find(',', a), coreList.size()); if (b > a) ids.push_back(coreList.substr(a, b - a)); }
+    if (std::find(ids.begin(), ids.end(), stored) == ids.end()) ids.push_back(stored);
+    return ids;
+}
+// Veyra's id in plain words ("darkAndBright" -> "Dark and bright"; "" -> "Off"): no label table to keep in step
+inline std::wstring HdrCurveLabel(const std::string& id)
+{
+    if (id.empty()) return L"Off";
+    std::wstring w;
+    for (char c : id) { if (c >= 'A' && c <= 'Z') { w += L' '; c = char(c - 'A' + 'a'); } w += wchar_t(c); }
+    w[0] = wchar_t(std::towupper(w[0]));
+    return w;
+}
 // Neural Rendering Auto's ONE per-content rule (called from the plan only; keyed on the measured content, never on the
 // Animation setting, which a user can force). Hand-drawn animation (class 1, not 3D CG): on only for Maximum (its dials as
 // they are); Subtle / Balanced / Transformative skip it. Every other class runs the preset: 2 3D CG animation, 3 live action,
@@ -405,6 +433,7 @@ inline bool RegReadBool(HKEY k, const wchar_t* name, bool def)
     return s.empty() ? def : ParseOnOff(s, def ? 1 : 0) == 1;
 }
 
+inline constexpr size_t kHdrCurveIdMax = 15;   // the core's id field holds 15 chars + NUL (pushcore_abi.h PushCoreSettings::hdrCurve[16])
 inline Settings LoadSettings()
 {
     Settings s;
@@ -416,6 +445,8 @@ inline Settings LoadSettings()
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
     s.nrHdrProtect = ParseOnOff(RegReadStr(k, L"NrHdrProtect"), kAuto);
+    for (wchar_t ch : RegReadStr(k, L"HdrCurve")) if (ch > L' ' && ch <= L'~' && s.hdrCurve.size() < kHdrCurveIdMax) s.hdrCurve += char(ch);   // a printable ASCII id, as the core takes it
+    if (_stricmp(s.hdrCurve.c_str(), "off") == 0) s.hdrCurve.clear();   // "Off" = absent (one Off item on the page)
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
     s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);   // on: SDR video as HDR10 when Windows HDR is on
@@ -495,6 +526,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
     str(L"NrPriority", NrPriorityStr(s.nrPriority));   // NRS7: always written, like the preset
     if (s.nrHdrProtect != kAuto) str(L"NrHdrProtect", s.nrHdrProtect == 1 ? L"On" : L"Off"); else RegDeleteValueW(k, L"NrHdrProtect");   // pinned only
+    if (!s.hdrCurve.empty()) str(L"HdrCurve", std::wstring(s.hdrCurve.begin(), s.hdrCurve.end())); else RegDeleteValueW(k, L"HdrCurve");   // Off = absent
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
     str(L"FgQuality", FgQualityStr(s.fgQuality));

@@ -107,7 +107,7 @@ struct Holder { DWORD pid = 0; std::wstring name; std::wstring module; };
 // processes that have a module loaded from one of these folders; mpc-hc / mpc-be processes whose modules cannot be
 // read count as holders too (we cannot prove they do not hold the files)
 std::vector<Holder> FindHolders(const std::vector<std::wstring>& dirs);
-std::vector<DWORD> FindPlayerProcesses();          // mpc-hc64.exe, mpc-hc.exe, mpc-be64.exe, mpc-be.exe (this session)
+std::vector<DWORD> FindPlayerProcesses();          // the processes of the players table's rows that are closed (Row::close), this session
 bool ClosePlayersGracefully(DWORD waitMs);          // WM_CLOSE to their top-level windows, then wait
 // Runs a command hidden (no window), calls onLine for every output line (UTF-8 decoded); cancelEvent may be null.
 // Returns the exit code, or -1 if it could not start.

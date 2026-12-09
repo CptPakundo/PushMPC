@@ -7,11 +7,13 @@ rem                                       pushmpc_release (every shader target, 
 rem                                       checks' executables the shared test runner needs
 rem   build-pushmpc.cmd filter            the filter (repo filter\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
 rem                                       executables in <tree>; default tree <repo>\filter\build; more CMake options in
-rem                                       PUSHMPC_FILTER_CMAKE_ARGS (for example -DPUSHMPC_MPCVR_DIR=<MPC Video Renderer source>)
+rem                                       PUSHMPC_FILTER_CMAKE_ARGS; MPC Video Renderer source: the pinned commit (below)
 rem   build-pushmpc.cmd updater           the updater (repo updater\): <tree>\bin\PushMpcUpdater.exe; default tree
 rem                                       <repo>\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
 rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
 rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
+rem   build-pushmpc.cmd installer         Setup (repo installer\): <tree>\bin\PushMPC-Setup.exe; its payload (package
+rem                                       step) in PUSHMPC_INSTALLER_CMAKE_ARGS (-DPUSHMPC_PAYLOAD=<setup-payload.bin>)
 rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo vlcplugin\pushcore_bridge\): <tree>\pm_pushcore.dll and
 rem                                       its WARP tests | the stub core (repo vsplugin\): <tree>\bin\stub\pushcore.dll
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
@@ -38,10 +40,10 @@ rem PUSHMPC_ENGINE_SOURCE, a local repository with the tag, when set)
 if defined PUSHMPC_TIP_ROOT for /f "usebackq delims=" %%b in (`git -C "%REPO%" branch --show-current`) do set "_TIPB=%%b"
 if not defined PUSHMPC_PUSHFPS_SRC if defined _TIPB (set "PUSHMPC_PUSHFPS_SRC=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\engine"& set _MKENG=1)
 if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
-rem a component other than the core: its source folder and the file that must carry the build stamp
-set _COMP=core
+rem a component other than the core: its source folder, its stamp carrier and (_CENG) whether its stamp keys on the engine tree
+set _COMP=core& set _CENG=
 if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
-if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe")
+if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe"& set _CENG=1)
 if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
 if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
 if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
@@ -101,9 +103,18 @@ goto :stamp
 :component
 set "_SRC=%REPO%\%_CSRC%"
 set "_SARGS=-Carrier %_CCAR%"
+if defined _CENG if exist "%PUSHMPC_PUSHFPS_SRC%\" set "_SARGS=-Engine "%PUSHMPC_PUSHFPS_SRC%" %_SARGS%"
 call set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %%PUSHMPC_%_COMP%_CMAKE_ARGS%%"
 if %_COMP%==stub set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMVS_BIN=%PUSHMPC_BUILD_DIR:\=/%/bin""
 if %_COMP%==filter if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
+rem the filter's MPC Video Renderer source: the same pin step, without an engine tree (scripts\engine-sdks.ps1): the commit
+rem in scripts\engine-pin.json, fetched into <deps>\mpcvr-<commit8> when missing (PUSHMPC_MPCVR_DIR: a checkout of your own),
+rem checked (that commit, no local changes); passed last, so it wins over a -DPUSHMPC_MPCVR_DIR in PUSHMPC_FILTER_CMAKE_ARGS
+if not %_COMP%==filter goto :stamp
+del "%PUSHMPC_BUILD_DIR%\pin.env" 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\engine-sdks.ps1" -FetchTo "%DEPS%" -EnvFile "%PUSHMPC_BUILD_DIR%\pin.env" >"%PUSHMPC_BUILD_DIR%\pin.log" 2>&1 || (type "%PUSHMPC_BUILD_DIR%\pin.log" & exit /b 1)
+for /f "usebackq tokens=1* delims==" %%a in ("%PUSHMPC_BUILD_DIR%\pin.env") do set "PIN_%%a=%%b"
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_MPCVR_DIR=%PIN_MPCVR_ROOT%""
 :stamp
 rem the build stamp (branch, content of this tree, the engine tree and SDK pins for the core, options) goes into the
 rem carrier's version resource (BuildStamp) through the compared options; <build>\build-stamp.json only after a green build

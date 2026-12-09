@@ -227,11 +227,13 @@ static void TestPipeline()
 
 static void TestReuse()
 {
-    CoreKey a; a.width = 1920; a.height = 1080; a.fpsNum = 24000; a.fpsDen = 1001; a.settings = { 1, 2, 3 };
+    CoreKey a; a.width = 1920; a.height = 1080; a.fpsNum = 24000; a.fpsDen = 1001; a.settings = { 1, 2, 3 }; a.graph = { 1, 2 };
     CoreKey b = a;
     CHECK(DecideReuse(false, a, b) == Reuse::Open);
     CHECK(DecideReuse(true, a, b) == Reuse::Flush);            // mpv's reload after a seek: same stream, same settings
     b.settings = { 1, 2, 4 };
+    CHECK(DecideReuse(true, a, b) == Reuse::Live);             // HDRC-2d6: only the live-only class (curve, peak, deband) differs: no reload
+    b.graph = { 1, 3 };
     CHECK(DecideReuse(true, a, b) == Reuse::Reload);           // settings changed between reloads
     b = a; b.transfer = 16;
     CHECK(DecideReuse(true, a, b) == Reuse::Reopen);           // another file

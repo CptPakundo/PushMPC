@@ -23,8 +23,8 @@ namespace pm::mpcvr {
 struct Identity { bool found = false; unsigned major = 0, minor = 0, build = 0, rev = 0; std::wstring module; };
 // layouts read from the renderer's source (git show <commit>:Source/IVideoRenderer.h, DX11VideoProcessor.cpp):
 //   vp: Settings_t up to VPFmts, the per-format VP switch and IVideoRenderer's method order are the same from 1e8c292
-//       (0.10.9.2605, the release SVP ships) through 39a5fe00 (0.11.2.2651, the build PushMPC pins) and upstream
-//       883bbc74 (0.11.2.2669): no commit in between touches those lines (git log -G over the header and over
+//       (0.10.9.2605, the release SVP ships) through 39a5fe00 (0.11.2.2651) and 883bbc74 (0.11.2.2669, the build
+//       PushMPC pins): no commit in between touches those lines (git log -G over the header and over
 //       VPFmts|disableD3D11VP|OPT_VPEnable in Source/ is empty);
 //   toneMap: the HDR tone-map fields sit where this build's header has them from 7650797 (rev 2622) on; the whole
 //       header is identical at the 0.11.1 tag 6be828b (rev 2636) and at 39a5fe00. Version.h: 0.11.1 = rev 2636..2637,

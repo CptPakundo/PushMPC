@@ -18,6 +18,7 @@
     { "field": "nrPreset", "key": "NrAutoPreset", "ctype": "enum", "store": "sz", "words": [["Subtle", 0], ["Balanced", 1], ["Transformative", 2], ["Maximum", 3]], "default": "Balanced", "reach": ["dshow"], "label": "", "tip": "" },
     { "field": "nrPriority", "key": "NrPriority", "ctype": "enum", "store": "sz", "words": [["Visuals", 0], ["Performance", 1]], "aliases": [["PreferVisuals", "Visuals"], ["PreferPerformance", "Performance"]], "default": "Visuals", "reach": ["dshow"], "label": "", "tip": "" },
     { "field": "nrHdrProtect", "key": "NrHdrProtect", "ctype": "int", "store": "sz", "words": [["", -1], ["Off", 0], ["On", 1]], "aliases": [["Auto", ""], ["0", "Off"], ["1", "On"]], "default": "", "reach": ["dshow"], "label": "", "tip": "" },
+    { "field": "hdrCurve", "key": "HdrCurve", "ctype": "string", "store": "sz", "words": [["", ""]], "aliases": [["Off", ""]], "default": "", "reach": ["dshow"], "label": "", "tip": "" },
     { "field": "sdrToHdr", "key": "SdrToHdr", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "SDR to HDR", "tip": "" },
     { "field": "hdrBoost", "key": "HdrBoost", "ctype": "enum", "store": "sz", "words": [["Auto", 0], ["Off", 1], ["Low", 2], ["Medium", 3], ["High", 4]], "default": "Auto", "reach": ["dshow"], "label": "HDR boost", "tip": "" },
     { "field": "hdrMethod", "key": "HdrMethod", "ctype": "enum", "store": "sz", "words": [["Auto", 0], ["RTX", 1]], "aliases": [["RTX Video HDR", "RTX"]], "default": "Auto", "reach": ["dshow"], "label": "HDR method", "tip": "" },

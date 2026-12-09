@@ -644,7 +644,7 @@ int main()
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
             // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
             check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE))
                   && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
                   L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
             // each bit reaches its field
@@ -678,16 +678,20 @@ int main()
         }
         {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
-            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR_HDR && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
+            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
                   && PUSHCORE_SETTINGS_SIZE_NR_HDR == 228u && offsetof(PushCoreSettings, nrHdrProtect) == 224u
-                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_NR_HDR_PROTECT == 4096u && PUSHCORE_EXT_IMPL_PICK == 8192u && PUSHCORE_EXT_ALL == 16383u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+                  && offsetof(PushCoreSettings, hdrCurve) == 228u && offsetof(PushCoreSettings, hdrCurvePeakNits) == 244u && PUSHCORE_SETTINGS_SIZE_HDR_CURVE == 248u
+                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_NR_HDR_PROTECT == 4096u && PUSHCORE_EXT_IMPL_PICK == 8192u && PUSHCORE_EXT_HDR_CURVE == 16384u
+                  && PUSHCORE_EXT_ALL == 32767u && PUSHCORE_FEATURE2_NR_DIALS == 4u
                   && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
                   && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
-                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192 (all 16383), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192, HDR curve id + peak at 228 (248 bytes, bit 16384; all 32767), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
             check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_NR_HDR_PROTECT)
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == PUSHCORE_EXT_ALL,
-                  L"NR dials copy rule: a 192-byte (or partial) struct never turns the dials on, a 224-byte one never the HDR protection; a full struct keeps every bit");
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_HDR_CURVE)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE - 4) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_HDR_CURVE)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE) == PUSHCORE_EXT_ALL,
+                  L"copy rule: a 192-byte (or partial) struct never turns the NR dials on, a 224-byte one never the HDR protection, a struct before (or partly into) the HDR curve block never the curve; a full struct keeps every bit");
             // a preset's dials as the filter will fill them (W3), through the helper
             auto fill = [](const NrDials& d) {
                 PushCoreSettings p{}; p.structSize = sizeof(p); p.nr = 1; p.extMask = PUSHCORE_EXT_NR_DIALS;
@@ -1502,7 +1506,18 @@ int main()
                     const PushCoreSettings on = core(true, nrAuto, NrPreset::Balanced, feat, true), off = core(true, nrAuto, NrPreset::Balanced, feat, false);
                     hpOk = hpOk && pushmpc::eabi::ResolveNr(on).hdrProtect == 1 && pushmpc::eabi::ResolveNr(off).hdrProtect == 0 && !pm::NrSameDials(on, off) && NrKeyPart(on) != NrKeyPart(off);
                 }
-                check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b)");
+                auto curve = [](const char* id, int user, float reading) { PushCoreSettings p{}; Settings st; st.hdrCurve = id; st.displayPeak = user; pm::HdrCurveFillCore(p, st, reading); return p; };
+                const PushCoreSettings cu = curve("darkRoom", 600, 1000.0f), cr = curve("darkRoom", 0, 1000.0f), c0 = curve("darkRoom", 0, 0.0f), cx = curve("", 600, 1000.0f);
+                hpOk = hpOk && Settings{}.hdrCurve.empty() && cx.extMask == 0 && cx.hdrCurvePeakNits == 0 && cu.extMask == PUSHCORE_EXT_HDR_CURVE && std::string(cu.hdrCurve) == "darkRoom" &&
+                       cu.hdrCurvePeakNits == 600 && cr.hdrCurvePeakNits == 1000 && c0.hdrCurvePeakNits == 0 && pm::LiveSame(cu, curve("darkRoom", 600, 0.0f)) &&
+                       !pm::LiveSame(cu, cr) && !pm::LiveSame(cu, curve("highlightGuard", 600, 0.0f)) && !pm::LiveSame(cu, cx);
+                // HDRC-2d6/2d7: curve-only, peak-only (incl. the reading's 0 -> value flip), curve on/off and deband-only differ only in the live-only class
+                // (pm::GraphPart equal: setSettings, no reopen, no measured-cost pacing) yet are not LiveSame (they still reach pushcore); an sr change is graph
+                { auto gp = [](PushCoreSettings p) { const PushCoreSettings g = pm::GraphPart(p); return std::string(reinterpret_cast<const char*>(&g), sizeof(g)); }; PushCoreSettings sr = cu; sr.sr = 1;
+                  PushCoreSettings db = cu; db.deband = 1;
+                  hpOk = hpOk && gp(cu) == gp(cr) && gp(cu) == gp(cx) && gp(cu) == gp(curve("highlightGuard", 600, 0.0f)) && gp(cu) != gp(sr) && gp(c0) == gp(cr) && !pm::LiveSame(c0, cr) &&
+                         gp(cu) == gp(db) && !pm::LiveSame(cu, db) && pm::LiveSame(cu, sr); }
+                check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b); HDRC-2d5 HdrCurveFillCore: empty = no bit (default), the user's peak beats the reading, the reading alone, neither = 0; LiveSame sees id and peak; HDRC-2d6/2d7 GraphPart: curve-only / peak-only / peak 0->reading / on-off / deband = live-only (no reopen, no pacing), sr = graph");
                 bool fillOk = true;
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, true);
@@ -1571,6 +1586,7 @@ int main()
                     int m = -7; NrPreset p = NrPreset::Subtle;
                     NrFromPageIndex(idx, NrPreset::Transformative, m, p);
                     pageOk = pageOk && NrPageIndex(m, p) == idx && (idx >= 1 && idx <= 4 ? m == kNrAuto && p == NrPreset(idx - 1) : p == NrPreset::Transformative);
+                    pageOk = pageOk && NrRowsOn(idx).strength == (idx == kNrPageCustom) && NrRowsOn(idx).hdrProtect == (idx != 0);   // HDRC-2e grey rule
                 }
                 pageOk = pageOk && NrPageIndex(kOff, NrPreset::Maximum) == 0 && NrPageIndex(kNrCustom, NrPreset::Subtle) == kNrPageCustom && NrPageIndex(kNrAuto, NrPreset::Maximum) == 4;
                 int m1 = kOff; NrPreset stored = NrPreset::Balanced, p1 = stored;
@@ -1593,12 +1609,18 @@ int main()
                     if (i >= 1 && i <= 4) labelOk = labelOk && std::wstring(NrPageLabel(i)) == NrPresetStr(NrPreset(i - 1)) && ParseNrPreset(NrPageLabel(i), kNone) == NrPreset(i - 1);
                 }
                 pageOk = pageOk && labelOk;
+                // HDRC-2e: highlight protection Off/On over its Auto default (untouched Off writes nothing; On pins); HDR curve ids:
+                // Off first, the core's list, a stored id the list lacks kept (arm: the core not loaded keeps "darkRoom"), labels
+                const auto ci = HdrCurveItems("darkLift,darkAndBright", "darkRoom"), c0 = HdrCurveItems("", "");
+                pageOk = pageOk && PinVal(0, false) == kAuto && PinVal(1, false) == 1 && PinVal(0, true) == kOff && PinVal(1, true) == kAuto && PinIdx(kAuto, false) == 0 && PinIdx(kOff, true) == 0 && PinIdx(1, false) == 1
+                         && ci == std::vector<std::string>{ "", "darkLift", "darkAndBright", "darkRoom" } && HdrCurveItems("darkLift", "darkLift").size() == 2 && c0 == std::vector<std::string>{ "" } && HdrCurveItems("", "darkRoom")[1] == "darkRoom"
+                         && HdrCurveLabel("") == L"Off" && HdrCurveLabel("darkAndBright") == L"Dark and bright" && HdrCurveLabel("punch") == L"Punch";
                 bool wordsOk = true;
                 for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong })
                     wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(StrengthStr(cs)) == cs;
                 wordsOk = wordsOk && ParseStrength(L"light") == CleanStrength::Subtle && ParseStrength(L"MEDIUM") == CleanStrength::Balanced && ParseStrength(L"x") == CleanStrength::Strong &&
                           std::wstring(StrengthStr(CleanStrength::Subtle)) == L"Subtle";   // the stored word is unchanged (older builds read it)
-                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong",
+                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong; HDRC-2e: strength greyed unless Custom, highlight protection unless NR on (Off/On, default unpinned); HDR curve Off + core ids, a stored id kept, plain labels",
                       std::format(L"page {} labels {} [{}] words {} (m2 {} p2 {})", int(pageOk), int(labelOk), labels, int(wordsOk), m2, NrPresetStr(p2)));
             }
             {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both

@@ -39,7 +39,9 @@ Clone into a folder **without spaces** in its path (FFmpeg/vcpkg and MSYS tools 
 
     <repo>\PushFPS            the engine source: Veyra at the tag pinned in scripts\engine-pin.json, with patches\engine applied (made by scripts\engine-tree.ps1;
                               the folder keeps the name PushFPS, which the build scripts expect)
-    <repo>\MpcVideoRenderer   MPC Video Renderer source (DirectShow base classes and interfaces)
+    <repo>\deps\mpcvr-<commit8>  MPC Video Renderer source (DirectShow base classes and interfaces) at the commit pinned in
+                              scripts\engine-pin.json: fetched by `build-pushmpc.cmd filter` (scripts\engine-sdks.ps1) when missing;
+                              PUSHMPC_MPCVR_DIR names a checkout of your own instead (it must hold that commit, unchanged)
     <repo>\pushmpc            pushcore (C ABI, built inside the engine's CMake tree)
     <repo>\filter             the DirectShow filter
     <repo>\updater            PushMpcUpdater.exe (and the helpers Setup shares), release-key.xml (the public release key)
@@ -53,6 +55,7 @@ Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` ov
     scripts\build-pushmpc.cmd core            (the shaders, pushcore.dll, its helpers and checks; no engine app)
     scripts\build-pushmpc.cmd filter          (PushMpcFilter.ax, PushMpcExit.dll, the filter's test executables)
     scripts\build-pushmpc.cmd contract        (logic_test.exe: the contract checks of every logic/ and platform/ module)
+    scriptsuild-pushmpc.cmd installer       (PushMPC-Setup.exe without components: repair, update, uninstall only)
     scripts\build-pushmpc.cmd bridge | stub   (pm_pushcore.dll, the portable bridge, with its tests | the test stand-in for pushcore.dll)
     updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
     powershell -File scripts\pushmpc-install.ps1 stage
@@ -75,7 +78,7 @@ Every MSVC build uses `/d2NoLUR` (`cmake/msvc-loop-guard.cmake`, also passed to 
 unroller in MSVC (19.44, 19.52) that can silently drop loop iterations at `/O2`; `tests/msvc-loop-guard.cpp` checks it
 on each configure and in CI.
 
-`package` builds Setup itself (`installer\build.cmd <payload>`; `-NoSetup` skips it) and signs `release.json` with
+`package` builds Setup itself (`scripts\build-pushmpc.cmd installer` with the payload; `-NoSetup` skips it) and signs `release.json` with
 `-SigningKey <xml>`, the environment variable `PUSHMPC_SIGNING_KEY` (the key's XML text) or
 `deps\signing\release-private.xml`. A release build of the updater: `set PUSHMPC_UPDATER_CMAKE_ARGS=-DPUSHMPC_UPDATER_DEV=OFF`
 before `updater\build.cmd`. Code signing of the exes: set `PUSHMPC_CODESIGN` (see [release model](release-model.md#signing)).
@@ -129,7 +132,7 @@ and approve pull requests", for the watch's branch and pull request.
 | `pmml.yml`, `nvidia-vfx.yml`, `vendor-paths.yml` | the PushFlow runtime layer, NVIDIA Video Effects on Linux, the vendor routes |
 | `apple.yml`, `apple-metal.yml` | the Homebrew formula, IINA bridge and Apple backends on macOS |
 | `pins.yml`, `runtime-pins.yml` | the pinned downloads (VapourSynth, Veyra's packages) against their official sources |
-| `engine-watch.yml` | follows Veyra's and PushFPS's releases: a new Veyra tag, or PushFPS changes in the engine layer's files, opens an issue (the engine patch is carried over by hand); a PushFPS release that leaves those files alone opens a pull request that moves the pin |
+| `engine-watch.yml` | follows Veyra's and PushFPS's releases: a new Veyra tag, or PushFPS changes in the engine layer's files, opens an issue (the engine patch is carried over by hand; the bump commit also refreshes `tests/contract/hdr_curve.ref.txt` from the `hdr_curve.out.txt` the contract checks write, once its diff is reviewed); a PushFPS release that leaves those files alone opens a pull request that moves the pin |
 
 Hosted runners have no GPU, so these run on synthetic clips, stand-in GPUs or software Vulkan (lavapipe); the real-GPU
 checks run on a self-hosted runner (below) or by hand.

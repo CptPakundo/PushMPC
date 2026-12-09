@@ -8,7 +8,6 @@
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
 #include <cstdlib>
-#include <fstream>
 #include <map>
 #include <vector>
 #pragma comment(lib, "advapi32.lib")
@@ -55,7 +54,7 @@ Kv Fields(const Settings& s) {
              { "debandStrength", N(DebandStrengthStr(s.debandStrength)) }, { "grainRemoval", oo(s.grainRemoval) }, { "grainStrength", G(s.grainStrength) },
              { "subtitleHold", oo(s.subtitleHold) }, { "hudLock", oo(s.hudLock) }, { "animation", oo(s.animation) }, { "animMode", std::to_string(s.animMode) },
              { "holdTransients", oo(s.holdTransients) }, { "holdUnexplained", oo(s.holdUnexplained) }, { "lineArt", oo(s.lineArt) },
-             { "frameLog", std::to_string(s.frameLog) } };
+             { "frameLog", std::to_string(s.frameLog) }, { "nrHdrProtect", oo(s.nrHdrProtect) }, { "hdrCurve", "\"" + s.hdrCurve + "\"" } };
 }
 Kv Stored(HKEY root) {
     Kv m; HKEY k = nullptr;
@@ -107,6 +106,7 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"HdrLimit", { L"0", L"1", L"Off", L"On" } },
     { L"DisplayPeak", { L"Auto", L"99", L"100", L"400", L"10000", L"10001", L"400nits", L"#400", L"#4000" } },
     { L"HdrPin", { L"Off", L"pushmpc", L"Everywhere" } },
+    { L"NrHdrProtect", { L"Auto", L"Off", L"On" } }, { L"HdrCurve", { L"darkRoom", L"off", L"dark Room", L"darkAndBrightAndMore" } },
     { L"Osd", { L"Off", L"Brief", L"Always", L"always" } },
     { L"OnBattery", { L"Light", L"Same", L"same" } },
     { L"FrameLog", { L"0", L"1", L"On", L"#7" } },
@@ -139,15 +139,6 @@ FILETIME RealKeyStamp() {   // the real settings key's last write (zero when abs
     FILETIME t{}; HKEY k = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) { RegQueryInfoKeyW(k, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, &t); RegCloseKey(k); }
     return t;
-}
-std::string Here(const char* leaf) {   // a file next to this source
-    std::string f = __FILE__; const size_t p = f.find_last_of("\\/");
-    return (p == std::string::npos ? std::string() : f.substr(0, p + 1)) + leaf;
-}
-std::string NextToExe(const char* leaf) {
-    char b[MAX_PATH] = {}; GetModuleFileNameA(nullptr, b, MAX_PATH);
-    std::string f = b; const size_t p = f.find_last_of("\\/");
-    return f.substr(0, p + 1) + leaf;
 }
 }  // namespace
 
@@ -213,17 +204,5 @@ LOGIC_MODULE(settings) {
     for (auto& [k, n] : perName) text += " " + k + "=" + std::to_string(n);
     text += "\n";
 
-    std::ofstream(NextToExe("settings_corpus.out.txt"), std::ios::binary) << text;
-    char env[MAX_PATH] = {};
-    const DWORD envLen = GetEnvironmentVariableA("PM_SETTINGS_CORPUS_REF", env, MAX_PATH);
-    std::ifstream f(envLen && envLen < MAX_PATH ? std::string(env) : Here("settings_corpus.ref.txt"), std::ios::binary);
-    std::string ref((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    std::erase(ref, '\r');   // a checkout with CRLF line ends reads the same
-    size_t at = 0;
-    while (at < ref.size() && at < text.size() && ref[at] == text[at]) ++at;
-    const size_t line = ref.rfind('\n', at ? at - 1 : 0);
-    const size_t from = line == std::string::npos || at == 0 ? 0 : line + 1;
-    logic_test::Report(lt_counts_, f && ref == text, "settings corpus == settings_corpus.ref.txt", __FILE__, __LINE__,
-                       !f ? "(no reference file)" : "(first difference: ref '" + ref.substr(from, ref.find('\n', from) - from) + "' / now '"
-                                                      + text.substr(from, text.find('\n', from) - from) + "'; this run: settings_corpus.out.txt next to the exe)");
+    logic_test::Golden(lt_counts_, text, __FILE__, "settings_corpus", "PM_SETTINGS_CORPUS_REF", __LINE__);
 }

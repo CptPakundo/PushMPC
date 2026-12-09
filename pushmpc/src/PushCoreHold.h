@@ -14,7 +14,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d11_4.h>
-#include <d3dcompiler.h>
+#include "PushCoreShaderBlobs.h"
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -109,6 +109,7 @@ void CS_Hold(uint3 id : SV_DispatchThreadID)
     O[id.xy] = float4(o.rgb, g.a);
 }
 )HLSL";
+inline constexpr shaders::Pass kHoldShaders{kHoldHlsl, "PushMpcHold", {"CS_Hold"}};   // its shaders, in init order (the prewarm compiles the same list)
 
 class HoldCompose {
 public:
@@ -125,10 +126,7 @@ public:
     bool init(ID3D11Device* device)
     {
         dev_ = device;
-        Microsoft::WRL::ComPtr<ID3DBlob> b, err;
-        if (FAILED(D3DCompile(kHoldHlsl, std::strlen(kHoldHlsl), "PushMpcHold", nullptr, nullptr, "CS_Hold", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err)))
-            return failWith(std::string("compile CS_Hold: ") + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"));
-        if (FAILED(dev_->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &cs_))) return failWith("CreateComputeShader(hold)");
+        if (std::string err; !shaders::ComputeShaders(dev_.Get(), kHoldShaders, &err, cs_)) return failWith(err);
         D3D11_BUFFER_DESC bd{};
         bd.ByteWidth = 80; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cb_))) return failWith("CreateBuffer(hold)");

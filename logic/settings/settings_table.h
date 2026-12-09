@@ -28,6 +28,7 @@ inline constexpr Word kWords_nrStructure[] = { {"", -1, nullptr} };
 inline constexpr Word kWords_nrPreset[] = { {"Subtle", 0, nullptr}, {"Balanced", 1, nullptr}, {"Transformative", 2, nullptr}, {"Maximum", 3, nullptr} };
 inline constexpr Word kWords_nrPriority[] = { {"Visuals", 0, nullptr}, {"Performance", 1, nullptr}, {"PreferVisuals", 0, "Visuals"}, {"PreferPerformance", 1, "Performance"} };
 inline constexpr Word kWords_nrHdrProtect[] = { {"", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"Auto", -1, ""}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_hdrCurve[] = { {"", 0, nullptr}, {"Off", 0, ""} };
 inline constexpr Word kWords_sdrToHdr[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_hdrBoost[] = { {"Auto", 0, nullptr}, {"Off", 1, nullptr}, {"Low", 2, nullptr}, {"Medium", 3, nullptr}, {"High", 4, nullptr} };
 inline constexpr Word kWords_hdrMethod[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr}, {"RTX Video HDR", 1, "RTX"} };
@@ -61,6 +62,9 @@ inline constexpr Word kWords_holdUnexplained[] = { {"Auto", -1, nullptr}, {"Off"
 inline constexpr Word kWords_lineArt[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_frameLog[] = { {"0", 0, nullptr}, {"1", 1, nullptr}, {"Off", 0, "0"}, {"On", 1, "1"} };
 
+// a string member value from a narrow literal, for std::string and std::wstring alike (ASCII ids)
+template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
+
 inline constexpr Desc kTable[] = {
     {"enable", "Enable", "bool", "dword", kWords_enable, 4, false, 0, 0, "1", nullptr, kRoute_dshow, "Enable PushMPC", ""},
     {"smoother", "Smoother", "int", "sz", kWords_smoother, 2, true, 2, 16, "Auto", nullptr, kRoute_dshow, "Smoother", ""},
@@ -72,6 +76,7 @@ inline constexpr Desc kTable[] = {
     {"nrPreset", "NrAutoPreset", "enum", "sz", kWords_nrPreset, 4, false, 0, 0, "Balanced", nullptr, kRoute_dshow, "", ""},
     {"nrPriority", "NrPriority", "enum", "sz", kWords_nrPriority, 4, false, 0, 0, "Visuals", nullptr, kRoute_dshow, "", ""},
     {"nrHdrProtect", "NrHdrProtect", "int", "sz", kWords_nrHdrProtect, 6, false, 0, 0, "", nullptr, kRoute_dshow, "", ""},
+    {"hdrCurve", "HdrCurve", "string", "sz", kWords_hdrCurve, 2, false, 0, 0, "", nullptr, kRoute_dshow, "", ""},
     {"sdrToHdr", "SdrToHdr", "int", "sz", kWords_sdrToHdr, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "SDR to HDR", ""},
     {"hdrBoost", "HdrBoost", "enum", "sz", kWords_hdrBoost, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "HDR boost", ""},
     {"hdrMethod", "HdrMethod", "enum", "sz", kWords_hdrMethod, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "HDR method", ""},
@@ -106,7 +111,7 @@ inline constexpr Desc kTable[] = {
     {"lineArt", "LineArt", "int", "sz", kWords_lineArt, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"frameLog", "FrameLog", "bool", "dword", kWords_frameLog, 4, false, 0, 0, "0", nullptr, kRoute_dshow, "Write a frame log (for troubleshooting)", ""},
 };
-inline constexpr int kCount = 43;
+inline constexpr int kCount = 44;
 
 // sets every member to its default
 template <class S> void ApplyDefaults(S& s)
@@ -121,6 +126,7 @@ template <class S> void ApplyDefaults(S& s)
     s.nrPreset = decltype(s.nrPreset)(1);
     s.nrPriority = decltype(s.nrPriority)(0);
     s.nrHdrProtect = decltype(s.nrHdrProtect)(-1);
+    s.hdrCurve = Text<decltype(s.hdrCurve)>("");
     s.sdrToHdr = decltype(s.sdrToHdr)(-1);
     s.hdrBoost = decltype(s.hdrBoost)(0);
     s.hdrMethod = decltype(s.hdrMethod)(0);
@@ -138,7 +144,7 @@ template <class S> void ApplyDefaults(S& s)
     s.fgMethod = decltype(s.fgMethod)(0);
     s.vrr = decltype(s.vrr)(0);
     s.upscaler = decltype(s.upscaler)(0);
-    s.animeModel = decltype(s.animeModel)(L"");
+    s.animeModel = Text<decltype(s.animeModel)>("");
     s.target = decltype(s.target)(0);
     s.strength = decltype(s.strength)(2);
     s.vsrStyle = decltype(s.vsrStyle)(3);
@@ -168,6 +174,7 @@ template <class S> void Poison(S& s)
     s.nrPreset = decltype(s.nrPreset)(1001);
     s.nrPriority = decltype(s.nrPriority)(1000);
     s.nrHdrProtect = decltype(s.nrHdrProtect)(999);
+    s.hdrCurve = Text<decltype(s.hdrCurve)>("\x01poison");
     s.sdrToHdr = decltype(s.sdrToHdr)(999);
     s.hdrBoost = decltype(s.hdrBoost)(1000);
     s.hdrMethod = decltype(s.hdrMethod)(1000);
@@ -185,7 +192,7 @@ template <class S> void Poison(S& s)
     s.fgMethod = decltype(s.fgMethod)(1000);
     s.vrr = decltype(s.vrr)(1000);
     s.upscaler = decltype(s.upscaler)(1000);
-    s.animeModel = decltype(s.animeModel)(L"\x01poison");
+    s.animeModel = Text<decltype(s.animeModel)>("\x01poison");
     s.target = decltype(s.target)(1000);
     s.strength = decltype(s.strength)(1002);
     s.vsrStyle = decltype(s.vsrStyle)(1003);
@@ -216,6 +223,7 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.nrPreset == b.nrPreset))
         + int(!(a.nrPriority == b.nrPriority))
         + int(!(a.nrHdrProtect == b.nrHdrProtect))
+        + int(!(a.hdrCurve == b.hdrCurve))
         + int(!(a.sdrToHdr == b.sdrToHdr))
         + int(!(a.hdrBoost == b.hdrBoost))
         + int(!(a.hdrMethod == b.hdrMethod))
@@ -253,7 +261,7 @@ template <class S> int Diffs(const S& a, const S& b)
 // compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)
 template <class S> void BindAll(S& s)
 {
-    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42] = s;
+    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43] = s;
 }
 
 } }  // namespace pm::settings

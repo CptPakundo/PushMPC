@@ -1,8 +1,14 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f321e851..7e56d203 100644
+index f321e851..c85b7ed3 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -532,11 +532,20 @@ veyra_add_compute_shader(veyra_shader_console_aim_luma ConsoleAimLuma)
+@@ -528,15 +528,26 @@ veyra_add_compute_shader(veyra_shader_present_motion PresentMotion)
+ veyra_add_pixel_shader_variant(veyra_shader_adaptive_blit PresentBlit PresentAdaptive_ps VEYRA_ADAPTIVE_WIDTH)
+ veyra_add_compute_shader_variant(veyra_shader_adaptive_motion PresentMotion PresentAdaptiveMotion VEYRA_ADAPTIVE_WIDTH)
+ veyra_add_compute_shader(veyra_shader_hdr_coverage HdrCurveCoverage)
++# HdrCurveApply: the static HDR curve (HdrCurve.hlsli) as a source -> destination compute pass (PushMPC egress).
++veyra_add_compute_shader(veyra_shader_hdr_curve_apply HdrCurveApply)
+ veyra_add_compute_shader(veyra_shader_console_aim_luma ConsoleAimLuma)
  # NvofDensify: SHORT2 S10.5 raw flow -> workingExtent float2 + confidence.
  veyra_add_compute_shader(veyra_shader_nvof_densify NvofDensify)
  veyra_add_compute_shader(veyra_shader_nr_downsample NrDownsample)
@@ -23,7 +29,7 @@ index f321e851..7e56d203 100644
  veyra_add_compute_shader(veyra_shader_nr_temporal_reduce NrTemporalReduce)
  # Stage-5 output stabiliser (anti-flicker, default off).
  veyra_add_compute_shader(veyra_shader_nr_hold NrHold)
-@@ -996,7 +1005,7 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
+@@ -996,7 +1007,7 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
  
    # veyra_sources: product input sources (Playbook R3/R7). MediaFileSource
    # composes veyra_media; no second decode implementation exists.
@@ -32,7 +38,7 @@ index f321e851..7e56d203 100644
    add_dependencies(veyra_pipeline veyra_shader_nr_downsample_encode_3_to_2)
    add_library(veyra_sources STATIC
      src/source/NativeCaptureSink.cpp
-@@ -1162,6 +1171,13 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
+@@ -1162,6 +1173,13 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
    target_compile_definitions(veyra_hud_lock_gpu_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
    target_link_libraries(veyra_hud_lock_gpu_tests PRIVATE veyra_pipeline d3d12 dxgi)
    add_dependencies(veyra_hud_lock_gpu_tests veyra_shader_hud_lock_update veyra_shader_hud_lock_mask veyra_shader_hud_lock_inpaint veyra_shader_hud_lock_dynamic veyra_shader_hud_lock_fill veyra_shader_hud_lock_compose)
@@ -46,7 +52,7 @@ index f321e851..7e56d203 100644
    # NVENC recording tuning (two-pass, psycho-visual AQ; options from PushFPS).
    add_executable(veyra_nvenc_tuning_tests tests/integration/NvencTuningTests.cpp)
    target_compile_features(veyra_nvenc_tuning_tests PRIVATE cxx_std_20)
-@@ -2523,3 +2539,6 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
+@@ -2523,3 +2541,6 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
      target_link_options(${engine_test} PRIVATE /STACK:8388608)
    endif()
  endforeach()
@@ -428,6 +434,41 @@ index 99f3b0b5..43a59b9e 100644
      desc.nrLayersExtent.clear();
      for(uint32_t i=0;i<chain.nodeCount;++i){
          auto& node=chain.nodes[i];
+diff --git a/include/veyra/engine/HdrOutputTuning.h b/include/veyra/engine/HdrOutputTuning.h
+index 79f08a17..1d2d5f2b 100644
+--- a/include/veyra/engine/HdrOutputTuning.h
++++ b/include/veyra/engine/HdrOutputTuning.h
+@@ -486,7 +486,7 @@ inline void setHdrHighlightLevel(HdrCurveSettings& curve, unsigned level) {
+ // ---------------------------------------------------------------------------
+ // Curve sampling for the panel graph (custom).
+ //
+-// This is a line-by-line port of HdrCurveLuminance in shaders/PresentBlit.hlsl, so
++// This is a line-by-line port of HdrCurveLuminance in shaders/HdrCurve.hlsli, so
+ // the drawn curve cannot promise something the GPU does not do. Keep the two in
+ // step: every branch here mirrors the shader's branch, including the defaults
+ // (lift 0, mid 203, start 0, cap 0 all being no-ops).
+@@ -522,6 +522,21 @@ inline double hdrCurveLuminance(const HdrCurveSettings& curve, double nits) {
+     return nits;
+ }
+ 
++// The shader constants of the static curve (curve0/curve1 of shaders/HdrCurve.hlsli), from settings
++// already resolved by resolveHdrTuning: the presenter's packing without Dolby Vision follow or the
++// content-peak knee. c1.y stays a whole number: the shader reads its fraction as the BT.2390 switch.
++// Returns whether the curve is on (off: the caller skips the pass).
++inline bool hdrCurveShaderConstants(const HdrCurveSettings& resolved, float c0[4], float c1[4]) {
++    c0[0] = float(resolved.shadowLiftEv100) / 100.0f;
++    c0[1] = float(resolved.shadowRangeNits);
++    c0[2] = float(resolved.midGrayNits);
++    c0[3] = float(resolved.highlightStartNits);
++    c1[0] = float(hdrCurveRollOffScaleNits(resolved));
++    c1[1] = float(resolved.peakCapNits);
++    c1[2] = c1[3] = 0.0f;
++    return resolved.enabled;
++}
++
+ // Sample points for the panel graph: a fixed logarithmic sweep of the input, low to
+ // high, so the graph shows the same shape regardless of the panel size.
+ inline constexpr unsigned kHdrCurveGraphPoints = 48;
 diff --git a/include/veyra/engine/PushResponse.h b/include/veyra/engine/PushResponse.h
 new file mode 100644
 index 00000000..f939314a
@@ -5241,6 +5282,138 @@ index 0c39ce7a..21241986 100644
  // Triangular (TPDF) output dither keyed by the destination pixel. Two
  // independent uniform hashes give a triangular distribution instead of a
  // visible ordered pattern, so the quantisation error of an 8/10-bit write
+diff --git a/shaders/HdrCurve.hlsli b/shaders/HdrCurve.hlsli
+new file mode 100644
+index 00000000..a72d8c3f
+--- /dev/null
++++ b/shaders/HdrCurve.hlsli
+@@ -0,0 +1,100 @@
++// HdrCurve: Veyra's static HDR brightness curve on absolute nits (moved unchanged out of
++// PresentBlit.hlsl so the presenter and HdrCurveApply share one copy). The includer provides
++// HdrColor.hlsli (HdrTo2020); the CPU contract is veyra/engine/HdrOutputTuning.h.
++
++// Lift the shadows without touching the highlights, move the mid-gray reference
++// with the peak held fixed, then roll off and cap the top end.
++float HdrCurveLuminance(float nits, float4 c0, float4 c1)
++{
++    // c1.y packs the ceiling in its integer part and the shoulder shape in its
++    // fraction (+0.5 = BT.2390). Unpack once, up front: the mid-gray gamma below
++    // needs the ceiling before the shoulder does. It used to live in c1.w, but
++    // c1.w is the DV guard's envelope and is overwritten every frame, so the
++    // shape never survived a real playback.
++    const float ceiling = floor(c1.y);
++    const int mode = (c1.y - ceiling >= 0.25) ? 1 : 0;
++    if (c0.x != 0.0 && c0.y > 0.0) {
++        const float w = saturate(1.0 - nits / c0.y);
++        nits *= 1.0 + w * w * (exp2(c0.x) - 1.0);
++    }
++    if (c0.z > 0.0 && abs(c0.z - 203.0) > 0.5) {
++        const float peak = ceiling > 0.0 ? ceiling : 1000.0;
++        if (peak > c0.z + 1.0) {
++            const float g = log(c0.z / peak) / log(203.0 / peak);
++            nits = peak * pow(max(nits / peak, 0.0), g);
++        }
++    }
++    // Custom (2026-12-01): highlight roll-off shape, selectable like mpv's
++    // --tone-mapping. c1.w carries the mode (the slot was always 0.0 before):
++    //   0 = the original rational soft knee (Veyra's own, kept as the default so
++    //       every saved setting renders exactly as before)
++    //   1 = BT.2390 Hermite-spline roll-off, the construction mpv's `bt2390` uses
++    //
++    // Both start compressing at c0.w and reach the ceiling smoothly; only the
++    // shape between them differs. The rational knee's falloff is tuned by
++    // rollOffPercent (c1.x); BT.2390 derives the whole segment from (knee, peak)
++    // and therefore ignores c1.x.
++    if (c0.w > 0.0 && nits > c0.w) {
++        if (mode == 1) {
++            // ITU-R BT.2390 EETF, Hermite-spline segment.
++            //
++            // Over [knee, peak] the curve must leave the knee with slope 1 (so the
++            // detail just below it is untouched) and arrive at the peak with slope 0.
++            // Writing x for the position across that segment, the cubic Hermite
++            // basis gives
++            //     P(x) = h00*ks + h10*(1-ks) + h01*1 + h11*0
++            // with ks the knee as a fraction of the peak and the (1-ks) factor on the
++            // entry tangent converting a slope of 1 into x-space.
++            //
++            // Solved exactly, this simplifies to the closed form below - evaluated
++            // numerically before writing it down: monotonic, f(ks)=ks, f(1)=1, and
++            // f'(ks)=1. It is NOT a smoothstep (that differs by ~0.013 mid-segment),
++            // which is why the Hermite form is written out rather than approximated.
++            //
++            // 2026-12-02 (audit A/E): the peak is c0.w + c1.x, NOT the hard ceiling.
++            // c1.x is `peak - start` in this mode (the CPU stops multiplying by
++            // rollOffPercent here), and that `peak` is the one followDovi /
++            // content-peak actually computed for this frame. Reading the ceiling
++            // instead pinned the shoulder to the 1000-nit fallback whenever the
++            // user had not set a hard cap, which is exactly when the dynamic
++            // closing point matters most. The hard ceiling still applies at the end.
++            const float peak = c0.w + c1.x;
++            if (peak > c0.w + 1.0) {
++                const float ks = saturate(c0.w / peak);
++                const float t = saturate(nits / peak);
++                if (t > ks) {
++                    const float denom = max(1.0 - ks, 1e-4);
++                    const float x = saturate((t - ks) / denom);
++                    const float x2 = x * x;
++                    const float x3 = x2 * x;
++                    const float h00 = 2.0 * x3 - 3.0 * x2 + 1.0;
++                    const float h10 = x3 - 2.0 * x2 + x;
++                    const float h01 = -2.0 * x3 + 3.0 * x2;
++                    const float spline = h00 * ks + h10 * (1.0 - ks) + h01;
++                    nits = peak * saturate(spline);
++                }
++            }
++        } else if (c1.x > 0.0) {
++            nits = c0.w + (nits - c0.w) / (1.0 + (nits - c0.w) / c1.x);
++        }
++    }
++    if (ceiling > 0.0) nits = min(nits, ceiling);
++    return nits;
++}
++
++float3 HdrCurve(float3 nits, float4 c0, float4 c1)
++{
++    // A per-channel gamma/knee changes hue and clipping negative scRGB removes
++    // BT.2020 colors outside BT.709. Apply one luminance gain to all components.
++    const float y = dot(nits, float3(.212639, .715169, .072192));
++    if (y <= 1e-6) return nits;
++    float3 mapped = nits * (HdrCurveLuminance(y, c0, c1) / y);
++    // Same unpacking as HdrCurveLuminance: c1.y is ceiling (+0.5 if BT.2390).
++    const float ceiling = floor(c1.y);
++    if (ceiling > 0.0) {
++        const float3 rgb2020 = HdrTo2020(mapped);
++        const float peak = max(max(rgb2020.r, rgb2020.g), rgb2020.b);
++        if (peak > ceiling) mapped *= ceiling / peak;
++    }
++    return mapped;
++}
+diff --git a/shaders/HdrCurveApply.hlsl b/shaders/HdrCurveApply.hlsl
+new file mode 100644
+index 00000000..7bb4f800
+--- /dev/null
++++ b/shaders/HdrCurveApply.hlsl
+@@ -0,0 +1,20 @@
++// HdrCurveApply: Veyra's static HDR curve (HdrCurve.hlsli) as a compute pass for PushMPC's
++// egress. Reads `source` and writes `destination`, which must be DIFFERENT resources: the
++// graph still reads the source frame afterwards (frame generation, cut holds).
++// Same order as PresentBlit: decode to linear BT.709 (1.0 = 80 nits), curve on nits, encode.
++// Root constants (12): size.xy, mode (0 = scRGB FP16, 1 = PQ BT.2020 10-bit), pad, curve0, curve1
++// (veyra::engine::hdrCurveShaderConstants). Alpha passes through.
++#include "HdrColor.hlsli"
++#include "HdrCurve.hlsli"
++cbuffer HdrCurveApplyConstants : register(b0) { uint2 size; uint mode; uint pad; float4 curve0; float4 curve1; };
++Texture2D<float4> source : register(t0);
++RWTexture2D<float4> destination : register(u0);
++[numthreads(16,16,1)]
++void main(uint3 p : SV_DispatchThreadID) {
++    if (p.x >= size.x || p.y >= size.y) return;
++    float4 c = source[p.xy];
++    const float3 linear709 = mode == 1 ? HdrDecodePq(c.rgb) : c.rgb;
++    const float3 curved = HdrCurve(linear709 * 80.0, curve0, curve1) / 80.0;
++    c.rgb = mode == 1 ? HdrEncodePq(curved) : curved;
++    destination[p.xy] = c;
++}
 diff --git a/shaders/HdrToSdr.hlsli b/shaders/HdrToSdr.hlsli
 index 19c8c35d..5ec7e071 100644
 --- a/shaders/HdrToSdr.hlsli
@@ -5602,6 +5775,114 @@ index 05733959..b4cfd08e 100644
          WriteNrOutput(id.xy, float4(result, base.a));
      } else {
          WriteNrOutput(id.xy, float4(max(0, result), base.a));
+diff --git a/shaders/PresentBlit.hlsl b/shaders/PresentBlit.hlsl
+index f054b96b..f1085685 100644
+--- a/shaders/PresentBlit.hlsl
++++ b/shaders/PresentBlit.hlsl
+@@ -135,102 +135,7 @@ float3 DoviExpand(float3 nits, float4 dvp)
+     return nits * (1.0 + delta);
+ }
+ 
+-// Lift the shadows without touching the highlights, move the mid-gray reference
+-// with the peak held fixed, then roll off and cap the top end.
+-float HdrCurveLuminance(float nits, float4 c0, float4 c1)
+-{
+-    // c1.y packs the ceiling in its integer part and the shoulder shape in its
+-    // fraction (+0.5 = BT.2390). Unpack once, up front: the mid-gray gamma below
+-    // needs the ceiling before the shoulder does. It used to live in c1.w, but
+-    // c1.w is the DV guard's envelope and is overwritten every frame, so the
+-    // shape never survived a real playback.
+-    const float ceiling = floor(c1.y);
+-    const int mode = (c1.y - ceiling >= 0.25) ? 1 : 0;
+-    if (c0.x != 0.0 && c0.y > 0.0) {
+-        const float w = saturate(1.0 - nits / c0.y);
+-        nits *= 1.0 + w * w * (exp2(c0.x) - 1.0);
+-    }
+-    if (c0.z > 0.0 && abs(c0.z - 203.0) > 0.5) {
+-        const float peak = ceiling > 0.0 ? ceiling : 1000.0;
+-        if (peak > c0.z + 1.0) {
+-            const float g = log(c0.z / peak) / log(203.0 / peak);
+-            nits = peak * pow(max(nits / peak, 0.0), g);
+-        }
+-    }
+-    // Custom (2026-12-01): highlight roll-off shape, selectable like mpv's
+-    // --tone-mapping. c1.w carries the mode (the slot was always 0.0 before):
+-    //   0 = the original rational soft knee (Veyra's own, kept as the default so
+-    //       every saved setting renders exactly as before)
+-    //   1 = BT.2390 Hermite-spline roll-off, the construction mpv's `bt2390` uses
+-    //
+-    // Both start compressing at c0.w and reach the ceiling smoothly; only the
+-    // shape between them differs. The rational knee's falloff is tuned by
+-    // rollOffPercent (c1.x); BT.2390 derives the whole segment from (knee, peak)
+-    // and therefore ignores c1.x.
+-    if (c0.w > 0.0 && nits > c0.w) {
+-        if (mode == 1) {
+-            // ITU-R BT.2390 EETF, Hermite-spline segment.
+-            //
+-            // Over [knee, peak] the curve must leave the knee with slope 1 (so the
+-            // detail just below it is untouched) and arrive at the peak with slope 0.
+-            // Writing x for the position across that segment, the cubic Hermite
+-            // basis gives
+-            //     P(x) = h00*ks + h10*(1-ks) + h01*1 + h11*0
+-            // with ks the knee as a fraction of the peak and the (1-ks) factor on the
+-            // entry tangent converting a slope of 1 into x-space.
+-            //
+-            // Solved exactly, this simplifies to the closed form below - evaluated
+-            // numerically before writing it down: monotonic, f(ks)=ks, f(1)=1, and
+-            // f'(ks)=1. It is NOT a smoothstep (that differs by ~0.013 mid-segment),
+-            // which is why the Hermite form is written out rather than approximated.
+-            //
+-            // 2026-12-02 (audit A/E): the peak is c0.w + c1.x, NOT the hard ceiling.
+-            // c1.x is `peak - start` in this mode (the CPU stops multiplying by
+-            // rollOffPercent here), and that `peak` is the one followDovi /
+-            // content-peak actually computed for this frame. Reading the ceiling
+-            // instead pinned the shoulder to the 1000-nit fallback whenever the
+-            // user had not set a hard cap, which is exactly when the dynamic
+-            // closing point matters most. The hard ceiling still applies at the end.
+-            const float peak = c0.w + c1.x;
+-            if (peak > c0.w + 1.0) {
+-                const float ks = saturate(c0.w / peak);
+-                const float t = saturate(nits / peak);
+-                if (t > ks) {
+-                    const float denom = max(1.0 - ks, 1e-4);
+-                    const float x = saturate((t - ks) / denom);
+-                    const float x2 = x * x;
+-                    const float x3 = x2 * x;
+-                    const float h00 = 2.0 * x3 - 3.0 * x2 + 1.0;
+-                    const float h10 = x3 - 2.0 * x2 + x;
+-                    const float h01 = -2.0 * x3 + 3.0 * x2;
+-                    const float spline = h00 * ks + h10 * (1.0 - ks) + h01;
+-                    nits = peak * saturate(spline);
+-                }
+-            }
+-        } else if (c1.x > 0.0) {
+-            nits = c0.w + (nits - c0.w) / (1.0 + (nits - c0.w) / c1.x);
+-        }
+-    }
+-    if (ceiling > 0.0) nits = min(nits, ceiling);
+-    return nits;
+-}
+-
+-float3 HdrCurve(float3 nits, float4 c0, float4 c1)
+-{
+-    // A per-channel gamma/knee changes hue and clipping negative scRGB removes
+-    // BT.2020 colors outside BT.709. Apply one luminance gain to all components.
+-    const float y = dot(nits, float3(.212639, .715169, .072192));
+-    if (y <= 1e-6) return nits;
+-    float3 mapped = nits * (HdrCurveLuminance(y, c0, c1) / y);
+-    // Same unpacking as HdrCurveLuminance: c1.y is ceiling (+0.5 if BT.2390).
+-    const float ceiling = floor(c1.y);
+-    if (ceiling > 0.0) {
+-        const float3 rgb2020 = HdrTo2020(mapped);
+-        const float peak = max(max(rgb2020.r, rgb2020.g), rgb2020.b);
+-        if (peak > ceiling) mapped *= ceiling / peak;
+-    }
+-    return mapped;
+-}
++#include "HdrCurve.hlsli"
+ 
+ SamplerState linearClamp : register(s0);
+ 
 diff --git a/shaders/PushFlowPack.hlsl b/shaders/PushFlowPack.hlsl
 new file mode 100644
 index 00000000..28dd1894
@@ -9307,7 +9588,7 @@ index b4591a4e..724abd08 100644
 +}
  }
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index 2bd03793..ec044221 100644
+index 2bd03793..c24b3b6c 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
 @@ -8,6 +8,7 @@
@@ -11457,6 +11738,15 @@ index 2bd03793..ec044221 100644
              if(amdPyr_&&motion==amdPyr_->motion())
                  tracker_.queueTransition(flist,motion,D3D12_RESOURCE_STATE_COMMON);
          }
+@@ -6687,7 +7871,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+     ++realFrameIndex_;
+     out.realFrameIndex = realFrameIndex_;
+     out.videoSlot = parity;
+-    const bool preCopiedFgBackend=vfgBackend_||amdVfgBackend_||rife_||amfFrc_;
++    const bool preCopiedFgBackend=vfgBackend_||amdVfgBackend_||rife_||amfFrc_||pushFlow_; // PushFPS layer: PushFlow only reads the real frames
+     const bool realOverlayTouchesVideo=desc_.writesProtectedOutput()||
+         (borderGuard_&&!resetFg&&!hudProtect_&&!subtitleHold_&&!(hudLock_&&hudLock_->input(0)))||
+         (!desc_.hudAllEffects&&hudLock_)||
 @@ -6696,6 +7880,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      const uint64_t realReadyFence=(runFg&&fgCreated()&&(!preCopiedFgBackend||realOverlayTouchesVideo))
          ?uploadFences_[parity]:out.videoFenceValue;

@@ -29,13 +29,14 @@ enum Stage : int {
     Compose, ComposeLine, ComposeFlash, ComposeMask,   // the hold compose per composed pair, and by what the pair carried
     Repair,                                   // the source repair's span-stream work per repaired frame (D3D12)
     FgNext,                                   // each further generated frame of a group (the graph's Fg2..Fg7 spans; Fg1 holds the hand-off wait)
+    Curve,                                    // the HDR output curve pass per curved output (D3D12: its egress list's span / passes)
     Count
 };
 // the names in the log line (the harness parses them: keep them stable)
 inline const char* Name(int s)
 {
     static const char* const n[Count] = { "color", "sr", "flow", "fgBatch", "fg1", "videoHdr", "unstaged", "heldTest", "flashTest",
-                                          "compose", "composeLine", "composeFlash", "composeMask", "repair", "fgNext" };
+                                          "compose", "composeLine", "composeFlash", "composeMask", "repair", "fgNext", "curve" };
     return s >= 0 && s < Count ? n[s] : "?";
 }
 
