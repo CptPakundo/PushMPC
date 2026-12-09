@@ -1,6 +1,6 @@
-// TEST ONLY (P393, grain merge part R7a-1; no host sets it and it is no user setting): PUSHMPC_TEST_GRAIN_MERGE.
+// The grain merge's constants and CPU twins (P393; the stage: src/PushCoreGrainStage.inl, the shaders: shaders/grain_*.hlsl).
 // GPU compose + residual-weighted 3-frame merge on P010 luma (R16_UINT views, 10-bit codes << 6), a port of the offline
-// reference's compose()/wmerge() (unwarped neighbours; flow + warp is part R7b). Not wired into the frame path yet.
+// reference's compose()/wmerge().
 // R7b-1 (P434): GmWarp = the reference's warp_bic (Keys a = -0.5, coordinate clamp then tap clamp, x inner / y outer float sums) of a codes
 // texture by a per-pixel flow (R32G32_FLOAT fy, fx) into R32_FLOAT. Compiled with the define GM_WSF the merge passes read W0/W1 as float
 // (warped neighbours); without it the R7a path (codes in) is unchanged. Gt always stays codes.
@@ -103,7 +103,7 @@ inline AlignConsts MakeAlignConsts(unsigned H, unsigned W, int R, double lam, do
 
 // R7b-5e-1 (P470): GPU port of PcSeedFromMeans in double (own cbuffer and registers, shaders/grain_seed.hlsl): PcMean, PcPrep (Hann from a CPU
 // double table), PcFft (one group per line, CPU twiddles from the Fft1 recurrence), PcCross (|c| = float sqrt start + Newton in double), PcArg
-// (first max, top-two gap) -> Sd {sy, sx, gap}. Needs doubles + ExtendedDoublesShaderInstructions; otherwise the CPU path below. Not wired yet.
+// (first max, top-two gap) -> Sd {sy, sx, gap}. Needs doubles + ExtendedDoublesShaderInstructions; otherwise the CPU path below.
 
 // R7b-4 (P449), CPU seed fallback (a 128x128 complex FFT does not fit groupshared in one group): the reference's phasecorr on the
 // read-back GaQuarterMean output qa (Gt) and qb (neighbour), qh x qw (powers of 2), in double: minus mean, Hann window, normalised

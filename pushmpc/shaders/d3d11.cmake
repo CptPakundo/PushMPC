@@ -1,59 +1,73 @@
-# The core's D3D11 shaders that are compiled with it: every row below becomes one bytecode array inside pushcore.dll, named in the generated
-# d3d11_shaders.h (pushmpc::shaders::built), so nothing compiles on the user's PC. The step is the engine's own (cmake/VeyraShaders.cmake: one
-# custom command per shader, the compiler from the newest Windows kit) with fxc from the same kit folder: dxc writes DXIL only, D3D11 takes DXBC only.
-veyra_find_dxc(_fxc)
-get_filename_component(_fxc "${_fxc}" DIRECTORY)
-set(_fxc "${_fxc}/fxc.exe")
-set(_sh_dir "${CMAKE_CURRENT_BINARY_DIR}/d3d11_shaders")
-file(MAKE_DIRECTORY "${_sh_dir}")
-set(_sh_decl "")
+# PushMPC's D3D11 compute shaders are compiled with the program that uses them: pm_d3d11_shaders(<target> [<file>...]) turns the rows below (of
+# those files, else all) into bytecode arrays inside the target, named in its generated d3d11_built.h (pushmpc::shaders::built), so nothing
+# compiles on the user's PC. The step is the engine's own (cmake/VeyraShaders.cmake: one custom command per shader, the compiler from the newest
+# Windows kit) with fxc: dxc writes DXIL only, D3D11 takes DXBC only. Needs no engine: the core, its tests and the filter's share it.
 
-# pm_d3d11_shaders(<file> "<defines>" <entry>...): name = the entry + each define without its GM_ / GA_ prefix (GA_PK_L=16 -> _PK_L16)
-macro(pm_d3d11_shaders file defines)
-  set(_sfx "")
-  set(_defs "")
-  foreach(_d ${defines})
-    string(REGEX REPLACE "^G[AM]_(.*)$" "_\\1" _s "${_d}")
-    string(REPLACE "=" "" _s "${_s}")
-    string(APPEND _sfx "${_s}")
-    list(APPEND _defs /D "${_d}")
+# "<file>|<defines>|<entries>", one row per distinct bytecode: a define that changes nothing in an entry has no row for it (the stage uses the
+# plain name). An array's name = the entry + each define without its GM_ / GA_ prefix (GA_PK_L=16 -> _PK_L16)
+set(PM_D3D11_ROWS
+  "deband||CS_DebandY CS_DebandUV CS_Seed"
+  "held_test||CS_Held"
+  "hold||CS_Hold"
+  "source_repair||CS_ToRgb CS_RepairY CS_RepairUV"
+  "grain_merge||GmCut GmEpoch GmH1 GmV1 GmH2 GmV2 GmWarp"
+  "grain_merge|GM_NV12|GmCut GmH1 GmV2 GmWarp"
+  "grain_merge|GM_WSF|GmCut GmH1 GmV2"
+  "grain_merge|GM_WSF GM_NV12|GmCut GmH1 GmV2"
+  "grain_align||GaGaussH GaGaussV GaBmean GaWarpBil GaBlock GaPick GaMed3 GaMedian GaCand GaField GaWarpBic GaPix GaQuarterMean GaCodesIn GaBlockS"
+  "grain_align|GA_NV12|GaCodesIn"
+  "grain_align|GA_PK_L=16|GaPickP"
+  "grain_align|GA_PK_L=64|GaPickP"
+  "grain_align|GA_MED_EXACT|GaMedian"
+  "grain_align|GA_SD_SEED|GaCodesIn GaPix"
+  "grain_align|GA_SD_SEED GA_NV12|GaCodesIn"
+  "grain_seed||PcMean PcPrep PcFft PcCross PcArg"
+  # asked for by test switches only (they leave with their arms)
+  "grain_merge|GM_SHIFT|GmCut"
+  "grain_align|GA_BLK_PERTURB|GaBlockS"
+  "grain_align|GA_MED_STRIDE|GaMedian"
+  "grain_align|GA_DOUBLE|GaWarpBil GaBlock GaPick GaWarpBic"
+  "grain_seed||PcSub"
+  "grain_meter||McAvg McGH McGV McHp McBlock McWarpT McGcT"
+  "grain_meter|GM_NV12|McAvg McBlock McWarpT")
+
+function(pm_d3d11_shaders target)
+  file(GLOB fxc "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin/*/x64/fxc.exe")
+  if(NOT fxc)
+    message(FATAL_ERROR "pm_d3d11_shaders: fxc.exe not found under the Windows Kits")
+  endif()
+  list(SORT fxc ORDER DESCENDING)
+  list(GET fxc 0 fxc)
+  set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+  set(dir "${CMAKE_CURRENT_BINARY_DIR}/${target}_d3d11")   # each target its own: no two targets write one file
+  file(MAKE_DIRECTORY "${dir}")
+  set(decl "")
+  foreach(row IN LISTS PM_D3D11_ROWS)
+    string(REGEX MATCH "^(.*)\\|(.*)\\|(.*)$" _ "${row}")
+    set(file "${CMAKE_MATCH_1}")
+    string(REPLACE " " ";" defines "${CMAKE_MATCH_2}")
+    string(REPLACE " " ";" entries "${CMAKE_MATCH_3}")
+    if(ARGN AND NOT file IN_LIST ARGN)
+      continue()
+    endif()
+    list(TRANSFORM defines REPLACE "^G[AM]_(.*)$" "_\\1" OUTPUT_VARIABLE sfx)
+    string(REGEX REPLACE "[;=]" "" sfx "${sfx}")
+    list(TRANSFORM defines PREPEND "/D")
+    foreach(e IN LISTS entries)
+      set(n "${e}${sfx}")
+      add_custom_command(OUTPUT "${dir}/${n}.h"
+        COMMAND "${fxc}" /nologo /T cs_5_0 /O3 /E ${e} ${defines} /Vn k${n} /Fh "${dir}/${n}.h" "${src}/${file}.hlsl"
+        DEPENDS "${src}/${file}.hlsl" COMMENT "fxc ${file}.hlsl ${n}" VERBATIM)
+      target_sources(${target} PRIVATE "${dir}/${n}.h")
+      string(APPEND decl "#include \"${n}.h\"\ninline constexpr Built ${n}{\"${n}\", k${n}, sizeof k${n}};\n")
+    endforeach()
   endforeach()
-  foreach(_e ${ARGN})
-    set(_n "${_e}${_sfx}")
-    add_custom_command(OUTPUT "${_sh_dir}/${_n}.h"
-      COMMAND "${_fxc}" /nologo /T cs_5_0 /O3 /E ${_e} ${_defs} /Vn k${_n} /Fh "${_sh_dir}/${_n}.h" "${CMAKE_CURRENT_LIST_DIR}/${file}.hlsl"
-      DEPENDS "${CMAKE_CURRENT_LIST_DIR}/${file}.hlsl" COMMENT "fxc ${file}.hlsl ${_n}" VERBATIM)
-    target_sources(pushcore_dll PRIVATE "${_sh_dir}/${_n}.h")
-    string(APPEND _sh_decl "#include \"d3d11_shaders/${_n}.h\"\ninline constexpr Built ${_n}{\"${_n}\", k${_n}, sizeof k${_n}};\n")
-  endforeach()
-endmacro()
-
-# One row per distinct bytecode: a define that changes nothing in an entry has no row for it (the stage uses the plain name).
-pm_d3d11_shaders(grain_merge "" GmCut GmEpoch GmH1 GmV1 GmH2 GmV2 GmWarp)
-pm_d3d11_shaders(grain_merge "GM_NV12" GmCut GmH1 GmV2 GmWarp)
-pm_d3d11_shaders(grain_merge "GM_WSF" GmCut GmH1 GmV2)
-pm_d3d11_shaders(grain_merge "GM_WSF;GM_NV12" GmCut GmH1 GmV2)
-pm_d3d11_shaders(grain_align "" GaGaussH GaGaussV GaBmean GaWarpBil GaBlock GaPick GaMed3 GaMedian GaCand GaField GaWarpBic GaPix GaQuarterMean GaCodesIn GaBlockS)
-pm_d3d11_shaders(grain_align "GA_NV12" GaCodesIn)
-pm_d3d11_shaders(grain_align "GA_PK_L=16" GaPickP)
-pm_d3d11_shaders(grain_align "GA_PK_L=64" GaPickP)
-pm_d3d11_shaders(grain_align "GA_MED_EXACT" GaMedian)
-pm_d3d11_shaders(grain_align "GA_SD_SEED" GaCodesIn GaPix)
-pm_d3d11_shaders(grain_align "GA_SD_SEED;GA_NV12" GaCodesIn)
-pm_d3d11_shaders(grain_seed "" PcMean PcPrep PcFft PcCross PcArg)
-# asked for by test switches only (they leave with their arms)
-pm_d3d11_shaders(grain_merge "GM_SHIFT" GmCut)
-pm_d3d11_shaders(grain_align "GA_BLK_PERTURB" GaBlockS)
-pm_d3d11_shaders(grain_align "GA_MED_STRIDE" GaMedian)
-pm_d3d11_shaders(grain_align "GA_DOUBLE" GaWarpBil GaBlock GaPick GaWarpBic)
-pm_d3d11_shaders(grain_seed "" PcSub)
-pm_d3d11_shaders(grain_meter "" McAvg McGH McGV McHp McBlock McWarpT McGcT)
-pm_d3d11_shaders(grain_meter "GM_NV12" McAvg McBlock McWarpT)
-
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/d3d11_shaders.h" CONTENT
+  file(CONFIGURE OUTPUT "${dir}/d3d11_built.h" CONTENT
 "// generated by shaders/d3d11.cmake: edit that list, not this file
 #pragma once
-#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/PushCoreShaderBlobs.h\"
+#include \"${src}/../src/PushCoreShaderBlobs.h\"
 namespace pushmpc::shaders::built {
-${_sh_decl}}  // namespace pushmpc::shaders::built
+${decl}}  // namespace pushmpc::shaders::built
 " @ONLY)
+  target_include_directories(${target} PRIVATE "${dir}")
+endfunction()

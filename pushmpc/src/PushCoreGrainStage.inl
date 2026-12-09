@@ -229,7 +229,7 @@
     // the setting went on live. A device that refuses one, or a later set-up step that fails, ends in grainOff(): the stage is off and says why.
     std::string grainWhy;
     bool grainOff(const char* what, HRESULT hr) {
-        gmm.broken = true; grainWhy = std::format("{} failed 0x{:08x}", what, uint32_t(hr));
+        gmm.broken = true; grainWhy = pushmpc::shaders::Failed(what, hr);
         veyra::log::warn("pushcore", "grain removal off: " + grainWhy); return false;
     }
     bool grainShaders(bool nv) {
@@ -561,7 +561,7 @@
             imm->CopySubresourceRegion(gmm.shown.Get(), 0, 0, 0, 0, gmm.ring[(s - 1) % 3].Get(), 0, nullptr);
             if (!zero) pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.shownU.Get());
             if (grainMergeMode() == 2 && gmm.nv12 && !gmm.m2Logged) { gmm.m2Logged = true; veyra::log::info("pushcore", "grain merge =2 on NV12 (8-bit, P655g): the chain runs with the GM_NV12 / GA_NV12 kernels on R8_UINT luma views; output = round(q / 4)"); }   // P655g (N10 + N13)
-            if (grainMergeMode() == 2) gm2Run(s, vw, vh);   // P452 TEST ONLY: the chain arm on the meter tile, pasted over the shown centre
+            if (grainMergeMode() == 2) gm2Run(s, vw, vh);   // the aligned chain, over the shown centre (the test arms: on the meter tile only)
         }
         if (gmm.cutPend) {   // P620g: the chain did not reach its post-warp statistic: the raw one (still in cutB) gets its epoch + read-back now
             ID3D11UnorderedAccessView* uv[4] = {nullptr, nullptr, nullptr, gmm.cutU.Get()}; ID3D11UnorderedAccessView* nuu[4] = {};

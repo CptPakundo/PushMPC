@@ -1,4 +1,4 @@
-// TEST ONLY (P386, grain meter step b; PUSHMPC_TEST_GRAIN_METER=1, see grain_meter_capture.h): the grain meter's maths and the
+// The grain meter's maths (P386; its tiles: grain_meter_capture.h; its levels drive the grain merge) and the
 // worker thread that runs them on the read-back tiles, off the render path.
 // ref::      the CPU reference's back end (motion gate, rule G3, luma bands, rule A, cluster bootstrap, sparse-band inheritance,
 //            clip state) and ref::fe:: its pixel front end (phasecorr seed, REG16 align RF 8, warp_bic, flat mask, per-block

@@ -130,7 +130,9 @@ set_target_properties(held_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BIN
 target_include_directories(held_test PRIVATE "${CMAKE_SOURCE_DIR}/../pushmpc/src")
 target_compile_definitions(held_test PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(held_test PRIVATE /W3 /EHsc /O2 /utf-8)
-target_link_libraries(held_test PRIVATE d3d11 dxgi d3dcompiler)
+include("${CMAKE_SOURCE_DIR}/../pushmpc/shaders/d3d11.cmake")
+pm_d3d11_shaders(held_test held_test hold)
+target_link_libraries(held_test PRIVATE d3d11 dxgi)
 
 # pushcore's CPU fence waits (pushmpc/src/FenceWait.h, P71): a stale wake of the shared event never lets an allocator be
 # reset before its fence value; a removed device ends the wait within slices (fake fence + a real D3D12 fence on WARP)

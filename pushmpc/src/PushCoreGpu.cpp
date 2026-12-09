@@ -51,10 +51,10 @@
 #include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
 #include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/PushCoreGrain.h"         // P410: the grain merge on the frame path
-#include "d3d11_shaders.h"                 // generated (shaders/d3d11.cmake): the grain stage's shaders as bytecode
+#include "d3d11_built.h"                   // generated (shaders/d3d11.cmake): every core D3D11 pass's shaders as bytecode
 namespace sh = pushmpc::shaders::built;
-#include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
-#include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
+#include <deque>                           // the grain chain's texture pool (stable references)
+#include "pushmpc/grain_meter.h"           // P386: the grain meter's maths on a worker thread (front + back end of the CPU reference)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/unlocks.h"            // T5b: off switches and self-test results of the vendor unlocks
@@ -1799,6 +1799,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     std::deque<PushCoreGpuTiming> timings;
     std::deque<double> ivsrMs, vplMs;    // Intel VSR blit GPU ms, VPL ms per source frame (wall time of its job)
     std::string error, description;
+    template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
     // ------------------------------------------------------------------------------------------
     int fail(std::string message) {
@@ -2214,7 +2215,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         color = describeColor(stream);
         veyra::log::info("pushcore", std::format("devices ready adapter={} luid={:016X} (D3D11 and D3D12 on the same adapter)",
                                                  narrow(ctx.adapter().description), luid));
-        // Deband: prepared for every 8-bit SDR stream (shaders compiled once, so switching it on later is immediate);
+        // Deband: prepared for every 8-bit SDR stream (its shaders are created here, so switching it on later is immediate);
         // 10-bit and HDR sources rarely band and are left untouched.
         if (stream.format == PUSHCORE_INPUT_NV12 && !hdrSource()) {
             debandEligible = deband.init(d11.Get());
@@ -2839,6 +2840,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             gd.vfgAsyncSubmission ? 1 : 0, fg ? (cutGuardOn ? "on" : "off") : "-", graph->nrEnabled() ? "on" : "off",
             gd.shareableOutputs ? "direct (shared graph pool)" : "copy ring", family);
         if (grainMergeOn() && gmm.broken) description += "; grain removal off: " + grainWhy;
+        describeOff("deband", deband); describeOff("held-frame test", held);
         if (ivsrOn) description += "; " + ivsrNote;
         if (vplOn) description += "; " + vpl.describe();
         if (zludaRun) description += std::format("; upscaler RTX VSR through ZLUDA ({})", graph->externalSrActive() ? "worker running" : "not active");
@@ -2852,7 +2854,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         const int er = buildEgress();
         // P44: initHold before initRepair: holdRepairWanted() reads holdOn, which only initHold sets for this graph (before,
         // initRepair read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
-        if (er == PUSHCORE_OK) { resolveHdrHint(); initHoldModes(); initHold(); initRepair(); }
+        if (er == PUSHCORE_OK) { resolveHdrHint(); initHoldModes(); initHold(); initRepair(); describeOff("hold compose", holdPass); describeOff("source repair", repairPass); }
         return er;
     }
 
@@ -4575,7 +4577,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         if (!repairPass.ready()) {
             const auto ti = Clock::now();
             if (!repairPass.init(d11.Get())) { veyra::log::warn("pushcore", "source repair unavailable (held frames re-timed whole, graph at k): " + repairPass.why()); return; }
-            veyra::log::info("pushcore", std::format("source repair shaders in {:.1f} ms (compiled once per process)", std::chrono::duration<double, std::milli>(Clock::now() - ti).count()));
+            veyra::log::info("pushcore", std::format("source repair shaders in {:.1f} ms", std::chrono::duration<double, std::milli>(Clock::now() - ti).count()));
         }
         const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
         const bool p010 = stream.format == PUSHCORE_INPUT_P010;
@@ -5921,9 +5923,6 @@ void run(uint64_t luid, NgxJob job) {
     veyra::gfx::DeviceContextDesc dd;
     dd.commandSlotCount = 1;
     dd.requiredLuid = luid;
-    std::jthread warm([] {   // the core D3D11 passes' bytecode into the process's store, in parallel: no graph open compiles them (SWAP-A1)
-        pushmpc::shaders::Warm(pushmpc::kRegionShaders, pushmpc::kHoldShaders, pushmpc::kHeldShaders, pushmpc::kDebandShaders);
-    });
     const bool d3d = ctx.initialize(dd, status);
     const double d3dMs = msSince(t0);
     int cuDevice = -1; CuRelease cuRelease = nullptr; double cudaMs = -1;
@@ -5958,7 +5957,6 @@ void run(uint64_t luid, NgxJob job) {
         std::lock_guard<std::mutex> lk(lock);
         note += "; " + n;
     }
-    warm.join();
     WaitForSingleObject(release, 30000);
     if (cuDevice >= 0 && cuRelease) cuRelease(cuDevice);
     if (ctx.initialized()) ctx.shutdown();
