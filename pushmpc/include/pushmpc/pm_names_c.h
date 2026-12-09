@@ -92,6 +92,8 @@
 #define PM_kRegSubUnlocks_W L"Unlocks"
 #define PM_kRegSubUpdate "Update"
 #define PM_kRegSubUpdate_W L"Update"
+#define PM_kHdrPinMutexWin "Local\\PushMPC.HdrPinStore"
+#define PM_kHdrPinMutexWin_W L"Local\\PushMPC.HdrPinStore"
 #define PM_kRegSubDlssgRoute "DlssgRoute"
 #define PM_kRegSubDlssgRoute_W L"DlssgRoute"
 #define PM_kIniDirPosix "pushmpc"

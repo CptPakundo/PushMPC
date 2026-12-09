@@ -50,6 +50,7 @@
       { "id": "kRegSubTest", "value": "Test", "grep": false },
       { "id": "kRegSubUnlocks", "value": "Unlocks", "grep": false },
       { "id": "kRegSubUpdate", "value": "Update", "grep": false },
+      { "id": "kHdrPinMutexWin", "value": "Local\\PushMPC.HdrPinStore", "rename": "Local\\PushMP.HdrPinStore", "note": "hdr_profile.h UpdatePinStore, through pm::ScopedName (scoped to the registry root)" },
       { "id": "kRegSubDlssgRoute", "value": "DlssgRoute", "grep": false },
       { "id": "kIniDirPosix", "value": "pushmpc", "rename": "pushmp", "grep": "strict", "note": "$XDG_CONFIG_HOME/<this>/settings.ini else ~/.config/<this>/settings.ini, Linux and macOS (vsplugin/src/platform.h:47-51)" },
       { "id": "kIniFile", "value": "settings.ini", "grep": false },

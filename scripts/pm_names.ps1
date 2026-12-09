@@ -44,6 +44,7 @@ $PmNames = [ordered]@{
     kRegSubTest = 'Test'
     kRegSubUnlocks = 'Unlocks'
     kRegSubUpdate = 'Update'
+    kHdrPinMutexWin = 'Local\PushMPC.HdrPinStore'
     kRegSubDlssgRoute = 'DlssgRoute'
     kIniDirPosix = 'pushmpc'
     kIniFile = 'settings.ini'
