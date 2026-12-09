@@ -139,6 +139,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 thread_local bool tSwapNextOpen = false;   // P290: pushcore_swap_next_open (the filter's swap thread, around its open)
 using Clock = std::chrono::steady_clock;
+veyra::pipeline::SrTarget srTargetOf(unsigned t) { return t == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd : t == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K; }   // PushCoreSettings.srTarget -> the engine's SR target
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 std::string narrow(const std::wstring& s) {
     const int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
@@ -2319,9 +2320,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         auto skip = [](const std::string& why) { veyra::log::info("quick-vsr", "not used: " + why); };
         if (!haveSettings || !settings.sr) return skip("no upscaling asked for");
         if (!ctx.adapter().isNvidia) return skip("not an NVIDIA GPU");
-        const auto target = settings.srTarget == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd
-                          : settings.srTarget == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K;
-        const auto e = veyra::pipeline::srStageExtents({stream.width, stream.height}, target).evaluated;
+        const auto e = veyra::pipeline::srStageExtents({stream.width, stream.height}, srTargetOf(settings.srTarget)).evaluated;
         if (e.width <= stream.width || e.height <= stream.height) return skip("the source is already at the target size");
         const auto t = Clock::now();
         if (!qvsr.init(d11.Get(), imm.Get(), stream.width, stream.height, e.width, e.height, stream.format == PUSHCORE_INPUT_P010,
@@ -3245,9 +3244,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         else { ivsrOn = false; ivsrNote.clear(); }
         if (!settingsProbe && runSr == PUSHCORE_SR_METHOD_IVSR) {
             std::string why;
-            const auto target = settings.srTarget == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd
-                              : settings.srTarget == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K;
-            const auto ext = veyra::pipeline::srStageExtents({stream.width, stream.height}, target);
+            const auto ext = veyra::pipeline::srStageExtents({stream.width, stream.height}, srTargetOf(settings.srTarget));
             if (!s.sr || !ext.enlarges()) {
                 why = "nothing to upscale"; s.sr = false;   // Intel VSR only enlarges (no artifact reduction at the source size)
             } else if (vendor != 0x8086) {
@@ -3279,9 +3276,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             s.videoSrQuality = kVideoSrFsr;   // FidelityFX picks FSR 4.1 (ML / INT8) where the driver offers it
         } else if (runSr == PUSHCORE_SR_METHOD_NIS) {
             s.videoSrQuality = eabi.pick(pushmpc::eabi::Impl::Nis) == 1 ? kVideoSrNis : kVideoSrPushNis;   // E-ABI EXT_IMPL_PICK: Auto = PushFPS NisPass (id 100)
-        } else if (runSr == PUSHCORE_SR_METHOD_DLSS) {   // the engine's DLSS SR (videoSrQuality 0); srQuality = PUSHCORE_DLSS_SR_MODEL_* (else K = engine model 0)
+        } else if (runSr == PUSHCORE_SR_METHOD_DLSS) {   // the engine's DLSS SR (videoSrQuality 0); srQuality = PUSHCORE_DLSS_SR_MODEL_* (pinned)
+            constexpr double kModelLFrom = 2.5;   // unset: DLSS SDK 310.9 preset defaults (Performance 2x -> M, Ultra Performance 3x -> L), split at the midpoint
+            const auto out = veyra::pipeline::srStageExtents({stream.width, stream.height}, srTargetOf(settings.srTarget)).evaluated;
+            const bool pinned = settings.srQuality >= PUSHCORE_DLSS_SR_MODEL_K && settings.srQuality <= PUSHCORE_DLSS_SR_MODEL_L;
             s.videoSrQuality = 0;
-            s.dlssSrModel = settings.srQuality >= PUSHCORE_DLSS_SR_MODEL_K && settings.srQuality <= PUSHCORE_DLSS_SR_MODEL_L ? settings.srQuality - PUSHCORE_DLSS_SR_MODEL_K : 0;
+            s.dlssSrModel = (pinned ? settings.srQuality : out.width >= kModelLFrom * stream.width ? PUSHCORE_DLSS_SR_MODEL_L : PUSHCORE_DLSS_SR_MODEL_M) - PUSHCORE_DLSS_SR_MODEL_K;
         }
         if (runSr == PUSHCORE_SR_METHOD_XESS) {
             // G10: Intel XeSS SR in the graph's temporal upscaler slot (FSR's: the same flow motion, depth, reset rule and
@@ -3300,8 +3300,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 veyra::log::warn("pushcore", "RTX VSR style needs the Video Effects VideoSuperRes files (runtime\\nvidia-vfg): standard family kept");
             }
         }
-        s.srTarget = settings.srTarget == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd
-                   : settings.srTarget == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K;
+        s.srTarget = srTargetOf(settings.srTarget);
         // E-ABI (PushCoreSettings.extMask, PushCoreEabi.h). rtxReal: runSr RTX (not ZLUDA, not the anime route, whose graphs fake nvidiaAdapter later)
         {
             const bool rtxReal = nvidia && runSr == PUSHCORE_SR_METHOD_RTX && s.sr;

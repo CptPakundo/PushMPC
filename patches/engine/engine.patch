@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f321e851..c85b7ed3 100644
+index f321e85..c85b7ed 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -528,15 +528,26 @@ veyra_add_compute_shader(veyra_shader_present_motion PresentMotion)
@@ -61,7 +61,7 @@ index f321e851..c85b7ed3 100644
 +include(cmake/pushfps-layer.cmake)
 diff --git a/cmake/pushfps-layer-tests.cmake b/cmake/pushfps-layer-tests.cmake
 new file mode 100644
-index 00000000..b8e3a889
+index 0000000..b8e3a88
 --- /dev/null
 +++ b/cmake/pushfps-layer-tests.cmake
 @@ -0,0 +1,25 @@
@@ -92,7 +92,7 @@ index 00000000..b8e3a889
 +  veyra_push_flow_predict_tests veyra_push_flow_guard_tests veyra_push_flow2_tests)
 diff --git a/cmake/pushfps-layer.cmake b/cmake/pushfps-layer.cmake
 new file mode 100644
-index 00000000..ed370670
+index 0000000..ed37067
 --- /dev/null
 +++ b/cmake/pushfps-layer.cmake
 @@ -0,0 +1,69 @@
@@ -167,7 +167,7 @@ index 00000000..ed370670
 +include(${CMAKE_CURRENT_LIST_DIR}/pushfps-layer-tests.cmake)
 diff --git a/cmake/pushmpc-layer.cmake b/cmake/pushmpc-layer.cmake
 new file mode 100644
-index 00000000..efaf787a
+index 0000000..efaf787
 --- /dev/null
 +++ b/cmake/pushmpc-layer.cmake
 @@ -0,0 +1,47 @@
@@ -219,7 +219,7 @@ index 00000000..efaf787a
 +  message(STATUS "PushFlow: pmml (any ONNX Runtime EP) from ${PUSHMPC_SOURCE_DIR}/../pmml")
 +endif()
 diff --git a/include/veyra/RuntimePaths.h b/include/veyra/RuntimePaths.h
-index 81c15154..16f45b3b 100644
+index 81c1515..16f45b3 100644
 --- a/include/veyra/RuntimePaths.h
 +++ b/include/veyra/RuntimePaths.h
 @@ -17,4 +17,12 @@ std::filesystem::path logsDirectory();
@@ -236,7 +236,7 @@ index 81c15154..16f45b3b 100644
 +
  } // namespace veyra::runtime
 diff --git a/include/veyra/engine/EnhancementSettings.h b/include/veyra/engine/EnhancementSettings.h
-index 723a9c92..008c2fa4 100644
+index 723a9c9..008c2fa 100644
 --- a/include/veyra/engine/EnhancementSettings.h
 +++ b/include/veyra/engine/EnhancementSettings.h
 @@ -51,7 +51,9 @@ inline bool validNrReuseMode(NrReuseMode v) {
@@ -345,7 +345,7 @@ index 723a9c92..008c2fa4 100644
          // cannot ask a driver for a nonsense rate.
          if(exportBitrateMbps>300)return "export bitrate out of range";
 diff --git a/include/veyra/engine/ExportFeaturePolicy.h b/include/veyra/engine/ExportFeaturePolicy.h
-index 9f89b4c2..39186012 100644
+index 9f89b4c..3918601 100644
 --- a/include/veyra/engine/ExportFeaturePolicy.h
 +++ b/include/veyra/engine/ExportFeaturePolicy.h
 @@ -45,7 +45,8 @@ inline EnhancementSettings freezeExportSettings(EnhancementSettings settings) {
@@ -359,7 +359,7 @@ index 9f89b4c2..39186012 100644
  }
  }
 diff --git a/include/veyra/engine/GraphDescription.h b/include/veyra/engine/GraphDescription.h
-index 99f3b0b5..43a59b9e 100644
+index 99f3b0b..43a59b9 100644
 --- a/include/veyra/engine/GraphDescription.h
 +++ b/include/veyra/engine/GraphDescription.h
 @@ -5,6 +5,10 @@
@@ -435,7 +435,7 @@ index 99f3b0b5..43a59b9e 100644
      for(uint32_t i=0;i<chain.nodeCount;++i){
          auto& node=chain.nodes[i];
 diff --git a/include/veyra/engine/HdrOutputTuning.h b/include/veyra/engine/HdrOutputTuning.h
-index 79f08a17..1d2d5f2b 100644
+index 79f08a1..1d2d5f2 100644
 --- a/include/veyra/engine/HdrOutputTuning.h
 +++ b/include/veyra/engine/HdrOutputTuning.h
 @@ -486,7 +486,7 @@ inline void setHdrHighlightLevel(HdrCurveSettings& curve, unsigned level) {
@@ -471,7 +471,7 @@ index 79f08a17..1d2d5f2b 100644
  inline constexpr unsigned kHdrCurveGraphPoints = 48;
 diff --git a/include/veyra/engine/PushResponse.h b/include/veyra/engine/PushResponse.h
 new file mode 100644
-index 00000000..f939314a
+index 0000000..f939314
 --- /dev/null
 +++ b/include/veyra/engine/PushResponse.h
 @@ -0,0 +1,126 @@
@@ -602,7 +602,7 @@ index 00000000..f939314a
 +
 +} // namespace veyra::engine::response
 diff --git a/include/veyra/gfx/D3D12DeviceContext.h b/include/veyra/gfx/D3D12DeviceContext.h
-index 3ce7db59..e0a25dab 100644
+index 3ce7db5..e0a25da 100644
 --- a/include/veyra/gfx/D3D12DeviceContext.h
 +++ b/include/veyra/gfx/D3D12DeviceContext.h
 @@ -319,4 +319,10 @@ private:
@@ -617,7 +617,7 @@ index 3ce7db59..e0a25dab 100644
 +
  } // namespace veyra::gfx
 diff --git a/include/veyra/gfx/FsrFgPresenter.h b/include/veyra/gfx/FsrFgPresenter.h
-index 7c5d79e1..58b828e9 100644
+index 7c5d79e..58b828e 100644
 --- a/include/veyra/gfx/FsrFgPresenter.h
 +++ b/include/veyra/gfx/FsrFgPresenter.h
 @@ -4,6 +4,9 @@
@@ -644,7 +644,7 @@ index 7c5d79e1..58b828e9 100644
      bool available() const;
      bool failed() const;
 diff --git a/include/veyra/gfx/FsrSrBackend.h b/include/veyra/gfx/FsrSrBackend.h
-index a4e77060..cd2495a4 100644
+index a4e7706..cd2495a 100644
 --- a/include/veyra/gfx/FsrSrBackend.h
 +++ b/include/veyra/gfx/FsrSrBackend.h
 @@ -52,6 +52,23 @@ public:
@@ -672,7 +672,7 @@ index a4e77060..cd2495a4 100644
  
  private:
 diff --git a/include/veyra/gfx/RifeDmlBackend.h b/include/veyra/gfx/RifeDmlBackend.h
-index cbfe7cdd..3e5485fd 100644
+index cbfe7cd..3e5485f 100644
 --- a/include/veyra/gfx/RifeDmlBackend.h
 +++ b/include/veyra/gfx/RifeDmlBackend.h
 @@ -53,6 +53,9 @@ public:
@@ -685,8 +685,22 @@ index cbfe7cdd..3e5485fd 100644
      bool ready() const;
      const std::string& modelName() const;
      void shutdown();
+diff --git a/include/veyra/ngx/DlssSrBackend.h b/include/veyra/ngx/DlssSrBackend.h
+index 62ebc04..057ff9c 100644
+--- a/include/veyra/ngx/DlssSrBackend.h
++++ b/include/veyra/ngx/DlssSrBackend.h
+@@ -38,6 +38,9 @@ public:
+         // DLAA: the feature runs at its own size (input == output) in the DLAA perf
+         // mode instead of the 1:1 bypass below.
+         bool nativeResolution = false;
++        // SDR video: sRGB-coded input/output (the coded-SDR transfer around the pass), so neither the
++        // HDR flag nor the auto-exposure estimator applies; false = linear working colour (HDR, DLAA)
++        bool codedSdr = false;
+     };
+ 
+     struct EvalDesc {
 diff --git a/include/veyra/ngx/NvOfSession.h b/include/veyra/ngx/NvOfSession.h
-index fe8fd738..471ea9b6 100644
+index fe8fd73..471ea9b 100644
 --- a/include/veyra/ngx/NvOfSession.h
 +++ b/include/veyra/ngx/NvOfSession.h
 @@ -32,6 +32,11 @@ public:
@@ -733,7 +747,7 @@ index fe8fd738..471ea9b6 100644
      void* dll_ = nullptr;             // nvofapi64.dll
      FnList* fn_ = nullptr;
 diff --git a/include/veyra/ngx/VideoSrBackend.h b/include/veyra/ngx/VideoSrBackend.h
-index ef35140c..bf2e06f4 100644
+index ef35140..bf2e06f 100644
 --- a/include/veyra/ngx/VideoSrBackend.h
 +++ b/include/veyra/ngx/VideoSrBackend.h
 @@ -15,12 +15,19 @@ public:
@@ -757,7 +771,7 @@ index ef35140c..bf2e06f4 100644
  };
  }
 diff --git a/include/veyra/pipeline/DolbyVisionP5.h b/include/veyra/pipeline/DolbyVisionP5.h
-index 0f501aa8..ad0d5747 100644
+index 0f501aa..ad0d574 100644
 --- a/include/veyra/pipeline/DolbyVisionP5.h
 +++ b/include/veyra/pipeline/DolbyVisionP5.h
 @@ -34,7 +34,7 @@ inline void packDolbyVisionP5Constants(const DolbyVisionP5& dv, float* out) {
@@ -770,7 +784,7 @@ index 0f501aa8..ad0d5747 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919c..ec02f005 100644
+index bcfd919..a9974f0 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -1116,9 +1130,23 @@ index bcfd919c..ec02f005 100644
      std::unique_ptr<gfx::RifeDmlBackend> rife_;
      std::unique_ptr<HudLock> hudLock_;  // Live HUD Lock (from PushFPS)
      bool initHudLock();
+@@ -1470,9 +1680,10 @@ private:
+     // Index 0 is the optional first pass, index 1 is the final or only pass.
+     std::array<std::unique_ptr<NisScaler>, 2> nisSr_;
+     std::array<std::unique_ptr<gfx::AmfVideoSrBackend>, 2> amfSr_;
+-    std::array<ComPtr<ID3D12Resource>, 2> amfSrCodedInput_, amfSrCodedOutput_;
+-    ComputePass amfSrTransfer_;
+-    void transferAmfSdr(ID3D12GraphicsCommandList*,unsigned slot,ID3D12Resource* source,
++    std::array<ComPtr<ID3D12Resource>, 2> srCodedInput_, srCodedOutput_;
++    ComputePass srCodedTransfer_;
++    bool createCodedSdr(unsigned index,uint32_t inW,uint32_t inH,uint32_t outW,uint32_t outH);
++    void transferCodedSdr(ID3D12GraphicsCommandList*,unsigned slot,ID3D12Resource* source,
+                         ID3D12Resource* destination,bool encode);
+     SignedHdrRestore srHdrRestore_,firstSrHdrRestore_;
+     // Constant far depth and zero motion for the temporal SR passes. The source
 diff --git a/include/veyra/pipeline/ExternalSr.h b/include/veyra/pipeline/ExternalSr.h
 new file mode 100644
-index 00000000..f6714aac
+index 0000000..f6714aa
 --- /dev/null
 +++ b/include/veyra/pipeline/ExternalSr.h
 @@ -0,0 +1,22 @@
@@ -1145,7 +1173,7 @@ index 00000000..f6714aac
 +};
 +}
 diff --git a/include/veyra/pipeline/FrameBatch.h b/include/veyra/pipeline/FrameBatch.h
-index 7e6ded23..d0e77b58 100644
+index 7e6ded2..d0e77b5 100644
 --- a/include/veyra/pipeline/FrameBatch.h
 +++ b/include/veyra/pipeline/FrameBatch.h
 @@ -39,12 +39,12 @@ struct BatchFrame {
@@ -1164,7 +1192,7 @@ index 7e6ded23..d0e77b58 100644
      uint32_t count=0;
      static int64_t interpolate(int64_t a,int64_t b,uint32_t j,uint32_t n) {
 diff --git a/include/veyra/pipeline/FramePacket.h b/include/veyra/pipeline/FramePacket.h
-index 11a44286..6b78c551 100644
+index 11a4428..6b78c55 100644
 --- a/include/veyra/pipeline/FramePacket.h
 +++ b/include/veyra/pipeline/FramePacket.h
 @@ -136,6 +136,13 @@ struct DolbyVisionP5 {
@@ -1183,7 +1211,7 @@ index 11a44286..6b78c551 100644
  // Where a resolved transfer function came from. A stream that declares nothing is
 diff --git a/include/veyra/pipeline/NisPass.h b/include/veyra/pipeline/NisPass.h
 new file mode 100644
-index 00000000..d74057c2
+index 0000000..d74057c
 --- /dev/null
 +++ b/include/veyra/pipeline/NisPass.h
 @@ -0,0 +1,51 @@
@@ -1240,7 +1268,7 @@ index 00000000..d74057c2
 +}
 diff --git a/include/veyra/pipeline/NisSettings.h b/include/veyra/pipeline/NisSettings.h
 new file mode 100644
-index 00000000..ce2a87ae
+index 0000000..ce2a87a
 --- /dev/null
 +++ b/include/veyra/pipeline/NisSettings.h
 @@ -0,0 +1,28 @@
@@ -1274,7 +1302,7 @@ index 00000000..ce2a87ae
 +}
 diff --git a/include/veyra/pipeline/PushHudLock.h b/include/veyra/pipeline/PushHudLock.h
 new file mode 100644
-index 00000000..5dc225c9
+index 0000000..5dc225c
 --- /dev/null
 +++ b/include/veyra/pipeline/PushHudLock.h
 @@ -0,0 +1,103 @@
@@ -1383,7 +1411,7 @@ index 00000000..5dc225c9
 +}
 diff --git a/include/veyra/pipeline/PushHudStill.h b/include/veyra/pipeline/PushHudStill.h
 new file mode 100644
-index 00000000..f1117a16
+index 0000000..f1117a1
 --- /dev/null
 +++ b/include/veyra/pipeline/PushHudStill.h
 @@ -0,0 +1,124 @@
@@ -1513,7 +1541,7 @@ index 00000000..f1117a16
 +} // namespace veyra::pipeline::hudstill
 diff --git a/include/veyra/pipeline/PushMpcCutGuard.h b/include/veyra/pipeline/PushMpcCutGuard.h
 new file mode 100644
-index 00000000..a1f9cc39
+index 0000000..a1f9cc3
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcCutGuard.h
 @@ -0,0 +1,134 @@
@@ -1653,7 +1681,7 @@ index 00000000..a1f9cc39
 +}
 diff --git a/include/veyra/pipeline/PushMpcDmlVfg.h b/include/veyra/pipeline/PushMpcDmlVfg.h
 new file mode 100644
-index 00000000..c9495d19
+index 0000000..c9495d1
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcDmlVfg.h
 @@ -0,0 +1,123 @@
@@ -1782,7 +1810,7 @@ index 00000000..c9495d19
 +} // namespace veyra::pipeline::pushmpc_dmlvfg
 diff --git a/include/veyra/pipeline/PushMpcLinePass.h b/include/veyra/pipeline/PushMpcLinePass.h
 new file mode 100644
-index 00000000..30639162
+index 0000000..3063916
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcLinePass.h
 @@ -0,0 +1,62 @@
@@ -1850,7 +1878,7 @@ index 00000000..30639162
 +}
 diff --git a/include/veyra/pipeline/PushMpcNrCut.h b/include/veyra/pipeline/PushMpcNrCut.h
 new file mode 100644
-index 00000000..5265ce8c
+index 0000000..5265ce8
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcNrCut.h
 @@ -0,0 +1,40 @@
@@ -1896,7 +1924,7 @@ index 00000000..5265ce8c
 +}  // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/PushOverlay.h b/include/veyra/pipeline/PushOverlay.h
 new file mode 100644
-index 00000000..1b4c21a6
+index 0000000..1b4c21a
 --- /dev/null
 +++ b/include/veyra/pipeline/PushOverlay.h
 @@ -0,0 +1,558 @@
@@ -2460,7 +2488,7 @@ index 00000000..1b4c21a6
 +}
 diff --git a/include/veyra/pipeline/PushOverlayPass.h b/include/veyra/pipeline/PushOverlayPass.h
 new file mode 100644
-index 00000000..bfd3ea3d
+index 0000000..bfd3ea3
 --- /dev/null
 +++ b/include/veyra/pipeline/PushOverlayPass.h
 @@ -0,0 +1,114 @@
@@ -2579,7 +2607,7 @@ index 00000000..bfd3ea3d
 +};
 +}
 diff --git a/include/veyra/pipeline/SubtitleHold.h b/include/veyra/pipeline/SubtitleHold.h
-index 298aff48..79669cd6 100644
+index 298aff4..79669cd 100644
 --- a/include/veyra/pipeline/SubtitleHold.h
 +++ b/include/veyra/pipeline/SubtitleHold.h
 @@ -4,14 +4,13 @@
@@ -2622,7 +2650,7 @@ index 298aff48..79669cd6 100644
      ID3D12Resource* real_[2]{};
      ID3D12Resource* detection_[2]{};
 diff --git a/include/veyra/pipeline/SubtitleHoldRule.h b/include/veyra/pipeline/SubtitleHoldRule.h
-index 5ecba1c7..c0895996 100644
+index 5ecba1c..c089599 100644
 --- a/include/veyra/pipeline/SubtitleHoldRule.h
 +++ b/include/veyra/pipeline/SubtitleHoldRule.h
 @@ -1,105 +1,4 @@
@@ -2735,7 +2763,7 @@ index 5ecba1c7..c0895996 100644
 +// so both names resolve to the one PushFPS definition.
 +#include "veyra/pipeline/PushOverlay.h"
 diff --git a/include/veyra/pipeline/VfgAmdDmlBackend.h b/include/veyra/pipeline/VfgAmdDmlBackend.h
-index 57e74401..10a46c29 100644
+index 57e7440..10a46c2 100644
 --- a/include/veyra/pipeline/VfgAmdDmlBackend.h
 +++ b/include/veyra/pipeline/VfgAmdDmlBackend.h
 @@ -19,6 +19,8 @@
@@ -2782,7 +2810,7 @@ index 57e74401..10a46c29 100644
  
      // Caller transitions `texture` to COPY_SOURCE before and back to COMMON after.
 diff --git a/include/veyra/pipeline/VfgBackend.h b/include/veyra/pipeline/VfgBackend.h
-index 1fedfe2e..6feae463 100644
+index 1fedfe2..6feae46 100644
 --- a/include/veyra/pipeline/VfgBackend.h
 +++ b/include/veyra/pipeline/VfgBackend.h
 @@ -5,6 +5,7 @@
@@ -2838,7 +2866,7 @@ index 1fedfe2e..6feae463 100644
  private:
      struct Impl;
 diff --git a/include/veyra/pipeline/VfxSrBackend.h b/include/veyra/pipeline/VfxSrBackend.h
-index e63179c7..aa837485 100644
+index e63179c..aa83748 100644
 --- a/include/veyra/pipeline/VfxSrBackend.h
 +++ b/include/veyra/pipeline/VfxSrBackend.h
 @@ -19,8 +19,9 @@ public:
@@ -2854,7 +2882,7 @@ index e63179c7..aa837485 100644
      // Call after the list holding copyIn() was submitted on this queue.
 diff --git a/include/veyra/pushflow/PushFlow2.h b/include/veyra/pushflow/PushFlow2.h
 new file mode 100644
-index 00000000..5a6e336b
+index 0000000..5a6e336
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlow2.h
 @@ -0,0 +1,126 @@
@@ -2986,7 +3014,7 @@ index 00000000..5a6e336b
 +} // namespace veyra::pushflow2
 diff --git a/include/veyra/pushflow/PushFlowBackend.h b/include/veyra/pushflow/PushFlowBackend.h
 new file mode 100644
-index 00000000..e6cf57e7
+index 0000000..e6cf57e
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlowBackend.h
 @@ -0,0 +1,171 @@
@@ -3163,7 +3191,7 @@ index 00000000..e6cf57e7
 +} // namespace veyra::pushflow
 diff --git a/include/veyra/pushflow/PushFlowGuard.h b/include/veyra/pushflow/PushFlowGuard.h
 new file mode 100644
-index 00000000..31969ba2
+index 0000000..31969ba
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlowGuard.h
 @@ -0,0 +1,83 @@
@@ -3252,7 +3280,7 @@ index 00000000..31969ba2
 +} // namespace veyra::pushflow::guard
 diff --git a/include/veyra/pushflow/PushFlowMotion.h b/include/veyra/pushflow/PushFlowMotion.h
 new file mode 100644
-index 00000000..4244f9e2
+index 0000000..4244f9e
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlowMotion.h
 @@ -0,0 +1,179 @@
@@ -3437,7 +3465,7 @@ index 00000000..4244f9e2
 +} // namespace veyra::pushflow::motion
 diff --git a/include/veyra/pushflow/PushFlowPredict.h b/include/veyra/pushflow/PushFlowPredict.h
 new file mode 100644
-index 00000000..e20b7ce6
+index 0000000..e20b7ce
 --- /dev/null
 +++ b/include/veyra/pushflow/PushFlowPredict.h
 @@ -0,0 +1,106 @@
@@ -3549,7 +3577,7 @@ index 00000000..e20b7ce6
 +} // namespace veyra::pushflow::predict
 diff --git a/scripts/pushflow/prepare_runtime.py b/scripts/pushflow/prepare_runtime.py
 new file mode 100644
-index 00000000..5d156b95
+index 0000000..5d156b9
 --- /dev/null
 +++ b/scripts/pushflow/prepare_runtime.py
 @@ -0,0 +1,1399 @@
@@ -4954,7 +4982,7 @@ index 00000000..5d156b95
 +    main()
 diff --git a/scripts/pushflow/rife_graph.py b/scripts/pushflow/rife_graph.py
 new file mode 100644
-index 00000000..24de38b5
+index 0000000..24de38b
 --- /dev/null
 +++ b/scripts/pushflow/rife_graph.py
 @@ -0,0 +1,254 @@
@@ -5212,8 +5240,32 @@ index 00000000..24de38b5
 +                dist[i] = dist[name] + 1
 +                queue.append(i)
 +    return "\n".join(lines)
+diff --git a/shaders/FlowAdapt.hlsl b/shaders/FlowAdapt.hlsl
+index cccf7c3..fd6f3a0 100644
+--- a/shaders/FlowAdapt.hlsl
++++ b/shaders/FlowAdapt.hlsl
+@@ -1,8 +1,16 @@
+ Texture2D<float2> inputFlow:register(t0);
+ RWTexture2D<float2> outputFlow:register(u0);
+-cbuffer Dims:register(b0){uint sourceW;uint sourceH;uint outW;uint outH;float4 unused;}
++// smooth > 0: bilinear between the four nearest flow samples (DLSS SR's output-size vectors, sub-pixel and without block
++// steps); 0: the nearest sample (every other consumer)
++cbuffer Dims:register(b0){uint sourceW;uint sourceH;uint outW;uint outH;float smooth;float3 unused;}
+ [numthreads(16,16,1)] void main(uint3 id:SV_DispatchThreadID){
+     if(id.x>=outW||id.y>=outH)return;
+-    uint2 at=min(uint2((float2(id.xy)+0.5)*float2(sourceW,sourceH)/float2(outW,outH)),uint2(sourceW-1,sourceH-1));
+-    outputFlow[id.xy]=inputFlow[at]*float2(outW,outH)/float2(sourceW,sourceH);
++    const float2 pos=(float2(id.xy)+0.5)*float2(sourceW,sourceH)/float2(outW,outH);
++    const uint2 last=uint2(sourceW-1,sourceH-1);
++    float2 flow=inputFlow[min(uint2(pos),last)];
++    if(smooth>0){
++        const float2 p=max(pos-0.5,0),t=frac(p);const uint2 a=min(uint2(p),last),b=min(a+1,last);
++        flow=lerp(lerp(inputFlow[a],inputFlow[uint2(b.x,a.y)],t.x),lerp(inputFlow[uint2(a.x,b.y)],inputFlow[b],t.x),t.y);
++    }
++    outputFlow[id.xy]=flow*float2(outW,outH)/float2(sourceW,sourceH);
+ }
 diff --git a/shaders/HdrColor.hlsli b/shaders/HdrColor.hlsli
-index 0c39ce7a..21241986 100644
+index 0c39ce7..2124198 100644
 --- a/shaders/HdrColor.hlsli
 +++ b/shaders/HdrColor.hlsli
 @@ -39,6 +39,65 @@ float3 HdrRestore(float3 base,float3 proxy,float3 enhanced,bool protectHighlight
@@ -5284,7 +5336,7 @@ index 0c39ce7a..21241986 100644
  // visible ordered pattern, so the quantisation error of an 8/10-bit write
 diff --git a/shaders/HdrCurve.hlsli b/shaders/HdrCurve.hlsli
 new file mode 100644
-index 00000000..a72d8c3f
+index 0000000..a72d8c3
 --- /dev/null
 +++ b/shaders/HdrCurve.hlsli
 @@ -0,0 +1,100 @@
@@ -5390,7 +5442,7 @@ index 00000000..a72d8c3f
 +}
 diff --git a/shaders/HdrCurveApply.hlsl b/shaders/HdrCurveApply.hlsl
 new file mode 100644
-index 00000000..7bb4f800
+index 0000000..7bb4f80
 --- /dev/null
 +++ b/shaders/HdrCurveApply.hlsl
 @@ -0,0 +1,20 @@
@@ -5415,7 +5467,7 @@ index 00000000..7bb4f800
 +    destination[p.xy] = c;
 +}
 diff --git a/shaders/HdrToSdr.hlsli b/shaders/HdrToSdr.hlsli
-index 19c8c35d..5ec7e071 100644
+index 19c8c35..5ec7e07 100644
 --- a/shaders/HdrToSdr.hlsli
 +++ b/shaders/HdrToSdr.hlsli
 @@ -36,9 +36,18 @@ float3 ToneGamut(float3 rgb,float y) {
@@ -5439,7 +5491,7 @@ index 19c8c35d..5ec7e071 100644
 +    return float3(ToneFor22Display(sdr.r),ToneFor22Display(sdr.g),ToneFor22Display(sdr.b));
  }
 diff --git a/shaders/HdrVideoSrRestore.hlsl b/shaders/HdrVideoSrRestore.hlsl
-index 10906880..bb0c0bb1 100644
+index 1090688..bb0c0bb 100644
 --- a/shaders/HdrVideoSrRestore.hlsl
 +++ b/shaders/HdrVideoSrRestore.hlsl
 @@ -11,7 +11,12 @@ RWTexture2D<float4> outputTex:register(u0);
@@ -5485,7 +5537,7 @@ index 10906880..bb0c0bb1 100644
 +    outputTex[id.xy]=float4(r,1);
  }
 diff --git a/shaders/Lanczos2Reduce.hlsli b/shaders/Lanczos2Reduce.hlsli
-index 576233fb..f3826f3c 100644
+index 576233f..f3826f3 100644
 --- a/shaders/Lanczos2Reduce.hlsli
 +++ b/shaders/Lanczos2Reduce.hlsli
 @@ -66,8 +66,10 @@ struct FilterSum {
@@ -5568,7 +5620,7 @@ index 576233fb..f3826f3c 100644
  #else
 diff --git a/shaders/NisColor.hlsl b/shaders/NisColor.hlsl
 new file mode 100644
-index 00000000..e24d3f40
+index 0000000..e24d3f4
 --- /dev/null
 +++ b/shaders/NisColor.hlsl
 @@ -0,0 +1,42 @@
@@ -5616,7 +5668,7 @@ index 00000000..e24d3f40
 +}
 diff --git a/shaders/NisScaler.hlsl b/shaders/NisScaler.hlsl
 new file mode 100644
-index 00000000..fc483135
+index 0000000..fc48313
 --- /dev/null
 +++ b/shaders/NisScaler.hlsl
 @@ -0,0 +1,75 @@
@@ -5696,7 +5748,7 @@ index 00000000..fc483135
 +    NVScaler(blockIdx.xy, threadIdx.x);
 +}
 diff --git a/shaders/NrDownsample.hlsl b/shaders/NrDownsample.hlsl
-index d2e0affd..b6ae2153 100644
+index d2e0aff..b6ae215 100644
 --- a/shaders/NrDownsample.hlsl
 +++ b/shaders/NrDownsample.hlsl
 @@ -7,5 +7,4 @@ cbuffer Dims : register(b0) {
@@ -5706,7 +5758,7 @@ index d2e0affd..b6ae2153 100644
 -#define VEYRA_REDUCE_DERING_SDR 1
  #include "Lanczos2Reduce.hlsli"
 diff --git a/shaders/NrDownsampleEncode.hlsl b/shaders/NrDownsampleEncode.hlsl
-index 07d7f5c0..fa608901 100644
+index 07d7f5c..fa60890 100644
 --- a/shaders/NrDownsampleEncode.hlsl
 +++ b/shaders/NrDownsampleEncode.hlsl
 @@ -1,6 +1,8 @@
@@ -5737,7 +5789,7 @@ index 07d7f5c0..fa608901 100644
      float3 mapped;
 diff --git a/shaders/NrDownsampleLegacy.hlsl b/shaders/NrDownsampleLegacy.hlsl
 new file mode 100644
-index 00000000..7e6c1879
+index 0000000..7e6c187
 --- /dev/null
 +++ b/shaders/NrDownsampleLegacy.hlsl
 @@ -0,0 +1,15 @@
@@ -5757,7 +5809,7 @@ index 00000000..7e6c1879
 +    nrInput[id.xy]=sum/max(weights,1e-6);
 +}
 diff --git a/shaders/NrResidualComposite.hlsl b/shaders/NrResidualComposite.hlsl
-index 05733959..b4cfd08e 100644
+index 0573395..b4cfd08 100644
 --- a/shaders/NrResidualComposite.hlsl
 +++ b/shaders/NrResidualComposite.hlsl
 @@ -189,8 +189,12 @@ float hdrPerceptualGuide(float3 c) {
@@ -5776,7 +5828,7 @@ index 05733959..b4cfd08e 100644
      } else {
          WriteNrOutput(id.xy, float4(max(0, result), base.a));
 diff --git a/shaders/PresentBlit.hlsl b/shaders/PresentBlit.hlsl
-index f054b96b..f1085685 100644
+index f054b96..f108568 100644
 --- a/shaders/PresentBlit.hlsl
 +++ b/shaders/PresentBlit.hlsl
 @@ -135,102 +135,7 @@ float3 DoviExpand(float3 nits, float4 dvp)
@@ -5885,7 +5937,7 @@ index f054b96b..f1085685 100644
  
 diff --git a/shaders/PushFlowPack.hlsl b/shaders/PushFlowPack.hlsl
 new file mode 100644
-index 00000000..28dd1894
+index 0000000..28dd189
 --- /dev/null
 +++ b/shaders/PushFlowPack.hlsl
 @@ -0,0 +1,58 @@
@@ -5949,7 +6001,7 @@ index 00000000..28dd1894
 +}
 diff --git a/shaders/PushFlowReconstruct.hlsl b/shaders/PushFlowReconstruct.hlsl
 new file mode 100644
-index 00000000..22f263aa
+index 0000000..22f263a
 --- /dev/null
 +++ b/shaders/PushFlowReconstruct.hlsl
 @@ -0,0 +1,95 @@
@@ -6050,7 +6102,7 @@ index 00000000..22f263aa
 +}
 diff --git a/shaders/PushFlowUnpack.hlsl b/shaders/PushFlowUnpack.hlsl
 new file mode 100644
-index 00000000..16473ebb
+index 0000000..16473eb
 --- /dev/null
 +++ b/shaders/PushFlowUnpack.hlsl
 @@ -0,0 +1,34 @@
@@ -6090,7 +6142,7 @@ index 00000000..16473ebb
 +}
 diff --git a/shaders/PushGuard.hlsl b/shaders/PushGuard.hlsl
 new file mode 100644
-index 00000000..e3b13542
+index 0000000..e3b1354
 --- /dev/null
 +++ b/shaders/PushGuard.hlsl
 @@ -0,0 +1,182 @@
@@ -6278,7 +6330,7 @@ index 00000000..e3b13542
 +}
 diff --git a/shaders/PushHudLockCompose.hlsl b/shaders/PushHudLockCompose.hlsl
 new file mode 100644
-index 00000000..c7277b8f
+index 0000000..c7277b8
 --- /dev/null
 +++ b/shaders/PushHudLockCompose.hlsl
 @@ -0,0 +1,65 @@
@@ -6349,7 +6401,7 @@ index 00000000..c7277b8f
 +}
 diff --git a/shaders/PushHudLockUpdate.hlsl b/shaders/PushHudLockUpdate.hlsl
 new file mode 100644
-index 00000000..c734151e
+index 0000000..c734151
 --- /dev/null
 +++ b/shaders/PushHudLockUpdate.hlsl
 @@ -0,0 +1,56 @@
@@ -6411,7 +6463,7 @@ index 00000000..c734151e
 +}
 diff --git a/shaders/PushHudStill.hlsl b/shaders/PushHudStill.hlsl
 new file mode 100644
-index 00000000..b69a0a0f
+index 0000000..b69a0a0
 --- /dev/null
 +++ b/shaders/PushHudStill.hlsl
 @@ -0,0 +1,43 @@
@@ -6460,7 +6512,7 @@ index 00000000..b69a0a0f
 +}
 diff --git a/shaders/PushMpcHudCount.hlsl b/shaders/PushMpcHudCount.hlsl
 new file mode 100644
-index 00000000..354f6ab6
+index 0000000..354f6ab
 --- /dev/null
 +++ b/shaders/PushMpcHudCount.hlsl
 @@ -0,0 +1,40 @@
@@ -6506,7 +6558,7 @@ index 00000000..354f6ab6
 +}
 diff --git a/shaders/PushMpcLine.hlsl b/shaders/PushMpcLine.hlsl
 new file mode 100644
-index 00000000..61454a1b
+index 0000000..61454a1
 --- /dev/null
 +++ b/shaders/PushMpcLine.hlsl
 @@ -0,0 +1,98 @@
@@ -6610,7 +6662,7 @@ index 00000000..61454a1b
 +}
 diff --git a/shaders/PushMpcLineDepth.hlsl b/shaders/PushMpcLineDepth.hlsl
 new file mode 100644
-index 00000000..3930b067
+index 0000000..3930b06
 --- /dev/null
 +++ b/shaders/PushMpcLineDepth.hlsl
 @@ -0,0 +1,44 @@
@@ -6659,7 +6711,7 @@ index 00000000..3930b067
 +    depthOut[p] = c - s[(tid.y + 2) * SIDE + tid.x + 2] > tau ? nearDepth : farDepth;
 +}
 diff --git a/shaders/PushOverlay.hlsl b/shaders/PushOverlay.hlsl
-index 587ab080..be91df54 100644
+index 587ab08..be91df5 100644
 --- a/shaders/PushOverlay.hlsl
 +++ b/shaders/PushOverlay.hlsl
 @@ -1,23 +1,22 @@
@@ -7266,7 +7318,7 @@ index 587ab080..be91df54 100644
      }
  }
 diff --git a/shaders/PushOverlayCompose.hlsl b/shaders/PushOverlayCompose.hlsl
-index 25b21bc3..23ae1222 100644
+index 25b21bc..23ae122 100644
 --- a/shaders/PushOverlayCompose.hlsl
 +++ b/shaders/PushOverlayCompose.hlsl
 @@ -1,109 +1,51 @@
@@ -7409,7 +7461,7 @@ index 25b21bc3..23ae1222 100644
 +    outTex[p + zone] = float4(a + (b - a) * t + m * (g.rgb - (fa + (fb - fa) * t)), g.a);
  }
 diff --git a/shaders/PushOverlayFill.hlsl b/shaders/PushOverlayFill.hlsl
-index a100972e..5d7ec6b4 100644
+index a100972..5d7ec6b 100644
 --- a/shaders/PushOverlayFill.hlsl
 +++ b/shaders/PushOverlayFill.hlsl
 @@ -9,20 +9,17 @@ Texture2D<float4> maskTex : register(t1);    // the mask (the zone's size)
@@ -7456,7 +7508,7 @@ index a100972e..5d7ec6b4 100644
          if (!(weight>0)) return;
 diff --git a/shaders/PushPredict.hlsl b/shaders/PushPredict.hlsl
 new file mode 100644
-index 00000000..7dfea2a0
+index 0000000..7dfea2a
 --- /dev/null
 +++ b/shaders/PushPredict.hlsl
 @@ -0,0 +1,126 @@
@@ -7587,7 +7639,7 @@ index 00000000..7dfea2a0
 +    }
 +}
 diff --git a/shaders/ScaleBlit.hlsl b/shaders/ScaleBlit.hlsl
-index 41f6884a..03a9ea39 100644
+index 41f6884..03a9ea3 100644
 --- a/shaders/ScaleBlit.hlsl
 +++ b/shaders/ScaleBlit.hlsl
 @@ -51,6 +51,9 @@ void main(uint3 globalId : SV_DispatchThreadID)
@@ -7601,7 +7653,7 @@ index 41f6884a..03a9ea39 100644
      // The dither runs in the *coded* domain, so it must be applied after the
      // transfer encode of whichever 8/10-bit target the graph is writing.
 diff --git a/shaders/SrResolve.hlsl b/shaders/SrResolve.hlsl
-index 4493cd8f..5cb9302b 100644
+index 4493cd8..5cb9302 100644
 --- a/shaders/SrResolve.hlsl
 +++ b/shaders/SrResolve.hlsl
 @@ -14,20 +14,33 @@ cbuffer Dims : register(b0) {
@@ -7644,7 +7696,7 @@ index 4493cd8f..5cb9302b 100644
  #include "Lanczos2Reduce.hlsli"
 diff --git a/shaders/VfgFourierMellin.hlsl b/shaders/VfgFourierMellin.hlsl
 new file mode 100644
-index 00000000..eeb8dac8
+index 0000000..eeb8dac
 --- /dev/null
 +++ b/shaders/VfgFourierMellin.hlsl
 @@ -0,0 +1,174 @@
@@ -7823,7 +7875,7 @@ index 00000000..eeb8dac8
 +    }
 +}
 diff --git a/shaders/VfgShotChange.hlsl b/shaders/VfgShotChange.hlsl
-index d5a5ab69..07b1faad 100644
+index d5a5ab6..07b1faa 100644
 --- a/shaders/VfgShotChange.hlsl
 +++ b/shaders/VfgShotChange.hlsl
 @@ -1,16 +1,82 @@
@@ -8905,7 +8957,7 @@ index d5a5ab69..07b1faad 100644
      }
  }
 diff --git a/shaders/YuvToLinearRgb.hlsl b/shaders/YuvToLinearRgb.hlsl
-index a610227c..9bbe3149 100644
+index a610227..9bbe314 100644
 --- a/shaders/YuvToLinearRgb.hlsl
 +++ b/shaders/YuvToLinearRgb.hlsl
 @@ -120,6 +120,8 @@ float DvReshape(float3 curve,float x)
@@ -8965,7 +9017,7 @@ index a610227c..9bbe3149 100644
      // the base layer proves the enhancement layer took part; a frame without one
      // renders pure black here.
 diff --git a/src/base/RuntimePaths.cpp b/src/base/RuntimePaths.cpp
-index a2f66c2b..9ad157a6 100644
+index a2f66c2..9ad157a 100644
 --- a/src/base/RuntimePaths.cpp
 +++ b/src/base/RuntimePaths.cpp
 @@ -5,8 +5,22 @@
@@ -9008,7 +9060,7 @@ index a2f66c2b..9ad157a6 100644
 +
  } // namespace veyra::runtime
 diff --git a/src/gfx/D3D12DeviceContext.cpp b/src/gfx/D3D12DeviceContext.cpp
-index cd294ed0..a22a1eda 100644
+index cd294ed..a22a1ed 100644
 --- a/src/gfx/D3D12DeviceContext.cpp
 +++ b/src/gfx/D3D12DeviceContext.cpp
 @@ -22,6 +22,17 @@ namespace veyra::gfx {
@@ -9080,7 +9132,7 @@ index cd294ed0..a22a1eda 100644
 +
  } // namespace veyra::gfx
 diff --git a/src/gfx/FsrFgPresenter.cpp b/src/gfx/FsrFgPresenter.cpp
-index f3769c71..977efa6a 100644
+index f3769c7..977efa6 100644
 --- a/src/gfx/FsrFgPresenter.cpp
 +++ b/src/gfx/FsrFgPresenter.cpp
 @@ -185,6 +185,7 @@ const char* returnName(ffxReturnCode_t code) {
@@ -9137,7 +9189,7 @@ index f3769c71..977efa6a 100644
  #endif
  }
 diff --git a/src/gfx/FsrSrBackend.cpp b/src/gfx/FsrSrBackend.cpp
-index e74c08ae..1b1390fe 100644
+index e74c08a..1b1390f 100644
 --- a/src/gfx/FsrSrBackend.cpp
 +++ b/src/gfx/FsrSrBackend.cpp
 @@ -5,6 +5,7 @@
@@ -9268,7 +9320,7 @@ index e74c08ae..1b1390fe 100644
      auto& p = *p_;
      if (p.context != nullptr) {
 diff --git a/src/gfx/RifeDmlBackend.cpp b/src/gfx/RifeDmlBackend.cpp
-index 16b97851..5175195d 100644
+index 16b9785..5175195 100644
 --- a/src/gfx/RifeDmlBackend.cpp
 +++ b/src/gfx/RifeDmlBackend.cpp
 @@ -14,6 +14,7 @@
@@ -9313,8 +9365,30 @@ index 16b97851..5175195d 100644
  bool RifeDmlBackend::ready() const { return false; }
  const std::string& RifeDmlBackend::modelName() const { return p_->model; }
  void RifeDmlBackend::shutdown() {}
+diff --git a/src/ngx/DlssSrBackend.cpp b/src/ngx/DlssSrBackend.cpp
+index 2086587..9fde88f 100644
+--- a/src/ngx/DlssSrBackend.cpp
++++ b/src/ngx/DlssSrBackend.cpp
+@@ -113,13 +113,13 @@ bool DlssSrBackend::create(NgxCoreHost& coreHost,
+     createParams.Feature.InTargetHeight = desc.outputHeight;
+     createParams.Feature.InPerfQualityValue = nativeResolution_ ? NVSDK_NGX_PerfQuality_Value_DLAA
+                                                                 : static_cast<NVSDK_NGX_PerfQuality_Value>(desc.perfQuality);
+-    // Linear RGBA16F requires IsHDR even for SDR media (NGX guide 3.1).
+-    // Video has no renderer exposure texture; use the documented GPU estimator.
+-    createParams.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR |
++    // Linear RGBA16F requires IsHDR even for SDR media (NGX guide 3.1); video has no renderer exposure
++    // texture, so linear input uses the documented GPU estimator. sRGB-coded SDR input is LDR: no flag.
++    createParams.InFeatureCreateFlags = desc.codedSdr ? 0 : NVSDK_NGX_DLSS_Feature_Flags_IsHDR |
+         NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+     createParams.InEnableOutputSubrects = desc.enableOutputSubrects ? 1 : 0;
+ 
+-    log::info("ngx",std::format("sr-backend: linearInput=true flags=0x{:X} exposure=auto mvUnits=output-pixels jitter=source-sampling",createParams.InFeatureCreateFlags));
++    log::info("ngx",std::format("sr-backend: linearInput={} flags=0x{:X} exposure={} mvUnits=output-pixels jitter=none",!desc.codedSdr,createParams.InFeatureCreateFlags,desc.codedSdr?"none":"auto"));
+     // DLSS SR model. The runtime picks a preset per perf mode (310.7: K for
+     // DLAA/Quality/Balanced, M for Performance, L for Ultra Performance), so pin
+     // every mode to the chosen one. M and L are the DLSS 4.5 second-generation
 diff --git a/src/ngx/NgxCoreHost.cpp b/src/ngx/NgxCoreHost.cpp
-index e3230d76..fc126485 100644
+index e3230d7..fc12648 100644
 --- a/src/ngx/NgxCoreHost.cpp
 +++ b/src/ngx/NgxCoreHost.cpp
 @@ -4,6 +4,8 @@
@@ -9406,7 +9480,7 @@ index e3230d76..fc126485 100644
      device_ = nullptr;
      initialized_ = false;
 diff --git a/src/ngx/NvOfSession.cpp b/src/ngx/NvOfSession.cpp
-index 5a6d1a92..57d963c8 100644
+index 5a6d1a9..57d963c 100644
 --- a/src/ngx/NvOfSession.cpp
 +++ b/src/ngx/NvOfSession.cpp
 @@ -29,6 +29,8 @@ namespace {
@@ -9520,7 +9594,7 @@ index 5a6d1a92..57d963c8 100644
      inFence_ = outFence_ = nullptr;
      nextOutValue_ = 1;
 diff --git a/src/ngx/NvOfSessionStub.cpp b/src/ngx/NvOfSessionStub.cpp
-index 63401973..650cc220 100644
+index 6340197..650cc22 100644
 --- a/src/ngx/NvOfSessionStub.cpp
 +++ b/src/ngx/NvOfSessionStub.cpp
 @@ -8,6 +8,8 @@
@@ -9549,7 +9623,7 @@ index 63401973..650cc220 100644
  {
      status = Status::DeviceFailure;
 diff --git a/src/ngx/VideoSrBackend.cpp b/src/ngx/VideoSrBackend.cpp
-index b4591a4e..724abd08 100644
+index b4591a4..724abd0 100644
 --- a/src/ngx/VideoSrBackend.cpp
 +++ b/src/ngx/VideoSrBackend.cpp
 @@ -46,13 +46,17 @@ bool VideoSrBackend::evaluate(ID3D12GraphicsCommandList* list,ID3D12Resource* in
@@ -9588,7 +9662,7 @@ index b4591a4e..724abd08 100644
 +}
  }
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index 2bd03793..c24b3b6c 100644
+index 2bd0379..60dd0d5 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
 @@ -8,6 +8,7 @@
@@ -10088,7 +10162,65 @@ index 2bd03793..c24b3b6c 100644
      return true;
  }
  
-@@ -2176,6 +2474,20 @@ bool EnhanceGraph::initXessSr()
+@@ -2076,17 +2374,8 @@ bool EnhanceGraph::initSpatialSr()
+             amfSr_[index] = std::make_unique<gfx::AmfVideoSrBackend>();
+             if(!amfSr_[index]->initialize(device,ring_->queue(),input.width,input.height,output.width,output.height,false))
+                 return false;
+-            // AMF VideoSR SDR filtering works on sRGB codes. Retain FP16
+-            // storage to preserve precision through the paired transfers.
+-            if(desc_.hdrWorking())return true;
+-            constexpr auto format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+-            amfSrCodedInput_[index]=makeTexture(device,input.width,input.height,format,true);
+-            amfSrCodedOutput_[index]=makeTexture(device,output.width,output.height,format,false);
+-            if(!amfSrCodedInput_[index]||!amfSrCodedOutput_[index])return false;
+-            if(amfSrTransfer_.heap)return true;
+-            std::vector<uint8_t> bytes;
+-            return amfSrTransfer_.loadShader("ScaleBlit.dxil",bytes)&&
+-                   amfSrTransfer_.create(device,bytes,ring_->slotCount()*4,1,1);
++            // AMF VideoSR SDR filtering works on sRGB codes.
++            return createCodedSdr(index,input.width,input.height,output.width,output.height);
+         }
+         return true;
+     };
+@@ -2099,18 +2388,33 @@ bool EnhanceGraph::initSpatialSr()
+     return true;
+ }
+ 
+-void EnhanceGraph::transferAmfSdr(ID3D12GraphicsCommandList* list,unsigned slot,
++// SR backends that filter SDR on sRGB codes (AMF VideoSR, DLSS SR on SDR): per pass, an
++// FP16 coded input and output (precision kept through the paired transfers) and the
++// shared ScaleBlit transfer. HDR working colour stays linear (nothing created).
++bool EnhanceGraph::createCodedSdr(unsigned index,uint32_t inW,uint32_t inH,uint32_t outW,uint32_t outH){
++    if(desc_.hdrWorking())return true;
++    auto* device=context_.device();constexpr auto format=DXGI_FORMAT_R16G16B16A16_FLOAT;
++    srCodedInput_[index]=makeTexture(device,inW,inH,format,true);
++    srCodedOutput_[index]=makeTexture(device,outW,outH,format,true);
++    if(!srCodedInput_[index]||!srCodedOutput_[index])return false;
++    if(srCodedTransfer_.heap)return true;
++    std::vector<uint8_t> bytes;
++    return srCodedTransfer_.loadShader("ScaleBlit.dxil",bytes)&&
++           srCodedTransfer_.create(device,bytes,ring_->slotCount()*4,1,1);
++}
++
++void EnhanceGraph::transferCodedSdr(ID3D12GraphicsCommandList* list,unsigned slot,
+                                   ID3D12Resource* source,ID3D12Resource* destination,bool encode) {
+     // A list may decode stage 1 and then encode stage 2 before submission.
+     const unsigned table=slot*4+(encode?0:2);
+-    stager_.stageSrv(source,nullptr,amfSrTransfer_.heap.Get(),table);
+-    makeUav(context_.device(),destination,destination->GetDesc().Format,cpuHandleOf(amfSrTransfer_,table+1));
++    stager_.stageSrv(source,nullptr,srCodedTransfer_.heap.Get(),table);
++    makeUav(context_.device(),destination,destination->GetDesc().Format,cpuHandleOf(srCodedTransfer_,table+1));
+     tracker_.transition(list,source,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+     tracker_.transition(list,destination,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+     const auto extent=destination->GetDesc();
+     const float w=uintBits(uint32_t(extent.Width)),h=uintBits(extent.Height);
+     const float constants[8]={w,h,w,h,encode?1.f:-1.f,0,0,0};
+-    amfSrTransfer_.bind(list,constants,gpuHandleOf(amfSrTransfer_,table).ptr,gpuHandleOf(amfSrTransfer_,table+1).ptr);
++    srCodedTransfer_.bind(list,constants,gpuHandleOf(srCodedTransfer_,table).ptr,gpuHandleOf(srCodedTransfer_,table+1).ptr);
+     list->Dispatch((uint32_t(extent.Width)+15)/16,(extent.Height+15)/16,1);
+     tracker_.transition(list,destination,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+ }
+@@ -2176,6 +2480,20 @@ bool EnhanceGraph::initXessSr()
      return true;
  }
  
@@ -10109,7 +10241,7 @@ index 2bd03793..c24b3b6c 100644
  bool EnhanceGraph::initFsr4Sr()
  {
      if (!fsr4SrRequested()) return true;
-@@ -2246,6 +2558,9 @@ bool EnhanceGraph::initHudProtect() {
+@@ -2246,6 +2564,9 @@ bool EnhanceGraph::initHudProtect() {
  }
  
  ID3D12Resource* EnhanceGraph::fgInput(unsigned slot) const {
@@ -10119,7 +10251,7 @@ index 2bd03793..c24b3b6c 100644
      if(subtitleHold_)return subtitleHold_->input(slot%2);
      if(hudLock_&&hudLock_->input(slot%2))return hudLock_->input(slot%2);
      return hudProtect_?hudProtect_->input(slot%2):unmaskedVideo(slot);
-@@ -2368,15 +2683,108 @@ void EnhanceGraph::composeHudLock(ID3D12GraphicsCommandList* list,unsigned gener
+@@ -2368,15 +2689,108 @@ void EnhanceGraph::composeHudLock(ID3D12GraphicsCommandList* list,unsigned gener
          veyra::log::warn("hud-lock",std::format("compose skipped slot={} held={}",generatedSlot,heldParity));
  }
  
@@ -10230,7 +10362,7 @@ index 2bd03793..c24b3b6c 100644
  }
  
  bool EnhanceGraph::initVfg()
-@@ -2387,8 +2795,8 @@ bool EnhanceGraph::initVfg()
+@@ -2387,8 +2801,8 @@ bool EnhanceGraph::initVfg()
          const uint32_t dmlQuality=(desc_.vfgQuality==1u)?1u:2u;
          const uint32_t dmlFlowRes=(dmlQuality==1u)?desc_.vfgFlowResolution:desc_.vfgHighFlowResolution;
          amdVfgBackend_=std::make_unique<VfgAmdDmlBackend>();
@@ -10241,7 +10373,7 @@ index 2bd03793..c24b3b6c 100644
              failedBackend_=engine::FailedBackend::None;
              return true;
          }
-@@ -2402,29 +2810,114 @@ bool EnhanceGraph::initVfg()
+@@ -2402,29 +2816,114 @@ bool EnhanceGraph::initVfg()
      }
      vfgBackend_=std::make_unique<VfgBackend>();
      if(!vfgBackend_->initialize(context_,desc_.runtimeAbsPath,workW_,workH_,outputFormat(),desc_.fgMultiplier,desc_.vfgQuality,desc_.vfgAsyncSubmission,desc_.vfgFastFallback,desc_.vfgFlowResolution,desc_.vfgHighFlowResolution))return false;
@@ -10360,7 +10492,7 @@ index 2bd03793..c24b3b6c 100644
  bool EnhanceGraph::initAmfFrc()
  {
      if(!fgEnabled_||!amfFrcEnabled())return true;
-@@ -2456,7 +2949,7 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+@@ -2456,7 +2955,7 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
      if(anr){
          failedBackend_=engine::FailedBackend::Fg;
          fgBackend_=std::make_unique<ngx::DlssFgBackend>();unsigned maximum=0;
@@ -10369,7 +10501,7 @@ index 2bd03793..c24b3b6c 100644
          fgCapsAvailable_=true;fgMultiFrameMax_=int(maximum);
          if(desc_.fgMultiplier<2||desc_.fgMultiplier>maximum+1){log::error("anr","requested multiplier exceeds actual provider capability");return false;}
      }
-@@ -2476,15 +2969,25 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+@@ -2476,15 +2975,25 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
          const bool adaNative2x=ngx::AdaMfgUnlock::adapterIsAda(vendor,device)&&desc_.fgMultiplier<=2;
          dlssgLiteState_=ngx::admitDlssgLite(true,ngx::dlssgLiteRuntimePresent(desc_.runtimeAbsPath),
              legacyFgCompatibility,adaNative2x);
@@ -10398,7 +10530,7 @@ index 2bd03793..c24b3b6c 100644
          key.nrRuntime=int(engine::currentNrRuntime(desc_.nrRuntime));
          // Only DLSS frame generation lives in the NGX core. With any other FG
          // backend (VFG, FSR, AMD FRC, RIFE, ANR, XeSS) the core is the same for
-@@ -2507,7 +3010,7 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+@@ -2507,7 +3016,7 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
      }
      // FSR upscaling is a FidelityFX effect: a session whose only feature is
      // FSR SR must not require (or fail on) the NGX core.
@@ -10407,7 +10539,7 @@ index 2bd03793..c24b3b6c 100644
          (srEnabled_ && (desc_.finalSrQuality()==0 || desc_.firstSrRuns(0) || ngxVideoSrPass(desc_, vsr183Native_))) || dlaaRequested();
      if (!needNgxCore) {
          veyra::log::info("graph", "NGX core skipped: lmxxf NR / AMD FSR stages use their own runtimes");
-@@ -2607,7 +3110,7 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+@@ -2607,7 +3116,7 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
  
      if(supersededAt("after-ngx-core"))return false;
      if(desc_.ngxCoreOnly)return true;
@@ -10416,7 +10548,7 @@ index 2bd03793..c24b3b6c 100644
      if (fgEnabled_ && desc_.frameGenerationBackend==engine::FrameGenerationBackend::Dlss) {
      failedBackend_=engine::FailedBackend::Fg;
      fgBackend_ = std::make_unique<ngx::DlssFgBackend>();
-@@ -2850,21 +3353,48 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+@@ -2850,21 +3359,48 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
      if(desc_.nrAutoPoolLayer&&!createAutoNrPool())return false;
  
      // Legacy Video Effects SR passes (CUDA interop) only run when nvngx_vsr 1.8.3.0 native D3D12 is unavailable or disabled.
@@ -10470,7 +10602,13 @@ index 2bd03793..c24b3b6c 100644
      const bool dlssFinal=desc_.finalSrQuality()==0,dlssFirst=desc_.firstSrRuns(0);
      const auto usesNgxSr=[&](uint32_t q){return engine::ngxVideoSr(q)||(vsr183Native_&&(engine::vfxVideoSr(q)||engine::deblurVideoSr(q)));};
      if (srEnabled_ && !desc_.noFeatures && (dlssFinal||dlssFirst||ngxVideoSrPass(desc_,vsr183Native_))) {
-@@ -2877,10 +3407,93 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+@@ -2874,13 +3410,99 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+         sd.inputWidth = desc_.dualSr?srInW_:srcW_; sd.inputHeight = desc_.dualSr?srInH_:srcH_;
+         sd.outputWidth = workW_; sd.outputHeight = workH_;
+         sd.perfQuality = 1; sd.enableOutputSubrects = false; sd.model = desc_.dlssSrModel;
++        // single final DLSS pass on SDR: sRGB-coded (C1-CRIT fix 2); double SR keeps linear passes
++        sd.codedSdr = dlssFinal&&!desc_.dualSr&&!desc_.hdrWorking();
++        if(sd.codedSdr&&!createCodedSdr(1,sd.inputWidth,sd.inputHeight,workW_,workH_)){failedBackend_=engine::FailedBackend::Infrastructure;return false;}
          ID3D12GraphicsCommandList* list = ring_->acquire(0, st);
          if (list == nullptr) { failedBackend_=engine::FailedBackend::Infrastructure; return false; }
          failedBackend_=engine::FailedBackend::Sr;
@@ -10566,7 +10704,16 @@ index 2bd03793..c24b3b6c 100644
                  // A shared create key reuses the final pass's feature; without one there is no fallback.
                  if(!videoSrBackend_||!firstVideoSrBackend_->duplicateCreation())return false;
                  firstVideoSrBackend_.reset();
-@@ -2904,6 +3517,39 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+@@ -2894,7 +3516,7 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+         }
+         if(dlssFirst){
+             // Its own feature and history: the two DLSS SR passes differ in size.
+-            ngx::DlssSrBackend::CreateDesc first=sd;
++            ngx::DlssSrBackend::CreateDesc first=sd;first.codedSdr=false;
+             first.inputWidth=srcW_;first.inputHeight=srcH_;first.outputWidth=desc_.firstSrWidth;first.outputHeight=desc_.firstSrHeight;
+             firstDlssSrBackend_=std::make_unique<ngx::DlssSrBackend>();
+             if(!firstDlssSrBackend_->create(*coreHost_,list,ngxParams_,first,st)||!firstDlssSrBackend_->created()){
+@@ -2904,6 +3526,39 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
          }
          failedBackend_=engine::FailedBackend::Infrastructure;
          if(!ring_->submitAndSignal(0)||!ring_->waitIdle())return false;
@@ -10606,7 +10753,7 @@ index 2bd03793..c24b3b6c 100644
      }
  
      if(srEnabled_&&!desc_.noFeatures&&desc_.dualSr){
-@@ -3003,6 +3649,20 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
+@@ -3003,6 +3658,20 @@ bool EnhanceGraph::initNgxFeatures(const std::atomic<bool>* rdna3StartupCancel)
      return true;
  }
  
@@ -10627,7 +10774,7 @@ index 2bd03793..c24b3b6c 100644
  // Stage-5 output stabiliser. It reads the graph's NR result and the image that
  // fed NR, writes into its own ping-pong, and the caller copies the result back
  // into residualRgba_. Copying back is deliberate: every downstream reader
-@@ -3334,19 +3994,46 @@ bool EnhanceGraph::createComputePasses()
+@@ -3334,19 +4003,46 @@ bool EnhanceGraph::createComputePasses()
      {
          const UINT downsampleLayers=UINT(std::max<size_t>(1,nrInstances_.size()));
          const UINT downsampleRate=2*downsampleLayers;   // one (source, target) pair per layer
@@ -10679,7 +10826,7 @@ index 2bd03793..c24b3b6c 100644
          }
          const bool mayReduceThreeToTwo=std::any_of(nrInstances_.begin(),nrInstances_.end(),[](const auto& layer){
              return 2u*layer->fullWidth()==3u*layer->width()&&2u*layer->fullHeight()==3u*layer->height();
-@@ -3432,7 +4119,9 @@ bool EnhanceGraph::createComputePasses()
+@@ -3432,7 +4128,9 @@ bool EnhanceGraph::createComputePasses()
      if (!uploadPass_.loadShader("Nv12Upload.dxil", cs) || !uploadPass_.create(context_.device(), cs, 4, 1, 2)) return false;
      if (!densifyPass_.loadShader("NvofDensify.dxil", cs) ||
          !densifyPass_.create(context_.device(), cs, 14, 5, 2)) return false;
@@ -10690,7 +10837,7 @@ index 2bd03793..c24b3b6c 100644
      // Three-step SR: Lanczos-2 AA before and after RTX Video SR.
      if(srPrescaled_&&(!srPrescalePass_.loadShader("NrDownsample.dxil",cs)||!srPrescalePass_.create(context_.device(),cs,2,1,1)))return false;
      if(desc_.previewDisplayReduced&&
-@@ -3443,12 +4132,12 @@ bool EnhanceGraph::createComputePasses()
+@@ -3443,12 +4141,12 @@ bool EnhanceGraph::createComputePasses()
      srResolveSrgb_=false;
      if(videoSrOutput_&&srResolveActive()){
          D3D12_FEATURE_DATA_D3D12_OPTIONS3 caps{};
@@ -10705,7 +10852,7 @@ index 2bd03793..c24b3b6c 100644
      if (!stager_.initialize(context_.device(), 128)) {
          veyra::log::error("graph", "descriptor stager init failed");
          return false;
-@@ -3471,6 +4160,7 @@ bool EnhanceGraph::createViews()
+@@ -3471,6 +4169,7 @@ bool EnhanceGraph::createViews()
  {
      bindSignedHdrRestore(firstSrHdrRestore_,srStageInput(),firstSrLinear_.Get());
      bindSignedHdrRestore(srHdrRestore_,desc_.dualSr?srPrescaled_.Get():srStageInput(),workRgba_.Get());
@@ -10713,7 +10860,7 @@ index 2bd03793..c24b3b6c 100644
      if(hudLock_||hudProtect_||subtitleHold_){
          ID3D12Resource* const real[2]={videoFrame_[0].Get(),videoFrame_[1].Get()};
          std::array<ID3D12Resource*,kGeneratedPoolSlots> generated{};
-@@ -3483,6 +4173,30 @@ bool EnhanceGraph::createViews()
+@@ -3483,6 +4182,30 @@ bool EnhanceGraph::createViews()
              effectiveFgUsesFlow()?(amdPlaneMotionActive()?amdPyr_->motion():flowRefine_?fgBaseFlow_.Get():hasBaseFlow_?baseFlow_.Get():nullptr):nullptr,
              desc_.hudAllEffects?detection:real);
      }
@@ -10744,7 +10891,7 @@ index 2bd03793..c24b3b6c 100644
      if(borderGuard_){
          ID3D12Resource* const real[2]={fgInput(0),fgInput(1)};
          std::array<ID3D12Resource*,kGeneratedPoolSlots> generated{};
-@@ -3698,7 +4412,9 @@ bool EnhanceGraph::createViews()
+@@ -3698,7 +4421,9 @@ bool EnhanceGraph::createViews()
          stagedSrv(fgFlowSubpixel_?fgFlowSubpixel_.Get():fgFlowFilled_.Get(),DXGI_FORMAT_R16G16_FLOAT,fgFlowAdaptPass_,0);
          makeUav(context_.device(),fgBaseFlow_.Get(),DXGI_FORMAT_R16G16_FLOAT,cpu(fgFlowAdaptPass_,1));
      }
@@ -10755,7 +10902,7 @@ index 2bd03793..c24b3b6c 100644
      if(desc_.hdrWorking()&&videoSrInput_){
          stagedSrv(srcRgba_.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT,hdrVideoSrPass_,0);
          stagedSrv(videoSrInput_.Get(),videoSrFmt,hdrVideoSrPass_,1);
-@@ -3747,12 +4463,12 @@ bool EnhanceGraph::createViews()
+@@ -3747,12 +4472,12 @@ bool EnhanceGraph::createViews()
      if(firstSrInput_){
          stagedSrv(srStageInput(),DXGI_FORMAT_R16G16B16A16_FLOAT,blitPass_,22);
          makeUav(context_.device(),firstSrLinear_.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT,cpu(blitPass_,25));
@@ -10772,7 +10919,7 @@ index 2bd03793..c24b3b6c 100644
              makeUav(context_.device(),firstSrLinear_.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT,cpu(firstSrRestorePass_,3));
          }
      }
-@@ -4334,6 +5050,56 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -4334,6 +5059,56 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      if(pausedResidualRefresh&&realFrameIndex_<3)log::info("paused-nr-cache",std::format("event=eligibility eligible={} valid={} residualOnly={} sameFrame={} sameId={} samePts={} layers={} temporal={} stabilised={} sr={} fg={} color={} hdr={} hold={} applied={}",pausedEligible,pausedNrCacheValid_,pausedNrResidualOnly_,frame==pausedNrFrame_,sourceFrameId==pausedNrSourceId_,ptsMs==pausedNrPts_,nrInstances_.size(),nrInstances_.empty()?false:nrInstances_[0]->temporalEnabled,nrInstances_.empty()?false:nrInstances_[0]->stabilised,srEnabled_,fgEnabled_,colorGradeActive(),desc_.hdrWorking(),desc_.nrHoldStrength,bool(lastAppliedSettings_)));
      pausedNrCacheValid_=false; // Every failure path remains an invalid cache.
      diagnostics::CpuStallTrace cpuTrace("graph-cpu-stall",sourceFrameId,30.0);
@@ -10829,7 +10976,7 @@ index 2bd03793..c24b3b6c 100644
      failedBackend_=engine::FailedBackend::Infrastructure;
      out = FrameOutputs{};
      out.ptsMs = ptsMs;
-@@ -4362,7 +5128,11 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -4362,7 +5137,11 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      lastSourceColor_=resolved;
      if(resolved.isHdrPath()&&!desc_.hdrOutput&&!toneMapPeakNits_){
          const auto peak=hdrToneMapPeak(resolved);toneMapPeakNits_=peak.nits;
@@ -10842,7 +10989,7 @@ index 2bd03793..c24b3b6c 100644
      }
      if(!captureWarmup&&desc_.hdrInput&&!resolved.isHdrPath()){
          veyra::log::error("hdr","HDR source transfer changed to SDR; reopen/rebuild required");return false;
-@@ -4738,7 +5508,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -4738,7 +5517,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          float c[12+kColorGradeConstantCount]={uintBits(srcW_),uintBits(srcH_),uintBits(resolved.transfer==TransferFunction::PQ?4u:resolved.transfer==TransferFunction::HLG?5u:workingTransferCode(resolved)),uintBits(resolved.range==ColorRange::Limited?1u:0u),
              resolved.range==ColorRange::Full?0.0f:1.0f,resolved.matrix==YuvMatrix::BT2020NCL?2.0f:resolved.matrix==YuvMatrix::BT601?0.0f:1.0f,resolved.primaries==ColorPrimaries::BT2020?1.0f:0.0f,uintBits(desc_.packedInput)};
          if(desc_.packedInput){
@@ -10851,7 +10998,7 @@ index 2bd03793..c24b3b6c 100644
              if(desc_.packedInput==8){
                  if(resolved.range==ColorRange::Limited&&resolved.fullRangeChroma)c[4]=2.f;
                  c[11]=uintBits(unsigned(resolved.chromaLocation));
-@@ -4754,7 +5524,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -4754,7 +5533,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              resolved.matrix==YuvMatrix::BT2020NCL?2.0f:resolved.matrix==YuvMatrix::BT601?0.0f:1.0f,
              resolved.transfer==TransferFunction::HLG?5.0f:resolved.transfer==TransferFunction::PQ?4.0f:float(workingTransferCode(resolved)), (nv12Texture?(nv12Texture->GetDesc().Format==DXGI_FORMAT_P010?1.0f:0.0f):(desc_.captureBitDepth==16?2.0f:desc_.wideYuvInput()?1.0f:0.0f)),
              uintBits(srcW_), uintBits(srcH_), uintBits((desc_.hdrWorking()?1u:0u)|(resolved.primaries==ColorPrimaries::BT2020?2u:0u)),
@@ -10860,7 +11007,7 @@ index 2bd03793..c24b3b6c 100644
          if(grade)packColorGradeConstants(colorTables_,constants+12);
          // Dolby Vision profile 5: written on every frame because the enable flag
          // lives inside the block, so switching source content back to ordinary
-@@ -4770,6 +5540,16 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -4770,6 +5549,16 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
                      p7Ready_ ? 1 : 0, doviElFrame_->width, doviElFrame_->height, int(doviElFrame_->format)));
          }
          bool p7Bound = false;
@@ -10877,7 +11024,7 @@ index 2bd03793..c24b3b6c 100644
          if (p7Ready_ && doviElFrame_ != nullptr && uploadElLuma(list, doviElFrame_, parity) &&
              uploadElChroma(list, doviElFrame_, parity) && uploadElCurve(list, parity)) {
              std::memcpy(constants + 12 + kColorGradeConstantCount, p7Params_, sizeof(p7Params_));
-@@ -4912,6 +5692,23 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -4912,6 +5701,23 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          tracker_.transition(list,output,D3D12_RESOURCE_STATE_COMMON);
          return true;
      };
@@ -10901,7 +11048,7 @@ index 2bd03793..c24b3b6c 100644
      // First double SR pass on RTX Video SR: encode the stage input, evaluate,
      // then leave the linear first result (HDR restored against the source).
      auto firstVideoSr=[&]()->bool{
-@@ -4943,8 +5740,12 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -4943,8 +5749,12 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              tracker_.queueTransition(list,firstSrLinear_.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
              if(desc_.hdrWorking()&&!hdrVideoSrPq10_)tracker_.queueTransition(list,firstSrInput_.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
              tracker_.flushBarriers(list);
@@ -10916,7 +11063,7 @@ index 2bd03793..c24b3b6c 100644
                  firstSrRestorePass_.bind(list,decFirst,gpuHandleOf(firstSrRestorePass_,0).ptr,gpuHandleOf(firstSrRestorePass_,3).ptr);
              }else blitPass_.bind(list,decFirst,gpuHandleOf(blitPass_,24).ptr,gpuHandleOf(blitPass_,25).ptr);
              list->Dispatch((desc_.firstSrWidth+15)/16,(desc_.firstSrHeight+15)/16,1);
-@@ -5053,15 +5854,121 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5053,15 +5863,121 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          const bool smartExtent=smartSrAuto_&&smartRuns&&smartSrW_;
          const bool prescaled=srPrescaled_!=nullptr&&(!smartSrAuto_||smartExtent);
          const uint32_t inW=smartExtent?smartSrW_:srInW_,inH=smartExtent?smartSrH_:srInH_;
@@ -11041,7 +11188,7 @@ index 2bd03793..c24b3b6c 100644
                                             smartSrAuto_?inW:0,smartSrAuto_?inH:0,desc_.vsrStrength)){failedBackend_=engine::FailedBackend::Sr;return false;}
          tracker_.queueTransition(list,videoSrOutput_.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
          tracker_.queueTransition(list,workRgba_.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-@@ -5071,12 +5978,14 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5071,12 +5987,14 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          const UINT restoreSet=prescaled?7:desc_.nrBeforeSr||sourcePostOutput_?4:0;
          if(srResolveActive()){
              recordLanczos2Reduce(list,srResolvePass_,srOutW_,srOutH_,workW_,workH_,
@@ -11058,7 +11205,7 @@ index 2bd03793..c24b3b6c 100644
                  hdrVideoSrPass_.bind(list,hdrDec,gpuHandleOf(hdrVideoSrPass_,restoreSet).ptr,gpuHandleOf(hdrVideoSrPass_,3).ptr);
              }else blitPass_.bind(list,dec,gpuHandleOf(blitPass_,17).ptr,gpuHandleOf(blitPass_,1).ptr);
              list->Dispatch((workW_+15)/16,(workH_+15)/16,1);
-@@ -5112,7 +6021,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5112,7 +6030,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          !gpuDis_ && !amdOf_ && !nvofStandalone_ && !desc_.fgUsesFlow() &&
          !(nrEnabled_ && (desc_.nrUsesFlow() || nrReusePass_ != nullptr)) &&
          !(srEnabled_ && desc_.srUsesFlow() && temporalSrPass(desc_)) && !dlaaRequested();
@@ -11067,7 +11214,7 @@ index 2bd03793..c24b3b6c 100644
      // The pair straddling a cut is not dispatched. Drop CPU history as soon
      // as it is skipped so the first pair in the new scene never reads it.
      if(amdPyr_&&(reset||!prevValid_||!runMotion)){
-@@ -5170,19 +6079,34 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5170,19 +6088,34 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
                                    exact3To2?downsampleEncode3To2Pass_:downsampleEncodePass_;
              recordLanczos2Reduce(list, reduction,
                                   sourceW, sourceH, nrW, nrH,
@@ -11105,7 +11252,7 @@ index 2bd03793..c24b3b6c 100644
                  tracker_.queueTransition(list, layer->input(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
              }
              if (!lmxxfNr_) {
-@@ -5214,15 +6138,19 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5214,15 +6147,19 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      // source-size or pre-NR colour passes, split NR, AMD or GPU-DIS flow (same list),
      // the border-guard-only deferral, or a reset.
      static const bool nvofSerial=GetEnvironmentVariableW(L"VEYRA_TEST_NVOF_SERIAL",nullptr,0)!=0;
@@ -11128,7 +11275,7 @@ index 2bd03793..c24b3b6c 100644
      bool srDoneEarly=false,nrPrepDoneEarly=false;
      if (runMotion && (gpuDis_ || amdOf_ || (nvof_ && nvof_->initialized()))) {
          // Ping-pong nvofInA_/nvofInB_ to avoid a full-resolution previous-frame copy every frame.
-@@ -5235,6 +6163,9 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5235,6 +6172,9 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          list->Dispatch((nvofW_+15)/16,(nvofH_+15)/16,1);
          tracker_.transition(list,curIn,D3D12_RESOURCE_STATE_COMMON);
          nvofSwap_ = !flowSwap;
@@ -11138,7 +11285,7 @@ index 2bd03793..c24b3b6c 100644
          if(amdOf_){
              gpuTimer_.mark(list,GpuStage::Flow);
              if(!amdOf_->dispatch(list,curIn,!prevValid_))return false;
-@@ -5253,9 +6184,9 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5253,9 +6193,9 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              tracker_.transition(list,flowTex_.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
              ++metrics_.gpuDisExecuteCount;haveFlow=true;
          }
@@ -11150,7 +11297,7 @@ index 2bd03793..c24b3b6c 100644
              if(!submitGraph(slot))return false;
              cpuTrace.mark("flowPrepare");
              haveFlow=nvof_->execute(ring_->lastSignaledValue(),st,flowSwap);
-@@ -5268,6 +6199,8 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5268,6 +6208,8 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
                      // 100% asynchronously underneath SR/NR/Color/VFG capture and CUDA sub=1!
                      pendingBorderGuardNvof=true;
                      pendingBorderGuardNvofValue=nvof_->nextOutValue()-1;
@@ -11159,7 +11306,7 @@ index 2bd03793..c24b3b6c 100644
                  }else{
                      const auto value=nvof_->nextOutValue()-1;
                      if(nvofOverlap){
-@@ -5286,12 +6219,12 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5286,12 +6228,12 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
                  }
              }
              list=ring_->acquireNext(slot,st);if(!list)return false;
@@ -11174,16 +11321,29 @@ index 2bd03793..c24b3b6c 100644
                  if(amdPyr_){
                      tracker_.queueTransition(list,amdRawVectors_,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                      tracker_.queueTransition(list,nvofInA_.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-@@ -5399,7 +6332,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5399,16 +6341,17 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      // 3. SR into workRgba (or 1:1 blit bypass).
      cpuTrace.mark("flowFinish");
      if(previewCheckpoint&&!reset)previewCheckpoint();
 -    if(haveFlow && !pendingBorderGuardNvof){
+-        auto adapt=[&](ID3D12Resource* output,uint32_t w,uint32_t h,uint32_t descriptor){
 +    if(haveFlow && !pendingBorderGuardNvof && !guardFlowDeferred){
-         auto adapt=[&](ID3D12Resource* output,uint32_t w,uint32_t h,uint32_t descriptor){
++        auto adapt=[&](ID3D12Resource* output,uint32_t w,uint32_t h,uint32_t descriptor,bool smooth=false){
              tracker_.transition(list,output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-             const float c[8]={uintBits(nvofW_),uintBits(nvofH_),uintBits(w),uintBits(h),0,0,0,0};
-@@ -5436,6 +6369,27 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+-            const float c[8]={uintBits(nvofW_),uintBits(nvofH_),uintBits(w),uintBits(h),0,0,0,0};
++            const float c[8]={uintBits(nvofW_),uintBits(nvofH_),uintBits(w),uintBits(h),smooth?1.f:0.f,0,0,0};
+             flowAdaptPass_.bind(list,c,gpuHandleOf(flowAdaptPass_,0).ptr,gpuHandleOf(flowAdaptPass_,descriptor).ptr);
+             list->Dispatch((w+15)/16,(h+15)/16,1);tracker_.transition(list,output,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+         };
+         const bool needNrFlow=nrEnabled_&&(desc_.nrUsesFlow()||nrReusePass_!=nullptr);
+         if(needNrFlow)adapt(nrFlow_.Get(),nrW_,nrH_,1);
+-        if(hasBaseFlow_)adapt(baseFlow_.Get(),workW_,workH_,2);
++        // DLSS SR alone reads the base flow: smooth sub-pixel vectors (C1-CRIT fix 1); shared with FG/HUD it stays nearest
++        if(hasBaseFlow_)adapt(baseFlow_.Get(),workW_,workH_,2,srEnabled_&&desc_.finalSrQuality()==0&&!fgEnabled_&&!presentSinkFg()&&!hudProtect_);
+         // First DLSS uses first-result pixels. Each FSR pass uses its input pixels.
+         if(firstSrFlow_){
+             const auto extent=firstSrMotionExtent();
+@@ -5436,6 +6379,27 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      }
      if(borderGuard_ && !borderGuard_->usesOwnFastFlow() && !pendingBorderGuardNvof)borderGuard_->recordFlow(list,tracker_,parity,haveFlow,reset);
      frameFlowValid_=haveFlow;
@@ -11211,7 +11371,7 @@ index 2bd03793..c24b3b6c 100644
      // A source-size slot with DLAA runs here, with this frame's motion. Nothing
      // above reads its output: the optical flow encodes the converted input.
      if(!sourcePostPasses_.empty()&&sourcePostAfterFlow()){
-@@ -5449,6 +6403,17 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5449,6 +6413,17 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      // any NR layer records work: a reused frame skips the whole NR chain. Only a
      // preview graph that asked for it has the pass; every other graph is unchanged.
      bool nrReuseFrame=false,nrAfterReuse=false;
@@ -11229,7 +11389,30 @@ index 2bd03793..c24b3b6c 100644
      if(nrReusePass_&&nrEnabled_&&nrCreated()){
          if(reset){nrReuseScheduler_.reset();nrReuseKeyValid_=false;}
          nrAfterReuse=nrReuseScheduler_.lastReused();
-@@ -5612,6 +6577,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5480,10 +6455,10 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+         auto& amf = amfSr_[index];
+         const auto failureBeforeSr = failedBackend_;
+         failedBackend_ = engine::FailedBackend::Sr;
+-        auto* codedInput=amfSrCodedInput_[index].Get();
+-        auto* codedOutput=amfSrCodedOutput_[index].Get();
++        auto* codedInput=srCodedInput_[index].Get();
++        auto* codedOutput=srCodedOutput_[index].Get();
+         if(codedInput){
+-            transferAmfSdr(list,slot,input,codedInput,true);
++            transferCodedSdr(list,slot,input,codedInput,true);
+             input=codedInput;
+         }
+         tracker_.transition(list, input, D3D12_RESOURCE_STATE_COPY_SOURCE);
+@@ -5495,7 +6470,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+         auto* scaled=codedOutput?codedOutput:output;
+         tracker_.transition(list,scaled,D3D12_RESOURCE_STATE_COPY_DEST);
+         if (!amf->copyOut(list,scaled)) return false;
+-        if(codedOutput)transferAmfSdr(list,slot,codedOutput,output,false);
++        if(codedOutput)transferCodedSdr(list,slot,codedOutput,output,false);
+         else tracker_.transition(list,output,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+         failedBackend_ = failureBeforeSr;
+         return true;
+@@ -5612,6 +6587,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          if(quality==engine::kVideoSrXess)return first?bool(firstXessSrBackend_):bool(xessSrBackend_);
          if(quality==engine::kVideoSrFsr4)return first?(firstFsr4SrBackend_&&firstFsr4SrBackend_->created()):(fsr4SrBackend_&&fsr4SrBackend_->created());
          if(engine::vfxVideoSr(quality)&&!vsr183Native_)return first?firstVfxSrBackend_!=nullptr:vfxSrBackend_!=nullptr;
@@ -11237,7 +11420,7 @@ index 2bd03793..c24b3b6c 100644
          return first?(firstVideoSrBackend_||videoSrBackend_):videoSrBackend_!=nullptr;
      };
      auto runSr=[&]()->bool{
-@@ -5676,7 +6642,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5676,7 +6652,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          ++metrics_.srEvaluateCount;
          finishTemporalOutput(list,srHdrRestore_,workRgba_.Get());
          gpuTimer_.mark(list,GpuStage::Sr,true);
@@ -11246,8 +11429,21 @@ index 2bd03793..c24b3b6c 100644
          if(!runVideoSr())return false;
      } else if (!mixed && srEnabled_ && srBackend_ && srBackend_->created()) {
          gpuTimer_.mark(list,GpuStage::Sr);
-@@ -5697,6 +6663,15 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5690,13 +6666,28 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+         ed.motionVectors = haveFlow&&desc_.srUsesFlow()&&hasBaseFlow_?baseFlow_.Get():nrZeroMotion_.Get();
+         if(desc_.srMotionProbe)ed.motionVectors=desc_.srMotionProbe;
+         ed.reset = reset;
++        auto* codedIn=srCodedInput_[1].Get();auto* codedOut=srCodedOutput_[1].Get();
++        if(codedIn){
++            transferCodedSdr(list,slot,ed.color,codedIn,true);ed.color=codedIn;
++            ed.output=codedOut;tracker_.transition(list,codedOut,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
++        }
+         if (!srBackend_->evaluate(list, ngxParams_, ed, st)) {
+             failedBackend_=engine::FailedBackend::Sr;
+             veyra::log::error("graph", "sr evaluate failed");
+             return false;
          }
++        if(codedIn){tracker_.uavBarrier(list,codedOut);transferCodedSdr(list,slot,codedOut,target,false);}
          ++metrics_.srEvaluateCount;gpuTimer_.mark(list,GpuStage::Sr,true);
          finishTemporalOutput(list,srHdrRestore_,workRgba_.Get());
 +    } else if(!mixed&&srEnabled_&&nisPass_&&workRgba_.Get()!=srStageInput()) {
@@ -11262,7 +11458,7 @@ index 2bd03793..c24b3b6c 100644
      } else if(workReducePass_.pso) {
          // G2b: linear-light Lanczos-2 area reduction, as SR prescale and NR inputs use.
          tracker_.transition(list,srStageInput(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-@@ -5956,23 +6931,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -5956,23 +6947,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
                  pb.setF32(p::kLocalToneStrength, model.tone);
                  pb.setF32(p::kLocalStructureStrength, model.structure);
                  pb.setF32(p::kSkinStructureStrength, model.skin);
@@ -11287,7 +11483,7 @@ index 2bd03793..c24b3b6c 100644
                  pb.setI32(p::kUICorrection, model.uiCorrection);
                  if (desc_.nrParameterProbe) desc_.nrParameterProbe(layer->parameters(), layer->proxy(), layer->neural(), nrW, nrH);
                  static bool injectedFailureConsumed = false;
-@@ -6205,6 +7164,32 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6205,6 +7180,32 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      }
      if(hudLock_&&!hudLock_->update(list,tracker_,parity,reset||!prevValid_))veyra::log::warn("hud-lock","update skipped");
      if(subtitleHold_)subtitleHold_->update(list,tracker_,parity,reset||!prevValid_);
@@ -11320,7 +11516,7 @@ index 2bd03793..c24b3b6c 100644
      if(borderGuard_ && borderGuard_->usesOwnFastFlow()){
          gpuTimer_.mark(list,GpuStage::Flow);
          borderGuard_->recordFastFlow(list,tracker_,parity,reset||!prevValid_);
-@@ -6250,6 +7235,9 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6250,6 +7251,9 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      // For VFG a budget seed is a hidden reset Run whose only purpose is to keep
      // history; recording B below keeps it without any Run.
      if((vfgBackend_||amdVfgBackend_)&&decision==FgDecision::Seed&&historyValid&&!vfgSkipResetsHistory)decision=FgDecision::Skip;
@@ -11330,7 +11526,7 @@ index 2bd03793..c24b3b6c 100644
      const bool runFg=decision!=FgDecision::Skip;
      // An overloaded preview pair may afford one reset evaluation now. Seed
      // on this real input so the following pair does not lose another group.
-@@ -6283,7 +7271,12 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6283,7 +7287,12 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      // RIFE keeps its own A/B planes too: every real frame is converted, so a
      // pair skipped for budget never leaves an older frame as A.
      const bool rifeRecordOnly=rife_&&fgBackendAvailable&&!runFg;
@@ -11344,7 +11540,7 @@ index 2bd03793..c24b3b6c 100644
      // Whether the FG lists below close this frame's GPU timing; otherwise the
      // main list resolves it and reports its fence.
      bool fgClosesTiming=runFg;
-@@ -6296,8 +7289,13 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6296,8 +7305,13 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          using CaptureMode=VfgBackend::CaptureMode;
          const auto mode=resetFg?CaptureMode::ResetPair:
              vfgRecordOnly?CaptureMode::HistoryOnly:CaptureMode::ComparePair;
@@ -11359,7 +11555,7 @@ index 2bd03793..c24b3b6c 100644
      }
      if((runFg||amdVfgRecordOnly)&&amdVfgBackend_){
          // AMD-only DirectML + HLSL VFG on this same D3D12 queue: zero CPU wait.
-@@ -6327,6 +7325,19 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6327,6 +7341,19 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          tracker_.transition(list,fgFrame,D3D12_RESOURCE_STATE_COMMON);
          if(runFg&&!rife_->hasPair()){gpuTimer_.mark(list,GpuStage::Fg1,true);gpuTimer_.mark(list,GpuStage::FgBatch,true);fgClosesTiming=false;}
      }
@@ -11379,7 +11575,7 @@ index 2bd03793..c24b3b6c 100644
      // VFG async CUDA overlap + copy-before-next-subframe pipelining (L3-M2):
      //  1) Enqueue sub=1 right after capture() submits so deferred BorderGuard /
      //     HudLock / real-frame Exclusion overlap CUDA sub=1 on D3D12;
-@@ -6343,14 +7354,20 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6343,14 +7370,20 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      // queue wait + finish now head that list. VEYRA_TEST_BORDER_NVOF_IN_RUN=1 keeps
      // the old placement.
      static const bool borderNvofInRun=GetEnvironmentVariableW(L"VEYRA_TEST_BORDER_NVOF_IN_RUN",nullptr,0)!=0;
@@ -11401,7 +11597,7 @@ index 2bd03793..c24b3b6c 100644
          if(!vfgBackend_->enqueueGenerate(parity,1u,resetFg?2u:outputMultiplier,resetFg,out.fgFast,vfgSubTokens[0],out.fgMixedFallback)){
              failedBackend_=engine::FailedBackend::Fg;return false;
          }
-@@ -6362,6 +7379,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6362,6 +7395,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              list=ring_->acquireNext(slot,st);if(!list)return false;
              if(pendingBorderGuardNvof){finishBorderGuardNvof(list);pendingBorderGuardNvof=false;}
              if(fgAntiFlicker_)fgAntiFlicker_->recordReal(list,tracker_,parity,!prevValid_||reset);
@@ -11409,7 +11605,7 @@ index 2bd03793..c24b3b6c 100644
              composeExclusion(list,parity,parity,exclusionUi_[parity]!=nullptr,!reset&&prevValid_);
              if(!submitGraph(slot))return false;
          }
-@@ -6379,20 +7397,161 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6379,20 +7413,161 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              pendingBorderGuardNvof=false;
          }
          if(fgAntiFlicker_)fgAntiFlicker_->recordReal(list,tracker_,parity,!prevValid_||reset);
@@ -11571,7 +11767,7 @@ index 2bd03793..c24b3b6c 100644
          if(amfFrc_){
              // GPU producer -> AMF FRC on its own queue -> GPU consumer, ordered by
              // AMF's texture fences (queue waits, no CPU wait). One frame per pair.
-@@ -6401,13 +7560,16 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6401,13 +7576,16 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              tracker_.transition(flist,genFrame_[generatedSlot].Get(),D3D12_RESOURCE_STATE_COPY_DEST);
              const bool copied=amfFrc_->copyOutput(flist,genFrame_[generatedSlot].Get());
              if(!copied&&!resetFg){veyra::log::error("amf-frc","AMF returned no interpolated frame for this pair");failedBackend_=engine::FailedBackend::Fg;return false;}
@@ -11588,7 +11784,7 @@ index 2bd03793..c24b3b6c 100644
              tracker_.transition(flist,genFrame_[generatedSlot].Get(),D3D12_RESOURCE_STATE_COMMON);
              gpuTimer_.mark(flist,GpuStage::Fg1,true);gpuTimer_.mark(flist,GpuStage::FgBatch,true);gpuTimer_.resolve(flist);
              if(!submitGraph(slot))return false;
-@@ -6434,13 +7596,16 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6434,13 +7612,16 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              auto* flist=ring_->acquireNext(slot,st);if(!flist)return false;
              tracker_.transition(flist,genFrame_[generatedSlot].Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
              if(!rife_->copyOutput(flist,genFrame_[generatedSlot].Get(),sub,outputMultiplier)){failedBackend_=engine::FailedBackend::Fg;return false;}
@@ -11605,7 +11801,7 @@ index 2bd03793..c24b3b6c 100644
              tracker_.transition(flist,genFrame_[generatedSlot].Get(),D3D12_RESOURCE_STATE_COMMON);
              const bool last=sub==fgCalls;
              if(sub==1)gpuTimer_.mark(flist,GpuStage::Fg1,true);
-@@ -6477,17 +7642,22 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6477,17 +7658,22 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              }
              tracker_.transition(flist,genFrame_[generatedSlot].Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
              if(!amdVfgBackend_->copyOutput(flist,genFrame_[generatedSlot].Get(),parity,false)){failedBackend_=engine::FailedBackend::Fg;return false;}
@@ -11630,7 +11826,7 @@ index 2bd03793..c24b3b6c 100644
              else{gpuTimer_.mark(flist,GpuStage::FgBatch,true);gpuTimer_.resolve(flist);}
              if(!submitGraph(slot))return false;
              if(borderGuard_)borderGuard_->submitted(ring_->lastSignaledValue());
-@@ -6523,18 +7693,22 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6523,18 +7709,22 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
                      veyra::log::info("border-flow",std::format("border-guard flow finish after the VFG Run (VEYRA_TEST_BORDER_NVOF_IN_RUN=1 restores the in-Run list)"));
              }
              tracker_.transition(flist,genFrame_[generatedSlot].Get(),D3D12_RESOURCE_STATE_COPY_DEST);
@@ -11656,7 +11852,7 @@ index 2bd03793..c24b3b6c 100644
              else{gpuTimer_.mark(flist,GpuStage::FgBatch,true);gpuTimer_.resolve(flist);}
              if(!submitGraph(slot))return false;
              if(borderGuard_)borderGuard_->submitted(ring_->lastSignaledValue());
-@@ -6563,10 +7737,14 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6563,10 +7753,14 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          auto* flist=ring_->acquireNext(slot,st); if(!flist)return false;
          // 边缘神盾: the refined vectors, same current->previous work-pixel units as baseFlow_.
          auto* motion=fgMotion;
@@ -11672,7 +11868,7 @@ index 2bd03793..c24b3b6c 100644
              tracker_.queueTransition(flist,genFrame_[generatedSlot].Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
              // One status resource for the whole input-frame pair, just like the
              // unchanged input parameters. Later MFG calls may retain its value.
-@@ -6579,7 +7757,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6579,7 +7773,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              tracker_.flushBarriers(flist);
          }
          ngx::DlssFgBackend::EvalDesc fe{};
@@ -11681,7 +11877,7 @@ index 2bd03793..c24b3b6c 100644
          fe.outputInterpolated=genFrame_[generatedSlot].Get(); fe.reset=resetFg;
          fe.outputDisableInterpolation=fgDisable_[parity].Get();
          fe.multiFrameCount=fgCalls;fe.multiFrameIndex=sub;
-@@ -6587,8 +7765,10 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6587,8 +7781,10 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          // ANR consumes current->previous pixel motion directly. NVIDIA DLSSG
          // consumes normalized reverse motion. Verified against exact translated
          // image truth; keep this conversion at the consumer, not in shared flow.
@@ -11694,7 +11890,7 @@ index 2bd03793..c24b3b6c 100644
          if(sub==1)gpuTimer_.mark(flist,GpuStage::FgBatch);
          const auto timingStage=static_cast<GpuStage>(unsigned(GpuStage::Fg1)+sub-1);gpuTimer_.mark(flist,timingStage);
          cpuTrace.mark("fgPrepare");
-@@ -6597,16 +7777,16 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6597,16 +7793,16 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              // The SDK restores all externally registered textures to COMMON.
              tracker_.queueTransition(flist,fgFrame,D3D12_RESOURCE_STATE_COMMON);
              tracker_.queueTransition(flist,motion,D3D12_RESOURCE_STATE_COMMON);
@@ -11714,7 +11910,7 @@ index 2bd03793..c24b3b6c 100644
              // ANR's Vulkan bridge fulfills the recorded evaluation when this
              // list is submitted. Post-generation composition in the same list
              // runs before that output exists and is then overwritten. Submit
-@@ -6625,18 +7805,22 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6625,18 +7821,22 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
              tracker_.flushBarriers(flist);
              flist->CopyBufferRegion(fgDisableReadback_[generatedSlot].Get(),0,fgDisable_[parity].Get(),0,4);
          }
@@ -11738,7 +11934,7 @@ index 2bd03793..c24b3b6c 100644
              if(amdPyr_&&motion==amdPyr_->motion())
                  tracker_.queueTransition(flist,motion,D3D12_RESOURCE_STATE_COMMON);
          }
-@@ -6687,7 +7871,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6687,7 +7887,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      ++realFrameIndex_;
      out.realFrameIndex = realFrameIndex_;
      out.videoSlot = parity;
@@ -11747,7 +11943,7 @@ index 2bd03793..c24b3b6c 100644
      const bool realOverlayTouchesVideo=desc_.writesProtectedOutput()||
          (borderGuard_&&!resetFg&&!hudProtect_&&!subtitleHold_&&!(hudLock_&&hudLock_->input(0)))||
          (!desc_.hudAllEffects&&hudLock_)||
-@@ -6696,6 +7880,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+@@ -6696,6 +7896,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      const uint64_t realReadyFence=(runFg&&fgCreated()&&(!preCopiedFgBackend||realOverlayTouchesVideo))
          ?uploadFences_[parity]:out.videoFenceValue;
      BatchFrame real;real.identity=out.batch.identity;real.pts100ns=out.batch.b100ns;real.lease=std::make_shared<FrameLease>();real.lease->texture=exclusionVideo_[parity]?exclusionVideo_[parity]:videoFrame_[parity];real.lease->sourceReference=sourceReferences_[parity];real.lease->baseReference=baseReferences_[parity];real.lease->slot=parity;real.lease->readyFence=realReadyFence;real.lease->readyFenceObject=out.videoFenceObject;real.lease->referencesValid=retainReferences&&sourceReferences_[parity]&&baseReferences_[parity];realLeases_[parity]=real.lease;out.batch.append(std::move(real));
@@ -11755,7 +11951,7 @@ index 2bd03793..c24b3b6c 100644
      if(veyra::log::verboseFrameLogs())veyra::log::info("frame-batch",std::format("batch={} epoch={} revision={} source={} a={} b={} count={} realSlot={} realFence={} genSlot={} genFence={}",out.batch.batchId,epoch_,out.batch.identity.settingsRevision,out.batch.identity.sourceFrameId,out.batch.a100ns,out.batch.b100ns,out.batch.count,parity,out.videoFenceValue,out.genSlot,out.genFenceValue));
      if(pausedEligible&&lastAppliedSettings_){
          pausedNrCacheValid_=true;pausedNrFrame_=frame;pausedNrSourceId_=sourceFrameId;pausedNrPts_=ptsMs;
-@@ -6729,7 +7914,7 @@ bool EnhanceGraph::resolveFrame(FrameOutputs& out,uint32_t index)
+@@ -6729,7 +7930,7 @@ bool EnhanceGraph::resolveFrame(FrameOutputs& out,uint32_t index)
          frame.validity=GenerationValidity::Failed;failedBackend_=engine::FailedBackend::Fg;
          return true;
      }
@@ -11764,7 +11960,7 @@ index 2bd03793..c24b3b6c 100644
          frame.validity=GenerationValidity::Valid;++metrics_.fgGeneratedFrames;
          return true;
      }
-@@ -6850,7 +8035,8 @@ bool EnhanceGraph::applySettings(const engine::EnhancementSettings& s,const Enha
+@@ -6850,7 +8051,8 @@ bool EnhanceGraph::applySettings(const engine::EnhancementSettings& s,const Enha
         (desc_.enableNr&&s.nrRuntime!=desc_.nrRuntime)||
         (desc_.enableFg&&(nextFgMultiplier!=desc_.fgMultiplier||s.frameGenerationBackend!=desc_.frameGenerationBackend||
          (desc_.frameGenerationBackend==engine::FrameGenerationBackend::Vfg&&(s.vfgQuality!=desc_.vfgQuality||s.vfgAutoRegulate!=desc_.vfgAutoRegulate||nextFgSmooth!=desc_.fgSmooth||s.vfgPerfOptimized!=desc_.vfgPerfOptimized||s.vfgFlowResolution!=desc_.vfgFlowResolution||s.vfgHighFlowResolution!=desc_.vfgHighFlowResolution))||
@@ -11774,7 +11970,7 @@ index 2bd03793..c24b3b6c 100644
         (desc_.enableSr&&(engine::currentVideoSrQuality(s.videoSrQuality)!=desc_.videoSrQuality||
           ((desc_.videoSrQuality==0||(desc_.dualSr&&desc_.dualSrQuality==0))&&s.dlssSrModel!=desc_.dlssSrModel)))||
         (dlaaRequested()&&s.dlssSrModel!=desc_.dlssSrModel)||
-@@ -6990,7 +8176,7 @@ bool EnhanceGraph::applySettings(const engine::EnhancementSettings& s,const Enha
+@@ -6990,7 +8192,7 @@ bool EnhanceGraph::applySettings(const engine::EnhancementSettings& s,const Enha
          const auto prevResidual=i<oldLayersResidual.size()?oldLayersResidual[i]:layer.residualSettings;
          const auto nextProtection=i<desc_.nrLayersProtection.size()?desc_.nrLayersProtection[i]:s.protection;
          const auto prevProtection=i<oldLayersProtection.size()?oldLayersProtection[i]:layer.protection;
@@ -11783,7 +11979,7 @@ index 2bd03793..c24b3b6c 100644
          const bool thisModelChanged=!(nextModel==prevModel);
          const bool thisPostChanged=!(nextResidual==prevResidual)||!(nextProtection==prevProtection);
          if(s.nr){
-@@ -7065,7 +8251,9 @@ uint32_t EnhanceGraph::actualFlowPerf()const{return nvof_?nvof_->caps().actualPe
+@@ -7065,7 +8267,9 @@ uint32_t EnhanceGraph::actualFlowPerf()const{return nvof_?nvof_->caps().actualPe
  bool EnhanceGraph::vfgFastReady() const { return vfgBackend_&&vfgBackend_->fastReady(); }
  bool EnhanceGraph::fgCreated() const
  {
@@ -11794,7 +11990,7 @@ index 2bd03793..c24b3b6c 100644
  }
  
  uint64_t EnhanceGraph::lastNvofSignal() const
-@@ -7213,6 +8401,7 @@ void EnhanceGraph::shutdown()
+@@ -7213,6 +8417,7 @@ void EnhanceGraph::shutdown()
      }
      const bool deferBusyGpuTeardown = !queueDrained && deviceAlive;
      presentationFences_={};presentationValues_={};
@@ -11802,12 +11998,13 @@ index 2bd03793..c24b3b6c 100644
      for(auto& input:hardwareInputFrames_)input.reset();
      Status st = Status::Ok;
      if (nv12Ctx_ != nullptr) { sws_freeContext(nv12Ctx_); nv12Ctx_ = nullptr; }
-@@ -7282,12 +8471,44 @@ void EnhanceGraph::shutdown()
+@@ -7282,12 +8487,44 @@ void EnhanceGraph::shutdown()
      vfgBackend_.reset();
      amdVfgBackend_.reset();
      rife_.reset();
+-    amfSrCodedInput_={};amfSrCodedOutput_={};amfSrTransfer_={};
 +    pushFlow_.reset();   // PushFPS layer
-     amfSrCodedInput_={};amfSrCodedOutput_={};amfSrTransfer_={};
++    srCodedInput_={};srCodedOutput_={};srCodedTransfer_={};
      nisSr_={};
      if (fgBackend_) featuresReleased=fgBackend_->release()&&featuresReleased;
      if(firstVideoSrBackend_){featuresReleased=firstVideoSrBackend_->release()&&featuresReleased;firstVideoSrBackend_.reset();}
@@ -11848,7 +12045,7 @@ index 2bd03793..c24b3b6c 100644
      if(videoHdrBackend_)featuresReleased=videoHdrBackend_->release()&&featuresReleased;
      videoHdrBackend_.reset();videoHdrInput_.Reset();videoHdrOutput_.Reset();
      if (srBackend_) featuresReleased=srBackend_->release()&&featuresReleased;
-@@ -7304,6 +8525,11 @@ void EnhanceGraph::shutdown()
+@@ -7304,6 +8541,11 @@ void EnhanceGraph::shutdown()
              veyra::log::error("graph", std::format("nvof unregisterAll failed status={}", static_cast<int>(us)));
          }
      }
@@ -11860,7 +12057,7 @@ index 2bd03793..c24b3b6c 100644
      nvofCostTex_.Reset();
      nvofRawTex_.Reset();
      nvofReverseCostTex_.Reset();nvofReverseTex_.Reset();
-@@ -7315,7 +8541,13 @@ void EnhanceGraph::shutdown()
+@@ -7315,7 +8557,13 @@ void EnhanceGraph::shutdown()
      nvofInB_.Reset();
      nvofInA_.Reset();
      nvofSwap_ = false;
@@ -11875,7 +12072,7 @@ index 2bd03793..c24b3b6c 100644
  
      if (nvofOutEvent_ != nullptr) { CloseHandle(nvofOutEvent_); nvofOutEvent_ = nullptr; }
      // Each NR instance owns a core-allocated parameter block independently of
-@@ -7444,6 +8676,9 @@ void EnhanceGraph::shutdown()
+@@ -7444,6 +8692,9 @@ void EnhanceGraph::shutdown()
      subtitleHold_.reset();
      hudProtect_.reset();
      hudLock_.reset();
@@ -11885,7 +12082,7 @@ index 2bd03793..c24b3b6c 100644
      for(auto& r:exclusionVideo_)r.Reset();
      for(auto& r:hudDetectionSource_)r.Reset();
      for(auto& r:exclusionUi_)r.Reset();
-@@ -7477,4 +8712,212 @@ void EnhanceGraph::shutdown()
+@@ -7477,4 +8728,212 @@ void EnhanceGraph::shutdown()
      (void)st;
  }
  
@@ -12100,7 +12297,7 @@ index 2bd03793..c24b3b6c 100644
  } // namespace veyra::pipeline
 diff --git a/src/pipeline/NisPass.cpp b/src/pipeline/NisPass.cpp
 new file mode 100644
-index 00000000..8cd71d46
+index 0000000..8cd71d4
 --- /dev/null
 +++ b/src/pipeline/NisPass.cpp
 @@ -0,0 +1,141 @@
@@ -12247,7 +12444,7 @@ index 00000000..8cd71d46
 +}
 diff --git a/src/pipeline/PushHudLock.cpp b/src/pipeline/PushHudLock.cpp
 new file mode 100644
-index 00000000..3d499a4d
+index 0000000..3d499a4
 --- /dev/null
 +++ b/src/pipeline/PushHudLock.cpp
 @@ -0,0 +1,265 @@
@@ -12518,7 +12715,7 @@ index 00000000..3d499a4d
 +}
 diff --git a/src/pipeline/PushMpcCutGuard.cpp b/src/pipeline/PushMpcCutGuard.cpp
 new file mode 100644
-index 00000000..7c6f9c3c
+index 0000000..7c6f9c3
 --- /dev/null
 +++ b/src/pipeline/PushMpcCutGuard.cpp
 @@ -0,0 +1,431 @@
@@ -12955,7 +13152,7 @@ index 00000000..7c6f9c3c
 +}  // namespace veyra::pipeline
 diff --git a/src/pipeline/PushMpcLinePass.cpp b/src/pipeline/PushMpcLinePass.cpp
 new file mode 100644
-index 00000000..e7312519
+index 0000000..e731251
 --- /dev/null
 +++ b/src/pipeline/PushMpcLinePass.cpp
 @@ -0,0 +1,140 @@
@@ -13101,7 +13298,7 @@ index 00000000..e7312519
 +}
 diff --git a/src/pipeline/PushOverlayPass.cpp b/src/pipeline/PushOverlayPass.cpp
 new file mode 100644
-index 00000000..e05258e5
+index 0000000..e05258e
 --- /dev/null
 +++ b/src/pipeline/PushOverlayPass.cpp
 @@ -0,0 +1,292 @@
@@ -13398,7 +13595,7 @@ index 00000000..e05258e5
 +}
 +}
 diff --git a/src/pipeline/SubtitleHold.cpp b/src/pipeline/SubtitleHold.cpp
-index 49f46b38..03c37a7a 100644
+index 49f46b3..03c37a7 100644
 --- a/src/pipeline/SubtitleHold.cpp
 +++ b/src/pipeline/SubtitleHold.cpp
 @@ -9,9 +9,11 @@ namespace veyra::pipeline {
@@ -13597,7 +13794,7 @@ index 49f46b38..03c37a7a 100644
      tracker.queueTransition(list, generated, D3D12_RESOURCE_STATE_COMMON);
      for (ID3D12Resource* r : reads) tracker.queueTransition(list, r, D3D12_RESOURCE_STATE_COMMON);
 diff --git a/src/pipeline/VfgAmdDmlBackend.cpp b/src/pipeline/VfgAmdDmlBackend.cpp
-index 430a4489..3affe099 100644
+index 430a448..3affe09 100644
 --- a/src/pipeline/VfgAmdDmlBackend.cpp
 +++ b/src/pipeline/VfgAmdDmlBackend.cpp
 @@ -2,6 +2,7 @@
@@ -13930,7 +14127,7 @@ index 430a4489..3affe099 100644
  bool VfgAmdDmlBackend::capture(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, CaptureMode) { return false; }
  bool VfgAmdDmlBackend::generate(unsigned, unsigned, unsigned, bool, const std::function<void()>&) { return false; }
 diff --git a/src/pipeline/VfgBackend.cpp b/src/pipeline/VfgBackend.cpp
-index 35c6578e..38f8b244 100644
+index 35c6578..38f8b24 100644
 --- a/src/pipeline/VfgBackend.cpp
 +++ b/src/pipeline/VfgBackend.cpp
 @@ -1,6 +1,7 @@
@@ -14524,7 +14721,7 @@ index 35c6578e..38f8b244 100644
              if(p.inputSemaphore)p.cu(p.cuDestroyExternalSemaphoreFn(p.inputSemaphore),"destroy input semaphore");
              if(p.stream)p.cu(p.cuStreamDestroyFn(p.stream),"cuStreamDestroy");
 diff --git a/src/pipeline/VfxSrBackend.cpp b/src/pipeline/VfxSrBackend.cpp
-index 2c8e2134..02a53e8f 100644
+index 2c8e213..02a53e8 100644
 --- a/src/pipeline/VfxSrBackend.cpp
 +++ b/src/pipeline/VfxSrBackend.cpp
 @@ -8,7 +8,9 @@
@@ -14685,7 +14882,7 @@ index 2c8e2134..02a53e8f 100644
  }
 diff --git a/src/pushflow/PushFlowBackend.cpp b/src/pushflow/PushFlowBackend.cpp
 new file mode 100644
-index 00000000..6b2e9385
+index 0000000..6b2e938
 --- /dev/null
 +++ b/src/pushflow/PushFlowBackend.cpp
 @@ -0,0 +1,1589 @@
@@ -16279,7 +16476,7 @@ index 00000000..6b2e9385
 +
 +} // namespace veyra::pushflow
 diff --git a/tests/integration/LmxxfNrGraphTests.cpp b/tests/integration/LmxxfNrGraphTests.cpp
-index ae0bff86..d3614223 100644
+index ae0bff8..d361422 100644
 --- a/tests/integration/LmxxfNrGraphTests.cpp
 +++ b/tests/integration/LmxxfNrGraphTests.cpp
 @@ -9,6 +9,9 @@
@@ -16430,7 +16627,7 @@ index ae0bff86..d3614223 100644
      // Keep both identity modules resident so per-model creation counters span
 diff --git a/tests/integration/PushMpcDmlVfgGpuTests.cpp b/tests/integration/PushMpcDmlVfgGpuTests.cpp
 new file mode 100644
-index 00000000..b8cb90a4
+index 0000000..b8cb90a
 --- /dev/null
 +++ b/tests/integration/PushMpcDmlVfgGpuTests.cpp
 @@ -0,0 +1,332 @@
@@ -16768,7 +16965,7 @@ index 00000000..b8cb90a4
 +}
 diff --git a/tests/integration/PushOverlayGpuTests.cpp b/tests/integration/PushOverlayGpuTests.cpp
 new file mode 100644
-index 00000000..161a56b9
+index 0000000..161a56b
 --- /dev/null
 +++ b/tests/integration/PushOverlayGpuTests.cpp
 @@ -0,0 +1,659 @@
@@ -17432,7 +17629,7 @@ index 00000000..161a56b9
 +    return failures ? 1 : 0;
 +}
 diff --git a/tests/unit/NrReuseTests.cpp b/tests/unit/NrReuseTests.cpp
-index 24beb937..2950f83e 100644
+index 24beb93..2950f83 100644
 --- a/tests/unit/NrReuseTests.cpp
 +++ b/tests/unit/NrReuseTests.cpp
 @@ -4,6 +4,7 @@
@@ -17464,7 +17661,7 @@ index 24beb937..2950f83e 100644
  }
 diff --git a/tests/unit/PushFlow2Tests.cpp b/tests/unit/PushFlow2Tests.cpp
 new file mode 100644
-index 00000000..92513a43
+index 0000000..92513a4
 --- /dev/null
 +++ b/tests/unit/PushFlow2Tests.cpp
 @@ -0,0 +1,81 @@
@@ -17551,7 +17748,7 @@ index 00000000..92513a43
 +}
 diff --git a/tests/unit/PushFlowGuardTests.cpp b/tests/unit/PushFlowGuardTests.cpp
 new file mode 100644
-index 00000000..bbae4de2
+index 0000000..bbae4de
 --- /dev/null
 +++ b/tests/unit/PushFlowGuardTests.cpp
 @@ -0,0 +1,92 @@
@@ -17649,7 +17846,7 @@ index 00000000..bbae4de2
 +}
 diff --git a/tests/unit/PushFlowMotionTests.cpp b/tests/unit/PushFlowMotionTests.cpp
 new file mode 100644
-index 00000000..03df5212
+index 0000000..03df521
 --- /dev/null
 +++ b/tests/unit/PushFlowMotionTests.cpp
 @@ -0,0 +1,221 @@
@@ -17876,7 +18073,7 @@ index 00000000..03df5212
 +}
 diff --git a/tests/unit/PushFlowPredictTests.cpp b/tests/unit/PushFlowPredictTests.cpp
 new file mode 100644
-index 00000000..14ce9a4c
+index 0000000..14ce9a4
 --- /dev/null
 +++ b/tests/unit/PushFlowPredictTests.cpp
 @@ -0,0 +1,105 @@
@@ -17987,7 +18184,7 @@ index 00000000..14ce9a4c
 +}
 diff --git a/tests/unit/PushHudStillTests.cpp b/tests/unit/PushHudStillTests.cpp
 new file mode 100644
-index 00000000..40a1a645
+index 0000000..40a1a64
 --- /dev/null
 +++ b/tests/unit/PushHudStillTests.cpp
 @@ -0,0 +1,147 @@
@@ -18140,7 +18337,7 @@ index 00000000..40a1a645
 +}
 diff --git a/tests/unit/PushMpcDmlVfgTests.cpp b/tests/unit/PushMpcDmlVfgTests.cpp
 new file mode 100644
-index 00000000..f4b4be8d
+index 0000000..f4b4be8
 --- /dev/null
 +++ b/tests/unit/PushMpcDmlVfgTests.cpp
 @@ -0,0 +1,113 @@
@@ -18259,7 +18456,7 @@ index 00000000..f4b4be8d
 +}
 diff --git a/tests/unit/PushOverlayTests.cpp b/tests/unit/PushOverlayTests.cpp
 new file mode 100644
-index 00000000..478d8b13
+index 0000000..478d8b1
 --- /dev/null
 +++ b/tests/unit/PushOverlayTests.cpp
 @@ -0,0 +1,455 @@
@@ -18720,7 +18917,7 @@ index 00000000..478d8b13
 +}
 diff --git a/tests/unit/VfgEma32BuilderTests.cpp b/tests/unit/VfgEma32BuilderTests.cpp
 new file mode 100644
-index 00000000..e71c016a
+index 0000000..e71c016
 --- /dev/null
 +++ b/tests/unit/VfgEma32BuilderTests.cpp
 @@ -0,0 +1,285 @@
@@ -19011,7 +19208,7 @@ index 00000000..e71c016a
 +}
 diff --git a/third_party/nis/LICENSE.txt b/third_party/nis/LICENSE.txt
 new file mode 100644
-index 00000000..68a4742e
+index 0000000..68a4742
 --- /dev/null
 +++ b/third_party/nis/LICENSE.txt
 @@ -0,0 +1,20 @@
@@ -19038,7 +19235,7 @@ index 00000000..68a4742e
 \ No newline at end of file
 diff --git a/third_party/nis/PUSHFPS_ORIGIN.md b/third_party/nis/PUSHFPS_ORIGIN.md
 new file mode 100644
-index 00000000..e217212d
+index 0000000..e217212
 --- /dev/null
 +++ b/third_party/nis/PUSHFPS_ORIGIN.md
 @@ -0,0 +1,23 @@

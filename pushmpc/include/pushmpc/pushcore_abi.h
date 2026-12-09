@@ -335,7 +335,7 @@ typedef struct PushCoreSettings {
                                       plainly (route-C refusal ladder; from the first frame or from the frame the fallback failed) */
 #define PUSHCORE_SR_METHOD_DLSS 8u /* pushcore_features2() PUSHCORE_FEATURE2_DLSS_SR: NVIDIA DLSS Super Resolution (nvngx_dlss.dll in the
                                       runtime, RTX cards), temporal in the graph's DLSS slot (the same flow motion, depth and reset rule
-                                      as FSR / XeSS); srQuality picks the model (PUSHCORE_DLSS_SR_MODEL_*; 0 / out of range = K).
+                                      as FSR / XeSS); srQuality picks the model (PUSHCORE_DLSS_SR_MODEL_*; 0 / out of range = the SDK model for the scale: M up to 2.5x, L above).
                                       PUSHCORE_CAP_DLSS_SR off (not an RTX card, or the file missing): RTX VSR, as asked for RTX */
 #define PUSHCORE_DLSS_SR_MODEL_K 1u /* DLSS 4 (preset K) */
 #define PUSHCORE_DLSS_SR_MODEL_M 2u /* DLSS 4.5 (preset M; nvngx_dlss.dll 310.5+) */
