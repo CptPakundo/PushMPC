@@ -62,12 +62,20 @@ struct Resolved {
     uint32_t implKey() const { uint32_t k = 0; for (size_t i = 0; i < size_t(Impl::Count); ++i) k |= uint32_t(impl[i]) << (4 * i); return k; }   // graph rebuild key
 };
 
-// What the graph has: frame generation in the graph, VFG as its method, an SR stage, NR. The one derivation from a struct
-// (FactsOf: what the host asks) serves the host's wire and compares; the core passes its graph's own facts (VPL / XeFG on the
-// present path, an FG fallback, the ceiling: the graph makes no frames = no fg).
-struct Facts { bool fg, vfg, sr, nr; };
-inline Facts FactsOf(const PushCoreSettings& p) { const bool fg = p.multiplier > 1; return {fg, fg && p.fgBackend == PUSHCORE_FG_VFG, p.sr != 0, p.nr != 0}; }
-inline bool Holds(Gate g, const Facts& f) { const bool on[size_t(Gate::Count)] = {true, f.fg, f.vfg, f.sr, f.nr}; return on[size_t(g)]; }
+// What the graph has: frame generation in the graph, VFG as its method, an SR stage, NR, an optical-flow pass. The one derivation
+// (OfRun: the run's fg / FG method / sr / SR method / nr) serves the host's wire and compares (FactsOf: what the host asks) and the
+// core (its graph's own: VPL / XeFG on the present path, an FG fallback, the ceiling: the graph makes no frames = no fg).
+// flow = the engine's flowUsed (EnhancementSettings::active()) over what the core sets: NR (its motion = optical flow), a temporal
+// SR (FSR / XeSS, srMotion = optical flow), an FG that reads flow (all but VFG / AMD VFG / PushFlow / AMD FRC / VPL: errs to true
+// for XeFG), the border guard pinned on in-graph FG. DLAA: the core never enables it.
+struct Facts { bool fg, vfg, sr, nr, flow; };
+inline Facts OfRun(const PushCoreSettings& p, bool fg, uint32_t fgm, bool sr, uint32_t srm, bool nr) {
+    const bool fgFlow = fg && fgm != PUSHCORE_FG_VFG && fgm != PUSHCORE_FG_PUSHFLOW && fgm != PUSHCORE_FG_AMDFRC && fgm != PUSHCORE_FG_VPL;
+    const bool guard = fg && (p.extMask & PUSHCORE_EXT_FG_GUARDS) && (p.fgGuards & 2u);
+    return {fg, fg && fgm == PUSHCORE_FG_VFG, sr, nr, nr || (sr && (srm == PUSHCORE_SR_METHOD_FSR || srm == PUSHCORE_SR_METHOD_XESS)) || fgFlow || guard};
+}
+inline Facts FactsOf(const PushCoreSettings& p) { return OfRun(p, p.multiplier > 1, p.fgBackend, p.sr != 0, p.srMethod, p.nr != 0); }
+inline bool Holds(Gate g, const Facts& f) { const bool on[size_t(Gate::Count)] = {true, f.fg, f.vfg, f.sr, f.nr, f.flow}; return on[size_t(g)]; }
 // The gate (schema/settings.json's gate column, generated as kGateSlices): a slice whose gate fails reads 0 (Auto); an E-ABI bit
 // none of whose slices holds is dropped. One rule for every host (the GPU harness included): a graph without FG carries no HUD bits.
 inline PushCoreSettings Gated(const PushCoreSettings& s, const Facts& f) {

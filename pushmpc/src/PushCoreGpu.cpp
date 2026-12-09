@@ -3192,7 +3192,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
         {   // the asked FG (the graph's own facts resolve below)
             const bool fgAsked = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE;
-            eabi = pushmpc::eabi::Resolve(settings, {fgAsked, fgAsked && tryFg == PUSHCORE_FG_VFG, settings.sr != 0, settings.nr != 0}, false, true);
+            eabi = pushmpc::eabi::Resolve(settings, pushmpc::eabi::OfRun(settings, fgAsked, tryFg, settings.sr != 0, settings.srMethod, settings.nr != 0), false, true);
         }
         if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1) {   // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): installed, 2x-3x, SDR output only
             const char* why = !veyra::gfx::RifeDmlBackend::compiledIn() || !veyra::gfx::RifeDmlBackend::runtimeInstalled() ? "not installed" : hdrOutWanted ? "HDR output (RIFE is SDR only)" : nullptr;
@@ -3301,7 +3301,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             const bool rtxReal = nvidia && runSr == PUSHCORE_SR_METHOD_RTX && s.sr;
             const bool enlarges = veyra::pipeline::srStageExtents({stream.width, stream.height}, s.srTarget).enlarges();
             const bool fg = s.multiplier > 1;   // the graph makes frames (not VPL / XeFG on the present path, not an FG fallback)
-            eabi = pushmpc::eabi::Resolve(settings, {fg, fg && tryFg == PUSHCORE_FG_VFG, bool(s.sr), settings.nr != 0}, rtxReal, enlarges);
+            eabi = pushmpc::eabi::Resolve(settings, pushmpc::eabi::OfRun(settings, fg, tryFg, bool(s.sr), runSr, settings.nr != 0), rtxReal, enlarges);
             pushmpc::eabi::Apply(s, eabi, settings.extMask, rtxReal, enlarges);
         }
         s.nr = settings.nr != 0;

@@ -395,7 +395,7 @@ function switchProviders(id) {
     const type = rd('schema/auto/types.json').types.find((x) => x.id === sw.choice) || fail(`impl ${id}: no type ${sw.choice}`);
     return { type: sw.choice, impls: type.impls.filter((m) => mine.has(m.provider)) };
 }
-const GATES = ['fg', 'vfg', 'sr', 'nr'], REACH = ['live', 'graph'], SLICE = 32;
+const GATES = ['fg', 'vfg', 'sr', 'nr', 'flow'], REACH = ['live', 'graph'], SLICE = 32;
 function coreTargets(r, val, words) {   // the core column: names are checked by the compiler (macro, offsetof), numbers here
     if (r.ctype !== 'int' || val.get(r.default) !== '-1') fail(`${r.field}: a core row is int, its default the Auto word = -1`);
     const vals = words.filter(([w]) => w !== r.default).map(([, v]) => Number(v));
@@ -531,7 +531,7 @@ function genEabiGates(t) {
     const C = rows(t).filter((x) => x.core.length), gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
     return [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "pushcore_abi.h"', '',
         'namespace pushmpc::eabi {', '',
-        'enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Count };   // the graph fact a slice needs (None: always)',
+        'enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Flow, Count };   // the graph fact a slice needs (None: always)',
         'struct GateSlice { uint32_t bit; size_t offset; uint32_t mask; Gate gate; };',
         'inline constexpr GateSlice kGateSlices[] = {',
         ...C.flatMap((x) => x.core.map((g) => `    {PUSHCORE_EXT_${g.bit}, offsetof(PushCoreSettings, ${g.field}), `

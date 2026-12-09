@@ -6,7 +6,7 @@
 
 namespace pushmpc::eabi {
 
-enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Count };   // the graph fact a slice needs (None: always)
+enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Flow, Count };   // the graph fact a slice needs (None: always)
 struct GateSlice { uint32_t bit; size_t offset; uint32_t mask; Gate gate; };
 inline constexpr GateSlice kGateSlices[] = {
     {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect), 0xffffffffu, Gate::Nr},   // nrHdrProtect
@@ -23,9 +23,9 @@ inline constexpr GateSlice kGateSlices[] = {
     {PUSHCORE_EXT_VFG_HIGH_FLOW, offsetof(PushCoreSettings, vfgHighFlowRes), 0xffffffffu, Gate::Vfg},   // vfgHighFlowRes
     {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0x1u, Gate::Vfg},   // vfgMixedTiers
     {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0x2u, Gate::None},   // vfgFastFallback
-    {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality), 0xffffffffu, Gate::None},   // flowQuality
-    {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid), 0xffffffffu, Gate::None},   // nvidiaFlowGrid
-    {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes), 0xffffffffu, Gate::None},   // amdFlowHalfRes
+    {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality), 0xffffffffu, Gate::Flow},   // flowQuality
+    {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid), 0xffffffffu, Gate::Flow},   // nvidiaFlowGrid
+    {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes), 0xffffffffu, Gate::Flow},   // amdFlowHalfRes
     {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0xfu, Gate::Fg},   // implHud
     {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0xf0u, Gate::Fg},   // implSubtitle
     {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0xf00u, Gate::Fg},   // implRife

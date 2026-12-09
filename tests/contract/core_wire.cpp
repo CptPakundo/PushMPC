@@ -19,7 +19,7 @@ namespace {
 namespace ea = pushmpc::eabi;
 namespace w = pm::wire;
 // what the core resolved, as the field word it read (the one hand list: a reader per E-ABI field)
-constexpr ea::Facts kAll{true, true, true, true};
+constexpr ea::Facts kAll{true, true, true, true, true};
 uint32_t ReadBack(const PushCoreSettings& p, size_t at, const ea::Facts& f = kAll) {
     const ea::Resolved r = ea::Resolve(p, f, true, false);               // RTX VSR on NVIDIA, no enlargement: every other core gate open
     uint32_t impl = 0;
@@ -45,7 +45,7 @@ LOGIC_MODULE(core_wire) {
     zero.multiplier = 2; zero.fgBackend = PUSHCORE_FG_VFG; zero.sr = zero.nr = 1;   // a graph with every fact (FactsOf): every gate holds
     w::Values core;                                                              // (1) a default Values (Choice{}) = all Auto
     auto fill = [&](const w::Facts& f) { p = zero; w::Fill(p, core.v, f); };
-    fill({true, true, true, true});
+    fill(kAll);
     CHECK(std::memcmp(&p, &zero, sizeof p) == 0);
     w::Resolve(pm::Settings{}, core.v);
     CHECK(core == w::Values{});
@@ -63,7 +63,7 @@ LOGIC_MODULE(core_wire) {
             pm::Settings s{};
             s.*w::kMembers<pm::Settings>[i] = v;
             w::Resolve(s, core.v);
-            fill({true, true, true, true});
+            fill(kAll);
             PushCoreSettings rest = p;
             rest.extMask = 0;
             const std::wstring key = std::wstring(d.key, d.key + std::strlen(d.key)) + L"=" + std::to_wstring(v) + L" ";   // the key text: the raw value
@@ -89,9 +89,9 @@ LOGIC_MODULE(core_wire) {
                 CHECK((ReadBack(bad, t.offset) & t.mask) != raw);
             }
             if (t.gate == w::Gate::None) continue;                               // (4) core = the row's last value
-            bool on[size_t(w::Gate::Count)] = {true, true, true, true, true};
+            bool on[size_t(w::Gate::Count)] = {true, true, true, true, true, true};
             on[size_t(t.gate)] = false;
-            const ea::Facts f{on[size_t(w::Gate::Fg)], on[size_t(w::Gate::Vfg)], on[size_t(w::Gate::Sr)], on[size_t(w::Gate::Nr)]};
+            const ea::Facts f{on[size_t(w::Gate::Fg)], on[size_t(w::Gate::Vfg)], on[size_t(w::Gate::Sr)], on[size_t(w::Gate::Nr)], on[size_t(w::Gate::Flow)]};
             fill(f);
             bool ok = (p.extMask & t.bit) == 0 && Word(p, t.offset) == 0;
             // the core's gate (eabi::Resolve, the one entry; hosts that skip the wire included): the struct filled under every fact
@@ -135,5 +135,17 @@ LOGIC_MODULE(core_wire) {
         const uint32_t sent = ea::Gated(planned, f).extMask;
         CHECK(same && (off != 1 || ((planned.extMask & PUSHCORE_EXT_HUD_PROTECT) && !(sent & PUSHCORE_EXT_HUD_PROTECT) && (sent & PUSHCORE_EXT_IMPL_PICK)))
               && (off != 4 || ((planned.extMask & PUSHCORE_EXT_NR_HDR_PROTECT) && !(sent & PUSHCORE_EXT_NR_HDR_PROTECT))));
+    }
+    // (6) the flow fact (OfRun, the engine's flowUsed over what the core sets): fg, FG method, sr, SR method, nr, border guard pinned -> flow
+    struct { bool fg; uint32_t fgm; bool sr; uint32_t srm; bool nr, guard, flow; } const kFlow[] = {
+        {false, PUSHCORE_FG_VFG, false, 0, false, false, false}, {true, PUSHCORE_FG_VFG, true, 0, false, false, false},
+        {false, PUSHCORE_FG_VFG, false, 0, true, false, true}, {false, PUSHCORE_FG_VFG, true, PUSHCORE_SR_METHOD_FSR, false, false, true},
+        {false, PUSHCORE_FG_VFG, true, PUSHCORE_SR_METHOD_XESS, false, false, true}, {true, PUSHCORE_FG_DLSSG, false, 0, false, false, true},
+        {true, PUSHCORE_FG_PUSHFLOW, false, 0, false, false, false}, {true, PUSHCORE_FG_VFG, false, 0, false, true, true},
+        {false, PUSHCORE_FG_DLSSG, false, 0, false, true, false}};
+    for (const auto& c : kFlow) {
+        PushCoreSettings g = zero;
+        g.extMask = c.guard ? PUSHCORE_EXT_FG_GUARDS : 0; g.fgGuards = 2;
+        CHECK(ea::OfRun(g, c.fg, c.fgm, c.sr, c.srm, c.nr).flow == c.flow);
     }
 }
