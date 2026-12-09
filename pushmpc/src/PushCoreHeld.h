@@ -14,7 +14,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d11_4.h>
-#include <d3dcompiler.h>
+#include "PushCoreShaderBlobs.h"
 #include <wrl/client.h>
 
 #include <array>
@@ -115,6 +115,7 @@ void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
     }
 }
 )HLSL";
+inline constexpr shaders::Pass kHeldShaders{kHeldHlsl, "PushMpcHeld", {"CS_Held"}};   // its shaders, in init order (the prewarm compiles the same list)
 
 class HeldDetector {
 public:
@@ -125,10 +126,7 @@ public:
     {
         dev_ = device;
         if (FAILED(dev_.As(&dev3_))) return failWith("no ID3D11Device3 (plane views)");
-        Microsoft::WRL::ComPtr<ID3DBlob> cs, err;
-        if (FAILED(D3DCompile(kHeldHlsl, std::strlen(kHeldHlsl), "PushMpcHeld", nullptr, nullptr, "CS_Held", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &cs, &err)))
-            return failWith(std::string("compile CS_Held: ") + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"));
-        if (FAILED(dev_->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, &cs_))) return failWith("CreateComputeShader");
+        if (std::string err; !shaders::ComputeShaders(dev_.Get(), kHeldShaders, &err, cs_)) return failWith(err);
         D3D11_BUFFER_DESC bd{};
         bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cb_))) return failWith("CreateBuffer(constants)");

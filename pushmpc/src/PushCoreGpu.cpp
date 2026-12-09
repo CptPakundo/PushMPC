@@ -1331,15 +1331,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME")) gmm.dumpFrame = uint64_t(std::max(2, std::atoi(e)));   // P502 TEST ONLY (default 4)
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP_XY")) { unsigned x = 0, y = 0; if (std::sscanf(e, "%u %u", &x, &y) == 2) { gmm.dx = x & ~1u; gmm.dy = y & ~1u; } }   // P556 TEST ONLY (even; the box must fit or nothing is dumped)
             const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
-            for (int i = 0; i < 4; ++i) {
-                ComPtr<ID3DBlob> b, err;
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, eps[i], "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile", hr);
-                if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.cs[i]))) return bad("CreateComputeShader", hr);
-            }
+            for (int i = 0; i < 4; ++i) if (FAILED(hr = pushmpc::shaders::ComputeShader(d11.Get(), gq::kHlsl, "PushCoreGrain", eps[i], gmm.cs[i], nullptr, mac))) return bad(eps[i], hr);
             {   // P527: the cut statistic pass and its 3-uint buffer (+ the TEST ONLY staging ring)
-                ComPtr<ID3DBlob> b, err;
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, "GmCut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmCut", hr);
-                if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csCut))) return bad("CreateComputeShader GmCut", hr);
+                if (FAILED(hr = pushmpc::shaders::ComputeShader(d11.Get(), gq::kHlsl, "PushCoreGrain", "GmCut", gmm.csCut, nullptr, mac))) return bad("GmCut", hr);
                 D3D11_BUFFER_DESC cd{}; cd.ByteWidth = 16; cd.Usage = D3D11_USAGE_DEFAULT; cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
                 if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &gmm.cutB))) return bad("cut buffer", hr);
                 D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32_UINT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = 4;
@@ -1347,8 +1341,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 if (FAILED(hr = d11->CreateShaderResourceView(gmm.cutB.Get(), &sv, &gmm.cutS)) || FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU))) return bad("cut views", hr);
                 uv.Buffer.NumElements = 3; if (FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU3))) return bad("cut view 0..2", hr);   // P529
                 { const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU.Get(), z); }   // P529: the epoch starts at 0 with the host count
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, "GmEpoch", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmEpoch", hr);
-                if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csEp))) return bad("CreateComputeShader GmEpoch", hr);
+                if (FAILED(hr = pushmpc::shaders::ComputeShader(d11.Get(), gq::kHlsl, "PushCoreGrain", "GmEpoch", gmm.csEp, nullptr, mac))) return bad("GmEpoch", hr);
                 cd.Usage = D3D11_USAGE_STAGING; cd.BindFlags = 0; cd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                 for (auto& st : gmm.cutSt) if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &st))) return bad("cut staging", hr);
             }
@@ -1567,9 +1560,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 || FAILED(d11->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &fo, sizeof fo)) || !fo.ExtendedDoublesShaderInstructions) {
                 veyra::log::info("pushcore", "TEST ONLY GPU meter align: no D3D11 (extended) doubles, the CPU meter align stays"); g.broken = true; return false; } }
         auto comp = [&](const char* src, const char* ep, const D3D_SHADER_MACRO* def, ComPtr<ID3D11ComputeShader>& o) {
-            ComPtr<ID3DBlob> b, err;
-            if (FAILED(hr = D3DCompile(src, std::strlen(src), "PushCoreGrain", def, nullptr, ep, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return false;
-            return SUCCEEDED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o));
+            return SUCCEEDED(hr = pushmpc::shaders::ComputeShader(d11.Get(), src, "PushCoreGrain", ep, o, nullptr, def));
         };
         const struct { const char* ep; ComPtr<ID3D11ComputeShader>* o; } al[] = {{"GaGaussH", &g.gh}, {"GaGaussV", &g.gv}, {"GaBmean", &g.bm}, {"GaWarpBil", &g.wb},
             {"GaBlock", &g.bl}, {"GaPick", &g.pk}, {"GaMed3", &g.md}, {"GaMedian", &g.me}, {"GaCand", &g.ca}, {"GaField", &g.fd}, {"GaWarpBic", &g.wc},
@@ -5807,7 +5798,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         if (!holdRepairWanted()) { veyra::log::info("pushcore", "source repair off: Animation mode Off (drawings keep their own timing)"); return; }
         if (holdOn && pushmpc::held::RepairModeOf(holdMode[0], holdMode[1]) == pushmpc::held::AnimMode::CameraOnly)
             veyra::log::info("pushcore", "source repair for Camera only: whole-frame lay-ins only (pulldown repeats and held frames inside camera moves); drawings keep their own timing");
-        if (!repairPass.ready() && !repairPass.init(d11.Get())) { veyra::log::warn("pushcore", "source repair unavailable (held frames re-timed whole, graph at k): " + repairPass.why()); return; }
+        if (!repairPass.ready()) {
+            const auto ti = Clock::now();
+            if (!repairPass.init(d11.Get())) { veyra::log::warn("pushcore", "source repair unavailable (held frames re-timed whole, graph at k): " + repairPass.why()); return; }
+            veyra::log::info("pushcore", std::format("source repair shaders in {:.1f} ms (compiled once per process)", std::chrono::duration<double, std::milli>(Clock::now() - ti).count()));
+        }
         const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
         const bool p010 = stream.format == PUSHCORE_INPUT_P010;
         const DXGI_FORMAT rgbFmt = p010 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -7131,7 +7126,9 @@ void run(uint64_t luid, NgxJob job) {
     veyra::gfx::DeviceContextDesc dd;
     dd.commandSlotCount = 1;
     dd.requiredLuid = luid;
-    std::thread deband([] { pushmpc::Deband::precompile(); });   // the deband pass's shaders, in parallel
+    std::jthread warm([] {   // the core D3D11 passes' bytecode into the process's store, in parallel: no graph open compiles them (SWAP-A1)
+        pushmpc::shaders::Warm(pushmpc::kRegionShaders, pushmpc::kHoldShaders, pushmpc::kHeldShaders, pushmpc::kDebandShaders);
+    });
     const bool d3d = ctx.initialize(dd, status);
     const double d3dMs = msSince(t0);
     int cuDevice = -1; CuRelease cuRelease = nullptr; double cudaMs = -1;
@@ -7161,12 +7158,12 @@ void run(uint64_t luid, NgxJob job) {
         note = std::format("fast start: D3D12 device {} in {:.0f} ms, CUDA primary context {} ({:.0f} ms), adapter {}",
             d3d ? "ready" : "failed", d3dMs, cuDevice >= 0 ? "retained" : "not used", cudaMs, d3d ? narrow(ctx.adapter().description) : std::string("-"));
     }
-    deband.join();
     if (d3d && job.want && ctx.adapter().vendorId == 0x10DE) {
         const std::string n = ngxPrewarm(ctx, job);
         std::lock_guard<std::mutex> lk(lock);
         note += "; " + n;
     }
+    warm.join();
     WaitForSingleObject(release, 30000);
     if (cuDevice >= 0 && cuRelease) cuRelease(cuDevice);
     if (ctx.initialized()) ctx.shutdown();
