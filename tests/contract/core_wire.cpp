@@ -2,7 +2,7 @@
 // core's E-ABI rule (pushmpc/eabi_settings.h ClampMask + Resolve), one pass over every row and word: (1) all Auto = the struct
 // every host sent before the wire, byte for byte (a default Values too); (2) each legal value sets exactly its row's bits, survives ClampMask (a struct
 // ending at a target's field keeps its bit, one byte short drops it) and comes back from eabi::Resolve in its slice, every other byte
-// untouched, and the graph compare (SameGraph) sees it; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
+// untouched, the graph compare (SameGraph) sees it and the graph key (KeyPart) prints it raw; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
 // providers in order); (4) a target whose gate fact is false sends nothing.
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
@@ -58,7 +58,9 @@ LOGIC_MODULE(core_wire) {
             const ea::Resolved got = ea::Resolve(p, true, true, false);          // RTX VSR on NVIDIA, VFG, no enlargement: every core gate open
             PushCoreSettings rest = p;
             rest.extMask = 0;
-            bool ok = core.v[i] == v && p.extMask == bits && ea::ClampMask(bits, sizeof p) == bits && !w::SameGraph(p, zero);   // a pin rebuilds
+            const std::wstring key = std::wstring(d.key, d.key + std::strlen(d.key)) + L"=" + std::to_wstring(v) + L" ";   // the key text: the raw value
+            bool ok = core.v[i] == v && p.extMask == bits && ea::ClampMask(bits, sizeof p) == bits && !w::SameGraph(p, zero)   // a pin rebuilds
+                      && (w::KeyPart(p) + L" ").find(L" " + key) != std::wstring::npos;
             for (int k = 0; k < r.nTargets; ++k) {
                 const w::Target& t = r.targets[k];
                 ok = ok && Word(p, t.offset) == uint32_t(v) << t.shift && (ReadBack(got, t.offset) & t.mask) == uint32_t(v) << t.shift

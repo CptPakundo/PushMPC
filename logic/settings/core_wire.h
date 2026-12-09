@@ -50,12 +50,9 @@ inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f)
     }
 }
 
-// one target's slice word with its bit (bit clear: the slice reads 0)
-inline uint32_t Slice(const PushCoreSettings& p, const Target& t) {
-    uint32_t v;
-    std::memcpy(&v, reinterpret_cast<const char*>(&p) + t.offset, sizeof v);
-    return (p.extMask & t.bit) ? (v & t.mask) | 0x80000000u : 0u;
-}
+// one target's slice, in place (Raw), and as compared: with a bit-set flag (bit clear: reads 0)
+inline uint32_t Raw(const PushCoreSettings& p, const Target& t) { uint32_t v; std::memcpy(&v, reinterpret_cast<const char*>(&p) + t.offset, sizeof v); return v & t.mask; }
+inline uint64_t Slice(const PushCoreSettings& p, const Target& t) { return (p.extMask & t.bit) ? Raw(p, t) | 0x100000000ull : 0u; }
 // the graph part: every target that is not live (a change of one rebuilds); the live part: the rest (setSettings alone)
 inline bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b) {
     for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k)
@@ -79,7 +76,7 @@ inline std::wstring KeyPart(const PushCoreSettings& p) {
     std::wstring k;
     for (const Row& r : kRows) {
         const Target& t = r.targets[0];
-        if (p.extMask & t.bit) k += std::format(L" {}={}", std::wstring(settings::kTable[r.desc].key, settings::kTable[r.desc].key + std::strlen(settings::kTable[r.desc].key)), (Slice(p, t) & t.mask) >> t.shift);
+        if (p.extMask & t.bit) k += std::format(L" {}={}", std::wstring(settings::kTable[r.desc].key, settings::kTable[r.desc].key + std::strlen(settings::kTable[r.desc].key)), Raw(p, t) >> t.shift);
     }
     return k;
 }
