@@ -4,6 +4,7 @@
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
 #include "pmml/runtime.h"
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeFolder
 #include "pmml/upscale.h"
 #include "VfgEma32OnnxBuilder.h"
 #include "pmml/vfg_ema.h"
@@ -900,6 +901,20 @@ static void mlRuntime() {
     CHECK(a.ort && a.ort == b.ort && a.dml && a.dml == b.dml && loads == 2 && a.pair.dml == dirs[3] / "DirectML.dll" && b.pair.dml == a.pair.dml);
     const pmml::MlRuntime c = pmml::acquireMlRuntime("core", roots, &err, fake);
     CHECK(c.ort && c.ort != a.ort && loads == 3 && c.pair.ort == dirs[9] / pmml::ortFileName());
+    // pm::MlRuntimeFolder's order (pure overload on temp folders: env, registry value, <dir>\pmml walking up, data roots)
+    std::error_code ec;
+    const fs::path f = base / "folder", env = f / "env", bare = f / "bare", walk = f / "w" / "pmml", data = f / "data", from = f / "w" / "a" / "core" / "m.dll";
+    for (const fs::path& d : {env, walk, data}) fs::create_directories(d / "ort" / "core", ec), std::fclose(std::fopen((d / "ort" / "core" / pmml::ortFileName()).string().c_str(), "wb"));
+    fs::create_directories(bare / "ort", ec), fs::create_directories(f / "w" / "a" / "pmml" / "ort" / "directml", ec);
+    struct FolderRow { fs::path env, reg, from, want; const char* intent; };
+    for (const FolderRow& r : {FolderRow{env, {}, from, env, "PMML_RUNTIME wins over the walk"},
+                               FolderRow{bare, bare, from, walk, "a folder without ort/core|directml is skipped; <dir>/pmml found walking up"},
+                               FolderRow{{}, {}, f / "x.dll", data, "the data root last"}}) {
+        const fs::path got = pm::MlRuntimeFolder(r.env, r.reg, r.from, {data});
+        if (got != r.want) std::printf("FAIL ml runtime folder row: %s (got %s)\n", r.intent, got.string().c_str());
+        failures += got != r.want;
+    }
+    fs::remove_all(f, ec);
 }
 
 int main() {

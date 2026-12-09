@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <vector>
 #include "pm_root.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -55,10 +56,11 @@ inline std::wstring DataPath(const std::wstring& sub)
 #endif
 }
 
-// pmml's runtime folder (ort\<flavor>\ with an ONNX Runtime library): PMML_RUNTIME, else HKCU <root> MlRuntime, else the
-// first <dir>\pmml walking up from the calling module (<install>\core\pushcore.dll -> <install>\pmml), else
-// DataPath("pmml"); elsewhere PMML_RUNTIME, else the first of DataRoots("pmml"). Empty when none holds a runtime.
-inline std::filesystem::path MlRuntimeFolder()
+// pmml's runtime folder (ort\<flavor>\ with an ONNX Runtime library), the pick on given inputs (pure: the contract rows pass
+// temp folders): env, else the registry value, else the first <dir>\pmml walking up from walkFrom's folder, else the first of
+// data. Empty when none holds a runtime.
+inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& env, const std::filesystem::path& reg,
+                                             const std::filesystem::path& walkFrom, const std::vector<std::filesystem::path>& data)
 {
     namespace fs = std::filesystem;
     const auto ok = [](const fs::path& p) {
@@ -73,24 +75,33 @@ inline std::filesystem::path MlRuntimeFolder()
 #endif
         return false;
     };
-#if defined(_WIN32)
-    if (const fs::path e = EnvW(L"PMML_RUNTIME"); ok(e)) return e;
-    wchar_t buf[1024]{};
-    DWORD size = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && ok(buf)) return buf;
-    HMODULE self = nullptr;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&MlRuntimeFolder), &self)) {
-        wchar_t path[MAX_PATH]{};
-        GetModuleFileNameW(self, path, MAX_PATH);
-        for (fs::path p = fs::path(path).parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path())
-            if (ok(p / L"pmml")) return p / L"pmml";
-    }
-    if (const fs::path d = DataPath(L"pmml"); ok(d)) return d;
-#else
-    if (const char* e = std::getenv("PMML_RUNTIME"); e && *e && ok(fs::path(e))) return fs::path(e);
-    for (const auto& d : DataRoots("pmml")) if (ok(d)) return d;
-#endif
+    if (ok(env)) return env;
+    if (ok(reg)) return reg;
+    for (fs::path p = walkFrom.parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path())
+        if (ok(p / "pmml")) return p / "pmml";
+    for (const auto& d : data) if (ok(d)) return d;
     return {};
+}
+
+// The live pick: PMML_RUNTIME, HKCU <root> MlRuntime, the calling module (<install>\core\pushcore.dll -> <install>\pmml),
+// DataPath("pmml"); elsewhere PMML_RUNTIME, then DataRoots("pmml").
+inline std::filesystem::path MlRuntimeFolder()
+{
+    namespace fs = std::filesystem;
+#if defined(_WIN32)
+    wchar_t buf[1024]{}, path[MAX_PATH]{};
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS) buf[0] = 0;
+    HMODULE self = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(static_cast<fs::path (*)()>(&MlRuntimeFolder)), &self))
+        GetModuleFileNameW(self, path, MAX_PATH);
+    return MlRuntimeFolder(EnvW(L"PMML_RUNTIME"), buf, path, {DataPath(L"pmml")});
+#else
+    const char* e = std::getenv("PMML_RUNTIME");
+    const std::vector<std::string> d = DataRoots("pmml");
+    return MlRuntimeFolder(e ? fs::path(e) : fs::path(), {}, {}, std::vector<fs::path>(d.begin(), d.end()));
+#endif
 }
 
 }  // namespace pm
