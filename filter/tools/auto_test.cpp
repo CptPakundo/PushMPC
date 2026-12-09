@@ -5283,8 +5283,10 @@ int main()
             const int l = LadderLevelSent(LadderWanted(p.level, p.rung2On), true); sent &= l >= 0 && l <= 3 && (p.halfOn ? l == 0 : true); }
         check(sent && LadderLevelSent(3, true) == 3 && LadderLevelSent(3, false) == 0 && LadderLevelSent(2, true) == 2, L"P591 LadderLevelSent/SubmitLevel unchanged for 0..3; the half-step sends level 0");
         check(LadderHalfMult(8, true, true, true) == 4 && LadderHalfMult(4, true, true, true) == 2 && LadderHalfMult(2, true, true, true) == 0 && LadderHalfMult(7, true, true, true) == 0
-              && LadderHalfMult(8, false, true, true) == 0 && LadderHalfMult(8, true, false, true) == 0 && LadderHalfMult(8, true, true, false) == 0,
-              L"P591 half-step: k/2 for even k >= 4 only, Auto-owned, live path, even cadence; pinned / 2x / odd = none");
+              && LadderHalfMult(8, false, true, true) == 0 && LadderHalfMult(8, true, false, true) == 0 && LadderHalfMult(8, true, true, false) == 0
+              && LadderHalfMult(5, true, true, true, 4) == 4 && LadderHalfMult(6, true, true, true, 4) == 4 && LadderHalfMult(5, true, true, true, 0) == 0 && LadderHalfMult(4, true, true, true, 4) == 2
+              && LadderHalfMult(5, false, true, true, 4) == 0 && LadderHalfFromSrc(0, 0, LadderHalfSrc{ 5, true, 5, false, true, 5, 4 }) == 4,
+              L"P591/CAD-18 multiplier rung = the next lower multiplier of the graph k: part B (plan below the graph) -> part A at the plan, part A -> k/2 for even k >= 4; Auto-owned, live path, even cadence; pinned / 2x / odd part A = none");
         check(LadderCapMerged(0, 0) == 0 && LadderCapMerged(0, 4) == 4 && LadderCapMerged(5, 0) == 5 && LadderCapMerged(3, 4) == 3 && LadderCapMerged(7, 4) == 4,
               L"P591 ladder cap merged with the delivery cap: lower non-zero wins (DeliveryCap untouched)");
         check(LadderMultStep(8, 4, 0, 4) && LadderMultStep(4, 8, 4, 0) && !LadderMultStep(8, 6, 0, 0) && !LadderMultStep(8, 4, 4, 4) && !LadderMultStep(8, 8, 0, 4) && !LadderMultStep(4, 6, 4, 4),

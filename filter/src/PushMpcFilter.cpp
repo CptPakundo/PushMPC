@@ -2952,7 +2952,7 @@ private:
     int m_ladAskActed = 0;   // P690: the cost ask Auto last took as an input (Auto thread; follows a lower ask down silently)
     int m_ladHeldAsk = 0;    // P795: the pending ask Auto last answered "same only after the holds" (Auto thread; the swap latch does not yield to it)
     void LadCostRemember() { m_ladCostMem = pm::LadderCostMemOf(m_ladder, m_ladCostMem, pm::LadderUnpack(m_ladSeen).epoch); }
-    std::atomic<int> m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
+    std::atomic<int> m_halfLiveMax = 0, m_halfGraphK = 0; int m_halfPlanK = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
     int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
     std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; Rung2NewGraph zeroes)
     int m_pendingLadCap = 0; uint32_t m_pendingLadEpoch = 0;   // P667 (m_autoLock, with m_pending): the ladder cap that apply carried + the word's epoch
@@ -2963,7 +2963,7 @@ private:
     // P667: the half is on: Auto merges the published cap (LadderCapReadOnce), TryApplyLive keeps the ladder for its own step
     // P681 (B2a): + Auto's per-frame-cost code, behind the one switch (off: cost 0 as before)
     // P733: swapOpen = the span LadderWindowPath sees (trOpen || swapOpen): no cost code while it is open
-    pm::RungAvail LadderAvailRoundA(bool swapOpen) const { return pm::LadderAvailLive(m_ladder, m_rung2Avail.load(), m_ladHalfPub, m_ladHalfFor, int(m_mult.load()), pm::LadderCostDeliverCode(pm::kLadderCostLive, m_ladderCostNext.load(), swapOpen)); }
+    pm::RungAvail LadderAvailRoundA(bool swapOpen) const { return pm::LadderAvailLive(m_ladder, m_rung2Avail.load(), m_ladHalfPub, m_ladHalfFor, m_halfGraphK.load(), pm::LadderCostDeliverCode(pm::kLadderCostLive, m_ladderCostNext.load(), swapOpen)); }
     // the one store (P498 d: the submit never sees level 0 with rung 2 off in between): rung 2 turning on is stored before the level
     // (level 1 -> rung 2), otherwise the level first (rung 2 -> level 1); then half/cap
     // P648 (the level owner): the tick writes only what it changed against its own view (m_ladder.pos, re-read from the atomics at
@@ -5423,7 +5423,8 @@ void CPushMpcFilter::DelivererLoop()
                 const uint32_t mult = k ? k : std::max<uint32_t>(1, m_mult);   // CAD-4b: k from the call that gave the step
                 const double hz = m_leadHz.load();
                 const int64_t refresh = hz > 1.0 ? int64_t(1e7 / hz) : 0;
-                const bool forced = TestLateK() && mult >= TestLateK();   // CAD-15 TEST ONLY
+                const int lvl = m_fgLevel.load(); const uint32_t genK = lvl >= 2 ? 1u : lvl == 1 ? 2u : mult;   // CAD-18: the frames generated at the level
+                const bool forced = TestLateK() && genK >= TestLateK();   // CAD-15 TEST ONLY
                 const bool oldLate = forced || pm::LateGenerated(after - it.start, step, mult);
                 const bool newLate = forced || (haveBefore ? pm::AdmissionLateGenerated(before - it.start, after - it.start, step, mult, refresh) : oldLate);
                 if (oldLate) m_lateDeliveredRaw++;
@@ -5688,6 +5689,7 @@ void CPushMpcFilter::AdmissionTick()
             // with the ladder epoch this tick read (a new graph since then = another epoch = not used)
             m_halfStatsOk = statsOk; m_halfHandover = oldAttached; m_halfStatsEpoch = pm::LadderUnpack(m_ladSeen).epoch;
             m_halfLiveMax = pm::LadderLiveMultMax(statsOk, st.structSize, PUSHCORE_STATS_SIZE_LIVE_MULT, st.liveMultiplierMax);
+            m_halfGraphK = int(m_runSettings.multiplier); m_halfPlanK = int(m_runSettings.plan);   // CAD-18: the running graph k + its plan (the rung's source)
         } else if (++m_admBusyRun < pm::kAdmBusyJudgeAfter) {
             trace("skipped: the core lock was busy (this window is lost)", 1); return;
         } else {
@@ -5740,8 +5742,8 @@ void CPushMpcFilter::AdmissionTick()
     {
         // P663: the half-step from its sources (k = the applied multiplier, one load; a busy-lock window uses the last locked
         // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
-        const pm::LadderHalfSrc hs{ int(m_mult.load()), m_halfStatsOk && m_halfStatsEpoch == pm::LadderUnpack(m_ladSeen).epoch, m_halfLiveMax,
-                                    m_halfHandover, m_autoOwnsMult.load(), m_halfEvenFor.load() };
+        const pm::LadderHalfSrc hs{ m_halfGraphK.load(), m_halfStatsOk && m_halfStatsEpoch == pm::LadderUnpack(m_ladSeen).epoch, m_halfLiveMax,
+                                    m_halfHandover, m_autoOwnsMult.load(), m_halfEvenFor.load(), m_halfPlanK };   // CAD-18: the graph k + plan (part B -> part A)
         const int half = pm::LadderHalfFromSrc(m_ladHalfPub, m_ladder.cap, hs);
         if (half != m_ladHalfPub) Log(std::format("FG ladder: half-step available: {} (applied {}x, live up to {}x{}, Auto owns the multiplier {}, even half for {}x) [P667]",
                                                   half > 0 ? std::format("{}x", half) : std::string("none"), hs.appliedMult, hs.liveMultMax, hs.statsOk ? "" : " (stale stats)",
@@ -7109,8 +7111,8 @@ void CPushMpcFilter::AutoLoop()
             // stale yes): Auto owns the multiplier (filter's delivery-cap gate below; Decide's pinned path "pinned values win"),
             // and Decide's own cadence test at the half of the APPLIED multiplier, tagged with that multiplier
             m_autoOwnsMult = s.smoother == pm::kAuto;
-            const int k = int(m_mult.load());
-            const bool even = k >= 4 && !(k & 1) && (d.vrr || pm::CadenceEven(d.refreshHz, src.fps * double(k / 2))) && (!src.nCad || pm::BuiltMult(src.fps * double(k / 2), src.cad, src.nCad, pm::CoreCeiling()));   // CAD-3b5
+            int k = 0, t = 0; { std::lock_guard<std::mutex> lk(m_autoLock); k = int(m_applied.multiplier); t = pm::LadderNextLowerMult(k, int(m_applied.plan)); }   // CAD-18: the graph k, its next lower
+            const bool even = t >= 2 && (d.vrr || pm::CadenceEven(d.refreshHz, src.fps * double(t))) && (!src.nCad || pm::BuiltMult(src.fps * double(t), src.cad, src.nCad, pm::CoreCeiling()));   // CAD-3b5
             m_halfEvenFor = even ? k : 0;
         }
         // P583 (E): until an arm / disarm held pm::kRouteDwellMs, Decide sees the route term Auto last settled on (not the live
@@ -7855,12 +7857,13 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
 {
     int lr = PUSHCORE_NEEDS_REBUILD;
     PushCoreOutputInfo oi = {}; PlanSettings run = {};
-    bool haveOi = false;
+    bool haveOi = false; int graphWas = 0;
     {
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
         if (lr == PUSHCORE_OK && m_core) haveOi = m_api->outputInfo(m_core, &oi) == PUSHCORE_OK;
         run = m_asked;   // CAD-3b9: what setSettings got (the live path applied it), not a re-read of m_pending
+        graphWas = int(m_runSettings.multiplier);   // CAD-18: the graph k before (part B 5 -> part A 4 keeps the plan k 4)
     }
     if (lr != PUSHCORE_OK) return false;
     ++m_reloads;
@@ -7869,7 +7872,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     // starts as on a new graph (its windows read the old multiplier's pairs; PushMpcAdmission.h AdmissionNewGraph), and the
     // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
     const uint32_t was = m_mult.load();
-    const bool multChanged = haveOi && oi.multiplier && PlanMult(oi, run) != was;
+    const bool multChanged = haveOi && oi.multiplier && (PlanMult(oi, run) != was || int(run.multiplier) != graphWas);   // CAD-18: + a graph k change at the same plan k
     if (haveOi) {
         m_oi = oi;
         m_mult = PlanMult(oi, run);
@@ -7879,7 +7882,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     int carried = 0; uint32_t carriedEpoch = 0;
     { std::lock_guard<std::mutex> lk(m_autoLock); carried = m_pendingLadCap; carriedEpoch = m_pendingLadEpoch; }
     const pm::LadderWord lwA = LadNow();   // one read: the same graph AND the word still holds the cap carried (a raise under the swap latch drops it: no ladder step)
-    const bool ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(int(was), int(oi.multiplier), m_capAtLastLiveApply.load(), carried);
+    const bool ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(graphWas, int(run.multiplier), m_capAtLastLiveApply.load(), carried);   // CAD-18: on the graph k (the rung's k)
     // P707 (orchestrator 12-06): the epoch-only bump only when the FG method, quality and multiplier stay (the graph's old settings are
     // m_runSettings until the copier stamps the new ones after this; run is what setSettings got)
     bool fgSame = false;
@@ -7894,7 +7897,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         if (rs.newGraph) Rung2NewGraph("live multiplier change", ng.level);   // P498 (c)
         m_capAtLastLiveApply = ladderStep ? carried : 0;   // P667: after Rung2NewGraph (which zeroes it)
         m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
-        if (ladderStep) Log(std::format("FG ladder: half-step {}x -> {}x landed live (the ladder keeps its rung; history and grace cleared) [P667]", was, oi.multiplier));
+        if (ladderStep) Log(std::format("FG ladder: half-step {}x -> {}x landed live (the ladder keeps its rung; history and grace cleared) [P667]", graphWas, run.multiplier));
         if (rs.newGraph && lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
         Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation x{} (was x{}) on the running graph: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.multiplier, was, oi.description, oi.width, oi.height, oi.multiplier));

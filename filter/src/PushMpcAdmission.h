@@ -138,13 +138,14 @@ inline LadderPos LadderUpList(const LadderPos& p, const RungAvail& a)
     if (r == 2) return { 0, a.fast, false };
     return { 0, false, false };
 }
-// the half-step multiplier for a built (or Auto-chosen) multiplier k: k/2 when k is even and k/2 >= 2, Auto owns the multiplier
-// (not pinned), the backend can change it live (pushcore liveMultiplierOk) and the half-step's cadence is even on the display
-// (Decide's EveryRefresh / cadence rule, passed in); else 0 (no half-step on this graph)
-inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadence)
+// CAD-18: the ladder's multiplier rung goes to the NEXT LOWER multiplier of the graph k: part B (plan below the graph) -> part A at the
+// plan (graph 5x, plan 4 -> 4x: 120 -> 96 fps on 24p, the same graph, live by liveMultiplierOk); part A (plan 0) -> k/2 (even k >= 4); else 0
+inline int LadderNextLowerMult(int k, int plan) { return plan >= 2 && k > plan ? plan : k >= 4 && !(k & 1) ? k / 2 : 0; }
+// the half-step multiplier for a graph k (+ its plan): LadderNextLowerMult when Auto owns the multiplier (not pinned), the backend can
+// change it live (pushcore liveMultiplierOk) and its cadence is even on the display (Decide's EveryRefresh / cadence rule, passed in)
+inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadence, int plan = 0)
 {
-    if (!autoOwnsMult || !liveOk || !evenCadence || k < 4 || (k & 1)) return 0;
-    return k / 2;
+    return autoOwnsMult && liveOk && evenCadence ? LadderNextLowerMult(k, plan) : 0;
 }
 // P613: the half-step is a LIVE rung on the SAME graph (a live multiplier change stamps no teardown): the live-rung time the swap
 // needs (LiveRungAccum) keeps running across fast -> half, and with no fast model the swap runs behind the half-step
@@ -157,9 +158,9 @@ inline int LadderHalfAvail(int halfMult, int appliedMult, int ladderCap)
 }
 // P613: the published half is frozen while the ladder cap is on (from the UNCAPPED k: after 8x -> 4x, recomputing from the applied
 // multiplier would give 2); with the cap off it follows k
-inline int LadderHalfPublished(int prevHalf, int ladderCap, int k, bool autoOwnsMult, bool liveOk, bool evenCadence)
+inline int LadderHalfPublished(int prevHalf, int ladderCap, int k, bool autoOwnsMult, bool liveOk, bool evenCadence, int plan = 0)
 {
-    return ladderCap > 0 ? prevHalf : LadderHalfMult(k, autoOwnsMult, liveOk, evenCadence);
+    return ladderCap > 0 ? prevHalf : LadderHalfMult(k, autoOwnsMult, liveOk, evenCadence, plan);
 }
 // P663: the half-step's inputs from their sources. k = the APPLIED multiplier (on screen, m_mult), not the built one.
 // liveMultMax: PushCoreStats.liveMultiplierMax as the delivery tick cached it (0 = an older core, a failed call, no live path);
@@ -167,7 +168,7 @@ inline int LadderHalfPublished(int prevHalf, int ladderCap, int k, bool autoOwns
 // (the stats then describe the NEW graph while m_mult is still the old one's: no half). autoOwnsMult: Auto's s.smoother == kAuto
 // (pinned values win). evenFor: the applied multiplier whose half Auto found even on the display (Decide's own test at k/2:
 // d.vrr || CadenceEven(refresh, fps * k/2)), 0 = none; a value for another multiplier (a stale Auto tick) counts as uneven.
-struct LadderHalfSrc { int appliedMult = 0; bool statsOk = false; int liveMultMax = 0; bool handover = false; bool autoOwnsMult = false; int evenFor = 0; };
+struct LadderHalfSrc { int appliedMult = 0; bool statsOk = false; int liveMultMax = 0; bool handover = false; bool autoOwnsMult = false; int evenFor = 0; int plan = 0; };   // CAD-18: appliedMult = the GRAPH k, plan = its plan (0 = part A)
 // the one reader of the core field: 0 for a failed call or an older core (structSize below the live multiplier block, liveMultSize =
 // PUSHCORE_STATS_SIZE_LIVE_MULT), which never half-steps
 inline int LadderLiveMultMax(bool statsOk, uint32_t structSize, uint32_t liveMultSize, uint32_t liveMultiplierMax) { return statsOk && structSize >= liveMultSize ? int(liveMultiplierMax) : 0; }
@@ -175,7 +176,7 @@ inline bool LadderHalfLiveOk(const LadderHalfSrc& s) { return s.statsOk && !s.ha
 inline bool LadderHalfEven(const LadderHalfSrc& s) { return s.evenFor > 0 && s.evenFor == s.appliedMult; }
 inline int LadderHalfFromSrc(int prevHalf, int ladderCap, const LadderHalfSrc& s)
 {
-    return LadderHalfPublished(prevHalf, ladderCap, s.appliedMult, s.autoOwnsMult, LadderHalfLiveOk(s), LadderHalfEven(s));
+    return LadderHalfPublished(prevHalf, ladderCap, s.appliedMult, s.autoOwnsMult, LadderHalfLiveOk(s), LadderHalfEven(s), s.plan);
 }
 // the ladder's cap merged with the delivery check's own (both 0 = none): the lower non-zero wins. The ladder never writes into
 // the delivery check's DeliveryCap (its 60 s lift rule and failure counts stay its own)
@@ -1295,7 +1296,7 @@ struct AdmRec {
     const double* dec = nullptr;   // S2a-2: a plan row's Decide inputs (kDecIn values, AutoTag::dec), written after scr_hist
 };
 // S2a-2: Decide's inputs as the tick's real Decide call saw them (-1 = not reached this tick: an early exit)
-inline constexpr int kDecIn = 16;
+inline constexpr int kDecIn = 17;
 // P324: from this many admission windows in a row with the core lock busy, a window is judged from the delivery counts
 // with the last locked window's swap state (the filter's delivery thread and the replay classifier read this one value)
 inline constexpr int kAdmBusyJudgeAfter = 3;
@@ -1303,7 +1304,7 @@ constexpr const char* kAdmRecTail =
     "ev,flags,swap_age_ms,lock,grace_in,hist_n_in,good_in,lad_word,lad_level,rung2_on,half_on,cap,pending,pending_ms,half_dead,half_retrips,ms_since_half_up,"
     "lifted_cap,cost_pending,cost_pending_ms,cost_ask,cost_taken,cost_dead,lower_dead,lower_fails,lower_retry_ms,dead_fails,dead_retry_ms,cost_held,"
     "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist,"
-    "set_serial,cap,src_w,src_h,src_fps,src_hdr,src_class,disp_hz,disp_w,disp_h,disp_hdr,disp_vrr,learn_session,cost_ms,budget_ms,out_mult";
+    "set_serial,cap,src_w,src_h,src_fps,src_hdr,src_class,disp_hz,disp_w,disp_h,disp_hdr,disp_vrr,learn_session,cost_ms,budget_ms,out_mult,out_graph";
 inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
 {
     LadderCtl l = r.lad;
@@ -1345,7 +1346,7 @@ struct AutoTag {
     }
     template <class S, class Src, class D, class C> void In(uint32_t serial, const S& s, const Src& src, const D& d, uint32_t learn, const C& c) {
         const double v[kDecIn] = { double(serial), double(s.autoCap), double(src.w), double(src.h), src.fps, double(src.hdr), double(src.contentClass), d.refreshHz,
-                                   double(d.width), double(d.height), double(d.hdr), double(d.vrr), double(learn), c.predictedMs, c.budgetMs, double(c.multiplier) };
+                                   double(d.width), double(d.height), double(d.hdr), double(d.vrr), double(learn), c.predictedMs, c.budgetMs, double(c.multiplier), double(GraphMultOf(c)) };   // CAD-18: + the graph k (part B: its built k)
         std::copy(v, v + kDecIn, dec);
     }
     std::string Action() const {
