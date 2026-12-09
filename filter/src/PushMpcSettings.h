@@ -431,6 +431,7 @@ inline bool RegReadBool(HKEY k, const wchar_t* name, bool def)
     return s.empty() ? def : ParseOnOff(s, def ? 1 : 0) == 1;
 }
 
+inline constexpr size_t kHdrCurveIdMax = 15;   // the core's id field holds 15 chars + NUL (pushcore_abi.h PushCoreSettings::hdrCurve[16])
 inline Settings LoadSettings()
 {
     Settings s;
@@ -442,7 +443,7 @@ inline Settings LoadSettings()
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
     s.nrHdrProtect = ParseOnOff(RegReadStr(k, L"NrHdrProtect"), kAuto);
-    for (wchar_t ch : RegReadStr(k, L"HdrCurve")) if (ch > 32 && ch < 127 && s.hdrCurve.size() < 15) s.hdrCurve += char(ch);   // an ASCII id, as the core takes it
+    for (wchar_t ch : RegReadStr(k, L"HdrCurve")) if (ch > L' ' && ch <= L'~' && s.hdrCurve.size() < kHdrCurveIdMax) s.hdrCurve += char(ch);   // a printable ASCII id, as the core takes it
     if (_stricmp(s.hdrCurve.c_str(), "off") == 0) s.hdrCurve.clear();   // "Off" = absent (one Off item on the page)
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));

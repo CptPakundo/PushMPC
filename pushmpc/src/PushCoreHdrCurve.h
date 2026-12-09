@@ -24,19 +24,20 @@ inline int Mode(const Constants* k, bool hdrOut, DXGI_FORMAT f) {
 }
 // Veyra's HdrCurveApply, source SRV -> destination UAV (never in place), 12 root constants; one descriptor pair per `pair`,
 // which the caller rewrites only once the GPU is done with that pair's last use
+inline constexpr uint32_t kConstants = 12, kGroup = 16;   // HdrCurveApply's root constants and thread-group edge
 struct Pass {
     veyra::pipeline::ComputePass cp;
-    bool make(ID3D12Device* d, uint32_t pairs) { std::vector<uint8_t> cs; return cp.loadShader("HdrCurveApply.dxil", cs) && cp.create(d, cs, 2 * pairs, 1, 1, 12); }
+    bool make(ID3D12Device* d, uint32_t pairs) { std::vector<uint8_t> cs; return cp.loadShader("HdrCurveApply.dxil", cs) && cp.create(d, cs, 2 * pairs, 1, 1, kConstants); }
     void record(ID3D12Device* d, ID3D12GraphicsCommandList* list, uint32_t pair, ID3D12Resource* src, ID3D12Resource* dst, DXGI_FORMAT f,
                 uint32_t w, uint32_t h, int mode, const Constants& k) const {
         const uint64_t at = uint64_t(pair) * 2 * cp.increment, gpu = cp.heap->GetGPUDescriptorHandleForHeapStart().ptr + at;
         D3D12_CPU_DESCRIPTOR_HANDLE cpu = cp.heap->GetCPUDescriptorHandleForHeapStart(); cpu.ptr += at;
         veyra::pipeline::makeSrv(d, src, f, cpu); cpu.ptr += cp.increment;
         veyra::pipeline::makeUav(d, dst, f, cpu);
-        uint32_t c[12] = {w, h, uint32_t(mode), 0};
+        uint32_t c[kConstants] = {w, h, uint32_t(mode), 0};
         std::memcpy(c + 4, k.c0, sizeof k.c0); std::memcpy(c + 8, k.c1, sizeof k.c1);
         cp.bind(list, reinterpret_cast<const float*>(c), gpu, gpu + cp.increment);
-        list->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+        list->Dispatch((w + kGroup - 1) / kGroup, (h + kGroup - 1) / kGroup, 1);
     }
 };
 

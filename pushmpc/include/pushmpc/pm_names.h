@@ -164,7 +164,7 @@ constexpr const char* kProductNameA = "PushMPC";
 
 constexpr const char* kEnvPrefixA = "PUSHMPC_";
 constexpr const wchar_t* kEnvPrefix = L"PUSHMPC_";
-// runtime environment names, without the prefix (154)
+// runtime environment names, without the prefix (152)
 constexpr const char* kEnvNames[] = {
     "AB_SWAP",
     "ANIME_SR_STREAM",
@@ -235,7 +235,6 @@ constexpr const char* kEnvNames[] = {
     "REPAIR_TRACE",
     "RIFE_UNPACK",
     "SELFTEST_FRAMES",
-    "SELFTEST_FSR_ON_WARP",
     "SELFTEST_SIZE",
     "SIGNING_KEY",
     "SNAP_BOOT",
@@ -314,7 +313,6 @@ constexpr const char* kEnvNames[] = {
     "VULKAN_LIBRARY",
     "XEFG_LOW_LATENCY",
     "XEFG_REFRESH",
-    "XESS_SELFTEST_MOTION",
     "ZLUDA_STUB_BLANK",
     "ZLUDA_STUB_EXIT_AFTER",
     "ZLUDA_STUB_HANG_AFTER",
