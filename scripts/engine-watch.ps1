@@ -91,9 +91,10 @@ foreach ($c in $changed) {
     foreach ($r in $in) { if (-not $stale.Contains($r.id)) { $stale[$r.id] = [Collections.Generic.List[string]]::new() }; $stale[$r.id].Add($f) }
     if ($in.Count) { $own++ }
     if ($hub -ccontains $f) { Say 'hub' $f }
-    elseif ($in.Count -or (Hit $f $excl) -or (Hit $f $any)) { }
+    elseif ($in.Count -or (Hit $f $excl)) { }
+    elseif ($Source -eq 'veyra' -and $patched -ccontains $f) { Say 'patched' $f }   # before rule 1: a patched file stays patched= in a Veyra diff
+    elseif (Hit $f $any) { }
     elseif ($veyraOwned.Contains($f)) { $merged++ }
-    elseif ($Source -eq 'veyra' -and $patched -ccontains $f) { Say 'patched' $f }
     elseif ($st -eq 'A' -and (Hit $f $watch)) { Say 'unclassified' $f }
     else { $other++ }
 }
