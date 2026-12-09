@@ -7,6 +7,7 @@
 // sentinel written through HKCU must appear there before the first Save. (pm::Root() on feat/app replaces this once merged.)
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
+#include "../../filter/src/PushMpcPageRows.h"
 #include <cstdlib>
 #include <map>
 #include <vector>
@@ -122,6 +123,17 @@ const std::vector<const wchar_t*> kCleanUp = { nullptr, L"Off", L"On", L"Auto", 
 // the stored version numbers: absent (before version 2 existed), 1, 2, plus out-of-range ones that _wtoi still reads
 const std::vector<const wchar_t*> kVersions = { nullptr, L"1", L"2", L"3", L"0", L"2x", L"junk", L"#2" };
 
+struct PageMap {   // the settings page's controls as a map; blank = every combo without a selection (a stored value its list lacks)
+    bool blank; std::map<int, int> combo; std::map<int, bool> box; std::map<int, std::wstring> words; std::string curveId;
+    int sel(int id) const { return blank ? -1 : combo.at(id); }
+    void set(int id, int i) { combo[id] = i; }
+    bool checked(int id) const { return box.at(id); }
+    void check(int id, bool on) { box[id] = on; }
+    std::wstring text(int id) const { return words.at(id); }
+    void setText(int id, const std::wstring& s) { words[id] = s; }
+    std::string curve() const { return curveId; }
+    void setCurve(const std::string& id) { curveId = id; }
+};
 struct Redirect {   // HKCU -> HKCU\<path> for this process; ok only when a sentinel written through HKCU arrived there
     std::wstring path = L"Software\\PushMPC-test-a3-" + std::to_wstring(GetCurrentProcessId());
     HKEY root = nullptr; bool ok = false;
@@ -158,6 +170,7 @@ LOGIC_MODULE(settings) {
         CHECK(r.ok);
         if (!r.ok) return;   // never Save without the proven redirect
         const Kv def = Fields(Settings{});
+        int pageLost = 0; std::string firstLost;
         Kv defSaved;
         auto run = [&](const std::string& ver, const std::vector<In>& in, bool keyAbsent) {
             RegDeleteTreeW(r.root, SettingsKey().c_str());
@@ -170,6 +183,11 @@ LOGIC_MODULE(settings) {
                 RegCloseKey(k);
             }
             const Settings s1 = LoadSettings();
+            for (bool blank : { false, true })   // the page shown and read back with no change gives exactly the stored settings
+                for (bool show : { false, true }) {
+                    PageMap page{ blank }; PageRows(PageShow<PageMap>{ page }, s1, show);
+                    if (const Settings r = ReadPage(page, s1, show); !(r == s1)) { if (!pageLost++) firstLost = ver + " | " + shown + " |" + Diff(Fields(r), Fields(s1)); }
+                }
             SaveSettings(s1);
             const Kv saved = Stored(r.root);
             const Settings s2 = LoadSettings();

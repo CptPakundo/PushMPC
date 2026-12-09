@@ -63,6 +63,7 @@
 #include "resource.h"
 #include "version.h"
 #include "PushMpcSettings.h"
+#include "PushMpcPageRows.h"   // the settings page's rows: control <-> setting, both directions
 #include "PushMpcShows.h"
 #include "PushMpcAuto.h"
 #include "PushMpcOsdSources.h"      // P814: the on-screen status text and its box layout; OSD-M7b: the Detail view's outside facts
@@ -7886,13 +7887,6 @@ static void FillCombo(HWND dlg, int id, std::initializer_list<const wchar_t*> it
 }
 static int ComboSel(HWND dlg, int id) { return int(SendDlgItemMessageW(dlg, id, CB_GETCURSEL, 0, 0)); }
 static void ComboSet(HWND dlg, int id, int i) { SendDlgItemMessageW(dlg, id, CB_SETCURSEL, WPARAM(i), 0); }
-// combo index <-> value: Smoother Auto 0, Off 1, n = n (2..16); Sharper Auto 0, Off 1, level n = n + 1; on/off Auto 0, Off 1, On 2
-static int SmoothIdx(int v) { return v == pm::kAuto ? 0 : v == pm::kOff ? 1 : v; }
-static int SmoothVal(int i) { return i <= 0 ? pm::kAuto : i == 1 ? pm::kOff : i; }
-static int SharpIdx(int v) { return v == pm::kAuto ? 0 : v == pm::kOff ? 1 : v + 1; }
-static int SharpVal(int i) { return i <= 0 ? pm::kAuto : i == 1 ? pm::kOff : i - 1; }
-static int OnOffIdx(int v) { return v == pm::kAuto ? 0 : v == pm::kOff ? 1 : 2; }
-static int OnOffVal(int i) { return i <= 0 ? pm::kAuto : i == 1 ? pm::kOff : 1; }
 
 // Nothing may throw across the COM / Win32 boundary into MPC-HC (RC1 F4: a std::regex_error from Copy diagnostics
 // ended MPC-HC): every property-page handler and exported function runs inside this.
@@ -8137,11 +8131,6 @@ private:
         ComboSet(m_Dlg, IDC_PM_HDRCURVE, int(std::find(m_curveIds.begin(), m_curveIds.end(), keep) - m_curveIds.begin()));
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDRCURVE), !list.empty());
     }
-    // the upscaler combo's rows, in order: what each stores, its text, the capability it needs (Auto: none)
-    struct UpRow { pm::Upscaler v; const wchar_t* text; uint32_t cap; };
-    static constexpr UpRow kUpRows[] = { { pm::Upscaler::Auto, L"Auto", pm::kCapCount }, { pm::Upscaler::Rtx, L"RTX VSR", pm::kCapRtxVsr }, { pm::Upscaler::Dlss, L"DLSS SR", pm::kCapDlssSr },
-        { pm::Upscaler::Fsr, L"FSR", pm::kCapFsrSr }, { pm::Upscaler::Nis, L"NIS", pm::kCapNis }, { pm::Upscaler::Xess, L"XeSS SR (Intel)", pm::kCapXessSr },
-        { pm::Upscaler::IntelVsr, L"Intel VSR", pm::kCapIvsr }, { pm::Upscaler::Anime, L"Anime upscaler", pm::kCapAnimeSr } };
     void FillCapsCombos()
     {
         { std::lock_guard<std::mutex> lk(g_statusLock); m_capsGpu = g_gpu; m_capsKnown = g_gpuKnown; }
@@ -8155,13 +8144,13 @@ private:
         SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_RESETCONTENT, 0, 0);
         for (const auto& s : f) SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_ADDSTRING, 0, (LPARAM)s.c_str());
         SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_RESETCONTENT, 0, 0);
-        for (const UpRow& r : kUpRows) SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_ADDSTRING, 0, (LPARAM)(r.v == pm::Upscaler::Auto ? std::wstring(r.text) : item(r.text, r.cap)).c_str());
+        for (const pm::UpRow& r : pm::kUpRows) SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_ADDSTRING, 0, (LPARAM)(r.v == pm::Upscaler::Auto ? std::wstring(r.text) : item(r.text, r.cap)).c_str());
         if (fsel >= 0) ComboSet(m_Dlg, IDC_PM_FGMETHOD, fsel);
         if (usel >= 0) ComboSet(m_Dlg, IDC_PM_UPSCALER, usel);
         // the rows this GPU has nothing to choose in are greyed out
         auto count = [&](std::initializer_list<uint32_t> caps) { int n = 0; for (uint32_t c : caps) n += m_capsGpu.has(c) ? 1 : 0; return n; };
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_FGMETHOD), !m_capsKnown || count({ pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi }) > 0);
-        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_UPSCALER), !m_capsKnown || std::count_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v != pm::Upscaler::Auto && m_capsGpu.has(r.cap); }) > 1);
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_UPSCALER), !m_capsKnown || std::count_if(std::begin(pm::kUpRows), std::end(pm::kUpRows), [&](const pm::UpRow& r) { return r.v != pm::Upscaler::Auto && m_capsGpu.has(r.cap); }) > 1);
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STYLE), !m_capsKnown || m_capsGpu.has(pm::kCapVsrFamilies));
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDR), !m_capsKnown || true);
         FillCurve(CurveSel());
@@ -8175,7 +8164,7 @@ private:
             const int f = ComboSel(m_Dlg, IDC_PM_FGMETHOD), u = ComboSel(m_Dlg, IDC_PM_UPSCALER);
             const uint32_t fc[] = { 0, pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi };
             if (f > 0 && f < int(std::size(fc)) && !m_capsGpu.has(fc[f])) note += std::format(L"{}: {}; Auto's method is used. ", f == 1 && !m_capsGpu.nativeVfg() ? L"DirectML VFG (Experimental)" : pm::FgMethodLabel(pm::FgMethod(f)), m_capsGpu.reason[fc[f]]);
-            if (u > 0 && u < int(std::size(kUpRows)) && !m_capsGpu.has(kUpRows[u].cap)) note += std::format(L"Upscaler: {}; Auto's is used. ", m_capsGpu.reason[kUpRows[u].cap]);
+            if (u > 0 && u < int(std::size(pm::kUpRows)) && !m_capsGpu.has(pm::kUpRows[u].cap)) note += std::format(L"Upscaler: {}; Auto's is used. ", m_capsGpu.reason[pm::kUpRows[u].cap]);
             if (!m_capsGpu.has(pm::kCapVsrFamilies)) note += L"Upscale style: " + m_capsGpu.reason[pm::kCapVsrFamilies] + L". ";
             if (!m_capsGpu.has(pm::kCapNr)) note += L"Neural Rendering: " + m_capsGpu.reason[pm::kCapNr] + L". ";
             if (ComboSel(m_Dlg, IDC_PM_HDRMETHOD) == 1 && !m_capsGpu.has(pm::kCapRtxHdr)) note += L"RTX Video HDR: " + m_capsGpu.reason[pm::kCapRtxHdr] + L"; PushMPC's curve is used. ";
@@ -8190,93 +8179,33 @@ private:
         { std::lock_guard<std::mutex> lk(g_statusLock); known = g_gpuKnown; avail = g_gpu.available; }
         if (known != m_capsKnown || avail != m_capsGpu.available) { const bool was = m_loading; m_loading = true; FillCapsCombos(); m_loading = was; }
     }
+    struct Controls {   // the page's controls as PushMpcPageRows.h reads and writes them
+        CPushMpcPage& p;
+        int sel(int id) const { return ComboSel(p.m_Dlg, id); }
+        void set(int id, int i) { ComboSet(p.m_Dlg, id, i); }
+        bool checked(int id) const { return IsDlgButtonChecked(p.m_Dlg, id) == BST_CHECKED; }
+        void check(int id, bool on) { CheckDlgButton(p.m_Dlg, id, on ? BST_CHECKED : BST_UNCHECKED); }
+        std::wstring text(int id) const { wchar_t b[32] = {}; GetDlgItemTextW(p.m_Dlg, id, b, 32); return b; }
+        void setText(int id, const std::wstring& s) { SetDlgItemTextW(p.m_Dlg, id, s.c_str()); }
+        std::string curve() const { return p.CurveSel(); }
+        void setCurve(const std::string& id) { p.FillCurve(id); }
+    };
     void Show(const pm::Settings& s)
     {
-        CheckDlgButton(m_Dlg, IDC_PM_ENABLE, s.enable ? BST_CHECKED : BST_UNCHECKED);
-        ComboSet(m_Dlg, IDC_PM_SMOOTH, SmoothIdx(s.smoother));
-        ComboSet(m_Dlg, IDC_PM_SHARP, SharpIdx(s.sharper));
-        ComboSet(m_Dlg, IDC_PM_CLEAN, pm::NrPageIndex(s.cleanUp, s.nrPreset));
-        ComboSet(m_Dlg, IDC_PM_HDR, OnOffIdx(s.sdrToHdr));
-        ComboSet(m_Dlg, IDC_PM_HDRBOOST, int(s.hdrBoost));
-        ComboSet(m_Dlg, IDC_PM_HDRMETHOD, int(s.hdrMethod));
-        SetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, s.displayPeak ? std::to_wstring(s.displayPeak).c_str() : L"Auto");
-        ComboSet(m_Dlg, IDC_PM_OSD, int(s.osd));
-        ComboSet(m_Dlg, IDC_PM_OSDDETAIL, int(s.osdDetail));
-        ComboSet(m_Dlg, IDC_PM_BATTERY, int(s.onBattery));
-        ComboSet(m_Dlg, IDC_PM_OSDCORNER, int(s.osdCorner));   // P873
-        ComboSet(m_Dlg, IDC_PM_PRESET, int(s.preset));
-        ComboSet(m_Dlg, IDC_PM_FGQ, s.fgQuality == pm::FgQuality::Auto ? 0 : int(s.fgQuality) + 1);
-        ComboSet(m_Dlg, IDC_PM_FGMETHOD, int(s.fgMethod));
-        ComboSet(m_Dlg, IDC_PM_VRR, int(s.vrr));
-        ComboSet(m_Dlg, IDC_PM_UPSCALER, int(std::find_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v == s.upscaler; }) - kUpRows));
-        ComboSet(m_Dlg, IDC_PM_TARGET, int(s.target));
-        ComboSet(m_Dlg, IDC_PM_STRENGTH, int(s.strength));
-        ComboSet(m_Dlg, IDC_PM_NRHDR, pm::PinIdx(s.nrHdrProtect, pm::kNrHdrProtectDefault));
-        FillCurve(s.hdrCurve);
-        ComboSet(m_Dlg, IDC_PM_STYLE, s.vsrStyle == pm::VsrStyle::Auto ? 0 : int(s.vsrStyle) + 1);
-        ComboSet(m_Dlg, IDC_PM_DEBAND, OnOffIdx(s.deband));
-        ComboSet(m_Dlg, IDC_PM_GRAIN, OnOffIdx(s.grainRemoval));
-        ComboSet(m_Dlg, IDC_PM_DBSTR, int(s.debandStrength));
-        ComboSet(m_Dlg, IDC_PM_SUBHOLD, OnOffIdx(s.subtitleHold));
-        ComboSet(m_Dlg, IDC_PM_HUDLOCK, OnOffIdx(s.hudLock));
-        ComboSet(m_Dlg, IDC_PM_ANIM, OnOffIdx(s.animation));
-        ComboSet(m_Dlg, IDC_PM_FLASH, OnOffIdx(s.holdTransients));
-        ComboSet(m_Dlg, IDC_PM_POPIN, OnOffIdx(s.holdUnexplained));
-        {   // the show playing now (its own choice), else the default for every show
-            const std::wstring show = pm::CurrentShow();
-            const int v = show.empty() ? s.animMode : pm::ReadShow(show).choice;
-            ComboSet(m_Dlg, IDC_PM_ANIMMODE, v < 0 ? 0 : v + 1);
-            SetDlgItemTextW(m_Dlg, IDC_PM_ANIMMODE_LBL, show.empty() ? L"Drawn motion" : L"This show");
-        }
-        CheckDlgButton(m_Dlg, IDC_PM_FRAMELOG, s.frameLog ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(m_Dlg, IDC_PM_HDRLIMIT, s.hdrLimit ? BST_CHECKED : BST_UNCHECKED);
+        const std::wstring show = pm::CurrentShow();   // the show playing now (its own choice), else the default for every show
+        Controls c{ *this };
+        pm::PageRows(pm::PageShow<Controls>{ c }, s, !show.empty());
+        if (!show.empty()) c.set(IDC_PM_ANIMMODE, pm::DrawnMotion::idx(pm::ReadShow(show).choice));
+        SetDlgItemTextW(m_Dlg, IDC_PM_ANIMMODE_LBL, show.empty() ? L"Drawn motion" : L"This show");
         UpdateNrRows();
     }
-    pm::Settings Read() const
+    pm::Settings Read()
     {
-        const pm::Settings stored = pm::LoadSettings();
-        pm::Settings s = stored;   // a row without a control here keeps its stored value: an Apply never resets a row the user did not touch (LineArt, GrainStrength, AnimationMode with a show playing, the wire rows, NrPriority, HdrPin, SdrGamma)
-        s.enable = IsDlgButtonChecked(m_Dlg, IDC_PM_ENABLE) == BST_CHECKED;
-        s.smoother = SmoothVal(ComboSel(m_Dlg, IDC_PM_SMOOTH));
-        s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));
-        // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
-        pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), stored.nrPreset, s.cleanUp, s.nrPreset);
-        s.nrHdrProtect = pm::PinVal(ComboSel(m_Dlg, IDC_PM_NRHDR), pm::kNrHdrProtectDefault);
-        s.hdrCurve = CurveSel();
-        s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
-        s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
-        s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));
-        s.osd = pm::OsdMode(std::clamp(ComboSel(m_Dlg, IDC_PM_OSD), 0, 2));
-        s.osdDetail = pm::OsdDetail(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDDETAIL), 0, 2));
-        s.onBattery = pm::BatteryMode(std::clamp(ComboSel(m_Dlg, IDC_PM_BATTERY), 0, 1));
-        s.osdCorner = pm::OsdCorner(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDCORNER), 0, 1));   // P873
-        { wchar_t b[32] = {}; GetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, b, 32); const int p = _wtoi(b); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
-        { const int pr = ComboSel(m_Dlg, IDC_PM_PRESET); s.preset = pr == int(pm::AutoPreset::Smoothness) ? pm::AutoPreset::Smoothness : pm::AutoPreset::Visuals; }
-        { const int q = ComboSel(m_Dlg, IDC_PM_FGQ); s.fgQuality = q <= 0 ? pm::FgQuality::Auto : pm::FgQuality(std::clamp(q - 1, 0, 2)); }
-        s.fgMethod = pm::FgMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_FGMETHOD), 0, int(pm::FgMethod::Vpl)));
-        s.vrr = pm::VrrMode(std::clamp(ComboSel(m_Dlg, IDC_PM_VRR), 0, 2));
-        if (const int u = ComboSel(m_Dlg, IDC_PM_UPSCALER); u >= 0 && u < int(std::size(kUpRows))) s.upscaler = kUpRows[u].v;   // no row picked: the stored value stays
-        s.target = pm::UpscaleTarget(std::clamp(ComboSel(m_Dlg, IDC_PM_TARGET), 0, 3));
-        s.strength = pm::CleanStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_STRENGTH), 0, 2));
-        pm::KeepNrExact(s, stored);   // registry only: Custom's exact NrTone / NrStructure, while the strength is unchanged
+        const std::wstring show = pm::CurrentShow();
+        const Controls c{ *this };
+        pm::Settings s = pm::ReadPage(c, pm::LoadSettings(), !show.empty());
         pm::KeepNrImported(s, m_nrImported);      // after an Import: PushFPS's exact values win, while the strength is the imported one
-        { const int v = ComboSel(m_Dlg, IDC_PM_STYLE); s.vsrStyle = v <= 0 ? pm::VsrStyle::Auto : pm::VsrStyle(std::clamp(v - 1, 0, 2)); }
-        s.deband = OnOffVal(ComboSel(m_Dlg, IDC_PM_DEBAND));
-        s.grainRemoval = OnOffVal(ComboSel(m_Dlg, IDC_PM_GRAIN));
-        s.debandStrength = pm::DebandStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_DBSTR), 0, 2));
-        s.subtitleHold = OnOffVal(ComboSel(m_Dlg, IDC_PM_SUBHOLD));
-        s.hudLock = OnOffVal(ComboSel(m_Dlg, IDC_PM_HUDLOCK));
-        s.animation = OnOffVal(ComboSel(m_Dlg, IDC_PM_ANIM));
-        s.holdTransients = OnOffVal(ComboSel(m_Dlg, IDC_PM_FLASH));
-        s.holdUnexplained = OnOffVal(ComboSel(m_Dlg, IDC_PM_POPIN));
-        {
-            const int v = ComboSel(m_Dlg, IDC_PM_ANIMMODE) - 1;   // -1 Auto
-            const std::wstring show = pm::CurrentShow();
-            if (show.empty()) s.animMode = v < 0 ? pm::kAuto : v;
-            else pm::WriteShowDword(show, L"Choice", v);           // sticky for this show; the default stays as it is
-        }
-        s.frameLog = IsDlgButtonChecked(m_Dlg, IDC_PM_FRAMELOG) == BST_CHECKED;
-        s.hdrLimit = IsDlgButtonChecked(m_Dlg, IDC_PM_HDRLIMIT) == BST_CHECKED;
+        if (!show.empty()) pm::WriteShowDword(show, L"Choice", c.sel(IDC_PM_ANIMMODE) - 1);   // sticky for this show (-1 Auto); the default stays as it is
         return s;
     }
     // the G-SYNC row: Allow / Not now take the note's place while the gate waits for the user's OK (advanced view only)

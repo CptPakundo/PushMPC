@@ -21,7 +21,7 @@ namespace pm {
 
 // the settings key is the root itself (pm::Root(), names table kRegRoot)
 inline std::wstring SettingsKey() { return Root(); }
-inline constexpr int kAuto = -1, kOff = 0;
+inline constexpr int kAuto = -1, kOff = 0, kDisplayPeakMin = 100, kDisplayPeakMax = 10000;
 inline constexpr int kNrCustom = 1, kNrAuto = 2;   // Settings.cleanUp: Neural Rendering's own drop-down (never kAuto)
 inline constexpr int kMaxSmoother = 16;   // the largest fixed Smoother (NVIDIA VFG 16x; other methods stop lower)
 
@@ -507,7 +507,7 @@ inline Settings LoadSettings()
                  : _wcsicmp(h.c_str(), L"PushMPC") == 0 ? HdrToSdr::PushMpc : HdrToSdr::Auto; }
     s.hdrLimit = RegReadBool(k, L"HdrLimit", true);
     { const std::wstring h = RegReadStr(k, L"HdrPin"); s.hdrPin = _wcsicmp(h.c_str(), L"Off") == 0 ? 0 : _wcsicmp(h.c_str(), L"PushMPC") == 0 ? 1 : 2; }
-    { const int p = _wtoi(RegReadStr(k, L"DisplayPeak").c_str()); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
+    { const int p = _wtoi(RegReadStr(k, L"DisplayPeak").c_str()); s.displayPeak = p >= kDisplayPeakMin && p <= kDisplayPeakMax ? p : 0; }
     { const std::wstring o = RegReadStr(k, L"Osd"); s.osd = _wcsicmp(o.c_str(), L"Off") == 0 ? OsdMode::Off : _wcsicmp(o.c_str(), L"Always") == 0 ? OsdMode::Always : OsdMode::Brief; }
     { const std::wstring o = RegReadStr(k, L"OsdDetail"); s.osdDetail = _wcsicmp(o.c_str(), L"Detailed") == 0 ? OsdDetail::Detailed : _wcsicmp(o.c_str(), L"Stats") == 0 ? OsdDetail::Stats : OsdDetail::Basic; }
     s.osdCorner = ParseOsdCorner(RegReadStr(k, L"OsdCorner"));   // P873
