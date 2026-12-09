@@ -2,7 +2,8 @@
 # file runs verify):
 #   verify    every pin against its official source: Veyra's runtime packages (NVIDIA, AMD) and PushFPS's release zip
 #             (PushFlow) with each pinned file inside them (scripts/runtime-pins.json; Veyra's package URL and SHA-256:
-#             scripts/pushmpc-install.ps1), RIFE's model archives unpacked by the installer's own code
+#             scripts/pushmpc-install.ps1), RIFE's model archives unpacked by the installer's own code,
+#             the companion app's web view packages (scripts/app-webview-pin.json), Plex's libmpv by the script that swaps it in
 #   resolve   concrete versions for scripts/vapoursynth-pin.json: VapourSynth portable, the Python embeddable package it
 #             targets, shinchiro's mpv and libmpv, the VapourSynth wheel of the same release for Linux / macOS. Prints URL +
 #             SHA-256 as the job summary and uploads pins-*.json; a maintainer copies the values, nothing is changed here
@@ -23,7 +24,7 @@ on:
       veyra_tag: { description: 'upstream: Veyra tag to try (empty = its latest release)', default: '' }
       pushfps_tag: { description: 'upstream: PushFPS tag to try (empty = its latest release)', default: '' }
   push:
-    paths: ['scripts/pushmpc-install.ps1', 'scripts/pm_fetch.ps1', 'scripts/runtime-pins.json', 'scripts/pushmpc-capture.ps1', '.github/workflows/pins.yml']
+    paths: ['scripts/pushmpc-install.ps1', 'scripts/pm_fetch.ps1', 'scripts/runtime-pins.json', 'scripts/pushmpc-capture.ps1', 'scripts/app-webview-pin.json', 'scripts/vapoursynth-pin.json', 'scripts/pushmpc-plex.ps1', '.github/workflows/pins.yml']
 
 permissions:
   contents: read
@@ -105,30 +106,34 @@ jobs:
           "$n pinned files checked, $bad problems"
           if ($bad) { exit 1 }
 
-  # RIFE's models (scripts/pm_fetch.ps1, the installer's own download code and tables): each vs-mlrt archive against its pin, then
-  # the model inside it, unpacked by Expand-RifeModel three ways: its normal order, stock tar.exe alone (a warning where this
-  # image's tar lacks LZMA) and the pinned official 7zr.exe alone (PUSHMPC_RIFE_UNPACK=7zr, so the fallback is proved even where
-  # tar works); each model against its pin, and nothing (7zr.exe included) left in the staging folder.
-  rife-models:
+  # The single-file downloads, through scripts/pm_fetch.ps1 (the installer's own code): the companion app's packages and RIFE's
+  # vs-mlrt archives against their pins, then the model inside each of these, unpacked by Expand-RifeModel three ways: its normal
+  # order, stock tar.exe alone (a warning where this image's tar lacks LZMA) and the pinned official 7zr.exe alone
+  # (PUSHMPC_RIFE_UNPACK=7zr, so the fallback is proved even where tar works); each model against its pin, and nothing (7zr.exe
+  # included) left in the staging folder. Then Plex's libmpv, by the script that swaps it in.
+  archives:
     if: github.event_name == 'push' || inputs.jobs == 'verify'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 1 }
-      - name: Download and check the RIFE model archives and models (tar, 7zr.exe)
+      - name: Download and check the app's packages, the RIFE model archives and models (tar, 7zr.exe)
         shell: pwsh
         timeout-minutes: 8
         run: |
           $ErrorActionPreference = 'Stop'; $Machine = $true; $InstallDir = Join-Path $env:RUNNER_TEMP 'inst'
           . ./scripts/pm_fetch.ps1
           if ($RifeModels.Count -lt 2) { throw "RifeModels table too small: $($RifeModels.Count)" }
+          $app = Get-Content scripts/app-webview-pin.json -Raw | ConvertFrom-Json
+          $rows = $RifeModels + @($app.webview, $app.webview2 | ForEach-Object { @{ Asset = Split-Path $_.url -Leaf; Url = $_.url; Sha256 = $_.sha256 } })
           $tar = "$env:SystemRoot\System32\tar.exe"; "stock $((& $tar --version) -join ' ')"
           $bad = 0
-          foreach ($m in $RifeModels) {
+          foreach ($m in $rows) {
             $file, $asset = $m.File, $m.Asset; $arc = Join-Path $env:RUNNER_TEMP $asset
             $err = Save-PinnedUrl $m.Url $m.Sha256 $arc
             if ($err) { "FAIL $err"; $bad++; continue }
+            if (-not $m.Member) { "OK $asset"; continue }
             # '' = the installer's order; tar = stock tar.exe alone (measured: a warning where it lacks LZMA); 7zr = the pinned 7zr.exe alone (must pass)
             foreach ($mode in '', 'tar', '7zr') {
               $env:PUSHMPC_RIFE_UNPACK = $mode
@@ -143,6 +148,21 @@ jobs:
           }
           $env:PUSHMPC_RIFE_UNPACK = ''
           if ($bad) { exit 1 }
+      - name: Plex's libmpv, swapped in and put back by the shipped script (a stand-in Plex folder, 7zr.exe forced)
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $f = "$env:RUNNER_TEMP\filter"; $i = "$env:RUNNER_TEMP\plex-inst"; $d = "$env:RUNNER_TEMP\pf\Plex\Plex HTPC"; $dll = "$d\libmpv-2.dll"
+          New-Item -ItemType Directory -Force $f, $d | Out-Null; Set-Content $dll 'the own one'; $own = (Get-FileHash $dll).Hash
+          Copy-Item scripts/pushmpc-plex.ps1, scripts/pm_fetch.ps1, scripts/vapoursynth-pin.json $f   # as they lie in the installed folder
+          $k = New-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PlexStandIn' -Force   # the version Plex shows: a tested one
+          @{ DisplayName = 'Plex HTPC'; DisplayVersion = '1.71.0'; InstallLocation = $d }.GetEnumerator() | ForEach-Object { Set-ItemProperty $k.PSPath $_.Key $_.Value }
+          $env:PUSHMPC_PLEX_UNPACK = '7zr'; $a = @{ InstallDir = $i; PlexRoot = "$env:RUNNER_TEMP\pf"; NoTask = $true }
+          & "$f\pushmpc-plex.ps1" apply @a; $new = (Get-FileHash $dll).Hash; $ours = (Get-FileHash "$i\plex\libmpv\libmpv-2.dll").Hash
+          $left = @(Get-ChildItem "$i\staging" -Recurse -File -ErrorAction SilentlyContinue).Count
+          & "$f\pushmpc-plex.ps1" restore @a; $back = (Get-FileHash $dll).Hash
+          "own $own, after apply $new (the unpacked libmpv: $ours), after restore $back, staging files left $left"
+          if ($new -eq $own -or $new -ne $ours -or $back -ne $own -or $left) { Write-Host '::error::the swap or the way back is wrong'; exit 1 }
 
   # ---- resolve
   resolve-windows:

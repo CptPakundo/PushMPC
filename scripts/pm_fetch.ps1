@@ -1,7 +1,8 @@
 # The ONE home of the pinned downloads: hash and pin check, download, pinned members, and the RIFE models with their unpacking.
-# Dot-source it after the caller has set $InstallDir (staging; Get-SevenZr and Expand-RifeModel only) and, optionally, $Machine
-# (quiet curl). Loaded by scripts/pushmpc-install.ps1 (beside it in every package, as pm_names.ps1) and by the workflows that
-# check the pins with the installer's own code (pins.yml, intel-video.yml, vendor-paths.yml).
+# Dot-source it after the caller has set $InstallDir (staging; Get-SevenZr and Expand-7zMember only) and, optionally, $Machine
+# (quiet curl). Loaded by scripts/pushmpc-install.ps1 (beside it in every package, as pm_names.ps1), by pushmpc-plex.ps1 (which
+# travels in the same folder) and by the workflows that check the pins with the installer's own code (pins.yml,
+# intel-video.yml, vendor-paths.yml).
 if (-not (Get-Command Step -ErrorAction SilentlyContinue)) { function Step([string]$t) { Write-Host "  $t" } }   # the installer brings its own
 if (-not (Get-Command Warn -ErrorAction SilentlyContinue)) { function Warn([string]$t) { Write-Host "    $t" } }
 function Get-Sha256([string]$path) {
@@ -10,9 +11,9 @@ function Get-Sha256([string]$path) {
     try { return ([System.BitConverter]::ToString($sha.ComputeHash($s))).Replace('-', '') } finally { $s.Dispose(); $sha.Dispose() }
 }
 function Test-PinnedFile([string]$path, [string]$pin) {
-    if (-not (Test-Path $path -PathType Leaf)) { return $false }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
     $sha, $size = $pin.Split(' ')   # '<SHA-256> <size>' or '<SHA-256>'
-    if ($size -and (Get-Item $path).Length -ne [int64]$size) { return $false }
+    if ($size -and (Get-Item -LiteralPath $path).Length -ne [int64]$size) { return $false }
     return (Get-Sha256 $path) -ieq $sha
 }
 # The ONE download of a pinned file: $url through <out>.part (resumable) to $out, moved into place only when it matches $pin
@@ -74,15 +75,15 @@ function Get-PinnedRow($j, $sets) {
     foreach ($f in @($sets | ForEach-Object { $_.PSObject.Properties })) { $row.Members[$f.Name] = $f.Value[1]; $row.From[$f.Name] = $f.Value[0] }
     $row
 }
-# RIFE's two models (what they are for: pushmpc-install.ps1 Add-RifeRuntime's tables).
-# Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma: this
-# Windows 11 build's does; older Windows 10 / Server 2022 / Windows 11 builds are believed not to), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
-# (the 7-Zip project's GitHub release, which 7-zip.org links; pinned below, SHA-256 checked before it runs), fetched into the
-# installer's staging folder, used only here and deleted afterwards; 7-Zip is never installed. PUSHMPC_RIFE_UNPACK=tar|7zip|7zr
-# forces that one tool (tests and CI). A failure leaves RIFE unavailable; nothing else changes.
+# A member of an LZMA 7z archive is unpacked by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was
+# built with liblzma: this Windows 11 build's does; older Windows 10 / Server 2022 / Windows 11 builds are believed not to), an
+# installed 7-Zip, else the official 7-Zip console extractor 7zr.exe (the 7-Zip project's GitHub release, which 7-zip.org links; pinned below, SHA-256 checked before it runs), fetched into the
+# installer's staging folder, used only here and deleted afterwards; 7-Zip is never installed. PUSHMPC_RIFE_UNPACK and
+# PUSHMPC_PLEX_UNPACK = tar|7zip|7zr force that one tool (tests and CI). A failure leaves RIFE unavailable or Plex as it was.
 $SevenZr = @{ Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe'   # its banner: "7-Zip (r) 26.06 (x86)", 2026-11-06
               Pin = 'E80DB2DAD715A6C5ADABE292D31ED54E11F4E9B99CA349827B50573B175891BC 600064' }
 $script:SevenZrDir = ''
+# RIFE's two models (what they are for: pushmpc-install.ps1 Add-RifeRuntime's tables)
 $RifeModels = @(
     @{ File = 'rife_v4.26.onnx'; Asset = 'rife_v4.26.7z'; Member = 'rife_v2/rife_v4.26.onnx'
        Url = 'https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.26.7z'
@@ -98,7 +99,7 @@ function Get-SevenZr {
     if (-not $script:SevenZrDir) { $script:SevenZrDir = Join-Path $InstallDir ('staging\7zr-' + [guid]::NewGuid().ToString('N')) }
     $e = Join-Path $script:SevenZrDir '7zr.exe'
     if (Test-PinnedFile $e $SevenZr.Pin) { return $e }
-    Step 'Downloading 7-Zip''s console extractor 7zr.exe to unpack the RIFE models (official release, pinned; removed afterwards)'
+    Step 'Downloading 7-Zip''s console extractor 7zr.exe to unpack a pinned archive (official release, pinned; removed afterwards)'
     $err = Save-PinnedUrl $SevenZr.Url $SevenZr.Pin $e
     if ($err) { Warn "7zr.exe: $err; not run"; return '' }
     return $e
@@ -106,28 +107,31 @@ function Get-SevenZr {
 function Remove-SevenZr {
     if ($script:SevenZrDir) { Remove-Item $script:SevenZrDir -Recurse -Force -ErrorAction SilentlyContinue; $script:SevenZrDir = '' }
 }
-function Expand-RifeModel($m, [string]$arc, [string]$out) {
-    $x = Join-Path $InstallDir ('staging\rife-' + [guid]::NewGuid().ToString('N'))
+function Expand-RifeModel($m, [string]$arc, [string]$out) { Expand-7zMember $arc $m.Member $out $m.Pin $env:PUSHMPC_RIFE_UNPACK }
+# $member of the (already checked) archive $arc to $out; $pin: the member's own pin, '' = the archive's is enough; $only: one
+# tool (tar | 7zip | 7zr). $true when $out is there. The caller ends with Remove-SevenZr.
+function Expand-7zMember([string]$arc, [string]$member, [string]$out, [string]$pin, [string]$only) {
+    $x = Join-Path $InstallDir ('staging\7z-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force $x | Out-Null
     try {
         $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
-        $force = "$env:PUSHMPC_RIFE_UNPACK".Trim().ToLowerInvariant()   # tar | 7zip | 7zr: only that tool (tests, CI)
-        $f = Join-Path $x $m.Member.Replace('/', '\')
+        $force = $only.Trim().ToLowerInvariant()
+        $f = Join-Path $x $member.Replace('/', '\')
         if (-not $force -or $force -eq 'tar') {
-            try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x $m.Member 2>&1 | Out-Null } catch { }
+            try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x $member 2>&1 | Out-Null } catch { }
         }
-        if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zip')) {
+        if (-not (Test-Path -LiteralPath $f) -and (-not $force -or $force -eq '7zip')) {
             $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-            if ($sz) { try { & $sz x -y "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }   # no -bso/-bsp: 7-Zip 9.20 lacks them
+            if ($sz) { try { & $sz x -y "-o$x" $arc $member 2>&1 | Out-Null } catch { } }   # no -bso/-bsp: 7-Zip 9.20 lacks them
         }
-        if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zr')) {
+        if (-not (Test-Path -LiteralPath $f) -and (-not $force -or $force -eq '7zr')) {
             $zr = Get-SevenZr
-            if ($zr) { try { & $zr x -y -bso0 -bsp0 "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }
+            if ($zr) { try { & $zr x -y -bso0 -bsp0 "-o$x" $arc $member 2>&1 | Out-Null } catch { } }
         }
         $ErrorActionPreference = 'Stop'
-        if (-not (Test-PinnedFile $f $m.Pin)) { return $false }
+        if (-not $(if ($pin) { Test-PinnedFile $f $pin } else { Test-Path -LiteralPath $f -PathType Leaf })) { return $false }
         New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
-        Move-Item $f $out -Force
+        Move-Item -LiteralPath $f $out -Force
         return $true
     } finally { $ErrorActionPreference = 'Stop'; Remove-Item $x -Recurse -Force -ErrorAction SilentlyContinue }
 }
