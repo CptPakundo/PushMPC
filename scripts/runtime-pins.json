@@ -12,6 +12,7 @@
     "AMD table: runtime\\amd-vfg (subset 4): DirectML.dll = DirectML 1.15.4 x64 (CRC-32 92489BC5 in the package = the NuGet file's, SHA-256 below);",
     "AMD table: nvVFXVideoFrameGeneration.dll: same size and CRC-32 (033C0E0E) as NVIDIA's runtime\\nvidia-vfg copy pinned below. onnxruntime.dll and",
     "AMD table: onnxruntime_providers_shared.dll (ONNX Runtime 1.24.4): SHA-256 = Veyra's RifeDownload.cpp pins (NuGet 1.24.4), proved 2026-12-06 on",
+    "loadCheck: what the updater's load check of a runtime must know about its files (written into the runtime's manifest): dataOnly = a DLL the engine reads as a file and never loads (DirectML frame generation maps its model out of it: VfgEma32OnnxBuilder.cpp loadFgxEma32Weights; Veyra's own amd-vfg manifest: 'Read-only FGXEMA32 weight container', loadedAsModule false); driverDlls = DLLs the graphics driver brings, not the package.",
     "AMD table: AMD 2.2.4's runtime\\amd-vfg members and NVIDIA 2.2.4's runtime\\vfg-dml members (bytes range-read from the packages and hashed)."
   ],
   "NVIDIA": {
@@ -810,6 +811,10 @@
       "Fsr4Full": { "fsr4-full/amd_fidelityfx_upscaler_dx12.dll": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll", "31D59A0F95BCDAF268D2F37ED6885C05037AD07B4D07131BB29835365D70FC57 22876979"], "fsr4-full/hlx_fsr4.ini": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/hlx_fsr4.ini", "D78DC1D929ED10B0D3FB2C9A9C5F8E420A9339A0F4FD5C261720EB49B392CAB7 1104"] },
       "Fsr4Lite": { "fsr4/amd_fidelityfx_upscaler_dx12.dll": ["HelixSR-3.4.1/HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll", "8B3DEF5F363E3221C484EF6D196360C4695AC0EA66C02D8A88C26F51FC63FC94 58185808"] }
     }
+  },
+  "loadCheck": {
+    "dataOnly": ["runtime/amd-vfg/nvVFXVideoFrameGeneration.dll"],
+    "driverDlls": ["nvcuda.dll"]
   },
   "overlay": {
     "runtime/experimental/nvngx_dlss.dll": {"component": "DLSS Super Resolution", "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll", "pin": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E 58956912"}

@@ -1163,6 +1163,7 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
     Write-Manifest $dest @{ component = 'runtime'; version = $pkg.Version; vendor = $pkg.Vendor; subset = $Runtime.Subset; package = $pkg.Asset; 'package-url' = $pkg.Url
                             'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote; overlay = (Get-OverlayPins $dest)
                             optional = $lists.Optional; 'vendor-only' = $lists.VendorOnly; removed = $lists.Removed
+                            'data-only' = ($pinsJson.loadCheck.dataOnly -join '|').Replace('/', '\'); 'driver-dlls' = ($pinsJson.loadCheck.driverDlls -join '|')   # the updater's load check
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
 # Is the runtime in $dir this release's package with this installer's file list and the pins file's upstream overlays (manifest
