@@ -375,13 +375,7 @@ inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family
     const UpRow& u = UpRowOf(UpRowOf(method).cost);
     if (u.ms) return c.*u.ms * pix * c.vsrP95 * (u.scale ? c.*u.scale : 1.0) * (u.measured && c.*u.measured ? 1.0 : c.card);
     if (u.v == Upscaler::Anime) return c.animeSrMs;   // absolute (PickAnimeSr)
-    const std::array<double, 4>& table = ar ? c.vsrAr : family == int(VsrStyle::HighBitrate) ? c.vsrUpHb : family == int(VsrStyle::Streaming) ? c.vsrUpSt : c.vsrUp;
-    return table[std::min(level, 4) - 1] * pix * c.vsrP95 * c.vsrScale * c.card;
-}
-inline double DebandCost(const Costs& c, int strength, uint32_t w, uint32_t h)
-{
-    const double k = strength <= 0 ? 0.6 : strength == 3 ? 1.2 : strength >= 2 ? 1.8 : 1.0;   // 3: the anime preset (2 iterations, radius 24)
-    return c.deband1080 * k * double(w) * double(h) / (1920.0 * 1080.0);
+    return costs::vsrMs(c, ar ? c.vsrAr : costs::vsrTable(c, family), level, pix) * c.vsrScale * c.card;
 }
 // The delivery check (the filter, every 10 s of playback): this many generated frames dropped or shown late in the window
 // means the multiplier does not hold here even when the GPU timings fit (the renderer's own per-frame work, for one, is
@@ -442,68 +436,7 @@ template <class P> inline bool CapHoldUpscaler(const P& cur, P& next, uint32_t a
     next.srMethod = cur.srMethod; next.animeSrModel = cur.animeSrModel; next.srFamily = cur.srFamily; next.srQuality = cur.srQuality;
     return true;
 }
-// The prior (before fgScale): p95 GPU ms per source frame of the frame generation group at multiplier m.
-// pix = output pixels / 4K. VFG and DLSS-G barely depend on the size (2.2-2.8 ms per Medium frame from 1080p to 4K).
-inline double FgPrior(const Costs& c, FgMethod method, int quality, int m, double pix)
-{
-    if (m < 2) return 0;
-    const double sizeVfg = 0.75 + 0.25 * pix;
-    switch (method) {
-    case FgMethod::Vfg: {
-        const double med = c.vfgMedium[std::clamp(m, 2, 16) - 2], high = c.vfgHigh[std::clamp(m, 2, 16) - 2];
-        const double v = quality >= 2 ? high : quality <= 0 ? med * c.vfgLowShare : med;
-        return v * sizeVfg * c.card;
-    }
-    case FgMethod::Dlssg: return (c.dlssgFlow * pix + c.dlssgPerFrame * (quality == kDlssgLiteQ ? c.dlssgLiteShare : 1.0) * (m - 1) * sizeVfg) * c.card;
-    case FgMethod::PushFlow: {
-        const int t = std::clamp(quality, 0, 2);
-        // up to 4x a network run per frame; above, flow once: the first frame of the pair (pack + network + rebuild), then
-        // a rebuild per further frame
-        // (a speed test from before the rebuild was measured: the rebuild prior scaled by the measured card)
-        const double rebuild = c.pfRebuild[t] * (c.pfBenched && !c.pfRebuildBenched ? c.card : 1.0);
-        const double v = m <= kPushFlowOnceAbove ? c.pfFirst[t] + c.pfNext[t] * (m - 2) : c.pfFirst[t] + rebuild * (m - 2);
-        return v * (0.6 + 0.4 * pix) * (c.pfBenched ? 1.0 : c.card);
-    }
-    case FgMethod::Fsr: return c.fsrFg * pix * c.card;
-    case FgMethod::AmdFrc: return c.frc * pix * c.card;
-    case FgMethod::Nvof: return c.nvofEngine * (c.nvofTuring ? 2.0 : 1.0) + c.fsrFg * c.nvofInterpShare * pix * c.card;
-    case FgMethod::Vpl: return c.vplFi * (pix / 0.25) * (m - 1) * (c.vplMeasured ? 1.0 : c.card);
-    case FgMethod::XeFg: return (c.xefgFlow * c.card + c.xefgPerFrame * (m - 1) * (c.xefgMeasured ? 1.0 : c.card)) * pix;
-    case FgMethod::HelixFg: return c.fsrFg * pix * c.card * (1.0 + c.helixNextShare * (m - 2));
-    default: return 0;
-    }
-}
-inline double FgCost(const Costs& c, FgMethod method, int quality, int m, double pix)
-{
-    return FgPrior(c, method, quality, m, pix) * c.fgScale[FgKeyOf(method, quality)];
-}
-// The renderer's work per source frame interval for m shown frames of pixShow (/ 4K): its HDR to SDR tone map unless
-// PushMPC tone-maps (then PushMPC's own pass once per source frame of pixSrc), and the desktop composition of a window.
-inline double ShowCost(const Costs& c, const Display& d, bool hdrToSdr, bool coreTm, int m, double pixShow, double pixSrc)
-{
-    const int shown = std::max(1, m);
-    double ms = d.fullscreen ? 0.0 : c.compose4k * pixShow * shown;
-    if (hdrToSdr) ms += coreTm ? c.coreTm4k * pixSrc : c.rendererTm4k * pixShow * shown;
-    return ms * c.card;
-}
-// HDR to SDR Auto: PushMPC's tone map when it costs less than the renderer's at m shown frames per source frame
-inline bool CoreToneMapCheaper(const Costs& c, int m, double pixShow, double pixSrc)
-{
-    return c.coreTm4k * pixSrc < c.rendererTm4k * pixShow * std::max(1, m);
-}
 inline std::vector<FgMethod> FgOrder(const Gpu& g);
-// The measured card factor (T5b item 11): where no per-method measurement exists, the priors scale with the card. The
-// name table (CardFactor) is a guess; PushFlow's speed test (pushcore_pushFlowBench, run once per card, cached in
-// HKCU\Software\PushMPC\Learned) is a measurement of this GPU's shader + ML throughput at the real size. Its Balanced
-// first-frame p95, normalised to 4K, against the RTX 5090's 5.68 ms, replaces the table once it exists.
-inline constexpr double kPfBalanced5090 = costs::priors<costs::Id::PfFirst, 3>()[1];
-inline bool ApplyMeasuredCard(Costs& c)
-{
-    if (!c.pfBenched || c.pfFirst[1] <= 0) return false;
-    c.card = std::clamp(c.pfFirst[1] / kPfBalanced5090, 0.25, 80.0);
-    c.cardMeasured = true;
-    return true;
-}
 // The order Auto tries the frame generation methods in, by GPU family. The weak GPUs
 // (IsWeakGpu) start with FSR 3.1 FG until PushFlow's speed test has measured the card (the cold start), then PushFlow
 // first again: Decide takes it only where its measured cost reaches 2x, else FSR FG (decided by the benchmark, never by a

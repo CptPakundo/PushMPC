@@ -95,21 +95,6 @@ inline double NvofCost(const Costs& c, int m, double srcPix1080, double pixOut)
 }
 // NVIDIA VFG up to 16x (the SDK multiplier mode to 8x, its timestep mode above; nvl_engine.cpp); the optical-flow tier to 8x
 inline constexpr int kVfgMaxK = 16;
-inline double VfgCost(const Costs& c, int quality, int m, double pix)
-{
-    if (m < 2) return 0;
-    const double sizeVfg = 0.75 + 0.25 * pix;
-    const double med = c.vfgMedium[std::clamp(m, 2, kVfgMaxK) - 2], high = c.vfgHigh[std::clamp(m, 2, kVfgMaxK) - 2];
-    const double v = quality >= 2 ? high : quality <= 0 ? med * c.vfgLowShare : med;
-    return v * sizeVfg * c.card;
-}
-// style: 0 standard, 1 high bitrate, 2 streaming
-inline double VsrCost(const Costs& c, int level, int style, double pix)
-{
-    if (level < 1) return 0;
-    const std::array<double, 4>& t = style == 1 ? c.vsrUpHb : style == 2 ? c.vsrUpSt : c.vsrUp;
-    return t[std::min(level, 4) - 1] * pix * c.vsrP95 * c.card;
-}
 // the VFX VideoSuperRes QualityLevel for a style and tier (PushFPS videoSrQualityFor)
 inline int VsrQualityLevel(int style, int tier)
 {
@@ -187,7 +172,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     const int outW = wantVsr ? upW : src.w, outH = wantVsr ? upH : src.h;
     const double pixOut = pm::Pix(outW, outH);
     const double base = (r.hdr ? c.hdr4k * pixOut * c.card : 0.0);
-    auto vsr = [&](int level) { return wantVsr ? VsrCost(c, level, style, pixOut) : 0.0; };
+    auto vsr = [&](int level) { return wantVsr ? pm::costs::vsrMs(c, pm::costs::vsrTable(c, style), level, pixOut) * c.card : 0.0; };
     // per shown frame: this route's conversion and readback, the window's composition, mpv's tone map of an HDR source
     const double showPer = (d.fullscreen ? 0.0 : c.compose4k) + (src.hdr && !d.hdr ? c.rendererTm4k : 0.0);
     auto over = [&](int m) { return (c.overheadPerOutput4k + showPer) * pixOut * c.card * m; };
@@ -204,7 +189,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     // the method: VFG where it runs (unless optical flow is asked for), else NVIDIA optical flow + our warp
     const bool useNvof = caps.nvof && (s.fgMethod == 1 || (!caps.vfg && s.fgMethod != 0));
     const double srcPix1080 = double(src.w) * double(src.h) / (1920.0 * 1080.0);
-    auto fgCost = [&](int quality, int m) { return useNvof ? NvofCost(c, m, srcPix1080, pixOut) : VfgCost(c, quality, m, pixOut); };
+    auto fgCost = [&](int quality, int m) { return useNvof ? NvofCost(c, m, srcPix1080, pixOut) : pm::costs::vfgMs(c, quality, m, pixOut); };
     if (s.smoother == 1) stop = "Smoother off";
     else if (!caps.vfg && !useNvof) { r.interpElsewhere = true; stop = "no VFG on this GPU (" + caps.vfgWhy + ") and no optical-flow hardware: interpolation by ml / rife / portable, this backend upscales"; }
     else if (s.smoother >= 2) { k = std::min(s.smoother, useNvof ? 8 : kVfgMaxK); stop = "your setting"; }
@@ -267,7 +252,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
         }
         // High at the same multiplier with 3 ms to spare (Auto quality only)
         if (k >= 2 && s.fgQuality < 0 && q == 1 && !useNvof) {
-            const double up = base + vsr(level) + VfgCost(c, 2, k, pixOut) + over(k);
+            const double up = base + vsr(level) + pm::costs::vfgMs(c, 2, k, pixOut) + over(k);
             if (up <= r.budgetMs - pm::kHighSpareMs) q = 2;
         }
     }

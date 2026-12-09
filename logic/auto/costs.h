@@ -70,7 +70,7 @@ enum class Id : uint8_t {
     VsrStandard, VsrHighBitrate, VsrStreaming, VsrArtifact, VsrP95, FsrSr, NisSr, IntelVsr, XessSr,
     VfgMedium, VfgHigh, VfgLowShare, DlssgFlow, DlssgPerFrame, DlssgLiteShare, HelixNextShare, PfFirst, PfNext, PfRebuild,
     FsrFg, NvofEngine, NvofInterpShare, AmdFrc, VplFi, XefgFlow, XefgPerFrame,
-    Deband1080, Base4k, Signs4k, LineArt4k, Nr, Hdr4k, Itm4k, CoreToneMap4k, GuardScore, GuardFlow, RendererToneMap4k, Compose4k,
+    VfgSize, PfSize, Deband1080, DebandStrength, Base4k, Signs4k, LineArt4k, Nr, Hdr4k, Itm4k, CoreToneMap4k, GuardScore, GuardFlow, RendererToneMap4k, Compose4k,
     Count   // last
 };
 inline constexpr size_t kMaxPoints = 15;   // the frame generation curves: multipliers 2x to 16x
@@ -106,8 +106,11 @@ inline constexpr Prior kPriors[] = {
     { Id::VplFi, { 12.0 }, "no measurement cited; estimate for Arc at 1080p per generated frame, until the self-test measured it" },
     { Id::XefgFlow, { 1.8 }, "no measurement cited; taken as DlssgFlow" },
     { Id::XefgPerFrame, { 4.0 }, "no measurement cited; estimate for Arc with the card factor" },
+    { Id::VfgSize, { 0.75, 0.25 }, "VFG and DLSS-G by output size: the fixed share, the share per 4K picture; a Medium frame took 2.2 to 2.8 ms from 1080p to 4K" },
+    { Id::PfSize, { 0.6, 0.4 }, "no measurement cited; PushFlow by output size, as VfgSize" },
     // the rest of the graph and of the screen
     { Id::Deband1080, { 0.15 }, "no measurement cited; medium strength at 1080p, p95" },
+    { Id::DebandStrength, { 0.6, 1.0, 1.8, 1.2 }, "no measurement cited; share of Deband1080: Low, Medium, High, the anime preset (2 iterations, radius 24)" },
     { Id::Base4k, { 0.45 }, "no measurement cited; colour, conversion, upload: the graph minus its stages" },
     { Id::Signs4k, { 0.45 }, "no measurement cited; the sign hold's pass over the whole picture (a study's range: 0.3 to 0.6 ms)" },
     { Id::LineArt4k, { 0.2 }, "no measurement cited; per generated frame (a study's range: 1 to 2 ms per source frame at 8x)" },
@@ -139,5 +142,19 @@ template <Id I, size_t N> constexpr std::array<double, N> priors()
     for (size_t i = 0; i < N; ++i) a[i] = kPriors[size_t(I)].v[i];
     return a;
 }
+
+// ---- the laws every route's Auto shares, ms per source frame for an output of pix 4K pictures. C: the route's Costs
+// a stage's cost against its cost at 4K: a fixed share and one that grows with the pixels
+template <Id I> constexpr double sizeShare(double pix) { return priors<I, 2>()[0] + priors<I, 2>()[1] * pix; }
+// VFG's batch at multiplier m; quality 0 Low, 1 Medium, 2 High
+template <class C> double vfgMs(const C& c, int quality, int m, double pix)
+{
+    if (m < 2) return 0;
+    const size_t i = size_t(std::min(m - 2, int(kMaxPoints) - 1));
+    return (quality >= 2 ? c.vfgHigh[i] : quality <= 0 ? c.vfgMedium[i] * c.vfgLowShare : c.vfgMedium[i]) * sizeShare<Id::VfgSize>(pix) * c.card;
+}
+// RTX VSR's table for a style (settings.h VsrStyle: 1 high bitrate, 2 streaming, else standard) and its cost at level 1 to 4, before the card factor
+template <class C> const std::array<double, 4>& vsrTable(const C& c, int style) { return style == 1 ? c.vsrUpHb : style == 2 ? c.vsrUpSt : c.vsrUp; }
+template <class C> double vsrMs(const C& c, const std::array<double, 4>& table, int level, double pix) { return level < 1 ? 0 : table[size_t(std::min(level, 4) - 1)] * pix * c.vsrP95; }
 
 }  // namespace pm::costs

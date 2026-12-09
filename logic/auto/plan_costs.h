@@ -8,6 +8,7 @@
 #include "../settings/settings.h"   // FgMethod, UpscaleTarget
 #include "caps.h"                   // kFgKeys
 #include "costs.h"
+#include "plan_types.h"             // Display, the 1080p picture
 #include "sizes.h"
 
 namespace pm {
@@ -166,6 +167,64 @@ inline RestLearned LearnRest(Costs& c, double rest4k, bool signsRan, bool baseTh
     if (!c.learnedSigns) c.signs4k = v; else ema(c.signs4k, v);
     c.learnedSigns = true;
     return RestLearned::Signs;
+}
+
+// ------------------------------------------------------------------------------------------------ the laws (the shared ones: costs.h)
+inline double DebandCost(const Costs& c, int strength, uint32_t w, uint32_t h)
+{
+    constexpr auto kOfMedium = costs::priors<costs::Id::DebandStrength, 4>();
+    return c.deband1080 * kOfMedium[size_t(std::clamp(strength, 0, int(kOfMedium.size()) - 1))] * double(w) * double(h) / (double(kFullHdW) * kFullHdH);
+}
+// The prior (before fgScale): p95 GPU ms per source frame of the frame generation group at multiplier m, pix = output pixels / 4K
+inline double FgPrior(const Costs& c, FgMethod method, int quality, int m, double pix)
+{
+    if (m < 2) return 0;
+    switch (method) {
+    case FgMethod::Vfg: return costs::vfgMs(c, quality, m, pix);
+    case FgMethod::Dlssg: return (c.dlssgFlow * pix + c.dlssgPerFrame * (quality == kDlssgLiteQ ? c.dlssgLiteShare : 1.0) * (m - 1) * costs::sizeShare<costs::Id::VfgSize>(pix)) * c.card;
+    case FgMethod::PushFlow: {
+        const int t = std::clamp(quality, 0, 2);
+        // up to 4x a network run per frame; above, flow once: the first frame of the pair, then a rebuild per further frame
+        // (a speed test without the rebuild: its prior scaled by the measured card)
+        const double rebuild = c.pfRebuild[t] * (c.pfBenched && !c.pfRebuildBenched ? c.card : 1.0);
+        const double v = m <= kPushFlowOnceAbove ? c.pfFirst[t] + c.pfNext[t] * (m - 2) : c.pfFirst[t] + rebuild * (m - 2);
+        return v * costs::sizeShare<costs::Id::PfSize>(pix) * (c.pfBenched ? 1.0 : c.card);
+    }
+    case FgMethod::Fsr: return c.fsrFg * pix * c.card;
+    case FgMethod::AmdFrc: return c.frc * pix * c.card;
+    case FgMethod::Nvof: return c.nvofEngine * (c.nvofTuring ? 2.0 : 1.0) + c.fsrFg * c.nvofInterpShare * pix * c.card;
+    case FgMethod::Vpl: return c.vplFi * (pix / Pix(kFullHdW, kFullHdH)) * (m - 1) * (c.vplMeasured ? 1.0 : c.card);
+    case FgMethod::XeFg: return (c.xefgFlow * c.card + c.xefgPerFrame * (m - 1) * (c.xefgMeasured ? 1.0 : c.card)) * pix;
+    case FgMethod::HelixFg: return c.fsrFg * pix * c.card * (1.0 + c.helixNextShare * (m - 2));
+    default: return 0;
+    }
+}
+inline double FgCost(const Costs& c, FgMethod method, int quality, int m, double pix)
+{
+    return FgPrior(c, method, quality, m, pix) * c.fgScale[FgKeyOf(method, quality)];
+}
+// The renderer's work per source frame interval for m shown frames of pixShow (/ 4K): its HDR to SDR tone map unless
+// PushMPC tone-maps (then PushMPC's own pass once per source frame of pixSrc), and the desktop composition of a window.
+inline double ShowCost(const Costs& c, const Display& d, bool hdrToSdr, bool coreTm, int m, double pixShow, double pixSrc)
+{
+    const int shown = std::max(1, m);
+    double ms = d.fullscreen ? 0.0 : c.compose4k * pixShow * shown;
+    if (hdrToSdr) ms += coreTm ? c.coreTm4k * pixSrc : c.rendererTm4k * pixShow * shown;
+    return ms * c.card;
+}
+// HDR to SDR Auto: PushMPC's tone map when it costs less than the renderer's at m shown frames per source frame
+inline bool CoreToneMapCheaper(const Costs& c, int m, double pixShow, double pixSrc)
+{
+    return c.coreTm4k * pixSrc < c.rendererTm4k * pixShow * std::max(1, m);
+}
+// The card factor measured: PushFlow's speed test (pushcore_pushFlowBench, once per card) is this GPU's shader + ML throughput at
+// the real size; its Balanced first-frame p95 at 4K against the RTX 5090's replaces the name table's guess (CardFactor).
+inline constexpr double kCardMin = 0.25, kCardMax = 80.0;
+inline bool ApplyMeasuredCard(Costs& c)
+{
+    if (!c.pfBenched || c.pfFirst[1] <= 0) return false;
+    c.card = std::clamp(c.pfFirst[1] / Costs{}.pfFirst[1], kCardMin, kCardMax);
+    return c.cardMeasured = true;
 }
 
 } // namespace pm
