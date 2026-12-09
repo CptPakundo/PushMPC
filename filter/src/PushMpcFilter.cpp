@@ -2297,7 +2297,7 @@ private:
     void ProbeBitrate();
     pm::Choice DecideNow(const pm::Settings& s, const pm::Display& d);
     struct PlanSettings : PushCoreSettings { uint32_t plan = 0; };   // CAD-3b7: + part B's plan multiplier (pm::PlanMult), copied with the settings in the same statement + lock (not in the ABI struct)
-    PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
+    PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
     void PublishNotes(const pm::Settings& s, const pm::Choice& c);
     void LogChoice(const char* why, const pm::Choice& c);
     void StartAuto();
@@ -2629,7 +2629,7 @@ private:
             // with the NGX core for the settings Auto picks now (no VRR probe: the core does not depend on the multiplier)
             EnsureGpu(0);
             const pm::Display d = pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Off, m_gpu.nvidia());
-            PushCoreSettings ps = ToCore(m_cfg.user, DecideNow(m_cfg.user, d));
+            PushCoreSettings ps = ToCore(m_cfg.user, DecideNow(m_cfg.user, d), d);
             PushCoreConfig pc = {};
             pc.structSize = sizeof(pc); pc.abiVersion = PUSHCORE_ABI_VERSION;
             pc.pushfpsDir = m_rt.root.c_str();
@@ -3583,7 +3583,7 @@ bool CPushMpcFilter::ShouldDeferOpen()
     { std::lock_guard<std::mutex> lk(g_ngxLock); if (!g_haveNgx) return false; last = g_lastNgx; }
     EnsureGpu(m_gpuLuid);
     const pm::Display d = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
-    const NgxKey want = NgxKeyOf(ToCore(m_cfg.user, DecideNow(m_cfg.user, d)));
+    const NgxKey want = NgxKeyOf(ToCore(m_cfg.user, DecideNow(m_cfg.user, d), d));
     if (want == last) return false;
     m_openDeferred = true;
     m_deferQpc = Qpc();
@@ -3669,7 +3669,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         m_display = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
         m_leadHz = m_display.refreshHz;
         const pm::Choice c = DecideNow(m_cfg.user, m_display);
-        ps = ToCore(m_cfg.user, c);
+        ps = ToCore(m_cfg.user, c, m_display);
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !hdr); m_itmK = -1.0f;
           DXVA2_ExtendedFormat ex2; ex2.value = m_inCtrl;
           m_hlgOut = hdr && hdrFmt && m_inCtrl && ex2.VideoTransferFunction == kTransHLG;
@@ -6058,10 +6058,10 @@ static int LateralRank(const PushCoreSettings& a)
     const pm::FgMethod m = MethodOf(a.fgBackend);
     return m == pm::FgMethod::Vfg ? int(a.vfgQuality) : m == pm::FgMethod::PushFlow ? int(a.fgTier) : -1;
 }
-CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c)
+CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d)   // d: the display c was decided on
 {
     pm::CoreIn in;   // logic/settings/to_core.h: the one translation, with this filter's facts
-    in.features = g_coreFeatures; in.features2 = g_coreFeatures2; in.display = &m_display; in.visW = uint32_t(m_visW); in.visH = uint32_t(m_visH);
+    in.features = g_coreFeatures; in.features2 = g_coreFeatures2; in.display = &d; in.visW = uint32_t(m_visW); in.visH = uint32_t(m_visH);
     { std::lock_guard<std::mutex> lk(m_fmtLock); in.hdrOut = IsHdrFmt(m_outFmt.fmt); }
     in.srcHdr = InputHdr(); in.displayPeak = dxgiPeak_;
     in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;
@@ -6455,7 +6455,7 @@ void CPushMpcFilter::OnSourceRateMeasured()
     const double fps = SourceInfo().fps;
     if (std::fabs(fps - m_openFps) / m_openFps <= pm::kFpsMovedFrac) return;
     const pm::Choice c = DecideNow(m_cfg.user, m_display);
-    const PlanSettings next = ToCore(m_cfg.user, c);
+    const PlanSettings next = ToCore(m_cfg.user, c, m_display);
     PlanSettings opened;
     { std::lock_guard<std::mutex> lk(m_autoLock); opened = m_applied; }
     // HDRC-2d6: the graph's shape only (pm::GraphPart): a live-only difference (Veyra's HDR curve, its peak once the display's
@@ -7033,7 +7033,7 @@ void CPushMpcFilter::AutoLoop()
                 liftFits = pm::GraphMultOf(tc) > ladTickWord.cap;
                 if (ladSwapLatch && !ladAskQpc) {
                     PlanSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
-                    realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos);   // S3e: the hold's verdict
+                    realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc, d), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos);   // S3e: the hold's verdict
                 }
             }
             if (m_ladLiftFits.exchange(liftFits) != liftFits && ladTickWord.cap > 0) Log(std::format("FG ladder: the half's lift {} on Auto's measured costs (no ladder cap; cap {}x) [CAD-22]", liftFits ? "fits" : "does not fit", ladTickWord.cap));
@@ -7231,7 +7231,7 @@ void CPushMpcFilter::AutoLoop()
 
         if (m_mode != Mode::Active || LegacyMode() || m_reloading || m_faulted || m_settingsPending || m_health.load()) continue;   // no new swap during an output-health incident
         if (m_planDropSerial.load() != ladDropSeen) continue;   // P765: a drop since this tick's top (bumped before the pending flag cleared): the next tick clears its state first
-        PlanSettings next = ToCore(s, c), cur;
+        PlanSettings next = ToCore(s, c, d), cur;
         pm::Settings appliedS; pm::Display appliedD; pm::AppliedSource appliedSrc;
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
