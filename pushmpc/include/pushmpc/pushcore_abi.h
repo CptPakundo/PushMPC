@@ -613,8 +613,7 @@ typedef struct PushCoreSubmitTiming {
                                                   the live flash / impact hold, still shots only) */
 /* pushcore_features() bits IN USE (one bit space; a branch adding a feature takes a free bit and updates this list):
    0-14, 16-31 (15 = 32768 is free). Taken last: DRAIN 1 << 28, QUICK_GRAPH 1 << 29, ROUTE_STATE 1 << 30, FLASH_ONLY 1 << 31.
-   track/nr-live's PUSHCORE_FEATURE_NR_DIALS was written as 1 << 28 and collides with DRAIN: it must renumber to a free
-   bit (15) when it merges. The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
+   The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
    QUICK_VSR 4096, QUICK_GRAPH 1 << 29) share this space; the older flags are 1, 2 and 4. */
 #define PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO 512u /* PushCoreSettings.subtitleHold = 2: held only while burned-in text is found */
 #define PUSHCORE_FEATURE_XEFG (1u << 20)    /* fgBackend = PUSHCORE_FG_XEFG, PUSHCORE_CAP_XEFG, PUSHCORE_SELFTEST_XEFG */
