@@ -23,7 +23,7 @@ on:
       veyra_tag: { description: 'upstream: Veyra tag to try (empty = its latest release)', default: '' }
       pushfps_tag: { description: 'upstream: PushFPS tag to try (empty = its latest release)', default: '' }
   push:
-    paths: ['scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'scripts/pushmpc-capture.ps1', '.github/workflows/pins.yml']
+    paths: ['scripts/pushmpc-install.ps1', 'scripts/pm_fetch.ps1', 'scripts/runtime-pins.json', 'scripts/pushmpc-capture.ps1', '.github/workflows/pins.yml']
 
 permissions:
   contents: read
@@ -105,10 +105,10 @@ jobs:
           "$n pinned files checked, $bad problems"
           if ($bad) { exit 1 }
 
-  # RIFE's models (scripts/pushmpc-install.ps1 $RifeModels): each vs-mlrt archive's SHA-256, then the model inside it, unpacked by the
-  # installer's own Expand-RifeModel (lifted from its syntax tree) three ways: its normal order, stock tar.exe alone (a warning where
-  # this image's tar lacks LZMA) and the pinned official 7zr.exe alone (PUSHMPC_RIFE_UNPACK=7zr, so the fallback is proved even where
-  # tar works); each model against its SHA-256 and size, and nothing (7zr.exe included) left in the staging folder.
+  # RIFE's models (scripts/pm_fetch.ps1, the installer's own download code and tables): each vs-mlrt archive against its pin, then
+  # the model inside it, unpacked by Expand-RifeModel three ways: its normal order, stock tar.exe alone (a warning where this
+  # image's tar lacks LZMA) and the pinned official 7zr.exe alone (PUSHMPC_RIFE_UNPACK=7zr, so the fallback is proved even where
+  # tar works); each model against its pin, and nothing (7zr.exe included) left in the staging folder.
   rife-models:
     if: github.event_name == 'push' || inputs.jobs == 'verify'
     runs-on: windows-2022
@@ -120,30 +120,15 @@ jobs:
         shell: pwsh
         timeout-minutes: 8
         run: |
-          $inst = Get-Content scripts/pushmpc-install.ps1 -Raw
-          $t = [regex]::Match($inst, "\`$RifeModels = @\(([\s\S]*?)\r?\n\)")
-          if (-not $t.Success) { throw 'no $RifeModels table' }
-          $rows = [regex]::Matches($t.Groups[1].Value, "File = '([^']+)'; Asset = '([^']+)'; Member = '([^']+)'\s+Url = '([^']+)'\s+Sha256 = '([0-9A-Fa-f]{64})'[^\r\n]*\s+Pin = '([0-9A-Fa-f]{64}) (\d+)'")
-          if ($rows.Count -lt 2) { throw "RifeModels table too small: $($rows.Count)" }
-          # the installer's own unpack code (Expand-RifeModel, Get-SevenZr, pins), lifted from its syntax tree
-          $e = $null; $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/pushmpc-install.ps1), [ref]$null, [ref]$e)
-          if ($e.Count) { throw "installer parse errors: $($e.Count)" }
-          $want = 'Get-Sha256', 'Test-PinnedFile', 'Get-SevenZr', 'Remove-SevenZr', 'Expand-RifeModel'
-          $fns = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $want -contains $n.Name }, $true))
-          $vars = @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$SevenZr', '$RifeModels', '$script:SevenZrDir' })
-          if ($fns.Count -ne $want.Count -or $vars.Count -ne 3) { throw "installer pieces not found: $($fns.Count) functions, $($vars.Count) tables" }
-          foreach ($s in $vars + $fns) { . ([scriptblock]::Create($s.Extent.Text)) }
-          function Step($s) { "  step: $s" | Out-Host }; function Info($s) { "  info: $s" | Out-Host }; function Warn($s) { "  warn: $s" | Out-Host }
-          $InstallDir = Join-Path $env:RUNNER_TEMP 'inst'; $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Stop'; $Machine = $true; $InstallDir = Join-Path $env:RUNNER_TEMP 'inst'
+          . ./scripts/pm_fetch.ps1
+          if ($RifeModels.Count -lt 2) { throw "RifeModels table too small: $($RifeModels.Count)" }
           $tar = "$env:SystemRoot\System32\tar.exe"; "stock $((& $tar --version) -join ' ')"
           $bad = 0
-          foreach ($r in $rows) {
-            $file, $asset, $member, $url, $sha, $msha, $msize = $r.Groups[1..7].Value
-            $arc = Join-Path $env:RUNNER_TEMP $asset
-            if (-not ((Test-Path $arc) -and (Get-Sha256 $arc) -eq $sha)) { curl.exe -sSfL --retry 3 -o $arc $url }
-            $h = Get-Sha256 $arc
-            if ($h -ne $sha) { "MISMATCH $asset actual $h"; $bad++; continue }
-            $m = $RifeModels | Where-Object { $_.File -eq $file }
+          foreach ($m in $RifeModels) {
+            $file, $asset = $m.File, $m.Asset; $arc = Join-Path $env:RUNNER_TEMP $asset
+            $err = Save-PinnedUrl $m.Url $m.Sha256 $arc
+            if ($err) { "FAIL $err"; $bad++; continue }
             # '' = the installer's order; tar = stock tar.exe alone (measured: a warning where it lacks LZMA); 7zr = the pinned 7zr.exe alone (must pass)
             foreach ($mode in '', 'tar', '7zr') {
               $env:PUSHMPC_RIFE_UNPACK = $mode
@@ -151,7 +136,7 @@ jobs:
               $ok = Expand-RifeModel $m $arc $out; Remove-SevenZr
               $left = @(Get-ChildItem (Join-Path $InstallDir 'staging') -Recurse -File -ErrorAction SilentlyContinue).Count
               $name = if ($mode) { $mode } else { 'installer order' }
-              if ($ok -and (Test-PinnedFile $out "$msha $msize") -and $left -eq 0) { "OK $asset -> $file via $name" }
+              if ($ok -and (Test-PinnedFile $out $m.Pin) -and $left -eq 0) { "OK $asset -> $file via $name" }
               elseif ($mode -eq 'tar') { "::warning::stock tar.exe could not unpack $asset on this image (the installer falls back to 7-Zip / 7zr.exe here)" }
               else { "FAIL $asset via $name (ok=$ok, staging files left=$left)"; $bad++ }
             }
