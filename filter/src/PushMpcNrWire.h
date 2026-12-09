@@ -59,6 +59,7 @@ inline void CopyLivePart(PushCoreSettings& to, const PushCoreSettings& from)
     to.deband = from.deband; to.debandStrength = from.debandStrength; to.grainRemoval = from.grainRemoval; to.grainStrength = from.grainStrength;
     to.extMask = (to.extMask & ~uint32_t(PUSHCORE_EXT_HDR_CURVE)) | (from.extMask & PUSHCORE_EXT_HDR_CURVE);
     std::memcpy(to.hdrCurve, from.hdrCurve, sizeof(to.hdrCurve)); to.hdrCurvePeakNits = from.hdrCurvePeakNits;
+    wire::CopyLive(to, from);   // + the wire rows marked live (schema/settings.json)
 }
 template <class S> inline S GraphPart(S p) { CopyLivePart(p, PushCoreSettings{}); return p; }   // S keeps a host's own fields (the filter's PlanSettings: its plan)
 inline bool LiveSame(const PushCoreSettings& a, const PushCoreSettings& b) { PushCoreSettings x = a; CopyLivePart(x, b); return std::memcmp(&x, &a, sizeof(a)) == 0; }

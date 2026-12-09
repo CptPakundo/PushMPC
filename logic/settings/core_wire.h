@@ -5,12 +5,16 @@
 // one clamp; the contract (tests/contract/core_wire.cpp) proves every word of the table survives it.
 #pragma once
 #include <cstring>
+#include <format>
+#include <string>
 #include "core_wire_table.h"
 #include "settings_table.h"
 
 namespace pm { namespace wire {
 
 inline constexpr int kUnset = -1;   // Auto: the row sends nothing
+// a run's value per row; its constructor fills kUnset, so a `{}` (Choice{}, Values{}) sends nothing, never 0 (= every bit)
+struct Values { int v[kRowCount]; constexpr Values() : v{} { for (int& x : v) x = kUnset; } bool operator==(const Values&) const = default; };
 
 // a value the row's words or range allow (Auto excluded)
 inline bool Legal(const Row& r, int v) {
@@ -26,6 +30,8 @@ template <class S> void Resolve(const S& s, int out[kRowCount]) {
 }
 
 struct Facts { bool fg, vfg, sr, nr; };   // what the run has: frame generation, VFG as its method, an SR stage, NR
+// the ONE derivation, for every host: from the graph its ToCore asks (multiplier after the host's ceiling, its FG backend, sr, nr)
+inline Facts FactsOf(const PushCoreSettings& p) { const bool fg = p.multiplier > 1; return {fg, fg && p.fgBackend == PUSHCORE_FG_VFG, p.sr != 0, p.nr != 0}; }
 
 // each row with a value whose target's gate holds: its bit set, its value in its slice (other slices of a shared field kept)
 inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f) {
@@ -42,6 +48,40 @@ inline void Fill(PushCoreSettings& p, const int core[kRowCount], const Facts& f)
             p.extMask |= t.bit;
         }
     }
+}
+
+// one target's slice word with its bit (bit clear: the slice reads 0)
+inline uint32_t Slice(const PushCoreSettings& p, const Target& t) {
+    uint32_t v;
+    std::memcpy(&v, reinterpret_cast<const char*>(&p) + t.offset, sizeof v);
+    return (p.extMask & t.bit) ? (v & t.mask) | 0x80000000u : 0u;
+}
+// the graph part: every target that is not live (a change of one rebuilds); the live part: the rest (setSettings alone)
+inline bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b) {
+    for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k)
+        if (!r.targets[k].live && Slice(a, r.targets[k]) != Slice(b, r.targets[k])) return false;
+    return true;
+}
+inline void CopyLive(PushCoreSettings& to, const PushCoreSettings& from) {
+    for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k) {
+        const Target& t = r.targets[k];
+        if (!t.live) continue;
+        uint32_t a, b;
+        std::memcpy(&a, reinterpret_cast<const char*>(&to) + t.offset, sizeof a);
+        std::memcpy(&b, reinterpret_cast<const char*>(&from) + t.offset, sizeof b);
+        a = (a & ~t.mask) | (b & t.mask);
+        std::memcpy(reinterpret_cast<char*>(&to) + t.offset, &a, sizeof a);
+        to.extMask = (to.extMask & ~t.bit) | (from.extMask & t.bit);
+    }
+}
+// the log / graph key's part: " Key=value" per sent row (empty when nothing is pinned)
+inline std::wstring KeyPart(const PushCoreSettings& p) {
+    std::wstring k;
+    for (const Row& r : kRows) {
+        const Target& t = r.targets[0];
+        if (p.extMask & t.bit) k += std::format(L" {}={}", std::wstring(settings::kTable[r.desc].key, settings::kTable[r.desc].key + std::strlen(settings::kTable[r.desc].key)), (Slice(p, t) & t.mask) >> t.shift);
+    }
+    return k;
 }
 
 } }  // namespace pm::wire

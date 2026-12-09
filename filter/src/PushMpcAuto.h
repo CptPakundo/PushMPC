@@ -663,7 +663,7 @@ struct Choice {               // resolved values for pushcore and the filter
     std::wstring batteryNote;            // "on battery: light profile" when it applies
     FgMethod fgMethod = FgMethod::Vfg;   // the method in use (Auto never)
     int fgQuality = 1;        // VFG model 0..2, or PushFlow tier 0..2
-    bool deband = false; int debandStrength = 1;
+    bool deband = false; int debandStrength = 1; wire::Values wire;   // wire: the wire rows' pinned values (Decide's wire::Resolve; kUnset = Auto)
     int grainRemoval = 0;      // pushcore grainRemoval: 0 off, 1 on (pinned), 2 Auto (on while the grain meter has evidence)
     double grainStrength = 0.8;
     std::wstring grainNote;
@@ -1174,7 +1174,7 @@ inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVs
 constexpr double kGuardFlowHoldMs = 1.0;
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{})
 {
-    Choice r;
+    Choice r; wire::Resolve(s, r.wire.v);   // the wire rows: the user's pinned words (policy values join here, B1)
     Costs c = costsIn;
     // RTX VSR on GTX 16 (unlock Gtx16Vsr): no tensor cores, the HMMA work runs on the FP16 units at a fraction of the
     // rate, so its prior is 4x the RTX card factor until the running graph has measured it (vsrScale learned)

@@ -1,8 +1,8 @@
 // Module "core_wire": the settings -> core wire (logic/settings/core_wire.h over the generated core_wire_table.h) against the
 // core's E-ABI rule (pushmpc/eabi_settings.h ClampMask + Resolve), one pass over every row and word: (1) all Auto = the struct
-// every host sent before the wire, byte for byte; (2) each legal value sets exactly its row's bits, survives ClampMask (a struct
+// every host sent before the wire, byte for byte (a default Values too); (2) each legal value sets exactly its row's bits, survives ClampMask (a struct
 // ending at a target's field keeps its bit, one byte short drops it) and comes back from eabi::Resolve in its slice, every other byte
-// untouched; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
+// untouched, and the graph compare (SameGraph) sees it; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
 // providers in order); (4) a target whose gate fact is false sends nothing.
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
@@ -36,11 +36,12 @@ uint32_t Word(const PushCoreSettings& p, size_t at) { uint32_t v; std::memcpy(&v
 LOGIC_MODULE(core_wire) {
     PushCoreSettings zero{}, p;
     zero.structSize = sizeof zero;
-    int core[w::kRowCount];
-    auto fill = [&](const w::Facts& f) { p = zero; w::Fill(p, core, f); };
-    w::Resolve(pm::Settings{}, core);                                            // (1)
+    w::Values core;                                                              // (1) a default Values (Choice{}) = all Auto
+    auto fill = [&](const w::Facts& f) { p = zero; w::Fill(p, core.v, f); };
     fill({true, true, true, true});
     CHECK(std::memcmp(&p, &zero, sizeof p) == 0);
+    w::Resolve(pm::Settings{}, core.v);
+    CHECK(core == w::Values{});
     for (int i = 0; i < w::kRowCount; ++i) {
         const w::Row& r = w::kRows[i];
         const pm::settings::Desc& d = pm::settings::kTable[r.desc];
@@ -52,12 +53,12 @@ LOGIC_MODULE(core_wire) {
         for (int v : values) {                                                   // (2) through the settings member and Resolve
             pm::Settings s{};
             s.*w::kMembers<pm::Settings>[i] = v;
-            w::Resolve(s, core);
+            w::Resolve(s, core.v);
             fill({true, true, true, true});
             const ea::Resolved got = ea::Resolve(p, true, true, false);          // RTX VSR on NVIDIA, VFG, no enlargement: every core gate open
             PushCoreSettings rest = p;
             rest.extMask = 0;
-            bool ok = core[i] == v && p.extMask == bits && ea::ClampMask(bits, sizeof p) == bits;
+            bool ok = core.v[i] == v && p.extMask == bits && ea::ClampMask(bits, sizeof p) == bits && !w::SameGraph(p, zero);   // a pin rebuilds
             for (int k = 0; k < r.nTargets; ++k) {
                 const w::Target& t = r.targets[k];
                 ok = ok && Word(p, t.offset) == uint32_t(v) << t.shift && (ReadBack(got, t.offset) & t.mask) == uint32_t(v) << t.shift

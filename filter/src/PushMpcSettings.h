@@ -14,6 +14,7 @@
 #include <cwchar>
 #include <cmath>
 #include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../logic/settings/core_wire.h"   // the settings -> core wire (the rows below, Choice.wire, the hosts' Fill)
 
 namespace pm {
 
