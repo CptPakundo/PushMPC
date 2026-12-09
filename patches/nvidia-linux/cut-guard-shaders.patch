@@ -179,7 +179,7 @@ index 0000000..eeb8dac
 +    }
 +}
 diff --git a/shaders/VfgShotChange.hlsl b/shaders/VfgShotChange.hlsl
-index 0db9d32..2df4250 100644
+index d5a5ab6..2df4250 100644
 --- a/shaders/VfgShotChange.hlsl
 +++ b/shaders/VfgShotChange.hlsl
 @@ -1,16 +1,82 @@
@@ -469,7 +469,7 @@ index 0db9d32..2df4250 100644
  
  // Integer luma weights of the CPU sampler (packedIngressLuma): 8-bit
  // (54R+183G+19B+128)>>8, 10-bit min(255,(54R+183G+19B+512)>>10).
-@@ -53,45 +295,769 @@ uint lumaAt(ByteAddressBuffer frame, uint x, uint y)
+@@ -53,49 +295,769 @@ uint lumaAt(ByteAddressBuffer frame, uint x, uint y)
      const uint r = word & 255u, g = (word >> 8) & 255u, b = (word >> 16) & 255u;
      return (54u * r + 183u * g + 19u * b + 128u) >> 8;
  }
@@ -604,6 +604,7 @@ index 0db9d32..2df4250 100644
 +    uint a[kPerThread], b[kPerThread];
 +    uint count = 0;
      if (compare != 0) {
+-        uint localSad = 0;
          for (uint i = index; i < kSamples; i += 256) {
 -            const uint x = (i % kColumns) * width / kColumns;
 -            const uint y = (i / kColumns) * height / kRows;
@@ -611,7 +612,7 @@ index 0db9d32..2df4250 100644
 -            const uint b = lumaAt(currentFrame, x, y);
 -            InterlockedAdd(histogramPrevious[a], 1);
 -            InterlockedAdd(histogramCurrent[b], 1);
--            InterlockedAdd(sadSum, a > b ? a - b : b - a);
+-            localSad += (a > b ? a - b : b - a);
 +            const uint x = rx0 + (((i % kColumns) * 2u + 1u) * rw) / (2u * kColumns);
 +            const uint y = ry0 + (((i / kColumns) * 2u + 1u) * rh) / (2u * kRows);
 +            const uint pa = lumaAt(previousFrame, x, y);
@@ -703,6 +704,8 @@ index 0db9d32..2df4250 100644
 +            for (uint k = 0; k < kProfTaps; ++k) { const uint v = lumaAt(currentFrame, ((k * 2u + 1u) * width) / (2u * kProfTaps), fy); m = max(m, v); n += v > uint(barLuma * 255.0) ? 1u : 0u; }
 +            rowMaxB[r] = m | (n << 16);
          }
+-        const uint waveSad = WaveActiveSum(localSad);
+-        if (WaveIsFirstLane() && waveSad != 0u) InterlockedAdd(sadSum, waveSad);
      }
      GroupMemoryBarrierWithGroupSync();
 +
@@ -740,7 +743,9 @@ index 0db9d32..2df4250 100644
 +        }
 +    }
      const uint p = histogramPrevious[index], c = histogramCurrent[index];
-     InterlockedAdd(histogramL1, p > c ? p - c : c - p);
+-    const uint waveL1 = WaveActiveSum(p > c ? p - c : c - p);
+-    if (WaveIsFirstLane() && waveL1 != 0u) InterlockedAdd(histogramL1, waveL1);
++    InterlockedAdd(histogramL1, p > c ? p - c : c - p);
 +    if (index < 16) {
 +        uint p16 = 0, c16 = 0;
 +        for (uint k = 0; k < 16; ++k) { p16 += histogramPrevious[index * 16 + k]; c16 += histogramCurrent[index * 16 + k]; }

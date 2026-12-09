@@ -3,14 +3,14 @@
     "repository": "Likely7/Veyra-NRVideo",
     "tag": "v2.2.5",
     "commit": "4be50a12a51dbb874a9f973ce7451ea610d8d710",
-    "tree": "b2548dcef76dacb0089df09fe5b19fc3509764c7",
+    "tree": "4d54503a50c61e13a92e40bb9c2b5c2f01c47fd3",
     "patch": "patches/engine/engine.patch",
     "sources": "patches/engine/sources.json"
   },
   "pushfpsLayer": {
     "repository": "DosukaSOL/PushFPS",
-    "tag": "v4.7.1",
-    "commit": "1cddf19ba2c17e2344400c7502b830dae06fb3c4"
+    "tag": "v4.8.0",
+    "commit": "3da023f87ead10fddfabf63e2c5c2019b5f12430"
   },
   "displayVersion": "2.2.5-pushmpc",
   "engineName": "Veyra 2.2.5 with PushMPC changes",
