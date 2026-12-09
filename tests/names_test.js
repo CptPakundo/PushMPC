@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Names table test (design v4 s2.8, round N1). Run: node tests/names_test.js [--report <file>]
-//  1. generator: regenerating from schema/names.json gives the checked-in pm_names.h/.ps1/.sh and pm_names_c.h byte for byte
+//  1. generator: every file schema/gen_settings.js generates is checked in byte for byte (its one stale() check)
 //  2. escaping: a backslash name and a '$' name come out right in each target
 //  3. drift: each table value with a "source" file:line still matches the literal at that line (until N2-N4 move it)
 //  4. literal grep self-test: a planted hard-coded name in a fixture is found, a clean fixture has no hit
@@ -12,7 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const gen = require('../schema/gen_names.js');
+const gen = require('../schema/gen_settings.js');
 
 const root = gen.root;
 let failed = 0;
@@ -22,10 +22,8 @@ const j = gen.load();
 const files = gen.generate(j);
 
 // 1
-for (const [rel, text] of Object.entries(files)) {
-    const p = path.join(root, rel);
-    ok(fs.existsSync(p) && fs.readFileSync(p, 'utf8') === text, `generated ${rel} is current`);
-}
+const st = gen.stale();
+ok(!st.length, `every generated file is current (the generator's one check)${st.length ? ': stale ' + st.join(', ') : ''}`);
 
 // 2
 const h = files[gen.OUT.h], ps1 = files[gen.OUT.ps1], sh = files[gen.OUT.sh], ch = files[gen.OUT.ch];
@@ -60,7 +58,7 @@ for (const list of Object.values(j.groups)) for (const e of list) {
 const TEXT = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|html|css|json|ps1|psm1|sh|bash|lua|py|xml|in|txt|md|yml|yaml|cmake|rb|nsi|iss|rc|cmd|bat|desktop|plist|toml|ini)$/i;
 // build and bin: local build trees and outputs (configured .rc, CMake caches), never tracked
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'build', 'bin']);
-const EXEMPT = new Set(['schema/names.json', 'schema/gen_names.js', 'tests/names_test.js', ...Object.values(gen.OUT)]);
+const EXEMPT = new Set(['schema/names.json', 'schema/gen_settings.js', 'tests/names_test.js', ...Object.values(gen.OUT)]);
 function literals(tab, strict) {
     const out = [];
     for (const list of Object.values(tab.groups)) for (const e of list) {

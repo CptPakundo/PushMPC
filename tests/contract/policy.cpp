@@ -1,4 +1,4 @@
-// policy: contract of logic/auto/policy.h (P1). The embedded built-ins (schema/auto via gen_policy) parse, validate and are
+// policy: contract of logic/auto/policy.h (P1). The embedded built-ins (schema/auto via gen_settings) parse, validate and are
 // stored in canonical form; parse -> format -> parse is stable; an unknown type id is kept; every validation failure
 // class rejects the WHOLE file (nothing half-read). Tool: logic_test --tool policy_format <out> <policy> <types> (or <out>
 // <types>) writes the canonical form, for editing the built-ins.

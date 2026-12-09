@@ -1,6 +1,6 @@
 # Vendor paths: structural checks on hosted runners (no vendor GPU there).
 #   - auto_test (every Auto row: vendor paths, Intel methods, learned costs, routes, ladders, VRR; its exit code counts them all);
-#   - the schema generators' --check (generated files match schema/); logic_test (tests/contract: every logic/ and platform/ module's contract checks) and scripts/check-size.ps1 (the big
+#   - the schema generator's --check (generated files match schema/); logic_test (tests/contract: every logic/ and platform/ module's contract checks) and scripts/check-size.ps1 (the big
 #     files only shrink). Its base is the rel/1.0 tip a change lands on: origin/rel/1.0 for a branch (merge-base = where it
 #     forked), and for a push to rel/1.0 itself the tip before that push (github.event.before), so growth already merged
 #     is the new baseline (a ratchet) and only the growth a push brings in is judged;
@@ -31,8 +31,8 @@ jobs:
         with: { path: repo, fetch-depth: 0, filter: 'blob:none' }   # origin/rel/1.0 for check-size's ratchet (its size-baseline.json); blobs on demand
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
         with: { arch: x64 }
-      - name: schema generators up to date (gen_names, gen_policy, gen_settings --check)
-        run: foreach ($g in 'names', 'policy', 'settings') { node "repo/schema/gen_$g.js" --check; if ($LASTEXITCODE -ne 0) { exit 1 } }
+      - name: schema generator up to date (gen_settings --check: every generated file)
+        run: node repo/schema/gen_settings.js --check
       - name: auto_test (every Auto row) and logic_test (the build entry's contract component), one loop
         timeout-minutes: 15
         run: |

@@ -211,15 +211,15 @@ function Info([string]$t) { if ($Machine) { M "info|$t"; return }; Write-Host " 
 function Warn([string]$t) { if ($Machine) { M "warn|$t"; return }; Write-Host "    $t" -ForegroundColor Yellow }
 function Fail([string]$t) { if ($Machine) { M "fail|$t"; exit 1 }; Write-Host ''; Write-Host "  $t" -ForegroundColor Red; exit 1 }
 function Dry([string]$t) { if ($DryRun) { if ($Machine) { M "dry|$t"; return }; Write-Host "    [dry run] $t" -ForegroundColor Cyan } }
-# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+# the names table (schema/gen_settings.js): beside this script in every package, else the repo's scripts folder (in-place runs)
 $NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
 . $NamesFile
-# the players table (schema/players.json via gen_names.js), staged beside the names table: how every player is found
+# the players table (schema/players.json via gen_settings.js), staged beside the names table: how every player is found
 $PlayersFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_players.ps1'
 if (-not (Test-Path -LiteralPath $PlayersFile)) { Fail "pm_players.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $PlayersFile
-# Every place a player can be, in the table's order (the rule is in schema/gen_names.js, DETECT_KEYS); the first is the one used
+# Every place a player can be, in the table's order (the rule is in schema/gen_settings.js, DETECT_KEYS); the first is the one used
 function Find-PlayerFiles($row) {
     $d = $row.detect; if (-not $d) { return @() }
     $expand = { param($s)
