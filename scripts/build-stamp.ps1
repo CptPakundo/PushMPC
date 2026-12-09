@@ -1,8 +1,9 @@
 <#
   build-stamp.ps1: the ONE build stamp (writer and check) for every PushMPC build tree (v2, 12-09 STAMP-2).
     -Id    -Build <dir> [-Targets <ninja targets>] [-Tree <repo>] -Carrier <file under dir>... [-Out <file>]
-           writes the stamp to <dir>\build-stamp.pending.json (or to -Out, nothing in the tree) and prints the id; the build
-           entry moves the file to <dir>\build-stamp.json only after a green build.
+           prints the id, writes it to <dir>\build_stamp.h (only when it differs: the carriers' resources include it) and
+           the stamp to <dir>\build-stamp.pending.json (-Out: the json there, nothing in the tree). The build entry runs it
+           before ninja (predict) and after (seal), builds again only when the id moved, then renames the json.
     -Check -Build <dir or stamp file> [-Tree <repo>] [-Output <file under dir>]   exit 0 + prints the id when the inputs the
            tree's OWN build record names still digest to the sealed id, every carrier carries that id and -Output (if given)
            is an output of the sealed targets; 1 = mismatch (printed; an old-format stamp: "rebuild once"), 2 = no stamp.
@@ -12,23 +13,24 @@
   plus every non-INTERNAL/STATIC cache entry, the toolchain files and a live re-run of each CONFIGURE_DEPENDS glob.
   Paths are keyed {root, relative path}: <src> = the worktree the record names, <tip> = the build dir's parent (engine),
   <build> = the build dir (its files are derived, never hashed); so the id is a pure function of the inputs: the same inputs
-  in two trees give the same id, a reverted edit returns the old one. -Tree reads <src> contents from another worktree.
-  -Engine is accepted for the build entry's current call only (STAMP-3 deletes it with the -Seal flow).
+  in two trees give the same id, a reverted edit returns the old one. -Tree reads <src> (files, glob folders) from another
+  worktree.
 #>
 param([switch]$Id, [switch]$Check, [string]$Build = '', [string]$Read = '', [string]$Tree = '', [string[]]$Targets = @('all'),
-      [string[]]$Carrier = @(), [string]$Output = '', [string]$Out = '', [string]$Engine = '')
-$ErrorActionPreference = 'Stop'
+      [string[]]$Carrier = @(), [string]$Output = '', [string]$Out = '')
+$ErrorActionPreference = 'Stop'; $Targets = @($Targets -split '[, ]+' -ne '')   # -File passes 'a,b' as one string
 $ninja = 'C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
 
 function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
-    $Bld = [IO.Path]::GetFullPath($Bld).TrimEnd('\'); $Tgt = @($Tgt -split '[, ]+' -ne '')   # -File passes 'a,b' as one string
+    $Bld = [IO.Path]::GetFullPath($Bld).TrimEnd('\')
     $full = { param($p) [IO.Path]::GetFullPath([IO.Path]::Combine($Bld, $p)) }
     $cache = [IO.File]::ReadAllLines("$Bld\CMakeCache.txt")
     $srcDir = (@($cache -match '^PUSHMPC_SOURCE_DIR:') + @($cache -match '^CMAKE_HOME_DIRECTORY:'))[0] -replace '^[^=]*='
     $src = "$(git -C $srcDir rev-parse --show-toplevel)".Trim()
     # roots, longest first: the build dir (derived, excluded), its parent <tip> (engine sibling), <src> read from -Tree if given
-    $roots = @(@{ t = '<build>'; p = $Bld }, @{ t = '<tip>'; p = (Split-Path $Bld) }, @{ t = '<src>'; p = $src; r = $(if ($From) { $From } else { $src }) }) |
-        ForEach-Object { $_.p = ([IO.Path]::GetFullPath($_.p).TrimEnd('\') -replace '\\', '/'); $_ } | Sort-Object { -$_.p.Length }
+    $fp = { param($p) [IO.Path]::GetFullPath($p).TrimEnd('\') -replace '\\', '/' }
+    $sr = @{ t = '<src>'; p = (& $fp $src); r = (& $fp $(if ($From) { $From } else { $src })) }
+    $roots = @(@{ t = '<build>'; p = (& $fp $Bld) }, @{ t = '<tip>'; p = (& $fp (Split-Path $Bld)) }, $sr) | Sort-Object { -$_.p.Length }
     $tok = { param($f) $k = $f -replace '\\', '/'; foreach ($r in $roots) { if ($k.StartsWith($r.p + '/', 'OrdinalIgnoreCase')) { return @($r.t, $k.Substring($r.p.Length + 1)) } }; @('', $k) }
     $norm = { param($s) foreach ($r in $roots) { $s = [regex]::Replace($s, ([regex]::Escape($r.p) -replace '/', '[\\/]'), $r.t, 'IgnoreCase') }; $s }
     # (a) every input of the sealed targets (intermediates included: they filter (b) and are the outputs -Output may name)
@@ -49,7 +51,7 @@ function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     $keyed = [Collections.Generic.SortedDictionary[string, string]]::new([StringComparer]::Ordinal)
     foreach ($f in $files) {
         $rt = & $tok $f; if ($rt[0] -eq '<build>' -or [IO.Directory]::Exists($f)) { continue }
-        $read = if ($rt[0] -eq '<src>') { "$($roots.Where({ $_.t -eq '<src>' })[0].r)/$($rt[1])" } else { $f }
+        $read = if ($rt[0] -eq '<src>') { "$($sr.r)/$($rt[1])" } else { $f }
         $keyed["$($rt[0])/$($rt[1])".TrimStart('/').ToLowerInvariant()] = $read
     }
     $tools = @(Get-ChildItem "$Bld\CMakeFiles\*\CMake*Compiler.cmake" | Sort-Object Name)
@@ -57,6 +59,7 @@ function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     foreach ($kv in $keyed.GetEnumerator()) { if ([IO.File]::Exists($kv.Value)) { $paths.Add($kv.Value) } }
     foreach ($t in $tools) { $paths.Add($t.FullName) }
     $blobs = @($paths | git -C $PSScriptRoot hash-object --no-filters --stdin-paths); $i = 0
+    if ($blobs.Count -ne $paths.Count) { throw "build-stamp: git hash-object gave $($blobs.Count) hashes for $($paths.Count) files" }
     foreach ($kv in $keyed.GetEnumerator()) { if ([IO.File]::Exists($kv.Value)) { $lines.Add("$($kv.Key) $($blobs[$i])"); $i++ } else { $lines.Add("$($kv.Key) missing") } }
     foreach ($t in $tools) { $lines.Add("tool $($t.Name) $($blobs[$i])"); $i++ }
     # configure arguments: every user-visible cache entry (all -D args + detected tools) except the stamp, roots as tokens
@@ -65,8 +68,8 @@ function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     $vg = "$Bld\CMakeFiles\VerifyGlobs.cmake"
     if ([IO.File]::Exists($vg)) {
         foreach ($m in [regex]::Matches([IO.File]::ReadAllText($vg), 'file\(GLOB(_RECURSE)? NEW_GLOB (LIST_DIRECTORIES (true|false) )?"([^"]+)"\)')) {
-            $pat = $m.Groups[4].Value
-            $now = [string[]]@(Get-ChildItem (Split-Path $pat) -Filter (Split-Path $pat -Leaf) -Recurse:($m.Groups[1].Success) -File:($m.Groups[3].Value -eq 'false') | ForEach-Object { $_.FullName -replace '\\', '/' })
+            $pat = $m.Groups[4].Value; $rt = & $tok $pat; $dir = Split-Path $(if ($rt[0] -eq '<src>') { "$($sr.r)/$($rt[1])" } else { $pat })
+            $now = [string[]]@(Get-ChildItem $dir -Filter (Split-Path $pat -Leaf) -Recurse:($m.Groups[1].Success) -File:($m.Groups[3].Value -eq 'false') | ForEach-Object { $_.FullName.Substring((& $fp $dir).Length + 1) -replace '\\', '/' })
             [Array]::Sort($now, [StringComparer]::Ordinal)
             $lines.Add('glob ' + (& $norm "$pat $($now -join ';')"))
         }
@@ -101,9 +104,11 @@ if ($Id) {
     $src = if ($Tree) { $Tree } else { $now.src }
     $s = [ordered]@{ v = 2; id = $now.id; digest = $now.digest; targets = $Targets; carriers = $Carrier; built = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
                      source = [ordered]@{ path = (Resolve-Path -LiteralPath $src).Path; branch = "$(git -C $src branch --show-current)".Trim()
-                                          commit = "$(git -C $src rev-parse HEAD)".Trim(); dirty = [bool](git -C $src status --porcelain) }
+                                          commit = "$(git -C $src rev-parse HEAD)".Trim(); dirty = [bool](git -C $src --no-optional-locks status --porcelain) }
                      inputs = $now.lines }
     $s | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $(if ($Out) { $Out } else { Join-Path $Build 'build-stamp.pending.json' }) -Encoding utf8
+    $h = Join-Path $Build 'build_stamp.h'; $c = "#define PUSHMPC_BUILD_STAMP `"$($now.id)`"`n"
+    if (-not $Out -and -not ((Test-Path -LiteralPath $h) -and [IO.File]::ReadAllText($h) -ceq $c)) { [IO.File]::WriteAllText($h, $c) }
     $now.id; exit 0
 }
 
