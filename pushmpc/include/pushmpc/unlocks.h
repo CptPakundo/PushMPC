@@ -79,7 +79,7 @@ inline UnlockMode ReadUnlockMode(Unlock u, std::wstring* source = nullptr)
     if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubUnlocks).c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) {
         if (RegQueryValueExW(k, UnlockName(u), nullptr, &type, reinterpret_cast<BYTE*>(&v), &sz) == ERROR_SUCCESS && type == REG_DWORD) {
             m = v == 0 ? UnlockMode::Off : UnlockMode::On;
-            if (source) *source = std::wstring(L"HKCU\\") + pm::names::kRegRoot + L"\\" + pm::names::kRegSubUnlocks + L"\\" + UnlockName(u) + (v == 0 ? L" = 0" : L" = 1");
+            if (source) *source = std::wstring(L"HKCU\\") + pm::Root() + L"\\" + pm::names::kRegSubUnlocks + L"\\" + UnlockName(u) + (v == 0 ? L" = 0" : L" = 1");
         }
         RegCloseKey(k);
     }

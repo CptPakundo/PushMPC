@@ -933,53 +933,11 @@ struct OutFmt {
 class CPushMpcFilter;
 
 // ------------------------------------------------------------------------------------------------ D3D11 sample + allocator
-// Side data (IMediaSideData, LAV's contract) travels with the sample: HDR mastering metadata and content light level
-// for MPC-VR's HDR passthrough/tone mapping; HDR10+ and the Dolby Vision RPU go on every processed sample (a generated
-// frame carries the earlier source frame's), except where the RPU no longer fits the picture: profile 5 (converted,
-// ToP5Output) and an HLG base converted to PQ (pm::DvRpuRule); the 3D offset as it came.
-static const GUID* const kSideGuids[] = { &IID_MediaSideDataHDR, &IID_MediaSideDataHDRContentLightLevel, &IID_MediaSideDataHDR10Plus,
-    &IID_MediaSideDataDOVIMetadataV2, &IID_MediaSideDataDOVIRPU, &IID_MediaSideData3DOffset };
-struct SideData {
-    uint32_t pairK = 0;   // CAD-4b: the k sent with this source frame = the k of the pair ENDING at it (0 = none: the deliverer paces at m_mult)
-    std::map<GUID, std::vector<BYTE>, bool(*)(const GUID&, const GUID&)> m{ [](const GUID& a, const GUID& b) { return memcmp(&a, &b, sizeof(GUID)) < 0; } };
-    void CopyFrom(IUnknown* src, bool all)
-    {
-        m.clear();
-        ComPtr<IMediaSideData> sd;
-        if (!src || FAILED(src->QueryInterface(__uuidof(IMediaSideData), (void**)&sd))) return;
-        for (const GUID* g : kSideGuids) {
-            if (!all && *g != IID_MediaSideDataHDR && *g != IID_MediaSideDataHDRContentLightLevel) continue;
-            const BYTE* p = nullptr; size_t n = 0;
-            if (SUCCEEDED(sd->GetSideData(*g, &p, &n)) && p && n) m[*g] = std::vector<BYTE>(p, p + n);
-        }
-    }
-};
+
 
 
 #include "PushMpcSourceColour.h"  // what colour the source signals: Dolby Vision profile 5 (DvP5, BuildDvP5), the HEVC SPS colour (FindHevcSpsColour, CtrlFromH273)
-// One HDR10 static metadata builder for every path that makes its own (Dolby Vision P5, SDR to HDR, HLG): mastering
-// display (primaries: 0 = P3-D65, 1 = BT.2020; max / min cd/m2, min never 0: MPC-VR then ignores MaxCLL) and content
-// light levels (cll 0 = none)
-static void SetHdr10Side(SideData& s, int primaries, double maxLum, double minLum, unsigned cll, unsigned fall)
-{
-    MediaSideDataHDR h = {};
-    if (primaries == 1) { h.display_primaries_x[0] = 0.170; h.display_primaries_y[0] = 0.797; h.display_primaries_x[1] = 0.131; h.display_primaries_y[1] = 0.046;
-                          h.display_primaries_x[2] = 0.708; h.display_primaries_y[2] = 0.292; }   // G, B, R
-    else { h.display_primaries_x[0] = 0.265; h.display_primaries_y[0] = 0.690; h.display_primaries_x[1] = 0.150; h.display_primaries_y[1] = 0.060;
-           h.display_primaries_x[2] = 0.680; h.display_primaries_y[2] = 0.320; }
-    h.white_point_x = 0.3127; h.white_point_y = 0.3290;
-    h.max_display_mastering_luminance = maxLum; h.min_display_mastering_luminance = minLum > 0.0 ? minLum : 0.0001;
-    s.m[IID_MediaSideDataHDR] = std::vector<BYTE>((const BYTE*)&h, (const BYTE*)&h + sizeof(h));
-    if (cll) { MediaSideDataHDRContentLightLevel l = { cll, fall }; s.m[IID_MediaSideDataHDRContentLightLevel] = std::vector<BYTE>((const BYTE*)&l, (const BYTE*)&l + sizeof(l)); }
-}
-// a source's mastering metadata with min 0 ("unknown"): 0.0001, so MPC-VR uses its MaxCLL (it skips MaxCLL when min is 0)
-static void FixHdrMin(SideData& s)
-{
-    auto it = s.m.find(IID_MediaSideDataHDR);
-    if (it == s.m.end() || it->second.size() != sizeof(MediaSideDataHDR)) return;
-    auto* h = reinterpret_cast<MediaSideDataHDR*>(it->second.data());
-    if (h->min_display_mastering_luminance <= 0.0) h->min_display_mastering_luminance = 0.0001;
-}
+#include "PushMpcHdrOut.h"       // the output samples' side data (SideData, the HDR10 builder, the core's block per OutputSideRule)
 static double PqToNits(double e)
 {
     const double p = std::pow(std::clamp(e, 0.0, 1.0), 1.0 / 78.84375);
@@ -2354,7 +2312,7 @@ private:
     void WatcherLoop();
     int LeadUs();
     REFERENCE_TIME PairStep(REFERENCE_TIME pts, int kind, uint32_t& k);   // P71: the pair's own span (VFR), else the median step; CAD-4b: k = the pair's k (0 = none)
-    HRESULT PassSysmem(IMediaSample* pIn);
+    HRESULT PassSysmem(IMediaSample* pIn, bool timed, REFERENCE_TIME t0, REFERENCE_TIME t1);
 
     Config m_cfg;
     Runtime m_rt;
@@ -2487,7 +2445,7 @@ private:
     bool m_coreToneMap = false;   // HDR source on an SDR display: PushMPC tone-maps (BGRA connection), decided at connect time
     UINT m_inW = 0, m_inH = 0, m_inStride = 0, m_visW = 0, m_visH = 0, m_outStride = 0;
     DWORD m_inCtrl = 0, m_inArX = 0, m_inArY = 0;
-    REFERENCE_TIME m_atpf = 417083, m_lastInPts = 0;
+    REFERENCE_TIME m_atpf = 417083;
     std::mutex m_fmtLock;
     OutFmt m_outFmt;          // what new output samples are drawn as (the type MPC-VR is switched to on the next one)
     OutFmt m_deliveredFmt;    // the type of the last delivered sample (the connection's type before the first)
@@ -2507,7 +2465,7 @@ private:
     std::atomic<double> m_cadMs[4] = {}; std::atomic<size_t> m_nCad = 0; std::atomic<double> m_pairCad = 0;   // CAD-3b5: the tracker's seen intervals at 1.0x (one writer: TrackPts; reader pm::SeenFps, SourceInfo from B2); m_pairCad: the seen cadence the last matched pair span snapped to (Receive; 0 on a new stream)
     double m_openFps = 0;             // the source rate the open's Auto decision used
     bool m_reopenForRate = false;     // the running open was for another frame rate: reopen when it is done
-    void TrackPts(REFERENCE_TIME pts, bool disc);
+    REFERENCE_TIME TrackPts(REFERENCE_TIME pts, bool timed, bool disc);
     void OnSourceRateMeasured();
     // interlacing (F6): the type's flag only says the stream MAY be interlaced; the samples' flags decide
     bool m_typeInterlaced = false, m_ilDecided = false;
@@ -4444,11 +4402,9 @@ bool CPushMpcFilter::RequestReopen()
 }
 
 // ------------------------------------------------------------------------------------------------ Receive (streaming thread)
-HRESULT CPushMpcFilter::PassSysmem(IMediaSample* pIn)
+HRESULT CPushMpcFilter::PassSysmem(IMediaSample* pIn, bool timed, REFERENCE_TIME t0, REFERENCE_TIME t1)   // t0, t1: TrackPts's output time
 {
     IMediaSample* out = nullptr;
-    REFERENCE_TIME t0 = 0, t1 = 0;
-    const bool timed = SUCCEEDED(pIn->GetTime(&t0, &t1));
     HRESULT hr = m_pOutput->GetDeliveryBuffer(&out, timed ? &t0 : nullptr, timed ? &t1 : nullptr, 0);
     if (FAILED(hr) || !out) return S_OK; // stopping or flushing
     AM_MEDIA_TYPE* omt = nullptr;
@@ -4566,13 +4522,11 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         ~ClearSideOnExit() { ComPtr<IPushMpcSideClear> c; if (SUCCEEDED(s->QueryInterface(__uuidof(IPushMpcSideClear), (void**)&c))) c->ClearSide(); }
     } clearSide{ pIn };
     m_inFrames++;
-    if (m_mode == Mode::PassSys) return PassSysmem(pIn);
-
     REFERENCE_TIME rtStart = 0, rtStop = 0;
     const bool timed = SUCCEEDED(pIn->GetTime(&rtStart, &rtStop));
-    if (!timed) rtStart = m_lastInPts + m_atpf;
-    m_lastInPts = rtStart;
-    if (timed) TrackPts(rtStart, pIn->IsDiscontinuity() == S_OK);
+    const REFERENCE_TIME rawStart = rtStart;   // as the upstream gave it (the side trace's src column)
+    rtStart = TrackPts(rtStart, timed, pIn->IsDiscontinuity() == S_OK);   // the one input-time check, pass-through included (TS-2)
+    if (m_mode == Mode::PassSys) return PassSysmem(pIn, timed, rtStart, rtStart + (rtStop - rawStart));
     if (m_openDeferred && !m_openStarted && m_mode == Mode::Warmup && (m_baseStepMs.load() > 0 || QpcMs(Qpc() - m_deferQpc) >= 700.0)) {
         Log(std::format("deferred open starts {:.0f} ms later: {}", QpcMs(Qpc() - m_deferQpc),
             m_baseStepMs.load() > 0 ? std::format("{:.3f} fps measured", SourceInfo().fps) : std::string("no timestamps yet (700 ms), the media type's rate is used")));
@@ -4617,7 +4571,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 // trims, with "prefer Dolby Vision") applies to the processed frames as it would to the decoded ones;
                 // without "prefer Dolby Vision" MPC-VR plays the HDR10 base with its static metadata, as stock does.
                 // Profile 8.4 (HLG base): pushcore turns the HLG picture into HDR10 PQ, which the RPU does not describe:
-                // it is removed from those output samples (pm::DvRpuRule in the copier).
+                // it is removed from those output samples (pm::OutputSideRule in the copier).
                 DXVA2_ExtendedFormat exb; exb.value = m_inCtrl;
                 Log(exb.VideoTransferFunction == kTransHLG
                     ? "Dolby Vision RPU with an HLG base layer: processed as HDR10 (HLG converted to PQ), the RPU is removed from the HDR10 output samples"
@@ -4768,7 +4722,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             {
                 // this source frame's side data (HDR10 static, HDR10+ dynamic, Dolby Vision RPU) for its outputs
                 SideData sd; sd.CopyFrom(pIn, true);
-                if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "in", rtStart, &rtStart, sd.m);   // as the decoder gave it
+                if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "in", rtStart, &rawStart, sd.m);   // as the decoder gave it
                 if (m_dvP5) ToP5Output(sd);
                 if (sd.m.empty()) sd = m_hdrSide;
                 sd.pairK = t.pairMultiplier;   // CAD-4b: pacing divides this pair's span by the k it was sent
@@ -4802,7 +4756,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
     DrawSource(s);
     s->side.CopyFrom(pIn, true); // the source frame's own side data, all of it
     if (m_dvP5) ToP5Output(s->side);
-    if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "src", rtStart, &rtStart, s->side.m);
+    if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "src", rtStart, &rawStart, s->side.m);
     ReadyItem it{ s, rtStart, rtStart + m_atpf, 2, m_inFrames, m_flushGen.load(), Qpc() };
     PushReady(it);
     return S_OK;
@@ -4898,6 +4852,7 @@ void CPushMpcFilter::CopierLoop()
             const int64_t qP2 = Qpc();
             src = m_oldCore ? m_oldCore : m_core;
             if (src) pr = m_api->poll(src, fr, 8, &n, 0);
+            if (n && src == m_core) SyncOutputInfo(m_api, src, m_oi, Log);   // m_oi is the current core's: a failed curve pass reaches the side data too
             if (const int64_t qP3 = Qpc(); QpcMs(qP3 - qP0) > StallLogMs())
                 Log(std::format("P419 copier: slow poll step {:.1f} ms (core lock wait {:.1f}, SwapDrainOld {:.1f}, pushcore_poll {:.1f}), {} frame(s)",
                     QpcMs(qP3 - qP0), QpcMs(qP1 - qP0), QpcMs(qP2 - qP1), QpcMs(qP3 - qP2), n));
@@ -4995,11 +4950,8 @@ void CPushMpcFilter::CopierLoop()
                 FixHdrMin(s->side);
                 if (m_hlgOut.load() && !s->side.m.count(IID_MediaSideDataHDR)) SetHdr10Side(s->side, 1, 1000.0, 0.005, 1000, 0);   // HLG: the BT.2100 reference display
                 if (m_sceneCll.load()) SceneMaxCll(s->side);   // reads Dolby Vision L1 before a strip below
-                if (pm::DvRpuRule(m_dvP5, m_hlgOut.load()) == pm::DvRpu::StripHlgBase) {
-                    // Dolby Vision 8.4: the RPU describes the HLG base, the picture is PQ now (profile 5 lost it at submit)
-                    s->side.m.erase(IID_MediaSideDataDOVIMetadataV2);
-                    s->side.m.erase(IID_MediaSideDataDOVIRPU);
-                }
+                const pm::OutputSide rule = pm::OutputSideRule(m_dvP5 ? pm::DvIn::P5 : pm::DvIn::NotP5, m_hlgOut.load(), m_oi.hdrOutput && m_oi.hdrMetaRewritten);
+                ApplyOutputSide(s->side, rule, m_oi);   // m_oi: current per its generation (SyncOutputInfo)
                 if (!hdrIn && m_itmOn.load() && IsHdrFmt(s->fmt.fmt)) {   // SDR shown as HDR10: the curve's static metadata
                     std::lock_guard<std::mutex> il(m_itmLock);
                     for (const auto& kv : m_itmSide.m) s->side.m[kv.first] = kv.second;
@@ -6260,7 +6212,7 @@ static void KeepOldModel(const pm::learned::Values& v)
     for (const auto& [n, x] : v) RegSetValueExW(k, n.c_str(), 0, REG_SZ, (const BYTE*)x.c_str(), DWORD((x.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(k);
     Log(std::format("learned GPU costs: the model {} values ({} values) are kept in HKCU\\{}\\Learned\\{} (not used by model {})",
-        Narrow(pm::learned::Get(v, L"Model")), v.size(), pm::names::kRegRootA, Narrow(sub), Narrow(pm::learned::kModel)));
+        Narrow(pm::learned::Get(v, L"Model")), v.size(), Narrow(pm::Root()), Narrow(sub), Narrow(pm::learned::kModel)));
 }
 // writes the map back: every value of it, and the names it no longer has are deleted
 static void WriteLearnedValues(const pm::learned::Values& v)
@@ -6514,18 +6466,24 @@ void CPushMpcFilter::LearnCosts()
     if (!now.empty()) { std::nth_element(now.begin(), now.begin() + now.size() / 2, now.end()); m_gpuMsNow = now[now.size() / 2]; }
     else m_gpuMsNow = -1;
 }
-// The source frame interval from the timestamps (F8, F9): pm::StepTracker (PushMpcAuto.h; the headless check runs it).
+// The input time (TS-1: StepTracker::In, the one check; out-of-step times logged at 1, 2, 4 ... with the hit rate) and the source frame
+// interval from the timestamps (F8, F9): pm::StepTracker (logic/measure/step.h; tests/contract/pacing.cpp).
 // The first value goes to OnSourceRateMeasured: while the open is still running and that interval changes Auto's
 // choice, the open is redone for it (a reopen is ~0.7 s of source frames; the old way was the wrong graph, then a
 // 2.8-s rebuild). Afterwards a rate change only divides by the new rate (NewSegment).
-void CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool disc)
+REFERENCE_TIME CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool timed, bool disc)
 {
     if (m_trackReset.exchange(false)) m_tracker.Reset();
     const double rate = m_rate.load() > 0 ? m_rate.load() : 1.0;
     const double was = m_tracker.base;
-    auto ev = m_tracker.Add(pts, disc, rate);
+    const long long prev = m_tracker.last;
+    const auto in = m_tracker.In(pts, timed, disc, rate, m_atpf);
+    if (in.replaced && !(m_tracker.replaced & (m_tracker.replaced - 1)))
+        Log(std::format("input time {:.3f} ms out of step after {:.3f} ms (limit {:.0f} ms): shown at {:.3f} ms; {} of {} input times replaced",
+            pts / 1e4, prev / 1e4, pm::StepTracker::kMaxGapMs / rate, in.pts / 1e4, m_tracker.replaced, m_tracker.inputs));
     { const size_t n = std::min<size_t>(m_tracker.seen.size(), 4); for (size_t i = 0; i < n; ++i) m_cadMs[i] = m_tracker.seen[i]; m_nCad = n; }   // the whole set each call (only a new stream replaces an entry: seen only grows within a stream); > 4: the first 4
-    if (ev == pm::StepTracker::None) return;
+    const auto ev = in.ev;
+    if (ev == pm::StepTracker::None) return in.pts;
     if (ev == pm::StepTracker::First && m_atpf > 0 && std::fabs(m_tracker.base - m_atpf / 1e4) / (m_atpf / 1e4) < 0.01)
         m_tracker.base = m_atpf / 1e4;   // the timestamps agree with the media type: its exact frame time (Matroska rounds to 1 ms)
     m_baseStepMs = m_tracker.base;
@@ -6537,8 +6495,9 @@ void CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool disc)
         OnSourceRateMeasured();
     } else {
         Log(std::format("source frame interval re-measured: {:.3f} ms at {}x ({} windows of {} steps off by more than 10 %; was {:.3f} ms); plan {:.3f} ms",
-            m_tracker.Step(rate), rate, 3, pm::StepTracker::kWindow, was / rate, m_tracker.Plan(rate)));
+            m_tracker.Step(rate), rate, pm::StepTracker::kSustain, pm::StepTracker::kWindow, was / rate, m_tracker.Plan(rate)));
     }
+    return in.pts;
 }
 // the first measured interval: while pushcore is still opening, an Auto choice that differs from the open's is opened
 // again for it (no rebuild right after activation); once active, the Auto thread re-decides once (its 3 % rule)
@@ -7764,15 +7723,16 @@ void CPushMpcFilter::AdoptLate()
 bool CPushMpcFilter::TryApplyLive(int64_t t0)
 {
     int lr = PUSHCORE_NEEDS_REBUILD;
-    PushCoreOutputInfo oi = {}; PlanSettings run = {};
+    PlanSettings run = {};
     bool haveOi = false; int graphWas = 0;
     {
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
-        if (lr == PUSHCORE_OK && m_core) haveOi = m_api->outputInfo(m_core, &oi) == PUSHCORE_OK;
+        if (lr == PUSHCORE_OK && m_core) haveOi = SyncOutputInfo(m_api, m_core, m_oi, Log);   // a changed multiplier / HDR info = a new generation
         run = m_asked;   // CAD-3b9: what setSettings got (the live path applied it), not a re-read of m_pending
         graphWas = int(m_runSettings.multiplier);   // CAD-18: the graph k before (part B 5 -> part A 4 keeps the plan k 4)
     }
+    const PushCoreOutputInfo& oi = m_oi;
     if (lr != PUSHCORE_OK) return false;
     ++m_reloads;
     // round 15a: a new frame generation multiplier no higher than the graph's own runs on the graph as it is (pushcore's
@@ -7781,10 +7741,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
     const uint32_t was = m_mult.load();
     const bool multChanged = haveOi && oi.multiplier && (PlanMult(oi, run) != was || int(run.multiplier) != graphWas);   // CAD-18: + a graph k change at the same plan k
-    if (haveOi) {
-        m_oi = oi;
-        m_mult = PlanMult(oi, run);
-    }
+    if (haveOi) m_mult = PlanMult(oi, run);
     // P667: the ladder's own half-step (down: its cap landed; up: its lift) keeps the ladder (no Rung2NewGraph / AdmissionNewGraph level),
     // only on the graph (word epoch) whose cap Auto carried; the window history and grace still clear (LadderLiveApplyReset)
     int carried = 0; uint32_t carriedEpoch = 0;

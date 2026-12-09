@@ -44,6 +44,7 @@ $PmNames = [ordered]@{
     kRegSubTest = 'Test'
     kRegSubUnlocks = 'Unlocks'
     kRegSubUpdate = 'Update'
+    kHdrPinMutexWin = 'Local\PushMPC.HdrPinStore'
     kRegSubDlssgRoute = 'DlssgRoute'
     kIniDirPosix = 'pushmpc'
     kIniFile = 'settings.ini'
@@ -91,11 +92,11 @@ $PmEnvNames = @(
     'PUSHMPC_CAPTURE_SDR'
     'PUSHMPC_CODESIGN'
     'PUSHMPC_CONTENT_NO_CELLS'
-    'PUSHMPC_CORE_LOG'
     'PUSHMPC_CUDA_DEVICE'
     'PUSHMPC_CUT_FLOW'
     'PUSHMPC_CUT_FLOW_WIDTH'
     'PUSHMPC_CUT_GUARD'
+    'PUSHMPC_DATA_DIR'
     'PUSHMPC_DEDUP'
     'PUSHMPC_DISABLE_'
     'PUSHMPC_DISABLE_ANYGPUCORE'
@@ -144,6 +145,7 @@ $PmEnvNames = @(
     'PUSHMPC_QUICK_VSR_NOPROBE'
     'PUSHMPC_READ_FENCE'
     'PUSHMPC_REGION_REPAIR'
+    'PUSHMPC_REG_ROOT'
     'PUSHMPC_REPAIR_CASCADE'
     'PUSHMPC_REPAIR_DETAIL'
     'PUSHMPC_REPAIR_TRACE'
@@ -206,7 +208,6 @@ $PmEnvNames = @(
     'PUSHMPC_TEST_PC_PRESET'
     'PUSHMPC_TEST_PLEX_PROXY'
     'PUSHMPC_TEST_QUICK_ANY_GPU'
-    'PUSHMPC_TEST_REGKEY'
     'PUSHMPC_TEST_STALL_LOG_MS'
     'PUSHMPC_TEST_VDPAU_DRIVER_PATH'
     'PUSHMPC_TEST_VFG_FAST'
@@ -233,3 +234,5 @@ $PmEnvNames = @(
     'PUSHMPC_ZLUDA_STUB_LAYOUT'
     'PUSHMPC_ZLUDA_STUB_REFUSE'
 )
+# the registry root this run uses (HKCU-relative): env PUSHMPC_REG_ROOT, else kRegRoot
+$PmRegRoot = if ($env:PUSHMPC_REG_ROOT) { $env:PUSHMPC_REG_ROOT } else { $PmNames.kRegRoot }

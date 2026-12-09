@@ -950,7 +950,7 @@ void Usage() {
     Out(L"PushMpcUpdater " PUSHMPC_UPDATER_VERSION_W L" - " + PN + L"'s updater\r\n"
         L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task | --kept <id=version|...>\r\n"
         L"  options: --force (ignore the 24 h limit and a failed version), --channel Stable|Beta, --feed <url|file|folder>,\r\n"
-        L"           --install-dir <dir>, --reg-key <HKCU subkey>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
+        L"           --install-dir <dir>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
         L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
 }
 bool Parse(int argc, wchar_t** argv) {
@@ -962,7 +962,6 @@ bool Parse(int argc, wchar_t** argv) {
         else if (a == L"--selftest-filter" || a == L"--selftest-runtime") { g.command = a; next(g.arg1); next(g.arg2); }
         else if (a == L"--selftest-core") { g.command = a; next(g.arg1); if (i + 1 < argc && std::wstring(argv[i + 1]).rfind(L"--", 0) != 0) next(g.arg2); }
         else if (a == L"--install-dir") next(g.installDir);
-        else if (a == L"--reg-key") next(g.regKey);
         else if (a == L"--feed") next(g.feed);
         else if (a == L"--channel") next(g.channel);
         else if (a == L"--no-register") g.noRegister = true;

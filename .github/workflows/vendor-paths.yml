@@ -12,7 +12,7 @@
 name: vendor-paths
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
   workflow_dispatch:
 
 concurrency:
@@ -31,7 +31,7 @@ jobs:
         with: { path: repo, fetch-depth: 0, filter: 'blob:none' }   # origin/rel/1.0 for check-size's ratchet (its size-baseline.json); blobs on demand
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
         with: { arch: x64 }
-      - name: schema generator up to date (gen.js --check: every generated file)
+      - name: "schema generator up to date (gen.js --check: every generated file)"
         run: node repo/schema/gen.js --check
       - name: auto_test (every Auto row) and logic_test (the build entry's contract component), one loop
         timeout-minutes: 15

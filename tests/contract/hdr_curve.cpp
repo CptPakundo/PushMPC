@@ -3,9 +3,8 @@
 // hdrCurveLuminance(curve, pqCodeToNits(code / 1023)) at 9 PQ codes; one line per preset x peak, output nits, 3 decimals.
 // The whole text must equal hdr_curve.ref.txt (PM_HDR_CURVE_REF overrides the path). It pins Veyra's values and our wiring
 // (preset list, peak, strength, the "on" flag the pass uses); it is not an independent check of the curve.
-// Needs the engine headers (the build's engine tree); without them the module says so and runs nothing.
+// Needs the engine headers: the contract build requires the engine tree (CMakeLists.txt), so this module never skips.
 #include "logic_test.h"
-#if __has_include("veyra/engine/HdrOutputTuning.h")
 #include "../../pushmpc/src/PushCoreHdrResolve.h"
 #include <cstdio>
 
@@ -30,6 +29,3 @@ LOGIC_MODULE(hdr_curve) {
     CHECK(!pushmpc::hdrcurve::ResolveCurve("noSuchPreset", 0).known);
     logic_test::Golden(lt_counts_, text, __FILE__, "hdr_curve", "PM_HDR_CURVE_REF", __LINE__);
 }
-#else
-LOGIC_MODULE(hdr_curve) { std::printf("  hdr_curve: skipped: no engine tree (veyra/engine headers) in this build\n"); }
-#endif

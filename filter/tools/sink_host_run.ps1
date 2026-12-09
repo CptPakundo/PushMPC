@@ -1,15 +1,16 @@
-# One sink_host run with the user's settings and logs backed up and put back (PushMPC test tool). The filter writes
-# HKCU\Software\PushMPC during a run (Learned costs, Shows, Session), and its log retention (PushMpcLogs.h, the last 20
+# One sink_host run on its own registry root, with the user's logs backed up and put back (PushMPC test tool). The filter
+# writes its settings key during a run (Learned costs, Shows, Session), and its log retention (PushMpcLogs.h, the last 20
 # sessions within 50 MB) deletes the oldest files in %LOCALAPPDATA%\PushMPC\logs when it starts, so every sink_host run
 # goes through this script:
-#   1. reg export HKCU\Software\PushMPC -> <Out>\reg-before.reg; with -Baseline the run is refused (exit 3, nothing
-#      changed) when that export is not byte-identical to the baseline export
-#   2. the logs folder (-LogsDir, default %LOCALAPPDATA%\PushMPC\logs) copied to <Out>\logs-before with a SHA256 manifest
+#   1. the logs folder (-LogsDir, default %LOCALAPPDATA%\PushMPC\logs) copied to <Out>\logs-before with a SHA256 manifest
 #      (<Out>\logs-before.csv); the copy is hash-checked and the run refused (exit 3) if it does not match
-#   3. -Set Name=Value (string values in HKCU\Software\PushMPC, e.g. Smoother=Off), applied after the export
+#   2. then the run's root HKCU\Software\PushMPC-run\sink_host-<pid>@<unix time> (env PUSHMPC_REG_ROOT, which sink_host and
+#      the filter follow; the time lets the stale run-key sweep judge its age) is copied from -Seed (default: the settings
+#      key in this process's view); the settings key is never written
+#   3. -Set Name=Value (string values in the run's root, e.g. Smoother=Off), applied after the copy
 #   4. %LOCALAPPDATA%\PushMPC listed (path, size, time)
 #   5. sink_host.exe <ax> <clip> <seconds> <trace> [--start=<-StartSec>]  (its output -> <Out>\host.out)
-#   6. always (finally): reg delete + reg import reg-before.reg + reg export + byte compare; every logs file that went
+#   6. always (finally): reg delete of the run's root; every logs file that went
 #      missing is copied back from logs-before with its creation and write times; a file that is present but differs is
 #      only reported (it may be a running player's log); "LOGS INTACT" when every file of the manifest is present with
 #      the same hash, length and write time, else "LOGS NOT INTACT"; added files (the run's own) are listed and left;
@@ -20,10 +21,9 @@
 # overwritten; hash checked before and after, source gone); any other added file (e.g. a player started meanwhile) is
 # left and reported; then "LOGS EQUAL BEFORE" when the folder holds exactly the manifest (every file equal, 0 others).
 # Nothing is moved when the logs are not intact.
-# Exit: sink_host's exit code when both restores are good; 4 when the registry restore differs ("RESTORE MISMATCH");
+# Exit: sink_host's exit code when the cleanup is good; 4 when the run's root could not be deleted ("RUN KEY LEFT");
 # 5 when the logs are not intact (with -MoveNewLogs: also when the folder is not equal to its before state); 3 when the
 # run was refused. reg.exe writes to stderr, so native calls run with ErrorActionPreference Continue.
-# -SelfTestKey <HKCU\Software\scratch key>: tests only the export / change / restore / byte-compare path on that key.
 # -SelfTestLogs <scratch folder>: tests only the logs copy / restore path on a scratch folder (made and removed here);
 #   with -MoveNewLogs it tests the restore + move + equality path instead (own file moved, foreign file left, changed
 #   file -> nothing moved).
@@ -31,7 +31,7 @@
 #   before the run and again after "sink_host exit" (warning only). -SelfTestExitHelper tests that check on a scratch folder.
 # Example:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File filter\tools\sink_host_run.ps1 -Clip <clip> -Out <results folder>
-#       -Trace <results folder>\trace.csv -Set Smoother=Off [-Baseline <an earlier reg export>]
+#       -Trace <results folder>\trace.csv -Set Smoother=Off [-Seed <HKCU key>]
 param(
     [string]$Clip = '',
     [string]$ClipList = '',    # alternative to -Clip: a text file, line -ClipIndex (1-based) is the clip
@@ -43,9 +43,8 @@ param(
     [string]$Trace = '',
     [Parameter(Mandatory = $true)][string]$Out,
     [string[]]$Set = @(),
-    [string]$Baseline = '',
+    [string]$Seed = '',        # default: HKCU\<the settings key>; copied into the run's own root
     [string]$LogsDir = '',     # default: %LOCALAPPDATA%\PushMPC\logs (the filter's log folder)
-    [string]$SelfTestKey = '',
     [string]$SelfTestLogs = '',
     [switch]$MoveNewLogs,      # move this run's added logs to <Out>\logs-added so the folder ends as it was
     [switch]$SelfTestExitHelper  # tests only the PushMpcExit.dll check on a scratch folder under -Out
@@ -53,22 +52,15 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\..\scripts\pm_names.ps1')   # the names table: $PmNames.kRegRoot, kDataRootWin
 if (-not $PmNames -or -not $PmNames.kRegRoot) { throw "scripts\pm_names.ps1 did not load: nothing was changed" }
-$Key = "HKCU\$($PmNames.kRegRoot)"
+# the run's own registry root (the one override, env PUSHMPC_REG_ROOT): seeded, run, deleted; the settings key stays as it is
+if (-not $Seed) { $Seed = "HKCU\$($PmNames.kRegRoot)" }
+$env:PUSHMPC_REG_ROOT = "$($PmNames.kRegRoot)-run\sink_host-$PID@$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"; $Key = "HKCU\$env:PUSHMPC_REG_ROOT"
 $PmDataRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin)
 function Invoke-Native([string]$exe, [string[]]$argv, [string]$what) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try { $o = & $exe @argv 2>&1 | ForEach-Object { "$_" }; $rc = $LASTEXITCODE } finally { $ErrorActionPreference = $old }
     "  $what -> exit $rc$(if ($rc -ne 0 -and $o) { ': ' + ($o -join ' ') })"
     $script:lastRc = $rc
-}
-function Same-File([string]$a, [string]$b) { (Test-Path -LiteralPath $a) -and (Test-Path -LiteralPath $b) -and (Get-FileHash -LiteralPath $a).Hash -eq (Get-FileHash -LiteralPath $b).Hash }
-function Restore-Key([string]$key, [string]$before, [string]$after) {
-    Invoke-Native reg @('delete', $key, '/f') "reg delete $key"
-    Invoke-Native reg @('import', $before) "reg import $before"
-    $imp = $script:lastRc
-    Invoke-Native reg @('export', $key, $after, '/y') "reg export $key -> $after"
-    $script:restored = $imp -eq 0 -and $script:lastRc -eq 0 -and (Same-File $before $after)
-    if ($script:restored) { "RESTORED byte-identical ($after = $before)" } else { "RESTORE MISMATCH ($after vs $before)" }
 }
 function List-Folder([string]$dir) {
     $m = @{}
@@ -235,40 +227,21 @@ if ($SelfTestLogs) {
     "logs self-test: deleted one restored, changed one reported and left, added one listed, verdict not intact -> $(if ($ok) { 'PASS' } else { 'FAIL' })"
     exit $(if ($ok) { 0 } else { 1 })
 }
-if ($SelfTestKey) {
-    if (-not $SelfTestKey.StartsWith('HKCU\Software\', [System.StringComparison]::OrdinalIgnoreCase) -or $SelfTestKey -match 'PushMPC$|PushMPC\\') { throw "-SelfTestKey must be a scratch key under HKCU\Software, not PushMPC's" }
-    $ps = 'HKCU:' + $SelfTestKey.Substring(4)
-    New-Item -Path "$ps\Sub" -Force | Out-Null
-    Set-ItemProperty -Path $ps -Name A -Value 'one' -Type String; Set-ItemProperty -Path "$ps\Sub" -Name B -Value 7 -Type DWord
-    $b = Join-Path $Out 'selftest-before.reg'; $a = Join-Path $Out 'selftest-after.reg'; $c = Join-Path $Out 'selftest-changed.reg'
-    Invoke-Native reg @('export', $SelfTestKey, $b, '/y') "reg export $SelfTestKey -> $b"
-    Set-ItemProperty -Path $ps -Name A -Value 'changed' -Type String; Set-ItemProperty -Path $ps -Name Extra -Value 1 -Type DWord; Remove-Item "$ps\Sub" -Recurse
-    Invoke-Native reg @('export', $SelfTestKey, $c, '/y') "reg export $SelfTestKey (changed) -> $c"
-    $detects = -not (Same-File $b $c)   # the compare must see a change
-    Restore-Key $SelfTestKey $b $a
-    $ok = $detects -and $script:restored -and (Get-ItemProperty $ps).A -eq 'one' -and -not (Get-ItemProperty $ps).PSObject.Properties['Extra'] -and (Get-ItemProperty "$ps\Sub").B -eq 7
-    Invoke-Native reg @('delete', $SelfTestKey, '/f') "reg delete $SelfTestKey (scratch key removed)"
-    "self-test: change detected $detects, restored $($script:restored) -> $(if ($ok) { 'PASS' } else { 'FAIL' })"
-    exit $(if ($ok) { 0 } else { 1 })
-}
 if ($ClipList) { $Clip = @(Get-Content -LiteralPath $ClipList -Encoding UTF8 | Where-Object { $_.Trim() })[$ClipIndex - 1] }
 if (-not $Ax) { $Ax = Join-Path $PSScriptRoot '..\bin\PushMpcFilter.ax' }
 if (-not $HostExe) { $HostExe = Join-Path $PSScriptRoot '..\build\sink_host.exe' }
 foreach ($p in @($Clip, $Ax, $HostExe)) { if (-not $p -or -not (Test-Path -LiteralPath $p)) { throw "missing: $p" } }
 $helperLine = Test-ExitHelper $Ax; $helperLine
 $sets = @(foreach ($s in $Set) { $i = $s.IndexOf('='); if ($i -lt 1) { throw "-Set needs Name=Value: $s" }; [pscustomobject]@{ N = $s.Substring(0, $i); V = $s.Substring($i + 1) } })
-$before = Join-Path $Out 'reg-before.reg'; $after = Join-Path $Out 'reg-restored.reg'
-Invoke-Native reg @('export', $Key, $before, '/y') "reg export $Key -> $before"
-if ($script:lastRc -ne 0) { "cannot export ${Key}: nothing run"; exit 3 }
-if ($Baseline -and -not (Same-File $before $Baseline)) { "BASELINE DIFFERS: $Key is not byte-identical to $Baseline; nothing changed, nothing run"; exit 3 }
-if ($Baseline) { "baseline: $Key byte-identical to $Baseline" }
 $logsCopy = Join-Path $Out 'logs-before'
 Save-Logs $LogsDir $logsCopy (Join-Path $Out 'logs-before.csv')
 if (-not $script:logsSaved) { "logs copy not verified: nothing changed, nothing run"; exit 3 }
+Invoke-Native reg @('copy', $Seed, $Key, '/s', '/f') "reg copy $Seed -> $Key"
+if ($script:lastRc -ne 0) { "cannot seed ${Key}: nothing run"; exit 3 }
 $la = $PmDataRoot
 $filesBefore = List-Folder $la
 $rc = 1
-$script:restored = $false; $script:logsIntact = $false
+$script:regClean = $false; $script:logsIntact = $false
 try {
     foreach ($s in $sets) { Invoke-Native reg @('add', $Key, '/v', $s.N, '/t', 'REG_SZ', '/d', $s.V, '/f') "set $($s.N) = $($s.V)" }
     $argv = @($Ax, $Clip, "$Seconds"); if ($Trace) { $argv += $Trace }
@@ -279,7 +252,8 @@ try {
     if ($helperLine -like '*EXIT HELPER MISSING*') { $helperLine }
     Get-Content -LiteralPath (Join-Path $Out 'host.out') | Where-Object { $_ -like 'result *' -or $_ -like 'stop took*' -or $_ -like 'start: *' }
 } finally {
-    try { Restore-Key $Key $before $after } catch { "RESTORE MISMATCH (registry restore threw: $_)" }
+    Invoke-Native reg @('delete', $Key, '/f') "reg delete $Key"
+    $script:regClean = $script:lastRc -eq 0; if (-not $script:regClean) { "RUN KEY LEFT: $Key" }
     try {
         $filesAfter = List-Folder $la
         foreach ($f in $filesAfter.Keys | Sort-Object) {
@@ -299,7 +273,7 @@ try {
         } catch { "LOGS NOT EQUAL BEFORE (move threw: $_)" }
     }
 }
-if (-not $script:restored) { exit 4 }
+if (-not $script:regClean) { exit 4 }
 if (-not $script:logsIntact) { exit 5 }
 if ($MoveNewLogs -and -not $script:logsEqual) { exit 5 }
 exit $rc
