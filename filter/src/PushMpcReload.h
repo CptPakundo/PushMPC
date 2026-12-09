@@ -390,7 +390,7 @@ inline HealthStep Health(const HealthIn& in, const Limits& lim)
     const bool arrived = in.firstInAfterOut > in.lastOut;
     if (in.excluded || !(in.held || arrived)) return s;
     const double ref = std::max(arrived ? in.firstInAfterOut : in.lastOut, in.lastExcluded);
-    if (in.now - ref < lim.noOutputMs) return s;
+    if (in.now - ref < lim.noOutputMs && !in.rebuiltForStall) return s;   // after the rebuild: source frames at once (no 2nd wait)
     s.out = OutStep::ShowSource;   // while an open runs it is the suspect: Rebuild / GiveUp wait; the graph then gets timeoutMs alone
     if (in.openRunning || in.now - std::max(ref, in.lastOpenEnd) < lim.timeoutMs) return s;
     s.out = in.rebuiltForStall ? OutStep::GiveUp : OutStep::Rebuild;

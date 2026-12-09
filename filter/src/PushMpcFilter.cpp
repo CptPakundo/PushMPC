@@ -122,8 +122,8 @@ static bool HoldExempt() { static const bool on = pm::HoldExemptFromEnv(std::get
 static const pm::LateLoadCfg& LateLoad() { static const pm::LateLoadCfg c = pm::LateLoadFromEnv(std::getenv("PUSHMPC_TEST_LATE_LOAD")); return c; }
 // CAD-15 TEST ONLY (no host sets it): PUSHMPC_TEST_LATE_K=N counts every generated frame of a k >= N call late at the one late count
 // (both consumers see it: the FG admission ladder and the delivery check); count only, the frames and the trace stay real. 0 / unset = off
-// SWAP-I3 TEST ONLY: PUSHMPC_TEST_STUCK_OPEN=1 a settings swap's open waits until abandoned, canSubmit 0 while it lives; =2 also no ShowSource (self-test)
-static int TestStuckOpen() { static const int k = [] { const char* e = std::getenv("PUSHMPC_TEST_STUCK_OPEN"); return e && *e ? std::atoi(e) : 0; }(); return k; }
+// SWAP-I3 TEST ONLY: PUSHMPC_TEST_STUCK_OPEN=1 the first settings swap's open waits until abandoned, canSubmit 0 while it lives; =2 also no ShowSource (self-test)
+static std::atomic<int>& TestStuckOpen() { static std::atomic<int> k = [] { const char* e = std::getenv("PUSHMPC_TEST_STUCK_OPEN"); return e && *e ? std::atoi(e) : 0; }(); return k; }
 static uint32_t TestLateK() { static const uint32_t k = [] { const char* e = std::getenv("PUSHMPC_TEST_LATE_K"); return e && *e ? uint32_t(std::max(0, std::atoi(e))) : 0u; }(); return k; }
 
 static std::string Narrow(const std::wstring& w)
@@ -2674,9 +2674,9 @@ private:
     int64_t m_quickQpc = 0;
     bool m_sizeAfterHandover = false;          // the full graph's output size differs (Receive asks downstream for it)
     // output health (pm::reload::Health, the copier's one verdict): Receive writes m_firstInQpc / m_held, the copier m_health;
-    // m_shownUpTo (core lock): the last source frame shown instead of the graph's output (a later copy of it is dropped)
+    // m_shownUpTo (Receive raises it, lock-free): the last source frame shown instead of the graph's output (a later copy drops)
     std::atomic<int64_t> m_firstInQpc = 0; std::atomic<bool> m_held = false; std::atomic<uint8_t> m_health = 0;
-    REFERENCE_TIME m_shownUpTo = INT64_MIN;
+    std::atomic<REFERENCE_TIME> m_shownUpTo = INT64_MIN;
     PushCore* m_retired = nullptr;   // the quick graph (or a swap's old graph) after the handover, idle until CloseRetired (under m_coreLock)
     // P291: the idle quick graph parked through a seamless swap (pm::ParkedGraph, PushMpcAdmission.h; under m_coreLock):
     // released after the swap's retire (RetireOld), or here with the retired slot
@@ -4350,6 +4350,7 @@ void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
         std::lock_guard<std::mutex> lk(m_swapJob->lock);
         if (!m_swapJob->done) m_swapJob->abandoned = true;   // its thread closes what it opens
         else if (m_swapJob->core) { CloseAsync(m_api, m_swapJob->core, "the swap's new graph (abandoned)"); m_swapJob->core = nullptr; }
+        TestStuckOpen() = 0;   // the test knob holds the first settings swap only
     }
     m_swapJob.reset();
     if (!m_oldCore) { m_swap = false; SwapTraceEnd(); m_quickPhase = false; }
@@ -4904,7 +4905,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             SetEvent(m_hSubmit);
             }
         }
-        if (showSrc) { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_shownUpTo = std::max(m_shownUpTo, rtStart); }
+        if (showSrc && rtStart > m_shownUpTo) m_shownUpTo = rtStart;   // atomic, no lock: this early leave never waits on a reload
         if (m_sizeAfterHandover) {
             m_sizeAfterHandover = false;
             OutFmt cur;

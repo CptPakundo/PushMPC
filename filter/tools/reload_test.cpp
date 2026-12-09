@@ -242,7 +242,8 @@ static void TestHealth()
         { "8b start/seek grace over", is(H{ .now = 5000 + N, .lastOut = 0, .firstInAfterOut = 40, .lastExcluded = 5000 }, O::ShowSource) },
         { "9a open ended: the graph gets timeoutMs alone", is(H{ .now = 2 * T - 1, .lastOut = 0, .firstInAfterOut = 40, .lastOpenEnd = T }, O::ShowSource) },
         { "9b dead engine -> the one rebuild", is(H{ .now = 2 * T, .lastOut = 0, .firstInAfterOut = 40, .lastOpenEnd = T }, O::Rebuild) },
-        { "10 rebuilt and still dead -> give up (source frames to the end)", is(H{ .now = 40 + T, .lastOut = 0, .firstInAfterOut = 40, .rebuiltForStall = true }, O::GiveUp) },
+        { "10 rebuilt: source frames at once, still dead -> give up (source frames to the end)", is(H{ .now = 40 + T, .lastOut = 0, .firstInAfterOut = 40, .rebuiltForStall = true }, O::GiveUp)
+            && is(H{ .now = 41, .lastOut = 0, .firstInAfterOut = 40, .lastExcluded = 40, .rebuiltForStall = true }, O::ShowSource) },
         { "11 a fresh output resumes", is(H{ .now = 5 * T, .lastOut = 4 * T, .firstInAfterOut = 40, .rebuiltForStall = true }, O::Healthy) },
         { "D1 new graph: its copy of the handover frame drops", rl::DropOutput(100, true, 100, none) && !rl::DropOutput(101, true, 100, none) },
         { "D2 old graph: delivers its tail up to the handover frame", !rl::DropOutput(100, false, 100, none) },
