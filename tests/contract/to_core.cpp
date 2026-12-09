@@ -20,6 +20,7 @@ const Fx kFx[] = {
       [](Plan& b, const Plan& a) { b.fgLite = a.fgLite; } },
     { "anime deband",   [](Choice& c) { c.deband = true; c.debandStrength = 3; },                          nullptr, nullptr },
     { "anime, deband off", [](Choice& c) { c.deband = false; c.debandStrength = 3; },                      nullptr, nullptr },
+    { "grain Auto",     [](Choice& c) { c.grainRemoval = 2; },                                             nullptr, nullptr },
     { "part B",         [](Choice& c) { c.built = 4; },                                                    &CoreRoute::builtMult,
       [](Plan& b, const Plan& a) { b.multiplier = a.multiplier; b.plan = a.plan; b.fgBackend = a.fgBackend; } },
 };
@@ -41,6 +42,9 @@ LOGIC_MODULE(to_core)
                 CHECK_EQ(std::memcmp(&a, &b, sizeof(a)) != 0, held);
                 if (fx.take) fx.take(b, a);
                 CHECK(std::memcmp(&a, &b, sizeof(a)) == 0);   // field level: nothing but the word's fields differs
+                CHECK_EQ(a.grainRemoval, c.grainRemoval);
+                HeldFill(b, s, c, in.features, false);   // a caller that takes every picture at once: no pass that waits for the next one
+                CHECK(b.grainRemoval == 0 && b.heldFrames == 0);
             }
     // ForRoute: only the rows a route fixes change (NR, SDR to HDR, who tone-maps)
     Settings on; on.cleanUp = 1; on.sdrToHdr = 1; on.hdrToSdr = HdrToSdr::Auto;
