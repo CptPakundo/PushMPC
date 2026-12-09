@@ -351,11 +351,10 @@ void Log::Writef(const wchar_t* fmt, ...) {
 // ================================================================== processes
 namespace {
 bool IsPlayerProc(const wchar_t* exe, bool closeOnly) {
-    // the players table's Windows process names (detect.proc): any of them may hold our files (the mpv route loads
-    // pushmpc_vs.dll and pushcore.dll); closeOnly = the rows Setup and the updater close (Row::close: they rewrite their
-    // settings when they close)
+    // the players table's process names by role (generated from its rules): hold = may load our files; closeOnly = the
+    // names Setup and the updater close (they rewrite their settings when they close)
     for (const auto& r : pm::players::kRows)
-        if (!strcmp(r.os, "win") && (r.close || !closeOnly)) for (auto p = r.proc; p && *p; ++p) if (!_wcsicmp(exe, (Widen(*p) + L".exe").c_str())) return true;
+        for (auto p = closeOnly ? r.close : r.hold; p && *p; ++p) if (!_wcsicmp(exe, (Widen(*p) + L".exe").c_str())) return true;
     return false;
 }
 DWORD SessionOf(DWORD pid) { DWORD s = 0; ProcessIdToSessionId(pid, &s); return s; }

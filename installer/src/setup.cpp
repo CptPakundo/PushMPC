@@ -564,7 +564,7 @@ Result RunOp(Op op, bool autoUpdates) {
 // (the players table's rows Setup closes, Row::close; FindPlayerProcesses looks for the same rows' process names)
 std::wstring ClosedPlayerNames() {
     std::vector<std::wstring> n;
-    for (const pp::Row& r : pp::kRows) if (r.close) n.push_back(Widen(r.name));
+    for (const pp::Row& r : pp::kRows) if (r.close) n.push_back(Widen(r.name));   // r.close: the row's close names (nullptr = none)
     std::wstring s;
     for (size_t i = 0; i < n.size(); i++) s += (i ? (i + 1 == n.size() ? L" or " : L", ") : L"") + n[i];
     return s;

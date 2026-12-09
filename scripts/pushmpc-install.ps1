@@ -1722,9 +1722,10 @@ function Write-SetupPayload([string]$releaseFolder, [string]$dest, [string]$vers
 }
 
 # ------------------------------------------------------------------------------------------------ MPC-HC
-# players' running processes, by the players table's Windows rows (detect.proc); no player = every Windows row's
-function Get-PlayerProcesses([string[]]$player) {
-    $names = @($PmPlayers | Where-Object { $_.os -eq 'win' -and (-not $player -or $_.player -in $player) } | ForEach-Object { $_.detect.proc } | Where-Object { $_ })
+# players' running processes by the players table's names for a role: identity (detect.proc), hold (load our files) or
+# close (Setup closes them: they rewrite their settings); no player = every Windows row's
+function Get-PlayerProcesses([string[]]$player, [ValidateSet('identity', 'hold', 'close')][string]$role = 'identity') {
+    $names = @($PmPlayers | Where-Object { $_.os -eq 'win' -and (-not $player -or $_.player -in $player) } | ForEach-Object { if ($role -eq 'identity') { $_.detect.proc } else { $_[$role] } } | Where-Object { $_ })
     if (-not $names.Count) { return @() }
     @(Get-Process -Name $names -ErrorAction SilentlyContinue)
 }
@@ -1732,7 +1733,7 @@ function Get-PlayerProcesses([string[]]$player) {
 function Get-Holders([string]$dir) {
     $full = [IO.Path]::GetFullPath($dir).TrimEnd('\') + '\'
     $h = @()
-    foreach ($p in (Get-PlayerProcesses)) {
+    foreach ($p in (Get-PlayerProcesses -role hold)) {
         try { if ($p.Modules | Where-Object { $_.FileName -and $_.FileName.StartsWith($full, [StringComparison]::OrdinalIgnoreCase) }) { $h += $p } } catch { $h += $p }
     }
     return $h
@@ -3216,9 +3217,9 @@ switch ($Action) {
         Write-Host "  Runtime: Veyra's package $($Runtime.Asset) (https://github.com/$($Runtime.Repo)/releases/tag/$($Runtime.Tag)), SHA-256 $($Runtime.Sha256)"
         foreach ($n in @('filter', 'core')) { $bad = Test-ComponentFiles (Join-Path $StageDir $n); if ($bad) { Fail "$StageDir\$n is not complete ($bad). From a source checkout run: pushmpc-install.ps1 stage" } }
         Show-Selection $StageDir
-        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc').Count) { Fail 'MPC-HC is running. Close it, then run the installer again (MPC-HC also rewrites its settings when it closes).' }
-        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be').Count) { Fail 'MPC-BE is running. Close it, then run the installer again (MPC-BE also rewrites its settings when it closes).' }
-        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PlayerProcesses 'potplayer').Count) { Fail 'PotPlayer is running. Close it, then run the installer again (PotPlayer also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc' close).Count) { Fail 'MPC-HC is running. Close it, then run the installer again (MPC-HC also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be' close).Count) { Fail 'MPC-BE is running. Close it, then run the installer again (MPC-BE also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PlayerProcesses 'potplayer' close).Count) { Fail 'PotPlayer is running. Close it, then run the installer again (PotPlayer also rewrites its settings when it closes).' }
         Progress 2 'Preparing the runtime'
         Step "Installing to $InstallDir"
         if (-not $DryRun) { New-Item -ItemType Directory -Force $InstallDir, (Join-Path $InstallDir 'logs') | Out-Null }
@@ -3417,9 +3418,9 @@ switch ($Action) {
     }
 
     'uninstall' {
-        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc').Count) { Fail 'MPC-HC is running. Close it first.' }
-        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be').Count) { Fail 'MPC-BE is running. Close it first.' }
-        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PlayerProcesses 'potplayer').Count) { Fail 'PotPlayer is running. Close it first.' }
+        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc' close).Count) { Fail 'MPC-HC is running. Close it first.' }
+        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be' close).Count) { Fail 'MPC-BE is running. Close it first.' }
+        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PlayerProcesses 'potplayer' close).Count) { Fail 'PotPlayer is running. Close it first.' }
         # the elevated logon tasks of earlier builds (Plex proxy, Plex libmpv, libmpv checks) go first: if one stays
         # (administrator prompt declined), stop before anything changes, so none is left running a deleted script
         $leftTasks = @(Remove-LegacyTasks)
