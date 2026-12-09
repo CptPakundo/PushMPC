@@ -40,20 +40,24 @@
 #                   Stremio and Jellyfin Desktop (self-test x2 through each one's libmpv; exact undo)
 #   apps-macos      the libmpv stand-in and the bridge built here, pushmpc-apps-mac.sh against Stremio 5 and Jellyfin Desktop
 #                   (self-test frames out > in; exact undo) and the shims' conf.json round trip; test-apps-mac.sh first
+# ==== companion: the companion app
+#   companion-app   PushMP.exe through the build entry (its pinned web view packages are fetched fresh and hash-checked by the
+#                   configure step), then tests/app_host_test.js: the real program, hidden, with the web view of Windows
 # Windows steps shared by jobs: scripts/ci-players.ps1.
 name: integrations
 
 on:
   workflow_dispatch:
     inputs:
-      jobs: { description: 'which group', type: choice, options: [players, setup, apps, apps-linux, apps-macos, all], default: players }
+      jobs: { description: 'which group', type: choice, options: [players, setup, apps, apps-linux, apps-macos, companion, all], default: players }
       release_run: { description: 'run id of a release.yml (dry) run to test; empty = players: the newest one that still has its artifact; setup: build_release', default: '' }
       build_release: { description: 'setup: without release_run, build PushMPC-Setup.exe from this commit (release.yml, about 25 min)', type: boolean, default: true }
       hook_run: { description: 'apps-linux: run id of a mpv.yml or release.yml run with mpvnative-hook-ubuntu-24.04 (empty = release_run, else the newest one)', default: '' }
   push:
-    branches: ['track/integrations', 'track/integrations-2', 'track/integrations-3', 'track/release-ux']
+    branches: ['track/**']   # each group names its own below (job pick)
     paths: ['integrations/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.ps1', 'scripts/pm_players.ps1', 'scripts/pm_fetch.ps1',
-            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml']
+            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml',
+            'app/**', 'schema/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd']
 
 concurrency:
   # "-run-": the workflows job release calls (vlc-plugin.yml, kodi-addon.yml, mpv.yml) put the caller's name in their own groups.
@@ -77,6 +81,7 @@ jobs:
       setup: ${{ steps.p.outputs.setup }}
       apps-linux: ${{ steps.p.outputs.apps-linux }}
       apps-macos: ${{ steps.p.outputs.apps-macos }}
+      companion: ${{ steps.p.outputs.companion }}
     steps:
       - uses: actions/checkout@v4
       - id: p
@@ -85,12 +90,33 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
           if [ -n "$JOBS" ]; then
-            for g in players setup apps-linux apps-macos; do case $JOBS in all|"$g"|"${g%-*}") echo "$g=true" | tee -a "$GITHUB_OUTPUT";; esac; done
+            for g in players setup apps-linux apps-macos companion; do case $JOBS in all|"$g"|"${g%-*}") echo "$g=true" | tee -a "$GITHUB_OUTPUT";; esac; done
           else
             scripts/ci-changes.sh \
             'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** packaging/** scripts/pushmpc-install.ps1 scripts/pm_names.ps1 scripts/pm_players.ps1 scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
-            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pushmpc-capture.ps1 scripts/pm_names.ps1 scripts/pm_players.ps1 scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml'
+            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pushmpc-capture.ps1 scripts/pm_names.ps1 scripts/pm_players.ps1 scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml'             'companion|push|track/*|app/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
           fi
+
+  # ---------------------------------------------------------------------------------------------------- the companion app
+  companion-app:
+    needs: pick
+    if: needs.pick.outputs.companion == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: The browser part of Windows (WebView2 runtime) and Node 22 or newer are on this image
+        run: |
+          $v = 'HKLM:\SOFTWARE\WOW6432Node', 'HKLM:\SOFTWARE', 'HKCU:\Software' | ForEach-Object { (Get-ItemProperty "$_\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction Ignore).pv } | Where-Object { $_ -and $_ -ne '0.0.0.0' } | Select-Object -First 1
+          if (-not $v) { Write-Host '::error::no WebView2 runtime on this image: the host test cannot run'; exit 1 }
+          $n = node --version; "WebView2 runtime $v, Node $n"
+          if ([int]($n -replace '^v(\d+).*', '$1') -lt 22) { Write-Host "::error::Node $n has no WebSocket of its own: the host test needs 22 or newer"; exit 1 }
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
+      - name: Build it as a developer does (build-pushmpc.cmd app)
+        run: $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\app"; cmd /c "scripts\build-pushmpc.cmd app"; exit $LASTEXITCODE
+      - name: One real run, hidden (tests/app_host_test.js)
+        run: node tests/app_host_test.js (Get-Item "$env:RUNNER_TEMP\app\bin\*.exe").FullName "$env:RUNNER_TEMP\host"; exit $LASTEXITCODE
 
   # ---------------------------------------------------------------------------------------------------- Windows
   # the filter and the VapourSynth plugin from this commit (the SDK headers are in the repository; MPC-VR's base
