@@ -116,7 +116,7 @@ std::wstring InstallDir() {
     if (FileExists(JoinPath(here, L"filter\\manifest.txt"))) return here;
     std::wstring up = ParentDir(here);
     if (FileExists(JoinPath(here, L"manifest.txt")) && FileExists(JoinPath(up, L"filter\\manifest.txt"))) return up;   // run from the filter folder
-    return JoinPath(KnownLocalAppData(), PM_DATA_FOLDER_W);
+    return pm::DataRoot();
 }
 std::wstring Dir(const wchar_t* sub) { return JoinPath(InstallDir(), sub); }
 

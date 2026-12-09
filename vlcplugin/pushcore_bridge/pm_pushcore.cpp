@@ -15,7 +15,7 @@
 #include "corehost.h"
 #include "autopick.h"
 #include "vslog.h"
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // the data root from the names table
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // the data root
 #include "../../mpvnative/engine/d3d11_content.h"   // ContentDetect on the GPU (measure: the zero-copy textures)
 
 using namespace pmvs;
@@ -124,7 +124,7 @@ static void SetErr(char* err, size_t n, const std::string& s) { if (err && n) { 
 
 static std::wstring DefaultCoreDir()
 {
-    std::wstring d = pm::DataRootWin(LocalAppDataDir()) + L"\\core";
+    std::wstring d = pm::DataRoot() + L"\\core";
     return d;
 }
 
@@ -516,7 +516,7 @@ static bool LoadFor(const pm_pc_cfg* cfgIn, pm_pc_cfg& cfgv, std::string& e)
     CoreHost& host = CoreHost::Get();
     HostPaths paths;
     paths.coreDir = cfgv.core_dir && *cfgv.core_dir ? cfgv.core_dir : DefaultCoreDir();
-    const std::wstring rt = pm::DataRootWin(LocalAppDataDir()) + L"\\runtime";
+    const std::wstring rt = pm::DataRoot() + L"\\runtime";
     paths.runtimeDir = GetFileAttributesW(rt.c_str()) != INVALID_FILE_ATTRIBUTES ? rt : paths.coreDir;
     const std::wstring sh = paths.coreDir + L"\\shaders";
     if (GetFileAttributesW(sh.c_str()) != INVALID_FILE_ATTRIBUTES) paths.shaderDir = sh;

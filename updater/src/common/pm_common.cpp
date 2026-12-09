@@ -92,13 +92,6 @@ std::wstring ModulePath(HMODULE m) {
     buf.resize(n);
     return buf;
 }
-std::wstring KnownLocalAppData() {
-    PWSTR p = nullptr;
-    std::wstring s;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) s = p;
-    CoTaskMemFree(p);
-    return s;
-}
 std::wstring TempDir() {
     wchar_t buf[MAX_PATH + 1]{};
     GetTempPathW(MAX_PATH, buf);

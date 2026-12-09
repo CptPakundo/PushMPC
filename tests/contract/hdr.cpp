@@ -673,6 +673,19 @@ static void R3c()
         if (e4 == ERROR_ACCESS_DENIED) Check(!ProcessAlive(4, 0), "real access denied (pid 4): dead");
         else std::printf("  note: pid 4 opened or failed with %lu, not access denied: real denial row not measured\n", e4);
     }
+    std::printf("data root (pm_data_root.h): the override first, else the known folder; nothing written\n");
+    {
+        const std::string e = PM_DATA_DIR_ENV; const std::wstring ev(e.begin(), e.end());
+        wchar_t keep[1024] = {}; const DWORD kn = GetEnvironmentVariableW(ev.c_str(), keep, 1024);
+        SetEnvironmentVariableW(ev.c_str(), L"Z:\\pm-ovr");
+        Check(pm::DataRoot() == L"Z:\\pm-ovr" && DefaultCrashRoot() == L"Z:\\pm-ovr\\hdr", "override is the data root");
+        SetEnvironmentVariableW(ev.c_str(), nullptr);
+        PWSTR p = nullptr; std::wstring known;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p)) && p) known = p;
+        CoTaskMemFree(p);
+        Check(!known.empty() && pm::DataRoot() == pm::DataRootWin(known), "no override: the known Local AppData folder");
+        SetEnvironmentVariableW(ev.c_str(), kn && kn < 1024 ? keep : nullptr);
+    }
     std::printf("file crash store (test root only)\n");
     {
         const std::wstring d = DefaultCrashRoot(), l = d.substr(0, d.find_last_of(L'\\'));   // %LOCALAPPDATA%\PushMPC

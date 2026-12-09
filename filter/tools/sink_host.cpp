@@ -37,7 +37,7 @@
 #include <initguid.h>               // defines the side data GUIDs of the next header in this file
 #include <IMediaSideData.h>         // MPC Video Renderer's Include folder
 #include "../../logic/hdr/side_trace.h"
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // pm::DataRootWin, PM_kFilterName (names table)
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::DataPath, PM_kFilterName (names table)
 
 // BaseClasses' DLL entry code expects a factory table; this exe has none
 CFactoryTemplate g_Templates[1] = {};
@@ -169,10 +169,8 @@ IPin* FindPin(IBaseFilter* f, PIN_DIRECTION want)
 // this process's filter log: <data root>\logs\filter-<date>-<time>-<pid>.log
 std::wstring FilterLog()
 {
-    PWSTR la = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) return std::wstring();
-    const std::wstring dir = pm::DataRootWin(la) + L"\\logs\\";
-    CoTaskMemFree(la);
+    const std::wstring dir = pm::DataPath(L"logs\\");
+    if (dir.empty()) return dir;
     WIN32_FIND_DATAW fd{};
     const std::wstring pat = dir + L"filter-2*-" + std::to_wstring(GetCurrentProcessId()) + L".log";
     HANDLE h = FindFirstFileW(pat.c_str(), &fd);
