@@ -4005,9 +4005,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         retimer.Configure(multiplier, graphMultiplier);
         clearHeldQueues();
         hdrIn = gd.hdrInput; hdrOut = gd.hdrOutput;
-        resolveHdrHint();
-        veyra::log::info("display-color", std::format("hdrInput={} hdrOutput={} displayHdr={} forceSdrPreview={} hdrOutputMode={} hdrMetadataHint={} hdrCurve={}:{} videoHdr={} masteringPeak={} maxCLL={} maxFALL={}",
-            gd.hdrInput, gd.hdrOutput, stream.displayHdr, options.settings.forceSdrPreview, int(gd.hdrOutputMode), hdrHint, hdrCurve.k.on ? settings.hdrCurve : "off", settings.hdrCurvePeakNits,
+        veyra::log::info("display-color", std::format("hdrInput={} hdrOutput={} displayHdr={} forceSdrPreview={} hdrOutputMode={} hdrCurve={}:{} videoHdr={} masteringPeak={} maxCLL={} maxFALL={}",
+            gd.hdrInput, gd.hdrOutput, stream.displayHdr, options.settings.forceSdrPreview, int(gd.hdrOutputMode), hdrCurve.k.on ? settings.hdrCurve : "off", settings.hdrCurvePeakNits,
             gd.videoHdr.enabled, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits));
         gd.enableFg = fg;
         gd.fgMultiplier = fg ? graphMultiplier : gd.fgMultiplier;   // the built multiplier (re-timed spans ask for up to it)
@@ -4148,7 +4147,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         const int er = buildEgress();
         // P44: initHold before initRepair: holdRepairWanted() reads holdOn, which only initHold sets for this graph (before,
         // initRepair read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
-        if (er == PUSHCORE_OK) { initHoldModes(); initHold(); initRepair(); }
+        if (er == PUSHCORE_OK) { resolveHdrHint(); initHoldModes(); initHold(); initRepair(); }
         return er;
     }
 
@@ -4316,13 +4315,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         if (!hdrHint) return;
         HdrSourceMetadata src;
         src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
-        const auto light = clampMetadataToCurve(resolveHdrMetadataLuminance(meta, src), hdrCurve.base, {});   // the curve stage's cap
+        const auto in = resolveHdrMetadataLuminance(meta, src);
+        const bool capped = curveMode(&hdrCurve.k) >= 0;   // the curve stage's cap, only where its pass runs (HDRC-6)
+        const auto light = capped ? clampMetadataToCurve(in, hdrCurve.base, {}) : in;
         hdrMeta.RedPrimary[0] = 35400; hdrMeta.RedPrimary[1] = 14600;     // BT.2020 + D65, as PushFPS sends them
         hdrMeta.GreenPrimary[0] = 8500; hdrMeta.GreenPrimary[1] = 39850;
         hdrMeta.BluePrimary[0] = 6550; hdrMeta.BluePrimary[1] = 2300;
         hdrMeta.WhitePoint[0] = 15635; hdrMeta.WhitePoint[1] = 16450;
         hdrMeta.MaxMasteringLuminance = light.peak; hdrMeta.MinMasteringLuminance = light.minX10000;
         hdrMeta.MaxContentLightLevel = uint16_t(light.cll); hdrMeta.MaxFrameAverageLightLevel = uint16_t(light.fall);
+        veyra::log::info("display-color", std::format("HDR10 hint: peak={} cll={} fall={} curve cap {}", light.peak, light.cll, light.fall, capped ? "on" : "off"));
     }
 
     int buildEgress() {
@@ -6424,11 +6426,17 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // D3D11 texture) or into the copy ring (COPY: a job for flushCopies, its readyValue set there). Nothing is touched
     // before the two early returns: kHandoutFull = the caller holds the whole copy ring (return frames first).
     static constexpr int kHandoutFull = 1;
+    // HDRC-6: the ONE answer "the curve pass runs on this output" (handOut records the pass by it, ringFull's caller waits by
+    // it, resolveHdrHint caps the HDR10 hint by it): the graph's own egress only (XeFG and Intel VPL FI outputs have no pass
+    // yet, so on those routes no frame gets it), HDR output in FP16/R10, the ring + pass made. -1 = no pass, else its mode
+    int curveMode(const pushmpc::hdrcurve::Constants* k) {
+        const int m = xefg || vplOn ? -1 : pushmpc::hdrcurve::Mode(k, hdrOut, graph->outputFormat());
+        return m >= 0 && curveReady(2 * graphMultiplier + 2) ? m : -1;   // not made: logged once, frames go out without the curve
+    }
     // HDRC-2d2b: curve = the source frame's record (Batch::curve); no pass (off, SDR) = the two paths below unchanged
     int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr,
                 const pushmpc::hdrcurve::Constants* curve = nullptr) {
-        int mode = graphLease ? pushmpc::hdrcurve::Mode(curve, hdrOut, graph->outputFormat()) : -1;
-        if (mode >= 0 && !curveReady(2 * graphMultiplier + 2)) mode = -1;   // not made: logged once, the frame goes out without the curve
+        const int mode = graphLease ? curveMode(curve) : -1;
         if (graphLease && (mode >= 0 || egressMode == PUSHCORE_EGRESS_COPY)) {
             auto& r = mode >= 0 ? curveSlots : outSlots;
             auto& next = mode >= 0 ? curveNext : outNext;
@@ -6608,7 +6616,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 vpl.waitDone(uint32_t(std::max<long long>(1, left)));
             } else if (f.lease && !f.lease->ready() && f.lease->readyFenceObject) {
                 if (waitFence(f.lease->readyFenceObject.Get(), f.lease->readyFence, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return fail("poll: the device was removed");
-            } else if (ringFull(pushmpc::hdrcurve::Mode(&b.curve, hdrOut, graph->outputFormat()), egressMode == PUSHCORE_EGRESS_COPY)) {
+            } else if (ringFull(curveMode(&b.curve), egressMode == PUSHCORE_EGRESS_COPY)) {
                 break;   // nothing will change until the caller returns frames
             } else {
                 Sleep(0);

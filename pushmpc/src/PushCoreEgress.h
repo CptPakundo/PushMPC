@@ -53,10 +53,10 @@ struct Egress {
         veyra::log::error("pushcore", "HDR curve: ring or pass not made: the curve is off until the next egress build");
         return false;
     }
-    // The ring the next graph frame (curve mode as handOut's) goes into is held by the host: the curve ring for a curved
-    // frame (not made yet: it is made then, so not full), else the copy ring in COPY mode. Nothing changes until frames return
+    // The ring the next graph frame (mode = curveMode, as handOut's: >= 0 only with the curve ring made) goes into is held by
+    // the host: the curve ring for a curved frame, else the copy ring in COPY mode. Nothing changes until frames return
     bool ringFull(int mode, bool copyMode) const {
-        if (mode >= 0 && !curveFailed) return !curveSlots.empty() && curveSlots[curveNext % curveSlots.size()].held;
+        if (mode >= 0) return curveSlots[curveNext % curveSlots.size()].held;
         return copyMode && !outSlots.empty() && outSlots[outNext % outSlots.size()].held;
     }
     // A host lease's ring slot (curve ring, else copy ring) is free once value (the host's draw) is done. A lease never
