@@ -30,7 +30,7 @@ inline void Apply(veyra::engine::EnhancementSettings& s, const Resolved& e, uint
     if (asked != 0)
         veyra::log::info("pushcore", std::format("E-ABI: asked {:#x}, applied {:#x}: VFG flow {} / high {}, VFG quality cap {}, fast fallback {}, VSR strength {}, "
             "Smart SR {}, deblur {}, FSR RCAS {}, NIS {}, anti-flicker {}, border guard {}, HUD protect {}, video denoise {}, flow {} / grid {} / half {}, picks {:#x}",
-            asked, m, e.vfgFlowRes, e.vfgHighFlowRes, e.vfgQualityCap, e.fastFallback, e.vsrStrength, e.smartSr, e.deblurTier,
+            asked, m, e.vfgFlowRes, e.vfgHighFlowRes, e.vfgQualityCap, int(e.fastFallback), e.vsrStrength, e.smartSr, e.deblurTier,
             e.fsrSharpness, e.nisSharpness, e.antiFlicker, e.borderGuard, e.hudProtect, e.videoDenoise, e.flowQuality, e.nvidiaFlowGrid, e.amdFlowHalfRes, e.implKey()));
     if ((asked & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) & ~m)
         veyra::log::info("pushcore", std::format("E-ABI: Smart SR / deblur not applied ({})", !rtxReal ? "needs RTX VSR on an NVIDIA GPU" : enlarges ? "deblur: an upscale is needed" : "value out of range"));

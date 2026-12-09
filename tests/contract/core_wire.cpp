@@ -27,7 +27,7 @@ uint32_t ReadBack(const PushCoreSettings& p, size_t at) {
     uint32_t impl = 0;
     for (size_t i = 0; i < size_t(ea::Impl::Count); ++i) impl |= uint32_t(r.impl[i] + 1) << ea::kImplSlots[i].shift;
     const std::pair<size_t, uint32_t> fields[] = {{offsetof(PushCoreSettings, vfgFlowRes), r.vfgFlowRes},
-        {offsetof(PushCoreSettings, vfgHighFlowRes), r.vfgHighFlowRes}, {offsetof(PushCoreSettings, vfgMixed), uint32_t(r.vfgQualityCap > 2) | uint32_t(r.fastFallback) << 1},
+        {offsetof(PushCoreSettings, vfgHighFlowRes), r.vfgHighFlowRes}, {offsetof(PushCoreSettings, vfgMixed), uint32_t(r.vfgQualityCap > 2)}, {offsetof(PushCoreSettings, vfgFast), uint32_t(r.fastFallback)},
         {offsetof(PushCoreSettings, vsrStrength), r.vsrStrength}, {offsetof(PushCoreSettings, smartSr), r.smartSr}, {offsetof(PushCoreSettings, deblur), r.deblurTier},
         {offsetof(PushCoreSettings, fsrSharpness), r.fsrSharpness}, {offsetof(PushCoreSettings, nisSharpness), r.nisSharpness},
         {offsetof(PushCoreSettings, fgGuards), uint32_t(r.antiFlicker) | uint32_t(r.borderGuard) << 1}, {offsetof(PushCoreSettings, hudProtect), r.hudProtect},
@@ -124,7 +124,7 @@ LOGIC_MODULE(core_wire) {
         }
         CHECK(same);
     }
-    CHECK(atDef == 4);                                                           // Off on the two guards and the two VFG_MIXED rows
+    CHECK(atDef == 3);                                                           // Off on the two guards and VfgMixedTiers (a pin on its own bit never is)
     // (5) a part slice at its def, its bit set by a sibling's pin, resolves as the bit clear (the core's field word, every gate open)
     for (const w::Row& r : w::kRows) for (int k = 0; k < r.nTargets; ++k) {
         const w::Target& t = r.targets[k];

@@ -3906,19 +3906,18 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         {
             const uint64_t outW = gd.srOutputWidth ? gd.srOutputWidth : gd.sourceWidth, outH = gd.srOutputHeight ? gd.srOutputHeight : gd.sourceHeight;
             const bool fastOn = pmvfgfast::FastModelEnabled(vfgFastKnob(), quickGraph, options.fg);
-            fastAsked = pmvfgfast::FastModelWanted(fastOn, gd.vfgAsyncSubmission, gd.vfgQuality,
-                                                   engine::vfgMixedQuality(gd.vfgQuality), freeVideoMemory() >> 20, outW * outH);
+            const bool wanted = pmvfgfast::FastModelWanted(fastOn, gd.vfgAsyncSubmission, gd.vfgQuality,
+                                                           engine::vfgMixedQuality(gd.vfgQuality), freeVideoMemory() >> 20, outW * outH);
+            // the VfgFastFallback row (E-ABI EXT_VFG_FAST) decides both askers; Veyra's rule (EngineController) is the second asker
+            const int pin = haveSettings && (eabi.mask & PUSHCORE_EXT_VFG_FAST) ? eabi.fastFallback : -1;
+            const bool veyraRule = gd.vfgAsyncSubmission && options.settings.multiplier >= 2
+                                   && (options.settings.vfgAutoRegulate || (options.settings.vfgQuality == 2 && options.settings.multiplier >= 3));
+            fastAsked = pmvfgfast::FastAsked(pin, wanted, veyraRule);   // one fact: the graph's request and fastLive()
             if (options.fg && gd.vfgAsyncSubmission)
-                veyra::log::info("pushcore", std::format("VFG fast model: asked={} quality={} output={}x{} freeMB={}{}", fastAsked, gd.vfgQuality, outW, outH,
+                veyra::log::info("pushcore", std::format("VFG fast model: asked={} pin={} quality={} output={}x{} freeMB={}{}", fastAsked, pin, gd.vfgQuality, outW, outH,
                                                          freeVideoMemory() >> 20, quickGraph ? " (quick-start graph: the full graph loads it)" : !fastOn ? " (off: PUSHMPC_TEST_VFG_FAST=0, TEST ONLY)" : ""));
         }
-        // live 2X sources only; E-ABI EXT_VFG_MIXED bit 1: Veyra's own rule (EngineController: async VFG, High at >= 3x or
-        // auto-regulate, multiplier >= 2). rel/1.0 merge: either source asks for the fast fallback; only the P477 test path
-        // counts in fastAsked / fastLive() (no host sets the E-ABI bit yet).
-        const bool eabiFastFallback = haveSettings && (eabi.mask & PUSHCORE_EXT_VFG_MIXED) && eabi.fastFallback && gd.vfgAsyncSubmission
-                                      && (options.settings.vfgAutoRegulate || (options.settings.vfgQuality == 2 && options.settings.multiplier >= 3))
-                                      && options.settings.multiplier >= 2;
-        gd.vfgFastFallback = fastAsked || eabiFastFallback;
+        gd.vfgFastFallback = fastAsked;
         gd.nrReusePreview = true;
         gd.videoHdr = options.settings.videoHdr;
         // EngineController: hdrOutput = settings.useHdrPreview(hdrInput, displayHdrActive()); the display state is the

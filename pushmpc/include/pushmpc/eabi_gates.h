@@ -22,7 +22,7 @@ inline constexpr GateSlice kGateSlices[] = {
     {PUSHCORE_EXT_VFG_FLOW, offsetof(PushCoreSettings, vfgFlowRes), 0xffffffffu, Gate::Vfg},   // vfgFlowRes
     {PUSHCORE_EXT_VFG_HIGH_FLOW, offsetof(PushCoreSettings, vfgHighFlowRes), 0xffffffffu, Gate::Vfg},   // vfgHighFlowRes
     {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0x1u, Gate::Vfg},   // vfgMixedTiers
-    {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0x2u, Gate::None},   // vfgFastFallback
+    {PUSHCORE_EXT_VFG_FAST, offsetof(PushCoreSettings, vfgFast), 0xffffffffu, Gate::None},   // vfgFastFallback
     {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality), 0xffffffffu, Gate::Flow},   // flowQuality
     {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid), 0xffffffffu, Gate::Flow},   // nvidiaFlowGrid
     {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes), 0xffffffffu, Gate::Flow},   // amdFlowHalfRes

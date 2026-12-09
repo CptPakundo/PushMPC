@@ -217,7 +217,7 @@ typedef struct PushCoreSettings {
     uint32_t vfgHighFlowRes;   /* EXT_VFG_HIGH_FLOW: VFG High flow resolution 540 | 480 | 448 | 416 | 384 (else 540);
                                   on AMD's DirectML VFG the same fact is its flow resolution (one value, no own field) */
     uint32_t vfgMixed;         /* EXT_VFG_MIXED: bit 0 = VFG mixed tiers 3-5 allowed in vfgQuality (else clamped to 2);
-                                  bit 1 = the engine's fast fallback (High at >= 3x drops to Medium under load) */
+                                  bit 1 unused since WIRE-A2b-4k (the fast fallback moved to vfgFast, its own bit) */
     uint32_t vsrStrength;      /* EXT_VSR_STRENGTH: RTX VSR model strength 0..100 % (else 100) */
     int32_t smartSr;           /* EXT_SMART_SR: 0 off, 1 on (RTX VSR on a real NVIDIA GPU only) */
     int32_t deblur;            /* EXT_DEBLUR: 0 off, 1..4 RTX VSR deblur tier at the source size (RTX VSR on a real NVIDIA
@@ -234,7 +234,10 @@ typedef struct PushCoreSettings {
                                   A Veyra HUD pick reports Veyra's state in hudLockState (pixels 0); a Veyra subtitle pick
                                   reports subtitleHoldState 0 (the engine gives no state for it) and, in subtitleHoldPixels,
                                   what Veyra's pass held. pushcore_features2() IMPL_PICK */
-    uint32_t extReserved[3];   /* zero */
+    uint32_t vfgFast;          /* EXT_VFG_FAST: the VFG fast model (the per-pair lighter model under load; one feature, both askers):
+                                  0 Off (never loaded), 1 On (as asked by either the per-pair default or Veyra's rule); without the
+                                  bit the core's default (the per-pair asker). Was extReserved[0]: sizeof and every offset unchanged */
+    uint32_t extReserved[2];   /* zero */
     /* Appended (pushcore_features2() PUSHCORE_FEATURE2_NR_DIALS): every Neural Rendering value the engine takes, honoured
        only with PUSHCORE_EXT_NR_DIALS in extMask (and nr on); without the bit the engine defaults as before this block
        (bit-identical). A value outside the engine's range falls back to the engine default (logged), never a failed graph. */
@@ -279,7 +282,8 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_EXT_FLOW_QUALITY 32768u
 #define PUSHCORE_EXT_FLOW_GRID 65536u
 #define PUSHCORE_EXT_FLOW_HALF 131072u
-#define PUSHCORE_EXT_ALL 262143u
+#define PUSHCORE_EXT_VFG_FAST 262144u
+#define PUSHCORE_EXT_ALL 524287u
 #define PUSHCORE_IMPL_HUD_SHIFT 0u        /* hud.lock: PushFPS / Veyra / Veyra dynamic */
 #define PUSHCORE_IMPL_SUBTITLE_SHIFT 4u   /* subtitle.hold: PushFPS overlay / Veyra */
 #define PUSHCORE_IMPL_RIFE_SHIFT 8u       /* fg.method PushFlow: PushFlow / Veyra RifeDml */

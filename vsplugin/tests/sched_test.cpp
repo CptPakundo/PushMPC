@@ -485,6 +485,18 @@ static void TestAuto()
         pm::Settings sp = s3; sp.fgBorderGuard = 1;
         const PushCoreSettings pp = ToCore(sp, pm::Decide(sp, src, d, costs, g), d, src.w, src.h, false, false, nullptr);
         CHECK((ps.extMask & wireBits) == 0 && (pp.extMask & wireBits) == PUSHCORE_EXT_FG_GUARDS && pp.fgGuards == 2u && !pm::wire::SameGraph(ps, pp));
+        // the plugin options (ApplyOverride's one loop over the table): every row's key with each of its words lands what wire::Parse gives
+        bool all = true;
+        for (int i = 0; i < pm::wire::kRowCount; ++i) {
+            const pm::settings::Desc& dd = pm::settings::kTable[pm::wire::kRows[i].desc];
+            for (int j = 0; j < dd.nWords; ++j) {
+                const std::string wd = dd.words[j].word; const std::wstring ww(wd.begin(), wd.end());
+                pm::Settings so = s3; so.*pm::wire::kMembers<pm::Settings>[i] = 99; int want = 0;
+                all = all && pm::wire::Parse(pm::wire::kRows[i], std::wstring_view(ww), want) && ApplyOverride(so, pm::wire::Key(pm::wire::kRows[i]), ww)
+                      && so.*pm::wire::kMembers<pm::Settings>[i] == want;
+            }
+        }
+        CHECK(all);
     }
     // held-frame re-timing as the filter: Animation Auto = 1 (pushcore's gated route), On = 2, Off = 3 (P40: the live
     // flash / impact test alone, still shots only, with Flash protection On; 0 for a core without it, FitCore); none

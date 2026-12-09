@@ -637,17 +637,17 @@ int main()
                   L"E-ABI layout: block after grainStrength (128 -> 192 bytes), FEATURE2 bit 1, 11 EXT bits");
             // mask 0 (zero-init caller, or garbage in the fields): no engine field set, every value as today
             PushCoreSettings z{}; z.structSize = sizeof(PushCoreSettings);
-            PushCoreSettings junk = z; junk.vfgFlowRes = 720; junk.vsrStrength = 10; junk.smartSr = 1; junk.deblur = 2; junk.nisSharpness = 90; junk.fgGuards = 3; junk.hudProtect = 1; junk.videoDenoise = 1; junk.vfgMixed = 3;
+            PushCoreSettings junk = z; junk.vfgFlowRes = 720; junk.vsrStrength = 10; junk.smartSr = 1; junk.deblur = 2; junk.nisSharpness = 90; junk.fgGuards = 3; junk.hudProtect = 1; junk.videoDenoise = 1; junk.vfgMixed = 3; junk.vfgFast = 1;
             const ea::Resolved r0 = ea::Resolve(z, {true, true, true, true}, true, false), rj = ea::Resolve(junk, {true, true, true, true}, true, false);
-            auto today = [](const ea::Resolved& r) { return r.mask == 0 && r.vfgFlowRes == 540 && r.vfgHighFlowRes == 540 && r.vfgQualityCap == 2 && !r.fastFallback && r.vsrStrength == 100
+            auto today = [](const ea::Resolved& r) { return r.mask == 0 && r.vfgFlowRes == 540 && r.vfgHighFlowRes == 540 && r.vfgQualityCap == 2 && r.fastFallback == -1 && r.vsrStrength == 100
                 && !r.smartSr && r.deblurTier == 0 && r.fsrSharpness == 0 && r.nisSharpness == 25 && !r.antiFlicker && !r.borderGuard && r.hudProtect == 0 && !r.videoDenoise; };
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
             // the gates: Smart SR / deblur only for RTX VSR on a real NVIDIA GPU; deblur not when an upscale is needed; mixed tiers VFG only
-            PushCoreSettings g = z; g.extMask = PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR | PUSHCORE_EXT_VFG_MIXED; g.smartSr = 1; g.deblur = 2; g.vfgMixed = 3;
+            PushCoreSettings g = z; g.extMask = PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR | PUSHCORE_EXT_VFG_MIXED | PUSHCORE_EXT_VFG_FAST; g.smartSr = 1; g.deblur = 2; g.vfgMixed = 3; g.vfgFast = 1;
             const ea::Resolved notRtx = ea::Resolve(g, {true, true, true, true}, false, false), up = ea::Resolve(g, {true, true, true, true}, true, true), pf = ea::Resolve(g, {true, false, true, true}, true, false);
             check(!notRtx.smartSr && notRtx.deblurTier == 0 && (notRtx.mask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) == 0
-                  && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5 && pf.fastFallback,
-                  L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only; the fast-fallback bit read on any method (each value per bit: tests/contract/core_wire.cpp)");
+                  && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5 && pf.fastFallback == 1,
+                  L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only; the fast-model pin (its own bit) read on any method (each value per bit: tests/contract/core_wire.cpp)");
         }
         {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
@@ -657,10 +657,10 @@ int main()
                   && offsetof(PushCoreSettings, hdrCurve) == 228u && offsetof(PushCoreSettings, hdrCurvePeakNits) == 244u && PUSHCORE_SETTINGS_SIZE_HDR_CURVE == 248u
                   && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_NR_HDR_PROTECT == 4096u && PUSHCORE_EXT_IMPL_PICK == 8192u && PUSHCORE_EXT_HDR_CURVE == 16384u
                   && offsetof(PushCoreSettings, flowQuality) == 248u && offsetof(PushCoreSettings, amdFlowHalfRes) == 256u && PUSHCORE_SETTINGS_SIZE_FLOW == 260u
-                  && flow == 229376u && PUSHCORE_EXT_ALL == 262143u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+                  && flow == 229376u && PUSHCORE_EXT_VFG_FAST == 262144u && PUSHCORE_EXT_ALL == 524287u && offsetof(PushCoreSettings, vfgFast) + 12 == PUSHCORE_SETTINGS_SIZE_EABI && PUSHCORE_FEATURE2_NR_DIALS == 4u
                   && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
                   && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
-                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192, HDR curve id + peak at 228 (248 bytes, bit 16384), flow dials at 248 (260 bytes, bits 32768-131072; all 262143), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192, HDR curve id + peak at 228 (248 bytes, bit 16384), flow dials at 248 (260 bytes, bits 32768-131072), the fast-model pin in the old first reserved word (bit 262144; all 524287), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
             check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
                   && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE | flow))
                   && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_HDR_CURVE | flow))

@@ -22,7 +22,7 @@ inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
         {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick) + 4}, {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
         {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}, {PUSHCORE_EXT_HDR_CURVE, offsetof(PushCoreSettings, hdrCurvePeakNits) + 4},
         {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality) + 4}, {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid) + 4},
-        {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes) + 4}};
+        {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes) + 4}, {PUSHCORE_EXT_VFG_FAST, offsetof(PushCoreSettings, vfgFast) + 4}};
     if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
     uint32_t out = 0;
     for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
@@ -47,7 +47,7 @@ struct Resolved {
     uint32_t mask = 0;               // the bits that set an engine field (input bits that are valid and allowed here)
     uint32_t vfgFlowRes = 540, vfgHighFlowRes = 540;
     uint32_t vfgQualityCap = 2;      // VFG: 2 (today) or 5 (mixed tiers)
-    bool fastFallback = false;
+    int8_t fastFallback = -1;        // EXT_VFG_FAST: -1 Auto (the core's default asker), 0 Off, 1 On (pmvfgfast::FastAsked)
     uint32_t vsrStrength = 100;
     bool smartSr = false;
     uint32_t deblurTier = 0;         // 1..4 -> engine videoSrQuality 11 + tier (VideoSrFamily::Deblur)
@@ -115,9 +115,9 @@ inline Resolved Resolve(const PushCoreSettings& in, const Facts& f, bool rtxOnRe
     if ((m & PUSHCORE_EXT_VFG_HIGH_FLOW) && high(s.vfgHighFlowRes)) { r.vfgHighFlowRes = s.vfgHighFlowRes; r.mask |= PUSHCORE_EXT_VFG_HIGH_FLOW; }
     if (m & PUSHCORE_EXT_VFG_MIXED) {
         if (vfg && (s.vfgMixed & 1u)) r.vfgQualityCap = 5;
-        r.fastFallback = (s.vfgMixed & 2u) != 0;
         r.mask |= PUSHCORE_EXT_VFG_MIXED;
     }
+    if ((m & PUSHCORE_EXT_VFG_FAST) && s.vfgFast <= 1) { r.fastFallback = int8_t(s.vfgFast); r.mask |= PUSHCORE_EXT_VFG_FAST; }
     if (m & PUSHCORE_EXT_VSR_STRENGTH) { r.vsrStrength = s.vsrStrength > 100 ? 100 : s.vsrStrength; r.mask |= PUSHCORE_EXT_VSR_STRENGTH; }
     if ((m & PUSHCORE_EXT_SMART_SR) && rtxOnRealNvidia) { r.smartSr = s.smartSr != 0; r.mask |= PUSHCORE_EXT_SMART_SR; }
     if ((m & PUSHCORE_EXT_DEBLUR) && rtxOnRealNvidia && !enlarges && s.deblur >= 1 && s.deblur <= 4) { r.deblurTier = uint32_t(s.deblur); r.mask |= PUSHCORE_EXT_DEBLUR; }
