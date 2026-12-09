@@ -675,6 +675,8 @@ NvFlowFact nvidiaFlowFact(uint32_t vendor, uint32_t device, uint32_t family, con
              veyra::ngx::NvOfSession::builtWithSdk() };
 }
 
+// DLSS SR's one availability rule (the capability row and the stream's fallback): "" = it runs, else what is missing
+const char* dlssSrMissing(bool rtxCard, const std::filesystem::path& runtimeDir) { return !rtxCard ? "needs an NVIDIA RTX card" : fileExists(runtimeDir / L"nvngx_dlss.dll") ? "" : "nvngx_dlss.dll is not installed"; }
 void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
     const std::wstring name = d.Description;
     const uint32_t v = d.VendorId, fam = familyOf(v, name);
@@ -811,7 +813,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         const std::string miss = pushmpc::animeSrMissing(PUSHCORE_ANIME_SR_ARTCNN_C4F16, nvidia && rtx);
         set(PUSHCORE_CAP_ANIME_SR, true, miss.empty(), "", miss.c_str());
     }
-    set(PUSHCORE_CAP_DLSS_SR, nvidia && rtx, fileExists(runtimeDir / L"nvngx_dlss.dll"), "needs an NVIDIA RTX card", "nvngx_dlss.dll is not installed");
+    { const char* miss = dlssSrMissing(nvidia && rtx, runtimeDir); set(PUSHCORE_CAP_DLSS_SR, nvidia && rtx, !*miss, miss, miss); }
     set(PUSHCORE_CAP_RTX_HDR, nvidia && rtx, fileExists(runtimeDir / L"nvngx_truehdr.dll"), "needs an NVIDIA RTX card", "nvngx_truehdr.dll is not installed");
     // DLSS 5 Neural Rendering (NR): NVIDIA's original (RTX 50) or the community SF build (RTX 20-50); AMD: lmxxf (RX 9000) or the
     // RedDuke ZLUDA worker (RX 7000)
@@ -1995,9 +1997,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 runSr = PUSHCORE_SR_METHOD_RTX;
             }
         }
-        // DLSS SR: an RTX card and nvngx_dlss.dll (the rule of PUSHCORE_CAP_DLSS_SR); else RTX VSR, which the next rules map further
-        if (runSr == PUSHCORE_SR_METHOD_DLSS && !(nvidia && rtxFamily(family) && fileExists(std::filesystem::path(runtimeDir) / L"nvngx_dlss.dll"))) {
-            veyra::log::warn("pushcore", "DLSS SR not used: it needs an NVIDIA RTX card and nvngx_dlss.dll in the runtime; RTX VSR instead");
+        if (const char* miss = runSr == PUSHCORE_SR_METHOD_DLSS ? dlssSrMissing(nvidia && rtxFamily(family), runtimeDir) : ""; *miss) {
+            veyra::log::warn("pushcore", std::format("DLSS SR not used: {}; RTX VSR instead", miss));   // which the next rules map further
             runSr = PUSHCORE_SR_METHOD_RTX;
         }
         // G11: on an RX 7000 / 9000 "RTX VSR" (or ZLUDA VSR asked for by name) runs through ZLUDA when the unlock is on
