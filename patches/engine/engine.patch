@@ -17866,7 +17866,7 @@ index 0000000..b39c18f
 +}
 +}
 diff --git a/tests/integration/SrQualityTests.cpp b/tests/integration/SrQualityTests.cpp
-index 150c1fb..233c38f 100644
+index 150c1fb..d64595a 100644
 --- a/tests/integration/SrQualityTests.cpp
 +++ b/tests/integration/SrQualityTests.cpp
 @@ -1,5 +1,6 @@
@@ -18045,6 +18045,27 @@ index 150c1fb..233c38f 100644
          ring.drainQueue();graph.shutdown();media.close();
      }
      ring.shutdown();ctx.shutdown();return ok?0:1;
+@@ -816,9 +905,9 @@ pipeline::SrOutput shrinkArg(std::wstring_view v){
+     return pipeline::SrOutput::Target;
+ }
+ // One A/B picture: <dir> sr-image <input.png> <name> <quality 0..4> <target> <shrink off|source|2k..7k>
+-//   <reduce off|720|900|1080|1440|NN%> <second-target> <second-quality> [video|still|capture]
++//   <reduce off|720|900|1080|1440|NN%> <second-target> <second-quality> [video|still|capture|dlss]
+ // Prefix the mode (e.g. amd-still) to select an AMD adapter on a dual-GPU machine.
+-// Quality 0 leaves SR off; a shrink supersamples one pass; reduce "off" keeps a single pass.
++// Quality 0 leaves SR off (mode dlss: DLSS SR preset M at its default, no history); a shrink supersamples one pass; reduce "off" keeps a single pass.
+ int image(const std::filesystem::path& directory,const std::wstring& input,const std::wstring& name,unsigned quality,std::wstring_view target,
+           std::wstring_view shrinkTo,std::wstring_view reduce,std::wstring_view second,unsigned secondQuality,std::wstring_view mode){
+     std::filesystem::create_directories(directory);Logger::instance().openFile((directory/(name+L".log")).wstring());
+@@ -829,7 +918,7 @@ int image(const std::filesystem::path& directory,const std::wstring& input,const
+     if(!ctx.initialize(device,status)||!ring.initialize(ctx.device(),ctx.directQueue(),ctx.fence(),ctx.fenceEvent(),4,status))return 2;
+     const auto frame=sdrFrame(source);if(!frame)return 2;
+     auto settings=quality&&reduce!=L"off"?twoPass(quality,targetArg(target),reduceArg(reduce),targetArg(second),secondQuality):vsr(quality,targetArg(target));
+-    settings.srOutput=shrinkArg(shrinkTo);
++    settings.srOutput=shrinkArg(shrinkTo);if(mode==L"dlss"){settings.sr=true;settings.videoSrQuality=0;settings.dlssSrModel=1;}
+     const auto r=run(ctx,ring,frame.get(),false,settings,false,mode==L"still",mode==L"capture");
+     std::error_code ec;std::filesystem::remove(directory/(name+L".png"),ec);  // saveImage never replaces a file
+     const bool saved=r.ok&&sink::saveImage((directory/(name+L".png")).wstring(),r.output,false);
 @@ -939,7 +1028,7 @@ int wmain(int argc,wchar_t** argv){
          if(mode.starts_with(L"legacy-"))return 2; // withdrawn experiment; no production toggle remains
          const int result=referenceTest(argv[1],argv[3],std::stoi(argv[4]),mode.ends_with(L"moving"),mode.starts_with(L"zero-"),
