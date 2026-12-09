@@ -23,7 +23,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d11_4.h>
-#include <d3dcompiler.h>
+#include "PushCoreShaderBlobs.h"
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -120,6 +120,7 @@ float4 deband(uint2 id, out bool replaced)
     outUV[id.xy] = replaced ? saturate(v.xy) : src.Load(int3(id.xy, 0)).xy;
 }
 )HLSL";
+inline constexpr shaders::Pass kDebandShaders{kDebandHlsl, "PushMpcDeband", {"CS_DebandY", "CS_DebandUV", "CS_Seed"}};   // its shaders, in init order (the prewarm compiles the same list)
 
 struct DebandPreset { uint32_t iterations; float thresholdCodes, radius, grainCodes; const char* name; };
 // Low ~ libplacebo's defaults (1 iteration, threshold ~1 code value, radius 16, grain ~1.5 code values: here grain is
@@ -135,26 +136,6 @@ inline constexpr DebandPreset kDebandPresets[4] = {
 
 class Deband {
 public:
-    // The pass's bytecode, compiled once per process (thread-safe); precompile() starts it early
-    struct Compiled { Microsoft::WRL::ComPtr<ID3DBlob> y, uv, seed; std::string error; };
-    static const Compiled& compiled()
-    {
-        static const Compiled c = [] {
-            Compiled r; Microsoft::WRL::ComPtr<ID3DBlob> err;
-            const UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
-            if (FAILED(D3DCompile(kDebandHlsl, std::strlen(kDebandHlsl), "PushMpcDeband", nullptr, nullptr, "CS_DebandY", "cs_5_0", flags, 0, &r.y, &err)))
-                { r.error = std::string("compile CS_DebandY: ") + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"); r.y.Reset(); return r; }
-            err.Reset();
-            if (FAILED(D3DCompile(kDebandHlsl, std::strlen(kDebandHlsl), "PushMpcDeband", nullptr, nullptr, "CS_DebandUV", "cs_5_0", flags, 0, &r.uv, &err)))
-                { r.error = std::string("compile CS_DebandUV: ") + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"); r.uv.Reset(); return r; }
-            err.Reset();
-            if (FAILED(D3DCompile(kDebandHlsl, std::strlen(kDebandHlsl), "PushMpcDeband", nullptr, nullptr, "CS_Seed", "cs_5_0", flags, 0, &r.seed, &err)))
-                { r.error = std::string("compile CS_Seed: ") + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"); r.seed.Reset(); }
-            return r;
-        }();
-        return c;
-    }
-    static void precompile() { (void)compiled(); }
     // Compiles the shaders and checks NV12 plane UAV support. False = the pass is not available on this device (logged
     // by the caller with why()).
     bool init(ID3D11Device* device)
@@ -164,13 +145,8 @@ public:
         if (FAILED(dev_.As(&dev3_))) return failWith("no ID3D11Device3 (plane views)");
         // NV12 plane UAVs (R8 / R8G8 typed stores) are tried when the textures are made (ensure): that is the real test;
         // CheckFeatureSupport's answer for planar formats differs between drivers.
-        const Compiled& c = compiled();   // once per process (pushcore_prewarm compiles it during the player's connect)
-        if (!c.y || !c.uv || !c.seed) return failWith(c.error);
-        ComPtr<ID3DBlob> y = c.y, uv = c.uv, sd0 = c.seed;
-        if (FAILED(dev_->CreateComputeShader(y->GetBufferPointer(), y->GetBufferSize(), nullptr, &csY_)) ||
-            FAILED(dev_->CreateComputeShader(uv->GetBufferPointer(), uv->GetBufferSize(), nullptr, &csUV_)) ||
-            FAILED(dev_->CreateComputeShader(sd0->GetBufferPointer(), sd0->GetBufferSize(), nullptr, &csSeed_)))
-            return failWith("CreateComputeShader");
+        // the bytecode comes from the process's store (pushcore_prewarm fills it during the player's connect)
+        if (std::string err; !shaders::ComputeShaders(dev_.Get(), kDebandShaders, &err, csY_, csUV_, csSeed_)) return failWith(err);
         D3D11_SAMPLER_DESC sd{};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
