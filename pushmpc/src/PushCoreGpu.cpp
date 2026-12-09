@@ -974,6 +974,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     std::deque<Inflight> inflight;          // predicted GPU finish of submitted source frames (host ms)
     // measured GPU ms (StageCost.h Window: the last 20 s, at most 64 samples, never aged below `keep`); pct(0.75) is the
     // admission cost (p75; p90 kept 1.0x in 2X groups after load spikes), pct(0.5) the queue prediction
+    static constexpr double kAdmitPct = 0.75;   // the admission cost's percentile (p75: the reason in the comment above)
     pushmpc::stagecost::Window costFull{.cap = 64, .keep = 8}, costReduced{.cap = 64, .keep = 4};   // graph span (full/reduced groups)
     pushmpc::stagecost::Window costFirst{.cap = 64, .keep = 8}, costFirstBatch{.cap = 64, .keep = 8};   // FG1, FG batch
     pushmpc::stagecost::Window costFast{.cap = 64, .keep = 8};   // P477: graph span of fast-model pairs (code 5), never in costFull
@@ -4445,7 +4446,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         if (Clock::now() - lastAdmitLog > std::chrono::seconds(10)) {
             lastAdmitLog = Clock::now();
             veyra::log::info("fg-admission", std::format("source={} level={} queuedMs={:.1f} measured GPU per pair (p75, last 20 s): full {:.1f} ms (n={}), midpoint-only {:.1f} ms (n={}); pairs full {} reduced {} none {}",
-                batch.identity.sourceFrameId, admitCtx.level, admitCtx.queuedMs, costFull.pct(0.75), costFull.count(), costReduced.pct(0.75), costReduced.count(),
+                batch.identity.sourceFrameId, admitCtx.level, admitCtx.queuedMs, costFull.pct(kAdmitPct), costFull.count(), costReduced.pct(kAdmitPct), costReduced.count(),
                 st.fgFull, st.fgReduced, st.fgSkipped));
         }
         // levels 0..2 as before (VfgFastModel.h AdmitLevel, checked equal in held_test); level 3 (only with fastAsked) runs

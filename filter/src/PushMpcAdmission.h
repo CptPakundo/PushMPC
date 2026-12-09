@@ -1349,10 +1349,11 @@ inline constexpr const char* kAutoActNames[] = { "apply", "cap set", "cap lift",
                                                  "re-cost", "failed upgrade", "kept", "mult hold", "nr hold" };
 struct AutoTag {
     uint32_t acts = 0; std::string why; double dec[kDecIn];
+    static constexpr size_t kWhyMax = 240;   // the apply reason's cap in the record line (a bounded field for the reader)
     AutoTag() { std::fill(dec, dec + kDecIn, -1.0); }
     void operator()(uint32_t a, std::string_view w = {}) {   // why: apply's reason (no quote: the reader splits on it), at most 240 chars
         acts |= a;
-        if (!w.empty()) { why.assign(w.substr(0, 240)); std::replace(why.begin(), why.end(), '"', '\''); }
+        if (!w.empty()) { why.assign(w.substr(0, kWhyMax)); std::replace(why.begin(), why.end(), '"', '\''); }
     }
     template <class S, class Src, class D, class C> void In(uint32_t serial, const S& s, const Src& src, const D& d, uint32_t learn, const C& c) {
         const double v[kDecIn] = { double(serial), double(s.autoCap), double(src.w), double(src.h), src.fps, double(src.hdr), double(src.contentClass), d.refreshHz,

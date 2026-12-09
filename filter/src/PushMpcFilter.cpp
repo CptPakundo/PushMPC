@@ -6554,7 +6554,7 @@ void CPushMpcFilter::LearnCosts()
     auto p95 = [](std::vector<double>& v) { std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, size_t(v.size() * 0.95))]; };
     auto ema = [](double& v, double x) { v = v * 0.5 + x * 0.5; };
     pm::Costs& c = m_costs;
-    if (fg.size() >= 48 && KnownFg(m_fgRun)) {
+    if (fg.size() >= pm::kFgFitMinSamples && KnownFg(m_fgRun)) {
         const pm::FgMethod m = MethodOf(m_fgRun);
         const int q = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
         const int key = pm::FgKeyOf(m, q);
@@ -6564,7 +6564,7 @@ void CPushMpcFilter::LearnCosts()
             pm::ShowCost(c, m_display, InputHdr() && !m_display.hdr, m_coreToneMap, k, pix, pm::Pix(m_visW ? m_visW : w, m_visH ? m_visH : h)) }; });
         if (std::isfinite(x) && x > 0.05 && x < 20) { if (!c.fgLearned[key]) c.fgScale[key] = x; else ema(c.fgScale[key], x); c.fgLearned[key] = true; m_sessionLearned[std::format(L"FgScale{}", key)] = c.fgScale[key]; }
     }
-    if (const size_t n = fg.size(); n >= 48 && std::exchange(m_kOffLogGen, m_graphGen) != m_graphGen) LogW(std::format(L"Auto: {} of {} FG cost samples ran at another k than the label {}x ({}; once per graph)", kOff, n, mult, m_applied.plan ? L"each fitted at its own k" : L"kept as before, part A"));
+    if (const size_t n = fg.size(); n >= pm::kFgFitMinSamples && std::exchange(m_kOffLogGen, m_graphGen) != m_graphGen) LogW(std::format(L"Auto: {} of {} FG cost samples ran at another k than the label {}x ({}; once per graph)", kOff, n, mult, m_applied.plan ? L"each fitted at its own k" : L"kept as before, part A"));
     if (sr.size() >= 48 && a.srMethod != PUSHCORE_SR_METHOD_PMML) {   // the anime upscaler's samples are its own (below)
         pm::Costs prior = c; prior.vsrScale = 1.0; prior.ivsrScale = 1.0; prior.xessScale = 1.0;
         const pm::Upscaler um = a.srMethod == PUSHCORE_SR_METHOD_FSR ? pm::Upscaler::Fsr : a.srMethod == PUSHCORE_SR_METHOD_NIS ? pm::Upscaler::Nis
@@ -6666,7 +6666,7 @@ void CPushMpcFilter::OnSourceRateMeasured()
 {
     if (m_mode != Mode::Warmup || !m_openStarted || LegacyMode() || m_openFps <= 0) return;
     const double fps = SourceInfo().fps;
-    if (std::fabs(fps - m_openFps) / m_openFps <= 0.03) return;
+    if (std::fabs(fps - m_openFps) / m_openFps <= pm::kFpsMovedFrac) return;
     const pm::Choice c = DecideNow(m_cfg.user, m_display);
     const PlanSettings next = ToCore(m_cfg.user, c);
     PlanSettings opened;
