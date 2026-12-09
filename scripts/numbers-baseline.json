@@ -200,7 +200,6 @@
     "vlcplugin/pushcore_bridge/pm_pushcore.cpp": 21,
     "vlcplugin/src/engine_portable.cpp": 19,
     "vlcplugin/src/engine_pushcore.c": 3,
-    "vlcplugin/src/pm_content.c": 1,
     "vlcplugin/src/pm_cvpx.c": 2,
     "vlcplugin/src/pm_deint.cpp": 6,
     "vlcplugin/src/pm_dmabuf_vk.cpp": 18,
