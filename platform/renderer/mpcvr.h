@@ -23,8 +23,8 @@ namespace pm::mpcvr {
 struct Identity { bool found = false; unsigned major = 0, minor = 0, build = 0, rev = 0; std::wstring module; };
 // layouts read from the renderer's source (git show <commit>:Source/IVideoRenderer.h, DX11VideoProcessor.cpp):
 //   vp: Settings_t up to VPFmts, the per-format VP switch and IVideoRenderer's method order are the same from 1e8c292
-//       (0.10.9.2605, the release SVP ships) through 39a5fe00 (0.11.2.2651, the build PushMPC pins) and upstream
-//       883bbc74 (0.11.2.2669): no commit in between touches those lines (git log -G over the header and over
+//       (0.10.9.2605, the release SVP ships) through 39a5fe00 (0.11.2.2651) and 883bbc74 (0.11.2.2669, the build
+//       PushMPC pins): no commit in between touches those lines (git log -G over the header and over
 //       VPFmts|disableD3D11VP|OPT_VPEnable in Source/ is empty);
 //   toneMap: the HDR tone-map fields sit where this build's header has them from 7650797 (rev 2622) on; the whole
 //       header is identical at the 0.11.1 tag 6be828b (rev 2636) and at 39a5fe00. Version.h: 0.11.1 = rev 2636..2637,
@@ -163,6 +163,17 @@ template <class S, class P> std::string ApplyHdrToneMap(const P& vr, const Ident
     st.s.bHdrLocalToneMapping = true; st.s.iHdrLocalToneMappingType = 7; st.s.iHdrDisplayMaxNits = nits;
     vr->SetSettings(st.s);
     return "MPC Video Renderer HDR settings applied live (IVideoRenderer::SetSettings): local tone mapping Spline, " + std::to_string(nits) + " cd/m2";
+}
+// its HDR tone map as it runs (the stats overlay; proven tail layouts only): type << 16 | dvOwn << 15 | nits, 0 = off, pass-through
+// or not read. dvOwn: iHdrDoviToneMappingType (same tail from 7650797 on: 6 = ST 2094-10, 0 = the HDR method) is not the HDR
+// method, so a Dolby Vision source with L1 metadata (not visible to PushMPC) takes ST 2094-10 (DX11VideoProcessor HdrLocalToneMappingType)
+template <class S, class P> int HdrToneMapNow(const P& vr, const Identity& id)
+{
+    const Layout* l = LayoutOf(id);
+    if (!vr || !l || !l->toneMap) return 0;
+    Padded<S> st; vr->GetSettings(st.s);
+    const int type = st.s.iHdrLocalToneMappingType, nits = st.s.iHdrDisplayMaxNits;
+    return st.s.bHdrLocalToneMapping && type > 0 && type < 256 && nits > 0 && nits <= 10000 ? type << 16 | (st.s.iHdrDoviToneMappingType != 0) << 15 | nits : 0;
 }
 
 }  // namespace pm::mpcvr

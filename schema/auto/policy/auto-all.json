@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "auto-all",
+  "name": "Let Auto decide everything",
+  "basedOn": "auto-all",
+  "readOnly": true,
+  "avoidVisible": true,
+  "knownTypes": ["fg.on", "fg.multiplier", "fg.quality", "fg.method", "lineart.hold", "guard.flow", "upscale.method", "upscale.level", "upscale.anime", "nr.size", "deband", "motion.source"],
+  "start": [
+    {"auto": ["fg.on", "lineart.hold", "fg.quality", "upscale.anime", "nr.size", "upscale.level", "fg.multiplier", "deband", "guard.flow"]}
+  ],
+  "down": [
+    {"auto": ["upscale.anime", "upscale.level", "deband", "nr.size", "fg.multiplier", "fg.on"]}
+  ],
+  "up": "mirror",
+  "limits": [],
+  "holds": []
+}

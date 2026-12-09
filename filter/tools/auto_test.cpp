@@ -30,12 +30,20 @@ using namespace pm;
 // W3c: with the default 1 MB stack the run stopped with a stack overflow (0xC00000FD) once Source grew by one field; with 8 MB
 // it passes (cause not pinned down). Set here, so every build line (CMake, the CI workflows' cl lines, local scripts) gets it
 #pragma comment(linker, "/STACK:8388608")
+// every printed verdict ([PASS]/[FAIL]) goes through Tally: the exit code counts every failing row, whatever section it is in
+static int g_failed = 0;
+static bool Tally(bool ok) { g_failed += ok ? 0 : 1; return ok; }
+// one section's verdict rows (every section's `check`): each row goes through Tally and counts into the section's own summary line
+struct Rows {
+    int fails = 0, width = 74;   // width: the label column
+    void operator()(bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+        wprintf(L"  %-*ls [%ls]%ls%ls\n", width, what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; }
+};
 // W3c: Neural Rendering Auto's hand-drawn switch-off lands at the next scene cut (NrCutHold -> Source::nrCut -> Decide), Balanced.
 // Its own non-inlined function: its locals stay out of main's frame. Returns the number of failed rows.
 static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Display& d60)
 {
-    int fails = 0;
-    auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+    Rows check;
     // W3c-2: the filter's apply-now rule (NrCutDue): due only while released (2) with NR still running
     check(NrCutDue(2, true) && !NrCutDue(2, false) && !NrCutDue(1, true) && !NrCutDue(0, true) && !NrCutDue(0, false),
           L"NR cut hold: switch-off due only released + NR still running (W3c-2)");
@@ -105,7 +113,7 @@ static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Disp
           L"NR Auto cut hold through Decide: held = NR's cost and dials (as Maximum's), note names the cut; released = the plain off plan",
           std::format(L"held {} {}x {:.2f} ms '{}' | max {}x {:.2f} | released {} {}x {:.2f} '{}' | off {}x {:.2f}", int(ch.nr), ch.multiplier, ch.predictedMs, ch.cleanNote,
                       cm.multiplier, cm.predictedMs, int(cr.nr), cr.multiplier, cr.predictedMs, cr.cleanNote, cn.multiplier, cn.predictedMs));
-    return fails;
+    return check.fails;
 }
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
@@ -217,13 +225,7 @@ int main()
         while (j.base <= 0) { j.Add((long long)(n * 166833.0 + u(rng)), n == 0, 1.0); n++; }
         wprintf(L"  59.94 with +-4 ms jitter: %.3f ms (%.3f fps) after %d samples\n", j.Step(1.0), 1000.0 / j.Step(1.0), n);
         for (double jit : { 5000.0, 10000.0 }) { StepTracker k; std::uniform_real_distribution<double> uj(-jit, jit); int m = 0; while (k.base <= 0) { k.Add((long long)(m * 166833.0 + uj(rng)), m == 0, 1.0); m++; } wprintf(L"  59.94 with +-%.1f ms jitter: %.3f ms (%.3f fps)\n", jit / 1e4, k.Step(1.0), 1000.0 / k.Step(1.0)); }
-        // a real change of frame rate (24 -> 30) is re-measured once, after ~3 windows; a short burst is not
-        StepTracker r; pts = 0; int ev2 = -1;
-        for (n = 0; n < 40; n++) { r.Add(pts, n == 0, 1.0); pts += 417083; }
-        for (int k = 0; k < 20; k++) { r.Add(pts, false, 1.0); pts += 333667; }
-        const double afterBurst = r.Step(1.0);
-        for (int k = 0; k < 140 && ev2 < 0; k++) { if (r.Add(pts, false, 1.0) == StepTracker::Remeasured) ev2 = k; pts += 333667; }
-        wprintf(L"  24 fps, 20 steps at 30 fps: %.3f ms kept; sustained 30 fps: re-measured %.3f ms after %d more steps\n", afterBurst, r.Step(1.0), ev2);
+        // CAD-3a / 3b2 / 4b / 4c / 4d pure cadence terms (StepTracker, BuiltMult, PairMult, LivePlanOf, LiveMax, ...): tests/contract/pacing.cpp
     }
 
     // ---- F9: playback rate (the interval is divided by the rate at once; one decision per change)
@@ -269,7 +271,7 @@ int main()
         std::wstring rest = r; for (size_t p; (p = rest.find(repo)) != std::wstring::npos;) rest.erase(p, repo.size());
         wprintf(L"  repository URL kept %zu of 2 (case-insensitive match restores the canonical spelling), user name outside it %ls, profile %ls  [%ls]\n",
                 keptN, rest.find(user) != std::wstring::npos ? L"LEFT" : L"gone", r.find(prof) != std::wstring::npos ? L"LEFT" : L"gone",
-                keptN == 2 && rest.find(user) == std::wstring::npos && r.find(prof) == std::wstring::npos ? L"PASS" : L"FAIL");
+                Tally(keptN == 2 && rest.find(user) == std::wstring::npos && r.find(prof) == std::wstring::npos) ? L"PASS" : L"FAIL");
     }
 
     // round 2: the host player from the exe name (MPC-BE support; window class and reopen per host)
@@ -278,7 +280,7 @@ int main()
                         HostFromExe(L"PotPlayerMini64.exe") == Host::PotPlayer && HostFromExe(L"auto_test.exe") == Host::Other &&
                         wcscmp(HostWindowClass(Host::MpcBe), L"MPC-BE") == 0 && wcscmp(HostWindowClass(Host::MpcHc), L"MediaPlayerClassicW") == 0 &&
                         HostCanReopen(Host::MpcBe) && !HostCanReopen(Host::PotPlayer) && HostWindowClass(Host::Other) == nullptr;
-        wprintf(L"\n[host player] mpc-hc64 / MPC-BE64 / PotPlayerMini64 / other, window classes, reopen  [%ls]; this process: %ls\n", ok ? L"PASS" : L"FAIL", HostName());
+        wprintf(L"\n[host player] mpc-hc64 / MPC-BE64 / PotPlayerMini64 / other, window classes, reopen  [%ls]; this process: %ls\n", Tally(ok) ? L"PASS" : L"FAIL", HostName());
     }
     // P264: a content class drives a mid-play plan change only once settled (pm::ContentSettleGate): replayed window traces
     {
@@ -304,32 +306,31 @@ int main()
         std::vector<Seg> pkaModel = pkaCues; for (Seg& s : pkaModel) s.img = 0.95f;   // the image model reads drawn throughout
         const Out a = run(pkaCues, 0, -1), b = run(pkaModel, 0, -1);
         const bool okA = a.plan == 2 && a.changes == 1, okB = b.plan == 2 && b.changes == 1;
-        wprintf(L"\n[content settle] pk-a flips, cues only: plan ends drawn after %d change(s) (first at %.1f s), the 12 s false \"not drawn\" withheld  [%ls]\n", a.changes, a.firstT, okA ? L"PASS" : L"FAIL");
-        wprintf(L"[content settle] pk-a flips, image model reads drawn: plan ends drawn after %d change(s) (first at %.1f s)  [%ls]\n", b.changes, b.firstT, okB ? L"PASS" : L"FAIL");
+        wprintf(L"\n[content settle] pk-a flips, cues only: plan ends drawn after %d change(s) (first at %.1f s), the 12 s false \"not drawn\" withheld  [%ls]\n", a.changes, a.firstT, Tally(okA) ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] pk-a flips, image model reads drawn: plan ends drawn after %d change(s) (first at %.1f s)  [%ls]\n", b.changes, b.firstT, Tally(okB) ? L"PASS" : L"FAIL");
         // 3D CG animation (clip A, P257): a drawn reading at 92 % for 14 s that the settle gate must not act on (3D CG is in the not-drawn class)
         const std::vector<Seg> cgCues = { {0, 14, 0.92f, -1}, {14, 30, 0.05f, -1} }, cgModel = { {0, 14, 0.92f, 0.05f}, {14, 30, 0.05f, 0.03f} };
         const Out c = run(cgCues, 6, -1), d = run(cgModel, 0, -1), e = run(cgCues, 0, -1);
         const bool okC = c.changes == 0 && c.plan == 6, okD = d.plan != 2 && d.changes <= 1;
-        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, mid-play, cues only: withheld (20 s needed), %d change(s)  [%ls]\n", c.changes, okC ? L"PASS" : L"FAIL");
-        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, first decision, image model disagrees: never drawn (plan key %d)  [%ls]\n", d.plan, okD ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, mid-play, cues only: withheld (20 s needed), %d change(s)  [%ls]\n", c.changes, Tally(okC) ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, first decision, image model disagrees: never drawn (plan key %d)  [%ls]\n", d.plan, Tally(okD) ? L"PASS" : L"FAIL");
         wprintf(L"[content settle] (known gap) 3D CG animation (clip A) drawn reading, first decision, cues only: plan took drawn at %.1f s, ended key %d (5 s rule kept)\n", e.firstT, e.plan);
         // real changes still pass: cues only after 20 s, with the image model agreeing after 10 s
         const Out f = run({ {0, 30, 0.95f, -1} }, 6, -1), h = run({ {0, 30, 0.95f, 0.9f} }, 6, -1);
         const bool okF = f.changes == 1 && f.firstT >= kContentSettleCuesSec - 1 && f.firstT <= kContentSettleCuesSec + 3;
         const bool okH = h.changes == 1 && h.firstT >= kContentSettleModelSec - 1 && h.firstT <= kContentSettleModelSec + 3;
-        wprintf(L"[content settle] real change to drawn mid-play: cues only at %.1f s, image model agreeing at %.1f s  [%ls]\n", f.firstT, h.firstT, okF && okH ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] real change to drawn mid-play: cues only at %.1f s, image model agreeing at %.1f s  [%ls]\n", f.firstT, h.firstT, Tally(okF && okH) ? L"PASS" : L"FAIL");
         // a mixed span (3 of 10 windows against) is not settled; measuring has nothing to settle
         ContentSettleGate g;
         for (int i = 0; i < 10; ++i) g.Push(2, i % 3 == 0 ? 0.2f : 0.9f, -1);
         const bool mixed = !g.Evaluate(true).settled && g.Evaluate(true).share < kContentSettleShare;
         ContentSettleGate m; for (int i = 0; i < 20; ++i) m.Push(0, 0.5f, -1);
-        wprintf(L"[content settle] mixed votes (share %.0f %%) withheld; measuring never settles  [%ls]\n", 100.0 * g.Evaluate(true).share, mixed && !m.Evaluate(true).settled ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] mixed votes (share %.0f %%) withheld; measuring never settles  [%ls]\n", 100.0 * g.Evaluate(true).share, Tally(mixed && !m.Evaluate(true).settled) ? L"PASS" : L"FAIL");
     }
     // ---- T5b vendor paths: weak-GPU cold start, the measured card factor, the unlock gates
     wprintf(L"\n[vendor paths] T5b\n");
     {
-        int fails = 0;
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+        Rows check;
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         // weak GPUs: FSR FG on the cold start, then the speed test decides
         check(IsWeakGpu(kGtx, L"GTX 1060") && IsWeakGpu(kRdna1, L"RX 5700") && IsWeakGpu(kIntel, L"Intel(R) Iris(R) Xe Graphics") && IsWeakGpu(kOtherGpu, L"Qualcomm(R) Adreno(TM) X1-85 GPU")
@@ -377,6 +378,8 @@ int main()
         check(HasNvofa(0x10DE, 0x2182, false, L"") && !HasNvofa(0x10DE, 0x1F82, false, L"") && HasNvofa(0x10DE, 0x2684, true, L"") && !HasNvofa(0x10DE, 0x1B80, false, L"GTX 1080"),
               L"NVOFA: TU116 yes, TU117 no, RTX yes, Pascal no");
         check(ZludaEligibleFamily(6) && ZludaEligibleFamily(7) && !ZludaEligibleFamily(8) && !ZludaEligibleFamily(1), L"ZLUDA route: RX 9000 / 7000 only");
+        const pm::unlock::GuardOwner gMe{ L"k", 42, 7 }, gBack = pm::unlock::ParseOwner(pm::unlock::FormatOwner(gMe)), gOld = pm::unlock::ParseOwner(L"k");   // the crash guard (12-08)
+        check(gBack.key == L"k" && gBack.pid == 42 && gBack.start == 7 && gOld.pid == 0 && pm::unlock::DecideGuard({}, L"k", false) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard({ L"x", 1, 1 }, L"k", true) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard(gMe, L"k", true) == pm::unlock::GuardStep::Wait && pm::unlock::DecideGuard(gMe, L"k", false) == pm::unlock::GuardStep::Crash && pm::unlock::DecideGuard(gOld, L"k", true) == pm::unlock::GuardStep::Crash, L"self-test guard: none / other key start, a live owner waits, a gone owner or none = crash");
         // the self-test cache round trip, on a scratch registry root (HKCU\Software\PushMPC-auto_test, deleted after)
         {
             RegBase() = std::wstring(pm::names::kRegRoot) + L"-auto_test";
@@ -396,23 +399,27 @@ int main()
             const std::wstring akDrv = SelfTestKey(0x10DE, 0x1E07, L"32.0.15.60941");   // another driver whose key starts with the old one
             const SelfTest otherDrv = ReadSelfTest(Unlock::TuringDlssg, PortSelfTestKey(akDrv, L"0.4.3"));
             const std::wstring dropDrv = PortSelfTestDropWhy(otherDrv, akDrv, L"0.4.3");
+            WriteSelfTest(Unlock::DmlVfg, ak, false, pm::unlock::kOldCrashReason); const SelfTest mig1 = ReadSelfTest(Unlock::DmlVfg, ak), mig2 = ReadSelfTest(Unlock::DmlVfg, ak), mig3 = (WriteSelfTest(Unlock::DmlVfg, ak, false, pm::unlock::kCrashReason), ReadSelfTest(Unlock::DmlVfg, ak));   // 12-08: the old crash FAIL (also two graphs of one process) is cleared once on read
+            const uint32_t me = GetCurrentProcessId(); const uint64_t meS = ProcessStart(me); const std::wstring g1 = ak + L":g1", g2 = ak + L":g2", g3 = ak + L":g3", seed3 = pm::unlock::FormatOwner({ g3, me, meS }); std::wstring run1, run1b, run2, run3; GuardOpened o1, o1b, o1c, o2, o3; bool r1, r1b, r3;   // 12-08: the guard itself on the scratch root
+            o1 = GuardOpen(Unlock::HelixFg, g1); o1b = GuardOpen(Unlock::HelixFg, g1); GuardClose(Unlock::HelixFg, g1); run1 = ReadRunning(Unlock::HelixFg); r1 = GuardRecord(Unlock::HelixFg, g1, true, L"auto_test"); run1b = ReadRunning(Unlock::HelixFg); o1c = GuardOpen(Unlock::HelixFg, g1); r1b = GuardRecord(Unlock::HelixFg, g1, false, L"x"); WriteRunning(Unlock::HelixFg, pm::unlock::FormatOwner({ g2, me, 1 })); o2 = GuardOpen(Unlock::HelixFg, g2); const SelfTest t2 = ReadSelfTest(Unlock::HelixFg, g2); run2 = ReadRunning(Unlock::HelixFg); WriteRunning(Unlock::HelixFg, seed3); o3 = GuardOpen(Unlock::HelixFg, g3); r3 = GuardRecord(Unlock::HelixFg, g3, true, L"x"); GuardClose(Unlock::HelixFg, g3); run3 = ReadRunning(Unlock::HelixFg);
+            check(o1 == GuardOpened::Owner && o1b == GuardOpened::Joined && run1 == pm::unlock::FormatOwner({ g1, me, meS }) && r1 && run1b.empty() && o1c == GuardOpened::Known && !r1b && o2 == GuardOpened::Crashed && t2.known && !t2.passed && t2.reason == pm::unlock::kCrashReason && run2.empty() && o3 == GuardOpened::Waits && !r3 && run3 == seed3, L"self-test guard: owner, joined, a close keeps Running, the record clears it once; a gone owner (pid reused) = crash FAIL; a live other owner = wait, no record");
             // P348: the RTX 30 Port backend record (runs, fails, crashes, timing) is keyed with the port version too; the
             // Transfusion record stays per card + driver
             using pmu::DlssgRoute;
             pmu::WriteDlssgRoute(DlssgRoute::Transfusion, ak, { 4, 0, 0, 2.0 });
             pmu::WriteDlssgRoute(DlssgRoute::Port, ak, { 4, 0, 1, 1.0 });   // a crash stored by port 0.4.2 (key without a version)
-            std::wstring rs42;
+            std::wstring rs42, rs43;
             const pmu::DlssgRouteRecord rT = pmu::ReadDlssgRoute(DlssgRoute::Transfusion, ak), rOld = pmu::ReadDlssgRoute(DlssgRoute::Port, ak);
             const pmu::DlssgRouteRecord rP43 = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs42);
             const std::wstring rDrop42 = pmu::PortRouteDropWhy(rs42, k043, ak, L"0.4.3");
             auto routeOf = [&](const pmu::DlssgRouteRecord& port) { pmu::DlssgRouteInputs in; in.portUsable = true; in.portPassed = true; in.transfusion = rT; in.port = port; return pmu::ChooseDlssgRoute(in); };
             const pmu::DlssgRouteChoice cOld = routeOf(rOld), c43 = routeOf(rP43);
             pmu::WriteDlssgRoute(DlssgRoute::Port, k043, { 4, 0, 1, 1.0 });  // a crash stored by port 0.4.3
-            std::wstring rs43;
             const pmu::DlssgRouteRecord rP43b = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs43);
             const pmu::DlssgRouteChoice c43b = routeOf(rP43b);
             const std::wstring rDrop43 = pmu::PortRouteDropWhy(rs43, k043, ak, L"0.4.3");
             RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(pm::names::kRegRoot) + L"-auto_test").c_str());
+            check(!mig1.known && mig1.retest && !mig2.known && !mig2.retest && mig3.known && !mig3.passed, L"old crash FAIL re-tested once (cleared on read); the new crash reason stands");
             check(rOld.crashes == 1 && cOld.route == DlssgRoute::Transfusion && rP43.runs == 0 && rP43.crashes == 0 && c43.route == DlssgRoute::Port,
                   L"RTX 30 port record (P348): a crash stored by port 0.4.2 does not block 0.4.3 (the port is measured again)", c43.why);
             check(rDrop42.find(L"older port version") != std::wstring::npos && rDrop42.find(L"0.4.3") != std::wstring::npos && rDrop42.find(L"measured again") != std::wstring::npos,
@@ -637,7 +644,7 @@ int main()
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
             // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
             check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_NR_DIALS)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE))
                   && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
                   L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
             // each bit reaches its field
@@ -671,14 +678,20 @@ int main()
         }
         {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
-            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
-                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_ALL == 4095u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
+                  && PUSHCORE_SETTINGS_SIZE_NR_HDR == 228u && offsetof(PushCoreSettings, nrHdrProtect) == 224u
+                  && offsetof(PushCoreSettings, hdrCurve) == 228u && offsetof(PushCoreSettings, hdrCurvePeakNits) == 244u && PUSHCORE_SETTINGS_SIZE_HDR_CURVE == 248u
+                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_NR_HDR_PROTECT == 4096u && PUSHCORE_EXT_IMPL_PICK == 8192u && PUSHCORE_EXT_HDR_CURVE == 16384u
+                  && PUSHCORE_EXT_ALL == 32767u && PUSHCORE_FEATURE2_NR_DIALS == 4u
                   && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
                   && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
-                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048 (all 4095), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192, HDR curve id + peak at 228 (248 bytes, bit 16384; all 32767), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
             check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == PUSHCORE_EXT_ALL,
-                  L"NR dials copy rule: a 192-byte (or partial) struct never turns the dials on; a full struct keeps every bit");
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_HDR_CURVE)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE - 4) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_HDR_CURVE)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE) == PUSHCORE_EXT_ALL,
+                  L"copy rule: a 192-byte (or partial) struct never turns the NR dials on, a 224-byte one never the HDR protection, a struct before (or partly into) the HDR curve block never the curve; a full struct keeps every bit");
             // a preset's dials as the filter will fill them (W3), through the helper
             auto fill = [](const NrDials& d) {
                 PushCoreSettings p{}; p.structSize = sizeof(p); p.nr = 1; p.extMask = PUSHCORE_EXT_NR_DIALS;
@@ -837,8 +850,15 @@ int main()
                       std::format(L"levels {} / {} / {} / {}; {}x q {} ms {:.2f} -> {:.2f}", l0.srLevel, l2.srLevel, l3.srLevel, l4.srLevel, l0.multiplier, l0.fgQuality, l0.predictedMs, l4.predictedMs));
                 Settings sh4; sh4.sharper = 4;
                 const Choice p4 = Decide(sh4, live, d, capC(4), rtx50);
-                check(p4.srLevel == 4 && l4.srLevel == 1, L"ladder upscaler cap (P676): a pinned RTX VSR level ignores the cap (arm: Auto's level under code 4 -> 1)",
-                      std::format(L"pinned level {} under code 4; Auto level {}", p4.srLevel, l4.srLevel));
+                // CAD-23: the half's multiplier floor (Costs.ladderFloor) the same way: Auto's pick never below it, a pinned multiplier ignores it
+                Costs hv; hv.base4k = 100.0; Costs hf = hv; hf.ladderFloor = 4; Settings pin2; pin2.smoother = 2;
+                const Choice h0 = Decide({}, live, d, hv, rtx50), h4 = Decide({}, live, d, hf, rtx50), hp = Decide(pin2, live, d, hf, rtx50);
+                // CAD-24: the floor with the kept cap binds the GRAPH k on a mixed-speed source (24p + 30p): cap 4 -> graph 4 (arm: floor alone -> part B graph 5)
+                Source mix = live; mix.fps = 29.97; mix.cad[0] = 23.976; mix.cad[1] = 29.97; mix.nCad = 2; Costs f4; f4.ladderFloor = 4; Settings cap4; cap4.autoCap = 4;
+                const int gk = GraphMultOf(Decide(cap4, mix, d, f4, rtx50)), gk0 = GraphMultOf(Decide({}, mix, d, f4, rtx50));
+                check(p4.srLevel == 4 && l4.srLevel == 1 && h0.multiplier < 4 && h4.multiplier == 4 && hp.multiplier == 2 && gk == 4 && gk0 > 4,
+                      L"ladder Decide inputs (P676, CAD-23/24): a pinned RTX VSR level ignores the upscaler cap, a pinned multiplier the half's floor; floor + cap bind the graph k (arms: Auto's level under code 4 -> 1; over budget Auto's k < 4, floor 4 -> 4; 24p+30p floor alone graph > 4)",
+                      std::format(L"pinned level {} under code 4; Auto level {}; over budget k {} -> floor 4 k {}, pinned 2x {}; mixed graph k {} (floor alone {})", p4.srLevel, l4.srLevel, h0.multiplier, h4.multiplier, hp.multiplier, gk, gk0));
                 Settings pinAn; pinAn.upscaler = Upscaler::Anime;
                 const Choice a1 = Decide({}, bd, d, capC(1), rtx50), pa1 = Decide(pinAn, bd, d, capC(1), rtx50);
                 check(f.srMethod == Upscaler::Anime && a1.srMethod == Upscaler::Rtx && a1.animeModel < 0 && pa1.srMethod == Upscaler::Anime,
@@ -1143,14 +1163,12 @@ int main()
             check(AnimeSrModelIndex(L"ARTCNN-C4F32") == 3 && AnimeSrModelIndex(L"apisr") == -1 && AnimeSrModel(10).scale == 4, L"anime SR: model table");
             check(!Decide(Ladder(), bd, d, {}, rdna3).sameGraph(Decide(Ladder(), dvd, d, {}, rdna3)), L"anime SR: another model is another graph");
         }
-        check(!CoreOutputStalled(800, 40, true) && !CoreOutputStalled(5000, 10, true) && !CoreOutputStalled(5000, 40, false) && CoreOutputStalled(1600, 24, true),
-              L"no-output guard: source frames shown after 1.5 s and 24 frames in, nothing out (playing)");
         {   // the delivery check: late frames at 10x cap Auto one step lower; at 240 Hz fixed that is 5x (the even cadence), VRR 9x
             check(!DeliveryOverloaded(9, 100) && !DeliveryOverloaded(20, 4000) && DeliveryOverloaded(30, 2400), L"delivery check: 1 % late (and at least 10 frames) in 10 s");
             Settings capped; capped.preset = AutoPreset::Smoothness; capped.autoCap = 9;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
             const Choice w = Decide(capped, clipA, d4k, {}, {}), v = Decide(capped, clipA, d4kVrr, {}, {});
-            check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"delivery measured") != std::wstring::npos,
+            check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"Auto's cap after late frames") != std::wstring::npos,
                   L"delivery check: capped at 9x -> 5x windowed (even), 9x VRR (said so)", std::format(L"{}x / {}x: {}", w.multiplier, v.multiplier, v.stoppedAt));
             DeliveryCap dc;
             const bool c1 = dc.Update(true, 10, 10000) && dc.cap == 9;
@@ -1479,8 +1497,27 @@ int main()
                 check(ok, L"NR presets: hand-drawn animation runs only Maximum (its exact dials); every other class runs the preset", bad);
             }
             {   // W3: the filter's NR wiring (PushMpcNrWire.h): fill only for an Auto preset, SameGraph / GraphKey see every dial
-                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
-                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat); return s; };
+                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat, bool hp = true) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
+                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat, hp); return s; };
+                PushCoreSettings badHp = core(true, false, NrPreset::Balanced, true); badHp.nrHdrProtect = 7;   // ResolveNr 1 / 0 implies the bit; -1 = no bit or bad
+                bool hpOk = core(false, true, NrPreset::Balanced, true).extMask == 0 && pushmpc::eabi::ResolveNr(badHp).hdrProtect == -1 && (pushmpc::eabi::ResolveNr(badHp).bad & pushmpc::eabi::NrBadHdrProtect)
+                            && Settings{}.nrHdrProtect == kAuto && !NrHdrProtectOn(kAuto) && !Choice{}.nrHdrProtect && NrHdrProtectOn(1) && !NrHdrProtectOn(kOff);
+                for (bool nrAuto : { true, false }) for (bool feat : { true, false }) {
+                    const PushCoreSettings on = core(true, nrAuto, NrPreset::Balanced, feat, true), off = core(true, nrAuto, NrPreset::Balanced, feat, false);
+                    hpOk = hpOk && pushmpc::eabi::ResolveNr(on).hdrProtect == 1 && pushmpc::eabi::ResolveNr(off).hdrProtect == 0 && !pm::NrSameDials(on, off) && NrKeyPart(on) != NrKeyPart(off);
+                }
+                auto curve = [](const char* id, int user, float reading) { PushCoreSettings p{}; Settings st; st.hdrCurve = id; st.displayPeak = user; pm::HdrCurveFillCore(p, st, reading); return p; };
+                const PushCoreSettings cu = curve("darkRoom", 600, 1000.0f), cr = curve("darkRoom", 0, 1000.0f), c0 = curve("darkRoom", 0, 0.0f), cx = curve("", 600, 1000.0f);
+                hpOk = hpOk && Settings{}.hdrCurve.empty() && cx.extMask == 0 && cx.hdrCurvePeakNits == 0 && cu.extMask == PUSHCORE_EXT_HDR_CURVE && std::string(cu.hdrCurve) == "darkRoom" &&
+                       cu.hdrCurvePeakNits == 600 && cr.hdrCurvePeakNits == 1000 && c0.hdrCurvePeakNits == 0 && pm::LiveSame(cu, curve("darkRoom", 600, 0.0f)) &&
+                       !pm::LiveSame(cu, cr) && !pm::LiveSame(cu, curve("highlightGuard", 600, 0.0f)) && !pm::LiveSame(cu, cx);
+                // HDRC-2d6/2d7: curve-only, peak-only (incl. the reading's 0 -> value flip), curve on/off and deband-only differ only in the live-only class
+                // (pm::GraphPart equal: setSettings, no reopen, no measured-cost pacing) yet are not LiveSame (they still reach pushcore); an sr change is graph
+                { auto gp = [](PushCoreSettings p) { const PushCoreSettings g = pm::GraphPart(p); return std::string(reinterpret_cast<const char*>(&g), sizeof(g)); }; PushCoreSettings sr = cu; sr.sr = 1;
+                  PushCoreSettings db = cu; db.deband = 1;
+                  hpOk = hpOk && gp(cu) == gp(cr) && gp(cu) == gp(cx) && gp(cu) == gp(curve("highlightGuard", 600, 0.0f)) && gp(cu) != gp(sr) && gp(c0) == gp(cr) && !pm::LiveSame(c0, cr) &&
+                         gp(cu) == gp(db) && !pm::LiveSame(cu, db) && pm::LiveSame(cu, sr); }
+                check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b); HDRC-2d5 HdrCurveFillCore: empty = no bit (default), the user's peak beats the reading, the reading alone, neither = 0; LiveSame sees id and peak; HDRC-2d6/2d7 GraphPart: curve-only / peak-only / peak 0->reading / on-off / deband = live-only (no reopen, no pacing), sr = graph");
                 bool fillOk = true;
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, true);
@@ -1493,7 +1530,7 @@ int main()
                 check(fillOk, L"W3 NrFillCore: each Auto preset sets the NR extension bit and its exact dials (ResolveNr takes them, nothing out of range)");
                 bool restOk = true;
                 for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, false, NrPreset::Maximum, false) })
-                    restOk = restOk && s.extMask == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
+                    restOk = restOk && (s.extMask & ~PUSHCORE_EXT_NR_HDR_PROTECT) == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
                 check(restOk, L"W3 NrFillCore: Custom (not an Auto preset, with or without the dials) and NR off keep today's fields (no bit, NrLook's tone / structure)");
                 // W3d: an Auto preset on an older core (no dials): the engine's default look, never Custom's (no bit, 1 / 1); every
                 // preset gives the same graph there (NrSameDials, NrKeyPart), so a preset change is no rebuild on that core
@@ -1502,7 +1539,7 @@ int main()
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, false);
                     const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
-                    oldOk = oldOk && s.extMask == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
+                    oldOk = oldOk && (s.extMask & ~PUSHCORE_EXT_NR_HDR_PROTECT) == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
                             !r.dials && r.tone == 1.0f && r.structure == 1.0f && pm::NrSameDials(o0, s) && NrKeyPart(o0) == NrKeyPart(s);
                 }
                 check(oldOk, L"W3d NrFillCore: an Auto preset on a core without the dials runs the engine's default look (no bit, tone / structure 1 / 1 = ResolveNr's defaults), the same graph for every preset");
@@ -1549,6 +1586,7 @@ int main()
                     int m = -7; NrPreset p = NrPreset::Subtle;
                     NrFromPageIndex(idx, NrPreset::Transformative, m, p);
                     pageOk = pageOk && NrPageIndex(m, p) == idx && (idx >= 1 && idx <= 4 ? m == kNrAuto && p == NrPreset(idx - 1) : p == NrPreset::Transformative);
+                    pageOk = pageOk && NrRowsOn(idx).strength == (idx == kNrPageCustom) && NrRowsOn(idx).hdrProtect == (idx != 0);   // HDRC-2e grey rule
                 }
                 pageOk = pageOk && NrPageIndex(kOff, NrPreset::Maximum) == 0 && NrPageIndex(kNrCustom, NrPreset::Subtle) == kNrPageCustom && NrPageIndex(kNrAuto, NrPreset::Maximum) == 4;
                 int m1 = kOff; NrPreset stored = NrPreset::Balanced, p1 = stored;
@@ -1571,12 +1609,18 @@ int main()
                     if (i >= 1 && i <= 4) labelOk = labelOk && std::wstring(NrPageLabel(i)) == NrPresetStr(NrPreset(i - 1)) && ParseNrPreset(NrPageLabel(i), kNone) == NrPreset(i - 1);
                 }
                 pageOk = pageOk && labelOk;
+                // HDRC-2e: highlight protection Off/On over its Auto default (untouched Off writes nothing; On pins); HDR curve ids:
+                // Off first, the core's list, a stored id the list lacks kept (arm: the core not loaded keeps "darkRoom"), labels
+                const auto ci = HdrCurveItems("darkLift,darkAndBright", "darkRoom"), c0 = HdrCurveItems("", "");
+                pageOk = pageOk && PinVal(0, false) == kAuto && PinVal(1, false) == 1 && PinVal(0, true) == kOff && PinVal(1, true) == kAuto && PinIdx(kAuto, false) == 0 && PinIdx(kOff, true) == 0 && PinIdx(1, false) == 1
+                         && ci == std::vector<std::string>{ "", "darkLift", "darkAndBright", "darkRoom" } && HdrCurveItems("darkLift", "darkLift").size() == 2 && c0 == std::vector<std::string>{ "" } && HdrCurveItems("", "darkRoom")[1] == "darkRoom"
+                         && HdrCurveLabel("") == L"Off" && HdrCurveLabel("darkAndBright") == L"Dark and bright" && HdrCurveLabel("punch") == L"Punch";
                 bool wordsOk = true;
                 for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong })
                     wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(StrengthStr(cs)) == cs;
                 wordsOk = wordsOk && ParseStrength(L"light") == CleanStrength::Subtle && ParseStrength(L"MEDIUM") == CleanStrength::Balanced && ParseStrength(L"x") == CleanStrength::Strong &&
                           std::wstring(StrengthStr(CleanStrength::Subtle)) == L"Subtle";   // the stored word is unchanged (older builds read it)
-                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong",
+                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong; HDRC-2e: strength greyed unless Custom, highlight protection unless NR on (Off/On, default unpinned); HDR curve Off + core ids, a stored id kept, plain labels",
                       std::format(L"page {} labels {} [{}] words {} (m2 {} p2 {})", int(pageOk), int(labelOk), labels, int(wordsOk), m2, NrPresetStr(p2)));
             }
             {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both
@@ -1995,7 +2039,7 @@ int main()
                         for (int anim : { kAuto, kOff, 1 }) {
                             Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = p; sa.animation = anim;
                             const Choice c = Decide(sa, sc, d60, {}, {});
-                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true);
+                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true, c.nrHdrProtect);
                             const NrDials d = NrPresetDials(p);
                             const bool fillOk = want ? (cs.extMask & PUSHCORE_EXT_NR_DIALS) && cs.nrIntensity == d.intensity && cs.nrTone == d.tone &&
                                                        cs.nrStructure == d.structure && cs.nrSkin == d.skin && cs.nrResidualTotal == d.residual &&
@@ -2008,15 +2052,14 @@ int main()
                     }
                 check(ok, L"NR Auto: 4 presets x 6 measured classes x 3 Animation pins -> on/off, dials, note, pushcore fill", bad);
             }
-            fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
+            check.fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
         }
-        wprintf(L"  vendor paths: %d failed\n", fails);
+        wprintf(L"  vendor paths: %d failed\n", check.fails);
     }
     // ---- G10 Intel methods: XeSS FG / XeSS SR / Intel VSR / VPL FI in Auto, pushcore's numbering of them
     wprintf(L"\n[intel video] G10\n");
     {
-        int fails = 0;
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+        Rows check;
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         Costs cold; cold.card = 6.0;
         Gpu arc = Family(kIntel, L"Intel(R) Arc(TM) B580 Graphics"); arc.available |= 1u << kCapXefg;
@@ -2030,7 +2073,10 @@ int main()
         check(arcSr.xessMs4k > 2.4 && arcSr.xessMs4k < 2.6 && x3.sr && x3.srMethod == Upscaler::Xess,
               L"Arc with XeSS SR, 4K screen: XeSS SR (measured ms4k read from the capability)", x3.sharperNote);
         check(CoreFgFor(FgMethod::XeFg) == 6u && CoreFgFor(FgMethod::Vpl) == 7u && CoreSrMethod(Upscaler::Xess) == 3u && CoreSrMethod(Upscaler::IntelVsr) == 4u
-              && UpscalerOfCore(3) == Upscaler::Xess && UpscalerOfCore(4) == Upscaler::IntelVsr, L"XeSS FG 6, VPL 7, XeSS SR 3, Intel VSR 4 (PUSHCORE_FG_* / SR_METHOD_*)");
+              && UpscalerOfCore(3) == Upscaler::Xess && UpscalerOfCore(4) == Upscaler::IntelVsr && UpscalerOfCore(5) == Upscaler::Rtx
+              && UpscalerName(UpscalerOfCore(0), 4) == L"RTX VSR 4" && UpscalerName(UpscalerOfCore(3)) == L"XeSS SR" && UpscalerName(UpscalerOfCore(6), 0, 0) == AnimeSrModel(0).label
+              && UpscalerName(UpscalerOfCore(6)).empty() && UpscalerName(UpscalerOfCore(7)).empty() && UpscalerName(UpscalerOfCore(255)).empty(),
+              L"XeSS FG 6, VPL 7, XeSS SR 3, Intel VSR 4 (PUSHCORE_FG_* / SR_METHOD_*); the one upscaler name map (full names, nothing when none runs)");
         Gpu vplArc = Family(kIntel, L"Intel(R) Arc(TM) A770 Graphics"); vplArc.available |= 1u << kCapVplFi; vplArc.reason[kCapVplFi] = L"gate passed ms=9.50 psnr=31.0 maxM=4";
         ReadMeasured(vplArc);
         check(vplArc.vplGate && vplArc.vplMs1080 > 9.4 && vplArc.vplMs1080 < 9.6 && FgOrder(vplArc).front() == FgMethod::Vpl, L"VPL's gate and cost read from the capability; VPL first once gated");
@@ -2235,19 +2281,15 @@ int main()
             check(r1.fgMethod != FgMethod::XeFg && r1.srMethod != Upscaler::Xess && r2.fgMethod != FgMethod::XeFg && r2.srMethod != Upscaler::Xess,
                   L"RTX 40 / RX 7000 with XeSS installed: their own better methods stay", r1.smootherNote + L" | " + r2.smootherNote);
         }
-        wprintf(L"  intel video: %d failed\n", fails);
+        wprintf(L"  intel video: %d failed\n", check.fails);
     }
     // ---- Learned costs across sessions (PushMpcLearned.h): foreign GPU load must not lower later picks for good ----
     // Each simulated session: a new session number, the saved values into Costs (as LoadLearned), Decide at the start of
     // the file; the running key is measured at the card's true ratio times this session's load; under load the session
     // steps down in-session (Decide again with that measurement, the new key measured too); then the session's values go
     // into the histories (as SaveLearned). "Old rule" = the 1.0 behaviour: the saved value is the session's last value.
-    int learnFails = 0;
     {
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-96ls [%ls]  %ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.c_str());
-            if (!ok) ++learnFails;
-        };
+        Rows check{ 0, 96 };
         const Gpu g5090 = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         const Display disp{ L"4K 240", 239.96, 3840, 2160, false };
@@ -2429,14 +2471,12 @@ int main()
                   L"learned signs: Decide uses the measured sign hold; the sign hold counted once (0.45 ms under the old fold)",
                   std::format(L"10x without the guard's flow: prior {:.2f}, measured {:.2f}, old fold {:.2f} ms", plan(dp, pri), plan(dm, meas), plan(db, before)));
         }
-        wprintf(L"  learned: %d failed\n", learnFails);
+        wprintf(L"  learned: %d failed\n", check.fails);
     }
     // ---- round 6: the armed held-frame route's measured work in Auto and FG admission; FG admission and a hold compose
-    int routeFails = 0;
     {
         wprintf(L"\n[round 6: route cost, admission and the hold compose]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); routeFails += ok ? 0 : 1; };
+        Rows check;
         // RouteMeanMs: median per event x the share of frames it runs on; nothing measured = 0
         RouteCost none;
         check(RouteMeanMs(none) == 0.0, L"route cost: nothing measured adds nothing");
@@ -2888,10 +2928,6 @@ int main()
             // P498 (f): the catastrophic backstop steps the FG level at once (rung 2 off), never a rung-2 try first
             check(LadderDownBackstop(0).level == 1 && !LadderDownBackstop(0).rung2On && LadderDownBackstop(1).level == 2 && LadderDownBackstop(2).level == 2,
                   L"ladder (P498 f): the catastrophic backstop takes the FG step at once");
-            // P501: Auto holds an upgrade while rung 2 is on; identity: rung 2 off never holds; inputs and downgrades never held
-            check(AutoUpgradeHeld(true, false, true) && !AutoUpgradeHeld(true, false, false) && !AutoUpgradeHeld(false, false, false) && !AutoUpgradeHeld(true, true, false)
-                  && !AutoUpgradeHeld(true, true, true) && !AutoUpgradeHeld(false, false, true) && !AutoUpgradeHeld(false, true, true),
-                  L"ladder (P501): no Auto upgrade while rung 2 carries the load; rung 2 off = the old path; input changes and step-downs apply");
             // P504 TEST ONLY: the late-load knob (PUSHMPC_TEST_LATE_LOAD); parse + identity + window + rung 2 + persist
             {
                 const LateLoadCfg off = LateLoadFromEnv(nullptr), k = LateLoadFromEnv("12:10:20"), kp = LateLoadFromEnv("12:10:20:persist");
@@ -3385,11 +3421,11 @@ int main()
             {   // P721 (B2b-2b part 1b) T1: no cost code while ANY swap is open; arm: the P681 rule (latch && (asked || open)) lets an open swap without the latch through
                 int bad = 0, armDiff = 0;
                 for (int l = 0; l <= 1; ++l) for (int a = 0; a <= 1; ++a) for (int s = 0; s <= 1; ++s) {
-                    const bool b = LadderCostCodeBlocked(l != 0, a != 0, s != 0);
-                    bad += b != (s != 0 || (l != 0 && a != 0));
+                    const bool b = !LadderCostStepOpen(true, 2, 2, l != 0, a != 0, s != 0);   // S3g: + the Active / multiplier clauses
+                    bad += b != (s != 0 || (l != 0 && a != 0)) || LadderCostStepOpen(false, 2, 2, false, false, false) || LadderCostStepOpen(true, 3, 2, false, false, false) || LadderCostStepOpen(true, 1, 1, false, false, false);
                     armDiff += b != (l != 0 && (a != 0 || s != 0));
                 }
-                const bool openNoLatch = LadderCostCodeBlocked(false, false, true), idle = LadderCostCodeBlocked(false, false, false);
+                const bool openNoLatch = !LadderCostStepOpen(true, 2, 2, false, false, true), idle = !LadderCostStepOpen(true, 2, 2, false, false, false);
                 check(bad == 0 && openNoLatch && !idle && armDiff == 2, L"ladder (P721): no cost code while any swap is open (latch or not); the latch's asked rebuild blocks too; arm: the P681 rule differs in 2 of 8",
                       std::format(L"bad {} open/no latch {} idle {} arm diffs {}", bad, openNoLatch, idle, armDiff));
             }
@@ -3404,8 +3440,9 @@ int main()
             }
             {   // P721 T3: the landing swap keeps the cap: the tick top as one pure step (reset, clear, re-seed, signal, tick)
                 LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
-                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20;
+                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20; m.halfRetrips = 1; m.msSinceHalfUp = 5000.0;   // CAD-20: + the half's back-off
                 LadderCtl ctl = LadderCtlReseed({}, m);
+                LadderCtl lowR = ctl; lowR.pos = { 1, false, false }; lowR.msSinceHalfUp = 60000.0; lowR.pending = lowR.costPending = false;   // CAD-21: level 1, re-tripped, last lift 60 s ago
                 std::atomic<uint64_t> wk{ LadderPack(w0) }, wc{ LadderPack(w0) };
                 const uint64_t seen = wk.load();
                 LadderWordNewGraph(wk, 0, true); LadderWordNewGraph(wc, 0, false);
@@ -3420,7 +3457,9 @@ int main()
                 check(LadderUnpack(nk).costAsk == 4 && LadderUnpack(nk).costPending && a.reset && a.was.costAsk == 4 && a.nc.costPending && !a.publish
                       && g.reset && LadderUnpack(nc0).costAsk == 0 && g.publish
                       && l.reset && !l.nc.costPending && !l.nc.costDead && l.nc.costAsk == 4 && l.nc.costTaken == 4 && l.publish
-                      && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish,
+                      && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish
+                      && a.nc.halfRetrips == 1 && a.nc.msSinceHalfUp == 5250.0 && sc.nc.halfRetrips == 0 && sc.nc.msSinceHalfUp < 0.0   // CAD-20: the half's back-off survives the swap, a source change clears it
+                      && !LadderHalfUpOk(a.nc, 100000, false) && LadderHalfUpOk(a.nc, 100000, true) && !LadderHalfUpOk(LadderCtlUp(lowR, { false, 4, 0 }), 100000, false) && LadderHalfUpOk(sc.nc, kRung2UpCleanWins, false),   // CAD-21/22: after a re-trip only on the measured fit (an entry from below 60 s later keeps it so); a source change reopens the timed lift
                       L"ladder (P721): the landing swap keeps the cap: the new graph carries ask 4, the tick top re-seeds it with nothing to republish; Auto's answer on the new epoch lands it (ask 4 kept, taken 4); arms: a cleared word needs a republish (the gap); a source change clears it",
                       std::format(L"kept {} {} | pre: reset {} ask {} pending {} publish {} | gap: word ask {} publish {} | landed: pending {} dead {} ask {} taken {} | src: ask {} mem {} publish {}",
                                   LadderUnpack(nk).costAsk, LadderUnpack(nk).costPending, a.reset, a.was.costAsk, a.nc.costPending, a.publish, LadderUnpack(nc0).costAsk, g.publish,
@@ -3441,8 +3480,9 @@ int main()
                       L"ladder (P681 stepDown hold): no ordinary step while the cost rung (or the half) is pending; the backstop steps (arm: nothing pending -> steps)",
                       std::format(L"cost {} backstop {} half {} none {}", LadderStepHeld(asked, false), LadderStepHeld(asked, true), LadderStepHeld(half, false), LadderStepHeld(c, false)));
                 // rebuild rule: the latch yields to a pending cost rung unless its own rebuild is in flight
-                const bool yield = !LadderSwapLatchCostFirst(true, true, false), keep = LadderSwapLatchCostFirst(true, true, true),
-                           sets = LadderSwapLatchCostFirst(true, false, false), off = !LadderSwapLatchCostFirst(false, false, true);
+                const auto tk = [](bool was, bool live, bool cost, bool reb) { return LadderSwapLatchTick(was, live, 1e9, false, -1.0, false, -1.0, cost, reb); };   // S3g: the tick (a vetoed set logs nothing)
+                const bool yield = tk(true, true, true, false).ev == kLatchYield, keep = tk(true, true, true, true).on, off = !tk(false, false, false, true).on,
+                           sets = tk(false, true, false, false).ev == kLatchSet && tk(false, true, true, false).ev == kLatchKept && tk(true, false, false, false).ev == kLatchCleared;
                 check(yield && keep && sets && off,
                       L"ladder (P681 rebuild rule): cost pending + no latch rebuild -> the latch waits (arms: rebuild in flight -> kept; no cost pending -> sets)",
                       std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
@@ -3726,11 +3766,10 @@ int main()
                     check(inLow && inUp && !inFall && !inSame && !inClr,
                           L"ladder (P756): the cost ask is an Auto input only while pending and moved (lowered / raised); a fall back, a clear or no move follows silently",
                           std::format(L"lowered {} raised {} fallback {} same {} clear {}", inLow, inUp, inFall, inSame, inClr));
-                    // AutoUpgradeHeldLadder(up, inputs, capOnly, rung2OrHalf, offFull): the P501 / P667 cases unchanged at full
-                    const bool hOld1 = AutoUpgradeHeldLadder(true, false, false, true, false), hOld2 = !AutoUpgradeHeldLadder(true, true, true, true, false),
-                               hOld3 = !AutoUpgradeHeldLadder(true, false, false, false, false), hOff = AutoUpgradeHeldLadder(true, false, false, false, true),
-                               hCap = AutoUpgradeHeldLadder(true, true, true, false, true), hUser = !AutoUpgradeHeldLadder(true, true, false, false, true),
-                               hDown = !AutoUpgradeHeldLadder(false, false, false, true, true);
+                    const LadderPos pFull, pR2{ 0, true, false }, pHalf{ 0, false, true }, pOff{ 1, false, false }, pOffR2{ 1, true, false };   // as the loop calls it; P501 / P667 cases unchanged at full
+                    const bool hOld1 = AutoUpgradeHeldLadder(true, false, false, pR2) && AutoUpgradeHeldLadder(true, false, false, pHalf), hOld2 = !AutoUpgradeHeldLadder(true, true, true, pR2),
+                               hOld3 = !AutoUpgradeHeldLadder(true, false, false, pFull), hOff = AutoUpgradeHeldLadder(true, false, false, pOff),
+                               hCap = AutoUpgradeHeldLadder(true, true, true, pOff), hUser = !AutoUpgradeHeldLadder(true, true, false, pOff), hDown = !AutoUpgradeHeldLadder(false, false, false, pOffR2);
                     check(hOld1 && hOld2 && hOld3 && hOff && hCap && hUser && hDown,
                           L"ladder (P756): Auto holds an upgrade off full (level > 0) and a cap-only input does not bypass it there; arms: other inputs / at full / not an upgrade -> not held",
                           std::format(L"rung2 {} lift-at-full {} full {} off {} cap-only-off {} user {} down {}", hOld1, hOld2, hOld3, hOff, hCap, hUser, hDown));
@@ -4573,14 +4612,12 @@ int main()
                       L"parked graph (P302, quiet mode): an abandoned swap puts the newest back and releases the older one once");
             }
         }
-        wprintf(L"  round 6: %d failed\n", routeFails);
+        wprintf(L"  round 6: %d failed\n", check.fails);
     }
     // ---- P71: robustness ports from Veyra 2.2.3 (P68 compare.md #3, #7) ----
-    int p71Fails = 0;
     {
         wprintf(L"\n[P71: seek warm-up, Deliver lead per display, VFR late rule]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p71Fails += ok ? 0 : 1; };
+        Rows check;
         // R2, seek storm: 20 seeks while playing a 4K VFG High 3X stream (the Veyra 2.2.3 numbers: a cold group 74-80 ms,
         // 39 ms steady), 12 pairs between seeks (0.5 s at 23.976). pushcore's cost window (the p95 of what it keeps) with
         // the cold groups kept out (cold_groups.h) and without (the mutation, the rule before P71).
@@ -5142,14 +5179,13 @@ int main()
                 for (auto* v : {&oc.lines, &of.lines}) for (auto& l : *v) if (l.find("early levels (") != std::string::npos || l.find(" measured (") != std::string::npos) printf("  %.300s\n", l.c_str());
             }
         }
-        wprintf(L"  P71: %d failed\n", p71Fails);
+        wprintf(L"  P71: %d failed\n", check.fails);
     }
+    // P814 / P875 / P846: the on-screen status text and graph rows moved to tests/contract/osd.cpp (OSD-M2)
     // ---- P583: Auto hysteresis (design notes-p579 3E): tier hold, lateral trades, route dwell ----
-    int p583Fails = 0;
     {
         wprintf(L"\n[P583: FG tier hold, lateral trades, route arm/disarm dwell]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p583Fails += ok ? 0 : 1; };
+        Rows check;
         // truth table: lateral = FG quality and VSR level move opposite ways
         check(LateralTrade(1, 0, 3, 4) && LateralTrade(0, 1, 4, 3) && !LateralTrade(1, 1, 3, 4) && !LateralTrade(1, 0, 3, 3) && !LateralTrade(1, 2, 3, 4) && !LateralTrade(1, 0, 4, 3) && !LateralTrade(1, 1, 3, 3),
               L"P583 lateral truth table: q1L3<->q0L4 lateral; one-sided or both-same-way moves are not");
@@ -5237,14 +5273,12 @@ int main()
             check(found && a7.fgQuality == 1 && a7.multiplier == M, L"P583 replay (a)-shape: running Medium, the plan 0.4 ms over the edge -> Medium kept at the same multiplier",
                   std::format(L"q{} {}x VSR level {} predicted {:.2f} of {:.2f} ms", a7.fgQuality, a7.multiplier, a7.srLevel, a7.predictedMs, a7.budgetMs));
         }
-        wprintf(L"  P583: %d failed\n", p583Fails);
+        wprintf(L"  P583: %d failed\n", check.fails);
     }
     // ---- P591: the generic FG rung list (design notes-p579 3C) + per-rung late-load exemptions (3F) ----
-    int p591Fails = 0;
     {
         wprintf(L"\n[P591: FG rung list (fast -> half-step -> 2X -> none), half-step cap, late-load per rung]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p591Fails += ok ? 0 : 1; };
+        Rows check;
         auto walk = [](RungAvail a, bool up, LadderPos from) {
             std::wstring s = std::to_wstring(LadderRank(from));
             for (int i = 0; i < 6; ++i) { const LadderPos n = up ? LadderUpList(from, a) : LadderDownList(from, a); if (n == from) break; from = n; s += L">" + std::to_wstring(LadderRank(from)); }
@@ -5270,8 +5304,10 @@ int main()
             const int l = LadderLevelSent(LadderWanted(p.level, p.rung2On), true); sent &= l >= 0 && l <= 3 && (p.halfOn ? l == 0 : true); }
         check(sent && LadderLevelSent(3, true) == 3 && LadderLevelSent(3, false) == 0 && LadderLevelSent(2, true) == 2, L"P591 LadderLevelSent/SubmitLevel unchanged for 0..3; the half-step sends level 0");
         check(LadderHalfMult(8, true, true, true) == 4 && LadderHalfMult(4, true, true, true) == 2 && LadderHalfMult(2, true, true, true) == 0 && LadderHalfMult(7, true, true, true) == 0
-              && LadderHalfMult(8, false, true, true) == 0 && LadderHalfMult(8, true, false, true) == 0 && LadderHalfMult(8, true, true, false) == 0,
-              L"P591 half-step: k/2 for even k >= 4 only, Auto-owned, live path, even cadence; pinned / 2x / odd = none");
+              && LadderHalfMult(8, false, true, true) == 0 && LadderHalfMult(8, true, false, true) == 0 && LadderHalfMult(8, true, true, false) == 0
+              && LadderHalfMult(5, true, true, true, 4) == 4 && LadderHalfMult(6, true, true, true, 4) == 4 && LadderHalfMult(5, true, true, true, 0) == 0 && LadderHalfMult(4, true, true, true, 4) == 2
+              && LadderHalfMult(5, false, true, true, 4) == 0 && LadderHalfFromSrc(0, 0, LadderHalfSrc{ 5, true, 5, false, true, 5, 4 }) == 4,
+              L"P591/CAD-18 multiplier rung = the next lower multiplier of the graph k: part B (plan below the graph) -> part A at the plan, part A -> k/2 for even k >= 4; Auto-owned, live path, even cadence; pinned / 2x / odd part A = none");
         check(LadderCapMerged(0, 0) == 0 && LadderCapMerged(0, 4) == 4 && LadderCapMerged(5, 0) == 5 && LadderCapMerged(3, 4) == 3 && LadderCapMerged(7, 4) == 4,
               L"P591 ladder cap merged with the delivery cap: lower non-zero wins (DeliveryCap untouched)");
         check(LadderMultStep(8, 4, 0, 4) && LadderMultStep(4, 8, 4, 0) && !LadderMultStep(8, 6, 0, 0) && !LadderMultStep(8, 4, 4, 4) && !LadderMultStep(8, 8, 0, 4) && !LadderMultStep(4, 6, 4, 4),
@@ -5290,14 +5326,12 @@ int main()
                 && inj(r, true, false) == 6 && inj(r, false, true) == 0 && inj(h, true, false) == 6 && inj(h, false, true) == 6 && inj(a, false, true) == 6;
             check(parse && ex, L"P591 late-load per rung: persist=rung2 -> the half-step absorbs; persist=half -> 2X absorbs; persist = everywhere");
         }
-        wprintf(L"  P591: %d failed\n", p591Fails);
+        wprintf(L"  P591: %d failed\n", check.fails);
     }
     // ---- P597: B (design notes-p579 3B): rung 2 loaded is a Decide input; each row has a sensitivity arm (a wrong input -> FAIL) ----
-    int p597Fails = 0;
     {
         wprintf(L"\n[P597: rung 2 loaded keeps the running tier (B), true-cost VSR fill, autoCap under the ladder]\n");
-        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p597Fails += ok ? 0 : 1; };
+        Rows check;
         const Source src{ 1920, 1080, 29.97, false, 0.5 };
         Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
         const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
@@ -5519,8 +5553,8 @@ int main()
                         }
                     } else {
                         lateRun = 0;
-                        const int need = LadderRank(ctl.pos) == 2 && !cfg.oldHalfUp ? LadderHalfUpWins(ctl) : kRung2UpCleanWins;   // P629 0
-                        if (LadderRank(ctl.pos) > 0 && ++good >= need) {
+                        const bool halfGate = LadderRank(ctl.pos) == 2 && !cfg.oldHalfUp;   // P629 0; CAD-21: the filter's one gate
+                        if (LadderRank(ctl.pos) > 0 && (halfGate ? LadderHalfUpOk(ctl, ++good, !loadOn) : ++good >= kRung2UpCleanWins)) {   // CAD-22: the sim's measured fit = its late rule (the lifted k is late iff the load is on)
                             const LadderPos was = ctl.pos; ctl = LadderCtlUp(ctl, av); good = 0;
                             if (LadderRung2Returned(was, ctl.pos)) ++o.returns;
                         }
@@ -5546,7 +5580,7 @@ int main()
                             if (cfg.edgeLift) { const bool e = prevSeen > 0 && lcap <= 0; lift = { e, e, e, !e }; }   // the edge version
                             bool go = true;
                             if (up && blocked > 0) { --blocked; go = false; }   // one Auto `continue` (graph age / cost wait)
-                            else if (LadderAutoWaits(lift, AutoUpgradeHeld(up, false, ctl.pos.rung2On), false, false)) go = false;
+                            else if (LadderAutoWaits(lift, AutoUpgradeHeldLadder(up, false, false, ctl.pos), false, false)) go = false;
                             if (go) { if (up && lift.stampAllowed) ++o.stamps; inMult = want; inCap = lcap; inAt = cfg.landDelay < 0 ? (1 << 30) : w + cfg.landDelay; }
                         }
                         prevSeen = lcap;
@@ -5566,7 +5600,7 @@ int main()
                   L"P624 W2 the load clears: half -> fast lifts the cap, the lift lands past a blocked tick and P501, no upgrade stamp, back at 8x full", line(w2));
             check(w2s.stamps > 0 || w2s.stuckMs > 2500.0, L"P624 W2 sensitivity: the edge-triggered lift misses the blocked tick -> held by P501 / stamped (row FAILS)", line(w2s));
             const LadderLift dl = LadderLiftApply(LadderCapRead{}, 4, 0, true, 8);   // a DELIVERY-cap lift (no ladder cap carried) with rung 2 on
-            check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeld(true, false, true) && !dl.bypassHeld),
+            check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeldLadder(true, false, false, LadderPos{ 0, true, false }) && !dl.bypassHeld),
                   L"P624 W2 sensitivity: a delivery-cap lift with rung 2 on gets no bypass: P501 still holds it", std::format(L"owed {} bypass {} stamp {}", dl.owed, dl.bypassHeld, dl.stampAllowed));
             // W3: the half never lands -> give up after 3 s: the cap comes off, the half is dead, 2X takes the load
             const SimOut w3 = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; return sim(c); }(), w3s = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; c.noGiveUp = true; return sim(c); }();
@@ -5686,18 +5720,21 @@ int main()
                   std::format(L"waits {}", LadderAutoWaits(l3Old, true, true, false)));
             check(LadderAutoWaits(l3, false, false, true), L"P640 3 known limit (by construction, not a sensitivity arm): the 0.95-budget wait still holds an owed lift",
                   std::format(L"waits {}", LadderAutoWaits(l3, false, false, true)));
-            // (4) realSwap = the trial is not live-able (same graph at the running multiplier, multiplier <= built)
+            // (4) realSwap = the trial neither applies live (same graph at the running multiplier, multiplier <= built) nor is held (S3e: the hold's verdict)
             struct TS { int multiplier = 0, method = 0; };
             auto sg = [](const TS& a, const TS& b) { return a.multiplier == b.multiplier && a.method == b.method; };   // multiplier first, like SameGraph
             const TS c4{ 4, 1 };
-            const bool lowerSame = LadderTrialIsSwap(c4, TS{ 2, 1 }, 8, sg), upToBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 8, sg),
-                       aboveBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 4, sg), otherMethod = LadderTrialIsSwap(c4, TS{ 4, 2 }, 8, sg);
-            check(!lowerSame && !upToBuilt && aboveBuilt && otherMethod,
-                  L"P640 4 realSwap: a lower or up-to-built multiplier on the same graph is live (no swap); above built or another method is a swap",
-                  std::format(L"lower {} upToBuilt {} aboveBuilt {} otherMethod {}", lowerSame, upToBuilt, aboveBuilt, otherMethod));
-            const bool lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);
-            check(lowerPlain, L"P640 4 sensitivity: plain SameGraph without the multiplier substitution calls a live lower multiplier a swap (row FAILS)",
-                  std::format(L"swap {}", lowerPlain));
+            auto sw = [&](const TS& cur, const TS& t, int built, bool offFull) { return LadderTrialIsSwap(cur, t, built, sg, [](const TS& f, const TS& u) { return u.multiplier > f.multiplier; }, LadderPos{offFull ? 1 : 0}); };   // up = IsUpgrade's multiplier clause
+            // latched at the half (2x on 4x built, ladder cap 2, delivery 0, no ask), off full (S3b live): an upgrade on any graph is held, the merged cap stays
+            const bool lowerSame = sw(c4, TS{ 2, 1 }, 8, false), upToBuilt = sw(c4, TS{ 8, 1 }, 8, false), unknownBuilt = sw(c4, TS{ 2, 1 }, 0, false),
+                       otherMethod = sw(c4, TS{ 4, 2 }, 8, true), otherUp = sw(c4, TS{ 8, 2 }, 4, true), upLevel0 = sw(TS{ 2, 1 }, TS{ 5, 1 }, 4, false);
+            const int upRes = LadderCapResolved(0, 2, true, false, sw(TS{ 2, 1 }, TS{ 5, 1 }, 4, true));
+            check(!lowerSame && !upToBuilt && unknownBuilt && otherMethod && !otherUp && upLevel0 && upRes == LadderCapMerged(0, 2) && upRes == 2,
+                  L"P640 4 realSwap: live up to built or held by the upgrade hold (off full, any graph: the merged cap stays [S3d/S3e]) is no swap; built unknown, another graph at the running rate, or an upgrade at level 0 (the hold lets it through) is a swap",
+                  std::format(L"lower {} upToBuilt {} unknownBuilt {} otherMethod {} otherUp {} upLevel0 {} resolved {} (merged {})", lowerSame, upToBuilt, unknownBuilt, otherMethod, otherUp, upLevel0, upRes, LadderCapMerged(0, 2)));
+            const bool oldOtherUp = !(sg(TS{ 4, 2 }, c4) && 4 > 0), lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);   // the 96781a9 predicate (same graph, built known) / no substitution
+            check(LadderCapResolved(0, 2, true, false, oldOtherUp) != 2 && lowerPlain, L"P640 4 sensitivity: the 96781a9 predicate drops the merged cap for another graph's held upgrade; plain SameGraph calls a live lower multiplier a swap (row FAILS)",
+                  std::format(L"old resolved {} lowerPlain swap {}", LadderCapResolved(0, 2, true, false, oldOtherUp), lowerPlain));
         }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
@@ -5717,67 +5754,16 @@ int main()
             check(!(uOn.multiplier == v0.multiplier && uOn.rung2Carried) && uOff.multiplier == uOn.multiplier && uOff.srLevel == uOn.srLevel, L"P603 R3 sensitivity: running at Visuals' own pick (under budget): the same row FAILS (no carry, no difference)",
                   std::format(L"no rung 2 {} | rung 2 {}", line(uOff), line(uOn)));
         }
-        wprintf(L"  P597: %d failed\n", p597Fails);
+        wprintf(L"  P597: %d failed\n", check.fails);
     }
-    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
-    int vrrFails = 0;
+    // ---- VRR2 info (the probe's policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
     {
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
-        // ---- VRR-R2: the Windows portable routes' probe decided through pm::vrr (D1 window, D2 capability, D4 vendor) ----
-        {
-            using namespace pm::vrr;
-            auto nv = [](bool possible, bool caps, bool running, int m, int r) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.nvPossible = possible; f.nvCaps = caps; f.nvRunning = running; f.mode = m; f.request = r; return f; };
-            const int capsOnly = ToInt(DecideWin(nv(false, true, false, 2, 2), false).active), p22w = ToInt(DecideWin(nv(true, true, false, 2, 2), false).active),
-                      p11w = ToInt(DecideWin(nv(true, true, false, 1, 1), false).active), p11f = ToInt(DecideWin(nv(true, true, false, 1, 1), true).active),
-                      run22 = ToInt(DecideWin(nv(false, false, true, 2, 2), false).active), p00 = ToInt(DecideWin(nv(true, true, false, 0, 0), true).active);
-            check(capsOnly == 0 && p22w == 1 && p11w == 0 && p11f == 1 && run22 == 1 && p00 == 0,
-                  L"VRR-R2 D2 NVIDIA: monitor capability alone -> 0 (was 1); possible 2/2 windowed 1; 1/1 windowed 0, fullscreen 1; running 1; off 0",
-                  std::format(L"caps-only {} 2/2w {} 1/1w {} 1/1fs {} running {} 0/0 {}", capsOnly, p22w, p11w, p11f, run22, p00));
-            auto amd = [](bool sup, bool usable, bool on) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.amd = true; f.amdSupported = sup; f.amdUsable = usable; f.amdOn = on; return f; };
-            const VrrView amdMode = DecideWin(amd(true, false, false), true);
-            const int aFs = ToInt(DecideWin(amd(true, true, true), true).active), aWin = ToInt(DecideWin(amd(true, true, true), false).active), aOff = ToInt(DecideWin(amd(true, true, false), true).active),
-                      aMode = ToInt(amdMode.active), unk = ToInt(DecideWin(WinProbeFacts{}, true).active);
-            check(aFs == 1 && aWin == 0 && aOff == 0 && aMode == 0 && amdMode.how.find(L"display mode") != std::wstring::npos && unk == -1,
-                  L"VRR-R2 AMD: on + fullscreen 1; windowed 0; off 0; not usable in the mode 0; no driver answer -> unknown",
-                  std::format(L"fs {} win {} off {} mode {} ('{}') unknown {}", aFs, aWin, aOff, aMode, amdMode.how, unk));
-            const uint16_t vN = VendorFromDeviceId(L"PCI\\VEN_10DE&DEV_2B85&SUBSYS_00000000"), vA = VendorFromDeviceId(L"pci\\ven_1002&dev_744c"),
-                           vI = VendorFromDeviceId(L"PCI\\VEN_8086&DEV_E20B"), v0 = VendorFromDeviceId(L"ROOT\\BasicDisplay");
-            check(vN == kVenNvidia && vA == kVenAmd && vI == kVenIntel && v0 == 0 && NvidiaFirst(vN) && NvidiaFirst(0) && !NvidiaFirst(vA) && !NvidiaFirst(vI),
-                  L"VRR-R2 D4 vendor: adapter device ID -> NVIDIA / AMD / Intel / none; NVAPI first only for NVIDIA or unknown",
-                  std::format(L"{:04X} {:04X} {:04X} {:04X}", vN, vA, vI, v0));
-            const uintptr_t pick = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 }, { 3, true, false, 100 }, { 4, true, false, 2000 }, { 5, true, false, 0 } }),
-                            none = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 } });
-            check(pick == 4 && none == 0 && PortableFullscreen(1, false) && !PortableFullscreen(0, true) && PortableFullscreen(-1, true) && !PortableFullscreen(-1, false),
-                  L"VRR-R2 D1 window: largest visible, not minimized window of the process; none -> primary; host fullscreen flag wins, unknown -> window covers",
-                  std::format(L"pick {} none {}", pick, none));
-            WinProbeFacts nw = nv(true, true, false, 1, 1); nw.windowKnown = false;
-            const VrrView vw = DecideWin(nw, false);
-            const std::wstring line = VrrLogLine(DecideWin(nv(true, true, false, 1, 1), false), L"the test display");
-            const std::wstring want = L"VRR: NVIDIA G-SYNC capable yes, on yes, covers no, active no on the test display; G-SYNC is fullscreen-only and the player is windowed";
-            check(vw.how.ends_with(L"assumed primary display)") && line == want, L"VRR-R2 log: no window -> says primary display assumed; one line per probe",
-                  std::format(L"'{}' | '{}'", vw.how, line));
-            // VRR-R3: the filter's ProbeVrr and the portable DecideWin share NvCapable: all 8 possible / caps / running
-            // combinations x scope 1/1 and 2/2 x windowed / fullscreen give the same answer on both routes
-            int agree = 0, capsAlone = -1;
-            for (int b = 0; b < 8; ++b)
-                for (int m : { 1, 2 })
-                    for (bool fs : { false, true }) {
-                        const bool pos = (b & 1) != 0, cap = (b & 2) != 0, run = (b & 4) != 0;
-                        VrrProbe fp; fp.mode = m; fp.request = m; VrrDecide(fp, NvCapable(pos, cap, run), run, fs);
-                        const int portable = ToInt(DecideWin(nv(pos, cap, run, m, m), fs).active);
-                        agree += (fp.active ? 1 : 0) == portable;
-                        if (b == 2 && m == 2 && fs) capsAlone = portable;
-                    }
-            check(agree == 32 && capsAlone == 0 && NvCapable(true, false, false) && NvCapable(false, false, true) && !NvCapable(false, true, false),
-                  L"VRR-R3 one rule: filter and portable routes agree on all 32 cases; monitor capability alone -> fixed refresh on both",
-                  std::format(L"agree {}/32 caps-alone fs 2/2 {}", agree, capsAlone));
-        }
-        wprintf(L"  VRR2: %d failed\n", vrrFails);
         // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
         wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id from the NVAPI SDK): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
                 nvp::Load().restoreDefault ? L"resolved" : L"missing");
     }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails || vrrFails ? 1 : 0;
+    wprintf(L"auto_test: %d failed\n", g_failed);
+    return g_failed ? 1 : 0;
 }

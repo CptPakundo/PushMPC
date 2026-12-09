@@ -31,7 +31,12 @@ function Invoke-Git { & git.exe -C $Out @args; if ($LASTEXITCODE -ne 0) { Fail "
 $tag = $p.engine.tag; $commit = $p.engine.commit
 if (-not $tag -or -not $commit) { Fail "$Pin has no engine.tag / engine.commit" }
 if (-not $Source) { $Source = "https://github.com/$($p.engine.repository).git" }
-if ((Test-Path -LiteralPath $Out) -and (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1)) { Fail "$Out exists and is not empty" }
+if ((Test-Path -LiteralPath $Out) -and (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1)) {
+    # made before (one engine tree per branch tip): kept while its index still holds the pinned tree
+    $have = if (Test-Path -LiteralPath (Join-Path $Out '.git')) { "$(& git -C $Out write-tree)".Trim() } else { '' }
+    if ($have -and $have -eq $p.engine.tree -and -not $Patch.Count -and -not $ExpectTree) { Write-Host "engine-tree: $Out = pinned tree $have (made before)"; exit 0 }
+    Fail "$Out exists and is not empty$(if ($have) { " (tree $have, pinned $($p.engine.tree))" })"
+}
 New-Item -ItemType Directory -Force $Out | Out-Null
 
 # 1. the tag, byte for byte (no line-ending conversion: the patches and their blob ids depend on it)

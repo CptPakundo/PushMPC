@@ -42,10 +42,14 @@
 #include "../../logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
+#include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
-#include "pushmpc/eabi_settings.h"      // E-ABI: the extMask block -> engine values (also checked in auto_test)
+#include "PushCoreHdrCurve.h"           // HDRC-2: Veyra's HDR output curve (settings -> per-batch shader constants)
+#include "PushCoreHdrOut.h"             // PASS-5: the curve record in force + the published output HDR info (one lock)
+#include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
+#include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/PushCoreGrain.h"         // P410 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE=1, the grain merge on the frame path
 #include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
 #include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
@@ -69,7 +73,8 @@
 #include "veyra/pipeline/GpuPassUtils.h"
 #include "veyra/pushflow/PushFlowBackend.h"
 #include "veyra/gfx/AmfFrcBackend.h"
-#include "veyra/gfx/FsrFgPresenter.h"   // VEYRA_FSR_PAIR_API: the anime FSR pair hunks of patches/engine/veyra-2.2.4-pushmpc.patch
+#include "veyra/gfx/RifeDmlBackend.h"     // fg.method veyra.rife (E-ABI EXT_IMPL_PICK)
+#include "veyra/gfx/FsrFgPresenter.h"   // VEYRA_FSR_PAIR_API: the anime FSR pair hunks of the engine patch named in scripts/engine-pin.json
 #include "veyra/ngx/DlssgLite.h"
 #include "veyra/ngx/NvOfSession.h"          // builtWithSdk: the NVOF frame generation capability
 #include "PushCoreSelfTest.h"                // pushcore_features: the registered vendor methods' bits
@@ -310,7 +315,7 @@ static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
 static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
 static_assert(offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings NR dials offset (after extReserved)");
-static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR, "PushCoreSettings NR dials layout");
+static_assert(offsetof(PushCoreSettings, hdrCurve) == PUSHCORE_SETTINGS_SIZE_NR_HDR && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE, "PushCoreSettings HDR curve layout");
 // the NR dials carry the engine's NrSizePolicy number as is (every engine tree pushcore builds with)
 static_assert(PUSHCORE_NR_SIZE_REALTIME == unsigned(veyra::pipeline::NrSizePolicy::Realtime) && PUSHCORE_NR_SIZE_NATIVE == unsigned(veyra::pipeline::NrSizePolicy::Native)
               && PUSHCORE_NR_SIZE_AUTO == unsigned(veyra::pipeline::NrSizePolicy::Auto), "PUSHCORE_NR_SIZE_* = pipeline::NrSizePolicy");
@@ -443,6 +448,9 @@ bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     s.structSize = sizeof(PushCoreSettings);
     // E-ABI: only the bits whose field the caller's struct holds (unknown bits dropped); 0 for a struct before the block
     s.extMask = pushmpc::eabi::ClampMask(s.extMask, in->structSize);
+    // HDR curve: an old host (or the bit clear) = off; the id is a host buffer, terminated here before any lookup
+    if (!(s.extMask & PUSHCORE_EXT_HDR_CURVE)) { std::memset(s.hdrCurve, 0, sizeof(s.hdrCurve)); s.hdrCurvePeakNits = 0; }
+    s.hdrCurve[sizeof(s.hdrCurve) - 1] = 0;
     // grain removal (settings plumbing; no pass acts on it yet): clamp to 0..2 and a sane factor
     if (s.grainRemoval < 0 || s.grainRemoval > 2) s.grainRemoval = 0;
     s.grainStrength = float(pm::grain::StrengthOf(s.grainStrength));   // the one strength rule (logic/picture/grain.h)
@@ -566,6 +574,11 @@ pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
     if (vendor == 0x10DE && fam == PUSHCORE_FAMILY_RTX30) return pmu::Unlock::AmpereDlssg;
     return pmu::Unlock::Count;
 }
+pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
+    const pmu::SelfTest t = pmu::ReadSelfTest(u, key);
+    if (t.retest) veyra::log::info("pushcore", std::format("self-test {}: an earlier \"did not finish\" failure was cleared (before 12-08 two graphs of one player read as a crash): it runs again", narrow(pmu::UnlockName(u))));
+    return t;
+}
 // DLSS-G through the community port (unlock TuringDlssg / AmpereDlssg): NVIDIA's DLSS-G runtime 310.9.16 with the port's
 // SM75 / SM86 kernels (PushCoreDlssgPort.h; Setup fetches the port pinned). Eligible when the pinned files are there;
 // Auto tries it once on a new adapter + driver (the first DLSS-G open on the port is the self-test: the port installs,
@@ -580,32 +593,14 @@ std::wstring portSelfTestKey(uint32_t vendor, uint32_t device, const LUID& luid)
 pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t device, const LUID& luid, bool files) {
     std::wstring src;
     const pmu::UnlockMode mode = pmu::ReadUnlockMode(u, &src);
-    const pmu::SelfTest t = pmu::ReadSelfTest(u, portSelfTestKey(vendor, device, luid));
+    const pmu::SelfTest t = readSelfTest(u, portSelfTestKey(vendor, device, luid));
     pmu::UnlockDecision d = pmu::DecideUnlock(u, mode, files, L"the community DLSS-G port is not installed (Setup fetches it on RTX 20, GTX 16 and RTX 30 cards)", t, false, src);
     const std::wstring drop = pmu::PortSelfTestDropWhy(t, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)), portVersionW());
     if (!drop.empty() && files && mode != pmu::UnlockMode::Off) d.why += L"; " + drop;
     return d;
 }
-// Crash guard for the port's self-test: the value "Running" (the adapter + driver key) is set while a self-test graph
-// runs and cleared when it records a result or closes cleanly. Found at the next open, the earlier attempt ended the
-// player process (crash or kill): that counts as a failed self-test, so a crashing port is never tried twice.
-std::wstring portSelfTestPath(pmu::Unlock u) { return pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + pmu::UnlockName(u); }
-std::wstring portRunningKey(pmu::Unlock u) {
-    HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    const std::wstring v = pmu::RegStr(k, L"Running");
-    RegCloseKey(k);
-    return v;
-}
 // RTX 30: the DLSS-G backend this process is latched to (both patch DLSS-G in-process: never both in one process)
 std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
-void setPortRunning(pmu::Unlock u, const std::wstring& key) {
-    HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
-    if (key.empty()) RegDeleteValueW(k, L"Running");
-    else RegSetValueExW(k, L"Running", 0, REG_SZ, reinterpret_cast<const BYTE*>(key.c_str()), DWORD((key.size() + 1) * sizeof(wchar_t)));
-    RegCloseKey(k);
-}
 
 // HelixSR (PushCoreHelix.h). Its frame generation: on GPUs without DLSS-G / VFG (GTX, Radeon, Intel, other hardware);
 // HLX FSR 4 as the FSR upscaler: RX 5000 (Full network) and GTX 16 / GTX 10 (Lite), where AMD's DLL only has FSR 3.1.
@@ -629,7 +624,7 @@ bool hlxFsr4Files(int kind) {
 pmu::UnlockDecision communityDecision(pmu::Unlock u, uint32_t vendor, uint32_t device, const LUID& luid, bool files, const wchar_t* notInstalled) {
     std::wstring src;
     const pmu::UnlockMode mode = pmu::ReadUnlockMode(u, &src);
-    const pmu::SelfTest t = pmu::ReadSelfTest(u, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)));
+    const pmu::SelfTest t = readSelfTest(u, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)));
     return pmu::DecideUnlock(u, mode, files, notInstalled, t, false, src);
 }
 // HLX FSR 4 is loaded once per process (the FidelityFX loader finds its provider by name): the folder this process uses
@@ -670,6 +665,13 @@ pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, con
 pushmpc::dmlvfg::Decision dmlVfgDecide(const DXGI_ADAPTER_DESC1& d, const std::wstring& rt) {
     return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt, familyOf(d.VendorId, d.Description));
 }
+// NVIDIA optical flow on this adapter (T5b): NVOFA on the card (every Turing but TU117, Ampere and later), the NvofWarp off
+// switch, a core built with the Optical Flow SDK. ONE fact for the NVOF FG capability and the motion rule's Caps.nvidiaFlow.
+struct NvFlowFact { bool nvofa, off, sdk; bool usable() const { return nvofa && !off && sdk; } };
+NvFlowFact nvidiaFlowFact(uint32_t vendor, uint32_t device, uint32_t family, const std::wstring& name) {
+    return { pmu::HasNvofa(vendor, device, rtxFamily(family), name), pmu::ReadUnlockMode(pmu::Unlock::NvofWarp) == pmu::UnlockMode::Off,
+             veyra::ngx::NvOfSession::builtWithSdk() };
+}
 
 void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
     const std::wstring name = d.Description;
@@ -688,14 +690,12 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         std::snprintf(c.reason[bit], sizeof(c.reason[bit]), "%s", !hardware ? needHw : needFiles);
     };
     const std::wstring rt = runtimeDir.wstring();
-    // T5b: NVOF frame generation (FSR 3.1 interpolation on NVIDIA's optical-flow hardware): NVOFA on the card (every Turing
-    // but TU117, Ampere and later), a core built with the Optical Flow SDK, the FidelityFX files; off switch NvofWarp
+    // T5b: NVOF frame generation (FSR 3.1 interpolation on NVIDIA's optical flow, nvidiaFlowFact) + the FidelityFX files
     {
-        const bool nvofa = pmu::HasNvofa(v, d.DeviceId, rtx, name);
-        const bool offSwitch = pmu::ReadUnlockMode(pmu::Unlock::NvofWarp) == pmu::UnlockMode::Off;
+        const NvFlowFact nf = nvidiaFlowFact(v, d.DeviceId, fam, name);
         const bool ffx = fsrLoader && fileExists(fsr / L"amd_fidelityfx_framegeneration_dx12.dll");
-        set(PUSHCORE_CAP_NVOF_FG, nvofa && !offSwitch, ffx && veyra::ngx::NvOfSession::builtWithSdk(),
-            offSwitch ? "switched off (PUSHMPC_DISABLE_NVOFWARP / Unlocks NvofWarp = 0)" : "needs NVIDIA's optical-flow hardware (Turing except GTX 1650 / TU117, or newer)",
+        set(PUSHCORE_CAP_NVOF_FG, nf.nvofa && !nf.off, ffx && nf.sdk,
+            nf.off ? "switched off (PUSHMPC_DISABLE_NVOFWARP / Unlocks NvofWarp = 0)" : "needs NVIDIA's optical-flow hardware (Turing except GTX 1650 / TU117, or newer)",
             !ffx ? "the FidelityFX files are not installed (runtime_local\\amd\\fidelityfx)" : "this pushcore was built without NVIDIA Optical Flow support");
     }
     // G10: Intel XeSS frame generation and super resolution (PushCoreXessCaps.cpp: Intel GPU or the files installed, the
@@ -896,7 +896,7 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     return TRUE;
 }
 
-struct PushCore {
+struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + their list: PushCoreEgress.h
     // ---- F-T1 diagnostics: the step a reload / close / open is in (pushcore_debugPhase; each change is logged) ----
     std::atomic<const char*> phase{ "idle" };
     std::atomic<int64_t> phaseAt{ 0 };   // Clock ticks
@@ -943,17 +943,20 @@ struct PushCore {
     uint32_t subtitlePoll = 0;
     // Subtitle Hold Auto (settings.subtitleHold == 2): the pass detects on every frame, composes only while burned-in
     // text is found (gate below); counters of consecutive polls above / below the thresholds
-    bool subAutoInit = false, subCompose = false;
-    bool signsOn = false, signsCompose = false;       // anime round 5: the sign hold (the subtitle pass over the whole picture)
+    bool subCompose = false;
+    bool signsOn = false;       // anime round 5: the sign hold (the subtitle pass over the whole picture)
     bool lineNvofOn = false, lineNvofCompose = true;  // anime round 5: NVOF FG line-art protection (PushMpcLinePass)
     uint32_t subOnRun = 0, subOffRun = 0;
     // Live HUD Lock (settings.hudLock; PushCoreStats.hudLock*), read on the submit thread. Auto (2): the lock learns and
     // counts on every real frame and composes only while a static overlay over a moving picture is found (gate below)
-    std::atomic<uint32_t> hudState{0}, hudPixels{0}, hudMoving{0};
+    std::atomic<uint32_t> hudState{0}, hudPixels{0}, hudMoving{0}; uint32_t implRun = 0;   // implRun: PushCoreStats.implRun (the E-ABI picks the graph is described with)
+    bool srRuns = false;   // an upscaler runs: the graph describes an SR stage, or Intel VSR runs before the graph (feeds the NIS slot + st.srMethod)
+    bool hdrSource() const { return stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67; }   // PQ / HLG
     uint32_t hudPoll = 0, hudOnRun = 0, hudOffRun = 0;
     bool hudAutoInit = false, hudCompose = false;
     std::string fgNote;
     uint32_t family = PUSHCORE_FAMILY_UNKNOWN;
+    bool nvidiaFlow = false;   // nvidiaFlowFact(...).usable() for this adapter, set once at open: the motion rule's hardware fact
     // ---- Intel video methods (PushCoreIntel.h): a D3D11 device beside the graph on the same adapter (the bridge),
     // Intel VSR on it before the graph (the graph then takes the upscaled frame, its own upscaler off), Intel VPL frame
     // interpolation on it after the graph (graph frame generation off)
@@ -1011,53 +1014,19 @@ struct PushCore {
     pushmpc::eabi::Resolved eabi;         // buildFromPushMpc: the E-ABI values of this graph (mask 0 = none applied)
     bool fg = false;
     bool hdrIn = false, hdrOut = false;
-    bool hdrHint = false, hdrCurveOn = false;
-    DXGI_HDR_METADATA_HDR10 hdrMeta{};
+    pushmpc::hdrout::State hdrInfo;   // HDRC-2 curve record (Batch::curve stamps its k) + PASS-4 output HDR info: PushCoreHdrOut.h
 
     // ---- FG admission (PushFPS EngineController admitFg for a file, simplified: see admit()) ----
     struct Inflight { double finishMs; uint64_t fenceValue; };
     std::deque<Inflight> inflight;          // predicted GPU finish of submitted source frames (host ms)
-    struct CostWindow {                     // measured GPU ms of the last 20 s (older samples describe another load)
-        std::deque<std::pair<Clock::time_point, double>> v;
-        void push(double ms) { if (ms > 0 && std::isfinite(ms)) { v.emplace_back(Clock::now(), ms); if (v.size() > 64) v.pop_front(); } }
-        size_t keep = 0;                    // never age below this many samples (the last known cost stays usable)
-        void age() { const auto cut = Clock::now() - std::chrono::seconds(20); while (v.size() > keep && v.front().first < cut) v.pop_front(); }
-        void dropOlderThan(std::chrono::seconds s) { const auto cut = Clock::now() - s; while (!v.empty() && v.front().first < cut) v.pop_front(); }
-        size_t size() { age(); return v.size(); }
-        void clear() { v.clear(); }
-        double q75() { return pct(0.75); }   // admission cost (p75; p90 kept 1.0x in 2X groups after load spikes)
-        double p50() { return pct(0.5); }    // queue prediction
-        std::pair<double, uint32_t> recentP50(std::chrono::milliseconds span) {   // median of the samples in the last `span`
-            const auto cut = Clock::now() - span;
-            std::vector<double> x;
-            for (auto& e : v) if (e.first >= cut) x.push_back(e.second);
-            if (x.empty()) return {-1.0, 0u};
-            std::nth_element(x.begin(), x.begin() + x.size() / 2, x.end());
-            return {x[x.size() / 2], uint32_t(x.size())};
-        }
-        double recentPct(std::chrono::milliseconds span, double q) {   // the q quantile of the samples in the last `span` (pct's rule)
-            const auto cut = Clock::now() - span;
-            std::vector<double> x;
-            for (auto& e : v) if (e.first >= cut) x.push_back(e.second);
-            if (x.empty()) return -1.0;
-            const size_t k = std::min(x.size() - 1, size_t(std::max(1.0, std::ceil(q * x.size()))) - 1);
-            std::nth_element(x.begin(), x.begin() + k, x.end());
-            return x[k];
-        }
-        double pct(double q) {
-            age();
-            if (v.empty()) return -1;
-            std::vector<double> x; x.reserve(v.size());
-            for (auto& e : v) x.push_back(e.second);
-            const size_t k = std::min(x.size() - 1, size_t(std::max(1.0, std::ceil(q * x.size()))) - 1);
-            std::nth_element(x.begin(), x.begin() + k, x.end());
-            return x[k];
-        }
-    };
-    CostWindow costFull, costReduced, costFirst, costFirstBatch; // graph span (full/reduced groups), FG1, FG batch
-    CostWindow costFast;                    // P477: graph span of fast-model pairs (code 5), never in costFull
-    void initCostWindows() { costFull.keep = costFirst.keep = costFirstBatch.keep = costFast.keep = 8; costReduced.keep = 4; }
-    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477)
+    // measured GPU ms (StageCost.h Window: the last 20 s, at most 64 samples, never aged below `keep`); pct(0.75) is the
+    // admission cost (p75; p90 kept 1.0x in 2X groups after load spikes), pct(0.5) the queue prediction
+    static constexpr double kAdmitPct = 0.75;   // the admission cost's percentile (p75: the reason in the comment above)
+    pushmpc::stagecost::Window costFull{.cap = 64, .keep = 8}, costReduced{.cap = 64, .keep = 4};   // graph span (full/reduced groups)
+    pushmpc::stagecost::Window costFirst{.cap = 64, .keep = 8}, costFirstBatch{.cap = 64, .keep = 8};   // FG1, FG batch
+    pushmpc::stagecost::Window costFast{.cap = 64, .keep = 8};   // P477: graph span of fast-model pairs (code 5), never in costFull
+    pushmpc::stagecost::ParkByK parkedCosts;   // CAD-4a: the costs below + stage + hand-off history per multiplier (StageCost.h)
+    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477), 6 another k (CAD-4a)
     pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
     uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
     std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
@@ -1162,7 +1131,7 @@ struct PushCore {
     std::deque<Pending> pendingIn;         // ingested, the test result not read yet
     Pending gmQPending;                    // P686g TEST ONLY (route Q): the q held frame's queue entry, built at its own ingest
     std::map<uint64_t, Pending> waiting;   // tested: waiting for the next distinct frame, or for the graph
-    struct ReadyGraph { uint64_t seq; uint32_t multiplier, gap; };
+    struct ReadyGraph { uint64_t seq; uint32_t multiplier, gap, k; };   // CAD-4a: k = the running multiplier multiplier was asked at
     std::deque<ReadyGraph> readyGraph;     // to the graph, in order, when it has a slot
     static constexpr size_t kMaxQueued = pushmpc::held::kLookahead + pushmpc::held::kCascadeLookahead + 3;   // waiting held frames + the repair's lookahead (the cascade: 6) + tested + new (12; 9 before)
     int prevIngestSlot = -1;              // the ingress slot of the source frame before (the test's reference)
@@ -1223,7 +1192,7 @@ struct PushCore {
     std::map<uint64_t, bool> tStill;
     static constexpr size_t kTransientKeep = size_t(pushmpc::held::kStillLookback) + 8;
     uint64_t tLastStat = 0; bool tAnyStat = false;
-    uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0; bool tLogged = false;
+    uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0;
     uint64_t tMarked = 0, tReleased = 0, tArmedReleased = 0;   // P40: marked frames, of them released by the still gate; armed route pairs released
     bool markedAt(uint64_t q) const {
         if (auto a = tMarks.find(q); a != tMarks.end() && (a->second.flash || a->second.insert)) return true;
@@ -1305,9 +1274,7 @@ struct PushCore {
         leadHist.push_back(lead);
         while (leadHist.size() > 64) leadHist.pop_front();
         if (leadHist.size() < 16) return;
-        std::vector<double> v(leadHist.begin(), leadHist.end());
-        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-        const double med = v[v.size() / 2];
+        const double med = pushmpc::stagecost::UpperMedian({leadHist.begin(), leadHist.end()});
         if (lead >= med - kLateDiagDropMs) return;
         ++lateDiagSeen;
         const auto t = Clock::now();
@@ -1331,10 +1298,14 @@ struct PushCore {
         if (handoff == Clock::time_point{}) return;
         handoutHist.push_back(std::chrono::duration<double, std::milli>(Clock::now() - handoff).count());
         while (handoutHist.size() > 32) handoutHist.pop_front();
+        handoutP95 = handoutPct95();
+    }
+    double handoutPct95() const {
+        if (handoutHist.empty()) return 0;
         std::vector<double> v(handoutHist.begin(), handoutHist.end());
         const size_t k = std::min(v.size() - 1, size_t(0.95 * double(v.size())));
         std::nth_element(v.begin(), v.begin() + k, v.end());
-        handoutP95 = v[k];
+        return v[k];
     }
     void clearHandout() { handoutHist.clear(); handoutP95 = 0; leadLogged = leadCapLogged = false; }
     double deadlineLeadMs() {
@@ -1639,11 +1610,11 @@ struct PushCore {
     // the repair's GPU time: D3D12 timestamps around its span-stream work, per repaired frame (16 in flight)
     ComPtr<ID3D12QueryHeap> repairQueries; ComPtr<ID3D12Resource> repairQueryBuf; const uint64_t* repairQueryMap = nullptr;
     uint64_t repairQueryValue[16]{}; uint32_t repairQueryNext = 0; int repairQueryCur = -1; double tsPerMs = 0;
-    CostWindow costRepair;
+    pushmpc::stagecost::Window costRepair{.cap = 64};
     // The route's other GPU work (PushCoreStats route block, round 6): the hold compose per composed pair and the
     // held-frame / flash test per tested frame, D3D11 timestamps (PushCoreTimer11.h), and what the source frames given to
     // the graph carried (repaired, composed) over the last 3 s, for the shares. Measured only: nothing here is estimated.
-    CostWindow costCompose, costTest;
+    pushmpc::stagecost::Window costCompose{.cap = 64}, costTest{.cap = 64};
     pushmpc::GpuTimer11 routeTimer;
     uint8_t routeTimerKind[pushmpc::GpuTimer11::kSlots]{};   // 1 compose, 2 test
     // the stage block (PushCoreStats, measured only): GPU ms per stage of this stream; the test span's mid point splits the
@@ -1775,14 +1746,6 @@ struct PushCore {
     // ---- egress ----
     uint32_t egressMode = PUSHCORE_EGRESS_DIRECT;
     std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
-    struct OutSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t releaseValue = 0; bool held = false; };
-    std::vector<OutSlot> outSlots;        // copy mode ring
-    uint32_t outNext = 0;
-    static constexpr uint32_t kCopyLists = 8;
-    ComPtr<ID3D12CommandAllocator> copyAlloc[kCopyLists];
-    uint64_t copyAllocValue[kCopyLists]{};
-    ComPtr<ID3D12GraphicsCommandList> copyList;
-    uint32_t copyNext = 0;
 
     // ---- frames ----
     // a hold compose decided when the pair went to the graph (composeHolds); deferred: issued when the batch is polled and
@@ -1805,6 +1768,7 @@ struct PushCore {
         bool vplReset = false, vplStarted = false, vplDone = false;
         std::vector<pushmpc::VplEgress::Gen> vplGen;
         uint64_t vplReady = 0; int64_t prevPts = 0; uint32_t vplNext = 0; int32_t fgLevel = 0;
+        pushmpc::hdrcurve::Constants curve;   // HDRC-2: the curve in force at this frame's submit (graph + VPL outputs read it)
         HoldJob hold;
         double toGraphMs = -1;                // P343 (diagnostic): the frame's submit to pushcore -> its hand-off to the graph
         Clock::time_point handoff{};          // P343: when it was given to the graph (wall clock)
@@ -1836,7 +1800,7 @@ struct PushCore {
         }
         return holdDeferCached != 0;
     }
-    struct Lease { std::shared_ptr<veyra::pipeline::FrameLease> graphLease; uint32_t kind = 0, parity = 0; int outSlot = -1; int xefgSlot = -1, vplSlot = -1; };
+    struct Lease { std::shared_ptr<veyra::pipeline::FrameLease> graphLease; uint32_t kind = 0, parity = 0; int outSlot = -1, curveSlot = -1; int xefgSlot = -1, vplSlot = -1; };
     std::map<uint64_t, Lease> leases;
     uint64_t nextLease = 1;
     // G10: the XeFG route (fgBackend XEFG): the stage (it owns the outputs), pushcore's own cut guard on the real frames
@@ -1916,6 +1880,9 @@ struct PushCore {
         // P591 (P573/P582): the engine's DirectML VFG route (2.2.4 vfgPerfOptimized, default true) stays off on NVIDIA until its
         // DML gates pass, so routing cannot flip silently; engines without the field (g6eng) compile this away
         PinVfgPerfOptimized(s, nvidia);
+        if (!nvidia && settings.videoHdr) {   // HDR output, decided once before the FG method (RifeDml: SDR only; the graph's hdrOutput is the same call)
+            veyra::log::info("pushcore", std::format("RTX Video HDR needs NVIDIA: off ({}'s own SDR to HDR shader runs in the filter)", pm::names::kProductNameA)); settings.videoHdr = 0; }
+        s.videoHdr.enabled = settings.videoHdr != 0; const bool hdrOutWanted = s.useHdrPreview(hdrSource(), stream.displayHdr != 0);
         // frame generation method (tryFg: the asked-for one, or the next of the fallback chain); the optical flow provider
         // is not set here: one motion rule (logic/auto/motion.h) names it below, once SR and NR are known
         uint32_t cap = PUSHCORE_MAX_MULTIPLIER;   // VFG
@@ -1936,7 +1903,7 @@ struct PushCore {
             break;
         case PUSHCORE_FG_PUSHFLOW:
             s.frameGenerationBackend = FrameGenerationBackend::PushFlow;
-            cap = PUSHCORE_MAX_MULTIPLIER;   // flow once above 4x (the PushFlow 16x hunks of patches/engine/veyra-2.2.4-pushmpc.patch)
+            cap = PUSHCORE_MAX_MULTIPLIER;   // flow once above 4x (the PushFlow 16x hunks of the engine patch named in scripts/engine-pin.json)
             break;
         case PUSHCORE_FG_XEFG:
             // G10: PushFPS's XeSS present-sink mode (the graph makes the real frames at the output size and the motion its
@@ -1987,6 +1954,9 @@ struct PushCore {
         // VFG: the NvVFX model (0..2); PushFlow: its tier (EnhancementSettings keeps PushFlow's tier in vfgQuality)
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
         eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
+        if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1) {   // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): installed, 2x-3x, SDR output only
+            const char* why = !veyra::gfx::RifeDmlBackend::compiledIn() || !veyra::gfx::RifeDmlBackend::runtimeInstalled() ? "not installed" : hdrOutWanted ? "HDR output (RIFE is SDR only)" : nullptr;
+            if (!why) { s.frameGenerationBackend = FrameGenerationBackend::Rife; cap = std::min(cap, 3u); } else if (!settingsProbe) veyra::log::info("pushcore", std::format("fg.method veyra.rife asked: PushFlow runs ({})", why)); }
         s.vfgQuality = tryFg == PUSHCORE_FG_PUSHFLOW ? std::min<uint32_t>(settings.fgTier, 2u) : std::min<uint32_t>(settings.vfgQuality, eabi.vfgQualityCap);
         s.vfgQuality = pushmpc::dmlvfg::ClampQuality(s.frameGenerationBackend == FrameGenerationBackend::AmdVfg, s.vfgQuality);   // P633/P639: 1..2, no mixed tiers
         s.multiplier = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE ? std::min<uint32_t>(settings.multiplier, cap) : 1u;
@@ -2065,7 +2035,7 @@ struct PushCore {
         } else if (runSr == PUSHCORE_SR_METHOD_FSR) {
             s.videoSrQuality = kVideoSrFsr;   // FidelityFX picks FSR 4.1 (ML / INT8) where the driver offers it
         } else if (runSr == PUSHCORE_SR_METHOD_NIS) {
-            s.videoSrQuality = kVideoSrPushNis;   // PushFPS NisPass (engine id 100); Veyra's NisScaler keeps kVideoSrNis
+            s.videoSrQuality = eabi.pick(pushmpc::eabi::Impl::Nis) == 1 ? kVideoSrNis : kVideoSrPushNis;   // E-ABI EXT_IMPL_PICK: Auto = PushFPS NisPass (id 100)
         }
         if (runSr == PUSHCORE_SR_METHOD_XESS) {
             // G10: Intel XeSS SR in the graph's temporal upscaler slot (FSR's: the same flow motion, depth, reset rule and
@@ -2086,31 +2056,12 @@ struct PushCore {
         }
         s.srTarget = settings.srTarget == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd
                    : settings.srTarget == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K;
-        // E-ABI (PushCoreSettings.extMask): each engine field only when its bit is set, else the engine default as before.
-        // Smart SR / deblur only for RTX VSR on a real NVIDIA adapter (runSr RTX: not ZLUDA, not the anime route, whose
-        // graphs fake nvidiaAdapter later); deblur only at the source size (an upscale keeps the asked SR).
+        // E-ABI (PushCoreSettings.extMask, PushCoreEabi.h). rtxReal: runSr RTX (not ZLUDA, not the anime route, whose graphs fake nvidiaAdapter later)
         {
             const bool rtxReal = nvidia && runSr == PUSHCORE_SR_METHOD_RTX && s.sr;
             const bool enlarges = veyra::pipeline::srStageExtents({stream.width, stream.height}, s.srTarget).enlarges();
             eabi = pushmpc::eabi::Resolve(settings, rtxReal, tryFg == PUSHCORE_FG_VFG, enlarges);
-            const uint32_t m = eabi.mask;
-            if (m & PUSHCORE_EXT_VFG_FLOW) s.vfgFlowResolution = eabi.vfgFlowRes;
-            if (m & PUSHCORE_EXT_VFG_HIGH_FLOW) s.vfgHighFlowResolution = eabi.vfgHighFlowRes;
-            if (m & PUSHCORE_EXT_VSR_STRENGTH) s.vsrStrength = eabi.vsrStrength;
-            if (m & PUSHCORE_EXT_SMART_SR) s.smartSr = eabi.smartSr;
-            if (m & PUSHCORE_EXT_DEBLUR) s.videoSrQuality = videoSrQualityFor(VideoSrFamily::Deblur, eabi.deblurTier);
-            if (m & PUSHCORE_EXT_FSR_RCAS) s.fsrSrSharpness = eabi.fsrSharpness;
-            if (m & PUSHCORE_EXT_NIS_SHARP) s.nisSharpness = eabi.nisSharpness;
-            if (m & PUSHCORE_EXT_FG_GUARDS) { s.fgAntiFlicker = eabi.antiFlicker; s.fgBorderGuard = eabi.borderGuard; }
-            if (m & PUSHCORE_EXT_HUD_PROTECT) s.hudProtect = HudProtectMode(eabi.hudProtect);
-            if (m & PUSHCORE_EXT_VIDEO_DENOISE) s.videoDenoiseEnabled = eabi.videoDenoise;
-            if (settings.extMask != 0)
-                veyra::log::info("pushcore", std::format("E-ABI: asked {:#x}, applied {:#x}: VFG flow {} / high {}, VFG quality cap {}, fast fallback {}, VSR strength {}, "
-                    "Smart SR {}, deblur {}, FSR RCAS {}, NIS {}, anti-flicker {}, border guard {}, HUD protect {}, video denoise {}",
-                    settings.extMask, m, eabi.vfgFlowRes, eabi.vfgHighFlowRes, eabi.vfgQualityCap, eabi.fastFallback, eabi.vsrStrength, eabi.smartSr, eabi.deblurTier,
-                    eabi.fsrSharpness, eabi.nisSharpness, eabi.antiFlicker, eabi.borderGuard, eabi.hudProtect, eabi.videoDenoise));
-            if ((settings.extMask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) & ~m)
-                veyra::log::info("pushcore", std::format("E-ABI: Smart SR / deblur not applied ({})", !rtxReal ? "needs RTX VSR on an NVIDIA GPU" : enlarges ? "deblur: an upscale is needed" : "value out of range"));
+            pushmpc::eabi::Apply(s, eabi, settings.extMask, rtxReal, enlarges);
         }
         s.nr = settings.nr != 0;
         // PushFPS's default NR runtime (Ampere) is the community SF build (RTX 20-50); without it NVIDIA's original NR
@@ -2128,8 +2079,6 @@ struct PushCore {
         // What a non-NVIDIA GPU cannot run (PushFPS's disableUnsupportedNvidiaEffects): RTX Video HDR, NVIDIA NR on a
         // card without an AMD NR provider, VFG / DLSS-G (the fallback chain moves past them before this point)
         if (!nvidia) {
-            if (settings.videoHdr) veyra::log::info("pushcore", std::format("RTX Video HDR needs NVIDIA: off ({}'s own SDR to HDR shader runs in the filter)", pm::names::kProductNameA));
-            settings.videoHdr = 0;
             if (s.nr && !amd) { s.nr = false; veyra::log::info("pushcore", "Neural Rendering needs NVIDIA RTX or AMD RX 7000 / 9000: off"); }
             if (s.frameGenerationBackend == FrameGenerationBackend::Vfg || s.frameGenerationBackend == FrameGenerationBackend::Dlss) s.multiplier = 1;
         }
@@ -2137,15 +2086,17 @@ struct PushCore {
         if (s.nr) {
             s.model.tone = nrd.tone;
             s.model.structure = nrd.structure;
+            if (nrd.hdrProtect >= 0) s.model.hdrHighlightProtection = nrd.hdrProtect == 1;   // NVIDIA NR HDR only (the engine's AMD / residual paths ignore it)
+            veyra::log::info("pushcore", std::format("NR HDR highlight protection {}", s.model.hdrHighlightProtection));
             if (nrd.dials) {
                 s.model.intensity = nrd.intensity; s.model.skin = nrd.skin; s.model.style = nrd.style; s.model.autoMask = nrd.autoMask;
                 s.model.performance = nrd.performance;
                 s.residual.total = nrd.residual;
                 s.nrTemporal = nrd.temporal;
                 s.nrPolicy = veyra::pipeline::NrSizePolicy(nrd.size);
-                if (nrd.bad)
-                    veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128)", nrd.bad));
             }
+            if (nrd.bad)
+                veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128, HDR protection 256)", nrd.bad));
         }
         // the optical flow provider: ONE rule over this graph's motion consumers (logic/auto/motion.h; traits + cost as data)
         {
@@ -2158,11 +2109,10 @@ struct PushCore {
             f.guardFlow = guardFlowMode() == 1;   // wanted; the rule's per-method table says if it is read. Mode 2 (calibration): after the rule
             const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height, fw = guardFlowWidth();
             if (srcW > fw) { f.guardW = fw; f.guardH = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
-            const mo::Plan plan = mo::decide(mo::needs(f), mo::Caps{ nvidia }, mo::m2bPrior());
+            const mo::Plan plan = mo::decide(mo::needs(f), mo::Caps{ nvidiaFlow }, mo::m2bPrior());
             s.opticalFlowBackend = plan.provider == mo::Provider::Nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
             if (!settingsProbe) motionPlan = plan;   // a live settings check leaves the built graph's plan as built
         }
-        s.videoHdr.enabled = settings.videoHdr != 0;
         if (settings.videoHdrPeak >= 400 && settings.videoHdrPeak <= 2000) s.videoHdr.peakNits = settings.videoHdrPeak;   // PushMPC's HDR boost
         order.reset();
         if (const auto e = s.validate(); !e.empty()) { fail(std::string(pm::names::kProductNameA) + " settings invalid: " + e); return false; }
@@ -2205,7 +2155,9 @@ struct PushCore {
         // Any DirectX 12 GPU (PushMPC 0.6): NVIDIA RTX runs the NGX stages; AMD, Intel and GTX run FSR / NIS, PushFlow,
         // FSR FG and AMD FRC, and the AMD NR runtimes (the graph skips the NGX core for them)
         family = familyOf(ad.VendorId, ad.Description);
-        veyra::log::info("pushcore", std::format("adapter vendor 0x{:04X} device 0x{:04X} family {} ({})", ad.VendorId, ad.DeviceId, family, narrow(ad.Description)));
+        nvidiaFlow = nvidiaFlowFact(ad.VendorId, ad.DeviceId, family, ad.Description).usable();
+        veyra::log::info("pushcore", std::format("adapter vendor 0x{:04X} device 0x{:04X} family {} ({}), NVIDIA optical flow {}", ad.VendorId, ad.DeviceId, family,
+                                                 narrow(ad.Description), nvidiaFlow ? "usable" : "not usable"));
         // G11: RTX VSR through ZLUDA (RX 7000 / 9000): the unlock's decision, and its self-test in the background when this
         // adapter + driver has no result yet (only while a player has PushMPC open; FSR until it has passed)
         if (ad.VendorId == 0x1002 && pmu::ZludaEligibleFamily(family)) {
@@ -2282,8 +2234,7 @@ struct PushCore {
                                                  narrow(ctx.adapter().description), luid));
         // Deband: prepared for every 8-bit SDR stream (shaders compiled once, so switching it on later is immediate);
         // 10-bit and HDR sources rarely band and are left untouched.
-        const bool hdrTransfer = stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67;
-        if (stream.format == PUSHCORE_INPUT_NV12 && !hdrTransfer) {
+        if (stream.format == PUSHCORE_INPUT_NV12 && !hdrSource()) {
             debandEligible = deband.init(d11.Get());
             if (!debandEligible) veyra::log::warn("pushcore", "deband pass unavailable: " + deband.why());
         }
@@ -2299,10 +2250,9 @@ struct PushCore {
 
     // DLSS-G on the community port (RTX 20 / GTX 16: unlock TuringDlssg, the only DLSS-G there; RTX 30: unlock AmpereDlssg,
     // next to Transfusion): allowed while its self-test is pending or passed; the first DLSS-G graph on the port on a new
-    // adapter + driver is the self-test (recordPortSelfTest)
+    // adapter + driver is the self-test (portTest)
     static constexpr uint64_t kPortSelfTestFrames = 240;
-    bool portGraph = false, portRecorded = false, portGuardSet = false;
-    uint64_t portValidGenerated = 0;
+    bool portGraph = false;
     LUID adapterLuid() const { const uint64_t v = ctx.adapter().luid; LUID l{}; l.LowPart = DWORD(v & 0xFFFFFFFFu); l.HighPart = LONG(v >> 32); return l; }
     pmu::Unlock portUnlock() const { return portUnlockFor(ctx.adapter().vendorId, ctx.adapter().deviceId, family); }
     bool portDlssgAllowed() const {
@@ -2317,22 +2267,11 @@ struct PushCore {
     // an RTX 30 backend's record (runs, fails, crashes, timing) and crash guard: Transfusion per adapter + driver, the port
     // per adapter + driver + port version (a crash or timing of one port version never steers the choice under another)
     std::wstring routeKey(pmu::DlssgRoute r) const { return r == pmu::DlssgRoute::Port ? portKey() : adapterKey(); }
-    void recordPortSelfTest(bool pass, const std::string& why) {
-        if (portRecorded) return;
-        portRecorded = true;
-        const pmu::Unlock u = portUnlock();
-        if (portGuardSet) { setPortRunning(u, {}); portGuardSet = false; }
-        const std::wstring key = portKey();
-        // an earlier result for this adapter + driver stands (written once; a new driver tests again)
-        if (pmu::ReadSelfTest(u, key).known) return;
-        pmu::WriteSelfTest(u, key, pass, std::wstring(why.begin(), why.end()));
-        veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(u)), pass ? "pass" : "FAIL", why));
-    }
 
-    // HelixSR self-tests (frame generation: 240 valid generated frames; HLX FSR 4: 240 frames with the FSR upscaler
-    // measured), each with the crash guard of the port's self-test (SelfTest\<Name> "Running")
-    struct CommunityTest { pmu::Unlock u; bool active = false, recorded = false, guard = false; uint64_t count = 0, seen = 0; };
-    CommunityTest helixFgTest{pmu::Unlock::HelixFg}, hlxFsrTest{pmu::Unlock::HlxFsr4};
+    // The community self-tests (the DLSS-G port and DirectML VFG / HelixSR frame generation: 240 valid generated frames;
+    // HLX FSR 4: 240 frames with the FSR upscaler measured), each under the one crash guard (pmu::GuardOpen)
+    struct CommunityTest { pmu::Unlock u; std::wstring key; bool active = false, recorded = false, joined = false; uint64_t count = 0, seen = 0; };
+    CommunityTest portTest{pmu::Unlock::Count}, helixFgTest{pmu::Unlock::HelixFg}, hlxFsrTest{pmu::Unlock::HlxFsr4};
     bool helixFgGraph = false, hlxGraph = false;
     // P633: DirectML VFG's self-test (unlock DmlVfg): 240 valid generated frames, the same crash guard
     CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
@@ -2347,29 +2286,31 @@ struct PushCore {
         return d.on || d.runSelfTest;
     }
     bool helixFgAllowed() const { return helixFgGpu(ctx.adapter().vendorId, family) && communityAllowed(pmu::Unlock::HelixFg, pmhelix::FgPresent(veyra::runtime::localDataDirectory())); }
-    // false: an earlier self-test of this unlock ended the process (recorded as a failure now)
-    bool testBegin(CommunityTest& t) {
+    // false: an earlier self-test of this unlock (key) ended its player process (recorded as a failure now; pmu::GuardOpen)
+    bool testBegin(CommunityTest& t, const std::wstring& key) {
         t.active = true; t.count = 0; t.seen = 0;
-        if (t.recorded || t.guard) return true;
-        const std::wstring key = adapterKey();
-        if (pmu::ReadSelfTest(t.u, key).known) return true;
-        if (portRunningKey(t.u) == key) { testRecord(t, false, "an earlier self-test did not finish (the player closed unexpectedly)"); setPortRunning(t.u, {}); return false; }
-        setPortRunning(t.u, key);
-        t.guard = true;
-        return true;
+        if (t.recorded || t.joined) return true;
+        t.key = key;
+        uint32_t other = 0;
+        const pmu::GuardOpened g = pmu::GuardOpen(t.u, key, &other);
+        const std::string n = narrow(pmu::UnlockName(t.u));
+        t.joined = g == pmu::GuardOpened::Owner || g == pmu::GuardOpened::Joined || g == pmu::GuardOpened::Waits;
+        if (g == pmu::GuardOpened::Joined) veyra::log::info("pushcore", std::format("self-test {}: this player runs it already; this graph joins it", n));
+        if (g == pmu::GuardOpened::Waits) veyra::log::info("pushcore", std::format("self-test {}: player process {} runs it now; this one uses its result", n, other));
+        if (g != pmu::GuardOpened::Crashed) return true;
+        t.recorded = true;
+        veyra::log::info("pushcore", std::format("self-test {}: FAIL ({})", n, narrow(pm::unlock::kCrashReason)));
+        return false;
     }
     void testRecord(CommunityTest& t, bool pass, const std::string& why) {
         if (t.recorded) return;
         t.recorded = true;
-        if (t.guard) { setPortRunning(t.u, {}); t.guard = false; }
-        const std::wstring key = adapterKey();
-        if (pmu::ReadSelfTest(t.u, key).known) return;
-        pmu::WriteSelfTest(t.u, key, pass, std::wstring(why.begin(), why.end()));
-        veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(t.u)), pass ? "pass" : "FAIL", why));
+        if (pmu::GuardRecord(t.u, t.key, pass, std::wstring(why.begin(), why.end())))
+            veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(t.u)), pass ? "pass" : "FAIL", why));
     }
-    void testEnd(CommunityTest& t) {   // clean close before a result: not a failure, the next open tests again
-        if (t.guard && !t.recorded) { setPortRunning(t.u, {}); t.guard = false; }
-        t.active = false;
+    void testEnd(CommunityTest& t) {   // clean close before a result: not a failure (pmu::GuardClose)
+        if (t.joined) pmu::GuardClose(t.u, t.key);
+        t.joined = false; t.active = false;
     }
 
     // RTX 30: which DLSS-G backend runs (pmu::ChooseDlssgRoute), its per-backend record (runs, fails, crashes, GPU ms per
@@ -2441,7 +2382,7 @@ struct PushCore {
     }
     // a DLSS-G graph on the port or an RTX 30 backend failed: the port's self-test result and the backend's record
     void dlssgFailed(const std::string& why) {
-        if (portGraph) recordPortSelfTest(false, why);
+        if (portGraph) testRecord(portTest, false, why);
         routeFailed(why);
     }
     // clean end of an RTX 30 backend's graph: clear its crash guard, store the measurement (>= 120 full-batch frames)
@@ -2513,10 +2454,10 @@ struct PushCore {
     }
     veyra::engine::FailedBackend lastFailed = veyra::engine::FailedBackend::None;
     pmu::DlssgRoute lastRouteFailed = pmu::DlssgRoute::None;   // RTX 30: the backend whose start just failed
-    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0;
+    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return pushmpc::eabi::Resolve(s, false, false, true).implKey(); }   // E-ABI EXT_IMPL_PICK, as resolved (gate included)
     bool builtIntelSr = false, settingsProbe = false; uint32_t builtIntelTarget = 0, builtIntelMult = 0;   // Intel VSR / VPL rebuild test; probe = no stage side effects
     int buildGraph() {
-        builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0;
+        builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0; builtImpl = implOf(settings);
         builtIntelSr = settings.sr != 0; builtIntelTarget = settings.srTarget; builtIntelMult = settings.multiplier;
         if (!haveSettings) { tryFg = PUSHCORE_FG_VFG; tryMultiplierCap = PUSHCORE_MAX_MULTIPLIER; const int r = buildGraphOnce(); runFg = fg ? PUSHCORE_FG_VFG : PUSHCORE_FG_NONE; return r; }
         const auto chain = fallbackChain();
@@ -2578,13 +2519,12 @@ struct PushCore {
         if (xefgRoute && !(haveSettings && tryFg == PUSHCORE_FG_XEFG))
             return fail("the saved frame generation method presents on its own (XeSS) and cannot feed a renderer");
 
-        const bool hdrTransfer = stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67;
+        const bool hdrTransfer = hdrSource();
         gd = {};
         // Intel VSR before the graph: the graph's source is the upscaled frame
         const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height;
         frame->width = int(srcW); frame->height = int(srcH);
         gd.sourceWidth = srcW; gd.sourceHeight = srcH;
-        initCostWindows();
         // EngineController: hdrInput = the source's colour is on the HDR path (PQ/HLG)
         gd.hdrInput = hdrTransfer;
         gd.highQualityPresentation = true;   // EngineController: every source (presenter only)
@@ -2606,20 +2546,20 @@ struct PushCore {
         // graph is described (instances in one process describe their graphs one at a time, under the open / reload path).
         veyra::pipeline::overlay::setWanted(false);
         // Anime round 5 (item 4): the sign hold is that Subtitle Hold pass over the whole picture with PushFPS's text gate
-        // (the anime signs hunks of patches/engine/veyra-2.2.4-pushmpc.patch: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
+        // (the anime signs hunks of the engine patch named in scripts/engine-pin.json: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
         // while the picture is animation and the budget has room (signsPoll below).
         signsOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_SIGNS) != 0 && heldRoute();
 #ifdef PUSHFPS_ANIME_SIGNS
         veyra::pipeline::overlay::setSignsWanted(signsOn);
 #ifdef PUSHFPS_SIGN_GATE_CHOICE
-        // which text gate (patches/engine/veyra-2.2.4-pushmpc.patch): the caller's per-class choice
+        // which text gate (the engine patch named in scripts/engine-pin.json): the caller's per-class choice
         veyra::pipeline::overlay::setSignsStrict((settings.holdFlags & PUSHCORE_HOLD_SIGNS_STRICT) != 0);
 #endif
 #else
         signsOn = false;   // a PushFPS without the anime signs hunks: no sign zone
 #endif
-        veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && (settings.subtitleHold != 0 || signsOn));
-        // item 6: NVOF FG line-art protection (the NVOF line hunks of patches/engine/veyra-2.2.4-pushmpc.patch: PushMpcLinePass after FidelityFX's blend);
+        veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && pushmpc::eabi::PushSubtitlesWanted(eabi, settings.subtitleHold != 0, signsOn));   // the one subtitle rule (eabi::PicksRun)
+        // item 6: NVOF FG line-art protection (the NVOF line hunks of the engine patch named in scripts/engine-pin.json: PushMpcLinePass after FidelityFX's blend);
         // the graph makes it only for NVOF FG, it composes on animation while the budget has room (signsPoll below)
         lineNvofOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_LINE_ART) != 0 && heldRoute();
 #ifdef PUSHMPC_NVOF_LINE_PASS
@@ -2629,7 +2569,7 @@ struct PushCore {
 #endif
         subtitleState.store(0, std::memory_order_relaxed); subtitlePixels.store(0, std::memory_order_relaxed);
         srPlain.store(false, std::memory_order_relaxed);
-        subAutoInit = false; subCompose = false; subOnRun = subOffRun = 0; signsCompose = false; lineNvofCompose = true;
+        subCompose = false; subOnRun = subOffRun = 0; lineNvofCompose = true;
         hudState.store(0, std::memory_order_relaxed); hudPixels.store(0, std::memory_order_relaxed); hudMoving.store(0, std::memory_order_relaxed);
         hudAutoInit = false; hudCompose = false; hudPoll = hudOnRun = hudOffRun = 0;
         engine::describeStages(r, options.snapshot(), gd);
@@ -2653,18 +2593,12 @@ struct PushCore {
                 pmu::SetDlssgRouteRunning(routeGraph, routeKey(routeGraph));   // crash guard of this backend (the port's with its version)
             }
             if (usePort) {
-                const std::wstring pkey = portKey();
-                if (!portRecorded && !portGuardSet && !pmu::ReadSelfTest(pu, pkey).known) {
-                    if (portRunningKey(pu) == pkey) {
-                        recordPortSelfTest(false, "an earlier self-test did not finish (the player closed unexpectedly)");
-                        setPortRunning(pu, {});
-                        lastFailed = engine::FailedBackend::Fg;
-                        lastRouteFailed = routeGraph;
-                        routeFailed("an earlier self-test did not finish");
-                        return fail("DLSS-G port: an earlier self-test did not finish");
-                    }
-                    setPortRunning(pu, pkey);
-                    portGuardSet = true;
+                portTest.u = pu;
+                if (!testBegin(portTest, portKey())) {
+                    lastFailed = engine::FailedBackend::Fg;
+                    lastRouteFailed = routeGraph;
+                    routeFailed("an earlier self-test did not finish");
+                    return fail("DLSS-G port: an earlier self-test did not finish");
                 }
                 const auto& port = pmport::EnsurePort(runtimeDir, veyra::runtime::logsDirectory() / L"dlssg-port.log", 5, lite);
                 if (port.touched) gDlssgLatch.store(int(pmu::DlssgRoute::Port));
@@ -2673,7 +2607,7 @@ struct PushCore {
                     const std::string why = port.installed ? "the port's backend did not detect a Turing GPU" : port.why;
                     lastFailed = engine::FailedBackend::Fg;
                     lastRouteFailed = routeGraph;
-                    recordPortSelfTest(false, why);
+                    testRecord(portTest, false, why);
                     routeFailed(why);
                     return fail("DLSS-G port: " + why);
                 }
@@ -2691,7 +2625,7 @@ struct PushCore {
         // its self-test
         dmlVfgGraph = false;
         if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg) {
-            if (!testBegin(dmlVfgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
+            if (!testBegin(dmlVfgTest, adapterKey())) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
             dmlVfgGraph = true;
             // P832: an NVIDIA card without native VFG (RTX 20, GTX): the engine's DirectML VFG eligibility needs the host's word
             // (patch hunk EnhanceGraphDesc::pushMpcNoNativeVfg); RTX 30+ under the test switch keeps the engine's own knob
@@ -2699,7 +2633,7 @@ struct PushCore {
         }
         helixFgGraph = false;
         if (options.fg && tryFg == PUSHCORE_FG_HELIXFG && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Anr) {
-            if (!testBegin(helixFgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("HelixSR frame generation: an earlier self-test did not finish"); }
+            if (!testBegin(helixFgTest, adapterKey())) { lastFailed = engine::FailedBackend::Fg; return fail("HelixSR frame generation: an earlier self-test did not finish"); }
             gd.pushMpcDirectFgRoot = helixRoot().wstring();
             gd.pushMpcDirectFgNvidiaMotion = true;
             helixFgGraph = true;
@@ -2711,7 +2645,7 @@ struct PushCore {
             const int hk = hlxFsr4Kind(ctx.adapter().vendorId, family);
             const bool wantHlx = hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() != 2 && !hlxFsrTest.recorded
                                  ? communityAllowed(pmu::Unlock::HlxFsr4, hlxFsr4Files(hk)) : (hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() == 1);
-            if (wantHlx && testBegin(hlxFsrTest)) {
+            if (wantHlx && testBegin(hlxFsrTest, adapterKey())) {
                 SetEnvironmentVariableW(L"PUSHMPC_FSR_SR_DIR", hlxFsr4Dir(hk).wstring().c_str());
                 gHlxFsr4Process.store(1);
                 hlxGraph = true;
@@ -2755,17 +2689,21 @@ struct PushCore {
             veyra::log::info("pushcore", "saved HDR output mode scRGB replaced by HDR10 (MPC-VR presents HDR10)");
             gd.hdrOutputMode = engine::HdrOutputMode::Hdr10;
         }
+        if (gd.hdrOutput && gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife) gd.frameGenerationBackend = engine::FrameGenerationBackend::PushFlow;   // RifeDml: SDR only (a host's saved settings; PushMPC's pick decides it in buildFromPushMpc)
         gd.nrAutoPoolLayer.reset();
         gd.shareableOutputs = (flags & PUSHCORE_FLAG_EGRESS_COPY) == 0 && !xefgRoute;   // XeFG: XefgStage's outputs are what D3D11 sees
         gd.pushMpcCutGuard = cutGuardWanted();   // the scene-cut guard for every backend
         if (!gd.pushMpcCutGuard && (!haveSettings || settings.cutGuard != 0))
             veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
-        // PushFPS Live HUD Lock (PushHudLock): the graph's frame generation only (not XeFG / VPL, which generate outside it).
-        // PushFPS's still rule (hudStill, "can soften camera pans") stays off for video.
-        // Route C: the engine has both locks; ours is desc.pushHudLock (pushHudLock*() accessors), Veyra's HudLock / Dynamic HUD /
-        // Subtitle Hold / HUD protect stay off (their desc fields keep Veyra's meaning and must not be set from our settings).
-        gd.pushHudLock = haveSettings && settings.hudLock != 0;
-        gd.hudLock = false; gd.dynamicHud = false; gd.subtitleHold = false;
+        // HUD lock / subtitle hold (graph FG only, not XeFG / VPL) and what each E-ABI EXT_IMPL_PICK slot runs: eabi::PicksRun (a Veyra pick
+        // runs only with the setting On; one subtitle pass per graph). PushFPS's hudStill ("can soften pans") stays off.
+        const bool flowFg = options.fg && (gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife || gd.frameGenerationBackend == engine::FrameGenerationBackend::PushFlow);
+        srRuns = gd.enableSr || ivsrOn;   // described = runs (same size: no SR stage); ivsrOn: Intel VSR runs before the graph (s.sr cleared then)
+        const auto pk = pushmpc::eabi::PicksRun(eabi, haveSettings ? settings.implPick : 0u, {haveSettings && settings.hudLock != 0, haveSettings && settings.subtitleHold != 0, gd.pushSubtitleHold,
+            flowFg, gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife, srRuns && runSr == PUSHCORE_SR_METHOD_NIS, gd.videoSrQuality == engine::kVideoSrNis});
+        gd.pushHudLock = pk.pushHudLock; gd.hudLock = pk.hudLock; gd.dynamicHud = pk.dynamicHud; gd.subtitleHold = pk.subtitleHold; implRun = pk.run;
+        if (pk.replaced) veyra::log::info("pushcore", std::format("E-ABI pick replaced (slots {:#x}): asked {:#x}, runs {:#x}; {}", pk.replaced, settings.implPick, implRun, pk.yielded
+            ? "the sign hold runs PushFPS's subtitle pass (it holds signs and subtitles): the Veyra subtitle pick yielded" : "Auto drives only the gated pass"));
         gd.hudProtect = haveSettings && (eabi.mask & PUSHCORE_EXT_HUD_PROTECT) ? engine::HudProtectMode(eabi.hudProtect) : engine::HudProtectMode::Off;   // E-ABI
         gd.hudStill = false;
         // its optical flow: what the motion rule served (buildFromPushMpc); a host without PushMPC settings keeps the session's
@@ -2789,9 +2727,8 @@ struct PushCore {
         retimer.Configure(multiplier, graphMultiplier);
         clearHeldQueues();
         hdrIn = gd.hdrInput; hdrOut = gd.hdrOutput;
-        resolveHdrHint();
-        veyra::log::info("display-color", std::format("hdrInput={} hdrOutput={} displayHdr={} forceSdrPreview={} hdrOutputMode={} hdrMetadataHint={} hdrCurve={} videoHdr={} masteringPeak={} maxCLL={} maxFALL={}",
-            gd.hdrInput, gd.hdrOutput, stream.displayHdr, options.settings.forceSdrPreview, int(gd.hdrOutputMode), hdrHint, hdrCurveOn,
+        veyra::log::info("display-color", std::format("hdrInput={} hdrOutput={} displayHdr={} forceSdrPreview={} hdrOutputMode={} hdrCurve={}:{} videoHdr={} masteringPeak={} maxCLL={} maxFALL={}",
+            gd.hdrInput, gd.hdrOutput, stream.displayHdr, options.settings.forceSdrPreview, int(gd.hdrOutputMode), hdrInfo.k().on ? settings.hdrCurve : "off", settings.hdrCurvePeakNits,
             gd.videoHdr.enabled, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits));
         gd.enableFg = fg;
         gd.fgMultiplier = fg ? graphMultiplier : gd.fgMultiplier;   // the built multiplier (re-timed spans ask for up to it)
@@ -2808,7 +2745,7 @@ struct PushCore {
                 cache = &ownCache;
             }
         }
-        // G11: the worker takes the graph's RTX VSR pass (the external SR hunks of patches/engine/veyra-2.2.4-pushmpc.patch: EnhanceGraphDesc::externalSr)
+        // G11: the worker takes the graph's RTX VSR pass (the external SR hunks of the engine patch named in scripts/engine-pin.json: EnhanceGraphDesc::externalSr)
         zludaSr.reset();
         if (zludaRun) { zludaSr = std::make_shared<pushmpc::ZludaVsrSr>(*zvsr); gd.externalSr = zludaSr; }
         graph = std::make_unique<pipeline::EnhanceGraph>(ctx, ring, cache);
@@ -2932,7 +2869,7 @@ struct PushCore {
         const int er = buildEgress();
         // P44: initHold before initRepair: holdRepairWanted() reads holdOn, which only initHold sets for this graph (before,
         // initRepair read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
-        if (er == PUSHCORE_OK) { initHoldModes(); initHold(); initRepair(); }
+        if (er == PUSHCORE_OK) { resolveHdrHint(); initHoldModes(); initHold(); initRepair(); }
         return er;
     }
 
@@ -3022,19 +2959,23 @@ struct PushCore {
         std::string why;
         if (!xefg->submit(real, graph->presentMotion(parity), xreset, xreset ? 0.0f : frameMs, b.realPts, seq, why)) return fail("XeFG: " + why);
         xlastPts = b.realPts;
-        xsource[seq % kXSource] = b.sourceIndex;
+        xsource[seq % kXSource] = {b.sourceIndex, b.curve};
         f.lease.reset();   // the copies into XeFG's back buffer and the guard's ring are queued before any later graph work
         return PUSHCORE_OK;
     }
     static constexpr uint32_t kXSource = 64;
-    uint64_t xsource[kXSource]{};   // XeFG sequence -> pushcore source index
+    // XeFG sequence -> pushcore source index + the HDR curve stamped at its submit (XeFG has no Batch: its outputs, real and
+    // generated, are looked up here by sequence at take, so each carries the settings of its own source frame)
+    struct XSource { uint64_t sourceIndex = 0; pushmpc::hdrcurve::Constants curve; };
+    XSource xsource[kXSource]{};
 
     // G10: the XeFG route's outputs: what XeFG presented (captured by the shim), with the guard's hold on cut pairs, made
     // ready for D3D11 on fence12 (one Wait + Signal on the graph queue per poll)
     int pollXefg(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         std::vector<pushmpc::xess::XefgStage::Output> outs;
         pushmpc::xess::XefgStage::Output o;
-        while (count + outs.size() < capacity && xefg->take(o)) {
+        const uint32_t room = std::min(capacity - count, curveRoom(curveRingSize()));   // a taken output cannot go back
+        while (outs.size() < room && xefg->take(o)) {
             if (o.dropped) { ++st.skippedGenerated; continue; }
             outs.push_back(o);
         }
@@ -3063,23 +3004,13 @@ struct PushCore {
         if (any) xEnd();
         else if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(XeFG outputs)")) return PUSHCORE_ERROR;
         for (const auto& x : outs) {
-            PushCoreFrame& f = frames[count];
-            f = {};
-            f.texture = x.texture;
-            f.readyFence = fence12in11.Get();
-            f.readyValue = value12;
-            f.kind = x.generated ? PUSHCORE_FRAME_GENERATED : PUSHCORE_FRAME_REAL;
-            f.pts100ns = x.pts100ns;
-            f.sourceIndex = xsource[x.sourceIndex % kXSource];
-            f.subframe = x.subframe;
-            f.width = graph->workWidth(); f.height = graph->workHeight();
-            Lease le; le.kind = f.kind; le.xefgSlot = int(x.slot);
-            f.lease = nextLease++;
-            leases.emplace(f.lease, std::move(le));
-            ++count; ++st.outputs;
-            if (x.generated) ++st.generated; else ++st.real;
+            const PushCoreFrame f{.texture = x.texture, .readyFence = fence12in11.Get(), .readyValue = value12, .pts100ns = x.pts100ns,
+                .sourceIndex = xsource[x.sourceIndex % kXSource].sourceIndex, .kind = uint32_t(x.generated ? PUSHCORE_FRAME_GENERATED : PUSHCORE_FRAME_REAL),
+                .subframe = x.subframe};
+            if (handOut(frames, count, f, Lease{.xefgSlot = int(x.slot)}, nullptr, &xsource[x.sourceIndex % kXSource].curve, x.resource) != PUSHCORE_OK)
+                return fail("XeFG route: an output was not handed out");   // kHandoutFull cannot happen here (room above)
         }
-        return PUSHCORE_OK;
+        return flushCopies(frames);   // the curve pass on the graph queue after the holds (readyValue = the pass's signal)
     }
 
     // AMD FRC's AMF runtime needs the system's d3dcompiler_47.dll: an old copy (Qt's in Veyra's folder; MPC-HC ships its
@@ -3096,32 +3027,16 @@ struct PushCore {
             veyra::log::warn("amd-frc", std::format("System32 d3dcompiler_47.dll did not load (error {})", GetLastError()));
         else veyra::log::info("amd-frc", "d3dcompiler_47.dll from System32 loaded before AMF");
     }
-    // VideoPresenter::applyHdrMetadata: the HDR10 metadata hint goes out only when the user's PushFPS setting asks for
-    // it (off by default: PushFPS then clears the swap chain's metadata) and the output is HDR10.
+    // PASS-2: the ONE place for the output's HDR10 static metadata (hosts only copy it: PushCoreOutputInfo.hdr10Metadata):
+    // the one resolve of the output HDR info (PushCoreHdrOut.h State::Publish): open, setSettings, applySettingsLive (after the
+    // multiplier) and a failed curve pass (Egress::curveReady, poll thread); a new generation only when the content changed
     void resolveHdrHint() {
-        using namespace veyra::engine;
-        HdrCurveSettings curve; HdrMetadataSettings meta;
-        resolveHdrTuning(gd.hdrCurve, gd.hdrMetadata, curve, meta);
-        hdrCurveOn = gd.hdrOutput && curve.enabled;
-        const bool hdr10 = gd.hdrOutput && (gd.enableFg || gd.hdrOutputMode == HdrOutputMode::Hdr10);
-        const bool forced = meta.masteringPeakNits || meta.maxCllNits || meta.maxFallNits;
-        hdrHint = meta.enabled && hdr10 && (gd.hdrInput || forced);
-        hdrMeta = {};
-        if (!hdrHint) return;
-        HdrSourceMetadata src;
-        src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
-        auto light = resolveHdrMetadataLuminance(meta, src);
-        if (curve.enabled && curve.peakCapNits) { light.cll = std::min(light.cll, curve.peakCapNits); light.fall = std::min(light.fall, light.cll); }
-        hdrMeta.RedPrimary[0] = 35400; hdrMeta.RedPrimary[1] = 14600;     // BT.2020 + D65, as PushFPS sends them
-        hdrMeta.GreenPrimary[0] = 8500; hdrMeta.GreenPrimary[1] = 39850;
-        hdrMeta.BluePrimary[0] = 6550; hdrMeta.BluePrimary[1] = 2300;
-        hdrMeta.WhitePoint[0] = 15635; hdrMeta.WhitePoint[1] = 16450;
-        hdrMeta.MaxMasteringLuminance = light.peak; hdrMeta.MinMasteringLuminance = light.minX10000;
-        hdrMeta.MaxContentLightLevel = uint16_t(light.cll); hdrMeta.MaxFrameAverageLightLevel = uint16_t(light.fall);
+        hdrInfo.Publish(graph && graph->hdr10Output(), gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits, multiplier,
+                        [this](const pushmpc::hdrcurve::Constants& k) { return curveMode(&k); });
     }
 
     int buildEgress() {
-        opened.clear(); outSlots.clear(); outNext = 0;
+        opened.clear(); clearRings();
         egressMode = gd.shareableOutputs ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
         if (xessSrOn) description += std::format("; upscaler {} (Intel XeSS SR)", graph->fsrSrProviderVersion());
         if (xefg) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
@@ -3141,28 +3056,7 @@ struct PushCore {
             return PUSHCORE_OK;
         }
         const uint32_t count = 2 * graphMultiplier + 2;
-        outSlots.resize(count);
-        for (auto& slot : outSlots) {
-            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-            D3D12_RESOURCE_DESC td{}; td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            td.Width = graph->workWidth(); td.Height = graph->workHeight(); td.DepthOrArraySize = 1; td.MipLevels = 1;
-            td.Format = graph->outputFormat(); td.SampleDesc.Count = 1;
-            td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;   // D3D11 refuses to open it otherwise
-            if (hrFail(ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &td, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                             IID_PPV_ARGS(&slot.res)), "egress ring texture")) return PUSHCORE_ERROR;
-            HANDLE h = nullptr;
-            if (hrFail(ctx.device()->CreateSharedHandle(slot.res.Get(), nullptr, GENERIC_ALL, nullptr, &h), "egress ring handle")) return PUSHCORE_ERROR;
-            const HRESULT hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&slot.tex));
-            CloseHandle(h);
-            if (hrFail(hr, "D3D11 OpenSharedResource1(egress ring)")) return PUSHCORE_ERROR;
-        }
-        if (!copyList) {
-            for (auto& a : copyAlloc)
-                if (hrFail(ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "copy allocator")) return PUSHCORE_ERROR;
-            if (hrFail(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, copyAlloc[0].Get(), nullptr, IID_PPV_ARGS(&copyList)), "copy list"))
-                return PUSHCORE_ERROR;
-            copyList->Close();
-        }
+        if (!makeRing(outSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return PUSHCORE_ERROR;   // D3D11 refuses to open it otherwise
         veyra::log::info("pushcore", std::format("egress copy ring: {} shared textures", count));
         return PUSHCORE_OK;
     }
@@ -3306,7 +3200,7 @@ struct PushCore {
         if (Clock::now() - lastAdmitLog > std::chrono::seconds(10)) {
             lastAdmitLog = Clock::now();
             veyra::log::info("fg-admission", std::format("source={} level={} queuedMs={:.1f} measured GPU per pair (p75, last 20 s): full {:.1f} ms (n={}), midpoint-only {:.1f} ms (n={}); pairs full {} reduced {} none {}",
-                batch.identity.sourceFrameId, admitCtx.level, admitCtx.queuedMs, costFull.q75(), costFull.size(), costReduced.q75(), costReduced.size(),
+                batch.identity.sourceFrameId, admitCtx.level, admitCtx.queuedMs, costFull.pct(kAdmitPct), costFull.count(), costReduced.pct(kAdmitPct), costReduced.count(),
                 st.fgFull, st.fgReduced, st.fgSkipped));
         }
         // levels 0..2 as before (VfgFastModel.h AdmitLevel, checked equal in held_test); level 3 (only with fastAsked) runs
@@ -3342,7 +3236,7 @@ struct PushCore {
             using veyra::diagnostics::GpuStage;
             // round 15a: a pair given to the graph before a live multiplier change was made at the old multiplier: its
             // timing is not this multiplier's (the cost windows, the stage block and the hosts' learned costs)
-            if (t.identity.sourceFrameId <= liveTimingsUpTo) { decisionOf.erase(t.identity.sourceFrameId); gapOf.erase(t.identity.sourceFrameId); continue; }
+            if (auto o = decisionOf.find(t.identity.sourceFrameId); t.identity.sourceFrameId <= liveTimingsUpTo || (o != decisionOf.end() && o->second == 6)) { decisionOf.erase(t.identity.sourceFrameId); gapOf.erase(t.identity.sourceFrameId); continue; }
             auto ms = [&](GpuStage s) { const auto& g = t.gpu[size_t(s)]; return g.state == veyra::diagnostics::SampleState::Measured && g.milliseconds ? *g.milliseconds : -1.0; };
             PushCoreGpuTiming p{};
             p.sourceFrameId = t.identity.sourceFrameId;
@@ -3356,6 +3250,7 @@ struct PushCore {
                 p.nrMs = sum;
             }
             p.videoHdrMs = ms(GpuStage::VideoHdr);
+            p.pairMultiplier = multiplier;   // CAD-4b2: the pair's k (15a above + decision 6 drop every pair given before the last live change or under another k; vplFailed's 1 marks its queued VPL samples as not this k)
             // the stages outside the graph: Intel VSR (bridge timestamps) as the upscaler, Intel VPL as the frame generation
             if (ivsrOn && p.srMs < 0 && !ivsrMs.empty()) { p.srMs = ivsrMs.front(); ivsrMs.pop_front(); }
             if (vplOn && p.fgBatchMs < 0 && !vplMs.empty()) { p.fgBatchMs = vplMs.front(); p.fg1Ms = p.fgBatchMs; vplMs.pop_front(); }
@@ -3673,7 +3568,7 @@ struct PushCore {
             return rc;
         }
         if (gmTsWatch) gmTsPf0 = Clock::now();
-        const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, seq, t0);
+        const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, multiplier, seq, t0);
         if (detect && rc == PUSHCORE_OK) detectorRead();
         return rc;
     }
@@ -3930,8 +3825,19 @@ struct PushCore {
     // One source frame from its ingress slot into the graph. perCall: the graph's multiplier for the pair that ends at
     // this frame (the plain multiplier, or a re-timed span's); gap: source frames the pair spans.
     int processFrame(uint32_t slotIndex, uint64_t copyValue, int64_t pts, uint32_t submitFlags, const PushCoreSubmitTiming* timing,
-                     uint32_t perCall, uint32_t gap, uint64_t sourceIndex, Clock::time_point t0) {
+                     uint32_t perCall, uint32_t gap, uint32_t askedK, uint64_t sourceIndex, Clock::time_point t0) {
         using namespace veyra;
+        // CAD-4a: the pair's own multiplier (PushCoreSubmitTiming.pairMultiplier; the pair ENDING at this frame, i.e. the frames
+        // between the previous source frame and this one) runs this pair when the graph can change
+        // it live (liveMultiplierOk), else the running one; a pair queued under another k keeps it (no relabel) and its cost
+        // is not this k's (decision 6 below: kept out of the windows, the stage block and the hosts' timings). askedK = the
+        // running multiplier perCall was asked at (ReadyGraph.k); compared as k, never inferred from perCall. A change here
+        // marks the pairs given so far (liveTimingsUpTo = sequence); this pair's id is ++sequence below, so it keeps its timing
+        const uint32_t pairK = timing && timing->structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_PAIR_K && timing->pairMultiplier >= 2 ? timing->pairMultiplier : 0u;
+        const bool pairLive = pairK && liveMultiplierOk(pairK);   // else the running one, perCall untouched (routes without live k)
+        if (pairLive && pairK != multiplier) setLiveMultiplier(pairK);
+        if (pairLive) { perCall = pushmpc::held::CallMultiplier(gap, pairK, graphMultiplier); askedK = pairK; }
+        const bool otherK = fg && askedK != multiplier;
         auto& slot = inSlots[slotIndex];
         pipeline::HardwareSurfaceInput hw;
         hw.texture = slot.res.Get(); hw.subresourceIndex = 0;
@@ -3957,6 +3863,7 @@ struct PushCore {
         Batch b;
         b.sourceIndex = sourceIndex;
         b.realPts = pts;
+        b.curve = hdrInfo.k();
         b.vplReset = reset; b.prevPts = lastRealPts; lastRealPts = pts;
         // the VPL egress level (0..2; VPL has no fast model): P494: a level 3 is the full group here too, never 2 (= every
         // VPL generated frame dropped); every other level exactly the old clamp(0, 2)
@@ -3977,7 +3884,7 @@ struct PushCore {
         const uint64_t frameId = ++sequence;
         const auto admitFn = [&](const veyra::pipeline::FrameBatch& fb, bool warming) {
             veyra::pipeline::EnhanceGraph::FgDecision d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate;
-            try { d = admit(fb, warming); } catch (...) {}
+            try { d = admit(fb, warming); } catch (...) { d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate; pushmpc::WarnCaughtOnce("FG admission", "this pair runs full FG (Evaluate), the value it had before admission"); }
             using D = veyra::pipeline::EnhanceGraph::FgDecision;
             decision = d == D::Evaluate ? 0 : d == D::Reduced ? 1 : d == D::FastForBudget ? 5 : 2;   // P477: 5 = fast model (DecisionCode)
             return d;
@@ -3986,6 +3893,7 @@ struct PushCore {
         // ColorDescription::dolbyVisionP5 per frame in PushFPS's own player; inactive for every other frame
         color.dolbyVisionP5 = veyra::pipeline::DolbyVisionP5{};
         static_assert(offsetof(PushCoreSubmitTiming, dvP5Exact) == 140, "PushCoreSubmitTiming V3 layout");
+        static_assert(offsetof(PushCoreSubmitTiming, pairMultiplier) == 2976 && PUSHCORE_SUBMIT_TIMING_SIZE_PAIR_K == 2980, "PushCoreSubmitTiming pair multiplier (CAD-4a)");
         if (timing && timing->structSize >= offsetof(PushCoreSubmitTiming, dvP5Curve) + sizeof(timing->dvP5Curve) && timing->dvP5Active) {
             auto& dv = color.dolbyVisionP5;
             dv.active = true;
@@ -4004,8 +3912,8 @@ struct PushCore {
                             useAdmission ? veyra::pipeline::EnhanceGraph::FgAdmission(admitFn) : veyra::pipeline::EnhanceGraph::FgAdmission{},
                             /*previewMultiplier*/ fg ? perCall : 1u))
         {
-            if (portGraph && portValidGenerated < kPortSelfTestFrames)
-                recordPortSelfTest(false, std::format("DLSS-G failed after {} generated frames (failed backend {})", portValidGenerated, int(graph->failedBackend())));
+            if (portGraph && portTest.count < kPortSelfTestFrames)
+                testRecord(portTest, false, std::format("DLSS-G failed after {} generated frames (failed backend {})", portTest.count, int(graph->failedBackend())));
             if (routeGraph != pmu::DlssgRoute::None) routeFailed(std::format("DLSS-G failed while running (failed backend {})", int(graph->failedBackend())));
             if (helixFgGraph && helixFgTest.count < kPortSelfTestFrames)
                 testRecord(helixFgTest, false, std::format("HelixSR frame generation failed after {} generated frames (failed backend {})", helixFgTest.count, int(graph->failedBackend())));
@@ -4020,14 +3928,14 @@ struct PushCore {
             if (decision == 0 || decision == 5) ++st.fgFull; else if (decision == 1) ++st.fgReduced; else ++st.fgSkipped;
             if (decision == 5) ++st.fgFast;
         }
-        decisionOf[frameId] = reset ? 3 : coldGroups.Take(fg && decision != 2) ? 4 : decision;
+        decisionOf[frameId] = reset ? 3 : coldGroups.Take(fg && decision != 2) ? 4 : otherK ? 6 : decision;
         if (gap > 1) gapOf[frameId] = gap;
         {
             // predicted GPU finish of this frame: after the queued work, at its decision's measured cost
             // P477: a fast pair is predicted from its own measured window (it measures what really ran, so a declined fast
             // model shows up as full-price spans there); before any sample, the full cost (conservative)
-            double cost = decision == 0 ? costFull.p50() : decision == 1 ? costReduced.p50() : decision == 5 ? (costFast.size() ? costFast.p50() : costFull.p50()) : -1;
-            if (cost <= 0) cost = decision == 2 ? 3.0 : (costFull.p50() > 0 ? costFull.p50() : 25.0);
+            double cost = decision == 0 ? costFull.pct(0.5) : decision == 1 ? costReduced.pct(0.5) : decision == 5 ? (costFast.count() ? costFast.pct(0.5) : costFull.pct(0.5)) : -1;
+            if (cost <= 0) cost = decision == 2 ? 3.0 : (costFull.pct(0.5) > 0 ? costFull.pct(0.5) : 25.0);
             cost += pendingRepairMs; pendingRepairMs = 0;   // the source repair queued ahead of this frame's graph work
             const double startMs = inflight.empty() ? nowMs : std::max(nowMs, inflight.back().finishMs);
             inflight.push_back({startMs + cost, value12 + 1});   // the Signal below
@@ -4059,12 +3967,11 @@ struct PushCore {
         }
         // PushFPS Subtitle Hold: its state and the pixels it held, about twice a second at 24 fps (the pixel count reads
         // the pass's own mapped sample; PushOverlayPass::harvest runs on this thread in update(), so it is read here too)
-        if (graph && signsOn) {
-            // the sign hold composes on animation only, and it is the first thing the budget drops (holdShed, with line art)
-            const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
-            if (want != signsCompose || !subAutoInit) { graph->setSubtitleCompose(want); signsCompose = want; subAutoInit = true; }
-        }
-        else if (graph && haveSettings && settings.subtitleHold == 2 && !subAutoInit) { graph->setSubtitleCompose(false); subAutoInit = true; }
+        // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
+        // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
+        const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
+        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, signPartOn);
+        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
             const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
@@ -4072,18 +3979,19 @@ struct PushCore {
         }
 #endif
         if (graph && (++subtitlePoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels();
+            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels(), found = graph->subtitleFoundPixels(veyra::pipeline::overlay::Rule::kBand);
             // Auto gate: burned-in subtitles (two lines over a 1080p picture upscaled to 4K) hold 78-91 k pixels of the
             // band; natural video without text held at most 6.4 k (study on four shows, eight segments, RTX 5090,
             // 2026-11-25). On at >= 0.4 % of the frame for 3 polls (~1.5 s at 24 fps), off below 0.05 % for 10 polls (~5 s).
-            if (state == 1 && haveSettings && settings.subtitleHold == 2 && !signsOn) {
+            if (state == 1 && haveSettings && settings.subtitleHold == 2) {
                 const double area = double(graph->workWidth()) * graph->workHeight();
-                subOnRun = px >= area * 0.004 ? subOnRun + 1 : 0;
-                subOffRun = px < area * 0.0005 ? subOffRun + 1 : 0;
-                if (!subCompose && subOnRun >= 3) { subCompose = true; graph->setSubtitleCompose(true); veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", px)); }
-                else if (subCompose && subOffRun >= 10) { subCompose = false; graph->setSubtitleCompose(false); veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
+                subOnRun = found >= area * 0.004 ? subOnRun + 1 : 0;   // the band part's count, on or off (overlay::kFoundOff)
+                subOffRun = found < area * 0.0005 ? subOffRun + 1 : 0;
+                if (!subCompose && subOnRun >= 3) { subCompose = true; veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", found)); }
+                else if (subCompose && subOffRun >= 10) { subCompose = false; veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
             }
-            subtitleState.store(state == 1 && haveSettings && settings.subtitleHold == 2 && !subCompose ? 4u : state, std::memory_order_relaxed);
+            // 4 = Auto with no part on (band gate waiting, sign part off); any part on = 1, as Hold On
+            subtitleState.store(state == 1 && haveSettings && settings.subtitleHold == 2 && !subCompose && !signPartOn ? 4u : state, std::memory_order_relaxed);
             subtitlePixels.store(px, std::memory_order_relaxed);
         }
 #ifdef PUSHMPC_HUD_LOCK_GATE
@@ -4091,7 +3999,7 @@ struct PushCore {
         // thread in update(), so it is read here too), about twice a second at 24 fps
         if (graph && haveSettings && settings.hudLock == 2 && !hudAutoInit) { graph->setPushHudLockCompose(false); hudAutoInit = true; }
         if (graph && haveSettings && settings.hudLock != 0 && (++hudPoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
+            const uint32_t state = uint32_t(eabi.pick(pushmpc::eabi::Impl::Hud) == 2 ? graph->dynamicHudState() : eabi.pick(pushmpc::eabi::Impl::Hud) ? graph->hudLockState() : graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
             // Auto gate, measured on the content: a static overlay over a moving picture = locked pixels (still for about
             // a second, with an edge) while a quarter or more of the frame changed in that pair. Polls where the picture
             // hardly moves decide nothing (a locked pixel there looks the same in every frame anyway). On at >= 0.05 % of
@@ -4211,13 +4119,13 @@ struct PushCore {
                     }
                     waiting.erase(a.frame); ++st.heldDropped;
                 }
-                else readyGraph.push_back({a.frame, a.multiplier, a.gap});
+                else readyGraph.push_back({a.frame, a.multiplier, a.gap, multiplier});
             }
         }
         if (final && retimer.Waiting()) {
             acts.clear();
             retimer.Flush(acts);
-            for (const auto& a : acts) readyGraph.push_back({a.frame, a.multiplier, a.gap});
+            for (const auto& a : acts) readyGraph.push_back({a.frame, a.multiplier, a.gap, multiplier});
         }
         st.heldSpans = retimer.Spans();
         int heldBy = 0;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
@@ -4232,7 +4140,7 @@ struct PushCore {
                 Pending p = std::move(repJob.p); const ReadyGraph r = repJob.r;
                 repJob = {};
                 holdAnimNow = retimingOn() && animationGate();   // round 17: no whole-frame share alone (DrawnEvidence)
-                const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
+                const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
                 if (rc != PUSHCORE_OK) return rc;
                 continue;
             }
@@ -4286,7 +4194,7 @@ struct PushCore {
                 while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
             }
             holdAnimNow = retimingOn() && animationGate();
-            const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
+            const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
             if (rc != PUSHCORE_OK) return rc;
         }
         headHeldAccount(queuedFrames() ? heldBy : 0);
@@ -4682,7 +4590,7 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("hold compose path: {} pairs deferred (no GPU wait on the host's D3D11 context), {} the old way ({}); "
             "GPU per composed pair p50 {:.2f} p95 {:.2f} ms ({} timed), held-frame / flash test per frame p50 {:.2f} p95 {:.2f} ms ({} timed)",
             holdDeferred, holdDeferFallback + (holdDeferCached == 0 ? holdPairs : 0), holdDeferCached == 0 ? "TEST ONLY switch PUSHMPC_HOLD_DEFER 0" : "no snapshot slot free",
-            costCompose.p50(), costCompose.pct(0.95), costCompose.v.size(), costTest.p50(), costTest.pct(0.95), costTest.v.size()));
+            costCompose.pct(0.5), costCompose.pct(0.95), costCompose.v.size(), costTest.pct(0.5), costTest.pct(0.95), costTest.v.size()));
         holdPass.forgetViews();
     }
     // ---- source repair: setup ----
@@ -4703,7 +4611,11 @@ struct PushCore {
         if (!holdRepairWanted()) { veyra::log::info("pushcore", "source repair off: Animation mode Off (drawings keep their own timing)"); return; }
         if (holdOn && pushmpc::held::RepairModeOf(holdMode[0], holdMode[1]) == pushmpc::held::AnimMode::CameraOnly)
             veyra::log::info("pushcore", "source repair for Camera only: whole-frame lay-ins only (pulldown repeats and held frames inside camera moves); drawings keep their own timing");
-        if (!repairPass.ready() && !repairPass.init(d11.Get())) { veyra::log::warn("pushcore", "source repair unavailable (held frames re-timed whole, graph at k): " + repairPass.why()); return; }
+        if (!repairPass.ready()) {
+            const auto ti = Clock::now();
+            if (!repairPass.init(d11.Get())) { veyra::log::warn("pushcore", "source repair unavailable (held frames re-timed whole, graph at k): " + repairPass.why()); return; }
+            veyra::log::info("pushcore", std::format("source repair shaders in {:.1f} ms (compiled once per process)", std::chrono::duration<double, std::milli>(Clock::now() - ti).count()));
+        }
         const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
         const bool p010 = stream.format == PUSHCORE_INPUT_P010;
         const DXGI_FORMAT rgbFmt = p010 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -5137,7 +5049,7 @@ struct PushCore {
             repairedSeq.insert(j.seq);   // the route block's repaired share, counted when it goes to the graph
             while (repairedSeq.size() > 64) repairedSeq.erase(repairedSeq.begin());
             routeProof(j.seq, j.pts, j.wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
-            pendingRepairMs = costRepair.p50() > 0 ? costRepair.p50() : 3.0;
+            pendingRepairMs = costRepair.pct(0.5) > 0 ? costRepair.pct(0.5) : 3.0;
             if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", j.seq, j.groups, j.firstFrom, j.firstTo, j.firstT, planThr.load())); }
             if (repairLines < 40 || planStats.trace) { ++repairLines; veyra::log::info("pushcore", std::format("source repair: lay-in for source frame {} (pts {:.3f} s), {} part(s), {}", j.seq, double(j.pts) / 1e7, j.produced, j.wholly ? "wholly held" : "partly held")); }
         }
@@ -5318,45 +5230,61 @@ struct PushCore {
         regionEndTiming();
         return rc;
     }
-    // Copies (copy-mode egress) for the frames handed out in this poll.
-    struct CopyJob { ID3D12Resource* src; uint32_t slot; };
-    int flushCopies(std::vector<CopyJob>& jobs, uint64_t& signalled) {
-        if (jobs.empty()) return PUSHCORE_OK;
-        const uint32_t a = copyNext++ % kCopyLists;
-        if (!allocatorFree(copyAllocValue[a], "copy egress list")) return fail("copy egress: the copy list's last copies did not finish");
-        if (hrFail(copyAlloc[a]->Reset(), "copy allocator reset")) return PUSHCORE_ERROR;
-        if (hrFail(copyList->Reset(copyAlloc[a].Get(), nullptr), "copy list reset")) return PUSHCORE_ERROR;
-        for (const auto& j : jobs) {
-            auto* dst = outSlots[j.slot].res.Get();
-            D3D12_RESOURCE_BARRIER b[2]{};
-            b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b[0].Transition = {j.src, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE};
-            b[1].Transition = {dst, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST};
-            copyList->ResourceBarrier(2, b);
-            copyList->CopyResource(dst, j.src);
-            std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
-            std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
-            copyList->ResourceBarrier(2, b);
+    // The ONE handout (HDRC-2d): every output producer (the graph's DIRECT and COPY egress, Intel VPL, XeFG) hands a
+    // finished frame to the host here. o = the frame as its producer made it (ready fence + value, kind, pts, source,
+    // subframe; texture = its D3D11 texture); graphLease = a graph pool frame, which goes out zero-copy (DIRECT: the opened
+    // D3D11 texture) or into the copy ring (COPY: a job for flushCopies, its readyValue set there). Nothing is touched
+    // before the two early returns: kHandoutFull = the caller holds the whole copy ring (return frames first).
+    static constexpr int kHandoutFull = 1;
+    // HDRC-6/8/9: the ONE answer "the curve pass runs on this output" (handOut, the poll's ring wait), no side effects: every
+    // route's outputs (graph, XeFG, Intel VPL FI), HDR in FP16/R10, ring + pass not failed. -1 = none. handOut makes the ring
+    int curveMode(const pushmpc::hdrcurve::Constants* k) const {
+        return curveFailed ? -1 : pushmpc::hdrcurve::Mode(k, hdrOut, graph->outputFormat());
+    }
+    uint32_t curveRingSize() const { return 2 * std::max(graphMultiplier, multiplier) + 2; }   // outputs per source frame (VPL/XeFG: theirs)
+    // HDRC-2d2b/8: curve = the source frame's record; src = the D3D12 frame the pass reads (graph lease, XeFG capture, VPL slot)
+    int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr,
+                const pushmpc::hdrcurve::Constants* curve = nullptr, ID3D12Resource* src = nullptr) {
+        if (graphLease) src = (*graphLease)->texture.Get();
+        int mode = src ? curveMode(curve) : -1;
+        if (mode >= 0 && !curveReady(curveRingSize())) mode = -1;   // not made: logged once, frames go out without the curve
+        if (mode >= 0 || (graphLease && egressMode == PUSHCORE_EGRESS_COPY)) {
+            auto& r = mode >= 0 ? curveSlots : outSlots;
+            auto& next = mode >= 0 ? curveNext : outNext;
+            auto& slot = r[next % r.size()];
+            if (slot.held) return kHandoutFull;
+            (mode >= 0 ? l.curveSlot : l.outSlot) = int(next++ % r.size());
+            slot.held = true;
+            o.texture = slot.tex.Get();
+            o.readyFence = fence12in11.Get();   // the flush's signal (a DIRECT hold compose is waited there: composeAfter11)
+            copyJobs.push_back({src, &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}});
+            copyWaiting.push_back(count);
+            if (graphLease) pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
+        } else if (graphLease) {
+            ID3D12Resource* src = (*graphLease)->texture.Get();
+            auto it = opened.find(src);
+            if (it == opened.end()) {
+                const auto to = Clock::now(); const bool od = openDirect(src); p419Open += p419Ms(to);
+                if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
+                it = opened.find(src);
+            }
+            o.texture = it->second.Get();
+            l.graphLease = std::move(*graphLease);
         }
-        if (hrFail(copyList->Close(), "copy list close")) return PUSHCORE_ERROR;
-        // The D3D11 side must be done with every destination before the copy overwrites it.
-        uint64_t release = 0;
-        for (const auto& j : jobs) release = std::max(release, outSlots[j.slot].releaseValue);
-        release = std::max(release, composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
-        if (release) ring.queue()->Wait(fence11in12.Get(), release);
-        ID3D12CommandList* lists[] = {copyList.Get()};
-        ring.queue()->ExecuteCommandLists(1, lists);
-        if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(copy)")) return PUSHCORE_ERROR;
-        copyAllocValue[a] = value12;
-        signalled = value12;
-        jobs.clear();
+        o.width = graph->workWidth(); o.height = graph->workHeight();
+        l.kind = o.kind;
+        o.lease = nextLease++;
+        leases.emplace(o.lease, std::move(l));
+        frames[count++] = o;
+        ++st.outputs;
+        if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else ++st.generated;
         return PUSHCORE_OK;
     }
 
     int pollOnce(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         using namespace veyra::pipeline;
-        std::vector<CopyJob> jobs;
-        std::vector<uint32_t> copyFrames;  // indices into frames[] awaiting the copy fence value
+        copyJobs.clear();
+        copyWaiting.clear();
         while (count < capacity && !batches.empty()) {
             auto& b = batches.front();
             if (b.next >= b.out.batch.count) { batches.pop_front(); continue; }
@@ -5402,20 +5330,12 @@ struct PushCore {
                 while (count < capacity && b.vplNext < b.vplGen.size()) {
                     const auto& g = b.vplGen[b.vplNext++];
                     const uint32_t sub = uint32_t(g.slot >> 16), m = std::max(2u, vpl.multiplier());
-                    PushCoreFrame& o = frames[count];
-                    o = {};
-                    o.texture = g.texture;
-                    o.readyFence = fence12in11.Get();
-                    o.readyValue = b.vplReady;
-                    o.kind = PUSHCORE_FRAME_GENERATED;
-                    o.pts100ns = b.prevPts + (b.realPts - b.prevPts) * int64_t(sub) / int64_t(m);
-                    o.sourceIndex = b.sourceIndex;
-                    o.subframe = sub;
-                    o.width = graph->workWidth(); o.height = graph->workHeight();
-                    Lease l; l.kind = PUSHCORE_FRAME_GENERATED; l.vplSlot = g.slot & 0xFFFF;
-                    o.lease = nextLease++;
-                    leases.emplace(o.lease, std::move(l));
-                    ++count; ++st.outputs; ++st.generated;
+                    const PushCoreFrame o{.texture = g.texture, .readyFence = fence12in11.Get(), .readyValue = b.vplReady,
+                        .pts100ns = b.prevPts + (b.realPts - b.prevPts) * int64_t(sub) / int64_t(m), .sourceIndex = b.sourceIndex,
+                        .kind = PUSHCORE_FRAME_GENERATED, .subframe = sub};
+                    const int rv = handOut(frames, count, o, Lease{.vplSlot = g.slot & 0xFFFF}, nullptr, &b.curve, g.res);
+                    if (rv == kHandoutFull) { --b.vplNext; break; }   // the host holds the curve ring: this frame next poll
+                    if (rv != PUSHCORE_OK) return PUSHCORE_ERROR;
                 }
                 if (b.vplNext < b.vplGen.size() || count >= capacity) break;   // the caller's array is full: the real frame next time
             }
@@ -5426,62 +5346,28 @@ struct PushCore {
                 testRecord(helixFgTest, true, std::format("HelixSR frame generation ran: {} valid generated frames", kPortSelfTestFrames));
             if (dmlVfgGraph && f.kind == FrameKind::Generated && !dmlVfgTest.recorded && ++dmlVfgTest.count == kPortSelfTestFrames)
                 testRecord(dmlVfgTest, true, std::format("DirectML VFG ran: {} valid generated frames", kPortSelfTestFrames));
-            if (portGraph && f.kind == FrameKind::Generated && !portRecorded && ++portValidGenerated == kPortSelfTestFrames)
-                recordPortSelfTest(true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
-            int outSlot = -1;
-            ID3D11Texture2D* tex = nullptr;
-            if (egressMode == PUSHCORE_EGRESS_COPY) {
-                auto& slot = outSlots[outNext % outSlots.size()];
-                if (slot.held) break;   // caller holds the whole ring: return frames first
-                outSlot = int(outNext % outSlots.size());
-                ++outNext;
-                slot.held = true;
-                tex = slot.tex.Get();
-                jobs.push_back({f.lease->texture.Get(), uint32_t(outSlot)});
-            } else {
-                auto it = opened.find(f.lease->texture.Get());
-                if (it == opened.end()) {
-                    const auto to = Clock::now(); const bool od = openDirect(f.lease->texture.Get()); p419Open += p419Ms(to);
-                    if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
-                    it = opened.find(f.lease->texture.Get());
-                }
-                tex = it->second.Get();
-            }
-            PushCoreFrame& o = frames[count];
-            o = {};
-            o.texture = tex;
-            // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued)
+            if (portGraph && f.kind == FrameKind::Generated && !portTest.recorded && ++portTest.count == kPortSelfTestFrames)
+                testRecord(portTest, true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
+            // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued); a copied
+            // frame's value is the copy's (flushCopies)
             const bool composed = egressMode == PUSHCORE_EGRESS_DIRECT && b.hold.done11;
-            o.readyFence = composed ? fence11.Get() : fence12in11.Get();
-            o.readyValue = composed ? b.hold.done11 : b.readyValue;
-            o.kind = f.kind == FrameKind::Real ? PUSHCORE_FRAME_REAL : PUSHCORE_FRAME_GENERATED;
-            o.pts100ns = f.kind == FrameKind::Real ? b.realPts : f.pts100ns;
-            o.sourceIndex = b.sourceIndex;
-            o.subframe = f.subframe;
-            o.width = graph->workWidth(); o.height = graph->workHeight();
-            Lease l;
-            l.kind = o.kind; l.parity = f.lease->slot; l.outSlot = outSlot;
-            if (egressMode == PUSHCORE_EGRESS_DIRECT) l.graphLease = std::move(f.lease);
-            else { copyFrames.push_back(count); }
-            o.lease = nextLease++;
-            leases.emplace(o.lease, std::move(l));
-            if (egressMode == PUSHCORE_EGRESS_COPY) {
-                // the graph lease may go once the copy is queued (same queue, in order)
-                pendingCopyLeases.push_back(std::move(f.lease));
+            const bool real = f.kind == FrameKind::Real;
+            const PushCoreFrame o{.readyFence = composed ? fence11.Get() : fence12in11.Get(),
+                .readyValue = composed ? b.hold.done11 : b.readyValue, .pts100ns = real ? b.realPts : f.pts100ns,
+                .sourceIndex = b.sourceIndex, .kind = uint32_t(real ? PUSHCORE_FRAME_REAL : PUSHCORE_FRAME_GENERATED), .subframe = f.subframe};
+            const int rh = handOut(frames, count, o, Lease{.parity = uint32_t(f.lease->slot)}, &f.lease, &b.curve);
+            if (rh == kHandoutFull) break;   // caller holds the whole ring: return frames first
+            if (rh != PUSHCORE_OK) return PUSHCORE_ERROR;
+            ++b.next;
+            if (!real) {
+                if (!b.handoutSampled) { b.handoutSampled = true; noteHandout(b.handoff); }
+                lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns);
             }
-            ++count; ++b.next; ++st.outputs;
-            if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else { ++st.generated; if (!b.handoutSampled) { b.handoutSampled = true; noteHandout(b.handoff); } lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns); }
         }
-        if (!jobs.empty()) {
-            uint64_t v = 0;
-            if (flushCopies(jobs, v) != PUSHCORE_OK) return PUSHCORE_ERROR;
-            for (auto k : copyFrames) frames[k].readyValue = v;
-            pendingCopyLeases.clear();
-        }
+        if (flushCopies(frames) != PUSHCORE_OK) return PUSHCORE_ERROR;
         while (!batches.empty() && batches.front().next >= batches.front().out.batch.count) batches.pop_front();
         return PUSHCORE_OK;
     }
-    std::vector<std::shared_ptr<veyra::pipeline::FrameLease>> pendingCopyLeases;
     // Intel VPL failing mid-stream: the real frames go on alone (never a black frame); the next reload tries the chain again
     void vplFailed(const std::string& why) {
         veyra::log::error("pushcore", "Intel VPL frame interpolation failed: " + why + "; real frames only from now on");
@@ -5543,7 +5429,7 @@ struct PushCore {
                 vpl.waitDone(uint32_t(std::max<long long>(1, left)));
             } else if (f.lease && !f.lease->ready() && f.lease->readyFenceObject) {
                 if (waitFence(f.lease->readyFenceObject.Get(), f.lease->readyFence, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return fail("poll: the device was removed");
-            } else if (egressMode == PUSHCORE_EGRESS_COPY && outSlots[outNext % outSlots.size()].held) {
+            } else if (ringFull(curveMode(&b.curve), egressMode == PUSHCORE_EGRESS_COPY)) {
                 break;   // nothing will change until the caller returns frames
             } else {
                 Sleep(0);
@@ -5569,20 +5455,15 @@ struct PushCore {
             }
             if (hrFail(lastPresentCtx4->Signal(fence11.Get(), ++value11), "D3D11 Signal(presented)")) return PUSHCORE_ERROR;
         }
-        if (const int xs = it->second.xefgSlot; xs >= 0) {
-            // XeFG route: the slot may take another capture once the caller's draw (signalled above) is done
-            if (xefg) xefg->release(uint32_t(xs), c ? fence11in12.Get() : nullptr, c ? value11 : 0);
-            leases.erase(it);
-            return PUSHCORE_OK;
-        }
+        // HDRC-9: ONE release: the producer's slot (XeFG capture / VPL frame: reusable once the caller's draw, signalled above,
+        // is done) AND the ring slot the frame went out in (curve or copy ring)
         auto& l = it->second;
-        if (l.vplSlot >= 0) { vpl.released(l.vplSlot, c ? value11 : 0); leases.erase(it); return PUSHCORE_OK; }
-        if (egressMode == PUSHCORE_EGRESS_DIRECT) {
+        if (l.xefgSlot >= 0 && xefg) xefg->release(uint32_t(l.xefgSlot), c ? fence11in12.Get() : nullptr, c ? value11 : 0);
+        if (l.vplSlot >= 0) vpl.released(l.vplSlot, c ? value11 : 0);
+        if (l.curveSlot >= 0 || l.outSlot >= 0) release(l.curveSlot, l.outSlot, value11);
+        else if (egressMode == PUSHCORE_EGRESS_DIRECT && l.graphLease) {
             // The real frame comes last in its batch, so its value also covers the batch's generated reads.
             if (l.kind == PUSHCORE_FRAME_REAL && value11) graph->presentationSubmitted(l.parity, fence11in12.Get(), value11);
-        } else if (l.outSlot >= 0) {
-            outSlots[size_t(l.outSlot)].releaseValue = value11;
-            outSlots[size_t(l.outSlot)].held = false;
         }
         leases.erase(it);
         return PUSHCORE_OK;
@@ -5612,7 +5493,7 @@ struct PushCore {
 
     void teardownGraph() {
         // a self-test graph that closes cleanly before its result is not a failure: the next open tests again
-        if (portGuardSet && !portRecorded) { setPortRunning(portUnlock(), {}); portGuardSet = false; }
+        testEnd(portTest);
         routeGraphEnded();
         testEnd(helixFgTest); helixFgGraph = false;
         testEnd(dmlVfgTest); dmlVfgGraph = false;
@@ -5649,7 +5530,7 @@ struct PushCore {
                 "GPU per repaired frame p50 {:.2f} p95 {:.2f} ms; cell threshold {:.1f} codes (noise p99 {:.2f}); animation evidence {:.1f} %; cascade: {} future ends repaired first, {} without a plan in time; midpoint stream: {} calls, {} parts at an approximate phase (mean error {:.3f} of a span)",
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
-                costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
+                costRepair.pct(0.5), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
                 + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found ({} of them with a mover of their own: planned per cell)", repairWhy[9], planStats.redrawn, repeatCad.Repeats(), repeatMovers)
                 + std::format("; round 17 gate: {} frames closed, {} by the drawn evidence, {} phase-locked repeats, {} wholly held in a locked cadence", gateWhy[0], gateWhy[1], gateWhy[2], gateWhy[3])
                 + std::format("; round 18: {} partly held frames left as they are, {} per-cell parts of wholly held frames held as drawn", partlyKept, partsKept));
@@ -5666,7 +5547,7 @@ struct PushCore {
                 gmHeldEntered, gmHeldMerged, gmHeldPlain, gmHeldDropped, gmHeld.on ? 1 : 0, gmHeldEntered == gmHeldMerged + gmHeldPlain + gmHeldDropped + (gmHeld.on ? 1u : 0u) ? "closed" : "OPEN: count mismatch",
                 gmSwitchMerged, gmSwitchCut, gmBusySite[1], gmBusySite[2], gmBusySite[3], gmBusySite[4], gmBusySite[5], gmBusySite[1] + gmBusySite[2] + gmBusySite[3] + gmBusySite[4] + gmBusySite[5], uint64_t(st.busy), gmQHeldRefused));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
-        stage.clear(); stageLogNext = {};
+        stage.clear(); stageLogNext = {}; parkedCosts.clear();
         if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase || planDeadlineGone)   // round 12: this graph's armed reads
             veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); deadline state, not waited for: {} deferred at the head, {} released without their result; presentation deadline reached {} time(s); {} frame(s) went at the deadline without their plan",
                 armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase, planDeadlineGone));
@@ -5686,7 +5567,7 @@ struct PushCore {
                 lowMade, lowEager, lowReleased, lowParts, lowPolicy.Dropped()));
         spanLow.shutdown(); spanLowState = 0; lowMade = lowReleased = lowParts = lowEager = 0; lowPolicy = {};
         spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
-        opened.clear(); outSlots.clear();
+        opened.clear(); clearRings();
         setPhase("teardown: Intel VPL / VSR");
         vpl.shutdown(); vplOn = false; ivsr.reset(); ivsrOn = false;
         if (graph) setPhase("teardown: graph shutdown (NGX features, VFG, RTX VSR, CUDA frees)");
@@ -5701,7 +5582,7 @@ struct PushCore {
         using namespace veyra;
         if (!graph) return fail("not open");
         const auto t = Clock::now();
-        if (haveSettings && (settings.fgBackend != builtFg || settings.srMethod != builtSr || settings.fgTier != builtTier || (settings.cutGuard != 0) != builtGuard || (settings.subtitleHold != 0) != builtSubtitles || (settings.heldFrames != 0) != builtHeld || settings.animationMode != builtAnimMode || settings.holdFlags != builtHoldFlags || settings.animeSrModel != builtAnimeSr || (settings.hudLock != 0) != builtHud)) {
+        if (haveSettings && (settings.fgBackend != builtFg || settings.srMethod != builtSr || settings.fgTier != builtTier || (settings.cutGuard != 0) != builtGuard || (settings.subtitleHold != 0) != builtSubtitles || (settings.heldFrames != 0) != builtHeld || settings.animationMode != builtAnimMode || settings.holdFlags != builtHoldFlags || settings.animeSrModel != builtAnimeSr || (settings.hudLock != 0) != builtHud || implOf(settings) != builtImpl)) {
             // round 15a: the log names what changed (the user's log said only the list; the holds were it)
             std::string what;
             auto add = [&](bool changed, std::string n) { if (changed) what += (what.empty() ? "" : ", ") + n; };
@@ -5709,7 +5590,7 @@ struct PushCore {
             add(settings.fgTier != builtTier, "frame generation tier"); add((settings.cutGuard != 0) != builtGuard, "cut guard");
             add((settings.subtitleHold != 0) != builtSubtitles, "Subtitle Hold"); add((settings.heldFrames != 0) != builtHeld, "held-frame re-timing");
             add(settings.animationMode != builtAnimMode, "animation mode"); add(settings.animeSrModel != builtAnimeSr, "anime upscaler");
-            add((settings.hudLock != 0) != builtHud, "HUD Lock");
+            add((settings.hudLock != 0) != builtHud, "HUD Lock"); add(implOf(settings) != builtImpl, "engine source pick");
             add(settings.holdFlags != builtHoldFlags, std::format("holds 0x{:X} -> 0x{:X} (1 flash / impact, 2 line art, 4 sign hold, 8 on every video, 32 strict sign gate, 64 pop-in)", builtHoldFlags, settings.holdFlags));
             veyra::log::info("pushcore", "frame generation method, upscaler, cut guard, Subtitle Hold, HUD Lock or held-frame re-timing changed: graph rebuild (changed: " + what + ")");
             return PUSHCORE_NEEDS_REBUILD;
@@ -5757,9 +5638,9 @@ struct PushCore {
         }
         loadedSettings = s;
         options = next;
-        resolveHdrHint();
         const uint32_t kWas = multiplier;
         if (liveK) setLiveMultiplier(askK);
+        resolveHdrHint();   // after the multiplier: a host that sees the new generation reads the new multiplier too
         veyra::log::info("pushcore", std::format("settings {} in {:.1f} ms (no rebuild){}", videoChanged || liveK ? "applied live" : "stored, nothing on the GPU changed", msSince(t),
             liveK ? std::format(": frame generation {}x per source frame (was {}x) on the graph built for {}x; the upscaler, the NGX core, the sign hold and HUD Lock stay as they are", multiplier, kWas, graphMultiplier) : std::string()));
         // round 15a: a host that drained for this change (mpv's re-decide: pushcore_drain before it) gets no reload now,
@@ -5785,16 +5666,22 @@ struct PushCore {
     }
     void setLiveMultiplier(uint32_t k) {
         const uint32_t was = multiplier;
-        // the stage block and the graph cost windows were measured at the old multiplier: logged and started again, as a
-        // new graph's (Auto's learned costs and the budget rules read them per multiplier)
+        // the stage block and the graph cost windows were measured at the old multiplier: logged and parked under it, the new
+        // multiplier's taken back (CAD-4a: kept per k, never reset by a live change; Auto reads them per multiplier)
         if (submittedCount) stageLog("frame generation multiplier changed live");
-        stage.clear(); stageLogNext = {};
-        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout();
+        stageLogNext = {};
+        parkedCosts.Flip(was, k, [this](pushmpc::stagecost::Parked& p) {   // the hand-off history is parked with k too
+            pushmpc::stagecost::Window* c[5] = { &costFull, &costReduced, &costFirst, &costFirstBatch, &costFast };
+            for (int i = 0; i < 5; ++i) std::swap(c[i]->v, p.w[i]);
+            std::swap(stage, p.stage);
+            std::swap(handoutHist, p.handout);
+            handoutP95 = handoutPct95();
+            leadLogged = leadCapLogged = false;
+        });
         liveTimingsUpTo = sequence;   // the pairs given to the graph so far: their timings are dropped (collectTimings)
         multiplier = k;
         retimer.SetK(k);
-        // the calls the re-timer queued already (their frames not given to the graph yet) are asked at the new multiplier
-        for (auto& r : readyGraph) r.multiplier = pushmpc::held::CallMultiplier(r.gap, k, graphMultiplier);
+        // CAD-4a: the calls the re-timer queued already keep the multiplier they were queued with (not relabelled)
         // the description the hosts show (status, logs): the multiplier per source frame first, the graph's own after it
         const std::string from = std::format(" {} (quality/tier", descMult), to = multText();
         if (const size_t at = description.find(from); at != std::string::npos) description.replace(at + 1, descMult.size(), to);
@@ -5902,10 +5789,9 @@ struct PushCore {
         dropQueued();
         haveReal = false; needReset = true;
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
-        stage.clear(); stageLogNext = {};
+        stage.clear(); stageLogNext = {}; parkedCosts.clear();
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
-        initCostWindows();
         if (graph) (void)graph->takeGpuTimings();
         veyra::log::info("pushcore", std::format("warm-up {}: {} frames in, {} out, {:.0f} ms", ok ? "done" : "incomplete", frames, outputs, msSince(t)));
         error.clear();
@@ -6076,7 +5962,9 @@ void run(uint64_t luid, NgxJob job) {
     veyra::gfx::DeviceContextDesc dd;
     dd.commandSlotCount = 1;
     dd.requiredLuid = luid;
-    std::thread deband([] { pushmpc::Deband::precompile(); });   // the deband pass's shaders, in parallel
+    std::jthread warm([] {   // the core D3D11 passes' bytecode into the process's store, in parallel: no graph open compiles them (SWAP-A1)
+        pushmpc::shaders::Warm(pushmpc::kRegionShaders, pushmpc::kHoldShaders, pushmpc::kHeldShaders, pushmpc::kDebandShaders);
+    });
     const bool d3d = ctx.initialize(dd, status);
     const double d3dMs = msSince(t0);
     int cuDevice = -1; CuRelease cuRelease = nullptr; double cudaMs = -1;
@@ -6106,12 +5994,12 @@ void run(uint64_t luid, NgxJob job) {
         note = std::format("fast start: D3D12 device {} in {:.0f} ms, CUDA primary context {} ({:.0f} ms), adapter {}",
             d3d ? "ready" : "failed", d3dMs, cuDevice >= 0 ? "retained" : "not used", cudaMs, d3d ? narrow(ctx.adapter().description) : std::string("-"));
     }
-    deband.join();
     if (d3d && job.want && ctx.adapter().vendorId == 0x10DE) {
         const std::string n = ngxPrewarm(ctx, job);
         std::lock_guard<std::mutex> lk(lock);
         note += "; " + n;
     }
+    warm.join();
     WaitForSingleObject(release, 30000);
     if (cuDevice >= 0 && cuRelease) cuRelease(cuDevice);
     if (ctx.initialized()) ctx.shutdown();
@@ -6212,8 +6100,9 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS; }
+uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS | PUSHCORE_FEATURE2_IMPL_PICK; }
 uint32_t pushcore_settingsExtent(void) { return uint32_t(sizeof(PushCoreSettings)); }
+uint32_t pushcore_hdrCurvePresets(char* out, uint32_t size) { return pushmpc::hdrcurve::Presets(out, size); }
 uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE | PUSHCORE_FEATURE_FLASH_ONLY | pushmpc::selftest::features(); }
 
 PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* stream, ID3D11Device* device,
@@ -6258,6 +6147,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         if (config->settings) {
             if (!copySettings(config->settings, core->settings)) { report("settings version mismatch"); delete core; return nullptr; }
             core->haveSettings = true;
+            core->hdrInfo.setCurve(pushmpc::hdrcurve::Resolve(core->settings));
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
@@ -6383,6 +6273,8 @@ int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (!core) return PUSHCORE_ERROR;
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
     core->haveSettings = settings != nullptr;
+    core->hdrInfo.setCurve(core->haveSettings ? pushmpc::hdrcurve::Resolve(core->settings) : pushmpc::hdrcurve::Resolved{});   // under the resolve's lock
+    if (core->graph) core->resolveHdrHint();   // PASS-6: a curve change is published here (hosts may call setSettings alone)
     return PUSHCORE_OK;   // the deband choice applies from the next submit; the rest with applySettings / reload
 }
 int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
@@ -6395,10 +6287,7 @@ int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
     info->adapterLuid = core->ctx.adapter().luid;
     info->hdrInput = core->hdrIn ? 1 : 0;
     info->hdrOutput = core->graph->hdr10Output() ? 1 : 0;
-    info->hdrMetadataHint = core->hdrHint ? 1 : 0;
-    info->hdrCurveNotApplied = core->hdrCurveOn ? 1 : 0;
-    static_assert(sizeof(info->hdr10Metadata) == sizeof(DXGI_HDR_METADATA_HDR10), "HDR10 metadata layout");
-    std::memcpy(&info->hdr10Metadata, &core->hdrMeta, sizeof(core->hdrMeta));
+    core->hdrInfo.Read(*info);
     const size_t n = std::min(core->description.size(), sizeof(info->description) - 1);
     std::memcpy(info->description, core->description.data(), n);
     return PUSHCORE_OK;
@@ -6426,17 +6315,18 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     if (core->animeSr && !core->animeSrFailed && core->runSr == PUSHCORE_SR_METHOD_PMML) { core->st.animeSrModel = core->animeSr->model(); core->st.animeSrMs = core->animeSr->lastMs(); }
 #endif
     {
-        const auto f = core->costFull.recentP50(std::chrono::milliseconds(3000));
-        const auto r = core->costReduced.recentP50(std::chrono::milliseconds(3000));
-        core->st.fullCostRecentMs = f.first; core->st.fullCostRecentN = f.second;
-        core->st.reducedCostRecentMs = r.first; core->st.reducedCostRecentN = r.second;
-        core->st.fullCostWindowMs = core->costFull.p50();
-        core->st.reducedCostWindowMs = core->costReduced.p50();
+        // the last 3 s (not aged): the upper median + count, and the nearest-rank p95 below (each read's own rank rule)
+        const auto f = core->costFull.since(Clock::now() - std::chrono::milliseconds(3000));
+        const auto r = core->costReduced.since(Clock::now() - std::chrono::milliseconds(3000));
+        core->st.fullCostRecentMs = pushmpc::stagecost::UpperMedian(f); core->st.fullCostRecentN = uint32_t(f.size());
+        core->st.reducedCostRecentMs = pushmpc::stagecost::UpperMedian(r); core->st.reducedCostRecentN = uint32_t(r.size());
+        core->st.fullCostWindowMs = core->costFull.pct(0.5);
+        core->st.reducedCostWindowMs = core->costReduced.pct(0.5);
         // the route block (round 6): measured only; the timings themselves are collected on the submit thread
-        core->st.fullCostRecentP95Ms = core->costFull.recentPct(std::chrono::milliseconds(3000), 0.95);
-        core->st.repairMsP50 = core->costRepair.p50(); core->st.repairMsP95 = core->costRepair.pct(0.95);
-        core->st.composeMsP50 = core->costCompose.p50(); core->st.composeMsP95 = core->costCompose.pct(0.95);
-        core->st.testMsP50 = core->costTest.p50(); core->st.testMsP95 = core->costTest.pct(0.95);
+        core->st.fullCostRecentP95Ms = pushmpc::stagecost::Quantile(core->costFull.since(Clock::now() - std::chrono::milliseconds(3000)), 0.95);
+        core->st.repairMsP50 = core->costRepair.pct(0.5); core->st.repairMsP95 = core->costRepair.pct(0.95);
+        core->st.composeMsP50 = core->costCompose.pct(0.5); core->st.composeMsP95 = core->costCompose.pct(0.95);
+        core->st.testMsP50 = core->costTest.pct(0.5); core->st.testMsP95 = core->costTest.pct(0.95);
         const auto sh = core->routeShares();
         core->st.repairShare = sh.first; core->st.composeShare = sh.second;
         core->st.routeArmed = core->retimingOn() ? 1u : 0u;
@@ -6458,7 +6348,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.fgBackend = core->runFg;
     core->st.fgFallback = core->fgFellBack ? 1u : 0u;
     // route C: the plain-resize tier is reported as such, not as the RTX VSR that was asked for
-    core->st.srMethod = core->runSr == PUSHCORE_SR_METHOD_RTX && core->srPlain.load(std::memory_order_relaxed) ? PUSHCORE_SR_METHOD_PLAIN : core->runSr;
+    core->st.srMethod = !core->srRuns ? PUSHCORE_SR_METHOD_NONE : core->runSr == PUSHCORE_SR_METHOD_RTX && core->srPlain.load(std::memory_order_relaxed) ? PUSHCORE_SR_METHOD_PLAIN : core->runSr;
     core->st.cutGuardActive = core->cutGuardOn ? 1u : 0u;
     // P492: the VFG fast model block (ladder rung 2): loaded = the engine really loaded it on this VFG graph (fastAsked after
     // vfgFastReady; false when the graph did not start, on every other route, and with the test switch off); fgFast is counted on submit
@@ -6471,20 +6361,22 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.subtitleHoldPixels = core->subtitlePixels.load(std::memory_order_relaxed);
     core->st.hudLockState = core->hudState.load(std::memory_order_relaxed);
     core->st.hudLockPixels = core->hudPixels.load(std::memory_order_relaxed);
-    core->st.hudLockMovingPixels = core->hudMoving.load(std::memory_order_relaxed);
+    core->st.hudLockMovingPixels = core->hudMoving.load(std::memory_order_relaxed); core->st.implRun = core->implRun;
     core->st.quickVsr = core->qvsr.active() ? 1u : 0u;
     std::snprintf(core->st.fgNote, sizeof(core->st.fgNote), "%s", core->fgNote.c_str());
     (void)size;
     pushmpc::CopyStatsPrefix(s, core->st, uint32_t(sizeof(PushCoreStats)));   // never past the caller's structSize (stats_copy.h)
     return PUSHCORE_OK;
 }
-int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count) {
+int pushcore_takeGpuTimingsSized(PushCore* core, void* samples, uint32_t sampleSize, uint32_t capacity, uint32_t* count) {
     if (!core || !count) return PUSHCORE_ERROR;
     *count = 0;
-    try { core->collectTimings(); } catch (...) {}
-    while (*count < capacity && !core->timings.empty()) { samples[(*count)++] = core->timings.front(); core->timings.pop_front(); }
+    if (sampleSize < PUSHCORE_GPU_TIMING_SIZE_ABI3) { core->error = std::format("takeGpuTimings refused: sample size {} is below the ABI-3 sample ({} bytes)", sampleSize, PUSHCORE_GPU_TIMING_SIZE_ABI3); return PUSHCORE_ERROR; }
+    try { core->collectTimings(); } catch (...) { pushmpc::WarnCaughtOnce("GPU timing collection (feeds Auto's frame-time measurement)", "only the samples already queued are handed out"); }
+    while (*count < capacity && !core->timings.empty()) { pushmpc::CopyTimingSample(samples, (*count)++, sampleSize, core->timings.front()); core->timings.pop_front(); }   // stats_copy.h
     return PUSHCORE_OK;
 }
+int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count) { return pushcore_takeGpuTimingsSized(core, samples, PUSHCORE_GPU_TIMING_SIZE_ABI3, capacity, count); }
 const char* pushcore_lastError(PushCore* core) { return core ? core->error.c_str() : "no instance"; }
 void pushcore_close(PushCore* core) {
     if (!core) return;
@@ -6528,10 +6420,11 @@ int pushcore_importChainSession(const wchar_t* dataDir, PushCoreSettings* out, c
         const auto layer = s.nrLayer(0);
         r.nrTone = layer.model.tone; r.nrStructure = layer.model.structure;
         // the NR dials (import keeps PushFPS's exact values)
-        r.extMask = PUSHCORE_EXT_NR_DIALS;
+        r.extMask = PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT;
         r.nrIntensity = layer.model.intensity; r.nrSkin = layer.model.skin; r.nrResidualTotal = layer.residual.total;
         r.nrStyle = uint32_t(std::max(0, layer.model.style)); r.nrAutoMask = uint32_t(std::max(0, layer.model.autoMask));
         r.nrTemporal = layer.temporal ? 1u : 0u; r.nrSize = uint32_t(layer.sizePolicy); r.nrModel = layer.model.performance ? 0u : 1u;
+        r.nrHdrProtect = layer.model.hdrHighlightProtection ? 1u : 0u;
         r.videoHdr = s.videoHdr.enabled ? 1 : 0;
         *out = r;
         return PUSHCORE_OK;
@@ -6712,7 +6605,7 @@ const PushCoreApi* pushcore_getApi(uint32_t abiVersion) {
                                  pushcore_submit, pushcore_poll, pushcore_presented, pushcore_reload, pushcore_flush,
                                  pushcore_outputInfo, pushcore_stats, pushcore_takeGpuTimings, pushcore_lastError, pushcore_close,
                                  pushcore_submit2, pushcore_applySettings, pushcore_setSettings,
-                                 pushcore_importChainSession};
+                                 pushcore_importChainSession, pushcore_takeGpuTimingsSized};
     return abiVersion == PUSHCORE_ABI_VERSION ? &api : nullptr;
 }
 

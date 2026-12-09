@@ -4,14 +4,11 @@
 #                  with SHA-256 / size, dump the SDK headers' selectors, the ELF/PE imports, the VFG fatbin census.
 #   windows-hash   windows-2022: the Windows x64 wheel's VFX files against what PushMPC pins today from Veyra's
 #                  runtime package (scripts/runtime-pins.json, NVIDIA): which files are byte-identical.
-# The Linux build and structural tests of the vsplugin backend are in vsplugin-nvidia-linux.yml.
+# The Linux build and structural tests of the vsplugin backend are in vsplugin.yml (nvl-* jobs).
 name: nvidia-vfx
 
 on:
   workflow_dispatch:
-  push:
-    branches: ['track/nvidia-linux', 'track/nvidia-linux-2']
-    paths: ['scripts/nvidia-vfx-*', 'scripts/runtime-pins.json', '.github/workflows/nvidia-vfx.yml']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

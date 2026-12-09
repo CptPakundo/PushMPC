@@ -15,7 +15,8 @@
 #include <map>
 #include <string>
 #include <vector>
-#include "../../../pushmpc/include/pushmpc/pm_root.h"   // the names table (pm::names) and the registry root seam
+#include "../../../logic/json.h"                    // JValue, JsonParse, JsonEscape (pure)
+#include "../../../pushmpc/include/pushmpc/pm_data_root.h"   // the names table, the registry root seam, pm::DataRoot
 namespace pm {
 
 // ------------------------------------------------------------------ constants (the contract with the filter and the docs)
@@ -49,7 +50,6 @@ std::wstring JoinPath(const std::wstring& a, const std::wstring& b);
 std::wstring ParentDir(const std::wstring& p);
 std::wstring FileName(const std::wstring& p);
 std::wstring ModulePath(HMODULE m = nullptr);
-std::wstring KnownLocalAppData();
 std::wstring TempDir();
 bool FileExists(const std::wstring& p);
 bool DirExists(const std::wstring& p);
@@ -87,7 +87,7 @@ bool RegSetStr(HKEY root, const std::wstring& key, const std::wstring& name, con
 bool RegSetDword(HKEY root, const std::wstring& key, const std::wstring& name, DWORD v);
 bool RegDeleteTreeKey(HKEY root, const std::wstring& key);
 
-// ------------------------------------------------------------------ versions: 0.6.0, 0.6.1-beta.2, 1.0.0+veyra2.2.4
+// ------------------------------------------------------------------ versions: pm::update::CompareVersions (logic/update/update.h)
 int CompareVersions(const std::string& a, const std::string& b);
 
 // ------------------------------------------------------------------ logging (UTF-8, one line per call, timestamped)
@@ -106,7 +106,7 @@ struct Holder { DWORD pid = 0; std::wstring name; std::wstring module; };
 // processes that have a module loaded from one of these folders; mpc-hc / mpc-be processes whose modules cannot be
 // read count as holders too (we cannot prove they do not hold the files)
 std::vector<Holder> FindHolders(const std::vector<std::wstring>& dirs);
-std::vector<DWORD> FindPlayerProcesses();          // mpc-hc64.exe, mpc-hc.exe, mpc-be64.exe, mpc-be.exe (this session)
+std::vector<DWORD> FindPlayerProcesses();          // the processes of the players table's rows that are closed (Row::close), this session
 bool ClosePlayersGracefully(DWORD waitMs);          // WM_CLOSE to their top-level windows, then wait
 // Runs a command hidden (no window), calls onLine for every output line (UTF-8 decoded); cancelEvent may be null.
 // Returns the exit code, or -1 if it could not start.
@@ -116,21 +116,7 @@ std::wstring QuoteArg(const std::wstring& a);
 std::wstring PowerShellExe();
 std::wstring SystemExe(const wchar_t* name);       // %SystemRoot%\System32\<name>
 
-// ------------------------------------------------------------------ JSON (enough for release manifests and the GitHub API)
-struct JValue {
-    enum Type { Null, Bool, Number, String, Array, Object } type = Null;
-    bool b = false;
-    double n = 0;
-    std::string s;
-    std::vector<JValue> a;
-    std::vector<std::pair<std::string, JValue>> o;
-    const JValue* get(const char* key) const;
-    std::string str(const char* key, const std::string& def = "") const;
-    bool boolean(const char* key, bool def = false) const;
-};
-bool JsonParse(const std::string& text, JValue& out, std::string& err);
-std::string JsonEscape(const std::string& s);
-
+// ------------------------------------------------------------------ JSON: logic/json.h (the one parser; pure)
 // ------------------------------------------------------------------ release manifest (release.json, schema 2 and 3)
 struct ReleaseComponent {
     std::string name, version, url, sha256, vendor, format, asset, subset, repository, tag, pushfps;

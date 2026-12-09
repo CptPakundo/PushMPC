@@ -26,7 +26,7 @@ enable_testing()
 set(PUSHMPC_CORE_INCLUDE "${CMAKE_SOURCE_DIR}/../pushmpc/include" CACHE PATH "pushcore ABI headers")
 set(PUSHMPC_FILTER_SRC "${CMAKE_SOURCE_DIR}/../filter/src" CACHE PATH "the filter's Auto rules (PushMpcAuto.h, PushMpcSettings.h; reused header-only)")
 set(VAPOURSYNTH_SDK "${CMAKE_SOURCE_DIR}/third_party/vapoursynth" CACHE PATH "VapourSynth4.h and VSHelper4.h")
-set(PMVS_BIN "${CMAKE_SOURCE_DIR}/bin")
+set(PMVS_BIN "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "the plugin's and the stub core's output folder")
 set(PFP "${CMAKE_SOURCE_DIR}/third_party/pushfps-portable")
 find_package(Threads REQUIRED)
 
@@ -245,6 +245,8 @@ if(WIN32)
   set_target_properties(pushcore_stub PROPERTIES OUTPUT_NAME pushcore RUNTIME_OUTPUT_DIRECTORY "${PMVS_BIN}/stub" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PMVS_BIN}/stub")
   target_include_directories(pushcore_stub PRIVATE "${PUSHMPC_CORE_INCLUDE}")
   target_link_libraries(pushcore_stub PRIVATE d3d11 dxgi)
+  include("${CMAKE_SOURCE_DIR}/../cmake/build-stamp.cmake")
+  pushmpc_build_stamp(pushcore_stub)
 
   # unit tests of the scheduling and Auto glue
   add_executable(sched_test tests/sched_test.cpp)

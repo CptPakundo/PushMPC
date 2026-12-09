@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Names table test (design v4 s2.8, round N1). Run: node tests/names_test.js [--report <file>]
-//  1. generator: regenerating from schema/names.json gives the checked-in pm_names.h/.ps1/.sh and pm_names_c.h byte for byte
+//  1. generator: every file schema/gen.js generates is checked in byte for byte (its one stale() check)
 //  2. escaping: a backslash name and a '$' name come out right in each target
 //  3. drift: each table value with a "source" file:line still matches the literal at that line (until N2-N4 move it)
 //  4. literal grep self-test: a planted hard-coded name in a fixture is found, a clean fixture has no hit
@@ -12,7 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const gen = require('../schema/gen_names.js');
+const gen = require('../schema/gen.js');
 
 const root = gen.root;
 let failed = 0;
@@ -22,10 +22,8 @@ const j = gen.load();
 const files = gen.generate(j);
 
 // 1
-for (const [rel, text] of Object.entries(files)) {
-    const p = path.join(root, rel);
-    ok(fs.existsSync(p) && fs.readFileSync(p, 'utf8') === text, `generated ${rel} is current`);
-}
+const st = gen.stale();
+ok(!st.length, `every generated file is current (the generator's one check)${st.length ? ': stale ' + st.join(', ') : ''}`);
 
 // 2
 const h = files[gen.OUT.h], ps1 = files[gen.OUT.ps1], sh = files[gen.OUT.sh], ch = files[gen.OUT.ch];
@@ -60,7 +58,7 @@ for (const list of Object.values(j.groups)) for (const e of list) {
 const TEXT = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|html|css|json|ps1|psm1|sh|bash|lua|py|xml|in|txt|md|yml|yaml|cmake|rb|nsi|iss|rc|cmd|bat|desktop|plist|toml|ini)$/i;
 // build and bin: local build trees and outputs (configured .rc, CMake caches), never tracked
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'build', 'bin']);
-const EXEMPT = new Set(['schema/names.json', 'schema/gen_names.js', 'tests/names_test.js', ...Object.values(gen.OUT)]);
+const EXEMPT = new Set(['schema/names.json', 'schema/gen.js', 'tests/names_test.js', ...Object.values(gen.OUT)]);
 function literals(tab, strict) {
     const out = [];
     for (const list of Object.values(tab.groups)) for (const e of list) {
@@ -234,6 +232,42 @@ for (const x of rest) byId[x.id] = (byId[x.id] || 0) + 1;
 console.log(`REPORT (not failing): ${rest.length} hits in ${new Set(rest.map((x) => x.file)).size} files of ${rep.files} scanned; by id: ${JSON.stringify(byId)}`);
 const ri = process.argv.indexOf('--report');
 if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.map((x) => `${x.file}:${x.line}\t${x.id}\t${x.s}`).join('\n') + '\n');
+
+// 7 component list (schema/components.json, round UPD-2): the real list and the example release pass the contract; each
+//   broken fake list / release (temp files, no download, no install folder, no registry) is rejected for its own reason
+{
+    const c = gen.loadComponents(), rows = c.components;
+    ok(rows.every((r, i) => r.requires.every((q) => rows.findIndex((x) => x.id === q) < i)), `component rows are in apply order (${rows.map((r) => r.id).join(' > ')})`);
+    const ex = JSON.parse(fs.readFileSync(path.join(root, 'release-manifest.example.json'), 'utf8'));
+    const exErr = gen.checkRelease(ex, c);
+    ok(exErr === '', `release-manifest.example.json passes the entry contract${exErr ? ': ' + exErr : ''}`);
+    const ctmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-comp-'));
+    const row = (id, more) => Object.assign({ id, kind: 'built', folder: id, rollback: 'previous/' + id, requires: [], variant: 'none', install: 'required', check: 'none', signature: 'release', experimental: false }, more);
+    const list = (comps) => { const f = path.join(ctmp, 'c.json'); fs.writeFileSync(f, JSON.stringify(Object.assign({}, c, { components: comps }))); return f; };
+    const rejects = (comps, want) => { try { gen.loadComponents(list(comps)); return false; } catch (e) { return e.message.includes(want); } };
+    ok(gen.loadComponents(list([row('a'), row('b', { requires: ['a'] })])).components.length === 2, 'a fake two-unit list loads');
+    ok(rejects([row('b', { requires: ['a'] }), row('a')], "requires 'a' is not an earlier row"), 'a row before what it requires is rejected');
+    ok(rejects([row('a', { requires: ['b'] }), row('b', { requires: ['a'] })], 'is not an earlier row'), 'a requires cycle is rejected');
+    ok(rejects([row('a', { requires: ['zz'] })], "requires 'zz'"), 'an unknown requires is rejected');
+    ok(rejects([row('a', { kind: 'compiled' })], "kind 'compiled' not in enums.kind"), 'an unknown kind is rejected');
+    ok(rejects([row('a'), row('a')], 'duplicate id'), 'a duplicate id is rejected');
+    ok(rejects([row('a'), row('b', { rollback: 'previous/a' })], "rollback slot 'previous/a'"), 'a shared rollback slot is rejected');
+    ok(rejects([row('a'), row('b', { folder: 'previous/a' })], "is a rollback slot"), 'a folder that is a rollback slot is rejected');
+    ok(rejects([row('a', { experimental: 'no' })], 'experimental must be'), 'a non-boolean experimental flag is rejected');
+    fs.rmSync(ctmp, { recursive: true, force: true });
+    const H = 'A'.repeat(64), e = (name, more) => Object.assign({ name, version: '1', url: 'x.zip', sha256: H }, more);
+    const rel = (comps, schema = 3) => gen.checkRelease({ schema, components: comps }, c);
+    ok(rel([e('filter', { files: [{ path: 'a/b.dll', sha256: H, size: 1 }], experimental: true }), e('vsplugin', { optional: true }), e('runtime', { vendor: 'NVIDIA' }), e('runtime', { vendor: 'AMD' })]) === '',
+        'a fake release with per-file hashes, an optional unit and two runtime vendors passes');
+    const bad = [
+        [[e('nosuch')], 'not a listed component'], [[e('runtime')], 'vendor missing'], [[e('core', { vendor: 'AMD' })], 'vendor not allowed'],
+        [[e('core', { sha256: 'abc' })], 'not 64 hex'], [[e('core', { url: '' })], 'url missing'], [[e('core', { extra: 1 })], 'unknown field extra'],
+        [[e('core', { files: [{ path: '../x.dll', sha256: H, size: 1 }] })], 'bad file path'], [[e('core', { files: [{ path: 'x.dll', sha256: H }] })], 'a file needs exactly'],
+        [[e('core'), e('core')], 'duplicate entry'], [[e('core', { experimental: 1 })], 'experimental must be'],
+    ];
+    for (const [comps, want] of bad) { const r = rel(comps); ok(r.includes(want), `a release with ${want} is rejected (${r || 'accepted'})`); }
+    ok(rel([e('core')], c.feedSchema + 1).startsWith('schema'), 'a release newer than feedSchema is rejected');
+}
 
 console.log(failed ? `names_test: ${failed} FAILED` : 'names_test: all passed');
 process.exit(failed ? 1 : 0);

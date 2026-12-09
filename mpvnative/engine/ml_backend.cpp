@@ -29,6 +29,7 @@
 #include <dlfcn.h>
 #include "engine.h"
 #include "platform.h"
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // pm::DataRoots (platform.h has it on Windows only)
 #include "backend.h"   // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
 #include "yuv_io.h"
 #include "pmml/autobench.h"

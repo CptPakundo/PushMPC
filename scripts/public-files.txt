@@ -5,7 +5,6 @@
 .gitattributes
 LICENSE
 filter/CMakeLists.txt
-filter/build.cmd
 filter/src/**
 logic/**
 platform/**
@@ -40,7 +39,6 @@ updater/release-key.xml
 updater/src/**
 updater/res/**
 installer/CMakeLists.txt
-installer/build.cmd
 installer/src/**
 installer/res/**
 scripts/test-mpcbe-install.ps1
@@ -78,6 +76,7 @@ scripts/slang-pin.json
 scripts/fidelityfx-fetch.ps1
 scripts/pushmpc-capture.ps1
 scripts/pm_names.ps1
+scripts/pm_players.ps1
 scripts/test-autoplan.ps1
 scripts/pmml-fetch.ps1
 scripts/pushmpc-plex.ps1

@@ -15,7 +15,7 @@
 #include "corehost.h"
 #include "autopick.h"
 #include "vslog.h"
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // the data root from the names table
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // the data root
 #include "../../mpvnative/engine/d3d11_content.h"   // ContentDetect on the GPU (measure: the zero-copy textures)
 
 using namespace pmvs;
@@ -124,7 +124,7 @@ static void SetErr(char* err, size_t n, const std::string& s) { if (err && n) { 
 
 static std::wstring DefaultCoreDir()
 {
-    std::wstring d = pm::DataRootWin(LocalAppDataDir()) + L"\\core";
+    std::wstring d = pm::DataRoot() + L"\\core";
     return d;
 }
 
@@ -372,15 +372,24 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     }
 }
 
+// the upscaler that runs (PushCoreStats.srMethod / animeSrModel, as the filter's status line reads it): none until the core reports one
+struct RunningSr { uint32_t method = PUSHCORE_SR_METHOD_NONE; int anime = -1; };
+static RunningSr SrRunning()
+{
+    PushCoreStats st;
+    if (!CoreHost::Get().Stats(st)) return {};
+    return { st.srMethod, st.srMethod == PUSHCORE_SR_METHOD_PMML && st.animeSrModel != ~0u ? int(st.animeSrModel) : -1 };
+}
+
 static void Describe(pm_pc* pc, const char* how, double ms, bool device)
 {
     CoreHost& host = CoreHost::Get();
     const PushCoreOutputInfo& oi = host.OutInfo();
     const pm::Choice& c = pc->c;
     const PushCoreSettings& ps = pc->ps;
-    std::string sr = "source size";
-    if (ps.sr) sr = std::format("upscaler to {}x{}: {}", oi.width, oi.height, ps.srMethod == PUSHCORE_SR_METHOD_PMML
-        ? "anime upscaler " + Narrow(pm::AnimeSrModel(int(ps.animeSrModel)).id) : std::string(ps.srMethod == PUSHCORE_SR_METHOD_RTX ? "RTX VSR" : ps.srMethod == PUSHCORE_SR_METHOD_FSR ? "FSR" : ps.srMethod == PUSHCORE_SR_METHOD_IVSR ? "Intel VSR" : ps.srMethod == PUSHCORE_SR_METHOD_XESS ? "XeSS" : "NIS"));
+    const RunningSr run = SrRunning();
+    const std::string un = Narrow(pm::UpscalerName(pm::UpscalerOfCore(run.method), int(ps.srQuality), run.anime));
+    const std::string sr = un.empty() ? std::string(ps.sr ? "no upscaler runs" : "source size") : std::format("upscaler to {}x{}: {}", oi.width, oi.height, un);
     pc->describe = std::format("{} ({} in {:.0f} ms on {}; Auto: x{} {}; {}; held frames {}{}{}; deband {}; content {}{}){}", oi.description, how, ms,
                                host.DeviceName(), c.multiplier, Narrow(pm::FgMethodLabel(c.fgMethod)), sr, ps.heldFrames,
                                ps.holdFlags ? std::format(", holds 0x{:X}", ps.holdFlags) : std::string(),
@@ -507,7 +516,7 @@ static bool LoadFor(const pm_pc_cfg* cfgIn, pm_pc_cfg& cfgv, std::string& e)
     CoreHost& host = CoreHost::Get();
     HostPaths paths;
     paths.coreDir = cfgv.core_dir && *cfgv.core_dir ? cfgv.core_dir : DefaultCoreDir();
-    const std::wstring rt = pm::DataRootWin(LocalAppDataDir()) + L"\\runtime";
+    const std::wstring rt = pm::DataRoot() + L"\\runtime";
     paths.runtimeDir = GetFileAttributesW(rt.c_str()) != INVALID_FILE_ATTRIBUTES ? rt : paths.coreDir;
     const std::wstring sh = paths.coreDir + L"\\shaders";
     if (GetFileAttributesW(sh.c_str()) != INVALID_FILE_ATTRIBUTES) paths.shaderDir = sh;
@@ -540,10 +549,12 @@ static pm_pc* OpenImpl(const pm_pc_cfg* cfgIn, ID3D11Device* device, HANDLE mute
     si.format = cfg->bits > 8 ? PUSHCORE_INPUT_P010 : PUSHCORE_INPUT_NV12;
     si.fpsNum = cfg->fps_num; si.fpsDen = cfg->fps_den;
     si.range = cfg->range; si.matrix = cfg->matrix; si.primaries = cfg->primaries; si.transfer = cfg->transfer;
+    si.masteringPeakNits = cfg->mastering_peak_nits; si.maxCllNits = cfg->max_cll_nits; si.maxFallNits = cfg->max_fall_nits;
     si.displayHdr = pc->disp.hdr ? 1u : 0u;
     CoreKey& key = pc->key;
     key.width = si.width; key.height = si.height; key.format = si.format; key.fpsNum = si.fpsNum; key.fpsDen = si.fpsDen;
     key.range = si.range; key.matrix = si.matrix; key.primaries = si.primaries; key.transfer = si.transfer; key.displayHdr = si.displayHdr;
+    key.meta = { si.masteringPeakNits, si.maxCllNits, si.maxFallNits };
     key.adapterLuid = host.DeviceLuid();
     Reuse how = Reuse::Open; double ms = 0;
     if (!AcquireFor(pc, how, ms, e)) { SetErr(err, errsize, e); delete pc; return nullptr; }
@@ -730,7 +741,7 @@ extern "C" int pm_pc_reopen_drawn(pm_pc* pc, const pm_pc_cfg* cfgIn, int* kOut, 
     const double wall = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
     // warm: the same stream key (source, display, adapter) with other settings = setSettings + reload on the loaded core;
     // cold: the core closed and opened again (a reload pushcore refused, or another stream key)
-    const bool warm = how == Reuse::Reload || how == Reuse::Flush;
+    const bool warm = how == Reuse::Reload || how == Reuse::Live || how == Reuse::Flush;
     Describe(pc, ReuseName(how), ms, pc->zc != nullptr);
     const std::string sum = std::format("reopened {} ({}): {:.1f} ms in the host, {:.1f} ms in all; x{} -> x{}; output {}x{}",
                                         warm ? "warm" : "cold", ReuseName(how), ms, wall, oldK, pc->k, pc->ow, pc->oh);
@@ -746,8 +757,8 @@ extern "C" int pm_pc_output(pm_pc* pc, pm_pc_info* info)
     pm_pc_info i = {};
     i.struct_size = sizeof(i);
     i.width = pc->ow; i.height = pc->oh; i.k = pc->k;
-    i.sr = pc->ps.sr ? 1 : 0; i.sr_method = pc->ps.srMethod;
-    i.anime_model = pc->ps.sr && pc->ps.srMethod == PUSHCORE_SR_METHOD_PMML ? int(pc->ps.animeSrModel) : -1;
+    const RunningSr run = SrRunning();   // what runs (stats), not the settings
+    i.sr = pc->ps.sr ? 1 : 0; i.sr_method = run.method; i.anime_model = run.anime;
     i.held_frames = pc->ps.heldFrames; i.animation_mode = pc->ps.animationMode; i.hold_flags = pc->ps.holdFlags;
     i.deband = pc->ps.deband ? 1 : 0; i.deband_strength = pc->ps.debandStrength;
     i.real_out = pc->realOut ? 1 : 0;

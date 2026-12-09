@@ -5,6 +5,7 @@
 // caller writes only the caller's part). reload_test checks both directions.
 #pragma once
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include "pushmpc/pushcore_abi.h"
@@ -20,6 +21,10 @@ inline uint32_t CopyStatsPrefix(PushCoreStats* dst, const PushCoreStats& src, ui
     std::memcpy(dst, &tmp, n);
     return n;
 }
+// pushcore_takeGpuTimings*' copy rule (CAD-4b3): PushCoreGpuTiming has no structSize, so the caller states its sample size; sample i
+// goes to byte i x size, min(size, sizeof) bytes of it (a 64-byte caller gets its old layout, never pairMultiplier or a byte past its array)
+static_assert(PUSHCORE_GPU_TIMING_SIZE_ABI3 == offsetof(PushCoreGpuTiming, pairMultiplier) && sizeof(PushCoreGpuTiming) == 72, "GPU timing layout (CAD-4b2/4b3)");
+inline void CopyTimingSample(void* dst, uint32_t i, uint32_t size, const PushCoreGpuTiming& src) { std::memcpy(static_cast<unsigned char*>(dst) + size_t(i) * size, &src, std::min<size_t>(size, sizeof src)); }
 // the caller side: did the answer carry the route block (round 6)?
 inline bool StatsHaveRouteBlock(const PushCoreStats& st) { return st.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST; }
 // ... and the stage block (the cost study)?

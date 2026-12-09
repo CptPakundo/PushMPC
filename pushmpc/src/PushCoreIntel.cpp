@@ -290,7 +290,7 @@ bool VplEgress::finish(uint64_t& value12, std::vector<Gen>& gens, std::string& w
     allocValue_[a] = value12;
     if (guard_) guard_->submitted(fence12_.Get(), value12);
     haveHeld_ = true; parity_ ^= 1u;
-    for (uint32_t k = 0; k < j.produced; ++k) gens.push_back({slots_[size_t(j.slots[k])].ext.Get(), j.slots[k]});
+    for (uint32_t k = 0; k < j.produced; ++k) gens.push_back({slots_[size_t(j.slots[k])].ext.Get(), j.slots[k], slots_[size_t(j.slots[k])].res.Get()});
     release(j.produced);   // slots VPL did not fill go back at once
     return true;
 }

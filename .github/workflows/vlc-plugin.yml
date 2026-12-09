@@ -7,7 +7,7 @@ name: vlc-plugin
 on:
   push:
     branches: ['track/vlc', 'track/vlc-2', 'track/vlc-3', 'track/vlc-4', 'track/vlc-hwfmt', 'track/vlc-hwfix', 'track/vlcship']
-    paths: ['logic/**', 'vlcplugin/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'pushmpc/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
+    paths: ['vlcplugin/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'pushmpc/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
   # release.yml builds the release's VLC module through this workflow (artifacts plugin-win64, plugin-linux, clips)
   workflow_call:
     inputs:
@@ -581,7 +581,7 @@ jobs:
   # exported getters and hands the postproc slot (and one rarely used filter, for pushmpc_out) to PushMPC, or does nothing.
   snap-spike:
     needs: [clips, build-linux]
-    if: ${{ format('{0}', inputs.tests) != 'false' }}   # release.yml: build only
+    if: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.tests) != 'false' }}   # a spike: dispatch only; release.yml: build only
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

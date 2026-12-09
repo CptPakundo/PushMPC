@@ -22,6 +22,7 @@ BEGIN
       VALUE "ProductVersion", PUSHMPC_SETUP_VERSION_STR
       VALUE "LegalCopyright", "GPL-3.0-or-later, @PM_kRepoUrl@"
       VALUE "OriginalFilename", "@PM_kSetupBuildExe@"
+      VALUE "BuildStamp", "@PUSHMPC_BUILD_STAMP@"
     END
   END
   BLOCK "VarFileInfo"

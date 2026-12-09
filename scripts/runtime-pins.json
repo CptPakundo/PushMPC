@@ -1,16 +1,9 @@
 {
   "note": [
     "The Veyra runtime packages' per-file pins, for NVIDIA and AMD: <path relative to the runtime root, with /> = '<SHA-256 in upper-case hex> <size in bytes>'. Read by scripts/pushmpc-install.ps1 (Setup; it travels next to it), .github/workflows/runtime-pins.yml (checks them against the official packages), scripts/nvidia-vfx-wheel.py, .github/workflows/vendor-paths.yml, and for the DLSS-G port's runtime (row runtime/experimental/dlssg-lite/nvngx_dlssg.dll, its one home) pushmpc/CMakeLists.txt (pushcore's constants) and tests/rtx20-dlssg-manual.ps1. Provenance:",
-    "Per-file SHA-256 and size of each package's subset (computed from the pinned packages; v2.1.9 AMD downloaded and verified",
-    "2026-11-23; v2.2.1 NVIDIA read from the official package 2026-11-25: only avutil-61.dll / swscale-10.dll changed. The v2.2.1",
-    "AMD values were checked against the official AMD 2.2.1 package by .github/workflows/runtime-pins.yml (2026-11-25, 684 files,",
-    "run 45592417559): besides the two FFmpeg files, runtime\\amd-nr-rdna3\\veyra_amd_nr_worker.exe and its manifest changed.",
-    "v2.2.3 NVIDIA read from the official package 2026-12-03 (SHA-256 = the release digest): only avutil-61.dll / swscale-10.dll",
-    "changed (FFmpeg 9.0.2); every other pinned file and every file under the four $RuntimeDirs is byte-identical to 2.2.1.",
-    "v2.2.3 AMD read from the official package 2026-12-03 (684 files): avutil-61.dll / swscale-10.dll and three",
-    "runtime\\amd-nr-rdna3 files (veyra_amd_nr_worker.exe and its two manifests) changed; the other 679 are byte-identical to 2.2.1.",
-    "v2.2.4 NVIDIA and AMD against 2.2.3, read from the official packages' zip directories 2026-12-06 (name, size, CRC-32): every",
-    "pinned file and every file under $RuntimeDirs is identical, so the values below are unchanged.",
+    "Per-file SHA-256 and size of each package's subset, hashed from the official packages (package SHA-256 = the GitHub release",
+    "digest) at every bump since v2.1.9 (history: git log of this file). v2.2.5 extracted and hashed 2026-12-07: NVIDIA 55 of 55",
+    "pinned files identical to 2.2.4; AMD 686 of 688, only runtime\\amd-nr-rdna3\\veyra_amd_nr_worker.exe and its manifest changed.",
     "Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.",
     "NVIDIA table: runtime\\vfg-dml (subset 4; Veyra 2.2.4): ONNX Runtime 1.24.4 read from the package and hashed 2026-12-06 (= RifeDownload.cpp's pins);",
     "NVIDIA table: DirectML.dll read and hashed the same day: the NuGet DirectML 1.15.4 file pinned for AMD and PushFlow.",
@@ -747,8 +740,8 @@
     "runtime/amd-nr-rdna3/README.md": "87D14D5313A1F2E99BA4BE0FA505712175CB39E6FF6B6752A1CFBDA48CE215EE 26009",
     "runtime/amd-nr-rdna3/source-manifest.json": "D351F979A6B5395F8F7633D8122DA12BCE45B4D291257433C77395CF9BF3D09B 1573",
     "runtime/amd-nr-rdna3/THIRD_PARTY.md": "0E8C0E5E3B3E4FCDE90B7CC5D98DD83C0D914145D9F30612A5164D65F93B4088 1534",
-    "runtime/amd-nr-rdna3/veyra-rdna3-runtime-manifest.json": "1C69C3A23186B329C8CCBEA781367370A35053A00B465039DB9F32FE686E1C6E 6776",
-    "runtime/amd-nr-rdna3/veyra_amd_nr_worker.exe": "74B00E1F6E498D22C23F9B1A6DA4CD2CBED0CCDB6E1DAD2C5BB425DEA168216B 320000",
+    "runtime/amd-nr-rdna3/veyra-rdna3-runtime-manifest.json": "292C86C57D7AECE67543F65BF62F778DECC9577A25EAA08E9398E78E1EBA17D4 6776",
+    "runtime/amd-nr-rdna3/veyra_amd_nr_worker.exe": "FD9EB04E8915075285319F501D0267BD4D390803AFB04192D9E0F38A67EDF70C 320000",
     "runtime/amd-nr-rdna3/zluda/cubin_fatbin_map.txt": "DFC3B6F2C6B4162B1799407A724C54DD22C2E52CCE0A42DEEFDA3D0FC48A8AF1 1514",
     "runtime/amd-nr-rdna3/zluda/nvapi64.dll": "2678A451024FD42C1E7BF355B0B371A700924F3D52C8E3752B49BDBCE868E8C7 349696",
     "runtime/amd-nr-rdna3/zluda/nvcuda.dll": "B5F118A8F08B3789319CC61E151E1C84FF0F85DC2620A09BD51E7D877FC1EBBE 450048",
@@ -765,5 +758,35 @@
     "swscale-10.dll": "ACD74A4017232A872AB9B5DFB4242DC21FD58AAE6DD0FBBAFE0DF564A645CD96 1603584",
     "vcruntime140.dll": "D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066 124544",
     "vcruntime140_1.dll": "1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792"
-  }
+  },
+  "PushFlow": {
+    "note": "PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models), from PushFPS's release zip. zip = the release it comes from: asset PushFPS-<tag without v>-win64.zip, URL https://github.com/<repository>/releases/download/<tag>/<asset> (every reader derives both). Read by scripts/pushmpc-install.ps1 (Setup, updater), scripts/pushmpc-capture.ps1 (capture mode's PushFPS, same zip), integrations/linux/setup.sh and pmml/scripts/pmml-models.py (the models), .github/workflows/pmml.yml (the two model rows), .github/workflows/runtime-pins.yml (checks the zip and every file). files: <path under rel, with /> = '<SHA-256> <size>', identical in PushFPS 4.2.0 through 4.8.0 (the 4.8.0 zip, SHA-256 C6FF19A5...2BA30C2511, 140696918 bytes, holds the same 20 files: a move is the zip row only).",
+    "zip": { "repository": "DosukaSOL/PushFPS", "tag": "v4.7.1", "sha256": "E65B90673B1163461FB0E808577D4AA5880BD829971237C5CB9F783BA68F243A", "size": 138924046 },
+    "rel": "runtime/experimental/pushflow",
+    "files": {
+      "DirectML.dll": "9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776",
+      "onnxruntime.dll": "903C92C54ACC57CAA77D44D4C856C829EB82F5CF6755B47367A8153BD3FABEB6 14682160",
+      "models.json": "EC63803B2526FD908907E861589C39D4B9FB9C8F59AC8E413318FF75ACD53946 3584",
+      "licenses/DirectML_LICENSE.txt": "A05138E3A085FF60A44881EEDFA58DCCB03ECC1D7B1F6AE888418E8C2FEC4B8D 10439",
+      "licenses/DirectML_ThirdPartyNotices.txt": "2C95795C13FF48A58B6ED916F37901C23D964B5D9D601AF422F17AD2172E7950 4577",
+      "licenses/ONNX_Runtime_LICENSE.txt": "C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674 1094",
+      "licenses/ONNX_Runtime_ThirdPartyNotices.txt": "FAC5BB85F568B38FD8F3A6AEA32737985841F23A1A43E9CE952F79474F883AA9 345046",
+      "licenses/RIFE_LICENSE.txt": "73A95F13134E15261B32792384CD65AB8248BAFC1E5090407D0C64112F240C38 1278",
+      "models/pushflow-fast-body.onnx": "6AEE08A359D92B2F6774E3B39278DF5492576CF24FF6226E5D2C2B77F7C00E7B 22513579",
+      "models/pushflow-fast-enc0.onnx": "88D5B82D269E8985A1D027642ED2E9B193C1714D295B1812F6E93F244F9D8287 31062",
+      "models/pushflow-fast-enc1.onnx": "E60530BE03F0341F4D09FE39A990F064414F9E2ACFE0B1A916AB4B5093245A36 31062",
+      "models/pushflow-fast-fp16.onnx": "A488F7A537D5F0EF498B61B1F770C3402E40275E8C686D552A0DB8F978CCC380 11336987",
+      "models/pushflow-fast.onnx": "D352AA847C9A88CDC006616D5727C5F57D470CAF2352673EDA813BC4BEBEF111 22539306",
+      "models/pushflow-fast.onnx.txt": "BF9E4DAD5B207C83AFAF57B1FE322641775CF84FC9E344A5E8C49CF02433F88B 62",
+      "models/pushflow-quality-body.onnx": "2C7DF58F97B42CC73519215039910EBC81CBC9ED7C0B6C775260D1F205DD38C0 22722797",
+      "models/pushflow-quality-enc0.onnx": "1923C604F7224E14B11D6397E6D8973649D6C827BD6EAF6E529ABE4F1F8F1E96 32039",
+      "models/pushflow-quality-enc1.onnx": "63937CA293C75F98033972CDAFD38A8EA2737E7E27C5AF08EB0F8034CEAA9832 32039",
+      "models/pushflow-quality-fp16.onnx": "23810DB5AB43514443E82A2FA322FE440BAD316389C4AEB8CFF06F16426F1CCD 11466364",
+      "models/pushflow-quality.onnx": "C0B5803BA07DA68643760094ED0A84988A39237B506B82C851F73E681A4D0D5F 22748524",
+      "models/pushflow-quality.onnx.txt": "6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61"
+    }
+  },
+  "upstream": [
+    {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "note": "the packages follow the engine tag (installer $Packages)", "releasesOnly": true}
+  ]
 }

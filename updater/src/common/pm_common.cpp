@@ -1,5 +1,7 @@
 // PushMPC installer and updater: strings, files, hashes, manifests, registry, versions, logging, processes.
 #include "pm_common.h"
+#include "../../../pushmpc/include/pushmpc/pm_players.h"   // the players table (schema/players.json): process names
+#include "../../../logic/update/update.h"
 
 #include <bcrypt.h>
 #include <shellapi.h>
@@ -89,13 +91,6 @@ std::wstring ModulePath(HMODULE m) {
     DWORD n = GetModuleFileNameW(m, buf.data(), DWORD(buf.size()));
     buf.resize(n);
     return buf;
-}
-std::wstring KnownLocalAppData() {
-    PWSTR p = nullptr;
-    std::wstring s;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) s = p;
-    CoTaskMemFree(p);
-    return s;
 }
 std::wstring TempDir() {
     wchar_t buf[MAX_PATH + 1]{};
@@ -311,40 +306,8 @@ bool RegDeleteTreeKey(HKEY root, const std::wstring& key) {
     return true;
 }
 
-// ================================================================== versions
-namespace {
-std::vector<long long> Numbers(const std::string& s) {
-    std::vector<long long> v; long long cur = -1;
-    for (char c : s) {
-        if (c >= '0' && c <= '9') cur = (cur < 0 ? 0 : cur * 10) + (c - '0');
-        else if (cur >= 0) { v.push_back(cur); cur = -1; }
-    }
-    if (cur >= 0) v.push_back(cur);
-    return v;
-}
-int CompareNums(const std::vector<long long>& a, const std::vector<long long>& b) {
-    for (size_t i = 0; i < std::max(a.size(), b.size()); i++) {
-        long long x = i < a.size() ? a[i] : 0, y = i < b.size() ? b[i] : 0;
-        if (x != y) return x < y ? -1 : 1;
-    }
-    return 0;
-}
-}
-int CompareVersions(const std::string& a0, const std::string& b0) {
-    auto split = [](const std::string& v, std::string& main, std::string& pre, std::string& build) {
-        std::string s = v; if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s = s.substr(1);
-        size_t plus = s.find('+'); build = plus == std::string::npos ? "" : s.substr(plus + 1);
-        std::string mp = s.substr(0, plus);
-        size_t dash = mp.find('-'); pre = dash == std::string::npos ? "" : mp.substr(dash + 1);
-        main = mp.substr(0, dash);
-    };
-    std::string am, ap, ab, bm, bp, bb;
-    split(a0, am, ap, ab); split(b0, bm, bp, bb);
-    if (int c = CompareNums(Numbers(am), Numbers(bm))) return c;
-    if (ap.empty() != bp.empty()) return ap.empty() ? 1 : -1;      // 0.6.0 > 0.6.0-beta.1
-    if (int c = CompareNums(Numbers(ap), Numbers(bp))) return c;
-    return CompareNums(Numbers(ab), Numbers(bb));                  // +veyra2.2.5 > +veyra2.2.4 (the core's engine build)
-}
+// ================================================================== versions (the one order lives in the update module)
+int CompareVersions(const std::string& a, const std::string& b) { return update::CompareVersions(a, b); }
 
 // ================================================================== log
 std::wstring Log::path_;
@@ -380,17 +343,11 @@ void Log::Writef(const wchar_t* fmt, ...) {
 
 // ================================================================== processes
 namespace {
-bool IsPlayerName(const wchar_t* exe) {
-    // the players whose settings PushMPC changes (closed by Setup: each rewrites its settings when it closes)
-    static const wchar_t* names[] = { L"mpc-hc64.exe", L"mpc-hc.exe", L"mpc-be64.exe", L"mpc-be.exe", L"PotPlayerMini64.exe", L"PotPlayer64.exe" };
-    for (auto n : names) if (!_wcsicmp(exe, n)) return true;
-    return false;
-}
-bool IsMpvFamilyName(const wchar_t* exe) {
-    // the mpv route (vsplugin): these load pushmpc_vs.dll and pushcore.dll; not closed by Setup (mpv does not rewrite
-    // mpv.conf, and the script leaves smplayer.ini alone while SMPlayer runs), but held files count as in use
-    static const wchar_t* names[] = { L"mpv.exe", L"mpvnet.exe", L"smplayer.exe", L"mpc-qt.exe" };
-    for (auto n : names) if (!_wcsicmp(exe, n)) return true;
+bool IsPlayerProc(const wchar_t* exe, bool closeOnly) {
+    // the players table's process names by role (generated from its rules): hold = may load our files; closeOnly = the
+    // names Setup and the updater close (they rewrite their settings when they close)
+    for (const auto& r : pm::players::kRows)
+        for (auto p = closeOnly ? r.close : r.hold; p && *p; ++p) if (!_wcsicmp(exe, (Widen(*p) + L".exe").c_str())) return true;
     return false;
 }
 DWORD SessionOf(DWORD pid) { DWORD s = 0; ProcessIdToSessionId(pid, &s); return s; }
@@ -405,7 +362,7 @@ std::vector<Holder> FindHolders(const std::vector<std::wstring>& dirs0) {
     PROCESSENTRY32W pe{ sizeof(pe) };
     for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
         if (pe.th32ProcessID == me || pe.th32ProcessID <= 4) continue;
-        bool player = IsPlayerName(pe.szExeFile) || IsMpvFamilyName(pe.szExeFile);
+        bool player = IsPlayerProc(pe.szExeFile, false);
         HANDLE ms = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pe.th32ProcessID);
         if (ms == INVALID_HANDLE_VALUE) {
             if (player) out.push_back({ pe.th32ProcessID, pe.szExeFile, L"(modules not readable)" });
@@ -430,7 +387,7 @@ std::vector<DWORD> FindPlayerProcesses() {
     if (snap == INVALID_HANDLE_VALUE) return out;
     PROCESSENTRY32W pe{ sizeof(pe) };
     for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
-        if (IsPlayerName(pe.szExeFile) && SessionOf(pe.th32ProcessID) == mySession) out.push_back(pe.th32ProcessID);
+        if (IsPlayerProc(pe.szExeFile, true) && SessionOf(pe.th32ProcessID) == mySession) out.push_back(pe.th32ProcessID);
     CloseHandle(snap);
     return out;
 }

@@ -1,45 +1,39 @@
 {
   "engine": {
     "repository": "Likely7/Veyra-NRVideo",
-    "tag": "v2.2.4",
-    "commit": "d4f731fe9e5cd136c024aa57fcd74299b9b9804e",
-    "tree": "132c39a263cdcd3ca4136ea60cf0929a3c343f9e",
-    "patch": "patches/engine/veyra-2.2.4-pushmpc.patch"
+    "tag": "v2.2.5",
+    "commit": "4be50a12a51dbb874a9f973ce7451ea610d8d710",
+    "tree": "4d54503a50c61e13a92e40bb9c2b5c2f01c47fd3",
+    "patch": "patches/engine/engine.patch",
+    "sources": "patches/engine/sources.json"
   },
   "pushfpsLayer": {
     "repository": "DosukaSOL/PushFPS",
-    "tag": "v4.7.1",
-    "commit": "1cddf19ba2c17e2344400c7502b830dae06fb3c4",
-    "closure": "patches/engine/pushfps-closure.txt"
+    "tag": "v4.8.0",
+    "commit": "3da023f87ead10fddfabf63e2c5c2019b5f12430"
   },
-  "displayVersion": "2.2.4-pushmpc",
-  "engineName": "Veyra 2.2.4 with PushMPC changes",
-  "pushfpsVersion": "4.7.1",
+  "displayVersion": "2.2.5-pushmpc",
+  "engineName": "Veyra 2.2.5 with PushMPC changes",
   "sdk": {
     "source": "engine:scripts/ci/fetch-sdks.ps1",
-    "overrides": {
-      "NVIDIA/DLSS": {
-        "tag": "v310.7.0"
-      },
-      "FFmpeg/nv-codec-headers": {
-        "tag": "n13.0.19.0"
-      },
-      "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK": {
-        "tag": "v2.3.0"
-      },
-      "intel/xess": {
-        "tag": "v3.0.2"
-      }
-    },
+    "overrides": {},
     "extra": {
-      "CUDART_ZIP": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip",
+      "CUDART_ZIP": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-13.5.76-archive.zip",
       "FFX1_TAG": "v1.1.4",
       "VCPKG_COMMIT": "30ef65cad98f08e7197c9a1656fbd871bcb72f2d"
     }
   },
   "mpcvr": {
     "repository": "Aleksoid1978/VideoRenderer",
-    "commit": "39a5fe00a9a619a7aed3cc279aeb86bc0892b962"
+    "commit": "883bbc743213e442ae4d7c75a8153d642131e019"
   },
-  "note": "The engine pin: Veyra (engine.repository) at engine.tag, checked against engine.commit, then engine.patch: one combined patch (git diff --binary from the tag to the PushMPC engine line) that carries the PushFPS engine layer and PushMPC's changes; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). pushfpsLayer names where the PushFPS layer comes from (the PushFlow models are prepared from it; scripts/engine-watch.ps1 compares its closure list on a PushFPS release). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository, sdk.extra adds what that file does not pin. engineName is how the about text and release notes name the engine."
+  "note": "The engine pin: Veyra (engine.repository) at engine.tag, checked against engine.commit, then engine.patch: one combined patch (git diff --binary from the tag to the PushMPC engine line) that carries the PushFPS engine layer and PushMPC's changes; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). pushfpsLayer names where the PushFPS layer comes from (the PushFlow models are prepared from it; engine.sources is the table of which source each engine feature comes from; scripts/engine-watch.ps1 reads it on a Veyra or PushFPS release and marks the rows whose files changed). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository (a commit with its version; empty: every SDK the engine pins is used as the engine pins it), sdk.extra adds what that file does not pin; scripts/engine-sdks.ps1 -FetchTo fetches them by commit for CI and local builds alike (scripts/build-pushmpc.cmd). engineName is how the about text and release notes name the engine.",
+  "upstream": [
+    {"name": "Veyra engine", "pinned": "/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "releasesOnly": true},
+    {"name": "PushFPS layer", "pinned": "/pushfpsLayer/tag", "git": "https://github.com/DosukaSOL/PushFPS", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+(?:[-.\\w]*)?)"},
+    {"name": "FidelityFX SDK 1.x (FFX1)", "pinned": "/sdk/extra/FFX1_TAG", "git": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "pattern": "(?P<v>v1(?:\\.\\d+)+)", "note": "the 1.x line only"},
+    {"name": "CUDA runtime (cudart)", "pinned": "/sdk/extra/CUDART_ZIP", "pinnedPattern": "cuda_cudart-windows-x86_64-(?P<v>[\\d.]+)-archive", "feed": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/", "pattern": "cuda_cudart-windows-x86_64-(?P<v>\\d+(?:\\.\\d+)+)-archive\\.zip"},
+    {"name": "vcpkg", "pinned": "/sdk/extra/VCPKG_COMMIT", "git": "https://github.com/microsoft/vcpkg", "ref": "HEAD"},
+    {"name": "MPC Video Renderer", "pinned": "/mpcvr/commit", "git": "https://github.com/Aleksoid1978/VideoRenderer", "ref": "HEAD"}
+  ]
 }

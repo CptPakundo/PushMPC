@@ -51,8 +51,8 @@ inline double MsSince(Clock::time_point t) { return std::chrono::duration<double
 //   ReloadLate  the stream clock passed the last source frame given to pushcore by a frame: whatever is left would be
 //               late anyway (the deliverer drops late frames), so the reload goes ahead and drops it (as before);
 //   ReloadNoDrain  a core without the drain, or an error from it: the reload as before.
-// No fixed time limit: a paused stream (no clock) waits for the GPU; a GPU that stops giving frames is the no-output
-// guard's case (it falls back): the copier arms it at every waiting step (no submit arms it during a drain).
+// No fixed time limit: a paused stream (no clock) waits for the GPU; a GPU that stops giving frames is output health's case
+// (Health: the frames inside are owed output, so the copier shows the source frames after noOutputMs).
 enum class DrainStep { Reload, Wait, ReloadLate, ReloadNoDrain };
 inline DrainStep DrainVerdict(bool haveDrain, int drainResult, bool clockRunning, int64_t now100ns, int64_t lastSubmitPts100ns, int64_t frame100ns)
 {
@@ -67,8 +67,8 @@ inline DrainStep DrainVerdict(bool haveDrain, int drainResult, bool clockRunning
 // new one builds), a new instance is opened beside it with the new settings, the running graph keeps playing, and the new
 // one takes over at a source frame (the quick-start handover). Two graphs live for a moment, so it needs video memory for
 // one more graph (the running one is already in the usage) plus a margin. Only for a mid-play settings change at the same
-// format (Auto's plan, the user's settings); a forced or legacy reload, a display or frame-rate change, a step back after
-// an upgrade that did not hold, or a swap that just failed keep the tear-down reload.
+// format (Auto's plan, the user's settings); a forced or legacy reload, a display change or a step back with no generated
+// frames keep the tear-down reload (a refused or failed swap keeps the running graph: SwapRetry below).
 // Video memory of one graph (the quick-start estimate: the pools at the output size plus the frame generation buffers and
 // the SDK contexts; 1.7 GB + 0.5 GB + ~0.4 GB at 3840x2080 8x, measured)
 inline double GraphVideoBytes(uint32_t outW, uint32_t outH, uint32_t multiplier)
@@ -77,11 +77,11 @@ inline double GraphVideoBytes(uint32_t outW, uint32_t outH, uint32_t multiplier)
     return frame * (200.0 + 4.0 * multiplier) + 600.0 * 1048576.0;
 }
 constexpr double kSwapMarginBytes = 1024.0 * 1048576.0;
-enum class SwapStep { Swap, Off, Legacy, NotSettings, NoCore, Busy, NoMemory };
+enum class SwapStep { Swap, Off, Legacy, NotSettings, NoCore, Busy, NoMemory, Failed };   // Failed: never a start verdict; the started swap was abandoned (did not open, fit or take its first frame)
 struct SwapIn {
     bool enabled = true;        // SeamlessReload (debug key, default on)
     bool legacy = false;        // the PushFPS chain session: its reload reads the session files
-    bool settingsOnly = false;  // Auto's / the user's settings at the same format (no forced reload, no display or rate change, no step back, no failed swap just before)
+    bool settingsOnly = false;  // Auto's / the user's settings at the same format (no forced reload, no display change, no step back with no generated frames, no holds-only swap failed just before)
     bool haveCore = false;      // a running graph that is Active (not faulted, not on the source frames)
     bool busy = false;          // a handover or another swap runs
     bool memoryKnown = false;   // the adapter answered QueryVideoMemoryInfo
@@ -98,6 +98,54 @@ inline SwapStep SwapVerdict(const SwapIn& in)
     if (!in.memoryKnown || in.roomBytes < in.needBytes + kSwapMarginBytes) return SwapStep::NoMemory;
     return SwapStep::Swap;
 }
+// CAD-11 (orchestrator ruling 12-08): a swap that is refused (Busy, NoMemory) or abandoned (the new graph did not open, did
+// not fit or refused its first frame) while the running graph still plays at its own plan does NOT tear it down (the source
+// frames meanwhile are the on-screen dip): the plan is dropped, the running graph plays on, and the same plan is tried again
+// after a back-off; after kTries tries it stays on the running graph (until Auto plans something else). In place stays only
+// where the running graph cannot continue: a display change, a step back with no generated frames, no running graph, swap
+// off / legacy, a forced reload. This is P259's failed-swap memory (no retry storm), now bounded instead of "in place next".
+// Back-off 5 s doubling (5, 10 s; 3 tries span ~15 s plus Auto's own measured-cost waits): a swap open measured 1.8-16 s
+// (CAD-10, P259), Busy clears at the running swap's retire and a retired graph's memory at its quiet close; a refusal lasting
+// past that is the card's state, not a moment.
+// CAD-12 (ruling B): the change's origin decides. Keep + retry is for Auto's own plan only; the user's own setting change keeps
+// the in-place rebuild when its swap is refused or failed (the user asked for the change and expects it now)
+inline bool SwapKeepsRunning(SwapStep s, bool user) { return !user && (s == SwapStep::Busy || s == SwapStep::NoMemory || s == SwapStep::Failed); }
+struct SwapRetry {
+    static constexpr int kTries = 3;
+    static constexpr double kBackoffMs = 5000.0;
+    uint64_t key = 0; int tries = 0; double nextMs = 0; bool asked = false;
+    void Fail(uint64_t k, double nowMs) { tries = k == key ? tries + 1 : 1; key = k; nextMs = nowMs + kBackoffMs * double(1 << (tries - 1)); asked = false; }
+    // true = this plan waits (backing off, or given up after kTries); another plan is never held
+    bool Holds(uint64_t k, double nowMs) const { return tries > 0 && k == key && (tries >= kTries || nowMs < nextMs); }
+    // Auto's gate, one call: an input change starts the tries afresh (also for a plan given up on); Hold = the plan waits;
+    // CAD-13 Due = its back-off ran out: the plan (already chosen, its cost passed Decide; only the swap failed) is asked again
+    // as its own input, once per failure (no measured-cost upgrade gate: that one is for new upgrades); None = no retry state.
+    // CAD-14: the gate does not consume Due; Asked(k, true) does when the plan is handed over (Auto's apply), Asked(k, false)
+    // re-arms it when the plan was dropped before it ran (P765 swap-start drop), so a later skip on the tick does not lose it
+    enum class Gate { None, Hold, Due };
+    Gate At(uint64_t k, double nowMs, bool inputChange)
+    {
+        if (inputChange) *this = {};
+        if (Holds(k, nowMs)) return Gate::Hold;
+        return tries == 0 || k != key || asked ? Gate::None : Gate::Due;
+    }
+    void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
+};
+// CAD-11/12: an abandoned swap's route (AbandonSwap): Clear = no retry asked (the holds-only flag goes); Holds = a holds-only change,
+// kept as it runs (DrainBeforeReload); Keep = Auto's own plan: the running graph plays on, the plan backs off (DropPlan, SwapRetry);
+// InPlace = the user's own change: the settings go the tear-down way once
+enum class AbandonStep { Clear, Holds, Keep, InPlace };
+inline AbandonStep AbandonRoute(bool retry, bool holdsOnly, bool user) { return !retry ? AbandonStep::Clear : holdsOnly ? AbandonStep::Holds : SwapKeepsRunning(SwapStep::Failed, user) ? AbandonStep::Keep : AbandonStep::InPlace; }
+inline const char* AbandonText(AbandonStep a)
+{
+    switch (a) {
+    case AbandonStep::Clear: return "";
+    case AbandonStep::Holds: return ": the holds stay as they run";
+    case AbandonStep::Keep: return ": the running graph plays on, the plan is tried again later (no rebuild in place)";
+    case AbandonStep::InPlace: return ": the graph is rebuilt in place instead (the user's own setting change)";
+    }
+    return "";
+}
 // P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
 // one can be tried; it is kept as it runs (until the next rebuild for another reason) when the swap is off, in the legacy
 // session, or was refused since the last input change (else Auto would ask again every tick)
@@ -112,10 +160,11 @@ inline const char* SwapWhy(SwapStep s)
     case SwapStep::Swap: return "a new graph opens beside the running one";
     case SwapStep::Off: return "switched off (SeamlessReload 0)";
     case SwapStep::Legacy: return "the PushFPS chain session reloads its own way";
-    case SwapStep::NotSettings: return "not a settings change at the same display and frame rate (or the last swap failed)";
+    case SwapStep::NotSettings: return "not a settings change at the same display (or a step back with no generated frames)";
     case SwapStep::NoCore: return "no running graph";
     case SwapStep::Busy: return "a handover runs";
     case SwapStep::NoMemory: return "not enough free video memory for a second graph";
+    case SwapStep::Failed: return "the new graph did not open, fit or take its first frame";
     }
     return "?";
 }
@@ -322,10 +371,87 @@ inline Outcome Wait(Job& job, const std::function<bool()>& quit, const std::func
     }
 }
 
+// Output owed this long -> source frames. Measured: SWAP-2 GapHist healthy max gap 1516 ms (n=1372, p99.9 719 ms); held
+// at 2000 until seek / start / pause samples exist, never below the healthy max.
+inline constexpr double kOwedOutputMs = 2000;
 struct Limits {
-    double timeoutMs = 20000;      // the whole reload (closes first, then the rebuild); the source frames show meanwhile
+    double timeoutMs = 20000;      // the ONE bound: a reload (closes, then the rebuild), a swap's open, each dead-engine step
     double quitGraceMs = 1000;     // Stop: how long a nearly finished reload may still take
     double closesWaitMs = 15000;   // how long the reload waits for earlier closes before it gives up
+    double noOutputMs = kOwedOutputMs;
+};
+
+// Output health: the never-freeze guarantee as ONE pure verdict, evaluated by the copier only. Every input timestamp has
+// one writer and is never cleared; "owed" is derived by comparing them (no event-latched flag). All ms on one clock,
+// -1 = never. A held frame that arrived before the last output counts from that output; `held` never moves the clock.
+struct HealthIn {
+    double now = 0;
+    double lastOut = -1;           // copier: the last FRESH output (a stale trickle below the shown mark does not count)
+    double firstInAfterOut = -1;   // Receive: the first source frame that arrived (or still waited) after lastOut
+    bool held = false;             // Receive: a frame waits in back-pressure now
+    double lastExcluded = -1;      // copier: the end of the last pause / seek / start / reload
+    bool excluded = false;         // copier: paused, flushing, reloading, faulted or not yet active: nothing is owed
+    bool openRunning = false;      // a swap's open runs (openStart valid)
+    double openStart = -1, lastOpenEnd = -1;
+    bool rebuiltForStall = false;  // the one dead-engine rebuild was used (cleared by a later output)
+};
+enum class OpenStep { Wait, Abandon };                         // Abandon: the swap's open ran timeoutMs
+enum class OutStep { Healthy, ShowSource, Rebuild, GiveUp };   // Rebuild: reload the playing instance once; GiveUp: source frames to the end
+struct HealthStep { OpenStep open = OpenStep::Wait; OutStep out = OutStep::Healthy; };
+inline HealthStep Health(const HealthIn& in, const Limits& lim)
+{
+    HealthStep s;
+    if (in.openRunning && in.now - in.openStart >= lim.timeoutMs) s.open = OpenStep::Abandon;
+    const bool arrived = in.firstInAfterOut > in.lastOut;
+    if (in.excluded || !(in.held || arrived)) return s;
+    const double ref = std::max(arrived ? in.firstInAfterOut : in.lastOut, in.lastExcluded);
+    if (in.now - ref < lim.noOutputMs && !in.rebuiltForStall) return s;   // after the rebuild: source frames at once (no 2nd wait)
+    s.out = OutStep::ShowSource;   // while an open runs it is the suspect: Rebuild / GiveUp wait; the graph then gets timeoutMs alone
+    if (in.openRunning || in.now - std::max(ref, in.lastOpenEnd) < lim.timeoutMs) return s;
+    s.out = in.rebuiltForStall ? OutStep::GiveUp : OutStep::Rebuild;
+    return s;
+}
+// The one drop rule for polled outputs (presented without delivery): a new graph's copy of the handover frame and before
+// (the old graph delivers its own tail), and any graph's frame at or before the last source frame shown. INT64_MIN = no mark.
+inline bool DropOutput(int64_t pts, bool isNewGraph, int64_t handoverUpTo, int64_t shownUpTo)
+{
+    return (isNewGraph && pts <= handoverUpTo) || pts <= shownUpTo;
+}
+// An output is FRESH (it moves lastOut) when no source frame was shown or it lies within the back-pressure depth (2 source
+// frames) below the shown mark: the graph works, its pair was shown as source; a stale trickle below that does not. During an
+// incident (from its first ShowSource) only frames submitted after it count: the in-flight tail (pts <= incidentFrom, the last
+// frame submitted then) never ends ShowSource. INT64_MIN = no mark / no incident.
+inline bool FreshOutput(int64_t pts, int64_t shownUpTo, int64_t srcFrame, int64_t incidentFrom)
+{
+    return pts > incidentFrom && (shownUpTo == INT64_MIN || pts >= shownUpTo - 2 * srcFrame);
+}
+// Receive, on every back-pressure pass: a frame is owed output from here; one still waiting when an output passes it counts
+// from that output and stays owed after ShowSource releases it (no "output resumes" without an output). qpc stamps, 0 = never.
+inline void StampOwed(std::atomic<int64_t>& firstInAfterOut, int64_t lastOut, int64_t now) { if (firstInAfterOut <= lastOut) firstInAfterOut = now; }
+inline const char* OutName(OutStep s)
+{
+    static const char* k[] = { "output resumes", "the source frames are shown (ShowSource)", "the graph is rebuilt in place", "the rebuilt graph gave no frames either" };
+    return k[uint8_t(s)];
+}
+// The copier's own output-health inputs (one writer: the copier), one Step per pass: the HealthIn it builds, the incident
+// start FreshOutput keys on and the one rebuild's mark. lastOut is the raw stamp (0 = never), the other times ms (-1 = never).
+struct CopierHealth {
+    double lastExcl = -1, lastOpenEnd = -1; bool openWas = false; int64_t rebuiltAt = -1, incidentFrom = INT64_MIN;
+    // a fresh output after the rebuild clears its mark; noShowSource (test only) keeps ShowSource out of the verdict
+    HealthStep Step(double now, int64_t lastOut, double lastOutMs, double firstInMs, bool held, bool excluded, bool openRunning,
+                    double openStartMs, int64_t lastSubmitPts, bool noShowSource)
+    {
+        if (lastOut != rebuiltAt) rebuiltAt = -1;
+        HealthIn in{ now, lastOutMs, firstInMs, held, lastExcl, excluded, openRunning, openRunning ? openStartMs : -1, lastOpenEnd, rebuiltAt >= 0 };
+        if (!openRunning && openWas) lastOpenEnd = in.lastOpenEnd = now;
+        openWas = openRunning;
+        HealthStep v = Health(in, {});
+        if (noShowSource && v.out == OutStep::ShowSource) v.out = OutStep::Healthy;
+        if (v.out == OutStep::Healthy) incidentFrom = INT64_MIN; else if (incidentFrom == INT64_MIN) incidentFrom = lastSubmitPts;
+        if (v.out == OutStep::Rebuild) rebuiltAt = lastOut;
+        return v;
+    }
+    bool Fresh(int64_t pts, int64_t shownUpTo, int64_t srcFrame) const { return FreshOutput(pts, shownUpTo, srcFrame, incidentFrom); }
 };
 struct Hooks {
     CloseFn close = nullptr;
@@ -397,14 +523,16 @@ inline Result Run(const PushCoreApi* api, std::mutex& coreLock, PushCore*& slot,
     return res;
 }
 
-// The late instance, if it arrived (the caller then owns it and adopts it); nullptr while the reload still runs.
-inline PushCore* TakeLate(Late& l, PushCoreOutputInfo* oi, double* reloadMs = nullptr)
+// The late instance, if it arrived (the caller then owns it and adopts it); nullptr while the reload still runs, and for
+// no slot (Run returns one only at TimedOut: a reload that finished first under load is Done, with no slot)
+inline PushCore* TakeLate(const std::shared_ptr<Late>& l, PushCoreOutputInfo* oi, double* reloadMs = nullptr)
 {
-    std::lock_guard<std::mutex> lk(l.lock);
-    if (!l.wanted || !l.core) return nullptr;
-    PushCore* c = l.core; l.core = nullptr; l.wanted = false;
-    if (oi) *oi = l.oi;
-    if (reloadMs) *reloadMs = l.reloadMs;
+    if (!l) return nullptr;
+    std::lock_guard<std::mutex> lk(l->lock);
+    if (!l->wanted || !l->core) return nullptr;
+    PushCore* c = l->core; l->core = nullptr; l->wanted = false;
+    if (oi) *oi = l->oi;
+    if (reloadMs) *reloadMs = l->reloadMs;
     return c;
 }
 // The filter no longer wants it (stop, close, another fallback, adopted elsewhere): a deposited instance closes on its

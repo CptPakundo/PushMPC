@@ -1,5 +1,5 @@
 #!/bin/sh
-# judge-interlace.sh: interlaced and telecined input through PushMPC's mpv routes on Linux, judged as mpv-native.yml's
+# judge-interlace.sh: interlaced and telecined input through PushMPC's mpv routes on Linux, judged as mpv.yml's
 # Windows step ("Setup's entry point") judges PushMPC's mpv for Windows: the filter measures the picture,
 # pushmpc-native.lua fixes the stream in front of it, the filter is added again (by the script itself, or by the hook
 # with pushmpc-owner=hook) and the next instance measures progressive; after sync.lua's seek mpv sees that instance's

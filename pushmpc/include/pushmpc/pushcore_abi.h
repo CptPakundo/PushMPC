@@ -44,7 +44,10 @@ typedef struct ID3D11Fence ID3D11Fence;
 #define PUSHCORE_ABI_VERSION 3u  /* 2 (M2b): HDR fields in StreamInfo/OutputInfo, submit2 with the clock (FG admission),
                                     admission counters in Stats. 3: PushCoreSettings (PushMPC's own settings instead of a
                                     PushFPS chain session), shaderDir, per-stage NR / RTX Video HDR timings. A caller built
-                                    for another version refuses this DLL and vice versa (the filter and the core ship together). */
+                                    for another version refuses this DLL and vice versa (the filter and the core ship together).
+                                    Within 3, appended by structSize: PushCoreSubmitTiming.pairMultiplier (CAD-4a), size 2980.
+                                    Within 3, appended: PushCoreGpuTiming.pairMultiplier (CAD-4b2, 72 bytes; no structSize, so the caller states its sample
+                                    size: takeGpuTimingsSized, CAD-4b3; the ABI-3 takeGpuTimings writes 64-byte samples). */
 
 typedef struct PushCore PushCore; /* opaque */
 
@@ -160,7 +163,7 @@ typedef struct PushCoreSettings {
        it. 1 = on; default 0 (a smaller struct). Runs with VFG, DLSS-G, PushFlow (not Predict), FSR FG and AMD FRC.
        2 = Auto (PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO): the pass detects on every frame but holds only while burned-in text
        is found (>= 0.4 % of the frame for ~1.5 s; off after ~5 s below 0.05 %); PushCoreStats.subtitleHoldState 4 =
-       running, waiting for text. */
+       running, waiting for text (no part holding; 1 while any part holds). */
     int32_t subtitleHold;
     /* Appended (PUSHCORE_FEATURE_HELD_FRAMES): held-frame re-timing. 1 = a source frame that repeats the one before it
        (animation drawn on twos or threes) is not given to frame generation; the frames generated between the two
@@ -223,7 +226,14 @@ typedef struct PushCoreSettings {
     uint32_t fgGuards;         /* EXT_FG_GUARDS: bit 0 anti-flicker, bit 1 border guard (else both off) */
     uint32_t hudProtect;       /* EXT_HUD_PROTECT: the engine's HUD protect 0 Off, 1 Center, 2 Regions (else Off) */
     int32_t videoDenoise;      /* EXT_VIDEO_DENOISE: the engine's video denoise 0 off, 1 on (its defaults) */
-    uint32_t extReserved[4];   /* zero */
+    uint32_t implPick;         /* EXT_IMPL_PICK: which implementation runs a feature both engine sources carry, 4 bits per slot
+                                  (PUSHCORE_IMPL_*_SHIFT); 0 = Auto (the shipped pick), n = the slot's n-th provider in
+                                  schema/auto/types.json order (eabi_settings.h kImplSlots); out of range = Auto; with hudLock /
+                                  subtitleHold on Auto (2) a Veyra pick = Auto (only PushFPS's pass has the measured gate).
+                                  A Veyra HUD pick reports Veyra's state in hudLockState (pixels 0); a Veyra subtitle pick
+                                  reports subtitleHoldState 0 (the engine gives no state for it) and, in subtitleHoldPixels,
+                                  what Veyra's pass held. pushcore_features2() IMPL_PICK */
+    uint32_t extReserved[3];   /* zero */
     /* Appended (pushcore_features2() PUSHCORE_FEATURE2_NR_DIALS): every Neural Rendering value the engine takes, honoured
        only with PUSHCORE_EXT_NR_DIALS in extMask (and nr on); without the bit the engine defaults as before this block
        (bit-identical). A value outside the engine's range falls back to the engine default (logged), never a failed graph. */
@@ -235,6 +245,14 @@ typedef struct PushCoreSettings {
     uint32_t nrTemporal;       /* 0 off, 1 on: the engine's motion-reprojected residual stabilization (else off) */
     uint32_t nrSize;           /* the engine's NR size policy: PUSHCORE_NR_SIZE_* or 125..200 (manual percent + 100) (else Realtime) */
     uint32_t nrModel;          /* 0 = model B (performance), 1 = model A (else B) */
+    /* Appended (PUSHCORE_EXT_NR_HDR_PROTECT, its own bit: Auto presets and Custom alike): NVIDIA NR's HDR highlight protection
+       (the engine's NrModel.hdrHighlightProtection; ignored by AMD NR and the residual stack). 0 off, 1 on (else the engine default) */
+    uint32_t nrHdrProtect;
+    /* Appended (PUSHCORE_EXT_HDR_CURVE): Veyra's HDR output curve on HDR output. hdrCurve = Veyra's preset id (empty, "standard"
+       or an unknown id = off; unknown logged); hdrCurvePeakNits = the display peak the preset is rescaled to (the user's Display
+       peak, else the display's reading; 0 = unknown: the presets' 1000-nit reference) */
+    char hdrCurve[16];
+    uint32_t hdrCurvePeakNits;
 } PushCoreSettings;
 #define PUSHCORE_EXT_VFG_FLOW 1u
 #define PUSHCORE_EXT_VFG_HIGH_FLOW 2u
@@ -248,7 +266,14 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_EXT_HUD_PROTECT 512u
 #define PUSHCORE_EXT_VIDEO_DENOISE 1024u
 #define PUSHCORE_EXT_NR_DIALS 2048u
-#define PUSHCORE_EXT_ALL 4095u
+#define PUSHCORE_EXT_NR_HDR_PROTECT 4096u
+#define PUSHCORE_EXT_IMPL_PICK 8192u
+#define PUSHCORE_EXT_HDR_CURVE 16384u
+#define PUSHCORE_EXT_ALL 32767u
+#define PUSHCORE_IMPL_HUD_SHIFT 0u        /* hud.lock: PushFPS / Veyra / Veyra dynamic */
+#define PUSHCORE_IMPL_SUBTITLE_SHIFT 4u   /* subtitle.hold: PushFPS overlay / Veyra */
+#define PUSHCORE_IMPL_RIFE_SHIFT 8u       /* fg.method PushFlow: PushFlow / Veyra RifeDml */
+#define PUSHCORE_IMPL_NIS_SHIFT 12u       /* upscale.method NIS: PushFPS / Veyra */
 #define PUSHCORE_NR_SIZE_REALTIME 0u /* the engine's pipeline::NrSizePolicy numbering (static_assert in PushCoreGpu.cpp) */
 #define PUSHCORE_NR_SIZE_NATIVE 1u
 #define PUSHCORE_NR_SIZE_AUTO 6u
@@ -275,6 +300,8 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SETTINGS_SIZE_GRAIN 128u    /* ... up to grainStrength (= offset of extMask, the E-ABI block) */
 #define PUSHCORE_SETTINGS_SIZE_EABI 192u     /* ... up to extReserved */
 #define PUSHCORE_SETTINGS_SIZE_NR 224u       /* ... up to nrModel (the NR dials) */
+#define PUSHCORE_SETTINGS_SIZE_NR_HDR 228u   /* ... up to nrHdrProtect */
+#define PUSHCORE_SETTINGS_SIZE_HDR_CURVE 248u /* ... up to hdrCurvePeakNits */
 #define PUSHCORE_FG_VFG 0u         /* NVIDIA Video Effects frame generation (RTX 40/50; RTX 30 through VfgAmpereCompat) */
 #define PUSHCORE_FG_DLSSG 1u       /* NVIDIA DLSS frame generation, FidelityFX optical flow (RTX 40/50; RTX 30 unlocked) */
 #define PUSHCORE_FG_PUSHFLOW 2u    /* PushFlow (RIFE on DirectML), any DirectX 12 GPU, up to 4x (PUSHCORE_MAX_MULTIPLIER with PUSHCORE_FEATURE_PUSHFLOW16) */
@@ -306,6 +333,7 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SR_METHOD_PLAIN 7u /* reported only (PushCoreStats.srMethod, never a setting): RTX VSR was asked for, the NGX passes
                                       refused 8-bit textures and Video Effects was unavailable or failed to run, so the graph resizes
                                       plainly (route-C refusal ladder; from the first frame or from the frame the fallback failed) */
+#define PUSHCORE_SR_METHOD_NONE 255u /* reported only (PushCoreStats.srMethod): no upscaler runs (SR off, or no SR stage described, e.g. same size) */
 #define PUSHCORE_SR_METHOD_PMML 6u /* PUSHCORE_FEATURE_ANIME_SR: an anime upscaler (ArtCNN / CuNNy / AnimeSR, settings.animeSrModel)
                                       through pmml (ONNX Runtime: TensorRT-RTX on RTX, DirectML on any DirectX 12 GPU) in
                                       the graph's RTX VSR slot; not available or stopped: RTX VSR on NVIDIA, else FSR */
@@ -359,9 +387,20 @@ typedef struct PushCoreOutputInfo {
     uint32_t hdrOutput;        /* 1 = HDR10 output (R10G10B10A2, PQ, BT.2020): present with
                                   DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; 0 = SDR (sRGB-encoded RGB8, tone-mapped
                                   by PushFPS when hdrInput): present with DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 */
-    uint32_t hdrMetadataHint;  /* 1 = send hdr10Metadata (PushFPS's "HDR metadata" setting); 0 = clear the swap chain's */
-    uint32_t hdrCurveNotApplied; /* 1 = the saved PushFPS HDR curve is on; it lives in PushFPS's present shader, not here */
-    struct {                   /* same layout as DXGI_HDR_METADATA_HDR10 */
+    uint32_t generation;       /* PASS-4 (was reserved0, same offset): the output info's change counter: 0 = never
+                                  resolved, >= 1 after open; +1 only when anything in the output info a host must re-read
+                                  changed (PASS-6/7): hdrMetaRewritten, hdr10Metadata or multiplier differ from the last published (resolved at open,
+                                  pushcore_setSettings, a live settings apply, a failed HDR curve pass; one lock). A
+                                  setSettings that changes the HDR curve bumps it, a following applySettings with nothing
+                                  else changed does not. Hosts compare it (inequality) on their frame path and re-read the
+                                  output info on a change; after an open / reload they read it anyway */
+    uint32_t hdrMetaRewritten; /* PASS-2 (was the reserved, always-0 hdrCurveNotApplied, same offset): 1 = the HDR curve
+                                  changed the picture: hosts REPLACE the whole static block (mastering + CLL/FALL) with
+                                  hdr10Metadata and drop HDR10+ / Dolby Vision (logic/hdr/side_trace.h OutputSideRule);
+                                  0 = the source's own side data stands */
+    struct {                   /* the output's HDR10 static metadata (the core's one resolve) on every HDR output: the
+                                  source's own values (0 = absent) with the curve off, Veyra's clamped values with it on;
+                                  same layout as DXGI_HDR_METADATA_HDR10 */
         uint16_t redPrimary[2], greenPrimary[2], bluePrimary[2], whitePoint[2];
         uint32_t maxMasteringLuminance, minMasteringLuminance;
         uint16_t maxContentLightLevel, maxFrameAverageLightLevel;
@@ -415,7 +454,7 @@ typedef struct PushCoreStats {
     uint64_t cutGuardCuts;
     /* Appended (PUSHCORE_FEATURE_SUBTITLE_HOLD): PushFPS's EnhanceGraph::subtitleHoldState(): 0 not asked for, 1 running,
        2 asked for and unavailable (failed to start), 3 asked for and not part of this graph (no frame generation, or a
-       method without it), 4 Auto: running and detecting, not holding (no burned-in text found); subtitleHoldPixels = pixels of the band it held in the frame sampled last */
+       method without it), 4 Auto: running and detecting, no part holding (band gate found no burned-in text, sign part off; 1 while any part holds); subtitleHoldPixels = pixels of the band it held in the frame sampled last */
     uint32_t subtitleHoldState;
     uint32_t subtitleHoldPixels;
     /* Appended (PUSHCORE_FEATURE_HELD_FRAMES): held-frame re-timing (PushCoreSettings.heldFrames) */
@@ -455,7 +494,8 @@ typedef struct PushCoreStats {
     uint32_t hudLockState;
     uint32_t hudLockPixels;
     uint32_t hudLockMovingPixels;
-    uint32_t hudLockReserved;
+    uint32_t implRun;          /* EXT_IMPL_PICK: the implementation each slot's graph is described with, PushCoreSettings.implPick's
+                                  encoding (4 bits per slot, provider + 1; 0 = the slot is not in this graph); was hudLockReserved */
     /* Appended (round 6; present when the returned structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST; an older core returns a
        smaller structSize and leaves these as the caller set them): the GPU work of the held-frame route that is not part
        of the graph's stage costs above, measured on this stream (ms per event over the last 20 s; < 0 = not measured).
@@ -504,7 +544,7 @@ typedef struct PushCoreStats {
     uint32_t liveMultiplierReserved;
 } PushCoreStats;
 #define PUSHCORE_STATS_SIZE_M2C 144u        /* sizeof(PushCoreStats) before the deband fields (x64) */
-#define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to hudLockReserved (x64): before the route block */
+#define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to implRun (x64): before the route block */
 #define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) up to routeCostReserved (x64): before the stage block */
 #define PUSHCORE_STATS_SIZE_STAGE_COST 752u /* sizeof(PushCoreStats) up to stageReserved (x64): before the VFG fast block */
 #define PUSHCORE_STATS_SIZE_VFG_FAST 768u   /* sizeof(PushCoreStats) up to fgFast (x64, P492): before the live multiplier block */
@@ -515,7 +555,10 @@ typedef struct PushCoreGpuTiming {
     uint64_t sourceFrameId;    /* graph source frame id (1-based submit sequence) */
     double colorMs, srMs, fgBatchMs, fg1Ms, graphMs;
     double nrMs, videoHdrMs;   /* ABI 3: Neural Rendering (NR, all layers) and RTX Video HDR */
+    uint32_t pairMultiplier;   /* CAD-4b2 (appended within ABI 3; only takeGpuTimingsSized hands it out): the k its pair ran at, 0 = not known */
+    uint32_t pairReserved;
 } PushCoreGpuTiming;
+#define PUSHCORE_GPU_TIMING_SIZE_ABI3 64u /* the sample the ABI-3 takeGpuTimings writes: PushCoreGpuTiming up to videoHdrMs (x64) */
 
 PUSHCORE_API uint32_t pushcore_abiVersion(void);
 /* Creates the D3D12 device on `device`'s adapter, the interop fences, the graph (PushFPS playback
@@ -556,7 +599,16 @@ typedef struct PushCoreSubmitTiming {
        {1, sqrt(x), x} projection above */
     uint32_t dvP5Exact;
     float dvP5ExactCurve[3 * 59 * 4];
+    /* Appended (CAD-4a; read only when structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_PAIR_K, callers built before it send a smaller
+       size and keep their behaviour): pairMultiplier = the frame generation multiplier per source frame for THIS frame's pair
+       (the pair ENDING at this frame: the frames generated between the previous source frame and this one, measured in CAD-4a2);
+       0 = none: the graph's running multiplier.
+       The core runs it only when the graph can change its multiplier live (PushCoreStats.liveMultiplierMax: 2 <= k <= it), else
+       the running one; pairs already queued keep the multiplier they were given with; a change keeps the cost windows per k */
+    uint32_t pairMultiplier;
+    uint32_t pairMultiplierReserved;
 } PushCoreSubmitTiming;
+#define PUSHCORE_SUBMIT_TIMING_SIZE_PAIR_K 2980u /* structSize covering pairMultiplier (x64; the struct before it was 2976) */
 #define PUSHCORE_SUBMIT_TIMING_SIZE_V3 144u /* sizeof(PushCoreSubmitTiming) before the exact reshaping (x64) */
 #define PUSHCORE_SUBMIT_TIMING_SIZE_V2 32u /* sizeof(PushCoreSubmitTiming) before the Dolby Vision block (x64) */
 #define PUSHCORE_FEATURE_DV_P5 1u  /* pushcore_features(): submit2 applies the Dolby Vision profile 5 block above */
@@ -587,8 +639,7 @@ typedef struct PushCoreSubmitTiming {
                                                   the live flash / impact hold, still shots only) */
 /* pushcore_features() bits IN USE (one bit space; a branch adding a feature takes a free bit and updates this list):
    0-14, 16-31 (15 = 32768 is free). Taken last: DRAIN 1 << 28, QUICK_GRAPH 1 << 29, ROUTE_STATE 1 << 30, FLASH_ONLY 1 << 31.
-   track/nr-live's PUSHCORE_FEATURE_NR_DIALS was written as 1 << 28 and collides with DRAIN: it must renumber to a free
-   bit (15) when it merges. The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
+   The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
    QUICK_VSR 4096, QUICK_GRAPH 1 << 29) share this space; the older flags are 1, 2 and 4. */
 #define PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO 512u /* PushCoreSettings.subtitleHold = 2: held only while burned-in text is found */
 #define PUSHCORE_FEATURE_XEFG (1u << 20)    /* fgBackend = PUSHCORE_FG_XEFG, PUSHCORE_CAP_XEFG, PUSHCORE_SELFTEST_XEFG */
@@ -604,14 +655,19 @@ typedef struct PushCoreSubmitTiming {
 #define PUSHCORE_FEATURE_FAST_START 8192u /* pushcore_prewarm / prewarm2 / prewarmRelease and PUSHCORE_FLAG_WARMUP_GPU_ONLY */
 PUSHCORE_API uint32_t pushcore_features(void); /* additive export; absent in older builds (= 0) */
 /* The SECOND feature word (pushcore_features() has no free bit left but 15, promised to the NR dials). Additive export;
-   absent in older builds (= 0). Bits in use: 0, 1. */
+   absent in older builds (= 0). Bits in use: 0-3. */
 #define PUSHCORE_FEATURE2_GRAIN 1u /* PushCoreSettings.grainRemoval / grainStrength (read and logged; the pass is not in yet) */
 #define PUSHCORE_FEATURE2_EABI 2u  /* PushCoreSettings.extMask block (PUSHCORE_EXT_*) and pushcore_settingsExtent() */
 #define PUSHCORE_FEATURE2_NR_DIALS 4u /* PushCoreSettings.nrIntensity .. nrModel (PUSHCORE_EXT_NR_DIALS) */
+#define PUSHCORE_FEATURE2_IMPL_PICK 8u /* PushCoreSettings.implPick (PUSHCORE_EXT_IMPL_PICK): an older core runs Auto's picks */
 PUSHCORE_API uint32_t pushcore_features2(void);
 /* Additive export (GetProcAddress; absent in older builds = nothing past PUSHCORE_SETTINGS_SIZE_GRAIN is read): the largest
    PushCoreSettings size this core reads; a field is honoured iff offsetof(field) + sizeof(field) <= this value. */
 PUSHCORE_API uint32_t pushcore_settingsExtent(void);
+/* Additive export (GetProcAddress; absent = the core has no HDR curve stage): the ids of Veyra's HDR curve presets this core
+   applies (PushCoreSettings.hdrCurve), comma-separated, in Veyra's order, "Off" not listed. Writes a NUL-terminated list when
+   `size` holds it (else ""); returns the size it needs, NUL included. */
+PUSHCORE_API uint32_t pushcore_hdrCurvePresets(char* out, uint32_t size);
 
 /* What this GPU and the installed runtime can run (PUSHCORE_FEATURE_FG_METHODS). No instance and no D3D12 device needed;
    only file and adapter checks. rootDir = the runtime root (as PushCoreConfig.pushfpsDir). */
@@ -811,8 +867,10 @@ typedef int (*PushCoreRouteAdoptFn)(PushCore* core, const void* buffer, uint32_t
 typedef int (*PushCoreRouteResetFn)(PushCore* core);
 PUSHCORE_API int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info);
 PUSHCORE_API int pushcore_stats(PushCore* core, PushCoreStats* stats);
-/* Drains collected GPU timestamp samples (oldest first). */
+/* Drains collected GPU timestamp samples (oldest first). takeGpuTimings: PUSHCORE_GPU_TIMING_SIZE_ABI3-byte samples (callers built
+   before CAD-4b3); takeGpuTimingsSized: sampleSize-byte samples (sizeof(PushCoreGpuTiming) as the caller knows it, at least 64). */
 PUSHCORE_API int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count);
+PUSHCORE_API int pushcore_takeGpuTimingsSized(PushCore* core, void* samples, uint32_t sampleSize, uint32_t capacity, uint32_t* count);
 /* Last error, UTF-8, owned by the instance, valid until the next call on it. */
 PUSHCORE_API const char* pushcore_lastError(PushCore* core);
 /* Waits for the GPU, releases everything. All leases are invalid afterwards. */
@@ -831,7 +889,7 @@ typedef struct PushCoreApi {
     int (*flush)(PushCore*);
     int (*outputInfo)(PushCore*, PushCoreOutputInfo*);
     int (*stats)(PushCore*, PushCoreStats*);
-    int (*takeGpuTimings)(PushCore*, PushCoreGpuTiming*, uint32_t, uint32_t*);
+    int (*takeGpuTimingsAbi3)(PushCore*, PushCoreGpuTiming*, uint32_t, uint32_t*);   /* 64-byte samples (renamed CAD-4b3: callers use takeGpuTimingsSized) */
     const char* (*lastError)(PushCore*);
     void (*close)(PushCore*);
     int (*submit2)(PushCore*, ID3D11Texture2D*, uint32_t, int64_t, uint32_t, const PushCoreSubmitTiming*); /* ABI 2 */
@@ -847,6 +905,7 @@ typedef struct PushCoreApi {
        its active configuration onto PushCoreSettings (sr/srQuality/srTarget/multiplier (0 = frame generation off)/
        vfgQuality/nr/nrTone/nrStructure/videoHdr). No instance needed. PUSHCORE_OK or PUSHCORE_ERROR + errorBuffer. */
     int (*importChainSession)(const wchar_t* dataDir, PushCoreSettings* out, char* errorBuffer, uint32_t errorBufferSize);
+    int (*takeGpuTimingsSized)(PushCore*, void*, uint32_t sampleSize, uint32_t capacity, uint32_t*); /* CAD-4b3 (appended; check structSize) */
 } PushCoreApi;
 typedef const PushCoreApi* (*PushCoreGetApiFn)(uint32_t abiVersion);
 PUSHCORE_API const PushCoreApi* pushcore_getApi(uint32_t abiVersion);

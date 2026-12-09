@@ -11,5 +11,8 @@
    "sha256": "35c4e0fb0aeee527dcde1693520b214a34424a786babd530f35366bad5844efd",
    "licence": "MIT"
   }
+ ],
+ "upstream": [
+  {"name": "CLIP ViT-B/32 image model", "pinned": "/files/0/url", "pinnedPattern": "resolve/(?P<v>[0-9a-f]{40})/", "git": "https://huggingface.co/Xenova/clip-vit-base-patch32", "ref": "HEAD"}
  ]
 }

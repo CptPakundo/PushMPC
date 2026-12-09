@@ -33,6 +33,7 @@ on:
       - 'packaging/**'
       - 'scripts/pushmpc-install.ps1'
       - 'scripts/pm_names.ps1'
+      - 'scripts/pm_players.ps1'
       - 'scripts/runtime-pins.json'
       - 'scripts/test-*-install.ps1'
       - '.github/workflows/integrations.yml'
@@ -63,25 +64,18 @@ jobs:
       - name: Filter (PushMpcFilter.ax, PushMpcExit.dll) and pushmpc_vs.dll
         timeout-minutes: 20
         run: |
-          $pin = Get-Content scripts/engine-pin.json -Raw | ConvertFrom-Json   # both carry .mpcvr until route C is merged
-          git init -q MpcVideoRenderer
-          git -C MpcVideoRenderer remote add origin "https://github.com/$($pin.mpcvr.repository).git"
-          git -C MpcVideoRenderer fetch -q --depth 1 origin $pin.mpcvr.commit
-          git -C MpcVideoRenderer checkout -q FETCH_HEAD
-          git -C MpcVideoRenderer submodule update -q --init --depth 1 external/BaseClasses
-          cmake -S filter -B "$env:RUNNER_TEMP\fb" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DPUSHMPC_MPCVR_DIR=$PWD\MpcVideoRenderer" -DPUSHMPC_FETCH_LAV=ON; if ($LASTEXITCODE) { exit 1 }
+          $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\fb"; $env:PUSHMPC_FILTER_CMAKE_ARGS = "-DPUSHMPC_FETCH_LAV=ON"; cmd /c "scripts\build-pushmpc.cmd filter" 2>&1 | Tee-Object "$env:RUNNER_TEMP\fb-build.log"; if ($LASTEXITCODE) { exit 1 }
           # LAV Video's settings interface: fetched and hash-checked (configure), compiled in (the filter's pragma), and
           # the parts of it the deinterlace path relies on (a non-saving runtime mode, the hardware deinterlacer's options)
           $lavh = "$env:RUNNER_TEMP\fb\lav-include\LAVVideoSettings.h"
           if (-not (Test-Path $lavh)) { Write-Host '::error::LAVVideoSettings.h was not fetched'; exit 1 }
           Select-String -Path $lavh -Pattern 'RuntimeConfig|HWAccelDeint|HWDeint|SWDeint|DeintOutput|DeintMode|DeintFieldOrder|STDMETHOD.*HWAccel\b|HWAccel_' | ForEach-Object { Write-Host "  LAVVideoSettings.h:$($_.LineNumber): $($_.Line.Trim())" }
-          cmake --build "$env:RUNNER_TEMP\fb" --parallel 2>&1 | Tee-Object "$env:RUNNER_TEMP\fb-build.log"; if ($LASTEXITCODE) { exit 1 }
           if (-not (Select-String -Path "$env:RUNNER_TEMP\fb-build.log" -SimpleMatch "compiled with LAV Video's settings interface" -Quiet)) { Write-Host '::error::the filter was compiled without the LAV path'; exit 1 }
           Write-Host "LAV path compiled in; LAVVideoSettings.h SHA-256 $((Get-FileHash $lavh -Algorithm SHA256).Hash.ToLower())"
           cmake -S vsplugin -B "$env:RUNNER_TEMP\vb" -G Ninja -DCMAKE_BUILD_TYPE=Release; if ($LASTEXITCODE) { exit 1 }
           cmake --build "$env:RUNNER_TEMP\vb" --target pushmpc_vs --parallel; if ($LASTEXITCODE) { exit 1 }
           $o = "$env:RUNNER_TEMP\bits"; New-Item -ItemType Directory $o | Out-Null
-          Copy-Item filter/bin/PushMpcFilter.ax, filter/bin/PushMpcExit.dll, vsplugin/bin/pushmpc_vs.dll $o
+          Copy-Item "$env:RUNNER_TEMP\fb\bin\PushMpcFilter.ax", "$env:RUNNER_TEMP\fb\bin\PushMpcExit.dll", vsplugin/bin/pushmpc_vs.dll $o
           Get-ChildItem $o | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
         with: { name: t4-windows-bits, path: '${{ runner.temp }}/bits' }
@@ -158,10 +152,10 @@ jobs:
           $dl = "$env:RUNNER_TEMP\dl"; $pin = Get-Content scripts/vapoursynth-pin.json -Raw | ConvertFrom-Json
           $log = "$env:RUNNER_TEMP\players.txt"
           # shinchiro mpv (pinned) where PushMPC looks for it
-          $f = Join-Path $dl (Split-Path $pin.mpvForCi.url -Leaf); if (-not (Test-Path $f)) { Invoke-WebRequest $pin.mpvForCi.url -OutFile $f }
-          if ((Get-FileHash $f).Hash -ne $pin.mpvForCi.sha256) { throw 'mpv sha' }
+          $f = Join-Path $dl (Split-Path $pin.shinchiroMpv.url -Leaf); if (-not (Test-Path $f)) { Invoke-WebRequest $pin.shinchiroMpv.url -OutFile $f }
+          if ((Get-FileHash $f).Hash -ne $pin.shinchiroMpv.sha256) { throw 'mpv sha' }
           7z x $f "-o$env:LOCALAPPDATA\Programs\mpv" -y | Out-Null
-          "mpv: $($pin.mpvForCi.tag)" | Tee-Object -Append $log
+          "mpv: $($pin.shinchiroMpv.tag)" | Tee-Object -Append $log
           # mpv.net (latest release, portable zip)
           $rel = gh api repos/mpvnet-player/mpv.net/releases/latest | ConvertFrom-Json
           $a = $rel.assets | Where-Object { $_.name -match 'portable.*x64.*\.zip$|x64.*portable.*\.zip$' } | Select-Object -First 1

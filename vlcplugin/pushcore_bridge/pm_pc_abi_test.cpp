@@ -22,6 +22,7 @@
 #include <vector>
 #include "pm_pushcore.h"
 #include "pushmpc/pushcore_abi.h"   // PUSHCORE_SR_METHOD_*, PUSHCORE_HOLD_*, PUSHCORE_DEBAND_*
+#include "pushmpc/pushcore_outinfo.h"   // SyncOutputInfo: the hosts' one re-read
 
 using Microsoft::WRL::ComPtr;
 static int fails = 0, checks = 0;
@@ -132,6 +133,22 @@ static void TestAbi2()
     CHECK(open_(&bad, &k, err, sizeof(err)) == nullptr, "a short ABI 3 struct must be refused");
     std::printf("  short struct: %s\n", err);
     close_(pc);
+    // the appended HDR10 static metadata reaches pushcore only for a caller whose struct has it (an HDR10 key no row above opens,
+    // so each row is a fresh pushcore_open whose stub "open" line carries the meta)
+    const struct { size_t size; const char* meta; } rows[] = { { offsetof(pm_pc_cfg, mastering_peak_nits), "meta 0/0/0" }, { sizeof(pm_pc_cfg), "meta 1000/984/302" } };
+    for (const auto& r : rows) {
+        pm_pc_cfg h = Base(2); h.struct_size = decltype(h.struct_size)(r.size); h.bits = 10; h.matrix = 9; h.transfer = 16; h.primaries = 9;
+        h.mastering_peak_nits = 1000; h.max_cll_nits = 984; h.max_fall_nits = 302;
+        const size_t logBefore = StubLog().size();
+        pm_pc* p = open_(&h, &k, err, sizeof(err));
+        CHECK(p != nullptr, "static meta open (struct %zu): %s", r.size, err);
+        const std::string t = "\n" + StubLog().substr(logBefore);   // the stub's own "open ..." line (not "settings open ...")
+        const size_t o = t.rfind("\nopen ");
+        const std::string line = o == std::string::npos ? std::string() : t.substr(o + 1, t.find_first_of("\r\n", o + 1) - o - 1);
+        std::printf("  struct %zu: %s\n", r.size, line.c_str());
+        CHECK(line.find(r.meta) != std::string::npos, "struct %zu: the core opens with %s (%s)", r.size, r.meta, line.c_str());
+        if (p) close_(p);
+    }
 }
 
 static void TestSrPlanes()
@@ -849,6 +866,43 @@ static void TestP431()
     SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);
 }
 
+// 9. the output info's generation (pushcore_abi.h), the stub core called directly: an HDR open with the rewritten block
+// (PUSHCORE_STUB_HDR_META); a live multiplier change is a new generation that the hosts' SyncOutputInfo takes with the new
+// multiplier; an apply with nothing changed is none
+static void TestOutputInfo()
+{
+    std::printf("== 9. output info generation (stub core direct)\n");
+    HMODULE m = LoadLibraryW((g_stub + L"\\pushcore.dll").c_str());
+    auto getApi = m ? reinterpret_cast<const PushCoreApi* (*)(uint32_t)>(GetProcAddress(m, "pushcore_getApi")) : nullptr;
+    const PushCoreApi* api = getApi ? getApi(PUSHCORE_ABI_VERSION) : nullptr;
+    ComPtr<ID3D11Device> dev;
+    const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+    if (!api || FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fl, 2, D3D11_SDK_VERSION, &dev, nullptr, nullptr))) {
+        CHECK(false, "stub api / WARP device"); return;
+    }
+    SetEnvironmentVariableW(L"PUSHCORE_STUB_HDR_META", L"360,50,420,180");
+    PushCoreSettings ps = {}; ps.structSize = sizeof(ps); ps.multiplier = 4;
+    PushCoreConfig cfg = {}; cfg.structSize = sizeof(cfg); cfg.abiVersion = PUSHCORE_ABI_VERSION; cfg.settings = &ps;
+    PushCoreStreamInfo si = {}; si.structSize = sizeof(si); si.width = W; si.height = H; si.format = PUSHCORE_INPUT_P010;
+    si.range = 1; si.matrix = 9; si.primaries = 9; si.transfer = 16; si.displayHdr = 1;
+    char err[256] = {};
+    PushCore* c = api->open(&cfg, &si, dev.Get(), err, sizeof(err));
+    SetEnvironmentVariableW(L"PUSHCORE_STUB_HDR_META", nullptr);
+    if (!c) { CHECK(false, "stub open: %s", err); return; }
+    PushCoreOutputInfo cur = {}, oi = {};
+    auto noLog = [](const std::string&) {};
+    CHECK(SyncOutputInfo(api, c, cur, noLog) && cur.generation >= 1 && cur.multiplier == 4, "open: generation %u multiplier %u", cur.generation, cur.multiplier);
+    CHECK(cur.hdrMetaRewritten == 1 && cur.hdr10Metadata.maxMasteringLuminance == 360 && cur.hdr10Metadata.maxContentLightLevel == 420, "open: the rewritten block");
+    const uint32_t g0 = cur.generation;
+    ps.multiplier = 2;
+    CHECK(api->setSettings(c, &ps) == PUSHCORE_OK && api->applySettings(c) == PUSHCORE_OK, "live multiplier 4 -> 2");
+    CHECK(SyncOutputInfo(api, c, cur, noLog) && cur.generation == g0 + 1 && cur.multiplier == 2 && cur.hdrMetaRewritten == 1,
+          "live multiplier: generation %u (open %u), multiplier %u", cur.generation, g0, cur.multiplier);
+    CHECK(api->applySettings(c) == PUSHCORE_OK && api->outputInfo(c, &oi) == PUSHCORE_OK && oi.generation == g0 + 1, "nothing changed: no new generation (%u)", oi.generation);
+    std::printf("  generation %u -> %u, multiplier 4 -> %u\n", g0, cur.generation, cur.multiplier);
+    api->close(c);
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc < 4) { std::printf("usage: pm_pc_abi_test <pm_pushcore.dll> <stub core folder> <scratch folder>\n"); return 2; }
@@ -876,6 +930,7 @@ int wmain(int argc, wchar_t** argv)
     if (reopen_) TestP416();
     if (reopen_) TestP427();
     if (reopen_) TestP431();
+    TestOutputInfo();
     std::printf(fails ? "pm_pc_abi_test: %d of %d checks FAILED\n" : "pm_pc_abi_test: %d checks passed\n", fails ? fails : checks, checks);
     return fails ? 1 : 0;
 }

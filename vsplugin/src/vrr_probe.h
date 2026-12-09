@@ -13,7 +13,8 @@
 //     any display target) and NV_CTRL_VRR_ALLOWED (408, the X screen), plus full screen (G-SYNC needs flipping);
 //   - Windows (MSVC builds): the DirectShow filter's NVAPI / AMD ADL facts (PushMpcAuto.h ProbeVrr) for the display of the
 //     player's window (this process's largest visible window; else the primary display), the adapter's vendor picking
-//     NVAPI or AMD, decided by pm::vrr::DecideWin (NVIDIA "VRR possible / running" + the profile's scope; the monitor's
+//     NVAPI or AMD, decided by pm::vrr::DecideWin (NVIDIA "VRR possible / running" + the VRR module's one program check, vrr::NvProgramScope:
+//     scope values + G-SYNC override + NVIDIA's gate, own profile else global, as the DirectShow route; the monitor's
 //     capability bits alone never count); the MinGW-built VLC plugin keeps -1;
 //   - macOS: NSScreen.mainScreen minimumRefreshInterval < maximumRefreshInterval (macOS 12+: ProMotion or external
 //     Adaptive-Sync), through the Objective-C runtime (dlsym, no link dependency).
@@ -189,7 +190,7 @@ inline int VrrActive(int fullscreen)
     if (!GetMonitorInfoW(wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi)) return -1;
     const pm::VrrProbe p = pm::ProbeVrr(wnd, mi, pm::vrr::NvidiaFirst(DisplayVendor(mi)));
     pm::vrr::WinProbeFacts f;
-    f.known = p.known; f.amd = p.amd; f.nvPossible = p.possible; f.nvCaps = p.caps; f.nvRunning = p.running; f.mode = p.mode; f.request = p.request;
+    f.known = p.known; f.amd = p.amd; f.nvPossible = p.possible; f.nvCaps = p.caps; f.nvRunning = p.running; f.scope = p.scope;
     f.amdSupported = p.amdSupported; f.amdUsable = p.amdUsable; f.amdOn = p.possible; f.windowKnown = wnd != nullptr;
     return pm::vrr::ToInt(pm::vrr::DecideWin(f, pm::vrr::PortableFullscreen(fullscreen, pm::WindowFullscreen(wnd, mi))).active);
 }

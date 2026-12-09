@@ -104,7 +104,7 @@ runs:
         $nvofReq = @{}; if ('${{ inputs.dry_run }}' -ne 'true') { $nvofReq = @{ RequireNvof = $true } }
         $vlc = @{}; $vd = "$env:RUNNER_TEMP\vlc-win64\libpushmpc_plugin.dll"
         if (Test-Path $vd) { $vlc = @{ VlcPlugin = $vd; VlcBridge = "$env:RUNNER_TEMP\vlc-bridge\pm_pushcore.dll" } } else { Write-Host '::warning title=VLC module::no plugin-win64 artifact: the release has no VLC component' }
-        # PushMPC's own mpv build for Windows (mpv-native.yml): a release asset; Setup offers it (off by default)
+        # PushMPC's own mpv build for Windows (mpv.yml): a release asset; Setup offers it (off by default)
         $mpvb = @{}
         if (Test-Path "$env:RUNNER_TEMP\mpv-windows\*") {
           $mz = "$env:RUNNER_TEMP\PushMPC-mpv-windows-${{ steps.version.outputs.version }}.zip"
@@ -112,7 +112,7 @@ runs:
           $tag = if ('${{ steps.version.outputs.tag }}') { '${{ steps.version.outputs.tag }}' } else { 'v${{ steps.version.outputs.version }}' }
           $mpvb = @{ MpvBuildZip = $mz; MpvBuildUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$(Split-Path $mz -Leaf)" }
         } else { Write-Host '::warning title=mpv build::no mpvnative-windows artifact: the release has no PushMPC mpv build' }
-        # its Windows on Arm build (mpv-native-arm64.yml): a second asset; Setup installs it instead on an ARM64 Windows
+        # its Windows on Arm build (mpv.yml (arm64-* jobs)): a second asset; Setup installs it instead on an ARM64 Windows
         if (Test-Path "$env:RUNNER_TEMP\mpv-windows-arm64\mpv.exe") {
           $mza = "$env:RUNNER_TEMP\PushMPC-mpv-windows-arm64-${{ steps.version.outputs.version }}.zip"
           Compress-Archive -Path "$env:RUNNER_TEMP\mpv-windows-arm64\*" -DestinationPath $mza -Force
@@ -121,7 +121,7 @@ runs:
         } else { Write-Host '::warning title=mpv build (ARM64)::no mpvnative-windows-arm64 artifact: the release has no Windows on Arm mpv build' }
         # the Kodi add-on (kodi-addon.yml): kodi21\, kodi22\ and its installer, staged as the optional kodi component
         $kodi = @{}; if (Test-Path "$env:RUNNER_TEMP\kodi-windows\kodi21") { $kodi = @{ KodiPackage = "$env:RUNNER_TEMP\kodi-windows" } } else { Write-Host '::warning title=Kodi add-on::no pushmpc-kodi-Windows artifact: the release has no Kodi component' }
-        # the Plex proxy (mpv-native.yml): avfilter-8.dll, the pushmpc-avfilter-8.*.dll builds and the engine, staged as the
+        # the Plex proxy (mpv.yml): avfilter-8.dll, the pushmpc-avfilter-8.*.dll builds and the engine, staged as the
         # optional plexnative component (Setup prefers it for Plex; the libmpv swap stays the fallback)
         $plexn = @{}; if (Test-Path "$env:RUNNER_TEMP\plexnative\avfilter-8.dll") { $plexn = @{ PlexNative = "$env:RUNNER_TEMP\plexnative" } } else { Write-Host '::warning title=Plex proxy::no plexnative artifact: Setup gives Plex the libmpv swap' }
         ./repo/scripts/pushmpc-install.ps1 stage -FilterBin "$env:GITHUB_WORKSPACE\core-out\filter-bin" -UpdaterExe "$env:GITHUB_WORKSPACE\core-out\updater-bin\PushMpcUpdater.exe" -VsPluginDll "$env:GITHUB_WORKSPACE\core-out\vsplugin-bin\pushmpc_vs.dll" -PmmlGraphs "$env:RUNNER_TEMP\pmml-graphs" @nvofReq @vlc @mpvb @kodi @plexn

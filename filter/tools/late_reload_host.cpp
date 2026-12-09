@@ -22,7 +22,7 @@
 #include <map>
 #include <string>
 #include <vector>
-#include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"
 #include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kFilterName (names table)
 
 #pragma comment(lib, "strmiids.lib")
@@ -76,10 +76,8 @@ void RegPut(const wchar_t* name, const std::wstring& v)
 // this process's filter log: %LOCALAPPDATA%\PushMPC\logs\filter-<date>-<time>-<pid>.log
 std::wstring FilterLog()
 {
-    PWSTR la = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) return std::wstring();
-    const std::wstring dir = pm::DataRootWin(std::wstring(la)) + L"\\logs\\";
-    CoTaskMemFree(la);
+    const std::wstring dir = pm::DataPath(L"logs\\");
+    if (dir.empty()) return dir;
     WIN32_FIND_DATAW fd{};
     const std::wstring pat = dir + L"filter-2*-" + std::to_wstring(GetCurrentProcessId()) + L".log";
     HANDLE h = FindFirstFileW(pat.c_str(), &fd);
@@ -176,7 +174,7 @@ int wmain(int argc, wchar_t** argv)
     // over should it still succeed": the first host counted that as a take-over)
     const char* kBound = "settings reload: bound ", *kAbandoned = "settings reload did not finish after ", *kHanded = "its graph is handed to the filter",
               *kTaken = ") is taken over: ", *kVetoed = "is not taken over", *kReloaded = "settings reloaded in ", *kFallback = "runtime fallback: ",
-              *kGuard = "no-output guard: ", *kLost = "device lost (", *kStop = "Stop done in ", *kClosedLate = "the abandoned reload returned ";   // abandoned and closed (failed, given up, or no rebuild)
+              *kGuard = "output health: the source frames are shown", *kLost = "device lost (", *kStop = "Stop done in ", *kClosedLate = "the abandoned reload returned ";   // abandoned and closed (failed, given up, or no rebuild)
     const char* keys[] = { kBound, kAbandoned, kHanded, kTaken, kVetoed, kReloaded, kFallback, kGuard, kLost, kStop, kClosedLate };
     if (!log.empty()) {
         std::ifstream f(log);

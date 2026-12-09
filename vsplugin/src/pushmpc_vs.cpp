@@ -122,6 +122,7 @@ struct Enhance {
     pm::Settings settings; pm::Choice choice; pm::Display disp; pm::Source src;
     Colour colour; bool colourChecked = false;
     int mpTagLog = 0;          // the output's _MP_IMAGE colour: logged once per instance (mp_out.h)
+    bool hdrRewritten = false; MpHdr10 hdr10;   // the core's output HDR10 block when it rewrote it, copied at tag time (SetOutProps also runs for repeats)
     uint64_t srcErrors = 0;    // source frames that failed (arError), logged a few times (vslog.h LogSourceError)
     PushCoreSettings ps{};
     // per getFrame call (under the host lock)
@@ -181,6 +182,20 @@ std::wstring RegFilterStr(const wchar_t* name)
 bool DirExists(const std::wstring& d) { const DWORD a = GetFileAttributesW(d.c_str()); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
 std::wstring Trim(std::wstring s) { while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) s.pop_back(); return s; }
 
+// the core's output HDR10 block (CoreHost::Poll keeps OutInfo current by its generation) when it rewrote it, else none
+// (the source's stays): never a mix. ABI units: primaries 1/50000, min luminance 1/10000 cd/m2, the rest cd/m2
+void TakeHdr10(Enhance* d, const PushCoreOutputInfo& oi)
+{
+    constexpr double kPrimUnit = 50000.0, kMinLumaUnit = 10000.0;   // DXGI_HDR_METADATA_HDR10's units (pushcore_abi.h)
+    d->hdrRewritten = oi.hdrOutput && oi.hdrMetaRewritten;
+    if (!d->hdrRewritten) return;
+    const auto& m = oi.hdr10Metadata;
+    const uint16_t* xy[4] = { m.redPrimary, m.greenPrimary, m.bluePrimary, m.whitePoint };
+    for (int i = 0; i < 8; ++i) d->hdr10.prim[i] = float(xy[i / 2][i % 2] / kPrimUnit);
+    d->hdr10.minLuma = float(m.minMasteringLuminance / kMinLumaUnit); d->hdr10.maxLuma = float(m.maxMasteringLuminance);
+    d->hdr10.cll = float(m.maxContentLightLevel); d->hdr10.fall = float(m.maxFrameAverageLightLevel);
+}
+
 void SetOutProps(Enhance* d, const VSAPI* a, VSFrame* f, int64_t n, int kind)
 {
     VSMap* p = a->getFramePropertiesRW(f);
@@ -191,7 +206,7 @@ void SetOutProps(Enhance* d, const VSAPI* a, VSFrame* f, int64_t n, int kind)
     // mpv reads the output's colour only from _MP_IMAGE (the source's, just copied), so the blob says what comes out
     // (mp_out.h): always the matrix (4:2:0: the egress's; RGB: the one pushmpc.vpy converts with) and limited range;
     // the transfer and primaries when the core changes them: SDR out of an HDR source (the tone map: BT.709 coded for a
-    // 2.2 display, gamma 2.2: PushFPS's HdrToSdr.hlsli ToneFor22Display in patches/engine/veyra-2.2.4-pushmpc.patch hands its
+    // 2.2 display, gamma 2.2: PushFPS's HdrToSdr.hlsli ToneFor22Display in the engine patch named in scripts/engine-pin.json hands its
     // sRGB stage light^(1/2.2), so the stored codes are a pure 2.2 power, not the piecewise sRGB the ABI text names) or
     // HDR10 out of a source that is not PQ (RTX Video HDR, HLG: PQ BT.2020). 4:2:0: centre-sited chroma (the 2x2 average,
     // as _ChromaLocation below). (only the blob changes for gamma 2.2: the props keep _Transfer 13)
@@ -202,7 +217,7 @@ void SetOutProps(Enhance* d, const VSAPI* a, VSFrame* f, int64_t n, int kind)
         const int mx = OutIs420(d->fmt) ? d->outMatrix : VpyRgbMatrix(d->vi.width, d->vi.height, d->vi.format.bitsPerSample);
         const int tr = newTransfer ? (outHdr ? 16 : 4) : -1, pr = newTransfer ? (outHdr ? 9 : 1) : -1;
         std::string why; bool absent = false;
-        const bool ok = TagMpOutput(a, p, tr, pr, mx, 1, 0, &why, &absent, OutIs420(d->fmt) ? 1 : -1);
+        const bool ok = TagMpOutput(a, p, tr, pr, mx, 1, d->hdrRewritten ? &d->hdr10 : nullptr, &why, &absent, OutIs420(d->fmt) ? 1 : -1);
         if (!absent && d->mpTagLog++ == 0)
             Log(ok ? std::format("output colour for mpv: matrix {}, limited range{}", mx, newTransfer ? std::format(", transfer {} primaries {} (the source's transfer is {})", tr, pr, d->colour.transfer) : std::string(", the source's transfer"))
                    : "output colour for mpv not set (" + why + "): mpv keeps the source's colour for this output");
@@ -249,7 +264,10 @@ void BindHost(Enhance* d, CoreHost& h)
         return true;
     };
     h.release = [d](void* f) { d->api->freeFrame(static_cast<const VSFrame*>(f)); };
-    h.tag = [d](int64_t pts, bool generated, void* f) { SetOutProps(d, d->api, static_cast<VSFrame*>(f), d->pipe.GridOf().Index(pts), generated ? 1 : 0); };
+    h.tag = [d, &h](int64_t pts, bool generated, void* f) {
+        TakeHdr10(d, h.OutInfo());
+        SetOutProps(d, d->api, static_cast<VSFrame*>(f), d->pipe.GridOf().Index(pts), generated ? 1 : 0);
+    };
 }
 
 // the output frames' colour from what the core produces
@@ -438,7 +456,7 @@ void VS_CC EnhanceFree(void* inst, VSCore*, const VSAPI* a)
 // paths: the plugin arguments, the filter's overrides (HKCU\Software\PushMPC\Filter), the installed layout
 HostPaths NvidiaPaths(const VSMap* in, const VSAPI* a)
 {
-    const std::wstring base = pm::DataRootWin(LocalAppDataDir());
+    const std::wstring base = pm::DataRoot();
     HostPaths paths;
     paths.coreDir = Trim(ArgStr(in, a, "core_dir"));
     if (paths.coreDir.empty()) paths.coreDir = Trim(RegFilterStr(L"CoreFolder"));

@@ -36,6 +36,8 @@
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
+#include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
+#include "PushMpcPacing.h"   // kCadenceTolerance, WholeMult / CadenceEven (the one cadence rule)
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -50,6 +52,7 @@
 #include "PushMpcSettings.h"
 #include "PushMpcAnimeSr.h"   // anime upscalers: models, costs, PickAnimeSr
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
+#include "../../platform/display/vrr_query.h"   // ProbeVrr: the VRR state of the window's display (NVIDIA / AMD)
 
 namespace pm {
 
@@ -59,10 +62,13 @@ struct Display {
     double refreshHz = 60.0;          // exact rational rate of the mode
     UINT width = 1920, height = 1080; // desktop mode
     bool hdr = false;                 // Windows HDR (advanced colour) on for this display
+    bool refreshRead = false, hdrRead = false;   // OSD-M7d: refresh / HDR state + bits came from their own query (false: defaults)
+    int bitsPerColor = 0;             // OSD-M7b: the link's bits per colour channel (same advanced-colour call; 0 = unknown)
     bool vrr = false;                 // variable refresh active for MPC-HC's window (detected, or the user's override)
     bool vrrKnown = false;            // false: could not be determined (fixed refresh assumed)
     std::wstring vrrHow;              // how vrr was decided (status line)
     bool vrrCapable = false;          // the display can do G-SYNC / VRR in this mode (NVIDIA), whatever the profile says
+    int vrrReach = -1;                // OSD-F1: the driver setting that applies to this player (VrrProbe::reach): 0 off, 1 fullscreen only, 2 also windowed; -1 = the user's override / not read
     bool battery = false;             // the system runs on battery (GetSystemPowerStatus)
     bool fullscreen = false;          // the player's window covers its monitor (no desktop composition); false = windowed or unknown
     bool operator==(const Display& o) const { return name == o.name && std::fabs(refreshHz - o.refreshHz) < 0.01 && width == o.width && height == o.height && hdr == o.hdr && vrr == o.vrr && battery == o.battery && fullscreen == o.fullscreen; }
@@ -203,7 +209,7 @@ inline bool RouteGrowthApplies(uint32_t runningMultiplier, uint32_t newMultiplie
 }
 struct Source {
     UINT w = 1920, h = 1080;
-    double fps = 23.976;      // in stream time (playback rate included)
+    double fps = 23.976;      // in stream time (playback rate included); the PLAN cadence = StepTracker::Plan, the fastest seen (whichever part plays)
     bool hdr = false;         // PQ / HLG
     double bppEq = -1;        // H.264-equivalent bits per pixel per frame (< 0 = unknown)
     bool tenBit = false;      // P010 input (10-bit)
@@ -214,6 +220,7 @@ struct Source {
     bool contentCg = false;   // drawn, and rendered 3D CG (cel-shaded / toon-rendered) rather than hand-drawn (ContentDetect)
     int showChoice = -1;      // the user's own mode for this show (0 Full, 1 Camera only, 2 Off; -1 none): a preference, not detection
     RouteCost route;          // the held-frame route's measured work while it is armed (nothing measured / not armed: no term)
+    double cad[4] = {}; size_t nCad = 0;   // CAD-3b5: the seen cadences (fps, rate included; StepTracker::seen); none = part A. fps is their fastest, so Decide's multiplier is the smallest k (CAD-4f)
     int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
                               // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
 };
@@ -381,6 +388,7 @@ struct Gpu {
     // W3d: the loaded core takes Neural Rendering Auto's preset dials (pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS); false =
     // an older core: an Auto preset runs with the engine's default look and says so (Choice.nrCoreDials, NrFillCore)
     bool nrDials = true;
+    bool implPick = false;   // the loaded core takes PushCoreSettings.implPick (pushcore_features2 IMPL_PICK): a settings page greys engine source picks without it
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
     bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
@@ -537,6 +545,10 @@ struct Costs {
     // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
     // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
     int ladderUpCap = 0;
+    // CAD-23 (orchestrator (a), not a cost): the FG ladder half's k while its cap is on and the P603/P607 latch holds (runtime only, never
+    // learned or saved). Auto's multiplier pick never goes below it (the half already IS the multiplier rung; the rest is per-frame cost).
+    // Pinned multipliers ignore it. 0 = none.
+    int ladderFloor = 0;
     // NRS7 (not a cost): the running graph's NR work size (PushCoreSettings.nrSize, -1 = no NR running / unknown). Set by the caller
     // from the applied settings (SetRunningTier); never learned or saved. Decide's NR-size step (NR priority Performance) needs
     // kNrSizeUpSpareMs more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce).
@@ -638,9 +650,10 @@ struct Choice {               // resolved values for pushcore and the filter
     int animeModel = -1;      // srMethod Anime: the model (PushMpcAnimeSr.h index = PUSHCORE_ANIME_SR_*)
     int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
     std::wstring animeSrNote; // what Auto made of the anime upscalers
-    int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false;
+    int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (PushMpcPacing.h BuiltMult), else part A
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);
+    bool nrHdrProtect = kNrHdrProtectDefault; // HL-1: NVIDIA Neural Rendering's HDR highlight protection (NrHdrProtectOn of Settings.nrHdrProtect), Auto and Custom
     bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
     int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
@@ -688,7 +701,6 @@ inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
 // ------------------------------------------------------------------------------------------------ rules
 inline constexpr double kBudgetShare = 0.85;      // 15 % headroom against the p95 cost
 inline constexpr double kRefreshSlack = 1.02;     // output fps <= refresh x 1.02
-inline constexpr double kCadenceTolerance = 0.02; // refresh / output fps within 2 % of a whole number
 inline constexpr double kHighSpareMs = 3.0;       // High (PushFlow Quality) only with this much p95 to spare
 // Fixed refresh (no VRR): a multiplier whose output reaches one new frame per refresh (refresh / fps < 1.5) has no slack
 // for a late frame (it repeats a whole refresh, the hold doubles), so it must fit with this much more to spare. Measured
@@ -707,12 +719,6 @@ inline constexpr double kDebandAnimeLowBpp = 0.5;
 // VSR style Auto: Blu-ray class at or above this (1080p H.264 remux 0.5-0.7, UHD HEVC ~0.68): high bitrate
 inline constexpr double kHighBitrateBpp = 0.40;
 
-inline bool CadenceEven(double refresh, double outFps)
-{
-    if (outFps <= 0) return false;
-    const double r = refresh / outFps, k = std::round(r);
-    return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance;
-}
 // The longest time one output frame stays on screen (ms): with VRR 1 / fps; on a fixed refresh round(k) refreshes for an
 // even cadence and ceil(k) for an uneven one (k = refresh / fps).
 inline double HoldMs(const Display& d, double outFps)
@@ -882,14 +888,6 @@ inline int& PushFlowCeiling() { static int v = 16; return v; }
 inline constexpr int kPushFlowOnceAbove = 4;
 // the largest multiplier any method of the loaded core makes (the clamp on what goes to pushcore)
 inline int CoreCeiling() { return std::max(VfgCeiling(), PushFlowCeiling()); }
-// The no-output guard (the filter): source frames keep going into pushcore while none has come out for this long (and for
-// this many submits) -> the filter shows the source frames itself, so a stuck engine never leaves a black picture
-inline constexpr double kNoOutputMs = 1500.0;
-inline constexpr int kNoOutputSubmits = 24;
-inline bool CoreOutputStalled(double msSinceOutput, int submitsSinceOutput, bool running)
-{
-    return running && submitsSinceOutput >= kNoOutputSubmits && msSinceOutput >= kNoOutputMs;
-}
 // The delivery check (the filter, every 10 s of playback): this many generated frames dropped or shown late in the window
 // means the multiplier does not hold here even when the GPU timings fit (the renderer's own per-frame work, for one, is
 // not in them): Auto caps the multiplier one step lower (DeliveryCap below)
@@ -1041,6 +1039,7 @@ inline std::vector<FgMethod> FgOrder(const Gpu& g)
 }
 // DirectML VFG makes at most 8x (the engine's limit); native NVIDIA VFG (RTX 30+) up to VfgCeiling()
 inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
+inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : CoreCeiling(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? std::min(4, MaxMultiplier(m, g)) : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
 inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 {
     switch (g.family) {
@@ -1068,7 +1067,14 @@ inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uint32_t(int(u) - 1); }
 // pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
 inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
-inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 6u ? Upscaler::Anime : Upscaler::Rtx; }   // 6 = PUSHCORE_SR_METHOD_PMML
+// pushcore's upscaler number (PushCoreStats.srMethod): 5 (RTX VSR through ZLUDA) is RTX VSR, 6 (PMML) the anime upscaler, 7 (plain resize) and 255 (none) no upscaler (Auto)
+inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 5u ? Upscaler::Rtx : m == 6u ? Upscaler::Anime : Upscaler::Auto; }
+// the upscaler's visible name, the one map (status line, Decide's notes, VLC/Kodi bridge): full names, RTX VSR with its level (> 0), the anime model's label; nothing for none
+inline std::wstring UpscalerName(Upscaler u, int rtxLevel = 0, int animeModel = -1) {
+    if (u == Upscaler::Rtx) return rtxLevel > 0 ? std::format(L"RTX VSR {}", rtxLevel) : std::wstring(L"RTX VSR");
+    if (u == Upscaler::Anime) return animeModel >= 0 ? std::wstring(AnimeSrModel(animeModel).label) : std::wstring();
+    return u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS SR" : u == Upscaler::IntelVsr ? L"Intel VSR" : L"";
+}
 // The Intel methods' self-test numbers, which pushcore_capabilities puts in reason[] of an AVAILABLE capability ("ms4k="
 // Intel VSR / XeSS SR, "gate passed ... ms=" VPL FI): every route calls this after copying the reasons
 inline void ReadMeasured(Gpu& g)
@@ -1319,7 +1325,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (!asked && driverVsr) r.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
         }
         else if (!asked && s.upscaler != Upscaler::Auto && pick.model >= 0)   // P324: the pin is the reason, not the size
-            r.animeSrNote = L"candidate " + pick.note + L"; Upscaler pinned to " + (s.upscaler == Upscaler::Rtx ? std::wstring(L"RTX VSR") : std::wstring(UpscalerStr(s.upscaler)));
+            r.animeSrNote = L"candidate " + pick.note + L"; Upscaler pinned to " + UpscalerName(s.upscaler);
         else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + std::format(L"; the driver's Video Super Resolution stays first at DVD size and below ({} lines)", src.h);
         else if (!asked && autoWants && driverVsr) r.animeSrNote = L"none fits beside the rest (" + pick.note + L"); the driver's Video Super Resolution instead";
     } else if (asked) {
@@ -1451,23 +1457,30 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     bool nrAboveRunning = false;
     auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(c, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
     auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(c, m, q, mm); };
+    auto costAt = [&](FgMethod m, int q, int mm, double base) { return base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs; };   // the plan at mm (pickFor, fitsAt)
+    const int liveCap = d.battery && s.onBattery == BatteryMode::Light ? 2 : s.autoCap;   // CAD-4e: Auto's caps as ONE value (delivery cap, battery Light 2x) for part B's live max: pass 0 and the outcome gate
+    // CAD-7: part B's built multiplier at mm x fps (pass 0 and the outcome gate): u = the whole count for every seen cadence (0 = none); the live cap
+    // (LiveMax) binds only where k must change live (u above mm); one seen cadence = fps (u = mm) is never capped, so it asks what none asks
+    auto builtAt = [&](FgMethod m, int mm) { const int u = BuiltMult(fps * mm, src.cad, src.nCad, CoreCeiling()); return u > mm && u > LiveMax(m, g, r.sr && r.srMethod == Upscaler::IntelVsr, liveCap) ? 0 : u; };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
         // VRR 1 / fps, so the largest). A tie (within 0.05 ms) goes to the cadence-even one, then to the larger. So an
         // even multiplier wins whenever it is as smooth (5x over 6x-8x at 240 Hz), but Auto never drops to a much lower
         // multiplier just for evenness (High at 240 Hz: 4x, uneven, holds 12.5 ms; 2x, even, would hold 20.8 ms).
-        int best = 1, lastFit = 1;
+        int best = 1, lastFit = 1, skipped = 0;
         double bestHold = HoldMs(d, fps);
         bool bestEven = true;
         std::wstring brk;
         const int maxM = s.autoCap >= 2 ? std::min(MaxMultiplier(m, g), s.autoCap) : MaxMultiplier(m, g);
+        int pass = src.nCad ? 0 : 1;   // CAD-3b6: pass 0 keeps only a whole count for every seen cadence (part B); none kept but some skipped: pass 1 = part A (today's loop)
+        for (;; ++pass, best = lastFit = 1, bestHold = HoldMs(d, fps), bestEven = true, brk.clear()) {
         for (int mm = 2; mm <= maxM; ++mm) {
             const double out = fps * mm;
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
-            const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
+            const double cost = costAt(m, q, mm, base);
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
             const double tierHold = tierHoldFor(m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
             if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
@@ -1481,27 +1494,27 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), margin);
                 break;
             }
+            if (!pass && !builtAt(m, mm) && ++skipped) continue;
             lastFit = mm;
             const double h = HoldMs(d, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
             const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && (even && !bestEven || even == bestEven));
             if (best == 1 || better) { best = mm; bestHold = h; bestEven = even; }
         }
-        if (brk.empty()) brk = maxM < MaxMultiplier(m, g) ? std::format(L"{}x: frames came late at {}x during this file (delivery measured)", maxM, maxM + 1)
+        if (pass || best >= 2 || !skipped) break; }
+        if (brk.empty()) brk = maxM < MaxMultiplier(m, g) ? std::format(L"{}x: Auto's cap after late frames in this file (delivery check or FG ladder hold)", maxM)
                                                         : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m, g));
         if (best >= 2 && !bestEven) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, bestHold, brk);
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
-        stop = brk;
+        if (const int fl = std::min(c.ladderFloor, maxM); fl > best) { brk = std::format(L"{}x: the FG ladder's half holds it (multiplier floor, per-frame cost first); {}", fl, brk); best = fl; }   // CAD-23
+        stop = pass && src.nCad ? L"part A, no whole count for every seen cadence; " + brk : brk;
         return best;
     };
     // Prefer visuals' VFG quality (set below): 0 High; 1 Medium (no RTX VSR level lets VFG High reach 2x); 2 Low (no level
     // lets VFG Medium reach 2x either)
     int visTier = 0;
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
-    auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
-        const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
-        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm);   // P583 tier hold; NRS6 margin
-    };
+    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm); };   // P583 tier hold; NRS6 margin
     // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
     auto chooseFgIn = [&](double base, FgMethod only) {
         Pick p;
@@ -1710,7 +1723,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else { nr = true; r.cleanNote = L"on"; }
     // battery Light runs without NR (its block below), so the FG plan never counts it (B2M finding 1)
     if (nr && d.battery && s.onBattery == BatteryMode::Light) { nr = false; r.nrAuto = false; r.cleanNote = L"off (on battery)"; }
-    r.nr = nr;
+    r.nr = nr; r.nrHdrProtect = NrHdrProtectOn(s.nrHdrProtect);
     // W4a (orchestrator's call, no new local measurement): the prior is the 1080p work size. Until this PC has measured NR
     // (learnedNr), an Auto preset that runs at its own size on a core that takes the dials counts the prior scaled up with the
     // NR work size (W4f: NrSizeScale, 3x at 4K; W4a's was the pixel ratio), never below the prior: so the first plan does not
@@ -1777,7 +1790,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
     r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
     const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs;
-    const wchar_t* mname = method == Upscaler::Rtx ? L"RTX VSR" : method == Upscaler::Fsr ? L"FSR" : method == Upscaler::IntelVsr ? L"Intel VSR" : method == Upscaler::Xess ? L"XeSS SR" : method == Upscaler::Anime && r.animeModel >= 0 ? AnimeSrModel(r.animeModel).label : L"NIS";
+    const std::wstring mname = UpscalerName(method, 0, r.animeModel);
     if (s.sharper == kAuto) {
         if (!atOutput) {
             // with frame generation the cut guard's test runs too (added to the plan below): every preset's fill counts it,
@@ -1834,6 +1847,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
     } else r.guardNote = r.multiplier >= 2 ? L"scene score only (no NVIDIA optical flow)" : L"";
+    if (const int b = s.smoother == kAuto ? builtAt(r.fgMethod, r.multiplier) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate, builtAt: the same rule as pass 0)
     // on battery (OnBattery = Light): frame generation 2x at most, VSR level 2 at most, no Neural Rendering / deband, SDR to HDR
     // boost Low, the cut guard without optical flow
     if (d.battery && s.onBattery == BatteryMode::Light) {
@@ -1847,7 +1861,6 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // P820: the predicted cost describes the plan that runs (it was the pre-clamp plan's, so the FG ladder's base, Decide under
         // the resolved / hold cap, could cost a higher multiplier than every 2x trial). Same terms as fixedCost / VSR / the guard above
         debandMs = 0;
-        r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
         r.predictedMs = baseCost(false) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs
                       + (r.sr ? VsrCost(c, r.srLevel, atOutput, pixOut, r.srFamily, method) : 0.0) + (r.multiplier >= 2 ? c.guardScore * c.card : 0.0);
     }
@@ -1871,28 +1884,43 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 }
 
 // ------------------------------------------------------------------------------------------------ source frame interval
-// The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value:
-// the median of the first kFirst steps (LAV delivers them within a few hundred ms), times the playback rate they were
-// made at (the splitter divides timestamps by the rate), so `base` is the interval at 1.0x. A rate change only divides
-// `base` by the new rate (no estimate converging over seconds). After the first value, only a large (> 10 %) mismatch
-// sustained over 3 windows of kWindow steps (~4 s at 24 fps) re-measures it (a file whose frame rate really changes).
-// Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
+// The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value: Interval() of
+// the first kFirst steps (LAV delivers them within a few hundred ms) times the playback rate they were made at (the splitter divides
+// timestamps by it), so `base` (cur: what plays now) is at 1.0x; a rate change only divides by the new rate. Then 3 windows in a row of
+// kWindow steps whose median is not the same cadence (~4 s at 24 fps) re-measure `base` (a file whose frame rate really changes). A
+// value re-measured or confirmed by 3 agreeing windows (the same count) is sustained: `seen` = the distinct sustained cadences (CAD-1
+// part B), Plan() = the shortest (part A: the first value is provisional until sustained; never relaxes, kept over a seek; a new stream
+// is a new StepTracker). Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
 struct StepTracker {
     static constexpr size_t kFirst = 8, kWindow = 32;
+    // the same cadence = within 10 %, the gate AND Interval()'s band: 1-ms-rounded stamps put one cadence on neighbours 3 % apart (33/34,
+    // 41/42 ms), 24p/30p are 25 % apart; S3j: the wider 0.5..1.5 band blended a 24p burst into a stuck 30p value (CAD-3a table row)
+    static constexpr double kSameCadence = 0.10;
     double base = 0;                 // the interval at 1.0x in ms, 0 = not measured yet
     long long last = LLONG_MIN;      // the previous timestamp (100 ns)
-    long long winFrom = LLONG_MIN;   // the timestamp the first window's steps start at
-    std::vector<double> win;
-    int mismatch = 0;
+    std::vector<double> win, seen;   // seen: sustained intervals at 1.0x, each more than kSameCadence from the others
+    int mismatch = 0, agree = 0;
     enum Event { None, First, Remeasured };
-    void Reset() { last = LLONG_MIN; winFrom = LLONG_MIN; win.clear(); mismatch = 0; }
+    void Reset() { last = LLONG_MIN; win.clear(); mismatch = agree = 0; }
+    static bool Same(double a, double b) { return std::fabs(a - b) / b <= kSameCadence; }
     static double Median(std::vector<double> v)
     {
         if (v.empty()) return 0;
         std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
         return v[v.size() / 2];
     }
+    // the ONE estimator (first value and re-measure): the median rejects a dropped or repeated frame and the other cadence; the mean of
+    // the steps of its cadence averages out 1-ms rounding and jitter (rounded 23.976: 41.71 over 32 steps, not 42.0)
+    static double Interval(const std::vector<double>& v)
+    {
+        const double med = Median(v); double s = 0; int n = 0;
+        for (double x : v) if (Same(x, med)) s += x, ++n;
+        return n ? s / n : med;
+    }
     double Step(double rate) const { return base > 0 ? base / (rate > 0 ? rate : 1.0) : 0; }
+    double Plan(double rate) const { return seen.empty() ? Step(rate) : *std::min_element(seen.begin(), seen.end()) / (rate > 0 ? rate : 1.0); }
+    double Seen(double ms) const { double c = 0; for (double s : seen) if (Same(ms, s) && (!c || std::fabs(ms - s) < std::fabs(ms - c))) c = s; return c; }   // CAD-4b (B1): the seen cadence nearest a 1.0x pair span within kSameCadence, 0 = none (a gap, a drop)
+    void Sustained() { if (std::none_of(seen.begin(), seen.end(), [&](double c) { return Same(base, c); })) seen.push_back(base); }
     Event Add(long long pts, bool disc, double rate)
     {
         if (rate <= 0) rate = 1.0;
@@ -1901,26 +1929,22 @@ struct StepTracker {
         if (disc || prev == LLONG_MIN || pts <= prev) return None;
         const double step = double(pts - prev) / 1e4;
         if (step < 1.0 || step > 250.0) return None;
-        if (win.empty() || winFrom == LLONG_MIN) winFrom = prev;
         win.push_back(step);
         if (base <= 0) {
             if (win.size() < kFirst) return None;
-            // the median finds the frame interval (a dropped or repeated frame does not move it); when every step is
-            // near it, the span over all steps is the finer value (timestamps rounded or jittering by a ms or so)
-            const double med = Median(win);
-            bool allNear = true;
-            for (double v : win) allNear = allNear && v > med * 0.5 && v < med * 1.5;
-            base = (allNear ? double(pts - winFrom) / 1e4 / double(win.size()) : med) * rate;
-            win.clear(); winFrom = LLONG_MIN;
+            base = Interval(win) * rate;
+            win.clear();
             return First;
         }
         if (win.size() < kWindow) return None;
-        const double med = Median(win), expect = base / rate;
-        win.clear(); winFrom = LLONG_MIN;
-        if (std::fabs(med - expect) / expect <= 0.10) { mismatch = 0; return None; }
+        const double med = Median(win), next = Interval(win) * rate;
+        win.clear();
+        if (Same(med, base / rate)) { mismatch = 0; if (++agree == 3) Sustained(); return None; }
+        agree = 0;
         if (++mismatch < 3) return None;
         mismatch = 0;
-        base = med * rate;
+        base = next;
+        Sustained();
         return Remeasured;
     }
 };
@@ -1958,275 +1982,6 @@ template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken,
         if (t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6) return k;
     }
     return 0;
-}
-
-// ------------------------------------------------------------------------------------------------ VRR (G-SYNC)
-// Whether variable refresh is active for the display MPC-HC's window is on. NVIDIA: NVAPI (System32 nvapi64.dll, no SDK
-// header or runtime shipped; function IDs and layouts from NVIDIA's MIT nvapi headers, as PushFPS's NvidiaVrr.h):
-//   NvAPI_Disp_GetVRRInfo on the display's ID: bIsVRREnabled / bIsDisplayInVRRMode = VRR is running now;
-//   NvAPI_DISP_GetMonitorCapabilities: the monitor supports VRR in the applied mode;
-//   the driver profile (DRS) for mpc-hc64.exe, else the global one: two G-SYNC SCOPE values, both 0 off, 1 fullscreen
-//   only, 2 fullscreen and windowed (PushFPS docs\NVIDIA_GSYNC_PROFILE_2026-11-14.md; Profile Inspector names):
-//     VRR_MODE        0x1194F158 "GSYNC - Application Mode",
-//     VRRREQUESTSTATE 0x1094F1F7 "GSYNC - Global Mode".
-// The effective scope is the smaller of the two (each missing value = the driver default 1, fullscreen only). VRR
-// counts as active when the monitor supports it in its mode and the scope covers the window: scope 2, or scope 1 with
-// MPC-HC's window covering its monitor. The driver's "running" flag is display-wide, so it only confirms that
-// prediction (it is not a signal of its own). Fullscreen <-> windowed during playback: the Auto thread re-queries the
-// display every 2 s (pm::Display::operator== includes vrr), so a toggle re-runs the decision once.
-// Windows' own "Variable refresh rate" switch (DirectXUserGlobalSettings VRROptimizeEnable) only lets older DirectX 11
-// games use VRR. MPC Video Renderer presents with a flip-model swap chain only with its "Use Flip model" setting on or
-// with HDR output; otherwise it uses a blt swap chain (DXGI_SWAP_EFFECT_DISCARD, Present(1, 0), no tearing flag), so
-// windowed VRR then rests on the NVIDIA "fullscreen and windowed" scope (whether that Windows switch upgrades its blt
-// swap chain to flip is not verified). It is logged.
-// AMD (since PushFPS 4.5.3's PushFreeSync.h / PushAmdAdl.h, the same queries): AMD's Display Library (System32
-// atiadlxx.dll) gives the display's FreeSync capability and whether FreeSync is switched on in AMD Software. It cannot
-// say whether a flip is shown in VRR right now and has no per-program scope, so the NVIDIA rule's driver default is
-// used: VRR counts as active when FreeSync is on and usable in the applied mode and MPC-HC's window covers its monitor
-// (FreeSync engages for fullscreen flip presentation). Also asked when NVAPI does not know the display (a display on
-// an AMD card next to an NVIDIA one). Intel and others: no public state: fixed refresh is assumed, and said so.
-struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how;
-                  bool running = false, amd = false, amdSupported = false, amdUsable = false; };   // raw facts too: vsplugin's vrr_probe.h decides through pm::vrr
-// AMD FreeSync as ADL answers it (PushFPS PushFreeSync.h pushFreeSyncFrom): capStatus / stateStatus ADL return codes
-// (0 = ADL_OK; a display without FreeSync makes the driver refuse the capability query), caps the capability bits
-// (ADL_FREESYNC_CAP_DISPLAYSUPPORTED 1<<2, ADL_FREESYNC_CAP_CURRENTMODESUPPORTED 1<<3), useCases the use cases
-// FreeSync is switched on for (0 = off)
-struct FreeSyncState { bool supported = false, usableInMode = false, switchedOn = false; };
-inline FreeSyncState FreeSyncFrom(int capStatus, int caps, int stateStatus, int useCases)
-{
-    FreeSyncState s;
-    if (capStatus != 0) return s;
-    s.supported = (caps & (1 << 2)) != 0;
-    s.usableInMode = (caps & (1 << 3)) != 0;
-    s.switchedOn = s.supported && s.usableInMode && stateStatus == 0 && useCases != 0;
-    return s;
-}
-// the AMD decision (separate so the headless check can run it): the NVIDIA rule with the driver default scope
-inline void VrrDecideAmd(VrrProbe& p, const FreeSyncState& f, bool fullscreen)
-{
-    p.known = true; p.amd = true; p.amdSupported = f.supported; p.amdUsable = f.usableInMode;
-    p.caps = f.supported && f.usableInMode;
-    p.possible = f.switchedOn;
-    p.scope = f.switchedOn ? 1 : 0;   // the NVIDIA driver default, fullscreen only
-    p.active = f.switchedOn && fullscreen;
-    if (p.active) p.how = L"FreeSync for this window (AMD driver: on, player fullscreen)";
-    else if (!f.supported) p.how = L"the monitor has no FreeSync (AMD driver)";
-    else if (!f.usableInMode) p.how = L"FreeSync is not available in this display mode (AMD driver)";
-    else if (!f.switchedOn) p.how = L"FreeSync is off in AMD Software";
-    else p.how = L"FreeSync engages in fullscreen and the player is windowed (AMD driver)";
-}
-inline constexpr int kNvVrrScopeDefault = 1;   // the driver default of both values: fullscreen only
-// the effective G-SYNC scope from the profile's two values (-1 = not set anywhere: driver default)
-inline int VrrScope(int mode, int request)
-{
-    const int m = mode < 0 ? kNvVrrScopeDefault : std::clamp(mode, 0, 2), r = request < 0 ? kNvVrrScopeDefault : std::clamp(request, 0, 2);
-    return std::min(m, r);
-}
-// the decision itself (separate so the headless check can run it): capable = the monitor can do VRR in its mode
-inline void VrrDecide(VrrProbe& p, bool capable, bool running, bool fullscreen)
-{
-    p.scope = VrrScope(p.mode, p.request);
-    const bool covers = p.scope == 2 || (p.scope == 1 && fullscreen);
-    const wchar_t* other = running ? L"; VRR running for another program" : L"";
-    const std::wstring values = std::format(L"NVIDIA profile: application mode {}, global mode {}", p.mode < 0 ? std::wstring(L"default") : std::to_wstring(p.mode),
-                                            p.request < 0 ? std::wstring(L"default") : std::to_wstring(p.request));
-    p.active = capable && covers;
-    if (p.active)
-        p.how = std::format(L"G-SYNC for this window ({}{}){}", p.scope == 2 ? L"fullscreen and windowed" : L"fullscreen only", p.scope == 1 ? L", player fullscreen" : L"",
-                            running ? L", confirmed running by the driver" : L"");
-    else if (!capable) p.how = L"the monitor or its mode has no VRR (NVIDIA driver)";
-    else if (p.scope == 0) p.how = std::format(L"G-SYNC is off for this program ({}){}", values, other);
-    else p.how = std::format(L"G-SYNC is fullscreen-only and the player is windowed ({}){}", values, other);
-}
-namespace detail {
-// the DWORD value of a driver setting for this program's profile, else the global profile; -1 = not found / no NVAPI
-inline void DrsRead(NvQuery q, const std::wstring& exe, int& mode, int& request)
-{
-    mode = request = -1;
-    using Fn0 = int(__cdecl*)(void**);
-    using Fn1 = int(__cdecl*)(void*);
-    using FnProf = int(__cdecl*)(void*, void**);
-    using FnFind = int(__cdecl*)(void*, wchar_t*, void**, DrsApplication*);
-    using FnGet = int(__cdecl*)(void*, void*, uint32_t, DrsSetting*);
-    auto create = reinterpret_cast<Fn0>(q(0x0694D52E)); auto load = reinterpret_cast<Fn1>(q(0x375DBD6B));
-    auto global = reinterpret_cast<FnProf>(q(0x617BFF9F)); auto find = reinterpret_cast<FnFind>(q(0xEEE566B2));
-    auto get = reinterpret_cast<FnGet>(q(0x73BF8338)); auto destroy = reinterpret_cast<Fn1>(q(0xDAD9CFF8));
-    if (!create || !load || !global || !find || !get || !destroy) return;
-    void* session = nullptr;
-    if (create(&session) != 0 || !session) return;
-    if (load(session) == 0) {
-        void* app = nullptr; void* glob = nullptr;
-        auto* a = new DrsApplication{}; a->version = uint32_t(sizeof(DrsApplication)) | (1u << 16);
-        std::wstring name = exe; name.resize(std::min<size_t>(name.size(), 2047));
-        std::vector<wchar_t> buf(name.begin(), name.end()); buf.push_back(0);
-        if (find(session, buf.data(), &app, a) != 0) app = nullptr;
-        global(session, &glob);
-        auto* st = new DrsSetting{};
-        auto read = [&](uint32_t id) -> int {
-            for (void* prof : { app, glob }) {
-                if (!prof) continue;
-                *st = {}; st->version = uint32_t(sizeof(DrsSetting)) | (1u << 16);
-                if (get(session, prof, id, st) == 0 && st->type == 0) return int(st->current.dword);
-            }
-            return -1;
-        };
-        mode = read(0x1194F158); request = read(0x1094F1F7);
-        delete st; delete a;
-    }
-    destroy(session);
-}
-// DrsRead kept for 10 s (fast start): loading the driver's profile database takes 100-250 ms, and a connection asks for
-// the display three times within a second; a change in the NVIDIA Control Panel shows within 10 s
-inline void DrsReadCached(NvQuery q, const std::wstring& exe, int& mode, int& request)
-{
-    static std::mutex lock;
-    static ULONGLONG at = 0;
-    static int cachedMode = -1, cachedRequest = -1;
-    static std::wstring cachedExe;
-    std::lock_guard<std::mutex> lk(lock);
-    const ULONGLONG now = GetTickCount64();
-    if (!at || now - at >= 10000 || cachedExe != exe) {
-        DrsRead(q, exe, cachedMode, cachedRequest);
-        at = GetTickCount64(); cachedExe = exe;
-    }
-    mode = cachedMode; request = cachedRequest;
-}
-// AMD Display Library, as PushFPS's PushAmdAdl.h: structure layouts and entry points from AMD's public ADL interface
-// (GPUOpen display-library adl_structures.h / adl_defines.h, MIT; no SDK file shipped). System32 copy only, pinned,
-// one context; read only. PUSHMPC_NO_AMD_ADL=1 (or PushFPS's VEYRA_NO_AMD_ADL=1) skips it.
-namespace adl {
-struct Adapter {
-    int size, index; char udid[256]; int bus, device, function, vendor;
-    char adapterName[256], displayName[256]; int present, exist;
-    char driverPath[256], driverPathExt[256], pnp[256]; int osDisplayIndex;
-};
-struct Display {
-    int logical, physical, logicalAdapter, physicalAdapter, controller;
-    char name[256], manufacturer[256]; int type, outputType, connector, mask, value;
-};
-struct Cap { int caps, minMicroHz, maxMicroHz; unsigned char label; char reserved[3]; int reservedEx[4]; };
-static_assert(sizeof(Adapter) == 1572 && sizeof(Display) == 552 && sizeof(Cap) == 32, "ADL layouts");
-struct Library {
-    using Alloc = void*(__stdcall*)(int);
-    using Create = int(__cdecl*)(Alloc, int, void**);
-    using Count = int(__cdecl*)(void*, int*);
-    using Adapters = int(__cdecl*)(void*, Adapter*, int);
-    using Displays = int(__cdecl*)(void*, int, int*, Display**, int);
-    using GetCap = int(__cdecl*)(void*, int, int, Cap*);
-    using GetState = int(__cdecl*)(void*, int, int, int*, int*, int*, int*);
-    void* context = nullptr; Count count = nullptr; Adapters adapters = nullptr; Displays displays = nullptr;
-    GetCap getCap = nullptr; GetState getState = nullptr;
-    bool ready() const { return context && count && adapters && displays && getCap && getState; }
-};
-inline void* __stdcall Allocate(int size) { return size > 0 ? std::malloc(size_t(size)) : nullptr; }
-inline const Library& Lib()
-{
-    static const Library lib = [] {
-        Library l;
-        wchar_t skip[4]{};
-        if ((GetEnvironmentVariableW(L"PUSHMPC_NO_AMD_ADL", skip, 4) && skip[0] == L'1') || (GetEnvironmentVariableW(L"VEYRA_NO_AMD_ADL", skip, 4) && skip[0] == L'1')) return l;
-        wchar_t sys[MAX_PATH]{};
-        const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
-        if (n == 0 || n >= MAX_PATH) return l;
-        HMODULE m = LoadLibraryExW((std::wstring(sys) + L"\\atiadlxx.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!m) return l;
-        HMODULE pinned = nullptr; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(m), &pinned);
-        auto create = reinterpret_cast<Library::Create>(GetProcAddress(m, "ADL2_Main_Control_Create"));
-        Library t;
-        t.count = reinterpret_cast<Library::Count>(GetProcAddress(m, "ADL2_Adapter_NumberOfAdapters_Get"));
-        t.adapters = reinterpret_cast<Library::Adapters>(GetProcAddress(m, "ADL2_Adapter_AdapterInfo_Get"));
-        t.displays = reinterpret_cast<Library::Displays>(GetProcAddress(m, "ADL2_Display_DisplayInfo_Get"));
-        t.getCap = reinterpret_cast<Library::GetCap>(GetProcAddress(m, "ADL2_Display_FreeSync_Cap"));
-        t.getState = reinterpret_cast<Library::GetState>(GetProcAddress(m, "ADL2_Display_FreeSyncState_Get"));
-        if (!create || !t.count || !t.adapters || !t.displays || !t.getCap || !t.getState) return l;
-        void* context = nullptr;
-        if (create(&Allocate, 1, &context) != 0 || !context) return l;   // 1 = connected adapters only
-        t.context = context;
-        return t;
-    }();
-    return lib;
-}
-// FreeSync of the display with this GDI name (MONITORINFOEXW::szDevice); false = the AMD driver does not know it
-inline bool QueryFreeSync(const wchar_t* gdiDevice, FreeSyncState& out)
-{
-    const Library& lib = Lib();
-    if (!lib.ready() || !gdiDevice || !gdiDevice[0]) return false;
-    char device[CCHDEVICENAME * 2]{};
-    if (!WideCharToMultiByte(CP_ACP, 0, gdiDevice, -1, device, int(sizeof(device)), nullptr, nullptr)) return false;
-    int count = 0;
-    if (lib.count(lib.context, &count) != 0 || count <= 0 || count > 64) return false;
-    std::vector<Adapter> list(static_cast<size_t>(count));
-    for (auto& a : list) { std::memset(&a, 0, sizeof(a)); a.size = int(sizeof(Adapter)); }
-    if (lib.adapters(lib.context, list.data(), int(sizeof(Adapter)) * count) != 0) return false;
-    for (auto& a : list) {
-        a.displayName[sizeof(a.displayName) - 1] = 0;
-        if (std::strcmp(a.displayName, device) != 0) continue;
-        int n = 0; Display* info = nullptr; int display = -1;
-        if (lib.displays(lib.context, a.index, &n, &info, 0) == 0 && info && n > 0 && n <= 64)
-            for (int i = 0; i < n; ++i)
-                if (info[i].logicalAdapter == a.index && (info[i].value & 0x3) == 0x3) { display = info[i].logical; break; }   // connected | mapped
-        std::free(info);
-        if (display < 0) continue;
-        Cap cap{}; int useCases = 0, defaults = 0, minHz = 0, maxHz = 0;
-        const int capStatus = lib.getCap(lib.context, a.index, display, &cap);
-        const int stateStatus = capStatus == 0 ? lib.getState(lib.context, a.index, display, &useCases, &defaults, &minHz, &maxHz) : capStatus;
-        out = FreeSyncFrom(capStatus, cap.caps, stateStatus, useCases);
-        return true;
-    }
-    return false;
-}
-}  // namespace adl
-}  // namespace detail
-inline bool WindowFullscreen(HWND wnd, const MONITORINFOEXW& mi)
-{
-    RECT wr{};
-    return wnd && GetWindowRect(wnd, &wr) && wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
-}
-// AMD FreeSync for the window's display; false = the AMD driver does not know it
-inline bool ProbeFreeSync(HWND wnd, const MONITORINFOEXW& mi, VrrProbe& p)
-{
-    FreeSyncState f;
-    if (!detail::adl::QueryFreeSync(mi.szDevice, f)) return false;
-    VrrDecideAmd(p, f, WindowFullscreen(wnd, mi));
-    return true;
-}
-inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
-{
-    VrrProbe p;
-    if (!nvidia) {
-        if (ProbeFreeSync(wnd, mi, p)) return p;
-        p.how = L"not detected on this GPU (no NVIDIA or AMD driver answered for this display): fixed refresh assumed"; return p;
-    }
-    auto q = detail::NvApi();
-    if (!q) { if (ProbeFreeSync(wnd, mi, p)) return p; p.how = L"NVAPI unavailable: fixed refresh assumed"; return p; }
-    auto idByName = reinterpret_cast<int(__cdecl*)(const char*, uint32_t*)>(q(0xAE457190));
-    struct Info { uint32_t version, flags, reserved[4]; };
-    auto getVrr = reinterpret_cast<int(__cdecl*)(uint32_t, Info*)>(q(0xDF8FDA57));
-    struct Caps { uint32_t version; uint16_t size; uint32_t infoType, connectorType; uint8_t valid; uint8_t data[49]; };
-    static_assert(sizeof(Caps) == 68, "NV_MONITOR_CAPABILITIES_V1");
-    auto getCaps = reinterpret_cast<int(__cdecl*)(uint32_t, Caps*)>(q(0x3B05C7E1));
-    char name[CCHDEVICENAME * 2]{};
-    WideCharToMultiByte(CP_ACP, 0, mi.szDevice, -1, name, int(sizeof(name)), nullptr, nullptr);
-    uint32_t id = 0;
-    if (!idByName || !getVrr || idByName(name, &id) != 0) { if (ProbeFreeSync(wnd, mi, p)) return p; p.how = L"NVAPI does not know this display: fixed refresh assumed"; return p; }
-    Info info{}; info.version = uint32_t(sizeof(Info)) | (1u << 16);
-    if (getVrr(id, &info) != 0) { p.how = L"NVAPI VRR query failed: fixed refresh assumed"; return p; }
-    p.known = true;
-    const bool running = (info.flags & 1u) || (info.flags & 16u);
-    p.running = running;
-    p.possible = (info.flags & 2u) || (info.flags & 4u);
-    if (getCaps) { Caps c{}; c.version = uint32_t(sizeof(Caps)) | (1u << 16); c.size = uint16_t(sizeof(Caps)); c.infoType = 0x1002;
-                   if (getCaps(id, &c) == 0 && (c.valid & 1u)) p.caps = (c.data[0] & 1u) && (c.data[0] & 16u); }
-    wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    detail::DrsReadCached(q, exe, p.mode, p.request);
-    RECT wr{}; bool fullscreen = false;
-    if (wnd && GetWindowRect(wnd, &wr)) fullscreen = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
-    // the prediction for OUR window (G-SYNC is possible or running on the display, and the profile's scope covers the
-    // window). capable is pm::vrr::NvCapable, the same rule as the portable routes (vsplugin's vrr_probe.h): the monitor's
-    // capability bits alone no longer count (R3). The driver's "VRR running" flag is display-wide (any other program
-    // presenting in VRR mode sets it); it shows that G-SYNC is switched on for the display.
-    VrrDecide(p, vrr::NvCapable(p.possible, p.caps, running), running, fullscreen);
-    return p;
 }
 
 // ------------------------------------------------------------------------------------------------ the host player
@@ -2286,7 +2041,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
     DEVMODEW dm = {}; dm.dmSize = sizeof(dm);
     if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
         d.width = dm.dmPelsWidth; d.height = dm.dmPelsHeight;
-        if (dm.dmDisplayFrequency > 1) d.refreshHz = dm.dmDisplayFrequency;
+        if (dm.dmDisplayFrequency > 1) { d.refreshHz = dm.dmDisplayFrequency; d.refreshRead = true; }
     }
     UINT32 np = 0, nm = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np) {
@@ -2299,7 +2054,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
                 sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
                 sn.header.adapterId = p.sourceInfo.adapterId; sn.header.id = p.sourceInfo.id;
                 if (DisplayConfigGetDeviceInfo(&sn.header) != ERROR_SUCCESS || wcscmp(sn.viewGdiDeviceName, mi.szDevice) != 0) continue;
-                if (p.targetInfo.refreshRate.Denominator) d.refreshHz = double(p.targetInfo.refreshRate.Numerator) / p.targetInfo.refreshRate.Denominator;
+                if (p.targetInfo.refreshRate.Denominator) { d.refreshHz = double(p.targetInfo.refreshRate.Numerator) / p.targetInfo.refreshRate.Denominator; d.refreshRead = true; }
                 DISPLAYCONFIG_TARGET_DEVICE_NAME tn = {};
                 tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; tn.header.size = sizeof(tn);
                 tn.header.adapterId = p.targetInfo.adapterId; tn.header.id = p.targetInfo.id;
@@ -2307,7 +2062,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
                 DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO ac = {};
                 ac.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; ac.header.size = sizeof(ac);
                 ac.header.adapterId = p.targetInfo.adapterId; ac.header.id = p.targetInfo.id;
-                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced;
+                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) { d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced; d.bitsPerColor = int(ac.bitsPerColorChannel); d.hdrRead = true; }
                 break;
             }
         }
@@ -2315,7 +2070,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
     { RECT wr{}; d.fullscreen = wnd && GetWindowRect(wnd, &wr) && wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom; }
     if (vrrMode == VrrMode::On) { d.vrr = true; d.vrrKnown = true; d.vrrHow = L"assumed (your setting)"; }
     else if (vrrMode == VrrMode::Off) { d.vrr = false; d.vrrKnown = true; d.vrrHow = L"fixed refresh assumed (your setting)"; }
-    else { const VrrProbe p = ProbeVrr(wnd, mi, nvidia); d.vrr = p.active; d.vrrKnown = p.known; d.vrrHow = p.how; d.vrrCapable = p.possible || p.caps; }
+    else { const VrrProbe p = ProbeVrr(wnd, mi, nvidia); d.vrr = p.active; d.vrrKnown = p.known; d.vrrHow = p.how; d.vrrCapable = p.possible || p.caps; d.vrrReach = p.known ? p.reach : -1; }
     SYSTEM_POWER_STATUS ps{}; d.battery = GetSystemPowerStatus(&ps) && ps.ACLineStatus == 0;
     return d;
 }

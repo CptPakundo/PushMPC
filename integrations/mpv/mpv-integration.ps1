@@ -59,7 +59,7 @@ param(
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
-# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+# the names table (schema/gen.js): beside this script in every package, else the repo's scripts folder (in-place runs)
 $NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $NamesFile) { throw "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
 . $NamesFile

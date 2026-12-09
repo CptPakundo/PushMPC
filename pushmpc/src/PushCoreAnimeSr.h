@@ -1,6 +1,6 @@
 #pragma once
 // PushMPC: the anime upscalers (srMethod PUSHCORE_SR_METHOD_PMML, PUSHCORE_FEATURE_ANIME_SR) in the graph's RTX VSR slot
-// (EnhanceGraphDesc::externalSr, the external SR hunks of patches/engine/veyra-2.2.4-pushmpc.patch). ArtCNN (MIT), CuNNy (LGPL-3.0, a
+// (EnhanceGraphDesc::externalSr, the external SR hunks of the engine patch named in scripts/engine-pin.json). ArtCNN (MIT), CuNNy (LGPL-3.0, a
 // separate replaceable component: its weights file + graph), AnimeSR v2 (Apache-2.0) run through pmml (ONNX Runtime:
 // TensorRT-RTX on NVIDIA RTX, DirectML on any DirectX 12 GPU) on the graph's encoded RGBA8 picture:
 //   copyIn  records a copy of the picture into a buffer;
@@ -15,7 +15,7 @@
 // anime-models-fetch.ps1, pinned by SHA-256). The pmml runtime: PMML_RUNTIME, HKCU\Software\PushMPC MlRuntime, else
 // <install>\pmml next to pushcore's own folder.
 #include "pushmpc/pushcore_abi.h"
-#include "pushmpc/pm_root.h"
+#include "pushmpc/pm_data_root.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -74,7 +74,7 @@ inline std::filesystem::path animeSrRuntime() {
         for (fs::path p = fs::path(path).parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path())
             if (ok(p / L"pmml")) return p / L"pmml";
     }
-    if (const wchar_t* la = _wgetenv(L"LOCALAPPDATA"); la && *la && ok(fs::path(pm::DataRootWin(la)) / L"pmml")) return fs::path(pm::DataRootWin(la)) / L"pmml";
+    if (const std::wstring d = pm::DataPath(L"pmml"); !d.empty() && ok(d)) return d;
     return {};
 }
 
@@ -145,8 +145,7 @@ public:
         pmml::UpscaleOptions o;
         o.runtimeDir = rt.string();
         o.graphsDir = (rt / L"graphs").string();
-        wchar_t la[MAX_PATH]{};
-        if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) o.cacheDir = (std::filesystem::path(pm::DataRootWin(la)) / L"pmml-cache").string();
+        if (const std::wstring c = pm::DataPath(L"pmml-cache"); !c.empty()) o.cacheDir = std::filesystem::path(c).string();
         const std::string backend = animeSrBackend(rt, rtx_);
         if (rt.empty() || backend.empty() || !pmml::Backend::parse(backend, &o.backend)) { error_ = "no pmml runtime with a GPU backend"; return false; }
         o.model = animeSrModelId(model_);

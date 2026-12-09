@@ -1,72 +1,16 @@
 // PushMPC's own settings (HKCU\Software\PushMPC). No PushFPS install is needed: the values map onto the settings
 // PushFPS's simple video page sets (pushcore builds the EnhancementSettings).
 //
-// Values (REG_SZ, absent = the default; case-insensitive):
-//   Enable           DWORD 1/0                       default 1
-//   Smoother         Auto | Off | 2..16              default Auto   (NVIDIA VFG frame generation multiplier)
-//   Sharper          Auto | Off | 1..4               default Auto   (RTX Video Super Resolution quality)
-//   NeuralRendering  Off | Auto | Custom             default Off    (DLSS 5 Neural Rendering, PushFPS "AI picture enhancement", NR; its own
-//                                                                    drop-down: Custom = the user's values below; Auto = Neural Rendering's own
-//                                                                    Auto with the preset in NrAutoPreset (NrPresetDials; per measured content:
-//                                                                    NrAutoPick). The general Auto never turns it on.
-//                                                                    Absent = read the legacy CleanUp)
-//   NrAutoPreset     Subtle | Balanced | Transformative | Maximum   default Balanced (Neural Rendering Auto's preset; absent or unknown =
-//                                                                    Balanced, so a stored Auto from before the presets reads as Balanced.
-//                                                                    Always written, so the preset survives Off and Custom)
-//   NrPriority       Visuals | Performance           default Visuals (NRS7: Neural Rendering's own priority; Performance lets Auto lower
-//                                                                    NR's work size before a frame generation step; Visuals never does)
-//   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
-//                                                                    never starts NR from an Auto it does not know (it reads Auto as Off). Read
-//                                                                    alone when NeuralRendering is absent: On = Custom, a stored Auto = Off; when
-//                                                                    it no longer matches NeuralRendering (written later by an older build or a
-//                                                                    script) it wins. On a Mac the same key is the noise filter's switch
-//   SdrToHdr         Auto | Off | On                 default Auto   (SDR video as HDR10 when Windows HDR is on)
-//   HdrBoost         Auto | Off | Low | Medium | High   default Auto (highlight expansion of SDR to HDR; Off = SDR at 203 cd/m2)
-//   HdrMethod        Auto | RTX                      default Auto   (Auto: PushMPC's curve on every GPU; RTX: RTX Video HDR, NVIDIA RTX)
-//   SdrGamma         2.2 | 2.4                       default 2.2    (SDR to HDR decode power; never piecewise sRGB)
-//   HdrToSdr         Auto | Player | PushMPC         default Auto   (HDR video with Windows HDR off: who tone-maps it to SDR. Player =
-//                                                                    the renderer, once per shown frame; PushMPC = once per source frame
-//                                                                    before frame generation; Auto = the cheaper one for the plan)
-//   HdrLimit         DWORD 1/0                       default 1      (SDR to HDR: limit brightness on bright scenes)
-//   DisplayPeak      Auto | 100..10000 (cd/m2)       default Auto   (the display's peak: Auto = what Windows reports)
-//   Osd              Off | Brief | Always            default Brief  (on-screen status: about 3 s at start and on changes)
-//   OnBattery        Light | Same                    default Light  (on battery: 2x at most, VSR level 2 at most, no Neural Rendering / deband)
-//   AutoPreset       Visuals | Smoothness            default Visuals (what Auto spends the GPU on first: Visuals = RTX VSR level 4,
-//                    then frame generation High, then the multiplier; Smoothness = the multiplier first, then quality, then the
-//                    upscaler level. Read too: Balanced as Visuals, Performance / PreferPerformance as Smoothness. A value set by hand wins)
-//   FgQuality        Auto | High | Medium | Low      default Auto   (Auto: Medium, High only where it fits at the same multiplier; PushFlow: Low/Medium/High = Fast/Balanced/Quality)
-//   FgMethod         Auto | VFG | DLSSG | PushFlow | FSR | AMDFRC | NVOF | XeFG | VPL   default Auto (frame generation method; Auto by GPU family and budget)
-//   Vrr              Auto | On | Off                 default Auto   (Auto: detected (NVIDIA G-SYNC state); On/Off: assume VRR / fixed refresh)
-//   Upscaler         Auto | RTX | FSR | NIS | XeSS | IntelVSR | Anime   default Auto   (RTX VSR on NVIDIA RTX; XeSS SR or Intel VSR on
-//                                                                   Intel when they fit; else FSR; Anime = AnimeModel through pmml;
-//                                                                   Auto: on animation, the best fitting anime upscaler where RTX VSR is not)
-//   AnimeModel       Auto | artcnn-c4f16 | artcnn-c4f32 | artcnn-r8f64 | cunny-fast | cunny-4x16 | cunny-8x32 | animesr-v2 (+ -ds / -dn ArtCNN C)
-//                                                   default Auto   (the anime upscaler: Auto = the best that fits the source and this GPU)
-//   UpscaleTarget    Screen | 1440p | 4K | 5K        default Screen
-//   CleanUpStrength  Subtle | Balanced | Strong      default Strong (Neural Rendering strength: PushFPS's presets; Strong is its default)
-//   NrTone           0..1                            default absent (Custom only: Neural Rendering tone; absent = from CleanUpStrength)
-//   NrStructure      0..1                            default absent (Custom only: Neural Rendering structure; absent = from CleanUpStrength)
-//   VsrStyle         Auto | Standard | HighBitrate | Streaming   default Auto (RTX VSR model family; Auto picks it by the source bitrate)
-//   Deband           Auto | Off | On                 default Auto   (PushMPC's own deband pass, 8-bit SDR sources)
-//   DebandStrength   Low | Medium | High             default Medium
-//   GrainRemoval     Auto | Off | On                 default Auto   (film-grain removal on the source; Auto = on while the grain meter has evidence,
-//                                                                   both Auto presets; settings plumbing only until the pass lands)
-//   GrainStrength    0.05 .. 2.0                     default 0.5    (factor on the measured grain level; 1.0 = full level)
-//   SubtitleHold     Auto | Off | On                 default Auto   (PushFPS's Subtitle Hold: burned-in subtitles kept out of frame generation; Auto = kSubtitleHoldAuto)
-//   HudLock          Auto | Off | On                 default Auto   ("Steady logos", PushFPS's Live HUD Lock: still overlays such as channel logos, scores and tickers taken from
-//                                                                   the real frame in generated frames; Auto = composes only while a still overlay over a moving picture is found)
-//   Animation        Auto | Off | On                 default Auto   (cartoons and anime: held drawings re-timed, the animation tuning; Auto = when the picture is found to be animation)
-//   AnimationMode    Auto | Full | CameraOnly | Off  default Auto   (how drawn animation moves: Full = every part smooth at its own cadence; Camera only = pans and slides smooth, drawings
-//                                                                   pop as drawn; Off = plain frame generation. Auto = the show's own choice (HKCU\Software\PushMPC\Shows), else by its class)
-//   HoldTransients   Auto | Off | On                 default Auto = off ("Flash protection" on the page; On: flashes and impact frames shown as drawn, every video and every Animation setting, on live action only on still shots)
-//   HoldUnexplained  Auto | Off | On                 default Auto = on ("Pop-in protection" on the page, P55: on animation, smears and objects that appear
-//                                                   from nowhere are shown as drawn instead of morphed; before P55 Flash protection carried it)
-//   LineArt          Auto | Off | On                 default Auto   (line contrast of generated frames kept at the drawing's on animation; Auto = off since P27, On turns it on; dropped first when the GPU is short)
-//   FrameLog         DWORD 1/0                       default 0 (troubleshooting only; the filter log is always written)
+// Values (REG_SZ unless DWORD, absent = the default, case-insensitive): the registry names, words and defaults are
+// LoadSettings / SaveSettings and the Settings defaults below (one copy; tests/contract/settings_corpus replays them);
+// what each setting means to the user: docs/user-guide.md (the settings table). Developer notes sit on each member.
 // Debug and test values stay in HKCU\Software\PushMPC\Filter (see ReadConfig in PushMpcFilter.cpp).
 #pragma once
 #include <windows.h>
 #include <string>
+#include <vector>
+#include <algorithm>
+#include <cwctype>
 #include <cwchar>
 #include <cmath>
 #include "../../pushmpc/include/pushmpc/pm_root.h"
@@ -80,11 +24,15 @@ inline constexpr int kAuto = -1, kOff = 0;
 inline constexpr int kNrCustom = 1, kNrAuto = 2;   // Settings.cleanUp: Neural Rendering's own drop-down (never kAuto)
 inline constexpr int kMaxSmoother = 16;   // the largest fixed Smoother (NVIDIA VFG 16x; other methods stop lower)
 
-enum class FgQuality { Low = 0, Medium = 1, High = 2, Auto = 3 };
+enum class FgQuality { Low = 0, Medium = 1, High = 2, Auto = 3 };   // PushFlow: Low / Medium / High = Fast / Balanced / Quality
+// Visuals = RTX VSR level 4, then frame generation High, then the multiplier; Smoothness = the multiplier first, then quality,
+// then the upscaler level. A value set by hand wins
 enum class AutoPreset { Visuals = 0, Smoothness = 1 };   // what Auto spends the GPU on first (the page's combo order)
 // Frame generation method (pushcore PUSHCORE_FG_* + 1; Auto = by GPU family and budget)
 enum class FgMethod { Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFrc = 5, Nvof = 6, XeFg = 7, Vpl = 8, HelixFg = 9 };   // index - 1 = PUSHCORE_FG_*
-enum class VrrMode { Auto = 0, On = 1, Off = 2 };
+enum class VrrMode { Auto = 0, On = 1, Off = 2 };   // Auto: detected (NVIDIA G-SYNC state); On / Off: assume VRR / fixed refresh
+// RTX VSR on NVIDIA RTX; XeSS SR or Intel VSR on Intel when they fit; else FSR; Anime = AnimeModel through pmml. Auto: on
+// animation, the best fitting anime upscaler where RTX VSR is not
 enum class Upscaler { Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only)
 enum class UpscaleTarget { Screen = 0, P1440 = 1, K4 = 2, K5 = 3 };
 enum class CleanStrength { Subtle = 0, Balanced = 1, Strong = 2 };
@@ -122,33 +70,46 @@ inline constexpr NrDials NrPresetDials(NrPreset p)
     }
 }
 // RTX VSR model family (pushcore PUSHCORE_SR_FAMILY_*): Standard = RTX Video SDK (balanced); High bitrate keeps clean
-// detail (no compression clean-up, for Blu-ray-class sources); Streaming cleans hardest (web video; Ampere or newer).
+// detail (no compression clean-up, for Blu-ray-class sources); Streaming cleans hardest (web video; Ampere or newer). Auto: by the source bitrate
 enum class VsrStyle { Standard = 0, HighBitrate = 1, Streaming = 2, Auto = 3 };
 enum class DebandStrength { Low = 0, Medium = 1, High = 2, Anime = 3 };   // Anime: Auto only (animation), not in the page
-// SDR to HDR highlight expansion (PushMPC's curve: the multiplier M of SDR white; RTX Video HDR: its peak)
+// SDR to HDR highlight expansion (PushMPC's curve: the multiplier M of SDR white; RTX Video HDR: its peak); Off = SDR at 203 cd/m2
 enum class HdrBoost { Auto = 0, Off = 1, Low = 2, Medium = 3, High = 4 };
-enum class HdrMethod { Auto = 0, Rtx = 1 };
+enum class HdrMethod { Auto = 0, Rtx = 1 };   // Auto: PushMPC's curve on every GPU; RTX: RTX Video HDR (NVIDIA RTX)
+// Player = the renderer, once per shown frame; PushMPC = once per source frame before frame generation; Auto = the cheaper one for the plan
 enum class HdrToSdr { Auto = 0, Player = 1, PushMpc = 2 };   // HDR source, Windows HDR off: who tone-maps (registry only)
 enum class OsdMode { Off = 0, Brief = 1, Always = 2 };
+enum class OsdDetail { Basic = 0, Detailed = 1, Stats = 2 };   // P836: what the box holds (registry OsdDetail: Basic, Detailed, Stats)
+enum class OsdCorner { TopLeft = 0, TopRight = 1 };            // P873: where the box sits (registry OsdCorner: TopLeft, TopRight)
+inline OsdCorner ParseOsdCorner(const std::wstring& v) { return _wcsicmp(v.c_str(), L"TopRight") == 0 ? OsdCorner::TopRight : OsdCorner::TopLeft; }
+inline const wchar_t* OsdCornerStr(OsdCorner c) { return c == OsdCorner::TopRight ? L"TopRight" : L"TopLeft"; }
 enum class BatteryMode { Light = 0, Same = 1 };
 
+// osd Brief: about 3 s at start and on changes; onBattery Light: 2x at most, VSR level 2 at most, no Neural Rendering / deband
 struct Settings {
     bool enable = true;
-    int smoother = kAuto;   // kAuto, kOff, 2..16
+    int smoother = kAuto;   // kAuto, kOff, 2..16: the frame generation multiplier
     int autoCap = 0;        // runtime only (never stored): Auto's multiplier cap after frames came late at the higher one
-    int sharper = kAuto;    // kAuto, kOff, 1..4
-    int cleanUp = kOff;     // Neural Rendering: kOff, kNrCustom (1, the old On), kNrAuto (its own Auto); never kAuto (a legacy Auto reads as Off)
+    int sharper = kAuto;    // kAuto, kOff, 1..4: RTX Video Super Resolution quality
+    int cleanUp = kOff;     // Neural Rendering (DLSS 5 NR, PushFPS "AI picture enhancement"): kOff, kNrCustom (1, the old On), kNrAuto (its own Auto); never kAuto (a legacy Auto reads as Off)
     float nrTone = -1.0f, nrStructure = -1.0f;   // Custom's exact values 0..1; < 0 = from strength (NrTone / NrStructure)
     NrPreset nrPreset = NrPreset::Balanced;      // Neural Rendering Auto's preset (NrAutoPreset); kept while Off / Custom
     NrPriority nrPriority = NrPriority::Visuals; // NRS7: Neural Rendering's priority (NrPriority); kept while Off / Custom
+    int nrHdrProtect = kAuto;                    // HL-1: NrHdrProtect 1 / kOff; kAuto = absent = kNrHdrProtectDefault (NrHdrProtectOn)
+    std::string hdrCurve;                        // HDRC-2: HdrCurve = Veyra's HDR output curve preset id; empty = Off (the default)
     int sdrToHdr = kAuto;   // kAuto, kOff, 1 = on
     HdrBoost hdrBoost = HdrBoost::Auto;
     HdrMethod hdrMethod = HdrMethod::Auto;
-    bool sdrGamma24 = false;   // decode SDR with 2.4 instead of 2.2 (hidden)
+    bool sdrGamma24 = false;   // decode SDR with 2.4 instead of 2.2 (hidden; a pure power, never piecewise sRGB)
     HdrToSdr hdrToSdr = HdrToSdr::Auto;   // registry only (HdrToSdr), like SdrGamma
     bool hdrLimit = true;      // SDR to HDR: the bright-scene limiter (both methods)
     OsdMode osd = OsdMode::Brief;
+    OsdDetail osdDetail = OsdDetail::Basic;
+    OsdCorner osdCorner = OsdCorner::TopLeft;   // P873: the user's choice; top-left default
     BatteryMode onBattery = BatteryMode::Light;
+    // "HDR calibration per screen" (user 12-08): PushMPC only = the paired profile's numbers in PushMPC's own tone mapping;
+    // Everywhere = also made the screen's Windows HDR default on screen appear / player start (pairings: HdrPinStore)
+    int hdrPin = 2;            // HdrPin: 0 Off, 1 PushMPC only, 2 Everywhere (= int(pm::hdr::PinMode))
     int displayPeak = 0;       // cd/m2; 0 = Auto (DXGI MaxLuminance). QD-OLED "True Black 400" modes report the same as
                                // their 1000-nit mode: set 400 there
     FgQuality fgQuality = FgQuality::Auto;
@@ -156,24 +117,26 @@ struct Settings {
     FgMethod fgMethod = FgMethod::Auto;
     VrrMode vrr = VrrMode::Auto;
     Upscaler upscaler = Upscaler::Auto;
-    std::wstring animeModel;   // AnimeModel: "" = Auto, else a pmml model id (PushMpcAnimeSr.h)
+    std::wstring animeModel;   // AnimeModel: "" = Auto (the best that fits the source and this GPU), else a pmml model id (PushMpcAnimeSr.h)
     UpscaleTarget target = UpscaleTarget::Screen;
-    CleanStrength strength = CleanStrength::Strong;
+    CleanStrength strength = CleanStrength::Strong;   // Neural Rendering strength (CleanUpStrength): PushFPS's presets, Strong its default
     VsrStyle vsrStyle = VsrStyle::Auto;
-    int deband = kAuto;     // kAuto, kOff, 1 = on
+    int deband = kAuto;     // kAuto, kOff, 1 = on: PushMPC's own deband pass (8-bit SDR sources)
     DebandStrength debandStrength = DebandStrength::Medium;
-    int grainRemoval = kAuto;  // kAuto, kOff, 1 = on: film-grain removal (pushcore grainRemoval 2 / 0 / 1)
+    int grainRemoval = kAuto;  // kAuto, kOff, 1 = on: film-grain removal (pushcore grainRemoval 2 / 0 / 1); Auto = on while the grain meter has evidence, both Auto presets
     double grainStrength = pm::grain::kStrengthDefault; // GrainStrength: factor on the measured grain level (pushcore grainStrength)
     int subtitleHold = kAuto;  // kAuto, kOff, 1 = on (PushFPS 4.5's Subtitle Hold, only while frame generation runs)
     int hudLock = kAuto;       // kAuto, kOff, 1 = on: Live HUD Lock ("Steady logos", pushcore hudLock; only while frame generation runs)
-    int animation = kAuto;     // kAuto, kOff, 1 = on: held-frame re-timing (pushcore heldFrames) and Auto's animation tuning
-    int animMode = kAuto;      // kAuto, or PUSHCORE_ANIM_*: 0 Full, 1 Camera only, 2 Off (AnimationMode)
-    int holdTransients = kAuto;   // kAuto, kOff, 1 = on
-    int holdUnexplained = kAuto;  // kAuto, kOff, 1 = on ("Pop-in protection", P55; Auto = on)
-    int lineArt = kAuto;          // kAuto, kOff, 1 = on
+    int animation = kAuto;     // kAuto, kOff, 1 = on: held-frame re-timing (pushcore heldFrames) and Auto's animation tuning; Auto = when the picture is found to be animation
+    int animMode = kAuto;      // kAuto, or PUSHCORE_ANIM_*: 0 Full, 1 Camera only, 2 Off (AnimationMode); Auto = the show's own choice (HKCU\Software\PushMPC\Shows), else by its class
+    int holdTransients = kAuto;   // kAuto, kOff, 1 = on ("Flash protection"; Auto = off; On: flashes and impact frames shown as drawn, on live action only on still shots)
+    int holdUnexplained = kAuto;  // kAuto, kOff, 1 = on ("Pop-in protection", P55; Auto = on; before P55 Flash protection carried it)
+    int lineArt = kAuto;          // kAuto, kOff, 1 = on: line contrast of generated frames kept at the drawing's (animation); Auto = off since P27; dropped first when the GPU is short
     bool frameLog = false;   // the per-frame CSVs (about 150 kB a minute): for troubleshooting, off unless asked for
     bool operator==(const Settings&) const = default;
 };
+// CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)
+inline bool SameExceptCap(Settings a, const Settings& b) { a.autoCap = b.autoCap; return a == b; }
 
 // PushFPS's look presets (qml/Veyra/PushQuickSetup.qml): tone / structure
 inline void StrengthValues(CleanStrength s, float& tone, float& structure)
@@ -184,6 +147,10 @@ inline void StrengthValues(CleanStrength s, float& tone, float& structure)
     default: tone = 1.0f; structure = 1.0f; break;
     }
 }
+// HL-1b default Off (user 12-08: follow Veyra 2.2.5's developer, whose engine default is off). Its home is the Auto policy
+// data once that has a runtime reader and a default key (logic/auto/policy.h P2): ONE constant until then.
+inline constexpr bool kNrHdrProtectDefault = false;
+inline bool NrHdrProtectOn(int v) { return v == kAuto ? kNrHdrProtectDefault : v == 1; }
 inline bool NrUnit(float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; }
 // What Neural Rendering runs with (Custom; its own Auto runs as Off until it passes its gate): the strength preset,
 // then the exact tone / structure where set
@@ -327,7 +294,7 @@ inline int ParseNrMode(const std::wstring& s, int def)
 }
 inline const wchar_t* NrModeStr(int v) { return v == kNrAuto ? L"Auto" : v == kNrCustom ? L"Custom" : L"Off"; }
 // The legacy mirror written next to NeuralRendering: Custom = On, NR's Auto = Auto (an older build and a Mac read that as
-// Off), Off = Off
+// Off), Off = Off. On a Mac the same CleanUp key is the noise filter's switch
 inline const wchar_t* NrLegacyStr(int v) { return v == kNrCustom ? L"On" : v == kNrAuto ? L"Auto" : L"Off"; }
 // The stored setting: NeuralRendering (the drop-down) when present, else the legacy CleanUp (On = Custom, Auto = Off).
 // When CleanUp no longer matches NeuralRendering's mirror, something wrote CleanUp later (an older build, a script): it wins.
@@ -361,7 +328,8 @@ inline void ParseNrMenu(const std::wstring& s, int& mode, NrPreset& preset)
     if (p != kNone) { mode = kNrAuto; preset = p; return; }
     if (w.size() == s.size()) mode = ParseNrMode(s, mode);   // auto-<unknown> keeps both
 }
-// The stored menu: NeuralRendering / CleanUp (NrFromStored) and NrAutoPreset (absent or unknown = Balanced)
+// The stored menu: NeuralRendering / CleanUp (NrFromStored) and NrAutoPreset (absent or unknown = Balanced, so a stored Auto from
+// before the presets reads as Balanced)
 inline void NrMenuFromStored(const std::wstring& neuralRendering, const std::wstring& cleanUp, const std::wstring& autoPreset, int& mode, NrPreset& preset)
 {
     mode = NrFromStored(neuralRendering, cleanUp);
@@ -379,6 +347,30 @@ inline void NrFromPageIndex(int idx, NrPreset storedPreset, int& mode, NrPreset&
     if (idx >= 1 && idx <= 4) { mode = kNrAuto; preset = NrPreset(idx - 1); return; }
     mode = idx == kNrPageCustom ? kNrCustom : kOff;
     preset = storedPreset;
+}
+// HDRC-2e: the NR rows under the combo: strength for Custom only, highlight protection whenever Neural Rendering is on
+struct NrRows { bool strength, hdrProtect; };
+inline NrRows NrRowsOn(int idx) { return { idx == kNrPageCustom, idx > 0 }; }
+// An Off / On row over an Auto-default value (kAuto = absent = def): the default's item stays unpinned, so an untouched Apply writes nothing
+inline int PinIdx(int v, bool def) { return (v == kAuto ? def : v == 1) ? 1 : 0; }
+inline int PinVal(int idx, bool def) { return (idx == 1) == def ? kAuto : idx == 1 ? 1 : kOff; }
+// HDRC-2e: the HDR curve combo's ids: Off ("") first, then the core's list (pushcore_hdrCurvePresets, Veyra's table); a stored
+// id the list lacks (core not loaded yet, or another core) stays as its own item, so Apply never drops it
+inline std::vector<std::string> HdrCurveItems(const std::string& coreList, const std::string& stored)
+{
+    std::vector<std::string> ids{ "" };
+    for (size_t a = 0, b; a < coreList.size(); a = b + 1) { b = std::min(coreList.find(',', a), coreList.size()); if (b > a) ids.push_back(coreList.substr(a, b - a)); }
+    if (std::find(ids.begin(), ids.end(), stored) == ids.end()) ids.push_back(stored);
+    return ids;
+}
+// Veyra's id in plain words ("darkAndBright" -> "Dark and bright"; "" -> "Off"): no label table to keep in step
+inline std::wstring HdrCurveLabel(const std::string& id)
+{
+    if (id.empty()) return L"Off";
+    std::wstring w;
+    for (char c : id) { if (c >= 'A' && c <= 'Z') { w += L' '; c = char(c - 'A' + 'a'); } w += wchar_t(c); }
+    w[0] = wchar_t(std::towupper(w[0]));
+    return w;
 }
 // Neural Rendering Auto's ONE per-content rule (called from the plan only; keyed on the measured content, never on the
 // Animation setting, which a user can force). Hand-drawn animation (class 1, not 3D CG): on only for Maximum (its dials as
@@ -441,6 +433,7 @@ inline bool RegReadBool(HKEY k, const wchar_t* name, bool def)
     return s.empty() ? def : ParseOnOff(s, def ? 1 : 0) == 1;
 }
 
+inline constexpr size_t kHdrCurveIdMax = 15;   // the core's id field holds 15 chars + NUL (pushcore_abi.h PushCoreSettings::hdrCurve[16])
 inline Settings LoadSettings()
 {
     Settings s;
@@ -451,9 +444,12 @@ inline Settings LoadSettings()
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
+    s.nrHdrProtect = ParseOnOff(RegReadStr(k, L"NrHdrProtect"), kAuto);
+    for (wchar_t ch : RegReadStr(k, L"HdrCurve")) if (ch > L' ' && ch <= L'~' && s.hdrCurve.size() < kHdrCurveIdMax) s.hdrCurve += char(ch);   // a printable ASCII id, as the core takes it
+    if (_stricmp(s.hdrCurve.c_str(), "off") == 0) s.hdrCurve.clear();   // "Off" = absent (one Off item on the page)
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
-    s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);
+    s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);   // on: SDR video as HDR10 when Windows HDR is on
     s.preset = ParseAutoPreset(RegReadStr(k, L"AutoPreset"), AutoPreset::Visuals);
     const std::wstring q = RegReadStr(k, L"FgQuality");
     s.fgQuality = _wcsicmp(q.c_str(), L"High") == 0 ? FgQuality::High : _wcsicmp(q.c_str(), L"Low") == 0 ? FgQuality::Low
@@ -505,8 +501,11 @@ inline Settings LoadSettings()
       s.hdrToSdr = (_wcsicmp(h.c_str(), L"Player") == 0 || _wcsicmp(h.c_str(), L"Renderer") == 0) ? HdrToSdr::Player
                  : _wcsicmp(h.c_str(), L"PushMPC") == 0 ? HdrToSdr::PushMpc : HdrToSdr::Auto; }
     s.hdrLimit = RegReadBool(k, L"HdrLimit", true);
+    { const std::wstring h = RegReadStr(k, L"HdrPin"); s.hdrPin = _wcsicmp(h.c_str(), L"Off") == 0 ? 0 : _wcsicmp(h.c_str(), L"PushMPC") == 0 ? 1 : 2; }
     { const int p = _wtoi(RegReadStr(k, L"DisplayPeak").c_str()); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
     { const std::wstring o = RegReadStr(k, L"Osd"); s.osd = _wcsicmp(o.c_str(), L"Off") == 0 ? OsdMode::Off : _wcsicmp(o.c_str(), L"Always") == 0 ? OsdMode::Always : OsdMode::Brief; }
+    { const std::wstring o = RegReadStr(k, L"OsdDetail"); s.osdDetail = _wcsicmp(o.c_str(), L"Detailed") == 0 ? OsdDetail::Detailed : _wcsicmp(o.c_str(), L"Stats") == 0 ? OsdDetail::Stats : OsdDetail::Basic; }
+    s.osdCorner = ParseOsdCorner(RegReadStr(k, L"OsdCorner"));   // P873
     s.onBattery = _wcsicmp(RegReadStr(k, L"OnBattery").c_str(), L"Same") == 0 ? BatteryMode::Same : BatteryMode::Light;
     s.frameLog = RegReadBool(k, L"FrameLog", false);
     RegCloseKey(k);
@@ -526,6 +525,8 @@ inline bool SaveSettings(const Settings& s)
     str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off), every preset
     str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
     str(L"NrPriority", NrPriorityStr(s.nrPriority));   // NRS7: always written, like the preset
+    if (s.nrHdrProtect != kAuto) str(L"NrHdrProtect", s.nrHdrProtect == 1 ? L"On" : L"Off"); else RegDeleteValueW(k, L"NrHdrProtect");   // pinned only
+    if (!s.hdrCurve.empty()) str(L"HdrCurve", std::wstring(s.hdrCurve.begin(), s.hdrCurve.end())); else RegDeleteValueW(k, L"HdrCurve");   // Off = absent
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
     str(L"FgQuality", FgQualityStr(s.fgQuality));
@@ -553,8 +554,11 @@ inline bool SaveSettings(const Settings& s)
     str(L"HdrBoost", HdrBoostStr(s.hdrBoost));
     str(L"HdrMethod", HdrMethodStr(s.hdrMethod));
     dw(L"HdrLimit", s.hdrLimit);
+    str(L"HdrPin", s.hdrPin == 0 ? L"Off" : s.hdrPin == 1 ? L"PushMPC" : L"Everywhere");
     str(L"DisplayPeak", s.displayPeak ? std::to_wstring(s.displayPeak) : std::wstring(L"Auto"));
     str(L"Osd", s.osd == OsdMode::Off ? L"Off" : s.osd == OsdMode::Always ? L"Always" : L"Brief");
+    str(L"OsdDetail", s.osdDetail == OsdDetail::Stats ? L"Stats" : s.osdDetail == OsdDetail::Detailed ? L"Detailed" : L"Basic");
+    str(L"OsdCorner", OsdCornerStr(s.osdCorner));   // P873
     str(L"OnBattery", s.onBattery == BatteryMode::Same ? L"Same" : L"Light");
     // SdrGamma and HdrToSdr are registry-only (never written here, so the page keeps them)
     dw(L"FrameLog", s.frameLog);

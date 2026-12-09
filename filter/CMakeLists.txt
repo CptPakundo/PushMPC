@@ -7,9 +7,13 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/msvc-loop-guard.cmake")   # MSVC loo
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # /MT like pushcore.dll and MPC-VR
 
-# Paths relative to this folder (repository layout: filter/, pushmpc/, MpcVideoRenderer/); override on the command line.
+# pushcore headers relative to this folder; the MPC Video Renderer source is the folder pinned in scripts/engine-pin.json, which
+# scripts/build-pushmpc.cmd filter fetches and checks (scripts/engine-sdks.ps1) and passes as PUSHMPC_MPCVR_DIR.
 set(PUSHMPC_CORE_INCLUDE "${CMAKE_SOURCE_DIR}/../pushmpc/include" CACHE PATH "pushcore ABI headers")
-set(PUSHMPC_MPCVR_DIR "${CMAKE_SOURCE_DIR}/../MpcVideoRenderer" CACHE PATH "MPC Video Renderer source (BaseClasses, ID3DVideoMemoryConfiguration.h, IMediaSideData.h)")
+set(PUSHMPC_MPCVR_DIR "" CACHE PATH "MPC Video Renderer source at the pinned commit (BaseClasses, ID3DVideoMemoryConfiguration.h, IMediaSideData.h)")
+if(NOT EXISTS "${PUSHMPC_MPCVR_DIR}/external/BaseClasses")
+    message(FATAL_ERROR "PUSHMPC_MPCVR_DIR ('${PUSHMPC_MPCVR_DIR}') has no external/BaseClasses: build with scripts/build-pushmpc.cmd filter, which passes the pinned MPC Video Renderer folder")
+endif()
 set(BASECLASSES_DIR "${PUSHMPC_MPCVR_DIR}/external/BaseClasses")
 file(GLOB BASECLASSES_SRC "${BASECLASSES_DIR}/*.cpp")
 list(FILTER BASECLASSES_SRC EXCLUDE REGEX "stdafx\\.cpp$")
@@ -19,11 +23,14 @@ target_compile_definitions(baseclasses PUBLIC UNICODE _UNICODE NOMINMAX WIN64 _W
 target_compile_options(baseclasses PRIVATE /W0 /wd4996)
 
 add_library(PushMpcFilter SHARED src/PushMpcFilter.cpp src/PushMpcFilter.def src/PushMpcFilter.rc)
-# Output folder of the .ax and PushMpcExit.dll (default filter/bin; a second local tree can point elsewhere)
-set(PUSHMPC_FILTER_BIN_DIR "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "output folder of PushMpcFilter.ax and PushMpcExit.dll")
+# the .ax and PushMpcExit.dll go to <build tree>/bin (one build tree per branch tip, scripts/build-pushmpc.cmd filter); the
+# build stamp (scripts/build-stamp.ps1) is the version resource's VALUE "BuildStamp" through build_stamp.h
+set(PUSHMPC_FILTER_BIN_DIR "${CMAKE_BINARY_DIR}/bin")
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/build_stamp.h" CONTENT "#define PUSHMPC_BUILD_STAMP \"${PUSHMPC_BUILD_STAMP}\"
+")
 set_target_properties(PushMpcFilter PROPERTIES SUFFIX ".ax" RUNTIME_OUTPUT_DIRECTORY "${PUSHMPC_FILTER_BIN_DIR}"
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PUSHMPC_FILTER_BIN_DIR}")
-target_include_directories(PushMpcFilter PRIVATE "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include" "${PUSHMPC_MPCVR_DIR}/Source")
+target_include_directories(PushMpcFilter PRIVATE "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include" "${PUSHMPC_MPCVR_DIR}/Source" "${CMAKE_BINARY_DIR}")
 # /Z7: debug info in the objects (the linker still writes the PDB), so compiler caches (ccache, sccache) can store them
 target_compile_options(PushMpcFilter PRIVATE /W3 /EHsc /O2 /Z7 /utf-8)
 target_link_options(PushMpcFilter PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB%)  # only the PDB file name in the binary, no build path
@@ -85,9 +92,24 @@ target_compile_definitions(auto_test PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(auto_test PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(auto_test PRIVATE user32 advapi32 shell32)
 
+# The on-screen status box as a PNG (P814b): the filter's composer, layout, glyph atlas and shader sampling on the CPU (no window, no GPU)
+add_executable(osd_picture tools/osd_picture.cpp)
+set_target_properties(osd_picture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+target_compile_definitions(osd_picture PRIVATE UNICODE _UNICODE NOMINMAX PM_ENGINE_PIN="${CMAKE_CURRENT_SOURCE_DIR}/../scripts/engine-pin.json")   # OSD-M2: the versions' one home
+target_compile_options(osd_picture PRIVATE /W3 /EHsc /O2 /utf-8)
+target_link_libraries(osd_picture PRIVATE user32 gdi32 ole32 windowscodecs dxgi version d3d11 d3dcompiler)
+
+# A property page as a PNG off screen (VRR-W7): the page template from the built filter (resources only), a fixture, WM_PRINT;
+# hidden parent, never shown. Layout checks (text that does not fit, overlaps) and the pictures for rebuild row b07
+add_executable(page_picture tools/page_picture.cpp)
+set_target_properties(page_picture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+target_compile_definitions(page_picture PRIVATE UNICODE _UNICODE NOMINMAX)
+target_compile_options(page_picture PRIVATE /W3 /EHsc /O2 /utf-8)
+target_link_libraries(page_picture PRIVATE user32 gdi32 ole32 comctl32 windowscodecs)
+
 # NVIDIA G-SYNC windowed writer test host (NvGsyncApply / State / Restore, driver profile dump/export; headless). Built
-# with every filter target (CI too) as a test target: never packaged (output stays in the build tree, not
-# PUSHMPC_FILTER_BIN_DIR; packaging copies PushMpcFilter.ax and PushMpcExit.dll by name)
+# with every filter target (CI too) as a test target: never packaged (output stays in the build tree, not its bin
+# folder; packaging copies PushMpcFilter.ax and PushMpcExit.dll by name)
 add_executable(nv_gsync_test tools/nv_gsync_test.cpp)
 set_target_properties(nv_gsync_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 target_compile_definitions(nv_gsync_test PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -154,5 +176,5 @@ target_link_libraries(sink_host PRIVATE baseclasses strmiids winmm ole32 oleaut3
 # The pass-through's CPU conversions (src/PushMpcPassConvert.h: YUY2, RGB32 for renderers that refuse NV12 / P010)
 add_executable(pass_convert_test tools/pass_convert_test.cpp)
 set_target_properties(pass_convert_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
-target_include_directories(pass_convert_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_include_directories(pass_convert_test PRIVATE "${CMAKE_SOURCE_DIR}/src" "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include")   # + PushMpcHdrOut.h
 target_compile_options(pass_convert_test PRIVATE /W3 /EHsc /O2 /utf-8)

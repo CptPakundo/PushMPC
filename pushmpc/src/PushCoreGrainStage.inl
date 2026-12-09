@@ -26,7 +26,7 @@
     uint64_t gmMergeCuts = 0;   // P528 TEST ONLY: cuts the merge's GPU cut flag found (w0 side, read back never-wait); monotonic, fed into gmClock with cutsSeen
     Clock::time_point gmShotT0{};   // P520: the current shot's first frame (the worker's time-to-table lines)
     std::unique_ptr<pushmpc::grainmeter::Worker> gmWorker;   // created at the first read-back
-    uint64_t gmCuts = 0, gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmBroken = false;
+    uint64_t gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmBroken = false;
     // P537 TEST ONLY: wall split of submit() for the call that records a GPU meter feed and the 4 after it (set by gmAFeed)
     int gmTsWatch = 0; uint64_t gmTsRec = 0, gmTsCall = 0; Clock::time_point gmTsCap0{}, gmTsCap1{}, gmTsPf0{}, gmTsRet{};
     // P541 TEST ONLY: one end-state line per capture triplet (to-the-worker | dropped-shot-ended | skipped-no-staging | skipped-worker-full |
@@ -267,7 +267,7 @@
         ++(merged ? gmHeldMerged : gmHeldPlain);
         if (!merged)   // P675g TEST ONLY (the hold runs only with the merge knob on): which held frames went out unmerged
             veyra::log::info("pushcore", std::format("TEST ONLY grain merge: unmerged hold frame pts {} seq {} (its own discontinuity flag {}); unmerged {} so far", h.pts, h.seq, (h.flags & PUSHCORE_SUBMIT_DISCONTINUITY) ? 1 : 0, gmHeldPlain));
-        const int rc = processFrame(h.slot, copyValue, h.pts, h.flags, h.haveTiming ? &h.timing : nullptr, multiplier, 1, h.seq, t0);
+        const int rc = processFrame(h.slot, copyValue, h.pts, h.flags, h.haveTiming ? &h.timing : nullptr, multiplier, 1, multiplier, h.seq, t0);
         if (rc == PUSHCORE_OK && heldDetecting()) detectorRead(h.seq);   // P664g (route E): the held-frame results up to the frame that left
         return rc;
     }
@@ -330,19 +330,12 @@
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME")) gmm.dumpFrame = uint64_t(std::max(2, std::atoi(e)));   // P502 TEST ONLY (default 4)
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP_XY")) { unsigned x = 0, y = 0; if (std::sscanf(e, "%u %u", &x, &y) == 2) { gmm.dx = x & ~1u; gmm.dy = y & ~1u; } }   // P556 TEST ONLY (even; the box must fit or nothing is dumped)
             const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
-            for (int i = 0; i < 4; ++i) {
-                ComPtr<ID3DBlob> b, err;
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, eps[i], "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile", hr);
-                if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.cs[i]))) return bad("CreateComputeShader", hr);
-            }
+            for (int i = 0; i < 4; ++i) if (FAILED(hr = pushmpc::shaders::ComputeShader(d11.Get(), gq::kHlsl, "PushCoreGrain", eps[i], gmm.cs[i], nullptr, mac))) return bad(eps[i], hr);
             {   // P527: the cut statistic pass and its 3-uint buffer (+ the TEST ONLY staging ring)
-                ComPtr<ID3DBlob> b, err;
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, "GmCut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmCut", hr);
-                if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csCut))) return bad("CreateComputeShader GmCut", hr);
+                if (FAILED(hr = pushmpc::shaders::ComputeShader(d11.Get(), gq::kHlsl, "PushCoreGrain", "GmCut", gmm.csCut, nullptr, mac))) return bad("GmCut", hr);
                 if (grainMergeCutG() && !gmm.nv12) {   // P632g TEST ONLY: the seed-shifted statistic (P010 only)
-                    const D3D_SHADER_MACRO sh[2] = {{"GM_SHIFT", "1"}, {nullptr, nullptr}}; ComPtr<ID3DBlob> b2, e2;
-                    if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", sh, nullptr, "GmCut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b2, &e2))) return bad("compile GmCut GM_SHIFT", hr);
-                    if (FAILED(hr = d11->CreateComputeShader(b2->GetBufferPointer(), b2->GetBufferSize(), nullptr, &gmm.csCutG))) return bad("CreateComputeShader GmCut GM_SHIFT", hr);
+                    const D3D_SHADER_MACRO sh[2] = {{"GM_SHIFT", "1"}, {nullptr, nullptr}};
+                    if (FAILED(hr = pushmpc::shaders::ComputeShader(d11.Get(), gq::kHlsl, "PushCoreGrain", "GmCut", gmm.csCutG, nullptr, sh))) return bad("GmCut GM_SHIFT", hr);
                 }
                 D3D11_BUFFER_DESC cd{}; cd.ByteWidth = 16; cd.Usage = D3D11_USAGE_DEFAULT; cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
                 if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &gmm.cutB))) return bad("cut buffer", hr);
@@ -351,8 +344,7 @@
                 if (FAILED(hr = d11->CreateShaderResourceView(gmm.cutB.Get(), &sv, &gmm.cutS)) || FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU))) return bad("cut views", hr);
                 uv.Buffer.NumElements = 3; if (FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU3))) return bad("cut view 0..2", hr);   // P529
                 { const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU.Get(), z); }   // P529: the epoch starts at 0 with the host count
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, "GmEpoch", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmEpoch", hr);
-                if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csEp))) return bad("CreateComputeShader GmEpoch", hr);
+                if (FAILED(hr = pushmpc::shaders::ComputeShader(d11.Get(), gq::kHlsl, "PushCoreGrain", "GmEpoch", gmm.csEp, nullptr, mac))) return bad("GmEpoch", hr);
                 cd.Usage = D3D11_USAGE_STAGING; cd.BindFlags = 0; cd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                 for (auto& st : gmm.cutSt) if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &st))) return bad("cut staging", hr);
             }
@@ -600,9 +592,7 @@
                 || FAILED(d11->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &fo, sizeof fo)) || !fo.ExtendedDoublesShaderInstructions) {
                 veyra::log::info("pushcore", "TEST ONLY GPU meter align: no D3D11 (extended) doubles, the CPU meter align stays"); g.broken = true; return false; } }
         auto comp = [&](const char* src, const char* ep, const D3D_SHADER_MACRO* def, ComPtr<ID3D11ComputeShader>& o) {
-            ComPtr<ID3DBlob> b, err;
-            if (FAILED(hr = D3DCompile(src, std::strlen(src), "PushCoreGrain", def, nullptr, ep, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return false;
-            return SUCCEEDED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o));
+            return SUCCEEDED(hr = pushmpc::shaders::ComputeShader(d11.Get(), src, "PushCoreGrain", ep, o, nullptr, def));
         };
         const struct { const char* ep; ComPtr<ID3D11ComputeShader>* o; } al[] = {{"GaGaussH", &g.gh}, {"GaGaussV", &g.gv}, {"GaBmean", &g.bm}, {"GaWarpBil", &g.wb},
             {"GaBlock", &g.bl}, {"GaPick", &g.pk}, {"GaMed3", &g.md}, {"GaMedian", &g.me}, {"GaCand", &g.ca}, {"GaField", &g.fd}, {"GaWarpBic", &g.wc},
@@ -1422,11 +1412,11 @@
                 mcNoDoublesLogged = true; return false; }
             const D3D_SHADER_MACRO nvd[2] = {{"GM_NV12", "1"}, {nullptr, nullptr}};
             HRESULT hr = S_OK;
-            auto comp = [&](const char* ep, ComPtr<ID3D11ComputeShader>& o) { ComPtr<ID3DBlob> b, err;
-                if (FAILED(hr = D3DCompile(gq::kHlslMc, std::strlen(gq::kHlslMc), "PushCoreGrainMc", gmm.nv12 ? nvd : nullptr, nullptr, ep, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) {
-                    veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table: {} compile failed 0x{:08x} {}, off", ep, uint32_t(hr), err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : std::string()));
+            auto comp = [&](const char* ep, ComPtr<ID3D11ComputeShader>& o) { std::string err;
+                if (FAILED(hr = pushmpc::shaders::ComputeShader(d11.Get(), gq::kHlslMc, "PushCoreGrainMc", ep, o, &err, gmm.nv12 ? nvd : nullptr))) {
+                    veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table: {} failed 0x{:08x} {}, off", ep, uint32_t(hr), err));
                     return false; }
-                return SUCCEEDED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o)); };
+                return true; };
             if (!comp("McAvg", mc.avg) || !comp("McGH", mc.gh) || !comp("McGV", mc.gv) || !comp("McHp", mc.hp) || !comp("McBlock", mc.blk)) return false;
             const bool tl = &mc == &mcT;   // P790g TEST ONLY: the tile-local instance's own kernels
             if (tl && (!comp("McWarpT", mc.wt) || !comp("McGcT", mc.gct))) return false;

@@ -52,6 +52,8 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/dovi_meta.h>                  // pmeng.h's HDR fill (minor 6 + 8)
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/pixdesc.h>
 #include <mpv/client.h>
 
@@ -414,7 +416,7 @@ bool ConfigureModule(Bridge& b, const AVFrame* f, bool vfgOnly = false)
         opts += "smoother=" + std::to_string(b.k) + "\n";
         if (const char* be = getenv("PUSHMPC_IINA_BACKEND"); be && *be) opts += std::string("backend=") + be + "\n";
     }
-    opts += "cleanup=off\n";   // no denoise here: this path shows the source itself as the real frame (subframe 0 is skipped)
+    opts += "cleanup=off\npmeng_minor=" + std::to_string(PMENG_ABI_MINOR) + "\n";   // no denoise here: this path shows the source itself as the real frame (subframe 0 is skipped)
     char err[512] = {};
     void* h = api->open(&dev, &st, opts.c_str(), &out, err, sizeof(err));
     if (!h && vfgOnly) { Log("VFG-EMA not used: %s", err); return false; }
@@ -434,6 +436,7 @@ pmeng_image ImageOf(const AVFrame* f, uint32_t fmt)
     pmeng_image im{};
     im.mem = PMENG_MEM_CPU; im.fmt = fmt; im.width = uint32_t(f->width); im.height = uint32_t(f->height);
     im.range = f->color_range; im.matrix = f->colorspace; im.primaries = f->color_primaries; im.transfer = f->color_trc;
+    pmeng_image_hdr_meta(&im, f);
     for (int i = 0; i < 4; ++i) { im.data[i] = f->data[i]; im.linesize[i] = f->linesize[i]; }
     return im;
 }

@@ -1,0 +1,94 @@
+{
+  "note": "Which source each engine feature comes from (Veyra, PushFPS, PushMPC) and when that pick must be looked at again. scripts/engine-watch.ps1 diffs a source's pinned commit against a newer tag and marks a row stale when one of that source's files in the row changed; hub files mark nothing stale; a changed file in the watched folders that no row and no exclude names is reported unclassified. pushfps and pushmpc files must appear in the engine patch; veyra file patterns (* wildcards, case-sensitive) must match the pinned Veyra tree. The PushFPS pin moves without a port only when none of the pushfps files of any row changed.",
+  "rules": {
+    "tie": "newer: on a measured tie the implementation from the newer upstream release wins",
+    "setting": "every switch row becomes a user setting: Auto (default) plus one entry per candidate; Auto takes the measured winner",
+    "status": "unmeasured: the pick rests on reading only; decided: a measurement backs it (measure + evidence); stale: a source changed a file of the row since measuredOn"
+  },
+  "fields": {
+    "kind": "switch: both built, chosen at graph build; patch: only one exists in the built tree; merged: one file carries both; ours: PushMPC's own over both; interface: the engine's settings headers; layer: the rest of the PushFPS layer",
+    "candidates": "source -> files (implementation files only); native: the descriptor value that selects it (switch rows)",
+    "choice": "switch rows: the choice type that holds the pick (schema/auto/types.json, the one home: its provider order, first = Auto's pick; each candidate names its provider as impl)",
+    "pick": "patch, merged and ours rows: the candidate the engine patch carries",
+    "notBuilt": "a source's counterpart file the engine patch does not carry (engine-watch does not see it; read by hand on a move)",
+    "measuredOn": "upstream tags the evidence was taken on; reading = no measurement",
+    "measure": "how a decision is made"
+  },
+  "watch": ["include/veyra/engine/", "include/veyra/pipeline/", "include/veyra/pushflow/", "include/veyra/gfx/", "include/veyra/ngx/", "src/pipeline/", "src/pushflow/", "src/gfx/", "src/ngx/", "src/engine/", "shaders/"],
+  "hub": ["CMakeLists.txt", "include/veyra/pipeline/EnhanceGraph.h", "src/pipeline/EnhanceGraph.cpp"],
+  "exclude": [
+    "shaders/OverlayComposite.hlsl: Veyra's in-swapchain subtitle/HUD compositor; the player draws subtitles",
+    "src/engine/*: Veyra's app controller and presenter beyond the mirrored files (pacing, recording, launcher)",
+    "include/veyra/engine/GpuOverlay*.h: the same in-swapchain compositor",
+    "include/veyra/engine/RecordingHud.h: Veyra's recording and replay",
+    "include/veyra/engine/CudaSliceGuard.h: Veyra's presenter pacing; the player presents",
+    "include/veyra/engine/AdaptiveFgMultiplier.h: PushFPS's edit swaps in its live-game PushAdaptiveFg; we build Veyra's (PORT-2: DON'T)",
+    "include/veyra/engine/FramePacingRepair.h: PushFPS's edit swaps in its live-game PushPacingRepair; the player presents (PORT-2: DON'T)",
+    "include/veyra/engine/NrFineTuneSettings.h: PushFPS's edit adds pushShape, an app-level shape not imported (PORT-2: DON'T)",
+    "include/veyra/pipeline/VfgAmdDmlBackend.h: PushFPS's edit adds a software-adapter test switch; our warp knob covers it (PORT-2: DON'T)",
+    "src/pipeline/VfgAmdDmlBackend.cpp: PushFPS's edit collapses the runtime search to its one PushFlow folder; ours keeps the multi-folder pick (PORT-2: DON'T)"
+  ],
+  "rows": [
+    {"id": "hud.lock", "kind": "switch", "choice": "hud.lock",
+     "candidates": {
+       "veyra": {"impl": ["veyra.hudlock", "veyra.hudlock-dynamic"], "native": "hudLock, dynamicHud", "files": ["include/veyra/pipeline/HudLock.h", "src/pipeline/HudLock.cpp", "shaders/HudLock*.hlsl", "shaders/HudLockWeight.hlsli", "src/pipeline/HudProtect.h", "src/pipeline/HudProtect.cpp", "shaders/HudProtect*.hlsl", "shaders/HudProtect.hlsli"]},
+       "pushfps": {"impl": "pushfps.hudlock", "native": "pushHudLock", "files": ["include/veyra/pipeline/PushHudLock.h", "src/pipeline/PushHudLock.cpp", "shaders/PushHudLockCompose.hlsl", "shaders/PushHudLockUpdate.hlsl", "include/veyra/pipeline/PushHudStill.h", "shaders/PushHudStill.hlsl", "tests/unit/PushHudStillTests.cpp"]},
+       "pushmpc": {"files": ["shaders/PushMpcHudCount.hlsl"]}},
+     "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D1: neither is a superset; ours carries the measured Auto gate, Veyra's Dynamic HUD; v2.2.5 reworked Veyra's HUD lock (+764/-160, new mask and inpaint shaders): re-measure", "measure": "judge.fg-truth on the overlay band (synthetic overlay clips)", "status": "stale"},
+    {"id": "subtitle.hold", "kind": "switch", "choice": "subtitle.hold",
+     "candidates": {
+       "veyra": {"impl": "veyra.subtitlehold", "native": "subtitleHold", "files": ["include/veyra/pipeline/SubtitleHold.h", "src/pipeline/SubtitleHold.cpp", "include/veyra/pipeline/SubtitleHoldRule.h", "shaders/PushOverlay*.hlsl"]},
+       "pushfps": {"impl": "pushfps.overlay", "native": "pushOverlay", "files": ["include/veyra/pipeline/PushOverlay.h", "include/veyra/pipeline/PushOverlayPass.h", "src/pipeline/PushOverlayPass.cpp", "shaders/PushOverlay.hlsl", "shaders/PushOverlayCompose.hlsl", "shaders/PushOverlayFill.hlsl", "tests/unit/PushOverlayTests.cpp"]},
+       "pushmpc": {"files": ["tests/integration/PushOverlayGpuTests.cpp"]}},
+     "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D2: ours is a superset except Veyra's detection input; v2.2.5 changed Veyra's side (+480/-124, mostly its PushOverlay shaders): re-measure", "measure": "judge.fg-truth on the subtitle band (synthetic subtitles) + anime sign clips for no-regression", "status": "stale"},
+    {"id": "fg.rife", "kind": "switch", "choice": "fg.method",
+     "candidates": {
+       "veyra": {"impl": "veyra.rife", "native": "RifeDml", "files": ["include/veyra/gfx/RifeDmlBackend.h", "src/gfx/RifeDmlBackend.cpp", "shaders/Rife*.hlsl", "tools/rife_models/make_rife_models.py"]},
+       "pushfps": {"impl": "push.flow", "native": "PushFlow", "files": ["include/veyra/pushflow/*.h", "src/pushflow/PushFlowBackend.cpp", "shaders/PushFlow*.hlsl", "shaders/PushGuard.hlsl", "shaders/PushPredict.hlsl", "scripts/pushflow/*.py", "tests/unit/PushFlow*Tests.cpp"]}},
+     "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D3: RifeDml is narrower but a different model; not in Auto until it wins a truth row; v2.2.5: RifeDmlBackend.cpp +3/-2", "measure": "judge.fg-truth (decimate and regenerate)", "status": "stale"},
+    {"id": "upscale.nis", "kind": "switch", "choice": "upscale.method",
+     "candidates": {
+       "veyra": {"impl": "veyra.nis", "native": "kVideoSrNis", "files": ["src/pipeline/NisScaler.h", "src/pipeline/NisScaler.cpp", "shaders/Nis.hlsl", "third_party/nis/NIS_Scaler.h", "third_party/nis/NIS_Config.h"]},
+       "pushfps": {"impl": "pushfps.nis", "native": "kVideoSrPushNis", "files": ["include/veyra/pipeline/NisPass.h", "include/veyra/pipeline/NisSettings.h", "src/pipeline/NisPass.cpp", "shaders/NisColor.hlsl", "shaders/NisScaler.hlsl", "third_party/nis/LICENSE.txt", "third_party/nis/PUSHFPS_ORIGIN.md"]}},
+     "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D4: differ in encode/decode and sharpness; the winner takes the ABI value", "measure": "judge.sr-truth (full-resolution RGB capture)", "status": "unmeasured"},
+    {"id": "cut.guard", "kind": "ours", "pick": "pushmpc",
+     "candidates": {
+       "veyra": {"files": ["shaders/VfgShotChange.hlsl"]},
+       "pushfps": {"files": ["shaders/PushGuard.hlsl", "include/veyra/pushflow/PushFlowGuard.h"]},
+       "pushmpc": {"files": ["include/veyra/pipeline/PushMpcCutGuard.h", "src/pipeline/PushMpcCutGuard.cpp", "shaders/VfgFourierMellin.hlsl", "shaders/VfgShotChange.hlsl"]}},
+     "measuredOn": {"veyra": "v2.2.3", "pushfps": "v4.5.8"}, "evidence": "D5: our shader is a strict superset in rules; cut-guard trace corpus equal to baseline", "measure": "cutguard.trace", "status": "decided"},
+    {"id": "dup.ports", "kind": "patch", "pick": "veyra",
+     "candidates": {
+       "veyra": {"files": ["include/veyra/engine/EngineController.h", "include/veyra/gfx/NvidiaVrr.h"]},
+       "pushfps": {"files": []}},
+     "measuredOn": {"veyra": "v2.2.3", "pushfps": "v4.5.8"}, "evidence": "D6: Veyra's copy wins; PushFPS's second copies dropped; the rest of the ports sit in hub and interface files; v2.2.5 changed both (+26/-6): recompile covers it", "measure": "compile", "status": "stale"},
+    {"id": "nvof.session", "kind": "patch", "pick": "veyra",
+     "candidates": {
+       "veyra": {"files": ["include/veyra/ngx/NvOfSession.h", "src/ngx/NvOfSession.cpp", "src/ngx/NvOfSessionStub.cpp"]},
+       "pushfps": {"files": ["include/veyra/ngx/NvOfSession.h", "src/ngx/NvOfSession.cpp"], "notBuilt": ["src/ngx/NvOfSessionUnavailable.cpp: its stub; Veyra's NvOfSessionStub.cpp serves"]}},
+     "measuredOn": {"veyra": "v2.2.3", "pushfps": "v4.8.0"}, "evidence": "D8: no behaviour change; builtWithSdk() kept (v4.8.0: NvOfSession.h/.cpp equal to ours)", "measure": "capability line equal", "status": "decided"},
+    {"id": "sr.resolve", "kind": "merged", "pick": "pushmpc",
+     "candidates": {
+       "veyra": {"files": ["shaders/SrResolve.hlsl", "shaders/HdrVideoSrRestore.hlsl", "shaders/ScaleBlit.hlsl", "shaders/Lanczos2Reduce.hlsli", "include/veyra/pipeline/Lanczos2Reduce.h"]},
+       "pushmpc": {"files": ["shaders/SrResolve.hlsl", "shaders/HdrVideoSrRestore.hlsl", "shaders/ScaleBlit.hlsl", "shaders/Lanczos2Reduce.hlsli"]}},
+     "measuredOn": {"veyra": "reading v2.2.3"}, "evidence": "D7: our PQ proxy + Veyra's Lanczos-2 tiles, merged by hand; v2.2.5: Lanczos2Reduce.hlsli +17/-5, re-merge by hand", "measure": "gate rows over the merged shaders", "status": "stale"},
+    {"id": "hdr.curve", "kind": "patch", "pick": "veyra",
+     "candidates": {
+       "veyra": {"files": ["shaders/PresentBlit.hlsl", "include/veyra/engine/HdrOutputTuning.h"]},
+       "pushmpc": {"files": ["shaders/HdrCurve.hlsli", "shaders/HdrCurveApply.hlsl"]}},
+     "measuredOn": {"veyra": "v2.2.5"}, "evidence": "Veyra's HDR output curve: its two curve functions moved unchanged out of PresentBlit into HdrCurve.hlsli (PresentBlit's compiled shaders byte-identical), run by PushMPC's egress pass HdrCurveApply; presets and the constant packer stay in HdrOutputTuning.h. A Veyra change to either file means moving the curve again", "measure": "compile + PresentBlit shader identity", "status": "decided"},
+    {"id": "mirror.controller", "kind": "ours", "pick": "pushmpc",
+     "candidates": {
+       "veyra": {"files": ["src/engine/EngineController.cpp", "src/engine/VideoPresenter.cpp", "include/veyra/engine/VideoPresenter.h", "include/veyra/source/MediaFileSource.h", "src/source/MediaFileSource.cpp"]}},
+     "measuredOn": {"veyra": "reading v2.2.4"}, "evidence": "pushcore mirrors graph build/swap, colour description, HDR content-peak and HLG detection instead of linking; v2.2.5 changed all five (+1064/-260): read the diff", "measure": "read the diff per change", "status": "stale"},
+    {"id": "engine.interface", "kind": "interface", "pick": "veyra",
+     "candidates": {
+       "veyra": {"files": ["include/veyra/engine/GraphDescription.h", "include/veyra/engine/EnhancementSettings.h"]},
+       "pushfps": {"files": ["include/veyra/engine/GraphDescription.h", "include/veyra/engine/EnhancementSettings.h"]}},
+     "measuredOn": {"veyra": "v2.2.5", "pushfps": "v4.8.0"}, "evidence": "every field is set by pushcore or listed as left at its default; v2.2.5 adds hdrHighlightProtection (set: nrHdrProtect), fgSmooth and liveSource (live capture only: default); PushFPS v4.8.0 = v4.7.1 + Veyra 2.2.5 merge (4be50a12 = our engine.commit) + app commits; PORT-2 reconcile: one fence hunk taken, rest equal or named DON'T (ids, PushFlow 16X cap, hud/subtitle switch rows kept)", "measure": "field-check (read the new fields)", "status": "decided"},
+    {"id": "layer", "kind": "layer", "pick": "pushfps",
+     "candidates": {
+       "pushfps": {"files": ["include/veyra/engine/PushResponse.h", "include/veyra/engine/ExportFeaturePolicy.h", "CMakeLists.txt", "include/veyra/pipeline/EnhanceGraph.h", "src/pipeline/EnhanceGraph.cpp"]}},
+     "measuredOn": {"pushfps": "v4.8.0"}, "evidence": "files with no Veyra counterpart; any change blocks moving the PushFPS pin. v4.8.0 = v4.7.1 + Veyra 2.2.5 merge (4be50a12 = our engine.commit) + app commits; PORT-2 reconcile: one fence hunk taken, rest equal or named DON'T: taken = EnhanceGraph.cpp preCopiedFgBackend gains ||pushFlow_ (upstream v4.8.0 :7008; the real frame's ready fence is its own video fence under PushFlow)", "measure": "compile", "status": "decided"}
+  ]
+}

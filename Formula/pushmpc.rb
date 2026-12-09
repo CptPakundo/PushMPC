@@ -55,7 +55,7 @@ class Pushmpc < Formula
     # (one on_macos block per formula, before the resources: the Mac-only archives sit here too; update-formula.py
     # replaces or removes each part between its >>> / <<< markers)
     # >>> plex-mac
-    # PushMPC for Plex for Mac / Plex HTPC (mpv-native.yml builds it, release.yml attaches it): the universal proxy
+    # PushMPC for Plex for Mac / Plex HTPC (mpv.yml builds it, release.yml attaches it): the universal proxy
     # libavfilter.8.dylib, the vf_pushmpc builds, the engines (VideoToolbox, Vulkan on MoltenVK, CPU), the
     # self-test and pushmpc-plex-mac.sh. Kept as the archive (Homebrew does not relocate or re-sign what goes into
     # Plex); pushmpc-setup unpacks it and puts it into the Plex apps. A release without that asset leaves it out
@@ -259,8 +259,8 @@ class Pushmpc < Formula
       resource("kodi-mac").stage { system "tar", "-czf", pkgshare/"kodi-mac/pushmpc-kodi-mac.tar.gz", "." }
     end
     resource("pmml-graphs").stage { (pkgshare/"pmml/graphs").install Dir["*.onnx", "**/*.onnx"].uniq }
-    (pkgshare/"pmml").install "scripts/ml-runtime-pin.json"
-    libexec.install "packaging/homebrew/pmml-models.py"
+    (pkgshare/"pmml").install "scripts/runtime-pins.json"
+    libexec.install "pmml/scripts/pmml-models.py"
     # VFG-EMA's weight table (Experimental): packaging/homebrew/vfg-table.py makes the same cut as pmml_cli
     # vfg-weights --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
     vfg_py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
@@ -375,7 +375,7 @@ class Pushmpc < Formula
         mkdir -p "$pm/ort/core" "$pm/models"
         ln -sf "#{formula_opt_lib("onnxruntime")}/libonnxruntime.dylib" "$pm/ort/core/libonnxruntime.dylib"
         rm -rf "$pm/graphs"; ln -s "#{opt_pkgshare}/pmml/graphs" "$pm/graphs"
-        if "#{formula_opt_bin(vs_python)}/python#{vs_python.delete_prefix("python@")}" -I "#{opt_libexec}/pmml-models.py" "$pm/models" "#{opt_pkgshare}/pmml/ml-runtime-pin.json" "$data/pushmpc/pmml-download"; then
+        if "#{formula_opt_bin(vs_python)}/python#{vs_python.delete_prefix("python@")}" -I "#{opt_libexec}/pmml-models.py" "$pm/models" "#{opt_pkgshare}/pmml/runtime-pins.json" "$data/pushmpc/pmml-download"; then
           echo "PushFlow for the ml backend: $pm"; : > "$pm/.pushmpc-setup"
           if [ -f "#{opt_pkgshare}/pmml/models/fgxema32.table" ]; then
             ln -sf "#{opt_pkgshare}/pmml/models/fgxema32.table" "$pm/models/fgxema32.table"

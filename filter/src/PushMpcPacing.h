@@ -4,9 +4,106 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
+#include <vector>
 
 namespace pm {
+
+// The one cadence rule (CAD-1 part B): a / b is a whole number k >= 1 within 2 % -> k, else 0. Refresh per output frame
+// (CadenceEven: one new frame per k refreshes) and output rate per source cadence (part B: R = M_c * fps_c for every seen
+// cadence; 24p and 30p share R = 8 x 29.97 with M = 10 / 8; 24p and 25p share none up to 10x -> a fixed M, part A).
+inline constexpr double kCadenceTolerance = 0.02;
+inline int WholeMult(double a, double b)
+{
+    if (!(b > 0)) return 0;
+    const double r = a / b, k = std::round(r);
+    return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance ? int(k) : 0;
+}
+inline bool CadenceEven(double refresh, double outFps) { return WholeMult(refresh, outFps) > 0; }
+// Part B's built multiplier at on-screen rate R: the largest M_c = WholeMult(R, fps_c) over the cadences (the graph is built
+// at it; one cadence = the submit path's per-pair k), 0 = part A (no cadence, one not whole at R or below 2x: never live, or above the ceiling).
+inline int BuiltMult(double R, const double* fps, size_t n, int ceiling)
+{
+    int m = 0;
+    for (size_t i = 0; i < n; i++) { const int k = WholeMult(R, fps[i]); if (k < 2) return 0; m = std::max(m, k); }
+    return m <= ceiling ? m : 0;
+}
+// The deliverer's multiplier (m_mult) from the plan carried with the settings Auto applied, never the core's live per-pair k:
+// plan = part B's plan multiplier (Choice.multiplier when Choice.built > it), 0 = part A -> the graph's own (its cap, VPL and
+// FG fallbacks included, as before part B); a graph that fell back to no FG (1) paces at 1 either way.
+inline uint32_t PlanMult(uint32_t graph, uint32_t plan) { const uint32_t g = graph ? graph : 1; return plan && g > 1 ? plan : g; }
+// CAD-3b8: the inverse of ToCore / PlanOf for a Choice rewrite that keeps a graph (the graph that then runs carries its plan):
+// plan below the graph (part B) -> multiplier = the plan, built = the graph; else (part A) -> the graph's multiplier, built 0
+template <class C> inline void ChoiceMultOf(C& c, uint32_t graph, uint32_t plan) { const bool b = plan && graph > plan; c.multiplier = int(b ? plan : graph); c.built = b ? int(graph) : 0; }
+// CAD-6: ToCore's ask from a Choice (moved verbatim from the filter): part B's plan = Choice.multiplier when Choice.built is above it, 0 = part A;
+// the graph is built at max(multiplier, built) within 1..ceiling. ChoiceMultOf is its inverse
+template <class C> inline uint32_t PlanOf(const C& c) { return c.built > c.multiplier && c.multiplier > 0 ? uint32_t(c.multiplier) : 0u; }
+// CAD-16: a Choice's graph k (the multiplier its graph is built at: part B's built, else the plan's) = the running k the FG ladder holds
+template <class C> inline int GraphMultOf(const C& c) { return std::max(c.multiplier, c.built); }
+template <class P, class C> inline void AskMultOf(P& p, const C& c, int ceiling) { p.multiplier = uint32_t(std::clamp(GraphMultOf(c), 1, ceiling)); p.plan = PlanOf(c); }
+// CAD-4d: the ONE re-gate for a rewrite that keeps the running route (same FG backend): part B survives only while that route
+// varies k live (the core's liveMultiplierMax > 0, its one rule liveMultiplierOk; the graph M itself is bounded by Decide's LiveMax
+// or is the running one); else part A at the plan's k (the rate the plan wanted), settings and choice together. Plan 0 = ChoiceMultOf.
+template <class P, class C> inline void LivePlanOf(P& p, C& c, int liveMax)
+{
+    if (p.plan && p.multiplier > p.plan && liveMax <= 0) {
+        p.multiplier = p.plan;
+        p.plan = 0;
+    }
+    ChoiceMultOf(c, p.multiplier, p.plan);
+}
+// CAD-3b10: the submit path's per-pair k = BuiltMult for the one cadence playing now (CAD-4b: stepMs = the pair's own span snapped to a
+// seen cadence, StepTracker::Seen, at the playback rate; 0 = none -> 0) at the plan's on-screen rate R = plan x 1000 / planStepMs, bounded by the running graph
+// (its built multiplier; a higher k needs a rebuild). plan 0 (part A) -> R 0 -> 0 = no live call
+// CAD-4b2: a GPU timing's label = the k the core stamped on its pair (PushCoreGpuTiming.pairMultiplier), 0 (an older core) -> today's label
+inline int TimingK(uint32_t pairK, int label) { return pairK ? int(pairK) : label; }
+// CAD-4g: the per-k FG fit: each sample normalised by its OWN k's prior and show cost (norm(k) -> FgNorm), r = max(ms - show, ms * 0.5) / prior,
+// then one p95 over the ratios (index min(n - 1, n * 0.95)) for the one (method, quality) scale's EMA. Part A (plan 0): every sample at the label,
+// a monotone map of ms -> bit for bit the pre-4h LearnCosts expression max(p95 - show, p95 * 0.5) / prior over the raw times. Under 48 samples
+// or a prior <= 0 -> 0 (no fit). Part B: k = TimingK (the pair's stamped k). Caller: LearnCosts (its only FG fit since CAD-4h)
+struct FgSample { uint32_t pairK; double ms; };
+// the fit's sample floor and percentile: the pre-4h LearnCosts p95 over at least 48 FG samples, kept bit for bit (CAD-4g above)
+constexpr size_t kFgFitMinSamples = 48; constexpr double kFgFitPct = 0.95;
+struct FgNorm { double prior, show; };
+template <class Norm> inline double FgFitRatio(uint32_t plan, int label, const FgSample* s, size_t n, Norm norm)
+{
+    std::vector<double> r;
+    for (size_t i = 0; i < n; ++i) {
+        const FgNorm k = norm(plan ? TimingK(s[i].pairK, label) : label);
+        if (!(k.prior > 0)) return 0;
+        r.push_back(std::max(s[i].ms - k.show, s[i].ms * 0.5) / k.prior);
+    }
+    if (r.size() < kFgFitMinSamples) return 0;
+    std::sort(r.begin(), r.end());
+    return r[std::min(r.size() - 1, size_t(r.size() * kFgFitPct))];
+}
+// CAD-4h: the applied source (CAD-5: replaces the filter's applied fps) and the one rule for "the source moved" since it, two bits that
+// the callers take apart: kFpsMoved = fps over 3 % off the applied one (applied 0 = none yet; today's NR input, inputsBase, capOnlyInput),
+// kSeenMoved = the seen-cadence count changed (src.nCad; ruling 12-08: an input beside the ladder ask = the seamless swap, never inputsBase / NR)
+struct AppliedSource { double fps = 0; size_t seen = 0; };
+enum : int { kFpsMoved = 1, kSeenMoved = 2 };
+constexpr double kFpsMovedFrac = 0.03;   // the 3 % rule above: the Auto thread's one re-decide band for a re-measured fps (shared with the open's check)
+template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > kFpsMovedFrac ? kFpsMoved : 0) | (std::max<size_t>(src.nCad, 1) != std::max<size_t>(a.seen, 1) ? kSeenMoved : 0); }   // CAD-8: one seen cadence is fps itself (cad.sameAsk): 0 <-> 1 no input
+// CAD-19 / CAD-3b5: the half's even tag: the applied graph k when its next lower multiplier t (>= 2) plays evenly on the display (VRR, or
+// a whole refresh per output frame) and, with seen cadences, builds at t for all of them within the core's ceiling; else 0 (m_halfEvenFor)
+inline int HalfEvenFor(int k, int t, bool vrr, double refreshHz, double fps, const double* cad, size_t nCad, int ceiling)
+{
+    const bool even = t >= 2 && (vrr || CadenceEven(refreshHz, fps * double(t))) && (!nCad || BuiltMult(fps * double(t), cad, nCad, ceiling));
+    return even ? k : 0;
+}
+inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
+// CAD-4i (item D): the step of ScrExpected's window count: part B (plan > 0) at level 0 plays R = plan x 1000 / planStepMs whatever cadence plays
+// -> planStepMs; part A, the 2X and source levels and no plan step -> srcStepMs (as before). Caller: AdmissionTick, plan read under the tick's core lock (every m_runSettings writer holds m_coreLock)
+inline double WindowStepMs(uint32_t plan, int level, double planStepMs, double srcStepMs) { return plan && level <= 0 && planStepMs > 0 ? planStepMs : srcStepMs; }
+// CAD-3b11a: one ask equals another byte for byte (S = the core's settings: 4-byte fields only, no padding). The per-pair call keeps the
+// copy the core refused (run settings + k) and tries again only when k or the running graph's settings differ from it (SameAsk false);
+// the copier compares Auto's newest ask with the one the live apply used (a differing one stays pending)
+template <class S> inline bool SameAsk(const S& a, const S& b) { return std::memcmp(&a, &b, sizeof(S)) == 0; }
+// CAD-3b10: the seen-copy reader (SourceInfo, switch 1): the count first, then the elements (the writer stores them before the count; a new
+// stream's refill may mix old and new for one Auto tick, accepted); fps at the playback rate; returns how many it copied
+template <class A, class N> inline size_t SeenFps(const A* ms, const N& n, double rate, double* out, size_t cap) { size_t m = 0; for (size_t i = 0, c = std::min<size_t>(n, cap); i < c; ++i) if (const double v = ms[i]; v > 1.0) out[m++] = 1000.0 / v * (rate > 0 ? rate : 1.0); return m; }
+template <class S> inline bool SamePlan(const S& a, const S& b) { return PlanMult(a.multiplier, a.plan) == PlanMult(b.multiplier, b.plan); }   // CAD-3b9: two settings run the same plan (SameGraph)
 
 // The Deliver lead. Stock MPC-VR's "adjust present time" sleeps until (the frame's time - half a refresh period, whole ms)
 // before Present: delivering a little later than that makes it present at once, at the time the deliverer chose. hz = the

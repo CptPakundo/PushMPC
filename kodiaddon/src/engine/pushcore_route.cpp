@@ -18,7 +18,7 @@ extern "C" {
 }
 
 #include "pm_pushcore.h"
-#include "../../../pushmpc/include/pushmpc/pm_root.h"   // the data root from the names table
+#include "../../../pushmpc/include/pushmpc/pm_data_root.h"   // the data root from the names table
 #include "../../../mpvnative/engine/d3d11_content.h"   // ContentDetect's GPU tap and its detector thread
 
 using Microsoft::WRL::ComPtr;
@@ -51,8 +51,7 @@ std::wstring CoreDir()
 {
     std::wstring d = EnvW(L"PUSHMPC_CORE_DIR");
     if (!d.empty()) return d;
-    const std::wstring la = EnvW(L"LOCALAPPDATA");
-    return la.empty() ? std::wstring() : pm::DataRootWin(la) + L"\\core";
+    return pm::DataPath(L"core");
 }
 
 bool Exists(const std::wstring& p) { return !p.empty() && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }

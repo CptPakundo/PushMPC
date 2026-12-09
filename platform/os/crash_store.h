@@ -8,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"
 
 namespace pm::hdr {
 
@@ -89,10 +90,7 @@ private:
 // The player's default root; the tests only read it (their temp root must stay out of its folder), never write there.
 inline std::wstring DefaultCrashRoot()
 {
-    wchar_t b[MAX_PATH];
-    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH);
-    if (!n || n >= MAX_PATH) return L"";
-    return std::wstring(b) + L"\\PushMPC\\hdr";
+    return pm::DataPath(L"hdr");
 }
 }  // namespace pm::hdr
 #endif

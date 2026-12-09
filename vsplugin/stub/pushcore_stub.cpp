@@ -88,6 +88,23 @@ static void LogSettings(const PushCore* c, const char* when)
             c->ps.srMethod, c->ps.animeSrModel, c->ps.heldFrames, c->ps.animationMode, c->ps.holdFlags, c->ps.deband, c->ps.debandStrength,
             c->ps.multiplier, c->oi.width, c->oi.height);
 }
+// the one publish (pushcore_abi.h generation, as pushcore's hdrout::State::Publish): the multiplier and, on an HDR output with
+// PUSHCORE_STUB_HDR_META=peak,min,cll,fall (the cloud's rewritten case), the rewritten HDR10 block; +1 when nothing was published
+// yet or what a host must re-read (multiplier, hdrMetaRewritten, hdr10Metadata) changed
+static void Publish(PushCore* c)
+{
+    PushCoreOutputInfo n = c->oi; n.multiplier = c->k;
+    char b[96] = {}; unsigned peak = 0, mn = 0, cll = 0, fall = 0;
+    if (c->hdrOut && c->oi.hdrInput && GetEnvironmentVariableA("PUSHCORE_STUB_HDR_META", b, sizeof(b)) && sscanf_s(b, "%u,%u,%u,%u", &peak, &mn, &cll, &fall) == 4) {
+        n.hdrMetaRewritten = 1;
+        n.hdr10Metadata.maxMasteringLuminance = peak; n.hdr10Metadata.minMasteringLuminance = mn;
+        n.hdr10Metadata.maxContentLightLevel = uint16_t(cll); n.hdr10Metadata.maxFrameAverageLightLevel = uint16_t(fall);
+    }
+    const bool same = c->oi.generation && n.multiplier == c->oi.multiplier && n.hdrMetaRewritten == c->oi.hdrMetaRewritten &&
+                      std::memcmp(&n.hdr10Metadata, &c->oi.hdr10Metadata, sizeof(n.hdr10Metadata)) == 0;
+    if (!same) ++n.generation;
+    c->oi = n;
+}
 static bool ToRgb(PushCore* c, ID3D11Texture2D* src, uint32_t slice)
 {
     const uint32_t w = c->si.width, h = c->si.height;
@@ -204,16 +221,18 @@ PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreSt
     c->hdrOut = (si->transfer == 16 || si->transfer == 18 || c->ps.videoHdr) && si->displayHdr;
     ComPtr<ID3D11Device5> d5;
     if (!EnvInt("PUSHCORE_STUB_NO_FENCE", 0) && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&d5)))) d5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&c->fence));
-    OutSize(c); c->oi.multiplier = c->k;
+    OutSize(c);
     c->builtK = c->k; c->builtPs = c->ps;
     c->oi.dxgiFormat = c->hdrOut ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
     c->oi.hdrInput = (si->transfer == 16 || si->transfer == 18) ? 1 : 0; c->oi.hdrOutput = c->hdrOut ? 1 : 0;
+    Publish(c);
     snprintf(c->oi.description, sizeof(c->oi.description), "stub: source %ux%u %s -> output %ux%u; FG blend %uX%s", si->width, si->height, si->format ? "P010" : "NV12",
              c->oi.width, c->oi.height, c->k, c->hdrOut ? "; HDR10" : "");
     c->st.structSize = sizeof(c->st);
     const uint32_t n = ++g_opens;
     c->openNo = n;
-    StubLog("open %u %ux%u fmt %u k %u transfer %d displayHdr %u fence %d flags %u", n, si->width, si->height, si->format, c->k, si->transfer, si->displayHdr, c->fence ? 1 : 0, cfg->flags);
+    StubLog("open %u %ux%u fmt %u k %u transfer %d displayHdr %u fence %d flags %u meta %g/%g/%g", n, si->width, si->height, si->format, c->k, si->transfer, si->displayHdr, c->fence ? 1 : 0, cfg->flags,
+            si->masteringPeakNits, si->maxCllNits, si->maxFallNits);
     if (EnvInt("PUSHCORE_STUB_SR", 0)) LogSettings(c, "open");
     return c;
 }
@@ -287,10 +306,11 @@ PUSHCORE_API int pushcore_reload(PushCore* c)
     if (!c) return PUSHCORE_ERROR;
     if (!c->leased.empty()) return PUSHCORE_BUSY;
     if (const int fm = EnvInt("PUSHCORE_STUB_FAIL", 0); fm == 2 || (fm == 1 && c->ps.sr)) { StubLog("reload fails (PUSHCORE_STUB_FAIL %d)", fm); return PUSHCORE_ERROR; }
-    c->k = std::clamp<uint32_t>(c->ps.multiplier, 1, 8); c->oi.multiplier = c->k;
+    c->k = std::clamp<uint32_t>(c->ps.multiplier, 1, 8);
     c->builtK = c->k; c->builtPs = c->ps; c->draining = false;
     c->queue.clear(); c->havePrev = false;
     if (EnvInt("PUSHCORE_STUB_SR", 0)) { OutSize(c); c->pool.clear(); }   // the output size follows the settings
+    Publish(c);
     StubLog("reload k %u", c->k);
     if (EnvInt("PUSHCORE_STUB_SR", 0)) LogSettings(c, "reload");
     return PUSHCORE_OK;
@@ -304,7 +324,8 @@ PUSHCORE_API int pushcore_applySettings(PushCore* c)
     PushCoreSettings a = c->ps, b = c->builtPs; a.multiplier = b.multiplier = 0;
     const uint32_t k = c->ps.multiplier;
     if (std::memcmp(&a, &b, sizeof(a)) != 0 || k < 2 || k > c->builtK || c->builtK < 2) return PUSHCORE_NEEDS_REBUILD;
-    if (k != c->k) { c->k = k; c->oi.multiplier = k; StubLog("applySettings live k %u (built %u)", k, c->builtK); }
+    if (k != c->k) { c->k = k; StubLog("applySettings live k %u (built %u)", k, c->builtK); }
+    Publish(c);
     c->draining = false;   // no reload follows: the drain ends here (as pushcore's live path)
     return PUSHCORE_OK;
 }
@@ -322,6 +343,9 @@ PUSHCORE_API int pushcore_stats(PushCore* c, PushCoreStats* s)
     if (!c || !s) return PUSHCORE_ERROR;
     const uint32_t size = std::min<uint32_t>(s->structSize ? s->structSize : sizeof(*s), sizeof(*s));
     c->st.leasesOut = c->leased.size(); c->st.pendingFrames = c->queue.size();
+    // the upscaler that runs (the hosts report it from here): the stub runs what it was asked for
+    c->st.srMethod = c->ps.sr ? c->ps.srMethod : PUSHCORE_SR_METHOD_NONE;
+    c->st.animeSrModel = c->st.srMethod == PUSHCORE_SR_METHOD_PMML ? c->ps.animeSrModel : ~0u;
     {
         // PUSHCORE_STUB_ROUTE: the held-frame route armed with the given measured work (the hosts' route re-decide tests)
         char b[128] = {}; double t = 0, r = 0, rs = 0, cm = 0, cs = 0;
@@ -334,6 +358,7 @@ PUSHCORE_API int pushcore_stats(PushCore* c, PushCoreStats* s)
     return PUSHCORE_OK;
 }
 PUSHCORE_API int pushcore_takeGpuTimings(PushCore*, PushCoreGpuTiming*, uint32_t, uint32_t* n) { if (n) *n = 0; return PUSHCORE_OK; }
+PUSHCORE_API int pushcore_takeGpuTimingsSized(PushCore*, void*, uint32_t, uint32_t, uint32_t* n) { if (n) *n = 0; return PUSHCORE_OK; }
 PUSHCORE_API const char* pushcore_lastError(PushCore* c) { return c ? c->err.c_str() : "stub: no instance"; }
 PUSHCORE_API void pushcore_close(PushCore* c) { StubLog("close"); delete c; }
 PUSHCORE_API const PushCoreApi* pushcore_getApi(uint32_t abi)
@@ -341,7 +366,7 @@ PUSHCORE_API const PushCoreApi* pushcore_getApi(uint32_t abi)
     if (abi != PUSHCORE_ABI_VERSION) return nullptr;
     static const PushCoreApi api = { sizeof(PushCoreApi), PUSHCORE_ABI_VERSION, pushcore_abiVersion, pushcore_open, pushcore_canSubmit, pushcore_submit, pushcore_poll,
         pushcore_presented, pushcore_reload, pushcore_flush, pushcore_outputInfo, pushcore_stats, pushcore_takeGpuTimings, pushcore_lastError, pushcore_close,
-        pushcore_submit2, pushcore_applySettings, pushcore_setSettings, pushcore_importChainSession };
+        pushcore_submit2, pushcore_applySettings, pushcore_setSettings, pushcore_importChainSession, pushcore_takeGpuTimingsSized };
     return &api;
 }
 PUSHCORE_API uint32_t pushcore_stub_opens(void) { return g_opens; }

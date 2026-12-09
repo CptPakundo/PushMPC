@@ -11,5 +11,9 @@
   "texts": [
     { "path": "LICENSE.md", "size": 1065, "sha256": "7537220F50C6430D953EDA8BFF01F0817014E604CB3607F3B62C786D070D8570" },
     { "path": "THIRD_PARTY_NOTICES.txt", "size": 11299, "sha256": "4963071AAD4988B4B2323A35EB36AE0FBB23FABA3D50BE03CF0D85313F5206B9" }
+  ],
+  "upstream": [
+    {"name": "DLSS-G port (RTX 20/30, GTX 16)", "pinned": "/version", "git": "https://github.com/sdli1995/dlssg_for_sm86", "pattern": "v?(?P<v>\\d+(?:\\.\\d+)+(?:-[\\w.]+)?)"},
+    {"name": "DLSS-G port runtime", "pinned": "/runtime/version", "none": "comes inside the Veyra NVIDIA runtime package (follows it)"}
   ]
 }

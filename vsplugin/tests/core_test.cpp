@@ -36,12 +36,13 @@ struct Src {
     }
 };
 
-static int Run(CoreHost& h, OutFmt fmt, uint32_t w, uint32_t hh, int bits, int transfer, uint32_t displayHdr, int k, int frames, Reuse expect, int skipExpect = -1)
+static int Run(CoreHost& h, OutFmt fmt, uint32_t w, uint32_t hh, int bits, int transfer, uint32_t displayHdr, int k, int frames, Reuse expect, int skipExpect = -1, uint32_t curvePeak = 0)
 {
     std::string err;
     PushCoreStreamInfo si = {}; si.structSize = sizeof(si); si.width = w; si.height = hh; si.format = bits > 8 ? PUSHCORE_INPUT_P010 : PUSHCORE_INPUT_NV12;
     si.fpsNum = 24000; si.fpsDen = 1001; si.range = 1; si.matrix = transfer == 16 ? 9 : 1; si.primaries = transfer == 16 ? 9 : 1; si.transfer = transfer; si.displayHdr = displayHdr;
     PushCoreSettings ps; memset(&ps, 0, sizeof(ps)); ps.structSize = sizeof(ps); ps.multiplier = uint32_t(k);
+    if (curvePeak) { ps.extMask |= PUSHCORE_EXT_HDR_CURVE; std::snprintf(ps.hdrCurve, sizeof(ps.hdrCurve), "darkRoom"); ps.hdrCurvePeakNits = curvePeak; }   // HDRC-2d7: Veyra's HDR curve alone
     CoreKey key; key.width = w; key.height = hh; key.format = si.format; key.fpsNum = si.fpsNum; key.fpsDen = si.fpsDen; key.range = si.range; key.matrix = si.matrix;
     key.primaries = si.primaries; key.transfer = si.transfer; key.displayHdr = displayHdr; key.adapterLuid = h.DeviceLuid();
     key.settings.assign(reinterpret_cast<uint8_t*>(&ps), reinterpret_cast<uint8_t*>(&ps) + sizeof(ps));
@@ -521,6 +522,8 @@ int main(int argc, char** argv)
     CHECK(opens && opens() == 1);
     // 4:2:0 on the GPU (the compute shader), 8-bit
     Run(h, OutFmt::Yuv420P8, 320, 180, 8, 1, 0, 2, 20, Reuse::Flush);
+    // HDRC-2d7: a change of Veyra's HDR curve alone (the live-only class, pm::GraphPart equal): flush + setSettings, no reload, no open
+    Run(h, OutFmt::Yuv420P8, 320, 180, 8, 1, 0, 2, 20, Reuse::Live, -1, 600);
     // HDR: P010 PQ source on an HDR display -> R10G10B10A2 -> RGB30, then 4:2:0 10-bit: another stream, reopen
     Run(h, OutFmt::Rgb30, 256, 144, 10, 16, 1, 3, 20, Reuse::Reopen);
     Run(h, OutFmt::Yuv420P10, 256, 144, 10, 16, 1, 3, 20, Reuse::Flush);

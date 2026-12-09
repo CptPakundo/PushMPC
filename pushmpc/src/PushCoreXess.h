@@ -124,7 +124,7 @@ XefgSelfTestResult xefgSelfTest(uint64_t adapterLuid, bool warp, uint32_t multip
 // quality 1..4 = PushMPC's sharpening levels: Performance, Balanced, Quality, Ultra Quality (the XeSS preset whose input
 // range holds the real scale; Native AA when the source is at the output size).
 const void* srProvider(uint32_t quality);
-// this build has FsrSrBackend's provider slot (PushFPS with the XeSS hunks of patches/engine/veyra-2.2.4-pushmpc.patch)
+// this build has FsrSrBackend's provider slot (PushFPS with the XeSS hunks of the engine patch named in scripts/engine-pin.json)
 bool srProviderBuilt();
 struct XessSrSelfTestResult {
     bool ran = false, passed = false;
