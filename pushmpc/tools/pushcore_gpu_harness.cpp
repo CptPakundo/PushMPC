@@ -338,7 +338,7 @@ int wmain(int argc, wchar_t** argv) {
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
     uint64_t cutAt = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false;
     uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
-    uint64_t liveAt = 0; std::function<void(PushCoreSettings&)> liveEdit;   // TEST ONLY --nr-dials-at / --hdrcurve-at: the one live change
+    uint64_t liveAt = 0; std::function<void(PushCoreSettings&)> liveEdit;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the one live change
     PushCoreSettings ps{};
     ps.structSize = sizeof(ps); ps.source = PUSHCORE_SETTINGS_PUSHMPC; ps.sr = 1; ps.srQuality = 4; ps.srTarget = PUSHCORE_SR_TARGET_4K;
     ps.multiplier = 4; ps.vfgQuality = 1; ps.nrTone = ps.nrStructure = 1; ps.fgBackend = PUSHCORE_FG_VFG; ps.fgTier = 1;
@@ -371,7 +371,14 @@ int wmain(int argc, wchar_t** argv) {
         // TEST ONLY live change, once: right after source N the run's settings with this edit go through pushcore_setSettings +
         // pushcore_applySettings (a player's live path); the returns, the frames inside and the output info are printed (LIVE-AT),
         // the core's log says whether it applied live. No reload follows. --nr-dials-at "N:<the 10 --nr-dials values>" (NR on +
-        // these dials); --hdrcurve-at "N:<Veyra preset id[:display peak]>" or "N:off" (only the HDR curve fields: the live-only class)
+        // these dials); --hdrcurve-at "N:<Veyra preset id[:display peak]>" or "N:off" (only the HDR curve fields: the live-only class);
+        // --multiplier-at "N:k" (frame generation k per source frame, k <= the graph's: the live multiplier; OUTPUT META mult=)
+        if (k == L"--multiplier-at") {
+            unsigned long long at = 0; unsigned m = 0;
+            if (swscanf_s(v.c_str(), L"%llu:%u", &at, &m) != 2 || at == 0 || m == 0) { std::cout << "--multiplier-at needs N:k, N >= 1, k >= 1\n"; return 1; }
+            liveAt = uint64_t(at); liveEdit = [m](PushCoreSettings& s2) { s2.multiplier = m; };
+            continue;
+        }
         if (k == L"--nr-dials-at") {
             float f[10]{}; unsigned long long at = 0;
             if (swscanf_s(v.c_str(), L"%llu:%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &at, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8], &f[9]) != 11 || at == 0) {
@@ -751,7 +758,7 @@ int wmain(int argc, wchar_t** argv) {
                               ps.nrAutoMask, ps.nrResidualTotal, ps.nrTemporal, ps.nrSize, ps.nrModel) : std::string());
     }
     if (liveAt && (!useSettings || !api->setSettings || !api->applySettings)) {
-        std::cout << "--nr-dials-at / --hdrcurve-at need the settings route (--nr / --nr-dials / --backend / --hdrcurve) and a core with setSettings + applySettings\n";
+        std::cout << "--nr-dials-at / --hdrcurve-at / --multiplier-at need the settings route (--nr / --nr-dials / --backend / --hdrcurve) and a core with setSettings + applySettings\n";
         return 1;
     }
     char err[1024]{};
@@ -812,8 +819,8 @@ int wmain(int argc, wchar_t** argv) {
                                                                  oi.egressMode == PUSHCORE_EGRESS_DIRECT ? "direct" : "copy", oi.dxgiFormat);
     const auto outputMeta = [&](const char* when) {   // at open and after the run (a failed curve pass re-resolves it)
         PushCoreOutputInfo i{};
-        if (api->outputInfo(core, &i) == PUSHCORE_OK && i.hdrOutput) std::cout << std::format("OUTPUT META{}: rewritten={} peak={} min={} cll={} fall={} gen={}\n", when,
-            i.hdrMetaRewritten, i.hdr10Metadata.maxMasteringLuminance, i.hdr10Metadata.minMasteringLuminance, i.hdr10Metadata.maxContentLightLevel, i.hdr10Metadata.maxFrameAverageLightLevel, i.generation);
+        if (api->outputInfo(core, &i) == PUSHCORE_OK && i.hdrOutput) std::cout << std::format("OUTPUT META{}: rewritten={} peak={} min={} cll={} fall={} gen={} mult={}\n", when,
+            i.hdrMetaRewritten, i.hdr10Metadata.maxMasteringLuminance, i.hdr10Metadata.minMasteringLuminance, i.hdr10Metadata.maxContentLightLevel, i.hdr10Metadata.maxFrameAverageLightLevel, i.generation, i.multiplier);
     };
     outputMeta("");
     const uint32_t m = oi.multiplier;
@@ -830,7 +837,8 @@ int wmain(int argc, wchar_t** argv) {
     // --- run ---
     std::deque<PushCoreFrame> queue;
     std::vector<int64_t> sourcePts;
-    std::vector<uint32_t> perSource;
+    std::vector<uint32_t> perSource, perSourceM;   // outputs per source, and the multiplier each source was submitted under (a live change moves it)
+    uint32_t mNow = m;
     uint64_t submitted = 0, presentedCount = 0, real = 0, generated = 0, orderErrors = 0, ptsErrors = 0, sizeErrors = 0, busy = 0;
     uint64_t late = 0, pngs = 0, pngFail = 0;
     int64_t lastPts = INT64_MIN, lastRealPts = INT64_MIN, prevOutPts = INT64_MIN;
@@ -1000,7 +1008,7 @@ int wmain(int argc, wchar_t** argv) {
             else if (f.sourceIndex == 0) ++ptsErrors;
             else {
                 const int64_t a = sourcePts[f.sourceIndex - 1], d = b - a;
-                const int64_t expect = a + (d / m) * f.subframe + ((d % m) * f.subframe + m / 2) / m;   // FrameBatch::interpolate
+                const int64_t k = perSourceM[f.sourceIndex], expect = a + (d / k) * f.subframe + ((d % k) * f.subframe + k / 2) / k;   // FrameBatch::interpolate
                 if (f.pts100ns != expect) ++ptsErrors;
             }
             ++perSource[f.sourceIndex];
@@ -1074,7 +1082,7 @@ int wmain(int argc, wchar_t** argv) {
             submitMs += msBetween(t, Clock::now());
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
-                sourcePts.push_back(pts); perSource.push_back(0); ++submitted; nextDisc = false;
+                sourcePts.push_back(pts); perSource.push_back(0); perSourceM.push_back(mNow); ++submitted; nextDisc = false;
                 if (liveAt && submitted == liveAt) {   // TEST ONLY --nr-dials-at / --hdrcurve-at: the live settings path, once
                     PushCoreSettings s2 = ps; liveEdit(s2);
                     const uint64_t inside = pending();
@@ -1086,6 +1094,7 @@ int wmain(int argc, wchar_t** argv) {
                                              ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now())) << std::flush;
                     if (ra == PUSHCORE_ERROR) std::cout << "LIVE-AT error: " << api->lastError(core) << "\n";
                     outputMeta(" LIVE-AT");
+                    if (PushCoreOutputInfo li{}; ra == PUSHCORE_OK && api->outputInfo(core, &li) == PUSHCORE_OK && li.multiplier) mNow = li.multiplier;   // the next sources' count
                 }
                 if (stepAt && stepMode && !stepDone && submitted == stepAt) { stepDone = true; if (!step()) { std::cout << "STEP FAILED: " << api->lastError(core) << "\n"; failed = true; break; } }
                 if (donor && submitted == twoGraphAt) {   // P294: the handover, as HandOverVideoSr runs it (release old, upgrade new, close old)
@@ -1170,10 +1179,11 @@ int wmain(int argc, wchar_t** argv) {
     uint64_t seekDropped = 0;   // P423: sources from before the seek that never came out (the frames inside at the flush)
     if (!heldOn) for (size_t i = 0; i < perSource.size(); ++i) {
         if (flushAt && i < flushAt && perSource[i] == 0) { ++seekDropped; std::cout << std::format("STEP seek dropped source {} (pts {})\n", i, sourcePts[i]); continue; }
-        if (perSource[i] != (i == 0 || (flushAt && i == flushAt) || (stepMode == 2 && srcBase && i == srcBase) ? 1u : m)) ++countMismatch;
+        if (perSource[i] != (i == 0 || (flushAt && i == flushAt) || (stepMode == 2 && srcBase && i == srcBase) ? 1u : perSourceM[i])) ++countMismatch;
     }
     if (stepMode) std::cout << std::format("STEP summary mode {} at {}: seekDropped {}\n", stepMode, stepAt, seekDropped);
-    const uint64_t expected = heldOn ? presentedCount : submitted ? 1 + (submitted - 1) * m - seekDropped : 0;   // P423: minus the sources a TEST ONLY seek dropped
+    uint64_t expected = heldOn ? presentedCount : submitted ? 1 - seekDropped : 0;
+    if (!heldOn) for (size_t i = 1; i < perSourceM.size(); ++i) expected += perSourceM[i];   // P423: minus the sources a TEST ONLY seek dropped
     if (heldOn) {
         // output steps on the 1/k grid of the source interval: on-grid share, the step histogram
         const double grid = sourcePts.size() > 1 ? double(sourcePts.back() - sourcePts.front()) / double(sourcePts.size() - 1) / m : 1;
