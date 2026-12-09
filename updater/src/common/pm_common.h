@@ -88,7 +88,7 @@ bool RegSetStr(HKEY root, const std::wstring& key, const std::wstring& name, con
 bool RegSetDword(HKEY root, const std::wstring& key, const std::wstring& name, DWORD v);
 bool RegDeleteTreeKey(HKEY root, const std::wstring& key);
 
-// ------------------------------------------------------------------ versions: 0.6.0, 0.6.1-beta.2, 1.0.0+veyra2.2.4
+// ------------------------------------------------------------------ versions: pm::update::CompareVersions (logic/update/update.h)
 int CompareVersions(const std::string& a, const std::string& b);
 
 // ------------------------------------------------------------------ logging (UTF-8, one line per call, timestamped)

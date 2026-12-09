@@ -6,10 +6,18 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace pm::hdr {
 
 // ---- EDID parse -------------------------------------------------------------------------------------------------
+struct ScreenId {                  // screen identity from the EDID base block (bytes 8-17, the 18-byte descriptors)
+    std::string maker;             // 3-letter PnP id
+    std::string name;              // monitor name descriptor
+    std::string serialText;        // serial string descriptor ("" = none)
+    uint32_t serial = 0;           // binary serial (some screens report a fixed dummy value)
+    uint16_t product = 0;          // product code: loose (one screen can report two codes), never required to match
+};
 struct EdidCaps {
     bool valid = false;            // base block header + checksum OK
     int blocks = 0;                // blocks parsed (base + extensions within the buffer)
@@ -32,6 +40,7 @@ struct EdidCaps {
     // HDMI Forum VSDB (OUI C4-5D-D8): game-related flags
     bool hfVsdb = false, allm = false;   // ALLM: auto low-latency mode (game mode signalling)
     uint64_t hash = 0;             // FNV-1a 64 over the whole buffer (identity for the display record)
+    ScreenId id;                   // maker, name, serials (for the calibration pin; not part of the watcher record's compare)
 };
 
 inline uint64_t Fnv1a64(const uint8_t* p, size_t n)
@@ -112,6 +121,17 @@ inline EdidCaps ParseEdid(const uint8_t* b, size_t size)
     if (!detail::SumOk(b)) return c;
     c.valid = true; c.blocks = 1; c.hash = Fnv1a64(b, size);
     c.declaredExt = b[126];
+    const unsigned m = unsigned(b[8]) << 8 | b[9];
+    for (int sh : { 10, 5, 0 }) { const unsigned l = (m >> sh) & 31; if (l >= 1 && l <= 26) c.id.maker += char('A' + l - 1); }
+    c.id.product = uint16_t(b[10] | b[11] << 8);
+    c.id.serial = uint32_t(b[12]) | uint32_t(b[13]) << 8 | uint32_t(b[14]) << 16 | uint32_t(b[15]) << 24;
+    for (int d = 54; d <= 108; d += 18) {                        // display descriptors: 0xFC name, 0xFF serial string
+        if (b[d] || b[d + 1] || (b[d + 3] != 0xFC && b[d + 3] != 0xFF)) continue;
+        std::string t;
+        for (int i = 5; i < 18 && b[d + i] != 0x0A; ++i) t += char(b[d + i] >= 32 && b[d + i] < 127 ? b[d + i] : '?');
+        while (!t.empty() && t.back() == ' ') t.pop_back();
+        (b[d + 3] == 0xFC ? c.id.name : c.id.serialText) = t;
+    }
     // HF-EEODB: first CTA extension, first data block, extended tag 0x78; its count overrides byte 126
     if (size >= 256 && b[128] == 0x02 && b[130] >= 7 && b[130] <= 127) {
         const uint8_t* p = b + 128 + 4;

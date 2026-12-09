@@ -738,6 +738,8 @@ static int config_output(AVFilterLink *outlink)
     if (!s->api)
         return start_passthrough(ctx, "the PushMPC engine module (" PM_ENGINE_FILE ") was not found");
 
+    snprintf(num, sizeof(num), "%u", PMENG_ABI_MINOR);   /* what this filter fills (pmeng.h minor list) */
+    add_opt(opts, sizeof(opts), "pmeng_minor", num);
     add_opt(opts, sizeof(opts), "smoother", s->smoother);
     add_opt(opts, sizeof(opts), "sharper", s->sharper);
     add_opt(opts, sizeof(opts), "backend", s->backend);
@@ -1142,6 +1144,7 @@ static int process(AVFilterContext *ctx, AVFrame *in)
     im.matrix = in->colorspace;
     im.primaries = in->color_primaries;
     im.transfer = in->color_trc;
+    pmeng_image_static_meta(&im, in);   /* minor 6: the frame's HDR10 static metadata (0 = none) */
 
     /* bookkeeping before submit: outputs of this frame may be ready right away */
     props = s->props[s->seq % PM_RING];

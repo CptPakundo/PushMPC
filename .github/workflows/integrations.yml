@@ -157,10 +157,10 @@ jobs:
           $dl = "$env:RUNNER_TEMP\dl"; $pin = Get-Content scripts/vapoursynth-pin.json -Raw | ConvertFrom-Json
           $log = "$env:RUNNER_TEMP\players.txt"
           # shinchiro mpv (pinned) where PushMPC looks for it
-          $f = Join-Path $dl (Split-Path $pin.mpvForCi.url -Leaf); if (-not (Test-Path $f)) { Invoke-WebRequest $pin.mpvForCi.url -OutFile $f }
-          if ((Get-FileHash $f).Hash -ne $pin.mpvForCi.sha256) { throw 'mpv sha' }
+          $f = Join-Path $dl (Split-Path $pin.shinchiroMpv.url -Leaf); if (-not (Test-Path $f)) { Invoke-WebRequest $pin.shinchiroMpv.url -OutFile $f }
+          if ((Get-FileHash $f).Hash -ne $pin.shinchiroMpv.sha256) { throw 'mpv sha' }
           7z x $f "-o$env:LOCALAPPDATA\Programs\mpv" -y | Out-Null
-          "mpv: $($pin.mpvForCi.tag)" | Tee-Object -Append $log
+          "mpv: $($pin.shinchiroMpv.tag)" | Tee-Object -Append $log
           # mpv.net (latest release, portable zip)
           $rel = gh api repos/mpvnet-player/mpv.net/releases/latest | ConvertFrom-Json
           $a = $rel.assets | Where-Object { $_.name -match 'portable.*x64.*\.zip$|x64.*portable.*\.zip$' } | Select-Object -First 1

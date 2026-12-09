@@ -136,7 +136,7 @@ add_dependencies(pushcore_gpu_harness pushcore_gpu_harness_runtime)
 
 # G10: Intel XeSS frame generation (headless swap chain) and XeSS SR need the XeSS SDK headers (PushFPS's VEYRA_XESS_ROOT,
 # fetched by release.yml); without them pushcore builds and reports both as "built without the Intel XeSS SDK"
-# (PushCoreXessStub.cpp). XeSS SR also needs the FsrSrBackend provider slot (the XeSS hunks of patches/engine/veyra-2.2.4-pushmpc.patch).
+# (PushCoreXessStub.cpp). XeSS SR also needs the FsrSrBackend provider slot (the XeSS hunks of the engine patch named in scripts/engine-pin.json).
 if(VEYRA_XESS_ROOT AND EXISTS "${VEYRA_XESS_ROOT}/inc/xess_fg/xefg_swapchain_d3d12.h" AND EXISTS "${VEYRA_XESS_ROOT}/inc/xess/xess_d3d12.h")
   target_sources(pushcore_dll PRIVATE src/PushCoreXefg.cpp src/PushCoreXessSr.cpp)
   target_include_directories(pushcore_dll PRIVATE "${VEYRA_XESS_ROOT}/inc")
@@ -186,7 +186,9 @@ function(pushmpc_collect_shader_targets dir out)
 endfunction()
 function(pushmpc_add_release_target)
   pushmpc_collect_shader_targets("${CMAKE_SOURCE_DIR}" _shaders)
-  add_custom_target(pushmpc_release)
+  # OSD-F1: the compiled shaders beside pushcore.dll (core\shaders, the installed layout), so the build's pushmpc\ folder is a
+  # runnable core folder (CoreFolder) like the harness's runtime files above, with no hand-staged copy
+  add_custom_target(pushmpc_release COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_BINARY_DIR}/shaders" "$<TARGET_FILE_DIR:pushcore_dll>/shaders")
   add_dependencies(pushmpc_release ${_shaders} pushcore_dll pushcore_hip_preflight pushcore_gpu_harness pushcore_zluda_vsr_worker pmml_winml_ep)
 endfunction()
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL pushmpc_add_release_target)

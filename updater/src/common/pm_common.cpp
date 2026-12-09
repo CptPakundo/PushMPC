@@ -1,5 +1,6 @@
 // PushMPC installer and updater: strings, files, hashes, manifests, registry, versions, logging, processes.
 #include "pm_common.h"
+#include "../../../logic/update/update.h"
 
 #include <bcrypt.h>
 #include <shellapi.h>
@@ -311,40 +312,8 @@ bool RegDeleteTreeKey(HKEY root, const std::wstring& key) {
     return true;
 }
 
-// ================================================================== versions
-namespace {
-std::vector<long long> Numbers(const std::string& s) {
-    std::vector<long long> v; long long cur = -1;
-    for (char c : s) {
-        if (c >= '0' && c <= '9') cur = (cur < 0 ? 0 : cur * 10) + (c - '0');
-        else if (cur >= 0) { v.push_back(cur); cur = -1; }
-    }
-    if (cur >= 0) v.push_back(cur);
-    return v;
-}
-int CompareNums(const std::vector<long long>& a, const std::vector<long long>& b) {
-    for (size_t i = 0; i < std::max(a.size(), b.size()); i++) {
-        long long x = i < a.size() ? a[i] : 0, y = i < b.size() ? b[i] : 0;
-        if (x != y) return x < y ? -1 : 1;
-    }
-    return 0;
-}
-}
-int CompareVersions(const std::string& a0, const std::string& b0) {
-    auto split = [](const std::string& v, std::string& main, std::string& pre, std::string& build) {
-        std::string s = v; if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s = s.substr(1);
-        size_t plus = s.find('+'); build = plus == std::string::npos ? "" : s.substr(plus + 1);
-        std::string mp = s.substr(0, plus);
-        size_t dash = mp.find('-'); pre = dash == std::string::npos ? "" : mp.substr(dash + 1);
-        main = mp.substr(0, dash);
-    };
-    std::string am, ap, ab, bm, bp, bb;
-    split(a0, am, ap, ab); split(b0, bm, bp, bb);
-    if (int c = CompareNums(Numbers(am), Numbers(bm))) return c;
-    if (ap.empty() != bp.empty()) return ap.empty() ? 1 : -1;      // 0.6.0 > 0.6.0-beta.1
-    if (int c = CompareNums(Numbers(ap), Numbers(bp))) return c;
-    return CompareNums(Numbers(ab), Numbers(bb));                  // +veyra2.2.5 > +veyra2.2.4 (the core's engine build)
-}
+// ================================================================== versions (the one order lives in the update module)
+int CompareVersions(const std::string& a, const std::string& b) { return update::CompareVersions(a, b); }
 
 // ================================================================== log
 std::wstring Log::path_;

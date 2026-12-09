@@ -92,7 +92,7 @@ selftest::Result testXessSr(const selftest::Context& ctx) {
     o.verdict = verdict(r.ran, r.passed, r.note);
     o.fields = {{"psnr", std::format("{:.2f}", r.psnrXess)}, {"psnrBilinear", std::format("{:.2f}", r.psnrBilinear)},
                 {"msPerFrame", std::format("{:.3f}", r.msPerFrame)}, {"ms4k", std::format("{:.2f}", ms4k)}, {"version", r.version},
-                {"providerSlot", srProviderBuilt() ? "yes" : "no (PushFPS without the FsrSrBackend provider slot)"}, {"pan", r.summary}};
+                {"providerSlot", srProviderBuilt() ? "yes" : "no (this engine build has no FsrSrBackend provider slot)"}, {"pan", r.summary}};
     // the same probe on a still picture, with history and with a reset every frame: does XeSS collapse to the source grid
     // without camera jitter (FSR 3.1 did, F-T3)? Numbers only: the verdict stays the pan's
     if (r.ran) {
@@ -151,7 +151,7 @@ XessCaps capabilities(const DXGI_ADAPTER_DESC1& d, const std::wstring& driver, b
         return std::tuple<bool, bool, std::string>{r.ran, r.passed, std::format("{} ms4k={:.2f}", r.note, xefgMs4kOf(r))};
     }, c.fgHw, c.fgOn, c.fgWhy, tfg);
     if (tfg.known) c.fgMs4k = numberAfter(tfg.reason, L"ms4k=");
-    decide(pmu::Unlock::XessSr, srFiles, srWhy, srProviderBuilt(), "this pushcore has no slot for XeSS SR (PushFPS without the FsrSrBackend provider patch)", [&] {
+    decide(pmu::Unlock::XessSr, srFiles, srWhy, srProviderBuilt(), "this pushcore has no slot for XeSS SR (an engine build without the engine patch's FsrSrBackend provider)", [&] {
         uint32_t w = 0, h = 0;
         const XessSrSelfTestResult r = runSr(luid, false, w, h);
         return std::tuple<bool, bool, std::string>{r.ran, r.passed, std::format("{} ms4k={:.2f}", r.note, ms4kOf(r, w, h))};

@@ -5,9 +5,11 @@
 // model.state: levels (labels per type, top first; needed for "context" levels), cost[type][edge] = {ms, measured},
 // marks = {justChanged, next} (step numbers), now[type] = running tier, locked[type] = reason. model.select = a step
 // number: selects (once) the row holding it, e.g. marks.justChanged when the status line's "why?" opens the page.
+// model.everyStep = the "Every step" view: every row open with its figures, controls only on the selected row.
 // Group members carry the same mode control as rows, so moving a setting into the Auto group is undone from the group.
 // The pure core (Rows.rows/at/move/setMode) has no DOM and runs in node.
 (() => {
+  const { h } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;   // the one DOM helper
   const lvls = (t, st) => (st.levels && st.levels[t.id]) || (t.kind === 'choice' ? t.impls.map(i => i.provider)
     : (Array.isArray(t.impls[0].levels) ? t.impls[0].levels.map(l => l.id) : []));
   const typeOf = s => typeof s === 'string' ? s : (s.block || s.step);
@@ -75,8 +77,6 @@
   const ICON = { pause: '<circle cx="7" cy="7" r="5.5"/><path d="M5.8 5v4M8.2 5v4"/>',
     link: '<path d="M3 2v5a2 2 0 0 0 2 2h6M8.5 6.5L11 9l-2.5 2.5"/>',
     lock: '<rect x="3" y="6.5" width="8" height="6" rx="1"/><path d="M4.8 6.5V4.5a2.2 2.2 0 0 1 4.4 0v2"/>' };
-  const h = (tag, cls, txt, tip) => { const e = document.createElement(tag); if (cls) e.className = cls;
-    if (txt !== undefined) e.textContent = txt; if (tip) e.dataset.tip = tip; return e; };
   const icon = (k, tip) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     s.setAttribute('viewBox', '0 0 14 14'); s.innerHTML = ICON[k]; s.dataset.tip = tip; s.setAttribute('tabindex', '0'); return s; };
   const cap = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
@@ -105,7 +105,7 @@
         el.append(h('div', 'fr', 'Frame rate changes below this line', 'Rows below this line change the frame rate on screen; Auto takes them last.')); }
       const row = h('div', 'row' + (r.auto ? ' grp' : '') + (r.lock ? ' lock' : '')); row.setAttribute('role', 'listitem');
       if (ui.sel === r.key) row.setAttribute('aria-current', 'true');
-      const head = h('div', 'rh'), open = ui.open.has(r.key) && !r.lock;
+      const head = h('div', 'rh'), open = (m.everyStep || ui.open.has(r.key)) && !r.lock;
       head.tabIndex = 0; head.dataset.key = r.key;
       const name = r.auto ? 'Auto group' : r.type.label;
       head.dataset.tip = r.lock ? name + ': ' + r.lock : (r.auto ? 'Auto group: Auto picks whichever member costs the least picture at that moment.'
@@ -130,7 +130,7 @@
       if (open) row.append(details(r, ri));
       el.append(row);
       // whole head toggles open; the details below never fold the row
-      head.onclick = () => { if (r.lock) return; ui.sel = r.key; open ? ui.open.delete(r.key) : ui.open.add(r.key); render(el, m); refocus(r.key); };
+      head.onclick = () => { if (r.lock) return; ui.sel = r.key; if (!m.everyStep) open ? ui.open.delete(r.key) : ui.open.add(r.key); render(el, m); refocus(r.key); };
       head.onkeydown = e => {
         if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); ui.sel = null;
           const to = ri + (e.key === 'ArrowUp' ? -1 : 1); const d = move(m.types, m.down, st, ri, to);
@@ -145,13 +145,14 @@
     });
     function refocus(k) { const n = el.querySelector('.rh[data-key="' + k + '"]'); if (n) n.focus(); }
     function details(r, ri) {
-      const d = h('div', 'det');
+      const d = h('div', 'det'), ctl = !m.everyStep || ui.sel === r.key;   // Every step: controls on the selected row only
       if (r.auto) {
         d.append(h('span', '', 'Members'));
         const l = h('div');
         r.mem.forEach((x, mi) => { const p = h('div', 'mem'); l.append(p);
-          p.append(h('span', '', x.type.label), modes(x, 'auto', k => change(setMode(m.types, m.down, st, ri, k, mi)))); });
+          p.append(h('span', '', x.type.label), ctl ? modes(x, 'auto', k => change(setMode(m.types, m.down, st, ri, k, mi))) : ''); });
         d.append(l);
+        if (!ctl) return d;
         const cb = h('label', 'cb', undefined, 'Auto avoids changes you can see, such as the frame rate, while other steps are left.'), i = h('input');
         i.type = 'checkbox'; i.checked = !!m.avoidVisible; i.onchange = () => { m.avoidVisible = i.checked; change(m.down); };
         cb.append(i, ' Keep the frame rate steady as long as possible'); d.append(h('span'), cb); return d;
@@ -162,7 +163,8 @@
         p.append(h('span', '', String(r.first + k - r.from)), h('span', '', cap(r.L[k]) + ' → ' + cap(r.L[k + 1])),
           h('span', 'f', c ? ms(c.ms) + ' · ' + (c.measured ? 'measured on this PC' : 'starting value') : 'not measured yet'));
         sl.append(p); }
-      d.append(sl, h('span', '', 'How it is lowered'));
+      d.append(sl); if (!ctl) return d;
+      d.append(h('span', '', 'How it is lowered'));
       d.append(modes(r, r.step ? 'step' : 'block', k => change(setMode(m.types, m.down, st, ri, k))));
       if (r.type.kind === 'ordinal' && r.L.length > 2) d.append(h('span', '', 'Limits'), range(r));
       return d;

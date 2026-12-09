@@ -7,6 +7,7 @@
 (() => {
   const cap = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
   const Rows = typeof module !== 'undefined' ? require('./rows.js') : window.Rows;
+  const { h } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;
   function sentence(m) {
     const st = m.state || {}, n = st.marks && st.marks.justChanged, a = n && Rows.at(m.types, m.down, st, n), last = st.last || {};
     if (!a) return 'Auto has not changed anything yet.';
@@ -18,7 +19,7 @@
     return 'Auto ' + (last.dir === 'up' ? 'raised ' : 'lowered ') + what + lv + ' a moment ago' + (last.why ? ', because ' + last.why : '') + '.';
   }
   function render(el, m) {
-    const st = m.state || {}, h = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined) e.textContent = txt; return e; };
+    const st = m.state || {};
     el.textContent = '';
     const s = h('p', 'now-s', sentence(m));
     s.dataset.tip = 'The on-screen status line\'s "why?" opens this page with this change selected.';
