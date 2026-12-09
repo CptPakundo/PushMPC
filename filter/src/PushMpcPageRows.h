@@ -6,17 +6,10 @@
 // is stored: an Apply without a change gives back exactly the stored settings (tests/contract/settings_corpus.cpp).
 // Dlg = the controls: sel / set (combo index, -1 = nothing selected), checked / check, text / setText, curve / setCurve (the
 // HDR curve's id). The filter's is the dialog, the contract's a plain map.
-#include "PushMpcSettings.h"
+#include "PushMpcAuto.h"   // kUpRows: the upscaler combo's rows
 #include "resource.h"
-#include "../../logic/auto/caps.h"
 
 namespace pm {
-// the upscaler combo's rows, in order: what each stores, its text, the capability it needs (Auto: none)
-struct UpRow { Upscaler v; const wchar_t* text; uint32_t cap; };
-inline constexpr UpRow kUpRows[] = { { Upscaler::Auto, L"Auto", kCapCount }, { Upscaler::Rtx, L"RTX VSR", kCapRtxVsr }, { Upscaler::Dlss, L"DLSS SR", kCapDlssSr },
-    { Upscaler::Fsr, L"FSR", kCapFsrSr }, { Upscaler::Nis, L"NIS", kCapNis }, { Upscaler::Xess, L"XeSS SR (Intel)", kCapXessSr },
-    { Upscaler::IntelVsr, L"Intel VSR", kCapIvsr }, { Upscaler::Anime, L"Anime upscaler", kCapAnimeSr } };
-
 // combo index <-> value. Level: Auto 0, Off 1, then the levels from `First` on (Smoother 2 = 2x, Sharper and on/off 1)
 template <int First> struct Level {
     static int idx(int v) { return v == kAuto ? 0 : v == kOff ? 1 : v + 2 - First; }

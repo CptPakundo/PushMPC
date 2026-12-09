@@ -52,6 +52,7 @@ LOGIC_MODULE(to_core)
         Settings p; settings::Poison(p);
         const Settings f = ForRoute(p, RouteId(r));
         CHECK_EQ(settings::Diffs(p, f), k.forces);
+        CHECK_EQ(int(f.hdrToSdr), int(r == kRouteDshow ? p.hdrToSdr : r == kRoutePcHost ? HdrToSdr::PushMpc : HdrToSdr::Player));   // who tone-maps, the exact word
         CHECK(sr || f.sharper == kOff);
         CHECK((k.stages & settings::kStage_nr) || f.cleanUp == kOff);
         CHECK((k.stages & settings::kStage_hdr) || f.sdrToHdr == kOff);

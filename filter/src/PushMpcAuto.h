@@ -778,14 +778,28 @@ inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
     }
     return false;
 }
+// The upscalers in the settings page's order, ONE row each: the page's text, the short and the full name, the capability it needs, its DLL
+// (version line), and its cost: whose law it counts (itself, or a stand-in's: DLSS SR has NO MEASURED COST of its own, RTX VSR's is counted),
+// that law's ms for a 4K output, the learned ratio, and the flag that makes the ms this GPU's own. No ms: RTX VSR's level tables, the anime model's.
+struct UpRow { Upscaler v; const wchar_t *text, *name, *full; uint32_t cap; const wchar_t* dll; Upscaler cost; double Costs::*ms = nullptr; double Costs::*scale = nullptr; bool Costs::*measured = nullptr; };
+inline constexpr UpRow kUpRows[] = {
+    { Upscaler::Auto, L"Auto", L"", L"upscaling", kCapCount, nullptr, Upscaler::Rtx },
+    { Upscaler::Rtx, L"RTX VSR", L"RTX VSR", L"RTX Video Super Resolution", kCapRtxVsr, L"nvngx_vsr.dll", Upscaler::Rtx },
+    { Upscaler::Dlss, L"DLSS SR", L"DLSS SR", L"DLSS Super Resolution", kCapDlssSr, L"nvngx_dlss.dll", Upscaler::Rtx },
+    { Upscaler::Fsr, L"FSR", L"FSR", L"AMD FSR", kCapFsrSr, L"amd_fidelityfx_upscaler_dx12.dll", Upscaler::Fsr, &Costs::fsrSr },
+    { Upscaler::Nis, L"NIS", L"NIS", L"NVIDIA Image Scaling", kCapNis, nullptr, Upscaler::Nis, &Costs::nisSr },
+    { Upscaler::Xess, L"XeSS SR (Intel)", L"XeSS SR", L"Intel XeSS Super Resolution", kCapXessSr, L"libxess.dll", Upscaler::Xess, &Costs::xessSr, &Costs::xessScale, &Costs::xessMeasured },
+    { Upscaler::IntelVsr, L"Intel VSR", L"Intel VSR", L"Intel Video Super Resolution", kCapIvsr, nullptr, Upscaler::IntelVsr, &Costs::ivsrSr, &Costs::ivsrScale, &Costs::ivsrMeasured },
+    { Upscaler::Anime, L"Anime upscaler", L"anime upscaler", L"Anime upscaler", kCapAnimeSr, nullptr, Upscaler::Anime } };
+inline constexpr const UpRow& UpRowOf(Upscaler u) { for (const UpRow& r : kUpRows) if (r.v == u) return r; return kUpRows[0]; }
+// what runs when `asked` is picked: itself where this GPU can, else (and for Auto) RTX VSR on NVIDIA RTX, else FSR, else NIS
+inline Upscaler UpscalerThatRuns(const Gpu& g, Upscaler asked) { return asked != Upscaler::Auto && g.has(UpRowOf(asked).cap) ? asked : g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis; }
 inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family = 0, Upscaler method = Upscaler::Rtx)
 {
     if (level < 1) return 0;
-    if (method == Upscaler::Fsr) return c.fsrSr * pix * c.vsrP95 * c.card;
-    if (method == Upscaler::Nis) return c.nisSr * pix * c.vsrP95 * c.card;
-    if (method == Upscaler::IntelVsr) return c.ivsrSr * pix * c.vsrP95 * c.ivsrScale * (c.ivsrMeasured ? 1.0 : c.card);
-    if (method == Upscaler::Xess) return c.xessSr * pix * c.vsrP95 * c.xessScale * (c.xessMeasured ? 1.0 : c.card);
-    if (method == Upscaler::Anime) return c.animeSrMs;   // absolute (PickAnimeSr)
+    const UpRow& u = UpRowOf(UpRowOf(method).cost);
+    if (u.ms) return c.*u.ms * pix * c.vsrP95 * (u.scale ? c.*u.scale : 1.0) * (u.measured && c.*u.measured ? 1.0 : c.card);
+    if (u.v == Upscaler::Anime) return c.animeSrMs;   // absolute (PickAnimeSr)
     const double* table = ar ? c.vsrAr : family == int(VsrStyle::HighBitrate) ? c.vsrUpHb : family == int(VsrStyle::Streaming) ? c.vsrUpSt : c.vsrUp;
     return table[std::min(level, 4) - 1] * pix * c.vsrP95 * c.vsrScale * c.card;
 }
@@ -977,7 +991,7 @@ inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u || m == PUSHCORE_SR_
 inline std::wstring UpscalerName(Upscaler u, int rtxLevel = 0, int animeModel = -1) {
     if (u == Upscaler::Rtx) return rtxLevel > 0 ? std::format(L"RTX VSR {}", rtxLevel) : std::wstring(L"RTX VSR");
     if (u == Upscaler::Anime) return animeModel >= 0 ? std::wstring(AnimeSrModel(animeModel).label) : std::wstring();
-    return u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS SR" : u == Upscaler::IntelVsr ? L"Intel VSR" : u == Upscaler::Dlss ? L"DLSS SR" : L"";
+    return UpRowOf(u).name;
 }
 // base quality, upgrade, and the fallback when the base cannot reach 2x (VFG: Medium -> High, Low; PushFlow: Balanced ->
 // Quality, Fast); the user's FG quality fixes it (PushFlow: Low/Medium/High = Fast/Balanced/Quality)
@@ -1124,7 +1138,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         const bool animeFirst = !g.has(kCapIvsr) || pushmpc::content::AutoAnimeSrBesideVsr(true, src.h);
         if (animeFirst && g.has(kCapAnimeSr)) {
             Gpu ga = g; ga.available &= ~((1u << kCapXessSr) | (1u << kCapIvsr));   // no recursion back into this branch
-            Choice ca = Decide(s, src, d, c, ga);
+            Choice ca = Decide(s, src, d, costsIn, ga);   // costsIn: the inner plan applies the family factors itself
             if (ca.srMethod == Upscaler::Anime) {
                 if (!g.has(kCapIvsr)) return ca;
                 ca.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
@@ -1132,14 +1146,14 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                 return AnimeSrOrFgStep(s.preset, std::move(ca), Decide(s, src, d, costsIn, gv));
             }
         }
-        Settings sf = s; sf.upscaler = g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
-        Choice cf = Decide(sf, src, d, c, g);
+        Settings sf = s; sf.upscaler = UpscalerThatRuns(g, Upscaler::Auto);
+        Choice cf = Decide(sf, src, d, costsIn, g);
         std::wstring why;
         for (const Upscaler u : { Upscaler::Xess, Upscaler::IntelVsr }) {
             if (u == Upscaler::Xess ? !xessAuto : !g.has(kCapIvsr)) continue;
             const wchar_t* name = u == Upscaler::Xess ? L"XeSS SR" : L"Intel VSR";
             Settings si = s; si.upscaler = u;
-            Choice ci = Decide(si, src, d, c, g);
+            Choice ci = Decide(si, src, d, costsIn, g);
             if (!ci.sr) return cf;   // nothing to upscale: the same either way
             if (ci.multiplier >= cf.multiplier && (ci.predictedMs <= ci.budgetMs || ci.predictedMs <= cf.predictedMs)) {
                 ci.sharperNote += std::format(L" ({}: no frame generation step lost){}", name, why);
@@ -1150,15 +1164,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         cf.sharperNote += why;
         return cf;
     }
-    // --- the upscaler: RTX VSR on NVIDIA RTX, else FSR, else NIS (the user's choice when this GPU can run it)
-    Upscaler method = g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
-    std::wstring methodNote;
-    if (s.upscaler == Upscaler::Rtx && !g.has(kCapRtxVsr)) methodNote = L" (RTX VSR: " + g.reason[kCapRtxVsr] + L")";
-    else if (s.upscaler == Upscaler::Fsr && !g.has(kCapFsrSr)) methodNote = L" (FSR: " + g.reason[kCapFsrSr] + L")";
-    else if (s.upscaler == Upscaler::IntelVsr && !g.has(kCapIvsr)) methodNote = L" (Intel VSR: " + g.reason[kCapIvsr] + L")";
-    else if (s.upscaler == Upscaler::Xess && !g.has(kCapXessSr)) methodNote = L" (XeSS SR: " + g.reason[kCapXessSr] + L")";
-    else if (s.upscaler == Upscaler::Anime && !g.has(kCapAnimeSr)) methodNote = L" (anime upscaler: " + g.reason[kCapAnimeSr] + L")";
-    else if (s.upscaler != Upscaler::Auto) method = s.upscaler;
+    // --- the upscaler: the user's choice when this GPU can run it, else the one that runs in its place, with the reason
+    Upscaler method = UpscalerThatRuns(g, s.upscaler);
+    const UpRow& picked = UpRowOf(s.upscaler);
+    const std::wstring methodNote = s.upscaler == Upscaler::Auto || method == s.upscaler ? L"" : std::format(L" ({}: {})", picked.name, g.reason[picked.cap]);
     r.srMethod = method;
     bool rtxSr = method == Upscaler::Rtx;
 
@@ -1202,7 +1211,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     } else if (asked) {
         r.animeSrNote = !g.has(kCapAnimeSr) ? L"pinned, not available" : src.h > 1080 ? L"pinned, not used: the source is above 1080 lines" : L"pinned, not used: the picture is not enlarged";
     }
-    if (method == Upscaler::Anime && r.animeModel < 0) method = g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
+    if (method == Upscaler::Anime && r.animeModel < 0) method = UpscalerThatRuns(g, Upscaler::Auto);
     r.srMethod = method;
     rtxSr = method == Upscaler::Rtx;
 
