@@ -565,6 +565,11 @@ function Add-UpstreamOverlay([string]$dest) {
         $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + $($o.Name) $($o.Url)"
     }
 }
+# The overlay rows a runtime carries ('<path> <pin>' of this vendor's rows, '|'-joined): with a folder, the rows whose file there
+# matches its pin (Write-RuntimeManifest records it as overlay=); without, every row (what a current runtime's manifest must record)
+function Get-OverlayPins([string]$dir) {
+    (@($Overlays | Where-Object { $RuntimeFileHashes.ContainsKey($_.Rel) -and (-not $dir -or (Test-PinnedFile (Join-Path $dir $_.Rel) $_.Pin)) } | ForEach-Object { "$($_.Rel) $($_.Pin)" }) -join '|')
+}
 function Copy-Existing([string]$from, [string]$to) {
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
     if ($LinkExisting -and ([IO.Path]::GetPathRoot($from) -ieq [IO.Path]::GetPathRoot($to))) {
@@ -1221,16 +1226,19 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
     }
     $lists = Get-RuntimeManifestLists -Now @(Get-RuntimeDlls $dest) -Base $baseDlls -Prev $prev -Common (Get-CommonRuntimeDlls $RuntimeFilesByVendor) -Vendor $pkg.Vendor -Dropped $RuntimeRemovedDlls
     Write-Manifest $dest @{ component = 'runtime'; version = $pkg.Version; vendor = $pkg.Vendor; subset = $Runtime.Subset; package = $pkg.Asset; 'package-url' = $pkg.Url
-                            'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote
+                            'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote; overlay = (Get-OverlayPins $dest)
                             optional = $lists.Optional; 'vendor-only' = $lists.VendorOnly; removed = $lists.Removed
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
-# Is the installed runtime this release's package with this installer's file list?
-function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime) {
+# Is the runtime in $dir this release's package with this installer's file list and the pins file's upstream overlays (manifest
+# overlay=)? -Package: the package part only (the overlays are then a small fetch, Prepare-Runtime).
+function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime, [switch]$Package) {
     $m = Read-Manifest $dir
     if (-not $m) { return $false }
     if ($m.kv['version'] -ne $pkg.Version -or $m.kv['package-sha256'] -ne $pkg.Sha256 -or $m.kv['subset'] -ne $Runtime.Subset) { return $false }
-    if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later    return -not (Test-ComponentFiles $dir)
+    if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later
+    if (-not $Package -and "$($m.kv['overlay'])" -ne (Get-OverlayPins)) { return $false }
+    return -not (Test-ComponentFiles $dir)
 }
 # the installed runtime's vendor= (NVIDIA or AMD), '' when there is none
 function Get-InstalledRuntimeVendor {
@@ -1278,12 +1286,26 @@ function Save-Choices($state) {
     Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ vendor = $GpuVendor; pmml = $pm; fsr = $fsr; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
         mpvbuild = $(if ($MpvBuild -eq 'No') { 'No' } else { 'Yes' }); libmpv = $(if ($LibmpvSwap -eq 'No') { 'No' } else { 'Yes' }) })
 }
-# Builds the runtime component for install/update into staging\runtime-<version>: from a staged runtime of the same
-# package and subset (developer builds), else from the package (cache, own download folder, or Veyra's release).
+# The runtime for install/update: the installed one when current (returned as is: nothing to do), else the staged copy when
+# current, else into staging\runtime-<version>: a runtime of this package already here (installed, then staged) with the upstream
+# overlays it lacks laid over a copy (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
+# install's files or the package (cache, own download folder, or Veyra's release), completed by Complete-Runtime.
 function Prepare-Runtime($pkg = $Runtime) {
-    $staged = Join-Path $StageDir 'runtime'
-    if (Test-RuntimeCurrent $staged $pkg) { Info "Runtime: the staged copy ($staged)"; return $staged }
     $dest = Join-Path $InstallDir "staging\runtime-$($pkg.Version)"
+    foreach ($base in @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))) {
+        if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
+        if (Test-RuntimeCurrent $base $pkg) { Info "Runtime: $base"; return $base }
+        Step "Runtime: $base with the upstream overlays"
+        if ($DryRun) { Add-UpstreamOverlay $base; return $null }
+        if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+        $root = (Resolve-Path $base).Path.TrimEnd('\')
+        foreach ($f in (Get-ChildItem $root -Recurse -File | Where-Object { $_.FullName -ne "$root\manifest.txt" })) { Copy-Existing $f.FullName (Join-Path $dest $f.FullName.Substring($root.Length + 1)) }
+        Add-UpstreamOverlay $dest
+        $kv = (Read-Manifest $base).kv; $kv['overlay'] = Get-OverlayPins $dest
+        if ($kv['overlay'] -ne (Get-OverlayPins)) { Remove-Item $dest -Recurse -Force; return $base }   # the package's copy stays (warned)
+        Write-Manifest $dest $kv   # a new file: manifest.txt is never a link into $base
+        return $dest
+    }
     if (-not $DryRun) { if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }; New-Item -ItemType Directory -Force $dest | Out-Null }
     # an existing PushFPS / Veyra install with the pinned files first (no download), else the package
     if (Get-ExistingRuntime $dest $pkg) {
@@ -3205,14 +3227,9 @@ switch ($Action) {
         # the runtime first: a download that fails leaves the installed filter and core untouched
         $rtDir = Join-Path $InstallDir 'runtime'
         if ($kept -contains 'runtime') { Info "runtime $((Read-Manifest $rtDir).kv['version']) stays (the installed PushMPC that uses it is newer than this setup's)" }
-        elseif (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
-        else {
-            $cur = Read-Manifest $rtDir
-            if ($cur) { Info "runtime: installed $($cur.kv['version']) subset $($cur.kv['subset']) -> $($Runtime.Version) subset $($Runtime.Subset)" }
-            $src = Prepare-Runtime
-            if ($src) { $units += [pscustomobject]@{ name = 'runtime'; version = $Runtime.Version; staging = $src; release = $rel } }
-            elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
-        }
+        elseif (($src = Prepare-Runtime) -eq $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
+        elseif ($src) { $units += [pscustomobject]@{ name = 'runtime'; version = $Runtime.Version; staging = $src; release = $rel } }
+        elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
         foreach ($n in @('filter', 'core')) {
             if ($kept -contains $n) { Info "$n $((Read-Manifest (Join-Path $InstallDir $n)).kv['version']) stays (newer than this setup's)"; continue }
             $new = Read-Manifest (Join-Path $StageDir $n)
@@ -3330,10 +3347,10 @@ switch ($Action) {
                 }
                 $pkg = $relRuntime
                 $rtDir = Join-Path $InstallDir 'runtime'
-                if (Test-RuntimeCurrent $rtDir $pkg) { Info "runtime $($c.version) is current"; continue }
-                Info "runtime: $curVer -> $($c.version) (Veyra's package $($pkg.Asset))"
                 $src = Prepare-Runtime $pkg
+                if ($src -eq $rtDir) { Info "runtime $($c.version) is current"; continue }
                 if (-not $src) { continue }   # dry run
+                Info "runtime: $curVer -> $($c.version) (Veyra's package $($pkg.Asset))"
                 $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src; release = "$($rel.release)" }
                 continue
             }
@@ -3517,8 +3534,8 @@ switch ($Action) {
         if ($ReleaseManifest) { $r = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json); if ($r) { $pkg = $r } }
         $out = [ordered]@{ vendor = $GpuVendor; 'runtime-version' = $pkg.Version; 'runtime-asset' = $pkg.Asset; 'runtime-url' = $pkg.Url; 'runtime-sha256' = $pkg.Sha256
                            'runtime-file' = (Join-Path $InstallDir "download\$($pkg.Asset)") }
-        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg) { $out.runtime = 'current' }
-        elseif (Test-RuntimeCurrent (Join-Path $StageDir 'runtime') $pkg) { $out.runtime = 'staged' }
+        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg -Package) { $out.runtime = 'current' }   # the overlays: a small fetch by install
+        elseif (Test-RuntimeCurrent (Join-Path $StageDir 'runtime') $pkg -Package) { $out.runtime = 'staged' }
         else {
             $ex = Find-ExistingRuntimeDir
             if ($ex) { $out.runtime = 'existing'; $out['runtime-existing'] = $ex }
@@ -3544,11 +3561,11 @@ switch ($Action) {
         if (-not $ReleaseManifest) { Fail 'prepare-runtime needs -ReleaseManifest <release.json>' }
         $pkg = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json)
         if (-not $pkg) { Fail 'The release manifest has no runtime for this GPU.' }
-        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg) { Info "runtime $($pkg.Version) is current"; if ($Machine) { M 'result|current=1' }; break }
         Set-ChoicesVendor
         if (-not $DryRun) { New-Item -ItemType Directory -Force (Join-Path $InstallDir 'staging') | Out-Null }
         $src = Prepare-Runtime $pkg
-        if ($src) { Info "runtime staged in $src"; if ($Machine) { M "result|staging=$src" } }
+        if ($src -eq (Join-Path $InstallDir 'runtime')) { Info "runtime $($pkg.Version) is current"; if ($Machine) { M 'result|current=1' } }
+        elseif ($src) { Info "runtime staged in $src"; if ($Machine) { M "result|staging=$src" } }
         elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
     }
 
