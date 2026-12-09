@@ -385,8 +385,8 @@ function generate(j, p = loadPlayers(), c = loadComponents()) {
         [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.js]: genJs(j) };
 }
 
-// ---- settings table (schema/settings.json): a descriptor array plus three templates over the settings struct type
-// (ApplyDefaults, Poison, Diffs) and an arity check (BindAll: a structured binding with one name per row, so a struct member
+// ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type
+// (ApplyDefaults, Poison, Visit, Diffs) and an arity check (BindAll: a structured binding with one name per row, so a struct member
 // the table lacks fails to compile). Every in-memory default is derived from the row's default word through its own words
 // (or the number itself), never typed twice. The header is pure (no OS, no filter include).
 const SHEAD = head('schema/settings.json', 'the JSON');
@@ -538,6 +538,8 @@ function genSettings(t) {
     L.push('// sets every member to a value no default has (the contract\'s start): each default moved by kPoison',
         'inline constexpr int kPoison = 1000;', 'inline constexpr double kPoisonReal = 1000.5;',
         'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...R.map((x) => `    s.${x.field} = ${off(x)};`), '}');
+    L.push('// f(the member of row i): the one way from a row to its member', 'template <class S, class F> void Visit(S& s, int i, F&& f)', '{', '    switch (i) {',
+        ...R.map((x, i) => `    case ${i}: f(s.${x.field}); break;`), '    }', '}');
     L.push('// how many members differ between a and b', 'template <class S> int Diffs(const S& a, const S& b)', '{', '    return 0',
         ...R.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
     L[L.length - 1] += ';';

@@ -3478,6 +3478,17 @@ switch ($Action) {
                 if ($p.ExitCode -eq 0) { Info 'NVIDIA profiles of the players restored (G-SYNC setting as before PushMPC)' } else { Warn "The NVIDIA profile restore returned $($p.ExitCode); its backup stays in HKCU\Software\PushMPC\NvBackup" }
             }
         }
+        # Windows' HDR calibration profiles per screen, where PushMPC pinned one: given back by the filter itself (it removes each
+        # restored screen's record, a line "R..." in HdrPinStore; a record that stays is kept below)
+        $pinLeft = { (Get-ItemProperty $PmKey -Name HdrPinStore -ErrorAction SilentlyContinue).HdrPinStore | Where-Object { $_ -match '(?m)^R\t' } }
+        if ((Test-Path $ax) -and (& $pinLeft)) {
+            if ($DryRun) { Dry "would run rundll32 $ax,RestoreHdrProfiles" }
+            else {
+                Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\rundll32.exe') -ArgumentList @("`"$ax`",RestoreHdrProfiles") -Wait
+                if (& $pinLeft) { Warn 'A screen did not get its earlier HDR calibration profile back; its record is kept' } else { Info "Windows' HDR calibration profiles given back" }
+            }
+        }
+        $pinKeep = & $pinLeft
         if (Test-Path $ax) { Register-Filter $ax -Unregister }
         if ($NoMpcHc) { Info 'MPC-HC and MPC Video Renderer settings left as they are (-NoMpcHc)' }
         else { Remove-MpcHcEntry $state; Restore-MpcVrHdr }
@@ -3531,6 +3542,7 @@ switch ($Action) {
                     Get-Item 'HKCU:\Software\PushMPC' | Select-Object -ExpandProperty Property | ForEach-Object { Remove-ItemProperty 'HKCU:\Software\PushMPC' -Name $_ }
                     Warn 'Settings removed; HKCU\Software\PushMPC\NvBackup kept (the NVIDIA profile was not restored)'
                 } else { Remove-Item 'HKCU:\Software\PushMPC' -Recurse -Force; Info 'Settings removed' }
+                if ($pinKeep) { New-RegKey $PmKey; Set-ItemProperty $PmKey -Name HdrPinStore -Value $pinKeep }
             }
         }
         Progress 60 'Removing the files'

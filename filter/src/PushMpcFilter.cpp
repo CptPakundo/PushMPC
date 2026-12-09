@@ -86,6 +86,7 @@
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
+#include "../../platform/display/hdr_pin_host.h"  // the HDR calibration pin: the one host object of every Windows host
 #include "../../platform/display/dxgi_output.h"   // the display module's DXGI walk: the screen's reported luminance
 #include "../../platform/renderer/mpcvr.h"   // MPC Video Renderer adapter: identity, proven layouts, session-only settings
 #include <sstream>
@@ -1192,6 +1193,7 @@ public:
         StopContent();   // ContentDetect's worker (the image model's thread ends with m_contentModel)
         if (!m_showKey.empty() && pm::CurrentShow() == m_showKey) pm::SetCurrentShow({});   // round 5: no show playing now
         StopThreads();
+        if (auto pin = m_pin.exchange(nullptr)) fs::Detach([pin = std::move(pin)]() mutable { pin.reset(); });   // a close never waits for a display call
         if (m_probeHeld) pm::PresentProbe::Release();   // after the deliverer (its only poller) stopped
         const int64_t q1 = Qpc();
         StopWatcher();
@@ -1912,6 +1914,7 @@ public:
     {
         m_quit = false; m_stopReq = false; m_needPreroll = true; m_discNext = true; m_coreDisc = true; m_eos = false; m_eosSeen = false;
         StartThreads();
+        if (!m_pin.load()) m_pin = pm::hdr::ScreenPin::Start([] { return pm::hdr::PinMode(pm::LoadSettings().hdrPin); }, [](const std::string& s) { Log(s); });
         return S_OK;
     }
     HRESULT StopStreaming() override
@@ -2125,7 +2128,9 @@ private:
     bool ItmDisplay(float& peak, float& fullFrame)
     {
         const pm::display::OutputLuminance l = pm::display::ReadOutputLuminance(MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST));
-        peak = float(l.peakNits); fullFrame = float(l.fullFrameNits); const float minL = float(l.minNits);
+        peak = float(l.peakNits); fullFrame = float(l.fullFrameNits); float minL = float(l.minNits);
+        const auto pin = m_pin.load(); const pm::hdr::PinView v = pin ? pin->On(pm::PlayerWindow()) : pm::hdr::PinView{}; m_osdSide.pin = int(v.word);
+        if (v.peakNits > 0) { peak = float(v.peakNits); minL = float(v.minNits); if (fullFrame > peak) fullFrame = peak; }   // the pinned calibration's own numbers
         dxgiPeak_ = peak; dxgiFull_ = fullFrame;
         // the user's display peak (a QD-OLED "True Black 400" mode reports what its 1000-nit mode reports)
         const bool set = m_cfg.user.displayPeak > 0;
@@ -2133,7 +2138,7 @@ private:
         m_osdSide.peakNits = peak; m_osdSide.fullFrameNits = fullFrame; m_osdSide.minNits = minL; m_osdSide.peakSetting = set;
         return peak > 0.0f;
     }
-    float dxgiPeak_ = 0.0f, dxgiFull_ = 0.0f;
+    float dxgiPeak_ = 0.0f, dxgiFull_ = 0.0f; std::atomic<std::shared_ptr<pm::hdr::ScreenPin>> m_pin;   // m_pin: null without a pick or when Off
     int64_t m_peakCheckQpc = 0;
     // MPC Video Renderer's HDR settings for an HDR display (user-approved, ManageMpcVr = 1, the default): its local tone
     // mapping on, type Spline (7), HdrDisplayNits = the display peak (the user's Display peak, else DXGI); one tone mapping,
@@ -8550,6 +8555,11 @@ static LONG SetStr(HKEY root, const std::wstring& key, const wchar_t* name, cons
 extern "C" void CALLBACK RestoreNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
     Guarded("RestoreNvProfile", 0, [] { std::wstring note; pm::NvGsyncRestore({ nullptr, pm::UpdaterPath() }, &note); Log("RestoreNvProfile: " + Narrow(note)); return 0; });
+}
+// RestoreHdrProfiles gives Windows its earlier HDR calibration profiles back (HdrPinStore's records; one not given back stays there)
+extern "C" void CALLBACK RestoreHdrProfiles(HWND, HINSTANCE, LPSTR, int)
+{
+    Guarded("RestoreHdrProfiles", 0, [] { bool all = false; const auto r = pm::hdr::UndoAllPins(all); Log(std::format("RestoreHdrProfiles: store result {}, every screen given back: {}", int(r), all)); return 0; });
 }
 extern "C" void CALLBACK ApplyNvProfile(HWND, HINSTANCE, LPSTR, int)
 {

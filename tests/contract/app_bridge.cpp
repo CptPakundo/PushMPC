@@ -1,0 +1,140 @@
+// Module "app_bridge": the companion app's message bridge (app/host/bridge.h + the real request table, requests.h) over the
+// real settings store on a scratch registry root. One table: the page's message -> the reply (a whole text, or a part that
+// must be in it) and the one stored setting it may change; every other row must leave the store as it was. Then every
+// word of every writable row goes through the bridge and comes back from the store's own reader. The HDR calibration requests
+// run the same way on a made-up PC: what the page sends -> parts of the new model, and how often the OS was asked or written.
+#include "logic_test.h"
+#include <thread>
+#include "app/host/requests.h"
+
+namespace {
+using namespace pm;
+std::string Ask(const std::string& m) { return app::Serve(app::kRequests, m); }
+std::string Write(const std::string& key, const std::string& value) {
+    return Ask(R"([{"v":1,"name":"settings.write","args":{"key":)" + app::Text(key) + ",\"value\":" + app::Text(value) + "}}]");
+}
+std::string Err(const char* e) { return std::string(R"({"v":1,"ok":false,"error":")") + e + "\"}"; }
+struct FakePins {   // three screens (two of one model), two calibrations; the pin store as its text
+    static inline std::vector<std::string> def; static inline std::string disk; static inline int asked, given; static inline bool busy, fails;
+    hdr::PinOs os;
+    FakePins() {
+        os.profiles = [] { ++asked; return std::vector<hdr::Profile>{ { "a.icc", { true, 1000 }, 1 }, { "b.icc", { true, 1400 }, 1 } }; };
+        os.now = [](size_t i) { ++asked; return hdr::PinOs::Now{ true, true, def[i] }; };
+        os.clock = [] { static int64_t t = 100; return ++t; };   // no snapshot, save or makeDefault: a call from a request would throw (hostFailed)
+    }
+    std::vector<display::DisplayFacts> Screens() const {
+        const auto one = [](const char* port, const char* name, int64_t left, bool clone = false) {
+            display::DisplayFacts f; f.attachment = port; f.edid = { "AAA", name, "", 1, 1 }; f.edidValid = true; f.transport = display::Transport::Dp;
+            f.desktop = { left, 0, left + 10, 10 }; f.edidPeak = 1015.3; if (clone) f.mirrorGroup = "g"; return f; };
+        return { one("p1", "Twin", 10), one("p2", "Twin", 0), one("p3", "Shared", 20, true) };
+    }
+    static bool Load(hdr::PinStore& st) { return hdr::LoadStore(disk, st); }
+    template <class F> static hdr::PinSave Update(F&& f) {
+        hdr::PinStore st; if (busy) return hdr::PinSave::Busy;
+        const bool damaged = !Load(st); if (!f(st) && !damaged) return hdr::PinSave::Unchanged;
+        disk = hdr::SaveStore(st); return damaged ? hdr::PinSave::Reset : hdr::PinSave::Ok; }
+    static hdr::PinSave GiveBack(bool& all) { ++given; all = !fails; return LoadSettings().hdrPin ? hdr::PinSave::WriteFailed : hdr::PinSave::Ok; }   // Off must come first
+};
+constexpr app::Request kPins[] = { { "hdrpin.read", app::HdrPinRead<app::Store, FakePins> }, { "hdrpin.change", app::HdrPinChange<app::Store, FakePins> } };
+struct Scratch {   // a private root for this process: never the real settings
+    std::wstring root = L"Software\\PushMPC-test-app-" + std::to_wstring(GetCurrentProcessId()), old = SetRoot(root);
+    ~Scratch() { SetRoot(old); RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str()); }
+};
+}  // namespace
+
+LOGIC_MODULE(app_bridge) {
+    Scratch scratch;
+    CHECK(SettingsKey() == scratch.root);
+    if (SettingsKey() != scratch.root) return;
+    Settings want;
+    want.osd = OsdMode::Always;
+    CHECK(SaveSettings(want));   // the seeded value
+    struct Row { std::string message, reply; void (*change)(Settings&); };
+    const Row rows[] = {
+        { R"([{"v":1,"name":"settings.read"}])", R"("key":"Osd","label":)", nullptr },
+        { R"([{"v":1,"name":"settings.read","args":{}}])", R"("value":"Always","default":"Brief","words":["Off","Brief","Always"],"writable":true})", nullptr },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Off"}}])", R"({"v":1,"ok":true,"data":{"key":"Deband","value":"Off","changed":true}})", [](Settings& s) { s.deband = kOff; } },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Off"}}])", R"({"v":1,"ok":true,"data":{"key":"Deband","value":"Off","changed":false}})", nullptr },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"GrainStrength","value":"0.75"}}])", R"("value":"0.75","changed":true)", [](Settings& s) { s.grainStrength = 0.75; } },
+        // a message that is not one whole request
+        { "", Err(app::kBadMessage), nullptr }, { "[", Err(app::kBadMessage), nullptr }, { "[]", Err(app::kBadMessage), nullptr }, { R"(["settings.read"])", Err(app::kBadMessage), nullptr },
+        { R"([{"v":1,"name":"settings.read"},{}])", Err(app::kBadMessage), nullptr }, { R"([{"v":1}])", Err(app::kBadMessage), nullptr }, { R"([{"v":1,"name":7}])", Err(app::kBadMessage), nullptr },
+        { R"([{"name":"settings.read"}])", Err(app::kBadVersion), nullptr }, { R"([{"v":2,"name":"settings.read"}])", Err(app::kBadVersion), nullptr },
+        { R"([{"v":1,"name":"settings.erase"}])", Err(app::kUnknownRequest), nullptr }, { R"([{"v":1,"name":"Settings.Read"}])", Err(app::kUnknownRequest), nullptr },
+        // a known request with wrong content
+        { R"([{"v":1,"name":"settings.write"}])", Err(app::kBadArgs), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":1}}])", Err(app::kBadArgs), nullptr },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"Nope","value":"Off"}}])", Err(app::kUnknownSetting), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"","value":"0"}}])", Err(app::kUnknownSetting), nullptr },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"HdrToSdr","value":"Player"}}])", Err(app::kReadOnly), nullptr },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Maybe"}}])", Err(app::kBadValue), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":""}}])", Err(app::kBadValue), nullptr },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"Smoother","value":"17"}}])", Err(app::kBadValue), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Smoother","value":"2.5"}}])", Err(app::kBadValue), nullptr },
+        { R"([{"v":1,"name":"settings.write","args":{"key":"AnimeModel","value":"some text"}}])", Err(app::kBadValue), nullptr },
+    };
+    for (const Row& r : rows) {
+        const std::string got = Ask(r.message);
+        if (r.change) r.change(want);
+        const bool whole = r.reply.starts_with("{\"v\"");
+        logic_test::Report(lt_counts_, whole ? got == r.reply : got.find(r.reply) != std::string::npos, r.message.c_str(), __FILE__, __LINE__, "(reply " + got.substr(0, 200) + ")");
+        logic_test::Report(lt_counts_, LoadSettings() == want, r.message.c_str(), __FILE__, __LINE__, "(the store changed, or did not)");
+    }
+    // the calibration page, one session: each row starts from where the last one ended
+    struct PinRow { const char* args; std::vector<std::string> parts; int given; bool colour; void (*before)(); };
+    using F = FakePins;
+    F::def = { "a.icc", "", "" };
+    const std::string all = "a.icc\",\"peakNits\":1000},{\"name\":\"b.icc\",\"peakNits\":1400}]";
+    const PinRow pins[] = {
+        { nullptr, { R"("mode":"everywhere")", R"("id":"p1","name":"Twin 2","edidMaxNits":1015)", all, R"("id":"p2","name":"Twin 1")", R"("profiles":[],"chosen":"","decision":"none","windowsProfile":"","blocked":"cloned")" }, 0, true, nullptr },
+        { R"({"screen":"p1","profile":"a.icc"})", { R"("chosen":"a.icc","decision":"pinned","windowsProfile":"a.icc")", R"("chosen":"","decision":"none")" }, 0, true, nullptr },
+        { R"({"screen":"p2","profile":"b.icc"})", { R"("chosen":"a.icc","decision":"pinned")", R"("chosen":"b.icc","decision":"none")" }, 0, true, nullptr },
+        { nullptr, { R"("chosen":"a.icc","decision":"askKeepMine","windowsProfile":"b.icc")" }, 0, true, [] { F::def[0] = "b.icc"; } },   // switched by hand after the pick
+        { R"({"screen":"p1","switchBack":true})", { R"("chosen":"a.icc","decision":"none","windowsProfile":"b.icc")" }, 0, true, nullptr },
+        { R"({"screen":"p1","keep":true})", { R"("chosen":"b.icc","decision":"pinned")" }, 0, true, nullptr },
+        { R"({"screen":"p2","profile":""})", { R"("chosen":"b.icc","decision":"pinned")", R"("chosen":"","decision":"none")" }, 0, true, nullptr },
+        { R"({"screen":"p3","profile":"a.icc"})", { "badValue" }, 0, true, nullptr }, { R"({"screen":"gone","profile":"a.icc"})", { "badValue" }, 0, true, nullptr },
+        { R"({"screen":"p1","profile":"none.icc"})", { "badValue" }, 0, true, nullptr }, { R"({"screen":"p1"})", { "badArgs" }, 0, false, nullptr },
+        { R"({"screen":"p1","profile":"a.icc","keep":true})", { "badArgs" }, 0, false, nullptr }, { R"({"mode":"on"})", { "badValue" }, 0, false, nullptr },
+        { R"({"screen":"p1","profile":"a.icc"})", { R"("chosen":"b.icc")", R"("error":"busy")" }, 0, true, [] { F::busy = true; } },
+        { R"({"mode":"player"})", { R"("mode":"player")", R"("error":null)" }, 0, true, [] { F::busy = false; } },
+        { R"({"giveBack":true})", { R"("mode":"off")", R"("state":"done","failedScreens":[])" }, 1, false, nullptr },
+        { nullptr, { R"("mode":"off")", R"("profiles":[],"chosen":"b.icc","decision":"none","windowsProfile":"","blocked":null)", R"("state":"idle")" }, 0, false, nullptr },   // Off asks nothing about colour
+        { R"({"screen":"p1","profile":"a.icc"})", { "badValue" }, 0, false, nullptr },
+        { R"({"giveBack":true})", { R"("state":"partial","failedScreens":["p9"])" }, 1, false, [] { hdr::PinStore st; hdr::PinRecord r{ "p9" }; r.snapshotTaken = true; st.records = { r }; F::disk = hdr::SaveStore(st); F::fails = true; } },
+        { R"({"mode":"everywhere"})", { R"("mode":"everywhere")", R"("error":"reset")" }, 0, true, [] { F::disk = "junk"; } },
+        { R"({"screen":"p1","profile":"a.icc"})", { R"("chosen":"a.icc")", R"("error":"reset")" }, 0, true, nullptr },
+        { nullptr, { R"("chosen":"a.icc")", R"("error":null)" }, 0, true, nullptr },
+    };
+    for (const PinRow& r : pins) {
+        if (r.before) r.before();
+        F::asked = F::given = 0;
+        const std::string got = app::Serve(kPins, r.args ? std::string(R"([{"v":1,"name":"hdrpin.change","args":)") + r.args + "}]" : R"([{"v":1,"name":"hdrpin.read"}])");
+        bool ok = F::given == r.given && (F::asked != 0) == r.colour;
+        for (const auto& p : r.parts) ok &= got.find(p) != std::string::npos;
+        logic_test::Report(lt_counts_, ok, r.args ? r.args : "read", __FILE__, __LINE__, "(reply " + got + ", asked " + std::to_string(F::asked) + ")");
+    }
+    int bad = 0, n = 0;
+    for (int i = 0; i < settings::kCount; ++i) {
+        const settings::Desc& d = settings::kTable[i];
+        if (!app::Writable(d)) continue;
+        std::vector<std::pair<std::string, std::string>> vals;   // asked, then read back
+        for (int w = 0; w < d.nWords; ++w) vals.push_back({ d.words[w].word, d.words[w].means ? d.words[w].means : d.words[w].word });
+        if (d.ranged) for (double v : { d.lo, d.hi }) vals.push_back({ std::format("{}", v), std::format("{}", v) });
+        for (auto& [ask, back] : vals) {
+            const std::string r = Write(d.key, ask);
+            Settings s = LoadSettings(); std::string stored;
+            settings::Visit(s, i, [&](auto& m) { stored = app::WordOf(d, m); });
+            const bool ok = r.find("\"ok\":true") != std::string::npos && (stored == back || (back.empty() && stored == d.def));
+            if (!ok) std::printf("  %s=%s: stored %s, reply %s\n", d.key, ask.c_str(), stored.c_str(), r.c_str());
+            bad += !ok; ++n;
+        }
+    }
+    CHECK_EQ(bad, 0);
+    CHECK(n > settings::kCount);
+    {   // another writer holds the store: refused, nothing changed
+        const Settings was = LoadSettings();
+        HANDLE in = CreateEventW(nullptr, TRUE, FALSE, nullptr), out = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        std::thread t([&] { app::WinStore::Lock l; SetEvent(in); WaitForSingleObject(out, INFINITE); });
+        WaitForSingleObject(in, INFINITE);
+        CHECK_EQ(Write("Osd", "Off"), Err(app::kBusy));
+        SetEvent(out); t.join(); CloseHandle(in); CloseHandle(out);
+        CHECK(LoadSettings() == was);
+    }
+}

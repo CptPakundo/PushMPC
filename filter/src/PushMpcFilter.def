@@ -5,4 +5,5 @@ EXPORTS
     DllRegisterServer   PRIVATE
     DllUnregisterServer PRIVATE
     RestoreNvProfile
+    RestoreHdrProfiles
     ApplyNvProfile

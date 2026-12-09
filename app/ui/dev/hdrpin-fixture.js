@@ -7,7 +7,8 @@
         profiles: [{ name: 'Monitor profile', peakNits: 1000 }, { name: 'TV profile', peakNits: 1400 }] },
       { id: 'tv', name: 'TV', edidMaxNits: 1450, chosen: 'TV profile', decision: keep ? 'askKeepMine' : 'pinned',
         windowsProfile: keep ? 'New calibration' : 'TV profile',
-        profiles: [{ name: 'Monitor profile', peakNits: 1000 }, { name: 'TV profile', peakNits: 1400 }, { name: 'New calibration', peakNits: 1380 }] }],
+        profiles: [{ name: 'Monitor profile', peakNits: 1000 }, { name: 'TV profile', peakNits: 1400 }, { name: 'New calibration', peakNits: 1380 }] },
+      { id: 'twin', name: 'Second TV', edidMaxNits: 1450, chosen: '', decision: 'none', windowsProfile: '', blocked: 'cloned', profiles: [] }],
     giveBack: keep ? { state: 'partial', failedScreens: ['tv'] } : { state: 'idle', failedScreens: [] } };
   HdrPin.render(document.getElementById('hp'), m);
 })();
