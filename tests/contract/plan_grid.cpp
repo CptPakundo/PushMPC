@@ -97,14 +97,14 @@ struct Inv { const char* rule; int rows = 0; std::vector<std::string> bad; };
 // the FG choice at RTX VSR level 4 while the Visuals VSR / VFG-tier step-down set the final plan; both now test planFg.
 const std::map<std::string, std::vector<std::string>> kKnown = {};
 // wire.def: a pin at a shared-bit target's def compares as Auto (core_wire.h Slice), right only while Auto never resolves such a
-// row off its def; the first row Decide moved off its def under Auto, else -1. If it fires, Slice needs the hosts' per-row pins.
+// row off its def (rows whose def is a legal pin word: an impl row's def 0 is no pin, so a policy value there is no violation); the first row Decide moved off its def under Auto, else -1. If it fires, Slice needs the hosts' per-row pins.
 int AutoOffDef(const Settings& s, const wire::Values& got)
 {
     int pin[wire::kRowCount];
     wire::Resolve(s, pin);
     for (int i = 0; i < wire::kRowCount; ++i)
         for (int k = 0; pin[i] == wire::kUnset && k < wire::kRows[i].nTargets; ++k)
-            if (wire::kRows[i].targets[k].def >= 0 && got.v[i] != wire::kUnset && got.v[i] != wire::kRows[i].targets[k].def) return i;
+            if (wire::Legal(wire::kRows[i], int(wire::kRows[i].targets[k].def)) && got.v[i] != wire::kUnset && got.v[i] != wire::kRows[i].targets[k].def) return i;
     return -1;
 }
 struct Grid {
@@ -247,9 +247,9 @@ std::string RefPath()
 LOGIC_MODULE(plan) {
     {   // the wire.def instrument: Auto's own Values pass; the first def row moved off its def under Auto is named
         int at = 0;
-        while (at < wire::kRowCount && (wire::kRows[at].nTargets == 0 || wire::kRows[at].targets[0].def < 0)) ++at;
+        while (at < wire::kRowCount && (wire::kRows[at].nTargets == 0 || !wire::Legal(wire::kRows[at], int(wire::kRows[at].targets[0].def)))) ++at;
         wire::Values off;
-        if (at < wire::kRowCount) off.v[at] = wire::kRows[at].targets[0].def + 1;
+        if (at < wire::kRowCount) off.v[at] = int(wire::kRows[at].targets[0].def) + 1;
         CHECK(AutoOffDef(Settings{}, wire::Values{}) == -1 && at < wire::kRowCount && AutoOffDef(Settings{}, off) == at);
     }
     Grid grid;

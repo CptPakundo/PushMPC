@@ -465,11 +465,9 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--setting") {   // Key=Word: the row by its schema key, the value by the row's words or range (wire::Legal)
             useSettings = pinned = true;
             const std::string kv = utf8(v), key = kv.substr(0, kv.find('=')), word = kv.substr(std::min(kv.size(), key.size() + 1));
-            int row = -1, val = word.empty() || word.find_first_not_of("0123456789") != std::string::npos ? INT_MIN : std::atoi(word.c_str());
+            int row = -1;
             for (int r = 0; r < pm::wire::kRowCount; ++r) if (_stricmp(key.c_str(), pm::settings::kTable[pm::wire::kRows[r].desc].key) == 0) row = r;
-            const pm::settings::Desc* d = row < 0 ? nullptr : &pm::settings::kTable[pm::wire::kRows[row].desc];
-            for (int j = 0; d && j < d->nWords; ++j) if (_stricmp(word.c_str(), d->words[j].word) == 0) val = std::max(int(d->words[j].v), pm::wire::kUnset);
-            if (d && (val == pm::wire::kUnset || pm::wire::Legal(pm::wire::kRows[row], val))) { pins.v[row] = val; continue; }
+            if (row >= 0 && pm::wire::Parse(pm::wire::kRows[row], std::string_view(word), pins.v[row])) continue;
             std::cout << "--setting " << kv << ": not a wired key with one of its words or an in-range number (schema/settings.json)\n";
             return 2;
         }

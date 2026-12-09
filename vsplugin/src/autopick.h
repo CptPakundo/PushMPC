@@ -63,6 +63,8 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"hud_lock") { s.hudLock = pm::ParseOnOff(v, s.hudLock); return true; }   // Live HUD Lock, "Steady logos" (Auto = gated)
     if (key == L"flash_protection") { s.holdTransients = pm::ParseOnOff(v, s.holdTransients); return true; }   // HoldTransients, "Flash protection" (Auto = off, P51)
     if (key == L"popin_protection") { s.holdUnexplained = pm::ParseOnOff(v, s.holdUnexplained); return true; }   // HoldUnexplained, "Pop-in protection" (Auto = on, P55)
+    for (int i = 0; i < pm::wire::kRowCount; ++i)   // the wire rows: key = the registry name (any case), the row's words (an unknown word keeps the value)
+        if (_wcsicmp(key.c_str(), pm::wire::Key(pm::wire::kRows[i]).c_str()) == 0) { pm::wire::Parse(pm::wire::kRows[i], std::wstring_view(v), s.*pm::wire::kMembers<pm::Settings>[i]); return true; }
     return false;
 }
 

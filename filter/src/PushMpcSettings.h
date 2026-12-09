@@ -450,7 +450,6 @@ inline Settings LoadSettings()
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
-    s.nrHdrProtect = ParseOnOff(RegReadStr(k, L"NrHdrProtect"), kAuto);
     for (wchar_t ch : RegReadStr(k, L"HdrCurve")) if (ch > L' ' && ch <= L'~' && s.hdrCurve.size() < kHdrCurveIdMax) s.hdrCurve += char(ch);   // a printable ASCII id, as the core takes it
     if (_stricmp(s.hdrCurve.c_str(), "off") == 0) s.hdrCurve.clear();   // "Off" = absent (one Off item on the page)
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
@@ -514,6 +513,7 @@ inline Settings LoadSettings()
     s.osdCorner = ParseOsdCorner(RegReadStr(k, L"OsdCorner"));   // P873
     s.onBattery = _wcsicmp(RegReadStr(k, L"OnBattery").c_str(), L"Same") == 0 ? BatteryMode::Same : BatteryMode::Light;
     s.frameLog = RegReadBool(k, L"FrameLog", false);
+    for (int i = 0; i < wire::kRowCount; ++i) wire::Parse(wire::kRows[i], std::wstring_view(RegReadStr(k, wire::Key(wire::kRows[i]).c_str())), s.*wire::kMembers<Settings>[i]);   // the wire rows (absent / unknown word = Auto)
     RegCloseKey(k);
     return s;
 }
@@ -531,7 +531,6 @@ inline bool SaveSettings(const Settings& s)
     str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off), every preset
     str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
     str(L"NrPriority", NrPriorityStr(s.nrPriority));   // NRS7: always written, like the preset
-    if (s.nrHdrProtect != kAuto) str(L"NrHdrProtect", s.nrHdrProtect == 1 ? L"On" : L"Off"); else RegDeleteValueW(k, L"NrHdrProtect");   // pinned only
     if (!s.hdrCurve.empty()) str(L"HdrCurve", std::wstring(s.hdrCurve.begin(), s.hdrCurve.end())); else RegDeleteValueW(k, L"HdrCurve");   // Off = absent
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
@@ -568,6 +567,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"OnBattery", s.onBattery == BatteryMode::Same ? L"Same" : L"Light");
     // SdrGamma and HdrToSdr are registry-only (never written here, so the page keeps them)
     dw(L"FrameLog", s.frameLog);
+    for (int i = 0; i < wire::kRowCount; ++i) if (const std::string w = wire::Word(wire::kRows[i], s.*wire::kMembers<Settings>[i]); !w.empty()) str(wire::Key(wire::kRows[i]).c_str(), std::wstring(w.begin(), w.end())); else RegDeleteValueW(k, wire::Key(wire::kRows[i]).c_str());   // the wire rows: a pin's word; Auto = no value
     RegCloseKey(k);
     return true;
 }

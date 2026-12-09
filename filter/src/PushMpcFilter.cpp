@@ -8290,6 +8290,10 @@ private:
     pm::Settings Read() const
     {
         pm::Settings s;
+        {   // the wire rows the page has no control for keep their stored values (an Apply never erases a registry pin); a row with a control sets it below
+            const pm::Settings stored = pm::LoadSettings();
+            for (int i = 0; i < pm::wire::kRowCount; ++i) s.*pm::wire::kMembers<pm::Settings>[i] = stored.*pm::wire::kMembers<pm::Settings>[i];
+        }
         s.enable = IsDlgButtonChecked(m_Dlg, IDC_PM_ENABLE) == BST_CHECKED;
         s.smoother = SmoothVal(ComboSel(m_Dlg, IDC_PM_SMOOTH));
         s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));

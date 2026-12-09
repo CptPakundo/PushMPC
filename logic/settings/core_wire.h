@@ -7,6 +7,7 @@
 #include <cstring>
 #include <format>
 #include <string>
+#include <string_view>
 #include "core_wire_table.h"
 #include "../../pushmpc/include/pushmpc/eabi_settings.h"
 #include "settings_table.h"
@@ -23,6 +24,26 @@ inline bool Legal(const Row& r, int v) {
     if (v == kUnset) return false;
     for (int i = 0; i < d.nWords; ++i) if (!d.words[i].means && d.words[i].v == v) return true;
     return d.ranged && d.lo <= v && v <= d.hi;
+}
+
+// a stored / typed word of the row (its words and aliases, any case; Auto = kUnset) or an in-range number: true and the value.
+// One parser for the registry, the plugin options and the harness; an unknown word = false (the caller keeps its value)
+template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) {
+    const settings::Desc& d = settings::kTable[r.desc];
+    auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > 127 || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
+    for (int i = 0; i < d.nWords; ++i) if (same(d.words[i].word)) { out = d.words[i].v < 0 ? kUnset : int(d.words[i].v); return true; }
+    int v = 0; if (w.empty() || w.size() > 9) return false;
+    for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
+    return Legal(r, v) ? (out = v, true) : false;
+}
+// the row's registry value name / plugin option (the settings table's key, ASCII)
+inline std::wstring Key(const Row& r) { const char* k = settings::kTable[r.desc].key; return std::wstring(k, k + std::strlen(k)); }
+// the row's canonical word for a pinned value (a number on a ranged row); empty = Auto or not legal (nothing stored)
+inline std::string Word(const Row& r, int v) {
+    const settings::Desc& d = settings::kTable[r.desc];
+    if (!Legal(r, v)) return {};
+    for (int i = 0; i < d.nWords; ++i) if (!d.words[i].means && d.words[i].v == v) return d.words[i].word;
+    return std::to_string(v);
 }
 
 // the pinned value of each row (a user's word), else kUnset (Auto: the engine default; policy values join here, round B1)

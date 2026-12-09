@@ -484,11 +484,15 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
 
     // settings: HKCU\Software\PushMPC, then the plugin arguments
     pm::Settings s = pm::LoadSettings();
-    static const char* keys[] = { "enable", "auto_preset", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
+    static const std::vector<std::string> keys = [] {   // the named options, then every wire row by its registry name (one loop over the table)
+        std::vector<std::string> k = { "enable", "auto_preset", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
                                   "neural_rendering", "neural_rendering_preset", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
+        for (int i = 0; i < pm::wire::kRowCount; ++i) k.push_back(pm::settings::kTable[pm::wire::kRows[i].desc].key);
+        return k;
+    }();
     std::string overrides;   // W4a: neural_rendering_preset after neural_rendering, so an explicit preset wins over auto-<preset>
-    for (const char* key : keys) {
-        const std::wstring v = ArgStr(in, a, key);
+    for (const std::string& key : keys) {
+        const std::wstring v = ArgStr(in, a, key.c_str());
         if (!v.empty() && ApplyOverride(s, Widen(key), v)) overrides += std::format(" {}={}", key, Narrow(v));
     }
     if (!s.enable) {
@@ -944,8 +948,9 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
 {
     vspapi->configPlugin("com.pushmpc.enhance", "pushmpc", "PushMPC: frame generation (pushcore on NVIDIA RTX; PushFPS's portable core elsewhere), RTX VSR, scene-cut guard",
                          VS_MAKE_VERSION(1, 1), VAPOURSYNTH_API_VERSION, 0, plugin);
+    static const std::string wireArgs = [] { std::string w; for (int i = 0; i < pm::wire::kRowCount; ++i) w += std::string(pm::settings::kTable[pm::wire::kRows[i].desc].key) + ":data:opt;"; return w; }();
     vspapi->registerFunction("Enhance",
-        "clip:vnode;enable:data:opt;auto_preset:data:opt;smoother:data:opt;sharper:data:opt;cleanup:data:opt;sdr_to_hdr:data:opt;deband:data:opt;fg_quality:data:opt;"
+        ("clip:vnode;enable:data:opt;auto_preset:data:opt;smoother:data:opt;sharper:data:opt;cleanup:data:opt;sdr_to_hdr:data:opt;deband:data:opt;fg_quality:data:opt;"
         "fg_method:data:opt;vrr:data:opt;upscaler:data:opt;target:data:opt;vsr_style:data:opt;cleanup_strength:data:opt;on_battery:data:opt;subtitle_hold:data:opt;hud_lock:data:opt;"
         "neural_rendering:data:opt;neural_rendering_preset:data:opt;neural_rendering_strength:data:opt;neural_rendering_tone:data:opt;neural_rendering_structure:data:opt;flash_protection:data:opt;popin_protection:data:opt;"
         "chroma:data:opt;adapter:data:opt;core_dir:data:opt;runtime_dir:data:opt;display_fps:float:opt;display_hdr:int:opt;"
@@ -953,7 +958,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "backend:data:opt;portable_quality:data:opt;portable_threads:data:opt;portable_device:data:opt;dedup:data:opt;motion:data:opt;sharpness:float:opt;"
         "display_w:int:opt;display_h:int:opt;display_fs:int:opt;apple_sr:data:opt;apple_fi:data:opt;cuda_device:int:opt;hdr_peak:data:opt;display_peak:float:opt;"
         "ml_runtime:data:opt;ml_models:data:opt;ml_backend:data:opt;ml_tier:data:opt;ml_flow_once:data:opt;ml_line_art:data:opt;ml_vfg_weights:data:opt;anime_model:data:opt;animation:data:opt;playback:int:opt;"
-        "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;reloads_left:int:opt;",
+        "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;reloads_left:int:opt;" + wireArgs).c_str(),
         "clip:vnode;", EnhanceCreate, nullptr, plugin);
     vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;telecine:int;why:data;", InterlaceCreate, nullptr, plugin);
     vspapi->registerFunction("MpvColour", "clip:vnode;mpvver:data:opt;", "ok:int;matrix:int;transfer:int;primaries:int;range:int;why:data;", MpvColourCreate, nullptr, plugin);
