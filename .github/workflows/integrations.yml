@@ -115,8 +115,16 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
       - name: Build it as a developer does (build-pushmpc.cmd app)
         run: $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\app"; cmd /c "scripts\build-pushmpc.cmd app"; exit $LASTEXITCODE
-      - name: One real run, hidden (tests/app_host_test.js)
-        run: node tests/app_host_test.js (Get-Item "$env:RUNNER_TEMP\app\bin\*.exe").FullName "$env:RUNNER_TEMP\host"; exit $LASTEXITCODE
+      # A runner's shell has administrator rights, and WebView2 takes neither its data folder nor the test's debug port from the
+      # environment of such a program: the run gets the rights a user's own start has (runas, trust level "basic user")
+      - name: One real run, hidden, without administrator rights (tests/app_host_test.js)
+        run: |
+          $d = "$env:LOCALAPPDATA\pushmp-host"; New-Item -ItemType Directory $d | Out-Null; $exe = (Get-Item "$env:RUNNER_TEMP\app\bin\*.exe").FullName
+          Set-Content "$d\run.cmd" "@cd /d `"$PWD`" & node tests\app_host_test.js `"$exe`" `"$d\run`" > `"$d\out.txt`" 2>&1 & echo ended> `"$d\ended.txt`""
+          runas /trustlevel:0x20000 "cmd /c $d\run.cmd"
+          for ($n = 0; $n -lt 180 -and -not (Test-Path "$d\ended.txt"); $n++) { Start-Sleep 1 }
+          Get-Content "$d\out.txt"
+          if (-not (Select-String "$d\out.txt" -SimpleMatch 'app_host_test: all passed')) { Write-Host '::error::the host test did not pass'; exit 1 }
 
   # ---------------------------------------------------------------------------------------------------- Windows
   # the filter and the VapourSynth plugin from this commit (the SDK headers are in the repository; MPC-VR's base

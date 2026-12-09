@@ -113,7 +113,7 @@ jobs:
   # included) left in the staging folder. Then Plex's libmpv, by the script that swaps it in.
   archives:
     if: github.event_name == 'push' || inputs.jobs == 'verify'
-    runs-on: windows-2022
+    runs-on: windows-2025   # has the Vulkan loader the libmpv needs (windows-2022 has none), and a tar.exe with LZMA
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
