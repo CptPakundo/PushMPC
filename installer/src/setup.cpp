@@ -108,7 +108,7 @@ std::wstring FileVersionOf(const std::wstring& exe) {
     return Format(L"%u.%u.%u", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS));
 }
 // Every player from the players table (pm_players.h, schema/players.json): one detect rule for all rows, the same as
-// pushmpc-install.ps1 Find-PlayerFiles (DETECT_KEYS in schema/gen_names.js). Candidates in order: reg (key|value: an exe
+// pushmpc-install.ps1 Find-PlayerFiles (DETECT_KEYS in schema/gen.js). Candidates in order: reg (key|value: an exe
 // or its folder), uninstall (DisplayName prefix: InstallLocation, else the UninstallString's folder; both registry
 // views), path (%VAR% expanded; %Programs% = Program Files, Program Files (x86), LOCALAPPDATA\Programs; %PATH% = each
 // PATH folder); file-major: a candidate counts when it is that file or a folder holding it (any existing path when the
@@ -561,10 +561,10 @@ Result RunOp(Op op, bool autoUpdates) {
 }
 
 // ================================================================== the players whose settings change must be closed
-// (the players table's Windows rows with process names, detect.proc; FindPlayerProcesses looks for the same names)
+// (the players table's rows Setup closes, Row::close; FindPlayerProcesses looks for the same rows' process names)
 std::wstring ClosedPlayerNames() {
     std::vector<std::wstring> n;
-    for (const pp::Row& r : pp::kRows) if (!strcmp(r.os, "win") && r.proc) n.push_back(Widen(r.name));
+    for (const pp::Row& r : pp::kRows) if (r.close) n.push_back(Widen(r.name));   // r.close: the row's close names (nullptr = none)
     std::wstring s;
     for (size_t i = 0; i < n.size(); i++) s += (i ? (i + 1 == n.size() ? L" or " : L", ") : L"") + n[i];
     return s;
@@ -1012,7 +1012,7 @@ bool ParseArgs() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     ParseArgs();
     SetUserAgent(PM_kProductName_W L"-Setup/" PUSHMPC_SETUP_VERSION_W);
-    g_installDir = opt.installDir.empty() ? JoinPath(KnownLocalAppData(), PM_DATA_FOLDER_W) : opt.installDir;
+    g_installDir = opt.installDir.empty() ? pm::DataRoot() : opt.installDir;
     if (!opt.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g_installDir.c_str(), MAX_PATH * 4, full, nullptr)) g_installDir = full; }
     g_payload.load();
     g_installed = IsInstalled();

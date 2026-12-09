@@ -456,7 +456,7 @@ void VS_CC EnhanceFree(void* inst, VSCore*, const VSAPI* a)
 // paths: the plugin arguments, the filter's overrides (HKCU\Software\PushMPC\Filter), the installed layout
 HostPaths NvidiaPaths(const VSMap* in, const VSAPI* a)
 {
-    const std::wstring base = pm::DataRootWin(LocalAppDataDir());
+    const std::wstring base = pm::DataRoot();
     HostPaths paths;
     paths.coreDir = Trim(ArgStr(in, a, "core_dir"));
     if (paths.coreDir.empty()) paths.coreDir = Trim(RegFilterStr(L"CoreFolder"));

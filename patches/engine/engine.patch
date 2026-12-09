@@ -9588,7 +9588,7 @@ index b4591a4e..724abd08 100644
 +}
  }
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index 2bd03793..ec044221 100644
+index 2bd03793..c24b3b6c 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
 @@ -8,6 +8,7 @@
@@ -11738,6 +11738,15 @@ index 2bd03793..ec044221 100644
              if(amdPyr_&&motion==amdPyr_->motion())
                  tracker_.queueTransition(flist,motion,D3D12_RESOURCE_STATE_COMMON);
          }
+@@ -6687,7 +7871,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+     ++realFrameIndex_;
+     out.realFrameIndex = realFrameIndex_;
+     out.videoSlot = parity;
+-    const bool preCopiedFgBackend=vfgBackend_||amdVfgBackend_||rife_||amfFrc_;
++    const bool preCopiedFgBackend=vfgBackend_||amdVfgBackend_||rife_||amfFrc_||pushFlow_; // PushFPS layer: PushFlow only reads the real frames
+     const bool realOverlayTouchesVideo=desc_.writesProtectedOutput()||
+         (borderGuard_&&!resetFg&&!hudProtect_&&!subtitleHold_&&!(hudLock_&&hudLock_->input(0)))||
+         (!desc_.hudAllEffects&&hudLock_)||
 @@ -6696,6 +7880,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
      const uint64_t realReadyFence=(runFg&&fgCreated()&&(!preCopiedFgBackend||realOverlayTouchesVideo))
          ?uploadFences_[parity]:out.videoFenceValue;

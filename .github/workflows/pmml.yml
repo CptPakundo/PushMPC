@@ -21,7 +21,8 @@
 #            for the roles that passed, pushflow-<role>-qdq.json, SHA256SUMS) goes into the ARM64 mpv build (pmml-qdq\), pinned with it.
 #            Real-device speed needs a Snapdragon (Qualcomm Device Cloud / AI Hub).
 # Timings on these runners mean nothing (the CPU pretends to be a GPU); only correctness and quality are checked.
-# Pins: scripts/ml-runtime-pin.json (SHA-256 checked by pmml/scripts/fetch_runtime.py), scripts/engine-pin.json (pushfpsLayer: PushFlow's models).
+# Pins: scripts/ml-runtime-pin.json (SHA-256 checked by pmml/scripts/fetch_runtime.py), scripts/engine-pin.json (pushfpsLayer: PushFlow's models),
+# scripts/runtime-pins.json PushFlow.files (the models' SHA-256).
 name: pmml
 
 on:
@@ -107,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           for role in fast quality; do
-            want=$(jq -r ".models.pushflow.$role.sha256" "$PIN"); file=$(jq -r ".models.pushflow.$role.file" "$PIN")
+            file=pushflow-$role.onnx; want=$(jq -er --arg f "models/$file" '.PushFlow.files[$f] | split(" ")[0] | ascii_downcase' scripts/runtime-pins.json)
             got=$(sha256sum pmml-data/models/$file | cut -d' ' -f1)
             echo "$file $got"; [ "$got" = "$want" ] || { echo "::error::$file SHA-256 $got, pinned $want"; exit 1; }
           done
@@ -515,7 +516,7 @@ jobs:
           cp "$RUNNER_TEMP/pf/runtime/pushflow/models.json" qdq-data/models/
           cp -r "$RUNNER_TEMP/pf/runtime/pushflow/licenses" qdq-data/models/   # RIFE_LICENSE.txt travels with the int8 networks
           for role in fast quality; do
-            want=$(jq -r ".models.pushflow.$role.sha256" "$PIN"); file=$(jq -r ".models.pushflow.$role.file" "$PIN")
+            file=pushflow-$role.onnx; want=$(jq -er --arg f "models/$file" '.PushFlow.files[$f] | split(" ")[0] | ascii_downcase' scripts/runtime-pins.json)
             got=$(sha256sum qdq-data/models/$file | cut -d' ' -f1)
             [ "$got" = "$want" ] || { echo "::error::$file SHA-256 $got, pinned $want"; exit 1; }
           done

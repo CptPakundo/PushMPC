@@ -759,6 +759,33 @@
     "vcruntime140.dll": "D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066 124544",
     "vcruntime140_1.dll": "1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792"
   },
+  "PushFlow": {
+    "note": "PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models), from PushFPS's release zip. zip = the release it comes from: asset PushFPS-<tag without v>-win64.zip, URL https://github.com/<repository>/releases/download/<tag>/<asset> (every reader derives both). Read by scripts/pushmpc-install.ps1 (Setup, updater), scripts/pushmpc-capture.ps1 (capture mode's PushFPS, same zip), integrations/linux/setup.sh and pmml/scripts/pmml-models.py (the models), .github/workflows/pmml.yml (the two model rows), .github/workflows/runtime-pins.yml (checks the zip and every file). files: <path under rel, with /> = '<SHA-256> <size>', identical in PushFPS 4.2.0 through 4.8.0 (the 4.8.0 zip, SHA-256 C6FF19A5...2BA30C2511, 140696918 bytes, holds the same 20 files: a move is the zip row only).",
+    "zip": { "repository": "DosukaSOL/PushFPS", "tag": "v4.7.1", "sha256": "E65B90673B1163461FB0E808577D4AA5880BD829971237C5CB9F783BA68F243A", "size": 138924046 },
+    "rel": "runtime/experimental/pushflow",
+    "files": {
+      "DirectML.dll": "9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776",
+      "onnxruntime.dll": "903C92C54ACC57CAA77D44D4C856C829EB82F5CF6755B47367A8153BD3FABEB6 14682160",
+      "models.json": "EC63803B2526FD908907E861589C39D4B9FB9C8F59AC8E413318FF75ACD53946 3584",
+      "licenses/DirectML_LICENSE.txt": "A05138E3A085FF60A44881EEDFA58DCCB03ECC1D7B1F6AE888418E8C2FEC4B8D 10439",
+      "licenses/DirectML_ThirdPartyNotices.txt": "2C95795C13FF48A58B6ED916F37901C23D964B5D9D601AF422F17AD2172E7950 4577",
+      "licenses/ONNX_Runtime_LICENSE.txt": "C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674 1094",
+      "licenses/ONNX_Runtime_ThirdPartyNotices.txt": "FAC5BB85F568B38FD8F3A6AEA32737985841F23A1A43E9CE952F79474F883AA9 345046",
+      "licenses/RIFE_LICENSE.txt": "73A95F13134E15261B32792384CD65AB8248BAFC1E5090407D0C64112F240C38 1278",
+      "models/pushflow-fast-body.onnx": "6AEE08A359D92B2F6774E3B39278DF5492576CF24FF6226E5D2C2B77F7C00E7B 22513579",
+      "models/pushflow-fast-enc0.onnx": "88D5B82D269E8985A1D027642ED2E9B193C1714D295B1812F6E93F244F9D8287 31062",
+      "models/pushflow-fast-enc1.onnx": "E60530BE03F0341F4D09FE39A990F064414F9E2ACFE0B1A916AB4B5093245A36 31062",
+      "models/pushflow-fast-fp16.onnx": "A488F7A537D5F0EF498B61B1F770C3402E40275E8C686D552A0DB8F978CCC380 11336987",
+      "models/pushflow-fast.onnx": "D352AA847C9A88CDC006616D5727C5F57D470CAF2352673EDA813BC4BEBEF111 22539306",
+      "models/pushflow-fast.onnx.txt": "BF9E4DAD5B207C83AFAF57B1FE322641775CF84FC9E344A5E8C49CF02433F88B 62",
+      "models/pushflow-quality-body.onnx": "2C7DF58F97B42CC73519215039910EBC81CBC9ED7C0B6C775260D1F205DD38C0 22722797",
+      "models/pushflow-quality-enc0.onnx": "1923C604F7224E14B11D6397E6D8973649D6C827BD6EAF6E529ABE4F1F8F1E96 32039",
+      "models/pushflow-quality-enc1.onnx": "63937CA293C75F98033972CDAFD38A8EA2737E7E27C5AF08EB0F8034CEAA9832 32039",
+      "models/pushflow-quality-fp16.onnx": "23810DB5AB43514443E82A2FA322FE440BAD316389C4AEB8CFF06F16426F1CCD 11466364",
+      "models/pushflow-quality.onnx": "C0B5803BA07DA68643760094ED0A84988A39237B506B82C851F73E681A4D0D5F 22748524",
+      "models/pushflow-quality.onnx.txt": "6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61"
+    }
+  },
   "upstream": [
     {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "note": "the packages follow the engine tag (installer $Packages)", "releasesOnly": true}
   ]

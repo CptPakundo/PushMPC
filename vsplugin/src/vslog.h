@@ -6,7 +6,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // data root from the names table
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::DataRoot
 #include <cstdio>
 #include <share.h>
 #include <format>
@@ -15,13 +15,6 @@
 
 namespace pmvs {
 
-inline std::wstring LocalAppDataDir()
-{
-    PWSTR p = nullptr;
-    std::wstring d;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p)) && p) { d = p; CoTaskMemFree(p); }
-    return d;
-}
 inline std::wstring EnvStr(const wchar_t* name)
 {
     wchar_t b[1024] = {};
@@ -32,9 +25,9 @@ inline std::wstring LogFolder()
 {
     std::wstring d = EnvStr(L"PUSHMPC_VS_LOG_DIR");
     if (d.empty()) {
-        d = LocalAppDataDir();
+        d = pm::DataRoot();
         if (d.empty()) return {};
-        d = pm::DataRootWin(d); CreateDirectoryW(d.c_str(), nullptr);
+        CreateDirectoryW(d.c_str(), nullptr);
         d += L"\\logs";
     }
     CreateDirectoryW(d.c_str(), nullptr);

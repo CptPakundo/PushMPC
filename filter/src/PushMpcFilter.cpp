@@ -149,13 +149,6 @@ static std::wstring Version3(const std::wstring& v)
     if (swscanf_s(v.c_str(), L"%d.%d.%d", &a, &b, &c) >= 2) return std::format(L"{}.{}.{}", a, b, c);
     return v;
 }
-static std::wstring LocalAppData()
-{
-    PWSTR p = nullptr;
-    std::wstring d;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p)) && p) { d = p; CoTaskMemFree(p); }
-    return d;
-}
 
 // ------------------------------------------------------------------------------------------------ log
 // Old logs go: PushMpcLogs.h (the filter's own files, the last 20 sessions within 50 MB; the engine log too since F-T1)
@@ -163,9 +156,9 @@ static void PruneLogs(const std::wstring& dir) { pm::logs::PruneLogs(dir); }
 static std::wstring LogDir()
 {
     static const std::wstring dir = [] {
-        std::wstring d = LocalAppData();
-        if (d.empty()) d = L"C:\\Temp";
-        d = pm::DataRootWin(d); CreateDirectoryW(d.c_str(), nullptr);
+        std::wstring d = pm::DataRoot();
+        if (d.empty()) d = pm::DataRootWin(L"C:\\Temp");
+        CreateDirectoryW(d.c_str(), nullptr);
         d += L"\\logs"; CreateDirectoryW(d.c_str(), nullptr);
         PruneLogs(d);
         return d;
@@ -634,7 +627,7 @@ struct Runtime {
 static Runtime ResolveRuntime(const Config& cfg)
 {
     Runtime rt;
-    const std::wstring base = pm::DataRootWin(LocalAppData());
+    const std::wstring base = pm::DataRoot();
     rt.coreFolder = cfg.coreFolder.empty() ? base + L"\\core" : TrimSlashes(cfg.coreFolder);
     rt.corePath = rt.coreFolder + L"\\pushcore.dll";
     if (!FileExists(rt.corePath)) { rt.error = L"PushMPC's core is not installed (no pushcore.dll in " + rt.coreFolder + L"): run pushmpc-install.ps1 install"; return rt; }
@@ -1003,8 +996,7 @@ static void StartShaderCache()
         { "VS", "vs_5_0" }, { "PS_RGB", "ps_5_0" }, { "PS_YUV", "ps_5_0" }, { "CS_RGB2Y410", "cs_5_0" }, { "CS_P0102Y410", "cs_5_0" },
         { "CS_RGB2Y416", "cs_5_0" }, { "CS_P0102Y416", "cs_5_0" }, { "CS_RGB2P010_Y", "cs_5_0" }, { "CS_RGB2P010_UV", "cs_5_0" },
         { "CS_P0102P010_Y", "cs_5_0" }, { "CS_P0102P010_UV", "cs_5_0" }, { "CS_ItmStats", "cs_5_0" } };
-    const std::wstring base = LocalAppData();
-    fs::Shaders().Start(HlslText().c_str(), entries, base.empty() ? std::wstring() : pm::DataRootWin(base) + L"\\cache", PUSHMPC_VERSION_STR, &Log);
+    fs::Shaders().Start(HlslText().c_str(), entries, pm::DataPath(L"cache"), PUSHMPC_VERSION_STR, &Log);
 }
 // ------------------------------------------------------------------------------------------------ output formats
 // NV12/P010 = the source format (pass-through); Y416/Y410/P010H = processed HDR10 output (in that order of preference)
@@ -1650,9 +1642,8 @@ public:
     // %LOCALAPPDATA%\PushMPC\lav-restore.txt: LAV's deinterlacing settings as they were before this filter changed them
     static std::wstring LavJournal()
     {
-        wchar_t b[MAX_PATH] = {};
-        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH);
-        std::wstring d = n && n < MAX_PATH ? pm::DataRootWin(std::wstring(b, n)) : std::wstring(L".");
+        std::wstring d = pm::DataRoot();
+        if (d.empty()) d = L".";
         CreateDirectoryW(d.c_str(), nullptr);
         return d + L"\\lav-restore.txt";
     }
@@ -2058,7 +2049,7 @@ public:
         if (was == State_Stopped && !m_graphLogged) { m_graphLogged = true; LogGraph(); }
         // a PushMPC player starts: once per process, the Plex proxy / libmpv swaps are re-checked after an app update
         // (hidden, not elevated; a UAC prompt only when one must go back in). Replaces the elevated logon tasks.
-        if (was == State_Stopped && pm::MaybeRecheckRoutes(LocalAppData())) Log("route re-check started (pushmpc-install.ps1 recheck)");
+        if (was == State_Stopped && pm::MaybeRecheckRoutes()) Log("route re-check started (pushmpc-install.ps1 recheck)");
         return hr;
     }
     // the playback graph once per connection (filters, their CLSIDs and pin connections): what really sits upstream
@@ -7306,7 +7297,7 @@ void CPushMpcFilter::AutoLoop()
         // the updater (PushMpcUpdater.exe --auto): once per 24 h, 20 s into stable playback, never during start-up
         if (m_mode == Mode::Active && !m_updateTried && m_activeQpc && QpcMs(Qpc() - m_activeQpc) > 20000.0 && m_fgLevel == 0) {
             m_updateTried = true;
-            if (pm::MaybeAutoUpdate(LocalAppData())) Log("updater started (--auto, low priority)");
+            if (pm::MaybeAutoUpdate()) Log("updater started (--auto, low priority)");
         }
         SetLive(std::format(L"{:.1f} fps out ({:.3f} fps source){}\r\n{}\r\nFrame generation: {}; {}\r\n{} at {:.2f} Hz{}; VRR: {} ({})\r\nAuto stopped at: {}\r\nDropped frames: {} generated, {} real{}",
             fps, src.fps, m_fgLevel > 0 ? (m_fgLevel == 1 ? L", GPU busy: 2x for now" : L", GPU busy: no generated frames for now") : L"", gpu,
@@ -7711,7 +7702,7 @@ void CPushMpcFilter::AdoptLate()
     }
     PushCoreOutputInfo oi = {};
     double ms = 0;
-    PushCore* c = pm::reload::TakeLate(*m_late, &oi, &ms);
+    PushCore* c = pm::reload::TakeLate(m_late, &oi, &ms);
     if (!c) return;
     m_late.reset();
     if (m_deviceLostSeen || DeviceGone()) { CloseAsync(m_api, c, "pushcore (a late reload, device lost)"); return; }
@@ -8178,7 +8169,7 @@ public:
             Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
             Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler)), s.hdrCurve.empty() ? "Off" : s.hdrCurve, pm::NrHdrProtectOn(s.nrHdrProtect) ? "on" : "off"));
         // VRR turned off: NVIDIA's settings go back as PushMPC found them (the gated ones through Windows' permission)
-        if (s.vrr == pm::VrrMode::Off && was != pm::VrrMode::Off) { std::wstring n; pm::NvGsyncRestore({ m_Dlg, pm::UpdaterPath(LocalAppData()) }, &n); Log("VRR off, NVIDIA restore: " + Narrow(n)); }
+        if (s.vrr == pm::VrrMode::Off && was != pm::VrrMode::Off) { std::wstring n; pm::NvGsyncRestore({ m_Dlg, pm::UpdaterPath() }, &n); Log("VRR off, NVIDIA restore: " + Narrow(n)); }
         return S_OK;
     }
 private:
@@ -8371,7 +8362,7 @@ private:
     }
     void GsyncAllow()
     {
-        SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, pm::NvGsyncAllow(m_gated, { m_Dlg, pm::UpdaterPath(LocalAppData()) }).c_str());
+        SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, pm::NvGsyncAllow(m_gated, { m_Dlg, pm::UpdaterPath() }).c_str());
         GsyncAsk(false);
         m_gsyncOffer = pm::NvGsyncState() == 0;
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), m_gsyncOffer && m_advanced ? SW_SHOW : SW_HIDE);
@@ -8582,7 +8573,7 @@ public:
     HRESULT ActivateImpl()
     {
         const Config cfg = ReadConfig();
-        const std::wstring base = pm::DataRootWin(LocalAppData());
+        const std::wstring base = pm::DataRoot();
         const std::wstring core = cfg.coreFolder.empty() ? base + L"\\core" : cfg.coreFolder;
         const std::wstring run = cfg.runtimeRoot.empty() ? base + L"\\runtime" : cfg.runtimeRoot;
         const std::wstring v = std::format(L"Filter {} (this file)\r\n{}\r\n{}\r\n{}", Widen(PUSHMPC_VERSION_STR),
@@ -8607,7 +8598,7 @@ public:
     void ShowUpdate()
     {
         const pm::UpdateInfo u = pm::ReadUpdateInfo();
-        const bool have = GetFileAttributesW(pm::UpdaterPath(LocalAppData()).c_str()) != INVALID_FILE_ATTRIBUTES;
+        const bool have = GetFileAttributesW(pm::UpdaterPath().c_str()) != INVALID_FILE_ATTRIBUTES;
         std::wstring s = !have ? L"The updater is not installed." : u.status.empty() ? L"Not checked yet."
                        : std::format(L"{}{}{}", u.status, u.available.empty() ? L"" : L": " + u.available, u.lastCheck.empty() ? L"" : L" (last check " + u.lastCheck + L")");
         if (!u.message.empty()) s += L"\r\n" + u.message;
@@ -8645,7 +8636,7 @@ public:
             return TRUE;
         }
         if (msg == WM_COMMAND && HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_CHECKUPD) {
-            const bool ok = pm::LaunchUpdater(LocalAppData(), L"--check");
+            const bool ok = pm::LaunchUpdater(L"--check");
             SetDlgItemTextW(m_Dlg, IDC_AB_UPD_NOTE, ok ? L"Checking..." : L"The updater is not installed");
             if (ok) SetTimer(m_Dlg, 77, 3000, nullptr);
             return TRUE;
@@ -8653,7 +8644,7 @@ public:
         if (msg == WM_COMMAND && !m_loadingUpd && ((HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_AUTOUPD) || (HIWORD(w) == CBN_SELCHANGE && LOWORD(w) == IDC_AB_CHANNEL))) {
             pm::WriteUpdatePrefs(IsDlgButtonChecked(m_Dlg, IDC_AB_AUTOUPD) == BST_CHECKED, ComboSel(m_Dlg, IDC_AB_CHANNEL) == 1 ? L"Beta" : L"Stable");
             // the updater's logon task exists only while automatic updates are on
-            if (HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_AUTOUPD) pm::LaunchUpdater(LocalAppData(), L"--sync-task");
+            if (HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_AUTOUPD) pm::LaunchUpdater(L"--sync-task");
             return TRUE;
         }
         if (msg == WM_COMMAND && HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_OPENLOG) {
@@ -8702,7 +8693,7 @@ static LONG SetStr(HKEY root, const std::wstring& key, const wchar_t* name, cons
 // there (windowed and full screen). Exit status through the log only (rundll32 has none).
 extern "C" void CALLBACK RestoreNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
-    Guarded("RestoreNvProfile", 0, [] { std::wstring note; pm::NvGsyncRestore({ nullptr, pm::UpdaterPath(LocalAppData()) }, &note); Log("RestoreNvProfile: " + Narrow(note)); return 0; });
+    Guarded("RestoreNvProfile", 0, [] { std::wstring note; pm::NvGsyncRestore({ nullptr, pm::UpdaterPath() }, &note); Log("RestoreNvProfile: " + Narrow(note)); return 0; });
 }
 extern "C" void CALLBACK ApplyNvProfile(HWND, HINSTANCE, LPSTR, int)
 {

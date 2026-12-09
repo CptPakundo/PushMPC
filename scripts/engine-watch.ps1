@@ -45,6 +45,9 @@ $rows = foreach ($r in $t.rows) { [pscustomobject]@{ id = $r.id; pats = @($r.can
 $bad = @(foreach ($r in $t.rows) { foreach ($s in 'pushfps', 'pushmpc') { $r.candidates.$s.files | Where-Object { $_ -and -not @($patched -clike $_).Count } | ForEach-Object { "$($r.id):$_" } } })
 if ($bad.Count) { Fail "table files not in the engine patch: $($bad -join ', ')" }
 if (-not ($rows | Where-Object { $_.pats.Count })) { Fail "the table names no $Source files: cannot decide" }
+# rule 1: a file that any source's row names (files or notBuilt) is classified, not only $Source's rows
+$any = @(foreach ($r in $t.rows) { foreach ($c in $r.candidates.PSObject.Properties) { @($c.Value.files) + @($c.Value.notBuilt | ForEach-Object { ($_ -split ': ', 2)[0] }) | Where-Object { $_ } } })
+$veyraOwned = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $hub = @($t.hub); $watch = @($t.watch | ForEach-Object { "$_*" }); $excl = @($t.exclude | ForEach-Object { ($_ -split ': ', 2)[0] })
 Say 'rows' "$(@($rows | Where-Object { $_.pats.Count }).Count) with $Source files"
 
@@ -71,9 +74,17 @@ if ($ChangedFiles) {
     }
     $changed = @(& git -C $Work diff --name-status --no-renames $oc $nc)
     if ($LASTEXITCODE -ne 0) { Fail 'git diff failed' }
+    if ($Source -eq 'pushfps') {   # rule 2: an added file whose blob is the pinned Veyra tree's is Veyra's (merged upstream)
+        & git -C $Work cat-file -e "$($p.engine.commit)^{tree}" 2>$null   # not merged into this PushFPS: fetch Veyra's tree
+        if ($LASTEXITCODE -ne 0) { & git -C $Work fetch -q --depth=1 --filter=blob:none --no-tags "https://github.com/$($p.engine.repository).git" $p.engine.commit }
+        $vb = @{}; & git -C $Work ls-tree -r $p.engine.commit | ForEach-Object { if ($_ -match '^\S+ blob (\S+)\t(.+)$') { $vb[$Matches[2]] = $Matches[1] } }
+        if (-not $vb.Count) { Fail "Veyra $($p.engine.commit) is not in the fetched history: cannot tell its files" }
+        & git -C $Work diff --raw --no-abbrev --no-renames --diff-filter=A $oc $nc | ForEach-Object { if ($_ -match '^:\S+ \S+ \S+ (\S+) A\t(.+)$' -and $vb[$Matches[2]] -ceq $Matches[1]) { $veyraOwned.Add($Matches[2]) | Out-Null } }
+        & git -C $Work merge-base --is-ancestor $p.engine.commit $nc; if ($LASTEXITCODE -eq 0) { Say 'merged-veyra' $p.engine.commit }
+    }
 }
 Say 'changed-all' "$($changed.Count) files"
-$stale = [ordered]@{}; $other = 0; $own = 0
+$stale = [ordered]@{}; $other = 0; $own = 0; $merged = 0
 foreach ($c in $changed) {
     $st, $f = if ($c -match '^([ACDMRTU])\d*\s+(\S+)$') { $Matches[1], $Matches[2] } else { 'M', $c }
     $in = @($rows | Where-Object { Hit $f $_.pats })
@@ -81,12 +92,14 @@ foreach ($c in $changed) {
     if ($in.Count) { $own++ }
     if ($hub -ccontains $f) { Say 'hub' $f }
     elseif ($in.Count -or (Hit $f $excl)) { }
-    elseif ($Source -eq 'veyra' -and $patched -ccontains $f) { Say 'patched' $f }
+    elseif ($Source -eq 'veyra' -and $patched -ccontains $f) { Say 'patched' $f }   # before rule 1: a patched file stays patched= in a Veyra diff
+    elseif (Hit $f $any) { }
+    elseif ($veyraOwned.Contains($f)) { $merged++ }
     elseif ($st -eq 'A' -and (Hit $f $watch)) { Say 'unclassified' $f }
     else { $other++ }
 }
 foreach ($k in $stale.Keys) { Say 'stale' "$k $($stale[$k] -join ' ')" }
-Say 'stale-rows' "$($stale.Count)"; Say 'other' "$other files outside the table"
+Say 'stale-rows' "$($stale.Count)"; if ($merged) { Say 'veyra-merged' "$merged added files equal to Veyra $($p.engine.tag)" }; Say 'other' "$other files outside the table"
 if ($Source -eq 'veyra') {
     if (-not $changed.Count) { Say 'decision' 'none'; Say 'why' 'no file changed'; Done }
     Say 'decision' 'port'; Say 'why' "Veyra $NewTag differs from ${pinned}: the engine patch must be carried over; stale rows get a decision round"; Done

@@ -211,15 +211,15 @@ function Info([string]$t) { if ($Machine) { M "info|$t"; return }; Write-Host " 
 function Warn([string]$t) { if ($Machine) { M "warn|$t"; return }; Write-Host "    $t" -ForegroundColor Yellow }
 function Fail([string]$t) { if ($Machine) { M "fail|$t"; exit 1 }; Write-Host ''; Write-Host "  $t" -ForegroundColor Red; exit 1 }
 function Dry([string]$t) { if ($DryRun) { if ($Machine) { M "dry|$t"; return }; Write-Host "    [dry run] $t" -ForegroundColor Cyan } }
-# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+# the names table (schema/gen.js): beside this script in every package, else the repo's scripts folder (in-place runs)
 $NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
 . $NamesFile
-# the players table (schema/players.json via gen_names.js), staged beside the names table: how every player is found
+# the players table (schema/players.json via gen.js), staged beside the names table: how every player is found
 $PlayersFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_players.ps1'
 if (-not (Test-Path -LiteralPath $PlayersFile)) { Fail "pm_players.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $PlayersFile
-# Every place a player can be, in the table's order (the rule is in schema/gen_names.js, DETECT_KEYS); the first is the one used
+# Every place a player can be, in the table's order (the rule is in schema/gen.js, DETECT_KEYS); the first is the one used
 function Find-PlayerFiles($row) {
     $d = $row.detect; if (-not $d) { return @() }
     $expand = { param($s)
@@ -388,44 +388,16 @@ $RuntimePins = @{}   # vendor -> @{ 'runtime\...' = '<SHA-256> <size>' } (@{}: c
 foreach ($pv in 'NVIDIA', 'AMD') { $RuntimePins[$pv] = @{}; foreach ($pp in $pinsJson.$pv.PSObject.Properties) { $RuntimePins[$pv][$pp.Name.Replace('/', '\')] = $pp.Value } }
 $RuntimeFileHashesNvidia = $RuntimePins.NVIDIA; $RuntimeFileHashesAmd = $RuntimePins.AMD
 $RuntimeFileHashes = if ($GpuVendor -eq 'AMD') { $RuntimeFileHashesAmd } else { $RuntimeFileHashesNvidia }
-# PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models). Not in Veyra's packages:
-# PushFPS's release ships it in PushFPS-files\runtime\experimental\pushflow. Identical in PushFPS 4.2.0, 4.3.0, 4.3.1,
-# 4.4.0, 4.5.3, 4.5.4 and 4.5.5 (per-file SHA-256 below; 4.5.3 checked on an official 4.5.3 install and in its release zip, all 20
-# files; 4.5.4 checked in its release zip by runtime-pins.yml, job pushflow; 4.5.5 changes no PushFlow file (v4.5.4..v4.5.5 diff:
-# interface, virtual camera, capture-card list), its zip checked by the same job). 4.5.6-4.5.9 change no PushFlow or packaging
-# file either (v4.5.5..v4.5.9 diff: mouse and keyboard, voice chat, Discord status, HUD boxes on Linux and macOS, Xbox
-# streaming mouse and keyboard). 4.6.0-4.7.1 change no PushFlow file and not PushFlow's preparation (scripts/pushflow): all
-# 20 files of the 4.7.1 zip are byte-identical to 4.5.9's (per-file SHA-256); the 4.7.1 zip below is checked by the same job.
-# Sources, in order: an installed PushFPS, a PushFPS-<v>-win64.zip in -PackageCache or the own download folder, else
-# PushFPS's GitHub release.
-$PushFlow = @{
-    Asset = 'PushFPS-4.7.1-win64.zip'
-    Url   = 'https://github.com/DosukaSOL/PushFPS/releases/download/v4.7.1/PushFPS-4.7.1-win64.zip'
-    Sha256 = 'E65B90673B1163461FB0E808577D4AA5880BD829971237C5CB9F783BA68F243A'   # the zip itself (Setup and the updater check it when they download it; runtime-pins.yml checks the pin)
-    Rel   = 'runtime\experimental\pushflow'
-    Files = @{
-        'DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
-        'onnxruntime.dll' = '903C92C54ACC57CAA77D44D4C856C829EB82F5CF6755B47367A8153BD3FABEB6 14682160'
-        'models.json' = 'EC63803B2526FD908907E861589C39D4B9FB9C8F59AC8E413318FF75ACD53946 3584'
-        'licenses\DirectML_LICENSE.txt' = 'A05138E3A085FF60A44881EEDFA58DCCB03ECC1D7B1F6AE888418E8C2FEC4B8D 10439'
-        'licenses\DirectML_ThirdPartyNotices.txt' = '2C95795C13FF48A58B6ED916F37901C23D964B5D9D601AF422F17AD2172E7950 4577'
-        'licenses\ONNX_Runtime_LICENSE.txt' = 'C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674 1094'
-        'licenses\ONNX_Runtime_ThirdPartyNotices.txt' = 'FAC5BB85F568B38FD8F3A6AEA32737985841F23A1A43E9CE952F79474F883AA9 345046'
-        'licenses\RIFE_LICENSE.txt' = '73A95F13134E15261B32792384CD65AB8248BAFC1E5090407D0C64112F240C38 1278'
-        'models\pushflow-fast-body.onnx' = '6AEE08A359D92B2F6774E3B39278DF5492576CF24FF6226E5D2C2B77F7C00E7B 22513579'
-        'models\pushflow-fast-enc0.onnx' = '88D5B82D269E8985A1D027642ED2E9B193C1714D295B1812F6E93F244F9D8287 31062'
-        'models\pushflow-fast-enc1.onnx' = 'E60530BE03F0341F4D09FE39A990F064414F9E2ACFE0B1A916AB4B5093245A36 31062'
-        'models\pushflow-fast-fp16.onnx' = 'A488F7A537D5F0EF498B61B1F770C3402E40275E8C686D552A0DB8F978CCC380 11336987'
-        'models\pushflow-fast.onnx' = 'D352AA847C9A88CDC006616D5727C5F57D470CAF2352673EDA813BC4BEBEF111 22539306'
-        'models\pushflow-fast.onnx.txt' = 'BF9E4DAD5B207C83AFAF57B1FE322641775CF84FC9E344A5E8C49CF02433F88B 62'
-        'models\pushflow-quality-body.onnx' = '2C7DF58F97B42CC73519215039910EBC81CBC9ED7C0B6C775260D1F205DD38C0 22722797'
-        'models\pushflow-quality-enc0.onnx' = '1923C604F7224E14B11D6397E6D8973649D6C827BD6EAF6E529ABE4F1F8F1E96 32039'
-        'models\pushflow-quality-enc1.onnx' = '63937CA293C75F98033972CDAFD38A8EA2737E7E27C5AF08EB0F8034CEAA9832 32039'
-        'models\pushflow-quality-fp16.onnx' = '23810DB5AB43514443E82A2FA322FE440BAD316389C4AEB8CFF06F16426F1CCD 11466364'
-        'models\pushflow-quality.onnx' = 'C0B5803BA07DA68643760094ED0A84988A39237B506B82C851F73E681A4D0D5F 22748524'
-        'models\pushflow-quality.onnx.txt' = '6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61'
-    }
-}
+# PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models). Not in Veyra's packages: PushFPS's
+# release ships it in PushFPS-files\runtime\experimental\pushflow. Its zip and per-file pins (provenance in the file): runtime-pins.json
+# PushFlow, the one home. Sources, in order: an installed PushFPS, a PushFPS-<v>-win64.zip in -PackageCache or the own download
+# folder, else PushFPS's GitHub release.
+$pfPin = $pinsJson.PushFlow
+if (-not $pfPin.zip.tag -or -not $pfPin.zip.sha256 -or -not $pfPin.files) { Fail "runtime-pins.json has no PushFlow pin (zip tag, SHA-256, files): run the Setup again" }
+$pfAsset = "PushFPS-$($pfPin.zip.tag -replace '^v', '')-win64.zip"
+$PushFlow = @{ Asset = $pfAsset; Url = "https://github.com/$($pfPin.zip.repository)/releases/download/$($pfPin.zip.tag)/$pfAsset"; Sha256 = [string]$pfPin.zip.sha256
+               Size = [int64]$pfPin.zip.size; Rel = $pfPin.rel.Replace('/', '\'); Files = @{} }
+foreach ($pp in $pfPin.files.PSObject.Properties) { $PushFlow.Files[$pp.Name.Replace('/', '\')] = $pp.Value }
 # Candidates that are experimental extras when not NVIDIA-signed (checked, not assumed)
 $ExtraCandidates = @()    # (the community SF NR slot is in $RuntimeDirs now, kept by default)
 # Licence texts that go with the package's files
@@ -863,7 +835,7 @@ function Invoke-RepackRuntime {
     } finally { $z.Dispose() }
 }
 # repack-pushflow: PushMPC-pushflow-<PushFPS version>.zip (Windows: the 20 pinned PushFlow files) and
-# PushMPC-pushflow-models-<version>.zip (Linux / Mac: the two RIFE models named in ml-runtime-pin.json, their .onnx.txt
+# PushMPC-pushflow-models-<version>.zip (Linux / Mac: the two RIFE models pushflow-<role>.onnx, their .onnx.txt
 # settings, models.json and RIFE's licence: setup.sh's and pmml-models.py's keep list). Both under one top folder, at
 # <top>/runtime/experimental/pushflow/ as in PushFPS's zip, so the existing extractors (Add-PushFlow, setup.sh,
 # pmml-models.py) find them as they find PushFPS's.
@@ -872,9 +844,6 @@ function Invoke-RepackPushFlow {
     if (-not $OutDir) { Fail 'repack-pushflow needs -OutDir <dir>.' }
     if ($PushFlow.Asset -notmatch '^PushFPS-(.+)-win64\.zip$') { Fail "Unexpected PushFlow asset name $($PushFlow.Asset)." }
     $ver = $Matches[1]
-    $pinFile = Join-Path $here 'ml-runtime-pin.json'
-    if (-not (Test-Path -LiteralPath $pinFile)) { Fail "ml-runtime-pin.json is not next to the installer ($pinFile)." }
-    $mp = (Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).models.pushflow
     $zipSha = Get-Sha256 $RuntimePackage
     $isPinned = $zipSha -ieq $PushFlow.Sha256
     if (-not $isPinned) { Warn "$(Split-Path $RuntimePackage -Leaf) is not the pinned $($PushFlow.Asset): every file is checked against its pin" }
@@ -887,11 +856,8 @@ function Invoke-RepackPushFlow {
             $m = [regex]::Match($e.FullName.Replace('\', '/'), '(?i)(^|/)runtime/experimental/pushflow/(.+)$')
             if ($m.Success -and $e.Name) { $all[$m.Groups[2].Value.Replace('/', '\')] = $e }
         }
-        $models = @("models\$($mp.fast.file)", "models\$($mp.fast.file).txt", "models\$($mp.quality.file)", "models\$($mp.quality.file).txt", 'models.json', 'licenses\RIFE_LICENSE.txt')
-        foreach ($m in @("models\$($mp.fast.file)=$($mp.fast.sha256)", "models\$($mp.quality.file)=$($mp.quality.sha256)")) {
-            $k, $v = $m.Split('=')
-            if (-not $PushFlow.Files.ContainsKey($k) -or -not $PushFlow.Files[$k].StartsWith($v, [StringComparison]::OrdinalIgnoreCase)) { Fail "ml-runtime-pin.json and `$PushFlow disagree on $k." }
-        }
+        # a model row missing from the pins fails in Write-PartsZip ("unpinned"), as every other file does
+        $models = @('fast', 'quality' | ForEach-Object { "models\pushflow-$_.onnx", "models\pushflow-$_.onnx.txt" }) + 'models.json', 'licenses\RIFE_LICENSE.txt'
         foreach ($set in @(@{ Name = "PushMPC-pushflow-$ver.zip"; Keys = @($PushFlow.Files.Keys) }, @{ Name = "PushMPC-pushflow-models-$ver.zip"; Keys = $models })) {
             $root = "$($set.Name -replace '\.zip$', '')/"
             Step "Repacking PushFlow ($($set.Keys.Count) files) into $($set.Name)"
@@ -1473,10 +1439,10 @@ function Invoke-Stage {
                  'runtime-subset' = $Runtime.Subset; abi = '3'; nvof = $(if ($nvof) { '1' } else { '0' }) }
     # the PushFPS layer inside the engine (the status box names it): engine-pin.json's pushfpsLayer.tag without its "v", never a constant
     $pinFile = Join-Path $here 'engine-pin.json'
-    if (Test-Path -LiteralPath $pinFile) {
-        $pfv = ([string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsLayer.tag) -replace '^v', ''
-        if ($pfv) { $coreKv['pushfps-layer'] = $pfv }
-    }
+    if (-not (Test-Path -LiteralPath $pinFile)) { Fail "engine-pin.json is missing next to ${PSCommandPath}: the stage needs the engine pin" }
+    $pfv = ([string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsLayer.tag) -replace '^v', ''
+    if (-not $pfv) { Fail "engine-pin.json has no pushfpsLayer.tag" }
+    $coreKv['pushfps-layer'] = $pfv
     Write-Manifest $c $coreKv
     # The runtime is never part of a release. -WithRuntime stages it too, for a developer's local install from a
     # package already on disk (-PackageCache / -RuntimePackage); "package" leaves it out either way.
@@ -1722,17 +1688,18 @@ function Write-SetupPayload([string]$releaseFolder, [string]$dest, [string]$vers
 }
 
 # ------------------------------------------------------------------------------------------------ MPC-HC
-# a player's running processes, by the players table's Windows row (detect.proc)
-function Get-PlayerProcesses([string]$player) {
-    $names = @($PmPlayers | Where-Object { $_.player -eq $player -and $_.os -eq 'win' } | ForEach-Object { $_.detect.proc })
+# players' running processes by the players table's names for a role: identity (detect.proc), hold (load our files) or
+# close (Setup closes them: they rewrite their settings); no player = every Windows row's
+function Get-PlayerProcesses([string[]]$player, [ValidateSet('identity', 'hold', 'close')][string]$role = 'identity') {
+    $names = @($PmPlayers | Where-Object { $_.os -eq 'win' -and (-not $player -or $_.player -in $player) } | ForEach-Object { if ($role -eq 'identity') { $_.detect.proc } else { $_[$role] } } | Where-Object { $_ })
     if (-not $names.Count) { return @() }
     @(Get-Process -Name $names -ErrorAction SilentlyContinue)
 }
-# processes that have a file of this component loaded
+# player processes that have a file of this component loaded (or whose modules cannot be read)
 function Get-Holders([string]$dir) {
     $full = [IO.Path]::GetFullPath($dir).TrimEnd('\') + '\'
     $h = @()
-    foreach ($p in @(Get-Process -Name 'mpc-hc64', 'mpc-hc', 'mpc-be64', 'mpc-be', 'PotPlayerMini64', 'PotPlayer64', 'mpv', 'smplayer', 'mpc-qt' -ErrorAction SilentlyContinue)) {
+    foreach ($p in (Get-PlayerProcesses -role hold)) {
         try { if ($p.Modules | Where-Object { $_.FileName -and $_.FileName.StartsWith($full, [StringComparison]::OrdinalIgnoreCase) }) { $h += $p } } catch { $h += $p }
     }
     return $h
@@ -1992,7 +1959,6 @@ function Restore-MpcBeDecoder {
 # potplayer-apply / potplayer-remove run only these steps.
 $PotOverride = Join-Path $PotRegRoot 'Override'
 $PotEndType = -2
-function Get-PotPlayerProcesses { @(Get-Process -Name 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer' -ErrorAction SilentlyContinue) }
 function Find-PotPlayerExe {
     if ($PotPlayerExe) { if (Test-Path -LiteralPath $PotPlayerExe -PathType Leaf) { return $PotPlayerExe }; return '' }
     return "$(Find-PlayerFile 'potplayer')"
@@ -2270,7 +2236,7 @@ function Install-MpvRoute($state) {
     else { Info "vsplugin $($new.kv['version']) installed" }
     $rt = Get-VapourSynthRuntime
     if (-not $rt) { Warn 'mpv route: mpv.conf / smplayer.ini not changed until the VapourSynth runtime is there (mpv would fail to load the filter).'; return }
-    $smRunning = -not $DryRun -and @(Get-Process -Name 'smplayer' -ErrorAction SilentlyContinue).Count
+    $smRunning = -not $DryRun -and (Get-PlayerProcesses 'smplayer').Count
     if ($smRunning) { Warn 'SMPlayer is running: its smplayer.ini is left alone (SMPlayer rewrites it when it closes); run setup again with SMPlayer closed.' }
     $rows = Invoke-MpvIntegration 'Install' -onPath:($rt -ne 'user') -noSm:$smRunning
     foreach ($r in $rows) { Info ("{0}: {1} ({2}){3}" -f $r.Player, $r.Result, $r.Config, $(if ($r.Note) { "; $($r.Note)" } else { '' })) }
@@ -2287,7 +2253,8 @@ function Uninstall-MpvRoute($state) {
     } else { Warn "mpv-integration.ps1 not found: mpv.conf / smplayer.ini changes (recorded in $MpvStateFile) are not undone" }
     foreach ($d in @($vs, $(if ($ours) { $VsRuntimeDir }))) {
         if (-not $d -or -not (Test-Path $d)) { continue }
-        if (@(Get-Holders $d).Count) { Warn "$d is in use (close mpv / SMPlayer): not removed"; continue }
+        $h = @(Get-Holders $d)
+        if ($h.Count) { Warn "$d is in use (close $((@($PmPlayers | Where-Object { $_.os -eq 'win' -and @($_.detect.proc | Where-Object { $h.ProcessName -contains $_ }).Count }).name) -join ', ')): not removed"; continue }
         if ($DryRun) { Dry "would remove $d" } else { Remove-Item $d -Recurse -Force; Info "removed $d" }
     }
     if ($state.PSObject.Properties['mpvRoute']) { $state.PSObject.Properties.Remove('mpvRoute') }
@@ -2800,7 +2767,7 @@ function Invoke-PlexCheck($state) {
     # an update brought new proxy files (another plexnative build than the one set up into Plex): refresh
     $refresh = (Get-PlexNativeBuild $dst) -ne (Get-StateValue $state 'plexNativeBuild')
     if (-not $refresh -and (Test-PlexNativeInPlace)) { return }
-    if (@(Get-Process -Name 'Plex', 'Plex HTPC' -ErrorAction SilentlyContinue).Count) { Info 'Plex is running: the proxy is set up again the next time a PushMPC player starts'; return }
+    if ((Get-PlayerProcesses 'plex', 'plex-htpc').Count) { Info 'Plex is running: the proxy is set up again the next time a PushMPC player starts'; return }
     if (Test-RecheckDeclined) { Info 'Plex: the proxy needs setting up again, but administrator permission was declined recently: run Setup''s Repair'; return }
     # refresh (uninstall, then install) rather than reapply: after a Plex update its installer's record of what it added
     # would otherwise miss the builds still in the folder, and uninstall would leave them
@@ -3216,9 +3183,9 @@ switch ($Action) {
         Write-Host "  Runtime: Veyra's package $($Runtime.Asset) (https://github.com/$($Runtime.Repo)/releases/tag/$($Runtime.Tag)), SHA-256 $($Runtime.Sha256)"
         foreach ($n in @('filter', 'core')) { $bad = Test-ComponentFiles (Join-Path $StageDir $n); if ($bad) { Fail "$StageDir\$n is not complete ($bad). From a source checkout run: pushmpc-install.ps1 stage" } }
         Show-Selection $StageDir
-        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc').Count) { Fail 'MPC-HC is running. Close it, then run the installer again (MPC-HC also rewrites its settings when it closes).' }
-        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be').Count) { Fail 'MPC-BE is running. Close it, then run the installer again (MPC-BE also rewrites its settings when it closes).' }
-        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PotPlayerProcesses).Count) { Fail 'PotPlayer is running. Close it, then run the installer again (PotPlayer also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc' close).Count) { Fail 'MPC-HC is running. Close it, then run the installer again (MPC-HC also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be' close).Count) { Fail 'MPC-BE is running. Close it, then run the installer again (MPC-BE also rewrites its settings when it closes).' }
+        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PlayerProcesses 'potplayer' close).Count) { Fail 'PotPlayer is running. Close it, then run the installer again (PotPlayer also rewrites its settings when it closes).' }
         Progress 2 'Preparing the runtime'
         Step "Installing to $InstallDir"
         if (-not $DryRun) { New-Item -ItemType Directory -Force $InstallDir, (Join-Path $InstallDir 'logs') | Out-Null }
@@ -3417,9 +3384,9 @@ switch ($Action) {
     }
 
     'uninstall' {
-        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc').Count) { Fail 'MPC-HC is running. Close it first.' }
-        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be').Count) { Fail 'MPC-BE is running. Close it first.' }
-        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PotPlayerProcesses).Count) { Fail 'PotPlayer is running. Close it first.' }
+        if (-not $DryRun -and -not $NoMpcHc -and (Get-PlayerProcesses 'mpc-hc' close).Count) { Fail 'MPC-HC is running. Close it first.' }
+        if (-not $DryRun -and -not $NoMpcBe -and (Get-PlayerProcesses 'mpc-be' close).Count) { Fail 'MPC-BE is running. Close it first.' }
+        if (-not $DryRun -and -not $NoPotPlayer -and (Get-PlayerProcesses 'potplayer' close).Count) { Fail 'PotPlayer is running. Close it first.' }
         # the elevated logon tasks of earlier builds (Plex proxy, Plex libmpv, libmpv checks) go first: if one stays
         # (administrator prompt declined), stop before anything changes, so none is left running a deleted script
         $leftTasks = @(Remove-LegacyTasks)

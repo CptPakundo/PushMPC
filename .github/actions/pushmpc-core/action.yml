@@ -35,8 +35,6 @@ runs:
           "PUSHFPS_TAG=$($pin.engine.tag)"
           "PUSHFPS_COMMIT=$($pin.engine.commit)"
           "PUSHFPS_DISPLAY_VERSION=$($pin.displayVersion)"
-          "MPCVR_REPO=$($pin.mpcvr.repository)"
-          "MPCVR_COMMIT=$($pin.mpcvr.commit)"
           "ENGINE_ROUTE=engine"
         ) | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         Write-Host "engine: $($pin.engine.repository) $($pin.engine.tag) + $($pin.engine.patch); MPC-VR $($pin.mpcvr.commit)"
@@ -417,16 +415,6 @@ runs:
         & $env:PUSHFLOW_PYTHON -I repo/pmml/scripts/compare_rgba.py $out directml-own pmml-cpu pmml-dml-native pmml-cpu-fails --min-db 35
         if ($LASTEXITCODE -ne 0) { Write-Host '::error::the pmml path does not match PushFlow on DirectML'; exit 1 }
 
-    - name: MPC Video Renderer source (DirectShow base classes for the filter)
-      shell: pwsh
-      run: |
-        git init -q MpcVideoRenderer
-        git -C MpcVideoRenderer remote add origin https://github.com/$env:MPCVR_REPO.git
-        git -C MpcVideoRenderer fetch -q --depth 1 origin $env:MPCVR_COMMIT
-        git -C MpcVideoRenderer checkout -q FETCH_HEAD
-        git -C MpcVideoRenderer submodule update -q --init --depth 1 external/BaseClasses
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
     # the filter, the updater and the plugin go through sccache as well (same cache, saved after the last of them)
     - name: Filter (PushMpcFilter.ax, PushMpcExit.dll) and the updater (release build)
       shell: pwsh
@@ -437,7 +425,7 @@ runs:
         LDFLAGS: /Brepro
       run: |
         $env:PUSHMPC_DEPS = $env:DEPS; $env:PUSHMPC_COMPILER_CACHE = $env:SCCACHE_EXE; $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\filter-build"
-        $env:PUSHMPC_FILTER_CMAKE_ARGS = "-DPUSHMPC_MPCVR_DIR=$env:GITHUB_WORKSPACE\MpcVideoRenderer"; cmd /c "repo\scripts\build-pushmpc.cmd filter"
+        cmd /c "repo\scripts\build-pushmpc.cmd filter"   # MPC-VR's source: the pinned commit, fetched by the build into DEPS
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         # the filter's tests, each once (auto_test runs in vendor-paths): held-frame re-timing (WARP GPU pass), ContentDetect,
         # the settings reload beside open / close (F-T1), the per-process engine logs, the pass-through conversions; the

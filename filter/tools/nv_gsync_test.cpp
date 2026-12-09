@@ -230,7 +230,7 @@ int wmain(int argc, wchar_t** argv)
     if (op == L"export" && argc > 2) return Export(argv[2]);
     if (op == L"state") { Out(std::format(L"state {}", NvGsyncState())); return 0; }
     if (op == L"apply") { std::wstring d; const std::wstring r = NvGsyncApply(&d); Out(L"apply: " + r); Out(L"detail: " + d); return 0; }
-    if (op == L"restore") { std::wstring n; wchar_t lad[MAX_PATH] = {}; GetEnvironmentVariableW(L"LOCALAPPDATA", lad, MAX_PATH); const bool ok = NvGsyncRestore({ nullptr, UpdaterPath(lad) }, &n); Out(std::format(L"restore {}: {}", ok ? L"ok" : L"FAILED", n)); return ok ? 0 : 1; }
+    if (op == L"restore") { std::wstring n; const bool ok = NvGsyncRestore({ nullptr, UpdaterPath() }, &n); Out(std::format(L"restore {}: {}", ok ? L"ok" : L"FAILED", n)); return ok ? 0 : 1; }
     if (op == L"reg") { Reg(); return 0; }
     if (op == L"vrr") return Vrr();
     if ((op == L"set" && argc > 4) || ((op == L"default" || op == L"delete") && argc > 3))

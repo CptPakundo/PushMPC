@@ -39,7 +39,9 @@ Clone into a folder **without spaces** in its path (FFmpeg/vcpkg and MSYS tools 
 
     <repo>\PushFPS            the engine source: Veyra at the tag pinned in scripts\engine-pin.json, with patches\engine applied (made by scripts\engine-tree.ps1;
                               the folder keeps the name PushFPS, which the build scripts expect)
-    <repo>\MpcVideoRenderer   MPC Video Renderer source (DirectShow base classes and interfaces)
+    <repo>\deps\mpcvr-<commit8>  MPC Video Renderer source (DirectShow base classes and interfaces) at the commit pinned in
+                              scripts\engine-pin.json: fetched by `build-pushmpc.cmd filter` (scripts\engine-sdks.ps1) when missing;
+                              PUSHMPC_MPCVR_DIR names a checkout of your own instead (it must hold that commit, unchanged)
     <repo>\pushmpc            pushcore (C ABI, built inside the engine's CMake tree)
     <repo>\filter             the DirectShow filter
     <repo>\updater            PushMpcUpdater.exe (and the helpers Setup shares), release-key.xml (the public release key)

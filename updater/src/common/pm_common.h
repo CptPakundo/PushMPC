@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 #include "../../../logic/json.h"                    // JValue, JsonParse, JsonEscape (pure)
-#include "../../../pushmpc/include/pushmpc/pm_root.h"   // the names table (pm::names) and the registry root seam
+#include "../../../pushmpc/include/pushmpc/pm_data_root.h"   // the names table, the registry root seam, pm::DataRoot
 namespace pm {
 
 // ------------------------------------------------------------------ constants (the contract with the filter and the docs)
@@ -50,7 +50,6 @@ std::wstring JoinPath(const std::wstring& a, const std::wstring& b);
 std::wstring ParentDir(const std::wstring& p);
 std::wstring FileName(const std::wstring& p);
 std::wstring ModulePath(HMODULE m = nullptr);
-std::wstring KnownLocalAppData();
 std::wstring TempDir();
 bool FileExists(const std::wstring& p);
 bool DirExists(const std::wstring& p);
@@ -107,7 +106,7 @@ struct Holder { DWORD pid = 0; std::wstring name; std::wstring module; };
 // processes that have a module loaded from one of these folders; mpc-hc / mpc-be processes whose modules cannot be
 // read count as holders too (we cannot prove they do not hold the files)
 std::vector<Holder> FindHolders(const std::vector<std::wstring>& dirs);
-std::vector<DWORD> FindPlayerProcesses();          // the players table's process names (detect.proc), this session
+std::vector<DWORD> FindPlayerProcesses();          // the processes of the players table's rows that are closed (Row::close), this session
 bool ClosePlayersGracefully(DWORD waitMs);          // WM_CLOSE to their top-level windows, then wait
 // Runs a command hidden (no window), calls onLine for every output line (UTF-8 decoded); cancelEvent may be null.
 // Returns the exit code, or -1 if it could not start.
