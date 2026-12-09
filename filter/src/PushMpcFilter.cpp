@@ -1197,7 +1197,7 @@ public:
         StopContent();   // ContentDetect's worker (the image model's thread ends with m_contentModel)
         if (!m_showKey.empty() && pm::CurrentShow() == m_showKey) pm::SetCurrentShow({});   // round 5: no show playing now
         StopThreads();
-        if (auto pin = m_pin.exchange(nullptr)) fs::Detach([pin]() mutable { pin.reset(); });   // a close never waits for a display call
+        if (auto pin = m_pin.exchange(nullptr)) fs::Detach([pin = std::move(pin)]() mutable { pin.reset(); });   // a close never waits for a display call
         if (m_probeHeld) pm::PresentProbe::Release();   // after the deliverer (its only poller) stopped
         const int64_t q1 = Qpc();
         StopWatcher();
