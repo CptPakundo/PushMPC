@@ -573,8 +573,15 @@ function Save-PinnedMembers($row, [string]$dest, [string]$cache) {
         }
     } finally { $z.Dispose() }
     if ($err) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return $err }
-    Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue   # members may be hard links: replaced, never written through
-    Move-Item -LiteralPath $tmp $dest
+    # <dest> moves aside whole (members may be hard links: never written through, never half-deleted); Windows refuses the move
+    # while a file in it is open (a player holding a DLL): then nothing changes and the line says so
+    $old = "$dest.old"; Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
+    try {
+        if (Test-Path -LiteralPath $old) { throw "$old is left from an earlier run and in use" }
+        if (Test-Path -LiteralPath $dest) { [IO.Directory]::Move($dest, $old) }
+        try { [IO.Directory]::Move($tmp, $dest) } catch { if (Test-Path -LiteralPath $old) { [IO.Directory]::Move($old, $dest) }; throw }
+    } catch { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return "$dest could not be replaced ($($_.Exception.GetBaseException().Message.Trim())): left as it was" }
+    Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
     return ''
 }
 # Upstream overlays: each row whose path is in this vendor's pin table and not yet at its pin is fetched (the download cache
