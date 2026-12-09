@@ -29,7 +29,7 @@
 #include <dlfcn.h>
 #include "engine.h"
 #include "platform.h"
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // pm::DataRoots (platform.h has it on Windows only)
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA, pm::DataRoots
 #include "backend.h"   // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
 #include "yuv_io.h"
 #include "pmml/autobench.h"
@@ -51,16 +51,11 @@ bool Present(const std::string& dir)
 }
 std::string Env(const char* n) { const char* v = std::getenv(n); return v ? v : ""; }
 
-// where pmml lives: the ml_runtime option, the MlRuntime setting, PMML_RUNTIME, setup.sh's folder
+// where pmml lives: the ml_runtime option, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs)
 std::string RuntimeDir(const Options& o)
 {
-    std::string d = Opt(o, "ml_runtime");
-    if (d.empty()) d = ReadSetting("MlRuntime");
-    if (d.empty()) d = Env("PMML_RUNTIME");
-    if (d.empty())
-        for (const std::string& def : pm::DataRoots("pmml"))
-            if (d.empty() && Present(def)) d = def;
-    return d;
+    const std::string d = Opt(o, "ml_runtime");
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), ReadSetting("MlRuntime")) : d;
 }
 
 std::string ModuleDir()

@@ -23,6 +23,7 @@
 #include "../../filter/src/PushMpcAnimeSr.h"   // the anime upscalers: model table, costs, Auto's pick
 #include "../../filter/src/PushMpcAnimeKeepUp.h"   // ... whether Auto's pick keeps up in playback
 #include "platform.h"
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA
 #include "pmml/autobench.h"
 #include "pmml/vfg_ema.h"
 #include "schedule.h"
@@ -511,26 +512,12 @@ bool MlRuntimePresent(const std::string& dir)
     return false;
 }
 
+// the ml_runtime argument, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs; Setup's per-user folder
+// is among its data roots: Windows <LOCALAPPDATA>\PushMPC\pmml, Linux / macOS $XDG_DATA_HOME then ~/.local/share)
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a)
 {
-    std::string d = in ? MArg(in, a, "ml_runtime") : std::string();
-    if (d.empty()) d = ReadSetting("MlRuntime");
-    if (d.empty()) d = Env("PMML_RUNTIME");
-    // where PushMPC's Setup puts it (Windows <LOCALAPPDATA>\PushMPC\pmml; Linux / macOS setup.sh
-    // ${XDG_DATA_HOME:-~/.local/share}/pushmpc/pmml), when it is there
-    if (d.empty()) {
-#ifdef _WIN32
-        const std::string base = Env("LOCALAPPDATA");
-        const std::string def = base.empty() ? std::string() : pm::DataRootWinA(base) + "\\pmml";
-        if (MlRuntimePresent(def)) d = def;
-#else
-        // inside the Flathub mpv XDG_DATA_HOME is the app's own folder; the runtime is in the user's (read-only override)
-        const std::string xdg = Env("XDG_DATA_HOME"), home = Env("HOME");
-        for (const std::string& def : { !xdg.empty() && xdg[0] == '/' ? xdg + "/pushmpc/pmml" : std::string(), home.empty() ? std::string() : home + "/.local/share/pushmpc/pmml" })
-            if (d.empty() && MlRuntimePresent(def)) d = def;
-#endif
-    }
-    return d;
+    const std::string d = in ? MArg(in, a, "ml_runtime") : std::string();
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), ReadSetting("MlRuntime")) : d;
 }
 
 // false only with vfgOnly when VFG-EMA cannot run this clip (no measurement of it at this size, none that fits at the

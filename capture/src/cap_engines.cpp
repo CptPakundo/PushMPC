@@ -8,7 +8,7 @@
 #include <cstdlib>
 #include "backend.h"            // DecidePortableK (vsplugin/src)
 #include "platform.h"           // ReadSetting, the settings' parsers
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // pm::DataRoots (platform.h has it on Windows only)
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA, pm::DataRoots
 #include "portable_engine.h"
 #ifdef PMC_HAVE_PMML
 #include "pmml/pmml.h"
@@ -98,20 +98,7 @@ private:
 };
 
 // ------------------------------------------------------------------------------------------------ ml (pmml)
-std::string MlDir()
-{
-    auto present = [](const std::string& d) {
-        if (d.empty()) return false;
-        if (FILE* f = std::fopen((d + "/graphs/synth-yuv.onnx").c_str(), "rb")) { std::fclose(f); return true; }
-        return false;
-    };
-    std::string d = pmvs::ReadSetting("MlRuntime");
-    if (d.empty()) d = pmvs::EnvA("PMML_RUNTIME");
-    if (!d.empty()) return present(d) ? d : std::string();
-    for (const std::string& c : pm::DataRoots("pmml"))
-        if (present(c)) return c;
-    return {};
-}
+std::string MlDir() { return pm::MlRuntimeDirA(pm::GraphMarks(), pmvs::ReadSetting("MlRuntime")); }   // the one order
 
 #ifdef PMC_HAVE_PMML
 class MlEngine : public HostEngine {
