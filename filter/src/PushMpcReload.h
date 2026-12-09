@@ -131,6 +131,21 @@ struct SwapRetry {
     }
     void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
 };
+// CAD-11/12: an abandoned swap's route (AbandonSwap): Clear = no retry asked (the holds-only flag goes); Holds = a holds-only change,
+// kept as it runs (DrainBeforeReload); Keep = Auto's own plan: the running graph plays on, the plan backs off (DropPlan, SwapRetry);
+// InPlace = the user's own change: the settings go the tear-down way once
+enum class AbandonStep { Clear, Holds, Keep, InPlace };
+inline AbandonStep AbandonRoute(bool retry, bool holdsOnly, bool user) { return !retry ? AbandonStep::Clear : holdsOnly ? AbandonStep::Holds : SwapKeepsRunning(SwapStep::Failed, user) ? AbandonStep::Keep : AbandonStep::InPlace; }
+inline const char* AbandonText(AbandonStep a)
+{
+    switch (a) {
+    case AbandonStep::Clear: return "";
+    case AbandonStep::Holds: return ": the holds stay as they run";
+    case AbandonStep::Keep: return ": the running graph plays on, the plan is tried again later (no rebuild in place)";
+    case AbandonStep::InPlace: return ": the graph is rebuilt in place instead (the user's own setting change)";
+    }
+    return "";
+}
 // P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
 // one can be tried; it is kept as it runs (until the next rebuild for another reason) when the swap is off, in the legacy
 // session, or was refused since the last input change (else Auto would ask again every tick)

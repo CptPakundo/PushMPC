@@ -4347,14 +4347,13 @@ void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
     { const bool back = m_parkedQuick.core && !m_retired; const bool so = m_parkedSwapOld;   // P302: one graph per Unpark
       while (PushCore* q = m_parkedQuick.Unpark(m_retired)) CloseAsync(m_api, q, "an idle graph (parked through the swap)");
       if (back) m_retiredSwapOld = so; }
-    const bool holds = retry && m_holdsOnlyPending;
     bool user = false; { std::lock_guard<std::mutex> lk(m_autoLock); user = m_planUser; }
-    const bool keep = retry && !holds && pm::reload::SwapKeepsRunning(pm::reload::SwapStep::Failed, user);   // CAD-12: the user's own change is rebuilt in place
-    Log(std::format("settings reload: seamless swap abandoned ({}){}", why, !retry ? "" : holds ? ": the holds stay as they run" : keep ? ": the running graph plays on, the plan is tried again later (no rebuild in place)" : ": the graph is rebuilt in place instead (the user's own setting change)"));
+    const pm::reload::AbandonStep a = pm::reload::AbandonRoute(retry, m_holdsOnlyPending, user);   // CAD-12: the user's own change is rebuilt in place
+    Log(std::format("settings reload: seamless swap abandoned ({}){}", why, pm::reload::AbandonText(a)));
     // CAD-11: the running graph plays on (DropPlan, the retry's back-off); a holds-only change keeps m_holdsOnlyPending, so
     // DrainBeforeReload keeps the holds as they run (HoldsSwapRefused) and applies the rest live
-    if (holds || (retry && !keep)) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
-    else if (retry) DropPlan(true);
+    if (a == pm::reload::AbandonStep::Holds || a == pm::reload::AbandonStep::InPlace) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
+    else if (a == pm::reload::AbandonStep::Keep) DropPlan(true);
     else m_holdsOnlyPending = false;
 }
 static std::wstring GraphKey(const PushCoreSettings& p);
@@ -7120,8 +7119,7 @@ void CPushMpcFilter::AutoLoop()
         // lands, so the multiplier rung is there the moment the graph k changes (the delivery side checks it against m_halfGraphK)
         pm::AtExit halfEvenPub{ [&] {
             int k = 0, t = 0; { std::lock_guard<std::mutex> lk(m_autoLock); k = int(m_applied.multiplier); t = pm::LadderNextLowerMult(k, int(m_applied.plan)); }
-            const bool even = t >= 2 && (d.vrr || pm::CadenceEven(d.refreshHz, src.fps * double(t))) && (!src.nCad || pm::BuiltMult(src.fps * double(t), src.cad, src.nCad, pm::CoreCeiling()));   // CAD-3b5
-            m_halfEvenFor = even ? k : 0;
+            m_halfEvenFor = pm::HalfEvenFor(k, t, d.vrr, d.refreshHz, src.fps, src.cad, src.nCad, pm::CoreCeiling());   // CAD-3b5
         } };
         // P583 (E): until an arm / disarm held pm::kRouteDwellMs, Decide sees the route term Auto last settled on (not the live
         // one), so neither the measured-cost path nor an upgrade at a disarm acts on a state that may flap back

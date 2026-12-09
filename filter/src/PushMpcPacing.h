@@ -85,6 +85,13 @@ struct AppliedSource { double fps = 0; size_t seen = 0; };
 enum : int { kFpsMoved = 1, kSeenMoved = 2 };
 constexpr double kFpsMovedFrac = 0.03;   // the 3 % rule above: the Auto thread's one re-decide band for a re-measured fps (shared with the open's check)
 template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > kFpsMovedFrac ? kFpsMoved : 0) | (std::max<size_t>(src.nCad, 1) != std::max<size_t>(a.seen, 1) ? kSeenMoved : 0); }   // CAD-8: one seen cadence is fps itself (cad.sameAsk): 0 <-> 1 no input
+// CAD-19 / CAD-3b5: the half's even tag: the applied graph k when its next lower multiplier t (>= 2) plays evenly on the display (VRR, or
+// a whole refresh per output frame) and, with seen cadences, builds at t for all of them within the core's ceiling; else 0 (m_halfEvenFor)
+inline int HalfEvenFor(int k, int t, bool vrr, double refreshHz, double fps, const double* cad, size_t nCad, int ceiling)
+{
+    const bool even = t >= 2 && (vrr || CadenceEven(refreshHz, fps * double(t))) && (!nCad || BuiltMult(fps * double(t), cad, nCad, ceiling));
+    return even ? k : 0;
+}
 inline int PairMult(uint32_t plan, double planStepMs, double stepMs, uint32_t graph) { const double f = stepMs > 0 ? 1000.0 / stepMs : 0; return planStepMs > 0 ? BuiltMult(plan * 1000.0 / planStepMs, &f, 1, int(graph)) : 0; }
 // CAD-4i (item D): the step of ScrExpected's window count: part B (plan > 0) at level 0 plays R = plan x 1000 / planStepMs whatever cadence plays
 // -> planStepMs; part A, the 2X and source levels and no plan step -> srcStepMs (as before). Caller: AdmissionTick, plan read under the tick's core lock (every m_runSettings writer holds m_coreLock)
