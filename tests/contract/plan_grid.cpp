@@ -32,7 +32,8 @@ Gpu MakeGpu(const GpuRow& r)
     const uint32_t f = r.family;
     const bool rtx = f >= kRtx50 && f <= kRtx20, nv = f >= kRtx50 && f <= kGtx;
     if (f == kRtx50 || f == kRtx40 || f == kRtx30) on(kCapVfg);
-    if (rtx && f != kRtx20) on(kCapDlssg);
+    if (rtx) on(kCapDlssg);
+    if (f == kGtx) { on(kCapXessSr); on(kCapHlxFsr4); }   // both upscalers Auto weighs there, with their family factors
     on(kCapPushFlow); on(kCapFsrFg); on(kCapFsrSr); on(kCapNis);
     if (f == kRdna4) on(kCapFsr4Fg);
     if (!nv && f != kIntel) on(kCapFrc);
