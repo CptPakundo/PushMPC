@@ -21,6 +21,7 @@ endif()
 set(PMML_ORT_INCLUDE "" CACHE STRING "ONNX Runtime C API headers for pmml (the image model)")
 find_package(Threads REQUIRED)
 
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pushmpc_content SHARED src/pushmpc_content.cpp include/pushmpc_content.h)
 set_target_properties(pushmpc_content PROPERTIES OUTPUT_NAME "pushmpc_content")
 if(WIN32)

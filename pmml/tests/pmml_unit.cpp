@@ -4,6 +4,8 @@
 #include "internal.h"
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
+#include "pmml/runtime.h"
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeFolder
 #include "pmml/upscale.h"
 #include "VfgEma32OnnxBuilder.h"
 #include "pmml/vfg_ema.h"
@@ -844,7 +846,93 @@ static void vfgGateSplit() {
     CHECK(!pmml::vfgEmaGateFlowOk(b, n, 1.0));
 }
 
+// P1 (DML-1b): the ML runtime pick (installed folders x flavor -> pair) and the per-flavor process latch (fake loader)
+static void mlRuntime() {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::temp_directory_path() / "pmml-rt", app = base / "app", pm = base / "pmml", ov = base / "ov";
+    const fs::path rt = app / "runtime", comp = app / "runtime_local" / "components";
+    pmml::RuntimeRoots roots{{ov, "relative"}, pm, app};
+    const std::vector<fs::path> dirs{ov, pm / "ort" / "directml", rt / "amd-vfg", rt / "vfg-dml", rt / "nvidia-vfg", comp / "amd-vfg",
+                                     comp / "rife", rt / "rife", rt / "experimental" / "pushflow", pm / "ort" / "core"};
+    struct Row { const char* flavor; std::vector<int> installed; int dmlDir, ortDir; const char* intent; };   // -1 = none; indexes into dirs
+    const Row rows[] = {
+        {"directml", {}, -1, -1, "nothing installed: no runtime"},
+        {"directml", {9}, -1, -1, "a core runtime never serves directml"},
+        {"core", {1, 3, 8}, -1, -1, "core: never a DirectML folder"},
+        {"core", {1, 9}, -1, 9, "core: pmml ort/core"},
+        // the whole directml order, one rank per row: with dirs[k..8] installed, dirs[k] wins (override, pmml ort/directml,
+        // runtime/{amd-vfg,vfg-dml,nvidia-vfg}, components/amd-vfg, components/rife, runtime/rife, PushFlow last)
+        {"directml", {0, 1, 2, 3, 4, 5, 6, 7, 8}, 0, 0, "rank 0: the override (a relative one is ignored)"},
+        {"directml", {1, 2, 3, 4, 5, 6, 7, 8}, 1, 1, "rank 1: pmml ort/directml"},
+        {"directml", {2, 3, 4, 5, 6, 7, 8}, 2, 2, "rank 2: runtime/amd-vfg"},
+        {"directml", {3, 4, 5, 6, 7, 8}, 3, 3, "rank 3: runtime/vfg-dml"},
+        {"directml", {4, 5, 6, 7, 8}, 4, 4, "rank 4: runtime/nvidia-vfg"},
+        {"directml", {5, 6, 7, 8}, 5, 5, "rank 5: components/amd-vfg"},
+        {"directml", {6, 7, 8}, 6, 6, "rank 6: components/rife"},
+        {"directml", {7, 8}, 7, 7, "rank 7: runtime/rife"},
+        {"directml", {8}, 8, 8, "rank 8: PushFlow's folder last"},
+    };
+    for (const Row& r : rows) {
+        std::vector<fs::path> files;
+        for (int i : r.installed) files.push_back(dirs[size_t(i)] / "DirectML.dll"), files.push_back(dirs[size_t(i)] / pmml::ortFileName());
+        const auto exists = [&](const fs::path& f) { return std::find(files.begin(), files.end(), f) != files.end(); };
+        const pmml::RuntimePair p = pmml::pickMlRuntime(r.flavor, roots, exists);
+        const bool ok = p.ort == (r.ortDir < 0 ? fs::path() : dirs[size_t(r.ortDir)] / pmml::ortFileName()) &&
+                        p.dml == (r.dmlDir < 0 ? fs::path() : dirs[size_t(r.dmlDir)] / "DirectML.dll");
+        if (!ok) std::printf("FAIL ml runtime row: %s (got %s)\n", r.intent, p.origin.c_str());
+        failures += !ok;
+    }
+    // half a pair is skipped as a whole (never mixed); the versioned RIFE pair is one candidate
+    const auto only = [](std::vector<fs::path> f) { return [f](const fs::path& x) { return std::find(f.begin(), f.end(), x) != f.end(); }; };
+    CHECK(pmml::pickMlRuntime("directml", roots, only({rt / "vfg-dml" / "DirectML.dll", dirs[8] / "DirectML.dll", dirs[8] / pmml::ortFileName()})).ort.parent_path() == dirs[8]);
+    CHECK(pmml::pickMlRuntime("directml", roots, only({comp / "rife" / "dml-1.15.4" / "DirectML.dll", comp / "rife" / "ort-1.24.4" / pmml::ortFileName()})).ort.parent_path() == comp / "rife" / "ort-1.24.4");
+    // the latch (fake process): the second acquire of a flavor, with another folder installed first, returns the first handle and
+    // loads nothing; a loaded DirectML.dll is reused; core next to directml is its own load (per-flavor rule)
+    std::vector<std::pair<fs::path, void*>> proc;
+    int loads = 0;
+    const auto all = only({dirs[3] / "DirectML.dll", dirs[3] / pmml::ortFileName(), dirs[1] / "DirectML.dll", dirs[1] / pmml::ortFileName(), dirs[9] / pmml::ortFileName()});
+    const pmml::MlLoader fake{
+        [&](const std::wstring& n) { std::vector<std::pair<fs::path, void*>> v; for (auto& x : proc) if (x.first.filename() == n) v.push_back(x); return v; },
+        [&](const fs::path& f) { ++loads; proc.push_back({f, reinterpret_cast<void*>(proc.size() + 1)}); return proc.back().second; },
+        [&](void* h, bool dml) { for (auto& x : proc) if (x.second == h) return (x.first.parent_path().filename() != "core") == dml; return false; },
+        all};
+    std::string err;
+    pmml::RuntimeRoots vfgFirst{{}, {}, app};
+    const pmml::MlRuntime a = pmml::acquireMlRuntime("directml", vfgFirst, &err, fake);
+    const pmml::MlRuntime b = pmml::acquireMlRuntime("directml", roots, &err, fake);   // pmml ort\directml would now be picked
+    CHECK(a.ort && a.ort == b.ort && a.dml && a.dml == b.dml && loads == 2 && a.pair.dml == dirs[3] / "DirectML.dll" && b.pair.dml == a.pair.dml);
+    const pmml::MlRuntime c = pmml::acquireMlRuntime("core", roots, &err, fake);
+    CHECK(c.ort && c.ort != a.ort && loads == 3 && c.pair.ort == dirs[9] / pmml::ortFileName());
+    // a DirectML ONNX Runtime another module loaded without its DirectML.dll: the one beside it is loaded (never an empty pair.dml)
+    proc = {{dirs[1] / pmml::ortFileName(), reinterpret_cast<void*>(99)}}, loads = 0;
+    const pmml::MlRuntime d = pmml::acquireMlRuntime("directml", roots, &err, fake);
+    CHECK(d.ort == reinterpret_cast<void*>(99) && d.dml && loads == 1 && d.pair.dml == dirs[1] / "DirectML.dll");
+    // pm::MlRuntimeFolder's order (pure overload on temp folders: a set env authoritative, stored value, <dir>\pmml walking up, data roots;
+    // usable = holds one of the host's marks)
+    std::error_code ec;
+    const fs::path f = base / "folder", env = f / "env", bare = f / "bare", walk = f / "w" / "pmml", data = f / "data", from = f / "w" / "a" / "core" / "m.dll";
+    for (const fs::path& d : {env, walk, data}) fs::create_directories(d / "ort" / "core", ec), std::fclose(std::fopen((d / "ort" / "core" / pmml::ortFileName()).string().c_str(), "wb"));
+    fs::create_directories(bare / "ort", ec), fs::create_directories(f / "w" / "a" / "pmml" / "ort" / "directml", ec);
+    const fs::path graphs = f / "g";   // an ncnn / webgpu runtime: pmml's graphs, no ONNX Runtime
+    fs::create_directories(graphs / "graphs", ec), std::fclose(std::fopen((graphs / "graphs" / "synth-yuv.onnx").string().c_str(), "wb"));
+    const pm::MlMarks ort = pm::OrtMarks(), g = pm::GraphMarks();   // the default check; the ncnn / webgpu hosts' check
+    struct FolderRow { fs::path env, reg, from, want; const pm::MlMarks& marks; const char* intent; };
+    for (const FolderRow& r : {FolderRow{env, {}, from, env, ort, "PMML_RUNTIME wins over the walk"},
+                               FolderRow{bare, env, from, {}, ort, "a set PMML_RUNTIME without a runtime means none (no fall-through)"},
+                               FolderRow{{}, bare, from, walk, ort, "a stored folder without ort/core|directml is skipped; <dir>/pmml found walking up"},
+                               FolderRow{{}, {}, f / "x.dll", data, ort, "the data root last"},
+                               FolderRow{{}, graphs, from, graphs, g, "a folder without ONNX Runtime is usable for a host whose check is its graphs"},
+                               FolderRow{{}, graphs, f / "x.dll", data, ort, "... and skipped by the ONNX Runtime check"},
+                               FolderRow{env, graphs, from, {}, g, "a set PMML_RUNTIME failing the host's check means none"}}) {
+        const fs::path got = pm::MlRuntimeFolder(r.env, r.reg, r.from, {data}, r.marks);
+        if (got != r.want) std::printf("FAIL ml runtime folder row: %s (got %s)\n", r.intent, got.string().c_str());
+        failures += got != r.want;
+    }
+    fs::remove_all(f, ec);
+}
+
 int main() {
+    mlRuntime();
     vfgGateSplit();
     epNames();
     rgbaBytes();

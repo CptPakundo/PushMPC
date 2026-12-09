@@ -42,7 +42,7 @@ extern "C" {
 #include "pushmpc/content_model.h"   // the image model behind it (pmml)
 #endif
 #include "win_anime_route.h"   // Auto's anime upscaler: the measured class through its DrawnPolicy; the Windows plan
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // the data root from the names table
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // the data root from the names table; pm::MlRuntimeDirA
 #if defined(_WIN32)
 #include <kodi/gui/General.h>   // GetHWContext: Kodi's own D3D11 device (logged next to pushcore's)
 #include "pushcore_route.h"
@@ -669,16 +669,8 @@ private:
         return std::string(id.begin(), id.end());
     }
 
-    // pmml's runtime with the anime models: PMML_RUNTIME, else PushMPC's per-user folder
-    static std::string PmmlRuntime()
-    {
-        std::vector<std::string> c;
-        if (const char* e = std::getenv("PMML_RUNTIME")) c.push_back(e);
-        for (const auto& r : pm::DataRoots("pmml")) c.push_back(r);
-        for (const auto& d : c)
-            if (FILE* f = std::fopen((d + "/graphs/anime-sr/ArtCNN_C4F16.onnx").c_str(), "rb")) { std::fclose(f); return d; }
-        return {};
-    }
+    // pmml's runtime with the anime models: pm::MlRuntimeFolder's one order (no settings reader here: off Windows no stored rank)
+    static std::string PmmlRuntime() { return pm::MlRuntimeDirA(pm::AnimeSrMarks()); }
 
     // MKV font attachments, as Kodi's own demuxer handles them (DVDDemuxFFmpeg.cpp, AVMEDIA_TYPE_ATTACHMENT): written to
     // special://temp/fonts/, the folder libass loads when Kodi opens the subtitle stream, so styled subtitles keep their fonts

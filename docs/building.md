@@ -86,7 +86,8 @@ before `updater\build.cmd`. Code signing of the exes: set `PUSHMPC_CODESIGN` (se
 Test switches that keep a test install away from your real one: `pushmpc-install.ps1 install|uninstall -InstallDir <scratch>
 -NoMpcHc -NoRegister -NoTask -KeepSettings`; `PushMPC-Setup.exe --sandbox --install-dir <scratch>` (the same, plus its own
 Apps entry "PushMPC-Sandbox" and settings key `Software\PushMPC-Sandbox`); `PushMpcUpdater.exe --install-dir <scratch>
---reg-key Software\PushMPC-Test\Update --no-register --feed <folder or http://127.0.0.1:...>`.
+--no-register --feed <folder or http://127.0.0.1:...>`. Any of them on a test registry root: set `PUSHMPC_REG_ROOT=Software\PushMPC-Test`
+(the one registry override; child processes follow it).
 
 ## The signing key
 

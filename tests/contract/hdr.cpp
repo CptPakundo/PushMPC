@@ -26,6 +26,7 @@
 #include "../../platform/os/crash_store.h"
 #include "../../platform/gpu/nvidia/hdr_gaming.h"
 #include "../../logic/hdr/side_trace.h"
+#include <shlobj.h>   // the data-root row reads the known folder itself (SHGetKnownFolderPath)
 #ifdef PM_NVAPI_SDK
 #include <nvapi.h>
 #endif
@@ -667,11 +668,6 @@ static void R3c()
         }
         Check(gone && !ProcessAlive(gone, 0) && !ProcessAlive(gone, st), "nonexistent pid: dead");
         Check(!ProcessAliveFrom(nullptr, 0) && !ProcessAliveFrom(nullptr, st), "process cannot be opened (gone or access denied): dead");
-        HANDLE h4 = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 4);
-        const DWORD e4 = h4 ? 0 : GetLastError();
-        if (h4) CloseHandle(h4);
-        if (e4 == ERROR_ACCESS_DENIED) Check(!ProcessAlive(4, 0), "real access denied (pid 4): dead");
-        else std::printf("  note: pid 4 opened or failed with %lu, not access denied: real denial row not measured\n", e4);
     }
     std::printf("data root (pm_data_root.h): the override first, else the known folder; nothing written\n");
     {

@@ -380,9 +380,9 @@ int main()
         check(ZludaEligibleFamily(6) && ZludaEligibleFamily(7) && !ZludaEligibleFamily(8) && !ZludaEligibleFamily(1), L"ZLUDA route: RX 9000 / 7000 only");
         const pm::unlock::GuardOwner gMe{ L"k", 42, 7 }, gBack = pm::unlock::ParseOwner(pm::unlock::FormatOwner(gMe)), gOld = pm::unlock::ParseOwner(L"k");   // the crash guard (12-08)
         check(gBack.key == L"k" && gBack.pid == 42 && gBack.start == 7 && gOld.pid == 0 && pm::unlock::DecideGuard({}, L"k", false) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard({ L"x", 1, 1 }, L"k", true) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard(gMe, L"k", true) == pm::unlock::GuardStep::Wait && pm::unlock::DecideGuard(gMe, L"k", false) == pm::unlock::GuardStep::Crash && pm::unlock::DecideGuard(gOld, L"k", true) == pm::unlock::GuardStep::Crash, L"self-test guard: none / other key start, a live owner waits, a gone owner or none = crash");
-        // the self-test cache round trip, on a scratch registry root (HKCU\Software\PushMPC-auto_test, deleted after)
+        // the self-test cache round trip, on a scratch registry root (<root>\auto_test, deleted after; the root found is put back)
         {
-            RegBase() = std::wstring(pm::names::kRegRoot) + L"-auto_test";
+            const std::wstring found = pm::SetRoot(pm::Root() + L"\\auto_test");
             const std::wstring key = SelfTestKey(0x10DE, 0x2182, L"32.0.15.9999");
             WriteSelfTest(Unlock::Gtx16Vsr, key, true, L"auto_test");
             const SelfTest a = ReadSelfTest(Unlock::Gtx16Vsr, key), b = ReadSelfTest(Unlock::Gtx16Vsr, SelfTestKey(0x10DE, 0x2182, L"32.0.15.1"));
@@ -418,7 +418,7 @@ int main()
             const pmu::DlssgRouteRecord rP43b = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs43);
             const pmu::DlssgRouteChoice c43b = routeOf(rP43b);
             const std::wstring rDrop43 = pmu::PortRouteDropWhy(rs43, k043, ak, L"0.4.3");
-            RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(pm::names::kRegRoot) + L"-auto_test").c_str());
+            RegDeleteTreeW(HKEY_CURRENT_USER, pm::Root().c_str());
             check(!mig1.known && mig1.retest && !mig2.known && !mig2.retest && mig3.known && !mig3.passed, L"old crash FAIL re-tested once (cleared on read); the new crash reason stands");
             check(rOld.crashes == 1 && cOld.route == DlssgRoute::Transfusion && rP43.runs == 0 && rP43.crashes == 0 && c43.route == DlssgRoute::Port,
                   L"RTX 30 port record (P348): a crash stored by port 0.4.2 does not block 0.4.3 (the port is measured again)", c43.why);
@@ -435,7 +435,7 @@ int main()
                   drop43.find(L"port version 0.4.3") != std::wstring::npos && drop43.find(L"0.4.4") != std::wstring::npos,
                   L"port self-test (P340): the same port version reuses its result, the next version tests again and names both", drop43);
             check(!otherDrv.known && dropDrv.empty(), L"port self-test (P340): another driver is just stale (no port-version note)", dropDrv);
-            RegBase() = pm::names::kRegRoot;
+            pm::SetRoot(found);
             check(a.known && a.passed && !b.known, L"self-test cache: same key read back, another driver is stale");
         }
         {   // NVOF FG (T5b item 6): GTX 16 with NVOFA picks it over FSR FG; a GTX 1650 (no NVOFA cap) keeps FSR FG; RTX 20 after PushFlow

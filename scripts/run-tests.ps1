@@ -4,8 +4,12 @@
 #   run-tests.ps1 <exe|js> [<exe|js>...]
 param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Exe)
 $marker = @{ auto_test = '^auto_test: 0 failed'; logic_test = '^logic_test: \d+ checks, 0 failed'; content_test = '^\d+ passed, 0 failed'
-    zluda_vsr_test = '^zluda_vsr_test: \d+ passed, 0 failed'; names_test = '^names_test: all passed' }
-$argsOf = @{ zluda_vsr_test = { param($d) '--stub', "$d\zluda_vsr_stub_worker.exe", '--real', "$d\pushcore_zluda_vsr_worker.exe" } }
+    zluda_vsr_test = '^zluda_vsr_test: \d+ passed, 0 failed'; names_test = '^names_test: all passed'
+    pm_pc_abi_test = '^pm_pc_abi_test: \d+ checks passed'; pm_pcsr_test = '^pm_pcsr_test: \d+ checks passed'; pm_pc_zc_test = '^OK$' }
+# the bridge tests: the bridge next to them, the stub core folder (PUSHCORE_STUB_DIR), a scratch folder of their own they create
+$bridge = { param($d) "$d\pm_pushcore.dll", $env:PUSHCORE_STUB_DIR, "$(if ($env:PM_TEST_SCRATCH) { $env:PM_TEST_SCRATCH } else { $env:TEMP })\$n" }
+$argsOf = @{ zluda_vsr_test = { param($d) '--stub', "$d\zluda_vsr_stub_worker.exe", '--real', "$d\pushcore_zluda_vsr_worker.exe" }
+    pm_pc_abi_test = $bridge; pm_pcsr_test = $bridge; pm_pc_zc_test = $bridge }
 $bad = @()
 foreach ($e in $Exe) {
     $n = [IO.Path]::GetFileNameWithoutExtension($e); $m = if ($marker[$n]) { $marker[$n] } else { '^RESULT PASS' }; if (-not (Test-Path -LiteralPath $e)) { $bad += "$n (missing: $e)"; continue }

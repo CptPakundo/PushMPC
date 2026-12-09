@@ -17,6 +17,7 @@ endif()
 set(BASECLASSES_DIR "${PUSHMPC_MPCVR_DIR}/external/BaseClasses")
 file(GLOB BASECLASSES_SRC "${BASECLASSES_DIR}/*.cpp")
 list(FILTER BASECLASSES_SRC EXCLUDE REGEX "stdafx\\.cpp$")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(baseclasses STATIC ${BASECLASSES_SRC})
 target_include_directories(baseclasses PUBLIC "${BASECLASSES_DIR}")
 target_compile_definitions(baseclasses PUBLIC UNICODE _UNICODE NOMINMAX WIN64 _WIN64 _CRT_SECURE_NO_WARNINGS)
@@ -26,8 +27,7 @@ add_library(PushMpcFilter SHARED src/PushMpcFilter.cpp src/PushMpcFilter.def src
 # the .ax and PushMpcExit.dll go to <build tree>/bin (one build tree per branch tip, scripts/build-pushmpc.cmd filter); the
 # build stamp (scripts/build-stamp.ps1) is the version resource's VALUE "BuildStamp" through build_stamp.h
 set(PUSHMPC_FILTER_BIN_DIR "${CMAKE_BINARY_DIR}/bin")
-file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/build_stamp.h" CONTENT "#define PUSHMPC_BUILD_STAMP \"${PUSHMPC_BUILD_STAMP}\"
-")
+include("${CMAKE_SOURCE_DIR}/../cmake/build-stamp.cmake")
 set_target_properties(PushMpcFilter PROPERTIES SUFFIX ".ax" RUNTIME_OUTPUT_DIRECTORY "${PUSHMPC_FILTER_BIN_DIR}"
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PUSHMPC_FILTER_BIN_DIR}")
 target_include_directories(PushMpcFilter PRIVATE "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include" "${PUSHMPC_MPCVR_DIR}/Source" "${CMAKE_BINARY_DIR}")
@@ -42,7 +42,7 @@ target_link_libraries(PushMpcFilter PRIVATE baseclasses strmiids winmm avrt vers
 option(PUSHMPC_FETCH_LAV "download LAV Filters' LAVVideoSettings.h at the tag scripts/lav-pin.json pins" OFF)
 set(PUSHMPC_LAV_INCLUDE "" CACHE PATH "a folder with LAVVideoSettings.h")
 if(PUSHMPC_FETCH_LAV AND NOT PUSHMPC_LAV_INCLUDE)
-  file(READ "${CMAKE_SOURCE_DIR}/../scripts/lav-pin.json" _lav)
+  pm_read(_lav "${CMAKE_SOURCE_DIR}/../scripts/lav-pin.json")
   string(JSON _lav_repo GET "${_lav}" repository)
   string(JSON _lav_tag GET "${_lav}" tag)
   string(JSON _lav_path GET "${_lav}" path)

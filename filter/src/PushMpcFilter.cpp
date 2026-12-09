@@ -2312,7 +2312,7 @@ private:
     void WatcherLoop();
     int LeadUs();
     REFERENCE_TIME PairStep(REFERENCE_TIME pts, int kind, uint32_t& k);   // P71: the pair's own span (VFR), else the median step; CAD-4b: k = the pair's k (0 = none)
-    HRESULT PassSysmem(IMediaSample* pIn);
+    HRESULT PassSysmem(IMediaSample* pIn, bool timed, REFERENCE_TIME t0, REFERENCE_TIME t1);
 
     Config m_cfg;
     Runtime m_rt;
@@ -2445,7 +2445,7 @@ private:
     bool m_coreToneMap = false;   // HDR source on an SDR display: PushMPC tone-maps (BGRA connection), decided at connect time
     UINT m_inW = 0, m_inH = 0, m_inStride = 0, m_visW = 0, m_visH = 0, m_outStride = 0;
     DWORD m_inCtrl = 0, m_inArX = 0, m_inArY = 0;
-    REFERENCE_TIME m_atpf = 417083, m_lastInPts = 0;
+    REFERENCE_TIME m_atpf = 417083;
     std::mutex m_fmtLock;
     OutFmt m_outFmt;          // what new output samples are drawn as (the type MPC-VR is switched to on the next one)
     OutFmt m_deliveredFmt;    // the type of the last delivered sample (the connection's type before the first)
@@ -2465,7 +2465,7 @@ private:
     std::atomic<double> m_cadMs[4] = {}; std::atomic<size_t> m_nCad = 0; std::atomic<double> m_pairCad = 0;   // CAD-3b5: the tracker's seen intervals at 1.0x (one writer: TrackPts; reader pm::SeenFps, SourceInfo from B2); m_pairCad: the seen cadence the last matched pair span snapped to (Receive; 0 on a new stream)
     double m_openFps = 0;             // the source rate the open's Auto decision used
     bool m_reopenForRate = false;     // the running open was for another frame rate: reopen when it is done
-    void TrackPts(REFERENCE_TIME pts, bool disc);
+    REFERENCE_TIME TrackPts(REFERENCE_TIME pts, bool timed, bool disc);
     void OnSourceRateMeasured();
     // interlacing (F6): the type's flag only says the stream MAY be interlaced; the samples' flags decide
     bool m_typeInterlaced = false, m_ilDecided = false;
@@ -4402,11 +4402,9 @@ bool CPushMpcFilter::RequestReopen()
 }
 
 // ------------------------------------------------------------------------------------------------ Receive (streaming thread)
-HRESULT CPushMpcFilter::PassSysmem(IMediaSample* pIn)
+HRESULT CPushMpcFilter::PassSysmem(IMediaSample* pIn, bool timed, REFERENCE_TIME t0, REFERENCE_TIME t1)   // t0, t1: TrackPts's output time
 {
     IMediaSample* out = nullptr;
-    REFERENCE_TIME t0 = 0, t1 = 0;
-    const bool timed = SUCCEEDED(pIn->GetTime(&t0, &t1));
     HRESULT hr = m_pOutput->GetDeliveryBuffer(&out, timed ? &t0 : nullptr, timed ? &t1 : nullptr, 0);
     if (FAILED(hr) || !out) return S_OK; // stopping or flushing
     AM_MEDIA_TYPE* omt = nullptr;
@@ -4524,13 +4522,11 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         ~ClearSideOnExit() { ComPtr<IPushMpcSideClear> c; if (SUCCEEDED(s->QueryInterface(__uuidof(IPushMpcSideClear), (void**)&c))) c->ClearSide(); }
     } clearSide{ pIn };
     m_inFrames++;
-    if (m_mode == Mode::PassSys) return PassSysmem(pIn);
-
     REFERENCE_TIME rtStart = 0, rtStop = 0;
     const bool timed = SUCCEEDED(pIn->GetTime(&rtStart, &rtStop));
-    if (!timed) rtStart = m_lastInPts + m_atpf;
-    m_lastInPts = rtStart;
-    if (timed) TrackPts(rtStart, pIn->IsDiscontinuity() == S_OK);
+    const REFERENCE_TIME rawStart = rtStart;   // as the upstream gave it (the side trace's src column)
+    rtStart = TrackPts(rtStart, timed, pIn->IsDiscontinuity() == S_OK);   // the one input-time check, pass-through included (TS-2)
+    if (m_mode == Mode::PassSys) return PassSysmem(pIn, timed, rtStart, rtStart + (rtStop - rawStart));
     if (m_openDeferred && !m_openStarted && m_mode == Mode::Warmup && (m_baseStepMs.load() > 0 || QpcMs(Qpc() - m_deferQpc) >= 700.0)) {
         Log(std::format("deferred open starts {:.0f} ms later: {}", QpcMs(Qpc() - m_deferQpc),
             m_baseStepMs.load() > 0 ? std::format("{:.3f} fps measured", SourceInfo().fps) : std::string("no timestamps yet (700 ms), the media type's rate is used")));
@@ -4726,7 +4722,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             {
                 // this source frame's side data (HDR10 static, HDR10+ dynamic, Dolby Vision RPU) for its outputs
                 SideData sd; sd.CopyFrom(pIn, true);
-                if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "in", rtStart, &rtStart, sd.m);   // as the decoder gave it
+                if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "in", rtStart, &rawStart, sd.m);   // as the decoder gave it
                 if (m_dvP5) ToP5Output(sd);
                 if (sd.m.empty()) sd = m_hdrSide;
                 sd.pairK = t.pairMultiplier;   // CAD-4b: pacing divides this pair's span by the k it was sent
@@ -4760,7 +4756,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
     DrawSource(s);
     s->side.CopyFrom(pIn, true); // the source frame's own side data, all of it
     if (m_dvP5) ToP5Output(s->side);
-    if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "src", rtStart, &rtStart, s->side.m);
+    if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "src", rtStart, &rawStart, s->side.m);
     ReadyItem it{ s, rtStart, rtStart + m_atpf, 2, m_inFrames, m_flushGen.load(), Qpc() };
     PushReady(it);
     return S_OK;
@@ -6217,7 +6213,7 @@ static void KeepOldModel(const pm::learned::Values& v)
     for (const auto& [n, x] : v) RegSetValueExW(k, n.c_str(), 0, REG_SZ, (const BYTE*)x.c_str(), DWORD((x.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(k);
     Log(std::format("learned GPU costs: the model {} values ({} values) are kept in HKCU\\{}\\Learned\\{} (not used by model {})",
-        Narrow(pm::learned::Get(v, L"Model")), v.size(), pm::names::kRegRootA, Narrow(sub), Narrow(pm::learned::kModel)));
+        Narrow(pm::learned::Get(v, L"Model")), v.size(), Narrow(pm::Root()), Narrow(sub), Narrow(pm::learned::kModel)));
 }
 // writes the map back: every value of it, and the names it no longer has are deleted
 static void WriteLearnedValues(const pm::learned::Values& v)
@@ -6471,18 +6467,24 @@ void CPushMpcFilter::LearnCosts()
     if (!now.empty()) { std::nth_element(now.begin(), now.begin() + now.size() / 2, now.end()); m_gpuMsNow = now[now.size() / 2]; }
     else m_gpuMsNow = -1;
 }
-// The source frame interval from the timestamps (F8, F9): pm::StepTracker (PushMpcAuto.h; the headless check runs it).
+// The input time (TS-1: StepTracker::In, the one check; out-of-step times logged at 1, 2, 4 ... with the hit rate) and the source frame
+// interval from the timestamps (F8, F9): pm::StepTracker (logic/measure/step.h; tests/contract/pacing.cpp).
 // The first value goes to OnSourceRateMeasured: while the open is still running and that interval changes Auto's
 // choice, the open is redone for it (a reopen is ~0.7 s of source frames; the old way was the wrong graph, then a
 // 2.8-s rebuild). Afterwards a rate change only divides by the new rate (NewSegment).
-void CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool disc)
+REFERENCE_TIME CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool timed, bool disc)
 {
     if (m_trackReset.exchange(false)) m_tracker.Reset();
     const double rate = m_rate.load() > 0 ? m_rate.load() : 1.0;
     const double was = m_tracker.base;
-    auto ev = m_tracker.Add(pts, disc, rate);
+    const long long prev = m_tracker.last;
+    const auto in = m_tracker.In(pts, timed, disc, rate, m_atpf);
+    if (in.replaced && !(m_tracker.replaced & (m_tracker.replaced - 1)))
+        Log(std::format("input time {:.3f} ms out of step after {:.3f} ms (limit {:.0f} ms): shown at {:.3f} ms; {} of {} input times replaced",
+            pts / 1e4, prev / 1e4, pm::StepTracker::kMaxGapMs / rate, in.pts / 1e4, m_tracker.replaced, m_tracker.inputs));
     { const size_t n = std::min<size_t>(m_tracker.seen.size(), 4); for (size_t i = 0; i < n; ++i) m_cadMs[i] = m_tracker.seen[i]; m_nCad = n; }   // the whole set each call (only a new stream replaces an entry: seen only grows within a stream); > 4: the first 4
-    if (ev == pm::StepTracker::None) return;
+    const auto ev = in.ev;
+    if (ev == pm::StepTracker::None) return in.pts;
     if (ev == pm::StepTracker::First && m_atpf > 0 && std::fabs(m_tracker.base - m_atpf / 1e4) / (m_atpf / 1e4) < 0.01)
         m_tracker.base = m_atpf / 1e4;   // the timestamps agree with the media type: its exact frame time (Matroska rounds to 1 ms)
     m_baseStepMs = m_tracker.base;
@@ -6494,8 +6496,9 @@ void CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool disc)
         OnSourceRateMeasured();
     } else {
         Log(std::format("source frame interval re-measured: {:.3f} ms at {}x ({} windows of {} steps off by more than 10 %; was {:.3f} ms); plan {:.3f} ms",
-            m_tracker.Step(rate), rate, 3, pm::StepTracker::kWindow, was / rate, m_tracker.Plan(rate)));
+            m_tracker.Step(rate), rate, pm::StepTracker::kSustain, pm::StepTracker::kWindow, was / rate, m_tracker.Plan(rate)));
     }
+    return in.pts;
 }
 // the first measured interval: while pushcore is still opening, an Auto choice that differs from the open's is opened
 // again for it (no rebuild right after activation); once active, the Auto thread re-decides once (its 3 % rule)

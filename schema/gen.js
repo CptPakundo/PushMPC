@@ -26,6 +26,10 @@ const OUT = {
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
 };
 
+// the per-run overrides (env name after the prefix): DATA_DIR = the data root folder, REG_ROOT = the HKCU-relative registry
+// root (default kRegRoot); a test run sets both, so it shares no state with other runs or the user's own
+const OVERRIDES = ['DATA_DIR', 'REG_ROOT'];
+
 function load(file) {
     const j = JSON.parse(fs.readFileSync(file || path.join(root, 'schema/names.json'), 'utf8'));
     const ids = new Set();
@@ -38,6 +42,7 @@ function load(file) {
         }
     }
     for (const n of j.env.names) if (!n.startsWith(j.env.prefix)) throw new Error(`env name ${n} lacks ${j.env.prefix}`);
+    for (const o of OVERRIDES) if (!j.env.names.includes(j.env.prefix + o)) throw new Error(`override env ${j.env.prefix}${o} missing from env.names`);
     return j;
 }
 
@@ -111,6 +116,8 @@ function genC(j) {
         '/* the override: env PM_DATA_DIR_ENV names the data root itself (tests and harnesses point it at a scratch folder); every',
         '   component resolves its per-user data through pm_data_roots or pm::DataRoot (pm_data_root.h), so the override reaches all */',
         '#define PM_DATA_DIR_ENV PM_ENV_PREFIX "DATA_DIR"',
+        '/* the registry override: env PM_REG_ROOT_ENV names the HKCU-relative root (default PM_kRegRoot); pm::Root() reads it */',
+        '#define PM_REG_ROOT_ENV PM_ENV_PREFIX "REG_ROOT"',
         '/* the same for this process\'s environment and platform; the override, when set, is the only root */',
         'static inline int pm_data_roots(char out[3][PM_ROOT_CAP])',
         '{',
@@ -144,7 +151,8 @@ function genPs1(j) {
     L.push('}');
     L.push('$PmEnvNames = @(');
     for (const n of j.env.names) L.push(`    ${psEsc(n)}`);
-    L.push(')', '');
+    L.push(')', `# the registry root this run uses (HKCU-relative): env ${j.env.prefix}REG_ROOT, else kRegRoot`,
+        `$PmRegRoot = if ($env:${j.env.prefix}REG_ROOT) { $env:${j.env.prefix}REG_ROOT } else { $PmNames.kRegRoot }`, '');
     return L.join('\n');
 }
 
@@ -152,7 +160,8 @@ function genSh(j) {
     const L = [`# ${HEAD}`, '# Source: . "$(dirname "$0")/pm_names.sh"; then $PM_kRegRoot etc.'];
     for (const list of Object.values(j.groups)) for (const e of list) L.push(`PM_${e.id}=${shEsc(e.value)}`);
     L.push(`PM_kEnvPrefix=${shEsc(j.env.prefix)}`);
-    L.push(`PM_ENV_NAMES=${shEsc(j.env.names.join(' '))}`, '');
+    L.push(`PM_ENV_NAMES=${shEsc(j.env.names.join(' '))}`, `# the registry root this run uses (HKCU-relative): env ${j.env.prefix}REG_ROOT, else kRegRoot`,
+        `PM_REG_ROOT="\${${j.env.prefix}REG_ROOT:-$PM_kRegRoot}"`, '');
     return L.join('\n');
 }
 

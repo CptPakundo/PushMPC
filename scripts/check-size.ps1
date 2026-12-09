@@ -6,6 +6,7 @@
   over); -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0).
   A source file under logic/, platform/ or tests/contract/ may have at most -Cap lines (default 1500; generated data such as
   .inc tables is not capped). The working tree is measured (staged and unstaged edits count).
+  A CMakeLists.txt that includes cmake/build-stamp.cmake may not use a bare file(READ) (pm_read instead).
   It also runs check-numbers.py (the bare-number ratchet, numbers-baseline.json; -Base and -Update pass through).
   Exit code 0 = within limits (or updated), 1 = over a limit or a raised entry (listed), 3 = baseline missing or unreadable.
     check-size.ps1 [-Root <repo>] [-Baseline <json>] [-Base <ref>] [-Cap <lines>] [-Update]
@@ -51,6 +52,8 @@ foreach ($g in ($listed -join '') -split "`0") {
     $n = Get-Lines $p
     if ($n -gt $Cap) { Write-Host "$g : $n lines (cap $Cap)"; $over++ }
 }
+$st = @(git -C $Root grep -l 'build-stamp\.cmake' -- '*CMakeLists.txt')
+if ($st) { foreach ($l in git -C $Root grep -n -i -E '^[[:space:]]*file\(READ' -- $st) { Write-Host "$l : use pm_read (cmake/build-stamp.cmake)"; $over++ } }
 $py = @(if (Get-Command py -ErrorAction SilentlyContinue) { 'py', '-3' } else { 'python' })   # the bare-number ratchet
 $na = @('-I', '-B', (Join-Path $PSScriptRoot 'check-numbers.py'), '--root', $Root) + @(if ($Base) { '--base', $Base }) + @(if ($Update -and -not $over) { '--update' })
 & $py[0] ($py[1..9] + $na) | ForEach-Object { Write-Host $_ }

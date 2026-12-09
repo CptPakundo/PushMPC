@@ -38,6 +38,7 @@
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
 #include "PushMpcPacing.h"   // kCadenceTolerance, WholeMult / CadenceEven (the one cadence rule)
+#include "../../logic/measure/step.h"   // StepTracker: the source frame interval + the one input-time check (TS-1)
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -1881,72 +1882,6 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     }
     return r;
 }
-
-// ------------------------------------------------------------------------------------------------ source frame interval
-// The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value: Interval() of
-// the first kFirst steps (LAV delivers them within a few hundred ms) times the playback rate they were made at (the splitter divides
-// timestamps by it), so `base` (cur: what plays now) is at 1.0x; a rate change only divides by the new rate. Then 3 windows in a row of
-// kWindow steps whose median is not the same cadence (~4 s at 24 fps) re-measure `base` (a file whose frame rate really changes). A
-// value re-measured or confirmed by 3 agreeing windows (the same count) is sustained: `seen` = the distinct sustained cadences (CAD-1
-// part B), Plan() = the shortest (part A: the first value is provisional until sustained; never relaxes, kept over a seek; a new stream
-// is a new StepTracker). Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
-struct StepTracker {
-    static constexpr size_t kFirst = 8, kWindow = 32;
-    // the same cadence = within 10 %, the gate AND Interval()'s band: 1-ms-rounded stamps put one cadence on neighbours 3 % apart (33/34,
-    // 41/42 ms), 24p/30p are 25 % apart; S3j: the wider 0.5..1.5 band blended a 24p burst into a stuck 30p value (CAD-3a table row)
-    static constexpr double kSameCadence = 0.10;
-    double base = 0;                 // the interval at 1.0x in ms, 0 = not measured yet
-    long long last = LLONG_MIN;      // the previous timestamp (100 ns)
-    std::vector<double> win, seen;   // seen: sustained intervals at 1.0x, each more than kSameCadence from the others
-    int mismatch = 0, agree = 0;
-    enum Event { None, First, Remeasured };
-    void Reset() { last = LLONG_MIN; win.clear(); mismatch = agree = 0; }
-    static bool Same(double a, double b) { return std::fabs(a - b) / b <= kSameCadence; }
-    static double Median(std::vector<double> v)
-    {
-        if (v.empty()) return 0;
-        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-        return v[v.size() / 2];
-    }
-    // the ONE estimator (first value and re-measure): the median rejects a dropped or repeated frame and the other cadence; the mean of
-    // the steps of its cadence averages out 1-ms rounding and jitter (rounded 23.976: 41.71 over 32 steps, not 42.0)
-    static double Interval(const std::vector<double>& v)
-    {
-        const double med = Median(v); double s = 0; int n = 0;
-        for (double x : v) if (Same(x, med)) s += x, ++n;
-        return n ? s / n : med;
-    }
-    double Step(double rate) const { return base > 0 ? base / (rate > 0 ? rate : 1.0) : 0; }
-    double Plan(double rate) const { return seen.empty() ? Step(rate) : *std::min_element(seen.begin(), seen.end()) / (rate > 0 ? rate : 1.0); }
-    double Seen(double ms) const { double c = 0; for (double s : seen) if (Same(ms, s) && (!c || std::fabs(ms - s) < std::fabs(ms - c))) c = s; return c; }   // CAD-4b (B1): the seen cadence nearest a 1.0x pair span within kSameCadence, 0 = none (a gap, a drop)
-    void Sustained() { if (std::none_of(seen.begin(), seen.end(), [&](double c) { return Same(base, c); })) seen.push_back(base); }
-    Event Add(long long pts, bool disc, double rate)
-    {
-        if (rate <= 0) rate = 1.0;
-        const long long prev = last;
-        last = pts;
-        if (disc || prev == LLONG_MIN || pts <= prev) return None;
-        const double step = double(pts - prev) / 1e4;
-        if (step < 1.0 || step > 250.0) return None;
-        win.push_back(step);
-        if (base <= 0) {
-            if (win.size() < kFirst) return None;
-            base = Interval(win) * rate;
-            win.clear();
-            return First;
-        }
-        if (win.size() < kWindow) return None;
-        const double med = Median(win), next = Interval(win) * rate;
-        win.clear();
-        if (Same(med, base / rate)) { mismatch = 0; if (++agree == 3) Sustained(); return None; }
-        agree = 0;
-        if (++mismatch < 3) return None;
-        mismatch = 0;
-        base = next;
-        Sustained();
-        return Remeasured;
-    }
-};
 
 // ------------------------------------------------------------------------------------------------ bitrate
 inline double CodecEfficiency(DWORD fourcc)

@@ -20,7 +20,7 @@
 #include <vector>
 #include "pmml/pmml.h"
 #include "pushmpc/content_detect.h"
-#include "pushmpc/pm_root.h"   // the data roots from the names table
+#include "pushmpc/pm_data_root.h"   // pm::MlRuntimeFolder
 
 namespace pushmpc::content {
 
@@ -87,12 +87,10 @@ private:
         namespace fs = std::filesystem;
         auto ok = [](const fs::path& p) {
             std::error_code ec;
-            return !p.empty() && fs::exists(p / "content-model" / "vision_model_fp16.onnx", ec) && fs::exists(p / "ort", ec);
+            return !p.empty() && fs::exists(p / "content-model" / "vision_model_fp16.onnx", ec);
         };
-        if (const char* e = std::getenv("PMML_RUNTIME"); e && *e && ok(e)) return e;
-        for (const auto& r : pm::DataRoots("pmml"))   // pm_root.h's data roots (names table), first hit wins
-            if (ok(r)) return r;
-        return {};
+        const fs::path rt = pm::MlRuntimeFolder();   // the one pmml folder (a set PMML_RUNTIME is authoritative)
+        return ok(rt) ? rt : fs::path();
     }
     static const char* BackendFor(const std::filesystem::path& rt)
     {

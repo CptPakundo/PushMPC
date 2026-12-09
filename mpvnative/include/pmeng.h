@@ -118,16 +118,22 @@ static inline void pmeng_image_hdr_meta(pmeng_image* im, const AVFrame* f)
 {
     const AVFrameSideData* m = av_frame_get_side_data(f, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
     const AVFrameSideData* c = av_frame_get_side_data(f, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
-    const AVFrameSideData* d = av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_METADATA);
     const AVMasteringDisplayMetadata* md = m ? (const AVMasteringDisplayMetadata*)m->data : NULL;
     const AVContentLightMetadata* cl = c ? (const AVContentLightMetadata*)c->data : NULL;
-    const AVDOVIRpuDataHeader* h = d ? av_dovi_get_header((const AVDOVIMetadata*)d->data) : NULL;
     im->mastering_peak_nits = md && md->has_luminance && md->max_luminance.den ? (float)av_q2d(md->max_luminance) : 0.0f;
     im->max_cll_nits = cl ? (float)cl->MaxCLL : 0.0f;
     im->max_fall_nits = cl ? (float)cl->MaxFALL : 0.0f;
-    im->dovi = h ? 1u : av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_RPU_BUFFER) ? 2u : 0u;
-    im->dovi_rpu_profile = h ? h->vdr_rpu_profile : 0u;
-    im->dovi_bl_full_range = h ? h->bl_video_full_range_flag : 0u;
+#if LIBAVUTIL_VERSION_MAJOR >= 57
+    {
+        const AVFrameSideData* d = av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_METADATA);
+        const AVDOVIRpuDataHeader* h = d ? av_dovi_get_header((const AVDOVIMetadata*)d->data) : NULL;
+        im->dovi = h ? 1u : av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_RPU_BUFFER) ? 2u : 0u;
+        im->dovi_rpu_profile = h ? h->vdr_rpu_profile : 0u;
+        im->dovi_bl_full_range = h ? h->bl_video_full_range_flag : 0u;
+    }
+#else   /* libavutil 56 (FFmpeg 4: the IINA bridge's av56 build) puts no Dolby Vision RPU on frames: none to carry */
+    im->dovi = im->dovi_rpu_profile = im->dovi_bl_full_range = 0u;
+#endif
 }
 #endif
 
