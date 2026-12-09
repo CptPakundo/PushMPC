@@ -93,6 +93,8 @@ constexpr const wchar_t* kRegSubUnlocks = L"Unlocks";
 constexpr const char* kRegSubUnlocksA = "Unlocks";
 constexpr const wchar_t* kRegSubUpdate = L"Update";
 constexpr const char* kRegSubUpdateA = "Update";
+constexpr const wchar_t* kHdrPinMutexWin = L"Local\\PushMPC.HdrPinStore";
+constexpr const char* kHdrPinMutexWinA = "Local\\PushMPC.HdrPinStore";
 constexpr const wchar_t* kRegSubDlssgRoute = L"DlssgRoute";
 constexpr const char* kRegSubDlssgRouteA = "DlssgRoute";
 constexpr const wchar_t* kIniDirPosix = L"pushmpc";
@@ -164,7 +166,7 @@ constexpr const char* kProductNameA = "PushMPC";
 
 constexpr const char* kEnvPrefixA = "PUSHMPC_";
 constexpr const wchar_t* kEnvPrefix = L"PUSHMPC_";
-// runtime environment names, without the prefix (151)
+// runtime environment names, without the prefix (152)
 constexpr const char* kEnvNames[] = {
     "AB_SWAP",
     "ANIME_SR_STREAM",
@@ -181,6 +183,7 @@ constexpr const char* kEnvNames[] = {
     "CUT_FLOW",
     "CUT_FLOW_WIDTH",
     "CUT_GUARD",
+    "DATA_DIR",
     "DEDUP",
     "DISABLE_",
     "DISABLE_ANYGPUCORE",
@@ -229,6 +232,7 @@ constexpr const char* kEnvNames[] = {
     "QUICK_VSR_NOPROBE",
     "READ_FENCE",
     "REGION_REPAIR",
+    "REG_ROOT",
     "REPAIR_CASCADE",
     "REPAIR_DETAIL",
     "REPAIR_TRACE",
@@ -291,7 +295,6 @@ constexpr const char* kEnvNames[] = {
     "TEST_PC_PRESET",
     "TEST_PLEX_PROXY",
     "TEST_QUICK_ANY_GPU",
-    "TEST_REGKEY",
     "TEST_STALL_LOG_MS",
     "TEST_VDPAU_DRIVER_PATH",
     "TEST_VFG_FAST",

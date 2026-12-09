@@ -5,7 +5,6 @@
 //       the stream mode: Init / Evaluate / Stop over the pipes (zluda_vsr.h protocol) on pushcore's shared textures
 //   pushcore_zluda_vsr_worker.exe --self-test --luid <hex> --zluda <dir> --vsr <nvngx_vsr.dll> --cache <dir>
 //                                 [--log <file>] [--width 960 --height 540 --scale 2] [--record <vendor:device:driver>]
-//                                 [--regbase <HKCU path>]
 //       the ZludaVsr self-test: the same chain on a synthetic picture in shared D3D12 textures of this process, each
 //       parameter layout in turn until one passes the picture check (zluda_vsr.h Judge), then qualities 2..4 once so
 //       ZLUDA's translation cache holds every kernel; with --record the result goes to HKCU\...\SelfTest\ZludaVsr.
@@ -644,7 +643,6 @@ int SelfTestMain(const Args& a)
     const uint32_t scale = std::clamp<uint32_t>(uint32_t(_wtoi(a.get(L"--scale", L"2").c_str())), 1, 4);
     const uint64_t luid = _wcstoui64(a.get(L"--luid", L"0").c_str(), nullptr, 16);
     const std::wstring record = a.get(L"--record");
-    if (!a.get(L"--regbase").empty()) pmu::RegBase() = a.get(L"--regbase");
     std::string why; bool pass = false; uint32_t passLayout = 0; double msMedian = -1; pmz::Verdict best;
     auto finish = [&](int code) {
         char line[1024];

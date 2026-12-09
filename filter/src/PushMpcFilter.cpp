@@ -6212,7 +6212,7 @@ static void KeepOldModel(const pm::learned::Values& v)
     for (const auto& [n, x] : v) RegSetValueExW(k, n.c_str(), 0, REG_SZ, (const BYTE*)x.c_str(), DWORD((x.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(k);
     Log(std::format("learned GPU costs: the model {} values ({} values) are kept in HKCU\\{}\\Learned\\{} (not used by model {})",
-        Narrow(pm::learned::Get(v, L"Model")), v.size(), pm::names::kRegRootA, Narrow(sub), Narrow(pm::learned::kModel)));
+        Narrow(pm::learned::Get(v, L"Model")), v.size(), Narrow(pm::Root()), Narrow(sub), Narrow(pm::learned::kModel)));
 }
 // writes the map back: every value of it, and the names it no longer has are deleted
 static void WriteLearnedValues(const pm::learned::Values& v)
