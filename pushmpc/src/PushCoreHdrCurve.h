@@ -12,10 +12,10 @@
 namespace pushmpc::hdrcurve {
 
 // s: as copySettings left it (bit clear = fields zeroed, id NUL-terminated); an unknown id is logged (once per settings change)
-inline Constants Resolve(const PushCoreSettings& s) {
+inline Resolved Resolve(const PushCoreSettings& s) {
     const Resolved r = ResolveCurve(s.hdrCurve, s.hdrCurvePeakNits);
     if (!r.known) veyra::log::info("pushcore", std::format("HDR curve: unknown Veyra preset \"{}\": off", s.hdrCurve));
-    return r.k;
+    return r;
 }
 
 // HDRC-2d2b: the pass runs on HDR output only: mode 0 scRGB (FP16), 1 PQ (10-bit); -1 = no pass (off, SDR, another format)

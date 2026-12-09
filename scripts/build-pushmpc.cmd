@@ -38,10 +38,10 @@ rem PUSHMPC_ENGINE_SOURCE, a local repository with the tag, when set)
 if defined PUSHMPC_TIP_ROOT for /f "usebackq delims=" %%b in (`git -C "%REPO%" branch --show-current`) do set "_TIPB=%%b"
 if not defined PUSHMPC_PUSHFPS_SRC if defined _TIPB (set "PUSHMPC_PUSHFPS_SRC=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\engine"& set _MKENG=1)
 if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
-rem a component other than the core: its source folder and the file that must carry the build stamp
-set _COMP=core
+rem a component other than the core: its source folder, its stamp carrier and (_CENG) whether its stamp keys on the engine tree
+set _COMP=core& set _CENG=
 if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
-if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe")
+if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe"& set _CENG=1)
 if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
 if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
 if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
@@ -101,6 +101,7 @@ goto :stamp
 :component
 set "_SRC=%REPO%\%_CSRC%"
 set "_SARGS=-Carrier %_CCAR%"
+if defined _CENG if exist "%PUSHMPC_PUSHFPS_SRC%\" set "_SARGS=-Engine "%PUSHMPC_PUSHFPS_SRC%" %_SARGS%"
 call set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %%PUSHMPC_%_COMP%_CMAKE_ARGS%%"
 if %_COMP%==stub set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMVS_BIN=%PUSHMPC_BUILD_DIR:\=/%/bin""
 if %_COMP%==filter if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""

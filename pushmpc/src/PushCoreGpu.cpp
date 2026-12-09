@@ -965,8 +965,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     pushmpc::eabi::Resolved eabi;         // buildFromPushMpc: the E-ABI values of this graph (mask 0 = none applied)
     bool fg = false;
     bool hdrIn = false, hdrOut = false;
-    bool hdrHint = false, hdrCurveOn = false;
-    pushmpc::hdrcurve::Constants hdrCurveK;   // HDRC-2: Resolve(settings) at each settings change; Batch::curve stamps it
+    bool hdrHint = false;
+    pushmpc::hdrcurve::Resolved hdrCurve;   // HDRC-2: Resolve(settings) at each settings change; Batch::curve stamps its k
     DXGI_HDR_METADATA_HDR10 hdrMeta{};
 
     // ---- FG admission (PushFPS EngineController admitFg for a file, simplified: see admit()) ----
@@ -4006,8 +4006,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         clearHeldQueues();
         hdrIn = gd.hdrInput; hdrOut = gd.hdrOutput;
         resolveHdrHint();
-        veyra::log::info("display-color", std::format("hdrInput={} hdrOutput={} displayHdr={} forceSdrPreview={} hdrOutputMode={} hdrMetadataHint={} hdrCurve={} videoHdr={} masteringPeak={} maxCLL={} maxFALL={}",
-            gd.hdrInput, gd.hdrOutput, stream.displayHdr, options.settings.forceSdrPreview, int(gd.hdrOutputMode), hdrHint, hdrCurveOn,
+        veyra::log::info("display-color", std::format("hdrInput={} hdrOutput={} displayHdr={} forceSdrPreview={} hdrOutputMode={} hdrMetadataHint={} hdrCurve={}:{} videoHdr={} masteringPeak={} maxCLL={} maxFALL={}",
+            gd.hdrInput, gd.hdrOutput, stream.displayHdr, options.settings.forceSdrPreview, int(gd.hdrOutputMode), hdrHint, hdrCurve.k.on ? settings.hdrCurve : "off", settings.hdrCurvePeakNits,
             gd.videoHdr.enabled, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits));
         gd.enableFg = fg;
         gd.fgMultiplier = fg ? graphMultiplier : gd.fgMultiplier;   // the built multiplier (re-timed spans ask for up to it)
@@ -4308,9 +4308,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // it (off by default: PushFPS then clears the swap chain's metadata) and the output is HDR10.
     void resolveHdrHint() {
         using namespace veyra::engine;
-        HdrCurveSettings curve; HdrMetadataSettings meta;
-        resolveHdrTuning(gd.hdrCurve, gd.hdrMetadata, curve, meta);
-        hdrCurveOn = gd.hdrOutput && curve.enabled;
+        const HdrMetadataSettings& meta = gd.hdrMetadata;
         const bool hdr10 = gd.hdrOutput && (gd.enableFg || gd.hdrOutputMode == HdrOutputMode::Hdr10);
         const bool forced = meta.masteringPeakNits || meta.maxCllNits || meta.maxFallNits;
         hdrHint = meta.enabled && hdr10 && (gd.hdrInput || forced);
@@ -4318,8 +4316,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         if (!hdrHint) return;
         HdrSourceMetadata src;
         src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
-        auto light = resolveHdrMetadataLuminance(meta, src);
-        if (curve.enabled && curve.peakCapNits) { light.cll = std::min(light.cll, curve.peakCapNits); light.fall = std::min(light.fall, light.cll); }
+        const auto light = clampMetadataToCurve(resolveHdrMetadataLuminance(meta, src), hdrCurve.base, {});   // the curve stage's cap
         hdrMeta.RedPrimary[0] = 35400; hdrMeta.RedPrimary[1] = 14600;     // BT.2020 + D65, as PushFPS sends them
         hdrMeta.GreenPrimary[0] = 8500; hdrMeta.GreenPrimary[1] = 39850;
         hdrMeta.BluePrimary[0] = 6550; hdrMeta.BluePrimary[1] = 2300;
@@ -5059,7 +5056,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         Batch b;
         b.sourceIndex = sourceIndex;
         b.realPts = pts;
-        b.curve = hdrCurveK;
+        b.curve = hdrCurve.k;
         b.vplReset = reset; b.prevPts = lastRealPts; lastRealPts = pts;
         // the VPL egress level (0..2; VPL has no fast model): P494: a level 3 is the full group here too, never 2 (= every
         // VPL generated frame dropped); every other level exactly the old clamp(0, 2)
@@ -7307,7 +7304,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         if (config->settings) {
             if (!copySettings(config->settings, core->settings)) { report("settings version mismatch"); delete core; return nullptr; }
             core->haveSettings = true;
-            core->hdrCurveK = pushmpc::hdrcurve::Resolve(core->settings);
+            core->hdrCurve = pushmpc::hdrcurve::Resolve(core->settings);
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
@@ -7433,7 +7430,7 @@ int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (!core) return PUSHCORE_ERROR;
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
     core->haveSettings = settings != nullptr;
-    core->hdrCurveK = core->haveSettings ? pushmpc::hdrcurve::Resolve(core->settings) : pushmpc::hdrcurve::Constants{};
+    core->hdrCurve = core->haveSettings ? pushmpc::hdrcurve::Resolve(core->settings) : pushmpc::hdrcurve::Resolved{};
     return PUSHCORE_OK;   // the deband choice applies from the next submit; the rest with applySettings / reload
 }
 int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {

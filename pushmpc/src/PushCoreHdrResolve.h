@@ -10,7 +10,8 @@
 namespace pushmpc::hdrcurve {
 
 struct Constants { bool on = false; float c0[4]{}, c1[4]{}; };   // off = no pass on any path
-struct Resolved { bool known = true; veyra::engine::HdrCurveSettings curve; Constants k; };
+// base = Veyra's input (preset curve, strength 100, display peak): clampMetadataToCurve takes it (it resolves its input itself)
+struct Resolved { bool known = true; veyra::engine::HdrCurveSettings base, curve; Constants k; };
 
 // id: empty or "standard" = off; unknown id = off + known false. peak 0 = Veyra's reference peak (1000 nits)
 inline Resolved ResolveCurve(const char* id, unsigned peak) {
@@ -19,8 +20,9 @@ inline Resolved ResolveCurve(const char* id, unsigned peak) {
     if (!id || !id[0]) return r;
     const ve::HdrTuningPreset* preset = ve::findHdrTuningPreset(id);
     if (!preset) { r.known = false; return r; }
+    r.base = preset->curve; r.base.strengthPercent = 100; r.base.displayPeakNits = ve::resolveHdrDisplayPeakNits(0, peak, peak > 0);
     ve::HdrMetadataSettings meta;
-    ve::resolveHdrTuning(*preset, 100, ve::resolveHdrDisplayPeakNits(0, peak, peak > 0), r.curve, meta);
+    ve::resolveHdrTuning(r.base, preset->metadata, r.curve, meta);
     r.k.on = ve::hdrCurveShaderConstants(r.curve, r.k.c0, r.k.c1);
     return r;
 }
