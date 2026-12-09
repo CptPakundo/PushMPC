@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +32,8 @@
 #include "PushMpcRouteCost.h"   // the route's measured work, read as the MPC-HC filter reads it
 #include "engine.h"
 #include "pushmpc/pushcore_abi.h"
+#include "pushmpc/pushcore_outinfo.h"   // the hosts' one re-read of the output info by generation
+#include "../../logic/hdr/side_trace.h"    // pm::OutputSideRule: what the output frames keep of the source's HDR side data
 #include "pushmpc/pm_data_root.h"   // registry root and the data root from the names table
 #include "d3d11_content.h"
 #include "core_out_map.h"
@@ -63,13 +66,10 @@ std::wstring RegFilterStr(const wchar_t* name)
     if (RegGetValueW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubFilter).c_str(), name, RRF_RT_REG_SZ, &type, buf, &size) != ERROR_SUCCESS) return {};
     return buf;
 }
-// pushcore's own log on this route (as the filter's and the VapourSynth route's): PUSHMPC_CORE_LOG, else
-// %LOCALAPPDATA%\PushMPC\logs\pushcore-engine-mpv.log
+// pushcore's own log on this route (as the filter's and the VapourSynth route's): <data root>\logs\pushcore-engine-mpv.log
+// (pm::DataRoot: tests point PUSHMPC_DATA_DIR at a scratch root)
 std::wstring CoreLogPath()
 {
-    wchar_t b[1024] = {};
-    const DWORD n = GetEnvironmentVariableW(L"PUSHMPC_CORE_LOG", b, 1024);
-    if (n && n < 1024) return std::wstring(b, n);
     std::wstring d = pm::DataRoot();
     if (d.empty()) return {};
     CreateDirectoryW(d.c_str(), nullptr);
@@ -390,7 +390,7 @@ public:
         }
         w.owned = true;
         m_owns = true;
-        Describe(out);
+        Fill(out);
         return true;
     }
 
@@ -564,6 +564,7 @@ public:
         // the frame's own colour and HDR10 static metadata: reopen once if the guess was wrong (format of the pool stays;
         // tags follow the core). Unlike colour, a frame without static metadata means none (0), never the cached stream's.
         const std::array<float, 3> fm = { src.mastering_peak_nits, src.max_cll_nits, src.max_fall_nits };
+        m_dv = pm::DvOfRpu(src.dovi, src.dovi_rpu_profile, src.dovi_bl_full_range != 0);   // the newest frame's Dolby Vision (Fill)
         const std::array<float, 3> om = { m_st.mastering_peak_nits, m_st.max_cll_nits, m_st.max_fall_nits };
         const std::array<int32_t, 4> fc = { src.range ? src.range : m_col[0], src.matrix != 2 && src.matrix ? src.matrix : m_col[1],
                                             src.primaries != 2 && src.primaries ? src.primaries : m_col[2], src.transfer != 2 && src.transfer ? src.transfer : m_col[3] };
@@ -622,6 +623,7 @@ public:
                     if (r == PUSHCORE_OK && !n && src == w.old && w.api->stats(src, &ps) == PUSHCORE_OK && ps.pendingFrames == 0) RetireOld(w, "drained");
                     Unlock();
                     if (r != PUSHCORE_OK && r != PUSHCORE_BUSY) { err = std::format("pushcore_poll -> {}: {}", r, w.api->lastError(src)); return PMENG_ERROR; }
+                    if (src == w.core && n) SyncOutputInfo(w.api, w.core, w.out, [](const std::string& l) { Log("d3d11: " + l); });   // describe() then hands it on
                     for (uint32_t i = 0; i < n; ++i) {
                         if (src == w.core && w.discardUpTo != INT64_MIN) {
                             if (fr[i].pts100ns <= w.discardUpTo) { Lock(); w.api->presented(src, fr[i].lease, nullptr); Unlock(); continue; }
@@ -950,7 +952,8 @@ private:
         Log(std::format("d3d11: quick start: the quick graph retired ({}); it closes at the next seek or close", why));
     }
 
-    void Describe(pmeng_output& out)
+    int Describe(pmeng_output& out) override { std::lock_guard<std::mutex> lk(W().lock); Fill(out); return 1; }
+    void Fill(pmeng_output& out)   // w.lock held
     {
         const PushCoreOutputInfo& oi = W().out;
         out.mem = PMENG_MEM_D3D11;
@@ -966,7 +969,12 @@ private:
         out.matrix = 0;                   // AVCOL_SPC_RGB
         out.primaries = hdr ? 9 : 1;      // BT.2020 / BT.709
         out.transfer = hdr ? 16 : 13;     // SMPTE 2084 / IEC 61966-2-1 (sRGB)
-        out.keep_dynamic_hdr = 0;
+        // the source's HDR side data per the hosts' one rule (side_trace.h): an HLG source turned PQ, a curved picture or a
+        // Dolby Vision profile not known (before the first frame, an older filter) drops the per-frame metadata; curved:
+        // the core's static block replaces the source's (vf_pushmpc.c)
+        const pm::OutputSide rule = pm::OutputSideRule(m_dv, hdr && m_col[3] == 18, hdr && oi.hdrMetaRewritten);
+        out.keep_dynamic_hdr = hdr && rule.dv == pm::DvRpu::Keep && !rule.rewritten ? 1 : 0;
+        out.replace_static_hdr = rule.rewritten ? 1 : 0;
         if (hdr) {
             out.mastering_peak_nits = float(oi.hdr10Metadata.maxMasteringLuminance);
             out.mastering_min_nits = float(oi.hdr10Metadata.minMasteringLuminance) / 10000.0f;
@@ -1120,6 +1128,7 @@ private:
     void* m_lockCtx = nullptr;
     pmeng_stream m_st{};
     std::array<int32_t, 4> m_col{};
+    std::atomic<pm::DvIn> m_dv{ pm::DvIn::Unknown };   // the source's Dolby Vision by the newest submitted frame
     pm::Settings m_settings;
     pm::Source m_src;
     pm::Display m_disp;

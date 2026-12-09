@@ -41,7 +41,7 @@
 //   --backend none, for a K-times frame generation run of the same scene
 // --dump N: every output of source frame >= N appended to dump.raw (uint32 width, height; then per output uint32
 //   source, subframe, kind (0 real, 1 generated) and the RGBA8 pixels); scored by tests/hud-lock-score.py
-// --synth-hdr 1: with synthetic:WxH, a static P010 PQ BT.2020 frame instead: top half a grey ramp (PQ 0.05..10000 nits,
+// --synth-hdr 1[,PEAK,CLL,FALL]: (optional: the stream's static metadata; OUTPUT META prints the core's output metadata) with synthetic:WxH, a static P010 PQ BT.2020 frame instead: top half a grey ramp (PQ 0.05..10000 nits,
 //   linear in PQ code across x), bottom half BT.2020 R, G, B at 10000 nits and R at 1000 nits (HDR curve proof, HDRC-2d2b2)
 // --runtime DIR: PushCoreConfig.runtimeDir (PushFlow's files in DIR\pushflow)
 #include "pushmpc/pushcore_abi.h"
@@ -69,6 +69,7 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -325,7 +326,6 @@ int wmain(int argc, wchar_t** argv) {
     int fgLevelOpt = -1;   // P483: --fglevel N (>= 0): submit2 with a V2 clock (steady clock from the first submit) and fgLevel N; -1 = plain submit
     std::vector<std::pair<uint64_t, int>> fgLevelAt;   // P490: --fglevel-at "i:N,i:N": from source submit index i use fgLevel N (implies the submit2 path)
     std::vector<std::pair<uint64_t, int>> pairKAt;   // CAD-4a --pairk-at "i:k,i:k": from source submit index i, PushCoreSubmitTiming.pairMultiplier k (submit2; clock off unless --fglevel)
-    std::vector<std::pair<uint64_t, int>> multAt;   // CAD-2 --multiplier-at "i:k,i:k": after source i the run's settings with multiplier k, live
     auto schedule = [](const std::wstring& v, std::vector<std::pair<uint64_t, int>>& out) {   // "i:N,i:N", sorted by i
         for (size_t p0 = 0; p0 < v.size();) {
             size_t p1 = v.find(L',', p0); if (p1 == std::wstring::npos) p1 = v.size();
@@ -346,9 +346,9 @@ int wmain(int argc, wchar_t** argv) {
     // (--record 1 stores the hardware results; tools/pushcore_selftest is the stand-alone version)
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0; bool synHdr = false, checkMotion = false, selfTestRecord = false;
+    uint64_t cutAt = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false;
     uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
-    uint64_t nrDialsAt = 0; PushCoreSettings nrDialsAtSet{};   // TEST ONLY --nr-dials-at: the NR dials (only those fields are read)
+    std::vector<std::pair<uint64_t, std::function<void(PushCoreSettings&)>>> live;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live changes (after source N)
     PushCoreSettings ps{};
     ps.structSize = sizeof(ps); ps.source = PUSHCORE_SETTINGS_PUSHMPC; ps.sr = 1; ps.srQuality = 4; ps.srTarget = PUSHCORE_SR_TARGET_4K;
     ps.multiplier = 4; ps.vfgQuality = 1; ps.nrTone = ps.nrStructure = 1; ps.fgBackend = PUSHCORE_FG_VFG; ps.fgTier = 1;
@@ -372,7 +372,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
-        if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; continue; }
+        if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; swscanf_s(v.c_str(), L"%*d,%f,%f,%f", &synMeta[0], &synMeta[1], &synMeta[2]); continue; }
         if (k == L"--check") { checkMotion = _wtoi(v.c_str()) != 0; continue; }
         if (k == L"--selftest") { selfTest = v; continue; }
         if (k == L"--record") { selfTestRecord = _wtoi(v.c_str()) != 0; continue; }
@@ -382,19 +382,42 @@ int wmain(int argc, wchar_t** argv) {
         // tone, structure, skin, style, auto mask, residual total, temporal 0|1, NrSizePolicy number, model 0 B | 1 A) sets
         // PUSHCORE_EXT_NR_DIALS (and NR on)
         if (k == L"--nr") { useSettings = true; ps.nr = _wtoi(v.c_str()) != 0 ? 1 : 0; continue; }
-        // TEST ONLY: --nr-dials-at "N:<the 10 --nr-dials values>": right after source N, the run's settings with these NR dials go
-        // through pushcore_setSettings + pushcore_applySettings (the live path a player uses); the returns and the frames inside
-        // are printed, the core's log says whether it applied live or needs a rebuild. No reload follows (the run stays on its graph).
+        // TEST ONLY live changes: right after source N the run's settings with this edit go through pushcore_setSettings +
+        // pushcore_applySettings (a player's live path); the returns, the frames inside and the output info are printed (LIVE-AT),
+        // the core's log says whether it applied live. No reload follows. --nr-dials-at "N:<the 10 --nr-dials values>" (NR on +
+        // these dials); --hdrcurve-at "N:<Veyra preset id[:display peak]>" or "N:off" (only the HDR curve fields: the live-only class);
+        // --multiplier-at "N:k[,N:k]" (CAD-2: frame generation k per source frame, k <= the graph's: the live multiplier; OUTPUT META mult=)
+        if (k == L"--multiplier-at") {
+            std::vector<std::pair<uint64_t, int>> ks; schedule(v, ks);
+            if (ks.empty() || std::any_of(ks.begin(), ks.end(), [](const auto& e) { return e.first == 0 || e.second < 1; })) {
+                std::cout << "--multiplier-at needs N:k[,N:k], N >= 1, k >= 1\n"; return 1;
+            }
+            for (const auto& e : ks) live.emplace_back(e.first, [mk = e.second](PushCoreSettings& s2) { s2.multiplier = uint32_t(mk); });
+            continue;
+        }
         if (k == L"--nr-dials-at") {
             float f[10]{}; unsigned long long at = 0;
             if (swscanf_s(v.c_str(), L"%llu:%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &at, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8], &f[9]) != 11 || at == 0) {
                 std::cout << "--nr-dials-at needs N:<10 comma-separated --nr-dials values>, N >= 1\n";
                 return 1;
             }
-            nrDialsAt = uint64_t(at);
-            nrDialsAtSet.nrIntensity = f[0]; nrDialsAtSet.nrTone = f[1]; nrDialsAtSet.nrStructure = f[2]; nrDialsAtSet.nrSkin = f[3];
-            nrDialsAtSet.nrStyle = uint32_t(int(f[4])); nrDialsAtSet.nrAutoMask = uint32_t(int(f[5])); nrDialsAtSet.nrResidualTotal = f[6];
-            nrDialsAtSet.nrTemporal = uint32_t(int(f[7])); nrDialsAtSet.nrSize = uint32_t(int(f[8])); nrDialsAtSet.nrModel = uint32_t(int(f[9]));
+            live.emplace_back(uint64_t(at), [f](PushCoreSettings& s2) {
+                s2.nr = 1; s2.extMask |= PUSHCORE_EXT_NR_DIALS; s2.nrIntensity = f[0]; s2.nrTone = f[1]; s2.nrStructure = f[2]; s2.nrSkin = f[3];
+                s2.nrStyle = uint32_t(int(f[4])); s2.nrAutoMask = uint32_t(int(f[5])); s2.nrResidualTotal = f[6];
+                s2.nrTemporal = uint32_t(int(f[7])); s2.nrSize = uint32_t(int(f[8])); s2.nrModel = uint32_t(int(f[9]));
+            });
+            continue;
+        }
+        if (k == L"--hdrcurve-at") {
+            const size_t c = v.find(L':');
+            const uint64_t at = c == std::wstring::npos ? 0 : uint64_t(_wtoi64(v.substr(0, c).c_str()));
+            if (!at) { std::cout << "--hdrcurve-at needs N:<preset[:peak]> or N:off, N >= 1\n"; return 1; }
+            pm::Settings st; const std::wstring id = v.substr(c + 1);
+            if (id != L"off") { st.hdrCurve = utf8(id.substr(0, id.find(L':'))); st.displayPeak = id.find(L':') != std::wstring::npos ? _wtoi(id.c_str() + id.find(L':') + 1) : 0; }
+            live.emplace_back(at, [st](PushCoreSettings& s2) {
+                s2.extMask &= ~uint32_t(PUSHCORE_EXT_HDR_CURVE); std::memset(s2.hdrCurve, 0, sizeof(s2.hdrCurve)); s2.hdrCurvePeakNits = 0;
+                pm::HdrCurveFillCore(s2, st, 0.0f);
+            });
             continue;
         }
         if (k == L"--nr-dials") {
@@ -467,7 +490,6 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--multiplier") mult = _wtoi(v.c_str());
         else if (k == L"--fglevel") fgLevelOpt = _wtoi(v.c_str());
         else if (k == L"--fglevel-at") { schedule(v, fgLevelAt); if (!fgLevelAt.empty() && fgLevelOpt < 0) fgLevelOpt = fgLevelAt.front().second; }
-        else if (k == L"--multiplier-at") schedule(v, multAt);
         else if (k == L"--pairk-at") schedule(v, pairKAt);
         else if (k == L"--warmup") warmup = unsigned(_wtoi(v.c_str()));
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
@@ -689,7 +711,8 @@ int wmain(int argc, wchar_t** argv) {
     if (synthetic) {
         si.width = syn.W; si.height = syn.H; si.format = PUSHCORE_INPUT_NV12; si.fpsNum = 30 * fine; si.fpsDen = 1;
         si.range = AVCOL_RANGE_MPEG; si.matrix = AVCOL_SPC_BT709; si.primaries = AVCOL_PRI_BT709; si.transfer = AVCOL_TRC_BT709;
-        if (synHdr) { si.format = PUSHCORE_INPUT_P010; si.matrix = AVCOL_SPC_BT2020_NCL; si.primaries = AVCOL_PRI_BT2020; si.transfer = AVCOL_TRC_SMPTE2084; }
+        if (synHdr) { si.format = PUSHCORE_INPUT_P010; si.matrix = AVCOL_SPC_BT2020_NCL; si.primaries = AVCOL_PRI_BT2020; si.transfer = AVCOL_TRC_SMPTE2084;
+                      si.masteringPeakNits = synMeta[0]; si.maxCllNits = synMeta[1]; si.maxFallNits = synMeta[2]; }
     } else {
     if (decoded->format != AV_PIX_FMT_D3D11) { std::cout << "decoder did not produce D3D11 frames\n"; return 1; }
     sw = AVPixelFormat(reinterpret_cast<AVHWFramesContext*>(decoded->hw_frames_ctx->data)->sw_format);
@@ -741,8 +764,8 @@ int wmain(int argc, wchar_t** argv) {
                 ? std::format(" dials intensity {} skin {} style {} mask {} residual {} temporal {} size {} model {}", ps.nrIntensity, ps.nrSkin, ps.nrStyle,
                               ps.nrAutoMask, ps.nrResidualTotal, ps.nrTemporal, ps.nrSize, ps.nrModel) : std::string());
     }
-    if ((nrDialsAt || !multAt.empty()) && (!useSettings || !api->setSettings || !api->applySettings)) {
-        std::cout << "--nr-dials-at / --multiplier-at need the settings route (--nr / --nr-dials / --backend) and a core with setSettings + applySettings\n";
+    if (!live.empty() && (!useSettings || !api->setSettings || !api->applySettings)) {
+        std::cout << "--nr-dials-at / --hdrcurve-at / --multiplier-at need the settings route (--nr / --nr-dials / --backend / --hdrcurve) and a core with setSettings + applySettings\n";
         return 1;
     }
     char err[1024]{};
@@ -801,6 +824,12 @@ int wmain(int argc, wchar_t** argv) {
     api->outputInfo(core, &oi);
     std::cout << "pushcore: " << oi.description << std::format("\nopen {:.0f} ms, egress {}, output format {}\n", openMs,
                                                                  oi.egressMode == PUSHCORE_EGRESS_DIRECT ? "direct" : "copy", oi.dxgiFormat);
+    const auto outputMeta = [&](const char* when) {   // at open and after the run (a failed curve pass re-resolves it)
+        PushCoreOutputInfo i{};
+        if (api->outputInfo(core, &i) == PUSHCORE_OK && i.hdrOutput) std::cout << std::format("OUTPUT META{}: rewritten={} peak={} min={} cll={} fall={} gen={} mult={}\n", when,
+            i.hdrMetaRewritten, i.hdr10Metadata.maxMasteringLuminance, i.hdr10Metadata.minMasteringLuminance, i.hdr10Metadata.maxContentLightLevel, i.hdr10Metadata.maxFrameAverageLightLevel, i.generation, i.multiplier);
+    };
+    outputMeta("");
     const uint32_t m = oi.multiplier;
 
     // "Backbuffer": what MPC-VR's presenter would draw into.
@@ -815,7 +844,8 @@ int wmain(int argc, wchar_t** argv) {
     // --- run ---
     std::deque<PushCoreFrame> queue;
     std::vector<int64_t> sourcePts;
-    std::vector<uint32_t> perSource;
+    std::vector<uint32_t> perSource, perSourceM;   // outputs per source, and the multiplier each source was submitted under (a live change moves it)
+    uint32_t mNow = m;
     uint64_t submitted = 0, presentedCount = 0, real = 0, generated = 0, orderErrors = 0, ptsErrors = 0, sizeErrors = 0, busy = 0;
     uint64_t late = 0, pngs = 0, pngFail = 0;
     int64_t lastPts = INT64_MIN, lastRealPts = INT64_MIN, prevOutPts = INT64_MIN;
@@ -986,7 +1016,7 @@ int wmain(int argc, wchar_t** argv) {
             else if (f.sourceIndex == 0) ++ptsErrors;
             else {
                 const int64_t a = sourcePts[f.sourceIndex - 1], d = b - a;
-                const int64_t expect = a + (d / m) * f.subframe + ((d % m) * f.subframe + m / 2) / m;   // FrameBatch::interpolate
+                const int64_t k = perSourceM[f.sourceIndex], expect = a + (d / k) * f.subframe + ((d % k) * f.subframe + k / 2) / k;   // FrameBatch::interpolate
                 if (f.pts100ns != expect) ++ptsErrors;
             }
             ++perSource[f.sourceIndex];
@@ -1061,25 +1091,19 @@ int wmain(int argc, wchar_t** argv) {
             submitMs += msBetween(t, Clock::now());
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
-                sourcePts.push_back(pts); perSource.push_back(0); ++submitted; nextDisc = false;
-                // TEST ONLY --nr-dials-at / --multiplier-at: the live settings path (setSettings + applySettings, as a player), no reload after
-                auto applyLive = [&](const char* tag, const PushCoreSettings& s2, const std::string& what) {
+                sourcePts.push_back(pts); perSource.push_back(0); perSourceM.push_back(mNow); ++submitted; nextDisc = false;
+                for (const auto& [at, edit] : live) if (submitted == at) {   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live settings path
+                    PushCoreSettings s2 = ps; edit(s2);
                     const uint64_t inside = pending();
                     const auto t0 = Clock::now();
-                    const int rs = api->setSettings(core, &s2), ra = api->applySettings(core);
-                    std::cout << std::format("{} after source {}: {} frame(s) inside; setSettings {}, applySettings {} ({}) in {:.1f} ms; {}\n", tag, submitted, inside, rs, ra,
-                                             ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now()), what) << std::flush;
-                    if (ra == PUSHCORE_ERROR) std::cout << tag << " error: " << api->lastError(core) << "\n";
-                };
-                for (const auto& [at, k] : multAt) if (submitted == at) { PushCoreSettings s2 = ps; s2.multiplier = uint32_t(k); applyLive("MULTIPLIER-AT", s2, std::format("multiplier {}", k)); }
-                if (nrDialsAt && submitted == nrDialsAt) {
-                    PushCoreSettings s2 = ps;
-                    s2.nr = 1; s2.extMask |= PUSHCORE_EXT_NR_DIALS;
-                    s2.nrIntensity = nrDialsAtSet.nrIntensity; s2.nrTone = nrDialsAtSet.nrTone; s2.nrStructure = nrDialsAtSet.nrStructure; s2.nrSkin = nrDialsAtSet.nrSkin;
-                    s2.nrStyle = nrDialsAtSet.nrStyle; s2.nrAutoMask = nrDialsAtSet.nrAutoMask; s2.nrResidualTotal = nrDialsAtSet.nrResidualTotal;
-                    s2.nrTemporal = nrDialsAtSet.nrTemporal; s2.nrSize = nrDialsAtSet.nrSize; s2.nrModel = nrDialsAtSet.nrModel;
-                    applyLive("NR-DIALS-AT", s2, std::format("dials intensity {} tone {} structure {} skin {} style {} mask {} residual {} temporal {} size {} model {}",
-                                                             s2.nrIntensity, s2.nrTone, s2.nrStructure, s2.nrSkin, s2.nrStyle, s2.nrAutoMask, s2.nrResidualTotal, s2.nrTemporal, s2.nrSize, s2.nrModel));
+                    const int rs = api->setSettings(core, &s2);
+                    outputMeta(" LIVE-SET");   // setSettings alone (the hosts' live-only class) publishes a changed output info
+                    const int ra = api->applySettings(core);
+                    std::cout << std::format("LIVE-AT after source {}: {} frame(s) inside; setSettings {}, applySettings {} ({}) in {:.1f} ms\n", submitted, inside, rs, ra,
+                                             ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now())) << std::flush;
+                    if (ra == PUSHCORE_ERROR) std::cout << "LIVE-AT error: " << api->lastError(core) << "\n";
+                    outputMeta(" LIVE-AT");
+                    if (PushCoreOutputInfo li{}; ra == PUSHCORE_OK && api->outputInfo(core, &li) == PUSHCORE_OK && li.multiplier) mNow = li.multiplier;   // the next sources' count
                 }
                 if (stepAt && stepMode && !stepDone && submitted == stepAt) { stepDone = true; if (!step()) { std::cout << "STEP FAILED: " << api->lastError(core) << "\n"; failed = true; break; } }
                 if (donor && submitted == twoGraphAt) {   // P294: the handover, as HandOverVideoSr runs it (release old, upgrade new, close old)
@@ -1164,10 +1188,11 @@ int wmain(int argc, wchar_t** argv) {
     uint64_t seekDropped = 0;   // P423: sources from before the seek that never came out (the frames inside at the flush)
     if (!heldOn) for (size_t i = 0; i < perSource.size(); ++i) {
         if (flushAt && i < flushAt && perSource[i] == 0) { ++seekDropped; std::cout << std::format("STEP seek dropped source {} (pts {})\n", i, sourcePts[i]); continue; }
-        if (perSource[i] != (i == 0 || (flushAt && i == flushAt) || (stepMode == 2 && srcBase && i == srcBase) ? 1u : m)) ++countMismatch;
+        if (perSource[i] != (i == 0 || (flushAt && i == flushAt) || (stepMode == 2 && srcBase && i == srcBase) ? 1u : perSourceM[i])) ++countMismatch;
     }
     if (stepMode) std::cout << std::format("STEP summary mode {} at {}: seekDropped {}\n", stepMode, stepAt, seekDropped);
-    const uint64_t expected = heldOn ? presentedCount : submitted ? 1 + (submitted - 1) * m - seekDropped : 0;   // P423: minus the sources a TEST ONLY seek dropped
+    uint64_t expected = heldOn ? presentedCount : submitted ? 1 - seekDropped : 0;
+    if (!heldOn) for (size_t i = 1; i < perSourceM.size(); ++i) expected += perSourceM[i];   // P423: minus the sources a TEST ONLY seek dropped
     if (heldOn) {
         // output steps on the 1/k grid of the source interval: on-grid share, the step histogram
         const double grid = sourcePts.size() > 1 ? double(sourcePts.back() - sourcePts.front()) / double(sourcePts.size() - 1) / m : 1;
@@ -1183,6 +1208,7 @@ int wmain(int argc, wchar_t** argv) {
     std::cout << std::format(
         "RESULT source={} outputs={} real={} generated={} skippedGenerated={} expectedOutputs={} countMismatches={} orderErrors={} ptsErrors={} sizeErrors={} pngs={} pngFailures={}\n",
         submitted, presentedCount, real, generated, s.skippedGenerated, expected, countMismatch, orderErrors, ptsErrors, sizeErrors, pngs, pngFail);
+    outputMeta(" end");
     std::cout << std::format("CUTS held by the cut guard (pushcore stats, read back): {}\n", s.cutGuardCuts);
     std::cout << std::format("SUBTITLE HOLD state {} (0 off, 1 running, 2 unavailable, 3 not in this graph, 4 Auto waiting for text); pixels held: last {}, max {}; loop samples with pixels {}\n",
                              s.subtitleHoldState, s.subtitleHoldPixels, subtitleMax, subtitleSamples);

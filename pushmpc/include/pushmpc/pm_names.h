@@ -164,7 +164,7 @@ constexpr const char* kProductNameA = "PushMPC";
 
 constexpr const char* kEnvPrefixA = "PUSHMPC_";
 constexpr const wchar_t* kEnvPrefix = L"PUSHMPC_";
-// runtime environment names, without the prefix (152)
+// runtime environment names, without the prefix (151)
 constexpr const char* kEnvNames[] = {
     "AB_SWAP",
     "ANIME_SR_STREAM",
@@ -177,7 +177,6 @@ constexpr const char* kEnvNames[] = {
     "CAPTURE_SDR",
     "CODESIGN",
     "CONTENT_NO_CELLS",
-    "CORE_LOG",
     "CUDA_DEVICE",
     "CUT_FLOW",
     "CUT_FLOW_WIDTH",

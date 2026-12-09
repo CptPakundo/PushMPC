@@ -4,6 +4,7 @@
 
 #include "VfgEma32OnnxBuilder.h"
 #include "internal.h"
+#include "pushmpc/pm_root.h"   // pm::DataRoots
 
 #include <algorithm>
 #include <cmath>
@@ -53,19 +54,17 @@ std::string vfgEmaFindWeights(const std::string& runtimeDir, std::string* tried)
     }
     const std::string rt = runtimeDir.empty() ? std::string() : runtimeDir + "/";
     if (!rt.empty()) c.push_back(rt + "models/fgxema32.table");
+    // each runtime file: beside the core's pmml folder (PMML_RUNTIME, registry or install: <pmml>/..), then under every
+    // per-user data root (pm::DataRoots: the override, else the platform's roots in order)
 #ifdef _WIN32
-    const std::string dll = "runtime/nvidia-vfg/nvVFXVideoFrameGeneration.dll";
-    if (!rt.empty()) c.push_back(rt + "../" + dll);   // pmml beside runtime\ in %LOCALAPPDATA%\PushMPC
-    if (!env("LOCALAPPDATA").empty()) c.push_back(env("LOCALAPPDATA") + "/PushMPC/" + dll);
-    // the AMD package (AMD, Intel and other GPUs) installs the same file (same SHA-256 pin) in runtime\amd-vfg
-    const std::string amd = "runtime/amd-vfg/nvVFXVideoFrameGeneration.dll";
-    if (!rt.empty()) c.push_back(rt + "../" + amd);
-    if (!env("LOCALAPPDATA").empty()) c.push_back(env("LOCALAPPDATA") + "/PushMPC/" + amd);
+    // the AMD package (AMD, Intel and other GPUs) installs the same file (same SHA-256 pin) in runtime/amd-vfg
+    for (const char* f : {"runtime/nvidia-vfg/nvVFXVideoFrameGeneration.dll", "runtime/amd-vfg/nvVFXVideoFrameGeneration.dll"}) {
 #else
-    const std::string so = "nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so";
-    if (!rt.empty()) c.push_back(rt + "../" + so);   // pmml beside nvidia-vfx in <data>/pushmpc
-    if (!env("HOME").empty()) c.push_back(env("HOME") + "/.local/share/pushmpc/" + so);
+    for (const char* f : {"nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so"}) {
 #endif
+        if (!rt.empty()) c.push_back(rt + "../" + f);
+        for (const std::string& d : pm::DataRoots()) c.push_back(d + "/" + f);
+    }
     std::string t;
     for (const auto& p : c) {
         t += (t.empty() ? "" : ";") + p;
