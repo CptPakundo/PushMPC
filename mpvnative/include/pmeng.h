@@ -35,11 +35,12 @@ extern "C" {
  *   minor 6: pmeng_image's HDR10 static metadata (mastering_peak_nits, max_cll_nits, max_fall_nits). pmeng_image has no
  *            struct_size: the module reads them only when the filter sent the option pmeng_minor=6 (or later); for an older
  *            filter it copies the image up to them and leaves them 0 (pmeng_module.cpp Submit).
+ *   minor 7: pmeng_output.replace_static_hdr and describe (the output's HDR fields re-read live, per emitted frame).
  * A module that does not know a memory kind answers through pmeng_output.mem (PMENG_MEM_CPU: the filter's copy
  * fallback) or fails open (the filter retries with PMENG_MEM_CPU). New fields of pmeng_device and pmeng_output are read
  * only when struct_size covers them; pmeng_image's CUDA fields only when mem is PMENG_MEM_CUDA (which only a filter of
  * minor 1 or later sends). */
-#define PMENG_ABI_MINOR 6u
+#define PMENG_ABI_MINOR 7u
 
 #if defined(_WIN32)
 #define PMENG_EXPORT __declspec(dllexport)
@@ -169,6 +170,9 @@ typedef struct pmeng_output {
        output frames with it (frame metadata pushmpc.want_depth); the mpv hook then converts the stream to 10 bits ahead
        of the filter. 0 = nothing wanted. */
     uint32_t want_out_depth;
+    /* Appended (minor 7): 1 = the engine rewrote the picture's HDR (pushcore's hdrMetaRewritten): the frame's mastering and
+       content light level side data are REPLACED by the static metadata above (logic/hdr/side_trace.h OutputSideRule) */
+    uint32_t replace_static_hdr;
 } pmeng_output;
 
 typedef struct pmeng_out_info {
@@ -226,6 +230,10 @@ typedef struct pmeng_api {
        = doubled-ambiguous, not a still. Present when struct_size covers them. */
     void (*comb_flag)(void* c, int flag);
     int (*comb_skipped)(void* c);
+    /* minor 7: the output description as it stands now (pushcore: its output info by generation, e.g. a live HDR curve
+       change). 1 = *out filled, 0 = the engine's open-time description stands. The filter takes only the HDR fields
+       (keep_dynamic_hdr, the static metadata, replace_static_hdr) per emitted frame. Present when struct_size covers it. */
+    int (*describe)(void* h, pmeng_output* out);
 } pmeng_api;
 
 typedef const pmeng_api* (*pmeng_get_api_fn)(uint32_t abi_version);

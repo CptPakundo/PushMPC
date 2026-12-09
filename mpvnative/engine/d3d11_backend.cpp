@@ -31,6 +31,8 @@
 #include "PushMpcRouteCost.h"   // the route's measured work, read as the MPC-HC filter reads it
 #include "engine.h"
 #include "pushmpc/pushcore_abi.h"
+#include "pushmpc/pushcore_outinfo.h"   // the hosts' one re-read of the output info by generation
+#include "../../logic/hdr/side_trace.h"    // pm::OutputSideRule: what the output frames keep of the source's HDR side data
 #include "pushmpc/pm_data_root.h"   // registry root and the data root from the names table
 #include "d3d11_content.h"
 #include "core_out_map.h"
@@ -390,7 +392,7 @@ public:
         }
         w.owned = true;
         m_owns = true;
-        Describe(out);
+        Fill(out);
         return true;
     }
 
@@ -622,6 +624,7 @@ public:
                     if (r == PUSHCORE_OK && !n && src == w.old && w.api->stats(src, &ps) == PUSHCORE_OK && ps.pendingFrames == 0) RetireOld(w, "drained");
                     Unlock();
                     if (r != PUSHCORE_OK && r != PUSHCORE_BUSY) { err = std::format("pushcore_poll -> {}: {}", r, w.api->lastError(src)); return PMENG_ERROR; }
+                    if (src == w.core && n) SyncOutputInfo(w.api, w.core, w.out, [](const std::string& l) { Log("d3d11: " + l); });   // describe() then hands it on
                     for (uint32_t i = 0; i < n; ++i) {
                         if (src == w.core && w.discardUpTo != INT64_MIN) {
                             if (fr[i].pts100ns <= w.discardUpTo) { Lock(); w.api->presented(src, fr[i].lease, nullptr); Unlock(); continue; }
@@ -950,7 +953,8 @@ private:
         Log(std::format("d3d11: quick start: the quick graph retired ({}); it closes at the next seek or close", why));
     }
 
-    void Describe(pmeng_output& out)
+    int Describe(pmeng_output& out) override { std::lock_guard<std::mutex> lk(W().lock); Fill(out); return 1; }
+    void Fill(pmeng_output& out)   // w.lock held
     {
         const PushCoreOutputInfo& oi = W().out;
         out.mem = PMENG_MEM_D3D11;
@@ -966,7 +970,11 @@ private:
         out.matrix = 0;                   // AVCOL_SPC_RGB
         out.primaries = hdr ? 9 : 1;      // BT.2020 / BT.709
         out.transfer = hdr ? 16 : 13;     // SMPTE 2084 / IEC 61966-2-1 (sRGB)
-        out.keep_dynamic_hdr = 0;
+        // the source's HDR side data per the hosts' one rule (side_trace.h): an HLG source turned PQ or a curved picture
+        // drops the per-frame metadata; curved: the core's static block replaces the source's (vf_pushmpc.c)
+        const pm::OutputSide rule = pm::OutputSideRule(false, hdr && m_col[3] == 18, hdr && oi.hdrMetaRewritten);
+        out.keep_dynamic_hdr = hdr && rule.dv == pm::DvRpu::Keep && !rule.rewritten ? 1 : 0;
+        out.replace_static_hdr = rule.rewritten ? 1 : 0;
         if (hdr) {
             out.mastering_peak_nits = float(oi.hdr10Metadata.maxMasteringLuminance);
             out.mastering_min_nits = float(oi.hdr10Metadata.minMasteringLuminance) / 10000.0f;

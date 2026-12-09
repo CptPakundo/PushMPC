@@ -1012,12 +1012,33 @@ static int emit_one(AVFilterContext *ctx, const pmeng_out_info *oi)
         if (s->out.matrix || !s->colour_own) out->colorspace = s->out.matrix;
         if (s->out.primaries || !s->colour_own) out->color_primaries = s->out.primaries;
         if (s->out.transfer || !s->colour_own) out->color_trc = s->out.transfer;
+        /* minor 7: the engine's HDR fields as they stand now (a live HDR curve change rewrites them) */
+        if (s->api->struct_size >= offsetof(pmeng_api, describe) + sizeof(s->api->describe) && s->api->describe) {
+            pmeng_output now;
+            memset(&now, 0, sizeof(now));
+            now.struct_size = sizeof(now);
+            if (s->api->describe(s->eng, &now) == 1) {
+                s->out.keep_dynamic_hdr = now.keep_dynamic_hdr;
+                s->out.replace_static_hdr = now.replace_static_hdr;
+                s->out.mastering_peak_nits = now.mastering_peak_nits;
+                s->out.mastering_min_nits = now.mastering_min_nits;
+                s->out.max_cll_nits = now.max_cll_nits;
+                s->out.max_fall_nits = now.max_fall_nits;
+            }
+        }
         if (!s->out.keep_dynamic_hdr)
             strip_side_data(out, dynamic, FF_ARRAY_ELEMS(dynamic));
-        if (!s->out.hdr_output) {
+        if (!s->out.hdr_output || s->out.replace_static_hdr)   /* replaced: the engine's whole static block (OutputSideRule) */
             strip_side_data(out, stat, FF_ARRAY_ELEMS(stat));
-        } else if (s->out.mastering_peak_nits > 0 &&
-                   !av_frame_get_side_data(out, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA)) {
+        if (s->out.hdr_output && s->out.replace_static_hdr) {
+            AVContentLightMetadata *cl = av_content_light_metadata_create_side_data(out);
+            if (cl) {
+                cl->MaxCLL = (unsigned)s->out.max_cll_nits;
+                cl->MaxFALL = (unsigned)s->out.max_fall_nits;
+            }
+        }
+        if (s->out.hdr_output && s->out.mastering_peak_nits > 0 &&
+            !av_frame_get_side_data(out, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA)) {
             AVMasteringDisplayMetadata *md = av_mastering_display_metadata_create_side_data(out);
             if (md) {     /* BT.2020 primaries, D65 */
                 static const int prim[3][2] = { { 34000, 16000 }, { 13250, 34500 }, { 7500, 3000 } };
