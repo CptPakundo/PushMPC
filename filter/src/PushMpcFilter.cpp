@@ -7231,9 +7231,6 @@ void CPushMpcFilter::AutoLoop()
             // CAD-22: the same trial (no ladder cap, the hold kept) also says whether the half's lift fits: a k above the cap on Auto's
             // measured costs within its budget margin (m_ladLiftFits, the half's up gate after a re-trip). One trial, two readers
             // CAD-23: the trial costs WITHOUT rung 2 (the tier the lifted k must hold once the ladder lets rung 2 go; as the latch costs).
-            // While the latch holds with the cap on, the half's k is Auto's multiplier floor (Costs.ladderFloor): the latched Decide takes
-            // per-frame cost, never a k below the half; its re-raise is this trial's fit (the one up gate, LadderHalfUpOk)
-            if (m_mode == Mode::Active && ladSwapLatch && ladTickWord.cap > 0) costs.ladderFloor = ladTickWord.cap;
             bool realSwap = false, liftFits = false;
             if (ladTickWord.cap > 0 && m_mode == Mode::Active) {
                 pm::Settings ts = s; ts.autoCap = pm::LadderMultHoldCap(m_autoCap, m_ladMultHold);   // P707: + the hold
@@ -7246,7 +7243,12 @@ void CPushMpcFilter::AutoLoop()
                 }
             }
             if (m_ladLiftFits.exchange(liftFits) != liftFits && ladTickWord.cap > 0) Log(std::format("FG ladder: the half's lift {} on Auto's measured costs (no ladder cap; cap {}x) [CAD-22]", liftFits ? "fits" : "does not fit", ladTickWord.cap));
-            if (const int rawWas = ladCapRead.raw; (ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch, ladAskQpc != 0, realSwap)).raw != rawWas) recTag(pm::CapJustTightened(ladCapRead.raw, rawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
+            // While the latch holds with the cap on, the half's k is Auto's multiplier floor (Costs.ladderFloor, set AFTER the trial: the trial
+            // stays the no-ladder Decide) AND its cap (CAD-24: the latch keeps the merged cap; its liveCap bounds the GRAPH k): the latched
+            // Decide takes per-frame cost at the half's k; the only re-raise is this trial's fit (m_ladLiftFits -> LadderHalfUpOk)
+            const bool ladFloorOn = m_mode == Mode::Active && ladSwapLatch && ladTickWord.cap > 0;
+            if (ladFloorOn) costs.ladderFloor = ladTickWord.cap;
+            if (const int rawWas = ladCapRead.raw; (ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch && !ladFloorOn, ladAskQpc != 0, realSwap)).raw != rawWas) recTag(pm::CapJustTightened(ladCapRead.raw, rawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
             s.autoCap = ladCapRead.resolved;
             { pm::Settings sd = s; sd.autoCap = pm::LadderMultHoldCap(ladCapRead.resolved, m_ladMultHold); c = pm::Decide(sd, src, d, costs, g); recTag.In(serial, sd, src, d, m_learnSession, c); }   // P707: the hold, Decide's copy only
             {   // P676 (B1): trial Decide under the next ladder upscaler cap at the running multiplier -> the cost availability

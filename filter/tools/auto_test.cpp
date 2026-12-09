@@ -849,9 +849,12 @@ int main()
                 // CAD-23: the half's multiplier floor (Costs.ladderFloor) the same way: Auto's pick never below it, a pinned multiplier ignores it
                 Costs hv; hv.base4k = 100.0; Costs hf = hv; hf.ladderFloor = 4; Settings pin2; pin2.smoother = 2;
                 const Choice h0 = Decide({}, live, d, hv, rtx50), h4 = Decide({}, live, d, hf, rtx50), hp = Decide(pin2, live, d, hf, rtx50);
-                check(p4.srLevel == 4 && l4.srLevel == 1 && h0.multiplier < 4 && h4.multiplier == 4 && hp.multiplier == 2,
-                      L"ladder Decide inputs (P676, CAD-23): a pinned RTX VSR level ignores the upscaler cap, a pinned multiplier the half's floor (arms: Auto's level under code 4 -> 1; over budget Auto's k < 4, floor 4 -> 4)",
-                      std::format(L"pinned level {} under code 4; Auto level {}; over budget k {} -> floor 4 k {}, pinned 2x {}", p4.srLevel, l4.srLevel, h0.multiplier, h4.multiplier, hp.multiplier));
+                // CAD-24: the floor with the kept cap binds the GRAPH k on a mixed-speed source (24p + 30p): cap 4 -> graph 4 (arm: floor alone -> part B graph 5)
+                Source mix = live; mix.fps = 29.97; mix.cad[0] = 23.976; mix.cad[1] = 29.97; mix.nCad = 2; Costs f4; f4.ladderFloor = 4; Settings cap4; cap4.autoCap = 4;
+                const int gk = GraphMultOf(Decide(cap4, mix, d, f4, rtx50)), gk0 = GraphMultOf(Decide({}, mix, d, f4, rtx50));
+                check(p4.srLevel == 4 && l4.srLevel == 1 && h0.multiplier < 4 && h4.multiplier == 4 && hp.multiplier == 2 && gk == 4 && gk0 > 4,
+                      L"ladder Decide inputs (P676, CAD-23/24): a pinned RTX VSR level ignores the upscaler cap, a pinned multiplier the half's floor; floor + cap bind the graph k (arms: Auto's level under code 4 -> 1; over budget Auto's k < 4, floor 4 -> 4; 24p+30p floor alone graph > 4)",
+                      std::format(L"pinned level {} under code 4; Auto level {}; over budget k {} -> floor 4 k {}, pinned 2x {}; mixed graph k {} (floor alone {})", p4.srLevel, l4.srLevel, h0.multiplier, h4.multiplier, hp.multiplier, gk, gk0));
                 Settings pinAn; pinAn.upscaler = Upscaler::Anime;
                 const Choice a1 = Decide({}, bd, d, capC(1), rtx50), pa1 = Decide(pinAn, bd, d, capC(1), rtx50);
                 check(f.srMethod == Upscaler::Anime && a1.srMethod == Upscaler::Rtx && a1.animeModel < 0 && pa1.srMethod == Upscaler::Anime,
