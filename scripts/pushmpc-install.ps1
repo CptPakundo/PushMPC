@@ -388,44 +388,16 @@ $RuntimePins = @{}   # vendor -> @{ 'runtime\...' = '<SHA-256> <size>' } (@{}: c
 foreach ($pv in 'NVIDIA', 'AMD') { $RuntimePins[$pv] = @{}; foreach ($pp in $pinsJson.$pv.PSObject.Properties) { $RuntimePins[$pv][$pp.Name.Replace('/', '\')] = $pp.Value } }
 $RuntimeFileHashesNvidia = $RuntimePins.NVIDIA; $RuntimeFileHashesAmd = $RuntimePins.AMD
 $RuntimeFileHashes = if ($GpuVendor -eq 'AMD') { $RuntimeFileHashesAmd } else { $RuntimeFileHashesNvidia }
-# PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models). Not in Veyra's packages:
-# PushFPS's release ships it in PushFPS-files\runtime\experimental\pushflow. Identical in PushFPS 4.2.0, 4.3.0, 4.3.1,
-# 4.4.0, 4.5.3, 4.5.4 and 4.5.5 (per-file SHA-256 below; 4.5.3 checked on an official 4.5.3 install and in its release zip, all 20
-# files; 4.5.4 checked in its release zip by runtime-pins.yml, job pushflow; 4.5.5 changes no PushFlow file (v4.5.4..v4.5.5 diff:
-# interface, virtual camera, capture-card list), its zip checked by the same job). 4.5.6-4.5.9 change no PushFlow or packaging
-# file either (v4.5.5..v4.5.9 diff: mouse and keyboard, voice chat, Discord status, HUD boxes on Linux and macOS, Xbox
-# streaming mouse and keyboard). 4.6.0-4.7.1 change no PushFlow file and not PushFlow's preparation (scripts/pushflow): all
-# 20 files of the 4.7.1 zip are byte-identical to 4.5.9's (per-file SHA-256); the 4.7.1 zip below is checked by the same job.
-# Sources, in order: an installed PushFPS, a PushFPS-<v>-win64.zip in -PackageCache or the own download folder, else
-# PushFPS's GitHub release.
-$PushFlow = @{
-    Asset = 'PushFPS-4.7.1-win64.zip'
-    Url   = 'https://github.com/DosukaSOL/PushFPS/releases/download/v4.7.1/PushFPS-4.7.1-win64.zip'
-    Sha256 = 'E65B90673B1163461FB0E808577D4AA5880BD829971237C5CB9F783BA68F243A'   # the zip itself (Setup and the updater check it when they download it; runtime-pins.yml checks the pin)
-    Rel   = 'runtime\experimental\pushflow'
-    Files = @{
-        'DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
-        'onnxruntime.dll' = '903C92C54ACC57CAA77D44D4C856C829EB82F5CF6755B47367A8153BD3FABEB6 14682160'
-        'models.json' = 'EC63803B2526FD908907E861589C39D4B9FB9C8F59AC8E413318FF75ACD53946 3584'
-        'licenses\DirectML_LICENSE.txt' = 'A05138E3A085FF60A44881EEDFA58DCCB03ECC1D7B1F6AE888418E8C2FEC4B8D 10439'
-        'licenses\DirectML_ThirdPartyNotices.txt' = '2C95795C13FF48A58B6ED916F37901C23D964B5D9D601AF422F17AD2172E7950 4577'
-        'licenses\ONNX_Runtime_LICENSE.txt' = 'C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674 1094'
-        'licenses\ONNX_Runtime_ThirdPartyNotices.txt' = 'FAC5BB85F568B38FD8F3A6AEA32737985841F23A1A43E9CE952F79474F883AA9 345046'
-        'licenses\RIFE_LICENSE.txt' = '73A95F13134E15261B32792384CD65AB8248BAFC1E5090407D0C64112F240C38 1278'
-        'models\pushflow-fast-body.onnx' = '6AEE08A359D92B2F6774E3B39278DF5492576CF24FF6226E5D2C2B77F7C00E7B 22513579'
-        'models\pushflow-fast-enc0.onnx' = '88D5B82D269E8985A1D027642ED2E9B193C1714D295B1812F6E93F244F9D8287 31062'
-        'models\pushflow-fast-enc1.onnx' = 'E60530BE03F0341F4D09FE39A990F064414F9E2ACFE0B1A916AB4B5093245A36 31062'
-        'models\pushflow-fast-fp16.onnx' = 'A488F7A537D5F0EF498B61B1F770C3402E40275E8C686D552A0DB8F978CCC380 11336987'
-        'models\pushflow-fast.onnx' = 'D352AA847C9A88CDC006616D5727C5F57D470CAF2352673EDA813BC4BEBEF111 22539306'
-        'models\pushflow-fast.onnx.txt' = 'BF9E4DAD5B207C83AFAF57B1FE322641775CF84FC9E344A5E8C49CF02433F88B 62'
-        'models\pushflow-quality-body.onnx' = '2C7DF58F97B42CC73519215039910EBC81CBC9ED7C0B6C775260D1F205DD38C0 22722797'
-        'models\pushflow-quality-enc0.onnx' = '1923C604F7224E14B11D6397E6D8973649D6C827BD6EAF6E529ABE4F1F8F1E96 32039'
-        'models\pushflow-quality-enc1.onnx' = '63937CA293C75F98033972CDAFD38A8EA2737E7E27C5AF08EB0F8034CEAA9832 32039'
-        'models\pushflow-quality-fp16.onnx' = '23810DB5AB43514443E82A2FA322FE440BAD316389C4AEB8CFF06F16426F1CCD 11466364'
-        'models\pushflow-quality.onnx' = 'C0B5803BA07DA68643760094ED0A84988A39237B506B82C851F73E681A4D0D5F 22748524'
-        'models\pushflow-quality.onnx.txt' = '6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61'
-    }
-}
+# PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models). Not in Veyra's packages: PushFPS's
+# release ships it in PushFPS-files\runtime\experimental\pushflow. Its zip and per-file pins (provenance in the file): runtime-pins.json
+# PushFlow, the one home. Sources, in order: an installed PushFPS, a PushFPS-<v>-win64.zip in -PackageCache or the own download
+# folder, else PushFPS's GitHub release.
+$pfPin = $pinsJson.PushFlow
+if (-not $pfPin.zip.tag -or -not $pfPin.zip.sha256 -or -not $pfPin.files) { Fail "runtime-pins.json has no PushFlow pin (zip tag, SHA-256, files): run the Setup again" }
+$pfAsset = "PushFPS-$($pfPin.zip.tag -replace '^v', '')-win64.zip"
+$PushFlow = @{ Asset = $pfAsset; Url = "https://github.com/$($pfPin.zip.repository)/releases/download/$($pfPin.zip.tag)/$pfAsset"; Sha256 = [string]$pfPin.zip.sha256
+               Size = [int64]$pfPin.zip.size; Rel = $pfPin.rel.Replace('/', '\'); Files = @{} }
+foreach ($pp in $pfPin.files.PSObject.Properties) { $PushFlow.Files[$pp.Name.Replace('/', '\')] = $pp.Value }
 # Candidates that are experimental extras when not NVIDIA-signed (checked, not assumed)
 $ExtraCandidates = @()    # (the community SF NR slot is in $RuntimeDirs now, kept by default)
 # Licence texts that go with the package's files
@@ -1473,10 +1445,10 @@ function Invoke-Stage {
                  'runtime-subset' = $Runtime.Subset; abi = '3'; nvof = $(if ($nvof) { '1' } else { '0' }) }
     # the PushFPS layer inside the engine (the status box names it): engine-pin.json's pushfpsLayer.tag without its "v", never a constant
     $pinFile = Join-Path $here 'engine-pin.json'
-    if (Test-Path -LiteralPath $pinFile) {
-        $pfv = ([string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsLayer.tag) -replace '^v', ''
-        if ($pfv) { $coreKv['pushfps-layer'] = $pfv }
-    }
+    if (-not (Test-Path -LiteralPath $pinFile)) { Fail "engine-pin.json is missing next to ${PSCommandPath}: the stage needs the engine pin" }
+    $pfv = ([string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsLayer.tag) -replace '^v', ''
+    if (-not $pfv) { Fail "engine-pin.json has no pushfpsLayer.tag" }
+    $coreKv['pushfps-layer'] = $pfv
     Write-Manifest $c $coreKv
     # The runtime is never part of a release. -WithRuntime stages it too, for a developer's local install from a
     # package already on disk (-PackageCache / -RuntimePackage); "package" leaves it out either way.
