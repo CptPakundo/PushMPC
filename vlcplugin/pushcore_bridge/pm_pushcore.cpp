@@ -314,7 +314,7 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     pm::Gpu g = pc->g;
     if (!cfg.sr || !animeCan || !(animePinned || cfg.anime_model == PM_PC_ANIME_AUTO)) g.available &= ~(1u << pm::kCapAnimeSr);
     for (int pass = 0; pass < 2; ++pass) {
-        c = pm::Decide(WithToneMapBy(s, false), src, pc->real, pc->costs, g);
+        c = pm::Decide(s, src, pc->real, pc->costs, g);   // s: the route's view (pm::ForRoute at the open)
         if (!cfg.sr) { c.sr = false; break; }
         const bool autoAnime = c.sr && c.srMethod == pm::Upscaler::Anime;
         // the output size is fixed for the stream: pushcore's upscaler always runs (Auto would only leave it out to make
@@ -328,15 +328,8 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     }
     c.nr = false; c.hdr = false;
     if (!realOut) c.deband = false;
-    ps = ToCore(s, c, pc->disp, pc->w, pc->h, pc->src.hdr, pc->disp.hdr, nullptr);
-    if (!cfg.sr) ps.sr = 0; else ps.srTarget = pc->target;
-    ps.nr = 0; ps.videoHdr = 0;
-    if (!realOut) ps.deband = 0;
-    if (ps.sr && c.srMethod == pm::Upscaler::Anime && c.animeModel >= 0 && (features & PUSHCORE_FEATURE_ANIME_SR)) {
-        ps.srMethod = PUSHCORE_SR_METHOD_PMML; ps.animeSrModel = uint32_t(c.animeModel);
-    }
-    // the anime preset (3) only on cores with PUSHCORE_FEATURE_ANIME_HOLD; an older core gets Medium (as the filter)
-    if (ps.deband && c.debandStrength == 3) ps.debandStrength = (features & PUSHCORE_FEATURE_ANIME_HOLD) ? PUSHCORE_DEBAND_ANIME : PUSHCORE_DEBAND_MEDIUM;
+    ps = ToCore(s, c, pc->disp, pc->w, pc->h, pc->src.hdr, pc->disp.hdr, nullptr, pm::kRoutePcBridge, features, host.Features2());   // c: no NR, no SDR to HDR, deband only with real_out (above)
+    if (cfg.sr) ps.srTarget = pc->target;
     if (!cfg.sr) {   // no upscaler: its fields as one value, so a class change alone does not reload pushcore for nothing
         ps.srMethod = PUSHCORE_SR_METHOD_RTX; ps.animeSrModel = 0; ps.srQuality = 2; ps.srFamily = PUSHCORE_SR_FAMILY_STANDARD;
         ps.srTarget = PUSHCORE_SR_TARGET_4K;
@@ -353,23 +346,9 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
             ps.fgLite = o.fgLite; ps.cutGuard = o.cutGuard; ps.subtitleHold = o.subtitleHold; ps.hudLock = o.hudLock;
         }
     }
-    // held-frame re-timing (as the filter: with frame generation, unless Animation is Off), only for a caller that takes
-    // a pair's frames late (pushcore's lookahead); the animation mode and the holds come with it
-    const bool heldCan = (features & PUSHCORE_FEATURE_HELD_FRAMES) && ps.multiplier > 1 && s.enable;
-    int held = 0;
-    if (cfg.held_frames == PM_PC_AUTO) held = heldCan && realOut && cfg.held_wait && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
-    else if (cfg.held_frames > 0) held = heldCan ? std::clamp(cfg.held_frames, 1, 2) : 0;
-    ps.heldFrames = held;
-    ps.animationMode = 0; ps.holdFlags = 0;
-    if ((features & PUSHCORE_FEATURE_ANIME_HOLD) && held) { ps.animationMode = c.animMode; ps.holdFlags = c.holdFlags; }
-    // P40 (the user's decision 2026-12-03): Animation Off keeps the live flash / impact hold, still shots only: heldFrames 3
-    // runs that test alone (for the same callers: it holds frames for its two frames of look-ahead). P51: only with Flash
-    // protection (HoldTransients) On; Auto has it off (PushMpcAuto.h kHoldTransientsAuto)
-    constexpr uint32_t kLiveHold = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
-    if (!held && cfg.held_frames == PM_PC_AUTO && heldCan && realOut && cfg.held_wait && s.animation == pm::kOff &&
-        (features & PUSHCORE_FEATURE_FLASH_ONLY) && (features & PUSHCORE_FEATURE_ANIME_HOLD) && (c.holdFlags & kLiveHold) == kLiveHold) {
-        ps.heldFrames = PUSHCORE_HELD_FLASH_ONLY; ps.animationMode = PUSHCORE_ANIM_FULL; ps.holdFlags = kLiveHold;
-    }
+    // held-frame re-timing once more at the multiplier that stays (pm::HeldFill, the one rule): from Animation only for a caller
+    // that takes a pair's frames late (pushcore's lookahead), or the caller's fixed count
+    pm::HeldFill(ps, s, c, features, cfg.held_frames == PM_PC_AUTO && realOut && cfg.held_wait, std::max(cfg.held_frames, 0));
 }
 
 // the upscaler that runs (PushCoreStats.srMethod / animeSrModel, as the filter's status line reads it): none until the core reports one
@@ -475,7 +454,7 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     if (cfg->smoother == 1) s.smoother = pm::kOff;
     else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, std::max(2, pm::VfgCeiling()));   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
     if (cfg->hud_lock == 1) s.hudLock = 1; else if (cfg->hud_lock == 2) s.hudLock = pm::kOff;   // 0: the PushMPC setting
-    s.cleanUp = pm::kOff; s.sdrToHdr = pm::kOff;
+    s = pm::ForRoute(s, pm::kRoutePcBridge);   // route data (logic/settings/to_core.h): NR and SDR to HDR off, the player tone-maps
     pm::Gpu& g = pc->g;
     g.available = 0; g.hardware = 0; g.family = pm::kFamUnknown;
     PushCoreCaps caps;
@@ -926,8 +905,8 @@ extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
     pm::UpscaleTarget t = pm::UpscaleTarget::K4;
     if (pc->cfg.sr) { TargetFor(pc->cfg.out_width, pc->cfg.out_height, t); s.target = t; } else s.sharper = pm::kOff;   // as Build
     pm::Settings sv = s; sv.preset = pm::AutoPreset::Visuals;
-    const pm::Choice smooth = pm::Decide(WithToneMapBy(s, false), src, pc->real, pc->costs, pc->g);
-    const pm::Choice vis = pm::Decide(WithToneMapBy(sv, false), src, pc->real, pc->costs, pc->g);
+    const pm::Choice smooth = pm::Decide(s, src, pc->real, pc->costs, pc->g);
+    const pm::Choice vis = pm::Decide(sv, src, pc->real, pc->costs, pc->g);
     if (vis.srMethod == pm::Upscaler::Anime && smooth.srMethod != pm::Upscaler::Anime && smooth.multiplier > vis.multiplier) {
         SetErr(err, errsize, std::format("Prefer smoothness keeps {}x with the driver's Video Super Resolution (the anime upscaler would lower frame generation to {}x)",
                                          smooth.multiplier, vis.multiplier));
