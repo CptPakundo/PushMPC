@@ -7,7 +7,7 @@ n=0; bad=0
 for f in "$@"; do
     [ -f "$f" ] || { echo "::error::no libavfilter build: $f"; exit 1; }
     n=$((n + 1))
-    nm -D --defined-only "$f" | grep -q avfilter_pushmpc_layout_ok || { echo "::error::$(basename "$f") has no layout probe (built before it): take the builds from a newer mpv-native.yml or release.yml run"; bad=$((bad + 1)); }
+    nm -D --defined-only "$f" | grep -q avfilter_pushmpc_layout_ok || { echo "::error::$(basename "$f") has no layout probe (built before it): take the builds from a newer mpv.yml or release.yml run"; bad=$((bad + 1)); }
 done
 [ "$bad" = 0 ] || exit 1
 echo "layout probe in all $n build(s)"
