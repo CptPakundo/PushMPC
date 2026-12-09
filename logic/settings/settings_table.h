@@ -61,6 +61,21 @@ inline constexpr Word kWords_holdTransients[] = { {"Auto", -1, nullptr}, {"Off",
 inline constexpr Word kWords_holdUnexplained[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_lineArt[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_frameLog[] = { {"0", 0, nullptr}, {"1", 1, nullptr}, {"Off", 0, "0"}, {"On", 1, "1"} };
+inline constexpr Word kWords_fgBorderGuard[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_fgAntiFlicker[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_vsrStrength[] = { {"Auto", -1, nullptr} };
+inline constexpr Word kWords_upscalerSharpness[] = { {"Auto", -1, nullptr} };
+inline constexpr Word kWords_smartSr[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_deblur[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr} };
+inline constexpr Word kWords_videoDenoise[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_hudProtect[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"Center", 1, nullptr}, {"Regions", 2, nullptr} };
+inline constexpr Word kWords_vfgFlowRes[] = { {"Auto", -1, nullptr}, {"540", 540, nullptr}, {"720", 720, nullptr}, {"864", 864, nullptr}, {"1080", 1080, nullptr} };
+inline constexpr Word kWords_vfgHighFlowRes[] = { {"Auto", -1, nullptr}, {"540", 540, nullptr}, {"480", 480, nullptr}, {"448", 448, nullptr}, {"416", 416, nullptr}, {"384", 384, nullptr} };
+inline constexpr Word kWords_vfgMixedTiers[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_implHud[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr}, {"Veyra", 2, nullptr}, {"VeyraDynamic", 3, nullptr} };
+inline constexpr Word kWords_implSubtitle[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr}, {"Veyra", 2, nullptr} };
+inline constexpr Word kWords_implRife[] = { {"Auto", -1, nullptr}, {"PushFlow", 1, nullptr}, {"RifeDml", 2, nullptr} };
+inline constexpr Word kWords_implNis[] = { {"Auto", -1, nullptr}, {"Nis", 1, nullptr}, {"VeyraNis", 2, nullptr} };
 
 // a string member value from a narrow literal, for std::string and std::wstring alike (ASCII ids)
 template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
@@ -110,8 +125,23 @@ inline constexpr Desc kTable[] = {
     {"holdUnexplained", "HoldUnexplained", "int", "sz", kWords_holdUnexplained, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "Pop-in protection", "Anime: smears and things that pop into view shown as drawn, not morphed"},
     {"lineArt", "LineArt", "int", "sz", kWords_lineArt, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"frameLog", "FrameLog", "bool", "dword", kWords_frameLog, 4, false, 0, 0, "0", nullptr, kRoute_dshow, "Write a frame log (for troubleshooting)", ""},
+    {"fgBorderGuard", "FgBorderGuard", "int", "sz", kWords_fgBorderGuard, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"fgAntiFlicker", "FgAntiFlicker", "int", "sz", kWords_fgAntiFlicker, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"vsrStrength", "VsrStrength", "int", "sz", kWords_vsrStrength, 1, true, 0, 100, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"upscalerSharpness", "UpscalerSharpness", "int", "sz", kWords_upscalerSharpness, 1, true, 0, 100, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"smartSr", "SmartSr", "int", "sz", kWords_smartSr, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"deblur", "Deblur", "int", "sz", kWords_deblur, 2, true, 1, 4, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"videoDenoise", "VideoDenoise", "int", "sz", kWords_videoDenoise, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"hudProtect", "HudProtect", "int", "sz", kWords_hudProtect, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"vfgFlowRes", "VfgFlowRes", "int", "sz", kWords_vfgFlowRes, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"vfgHighFlowRes", "VfgHighFlowRes", "int", "sz", kWords_vfgHighFlowRes, 6, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"vfgMixedTiers", "VfgMixedTiers", "int", "sz", kWords_vfgMixedTiers, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"implHud", "ImplHud", "int", "sz", kWords_implHud, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"implSubtitle", "ImplSubtitle", "int", "sz", kWords_implSubtitle, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"implRife", "ImplRife", "int", "sz", kWords_implRife, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"implNis", "ImplNis", "int", "sz", kWords_implNis, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
 };
-inline constexpr int kCount = 44;
+inline constexpr int kCount = 59;
 
 // sets every member to its default
 template <class S> void ApplyDefaults(S& s)
@@ -160,54 +190,87 @@ template <class S> void ApplyDefaults(S& s)
     s.holdUnexplained = decltype(s.holdUnexplained)(-1);
     s.lineArt = decltype(s.lineArt)(-1);
     s.frameLog = decltype(s.frameLog)(0);
+    s.fgBorderGuard = decltype(s.fgBorderGuard)(-1);
+    s.fgAntiFlicker = decltype(s.fgAntiFlicker)(-1);
+    s.vsrStrength = decltype(s.vsrStrength)(-1);
+    s.upscalerSharpness = decltype(s.upscalerSharpness)(-1);
+    s.smartSr = decltype(s.smartSr)(-1);
+    s.deblur = decltype(s.deblur)(-1);
+    s.videoDenoise = decltype(s.videoDenoise)(-1);
+    s.hudProtect = decltype(s.hudProtect)(-1);
+    s.vfgFlowRes = decltype(s.vfgFlowRes)(-1);
+    s.vfgHighFlowRes = decltype(s.vfgHighFlowRes)(-1);
+    s.vfgMixedTiers = decltype(s.vfgMixedTiers)(-1);
+    s.implHud = decltype(s.implHud)(-1);
+    s.implSubtitle = decltype(s.implSubtitle)(-1);
+    s.implRife = decltype(s.implRife)(-1);
+    s.implNis = decltype(s.implNis)(-1);
 }
-// sets every member to a value no default has (the contract's start)
+// sets every member to a value no default has (the contract's start): each default moved by kPoison
+inline constexpr int kPoison = 1000;
+inline constexpr double kPoisonReal = 1000.5;
 template <class S> void Poison(S& s)
 {
-    s.enable = !decltype(s.enable)(1);
-    s.smoother = decltype(s.smoother)(999);
-    s.autoCap = decltype(s.autoCap)(1000);
-    s.sharper = decltype(s.sharper)(999);
-    s.cleanUp = decltype(s.cleanUp)(1000);
-    s.nrTone = decltype(s.nrTone)(999.5);
-    s.nrStructure = decltype(s.nrStructure)(999.5);
-    s.nrPreset = decltype(s.nrPreset)(1001);
-    s.nrPriority = decltype(s.nrPriority)(1000);
-    s.nrHdrProtect = decltype(s.nrHdrProtect)(999);
+    ApplyDefaults(s);
+    s.enable = !s.enable;
+    s.smoother = decltype(s.smoother)(int(s.smoother) + kPoison);
+    s.autoCap = decltype(s.autoCap)(int(s.autoCap) + kPoison);
+    s.sharper = decltype(s.sharper)(int(s.sharper) + kPoison);
+    s.cleanUp = decltype(s.cleanUp)(int(s.cleanUp) + kPoison);
+    s.nrTone = decltype(s.nrTone)(s.nrTone + kPoisonReal);
+    s.nrStructure = decltype(s.nrStructure)(s.nrStructure + kPoisonReal);
+    s.nrPreset = decltype(s.nrPreset)(int(s.nrPreset) + kPoison);
+    s.nrPriority = decltype(s.nrPriority)(int(s.nrPriority) + kPoison);
+    s.nrHdrProtect = decltype(s.nrHdrProtect)(int(s.nrHdrProtect) + kPoison);
     s.hdrCurve = Text<decltype(s.hdrCurve)>("\x01poison");
-    s.sdrToHdr = decltype(s.sdrToHdr)(999);
-    s.hdrBoost = decltype(s.hdrBoost)(1000);
-    s.hdrMethod = decltype(s.hdrMethod)(1000);
-    s.sdrGamma24 = !decltype(s.sdrGamma24)(0);
-    s.hdrToSdr = decltype(s.hdrToSdr)(1000);
-    s.hdrLimit = !decltype(s.hdrLimit)(1);
-    s.osd = decltype(s.osd)(1001);
-    s.osdDetail = decltype(s.osdDetail)(1000);
-    s.osdCorner = decltype(s.osdCorner)(1000);
-    s.onBattery = decltype(s.onBattery)(1000);
-    s.hdrPin = decltype(s.hdrPin)(1002);
-    s.displayPeak = decltype(s.displayPeak)(1000);
-    s.fgQuality = decltype(s.fgQuality)(1003);
-    s.preset = decltype(s.preset)(1000);
-    s.fgMethod = decltype(s.fgMethod)(1000);
-    s.vrr = decltype(s.vrr)(1000);
-    s.upscaler = decltype(s.upscaler)(1000);
+    s.sdrToHdr = decltype(s.sdrToHdr)(int(s.sdrToHdr) + kPoison);
+    s.hdrBoost = decltype(s.hdrBoost)(int(s.hdrBoost) + kPoison);
+    s.hdrMethod = decltype(s.hdrMethod)(int(s.hdrMethod) + kPoison);
+    s.sdrGamma24 = !s.sdrGamma24;
+    s.hdrToSdr = decltype(s.hdrToSdr)(int(s.hdrToSdr) + kPoison);
+    s.hdrLimit = !s.hdrLimit;
+    s.osd = decltype(s.osd)(int(s.osd) + kPoison);
+    s.osdDetail = decltype(s.osdDetail)(int(s.osdDetail) + kPoison);
+    s.osdCorner = decltype(s.osdCorner)(int(s.osdCorner) + kPoison);
+    s.onBattery = decltype(s.onBattery)(int(s.onBattery) + kPoison);
+    s.hdrPin = decltype(s.hdrPin)(int(s.hdrPin) + kPoison);
+    s.displayPeak = decltype(s.displayPeak)(int(s.displayPeak) + kPoison);
+    s.fgQuality = decltype(s.fgQuality)(int(s.fgQuality) + kPoison);
+    s.preset = decltype(s.preset)(int(s.preset) + kPoison);
+    s.fgMethod = decltype(s.fgMethod)(int(s.fgMethod) + kPoison);
+    s.vrr = decltype(s.vrr)(int(s.vrr) + kPoison);
+    s.upscaler = decltype(s.upscaler)(int(s.upscaler) + kPoison);
     s.animeModel = Text<decltype(s.animeModel)>("\x01poison");
-    s.target = decltype(s.target)(1000);
-    s.strength = decltype(s.strength)(1002);
-    s.vsrStyle = decltype(s.vsrStyle)(1003);
-    s.deband = decltype(s.deband)(999);
-    s.debandStrength = decltype(s.debandStrength)(1001);
-    s.grainRemoval = decltype(s.grainRemoval)(999);
-    s.grainStrength = decltype(s.grainStrength)(1001.3);
-    s.subtitleHold = decltype(s.subtitleHold)(999);
-    s.hudLock = decltype(s.hudLock)(999);
-    s.animation = decltype(s.animation)(999);
-    s.animMode = decltype(s.animMode)(999);
-    s.holdTransients = decltype(s.holdTransients)(999);
-    s.holdUnexplained = decltype(s.holdUnexplained)(999);
-    s.lineArt = decltype(s.lineArt)(999);
-    s.frameLog = !decltype(s.frameLog)(0);
+    s.target = decltype(s.target)(int(s.target) + kPoison);
+    s.strength = decltype(s.strength)(int(s.strength) + kPoison);
+    s.vsrStyle = decltype(s.vsrStyle)(int(s.vsrStyle) + kPoison);
+    s.deband = decltype(s.deband)(int(s.deband) + kPoison);
+    s.debandStrength = decltype(s.debandStrength)(int(s.debandStrength) + kPoison);
+    s.grainRemoval = decltype(s.grainRemoval)(int(s.grainRemoval) + kPoison);
+    s.grainStrength = decltype(s.grainStrength)(s.grainStrength + kPoisonReal);
+    s.subtitleHold = decltype(s.subtitleHold)(int(s.subtitleHold) + kPoison);
+    s.hudLock = decltype(s.hudLock)(int(s.hudLock) + kPoison);
+    s.animation = decltype(s.animation)(int(s.animation) + kPoison);
+    s.animMode = decltype(s.animMode)(int(s.animMode) + kPoison);
+    s.holdTransients = decltype(s.holdTransients)(int(s.holdTransients) + kPoison);
+    s.holdUnexplained = decltype(s.holdUnexplained)(int(s.holdUnexplained) + kPoison);
+    s.lineArt = decltype(s.lineArt)(int(s.lineArt) + kPoison);
+    s.frameLog = !s.frameLog;
+    s.fgBorderGuard = decltype(s.fgBorderGuard)(int(s.fgBorderGuard) + kPoison);
+    s.fgAntiFlicker = decltype(s.fgAntiFlicker)(int(s.fgAntiFlicker) + kPoison);
+    s.vsrStrength = decltype(s.vsrStrength)(int(s.vsrStrength) + kPoison);
+    s.upscalerSharpness = decltype(s.upscalerSharpness)(int(s.upscalerSharpness) + kPoison);
+    s.smartSr = decltype(s.smartSr)(int(s.smartSr) + kPoison);
+    s.deblur = decltype(s.deblur)(int(s.deblur) + kPoison);
+    s.videoDenoise = decltype(s.videoDenoise)(int(s.videoDenoise) + kPoison);
+    s.hudProtect = decltype(s.hudProtect)(int(s.hudProtect) + kPoison);
+    s.vfgFlowRes = decltype(s.vfgFlowRes)(int(s.vfgFlowRes) + kPoison);
+    s.vfgHighFlowRes = decltype(s.vfgHighFlowRes)(int(s.vfgHighFlowRes) + kPoison);
+    s.vfgMixedTiers = decltype(s.vfgMixedTiers)(int(s.vfgMixedTiers) + kPoison);
+    s.implHud = decltype(s.implHud)(int(s.implHud) + kPoison);
+    s.implSubtitle = decltype(s.implSubtitle)(int(s.implSubtitle) + kPoison);
+    s.implRife = decltype(s.implRife)(int(s.implRife) + kPoison);
+    s.implNis = decltype(s.implNis)(int(s.implNis) + kPoison);
 }
 // how many members differ between a and b
 template <class S> int Diffs(const S& a, const S& b)
@@ -256,12 +319,27 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.holdTransients == b.holdTransients))
         + int(!(a.holdUnexplained == b.holdUnexplained))
         + int(!(a.lineArt == b.lineArt))
-        + int(!(a.frameLog == b.frameLog));
+        + int(!(a.frameLog == b.frameLog))
+        + int(!(a.fgBorderGuard == b.fgBorderGuard))
+        + int(!(a.fgAntiFlicker == b.fgAntiFlicker))
+        + int(!(a.vsrStrength == b.vsrStrength))
+        + int(!(a.upscalerSharpness == b.upscalerSharpness))
+        + int(!(a.smartSr == b.smartSr))
+        + int(!(a.deblur == b.deblur))
+        + int(!(a.videoDenoise == b.videoDenoise))
+        + int(!(a.hudProtect == b.hudProtect))
+        + int(!(a.vfgFlowRes == b.vfgFlowRes))
+        + int(!(a.vfgHighFlowRes == b.vfgHighFlowRes))
+        + int(!(a.vfgMixedTiers == b.vfgMixedTiers))
+        + int(!(a.implHud == b.implHud))
+        + int(!(a.implSubtitle == b.implSubtitle))
+        + int(!(a.implRife == b.implRife))
+        + int(!(a.implNis == b.implNis));
 }
 // compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)
 template <class S> void BindAll(S& s)
 {
-    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43] = s;
+    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58] = s;
 }
 
 } }  // namespace pm::settings

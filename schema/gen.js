@@ -4,7 +4,7 @@
 // a CMake include (configure_file templates: .rc.in, addon.xml.in) and the app's pm_names.js; the players table
 // (schema/players.json: pm_players.h, .ps1, .sh; contract: loadPlayers()); the component list (schema/components.json:
 // pm_components.h; contract: loadComponents(), a release.json against it: checkRelease()); the settings table
-// (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b) and the Auto policy data (schema/auto/ ->
+// (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b; its core column -> core_wire_table.h) and the Auto policy data (schema/auto/ ->
 // logic/auto/policy_builtin.h, embedded as exact bytes). `node schema/gen.js` writes what is stale; `--check` only
 // compares (exit 1 when any output is stale or a table breaks its contract); stale() is the same check for tests.
 // Outputs are LF, byte-exact, so the check is the same on every OS.
@@ -387,9 +387,35 @@ const c = cEsc;   // C string literal body
 // a float the generator computes is written with a fraction (as a C++ double literal reads)
 const flt = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v));
 
+// a switch row's providers (patches/engine/sources.json) in its choice type's order (schema/auto/types.json, the one home)
+function switchProviders(id) {
+    const rd = (rel) => JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'));
+    const sw = rd('patches/engine/sources.json').rows.find((x) => x.id === id && x.kind === 'switch') || fail(`impl ${id}: no switch row`);
+    const mine = new Set(Object.values(sw.candidates).flatMap((c) => (c.impl ? [].concat(c.impl) : [])));
+    const type = rd('schema/auto/types.json').types.find((x) => x.id === sw.choice) || fail(`impl ${id}: no type ${sw.choice}`);
+    return { type: sw.choice, impls: type.impls.filter((m) => mine.has(m.provider)) };
+}
+const GATES = ['fg', 'vfg', 'sr', 'nr'], REACH = ['live', 'graph'], SLICE = 32;
+function coreTargets(r, val, words) {   // the core column: names are checked by the compiler (macro, offsetof), numbers here
+    if (r.ctype !== 'int' || r.default !== 'Auto' || val.get('Auto') !== '-1') fail(`${r.field}: a core row is int, default Auto = -1`);
+    const vals = words.filter(([w]) => w !== 'Auto').map(([, v]) => Number(v));
+    if (r.range) for (let v = Number(r.range[0]); v <= Number(r.range[1]); ++v) vals.push(v);
+    return r.core.map((x) => {
+        const shift = Number(x.shift), width = Number(x.width);
+        if (!/^[A-Z_]+$/.test(x.bit) || !/^\w+$/.test(x.field) || !(shift >= 0 && width >= 1 && shift + width <= SLICE)) fail(`${r.field}: target ${x.bit}`);
+        if (!(x.gate === null || GATES.includes(x.gate)) || !REACH.includes(x.reach)) fail(`${r.field}: gate or reach of ${x.bit}`);
+        if (vals.some((v) => !Number.isInteger(v) || v < 0 || v >= 2 ** width)) fail(`${r.field}: a value does not fit ${x.field} [${shift}, ${width}]`);
+        return { ...x, shift, width };
+    });
+}
 function rows(t) {
-    const kinds = t.kinds, seenF = new Set(), seenK = new Set();
+    const kinds = t.kinds, seenF = new Set(), seenK = new Set(), slices = new Map();
     return t.settings.map((r) => {
+        if (r.impl) {   // words = Auto + the switch's providers (value 1 + index = the E-ABI pick); never typed by hand
+            if (r.words || r.kind) fail(`${r.field}: an impl row takes its words from the switch`);
+            const sw = switchProviders(r.impl);
+            r = { ...r, implType: sw.type, providers: sw.impls.map((m) => m.provider), words: [['Auto', '-1'], ...sw.impls.map((m, i) => [m.native, String(i + 1)])] };
+        }
         const f = r.field;
         if (seenF.has(f)) fail(`${f}: field twice`);
         seenF.add(f);
@@ -413,7 +439,13 @@ function rows(t) {
         if (r.ctype === 'string' && ![d, dv].every((s) => /^[\x20-\x7e]*$/.test(s)))   // Text<T>() widens byte by byte
             fail(`${f}: string default ${JSON.stringify(d)} -> ${JSON.stringify(dv)} is not printable ASCII`);
         for (const x of r.reach) if (!t.routes.includes(x)) fail(`${f}: route ${x} unknown`);
-        return { ...r, words, aliases, val, dv, rng, real };
+        const core = r.core ? coreTargets(r, val, words) : [];
+        for (const x of core) {   // rows sharing a core field own disjoint slices
+            const bits = (2 ** x.width - 1) * 2 ** x.shift, had = slices.get(x.field) || 0;
+            if (Number(BigInt(had) & BigInt(bits))) fail(`${f}: ${x.field} slice overlaps another row`);
+            slices.set(x.field, had + bits);
+        }
+        return { ...r, words, aliases, val, dv, rng, real, core };
     });
 }
 
@@ -452,16 +484,44 @@ function genSettings(t) {
         if (x.real) return `decltype(s.${f})(${poison ? flt(Number(v) + 1000.5) : v})`;
         return `decltype(s.${f})(${Math.trunc(Number(v)) + (poison ? 1000 : 0)})`;
     };
-    for (const [name, poison] of [['ApplyDefaults', false], ['Poison', true]]) {
-        const what = poison ? 'every member to a value no default has (the contract\'s start)' : 'every member to its default';
-        L.push(`// sets ${what}`, `template <class S> void ${name}(S& s)`, '{', ...R.map((x) => `    s.${x.field} = ${val(x, poison)};`), '}');
-    }
+    L.push('// sets every member to its default', 'template <class S> void ApplyDefaults(S& s)', '{', ...R.map((x) => `    s.${x.field} = ${val(x, false)};`), '}');
+    const off = (x) => (x.ctype === 'string' ? val(x, true) : x.ctype === 'bool' ? `!s.${x.field}`
+        : x.real ? `decltype(s.${x.field})(s.${x.field} + kPoisonReal)` : `decltype(s.${x.field})(int(s.${x.field}) + kPoison)`);
+    L.push('// sets every member to a value no default has (the contract\'s start): each default moved by kPoison',
+        'inline constexpr int kPoison = 1000;', 'inline constexpr double kPoisonReal = 1000.5;',
+        'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...R.map((x) => `    s.${x.field} = ${off(x)};`), '}');
     L.push('// how many members differ between a and b', 'template <class S> int Diffs(const S& a, const S& b)', '{', '    return 0',
         ...R.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
     L[L.length - 1] += ';';
     L.push('}', '// compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)',
         'template <class S> void BindAll(S& s)', '{',
         `    [[maybe_unused]] auto& [${R.map((_, i) => 'm' + i).join(', ')}] = s;`, '}', '', '} }  // namespace pm::settings', '');
+    return L.join('\n');
+}
+
+// ---- the settings -> core wire table (the rows with a `core` column, WIRE-A1 design s2): logic/settings/core_wire_table.h.
+// Pure data for logic/settings/core_wire.h: each row's settings descriptor index, member and targets (E-ABI bit, field
+// offset, slice, gate, reach); an impl row also names its switch type and providers (checked against the core's kImplSlots).
+const WHEAD = head('schema/settings.json (core column)', 'the JSON');
+function genCoreWire(t) {
+    const R = rows(t), C = R.map((x, i) => ({ ...x, desc: i })).filter((x) => x.core.length);
+    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../pushmpc/include/pushmpc/pushcore_abi.h"', '',
+        'namespace pm { namespace wire {', '',
+        'enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Count };   // the run fact a target needs (None: always)',
+        'struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; };   // mask = the slice, in place',
+        'struct Row { int desc; const Target* targets; int nTargets; const char* implType; const char* const* providers; int nProviders; };', ''];
+    const gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
+    for (const x of C) {
+        L.push(`inline constexpr Target kTargets_${x.field}[] = { ${x.core.map((g) => `{PUSHCORE_EXT_${g.bit}, offsetof(PushCoreSettings, ${g.field}), ${g.shift}, `
+            + `0x${(((2 ** g.width) - 1) * 2 ** g.shift).toString(16)}u, ${gate(g.gate)}, ${g.reach === 'live'}}`).join(', ')} };`);
+        if (x.providers) L.push(`inline constexpr const char* kProviders_${x.field}[] = { ${x.providers.map((p) => `"${c(p)}"`).join(', ')} };`);
+    }
+    L.push('', 'inline constexpr Row kRows[] = {', ...C.map((x) => `    {${x.desc}, kTargets_${x.field}, ${x.core.length}, `
+        + (x.providers ? `"${c(x.implType)}", kProviders_${x.field}, ${x.providers.length}},` : 'nullptr, nullptr, 0},')), '};',
+        `inline constexpr int kRowCount = ${C.length};`,
+        '// the settings member of each row (S = pm::Settings; a template keeps this header free of the filter)',
+        `template <class S> inline constexpr int S::* kMembers[kRowCount] = { ${C.map((x) => '&S::' + x.field).join(', ')} };`,
+        '', '} }  // namespace pm::wire', '');
     return L.join('\n');
 }
 
@@ -498,7 +558,8 @@ function genPolicy() {
 
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
-const all = () => ({ ...generate(load()), 'logic/settings/settings_table.h': genSettings(settingsTable()), 'logic/auto/policy_builtin.h': genPolicy() });
+const all = () => ({ ...generate(load()), 'logic/settings/settings_table.h': genSettings(settingsTable()),
+    'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'logic/auto/policy_builtin.h': genPolicy() });
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });
 

@@ -132,6 +132,11 @@ struct Settings {
     int holdUnexplained = kAuto;  // kAuto, kOff, 1 = on ("Pop-in protection", P55; Auto = on; before P55 Flash protection carried it)
     int lineArt = kAuto;          // kAuto, kOff, 1 = on: line contrast of generated frames kept at the drawing's (animation); Auto = off since P27; dropped first when the GPU is short
     bool frameLog = false;   // the per-frame CSVs (about 150 kB a minute): for troubleshooting, off unless asked for
+    // the engine switches the settings -> core wire carries (schema/settings.json `core` column; logic/settings/core_wire.h):
+    // kAuto = nothing sent (the engine's own default), else the word's value as the core reads it
+    int fgBorderGuard = kAuto, fgAntiFlicker = kAuto, vsrStrength = kAuto, upscalerSharpness = kAuto, smartSr = kAuto, deblur = kAuto,
+        videoDenoise = kAuto, hudProtect = kAuto, vfgFlowRes = kAuto, vfgHighFlowRes = kAuto, vfgMixedTiers = kAuto,
+        implHud = kAuto, implSubtitle = kAuto, implRife = kAuto, implNis = kAuto;
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)

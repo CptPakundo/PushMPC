@@ -642,39 +642,12 @@ int main()
             auto today = [](const ea::Resolved& r) { return r.mask == 0 && r.vfgFlowRes == 540 && r.vfgHighFlowRes == 540 && r.vfgQualityCap == 2 && !r.fastFallback && r.vsrStrength == 100
                 && !r.smartSr && r.deblurTier == 0 && r.fsrSharpness == 0 && r.nisSharpness == 25 && !r.antiFlicker && !r.borderGuard && r.hudProtect == 0 && !r.videoDenoise; };
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
-            // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
-            check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE))
-                  && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
-                  L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
-            // each bit reaches its field
-            auto one = [&](uint32_t bit, auto set) { PushCoreSettings p = z; p.extMask = bit; set(p); return ea::Resolve(p, true, true, false); };
-            const ea::Resolved f1 = one(PUSHCORE_EXT_VFG_FLOW, [](PushCoreSettings& p) { p.vfgFlowRes = 720; });
-            const ea::Resolved f1bad = one(PUSHCORE_EXT_VFG_FLOW, [](PushCoreSettings& p) { p.vfgFlowRes = 700; });
-            const ea::Resolved f2 = one(PUSHCORE_EXT_VFG_HIGH_FLOW, [](PushCoreSettings& p) { p.vfgHighFlowRes = 448; });
-            const ea::Resolved f3 = one(PUSHCORE_EXT_VFG_MIXED, [](PushCoreSettings& p) { p.vfgMixed = 3; });
-            const ea::Resolved f4 = one(PUSHCORE_EXT_VSR_STRENGTH, [](PushCoreSettings& p) { p.vsrStrength = 60; });
-            const ea::Resolved f5 = one(PUSHCORE_EXT_SMART_SR, [](PushCoreSettings& p) { p.smartSr = 1; });
-            const ea::Resolved f6 = one(PUSHCORE_EXT_DEBLUR, [](PushCoreSettings& p) { p.deblur = 3; });
-            const ea::Resolved f7 = one(PUSHCORE_EXT_FSR_RCAS, [](PushCoreSettings& p) { p.fsrSharpness = 150; });
-            const ea::Resolved f8 = one(PUSHCORE_EXT_NIS_SHARP, [](PushCoreSettings& p) { p.nisSharpness = 40; });
-            const ea::Resolved f9 = one(PUSHCORE_EXT_FG_GUARDS, [](PushCoreSettings& p) { p.fgGuards = 2; });
-            const ea::Resolved f10 = one(PUSHCORE_EXT_HUD_PROTECT, [](PushCoreSettings& p) { p.hudProtect = 2; });
-            const ea::Resolved f11 = one(PUSHCORE_EXT_VIDEO_DENOISE, [](PushCoreSettings& p) { p.videoDenoise = 1; });
-            check(f1.mask == PUSHCORE_EXT_VFG_FLOW && f1.vfgFlowRes == 720 && f1bad.mask == 0 && f1bad.vfgFlowRes == 540
-                  && f2.mask == PUSHCORE_EXT_VFG_HIGH_FLOW && f2.vfgHighFlowRes == 448 && f2.vfgFlowRes == 540
-                  && f3.mask == PUSHCORE_EXT_VFG_MIXED && f3.vfgQualityCap == 5 && f3.fastFallback
-                  && f4.mask == PUSHCORE_EXT_VSR_STRENGTH && f4.vsrStrength == 60 && f5.mask == PUSHCORE_EXT_SMART_SR && f5.smartSr
-                  && f6.mask == PUSHCORE_EXT_DEBLUR && f6.deblurTier == 3 && f7.mask == PUSHCORE_EXT_FSR_RCAS && f7.fsrSharpness == 100
-                  && f8.mask == PUSHCORE_EXT_NIS_SHARP && f8.nisSharpness == 40 && f9.mask == PUSHCORE_EXT_FG_GUARDS && f9.borderGuard && !f9.antiFlicker
-                  && f10.mask == PUSHCORE_EXT_HUD_PROTECT && f10.hudProtect == 2 && f11.mask == PUSHCORE_EXT_VIDEO_DENOISE && f11.videoDenoise,
-                  L"E-ABI each bit reaches its field (flow 720 / high 448 / mixed cap 5 + fast fallback / VSR 60 / Smart SR / deblur 3 / RCAS 150->100 / NIS 40 / border guard / HUD Regions / denoise)");
             // the gates: Smart SR / deblur only for RTX VSR on a real NVIDIA GPU; deblur not when an upscale is needed; mixed tiers VFG only
-            PushCoreSettings g = z; g.extMask = PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR | PUSHCORE_EXT_VFG_MIXED; g.smartSr = 1; g.deblur = 2; g.vfgMixed = 1;
+            PushCoreSettings g = z; g.extMask = PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR | PUSHCORE_EXT_VFG_MIXED; g.smartSr = 1; g.deblur = 2; g.vfgMixed = 3;
             const ea::Resolved notRtx = ea::Resolve(g, false, true, false), up = ea::Resolve(g, true, true, true), pf = ea::Resolve(g, true, false, false);
             check(!notRtx.smartSr && notRtx.deblurTier == 0 && (notRtx.mask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) == 0
-                  && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5,
-                  L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only");
+                  && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5 && pf.fastFallback,
+                  L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only; the fast-fallback bit read on any method (each value per bit: tests/contract/core_wire.cpp)");
         }
         {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
