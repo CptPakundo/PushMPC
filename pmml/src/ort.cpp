@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// pmml's ONNX Runtime backend. ONNX Runtime is loaded at run time from <runtimeDir>/ort/<flavor>/ (one flavor per
-// process); execution providers come from that build (CPU, DirectML, CoreML, MIGraphX) or are plugin EPs registered
+// pmml's ONNX Runtime backend. ONNX Runtime is loaded at run time through runtime.h (one runtime per flavor per process,
+// normally <runtimeDir>/ort/<flavor>/); execution providers come from that build (CPU, DirectML, CoreML, MIGraphX) or are plugin EPs registered
 // from <runtimeDir>/eps/<ep>/ep.json (TensorRT-RTX, OpenVINO, QNN, AMD GPU, WebGPU; ONNX Runtime >= 1.22 plugin-EP ABI).
 // Three small graphs run around the PushFlow model on the same EP (make_graphs.py): pack (once per pair), addt
 // (once per network run), synth (once per output frame). Intermediates stay in the EP's device memory (IoBinding
 // with BindOutputToDevice): DirectML sessions share one D3D12 device and queue that pmml creates, so their
 // tensors are interchangeable (and a D3D12 host such as pushcore can hand its own device in later).
 #include "internal.h"
+#include "pmml/runtime.h"
 
 #include <onnxruntime_c_api.h>
 
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -74,50 +76,36 @@ std::string pathUtf8(const std::filesystem::path& p) {
 
 std::string envStr(const char* name) { const char* v = std::getenv(name); return v ? v : ""; }
 
-std::string absolutePath(const std::string& p) {
-#ifdef _WIN32
-    char buf[4096];
-    const DWORD n = GetFullPathNameA(p.c_str(), sizeof buf, buf, nullptr);
-    return n && n < sizeof buf ? std::string(buf, n) : p;
-#else
-    char* r = realpath(p.c_str(), nullptr);
-    if (!r) return p;
-    std::string s(r);
-    std::free(r);
-    return s;
-#endif
-}
-
-// --- the process-wide ONNX Runtime -------------------------------------------------------------------------------------
+// --- the process's ONNX Runtime (runtime.h owns which one: one per flavor per process) -----------------------------------
 struct Ort {
     Library lib;
     const OrtApi* api = nullptr;
     uint32_t version = 0;         // the API version obtained (the runtime's own, up to the header's)
     OrtEnv* env = nullptr;
-    std::string flavor, dir, runtimeDir;
+    std::string flavor, runtimeDir, dmlPath;   // runtimeDir: the pmml folder the plugin EPs come from; dmlPath: the pair's DirectML.dll
     std::set<std::string> registered;   // plugin EP libraries registered with env
     std::string versionString;    // ONNX Runtime's own version ("1.30.0"): part of the EP context cache key
 };
 
 std::mutex g_mutex;
-Ort* g_ort = nullptr;
 
 Ort* loadOrt(const std::string& runtimeDir, const std::string& flavor, std::string* err) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_ort) {
-        if (g_ort->flavor != flavor) { if (err) *err = "ONNX Runtime flavor '" + g_ort->flavor + "' is already loaded in this process (asked for '" + flavor + "'): one flavor per process"; return nullptr; }
-        return g_ort;
-    }
+    static std::map<std::string, Ort*> byFlavor;   // this module's env over the process's runtime of each flavor
+    if (Ort* o = byFlavor[flavor]) return o;
+    const RuntimeRoots roots = installedMlRoots(std::filesystem::u8path(runtimeDir));
+    const MlRuntime rt = acquireMlRuntime(flavor, roots, err);
+    if (!rt.ort) return nullptr;
     auto o = std::make_unique<Ort>();
+    o->lib.adopt(rt.ort);
     o->flavor = flavor;
-    o->runtimeDir = absolutePath(runtimeDir);   // plugin EP libraries must be given by absolute path
-    o->dir = joinPath(joinPath(o->runtimeDir, "ort"), flavor);
-    const std::string override_ = envStr("PMML_ORT_LIBRARY");
-    const std::string path = override_.empty() ? joinPath(o->dir, ortLibraryName()) : override_;
-    if (!o->lib.open(path, err)) return nullptr;
+    o->dmlPath = pathUtf8(rt.pair.dml);
+    // plugin EP libraries (absolute paths) from the pmml folder the runtime came from (<pmml>/ort/<flavor>/), never mixed
+    const auto ortDir = rt.pair.ort.parent_path().parent_path();
+    o->runtimeDir = pathUtf8(ortDir.filename() == "ort" ? ortDir.parent_path() : roots.pmml);
     using GetApiBase = const OrtApiBase* (ORT_API_CALL*)();
     auto base = reinterpret_cast<GetApiBase>(o->lib.symbol("OrtGetApiBase"));
-    if (!base) { if (err) *err = path + " has no OrtGetApiBase"; return nullptr; }
+    if (!base) { if (err) *err = pathUtf8(rt.pair.ort) + " has no OrtGetApiBase"; return nullptr; }
     const OrtApiBase* b = base();
     // the newest table both sides know: the runtime refuses versions above its own
     for (uint32_t v = ORT_API_VERSION; v >= 14 && !o->api; --v) {
@@ -133,8 +121,7 @@ Ort* loadOrt(const std::string& runtimeDir, const std::string& flavor, std::stri
         o->api->ReleaseStatus(s);
         return nullptr;
     }
-    g_ort = o.release();
-    return g_ort;
+    return byFlavor[flavor] = o.release();
 }
 
 #define PMML_TRY(expr)                                                         \
@@ -306,9 +293,9 @@ bool dmlShared(Ort* ort, int adapter, std::string* err) {
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
     if (FAILED(g_dml.device->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&g_dml.queue)))) { if (err) *err = "CreateCommandQueue failed"; return false; }
-    // DirectML.dll from the flavor folder (the redistributable next to onnxruntime.dll), not System32's
+    // DirectML.dll of the acquired pair (runtime.h: the one in the process), not System32's
     static Library dmlLib;
-    if (!dmlLib.loaded() && !dmlLib.open(joinPath(ort->dir, "DirectML.dll"), err)) return false;
+    if (!dmlLib.loaded() && !dmlLib.open(ort->dmlPath, err)) return false;
     using Create = HRESULT(WINAPI*)(ID3D12Device*, DML_CREATE_DEVICE_FLAGS, REFIID, void**);
     auto create = reinterpret_cast<Create>(dmlLib.symbol("DMLCreateDevice"));
     if (!create || FAILED(create(g_dml.device, DML_CREATE_DEVICE_FLAG_NONE, __uuidof(IDMLDevice), reinterpret_cast<void**>(&g_dml.dml)))) { if (err) *err = "DMLCreateDevice failed"; return false; }

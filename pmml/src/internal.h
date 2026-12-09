@@ -45,6 +45,7 @@ public:
     bool open(const std::string& path, std::string* err);
     void* symbol(const char* name) const;
     bool loaded() const { return handle_ != nullptr; }
+    void adopt(void* h) { handle_ = h; }   // a module the process already holds (runtime.h)
 private:
     void* handle_ = nullptr;
 };

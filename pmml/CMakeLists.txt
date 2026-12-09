@@ -41,7 +41,7 @@ else()
   message(STATUS "pmml: ONNX Runtime headers API ${PMML_ORT_API} (plugin EPs built in)")
 endif()
 
-add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/autobench.cpp src/upscale.cpp
+add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/runtime.cpp src/autobench.cpp src/upscale.cpp
             src/vfg_ema.cpp third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp)
 # the vendored VFG-EMA builder keeps Veyra's namespace (veyra::pipeline::amd_vfg_detail); the engine library linked into
 # pushcore has its own copy of the same functions, so pmml's copy is renamed (one-definition rule, LNK2005 otherwise)

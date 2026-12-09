@@ -4,6 +4,8 @@
 // PM_DATA_FOLDER; elsewhere the first of pm_data_roots (override first there too). Tests and harnesses set the override;
 // nothing else in PushMPC resolves the folder. Kept apart from pm_root.h so pure headers do not pull in windows.h.
 #pragma once
+#include <cstdlib>
+#include <filesystem>
 #include <string>
 #include "pm_root.h"
 #if defined(_WIN32)
@@ -45,6 +47,43 @@ inline std::wstring DataPath(const std::wstring& sub)
 #else
     return r.empty() ? r : r + L"/" + sub;
 #endif
+}
+
+// pmml's runtime folder (ort\<flavor>\ with an ONNX Runtime library): PMML_RUNTIME, else HKCU <root> MlRuntime, else the
+// first <dir>\pmml walking up from the calling module (<install>\core\pushcore.dll -> <install>\pmml), else
+// DataPath("pmml"); elsewhere PMML_RUNTIME, else the first of DataRoots("pmml"). Empty when none holds a runtime.
+inline std::filesystem::path MlRuntimeFolder()
+{
+    namespace fs = std::filesystem;
+    const auto ok = [](const fs::path& p) {
+        std::error_code ec;
+        for (const char* f : {"core", "directml"})
+#if defined(_WIN32)
+            if (!p.empty() && fs::is_regular_file(p / "ort" / f / "onnxruntime.dll", ec)) return true;
+#elif defined(__APPLE__)
+            if (!p.empty() && fs::is_regular_file(p / "ort" / f / "libonnxruntime.dylib", ec)) return true;
+#else
+            if (!p.empty() && fs::is_regular_file(p / "ort" / f / "libonnxruntime.so", ec)) return true;
+#endif
+        return false;
+    };
+    if (const char* e = std::getenv("PMML_RUNTIME"); e && *e && ok(fs::u8path(e))) return fs::u8path(e);
+#if defined(_WIN32)
+    wchar_t buf[1024]{};
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && ok(buf)) return buf;
+    HMODULE self = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&MlRuntimeFolder), &self)) {
+        wchar_t path[MAX_PATH]{};
+        GetModuleFileNameW(self, path, MAX_PATH);
+        for (fs::path p = fs::path(path).parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path())
+            if (ok(p / L"pmml")) return p / L"pmml";
+    }
+    if (const fs::path d = DataPath(L"pmml"); ok(d)) return d;
+#else
+    for (const auto& d : DataRoots("pmml")) if (ok(d)) return d;
+#endif
+    return {};
 }
 
 }  // namespace pm
