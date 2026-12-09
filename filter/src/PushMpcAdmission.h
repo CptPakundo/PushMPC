@@ -270,6 +270,11 @@ inline bool LadderCostLowerHeld(const LadderCtl& c, const LadderCostSig& s) { re
 inline LadderCtl LadderCostWithdraw(LadderCtl c) { c.costPending = false; c.costPendingMs = 0.0; c.costAsk = c.costTaken; c.costHeld = false; c.costWithdrawn = true; return c; }
 // P629 (decision 0): the clean-time rule for half -> up, damped by re-entries of the half soon after leaving it upward: 16, 64, 120 windows
 inline int LadderHalfUpWins(const LadderCtl& c) { return Rung2UpCleanWinsFor(c.halfRetrips); }
+// CAD-21/22 (orchestrator 12-09, decision A): ONE timed retry per stretch. The clean-window count measures nothing about the lifted k (the
+// running graph's cost is the capped k's), so after a re-trip of the half (halfRetrips >= 1, sticky for the stretch: LadderCtlDown /
+// LadderCtlUp below; a source change clears it) the lift also needs liftFits = Auto's Decide WITHOUT the ladder cap plans a k above the
+// cap on its measured costs (its own budget margin; published every Auto tick, m_ladLiftFits). The clean windows stay as the hysteresis
+inline bool LadderHalfUpOk(const LadderCtl& c, int goodWins, bool liftFits) { return goodWins >= LadderHalfUpWins(c) && (c.halfRetrips == 0 || liftFits); }
 // invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
 inline bool LadderCapOk(const LadderPos& p, int cap) { return cap <= 0 || LadderRank(p) >= 2; }
 // the one-line sweep at the top of the admission tick: full / fast with no half pending and a cap still set -> clear the cap
@@ -377,7 +382,7 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool cos
     LadderPos n = LadderDownList(c.pos, a);
     if (n.halfOn && !c.pos.halfOn) {
         n.rung2On = c.pos.rung2On; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
-        c.halfRetrips = Rung2RetripsAfterEntry(c.halfRetrips, c.msSinceHalfUp);   // P629: a down entry soon after leaving it upward
+        if (c.halfRetrips == 0) c.halfRetrips = Rung2RetripsAfterEntry(0, c.msSinceHalfUp);   // P629: a down entry soon after leaving it upward; CAD-21: sticky
     }
     c.pos = n;
     return c;
@@ -442,7 +447,7 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
     if (c.cap > 0) a.half = c.cap;
     const LadderPos n = LadderUpList(c.pos, a);
     if (LadderRank(c.pos) == 2) { c.liftedCap = c.cap; c.cap = 0; c.msSinceHalfUp = 0.0; }   // P629: left the half upward (gate: LadderHalfUpWins)
-    else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; c.halfRetrips = Rung2RetripsAtOtherEntry(c.halfRetrips, c.msSinceHalfUp); }
+    else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }   // CAD-21: an entry from below keeps the re-trip count
     c.pos = n;
     return c;
 }

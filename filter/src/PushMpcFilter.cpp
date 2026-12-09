@@ -2938,6 +2938,9 @@ private:
     // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderUpCapNext: a cheaper plan at the running multiplier, method and
     // quality), 0 = none / pinned / not running FG. Written every Auto tick; the deliverer does not read it yet (B2: RungAvail.cost)
     std::atomic<int> m_ladderCostNext = 0;
+    // CAD-22: Auto's Decide without the ladder cap plans a k above the cap (measured costs, its budget margin): the half's lift fits.
+    // Written every Auto tick (false with no cap); the half's up gate reads it after a re-trip (pm::LadderHalfUpOk)
+    std::atomic<bool> m_ladLiftFits = false;
     // P683 (B2b-1): the cost rung's memory beyond a new graph (delivery thread; re-seeds m_ladder after every reset); a source change
     // (CompleteConnect on the input pin) raises the clear, consumed at the next admission tick top
     pm::LadderCostMem m_ladCostMem;
@@ -6034,9 +6037,9 @@ void CPushMpcFilter::AdmissionTick()
                  false, pm::LadderCostHoldReleased(m_ladder.costPending, trOpen || swapOpen, swapOpenMs, pm::GraceSevere(pres, late)));   // P738
         return;
     }
-    // P645: half -> up (P629: damped by LadderHalfUpWins; lifts the cap; the fast entry counted as a rung-2 entry). Only at the half:
+    // P645: half -> up (P629: damped by LadderHalfUpWins, CAD-22: after a re-trip only when the lifted k fits (LadderHalfUpOk); lifts the cap; the fast entry counted as a rung-2 entry). Only at the half:
     // unreachable while the half is gated off (round b2 turns it on together with the Auto side)
-    if (level == 0 && m_ladder.pos.halfOn && pm::LadderUpOk(m_ladder) && q >= m_admHoldUntil && m_admGood >= pm::LadderHalfUpWins(m_ladder)) {
+    if (level == 0 && m_ladder.pos.halfOn && pm::LadderUpOk(m_ladder) && q >= m_admHoldUntil && pm::LadderHalfUpOk(m_ladder, m_admGood, m_ladLiftFits.load())) {   // CAD-21/22: after a re-trip only on Auto's measured fit
         const int goodWas = m_admGood;
         const pm::LadderCtl nc = pm::LadderCtlUp(m_ladder, LadderAvailRoundA(trOpen || swapOpen));
         const bool r2Was = m_ladder.pos.rung2On;
@@ -7225,13 +7228,19 @@ void CPushMpcFilter::AutoLoop()
             // P667: the ladder cap (the same read as liveOn) merged into Auto's cap AFTER the latch update: Decide never plans above it, so
             // Auto does not re-raise the half until the ladder's own up-step lifts the cap. Latched, no swap asked, cap on: a trial with the
             // delivery cap only says whether dropping the ladder cap would need a new graph (LadderTrialIsSwap; built multiplier 0 = a swap)
-            bool realSwap = false;
-            if (ladSwapLatch && !ladAskQpc && ladTickWord.cap > 0) {
+            // CAD-22: the same trial (no ladder cap, the hold kept) also says whether the half's lift fits: a k above the cap on Auto's
+            // measured costs within its budget margin (m_ladLiftFits, the half's up gate after a re-trip). One trial, two readers
+            bool realSwap = false, liftFits = false;
+            if (ladTickWord.cap > 0 && m_mode == Mode::Active) {
                 pm::Settings ts = s; ts.autoCap = pm::LadderMultHoldCap(m_autoCap, m_ladMultHold);   // P707: + the hold
                 const pm::Choice tc = pm::Decide(ts, src, d, costs, g);
-                PlanSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
-                realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos);   // S3e: the hold's verdict
+                liftFits = pm::GraphMultOf(tc) > ladTickWord.cap;
+                if (ladSwapLatch && !ladAskQpc) {
+                    PlanSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
+                    realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos);   // S3e: the hold's verdict
+                }
             }
+            if (m_ladLiftFits.exchange(liftFits) != liftFits && ladTickWord.cap > 0) Log(std::format("FG ladder: the half's lift {} on Auto's measured costs (no ladder cap; cap {}x) [CAD-22]", liftFits ? "fits" : "does not fit", ladTickWord.cap));
             if (const int rawWas = ladCapRead.raw; (ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch, ladAskQpc != 0, realSwap)).raw != rawWas) recTag(pm::CapJustTightened(ladCapRead.raw, rawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
             s.autoCap = ladCapRead.resolved;
             { pm::Settings sd = s; sd.autoCap = pm::LadderMultHoldCap(ladCapRead.resolved, m_ladMultHold); c = pm::Decide(sd, src, d, costs, g); recTag.In(serial, sd, src, d, m_learnSession, c); }   // P707: the hold, Decide's copy only

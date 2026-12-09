@@ -3415,6 +3415,7 @@ int main()
                 LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
                 LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20; m.halfRetrips = 1; m.msSinceHalfUp = 5000.0;   // CAD-20: + the half's back-off
                 LadderCtl ctl = LadderCtlReseed({}, m);
+                LadderCtl lowR = ctl; lowR.pos = { 1, false, false }; lowR.msSinceHalfUp = 60000.0; lowR.pending = lowR.costPending = false;   // CAD-21: level 1, re-tripped, last lift 60 s ago
                 std::atomic<uint64_t> wk{ LadderPack(w0) }, wc{ LadderPack(w0) };
                 const uint64_t seen = wk.load();
                 LadderWordNewGraph(wk, 0, true); LadderWordNewGraph(wc, 0, false);
@@ -3430,7 +3431,8 @@ int main()
                       && g.reset && LadderUnpack(nc0).costAsk == 0 && g.publish
                       && l.reset && !l.nc.costPending && !l.nc.costDead && l.nc.costAsk == 4 && l.nc.costTaken == 4 && l.publish
                       && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish
-                      && a.nc.halfRetrips == 1 && a.nc.msSinceHalfUp == 5250.0 && sc.nc.halfRetrips == 0 && sc.nc.msSinceHalfUp < 0.0,   // CAD-20: the half's back-off survives the swap, a source change clears it
+                      && a.nc.halfRetrips == 1 && a.nc.msSinceHalfUp == 5250.0 && sc.nc.halfRetrips == 0 && sc.nc.msSinceHalfUp < 0.0   // CAD-20: the half's back-off survives the swap, a source change clears it
+                      && !LadderHalfUpOk(a.nc, 100000, false) && LadderHalfUpOk(a.nc, 100000, true) && !LadderHalfUpOk(LadderCtlUp(lowR, { false, 4, 0 }), 100000, false) && LadderHalfUpOk(sc.nc, kRung2UpCleanWins, false),   // CAD-21/22: after a re-trip only on the measured fit (an entry from below 60 s later keeps it so); a source change reopens the timed lift
                       L"ladder (P721): the landing swap keeps the cap: the new graph carries ask 4, the tick top re-seeds it with nothing to republish; Auto's answer on the new epoch lands it (ask 4 kept, taken 4); arms: a cleared word needs a republish (the gap); a source change clears it",
                       std::format(L"kept {} {} | pre: reset {} ask {} pending {} publish {} | gap: word ask {} publish {} | landed: pending {} dead {} ask {} taken {} | src: ask {} mem {} publish {}",
                                   LadderUnpack(nk).costAsk, LadderUnpack(nk).costPending, a.reset, a.was.costAsk, a.nc.costPending, a.publish, LadderUnpack(nc0).costAsk, g.publish,
@@ -5533,8 +5535,8 @@ int main()
                         }
                     } else {
                         lateRun = 0;
-                        const int need = LadderRank(ctl.pos) == 2 && !cfg.oldHalfUp ? LadderHalfUpWins(ctl) : kRung2UpCleanWins;   // P629 0
-                        if (LadderRank(ctl.pos) > 0 && ++good >= need) {
+                        const bool halfGate = LadderRank(ctl.pos) == 2 && !cfg.oldHalfUp;   // P629 0; CAD-21: the filter's one gate
+                        if (LadderRank(ctl.pos) > 0 && (halfGate ? LadderHalfUpOk(ctl, ++good, !loadOn) : ++good >= kRung2UpCleanWins)) {   // CAD-22: the sim's measured fit = its late rule (the lifted k is late iff the load is on)
                             const LadderPos was = ctl.pos; ctl = LadderCtlUp(ctl, av); good = 0;
                             if (LadderRung2Returned(was, ctl.pos)) ++o.returns;
                         }
