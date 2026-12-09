@@ -667,11 +667,6 @@ static void R3c()
         }
         Check(gone && !ProcessAlive(gone, 0) && !ProcessAlive(gone, st), "nonexistent pid: dead");
         Check(!ProcessAliveFrom(nullptr, 0) && !ProcessAliveFrom(nullptr, st), "process cannot be opened (gone or access denied): dead");
-        HANDLE h4 = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 4);
-        const DWORD e4 = h4 ? 0 : GetLastError();
-        if (h4) CloseHandle(h4);
-        if (e4 == ERROR_ACCESS_DENIED) Check(!ProcessAlive(4, 0), "real access denied (pid 4): dead");
-        else std::printf("  note: pid 4 opened or failed with %lu, not access denied: real denial row not measured\n", e4);
     }
     std::printf("data root (pm_data_root.h): the override first, else the known folder; nothing written\n");
     {

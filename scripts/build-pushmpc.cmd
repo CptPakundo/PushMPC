@@ -40,7 +40,7 @@ rem PUSHMPC_ENGINE_SOURCE, a local repository with the tag, when set)
 if defined PUSHMPC_TIP_ROOT for /f "usebackq delims=" %%b in (`git -C "%REPO%" branch --show-current`) do set "_TIPB=%%b"
 if not defined PUSHMPC_PUSHFPS_SRC if defined _TIPB (set "PUSHMPC_PUSHFPS_SRC=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\engine"& set _MKENG=1)
 if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
-rem a component other than the core: its source folder, its stamp carrier and (_CENG) whether its stamp keys on the engine tree
+rem a component other than the core: its source folder, its stamp carrier and (_CENG) whether it needs the engine tree (the core does)
 set _COMP=core& set _CENG=
 if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
 if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe"& set _CENG=1)
@@ -48,6 +48,7 @@ if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\P
 if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
 if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
 if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=vsplugin"& set "_CCAR=bin\stub\pushcore.dll"& set _DEFT=pushcore_stub)
+if %_COMP%==core set _CENG=1
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
 if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build
@@ -56,8 +57,11 @@ set "CORE=%REPO%\pushmpc"
 rem pmml's ONNX Runtime C API headers (pmml\scripts\fetch_runtime.py --headers lays them out as <deps>\pmml\ort\core\include)
 if not defined PUSHMPC_PMML_ORT_INCLUDE set "PUSHMPC_PMML_ORT_INCLUDE=%DEPS%\pmml\ort\core\include"
 if not exist "%PUSHMPC_BUILD_DIR%\" mkdir "%PUSHMPC_BUILD_DIR%" || exit /b 1
+rem a component that needs the engine tree never builds without it: the tip default, or a folder that is not there (CI),
+rem is made first (or checked as made before); a tree of your own is used as it is
+if defined _CENG if not exist "%PUSHMPC_PUSHFPS_SRC%\" set _MKENG=1
+if defined _CENG if defined _MKENG powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\engine-tree.ps1" -Out "%PUSHMPC_PUSHFPS_SRC%" -Strict -Source "%PUSHMPC_ENGINE_SOURCE%" || exit /b 1
 if defined _CSRC goto :component
-if defined _MKENG powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\engine-tree.ps1" -Out "%PUSHMPC_PUSHFPS_SRC%" -Strict -Source "%PUSHMPC_ENGINE_SOURCE%" || exit /b 1
 rem NVIDIA Optical Flow SDK interface headers (developer builds only, for the DLSS-G comparison; never published):
 rem PUSHMPC_NVOF_SDK = a folder with NvOFInterface\nvOpticalFlowCommon.h and nvOpticalFlowD3D12.h (default <deps>\nvof-sdk)
 if not defined PUSHMPC_NVOF_SDK if exist "%DEPS%\nvof-sdk\NvOFInterface\nvOpticalFlowD3D12.h" set PUSHMPC_NVOF_SDK=%DEPS%\nvof-sdk
@@ -103,8 +107,9 @@ goto :stamp
 :component
 set "_SRC=%REPO%\%_CSRC%"
 set "_SARGS=-Carrier %_CCAR%"
-if defined _CENG if exist "%PUSHMPC_PUSHFPS_SRC%\" set "_SARGS=-Engine "%PUSHMPC_PUSHFPS_SRC%" %_SARGS%"
+if defined _CENG set "_SARGS=-Engine "%PUSHMPC_PUSHFPS_SRC%" %_SARGS%"
 call set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %%PUSHMPC_%_COMP%_CMAKE_ARGS%%"
+if %_COMP%==contract set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_ENGINE_INCLUDE=%PUSHMPC_PUSHFPS_SRC:\=/%/include""
 if %_COMP%==stub set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMVS_BIN=%PUSHMPC_BUILD_DIR:\=/%/bin""
 if %_COMP%==filter if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
 rem the filter's MPC Video Renderer source: the same pin step, without an engine tree (scripts\engine-sdks.ps1): the commit
