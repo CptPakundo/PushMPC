@@ -40,6 +40,7 @@ uint32_t Word(const PushCoreSettings& p, size_t at) { uint32_t v; std::memcpy(&v
 LOGIC_MODULE(core_wire) {
     PushCoreSettings zero{}, p;
     zero.structSize = sizeof zero;
+    zero.multiplier = 2; zero.fgBackend = PUSHCORE_FG_VFG; zero.sr = zero.nr = 1;   // a graph with every fact (FactsOf): every gate holds
     w::Values core;                                                              // (1) a default Values (Choice{}) = all Auto
     auto fill = [&](const w::Facts& f) { p = zero; w::Fill(p, core.v, f); };
     fill({true, true, true, true});
