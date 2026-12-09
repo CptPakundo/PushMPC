@@ -38,7 +38,7 @@ inline Settings ForRoute(Settings s, CoreRouteId r)
 struct CoreIn {
     CoreRouteId route = kRouteDshow;
     uint32_t features = ~0u, features2 = ~0u;
-    const Display* display = nullptr;   // the window's display, by reference (no per-call copy of its name); null: none
+    const Display* display = nullptr;   // the window's display, by reference (no per-call copy of its name); required
     uint32_t visW = 0, visH = 0;     // the visible source size
     bool hdrOut = false, srcHdr = false;   // the output is presented as HDR; the source is PQ / HLG
     float displayPeak = 0;           // the display's own peak reading (0: none on this route)
@@ -88,7 +88,7 @@ template <class P> inline P ToCore(const Settings& s, const Choice& c, const Cor
     // the anime preset (3) only on cores with PUSHCORE_FEATURE_ANIME_HOLD; an older core gets Medium
     p.debandStrength = c.debandStrength == int(PUSHCORE_DEBAND_ANIME) ? ((f & PUSHCORE_FEATURE_ANIME_HOLD) ? PUSHCORE_DEBAND_ANIME : PUSHCORE_DEBAND_MEDIUM)
                                                      : uint32_t(std::clamp(c.debandStrength, 0, 2));
-    UpscaleTarget t = ResolvedTarget(s.target, in.display ? *in.display : Display{});
+    UpscaleTarget t = ResolvedTarget(s.target, *in.display);
     constexpr uint32_t kUhdW = 3840, kUhdH = 2160;   // a source above 4K gets the 5K target: never a downscale
     if (c.artifactReduction) t = in.visH > kUhdH || in.visW > kUhdW ? UpscaleTarget::K5 : UpscaleTarget::K4;
     p.srTarget = t == UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
