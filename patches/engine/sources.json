@@ -21,7 +21,12 @@
     "src/engine/*: Veyra's app controller and presenter beyond the mirrored files (pacing, recording, launcher)",
     "include/veyra/engine/GpuOverlay*.h: the same in-swapchain compositor",
     "include/veyra/engine/RecordingHud.h: Veyra's recording and replay",
-    "include/veyra/engine/CudaSliceGuard.h: Veyra's presenter pacing; the player presents"
+    "include/veyra/engine/CudaSliceGuard.h: Veyra's presenter pacing; the player presents",
+    "include/veyra/engine/AdaptiveFgMultiplier.h: PushFPS's edit swaps in its live-game PushAdaptiveFg; we build Veyra's (PORT-2: DON'T)",
+    "include/veyra/engine/FramePacingRepair.h: PushFPS's edit swaps in its live-game PushPacingRepair; the player presents (PORT-2: DON'T)",
+    "include/veyra/engine/NrFineTuneSettings.h: PushFPS's edit adds pushShape, an app-level shape not imported (PORT-2: DON'T)",
+    "include/veyra/pipeline/VfgAmdDmlBackend.h: PushFPS's edit adds a software-adapter test switch; our warp knob covers it (PORT-2: DON'T)",
+    "src/pipeline/VfgAmdDmlBackend.cpp: PushFPS's edit collapses the runtime search to its one PushFlow folder; ours keeps the multi-folder pick (PORT-2: DON'T)"
   ],
   "rows": [
     {"id": "hud.lock", "kind": "switch", "choice": "hud.lock",
@@ -80,7 +85,7 @@
      "candidates": {
        "veyra": {"files": ["include/veyra/engine/GraphDescription.h", "include/veyra/engine/EnhancementSettings.h"]},
        "pushfps": {"files": ["include/veyra/engine/GraphDescription.h", "include/veyra/engine/EnhancementSettings.h"]}},
-     "measuredOn": {"veyra": "v2.2.4", "pushfps": "v4.8.0"}, "evidence": "every field is set by pushcore or listed as left at its default; v2.2.5 adds hdrHighlightProtection (set: nrHdrProtect), fgSmooth and liveSource (live capture only: default); PushFPS v4.8.0 = v4.7.1 + Veyra 2.2.5 merge (4be50a12 = our engine.commit) + app commits; PORT-2 reconcile: one fence hunk taken, rest equal or named DON'T (ids, PushFlow 16X cap, hud/subtitle switch rows kept)", "measure": "field-check (read the new fields)", "status": "decided"},
+     "measuredOn": {"veyra": "v2.2.5", "pushfps": "v4.8.0"}, "evidence": "every field is set by pushcore or listed as left at its default; v2.2.5 adds hdrHighlightProtection (set: nrHdrProtect), fgSmooth and liveSource (live capture only: default); PushFPS v4.8.0 = v4.7.1 + Veyra 2.2.5 merge (4be50a12 = our engine.commit) + app commits; PORT-2 reconcile: one fence hunk taken, rest equal or named DON'T (ids, PushFlow 16X cap, hud/subtitle switch rows kept)", "measure": "field-check (read the new fields)", "status": "decided"},
     {"id": "layer", "kind": "layer", "pick": "pushfps",
      "candidates": {
        "pushfps": {"files": ["include/veyra/engine/PushResponse.h", "include/veyra/engine/ExportFeaturePolicy.h", "CMakeLists.txt", "include/veyra/pipeline/EnhanceGraph.h", "src/pipeline/EnhanceGraph.cpp"]}},
