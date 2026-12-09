@@ -144,7 +144,7 @@ inline pm::Display ResolveDisplay(const pm::Display& queried, bool haveWindow, p
 // the one translation (logic/settings/to_core.h) with this route's facts: srcW/srcH the visible source size; srcHdr a PQ/HLG source;
 // displayHdr what the output is presented as. The core is not open yet: all features, FitCore takes out what it lacks
 inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d, UINT srcW, UINT srcH, bool srcHdr, bool displayHdr, std::wstring* note,
-                               pm::CoreRouteId route = pm::kRoutePcHost, uint32_t features = ~0u, uint32_t features2 = ~0u)
+                               pm::RouteId route = pm::kRoutePcHost, uint32_t features = ~0u, uint32_t features2 = ~0u)
 {
     pm::CoreIn in; in.route = route; in.features = features; in.features2 = features2; in.display = &d; in.visW = srcW; in.visH = srcH;
     in.hdrOut = displayHdr; in.srcHdr = srcHdr;   // no display peak reading on these routes (DISP-1)
