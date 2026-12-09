@@ -7,6 +7,7 @@
 #include <string>
 #include "IMediaSideData.h"
 #include "pushmpc/pushcore_abi.h"
+#include "pushmpc/pushcore_outinfo.h"   // SyncOutputInfo, shared with the other hosts
 #include "../../logic/hdr/side_trace.h"
 
 // mastering display primaries (x, y of G, B, R, IMediaSideData's order) and D65 white; the min stated instead of 0 ("unknown")
@@ -43,17 +44,4 @@ inline void ApplyOutputSide(SideData& s, const pm::OutputSide& rule, const PushC
     s.m.erase(IID_MediaSideDataHDR10Plus);
     s.m.erase(IID_MediaSideDataHDRContentLightLevel);
     SetHdr10Side(s, 1, h.maxMasteringLuminance, h.minMasteringLuminance / 10000.0, h.maxContentLightLevel, h.maxFrameAverageLightLevel);
-}
-// PASS-4: the one re-read of the running core's output info (the copier thread, under the filter's core lock): cur takes it when
-// its generation moved (the core publishes one at open, at every live apply and on a failed HDR curve pass); false = no read
-template <class LogFn>
-inline bool SyncOutputInfo(const PushCoreApi* api, PushCore* c, PushCoreOutputInfo& cur, LogFn log)
-{
-    PushCoreOutputInfo oi = {};
-    if (!c || api->outputInfo(c, &oi) != PUSHCORE_OK) return false;
-    if (oi.generation == cur.generation) return true;
-    if (oi.hdrOutput) log(std::format("output info generation {} (was {}): HDR metadata rewritten={} peak={} min={} cll={} fall={}", oi.generation, cur.generation,
-        oi.hdrMetaRewritten, oi.hdr10Metadata.maxMasteringLuminance, oi.hdr10Metadata.minMasteringLuminance, oi.hdr10Metadata.maxContentLightLevel, oi.hdr10Metadata.maxFrameAverageLightLevel));
-    cur = oi;
-    return true;
 }
