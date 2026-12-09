@@ -17628,6 +17628,199 @@ index 0000000..161a56b
 +    std::printf("%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
 +    return failures ? 1 : 0;
 +}
+diff --git a/tests/integration/SrMotionProbe.h b/tests/integration/SrMotionProbe.h
+new file mode 100644
+index 0000000..7a58f19
+--- /dev/null
++++ b/tests/integration/SrMotionProbe.h
+@@ -0,0 +1,30 @@
++// Test-only motion probe: one R16G16_FLOAT field (current->previous, output pixels) uploaded into
++// GraphDescription::srMotionProbe. Shared by the SR reconstruction and SR quality tests; never a product path.
++#pragma once
++#include "veyra/pipeline/EnhanceGraph.h"
++#include "veyra/gfx/CommandSlotRing.h"
++#include <cstdint>
++namespace veyra::testing {
++struct SrMotionProbe{
++    pipeline::ComPtr<ID3D12Resource> texture,upload;unsigned width=0,height=0;bool written=false;
++    bool create(ID3D12Device* device,unsigned w,unsigned h){
++        width=w;height=h;texture=pipeline::makeTexture(device,w,h,DXGI_FORMAT_R16G16_FLOAT,false);
++        upload=pipeline::makeUploadBuffer(device,uint64_t(w)*h*4);return texture&&upload;
++    }
++    // fill(x,y,xy) writes one pixel's half-float pair; the texture ends readable by the graph.
++    template<class Fill> bool write(gfx::CommandSlotRing& ring,Status& status,Fill&& fill){
++        void* data=nullptr;if(FAILED(upload->Map(0,nullptr,&data)))return false;
++        auto* p=static_cast<uint16_t*>(data);
++        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)fill(x,y,p+(size_t(y)*width+x)*2);
++        upload->Unmap(0,nullptr);unsigned slot=0;auto* list=ring.acquireNext(slot,status);if(!list)return false;
++        D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++        b.Transition={texture.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,written?D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST};
++        list->ResourceBarrier(1,&b);written=true;
++        D3D12_TEXTURE_COPY_LOCATION dst{},src{};dst.pResource=texture.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++        src.pResource=upload.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint.Footprint={DXGI_FORMAT_R16G16_FLOAT,width,height,1,width*4};
++        list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
++        b.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;b.Transition.StateAfter=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;list->ResourceBarrier(1,&b);
++        return ring.submitAndSignal(slot)&&ring.drainQueue();
++    }
++};
++}
+diff --git a/tests/integration/SrQualityTests.cpp b/tests/integration/SrQualityTests.cpp
+index 150c1fb..52e6553 100644
+--- a/tests/integration/SrQualityTests.cpp
++++ b/tests/integration/SrQualityTests.cpp
+@@ -1,5 +1,6 @@
+ #include "veyra/pipeline/EnhanceGraph.h"
+ #include "LanczosReference.h"
++#include "SrMotionProbe.h"
+ #include "veyra/engine/GraphDescription.h"
+ #include "veyra/gfx/D3D12DeviceContext.h"
+ #include "veyra/gfx/CommandSlotRing.h"
+@@ -22,19 +23,26 @@
+ extern "C" {
+ #include <libavutil/frame.h>
+ #include <libavutil/pixfmt.h>
++#include <libavutil/imgutils.h>
+ #include <libswscale/swscale.h>
+ }
+ 
+ // Matched deterministic frames, actual SDK evaluation and output pixels.
+ // Readbacks are restricted to this test; these are not playback timings.
+-static int referenceTest(const std::filesystem::path& directory,const std::wstring& path,int seconds,bool moving,bool zeroMotion,int inputHeight,int outputHeight,bool models=false,bool xessOnly=false){
++// pan>0 (oracle-motion ceiling): one decoded 4K frame shifted right by pan px per frame (edge clamped), the same
++// Lanczos path to the input, and DLSS fed the exact vectors (current->previous, output pixels) through srMotionProbe.
++static int referenceTest(const std::filesystem::path& directory,const std::wstring& path,int seconds,bool moving,bool zeroMotion,int inputHeight,int outputHeight,bool models=false,bool xessOnly=false,int pan=0){
+     using namespace veyra;
+     std::filesystem::create_directories(directory);Logger::instance().openFile((directory/L"engine.log").wstring());
+     gfx::D3D12DeviceContext ctx;gfx::CommandSlotRing ring;Status status;
+     if(!ctx.initialize({},status)||!ring.initialize(ctx.device(),ctx.directQueue(),ctx.fence(),ctx.fenceEvent(),4,status))return 2;
+-    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;};
++    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;float vectors=0;};
+     bool ok=true;
+-    const std::vector<Case> cases=models
++    const std::vector<Case> cases=pan
++        ?std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},
++            {"dlss-M",0,false,true,1,1},{"dlss-M-zero",0,false,true,1,0},{"dlss-M-neg",0,false,true,1,-1},
++            {"dlss-M-half",0,false,true,1,.5f},{"dlss-M-double",0,false,true,1,2}}
++        :models
+         ?std::vector<Case>{{"dlss-K",0,false,true,0},{"dlss-M",0,false,true,1},{"dlss-L",0,false,true,2}}
+         :xessOnly?std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"xess",engine::kVideoSrXess,false,true}}
+         :std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},
+@@ -52,7 +60,9 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+         settings.nrPolicy=pipeline::NrSizePolicy::Native;settings.srMotion=zeroMotion?engine::MotionSource::Zero:engine::MotionSource::OpticalFlow;
+         engine::StageRequest request;request.height=test.reference?outputHeight:inputHeight;request.width=request.height*16/9;request.sr=settings.sr;
+         pipeline::EnhanceGraphDesc desc;engine::describeStages(request,settings,desc);
+-        desc.enableSr=test.enabled;desc.rgbInput=true;desc.runtimeAbsPath=runtime::localRuntimeDirectory().wstring();
++        desc.enableSr=test.enabled;desc.rgbInput=true;if(pan)desc.outputDitherStep=0;desc.runtimeAbsPath=runtime::localRuntimeDirectory().wstring();
++        testing::SrMotionProbe motion;
++        if(pan&&test.enabled&&test.quality==0){if(!motion.create(ctx.device(),desc.workWidth,desc.workHeight))return 2;desc.srMotionProbe=motion.texture.Get();}
+         pipeline::EnhanceGraph graph(ctx,ring);if(!graph.initialize(desc)||!graph.createViews())return 2;
+         graph.recordGpuTimings();std::ofstream timings(directory/(std::string(test.name)+"-gpu.csv"));timings<<"frame,srMs\n";
+         auto freeFrame=[](AVFrame* frame){av_frame_free(&frame);};
+@@ -69,25 +79,48 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+         const int* coefficients=sws_getCoefficients(matrix);
+         if(sws_setColorspaceDetails(scaler,coefficients,natural->color_range==AVCOL_RANGE_JPEG,
+             coefficients,1,0,1<<16,1<<16)<0){sws_freeContext(scaler);return 2;}
++        // pan: the decoded frame once at full size (the same colour conversion), shifted per frame, then the same Lanczos down.
++        std::unique_ptr<AVFrame,decltype(freeFrame)> base(pan?av_frame_alloc():nullptr,freeFrame),shifted(pan?av_frame_alloc():nullptr,freeFrame);
++        SwsContext* panScaler=nullptr;const int panFlags=SWS_LANCZOS|SWS_FULL_CHR_H_INP|SWS_FULL_CHR_H_INT|SWS_ACCURATE_RND|SWS_BITEXACT;
++        if(pan){
++            for(auto* f:{base.get(),shifted.get()}){if(!f)return 2;f->format=AV_PIX_FMT_RGBA;f->width=natural->width;f->height=natural->height;if(av_frame_get_buffer(f,32)<0)return 2;}
++            auto* full=sws_getContext(natural->width,natural->height,AVPixelFormat(natural->format),base->width,base->height,AV_PIX_FMT_RGBA,panFlags,nullptr,nullptr,nullptr);
++            if(!full||sws_setColorspaceDetails(full,coefficients,natural->color_range==AVCOL_RANGE_JPEG,coefficients,1,0,1<<16,1<<16)<0||
++               sws_scale(full,natural->data,natural->linesize,0,natural->height,base->data,base->linesize)!=base->height){sws_freeContext(full);return 2;}
++            sws_freeContext(full);
++            if(!test.reference&&!(panScaler=sws_getContext(base->width,base->height,AV_PIX_FMT_RGBA,frame->width,frame->height,AV_PIX_FMT_RGBA,panFlags,nullptr,nullptr,nullptr)))return 2;
++        }
+         bool passed=true;uint64_t firstEvaluations=0;double lastPts=0;
+         for(unsigned i=0;i<32&&passed;++i){
+             if(i&&moving&&(media.read(packet,&natural)!=source::SourceReadStatus::Frame||!natural)){passed=false;break;}
+-            if(sws_scale(scaler,natural->data,natural->linesize,0,natural->height,frame->data,frame->linesize)!=frame->height){passed=false;break;}
++            if(pan){
++                // 2-D: (pan*i, ceil(i/2)) cycles all four half-pixel phases of the input
++                const int step=pan*int(i),down=int(i+1)/2;
++                for(int y=0;y<base->height;++y){const auto* s=base->data[0]+size_t(std::max(0,y-down))*base->linesize[0];auto* d=shifted->data[0]+size_t(y)*shifted->linesize[0];
++                    for(int x=0;x<base->width;++x)std::memcpy(d+size_t(x)*4,s+size_t(std::max(0,x-step))*4,4);}
++                if(test.reference)av_image_copy_plane(frame->data[0],frame->linesize[0],shifted->data[0],shifted->linesize[0],frame->width*4,frame->height);
++                else if(sws_scale(panScaler,shifted->data,shifted->linesize,0,shifted->height,frame->data,frame->linesize)!=frame->height){passed=false;break;}
++                // Exact vectors: content moved +pan px, so current->previous is -pan (zero on the first frame).
++                const uint16_t dx=i&&test.vectors?DirectX::PackedVector::XMConvertFloatToHalf(-pan*test.vectors):0,dy=i%2&&test.vectors?DirectX::PackedVector::XMConvertFloatToHalf(-test.vectors):0;
++                if(motion.texture&&!motion.write(ring,status,[&](unsigned,unsigned,uint16_t* p){p[0]=dx;p[1]=dy;})){passed=false;break;}
++            }
++            else if(sws_scale(scaler,natural->data,natural->linesize,0,natural->height,frame->data,frame->linesize)!=frame->height){passed=false;break;}
+             frame->color_range=AVCOL_RANGE_JPEG;frame->color_primaries=natural->color_primaries;frame->color_trc=natural->color_trc;frame->colorspace=AVCOL_SPC_RGB;
+             pipeline::EnhanceGraph::FrameOutputs out;
+             lastPts=moving?packet.pts.toDouble():seconds+i/30.0;
+             passed=graph.process(frame,lastPts*1000,i==0,out,i+1)&&ring.waitIdle();
+             for(const auto& t:graph.takeGpuTimings()){const auto& v=t.gpu[size_t(diagnostics::GpuStage::Sr)];if(v.milliseconds)timings<<t.identity.sourceFrameId<<','<<*v.milliseconds<<'\n';}
+             if(i==0)firstEvaluations=graph.metrics().srEvaluateCount;
+-            if(passed&&(i==0||i==7||i==31)){
++            if(passed&&(i==0||i==7||i==31||(pan&&i==30))){
+                 sink::RgbaImage image;passed=sink::readRgba8(ctx,ring,graph.videoFrameResource(out.videoSlot),image)&&
+                     sink::saveImage((directory/(std::string(test.name)+"-f"+std::to_string(i+1)+".png")).wstring(),image,false);
+             }
+         }
+-        sws_freeContext(scaler);
++        sws_freeContext(scaler);sws_freeContext(panScaler);
+         const auto evaluations=graph.metrics().srEvaluateCount;
+-        passed=passed&&evaluations==(test.enabled?32u:0u);ok=passed&&ok;
+-        std::cout<<"SR_REFERENCE case="<<test.name<<" moving="<<moving<<" zeroMotion="<<zeroMotion<<" source="<<request.width<<'x'<<request.height
++        const auto resets=graph.metrics().resetCount;
++        passed=passed&&evaluations==(test.enabled?32u:0u)&&(!pan||resets==1);ok=passed&&ok;
++        std::cout<<"SR_REFERENCE case="<<test.name<<" moving="<<moving<<" zeroMotion="<<zeroMotion<<" pan="<<pan<<" vectors="<<(motion.texture?test.vectors:9.f)<<" resets="<<resets<<" source="<<request.width<<'x'<<request.height
+                  <<" target="<<desc.workWidth<<'x'<<desc.workHeight<<" sourceStartPts="<<startPts<<" sourceEndPts="<<packet.pts.toDouble()
+                  <<" firstEvaluations="<<firstEvaluations<<" evaluations="<<evaluations<<" passed="<<passed<<std::endl;
+         ring.drainQueue();graph.shutdown();media.close();
+@@ -939,7 +972,7 @@ int wmain(int argc,wchar_t** argv){
+         if(mode.starts_with(L"legacy-"))return 2; // withdrawn experiment; no production toggle remains
+         const int result=referenceTest(argv[1],argv[3],std::stoi(argv[4]),mode.ends_with(L"moving"),mode.starts_with(L"zero-"),
+             mode.find(L"p720")!=std::wstring_view::npos?720:1080,mode.find(L"qhd")!=std::wstring_view::npos?1440:2160,
+-            std::wstring_view(argv[2])==L"models",std::wstring_view(argv[2])==L"xess-reference");
++            std::wstring_view(argv[2])==L"models",std::wstring_view(argv[2])==L"xess-reference",mode==L"pan"?3:0);
+         CoUninitialize();return result;
+     }
+     const bool baseline=argc>2&&std::wstring_view(argv[2])==L"baseline";
+diff --git a/tests/integration/SrReconstructionTests.cpp b/tests/integration/SrReconstructionTests.cpp
+index e36d97b..cdf7214 100644
+--- a/tests/integration/SrReconstructionTests.cpp
++++ b/tests/integration/SrReconstructionTests.cpp
+@@ -3,6 +3,7 @@
+ #include "veyra/gfx/D3D12DeviceContext.h"
+ #include "veyra/gfx/CommandSlotRing.h"
+ #include "veyra/sink/ImageExportSink.h"
++#include "SrMotionProbe.h"
+ #include <d3d12sdklayers.h>
+ #include <algorithm>
+ #include <array>
+@@ -26,9 +27,9 @@ int experiment(const std::filesystem::path& dir,unsigned scene){
+         gfx::D3D12DeviceContext ctx;gfx::CommandSlotRing ring;Status status;gfx::DeviceContextDesc dd;dd.enableDebugLayer=true;
+         if(!ctx.initialize(dd,status)||!ring.initialize(ctx.device(),ctx.directQueue(),ctx.fence(),ctx.fenceEvent(),6,status))return 2;
+         pipeline::EnhanceGraph graph(ctx,ring);pipeline::EnhanceGraphDesc gd;gd.sourceWidth=W/2;gd.sourceHeight=H/2;gd.workWidth=W;gd.workHeight=H;gd.rgbInput=true;gd.enableNr=false;gd.enableFg=false;gd.enableSr=mode!=0;gd.enableNvofStandalone=true;gd.runtimeAbsPath=(std::filesystem::path(VEYRA_PROJECT_ROOT)/"runtime_local/nvidia").wstring();
+-        pipeline::ComPtr<ID3D12Resource> motion,upload;
++        testing::SrMotionProbe motion;
+         gd.validateMotion=mode!=7;
+-        if(mode>=3&&mode<=6){motion=pipeline::makeTexture(ctx.device(),W,H,DXGI_FORMAT_R16G16_FLOAT,false);upload=pipeline::makeUploadBuffer(ctx.device(),uint64_t(W)*H*4);if(!motion||!upload)return 2;gd.srMotionProbe=motion.Get();}
++        if(mode>=3&&mode<=6){if(!motion.create(ctx.device(),W,H))return 2;gd.srMotionProbe=motion.texture.Get();}
+         if(mode==3){
+             auto invalid=gd;invalid.workWidth=W-1;if(graph.initialize(invalid))return 1;
+             invalid=gd;invalid.enableSr=false;if(graph.initialize(invalid))return 1;
+@@ -42,15 +43,8 @@ int experiment(const std::filesystem::path& dir,unsigned scene){
+         uint64_t absolute=0,squared=0,samples=0,temporal=0,temporalSamples=0;unsigned maximum=0;bool ok=true;
+         uint64_t warmAbsolute=0,warmSamples=0,warmTemporal=0,warmTemporalSamples=0;
+         for(unsigned frame=0;frame<N&&ok;++frame){
+-            if(motion){
+-                void* data=nullptr;if(FAILED(upload->Map(0,nullptr,&data))){ok=false;break;}
+-                for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){const bool object=scene==1&&foreground(x,y,frame);const int px=int(x)+(object?-8:4);const bool valid=frame>0&&mode!=4&&px>=0&&px<int(W)&&(scene==0||foreground(px,y,frame-1)==object);
+-                    uint16_t dx=valid?(object?0xc800:0x4400):0;if(valid&&mode==5)dx^=0x8000;auto* p=static_cast<uint16_t*>(data)+(size_t(y)*W+x)*2;p[0]=dx;p[1]=0;}
+-                upload->Unmap(0,nullptr);unsigned slot=0;auto* list=ring.acquireNext(slot,status);if(!list){ok=false;break;}
+-                D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={motion.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,frame?D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST};list->ResourceBarrier(1,&b);
+-                D3D12_TEXTURE_COPY_LOCATION dst{},src{};dst.pResource=motion.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;src.pResource=upload.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint.Footprint={DXGI_FORMAT_R16G16_FLOAT,W,H,1,W*4};list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);b.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;b.Transition.StateAfter=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;list->ResourceBarrier(1,&b);
+-                if(!ring.submitAndSignal(slot)||!ring.drainQueue()){ok=false;break;}
+-            }
++            if(motion.texture&&!motion.write(ring,status,[&](unsigned x,unsigned y,uint16_t* p){const bool object=scene==1&&foreground(x,y,frame);const int px=int(x)+(object?-8:4);const bool valid=frame>0&&mode!=4&&px>=0&&px<int(W)&&(scene==0||foreground(px,y,frame-1)==object);
++                uint16_t dx=valid?(object?0xc800:0x4400):0;if(valid&&mode==5)dx^=0x8000;p[0]=dx;p[1]=0;})){ok=false;break;}
+             // Every sample derives from the same exact high-resolution scene.
+             for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
+                 const int q=int(x)+int(frame)*4;const bool object=scene==1&&foreground(x,y,frame);
 diff --git a/tests/unit/NrReuseTests.cpp b/tests/unit/NrReuseTests.cpp
 index 24beb93..2950f83 100644
 --- a/tests/unit/NrReuseTests.cpp
