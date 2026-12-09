@@ -10,7 +10,7 @@
     "candidates": "source -> files (implementation files only); native: the descriptor value that selects it (switch rows)",
     "choice": "switch rows: the choice type that holds the pick (schema/auto/types.json, the one home: its provider order, first = Auto's pick; each candidate names its provider as impl)",
     "pick": "patch, merged and ours rows: the candidate the engine patch carries",
-    "unknown": "a source's counterpart not mapped to a path yet (engine-watch does not see it)",
+    "notBuilt": "a source's counterpart file the engine patch does not carry (engine-watch does not see it; read by hand on a move)",
     "measuredOn": "upstream tags the evidence was taken on; reading = no measurement",
     "measure": "how a decision is made"
   },
@@ -60,8 +60,8 @@
     {"id": "nvof.session", "kind": "patch", "pick": "veyra",
      "candidates": {
        "veyra": {"files": ["include/veyra/ngx/NvOfSession.h", "src/ngx/NvOfSession.cpp", "src/ngx/NvOfSessionStub.cpp"]},
-       "pushfps": {"files": ["include/veyra/ngx/NvOfSession.h", "src/ngx/NvOfSession.cpp"], "unknown": "its stub (SRC-1 named src/ngx/NvOfSessionUnavailable.cpp, not re-checked; dropped by the patch): no local PushFPS tree"}},
-     "measuredOn": {"veyra": "v2.2.3", "pushfps": "v4.5.8"}, "evidence": "D8: no behaviour change; builtWithSdk() kept", "measure": "capability line equal", "status": "decided"},
+       "pushfps": {"files": ["include/veyra/ngx/NvOfSession.h", "src/ngx/NvOfSession.cpp"], "notBuilt": ["src/ngx/NvOfSessionUnavailable.cpp: its stub; Veyra's NvOfSessionStub.cpp serves"]}},
+     "measuredOn": {"veyra": "v2.2.3", "pushfps": "v4.8.0"}, "evidence": "D8: no behaviour change; builtWithSdk() kept (v4.8.0: NvOfSession.h/.cpp equal to ours)", "measure": "capability line equal", "status": "decided"},
     {"id": "sr.resolve", "kind": "merged", "pick": "pushmpc",
      "candidates": {
        "veyra": {"files": ["shaders/SrResolve.hlsl", "shaders/HdrVideoSrRestore.hlsl", "shaders/ScaleBlit.hlsl", "shaders/Lanczos2Reduce.hlsli", "include/veyra/pipeline/Lanczos2Reduce.h"]},
@@ -80,10 +80,10 @@
      "candidates": {
        "veyra": {"files": ["include/veyra/engine/GraphDescription.h", "include/veyra/engine/EnhancementSettings.h"]},
        "pushfps": {"files": ["include/veyra/engine/GraphDescription.h", "include/veyra/engine/EnhancementSettings.h"]}},
-     "measuredOn": {"veyra": "v2.2.4"}, "evidence": "every field is set by pushcore or listed as left at its default; v2.2.5 adds hdrHighlightProtection (set: nrHdrProtect), fgSmooth and liveSource (live capture only: default)", "measure": "field-check (read the new fields)", "status": "stale"},
+     "measuredOn": {"veyra": "v2.2.4", "pushfps": "v4.8.0"}, "evidence": "every field is set by pushcore or listed as left at its default; v2.2.5 adds hdrHighlightProtection (set: nrHdrProtect), fgSmooth and liveSource (live capture only: default); PushFPS v4.8.0 = v4.7.1 + Veyra 2.2.5 merge (4be50a12 = our engine.commit) + app commits; PORT-2 reconcile: one fence hunk taken, rest equal or named DON'T (ids, PushFlow 16X cap, hud/subtitle switch rows kept)", "measure": "field-check (read the new fields)", "status": "decided"},
     {"id": "layer", "kind": "layer", "pick": "pushfps",
      "candidates": {
        "pushfps": {"files": ["include/veyra/engine/PushResponse.h", "include/veyra/engine/ExportFeaturePolicy.h", "CMakeLists.txt", "include/veyra/pipeline/EnhanceGraph.h", "src/pipeline/EnhanceGraph.cpp"]}},
-     "measuredOn": {"pushfps": "v4.7.1"}, "evidence": "files with no Veyra counterpart; any change blocks moving the PushFPS pin", "measure": "compile", "status": "decided"}
+     "measuredOn": {"pushfps": "v4.8.0"}, "evidence": "files with no Veyra counterpart; any change blocks moving the PushFPS pin. v4.8.0 = v4.7.1 + Veyra 2.2.5 merge (4be50a12 = our engine.commit) + app commits; PORT-2 reconcile: one fence hunk taken, rest equal or named DON'T: taken = EnhanceGraph.cpp preCopiedFgBackend gains ||pushFlow_ (upstream v4.8.0 :7008; the real frame's ready fence is its own video fence under PushFlow)", "measure": "compile", "status": "decided"}
   ]
 }
