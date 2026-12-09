@@ -1,5 +1,5 @@
-# PushMPC's D3D11 shaders are compiled with the program that uses them: pm_d3d11_shaders(<target> <file>...) turns the rows below of those
-# files into bytecode arrays inside the target, named in its generated d3d11_built.h (pushmpc::shaders::built), so nothing
+# PushMPC's D3D11 shaders are compiled with the program that uses them: pm_d3d11_shaders(<target> <file or entry>...) turns the rows below
+# of those files, or just those entries, into bytecode arrays inside the target, named in its generated d3d11_built.h (pushmpc::shaders::built), so nothing
 # compiles on the user's PC. The step is the engine's own (cmake/VeyraShaders.cmake: one custom command per shader, the compiler from the newest
 # Windows kit) with fxc: dxc writes DXIL only, D3D11 takes DXBC only. Needs no engine: the core, its tests and the filter's share it.
 
@@ -51,9 +51,6 @@ function(pm_d3d11_shaders target)
     string(REPLACE " " ";" defines "${CMAKE_MATCH_2}")
     string(REPLACE " " ";" entries "${CMAKE_MATCH_3}")
     set(profile "${CMAKE_MATCH_4}")
-    if(NOT file IN_LIST ARGN)
-      continue()
-    endif()
     if(NOT profile)
       set(profile cs_5_0)
     endif()
@@ -63,6 +60,9 @@ function(pm_d3d11_shaders target)
     string(REGEX REPLACE "[;=]" "" sfx "${sfx}")
     list(TRANSFORM defines PREPEND "/D")
     foreach(e IN LISTS entries)
+      if(NOT file IN_LIST ARGN AND NOT e IN_LIST ARGN)
+        continue()
+      endif()
       set(n "${e}${sfx}")
       add_custom_command(OUTPUT "${dir}/${n}.h"
         COMMAND "${fxc}" /nologo /T ${profile} /O3 /E ${e} ${defines} /Vn k${n} /Fh "${dir}/${n}.h" "${src}/${file}.hlsl"

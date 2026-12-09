@@ -100,7 +100,7 @@ set_target_properties(osd_picture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_B
 target_compile_definitions(osd_picture PRIVATE UNICODE _UNICODE NOMINMAX PM_ENGINE_PIN="${CMAKE_CURRENT_SOURCE_DIR}/../scripts/engine-pin.json")   # OSD-M2: the versions' one home
 target_compile_options(osd_picture PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(osd_picture PRIVATE user32 gdi32 ole32 windowscodecs dxgi version d3d11)
-pm_d3d11_shaders(osd_picture filter_output)
+pm_d3d11_shaders(osd_picture VS PS_RGB CS_RGB2Y416)
 
 # A property page as a PNG off screen (VRR-W7): the page template from the built filter (resources only), a fixture, WM_PRINT;
 # hidden parent, never shown. Layout checks (text that does not fit, overlaps) and the pictures for rebuild row b07
