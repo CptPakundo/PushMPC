@@ -294,9 +294,7 @@ void NvLinuxCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VS
     const GpuInfo& g = Probe(in, a);
     if (!g.driver || !g.runtime) { a->freeNode(node); return fail(!g.driver ? g.why : g.runtimeWhy); }
     Settings s = LoadSettings([](const char* n) { return ReadSetting(n); });
-    std::string overrides;
-    for (const char* key : { "enable", "auto_preset", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method", "hud_lock" })
-        if (const std::string v = NArg(in, a, key); !v.empty() && ApplyArg(s, key, v)) overrides += std::format(" {}={}", key, v);
+    const std::string overrides = ApplyArgs(s, [&](const std::string& k) { return NArg(in, a, k.c_str()); });   // the hosts' one argument list
     if (!s.enable) { Log("nvidia: PushMPC is off (Enable = 0): the clip passes through"); a->mapConsumeNode(out, "clip", node, maReplace); return; }
 
     // the colour to start from: the arguments, else a guess from the format (each frame's properties then win)

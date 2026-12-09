@@ -45,6 +45,12 @@ inline bool FastModelEnabled(const char* knob, bool quickGraph, bool fg)
     return !(knob && knob[0] == '0' && knob[1] == 0);
 }
 
+// WIRE-A2b-4k: the ONE "fast model asked" fact for the graph (EnhanceGraph vfgFastFallback) and pushcore's ladder (fastLive):
+// pin = the VfgFastFallback row (E-ABI EXT_VFG_FAST: -1 Auto, 0 Off, 1 On); wanted = FastModelWanted (the per-pair default);
+// veyra = Veyra's own rule (EngineController: async VFG, High at >= 3x or auto-regulate, multiplier >= 2). Auto = the default
+// asker; Off = never (both askers); On = either asker.
+inline bool FastAsked(int pin, bool wanted, bool veyra) { return pin < 0 ? wanted : pin != 0 && (wanted || veyra); }
+
 enum class Admit { Evaluate, Reduced, Skip, FastForBudget };
 
 // Mirrors PushCoreGpu.cpp admit() for levels 0..2 and adds level 3.

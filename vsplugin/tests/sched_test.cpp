@@ -479,6 +479,29 @@ static void TestAuto()
     // ToCore carries the choice
     const PushCoreSettings ps = ToCore(s3, c, d, src.w, src.h, false, false, nullptr);
     CHECK(ps.structSize == sizeof(PushCoreSettings) && ps.multiplier == 3 && ps.fgBackend == PUSHCORE_FG_VFG && ps.cutGuard >= 1);
+    {   // the settings -> core wire: Auto sends nothing; a pinned word reaches its field + bit (Decide's Resolve, ToCore's Fill) and rebuilds
+        uint32_t wireBits = 0;
+        for (const pm::wire::Row& r : pm::wire::kRows) for (int k = 0; k < r.nTargets; ++k) wireBits |= r.targets[k].bit;
+        pm::Settings sp = s3; sp.fgBorderGuard = 1;
+        const PushCoreSettings pp = ToCore(sp, pm::Decide(sp, src, d, costs, g), d, src.w, src.h, false, false, nullptr);
+        CHECK((ps.extMask & wireBits) == 0 && (pp.extMask & wireBits) == PUSHCORE_EXT_FG_GUARDS && pp.fgGuards == 2u && !pm::wire::SameGraph(ps, pp));
+        // the hosts' one option list (ApplyOptions: VapourSynth by the exact name, mpv's D3D11 engine by the lower-cased key):
+        // every row's key with each of its words lands what wire::Parse gives
+        bool all = true;
+        for (int i = 0; i < pm::wire::kRowCount; ++i) {
+            const pm::settings::Desc& dd = pm::settings::kTable[pm::wire::kRows[i].desc];
+            const std::wstring key = pm::wire::Key(pm::wire::kRows[i]);
+            for (int j = 0; j < dd.nWords; ++j) {
+                const std::string wd = dd.words[j].word; const std::wstring ww(wd.begin(), wd.end());
+                pm::Settings vs = s3, mpv = s3; vs.*pm::wire::kMembers<pm::Settings>[i] = mpv.*pm::wire::kMembers<pm::Settings>[i] = 99; int want = 0;
+                ApplyOptions(vs, [&](const std::wstring& k) { return k == key ? ww : std::wstring(); });
+                ApplyOptions(mpv, [&](std::wstring k) { for (wchar_t& c : k) c = wchar_t(towlower(c)); return _wcsicmp(k.c_str(), key.c_str()) == 0 && k != key ? ww : std::wstring(); });
+                all = all && pm::wire::Parse(pm::wire::kRows[i], std::wstring_view(ww), want)
+                      && vs.*pm::wire::kMembers<pm::Settings>[i] == (ww.empty() ? 99 : want) && mpv.*pm::wire::kMembers<pm::Settings>[i] == (ww.empty() ? 99 : want);   // an empty option = not given
+            }
+        }
+        CHECK(all);
+    }
     // held-frame re-timing as the filter: Animation Auto = 1 (pushcore's gated route), On = 2, Off = 3 (P40: the live
     // flash / impact test alone, still shots only, with Flash protection On; 0 for a core without it, FitCore); none
     // without frame generation; the animation mode and the holds with it (Off: the live flash hold's two bits only)

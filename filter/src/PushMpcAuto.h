@@ -654,7 +654,6 @@ struct Choice {               // resolved values for pushcore and the filter
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (PushMpcPacing.h BuiltMult), else part A
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);
-    bool nrHdrProtect = kNrHdrProtectDefault; // HL-1: NVIDIA Neural Rendering's HDR highlight protection (NrHdrProtectOn of Settings.nrHdrProtect), Auto and Custom
     bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
     int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
@@ -664,7 +663,7 @@ struct Choice {               // resolved values for pushcore and the filter
     std::wstring batteryNote;            // "on battery: light profile" when it applies
     FgMethod fgMethod = FgMethod::Vfg;   // the method in use (Auto never)
     int fgQuality = 1;        // VFG model 0..2, or PushFlow tier 0..2
-    bool deband = false; int debandStrength = 1;
+    bool deband = false; int debandStrength = 1; wire::Values wire;   // wire: the wire rows' pinned values (Decide's wire::Resolve; kUnset = Auto)
     int grainRemoval = 0;      // pushcore grainRemoval: 0 off, 1 on (pinned), 2 Auto (on while the grain meter has evidence)
     double grainStrength = 0.8;
     std::wstring grainNote;
@@ -1175,7 +1174,7 @@ inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVs
 constexpr double kGuardFlowHoldMs = 1.0;
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{})
 {
-    Choice r;
+    Choice r; wire::Resolve(s, r.wire.v);   // the wire rows: the user's pinned words (policy values join here, B1)
     Costs c = costsIn;
     // RTX VSR on GTX 16 (unlock Gtx16Vsr): no tensor cores, the HMMA work runs on the FP16 units at a fraction of the
     // rate, so its prior is 4x the RTX card factor until the running graph has measured it (vsrScale learned)
@@ -1724,7 +1723,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else { nr = true; r.cleanNote = L"on"; }
     // battery Light runs without NR (its block below), so the FG plan never counts it (B2M finding 1)
     if (nr && d.battery && s.onBattery == BatteryMode::Light) { nr = false; r.nrAuto = false; r.cleanNote = L"off (on battery)"; }
-    r.nr = nr; r.nrHdrProtect = NrHdrProtectOn(s.nrHdrProtect);
+    r.nr = nr;
     // W4a (orchestrator's call, no new local measurement): the prior is the 1080p work size. Until this PC has measured NR
     // (learnedNr), an Auto preset that runs at its own size on a core that takes the dials counts the prior scaled up with the
     // NR work size (W4f: NrSizeScale, 3x at 4K; W4a's was the pixel ratio), never below the prior: so the first plan does not

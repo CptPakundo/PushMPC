@@ -637,61 +637,38 @@ int main()
                   L"E-ABI layout: block after grainStrength (128 -> 192 bytes), FEATURE2 bit 1, 11 EXT bits");
             // mask 0 (zero-init caller, or garbage in the fields): no engine field set, every value as today
             PushCoreSettings z{}; z.structSize = sizeof(PushCoreSettings);
-            PushCoreSettings junk = z; junk.vfgFlowRes = 720; junk.vsrStrength = 10; junk.smartSr = 1; junk.deblur = 2; junk.nisSharpness = 90; junk.fgGuards = 3; junk.hudProtect = 1; junk.videoDenoise = 1; junk.vfgMixed = 3;
-            const ea::Resolved r0 = ea::Resolve(z, true, true, false), rj = ea::Resolve(junk, true, true, false);
-            auto today = [](const ea::Resolved& r) { return r.mask == 0 && r.vfgFlowRes == 540 && r.vfgHighFlowRes == 540 && r.vfgQualityCap == 2 && !r.fastFallback && r.vsrStrength == 100
+            PushCoreSettings junk = z; junk.vfgFlowRes = 720; junk.vsrStrength = 10; junk.smartSr = 1; junk.deblur = 2; junk.nisSharpness = 90; junk.fgGuards = 3; junk.hudProtect = 1; junk.videoDenoise = 1; junk.vfgMixed = 3; junk.vfgFast = 1;
+            const ea::Resolved r0 = ea::Resolve(z, {true, true, true, true}, true, false), rj = ea::Resolve(junk, {true, true, true, true}, true, false);
+            auto today = [](const ea::Resolved& r) { return r.mask == 0 && r.vfgFlowRes == 540 && r.vfgHighFlowRes == 540 && r.vfgQualityCap == 2 && r.fastFallback == -1 && r.vsrStrength == 100
                 && !r.smartSr && r.deblurTier == 0 && r.fsrSharpness == 0 && r.nisSharpness == 25 && !r.antiFlicker && !r.borderGuard && r.hudProtect == 0 && !r.videoDenoise; };
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
-            // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
-            check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE))
-                  && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
-                  L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
-            // each bit reaches its field
-            auto one = [&](uint32_t bit, auto set) { PushCoreSettings p = z; p.extMask = bit; set(p); return ea::Resolve(p, true, true, false); };
-            const ea::Resolved f1 = one(PUSHCORE_EXT_VFG_FLOW, [](PushCoreSettings& p) { p.vfgFlowRes = 720; });
-            const ea::Resolved f1bad = one(PUSHCORE_EXT_VFG_FLOW, [](PushCoreSettings& p) { p.vfgFlowRes = 700; });
-            const ea::Resolved f2 = one(PUSHCORE_EXT_VFG_HIGH_FLOW, [](PushCoreSettings& p) { p.vfgHighFlowRes = 448; });
-            const ea::Resolved f3 = one(PUSHCORE_EXT_VFG_MIXED, [](PushCoreSettings& p) { p.vfgMixed = 3; });
-            const ea::Resolved f4 = one(PUSHCORE_EXT_VSR_STRENGTH, [](PushCoreSettings& p) { p.vsrStrength = 60; });
-            const ea::Resolved f5 = one(PUSHCORE_EXT_SMART_SR, [](PushCoreSettings& p) { p.smartSr = 1; });
-            const ea::Resolved f6 = one(PUSHCORE_EXT_DEBLUR, [](PushCoreSettings& p) { p.deblur = 3; });
-            const ea::Resolved f7 = one(PUSHCORE_EXT_FSR_RCAS, [](PushCoreSettings& p) { p.fsrSharpness = 150; });
-            const ea::Resolved f8 = one(PUSHCORE_EXT_NIS_SHARP, [](PushCoreSettings& p) { p.nisSharpness = 40; });
-            const ea::Resolved f9 = one(PUSHCORE_EXT_FG_GUARDS, [](PushCoreSettings& p) { p.fgGuards = 2; });
-            const ea::Resolved f10 = one(PUSHCORE_EXT_HUD_PROTECT, [](PushCoreSettings& p) { p.hudProtect = 2; });
-            const ea::Resolved f11 = one(PUSHCORE_EXT_VIDEO_DENOISE, [](PushCoreSettings& p) { p.videoDenoise = 1; });
-            check(f1.mask == PUSHCORE_EXT_VFG_FLOW && f1.vfgFlowRes == 720 && f1bad.mask == 0 && f1bad.vfgFlowRes == 540
-                  && f2.mask == PUSHCORE_EXT_VFG_HIGH_FLOW && f2.vfgHighFlowRes == 448 && f2.vfgFlowRes == 540
-                  && f3.mask == PUSHCORE_EXT_VFG_MIXED && f3.vfgQualityCap == 5 && f3.fastFallback
-                  && f4.mask == PUSHCORE_EXT_VSR_STRENGTH && f4.vsrStrength == 60 && f5.mask == PUSHCORE_EXT_SMART_SR && f5.smartSr
-                  && f6.mask == PUSHCORE_EXT_DEBLUR && f6.deblurTier == 3 && f7.mask == PUSHCORE_EXT_FSR_RCAS && f7.fsrSharpness == 100
-                  && f8.mask == PUSHCORE_EXT_NIS_SHARP && f8.nisSharpness == 40 && f9.mask == PUSHCORE_EXT_FG_GUARDS && f9.borderGuard && !f9.antiFlicker
-                  && f10.mask == PUSHCORE_EXT_HUD_PROTECT && f10.hudProtect == 2 && f11.mask == PUSHCORE_EXT_VIDEO_DENOISE && f11.videoDenoise,
-                  L"E-ABI each bit reaches its field (flow 720 / high 448 / mixed cap 5 + fast fallback / VSR 60 / Smart SR / deblur 3 / RCAS 150->100 / NIS 40 / border guard / HUD Regions / denoise)");
             // the gates: Smart SR / deblur only for RTX VSR on a real NVIDIA GPU; deblur not when an upscale is needed; mixed tiers VFG only
-            PushCoreSettings g = z; g.extMask = PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR | PUSHCORE_EXT_VFG_MIXED; g.smartSr = 1; g.deblur = 2; g.vfgMixed = 1;
-            const ea::Resolved notRtx = ea::Resolve(g, false, true, false), up = ea::Resolve(g, true, true, true), pf = ea::Resolve(g, true, false, false);
+            PushCoreSettings g = z; g.extMask = PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR | PUSHCORE_EXT_VFG_MIXED | PUSHCORE_EXT_VFG_FAST; g.smartSr = 1; g.deblur = 2; g.vfgMixed = 3; g.vfgFast = 1;
+            const ea::Resolved notRtx = ea::Resolve(g, {true, true, true, true}, false, false), up = ea::Resolve(g, {true, true, true, true}, true, true), pf = ea::Resolve(g, {true, false, true, true}, true, false);
             check(!notRtx.smartSr && notRtx.deblurTier == 0 && (notRtx.mask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) == 0
-                  && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5,
-                  L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only");
+                  && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5 && pf.fastFallback == 1,
+                  L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only; the fast-model pin (its own bit) read on any method (each value per bit: tests/contract/core_wire.cpp)");
         }
         {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
-            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
+            const uint32_t flow = PUSHCORE_EXT_FLOW_QUALITY | PUSHCORE_EXT_FLOW_GRID | PUSHCORE_EXT_FLOW_HALF;
+            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_FLOW && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
                   && PUSHCORE_SETTINGS_SIZE_NR_HDR == 228u && offsetof(PushCoreSettings, nrHdrProtect) == 224u
                   && offsetof(PushCoreSettings, hdrCurve) == 228u && offsetof(PushCoreSettings, hdrCurvePeakNits) == 244u && PUSHCORE_SETTINGS_SIZE_HDR_CURVE == 248u
                   && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_NR_HDR_PROTECT == 4096u && PUSHCORE_EXT_IMPL_PICK == 8192u && PUSHCORE_EXT_HDR_CURVE == 16384u
-                  && PUSHCORE_EXT_ALL == 32767u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+                  && offsetof(PushCoreSettings, flowQuality) == 248u && offsetof(PushCoreSettings, amdFlowHalfRes) == 256u && PUSHCORE_SETTINGS_SIZE_FLOW == 260u
+                  && flow == 229376u && PUSHCORE_EXT_VFG_FAST == 262144u && PUSHCORE_EXT_ALL == 524287u && offsetof(PushCoreSettings, vfgFast) + 12 == PUSHCORE_SETTINGS_SIZE_EABI && PUSHCORE_FEATURE2_NR_DIALS == 4u
                   && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
                   && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
-                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192, HDR curve id + peak at 228 (248 bytes, bit 16384; all 32767), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192, HDR curve id + peak at 228 (248 bytes, bit 16384), flow dials at 248 (260 bytes, bits 32768-131072), the fast-model pin in the old first reserved word (bit 262144; all 524287), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
             check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE))
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_HDR_CURVE)
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE - 4) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_HDR_CURVE)
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE) == PUSHCORE_EXT_ALL,
-                  L"copy rule: a 192-byte (or partial) struct never turns the NR dials on, a 224-byte one never the HDR protection, a struct before (or partly into) the HDR curve block never the curve; a full struct keeps every bit");
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE | flow))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_HDR_CURVE | flow))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE - 4) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_HDR_CURVE | flow))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE) == (PUSHCORE_EXT_ALL & ~flow)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_FLOW - 4) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_FLOW_HALF)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_FLOW) == PUSHCORE_EXT_ALL,
+                  L"copy rule: a 192-byte (or partial) struct never turns the NR dials on, a 224-byte one never the HDR protection, a struct before (or partly into) the HDR curve block never the curve, one before the flow dials never those; a full struct keeps every bit");
             // a preset's dials as the filter will fill them (W3), through the helper
             auto fill = [](const NrDials& d) {
                 PushCoreSettings p{}; p.structSize = sizeof(p); p.nr = 1; p.extMask = PUSHCORE_EXT_NR_DIALS;
@@ -1497,15 +1474,10 @@ int main()
                 check(ok, L"NR presets: hand-drawn animation runs only Maximum (its exact dials); every other class runs the preset", bad);
             }
             {   // W3: the filter's NR wiring (PushMpcNrWire.h): fill only for an Auto preset, SameGraph / GraphKey see every dial
-                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat, bool hp = true) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
-                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat, hp); return s; };
-                PushCoreSettings badHp = core(true, false, NrPreset::Balanced, true); badHp.nrHdrProtect = 7;   // ResolveNr 1 / 0 implies the bit; -1 = no bit or bad
-                bool hpOk = core(false, true, NrPreset::Balanced, true).extMask == 0 && pushmpc::eabi::ResolveNr(badHp).hdrProtect == -1 && (pushmpc::eabi::ResolveNr(badHp).bad & pushmpc::eabi::NrBadHdrProtect)
-                            && Settings{}.nrHdrProtect == kAuto && !NrHdrProtectOn(kAuto) && !Choice{}.nrHdrProtect && NrHdrProtectOn(1) && !NrHdrProtectOn(kOff);
-                for (bool nrAuto : { true, false }) for (bool feat : { true, false }) {
-                    const PushCoreSettings on = core(true, nrAuto, NrPreset::Balanced, feat, true), off = core(true, nrAuto, NrPreset::Balanced, feat, false);
-                    hpOk = hpOk && pushmpc::eabi::ResolveNr(on).hdrProtect == 1 && pushmpc::eabi::ResolveNr(off).hdrProtect == 0 && !pm::NrSameDials(on, off) && NrKeyPart(on) != NrKeyPart(off);
-                }
+                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
+                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat); return s; };
+                bool hpOk = core(false, true, NrPreset::Balanced, true).extMask == 0   // HL-1 (HDR highlight protection) is the wire row NrHdrProtect: contract core_wire
+                            && Settings{}.nrHdrProtect == kAuto && !NrHdrProtectOn(kAuto) && NrHdrProtectOn(1) && !NrHdrProtectOn(kOff);
                 auto curve = [](const char* id, int user, float reading) { PushCoreSettings p{}; Settings st; st.hdrCurve = id; st.displayPeak = user; pm::HdrCurveFillCore(p, st, reading); return p; };
                 const PushCoreSettings cu = curve("darkRoom", 600, 1000.0f), cr = curve("darkRoom", 0, 1000.0f), c0 = curve("darkRoom", 0, 0.0f), cx = curve("", 600, 1000.0f);
                 hpOk = hpOk && Settings{}.hdrCurve.empty() && cx.extMask == 0 && cx.hdrCurvePeakNits == 0 && cu.extMask == PUSHCORE_EXT_HDR_CURVE && std::string(cu.hdrCurve) == "darkRoom" &&
@@ -1517,7 +1489,7 @@ int main()
                   PushCoreSettings db = cu; db.deband = 1;
                   hpOk = hpOk && gp(cu) == gp(cr) && gp(cu) == gp(cx) && gp(cu) == gp(curve("highlightGuard", 600, 0.0f)) && gp(cu) != gp(sr) && gp(c0) == gp(cr) && !pm::LiveSame(c0, cr) &&
                          gp(cu) == gp(db) && !pm::LiveSame(cu, db) && pm::LiveSame(cu, sr); }
-                check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b); HDRC-2d5 HdrCurveFillCore: empty = no bit (default), the user's peak beats the reading, the reading alone, neither = 0; LiveSame sees id and peak; HDRC-2d6/2d7 GraphPart: curve-only / peak-only / peak 0->reading / on-off / deband = live-only (no reopen, no pacing), sr = graph");
+                check(hpOk, L"NR off sends no bit; absent HDR highlight protection = off (HL-1b; ON / OFF, toggle, range: contract core_wire); HDRC-2d5 HdrCurveFillCore: empty = no bit (default), the user's peak beats the reading, the reading alone, neither = 0; LiveSame sees id and peak; HDRC-2d6/2d7 GraphPart: curve-only / peak-only / peak 0->reading / on-off / deband = live-only (no reopen, no pacing), sr = graph");
                 bool fillOk = true;
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, true);
@@ -1530,7 +1502,7 @@ int main()
                 check(fillOk, L"W3 NrFillCore: each Auto preset sets the NR extension bit and its exact dials (ResolveNr takes them, nothing out of range)");
                 bool restOk = true;
                 for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, false, NrPreset::Maximum, false) })
-                    restOk = restOk && (s.extMask & ~PUSHCORE_EXT_NR_HDR_PROTECT) == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
+                    restOk = restOk && s.extMask == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
                 check(restOk, L"W3 NrFillCore: Custom (not an Auto preset, with or without the dials) and NR off keep today's fields (no bit, NrLook's tone / structure)");
                 // W3d: an Auto preset on an older core (no dials): the engine's default look, never Custom's (no bit, 1 / 1); every
                 // preset gives the same graph there (NrSameDials, NrKeyPart), so a preset change is no rebuild on that core
@@ -1539,7 +1511,7 @@ int main()
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, false);
                     const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
-                    oldOk = oldOk && (s.extMask & ~PUSHCORE_EXT_NR_HDR_PROTECT) == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
+                    oldOk = oldOk && s.extMask == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
                             !r.dials && r.tone == 1.0f && r.structure == 1.0f && pm::NrSameDials(o0, s) && NrKeyPart(o0) == NrKeyPart(s);
                 }
                 check(oldOk, L"W3d NrFillCore: an Auto preset on a core without the dials runs the engine's default look (no bit, tone / structure 1 / 1 = ResolveNr's defaults), the same graph for every preset");
@@ -2039,7 +2011,7 @@ int main()
                         for (int anim : { kAuto, kOff, 1 }) {
                             Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = p; sa.animation = anim;
                             const Choice c = Decide(sa, sc, d60, {}, {});
-                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true, c.nrHdrProtect);
+                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true);
                             const NrDials d = NrPresetDials(p);
                             const bool fillOk = want ? (cs.extMask & PUSHCORE_EXT_NR_DIALS) && cs.nrIntensity == d.intensity && cs.nrTone == d.tone &&
                                                        cs.nrStructure == d.structure && cs.nrSkin == d.skin && cs.nrResidualTotal == d.residual &&

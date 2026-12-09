@@ -288,11 +288,10 @@ public:
 
         // settings: registry, then the options (same words as the VapourSynth route's arguments)
         pm::Settings s = pm::LoadSettings();
-        static const char* keys[] = { "enable", "auto_preset", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
-                                      "neural_rendering", "neural_rendering_preset", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
-        std::string overrides;
-        for (const char* k : keys)
-            if (const std::string v = Opt(o, k); !v.empty() && pmvs::ApplyOverride(s, Widen(k), Widen(v))) overrides += std::format(" {}={}", k, v);
+        const std::string overrides = Narrow(pmvs::ApplyOptions(s, [&](std::wstring k) {   // the hosts' one option list; mpv lower-cases option keys
+            for (wchar_t& c : k) c = wchar_t(towlower(c));
+            return Widen(Opt(o, Narrow(k).c_str()));
+        }));
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
 
         // colour: the frame's when known (first frame), else the last instance of this stream, else a guess

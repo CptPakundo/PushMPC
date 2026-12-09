@@ -13,8 +13,11 @@
 //    curve and deband-by-renderer bookkeeping live in the filter).
 #pragma once
 #include <windows.h>
+#include <format>
 #include <string>
+#include <vector>
 #include "PushMpcAuto.h"
+#include "vs_options.h"     // the one settings-option list (ApplyOptions below)
 #include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
 #include "PushMpcLearned.h"   // the Learned key's model (pm::learned::kModel) and its rules
 #include "pushmpc/pushcore_abi.h"
@@ -63,7 +66,20 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"hud_lock") { s.hudLock = pm::ParseOnOff(v, s.hudLock); return true; }   // Live HUD Lock, "Steady logos" (Auto = gated)
     if (key == L"flash_protection") { s.holdTransients = pm::ParseOnOff(v, s.holdTransients); return true; }   // HoldTransients, "Flash protection" (Auto = off, P51)
     if (key == L"popin_protection") { s.holdUnexplained = pm::ParseOnOff(v, s.holdUnexplained); return true; }   // HoldUnexplained, "Pop-in protection" (Auto = on, P55)
+    for (int i = 0; i < pm::wire::kRowCount; ++i)   // the wire rows: key = the registry name (any case), the row's words (an unknown word keeps the value)
+        if (_wcsicmp(key.c_str(), pm::wire::Key(pm::wire::kRows[i]).c_str()) == 0) { pm::wire::Parse(pm::wire::kRows[i], std::wstring_view(v), s.*pm::wire::kMembers<pm::Settings>[i]); return true; }
     return false;
+}
+// the options every Windows host reads (VapourSynth Enhance, mpv's D3D11 engine), in order (neural_rendering_preset after
+// neural_rendering, so an explicit preset wins over auto-<preset>): the named ones, then every wire row by its registry name.
+// get(key) = the option's text ("" = not given; mpv's options have lower-case keys); returns " key=value" per option applied
+template <class Get> std::wstring ApplyOptions(pm::Settings& s, Get&& get)
+{
+    static const std::vector<std::wstring> keys = [] { std::vector<std::wstring> k; ForEachOption([&](const char* n) { k.emplace_back(n, n + std::strlen(n)); }); return k; }();
+    std::wstring applied;
+    for (const std::wstring& k : keys)
+        if (const std::wstring v = get(k); !v.empty() && ApplyOverride(s, k, v)) applied += std::format(L" {}={}", k, v);
+    return applied;
 }
 
 // ------------------------------------------------------------------------------------------------ the display
@@ -163,7 +179,8 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     // Neural Rendering's Auto presets: every dial from the preset (as the filter's ToCore). W3d: c.nrCoreDials = the loaded
     // core's pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS (Gpu.nrDials, set by each caller); without it the engine's default
     // look and Decide's note says so
-    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials, c.nrHdrProtect);
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials);
+    pm::wire::Fill(p, c.wire.v);   // the settings -> core wire (every pinned row; Auto sends nothing; the core gates)
     pm::HdrCurveFillCore(p, s, 0.0f);   // Veyra's HDR curve: the user's Display peak, else 0 (no display reading on this route: DISP-1)
     // SDR to HDR: RTX Video HDR runs in pushcore; PushMPC's own curve (hdrItm) runs in the DirectShow filter only
     p.videoHdr = c.hdr && !c.hdrItm && displayHdr && !srcHdr ? 1 : 0;

@@ -6086,8 +6086,9 @@ CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const
     p.fgLite = c.fgMethod == pm::FgMethod::Dlssg && c.fgQuality == pm::kDlssgLiteQ ? 1 : 0;   // RTX 50 performance mode / RTX 30 port preset C
     p.nr = c.nr ? 1 : 0;
     // an Auto preset's dials (Custom: NrLook above); an older core: the engine's default look (W3d, Decide's note says so)
-    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0, c.nrHdrProtect);
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0);
     pm::HdrCurveFillCore(p, s, dxgiPeak_);   // Veyra's HDR curve: the user's Display peak, else ItmDisplay's reading
+    pm::wire::Fill(p, c.wire.v);   // the settings -> core wire (every pinned row; Auto sends nothing; the core gates)
     bool hdrFmt = false;
     { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
     p.videoHdr = c.hdr && !c.hdrItm && hdrFmt && !InputHdr() ? 1 : 0;   // PushMPC's curve runs in the filter instead
@@ -6127,7 +6128,7 @@ template <class S> static bool SameGraph(const S& a, const S& b)   // CAD-3b9: S
     if (a.sr && (a.srQuality != b.srQuality || a.srTarget != b.srTarget || a.srFamily != b.srFamily || a.srMethod != b.srMethod)) return false;
     if (a.multiplier > 1 && (a.vfgQuality != b.vfgQuality || a.fgBackend != b.fgBackend || a.fgTier != b.fgTier || a.fgLite != b.fgLite)) return false;
     // NR on: every dial; the live-only class (pm::GraphPart's one list: Veyra's HDR curve, deband, grain) must still reach pushcore (setSettings)
-    return pm::NrSameDials(a, b) && pm::LiveSame(a, b);
+    return pm::NrSameDials(a, b) && pm::LiveSame(a, b) && pm::wire::SameGraph(a, b);   // + the wire rows' graph targets
 }
 static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
 {
@@ -6142,7 +6143,7 @@ static bool HoldsOnlyRebuild(const PushCoreSettings& cur, const PushCoreSettings
     return next.holdFlags != cur.holdFlags && next.fgBackend == cur.fgBackend && next.srMethod == cur.srMethod && next.fgTier == cur.fgTier &&
            next.animationMode == cur.animationMode && next.animeSrModel == cur.animeSrModel && (next.cutGuard != 0) == (cur.cutGuard != 0) &&
            (next.subtitleHold != 0) == (cur.subtitleHold != 0) && (next.heldFrames != 0) == (cur.heldFrames != 0) && (next.hudLock != 0) == (cur.hudLock != 0) &&
-           next.multiplier <= cur.multiplier && next.sr == cur.sr && next.nr == cur.nr && pm::NrSameDials(next, cur) && next.videoHdr == cur.videoHdr && next.srTarget == cur.srTarget;
+           next.multiplier <= cur.multiplier && next.sr == cur.sr && next.nr == cur.nr && pm::NrSameDials(next, cur) && next.videoHdr == cur.videoHdr && next.srTarget == cur.srTarget && pm::wire::SameGraph(next, cur);
 }
 static std::wstring GraphKey(const PushCoreSettings& p)
 {
@@ -6150,7 +6151,7 @@ static std::wstring GraphKey(const PushCoreSettings& p)
     // for a rebuild whose cause was the holds: line art and sign hold on)
     return std::format(L"{} {}x q{} t{} sr{} m{} L{} style{} nr{} hdr{} deband{} sub{} hud{} held{} holds{} anim{} guard{} target{} lite{} asr{}", pm::FgMethodLabel(MethodOf(p.fgBackend)), p.multiplier, p.vfgQuality, p.fgTier,
                        p.sr, p.srMethod, p.srQuality, p.srFamily, p.nr, p.videoHdr, p.deband ? int(p.debandStrength) : -1, p.subtitleHold, p.hudLock, p.heldFrames,
-                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel) + pm::NrKeyPart(p) +
+                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel) + pm::NrKeyPart(p) + pm::wire::KeyPart(p) +
            (p.extMask & PUSHCORE_EXT_HDR_CURVE ? std::format(L" curve {}:{}", Widen(std::string(p.hdrCurve, strnlen(p.hdrCurve, sizeof(p.hdrCurve)))), p.hdrCurvePeakNits) : std::wstring());
 }
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
@@ -8292,6 +8293,10 @@ private:
     pm::Settings Read() const
     {
         pm::Settings s;
+        {   // the wire rows the page has no control for keep their stored values (an Apply never erases a registry pin); a row with a control sets it below
+            const pm::Settings stored = pm::LoadSettings();
+            for (int i = 0; i < pm::wire::kRowCount; ++i) s.*pm::wire::kMembers<pm::Settings>[i] = stored.*pm::wire::kMembers<pm::Settings>[i];
+        }
         s.enable = IsDlgButtonChecked(m_Dlg, IDC_PM_ENABLE) == BST_CHECKED;
         s.smoother = SmoothVal(ComboSel(m_Dlg, IDC_PM_SMOOTH));
         s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));

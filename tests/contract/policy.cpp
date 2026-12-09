@@ -116,23 +116,19 @@ LOGIC_MODULE(policy) {
     CHECK(parseTypes(types, kBinary, &full, t2, err));               // the declared set accepts what it declares
 
     // ---- the switch choice types (patches/engine/sources.json switch rows; E-ABI EXT_IMPL_PICK): one row per type. types.json
-    // is the one home of the order: the core's slot lists that type's providers in the file's order, and Auto (0, bit set or
+    // is the one home of the order (the slot's providers in the file's order: tests/contract/core_wire.cpp, through the generated wire rows), and Auto (0, bit set or
     // absent) resolves to the first = the shipped pick (today: PushFPS lock, PushFPS overlay, PushFlow, PushFPS NIS)
     namespace ea = pushmpc::eabi;
-    // the row check: 0 = pass, else which check failed (1 type, 2 order, 3 first = today's pick, 4 resolve, 5 Auto gate, 6 graph run)
+    // the row check: 0 = pass, else which check failed (1 type, 3 first = today's pick, 4 resolve, 5 Auto gate, 6 graph run)
     auto rowFails = [](const Types& types, const ea::ImplSlot& slot, ea::Impl id, const char* autoPick, size_t count, uint32_t autoRuns) -> int {
         const Type* t = nullptr;
         for (auto& x : types.types) if (x.id == slot.type) t = &x;
         if (!t || t->kind != "choice") return 1;
-        std::vector<std::string> order;                              // the slot's providers as types.json orders them
-        for (auto& im : t->impls) for (auto* p : slot.providers) if (p && im.provider == p) order.push_back(p);
-        if (order.size() != count) return 2;
-        for (size_t i = 0; i < count; ++i) if (order[i] != slot.providers[i]) return 2;
         if (std::string(slot.providers[0]) != autoPick) return 3;
         PushCoreSettings s{}; s.extMask = PUSHCORE_EXT_IMPL_PICK; s.hudLock = s.subtitleHold = 1;
         for (uint32_t v = 0; v <= 15; ++v) {                         // 0 and out of range = Auto; n = the n-th provider
             s.implPick = v << slot.shift;
-            const ea::Resolved res = ea::Resolve(s, false, false, true);
+            const ea::Resolved res = ea::Resolve(s, ea::Facts{true, true, true, true, true}, false, true);
             if (res.pick(id) != (v >= 1 && v <= count ? v - 1 : 0)) return 4;
             // 6 graph run (PicksRun; the engine describes PushFPS's pass when PushSubtitlesWanted): in the graph, the asked provider runs and nothing reads replaced; out of it, 0 and no
             // replaced line; the sign hold's PushFPS pass described: a Veyra subtitle pick yields (runs PushFPS's, replaced, yielded);
@@ -147,11 +143,11 @@ LOGIC_MODULE(policy) {
                 || ea::PushBandOn(0, true) || !ea::PushBandOn(1, false) || ea::PushBandOn(2, false) || !ea::PushBandOn(2, true) || !ea::PushBandOn(3, false)) return 6;
         }
         s.extMask = 0; s.implPick = 2u << slot.shift;               // an older caller (bit absent): Auto
-        if (ea::Resolve(s, false, false, true).pick(id) != 0) return 4;
+        if (ea::Resolve(s, ea::Facts{true, true, true, true, true}, false, true).pick(id) != 0) return 4;
         s.extMask = PUSHCORE_EXT_IMPL_PICK; s.hudLock = s.subtitleHold = 2;   // the setting on Auto: only the providers in autoRuns (a literal) run
         for (uint32_t v = 1; v <= count; ++v) {
             s.implPick = v << slot.shift;
-            if (ea::Resolve(s, false, false, true).pick(id) != ((autoRuns >> (v - 1)) & 1u ? v - 1 : 0)) return 5;
+            if (ea::Resolve(s, ea::Facts{true, true, true, true, true}, false, true).pick(id) != ((autoRuns >> (v - 1)) & 1u ? v - 1 : 0)) return 5;
         }
         return 0;
     };
@@ -163,14 +159,10 @@ LOGIC_MODULE(policy) {
         const ea::ImplSlot& slot = ea::kImplSlots[size_t(r.slot)];
         CHECK_EQ(rowFails(T, slot, r.slot, r.autoPick, r.count, r.autoRuns), 0);
         CHECK_EQ(rowFails(T, slot, r.slot, r.autoPick, r.count, r.autoRuns ^ 2u), 5);   // the Auto gate: a wrong expectation fails
-        // sensitivity (each broken input fails for its own reason): types.json with the slot's first two providers swapped
-        // -> order; both the file and the code table swapped (order agrees) -> the first option is not today's pick
-        Types bad = T; ea::ImplSlot badSlot = slot;
-        for (auto& x : bad.types) if (x.id == slot.type) for (auto& im : x.impls)
-            im.provider = im.provider == slot.providers[0] ? slot.providers[1] : im.provider == slot.providers[1] ? slot.providers[0] : im.provider;
-        CHECK_EQ(rowFails(bad, slot, r.slot, r.autoPick, r.count, r.autoRuns), 2);
+        // sensitivity: the code table's first two providers swapped -> the first option is not today's pick
+        ea::ImplSlot badSlot = slot;
         std::swap(badSlot.providers[0], badSlot.providers[1]);
-        CHECK_EQ(rowFails(bad, badSlot, r.slot, r.autoPick, r.count, r.autoRuns), 3);
+        CHECK_EQ(rowFails(T, badSlot, r.slot, r.autoPick, r.count, r.autoRuns), 3);
     }
 }
 

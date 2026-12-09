@@ -314,7 +314,8 @@ static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
 static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
 static_assert(offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings NR dials offset (after extReserved)");
-static_assert(offsetof(PushCoreSettings, hdrCurve) == PUSHCORE_SETTINGS_SIZE_NR_HDR && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE, "PushCoreSettings HDR curve layout");
+static_assert(offsetof(PushCoreSettings, hdrCurve) == PUSHCORE_SETTINGS_SIZE_NR_HDR && offsetof(PushCoreSettings, flowQuality) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE
+              && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_FLOW, "PushCoreSettings HDR curve + flow layout");
 // the NR dials carry the engine's NrSizePolicy number as is (every engine tree pushcore builds with)
 static_assert(PUSHCORE_NR_SIZE_REALTIME == unsigned(veyra::pipeline::NrSizePolicy::Realtime) && PUSHCORE_NR_SIZE_NATIVE == unsigned(veyra::pipeline::NrSizePolicy::Native)
               && PUSHCORE_NR_SIZE_AUTO == unsigned(veyra::pipeline::NrSizePolicy::Auto), "PUSHCORE_NR_SIZE_* = pipeline::NrSizePolicy");
@@ -3189,7 +3190,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         cap = std::min(cap, tryMultiplierCap);
         // VFG: the NvVFX model (0..2); PushFlow: its tier (EnhancementSettings keeps PushFlow's tier in vfgQuality)
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
-        eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
+        {   // the asked FG (the graph's own facts resolve below)
+            const bool fgAsked = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE;
+            eabi = pushmpc::eabi::Resolve(settings, pushmpc::eabi::OfRun(settings, fgAsked, tryFg, settings.sr != 0, settings.srMethod, settings.nr != 0), false, true);
+        }
         if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1) {   // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): installed, 2x-3x, SDR output only
             const char* why = !veyra::gfx::RifeDmlBackend::compiledIn() || !veyra::gfx::RifeDmlBackend::runtimeInstalled() ? "not installed" : hdrOutWanted ? "HDR output (RIFE is SDR only)" : nullptr;
             if (!why) { s.frameGenerationBackend = FrameGenerationBackend::Rife; cap = std::min(cap, 3u); } else if (!settingsProbe) veyra::log::info("pushcore", std::format("fg.method veyra.rife asked: PushFlow runs ({})", why)); }
@@ -3296,7 +3300,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         {
             const bool rtxReal = nvidia && runSr == PUSHCORE_SR_METHOD_RTX && s.sr;
             const bool enlarges = veyra::pipeline::srStageExtents({stream.width, stream.height}, s.srTarget).enlarges();
-            eabi = pushmpc::eabi::Resolve(settings, rtxReal, tryFg == PUSHCORE_FG_VFG, enlarges);
+            const bool fg = s.multiplier > 1;   // the graph makes frames (not VPL / XeFG on the present path, not an FG fallback)
+            eabi = pushmpc::eabi::Resolve(settings, pushmpc::eabi::OfRun(settings, fg, tryFg, bool(s.sr), runSr, settings.nr != 0), rtxReal, enlarges);
             pushmpc::eabi::Apply(s, eabi, settings.extMask, rtxReal, enlarges);
         }
         s.nr = settings.nr != 0;
@@ -3690,7 +3695,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     }
     veyra::engine::FailedBackend lastFailed = veyra::engine::FailedBackend::None;
     pmu::DlssgRoute lastRouteFailed = pmu::DlssgRoute::None;   // RTX 30: the backend whose start just failed
-    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return pushmpc::eabi::Resolve(s, false, false, true).implKey(); }   // E-ABI EXT_IMPL_PICK, as resolved (gate included)
+    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return pushmpc::eabi::Resolve(s, pushmpc::eabi::MayOf(s), false, true).implKey(); }   // E-ABI EXT_IMPL_PICK, as resolved (gate: may hold)
     bool builtIntelSr = false, settingsProbe = false; uint32_t builtIntelTarget = 0, builtIntelMult = 0;   // Intel VSR / VPL rebuild test; probe = no stage side effects
     int buildGraph() {
         builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0; builtImpl = implOf(settings);
@@ -3901,19 +3906,18 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         {
             const uint64_t outW = gd.srOutputWidth ? gd.srOutputWidth : gd.sourceWidth, outH = gd.srOutputHeight ? gd.srOutputHeight : gd.sourceHeight;
             const bool fastOn = pmvfgfast::FastModelEnabled(vfgFastKnob(), quickGraph, options.fg);
-            fastAsked = pmvfgfast::FastModelWanted(fastOn, gd.vfgAsyncSubmission, gd.vfgQuality,
-                                                   engine::vfgMixedQuality(gd.vfgQuality), freeVideoMemory() >> 20, outW * outH);
+            const bool wanted = pmvfgfast::FastModelWanted(fastOn, gd.vfgAsyncSubmission, gd.vfgQuality,
+                                                           engine::vfgMixedQuality(gd.vfgQuality), freeVideoMemory() >> 20, outW * outH);
+            // the VfgFastFallback row (E-ABI EXT_VFG_FAST) decides both askers; Veyra's rule (EngineController) is the second asker
+            const int pin = haveSettings && (eabi.mask & PUSHCORE_EXT_VFG_FAST) ? eabi.fastFallback : -1;
+            const bool veyraRule = gd.vfgAsyncSubmission && options.settings.multiplier >= 2
+                                   && (options.settings.vfgAutoRegulate || (options.settings.vfgQuality == 2 && options.settings.multiplier >= 3));
+            fastAsked = pmvfgfast::FastAsked(pin, wanted, veyraRule);   // one fact: the graph's request and fastLive()
             if (options.fg && gd.vfgAsyncSubmission)
-                veyra::log::info("pushcore", std::format("VFG fast model: asked={} quality={} output={}x{} freeMB={}{}", fastAsked, gd.vfgQuality, outW, outH,
+                veyra::log::info("pushcore", std::format("VFG fast model: asked={} pin={} quality={} output={}x{} freeMB={}{}", fastAsked, pin, gd.vfgQuality, outW, outH,
                                                          freeVideoMemory() >> 20, quickGraph ? " (quick-start graph: the full graph loads it)" : !fastOn ? " (off: PUSHMPC_TEST_VFG_FAST=0, TEST ONLY)" : ""));
         }
-        // live 2X sources only; E-ABI EXT_VFG_MIXED bit 1: Veyra's own rule (EngineController: async VFG, High at >= 3x or
-        // auto-regulate, multiplier >= 2). rel/1.0 merge: either source asks for the fast fallback; only the P477 test path
-        // counts in fastAsked / fastLive() (no host sets the E-ABI bit yet).
-        const bool eabiFastFallback = haveSettings && (eabi.mask & PUSHCORE_EXT_VFG_MIXED) && eabi.fastFallback && gd.vfgAsyncSubmission
-                                      && (options.settings.vfgAutoRegulate || (options.settings.vfgQuality == 2 && options.settings.multiplier >= 3))
-                                      && options.settings.multiplier >= 2;
-        gd.vfgFastFallback = fastAsked || eabiFastFallback;
+        gd.vfgFastFallback = fastAsked;
         gd.nrReusePreview = true;
         gd.videoHdr = options.settings.videoHdr;
         // EngineController: hdrOutput = settings.useHdrPreview(hdrInput, displayHdrActive()); the display state is the
