@@ -4815,9 +4815,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         struct HeldOff { std::atomic<bool>& h; ~HeldOff() { h = false; } } heldOff{ m_held };
         int can = 0; uint8_t health = 0;
         for (;;) {
-            // output health: owed from here, on every pass: a frame still waiting when an output passes it counts from that
-            // output and stays owed after ShowSource releases it (no "output resumes" without an output)
-            if (const int64_t q = Qpc(); m_firstInQpc <= m_lastCoreOutQpc) m_firstInQpc = q;
+            { const int64_t q = Qpc(); pm::reload::StampOwed(m_firstInQpc, m_lastCoreOutQpc, q); }   // output health: owed from here, every pass
             if (m_flushing || m_stopReq || m_quit || m_mode != Mode::Active) return S_OK;
             if (m_reloading) break;
             health = m_health.load();
@@ -4963,10 +4961,10 @@ void CPushMpcFilter::CopierLoop()
     m_device->CreateDeferredContext(0, &def);
     int64_t lastStats = Qpc();
     uint64_t copied = 0;
-    double lastExcl = -1, lastOpenEnd = -1; bool openWas = false; int64_t rebuiltAt = -1, incidentFrom = INT64_MIN;   // output health: the copier's own inputs
+    pm::reload::CopierHealth health;   // output health: the copier's own inputs
     while (!m_quit) {
         CpStage(1);
-        if (m_mode != Mode::Active || m_State != State_Running || m_flushing || m_reloading || m_faulted) lastExcl = QpcMs(Qpc());
+        if (m_mode != Mode::Active || m_State != State_Running || m_flushing || m_reloading || m_faulted) health.lastExcl = QpcMs(Qpc());
         if (m_flushing) {
             const uint32_t gen = m_flushGen;
             DrainCore(false);
@@ -4987,7 +4985,7 @@ void CPushMpcFilter::CopierLoop()
             if (!live) { { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; } { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); AskCore(ps); } DoReload(); }
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_runSettings = ps = live ? m_asked : ps; }   // what the graph now runs (CAD-3b10: live = the ask it applied, no 2nd m_pending read; a later swap puts it back)
             if (PlanSettings now; live) { { std::lock_guard<std::mutex> lk(m_autoLock); now = m_pending; } if (!pm::SameAsk(now, ps)) m_settingsPending = true; }   // CAD-3b11a: an ask Auto made during the live apply (written before its flag, which the exchange above cleared) stays pending
-            lastExcl = QpcMs(Qpc());
+            health.lastExcl = QpcMs(Qpc());
             { std::lock_guard<std::mutex> lk(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
             continue;
         }
@@ -4996,7 +4994,7 @@ void CPushMpcFilter::CopierLoop()
             m_reloadWanted = false;
             CpStage(14);
             if (!m_liveApplied.exchange(false)) DoReload();   // forced: no live path; else DrainBeforeReload tried it
-            lastExcl = QpcMs(Qpc());
+            health.lastExcl = QpcMs(Qpc());
             continue;
         }
         PushCoreFrame fr[8]; uint32_t n = 0;
@@ -5021,22 +5019,17 @@ void CPushMpcFilter::CopierLoop()
         using pm::reload::OutStep;
         OutStep hv;
         {   // output health: the ONE verdict (pm::reload::Health), evaluated and acted on here only; every input has one writer
-            const int64_t lo = m_lastCoreOutQpc, fi = m_firstInQpc;
-            if (lo != rebuiltAt) rebuiltAt = -1;   // a fresh output after the rebuild: it may be used again
-            pm::reload::HealthIn hi{ QpcMs(Qpc()), lo ? QpcMs(lo) : -1, fi ? QpcMs(fi) : -1, m_held, lastExcl,
-                m_mode != Mode::Active || m_State != State_Running || m_flushing || m_reloading || m_faulted, false, -1, lastOpenEnd, rebuiltAt >= 0 };
+            const int64_t lo = m_lastCoreOutQpc, fi = m_firstInQpc; const double now = QpcMs(Qpc());
+            const bool excl = m_mode != Mode::Active || m_State != State_Running || m_flushing || m_reloading || m_faulted; bool openRunning = false;
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-            if (m_swapJob) { std::lock_guard<std::mutex> jl(m_swapJob->lock); hi.openRunning = !m_swapJob->done; }
-            if (hi.openRunning) hi.openStart = QpcMs(m_swapQpc); else if (openWas) lastOpenEnd = hi.lastOpenEnd = hi.now;
-            openWas = hi.openRunning;
-            const pm::reload::HealthStep v = pm::reload::Health(hi, {}); hv = TestStuckOpen() == 2 && v.out == OutStep::ShowSource ? OutStep::Healthy : v.out;
+            if (m_swapJob) { std::lock_guard<std::mutex> jl(m_swapJob->lock); openRunning = !m_swapJob->done; }
+            const pm::reload::HealthStep v = health.Step(now, lo, lo ? QpcMs(lo) : -1, fi ? QpcMs(fi) : -1, m_held, excl, openRunning, QpcMs(m_swapQpc), m_lastSubmitPts, TestStuckOpen() == 2);
+            hv = v.out;
             if (v.open == pm::reload::OpenStep::Abandon) AbandonSwap("the new graph did not open within the bound", true);
-            static const char* kOut[] = { "output resumes", "the source frames are shown (ShowSource)", "the graph is rebuilt in place", "the rebuilt graph gave no frames either" };
-            if (hv == OutStep::Healthy) incidentFrom = INT64_MIN; else if (incidentFrom == INT64_MIN) incidentFrom = m_lastSubmitPts;   // the incident's start (FreshOutput)
-            if (m_health.exchange(uint8_t(hv)) != uint8_t(hv)) Log(std::format("output health: {}{}", kOut[uint8_t(hv)], simulatedStop ? " (SimulateNoOutput)" : ""));
-            if (hv == OutStep::Rebuild) { if (m_oldCore) RetireOld("no output"); AbandonSwap("no output", false); m_swap = false; SwapTraceEnd(); m_quickPhase = false; rebuiltAt = lo; }
+            if (m_health.exchange(uint8_t(hv)) != uint8_t(hv)) Log(std::format("output health: {}{}", pm::reload::OutName(hv), simulatedStop ? " (SimulateNoOutput)" : ""));
+            if (hv == OutStep::Rebuild) { if (m_oldCore) RetireOld("no output"); AbandonSwap("no output", false); m_swap = false; SwapTraceEnd(); m_quickPhase = false; }
         }
-        if (hv == OutStep::Rebuild) { DoReload(); lastExcl = QpcMs(Qpc()); continue; }
+        if (hv == OutStep::Rebuild) { DoReload(); health.lastExcl = QpcMs(Qpc()); continue; }
         if (hv == OutStep::GiveUp) {
             m_faulted = true;
             Fallback(L"PushFPS stopped giving frames back: the source frames are shown");
@@ -5062,7 +5055,7 @@ void CPushMpcFilter::CopierLoop()
                 if (src != m_core && src != m_oldCore) break;
                 if (pm::reload::DropOutput(fr[i].pts100ns, src == m_core, m_discardUpTo, m_shownUpTo)) {
                     m_api->presented(src, fr[i].lease, nullptr); SetEvent(m_hLease);
-                    if (pm::reload::FreshOutput(fr[i].pts100ns, m_shownUpTo, m_atpf, incidentFrom)) m_lastCoreOutQpc = Qpc();
+                    if (health.Fresh(fr[i].pts100ns, m_shownUpTo, m_atpf)) m_lastCoreOutQpc = Qpc();
                     if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("its last frame shown as source");
                     continue;
                 }
@@ -5134,7 +5127,7 @@ void CPushMpcFilter::CopierLoop()
                 Log(std::format("P419 copier: frame pts {:.3f} ms body {:.1f} ms (discard check {:.1f}, GetFree {:.1f}, core lock wait {:.1f}, ctx Wait {:.1f}, draw {:.1f}, presented {:.1f}, side+PushReady {:.1f})",
                     fr[i].pts100ns / 1e4, QpcMs(qF7 - qF0), QpcMs(qF1 - qF0), QpcMs(qF2 - qF1), QpcMs(qF3 - qF2), QpcMs(qF4 - qF3), QpcMs(qF5 - qF4), QpcMs(qF6 - qF5), QpcMs(qF7 - qF6)));
             copied++;
-            if (pm::reload::FreshOutput(fr[i].pts100ns, m_shownUpTo, m_atpf, incidentFrom)) m_lastCoreOutQpc = Qpc();
+            if (health.Fresh(fr[i].pts100ns, m_shownUpTo, m_atpf)) m_lastCoreOutQpc = Qpc();
             if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("after its last frame");
         }
         if (n == 0 && src) {

@@ -410,6 +410,34 @@ inline bool FreshOutput(int64_t pts, int64_t shownUpTo, int64_t srcFrame, int64_
 {
     return pts > incidentFrom && (shownUpTo == INT64_MIN || pts >= shownUpTo - 2 * srcFrame);
 }
+// Receive, on every back-pressure pass: a frame is owed output from here; one still waiting when an output passes it counts
+// from that output and stays owed after ShowSource releases it (no "output resumes" without an output). qpc stamps, 0 = never.
+inline void StampOwed(std::atomic<int64_t>& firstInAfterOut, int64_t lastOut, int64_t now) { if (firstInAfterOut <= lastOut) firstInAfterOut = now; }
+inline const char* OutName(OutStep s)
+{
+    static const char* k[] = { "output resumes", "the source frames are shown (ShowSource)", "the graph is rebuilt in place", "the rebuilt graph gave no frames either" };
+    return k[uint8_t(s)];
+}
+// The copier's own output-health inputs (one writer: the copier), one Step per pass: the HealthIn it builds, the incident
+// start FreshOutput keys on and the one rebuild's mark. lastOut is the raw stamp (0 = never), the other times ms (-1 = never).
+struct CopierHealth {
+    double lastExcl = -1, lastOpenEnd = -1; bool openWas = false; int64_t rebuiltAt = -1, incidentFrom = INT64_MIN;
+    // a fresh output after the rebuild clears its mark; noShowSource (test only) keeps ShowSource out of the verdict
+    HealthStep Step(double now, int64_t lastOut, double lastOutMs, double firstInMs, bool held, bool excluded, bool openRunning,
+                    double openStartMs, int64_t lastSubmitPts, bool noShowSource)
+    {
+        if (lastOut != rebuiltAt) rebuiltAt = -1;
+        HealthIn in{ now, lastOutMs, firstInMs, held, lastExcl, excluded, openRunning, openRunning ? openStartMs : -1, lastOpenEnd, rebuiltAt >= 0 };
+        if (!openRunning && openWas) lastOpenEnd = in.lastOpenEnd = now;
+        openWas = openRunning;
+        HealthStep v = Health(in, {});
+        if (noShowSource && v.out == OutStep::ShowSource) v.out = OutStep::Healthy;
+        if (v.out == OutStep::Healthy) incidentFrom = INT64_MIN; else if (incidentFrom == INT64_MIN) incidentFrom = lastSubmitPts;
+        if (v.out == OutStep::Rebuild) rebuiltAt = lastOut;
+        return v;
+    }
+    bool Fresh(int64_t pts, int64_t shownUpTo, int64_t srcFrame) const { return FreshOutput(pts, shownUpTo, srcFrame, incidentFrom); }
+};
 struct Hooks {
     CloseFn close = nullptr;
     LogFn log = nullptr;
