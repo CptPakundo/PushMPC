@@ -14,16 +14,15 @@ namespace pm {
 struct CoreRoute {
     const char* id;
     bool liteFg;        // DLSS-G performance mode (Choice fgQuality kDlssgLiteQ); held: full DLSS-G at Auto's multiplier
-    bool animeDeband;   // the anime deband preset (Choice debandStrength 3); held: clamped to High
     bool builtMult;     // part B: the graph at Choice.built + its plan (the host paces by the plan); held: Choice.multiplier
     int hdrToSdr;       // who tone-maps an HDR source on an SDR display: -1 the user's row, else the HdrToSdr word the route fixes
     bool noNr, noSdrToHdr;   // Neural Rendering / SDR to HDR fixed Off
 };
 enum CoreRouteId { kRouteDshow, kRoutePcHost, kRoutePcBridge };
 inline constexpr CoreRoute kCoreRoutes[] = {
-    { "dshow",     true,  true,  true,  -1, false, false },   // MPC-HC / MPC-BE filter
-    { "pc_host",   false, false, false, int(HdrToSdr::PushMpc), false, false },   // VapourSynth Enhance, mpv D3D11 (displayHdr 0)
-    { "pc_bridge", false, true,  false, int(HdrToSdr::Player), true, true },      // VLC / Kodi on Windows (HDR10 stays HDR10)
+    { "dshow",     true,  true,  -1, false, false },   // MPC-HC / MPC-BE filter
+    { "pc_host",   true,  false, int(HdrToSdr::PushMpc), false, false },   // VapourSynth Enhance, mpv D3D11 (displayHdr 0)
+    { "pc_bridge", false, false, int(HdrToSdr::Player), true, true },      // VLC / Kodi on Windows (HDR10 stays HDR10)
 };
 // the route's settings: its fixed words over the user's (an in-memory copy; the store is never written)
 inline Settings ForRoute(Settings s, CoreRouteId r)
@@ -39,7 +38,7 @@ inline Settings ForRoute(Settings s, CoreRouteId r)
 struct CoreIn {
     CoreRouteId route = kRouteDshow;
     uint32_t features = ~0u, features2 = ~0u;
-    Display display;
+    const Display* display = nullptr;   // the window's display, by reference (no per-call copy of its name); null: none
     uint32_t visW = 0, visH = 0;     // the visible source size
     bool hdrOut = false, srcHdr = false;   // the output is presented as HDR; the source is PQ / HLG
     float displayPeak = 0;           // the display's own peak reading (0: none on this route)
@@ -87,14 +86,14 @@ template <class P> inline P ToCore(const Settings& s, const Choice& c, const Cor
     if (anime) p.animeSrModel = uint32_t(c.animeModel);
     p.deband = c.deband ? 1 : 0;
     // the anime preset (3) only on cores with PUSHCORE_FEATURE_ANIME_HOLD; an older core gets Medium
-    p.debandStrength = c.debandStrength == int(PUSHCORE_DEBAND_ANIME) && r.animeDeband && p.deband ? ((f & PUSHCORE_FEATURE_ANIME_HOLD) ? PUSHCORE_DEBAND_ANIME : PUSHCORE_DEBAND_MEDIUM)
-                                                              : uint32_t(std::clamp(c.debandStrength, 0, 2));
-    UpscaleTarget t = ResolvedTarget(s.target, in.display);
+    p.debandStrength = c.debandStrength == int(PUSHCORE_DEBAND_ANIME) ? ((f & PUSHCORE_FEATURE_ANIME_HOLD) ? PUSHCORE_DEBAND_ANIME : PUSHCORE_DEBAND_MEDIUM)
+                                                     : uint32_t(std::clamp(c.debandStrength, 0, 2));
+    UpscaleTarget t = ResolvedTarget(s.target, in.display ? *in.display : Display{});
     constexpr uint32_t kUhdW = 3840, kUhdH = 2160;   // a source above 4K gets the 5K target: never a downscale
     if (c.artifactReduction) t = in.visH > kUhdH || in.visW > kUhdW ? UpscaleTarget::K5 : UpscaleTarget::K4;
     p.srTarget = t == UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
-    if constexpr (requires (P& q) { q.plan; }) { if (r.builtMult) AskMultOf(p, c, CoreCeiling()); else p.multiplier = uint32_t(std::clamp(c.multiplier, 1, CoreCeiling())); }
-    else p.multiplier = uint32_t(std::clamp(r.builtMult ? GraphMultOf(c) : c.multiplier, 1, CoreCeiling()));
+    p.multiplier = uint32_t(std::clamp(c.multiplier, 1, CoreCeiling()));   // part B (the built multiplier + its plan): a plan-carrying P only
+    if constexpr (requires (P& q) { q.plan; }) { if (r.builtMult) AskMultOf(p, c, CoreCeiling()); }
     p.fgBackend = CoreFg(c.fgMethod, int(p.multiplier));
     p.vfgQuality = c.fgMethod == FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgTier = c.fgMethod == FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;

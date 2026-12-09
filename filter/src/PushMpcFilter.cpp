@@ -6061,7 +6061,7 @@ static int LateralRank(const PushCoreSettings& a)
 CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c)
 {
     pm::CoreIn in;   // logic/settings/to_core.h: the one translation, with this filter's facts
-    in.features = g_coreFeatures; in.features2 = g_coreFeatures2; in.display = m_display; in.visW = uint32_t(m_visW); in.visH = uint32_t(m_visH);
+    in.features = g_coreFeatures; in.features2 = g_coreFeatures2; in.display = &m_display; in.visW = uint32_t(m_visW); in.visH = uint32_t(m_visH);
     { std::lock_guard<std::mutex> lk(m_fmtLock); in.hdrOut = IsHdrFmt(m_outFmt.fmt); }
     in.srcHdr = InputHdr(); in.displayPeak = dxgiPeak_;
     in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;

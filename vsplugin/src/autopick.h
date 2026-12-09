@@ -146,7 +146,7 @@ inline pm::Display ResolveDisplay(const pm::Display& queried, bool haveWindow, p
 inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d, UINT srcW, UINT srcH, bool srcHdr, bool displayHdr, std::wstring* note,
                                pm::CoreRouteId route = pm::kRoutePcHost, uint32_t features = ~0u, uint32_t features2 = ~0u)
 {
-    pm::CoreIn in; in.route = route; in.features = features; in.features2 = features2; in.display = d; in.visW = srcW; in.visH = srcH;
+    pm::CoreIn in; in.route = route; in.features = features; in.features2 = features2; in.display = &d; in.visW = srcW; in.visH = srcH;
     in.hdrOut = displayHdr; in.srcHdr = srcHdr;   // no display peak reading on these routes (DISP-1)
     in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;
     if (note && s.enable && c.hdr && c.hdrItm) *note = L"SDR to HDR: PushMPC's own curve is part of the MPC-HC filter, not of the VapourSynth route: off here (RTX Video HDR works)";
