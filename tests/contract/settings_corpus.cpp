@@ -170,7 +170,7 @@ LOGIC_MODULE(settings) {
         CHECK(r.ok);
         if (!r.ok) return;   // never Save without the proven redirect
         const Kv def = Fields(Settings{});
-        int pageLost = 0; std::string firstLost;
+        std::string pageLost;   // the first stored value the page did not give back, with what it gave
         Kv defSaved;
         auto run = [&](const std::string& ver, const std::vector<In>& in, bool keyAbsent) {
             RegDeleteTreeW(r.root, SettingsKey().c_str());
@@ -186,7 +186,7 @@ LOGIC_MODULE(settings) {
             for (bool blank : { false, true })   // the page shown and read back with no change gives exactly the stored settings
                 for (bool show : { false, true }) {
                     PageMap page{ blank }; PageRows(PageShow<PageMap>{ page }, s1, show);
-                    if (const Settings r = ReadPage(page, s1, show); !(r == s1)) { if (!pageLost++) firstLost = ver + " | " + shown + " |" + Diff(Fields(r), Fields(s1)); }
+                    if (const Settings r = ReadPage(page, s1, show); !(r == s1) && pageLost.empty()) pageLost = ver + " | " + shown + " |" + Diff(Fields(r), Fields(s1));
                 }
             SaveSettings(s1);
             const Kv saved = Stored(r.root);
@@ -234,6 +234,7 @@ LOGIC_MODULE(settings) {
             }
         }
         CHECK(bad == 0 && n > wire::kRowCount);
+        CHECK_EQ(pageLost, std::string());
     }
     const FILETIME after = RealKeyStamp();
     CHECK(CompareFileTime(&before, &after) == 0);   // the real key was not written
