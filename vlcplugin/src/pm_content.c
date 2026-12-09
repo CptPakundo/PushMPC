@@ -4,7 +4,7 @@
 #define _GNU_SOURCE 1   /* Dl_info / dladdr in glibc's <dlfcn.h>; must come before any system header */
 #endif
 #include "pm_content.h"
-#include "../../pushmpc/include/pushmpc/pm_names_c.h"   /* the names table (PM_DATA_FOLDER_W) */
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   /* pm_data_roots */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,11 +67,12 @@ static HMODULE Find(void)
         wchar_t *slash = wcsrchr(dir, L'\\');
         if (slash) { slash[1] = 0; h = TryLoad(dir); }
     }
-    /* PushMPC's VLC folder (a module copied into VLC's own plugins folder by hand) */
-    if (!h) {
-        wchar_t la[MAX_PATH];
-        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
-        if (n > 0 && n < MAX_PATH - 20) { wcscpy(dir, la); wcscat(dir, L"\\" PM_DATA_FOLDER_W L"\\vlc"); h = TryLoad(dir); }
+    /* PushMPC's VLC folder under each data root (a module copied into VLC's own plugins folder by hand). The roots are
+       narrow (getenv): a root outside the ANSI code page is not found here; the module's own folder above still is. */
+    char r[3][PM_ROOT_CAP];
+    for (int i = 0, n = pm_data_roots(r); !h && i < n; i++) {
+        char d[PM_ROOT_CAP + 8];   /* too long for dir: the conversion fails and the root is skipped */
+        if (snprintf(d, sizeof(d), "%s\\vlc", r[i]) < (int)sizeof(d) && MultiByteToWideChar(CP_ACP, 0, d, -1, dir, MAX_PATH * 2)) h = TryLoad(dir);
     }
     return h;
 }
@@ -109,16 +110,10 @@ static void *Find(void)
         char *slash = strrchr(dir, '/');
         if (slash) { slash[1] = 0; h = TryLoad(dir); }
     }
-    if (!h) {   /* PushMPC's VLC folder */
-        char dir[1024];
-        const char *home = getenv("HOME");
-#ifdef __APPLE__
-        if (home && *home) { snprintf(dir, sizeof(dir), "%s/Library/Application Support/PushMPC/vlc", home); h = TryLoad(dir); }
-#else
-        const char *xdg = getenv("XDG_DATA_HOME");
-        if (xdg && *xdg) { snprintf(dir, sizeof(dir), "%s/pushmpc/vlc", xdg); h = TryLoad(dir); }
-        if (!h && home && *home) { snprintf(dir, sizeof(dir), "%s/.local/share/pushmpc/vlc", home); h = TryLoad(dir); }
-#endif
+    char r[3][PM_ROOT_CAP];   /* PushMPC's VLC folder under each data root */
+    for (int i = 0, n = pm_data_roots(r); !h && i < n; i++) {
+        char d[PM_ROOT_CAP + 8];
+        if (snprintf(d, sizeof(d), "%s/vlc", r[i]) < (int)sizeof(d)) h = TryLoad(d);
     }
     return h;
 }

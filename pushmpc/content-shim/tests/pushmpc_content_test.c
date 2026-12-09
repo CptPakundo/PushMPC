@@ -9,6 +9,7 @@
  *   (ort/core, CPU only): the image model runs and its evidence reaches the decision.
  * Exit code: the number of failed checks. */
 #include "pm_content.h"
+#include "../../include/pushmpc/pm_names_c.h"   /* PM_DATA_DIR_ENV */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -135,9 +136,7 @@ int main(void)
     char why[400], where[700], pol[200];
     /* never the user's own runtime: the model runs only from a runtime this test is pointed at */
     const int wantModel = getenv("PMC_TEST_MODEL") && atoi(getenv("PMC_TEST_MODEL")) == 1;
-    SetEnv("LOCALAPPDATA", "pmc-test-none");
-    SetEnv("HOME", "pmc-test-none");
-    SetEnv("XDG_DATA_HOME", "pmc-test-none");
+    SetEnv(PM_DATA_DIR_ENV, "pmc-test-none");   /* the data root (the only one while set) */
     if (!wantModel) SetEnv("PMML_RUNTIME", "pmc-test-none");
 
     /* 1. loader, ABI, arguments */
