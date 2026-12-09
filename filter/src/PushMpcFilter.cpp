@@ -5063,13 +5063,11 @@ void CPushMpcFilter::CopierLoop()
                     s->side.m.erase(IID_MediaSideDataDOVIMetadataV2);
                     s->side.m.erase(IID_MediaSideDataDOVIRPU);
                 }
-                if (rule.rewritten) {   // HDR curve: the core's output metadata (m_oi, re-read after every live apply)
-                    const auto& h = m_oi.hdr10Metadata;
+                if (rule.rewritten) {   // HDR curve: the core's whole static block (m_oi, current per its generation) replaces the
+                    const auto& h = m_oi.hdr10Metadata;   // sample's (BT.2020 + D65 as the core sends; 0 CLL = none), never a mix
                     s->side.m.erase(IID_MediaSideDataHDR10Plus);
-                    // the source's mastering block stays (Veyra's clamp keeps the peak; the core has no primaries or min)
-                    if (!s->side.m.count(IID_MediaSideDataHDR)) SetHdr10Side(s->side, 1, h.maxMasteringLuminance, h.minMasteringLuminance / 10000.0, 0, 0);
-                    const MediaSideDataHDRContentLightLevel l = { h.maxContentLightLevel, h.maxFrameAverageLightLevel };
-                    s->side.m[IID_MediaSideDataHDRContentLightLevel] = std::vector<BYTE>((const BYTE*)&l, (const BYTE*)&l + sizeof(l));
+                    s->side.m.erase(IID_MediaSideDataHDRContentLightLevel);
+                    SetHdr10Side(s->side, 1, h.maxMasteringLuminance, h.minMasteringLuminance / 10000.0, h.maxContentLightLevel, h.maxFrameAverageLightLevel);
                 }
                 if (!hdrIn && m_itmOn.load() && IsHdrFmt(s->fmt.fmt)) {   // SDR shown as HDR10: the curve's static metadata
                     std::lock_guard<std::mutex> il(m_itmLock);
