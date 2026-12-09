@@ -122,6 +122,8 @@ static bool HoldExempt() { static const bool on = pm::HoldExemptFromEnv(std::get
 static const pm::LateLoadCfg& LateLoad() { static const pm::LateLoadCfg c = pm::LateLoadFromEnv(std::getenv("PUSHMPC_TEST_LATE_LOAD")); return c; }
 // CAD-15 TEST ONLY (no host sets it): PUSHMPC_TEST_LATE_K=N counts every generated frame of a k >= N call late at the one late count
 // (both consumers see it: the FG admission ladder and the delivery check); count only, the frames and the trace stay real. 0 / unset = off
+// SWAP-I3 TEST ONLY: PUSHMPC_TEST_STUCK_OPEN=1 a settings swap's open waits until abandoned, canSubmit 0 while it lives; =2 also no ShowSource (self-test)
+static int TestStuckOpen() { static const int k = [] { const char* e = std::getenv("PUSHMPC_TEST_STUCK_OPEN"); return e && *e ? std::atoi(e) : 0; }(); return k; }
 static uint32_t TestLateK() { static const uint32_t k = [] { const char* e = std::getenv("PUSHMPC_TEST_LATE_K"); return e && *e ? uint32_t(std::max(0, std::atoi(e))) : 0u; }(); return k; }
 
 static std::string Narrow(const std::wstring& w)
@@ -4255,6 +4257,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
             if (g_shareSrFn && g_releaseSrFn && g_upgradeSrFn) SehShareSr(1);
             // P290: the swap's graph warms up light (seed group only) next to the playing graph; thread-local like the above
             if (g_swapOpenFn) SehSwapOpen(1);
+            while (TestStuckOpen()) { { std::lock_guard<std::mutex> lk(job->lock); if (job->abandoned) break; } Sleep(1); }
             core = SehOpen(api, &pc, &si, dev.Get(), eb, sizeof(eb));
             if (g_swapOpenFn) SehSwapOpen(0);
             if (g_shareSrFn && g_releaseSrFn && g_upgradeSrFn) SehShareSr(0);
@@ -4832,7 +4835,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
                 if (!lk.owns_lock()) { if (health) break; WaitForSingleObject(m_hLease, 1); continue; }
                 if (!m_core) return S_OK;
-                can = m_api->canSubmit(m_core);
+                can = TestStuckOpen() && m_swapJob ? 0 : m_api->canSubmit(m_core);
             }
             if (health || can) break;
             m_held = true;
@@ -5035,7 +5038,7 @@ void CPushMpcFilter::CopierLoop()
             if (m_swapJob) { std::lock_guard<std::mutex> jl(m_swapJob->lock); hi.openRunning = !m_swapJob->done; }
             if (hi.openRunning) hi.openStart = QpcMs(m_swapQpc); else if (openWas) lastOpenEnd = hi.lastOpenEnd = hi.now;
             openWas = hi.openRunning;
-            const pm::reload::HealthStep v = pm::reload::Health(hi, {}); hv = v.out;
+            const pm::reload::HealthStep v = pm::reload::Health(hi, {}); hv = TestStuckOpen() == 2 && v.out == OutStep::ShowSource ? OutStep::Healthy : v.out;
             if (v.open == pm::reload::OpenStep::Abandon) AbandonSwap("the new graph did not open within the bound", true);
             static const char* kOut[] = { "output resumes", "the source frames are shown (ShowSource)", "the graph is rebuilt in place", "the rebuilt graph gave no frames either" };
             if (m_health.exchange(uint8_t(hv)) != uint8_t(hv)) Log(std::format("output health: {}{}", kOut[uint8_t(hv)], simulatedStop ? " (SimulateNoOutput)" : ""));
