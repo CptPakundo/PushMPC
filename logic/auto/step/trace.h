@@ -116,7 +116,7 @@ inline TraceParse ParseTraceLine(std::string_view line)
     if (r.action.empty()) { out.reject = "empty action"; return out; }
     r.why = std::string(line.substr(q0 + 1, q1 - q0 - 1));
     detail::Cursor t{ line.substr(q1 + 2) }; t.col = kTraceColumns - 1;
-    if (!t.i(scrUnknown) || scrUnknown < 0 || scrUnknown > 3) { out.reject = t.err.empty() ? "scr_unknown: bad column" : t.err; return out; }
+    if (!t.i(scrUnknown) || scrUnknown < 0 || scrUnknown > int(ScrUnknown::Straddle)) { out.reject = t.err.empty() ? "scr_unknown: bad column" : t.err; return out; }
     if (t.pos <= t.s.size() && !detail::ParseRec(t, r.rec)) { out.reject = t.err; return out; }   // S2a: the record tail
     if (expected < 0 || drawn < 0 || rdrop < 0) { out.reject = "negative screen count"; return out; }
     w.scr.expected = uint32_t(expected); w.scr.drawn = uint32_t(drawn); w.scr.rdrop = uint32_t(rdrop);
