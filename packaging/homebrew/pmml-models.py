@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """PushFlow's RIFE models for pmml (the ml backend), out of PushFPS's release zip (its pin: runtime-pins.json PushFlow.zip,
-the one home; asset and URL derived from repository + tag), checked against the model pins in ml-runtime-pin.json. Used
-by Homebrew's pushmpc-setup and the Linux setup.sh.
+the one home; asset and URL derived from repository + tag), each model checked against its row in PushFlow.files
+(models/pushflow-<role>.onnx, also the one home). Used by Homebrew's pushmpc-setup and the Linux setup.sh.
 
-    pmml-models.py <models dir> <ml-runtime-pin.json> <runtime-pins.json> <download cache>
+    pmml-models.py <models dir> <runtime-pins.json> <download cache>
 """
 import hashlib
 import json
@@ -23,15 +23,15 @@ def sha(p: pathlib.Path) -> str:
 
 
 def main() -> int:
-    dest, pin, cache = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[4])
-    zp = json.load(open(sys.argv[3]))["PushFlow"]["zip"]
+    dest, cache = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[3])
+    pf = json.load(open(sys.argv[2]))["PushFlow"]
+    zp = pf["zip"]
     asset = "PushFPS-%s-win64.zip" % zp["tag"][zp["tag"].startswith("v"):]
     zip_url = "https://github.com/%s/releases/download/%s/%s" % (zp["repository"], zp["tag"], asset)
     zip_sha = zp["sha256"].lower()
     dest.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
-    models = json.load(open(pin))["models"]["pushflow"]
-    need = {models[r]["file"]: models[r]["sha256"] for r in ("fast", "quality")}
+    need = {"pushflow-%s.onnx" % r: pf["files"]["models/pushflow-%s.onnx" % r].split()[0].lower() for r in ("fast", "quality")}
     if all((dest / f).exists() and sha(dest / f) == s for f, s in need.items()):
         print("PushFlow's models are in place")
         return 0

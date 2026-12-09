@@ -467,8 +467,8 @@ do_pmml() {
     fi
     # PushFlow's models (pushflow-fast / -quality with the grid and mask outputs) out of PushFPS's release zip; the ncnn
     # route needs them too: its network size and padding come from their settings (.onnx.txt, models.json)
-    # (pmml-models.py, shared with Homebrew: the zip pin is runtime-pins.json PushFlow.zip, the same as the Windows Setup takes)
-    if ! "$py" -I "$here/pmml/pmml-models.py" "$pm/pmml.part/models" "$here/pmml/ml-runtime-pin.json" "$here/pmml/runtime-pins.json" "$dl"
+    # (pmml-models.py, shared with Homebrew: the zip pin and the model rows are runtime-pins.json PushFlow, as the Windows Setup takes)
+    if ! "$py" -I "$here/pmml/pmml-models.py" "$pm/pmml.part/models" "$here/pmml/runtime-pins.json" "$dl"
     then say "  PushFlow's models could not be taken from PushFPS's release: PushFlow runtime not installed"; rm -rf "$pm/pmml.part" "$dl"; return 0; fi
     cp -R "$here/pmml/graphs" "$pm/pmml.part/graphs"
     [ -f "$here/pmml/pmml_cli" ] && install -m 755 "$here/pmml/pmml_cli" "$pm/pmml.part/pmml_cli"

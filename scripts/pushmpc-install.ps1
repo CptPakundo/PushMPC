@@ -835,7 +835,7 @@ function Invoke-RepackRuntime {
     } finally { $z.Dispose() }
 }
 # repack-pushflow: PushMPC-pushflow-<PushFPS version>.zip (Windows: the 20 pinned PushFlow files) and
-# PushMPC-pushflow-models-<version>.zip (Linux / Mac: the two RIFE models named in ml-runtime-pin.json, their .onnx.txt
+# PushMPC-pushflow-models-<version>.zip (Linux / Mac: the two RIFE models pushflow-<role>.onnx, their .onnx.txt
 # settings, models.json and RIFE's licence: setup.sh's and pmml-models.py's keep list). Both under one top folder, at
 # <top>/runtime/experimental/pushflow/ as in PushFPS's zip, so the existing extractors (Add-PushFlow, setup.sh,
 # pmml-models.py) find them as they find PushFPS's.
@@ -844,9 +844,6 @@ function Invoke-RepackPushFlow {
     if (-not $OutDir) { Fail 'repack-pushflow needs -OutDir <dir>.' }
     if ($PushFlow.Asset -notmatch '^PushFPS-(.+)-win64\.zip$') { Fail "Unexpected PushFlow asset name $($PushFlow.Asset)." }
     $ver = $Matches[1]
-    $pinFile = Join-Path $here 'ml-runtime-pin.json'
-    if (-not (Test-Path -LiteralPath $pinFile)) { Fail "ml-runtime-pin.json is not next to the installer ($pinFile)." }
-    $mp = (Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).models.pushflow
     $zipSha = Get-Sha256 $RuntimePackage
     $isPinned = $zipSha -ieq $PushFlow.Sha256
     if (-not $isPinned) { Warn "$(Split-Path $RuntimePackage -Leaf) is not the pinned $($PushFlow.Asset): every file is checked against its pin" }
@@ -859,11 +856,8 @@ function Invoke-RepackPushFlow {
             $m = [regex]::Match($e.FullName.Replace('\', '/'), '(?i)(^|/)runtime/experimental/pushflow/(.+)$')
             if ($m.Success -and $e.Name) { $all[$m.Groups[2].Value.Replace('/', '\')] = $e }
         }
-        $models = @("models\$($mp.fast.file)", "models\$($mp.fast.file).txt", "models\$($mp.quality.file)", "models\$($mp.quality.file).txt", 'models.json', 'licenses\RIFE_LICENSE.txt')
-        foreach ($m in @("models\$($mp.fast.file)=$($mp.fast.sha256)", "models\$($mp.quality.file)=$($mp.quality.sha256)")) {
-            $k, $v = $m.Split('=')
-            if (-not $PushFlow.Files.ContainsKey($k) -or -not $PushFlow.Files[$k].StartsWith($v, [StringComparison]::OrdinalIgnoreCase)) { Fail "ml-runtime-pin.json and `$PushFlow disagree on $k." }
-        }
+        # a model row missing from the pins fails in Write-PartsZip ("unpinned"), as every other file does
+        $models = @('fast', 'quality' | ForEach-Object { "models\pushflow-$_.onnx", "models\pushflow-$_.onnx.txt" }) + 'models.json', 'licenses\RIFE_LICENSE.txt'
         foreach ($set in @(@{ Name = "PushMPC-pushflow-$ver.zip"; Keys = @($PushFlow.Files.Keys) }, @{ Name = "PushMPC-pushflow-models-$ver.zip"; Keys = $models })) {
             $root = "$($set.Name -replace '\.zip$', '')/"
             Step "Repacking PushFlow ($($set.Keys.Count) files) into $($set.Name)"
