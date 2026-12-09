@@ -28,12 +28,16 @@ inline bool Legal(const Row& r, int v) {
     return d.ranged && d.lo <= v && v <= d.hi;
 }
 
-// a stored / typed word of the row (its words and aliases, any case; Auto = kUnset) or an in-range number: true and the value.
-// One parser for the registry, the plugin options and the harness; an unknown word = false (the caller keeps its value)
+// the word of a generated list (its words and aliases, any case), or null: one lookup for the registry, the plugin options and the harness
+template <class C> const settings::Word* FindWord(const settings::Word* words, int n, std::basic_string_view<C> w) {
+    auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > kAsciiMax || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
+    for (int i = 0; i < n; ++i) if (same(words[i].word)) return words + i;
+    return nullptr;
+}
+// a stored / typed word of the row (Auto = kUnset) or an in-range number: true and the value; an unknown word = false (the caller keeps its value)
 template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) {
     const settings::Desc& d = settings::kTable[r.desc];
-    auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > kAsciiMax || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
-    for (int i = 0; i < d.nWords; ++i) if (same(d.words[i].word)) { out = d.words[i].v < 0 ? kUnset : int(d.words[i].v); return true; }
+    if (const settings::Word* k = FindWord(d.words, d.nWords, w)) { out = k->v < 0 ? kUnset : int(k->v); return true; }
     int v = 0; if (w.empty() || w.size() > kMaxDigits) return false;
     for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
     return Legal(r, v) ? (out = v, true) : false;

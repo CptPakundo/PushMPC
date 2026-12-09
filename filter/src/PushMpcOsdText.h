@@ -81,6 +81,7 @@ inline std::wstring SrFullName(Upscaler u, int animeModel)
     case Upscaler::Nis: return L"NVIDIA Image Scaling";
     case Upscaler::Xess: return L"Intel XeSS Super Resolution";
     case Upscaler::IntelVsr: return L"Intel Video Super Resolution";
+    case Upscaler::Dlss: return L"DLSS Super Resolution";
     // OSD-F1: the plain kind first, the model's name after (never a bare model code name)
     case Upscaler::Anime: return animeModel >= 0 && animeModel < kAnimeSrModels ? L"Anime upscaler (" + std::wstring(AnimeSrModel(animeModel).label) + L")" : std::wstring(L"Anime upscaler");
     default: return L"upscaling";

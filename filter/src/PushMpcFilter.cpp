@@ -2416,7 +2416,7 @@ private:
             m_osdFgVer = LoadedDllVersion(st.fgMethod == pm::FgMethod::Dlssg ? L"nvngx_dlssg.dll" : st.fgMethod == pm::FgMethod::Fsr ? L"amd_fidelityfx_framegeneration_dx12.dll" : nullptr);
         if (st.sr && m_osdSrVer.empty())
             m_osdSrVer = LoadedDllVersion(st.srMethod == pm::Upscaler::Rtx ? L"nvngx_vsr.dll" : st.srMethod == pm::Upscaler::Xess ? L"libxess.dll"
-                                          : st.srMethod == pm::Upscaler::Fsr ? L"amd_fidelityfx_upscaler_dx12.dll" : nullptr);
+                                          : st.srMethod == pm::Upscaler::Fsr ? L"amd_fidelityfx_upscaler_dx12.dll" : st.srMethod == pm::Upscaler::Dlss ? L"nvngx_dlss.dll" : nullptr);
     }
     std::atomic<double> m_osdUntilMs = 0.0;          // Brief: shown until this QpcMs
     std::atomic<bool> m_updateTried = false;         // the automatic update check ran in this playback
@@ -8137,6 +8137,11 @@ private:
         ComboSet(m_Dlg, IDC_PM_HDRCURVE, int(std::find(m_curveIds.begin(), m_curveIds.end(), keep) - m_curveIds.begin()));
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDRCURVE), !list.empty());
     }
+    // the upscaler combo's rows, in order: what each stores, its text, the capability it needs (Auto: none)
+    struct UpRow { pm::Upscaler v; const wchar_t* text; uint32_t cap; };
+    static constexpr UpRow kUpRows[] = { { pm::Upscaler::Auto, L"Auto", pm::kCapCount }, { pm::Upscaler::Rtx, L"RTX VSR", pm::kCapRtxVsr }, { pm::Upscaler::Dlss, L"DLSS SR", pm::kCapDlssSr },
+        { pm::Upscaler::Fsr, L"FSR", pm::kCapFsrSr }, { pm::Upscaler::Nis, L"NIS", pm::kCapNis }, { pm::Upscaler::Xess, L"XeSS SR (Intel)", pm::kCapXessSr },
+        { pm::Upscaler::IntelVsr, L"Intel VSR", pm::kCapIvsr }, { pm::Upscaler::Anime, L"Anime upscaler", pm::kCapAnimeSr } };
     void FillCapsCombos()
     {
         { std::lock_guard<std::mutex> lk(g_statusLock); m_capsGpu = g_gpu; m_capsKnown = g_gpuKnown; }
@@ -8149,17 +8154,14 @@ private:
                                    item(L"XeSS FG (Intel)", pm::kCapXefg), item(L"Intel VPL frame interpolation", pm::kCapVplFi) };
         SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_RESETCONTENT, 0, 0);
         for (const auto& s : f) SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_ADDSTRING, 0, (LPARAM)s.c_str());
-        const std::wstring u[] = { L"Auto", item(L"RTX VSR", pm::kCapRtxVsr), item(L"FSR", pm::kCapFsrSr), item(L"NIS", pm::kCapNis),
-                                   item(L"XeSS SR (Intel)", pm::kCapXessSr), item(L"Intel VSR", pm::kCapIvsr),
-                                   item(L"Anime upscaler", pm::kCapAnimeSr) };
         SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_RESETCONTENT, 0, 0);
-        for (const auto& s : u) SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_ADDSTRING, 0, (LPARAM)s.c_str());
+        for (const UpRow& r : kUpRows) SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_ADDSTRING, 0, (LPARAM)(r.v == pm::Upscaler::Auto ? std::wstring(r.text) : item(r.text, r.cap)).c_str());
         if (fsel >= 0) ComboSet(m_Dlg, IDC_PM_FGMETHOD, fsel);
         if (usel >= 0) ComboSet(m_Dlg, IDC_PM_UPSCALER, usel);
         // the rows this GPU has nothing to choose in are greyed out
         auto count = [&](std::initializer_list<uint32_t> caps) { int n = 0; for (uint32_t c : caps) n += m_capsGpu.has(c) ? 1 : 0; return n; };
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_FGMETHOD), !m_capsKnown || count({ pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi }) > 0);
-        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_UPSCALER), !m_capsKnown || count({ pm::kCapRtxVsr, pm::kCapFsrSr, pm::kCapNis, pm::kCapXessSr, pm::kCapIvsr, pm::kCapAnimeSr }) > 1);
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_UPSCALER), !m_capsKnown || std::count_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v != pm::Upscaler::Auto && m_capsGpu.has(r.cap); }) > 1);
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STYLE), !m_capsKnown || m_capsGpu.has(pm::kCapVsrFamilies));
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDR), !m_capsKnown || true);
         FillCurve(CurveSel());
@@ -8172,9 +8174,8 @@ private:
         else {
             const int f = ComboSel(m_Dlg, IDC_PM_FGMETHOD), u = ComboSel(m_Dlg, IDC_PM_UPSCALER);
             const uint32_t fc[] = { 0, pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi };
-            const uint32_t uc[] = { 0, pm::kCapRtxVsr, pm::kCapFsrSr, pm::kCapNis, pm::kCapXessSr, pm::kCapIvsr, pm::kCapAnimeSr };
             if (f > 0 && f < int(std::size(fc)) && !m_capsGpu.has(fc[f])) note += std::format(L"{}: {}; Auto's method is used. ", f == 1 && !m_capsGpu.nativeVfg() ? L"DirectML VFG (Experimental)" : pm::FgMethodLabel(pm::FgMethod(f)), m_capsGpu.reason[fc[f]]);
-            if (u > 0 && u < int(std::size(uc)) && !m_capsGpu.has(uc[u])) note += std::format(L"Upscaler: {}; Auto's is used. ", m_capsGpu.reason[uc[u]]);
+            if (u > 0 && u < int(std::size(kUpRows)) && !m_capsGpu.has(kUpRows[u].cap)) note += std::format(L"Upscaler: {}; Auto's is used. ", m_capsGpu.reason[kUpRows[u].cap]);
             if (!m_capsGpu.has(pm::kCapVsrFamilies)) note += L"Upscale style: " + m_capsGpu.reason[pm::kCapVsrFamilies] + L". ";
             if (!m_capsGpu.has(pm::kCapNr)) note += L"Neural Rendering: " + m_capsGpu.reason[pm::kCapNr] + L". ";
             if (ComboSel(m_Dlg, IDC_PM_HDRMETHOD) == 1 && !m_capsGpu.has(pm::kCapRtxHdr)) note += L"RTX Video HDR: " + m_capsGpu.reason[pm::kCapRtxHdr] + L"; PushMPC's curve is used. ";
@@ -8207,7 +8208,7 @@ private:
         ComboSet(m_Dlg, IDC_PM_FGQ, s.fgQuality == pm::FgQuality::Auto ? 0 : int(s.fgQuality) + 1);
         ComboSet(m_Dlg, IDC_PM_FGMETHOD, int(s.fgMethod));
         ComboSet(m_Dlg, IDC_PM_VRR, int(s.vrr));
-        ComboSet(m_Dlg, IDC_PM_UPSCALER, s.upscaler == pm::Upscaler::Anime ? 6 : int(s.upscaler));
+        ComboSet(m_Dlg, IDC_PM_UPSCALER, int(std::find_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v == s.upscaler; }) - kUpRows));
         ComboSet(m_Dlg, IDC_PM_TARGET, int(s.target));
         ComboSet(m_Dlg, IDC_PM_STRENGTH, int(s.strength));
         ComboSet(m_Dlg, IDC_PM_NRHDR, pm::PinIdx(s.nrHdrProtect, pm::kNrHdrProtectDefault));
@@ -8254,10 +8255,7 @@ private:
         { const int q = ComboSel(m_Dlg, IDC_PM_FGQ); s.fgQuality = q <= 0 ? pm::FgQuality::Auto : pm::FgQuality(std::clamp(q - 1, 0, 2)); }
         s.fgMethod = pm::FgMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_FGMETHOD), 0, int(pm::FgMethod::Vpl)));
         s.vrr = pm::VrrMode(std::clamp(ComboSel(m_Dlg, IDC_PM_VRR), 0, 2));
-        {   // the combo's rows: Auto, RTX VSR, FSR, NIS, XeSS SR, Intel VSR, Anime (Upscaler::Anime = 7: index - 1 = PUSHCORE_SR_METHOD_PMML)
-            const int sel = ComboSel(m_Dlg, IDC_PM_UPSCALER);
-            s.upscaler = sel == 6 ? pm::Upscaler::Anime : pm::Upscaler(std::clamp(sel, 0, int(pm::Upscaler::IntelVsr)));
-        }
+        if (const int u = ComboSel(m_Dlg, IDC_PM_UPSCALER); u >= 0 && u < int(std::size(kUpRows))) s.upscaler = kUpRows[u].v;   // no row picked: the stored value stays
         s.target = pm::UpscaleTarget(std::clamp(ComboSel(m_Dlg, IDC_PM_TARGET), 0, 3));
         s.strength = pm::CleanStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_STRENGTH), 0, 2));
         pm::KeepNrExact(s, stored);   // registry only: Custom's exact NrTone / NrStructure, while the strength is unchanged
