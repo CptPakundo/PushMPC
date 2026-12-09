@@ -1,0 +1,17 @@
+{
+  "what": "The companion app's web view: the webview library (webview/webview, MIT: one header over WebView2 / WKWebView / WebKitGTK) and, on Windows, Microsoft's WebView2 SDK (header and the static loader; the browser part itself is in Windows). Fetched at configure time by app/host/CMakeLists.txt, checked against sha256; nothing of it ships beside the program",
+  "webview": {
+    "version": "0.12.0",
+    "url": "https://github.com/webview/webview/archive/refs/tags/0.12.0.tar.gz",
+    "sha256": "e2c8d0bed3fcd13e624074448b7d3b1d0b0d03546a15839f17ee0013f2cba1db"
+  },
+  "webview2": {
+    "version": "1.0.4370.26",
+    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4370.26/microsoft.web.webview2.1.0.4370.26.nupkg",
+    "sha256": "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
+  },
+  "upstream": [
+    {"name": "webview library", "pinned": "/webview/version", "git": "https://github.com/webview/webview", "pattern": "(?P<v>\\d+(?:\\.\\d+)+)"},
+    {"name": "WebView2 SDK", "pinned": "/webview2/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/index.json", "pattern": "\"(?P<v>\\d+(?:\\.\\d+)+)\""}
+  ]
+}

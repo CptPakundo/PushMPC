@@ -291,6 +291,75 @@ template <class S> void Poison(S& s)
     s.implRife = decltype(s.implRife)(int(s.implRife) + kPoison);
     s.implNis = decltype(s.implNis)(int(s.implNis) + kPoison);
 }
+// f(the member of row i): the one way from a row to its member
+template <class S, class F> void Visit(S& s, int i, F&& f)
+{
+    switch (i) {
+    case 0: f(s.enable); break;
+    case 1: f(s.smoother); break;
+    case 2: f(s.autoCap); break;
+    case 3: f(s.sharper); break;
+    case 4: f(s.cleanUp); break;
+    case 5: f(s.nrTone); break;
+    case 6: f(s.nrStructure); break;
+    case 7: f(s.nrPreset); break;
+    case 8: f(s.nrPriority); break;
+    case 9: f(s.nrHdrProtect); break;
+    case 10: f(s.hdrCurve); break;
+    case 11: f(s.sdrToHdr); break;
+    case 12: f(s.hdrBoost); break;
+    case 13: f(s.hdrMethod); break;
+    case 14: f(s.sdrGamma24); break;
+    case 15: f(s.hdrToSdr); break;
+    case 16: f(s.hdrLimit); break;
+    case 17: f(s.osd); break;
+    case 18: f(s.osdDetail); break;
+    case 19: f(s.osdCorner); break;
+    case 20: f(s.onBattery); break;
+    case 21: f(s.hdrPin); break;
+    case 22: f(s.displayPeak); break;
+    case 23: f(s.fgQuality); break;
+    case 24: f(s.preset); break;
+    case 25: f(s.fgMethod); break;
+    case 26: f(s.vrr); break;
+    case 27: f(s.upscaler); break;
+    case 28: f(s.animeModel); break;
+    case 29: f(s.target); break;
+    case 30: f(s.strength); break;
+    case 31: f(s.vsrStyle); break;
+    case 32: f(s.deband); break;
+    case 33: f(s.debandStrength); break;
+    case 34: f(s.grainRemoval); break;
+    case 35: f(s.grainStrength); break;
+    case 36: f(s.subtitleHold); break;
+    case 37: f(s.hudLock); break;
+    case 38: f(s.animation); break;
+    case 39: f(s.animMode); break;
+    case 40: f(s.holdTransients); break;
+    case 41: f(s.holdUnexplained); break;
+    case 42: f(s.lineArt); break;
+    case 43: f(s.frameLog); break;
+    case 44: f(s.fgBorderGuard); break;
+    case 45: f(s.fgAntiFlicker); break;
+    case 46: f(s.vsrStrength); break;
+    case 47: f(s.upscalerSharpness); break;
+    case 48: f(s.smartSr); break;
+    case 49: f(s.deblur); break;
+    case 50: f(s.videoDenoise); break;
+    case 51: f(s.hudProtect); break;
+    case 52: f(s.vfgFlowRes); break;
+    case 53: f(s.vfgHighFlowRes); break;
+    case 54: f(s.vfgMixedTiers); break;
+    case 55: f(s.vfgFastFallback); break;
+    case 56: f(s.flowQuality); break;
+    case 57: f(s.nvidiaFlowGrid); break;
+    case 58: f(s.amdFlowHalfRes); break;
+    case 59: f(s.implHud); break;
+    case 60: f(s.implSubtitle); break;
+    case 61: f(s.implRife); break;
+    case 62: f(s.implNis); break;
+    }
+}
 // how many members differ between a and b
 template <class S> int Diffs(const S& a, const S& b)
 {
