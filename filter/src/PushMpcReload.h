@@ -397,14 +397,16 @@ inline Result Run(const PushCoreApi* api, std::mutex& coreLock, PushCore*& slot,
     return res;
 }
 
-// The late instance, if it arrived (the caller then owns it and adopts it); nullptr while the reload still runs.
-inline PushCore* TakeLate(Late& l, PushCoreOutputInfo* oi, double* reloadMs = nullptr)
+// The late instance, if it arrived (the caller then owns it and adopts it); nullptr while the reload still runs, and for
+// no slot (Run returns one only at TimedOut: a reload that finished first under load is Done, with no slot)
+inline PushCore* TakeLate(const std::shared_ptr<Late>& l, PushCoreOutputInfo* oi, double* reloadMs = nullptr)
 {
-    std::lock_guard<std::mutex> lk(l.lock);
-    if (!l.wanted || !l.core) return nullptr;
-    PushCore* c = l.core; l.core = nullptr; l.wanted = false;
-    if (oi) *oi = l.oi;
-    if (reloadMs) *reloadMs = l.reloadMs;
+    if (!l) return nullptr;
+    std::lock_guard<std::mutex> lk(l->lock);
+    if (!l->wanted || !l->core) return nullptr;
+    PushCore* c = l->core; l->core = nullptr; l->wanted = false;
+    if (oi) *oi = l->oi;
+    if (reloadMs) *reloadMs = l->reloadMs;
     return c;
 }
 // The filter no longer wants it (stop, close, another fallback, adopted elsewhere): a deposited instance closes on its

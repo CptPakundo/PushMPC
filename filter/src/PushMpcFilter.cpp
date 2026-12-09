@@ -7754,7 +7754,7 @@ void CPushMpcFilter::AdoptLate()
     }
     PushCoreOutputInfo oi = {};
     double ms = 0;
-    PushCore* c = pm::reload::TakeLate(*m_late, &oi, &ms);
+    PushCore* c = pm::reload::TakeLate(m_late, &oi, &ms);
     if (!c) return;
     m_late.reset();
     if (m_deviceLostSeen || DeviceGone()) { CloseAsync(m_api, c, "pushcore (a late reload, device lost)"); return; }
