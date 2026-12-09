@@ -55,7 +55,6 @@ private:
     bool RecordConvert(VkCommandBuffer cb, const pmvs::gpu::Engine::PlanarDesc& d, VkBuffer src, VkDeviceSize srcBytes, int pitchPx, int offPx, int w, int h, PixFmt fmt, Upload& u, std::string& err);
     Vk* m_vk = nullptr;
     std::shared_ptr<pmvs::gpu::Engine> m_eng;
-    pmvs::gpu::CutGuard m_guard;
     VPipe m_conv;
     VkDescriptorPool m_dpool = VK_NULL_HANDLE;
     Upload m_up[3];

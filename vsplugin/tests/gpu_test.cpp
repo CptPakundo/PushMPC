@@ -234,8 +234,7 @@ static void TestMotion(int quality)
     const int sx = e.Upload(x.View(), err);
     PairStats cs;
     const int cp = e.Estimate(sb, sx, pair, cs, err);
-    CutGuard guard;
-    const int decided = cp >= 0 ? guard.Decide(cs) : 0;
+    const int decided = cp >= 0 ? DecideCut(cs) : 0;
     CHECK(decided != 0, "hard cut: decided %d (PushFPS's rule %d, %.2f / %.2f unexplained, agreement %.2f)", decided, cs.cutRule ? 1 : 0, cs.unexplainedF, cs.unexplainedB, cs.consistent);
 }
 

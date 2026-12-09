@@ -228,7 +228,7 @@ bool GpuPipeline::Settle(Entry& e, std::string& err)
     pmvs::gpu::PairStats ps;
     if (!m_eng->EstimateEnd(e.pair, ps, err)) return false;
     e.estimated = true;
-    e.cut = m_guard.Decide(ps) != 0;
+    e.cut = pmvs::gpu::DecideCut(ps) != 0;
     if (e.cut) ++m_cuts;
     return true;
 }

@@ -269,7 +269,7 @@ private:
         const int id = m_eng.Estimate(a->second, b->second, m_lastPair, ps, err);
         if (id < 0) return false;
         Trace("estimated", d1);
-        PairInfo pi; pi.id = id; pi.cut = m_guard.Decide(ps) != 0;
+        PairInfo pi; pi.id = id; pi.cut = DecideCut(ps) != 0;
         if (pi.cut) ++m_cuts;
         m_pairs[{ d0, d1 }] = pi;
         m_lastPair = id;
@@ -361,7 +361,6 @@ private:
     }
 
     Engine m_eng;
-    CutGuard m_guard;
     Cadence m_cadence;
     bool m_dedup = false;
     uint32_t m_fmt = 0;

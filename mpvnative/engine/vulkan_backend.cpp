@@ -527,7 +527,7 @@ private:
         PairStats st;
         if (!m_eng.EstimateEnd(it->second.id, st, err)) return false;
         PairInfo pi; pi.id = it->second.id;
-        pi.cut = m_transitions ? DecidePair(m_guard, st, m_rules, ThumbAt(d0 - 1), ThumbAt(d0), ThumbAt(d1), ThumbAt(d1 + 1)) : m_guard.Decide(st);
+        pi.cut = m_transitions ? DecidePair(st, m_rules, ThumbAt(d0 - 1), ThumbAt(d0), ThumbAt(d1), ThumbAt(d1 + 1)) : DecideCut(st);
         if (pi.cut == 3) ++m_flashes;
         if (pi.cut == 4) ++m_linear;
         if (pi.cut == 1 || pi.cut == 2) ++m_cuts;
@@ -752,7 +752,6 @@ private:
     bool m_hostSync = std::getenv("PUSHMPC_VK_SYNC") && std::getenv("PUSHMPC_VK_SYNC")[0] == '1';
     std::shared_ptr<Context> m_ctx;
     Engine m_eng;
-    CutGuard m_guard;
     uint32_t m_fmt = 0;
     int m_w = 0, m_h = 0, m_bits = 8, m_k = 1;
     // Dedup / Cadence / Subtitle Hold (the VapourSynth GPU backend's scheduling)

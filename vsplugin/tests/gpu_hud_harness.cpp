@@ -89,7 +89,6 @@ int main(int argc, char** argv)
     const uint32_t cw = W / 2, ch = H / 2;
     std::vector<uint8_t> rgb, y, u, v, rgba;
     std::vector<uint8_t> oy(size_t(W) * H), ou(size_t(cw) * ch), ov(size_t(cw) * ch);
-    CutGuard guard;
     int prevSlot = -1, prevPair = -1;
     uint64_t dumped = 0, generated = 0, cuts = 0;
     unsigned maxLocked = 0;
@@ -108,7 +107,7 @@ int main(int argc, char** argv)
             if (pair < 0) { std::printf("SUBMIT FAILED at pair %d: %s\n", i, err.c_str()); return 1; }
             if (prevPair >= 0) e.ReleasePair(prevPair);
             prevPair = pair;
-            const int cut = guard.Decide(st);
+            const int cut = DecideCut(st);
             cuts += cut ? 1 : 0;
             for (int j = 1; j < mult; ++j) {
                 const float t = float(j) / float(mult);
