@@ -1,5 +1,6 @@
 // PushMPC installer and updater: strings, files, hashes, manifests, registry, versions, logging, processes.
 #include "pm_common.h"
+#include "../../../pushmpc/include/pushmpc/pm_players.h"   // the players table (schema/players.json): process names
 #include "../../../logic/update/update.h"
 
 #include <bcrypt.h>
@@ -350,9 +351,10 @@ void Log::Writef(const wchar_t* fmt, ...) {
 // ================================================================== processes
 namespace {
 bool IsPlayerName(const wchar_t* exe) {
-    // the players whose settings PushMPC changes (closed by Setup: each rewrites its settings when it closes)
-    static const wchar_t* names[] = { L"mpc-hc64.exe", L"mpc-hc.exe", L"mpc-be64.exe", L"mpc-be.exe", L"PotPlayerMini64.exe", L"PotPlayer64.exe" };
-    for (auto n : names) if (!_wcsicmp(exe, n)) return true;
+    // the players whose settings PushMPC changes (closed by Setup: each rewrites its settings when it closes): the process
+    // names (detect.proc) of the players table's Windows rows
+    for (const auto& r : pm::players::kRows)
+        if (!strcmp(r.os, "win")) for (auto p = r.proc; p && *p; ++p) if (!_wcsicmp(exe, (Widen(*p) + L".exe").c_str())) return true;
     return false;
 }
 bool IsMpvFamilyName(const wchar_t* exe) {

@@ -53,6 +53,7 @@ Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` ov
     scripts\build-pushmpc.cmd core            (the shaders, pushcore.dll, its helpers and checks; no engine app)
     scripts\build-pushmpc.cmd filter          (PushMpcFilter.ax, PushMpcExit.dll, the filter's test executables)
     scripts\build-pushmpc.cmd contract        (logic_test.exe: the contract checks of every logic/ and platform/ module)
+    scriptsuild-pushmpc.cmd installer       (PushMPC-Setup.exe without components: repair, update, uninstall only)
     scripts\build-pushmpc.cmd bridge | stub   (pm_pushcore.dll, the portable bridge, with its tests | the test stand-in for pushcore.dll)
     updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
     powershell -File scripts\pushmpc-install.ps1 stage
@@ -75,7 +76,7 @@ Every MSVC build uses `/d2NoLUR` (`cmake/msvc-loop-guard.cmake`, also passed to 
 unroller in MSVC (19.44, 19.52) that can silently drop loop iterations at `/O2`; `tests/msvc-loop-guard.cpp` checks it
 on each configure and in CI.
 
-`package` builds Setup itself (`installer\build.cmd <payload>`; `-NoSetup` skips it) and signs `release.json` with
+`package` builds Setup itself (`scripts\build-pushmpc.cmd installer` with the payload; `-NoSetup` skips it) and signs `release.json` with
 `-SigningKey <xml>`, the environment variable `PUSHMPC_SIGNING_KEY` (the key's XML text) or
 `deps\signing\release-private.xml`. A release build of the updater: `set PUSHMPC_UPDATER_CMAKE_ARGS=-DPUSHMPC_UPDATER_DEV=OFF`
 before `updater\build.cmd`. Code signing of the exes: set `PUSHMPC_CODESIGN` (see [release model](release-model.md#signing)).

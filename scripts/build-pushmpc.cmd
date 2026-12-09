@@ -12,6 +12,8 @@ rem   build-pushmpc.cmd updater           the updater (repo updater\): <tree>\bi
 rem                                       <repo>\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
 rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
 rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
+rem   build-pushmpc.cmd installer         Setup (repo installer\): <tree>\bin\PushMPC-Setup.exe; its payload (package
+rem                                       step) in PUSHMPC_INSTALLER_CMAKE_ARGS (-DPUSHMPC_PAYLOAD=<setup-payload.bin>)
 rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo vlcplugin\pushcore_bridge\): <tree>\pm_pushcore.dll and
 rem                                       its WARP tests | the stub core (repo vsplugin\): <tree>\bin\stub\pushcore.dll
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and

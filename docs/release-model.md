@@ -187,7 +187,7 @@ In this order:
     pushmpc-install.ps1 package [-ReleaseDir <folder>] [-ReleaseVersion 1.0.1] [-Prerelease] [-SigningKey <xml>]
 
 `package` writes the component zips, `release.json` and its signature, and builds `PushMPC-Setup.exe` with the
-components inside (`installer\build.cmd <payload>`). It refuses to finish if any file in the release folder carries
+components inside (`scripts\build-pushmpc.cmd installer` with the payload). It refuses to finish if any file in the release folder carries
 NVIDIA's company name. For a developer's own
 machine, `stage -WithRuntime -PackageCache <folder>` also stages the runtime from a zip already on disk; that staged
 runtime is used by `install` and never packaged.
