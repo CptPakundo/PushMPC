@@ -883,7 +883,7 @@ int wmain(int argc, wchar_t** argv) {
     Clock::time_point steadyStart{}; uint64_t steadyBase = 0; bool steady = false;
     const uint64_t lastSave = save.empty() ? 0 : *save.rbegin();
     const uint64_t steadyFrom = std::max<uint64_t>(warmup, lastSave + 4);
-    double submitMs = 0;
+    double submitMs = 0, submitMax = 0; uint64_t submitMaxAt = 0;
 
     // G10 --check: the square's position in each generated frame against the interpolation of its two real neighbours'
     // positions (measured in the real outputs), and on the cut pair the hold (each generated frame = one of the pair's real
@@ -1096,7 +1096,7 @@ int wmain(int argc, wchar_t** argv) {
             r = synthetic ? api->submit(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0)
                                     : api->submit(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
                                                   pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0);
-            submitMs += msBetween(t, Clock::now());
+            { const double d = msBetween(t, Clock::now()); submitMs += d; if (d > submitMax) { submitMax = d; submitMaxAt = submitted; } }
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
                 sourcePts.push_back(pts); perSource.push_back(0); perSourceM.push_back(mNow); ++submitted; nextDisc = false;
@@ -1225,8 +1225,8 @@ int wmain(int argc, wchar_t** argv) {
         warmup, srA.mean, srA.median, srA.p95, srA.n, fgA.mean, fgA.median, fgA.p95, fgA.n, grA.median, grA.p95);
     std::cout << std::format(
         "TIMING throughput: {} steady state (outputs of source >= {}): {:.1f} output fps ({:.2f} source fps); wall {:.1f} s; open {:.0f} ms; "
-        "submit CPU mean {:.2f} ms; decode mean {:.2f} ms; busy={}; egress={}\n",
-        paced ? "paced" : "unpaced", steadyFrom, steadyFps, steadyFps / m, wallS, openMs, submitted ? submitMs / submitted : 0,
+        "submit CPU mean {:.2f} max {:.1f} ms (source {}); decode mean {:.2f} ms; busy={}; egress={}\n",
+        paced ? "paced" : "unpaced", steadyFrom, steadyFps, steadyFps / m, wallS, openMs, submitted ? submitMs / submitted : 0, submitMax, submitMaxAt,
         decodedCount ? decodeMs / decodedCount : 0, busy, oi.egressMode == PUSHCORE_EGRESS_DIRECT ? "direct" : "copy");
     if (paced) {
         const Agg l = aggregate([&] { std::vector<double> v; for (double x : lateness) v.push_back(x + 1000); return v; }());
