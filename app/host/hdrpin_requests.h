@@ -63,8 +63,9 @@ template <class Store, class Pins> Reply PinModel(const char* error = nullptr, c
               + ",\"decision\":\"" + (rule.act == PinAct::AskKeepMine ? "askKeepMine" : rule.inPlace ? "pinned" : "none")
               + "\",\"windowsProfile\":" + Text(now.osDefault) + ",\"blocked\":" + (blocked ? Text(blocked) : "null") + "}";
     }
+    const bool saved = std::any_of(st.records.begin(), st.records.end(), [](const PinRecord& r) { return r.snapshotTaken; });   // an earlier Windows profile to give back
     if (!error && !read) error = "reset";   // damaged: the next change starts a new store and keeps the old one beside it
-    return { std::string("{\"mode\":\"") + kPinModes[mode] + "\",\"screens\":[" + rows + "],\"giveBack\":{\"state\":\"" + gave.state
+    return { std::string("{\"mode\":\"") + kPinModes[mode] + "\",\"screens\":[" + rows + "],\"giveBack\":{\"saved\":" + (saved ? "true" : "false") + ",\"state\":\"" + gave.state
            + "\",\"failedScreens\":" + list(gave.failed, [](const std::string& s) { return Text(s); }) + "},\"error\":" + (error ? Text(error) : "null") + "}" };
 }
 

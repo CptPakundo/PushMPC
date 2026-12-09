@@ -31,7 +31,7 @@ struct Desc {
 inline constexpr const char* kVersionKey = "SettingsVersion";
 inline constexpr const char* kVersion = "2";
 
-inline constexpr Word kWords_enable[] = { {"0", 0, nullptr}, {"1", 1, nullptr}, {"Off", 0, "0"}, {"On", 1, "1"} };
+inline constexpr Word kWords_enable[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_smoother[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr} };
 inline constexpr Word kWords_sharper[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr} };
 inline constexpr Word kWords_cleanUp[] = { {"Off", 0, nullptr}, {"Custom", 1, nullptr}, {"Auto", 2, nullptr}, {"On", 1, "Custom"}, {"1", 1, "Custom"}, {"0", 0, "Off"} };
@@ -46,7 +46,7 @@ inline constexpr Word kWords_hdrBoost[] = { {"Auto", 0, nullptr}, {"Off", 1, nul
 inline constexpr Word kWords_hdrMethod[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr}, {"RTX Video HDR", 1, "RTX"} };
 inline constexpr Word kWords_sdrGamma24[] = { {"2.2", 0, nullptr}, {"2.4", 1, nullptr} };
 inline constexpr Word kWords_hdrToSdr[] = { {"Auto", 0, nullptr}, {"Player", 1, nullptr}, {"PushMPC", 2, nullptr}, {"Renderer", 1, "Player"} };
-inline constexpr Word kWords_hdrLimit[] = { {"0", 0, nullptr}, {"1", 1, nullptr}, {"Off", 0, "0"}, {"On", 1, "1"} };
+inline constexpr Word kWords_hdrLimit[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_osd[] = { {"Off", 0, nullptr}, {"Brief", 1, nullptr}, {"Always", 2, nullptr} };
 inline constexpr Word kWords_osdDetail[] = { {"Basic", 0, nullptr}, {"Detailed", 1, nullptr}, {"Stats", 2, nullptr} };
 inline constexpr Word kWords_osdCorner[] = { {"TopLeft", 0, nullptr}, {"TopRight", 1, nullptr} };
@@ -72,7 +72,7 @@ inline constexpr Word kWords_animMode[] = { {"Auto", -1, nullptr}, {"Full", 0, n
 inline constexpr Word kWords_holdTransients[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_holdUnexplained[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_lineArt[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
-inline constexpr Word kWords_frameLog[] = { {"0", 0, nullptr}, {"1", 1, nullptr}, {"Off", 0, "0"}, {"On", 1, "1"} };
+inline constexpr Word kWords_frameLog[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_fgBorderGuard[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_fgAntiFlicker[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_vsrStrength[] = { {"Auto", -1, nullptr} };
@@ -97,7 +97,7 @@ inline constexpr Word kWords_implNis[] = { {"Auto", -1, nullptr}, {"Nis", 1, nul
 template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
 
 inline constexpr Desc kTable[] = {
-    {"enable", "Enable", "bool", "dword", kWords_enable, 4, false, 0, 0, "1", nullptr, kHost_dshow, "Enable PushMPC", "", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0xeffu},
+    {"enable", "Enable", "bool", "dword", kWords_enable, 4, false, 0, 0, "On", nullptr, kHost_dshow, "Enable PushMPC", "", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0xeffu},
     {"smoother", "Smoother", "int", "sz", kWords_smoother, 2, true, 2, 16, "Auto", nullptr, kHost_dshow, "Smoother", "", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x2effu},
     {"autoCap", "", "int", "none", nullptr, 0, false, 0, 0, "0", nullptr, 0u, "", "", 0u, 0x0u},
     {"sharper", "Sharper", "int", "sz", kWords_sharper, 2, true, 1, 4, "Auto", nullptr, kHost_dshow, "Sharper", "", kEngine_pushcore | kEngine_nvidia_vfx, 0x3bu},
@@ -113,7 +113,7 @@ inline constexpr Desc kTable[] = {
     {"hdrMethod", "HdrMethod", "enum", "sz", kWords_hdrMethod, 3, false, 0, 0, "Auto", nullptr, kHost_dshow, "HDR method", "", kEngine_pushcore, 0x3u},
     {"sdrGamma24", "SdrGamma", "bool", "read", kWords_sdrGamma24, 2, false, 0, 0, "2.2", nullptr, kHost_dshow, "", "", kEngine_pushcore, 0x1u},
     {"hdrToSdr", "HdrToSdr", "enum", "read", kWords_hdrToSdr, 4, false, 0, 0, "Auto", nullptr, kHost_dshow, "", "", kEngine_pushcore, 0x1u},
-    {"hdrLimit", "HdrLimit", "bool", "dword", kWords_hdrLimit, 4, false, 0, 0, "1", nullptr, kHost_dshow, "Limit brightness on bright scenes", "", kEngine_pushcore, 0x1u},
+    {"hdrLimit", "HdrLimit", "bool", "dword", kWords_hdrLimit, 4, false, 0, 0, "On", nullptr, kHost_dshow, "Limit brightness on bright scenes", "", kEngine_pushcore, 0x1u},
     {"osd", "Osd", "enum", "sz", kWords_osd, 3, false, 0, 0, "Brief", nullptr, kHost_dshow, "On-screen status", "", kEngine_pushcore, 0x1u},
     {"osdDetail", "OsdDetail", "enum", "sz", kWords_osdDetail, 3, false, 0, 0, "Basic", nullptr, kHost_dshow, "Detail", "", kEngine_pushcore, 0x1u},
     {"osdCorner", "OsdCorner", "enum", "sz", kWords_osdCorner, 2, false, 0, 0, "TopLeft", nullptr, kHost_dshow, "Status corner", "", kEngine_pushcore, 0x1u},
@@ -140,7 +140,7 @@ inline constexpr Desc kTable[] = {
     {"holdTransients", "HoldTransients", "int", "sz", kWords_holdTransients, 5, false, 0, 0, "Auto", nullptr, kHost_dshow, "Flash protection", "On: camera flashes and anime impact frames shown as they are, not smoothed", kEngine_pushcore | kEngine_portable, 0x25fu},
     {"holdUnexplained", "HoldUnexplained", "int", "sz", kWords_holdUnexplained, 5, false, 0, 0, "Auto", nullptr, kHost_dshow, "Pop-in protection", "Anime: smears and things that pop into view shown as drawn, not morphed", kEngine_pushcore, 0x1fu},
     {"lineArt", "LineArt", "int", "sz", kWords_lineArt, 5, false, 0, 0, "Auto", nullptr, kHost_dshow, "", "", kEngine_pushcore, 0x1fu},
-    {"frameLog", "FrameLog", "bool", "dword", kWords_frameLog, 4, false, 0, 0, "0", nullptr, kHost_dshow, "Write a frame log (for troubleshooting)", "", kEngine_pushcore, 0x1u},
+    {"frameLog", "FrameLog", "bool", "dword", kWords_frameLog, 4, false, 0, 0, "Off", nullptr, kHost_dshow, "Write a frame log (for troubleshooting)", "", kEngine_pushcore, 0x1u},
     {"fgBorderGuard", "FgBorderGuard", "int", "sz", kWords_fgBorderGuard, 5, false, 0, 0, "Auto", nullptr, kHost_dshow, "", "", kEngine_pushcore, 0x1fu},
     {"fgAntiFlicker", "FgAntiFlicker", "int", "sz", kWords_fgAntiFlicker, 5, false, 0, 0, "Auto", nullptr, kHost_dshow, "", "", kEngine_pushcore, 0x1fu},
     {"vsrStrength", "VsrStrength", "int", "sz", kWords_vsrStrength, 1, true, 0, 100, "Auto", nullptr, kHost_dshow, "", "", kEngine_pushcore, 0x1bu},
@@ -303,71 +303,70 @@ template <class S> void Poison(S& s)
 // f(the member of row i): the one way from a row to its member
 template <class S, class F> void Visit(S& s, int i, F&& f)
 {
-    switch (i) {
-    case 0: f(s.enable); break;
-    case 1: f(s.smoother); break;
-    case 2: f(s.autoCap); break;
-    case 3: f(s.sharper); break;
-    case 4: f(s.cleanUp); break;
-    case 5: f(s.nrTone); break;
-    case 6: f(s.nrStructure); break;
-    case 7: f(s.nrPreset); break;
-    case 8: f(s.nrPriority); break;
-    case 9: f(s.nrHdrProtect); break;
-    case 10: f(s.hdrCurve); break;
-    case 11: f(s.sdrToHdr); break;
-    case 12: f(s.hdrBoost); break;
-    case 13: f(s.hdrMethod); break;
-    case 14: f(s.sdrGamma24); break;
-    case 15: f(s.hdrToSdr); break;
-    case 16: f(s.hdrLimit); break;
-    case 17: f(s.osd); break;
-    case 18: f(s.osdDetail); break;
-    case 19: f(s.osdCorner); break;
-    case 20: f(s.onBattery); break;
-    case 21: f(s.hdrPin); break;
-    case 22: f(s.displayPeak); break;
-    case 23: f(s.fgQuality); break;
-    case 24: f(s.preset); break;
-    case 25: f(s.fgMethod); break;
-    case 26: f(s.vrr); break;
-    case 27: f(s.upscaler); break;
-    case 28: f(s.animeModel); break;
-    case 29: f(s.target); break;
-    case 30: f(s.strength); break;
-    case 31: f(s.vsrStyle); break;
-    case 32: f(s.deband); break;
-    case 33: f(s.debandStrength); break;
-    case 34: f(s.grainRemoval); break;
-    case 35: f(s.grainStrength); break;
-    case 36: f(s.subtitleHold); break;
-    case 37: f(s.hudLock); break;
-    case 38: f(s.animation); break;
-    case 39: f(s.animMode); break;
-    case 40: f(s.holdTransients); break;
-    case 41: f(s.holdUnexplained); break;
-    case 42: f(s.lineArt); break;
-    case 43: f(s.frameLog); break;
-    case 44: f(s.fgBorderGuard); break;
-    case 45: f(s.fgAntiFlicker); break;
-    case 46: f(s.vsrStrength); break;
-    case 47: f(s.upscalerSharpness); break;
-    case 48: f(s.smartSr); break;
-    case 49: f(s.deblur); break;
-    case 50: f(s.videoDenoise); break;
-    case 51: f(s.hudProtect); break;
-    case 52: f(s.vfgFlowRes); break;
-    case 53: f(s.vfgHighFlowRes); break;
-    case 54: f(s.vfgMixedTiers); break;
-    case 55: f(s.vfgFastFallback); break;
-    case 56: f(s.flowQuality); break;
-    case 57: f(s.nvidiaFlowGrid); break;
-    case 58: f(s.amdFlowHalfRes); break;
-    case 59: f(s.implHud); break;
-    case 60: f(s.implSubtitle); break;
-    case 61: f(s.implRife); break;
-    case 62: f(s.implNis); break;
-    }
+    const auto row = [&](auto& m) { if (i-- == 0) f(m); };
+    row(s.enable);
+    row(s.smoother);
+    row(s.autoCap);
+    row(s.sharper);
+    row(s.cleanUp);
+    row(s.nrTone);
+    row(s.nrStructure);
+    row(s.nrPreset);
+    row(s.nrPriority);
+    row(s.nrHdrProtect);
+    row(s.hdrCurve);
+    row(s.sdrToHdr);
+    row(s.hdrBoost);
+    row(s.hdrMethod);
+    row(s.sdrGamma24);
+    row(s.hdrToSdr);
+    row(s.hdrLimit);
+    row(s.osd);
+    row(s.osdDetail);
+    row(s.osdCorner);
+    row(s.onBattery);
+    row(s.hdrPin);
+    row(s.displayPeak);
+    row(s.fgQuality);
+    row(s.preset);
+    row(s.fgMethod);
+    row(s.vrr);
+    row(s.upscaler);
+    row(s.animeModel);
+    row(s.target);
+    row(s.strength);
+    row(s.vsrStyle);
+    row(s.deband);
+    row(s.debandStrength);
+    row(s.grainRemoval);
+    row(s.grainStrength);
+    row(s.subtitleHold);
+    row(s.hudLock);
+    row(s.animation);
+    row(s.animMode);
+    row(s.holdTransients);
+    row(s.holdUnexplained);
+    row(s.lineArt);
+    row(s.frameLog);
+    row(s.fgBorderGuard);
+    row(s.fgAntiFlicker);
+    row(s.vsrStrength);
+    row(s.upscalerSharpness);
+    row(s.smartSr);
+    row(s.deblur);
+    row(s.videoDenoise);
+    row(s.hudProtect);
+    row(s.vfgFlowRes);
+    row(s.vfgHighFlowRes);
+    row(s.vfgMixedTiers);
+    row(s.vfgFastFallback);
+    row(s.flowQuality);
+    row(s.nvidiaFlowGrid);
+    row(s.amdFlowHalfRes);
+    row(s.implHud);
+    row(s.implSubtitle);
+    row(s.implRife);
+    row(s.implNis);
 }
 // how many members differ between a and b
 template <class S> int Diffs(const S& a, const S& b)

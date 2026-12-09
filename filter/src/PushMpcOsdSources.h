@@ -4,6 +4,7 @@
 #pragma once
 #include "PushMpcOsdText.h"
 #include "PushMpcPresentProbe.h"   // ProbeStats: the renderer's present timing (OSD-T3)
+#include "../../logic/hdr/profile_pin.h"   // PinWord
 #include <d3d9.h>      // D3DFORMAT, which dxva2api.h needs first
 #include <dxva2api.h>   // DXVA2_ExtendedFormat: the input colour word
 #include <atomic>
@@ -162,7 +163,8 @@ inline std::vector<OsdSeg> OsdDisplayRow(const OsdSources& s)
     if (s.refreshHz > 0) { swprintf(b, 32, std::fabs(s.refreshHz - std::round(s.refreshHz)) < 0.05 ? L"%.0f Hz" : L"%.2f Hz", s.refreshHz); hz = b; }
     for (const std::wstring& w : { hz, s.displayBits > 0 ? std::to_wstring(s.displayBits) + L"-bit" : std::wstring(),
                                    s.hdrKnown ? std::wstring(s.displayHdr ? L"HDR on" : L"HDR off") : std::wstring(),
-                                   OsdWord({ { 1, L"calibration pinned" }, { 2, L"calibration pinned for PushMPC only" }, { 3, L"calibration changed in Windows" } }, s.pin), OsdVrrText(s) })
+                                   OsdWord({ { int(hdr::PinWord::Pinned), L"calibration pinned" }, { int(hdr::PinWord::OwnOnly), L"calibration pinned for PushMPC only" },
+                                             { int(hdr::PinWord::Changed), L"calibration changed in Windows" } }, s.pin), OsdVrrText(s) })
         v.push_back({ w, L"", L"" });
     return OsdRow(L"Display", std::move(v));
 }

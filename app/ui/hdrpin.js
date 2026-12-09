@@ -4,35 +4,36 @@
 // host maps them to the store (UpdatePinStore + PickOnScreen / UndoAllPins) and renders again with the result.
 // model = {mode: 'off'|'player'|'everywhere', screens: [{id, name, edidMaxNits, profiles: [{name, peakNits}], chosen,
 //          decision: 'none'|'pinned'|'askKeepMine', windowsProfile,
-//          blocked: null|'virtual'|'remote'|'unknown'|'cloned' (PinBlocked's key)}], giveBack: {state: 'idle'|'done'|'partial',
-//          failedScreens: [id]}, error: null|'busy'|'reset'} (the host's key from PinSaveNote). Shared controls only (style.css .dd/.btn, tip.js).
+//          blocked: null|'virtual'|'remote'|'unknown'|'cloned' (PinBlocked's key)}], giveBack: {saved: is there an earlier
+//          profile to give back, state: 'idle'|'done'|'partial', failedScreens: [id]}, error: null|'busy'|'reset'} (the host's key from PinSaveNote). Shared controls only (style.css .dd/.btn, tip.js).
 (() => {
   const P = (typeof module !== 'undefined' ? require('./pm_names.js') : window.PmNames).kProductName;   // the names table
   const MODES = [['off', 'Off'], ['player', 'Use for ' + P + ' only'], ['everywhere', 'Use everywhere']];
   const ERR = { busy: 'Couldn\'t save the choice; try again', reset: 'Saved choices were damaged and were reset' };
   const WHY = { virtual: 'This is a virtual screen; it has no calibration of its own.', remote: 'This is a remote session; its screen can\'t be calibrated from here.',
     unknown: 'This screen doesn\'t say what it is, so a pick could land on the wrong one.', cloned: 'This screen shows the same picture as another one. Extend the desktop to pick.' };
-  const { h, dd: select } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;   // the one helper + drop-down
-  const btn = (cls, txt, tip, act) => { const b = h('button', cls, txt, tip); b.type = 'button'; b.onclick = act; return b; };
+  const { h, dd: select, label, btn } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;   // the shared controls
+  const nits = n => n + ' nits';
 
   function render(el, m) {
-    const send = x => m.onChange && m.onChange(x), off = m.mode === 'off', gb = m.giveBack || { state: 'idle', failedScreens: [] };
+    const send = x => m.onChange && m.onChange(x), off = m.mode === 'off', gb = m.giveBack || { saved: false, state: 'idle', failedScreens: [] };
     el.textContent = ''; el.classList.add('hp');
     const top = h('div', 'hp-top');
-    top.append(h('label', '', 'HDR calibration'), select(MODES, m.mode,
+    const mode = select(MODES, m.mode,
       'Keeps each screen on the HDR calibration profile you pick. Use everywhere: Windows uses it in every app, from the next time a player opens. ' +
       'Use for ' + P + ' only: ' + P + ' takes the profile\'s brightness, Windows stays as it is. Off: nothing is changed.',
-      v => send({ mode: v })));
+      v => send({ mode: v }));
+    top.append(label('', 'HDR calibration', mode), mode);
     if (m.error) top.append(h('span', 'hp-note', ERR[m.error]));
     el.append(top);
     const grid = h('div', 'hp-grid');
     (m.screens || []).forEach(s => {
-      const opts = [['', 'None'], ...s.profiles.map(p => [p.name, p.name + ' - ' + p.peakNits + ' nits'])];
+      const opts = [['', 'None'], ...s.profiles.map(p => [p.name, p.name + ' - ' + nits(p.peakNits)])];
       if (s.chosen && !opts.some(o => o[0] === s.chosen)) opts.push([s.chosen, s.chosen + (off ? '' : ' - not installed')]);   // Off: no profile is read
       const dd = select(opts, s.blocked ? '' : s.chosen || '', WHY[s.blocked] || 'Calibration profile for ' + s.name + '. The figure is the peak brightness stored in ' +
         'the profile; screen max is what the screen itself reports. None leaves this screen alone.' +
         (off ? ' Turn HDR calibration on to pick.' : ''), v => send({ screen: s.id, profile: v }), off || !!s.blocked);
-      grid.append(h('span', 'hp-name', s.name), dd, h('span', 't2', s.edidMaxNits ? 'screen max ' + s.edidMaxNits : ''));
+      grid.append(label('hp-name', s.name, dd), dd, h('span', 't2', s.edidMaxNits ? 'screen max ' + nits(s.edidMaxNits) : ''));
       if (s.decision === 'askKeepMine' && !off && !s.blocked) {
         const k = h('div', 'hp-ask');
         k.append(h('span', 't2', 'Windows uses ' + (s.windowsProfile || 'no profile') + ' now'),
@@ -43,8 +44,8 @@
     });
     el.append(grid);
     const end = h('div', 'hp-top');
-    end.append(btn('btn', 'Give Windows its old profiles back', 'Turns HDR calibration off and sets every screen back to the ' +
-      'profile it had before ' + P + ' changed it.', () => send({ giveBack: true })));
+    end.append(btn('btn', 'Give Windows its old profiles back', gb.saved ? 'Turns HDR calibration off and sets every screen back to the ' +
+      'profile it had before ' + P + ' changed it.' : 'Nothing to give back: ' + P + ' has not changed a screen\'s profile.', () => send({ giveBack: true }), !gb.saved));
     const name = id => ((m.screens || []).find(s => s.id === id) || { name: 'a screen not connected now' }).name;
     if (gb.state === 'done') end.append(h('span', 'hp-note', 'Done'));
     else if (gb.state === 'partial') end.append(h('span', 'hp-note', 'Not given back: ' + gb.failedScreens.map(name).join(', ')));

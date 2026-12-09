@@ -7,7 +7,7 @@
 (() => {
   const Rows = typeof module !== 'undefined' ? require('./rows.js') : window.Rows;
   const Now = typeof module !== 'undefined' ? require('./now.js') : window.Now;
-  const { h, dd: field } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;
+  const { h, dd: field, label, btn } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;
   // ---- pure core: a state S = {presets, sel, note}; history H = {list, i} ----
   const KEYS = ['down', 'limits', 'avoidVisible'];
   const cur = S => S.presets.find(p => p.id === S.sel);
@@ -27,7 +27,6 @@
 
   // ---- DOM: built once; edits update it in place (Rows re-renders its own list and keeps focus) ----
   function render(el, d) {
-    const btn = (cls, txt, tip, fn) => { const b = h('button', cls, txt, tip); b.type = 'button'; b.onclick = () => b.getAttribute('aria-disabled') !== 'true' && fn(); return b; };
     let H = { list: [{ presets: d.presets, sel: d.presets[0].id, note: '' }], i: 0 };
     const S = () => H.list[H.i];
     const m = { types: d.types, state: d.state || {}, everyStep: d.view === 'every', select: d.select, onChange: ch => go(push(H, edit(S(), ch)), false) };
@@ -35,8 +34,8 @@
     const main = h('div', 'main'), side = h('div', 'side');
     main.append(h('h1', '', 'How Auto adjusts'), h('p', 't2 intro', 'Auto gives these up from the top when the graphics card runs short.'));
     // bar: Preset (the primary control) | Reset... | note ...... Settings | Every step
-    const bar = h('div', 'bar'), lbl = h('label', 'lbl', 'Preset'), dd = field([], '', '', v => go(push(H, pick(S(), v)), true));
-    dd.sel.id = 'preset'; lbl.htmlFor = 'preset';
+    const bar = h('div', 'bar'), dd = field([], '', '', v => go(push(H, pick(S(), v)), true));
+    dd.sel.id = 'preset'; const lbl = label('lbl', 'Preset', dd);
     const rst = btn('btn', 'Reset...', 'Puts this preset\'s order and limits back to the built-in it came from. Undo brings them back.', () => go(push(H, reset(S())), false));
     const note = h('span', 't2 note'); note.setAttribute('role', 'status');
     const seg = h('span', 'seg', undefined, 'Settings: one line per setting. Every step: every row open with its figures; controls on the selected row.');

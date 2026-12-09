@@ -3,7 +3,7 @@
 // then the HDR calibration block (hdrpin.js) from its own request, drawn again from every answer. A pick is saved at once; a refusal puts the stored value back and says so in the row. The tabs (layout
 // data) come on top of this. pm-shown = the host brought the window forward: read again, another program may have written.
 (() => {
-  const { h, dd } = window.Dom, ask = window.Bridge.ask, root = document.getElementById('page');
+  const { h, dd, label } = window.Dom, ask = window.Bridge.ask, root = document.getElementById('page');
   const row = s => {
     const note = h('span', 'hp-note'); note.setAttribute('role', 'status');
     const opts = s.words.map(w => [w, w]);
@@ -13,8 +13,7 @@
       f.set(opts, s.value);
     }, !s.writable);
     f.sel.id = 's-' + s.key;
-    const l = h('label', 'hp-name', s.label); l.htmlFor = f.sel.id;
-    return [l, f, note];
+    return [label('hp-name', s.label, f), f, note];
   };
   const pins = h('div');
   async function pin(change) {   // no change = read; a refusal (a screen went away) reads again
