@@ -775,7 +775,7 @@ int main()
             Costs slower; slower.fgScale[kKeyVfgMed] = 1.1;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
             const Choice f = Decide(LadderMed(), clipA, w240, slower, {}), v = Decide(LadderMed(), clipA, vrr240, slower, {});
-            check(EveryRefresh(w240, 239.76) && !EveryRefresh(w240, 119.88) && !EveryRefresh(vrr240, 239.76),
+            check(EveryRefresh(w240.refreshHz, w240.vrr, 239.76) && !EveryRefresh(w240.refreshHz, w240.vrr, 119.88) && !EveryRefresh(vrr240.refreshHz, vrr240.vrr, 239.76),
                   L"one new frame per refresh: 10x at 240 Hz fixed, not 5x, not with VRR");
             check(f.multiplier == 5 && f.stoppedAt.find(L"spare") != std::wstring::npos && v.multiplier == 10,
                   L"windowed 10x at the budget edge: 5x (even cadence, said so); fullscreen VRR keeps 10x", std::format(L"{}x / {}x | {}", f.multiplier, v.multiplier, f.stoppedAt));

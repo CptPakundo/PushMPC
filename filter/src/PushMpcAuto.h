@@ -40,7 +40,7 @@
 #include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
-#include "PushMpcPacing.h"   // kCadenceTolerance, WholeMult / CadenceEven (the one cadence rule)
+#include "PushMpcPacing.h"   // the deliverer's timing rules (and the one cadence rule, logic/auto/cadence.h)
 #include "../../logic/measure/step.h"   // StepTracker: the source frame interval + the one input-time check (TS-1)
 #include <algorithm>
 #include <cmath>
@@ -351,16 +351,6 @@ inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
 }
 
 // ------------------------------------------------------------------------------------------------ rules
-// The longest time one output frame stays on screen (ms): with VRR 1 / fps; on a fixed refresh round(k) refreshes for an
-// even cadence and ceil(k) for an uneven one (k = refresh / fps).
-inline double HoldMs(const Display& d, double outFps)
-{
-    if (outFps <= 0) return 1e9;
-    if (d.vrr) return 1000.0 / outFps;
-    const double k = d.refreshHz / outFps;
-    const double n = CadenceEven(d.refreshHz, outFps) ? std::round(k) : std::ceil(k);
-    return std::max(1.0, n) * 1000.0 / d.refreshHz;
-}
 inline uint32_t Even(double v) { return uint32_t(v + 0.5) & ~1u; }
 
 inline void TargetExtent(UpscaleTarget t, const Display& d, uint32_t& w, uint32_t& h)
@@ -616,8 +606,6 @@ inline bool CoreToneMapCheaper(const Costs& c, int m, double pixShow, double pix
 {
     return c.coreTm4k * pixSrc < c.rendererTm4k * pixShow * std::max(1, m);
 }
-// One new frame on every refresh at a fixed refresh rate (kFixedRefreshSpareMs)
-inline bool EveryRefresh(const Display& d, double outFps) { return !d.vrr && outFps > 0 && d.refreshHz / outFps < 1.5; }
 inline std::vector<FgMethod> FgOrder(const Gpu& g);
 // The measured card factor (T5b item 11): where no per-method measurement exists, the priors scale with the card. The
 // name table (CardFactor) is a guess; PushFlow's speed test (pushcore_pushFlowBench, run once per card, cached in
@@ -1048,19 +1036,19 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // even multiplier wins whenever it is as smooth (5x over 6x-8x at 240 Hz), but Auto never drops to a much lower
         // multiplier just for evenness (High at 240 Hz: 4x, uneven, holds 12.5 ms; 2x, even, would hold 20.8 ms).
         int best = 1, lastFit = 1, skipped = 0;
-        double bestHold = HoldMs(d, fps);
+        double bestHold = HoldMs(d.refreshHz, d.vrr, fps);
         bool bestEven = true;
         std::wstring brk;
         const int maxM = s.autoCap >= 2 ? std::min(MaxMultiplier(m, g), s.autoCap) : MaxMultiplier(m, g);
         int pass = src.nCad ? 0 : 1;   // CAD-3b6: pass 0 keeps only a whole count for every seen cadence (part B); none kept but some skipped: pass 1 = part A (today's loop)
-        for (;; ++pass, best = lastFit = 1, bestHold = HoldMs(d, fps), bestEven = true, brk.clear()) {
+        for (;; ++pass, best = lastFit = 1, bestHold = HoldMs(d.refreshHz, d.vrr, fps), bestEven = true, brk.clear()) {
         for (int mm = 2; mm <= maxM; ++mm) {
             const double out = fps * mm;
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
             const double cost = costAt(m, q, mm, base);
-            const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
+            const double spare = EveryRefresh(d.refreshHz, d.vrr, out) ? kFixedRefreshSpareMs : 0.0;
             const double tierHold = tierHoldFor(m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
             if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
             if (cost + spare > r.budgetMs + tierHold) {
@@ -1075,7 +1063,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             }
             if (!pass && !builtAt(m, mm) && ++skipped) continue;
             lastFit = mm;
-            const double h = HoldMs(d, out);
+            const double h = HoldMs(d.refreshHz, d.vrr, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
             const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && (even && !bestEven || even == bestEven));
             if (best == 1 || better) { best = mm; bestHold = h; bestEven = even; }
@@ -1093,7 +1081,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // lets VFG Medium reach 2x either)
     int visTier = 0;
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
-    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm); };   // P583 tier hold; NRS6 margin
+    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d.refreshHz, d.vrr, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm); };   // P583 tier hold; NRS6 margin
     // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
     auto chooseFgIn = [&](double base, FgMethod only) {
         Pick p;
@@ -1404,7 +1392,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // P597 (B): the running tier kept only because rung 2 carries it: its true plan (the fit test with the fixed-refresh spare) misses
     if (r.multiplier >= 2 && Rung2Carries(c, r.fgMethod, r.fgQuality, r.multiplier)) {
         const double trueCost = r.predictedMs + c.guardScore * c.card;
-        r.rung2Carried = trueCost + (EveryRefresh(d, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(c, r.fgMethod, r.fgQuality, r.multiplier);
+        r.rung2Carried = trueCost + (EveryRefresh(d.refreshHz, d.vrr, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(c, r.fgMethod, r.fgQuality, r.multiplier);
         if (r.rung2Carried) r.qualityNote += std::format(L"; VFG {} per pair on demand (rung 2) instead of a {} graph", QualityName(r.fgMethod, r.fgQuality - 1), QualityName(r.fgMethod, r.fgQuality - 1));
     }
     if (srOn && !atOutput) r.sharperNote += styleNote;

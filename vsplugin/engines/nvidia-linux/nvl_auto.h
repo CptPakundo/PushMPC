@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include "../../../logic/auto/cadence.h"         // the cadence rule, the hold, the budget share: the same as the Windows plan
 #include "../../../logic/auto/costs.h"           // the cost priors: the same rows as the Windows plan
 #include "../../../logic/settings/core_wire.h"   // pm::wire::Values (path-independent, like hud_lock.h)
 
@@ -93,25 +94,6 @@ inline double NvofCost(const Costs& c, int m, double srcPix1080, double pixOut)
 }
 // NVIDIA VFG up to 16x (the SDK multiplier mode to 8x, its timestep mode above; nvl_engine.cpp); the optical-flow tier to 8x
 inline constexpr int kVfgMaxK = 16;
-inline constexpr double kBudgetShare = 0.85, kRefreshSlack = 1.02, kCadenceTolerance = 0.02, kHighSpareMs = 3.0;
-// a fixed refresh (no VRR) with one new frame on every refresh (refresh / fps < 1.5): a late frame repeats a whole
-// refresh, so the plan needs this much more to spare (PushMpcAuto.h kFixedRefreshSpareMs)
-inline constexpr double kFixedRefreshSpareMs = 1.0;
-
-inline bool CadenceEven(double refresh, double outFps)
-{
-    if (outFps <= 0) return false;
-    const double r = refresh / outFps, k = std::round(r);
-    return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance;
-}
-inline double HoldMs(double refresh, bool vrr, double outFps)
-{
-    if (outFps <= 0) return 1e9;
-    if (vrr) return 1000.0 / outFps;
-    const double k = refresh / outFps;
-    const double n = CadenceEven(refresh, outFps) ? std::round(k) : std::ceil(k);
-    return std::max(1.0, n) * 1000.0 / refresh;
-}
 inline double Pix(int w, int h) { return double(w) * double(h) / (3840.0 * 2160.0); }
 inline double VfgCost(const Costs& c, int quality, int m, double pix)
 {
@@ -188,7 +170,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
 {
     Plan r;
     const double fps = src.fps > 1 ? src.fps : 23.976;
-    r.budgetMs = 1000.0 / fps * kBudgetShare;
+    r.budgetMs = 1000.0 / fps * pm::kBudgetShare;
     char b[512];
     std::string notes;
     // --- size: VSR to the target, or the source size when it is already there
@@ -230,21 +212,21 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     else if (s.smoother >= 2) { k = std::min(s.smoother, useNvof ? 8 : kVfgMaxK); stop = "your setting"; }
     else {
         auto pick = [&](int quality, std::string& why) {
-            int best = 1, lastFit = 1; double bestHold = HoldMs(refresh, d.vrr, fps); bool bestEven = true;
+            int best = 1, lastFit = 1; double bestHold = pm::HoldMs(refresh, d.vrr, fps); bool bestEven = true;
             why.clear();
             for (int m = 2; m <= (useNvof ? 8 : kVfgMaxK); ++m) {
                 const double out = fps * m;
-                if (out > refresh * kRefreshSlack) { snprintf(b, sizeof(b), "refresh %.2f Hz (%dx would be %.1f fps)", refresh, m, out); why = b; break; }
+                if (out > refresh * pm::kRefreshSlack) { snprintf(b, sizeof(b), "refresh %.2f Hz (%dx would be %.1f fps)", refresh, m, out); why = b; break; }
                 const double cost = base + vsr(level) + fgCost(quality, m) + over(m);
                 if (cost > r.budgetMs) { snprintf(b, sizeof(b), "GPU budget (%dx would take %.1f of %.1f ms)", m, cost, r.budgetMs); why = b; break; }
-                if (!d.vrr && refresh / out < 1.5 && cost + kFixedRefreshSpareMs > r.budgetMs) {
+                if (pm::EveryRefresh(refresh, d.vrr, out) && cost + pm::kFixedRefreshSpareMs > r.budgetMs) {
                     snprintf(b, sizeof(b), "GPU budget (%dx would take %.1f of %.1f ms; a new frame on every refresh of a fixed %.2f Hz needs %.0f ms spare)",
-                             m, cost, r.budgetMs, refresh, kFixedRefreshSpareMs);
+                             m, cost, r.budgetMs, refresh, pm::kFixedRefreshSpareMs);
                     why = b; break;
                 }
                 lastFit = m;
-                const double h = HoldMs(refresh, d.vrr, out);
-                const bool even = d.vrr || CadenceEven(refresh, out);
+                const double h = pm::HoldMs(refresh, d.vrr, out);
+                const bool even = d.vrr || pm::CadenceEven(refresh, out);
                 const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && ((even && !bestEven) || even == bestEven));
                 if (best == 1 || better) { best = m; bestHold = h; bestEven = even; }
             }
@@ -288,7 +270,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
         // High at the same multiplier with 3 ms to spare (Auto quality only)
         if (k >= 2 && s.fgQuality < 0 && q == 1 && !useNvof) {
             const double up = base + vsr(level) + VfgCost(c, 2, k, pixOut) + over(k);
-            if (up <= r.budgetMs - kHighSpareMs) q = 2;
+            if (up <= r.budgetMs - pm::kHighSpareMs) q = 2;
         }
     }
     r.k = k; r.vfgQuality = q;

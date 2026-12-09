@@ -1,5 +1,5 @@
 // logic/auto/plan_types.h - the plan's facts and result: what Auto's Decide is given about one run (the display, the source, the
-// held-frame route's measured work) and what it answers (Choice), with the budget and bitrate constants its rules read. Plain
+// held-frame route's measured work) and what it answers (Choice), with the bitrate constants its rules read (the budget and the cadence: cadence.h). Plain
 // data: no OS call, GPU or clock. Who fills them: the hosts (Display: QueryDisplay in filter/src/PushMpcAuto.h, the VapourSynth
 // and mpv readers); the settings are logic/settings/settings.h, the GPU logic/auto/caps.h, the costs logic/auto/costs.h.
 #pragma once
@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include "../settings/settings.h"
+#include "cadence.h"   // the cadence rule and the budget constants
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
 
 namespace pm {
@@ -94,7 +95,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int animeModel = -1;      // srMethod Anime: the model (PushMpcAnimeSr.h index = PUSHCORE_ANIME_SR_*)
     int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
     std::wstring animeSrNote; // what Auto made of the anime upscalers
-    int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (PushMpcPacing.h BuiltMult), else part A
+    int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (cadence.h BuiltMult), else part A
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);
     bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
@@ -126,14 +127,6 @@ struct Choice {               // resolved values for pushcore and the filter
 };
 
 // ------------------------------------------------------------------------------------------------ the rules' constants
-inline constexpr double kBudgetShare = 0.85;      // 15 % headroom against the p95 cost
-inline constexpr double kRefreshSlack = 1.02;     // output fps <= refresh x 1.02
-inline constexpr double kHighSpareMs = 3.0;       // High (PushFlow Quality) only with this much p95 to spare
-// Fixed refresh (no VRR): a multiplier whose output reaches one new frame per refresh (refresh / fps < 1.5) has no slack
-// for a late frame (it repeats a whole refresh, the hold doubles), so it must fit with this much more to spare. Measured
-// (2026-11-26, 240 Hz windowed, 10x): clip A at a graph p95 of 34.9 of the 35.4 ms budget played clean; a 4K HDR episode
-// at 40.0 dropped frames.
-inline constexpr double kFixedRefreshSpareMs = 1.0;
 // Low bitrate (for the Auto rules below that use it): H.264-equivalent bits per pixel per frame at or below this is
 // "streaming level". Blu-ray 1080p H.264 at 25-35 Mbit/s is 0.5-0.7; a web stream 1080p24 at 6 Mbit/s H.264 is 0.12, YouTube AV1 at 2.5 Mbit/s ~0.09
 // equivalent; a UHD Blu-ray HEVC at 60 Mbit/s is ~0.68 equivalent, a 4K HEVC web stream at 16.5 Mbit/s 0.19 (at
