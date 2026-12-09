@@ -651,20 +651,24 @@ int main()
         }
         {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
-            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
+            const uint32_t flow = PUSHCORE_EXT_FLOW_QUALITY | PUSHCORE_EXT_FLOW_GRID | PUSHCORE_EXT_FLOW_HALF;
+            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_FLOW && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
                   && PUSHCORE_SETTINGS_SIZE_NR_HDR == 228u && offsetof(PushCoreSettings, nrHdrProtect) == 224u
                   && offsetof(PushCoreSettings, hdrCurve) == 228u && offsetof(PushCoreSettings, hdrCurvePeakNits) == 244u && PUSHCORE_SETTINGS_SIZE_HDR_CURVE == 248u
                   && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_NR_HDR_PROTECT == 4096u && PUSHCORE_EXT_IMPL_PICK == 8192u && PUSHCORE_EXT_HDR_CURVE == 16384u
-                  && PUSHCORE_EXT_ALL == 32767u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+                  && offsetof(PushCoreSettings, flowQuality) == 248u && offsetof(PushCoreSettings, amdFlowHalfRes) == 256u && PUSHCORE_SETTINGS_SIZE_FLOW == 260u
+                  && flow == 229376u && PUSHCORE_EXT_ALL == 262143u && PUSHCORE_FEATURE2_NR_DIALS == 4u
                   && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
                   && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
-                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192, HDR curve id + peak at 228 (248 bytes, bit 16384; all 32767), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048, HL-1 HDR protection at 224 (228 bytes, bit 4096), implementation picks bit 8192, HDR curve id + peak at 228 (248 bytes, bit 16384), flow dials at 248 (260 bytes, bits 32768-131072; all 262143), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
             check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE))
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_HDR_CURVE)
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE - 4) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_HDR_CURVE)
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE) == PUSHCORE_EXT_ALL,
-                  L"copy rule: a 192-byte (or partial) struct never turns the NR dials on, a 224-byte one never the HDR protection, a struct before (or partly into) the HDR curve block never the curve; a full struct keeps every bit");
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_NR_HDR_PROTECT | PUSHCORE_EXT_HDR_CURVE | flow))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR_HDR) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_HDR_CURVE | flow))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE - 4) == (PUSHCORE_EXT_ALL & ~(PUSHCORE_EXT_HDR_CURVE | flow))
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_HDR_CURVE) == (PUSHCORE_EXT_ALL & ~flow)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_FLOW - 4) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_FLOW_HALF)
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_FLOW) == PUSHCORE_EXT_ALL,
+                  L"copy rule: a 192-byte (or partial) struct never turns the NR dials on, a 224-byte one never the HDR protection, a struct before (or partly into) the HDR curve block never the curve, one before the flow dials never those; a full struct keeps every bit");
             // a preset's dials as the filter will fill them (W3), through the helper
             auto fill = [](const NrDials& d) {
                 PushCoreSettings p{}; p.structSize = sizeof(p); p.nr = 1; p.extMask = PUSHCORE_EXT_NR_DIALS;

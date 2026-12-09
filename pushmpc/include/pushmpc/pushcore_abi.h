@@ -214,7 +214,8 @@ typedef struct PushCoreSettings {
        caller) = every engine value as before this block (bit-identical). Natural units, no +1 encodings. */
     uint32_t extMask;          /* PUSHCORE_EXT_* */
     uint32_t vfgFlowRes;       /* EXT_VFG_FLOW: VFG Medium / mixed flow resolution 540 | 720 | 864 | 1080 (else 540) */
-    uint32_t vfgHighFlowRes;   /* EXT_VFG_HIGH_FLOW: VFG High flow resolution 540 | 480 | 448 | 416 | 384 (else 540) */
+    uint32_t vfgHighFlowRes;   /* EXT_VFG_HIGH_FLOW: VFG High flow resolution 540 | 480 | 448 | 416 | 384 (else 540);
+                                  on AMD's DirectML VFG the same fact is its flow resolution (one value, no own field) */
     uint32_t vfgMixed;         /* EXT_VFG_MIXED: bit 0 = VFG mixed tiers 3-5 allowed in vfgQuality (else clamped to 2);
                                   bit 1 = the engine's fast fallback (High at >= 3x drops to Medium under load) */
     uint32_t vsrStrength;      /* EXT_VSR_STRENGTH: RTX VSR model strength 0..100 % (else 100) */
@@ -253,6 +254,12 @@ typedef struct PushCoreSettings {
        peak, else the display's reading; 0 = unknown: the presets' 1000-nit reference) */
     char hdrCurve[16];
     uint32_t hdrCurvePeakNits;
+    /* Appended (PUSHCORE_EXT_FLOW_*): the engine's optical-flow dials, read by the engine only while a stage uses flow (DLAA, NR
+       motion / temporal, temporal SR, flow-motion FG, border guard). flowQuality 0 Performance, 1 Balanced, 2 Quality (else 1);
+       nvidiaFlowGrid 1 | 2 | 4 (NVIDIA optical flow only; else 4); amdFlowHalfRes 0 off, 1 on (FidelityFX / GpuDis flow; else off) */
+    uint32_t flowQuality;
+    uint32_t nvidiaFlowGrid;
+    uint32_t amdFlowHalfRes;
 } PushCoreSettings;
 #define PUSHCORE_EXT_VFG_FLOW 1u
 #define PUSHCORE_EXT_VFG_HIGH_FLOW 2u
@@ -269,7 +276,10 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_EXT_NR_HDR_PROTECT 4096u
 #define PUSHCORE_EXT_IMPL_PICK 8192u
 #define PUSHCORE_EXT_HDR_CURVE 16384u
-#define PUSHCORE_EXT_ALL 32767u
+#define PUSHCORE_EXT_FLOW_QUALITY 32768u
+#define PUSHCORE_EXT_FLOW_GRID 65536u
+#define PUSHCORE_EXT_FLOW_HALF 131072u
+#define PUSHCORE_EXT_ALL 262143u
 #define PUSHCORE_IMPL_HUD_SHIFT 0u        /* hud.lock: PushFPS / Veyra / Veyra dynamic */
 #define PUSHCORE_IMPL_SUBTITLE_SHIFT 4u   /* subtitle.hold: PushFPS overlay / Veyra */
 #define PUSHCORE_IMPL_RIFE_SHIFT 8u       /* fg.method PushFlow: PushFlow / Veyra RifeDml */
@@ -302,6 +312,7 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SETTINGS_SIZE_NR 224u       /* ... up to nrModel (the NR dials) */
 #define PUSHCORE_SETTINGS_SIZE_NR_HDR 228u   /* ... up to nrHdrProtect */
 #define PUSHCORE_SETTINGS_SIZE_HDR_CURVE 248u /* ... up to hdrCurvePeakNits */
+#define PUSHCORE_SETTINGS_SIZE_FLOW 260u      /* ... up to amdFlowHalfRes */
 #define PUSHCORE_FG_VFG 0u         /* NVIDIA Video Effects frame generation (RTX 40/50; RTX 30 through VfgAmpereCompat) */
 #define PUSHCORE_FG_DLSSG 1u       /* NVIDIA DLSS frame generation, FidelityFX optical flow (RTX 40/50; RTX 30 unlocked) */
 #define PUSHCORE_FG_PUSHFLOW 2u    /* PushFlow (RIFE on DirectML), any DirectX 12 GPU, up to 4x (PUSHCORE_MAX_MULTIPLIER with PUSHCORE_FEATURE_PUSHFLOW16) */

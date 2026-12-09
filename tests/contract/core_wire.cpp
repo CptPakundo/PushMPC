@@ -30,6 +30,8 @@ uint32_t ReadBack(const PushCoreSettings& p, size_t at, const ea::Facts& f = kAl
         {offsetof(PushCoreSettings, fsrSharpness), r.fsrSharpness}, {offsetof(PushCoreSettings, nisSharpness), r.nisSharpness},
         {offsetof(PushCoreSettings, fgGuards), uint32_t(r.antiFlicker) | uint32_t(r.borderGuard) << 1}, {offsetof(PushCoreSettings, hudProtect), r.hudProtect},
         {offsetof(PushCoreSettings, videoDenoise), r.videoDenoise}, {offsetof(PushCoreSettings, implPick), impl},
+        {offsetof(PushCoreSettings, flowQuality), r.flowQuality}, {offsetof(PushCoreSettings, nvidiaFlowGrid), r.nvidiaFlowGrid},
+        {offsetof(PushCoreSettings, amdFlowHalfRes), r.amdFlowHalfRes},
         {offsetof(PushCoreSettings, nrHdrProtect), uint32_t(ea::ResolveNr(ea::Gated(p, f)).hdrProtect)}};   // ResolveNr runs only on an NR graph
     for (auto& [o, v] : fields) if (o == at) return v;
     return ~0u;   // a field without a reader fails every comparison

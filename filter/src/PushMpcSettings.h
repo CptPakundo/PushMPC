@@ -137,7 +137,7 @@ struct Settings {
     // kAuto = nothing sent (the engine's own default), else the word's value as the core reads it
     int fgBorderGuard = kAuto, fgAntiFlicker = kAuto, vsrStrength = kAuto, upscalerSharpness = kAuto, smartSr = kAuto, deblur = kAuto,
         videoDenoise = kAuto, hudProtect = kAuto, vfgFlowRes = kAuto, vfgHighFlowRes = kAuto, vfgMixedTiers = kAuto,
-        implHud = kAuto, implSubtitle = kAuto, implRife = kAuto, implNis = kAuto;
+        vfgFastFallback = kAuto, flowQuality = kAuto, nvidiaFlowGrid = kAuto, amdFlowHalfRes = kAuto, implHud = kAuto, implSubtitle = kAuto, implRife = kAuto, implNis = kAuto;
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)

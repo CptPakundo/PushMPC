@@ -314,7 +314,8 @@ static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
 static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
 static_assert(offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings NR dials offset (after extReserved)");
-static_assert(offsetof(PushCoreSettings, hdrCurve) == PUSHCORE_SETTINGS_SIZE_NR_HDR && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE, "PushCoreSettings HDR curve layout");
+static_assert(offsetof(PushCoreSettings, hdrCurve) == PUSHCORE_SETTINGS_SIZE_NR_HDR && offsetof(PushCoreSettings, flowQuality) == PUSHCORE_SETTINGS_SIZE_HDR_CURVE
+              && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_FLOW, "PushCoreSettings HDR curve + flow layout");
 // the NR dials carry the engine's NrSizePolicy number as is (every engine tree pushcore builds with)
 static_assert(PUSHCORE_NR_SIZE_REALTIME == unsigned(veyra::pipeline::NrSizePolicy::Realtime) && PUSHCORE_NR_SIZE_NATIVE == unsigned(veyra::pipeline::NrSizePolicy::Native)
               && PUSHCORE_NR_SIZE_AUTO == unsigned(veyra::pipeline::NrSizePolicy::Auto), "PUSHCORE_NR_SIZE_* = pipeline::NrSizePolicy");

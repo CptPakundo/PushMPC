@@ -20,7 +20,9 @@ inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
         {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
         {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
         {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick) + 4}, {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
-        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}, {PUSHCORE_EXT_HDR_CURVE, offsetof(PushCoreSettings, hdrCurvePeakNits) + 4}};
+        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}, {PUSHCORE_EXT_HDR_CURVE, offsetof(PushCoreSettings, hdrCurvePeakNits) + 4},
+        {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality) + 4}, {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid) + 4},
+        {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes) + 4}};
     if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
     uint32_t out = 0;
     for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
@@ -53,6 +55,8 @@ struct Resolved {
     bool antiFlicker = false, borderGuard = false;
     uint32_t hudProtect = 0;
     bool videoDenoise = false;
+    uint32_t flowQuality = 1, nvidiaFlowGrid = 4;   // the engine's FlowQuality (Balanced) and NVIDIA grid defaults
+    bool amdFlowHalfRes = false;
     uint8_t impl[size_t(Impl::Count)] = {};   // EXT_IMPL_PICK: index into kImplSlots[slot].providers (0 = Auto = shipped)
     uint8_t pick(Impl i) const { return impl[size_t(i)]; }
     uint32_t implKey() const { uint32_t k = 0; for (size_t i = 0; i < size_t(Impl::Count); ++i) k |= uint32_t(impl[i]) << (4 * i); return k; }   // graph rebuild key
@@ -65,17 +69,13 @@ struct Facts { bool fg, vfg, sr, nr; };
 inline Facts FactsOf(const PushCoreSettings& p) { const bool fg = p.multiplier > 1; return {fg, fg && p.fgBackend == PUSHCORE_FG_VFG, p.sr != 0, p.nr != 0}; }
 inline bool Holds(Gate g, const Facts& f) { const bool on[size_t(Gate::Count)] = {true, f.fg, f.vfg, f.sr, f.nr}; return on[size_t(g)]; }
 // The gate (schema/settings.json's gate column, generated as kGateSlices): a slice whose gate fails reads 0 (Auto); an E-ABI bit
-// none of whose slices holds is dropped unless its field still carries a value outside the table's slices (not the table's to
-// gate: vfgMixed's fast-fallback bit). One rule for every host (the GPU harness included): a graph without FG carries no HUD bits.
+// none of whose slices holds is dropped. One rule for every host (the GPU harness included): a graph without FG carries no HUD bits.
 inline PushCoreSettings Gated(const PushCoreSettings& s, const Facts& f) {
     PushCoreSettings g = s;
-    auto word = [&g](size_t at) -> uint32_t& { return *reinterpret_cast<uint32_t*>(reinterpret_cast<char*>(&g) + at); };
     uint32_t keep = 0, all = 0;
-    for (const GateSlice& x : kGateSlices) { all |= x.bit; if (Holds(x.gate, f)) keep |= x.bit; else word(x.offset) &= ~x.mask; }
     for (const GateSlice& x : kGateSlices) {
-        uint32_t cover = 0;
-        for (const GateSlice& y : kGateSlices) if (y.offset == x.offset) cover |= y.mask;
-        if (word(x.offset) & ~cover) keep |= x.bit;
+        all |= x.bit;
+        if (Holds(x.gate, f)) keep |= x.bit; else *reinterpret_cast<uint32_t*>(reinterpret_cast<char*>(&g) + x.offset) &= ~x.mask;
     }
     g.extMask &= ~(all & ~keep);
     return g;
@@ -106,6 +106,9 @@ inline Resolved Resolve(const PushCoreSettings& in, const Facts& f, bool rtxOnRe
     if (m & PUSHCORE_EXT_FG_GUARDS) { r.antiFlicker = (s.fgGuards & 1u) != 0; r.borderGuard = (s.fgGuards & 2u) != 0; r.mask |= PUSHCORE_EXT_FG_GUARDS; }
     if ((m & PUSHCORE_EXT_HUD_PROTECT) && s.hudProtect <= 2) { r.hudProtect = s.hudProtect; r.mask |= PUSHCORE_EXT_HUD_PROTECT; }
     if (m & PUSHCORE_EXT_VIDEO_DENOISE) { r.videoDenoise = s.videoDenoise != 0; r.mask |= PUSHCORE_EXT_VIDEO_DENOISE; }
+    if ((m & PUSHCORE_EXT_FLOW_QUALITY) && s.flowQuality <= 2) { r.flowQuality = s.flowQuality; r.mask |= PUSHCORE_EXT_FLOW_QUALITY; }
+    if ((m & PUSHCORE_EXT_FLOW_GRID) && (s.nvidiaFlowGrid == 1 || s.nvidiaFlowGrid == 2 || s.nvidiaFlowGrid == 4)) { r.nvidiaFlowGrid = s.nvidiaFlowGrid; r.mask |= PUSHCORE_EXT_FLOW_GRID; }
+    if ((m & PUSHCORE_EXT_FLOW_HALF) && s.amdFlowHalfRes <= 1) { r.amdFlowHalfRes = s.amdFlowHalfRes != 0; r.mask |= PUSHCORE_EXT_FLOW_HALF; }
     if (m & PUSHCORE_EXT_IMPL_PICK) {
         for (size_t i = 0; i < size_t(Impl::Count); ++i) {
             const uint32_t v = (s.implPick >> kImplSlots[i].shift) & 15u;

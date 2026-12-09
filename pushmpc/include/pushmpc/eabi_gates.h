@@ -22,6 +22,10 @@ inline constexpr GateSlice kGateSlices[] = {
     {PUSHCORE_EXT_VFG_FLOW, offsetof(PushCoreSettings, vfgFlowRes), 0xffffffffu, Gate::Vfg},   // vfgFlowRes
     {PUSHCORE_EXT_VFG_HIGH_FLOW, offsetof(PushCoreSettings, vfgHighFlowRes), 0xffffffffu, Gate::Vfg},   // vfgHighFlowRes
     {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0x1u, Gate::Vfg},   // vfgMixedTiers
+    {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0x2u, Gate::None},   // vfgFastFallback
+    {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality), 0xffffffffu, Gate::None},   // flowQuality
+    {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid), 0xffffffffu, Gate::None},   // nvidiaFlowGrid
+    {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes), 0xffffffffu, Gate::None},   // amdFlowHalfRes
     {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0xfu, Gate::Fg},   // implHud
     {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0xf0u, Gate::Fg},   // implSubtitle
     {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0xf00u, Gate::Fg},   // implRife

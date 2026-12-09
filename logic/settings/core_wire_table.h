@@ -22,6 +22,10 @@ inline constexpr Target kTargets_hudProtect[] = { {PUSHCORE_EXT_HUD_PROTECT, off
 inline constexpr Target kTargets_vfgFlowRes[] = { {PUSHCORE_EXT_VFG_FLOW, offsetof(PushCoreSettings, vfgFlowRes), 0, 0xffffffffu, Gate::Vfg, false} };
 inline constexpr Target kTargets_vfgHighFlowRes[] = { {PUSHCORE_EXT_VFG_HIGH_FLOW, offsetof(PushCoreSettings, vfgHighFlowRes), 0, 0xffffffffu, Gate::Vfg, false} };
 inline constexpr Target kTargets_vfgMixedTiers[] = { {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0, 0x1u, Gate::Vfg, false} };
+inline constexpr Target kTargets_vfgFastFallback[] = { {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 1, 0x2u, Gate::None, false} };
+inline constexpr Target kTargets_flowQuality[] = { {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality), 0, 0xffffffffu, Gate::None, false} };
+inline constexpr Target kTargets_nvidiaFlowGrid[] = { {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid), 0, 0xffffffffu, Gate::None, false} };
+inline constexpr Target kTargets_amdFlowHalfRes[] = { {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes), 0, 0xffffffffu, Gate::None, false} };
 inline constexpr Target kTargets_implHud[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0, 0xfu, Gate::Fg, false} };
 inline constexpr const char* kProviders_implHud[] = { "pushfps.hudlock", "veyra.hudlock", "veyra.hudlock-dynamic" };
 inline constexpr Target kTargets_implSubtitle[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 4, 0xf0u, Gate::Fg, false} };
@@ -44,13 +48,17 @@ inline constexpr Row kRows[] = {
     {52, kTargets_vfgFlowRes, 1, nullptr, nullptr, 0},
     {53, kTargets_vfgHighFlowRes, 1, nullptr, nullptr, 0},
     {54, kTargets_vfgMixedTiers, 1, nullptr, nullptr, 0},
-    {55, kTargets_implHud, 1, "hud.lock", kProviders_implHud, 3},
-    {56, kTargets_implSubtitle, 1, "subtitle.hold", kProviders_implSubtitle, 2},
-    {57, kTargets_implRife, 1, "fg.method", kProviders_implRife, 2},
-    {58, kTargets_implNis, 1, "upscale.method", kProviders_implNis, 2},
+    {55, kTargets_vfgFastFallback, 1, nullptr, nullptr, 0},
+    {56, kTargets_flowQuality, 1, nullptr, nullptr, 0},
+    {57, kTargets_nvidiaFlowGrid, 1, nullptr, nullptr, 0},
+    {58, kTargets_amdFlowHalfRes, 1, nullptr, nullptr, 0},
+    {59, kTargets_implHud, 1, "hud.lock", kProviders_implHud, 3},
+    {60, kTargets_implSubtitle, 1, "subtitle.hold", kProviders_implSubtitle, 2},
+    {61, kTargets_implRife, 1, "fg.method", kProviders_implRife, 2},
+    {62, kTargets_implNis, 1, "upscale.method", kProviders_implNis, 2},
 };
-inline constexpr int kRowCount = 16;
+inline constexpr int kRowCount = 20;
 // the settings member of each row (S = pm::Settings; a template keeps this header free of the filter)
-template <class S> inline constexpr int S::* kMembers[kRowCount] = { &S::nrHdrProtect, &S::fgBorderGuard, &S::fgAntiFlicker, &S::vsrStrength, &S::upscalerSharpness, &S::smartSr, &S::deblur, &S::videoDenoise, &S::hudProtect, &S::vfgFlowRes, &S::vfgHighFlowRes, &S::vfgMixedTiers, &S::implHud, &S::implSubtitle, &S::implRife, &S::implNis };
+template <class S> inline constexpr int S::* kMembers[kRowCount] = { &S::nrHdrProtect, &S::fgBorderGuard, &S::fgAntiFlicker, &S::vsrStrength, &S::upscalerSharpness, &S::smartSr, &S::deblur, &S::videoDenoise, &S::hudProtect, &S::vfgFlowRes, &S::vfgHighFlowRes, &S::vfgMixedTiers, &S::vfgFastFallback, &S::flowQuality, &S::nvidiaFlowGrid, &S::amdFlowHalfRes, &S::implHud, &S::implSubtitle, &S::implRife, &S::implNis };
 
 } }  // namespace pm::wire

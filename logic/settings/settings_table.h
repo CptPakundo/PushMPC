@@ -72,6 +72,10 @@ inline constexpr Word kWords_hudProtect[] = { {"Auto", -1, nullptr}, {"Off", 0, 
 inline constexpr Word kWords_vfgFlowRes[] = { {"Auto", -1, nullptr}, {"540", 540, nullptr}, {"720", 720, nullptr}, {"864", 864, nullptr}, {"1080", 1080, nullptr} };
 inline constexpr Word kWords_vfgHighFlowRes[] = { {"Auto", -1, nullptr}, {"540", 540, nullptr}, {"480", 480, nullptr}, {"448", 448, nullptr}, {"416", 416, nullptr}, {"384", 384, nullptr} };
 inline constexpr Word kWords_vfgMixedTiers[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_vfgFastFallback[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_flowQuality[] = { {"Auto", -1, nullptr}, {"Performance", 0, nullptr}, {"Balanced", 1, nullptr}, {"Quality", 2, nullptr} };
+inline constexpr Word kWords_nvidiaFlowGrid[] = { {"Auto", -1, nullptr}, {"1", 1, nullptr}, {"2", 2, nullptr}, {"4", 4, nullptr} };
+inline constexpr Word kWords_amdFlowHalfRes[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_implHud[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr}, {"Veyra", 2, nullptr}, {"VeyraDynamic", 3, nullptr} };
 inline constexpr Word kWords_implSubtitle[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr}, {"Veyra", 2, nullptr} };
 inline constexpr Word kWords_implRife[] = { {"Auto", -1, nullptr}, {"PushFlow", 1, nullptr}, {"RifeDml", 2, nullptr} };
@@ -136,12 +140,16 @@ inline constexpr Desc kTable[] = {
     {"vfgFlowRes", "VfgFlowRes", "int", "sz", kWords_vfgFlowRes, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"vfgHighFlowRes", "VfgHighFlowRes", "int", "sz", kWords_vfgHighFlowRes, 6, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"vfgMixedTiers", "VfgMixedTiers", "int", "sz", kWords_vfgMixedTiers, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"vfgFastFallback", "VfgFastFallback", "int", "sz", kWords_vfgFastFallback, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"flowQuality", "FlowQuality", "int", "sz", kWords_flowQuality, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"nvidiaFlowGrid", "NvidiaFlowGrid", "int", "sz", kWords_nvidiaFlowGrid, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
+    {"amdFlowHalfRes", "AmdFlowHalfRes", "int", "sz", kWords_amdFlowHalfRes, 5, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"implHud", "ImplHud", "int", "sz", kWords_implHud, 4, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"implSubtitle", "ImplSubtitle", "int", "sz", kWords_implSubtitle, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"implRife", "ImplRife", "int", "sz", kWords_implRife, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
     {"implNis", "ImplNis", "int", "sz", kWords_implNis, 3, false, 0, 0, "Auto", nullptr, kRoute_dshow, "", ""},
 };
-inline constexpr int kCount = 59;
+inline constexpr int kCount = 63;
 
 // sets every member to its default
 template <class S> void ApplyDefaults(S& s)
@@ -201,6 +209,10 @@ template <class S> void ApplyDefaults(S& s)
     s.vfgFlowRes = decltype(s.vfgFlowRes)(-1);
     s.vfgHighFlowRes = decltype(s.vfgHighFlowRes)(-1);
     s.vfgMixedTiers = decltype(s.vfgMixedTiers)(-1);
+    s.vfgFastFallback = decltype(s.vfgFastFallback)(-1);
+    s.flowQuality = decltype(s.flowQuality)(-1);
+    s.nvidiaFlowGrid = decltype(s.nvidiaFlowGrid)(-1);
+    s.amdFlowHalfRes = decltype(s.amdFlowHalfRes)(-1);
     s.implHud = decltype(s.implHud)(-1);
     s.implSubtitle = decltype(s.implSubtitle)(-1);
     s.implRife = decltype(s.implRife)(-1);
@@ -267,6 +279,10 @@ template <class S> void Poison(S& s)
     s.vfgFlowRes = decltype(s.vfgFlowRes)(int(s.vfgFlowRes) + kPoison);
     s.vfgHighFlowRes = decltype(s.vfgHighFlowRes)(int(s.vfgHighFlowRes) + kPoison);
     s.vfgMixedTiers = decltype(s.vfgMixedTiers)(int(s.vfgMixedTiers) + kPoison);
+    s.vfgFastFallback = decltype(s.vfgFastFallback)(int(s.vfgFastFallback) + kPoison);
+    s.flowQuality = decltype(s.flowQuality)(int(s.flowQuality) + kPoison);
+    s.nvidiaFlowGrid = decltype(s.nvidiaFlowGrid)(int(s.nvidiaFlowGrid) + kPoison);
+    s.amdFlowHalfRes = decltype(s.amdFlowHalfRes)(int(s.amdFlowHalfRes) + kPoison);
     s.implHud = decltype(s.implHud)(int(s.implHud) + kPoison);
     s.implSubtitle = decltype(s.implSubtitle)(int(s.implSubtitle) + kPoison);
     s.implRife = decltype(s.implRife)(int(s.implRife) + kPoison);
@@ -331,6 +347,10 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.vfgFlowRes == b.vfgFlowRes))
         + int(!(a.vfgHighFlowRes == b.vfgHighFlowRes))
         + int(!(a.vfgMixedTiers == b.vfgMixedTiers))
+        + int(!(a.vfgFastFallback == b.vfgFastFallback))
+        + int(!(a.flowQuality == b.flowQuality))
+        + int(!(a.nvidiaFlowGrid == b.nvidiaFlowGrid))
+        + int(!(a.amdFlowHalfRes == b.amdFlowHalfRes))
         + int(!(a.implHud == b.implHud))
         + int(!(a.implSubtitle == b.implSubtitle))
         + int(!(a.implRife == b.implRife))
@@ -339,7 +359,7 @@ template <class S> int Diffs(const S& a, const S& b)
 // compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)
 template <class S> void BindAll(S& s)
 {
-    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58] = s;
+    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58, m59, m60, m61, m62] = s;
 }
 
 } }  // namespace pm::settings
