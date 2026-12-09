@@ -405,7 +405,10 @@ function coreTargets(r, val, words) {   // the core column: names are checked by
         if (!/^[A-Z_]+$/.test(x.bit) || !/^\w+$/.test(x.field) || !(shift >= 0 && width >= 1 && shift + width <= SLICE)) fail(`${r.field}: target ${x.bit}`);
         if (!(x.gate === null || GATES.includes(x.gate)) || !REACH.includes(x.reach)) fail(`${r.field}: gate or reach of ${x.bit}`);
         if (vals.some((v) => !Number.isInteger(v) || v < 0 || v >= 2 ** width)) fail(`${r.field}: a value does not fit ${x.field} [${shift}, ${width}]`);
-        return { ...x, shift, width };
+        // a part slice shares its bit with siblings: it states the core default, so an unpinned sibling is sent and compared as unset
+        const def = x.def === undefined ? undefined : Number(x.def);
+        if (width < SLICE ? !(Number.isInteger(def) && def >= 0 && def < 2 ** width) : def !== undefined) fail(`${r.field}: def of ${x.bit}`);
+        return { ...x, shift, width, def };
     });
 }
 function rows(t) {
@@ -508,12 +511,12 @@ function genCoreWire(t) {
     const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../pushmpc/include/pushmpc/eabi_gates.h"', '',
         'namespace pm { namespace wire {', '',
         'using Gate = pushmpc::eabi::Gate;   // the run fact a target needs (None: always); the core gates with the same table',
-        'struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; };   // mask = the slice, in place',
+        'struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; int64_t def; };   // mask = the slice, in place; def = the core default of the slice (core column "def"), -1 = none',
         'struct Row { int desc; const Target* targets; int nTargets; const char* implType; const char* const* providers; int nProviders; };', ''];
     const gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
     for (const x of C) {
         L.push(`inline constexpr Target kTargets_${x.field}[] = { ${x.core.map((g) => `{PUSHCORE_EXT_${g.bit}, offsetof(PushCoreSettings, ${g.field}), ${g.shift}, `
-            + `0x${(((2 ** g.width) - 1) * 2 ** g.shift).toString(16)}u, ${gate(g.gate)}, ${g.reach === 'live'}}`).join(', ')} };`);
+            + `0x${(((2 ** g.width) - 1) * 2 ** g.shift).toString(16)}u, ${gate(g.gate)}, ${g.reach === 'live'}, ${g.def ?? -1}}`).join(', ')} };`);
         if (x.providers) L.push(`inline constexpr const char* kProviders_${x.field}[] = { ${x.providers.map((p) => `"${c(p)}"`).join(', ')} };`);
     }
     L.push('', 'inline constexpr Row kRows[] = {', ...C.map((x) => `    {${x.desc}, kTargets_${x.field}, ${x.core.length}, `

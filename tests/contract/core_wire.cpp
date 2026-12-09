@@ -4,7 +4,8 @@
 // ending at a target's field keeps its bit, one byte short drops it) and comes back from eabi::Resolve in its slice, every other byte
 // untouched, the graph compare (SameGraph) sees it and the graph key (KeyPart) prints it raw; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
 // providers in order); (4) a host sends every pin (Fill takes no facts) and the core's own gate (eabi::Gated in Resolve) drops a target
-// whose gate fact is false; (6) the flow fact as run (OfRun) and as a host compares it (MayOf: uncertain = holding).
+// whose gate fact is false; (5) a part slice at its def (bit set by a sibling) resolves as
+// the bit clear and compares as unset (a pin at def too: (2) counts 4 such words); (6) the flow fact as run (OfRun) and as a host compares it (MayOf: uncertain = holding).
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
 #include "logic/settings/core_wire.h"
@@ -50,6 +51,7 @@ LOGIC_MODULE(core_wire) {
     CHECK(std::memcmp(&p, &zero, sizeof p) == 0);
     w::Resolve(pm::Settings{}, core.v);
     CHECK(core == w::Values{});
+    int atDef = 0;
     for (int i = 0; i < w::kRowCount; ++i) {
         const w::Row& r = w::kRows[i];
         const pm::settings::Desc& d = pm::settings::kTable[r.desc];
@@ -66,8 +68,11 @@ LOGIC_MODULE(core_wire) {
             PushCoreSettings rest = p;
             rest.extMask = 0;
             const std::wstring key = std::wstring(d.key, d.key + std::strlen(d.key)) + L"=" + std::to_wstring(v) + L" ";   // the key text: the raw value
-            bool ok = core.v[i] == v && p.extMask == bits && ea::ClampMask(bits, sizeof p) == bits && !w::SameGraph(p, zero)   // a pin rebuilds
-                      && (w::KeyPart(p) + L" ").find(L" " + key) != std::wstring::npos;
+            bool at = true;                                                      // a pin at its targets' def compares as Auto
+            for (int k = 0; k < r.nTargets; ++k) at = at && w::AtDef(p, r.targets[k]);
+            atDef += at;
+            bool ok = core.v[i] == v && p.extMask == bits && ea::ClampMask(bits, sizeof p) == bits && w::SameGraph(p, zero) == at   // a pin rebuilds
+                      && ((w::KeyPart(p) + L" ").find(L" " + key) != std::wstring::npos) != at;
             for (int k = 0; k < r.nTargets; ++k) {
                 const w::Target& t = r.targets[k];
                 ok = ok && Word(p, t.offset) == uint32_t(v) << t.shift && (ReadBack(p, t.offset) & t.mask) == uint32_t(v) << t.shift
@@ -118,6 +123,16 @@ LOGIC_MODULE(core_wire) {
             for (int j = 0; same && j < n; ++j) same = std::string(slot.providers[j]) == r.providers[j] && values[j] == j + 1;
         }
         CHECK(same);
+    }
+    CHECK(atDef == 4);                                                           // Off on the two guards and the two VFG_MIXED rows
+    // (5) a part slice at its def, its bit set by a sibling's pin, resolves as the bit clear (the core's field word, every gate open)
+    for (const w::Row& r : w::kRows) for (int k = 0; k < r.nTargets; ++k) {
+        const w::Target& t = r.targets[k];
+        if (t.def < 0) continue;
+        PushCoreSettings a = zero;
+        a.extMask = t.bit;
+        for (const w::Row& o : w::kRows) for (int j = 0; j < o.nTargets; ++j) if (o.targets[j].bit == t.bit) w::Put(a, o.targets[j], uint32_t(o.targets[j].def));
+        CHECK(ReadBack(a, t.offset) == ReadBack(zero, t.offset) && !w::Slice(a, t));
     }
     // (6) the flow fact (OfRun, the engine's flowUsed over what the core sets): fg, FG method, sr, SR method, nr, border guard pinned
     // -> flow as run, and as a host compares the same asked graph (MayOf: any FG may run, every SR but NIS may run as FSR; vfg = fg)

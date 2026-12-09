@@ -7,32 +7,32 @@
 namespace pm { namespace wire {
 
 using Gate = pushmpc::eabi::Gate;   // the run fact a target needs (None: always); the core gates with the same table
-struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; };   // mask = the slice, in place
+struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; int64_t def; };   // mask = the slice, in place; def = the core default of the slice (core column "def"), -1 = none
 struct Row { int desc; const Target* targets; int nTargets; const char* implType; const char* const* providers; int nProviders; };
 
-inline constexpr Target kTargets_nrHdrProtect[] = { {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect), 0, 0xffffffffu, Gate::Nr, false} };
-inline constexpr Target kTargets_fgBorderGuard[] = { {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards), 1, 0x2u, Gate::Fg, false} };
-inline constexpr Target kTargets_fgAntiFlicker[] = { {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards), 0, 0x1u, Gate::Fg, false} };
-inline constexpr Target kTargets_vsrStrength[] = { {PUSHCORE_EXT_VSR_STRENGTH, offsetof(PushCoreSettings, vsrStrength), 0, 0xffffffffu, Gate::Sr, false} };
-inline constexpr Target kTargets_upscalerSharpness[] = { {PUSHCORE_EXT_FSR_RCAS, offsetof(PushCoreSettings, fsrSharpness), 0, 0xffffffffu, Gate::Sr, false}, {PUSHCORE_EXT_NIS_SHARP, offsetof(PushCoreSettings, nisSharpness), 0, 0xffffffffu, Gate::Sr, false} };
-inline constexpr Target kTargets_smartSr[] = { {PUSHCORE_EXT_SMART_SR, offsetof(PushCoreSettings, smartSr), 0, 0xffffffffu, Gate::Sr, false} };
-inline constexpr Target kTargets_deblur[] = { {PUSHCORE_EXT_DEBLUR, offsetof(PushCoreSettings, deblur), 0, 0xffffffffu, Gate::Sr, false} };
-inline constexpr Target kTargets_videoDenoise[] = { {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise), 0, 0xffffffffu, Gate::None, false} };
-inline constexpr Target kTargets_hudProtect[] = { {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect), 0, 0xffffffffu, Gate::Fg, false} };
-inline constexpr Target kTargets_vfgFlowRes[] = { {PUSHCORE_EXT_VFG_FLOW, offsetof(PushCoreSettings, vfgFlowRes), 0, 0xffffffffu, Gate::Vfg, false} };
-inline constexpr Target kTargets_vfgHighFlowRes[] = { {PUSHCORE_EXT_VFG_HIGH_FLOW, offsetof(PushCoreSettings, vfgHighFlowRes), 0, 0xffffffffu, Gate::Vfg, false} };
-inline constexpr Target kTargets_vfgMixedTiers[] = { {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0, 0x1u, Gate::Vfg, false} };
-inline constexpr Target kTargets_vfgFastFallback[] = { {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 1, 0x2u, Gate::None, false} };
-inline constexpr Target kTargets_flowQuality[] = { {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality), 0, 0xffffffffu, Gate::Flow, false} };
-inline constexpr Target kTargets_nvidiaFlowGrid[] = { {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid), 0, 0xffffffffu, Gate::Flow, false} };
-inline constexpr Target kTargets_amdFlowHalfRes[] = { {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes), 0, 0xffffffffu, Gate::Flow, false} };
-inline constexpr Target kTargets_implHud[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0, 0xfu, Gate::Fg, false} };
+inline constexpr Target kTargets_nrHdrProtect[] = { {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect), 0, 0xffffffffu, Gate::Nr, false, -1} };
+inline constexpr Target kTargets_fgBorderGuard[] = { {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards), 1, 0x2u, Gate::Fg, false, 0} };
+inline constexpr Target kTargets_fgAntiFlicker[] = { {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards), 0, 0x1u, Gate::Fg, false, 0} };
+inline constexpr Target kTargets_vsrStrength[] = { {PUSHCORE_EXT_VSR_STRENGTH, offsetof(PushCoreSettings, vsrStrength), 0, 0xffffffffu, Gate::Sr, false, -1} };
+inline constexpr Target kTargets_upscalerSharpness[] = { {PUSHCORE_EXT_FSR_RCAS, offsetof(PushCoreSettings, fsrSharpness), 0, 0xffffffffu, Gate::Sr, false, -1}, {PUSHCORE_EXT_NIS_SHARP, offsetof(PushCoreSettings, nisSharpness), 0, 0xffffffffu, Gate::Sr, false, -1} };
+inline constexpr Target kTargets_smartSr[] = { {PUSHCORE_EXT_SMART_SR, offsetof(PushCoreSettings, smartSr), 0, 0xffffffffu, Gate::Sr, false, -1} };
+inline constexpr Target kTargets_deblur[] = { {PUSHCORE_EXT_DEBLUR, offsetof(PushCoreSettings, deblur), 0, 0xffffffffu, Gate::Sr, false, -1} };
+inline constexpr Target kTargets_videoDenoise[] = { {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise), 0, 0xffffffffu, Gate::None, false, -1} };
+inline constexpr Target kTargets_hudProtect[] = { {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect), 0, 0xffffffffu, Gate::Fg, false, -1} };
+inline constexpr Target kTargets_vfgFlowRes[] = { {PUSHCORE_EXT_VFG_FLOW, offsetof(PushCoreSettings, vfgFlowRes), 0, 0xffffffffu, Gate::Vfg, false, -1} };
+inline constexpr Target kTargets_vfgHighFlowRes[] = { {PUSHCORE_EXT_VFG_HIGH_FLOW, offsetof(PushCoreSettings, vfgHighFlowRes), 0, 0xffffffffu, Gate::Vfg, false, -1} };
+inline constexpr Target kTargets_vfgMixedTiers[] = { {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 0, 0x1u, Gate::Vfg, false, 0} };
+inline constexpr Target kTargets_vfgFastFallback[] = { {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed), 1, 0x2u, Gate::None, false, 0} };
+inline constexpr Target kTargets_flowQuality[] = { {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality), 0, 0xffffffffu, Gate::Flow, false, -1} };
+inline constexpr Target kTargets_nvidiaFlowGrid[] = { {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid), 0, 0xffffffffu, Gate::Flow, false, -1} };
+inline constexpr Target kTargets_amdFlowHalfRes[] = { {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes), 0, 0xffffffffu, Gate::Flow, false, -1} };
+inline constexpr Target kTargets_implHud[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 0, 0xfu, Gate::Fg, false, 0} };
 inline constexpr const char* kProviders_implHud[] = { "pushfps.hudlock", "veyra.hudlock", "veyra.hudlock-dynamic" };
-inline constexpr Target kTargets_implSubtitle[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 4, 0xf0u, Gate::Fg, false} };
+inline constexpr Target kTargets_implSubtitle[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 4, 0xf0u, Gate::Fg, false, 0} };
 inline constexpr const char* kProviders_implSubtitle[] = { "pushfps.overlay", "veyra.subtitlehold" };
-inline constexpr Target kTargets_implRife[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 8, 0xf00u, Gate::Fg, false} };
+inline constexpr Target kTargets_implRife[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 8, 0xf00u, Gate::Fg, false, 0} };
 inline constexpr const char* kProviders_implRife[] = { "push.flow", "veyra.rife" };
-inline constexpr Target kTargets_implNis[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 12, 0xf000u, Gate::Sr, false} };
+inline constexpr Target kTargets_implNis[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick), 12, 0xf000u, Gate::Sr, false, 0} };
 inline constexpr const char* kProviders_implNis[] = { "pushfps.nis", "veyra.nis" };
 
 inline constexpr Row kRows[] = {
