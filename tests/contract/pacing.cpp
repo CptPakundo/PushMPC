@@ -21,7 +21,7 @@ struct Stretch { double ms; int count; bool seek; double rate, plan, cur; int k;
 }  // namespace
 
 LOGIC_MODULE(pacing) {
-    const int vfgCeiling = MaxMultiplier(FgMethod::Vfg);
+    const int vfgCeiling = MaxMultiplier(FgMethod::Vfg, Caps{});
     const double fps24and25[] = { 1000.0 / kMs24, 25.0 };
     const double fps24and30[] = { 1000.0 / kMs24, 1000.0 / kMs30 };
     // BuiltMult: 24p and 25p share no rate up to the ceiling -> 0 (part A); 24p alone at R -> 10

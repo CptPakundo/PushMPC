@@ -754,8 +754,6 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     if (auto feat = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features"))) g_coreFeatures = feat();
     if (auto feat2 = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features2"))) g_coreFeatures2 = feat2();
     if (auto curves = reinterpret_cast<uint32_t(*)(char*, uint32_t)>(GetProcAddress(h, "pushcore_hdrCurvePresets"))) { char b[256] = {}; curves(b, sizeof b); g_hdrCurvePresets = b; }
-    pm::VfgCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;
-    pm::PushFlowCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) only with a core that has it
     g_capsFn = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
     g_benchFn = reinterpret_cast<PushCoreFlowBenchFn>(GetProcAddress(h, "pushcore_pushFlowBench"));
     g_prewarmFn = reinterpret_cast<PushCorePrewarmFn>(GetProcAddress(h, "pushcore_prewarm"));
@@ -809,6 +807,7 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
     std::wstring err;
     if (!rt.error.empty() || !LoadApi(rt, err) || !g_capsFn) {
         g.family = pm::kFamUnknown;
+        if (g_api) g.core = pm::CapsOf(g_coreFeatures);   // a core without pushcore_capabilities
         for (auto& r : g.reason) r = L"PushMPC's core is not available";
         if (log) *log = L"capabilities unknown: " + (rt.error.empty() ? err : rt.error);
         return g;
@@ -816,11 +815,7 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
     PushCoreCaps c = {};
     c.structSize = sizeof(c);
     SehCaps(luid, rt.root.c_str(), &c);
-    g.family = c.family; g.available = c.available; g.hardware = c.hardware; g.name = Widen(c.adapter);
-    for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(c.reason[i]);
-    pm::ReadMeasured(g);   // the Intel methods' self-test numbers (reason[] of an available capability)
-    g.nrDials = (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: LoadApi read pushcore_features2 above
-    g.implPick = (g_coreFeatures2 & PUSHCORE_FEATURE2_IMPL_PICK) != 0;   // read only (SRC-2b); the UI round uses it
+    g = pm::GpuOf(&c, g_coreFeatures, g_coreFeatures2, Widen);   // LoadApi read the feature words above
     // NIS: pushcore_capabilities looks for the NIS shaders in PushFPS's shader folder, which pushcore's FIRST open in a
     // process sets (RuntimePaths override): before that open it looked next to mpc-hc64.exe and said "missing", after it
     // in core\shaders (RC1 F5: "not on this GPU" in the first filter of a process, available in a later one). Checked
@@ -6252,7 +6247,7 @@ void CPushMpcFilter::MaybeBenchPushFlow(UINT w, UINT h)
     if (!g_benchFn || m_rt.root.empty() || g_benchStarted.exchange(true)) return;
     // once per card; once more for a card measured before the flow-once rebuild was (PushFlow above 4x needs its cost)
     // (no periodic rerun: it would load the GPU while a file plays; a later run, when one happens, replaces a slower result)
-    { std::lock_guard<std::mutex> lk(m_autoLock); if (m_costs.pfBenched && (m_costs.pfRebuildBenched || pm::PushFlowCeiling() <= pm::kPushFlowOnceAbove)) return; }
+    { std::lock_guard<std::mutex> lk(m_autoLock); if (m_costs.pfBenched && (m_costs.pfRebuildBenched || m_gpu.core.pushFlow <= pm::kPushFlowOnceAbove)) return; }
     struct Ctx { std::wstring root, gpu; uint64_t luid; UINT w, h; HMODULE self; uint32_t session; };
     auto* ctx = new Ctx{ m_rt.root, m_gpuName, m_gpuLuid, std::max<UINT>(w, 640), std::max<UINT>(h, 360), nullptr, m_learnSession };
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Log), &ctx->self);
@@ -6318,7 +6313,7 @@ void CPushMpcFilter::LearnCosts()
     std::vector<double> sr, nr, hdr, rest;
     std::vector<pm::FgSample> fg;   // CAD-4h: each FG sample with the k its pair ran at (pm::FgFitRatio)
     int kOff = 0;   // CAD-4b3: FG samples whose pair ran at another k than the label (part B fits each at its own k)
-    const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(MethodOf(m_fgRun)));   // the label: the applied multiplier (capped for 2x-only methods) of what pushcore really runs (m_fgRun, after its own fallback)
+    const int mult = std::min<int>(int(a.multiplier), pm::MaxMultiplier(MethodOf(m_fgRun), m_gpu.core));   // the label: the applied multiplier (capped for 2x-only methods) of what pushcore really runs (m_fgRun, after its own fallback)
     for (const auto& s : m_autoTimings) {
         if (s.qpc < from) continue;
         if (a.multiplier >= 2 && s.fgLevel == 0 && s.t.fgBatchMs > 0) { fg.push_back({ s.t.pairMultiplier, s.t.fgBatchMs }); kOff += pm::TimingK(s.t.pairMultiplier, mult) != mult; }
@@ -6912,8 +6907,8 @@ void CPushMpcFilter::AutoLoop()
         // CAD-19: the even tag is published at every exit of the tick, after any apply: a new ask's graph k (a lift) is tagged before it
         // lands, so the multiplier rung is there the moment the graph k changes (the delivery side checks it against m_halfGraphK)
         pm::AtExit halfEvenPub{ [&] {
-            int k = 0, t = 0; { std::lock_guard<std::mutex> lk(m_autoLock); k = int(m_applied.multiplier); t = pm::LadderNextLowerMult(k, int(m_applied.plan)); }
-            m_halfEvenFor = pm::HalfEvenFor(k, t, d.vrr, d.refreshHz, src.fps, src.cad, src.nCad, pm::CoreCeiling());   // CAD-3b5
+            int k = 0, t = 0, top = 0; { std::lock_guard<std::mutex> lk(m_autoLock); top = m_gpu.core.Max(); k = int(m_applied.multiplier); t = pm::LadderNextLowerMult(k, int(m_applied.plan)); }
+            m_halfEvenFor = pm::HalfEvenFor(k, t, d.vrr, d.refreshHz, src.fps, src.cad, src.nCad, top);   // CAD-3b5
         } };
         // P583 (E): until an arm / disarm held pm::kRouteDwellMs, Decide sees the route term Auto last settled on (not the live
         // one), so neither the measured-cost path nor an upgrade at a disarm acts on a state that may flap back
@@ -7068,13 +7063,13 @@ void CPushMpcFilter::AutoLoop()
         const std::wstring gpu = m_gpuMsNow > 0 ? std::format(L"GPU {:.1f} ms per source frame ({:.0f} % of {:.1f} ms)", m_gpuMsNow, 100.0 * m_gpuMsNow / interval, interval) : L"GPU time not measured yet";
         PushCoreSettings applied;
         pm::Gpu labelGpu; labelGpu.family = pm::kFamUnknown;   // P654: the method's name on this GPU (DirectML VFG off NVIDIA)
-        { std::lock_guard<std::mutex> lk(m_autoLock); applied = m_applied; if (m_gpuKnown) labelGpu.family = m_gpu.family; }
+        { std::lock_guard<std::mutex> lk(m_autoLock); applied = m_applied; labelGpu.core = m_gpu.core; if (m_gpuKnown) labelGpu.family = m_gpu.family; }
         std::wstring running = L"not running";
         if (m_mode == Mode::Active) {
             const pm::FgMethod rm = MethodOf(m_fgRun);
             const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
             running = !KnownFg(m_fgRun) || applied.multiplier < 2 ? std::wstring(L"off")
-                    : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm, labelGpu), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm)),
+                    : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm, labelGpu), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm, labelGpu.core)),
                                   *pm::QualityName(rm, rq) ? std::wstring(L" ") + pm::QualityName(rm, rq) : std::wstring(), m_cutGuardRun ? (c.guardNote.empty() ? std::wstring(L"on") : L"on, " + c.guardNote) : std::wstring(L"off"));
             if (applied.multiplier >= 2 && KnownFg(m_fgRun) && (m_subtitleState == 1 || m_subtitleState == 2 || m_subtitleState == 3))   // 4 = Auto, nothing holding: nothing to say
                 running += m_subtitleState == 1 ? (m_subtitlePixels ? std::format(L", subtitle hold on ({} px held)", m_subtitlePixels) : std::wstring(L", subtitle hold on"))

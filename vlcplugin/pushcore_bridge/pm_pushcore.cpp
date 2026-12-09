@@ -452,19 +452,13 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     pc->testOpenMaxK = cfg->warp == 1 ? _wtoi(EnvStr(L"PUSHMPC_TEST_PC_OPEN_MAX_K").c_str()) : 0;
     const bool testNoAnime = cfg->warp == 1 && EnvStr(L"PUSHMPC_TEST_PC_NO_ANIME_SR") == L"1";   // the same, for the guard's row: a GPU without the anime upscaler
     if (cfg->smoother == 1) s.smoother = pm::kOff;
-    else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, std::max(2, pm::VfgCeiling()));   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
+    else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, pm::CapsOf(CoreHost::Get().Features()).vfg);   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
     if (cfg->hud_lock == 1) s.hudLock = 1; else if (cfg->hud_lock == 2) s.hudLock = pm::kOff;   // 0: the PushMPC setting
     s = pm::ForRoute(s, pm::kRoutePcBridge);   // route data (logic/settings/to_core.h): NR and SDR to HDR off, the player tone-maps
     pm::Gpu& g = pc->g;
-    g.available = 0; g.hardware = 0; g.family = pm::kFamUnknown;
     PushCoreCaps caps;
-    if (host.Caps(caps)) {
-        g.family = caps.family; g.available = caps.available; g.hardware = caps.hardware; g.name = Widen(caps.adapter);
-        for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(caps.reason[i]);
-        pm::ReadMeasured(g);   // the Intel methods' self-test numbers
-        if (testNoAnime) g.available &= ~(1u << pm::kCapAnimeSr);
-    }
-    g.nrDials = (host.Features2() & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d (NR is Off on this route: cleanUp above)
+    g = pm::GpuOf(host.Caps(caps) ? &caps : nullptr, host.Features(), host.Features2(), [](const char* t) { return Widen(t); });
+    if (testNoAnime) g.available &= ~(1u << pm::kCapAnimeSr);
     pc->costs.card = pm::CardFactor(g.name, g.family);
     LoadLearned(pc->costs, g.name);
     pm::Source& src = pc->src;
@@ -500,8 +494,6 @@ static bool LoadFor(const pm_pc_cfg* cfgIn, pm_pc_cfg& cfgv, std::string& e)
     const std::wstring sh = paths.coreDir + L"\\shaders";
     if (GetFileAttributesW(sh.c_str()) != INVALID_FILE_ATTRIBUTES) paths.shaderDir = sh;
     if (!host.Load(paths, e)) return false;
-    pm::VfgCeiling() = (host.Features() & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;   // VFG above 8x only with a core that has it
-    pm::PushFlowCeiling() = (host.Features() & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) the same
     return true;
 }
 

@@ -57,13 +57,8 @@ const DispRow kDisps[] = { { "4k240", Disp(239.96, 3840, 2160, false, false, fal
     { "4k240hdr", Disp(239.96, 3840, 2160, true, false, false) }, { "1440p144", Disp(144.0, 2560, 1440, false, false, false) },
     { "1080p60", Disp(60.0, 1920, 1080, false, false, false) }, { "4k120", Disp(119.88, 3840, 2160, false, false, false) },
     { "4k240bat", Disp(239.96, 3840, 2160, false, false, true) } };
-struct CeilRow { const char* id; int vfg, pf; };
-const CeilRow kCeils[] = { { "c16", 16, 16 }, { "c8", 8, 4 } };   // today's core; an older core (no VFG16 / PUSHFLOW16)
-struct Ceil {   // process-wide: set per row, restored after it
-    int v, p;
-    Ceil(const CeilRow& c) : v(VfgCeiling()), p(PushFlowCeiling()) { VfgCeiling() = c.vfg; PushFlowCeiling() = c.pf; }
-    ~Ceil() { VfgCeiling() = v; PushFlowCeiling() = p; }
-};
+struct CeilRow { const char* id; Caps core; };
+const CeilRow kCeils[] = { { "c16", {} }, { "c8", CapsOf(0) } };   // today's core; an older core (no VFG16 / PUSHFLOW16)
 struct VarRow { const char* id; void (*apply)(Settings&); };
 const VarRow kVars[] = {
     { "nrLegacyAuto", [](Settings& s) { s.cleanUp = kAuto; } }, { "nrAuto", [](Settings& s) { s.cleanUp = kNrAuto; } },
@@ -118,8 +113,9 @@ struct Grid {
         ++v.rows;
         if (!ok) v.bad.push_back(id);
     }
-    void Row(const std::string& id, const Settings& s, const Source& src, const Display& d, const Gpu& g, const CeilRow& ceil)
+    void Row(const std::string& id, const Settings& s, const Source& src, const Display& d, Gpu g, const Caps& core)
     {
+        g.core = core;
         Costs c; c.card = CardFactor(g.name, g.family);
         const Choice r = Decide(s, src, d, c, g);
         text += Line(id, r); ++rows;
@@ -130,8 +126,8 @@ struct Grid {
         Expect("r1.fit", "rule 1: Auto multiplier: fps x M <= refresh x 1.02", autoM && fg, fps * r.multiplier <= d.refreshHz * 1.02 + 1e-9, id);
         Expect("r1.budget", "rule 1: budget = source interval x 0.85", true, std::fabs(r.budgetMs - 1000.0 / fps * 0.85) < 1e-6, id);
         Expect("r1.cost", "rule 1: an Auto plan with frame generation fits its budget", autoM && fg && !light, r.predictedMs <= r.budgetMs + 1e-6, id);
-        const int ceilM = r.fgMethod == FgMethod::Vfg ? (g.nativeVfg() ? ceil.vfg : std::min(ceil.vfg, 8)) : r.fgMethod == FgMethod::PushFlow ? ceil.pf : 6;
-        Expect("r1.ceiling", "rule 1: M within the method's ceiling (VfgCeiling / PushFlowCeiling set for the row)", fg, r.multiplier <= ceilM, id);
+        const int ceilM = r.fgMethod == FgMethod::Vfg ? (g.nativeVfg() ? core.vfg : std::min(core.vfg, 8)) : r.fgMethod == FgMethod::PushFlow ? core.pushFlow : 6;
+        Expect("r1.ceiling", "rule 1: M within the method's ceiling (the row's core)", fg, r.multiplier <= ceilM, id);
         Expect("r1.avail", "rule 1: the method is available on this GPU", fg, g.has(CapOf(r.fgMethod)), id);
         // rule 2: the High upgrade never gives up a multiplier step (Prefer smoothness: the ladder the rule was written for;
         // Prefer visuals trades multiplier for VFG High by the user's 12-02 choice, PushMpcAuto.h Decide)
@@ -148,7 +144,7 @@ struct Grid {
         }
         // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks
         // (ToCore's multiplier and plan by AskMultOf; built too), so a new stream's first sustained cadence is no swap
-        { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, CoreCeiling()); AskMultOf(b, o, CoreCeiling());
+        { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, core.Max()); AskMultOf(b, o, core.Max());
           Expect("cad.sameAsk", "CAD-6: one seen cadence (= fps) asks what no seen cadence asks", true, SameAsk(a, b) && r.built == o.built,
                  id + " " + Narrow(FgMethodLabel(r.fgMethod)) + " x" + std::to_string(r.multiplier) + " b" + std::to_string(r.built) + " vs " + Narrow(FgMethodLabel(o.fgMethod)) + " x" + std::to_string(o.multiplier) + " b" + std::to_string(o.built)); }
         // rule 4: a source already at the output size gets no artifact reduction from Auto
@@ -256,10 +252,9 @@ LOGIC_MODULE(plan) {
     for (const auto& gr : kGpus) {
         const Gpu g = MakeGpu(gr);
         for (const auto& sr : kSrcs) for (const auto& dr : kDisps) for (int p = 0; p < 2; ++p) for (int cls : { 0, 1, 3 }) for (const auto& cr : kCeils) {
-            Ceil ceil(cr);
             Settings s; s.preset = AutoPreset(p);
             Source src = sr.s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
-            grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr);
+            grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr.core);
         }
     }
     // the settings sub-grid: each user setting a rule names, on a few GPUs, sources and displays (drawn content, today's core)
@@ -267,10 +262,9 @@ LOGIC_MODULE(plan) {
     const int subSrcs[] = { 1, 4, 6 };
     const int subDisps[] = { 0, 2, 4, 6 };
     for (const auto& vr : kVars) for (int gi : subGpus) for (int si : subSrcs) for (int di : subDisps) {
-        Ceil ceil(kCeils[0]);
         Settings s; vr.apply(s);
         Source src = kSrcs[si].s; src.contentClass = 1; src.contentConf = 0.9f;
-        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + "/vis/1/c16/" + vr.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), kCeils[0]);
+        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + "/vis/1/c16/" + vr.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
     }
     // the NR sub-grid (LAD-NR1): NR's own drop-down (Auto at each priority, Custom) on the GPUs with an NR runtime, live action
     // (NR Auto's presets run on it), both general presets, incl. the battery display
@@ -279,10 +273,9 @@ LOGIC_MODULE(plan) {
     const NrVar nrVars[] = { { "nrAutoVis", kNrAuto, NrPriority::Visuals }, { "nrAutoPerf", kNrAuto, NrPriority::Performance }, { "nrCustom", kNrCustom, NrPriority::Visuals },
                              { "nrAutoPerfM2", kNrAuto, NrPriority::Performance, 2 } };
     for (const auto& nv : nrVars) for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) for (int p = 0; p < 2; ++p) {
-        Ceil ceil(kCeils[0]);
         Settings s; s.preset = AutoPreset(p); s.cleanUp = nv.mode; s.nrPriority = nv.pri; s.smoother = nv.smoother;
         Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
-        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), kCeils[0]);
+        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
     }
     // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
     // fps = StepTracker::Plan, cad = SeenFps), 4K 240 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every
@@ -318,7 +311,6 @@ LOGIC_MODULE(plan) {
         CHECK(reached);
         CHECK((r.built > r.multiplier) == arm.partB);
     }
-    CHECK(VfgCeiling() == 16 && PushFlowCeiling() == 16);   // every row restored the process-wide ceilings
     for (auto& [key, v] : grid.inv) {
         std::printf("  plan %-11s %5d rows, %zu violations  (%s)\n", key.c_str(), v.rows, v.bad.size(), v.rule);
         for (size_t i = 0; i < v.bad.size() && i < 5; ++i) std::printf("    %s %s\n", key.c_str(), v.bad[i].c_str());
