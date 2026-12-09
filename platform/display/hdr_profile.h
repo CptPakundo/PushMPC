@@ -6,6 +6,7 @@
 // Writes go to the per-user scope only (the rule writes only when the OS reports it); never elevate.
 #pragma once
 #include "hdr_watch.h"
+#include "dxgi_output.h"
 #include "../../logic/hdr/profile_pin.h"
 
 #ifdef _WIN32
@@ -200,30 +201,14 @@ inline bool UndoPin(const ActiveDisplay& a, const PinRecord& r)
     return ReadIcmList(r.instance, present, list) && present == r.listPresent && list == r.list;
 }
 
-// Read-only: the screen's MaxLuminance from a NEW DXGI factory (an old one keeps stale output data); -1 = not found.
+// Read-only: the screen's MaxLuminance as reported (the display module's one DXGI walk, a new factory); -1 = not found.
 // The output is matched by the source's GDI name.
 inline double DxgiPeak(const ActiveDisplay& a)
 {
     DISPLAYCONFIG_SOURCE_DEVICE_NAME sn = {};
     sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
     sn.header.adapterId = a.adapter; sn.header.id = a.sourceId;
-    IDXGIFactory1* f = nullptr;
-    if (DisplayConfigGetDeviceInfo(&sn.header) != ERROR_SUCCESS || FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return -1;
-    double peak = -1;
-    IDXGIAdapter1* ad = nullptr;
-    for (UINT i = 0; peak < 0 && f->EnumAdapters1(i, &ad) == S_OK; ++i) {
-        IDXGIOutput* o = nullptr;
-        for (UINT j = 0; peak < 0 && ad->EnumOutputs(j, &o) == S_OK; ++j) {
-            IDXGIOutput6* o6 = nullptr; DXGI_OUTPUT_DESC1 d = {};
-            if (SUCCEEDED(o->QueryInterface(__uuidof(IDXGIOutput6), reinterpret_cast<void**>(&o6))) && SUCCEEDED(o6->GetDesc1(&d))
-                && !std::wcscmp(d.DeviceName, sn.viewGdiDeviceName)) peak = d.MaxLuminance;
-            if (o6) o6->Release();
-            o->Release();
-        }
-        ad->Release();
-    }
-    f->Release();
-    return peak;
+    return DisplayConfigGetDeviceInfo(&sn.header) == ERROR_SUCCESS ? pm::display::ReadOutputLuminance(nullptr, sn.viewGdiDeviceName).raw : -1;
 }
 // Post-write check (critic #15): no "followed" test yet. One screen, one state: on 12-08 the monitor read DXGI 1015.27 while
 // its HDR default's MHC2 peak was 1000 (its HDR state was not recorded), so equality is only a candidate; the on-screen round

@@ -5,7 +5,7 @@
 
 // Plain Win32 controls only (no owner draw, no own colours): MPC-HC hosts COM property pages in its
 // CMPCThemeComPropertyPage, which subclasses standard controls for its dark theme, as it does for LAV's pages.
-IDD_PUSHMPC_PAGE DIALOGEX 0, 0, 300, 567
+IDD_PUSHMPC_PAGE DIALOGEX 0, 0, 300, 591
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
@@ -30,7 +30,7 @@ BEGIN
     LTEXT           "Status", -1, 7, 108, 100, 8
     EDITTEXT        IDC_PM_STATUS, 7, 118, 278, 64, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
     PUSHBUTTON      "Show advanced settings", IDC_PM_ADVANCED, 7, 188, 110, 14
-    GROUPBOX        "Advanced", IDC_PM_ADV_GROUP, 7, 206, 278, 357
+    GROUPBOX        "Advanced", IDC_PM_ADV_GROUP, 7, 206, 278, 381
     LTEXT           "FG quality", IDC_PM_FGQ_LBL, 15, 220, 62, 8
     COMBOBOX        IDC_PM_FGQ, 78, 218, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Upscale style", IDC_PM_STYLE_LBL, 150, 220, 60, 8
@@ -39,58 +39,62 @@ BEGIN
     COMBOBOX        IDC_PM_TARGET, 78, 234, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Deband", IDC_PM_DEBAND_LBL, 150, 236, 60, 8
     COMBOBOX        IDC_PM_DEBAND, 212, 234, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Neural Rendering strength", IDC_PM_STRENGTH_LBL, 15, 249, 62, 17   // two lines: "Neural Rendering" / "strength"
+    LTEXT           "Neural Rendering strength", IDC_PM_STRENGTH_LBL, 15, 249, 62, 17, SS_NOTIFY   // two lines: "Neural Rendering" / "strength"
     COMBOBOX        IDC_PM_STRENGTH, 78, 250, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Deband strength", IDC_PM_DBSTR_LBL, 150, 252, 60, 8
     COMBOBOX        IDC_PM_DBSTR, 212, 250, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Grain removal", IDC_PM_GRAIN_LBL, 150, 268, 60, 8
     COMBOBOX        IDC_PM_GRAIN, 212, 266, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "FG method", IDC_PM_FGMETHOD_LBL, 15, 284, 62, 8
-    COMBOBOX        IDC_PM_FGMETHOD, 78, 282, 64, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Refresh (VRR)", IDC_PM_VRR_LBL, 150, 284, 60, 8
-    COMBOBOX        IDC_PM_VRR, 212, 282, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Upscaler", IDC_PM_UPSCALER_LBL, 15, 300, 62, 8
-    COMBOBOX        IDC_PM_UPSCALER, 78, 298, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "HDR method", IDC_PM_HDRMETHOD_LBL, 150, 300, 42, 8
-    COMBOBOX        IDC_PM_HDRMETHOD, 192, 298, 86, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX    "Limit brightness on bright scenes", IDC_PM_HDRLIMIT, 150, 313, 130, 10
-    LTEXT           "Display peak", IDC_PM_DISPPEAK_LBL, 15, 314, 62, 8
-    COMBOBOX        IDC_PM_DISPPEAK, 78, 312, 64, 80, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "", IDC_PM_CAPS_NOTE, 15, 327, 263, 24
-    LTEXT           "", IDC_PM_DEBAND_NOW, 15, 353, 263, 8, SS_ENDELLIPSIS
-    AUTOCHECKBOX    "Write a frame log (for troubleshooting)", IDC_PM_FRAMELOG, 15, 364, 200, 10
-    PUSHBUTTON      "Import my PushFPS settings", IDC_PM_IMPORT, 15, 375, 120, 13
-    LTEXT           "", IDC_PM_IMPORT_NOTE, 140, 377, 138, 8, SS_ENDELLIPSIS
-    LTEXT           "On-screen status", IDC_PM_OSD_LBL, 15, 392, 62, 8
-    COMBOBOX        IDC_PM_OSD, 78, 390, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Detail", IDC_PM_OSDDETAIL_LBL, 150, 392, 60, 8
-    COMBOBOX        IDC_PM_OSDDETAIL, 212, 390, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "On battery", IDC_PM_BATTERY_LBL, 15, 408, 62, 8
-    COMBOBOX        IDC_PM_BATTERY, 78, 406, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Status corner", IDC_PM_OSDCORNER_LBL, 150, 408, 60, 8
-    COMBOBOX        IDC_PM_OSDCORNER, 212, 406, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON      "Turn on G-SYNC for MPC-HC", IDC_PM_GSYNC, 15, 421, 150, 13
-    PUSHBUTTON      "Allow", IDC_PM_GSYNC_ALLOW, 170, 421, 50, 13, NOT WS_VISIBLE
-    PUSHBUTTON      "Not now", IDC_PM_GSYNC_NOTNOW, 224, 421, 50, 13, NOT WS_VISIBLE
-    LTEXT           "", IDC_PM_GSYNC_NOTE, 15, 436, 263, 17
-    LTEXT           "Subtitle hold", IDC_PM_SUBHOLD_LBL, 15, 457, 62, 8
-    COMBOBOX        IDC_PM_SUBHOLD, 78, 455, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Keeps burned-in subtitles steady in generated frames", IDC_PM_SUBHOLD_NOTE, 150, 454, 128, 17
-    LTEXT           "Steady logos", IDC_PM_HUDLOCK_LBL, 15, 475, 62, 8
-    COMBOBOX        IDC_PM_HUDLOCK, 78, 473, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Keeps channel logos, scores and on-screen graphics steady", IDC_PM_HUDLOCK_NOTE, 150, 472, 128, 17
-    LTEXT           "Animation", IDC_PM_ANIM_LBL, 15, 493, 62, 8
-    COMBOBOX        IDC_PM_ANIM, 78, 491, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Protects cartoons and anime: signs and credits stay steady over pans", IDC_PM_ANIM_NOTE, 150, 490, 128, 17
-    LTEXT           "Drawn motion", IDC_PM_ANIMMODE_LBL, 15, 511, 62, 8
-    COMBOBOX        IDC_PM_ANIMMODE, 78, 509, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Camera only: pans stay smooth, drawings change as drawn", IDC_PM_ANIMMODE_NOTE, 150, 508, 128, 17
-    LTEXT           "Flash protection", IDC_PM_FLASH_LBL, 15, 529, 62, 8
-    COMBOBOX        IDC_PM_FLASH, 78, 527, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "On: camera flashes and anime impact frames shown as they are, not smoothed", IDC_PM_FLASH_NOTE, 150, 526, 128, 17
-    LTEXT           "Pop-in protection", IDC_PM_POPIN_LBL, 15, 547, 62, 8
-    COMBOBOX        IDC_PM_POPIN, 78, 545, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Anime: smears and things that pop into view shown as drawn, not morphed", IDC_PM_POPIN_NOTE, 150, 544, 128, 17
+    LTEXT           "Highlight protection", IDC_PM_NRHDR_LBL, 15, 267, 62, 17, SS_NOTIFY   // two lines, under Neural Rendering strength
+    COMBOBOX        IDC_PM_NRHDR, 78, 268, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "FG method", IDC_PM_FGMETHOD_LBL, 15, 292, 62, 8
+    COMBOBOX        IDC_PM_FGMETHOD, 78, 290, 64, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Refresh (VRR)", IDC_PM_VRR_LBL, 150, 292, 60, 8
+    COMBOBOX        IDC_PM_VRR, 212, 290, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Upscaler", IDC_PM_UPSCALER_LBL, 15, 308, 62, 8
+    COMBOBOX        IDC_PM_UPSCALER, 78, 306, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "HDR method", IDC_PM_HDRMETHOD_LBL, 150, 308, 42, 8
+    COMBOBOX        IDC_PM_HDRMETHOD, 192, 306, 86, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "Limit brightness on bright scenes", IDC_PM_HDRLIMIT, 150, 321, 130, 10
+    LTEXT           "Display peak", IDC_PM_DISPPEAK_LBL, 15, 322, 62, 8
+    COMBOBOX        IDC_PM_DISPPEAK, 78, 320, 64, 80, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "HDR curve", IDC_PM_HDRCURVE_LBL, 15, 338, 62, 8, SS_NOTIFY
+    COMBOBOX        IDC_PM_HDRCURVE, 78, 336, 67, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_PM_CAPS_NOTE, 15, 351, 263, 24
+    LTEXT           "", IDC_PM_DEBAND_NOW, 15, 377, 263, 8, SS_ENDELLIPSIS
+    AUTOCHECKBOX    "Write a frame log (for troubleshooting)", IDC_PM_FRAMELOG, 15, 388, 200, 10
+    PUSHBUTTON      "Import my PushFPS settings", IDC_PM_IMPORT, 15, 399, 120, 13
+    LTEXT           "", IDC_PM_IMPORT_NOTE, 140, 401, 138, 8, SS_ENDELLIPSIS
+    LTEXT           "On-screen status", IDC_PM_OSD_LBL, 15, 416, 62, 8
+    COMBOBOX        IDC_PM_OSD, 78, 414, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Detail", IDC_PM_OSDDETAIL_LBL, 150, 416, 60, 8
+    COMBOBOX        IDC_PM_OSDDETAIL, 212, 414, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "On battery", IDC_PM_BATTERY_LBL, 15, 432, 62, 8
+    COMBOBOX        IDC_PM_BATTERY, 78, 430, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Status corner", IDC_PM_OSDCORNER_LBL, 150, 432, 60, 8
+    COMBOBOX        IDC_PM_OSDCORNER, 212, 430, 66, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "Turn on G-SYNC for MPC-HC", IDC_PM_GSYNC, 15, 445, 150, 13
+    PUSHBUTTON      "Allow", IDC_PM_GSYNC_ALLOW, 170, 445, 50, 13, NOT WS_VISIBLE
+    PUSHBUTTON      "Not now", IDC_PM_GSYNC_NOTNOW, 224, 445, 50, 13, NOT WS_VISIBLE
+    LTEXT           "", IDC_PM_GSYNC_NOTE, 15, 460, 263, 17
+    LTEXT           "Subtitle hold", IDC_PM_SUBHOLD_LBL, 15, 481, 62, 8
+    COMBOBOX        IDC_PM_SUBHOLD, 78, 479, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Keeps burned-in subtitles steady in generated frames", IDC_PM_SUBHOLD_NOTE, 150, 478, 128, 17
+    LTEXT           "Steady logos", IDC_PM_HUDLOCK_LBL, 15, 499, 62, 8
+    COMBOBOX        IDC_PM_HUDLOCK, 78, 497, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Keeps channel logos, scores and on-screen graphics steady", IDC_PM_HUDLOCK_NOTE, 150, 496, 128, 17
+    LTEXT           "Animation", IDC_PM_ANIM_LBL, 15, 517, 62, 8
+    COMBOBOX        IDC_PM_ANIM, 78, 515, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Protects cartoons and anime: signs and credits stay steady over pans", IDC_PM_ANIM_NOTE, 150, 514, 128, 17
+    LTEXT           "Drawn motion", IDC_PM_ANIMMODE_LBL, 15, 535, 62, 8
+    COMBOBOX        IDC_PM_ANIMMODE, 78, 533, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Camera only: pans stay smooth, drawings change as drawn", IDC_PM_ANIMMODE_NOTE, 150, 532, 128, 17
+    LTEXT           "Flash protection", IDC_PM_FLASH_LBL, 15, 553, 62, 8
+    COMBOBOX        IDC_PM_FLASH, 78, 551, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "On: camera flashes and anime impact frames shown as they are, not smoothed", IDC_PM_FLASH_NOTE, 150, 550, 128, 17
+    LTEXT           "Pop-in protection", IDC_PM_POPIN_LBL, 15, 571, 62, 8
+    COMBOBOX        IDC_PM_POPIN, 78, 569, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Anime: smears and things that pop into view shown as drawn, not morphed", IDC_PM_POPIN_NOTE, 150, 568, 128, 17
 END
 
 IDD_PUSHMPC_ABOUT DIALOGEX 0, 0, 300, 352

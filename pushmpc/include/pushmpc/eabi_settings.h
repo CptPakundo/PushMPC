@@ -19,7 +19,7 @@ inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
         {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
         {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
         {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick) + 4}, {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
-        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}};
+        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}, {PUSHCORE_EXT_HDR_CURVE, offsetof(PushCoreSettings, hdrCurvePeakNits) + 4}};
     if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
     uint32_t out = 0;
     for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;

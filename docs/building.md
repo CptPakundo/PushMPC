@@ -130,7 +130,7 @@ and approve pull requests", for the watch's branch and pull request.
 | `pmml.yml`, `nvidia-vfx.yml`, `vendor-paths.yml` | the PushFlow runtime layer, NVIDIA Video Effects on Linux, the vendor routes |
 | `apple.yml`, `apple-metal.yml` | the Homebrew formula, IINA bridge and Apple backends on macOS |
 | `pins.yml`, `runtime-pins.yml` | the pinned downloads (VapourSynth, Veyra's packages) against their official sources |
-| `engine-watch.yml` | follows Veyra's and PushFPS's releases: a new Veyra tag, or PushFPS changes in the engine layer's files, opens an issue (the engine patch is carried over by hand); a PushFPS release that leaves those files alone opens a pull request that moves the pin |
+| `engine-watch.yml` | follows Veyra's and PushFPS's releases: a new Veyra tag, or PushFPS changes in the engine layer's files, opens an issue (the engine patch is carried over by hand; the bump commit also refreshes `tests/contract/hdr_curve.ref.txt` from the `hdr_curve.out.txt` the contract checks write, once its diff is reviewed); a PushFPS release that leaves those files alone opens a pull request that moves the pin |
 
 Hosted runners have no GPU, so these run on synthetic clips, stand-in GPUs or software Vulkan (lavapipe); the real-GPU
 checks run on a self-hosted runner (below) or by hand.

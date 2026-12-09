@@ -67,6 +67,11 @@
        "veyra": {"files": ["shaders/SrResolve.hlsl", "shaders/HdrVideoSrRestore.hlsl", "shaders/ScaleBlit.hlsl", "shaders/Lanczos2Reduce.hlsli", "include/veyra/pipeline/Lanczos2Reduce.h"]},
        "pushmpc": {"files": ["shaders/SrResolve.hlsl", "shaders/HdrVideoSrRestore.hlsl", "shaders/ScaleBlit.hlsl", "shaders/Lanczos2Reduce.hlsli"]}},
      "measuredOn": {"veyra": "reading v2.2.3"}, "evidence": "D7: our PQ proxy + Veyra's Lanczos-2 tiles, merged by hand; v2.2.5: Lanczos2Reduce.hlsli +17/-5, re-merge by hand", "measure": "gate rows over the merged shaders", "status": "stale"},
+    {"id": "hdr.curve", "kind": "patch", "pick": "veyra",
+     "candidates": {
+       "veyra": {"files": ["shaders/PresentBlit.hlsl", "include/veyra/engine/HdrOutputTuning.h"]},
+       "pushmpc": {"files": ["shaders/HdrCurve.hlsli", "shaders/HdrCurveApply.hlsl"]}},
+     "measuredOn": {"veyra": "v2.2.5"}, "evidence": "Veyra's HDR output curve: its two curve functions moved unchanged out of PresentBlit into HdrCurve.hlsli (PresentBlit's compiled shaders byte-identical), run by PushMPC's egress pass HdrCurveApply; presets and the constant packer stay in HdrOutputTuning.h. A Veyra change to either file means moving the curve again", "measure": "compile + PresentBlit shader identity", "status": "decided"},
     {"id": "mirror.controller", "kind": "ours", "pick": "pushmpc",
      "candidates": {
        "veyra": {"files": ["src/engine/EngineController.cpp", "src/engine/VideoPresenter.cpp", "include/veyra/engine/VideoPresenter.h", "include/veyra/source/MediaFileSource.h", "src/source/MediaFileSource.cpp"]}},

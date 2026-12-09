@@ -11,6 +11,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # /MT: no runtime DLL next to 
 file(GLOB LOGIC_TEST_SRC CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.cpp")
 add_executable(logic_test ${LOGIC_TEST_SRC})
 target_include_directories(logic_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/../..")
+# hdr_curve.cpp reads the engine's std-only headers when the build has an engine tree (tip builds); without one it says it skipped
+set(PUSHMPC_ENGINE_INCLUDE "$ENV{PUSHMPC_PUSHFPS_SRC}/include" CACHE PATH "engine include dir (veyra/engine/HdrOutputTuning.h)")
+if(EXISTS "${PUSHMPC_ENGINE_INCLUDE}/veyra/engine/HdrOutputTuning.h")
+  target_include_directories(logic_test PRIVATE "${PUSHMPC_ENGINE_INCLUDE}")
+endif()
 if(MSVC)
   target_compile_options(logic_test PRIVATE /W3 /EHsc /utf-8)
   target_compile_definitions(logic_test PRIVATE UNICODE _UNICODE NOMINMAX)

@@ -84,6 +84,7 @@
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
+#include "../../platform/display/dxgi_output.h"   // the display module's DXGI walk: the screen's reported luminance
 #include "../../platform/renderer/mpcvr.h"   // MPC Video Renderer adapter: identity, proven layouts, session-only settings
 #include <sstream>
 // LAV Video's settings interface (LAVFilters' include/LAVVideoSettings.h, GPL-2.0-or-later): the double-rate
@@ -713,6 +714,7 @@ static std::mutex g_libLock;
 static const PushCoreApi* g_api = nullptr;
 static uint32_t g_coreFeatures = 0; // pushcore_features() of the loaded pushcore.dll (0 = an older build)
 static uint32_t g_coreFeatures2 = 0; // pushcore_features2() (the second feature word; 0 = an older build)
+static std::string g_hdrCurvePresets;  // pushcore_hdrCurvePresets(): Veyra's HDR curve preset ids ("" = no curve stage; the page greys its row)
 static std::wstring g_libRoot;
 static PushCoreCapabilitiesFn g_capsFn = nullptr;   // pushcore_capabilities (PUSHCORE_FEATURE_FG_METHODS)
 static PushCoreFlowBenchFn g_benchFn = nullptr;     // pushcore_pushFlowBench
@@ -752,6 +754,7 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     g_api = api; g_libRoot = rt.root;
     if (auto feat = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features"))) g_coreFeatures = feat();
     if (auto feat2 = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features2"))) g_coreFeatures2 = feat2();
+    if (auto curves = reinterpret_cast<uint32_t(*)(char*, uint32_t)>(GetProcAddress(h, "pushcore_hdrCurvePresets"))) { char b[256] = {}; curves(b, sizeof b); g_hdrCurvePresets = b; }
     pm::VfgCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;
     pm::PushFlowCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) only with a core that has it
     g_capsFn = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
@@ -2267,28 +2270,13 @@ private:
         LogW(log);
         { std::lock_guard<std::mutex> lk(g_statusLock); g_gpu = g; g_gpuKnown = m_gpuKnown; }
     }
-    // The display's own reported peak, full-frame and minimum luminance (DXGI_OUTPUT_DESC1 MaxLuminance / MaxFullFrameLuminance /
-    // MinLuminance of the output showing MPC-HC's window; Microsoft: "usually come from the EDID ... or sometimes from an override");
+    // The display's own reported peak, full-frame and minimum luminance of the output showing MPC-HC's window (the display
+    // module's one DXGI walk, platform/display/dxgi_output.h; 0 = not reported);
     // false = no peak. OSD-M7e: the values used (the user's Display peak replaces the reported one) go to the stats overlay
     bool ItmDisplay(float& peak, float& fullFrame)
     {
-        peak = 0.0f; fullFrame = 0.0f; float minL = 0.0f;
-        ComPtr<IDXGIFactory1> f;
-        HMONITOR mon = MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST);
-        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
-            ComPtr<IDXGIAdapter1> a;
-            for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &a)); i++, a.Reset()) {
-                ComPtr<IDXGIOutput> o;
-                for (UINT j = 0; SUCCEEDED(a->EnumOutputs(j, &o)); j++, o.Reset()) {
-                    ComPtr<IDXGIOutput6> o6; DXGI_OUTPUT_DESC1 d = {};
-                    if (SUCCEEDED(o.As(&o6)) && SUCCEEDED(o6->GetDesc1(&d)) && d.Monitor == mon && d.MaxLuminance >= 100.0f && d.MaxLuminance <= 10000.0f) {
-                        peak = d.MaxLuminance;
-                        fullFrame = d.MaxFullFrameLuminance >= 50.0f && d.MaxFullFrameLuminance <= d.MaxLuminance ? d.MaxFullFrameLuminance : 0.0f;
-                        minL = d.MinLuminance > 0.0f && d.MinLuminance < 50.0f ? d.MinLuminance : 0.0f;
-                    }
-                }
-            }
-        }
+        const pm::display::OutputLuminance l = pm::display::ReadOutputLuminance(MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST));
+        peak = float(l.peakNits); fullFrame = float(l.fullFrameNits); const float minL = float(l.minNits);
         dxgiPeak_ = peak; dxgiFull_ = fullFrame;
         // the user's display peak (a QD-OLED "True Black 400" mode reports what its 1000-nit mode reports)
         const bool set = m_cfg.user.displayPeak > 0;
@@ -6200,6 +6188,7 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     p.nr = c.nr ? 1 : 0;
     // an Auto preset's dials (Custom: NrLook above); an older core: the engine's default look (W3d, Decide's note says so)
     pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0, c.nrHdrProtect);
+    pm::HdrCurveFillCore(p, s, dxgiPeak_);   // Veyra's HDR curve: the user's Display peak, else ItmDisplay's reading
     bool hdrFmt = false;
     { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
     p.videoHdr = c.hdr && !c.hdrItm && hdrFmt && !InputHdr() ? 1 : 0;   // PushMPC's curve runs in the filter instead
@@ -6238,11 +6227,8 @@ static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
     if (a.multiplier > 1 && (a.cutGuard != b.cutGuard || a.subtitleHold != b.subtitleHold || a.hudLock != b.hudLock || a.heldFrames != b.heldFrames || a.animationMode != b.animationMode || a.holdFlags != b.holdFlags)) return false;
     if (a.sr && (a.srQuality != b.srQuality || a.srTarget != b.srTarget || a.srFamily != b.srFamily || a.srMethod != b.srMethod)) return false;
     if (a.multiplier > 1 && (a.vfgQuality != b.vfgQuality || a.fgBackend != b.fgBackend || a.fgTier != b.fgTier || a.fgLite != b.fgLite)) return false;
-    if (!pm::NrSameDials(a, b)) return false;   // with NR on: every dial (an Auto preset change reaches pushcore)
-    // the deband pass is not part of the graph, but a change must still reach pushcore (setSettings: next frame)
-    if (a.deband != b.deband || (a.deband && a.debandStrength != b.debandStrength)) return false;
-    if (a.grainRemoval != b.grainRemoval || a.grainStrength != b.grainStrength) return false;   // grain removal: same path
-    return true;
+    // NR on: every dial; the live-only class (pm::GraphPart's one list: Veyra's HDR curve, deband, grain) must still reach pushcore (setSettings)
+    return pm::NrSameDials(a, b) && pm::LiveSame(a, b);
 }
 static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
 {
@@ -6265,7 +6251,8 @@ static std::wstring GraphKey(const PushCoreSettings& p)
     // for a rebuild whose cause was the holds: line art and sign hold on)
     return std::format(L"{} {}x q{} t{} sr{} m{} L{} style{} nr{} hdr{} deband{} sub{} hud{} held{} holds{} anim{} guard{} target{} lite{} asr{}", pm::FgMethodLabel(MethodOf(p.fgBackend)), p.multiplier, p.vfgQuality, p.fgTier,
                        p.sr, p.srMethod, p.srQuality, p.srFamily, p.nr, p.videoHdr, p.deband ? int(p.debandStrength) : -1, p.subtitleHold, p.hudLock, p.heldFrames,
-                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel) + pm::NrKeyPart(p);
+                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel) + pm::NrKeyPart(p) +
+           (p.extMask & PUSHCORE_EXT_HDR_CURVE ? std::format(L" curve {}:{}", Widen(std::string(p.hdrCurve, strnlen(p.hdrCurve, sizeof(p.hdrCurve)))), p.hdrCurvePeakNits) : std::wstring());
 }
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 {
@@ -6614,7 +6601,9 @@ void CPushMpcFilter::OnSourceRateMeasured()
     const PushCoreSettings next = ToCore(m_cfg.user, c);
     PushCoreSettings opened;
     { std::lock_guard<std::mutex> lk(m_autoLock); opened = m_applied; }
-    if (SameGraph(next, opened)) {
+    // HDRC-2d6: the graph's shape only (pm::GraphPart): a live-only difference (Veyra's HDR curve, its peak once the display's
+    // reading lands, deband) stays as m_applied's difference and reaches pushcore live at the next decide tick (setSettings)
+    if (SameGraph(pm::GraphPart(next), pm::GraphPart(opened))) {
         { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedFps = fps; m_choice = c; }
         Log(std::format("the timestamps say {:.3f} fps (the open used {:.3f}): the same choice, the open goes on", fps, m_openFps));
         m_openFps = fps;
@@ -7669,8 +7658,8 @@ void CPushMpcFilter::AutoLoop()
             m_lastCostChangeQpc = q;   // W3c-2: no measured-cost wait (the record names the NR cut)
         } else if (heldEnd) {
             ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
-        } else if (!inputs) {
-            // measured costs only
+        } else if (!inputs && !SameGraph(pm::GraphPart(next), pm::GraphPart(cur))) {
+            // measured costs only (HDRC-2d7: a live-only difference, e.g. the display peak's 0 -> reading, costs nothing: never paced)
             int64_t graphQpc;
             { std::lock_guard<std::mutex> lk(m_autoLock); graphQpc = m_graphQpc; }
             if (QpcMs(q - graphQpc) < 10000.0 || (m_lastCostChangeQpc && QpcMs(q - m_lastCostChangeQpc) < 20000.0)) continue;
@@ -8072,6 +8061,14 @@ public:
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
         FillCombo(m_Dlg, IDC_PM_STRENGTH, { pm::StrengthLabel(pm::CleanStrength::Subtle), pm::StrengthLabel(pm::CleanStrength::Balanced), pm::StrengthLabel(pm::CleanStrength::Strong) });   // Light / Medium / Strong (W4a)
+        FillCombo(m_Dlg, IDC_PM_NRHDR, { L"Off", L"On" });   // pm::PinIdx order
+        // a greyed combo gets no mouse messages: its row's label (SS_NOTIFY, never greyed) carries the same tooltip, so the row says why
+        for (const auto& [ids, tip] : { std::pair{ std::array{ IDC_PM_STRENGTH, IDC_PM_STRENGTH_LBL }, L"How strongly Neural Rendering works on the picture. Needs Neural Rendering set to Custom." },
+                                        std::pair{ std::array{ IDC_PM_NRHDR, IDC_PM_NRHDR_LBL }, L"Neural Rendering on HDR video: On keeps the brightest areas (sunlit skies, lamps) as the video has them. Off, the default as Veyra's developer set it, lets Neural Rendering work on the whole picture. Needs Neural Rendering on." },
+                                        std::pair{ std::array{ IDC_PM_HDRCURVE, IDC_PM_HDRCURVE_LBL }, L"Veyra's brightness curve for HDR video on an HDR screen. Off leaves the picture exactly as it is. The presets lift dark scenes, suit a bright or dark room, or soften very bright highlights, scaled to your screen's peak brightness. Needs PushMPC's core installed." } })
+            for (int id : ids) m_tips.Add(m_Dlg, id, tip);
+        // Veyra's HDR curve presets need no playback: the core is loaded once here (as Import does; a failed runtime check loads nothing)
+        { std::wstring err; const Runtime rt = ResolveRuntime(ReadConfig()); if (rt.error.empty()) LoadApi(rt, err); }
         // RTX VSR model family: standard (balanced), high bitrate (keeps detail), streaming (cleans hardest)
         FillCombo(m_Dlg, IDC_PM_STYLE, { L"Auto", L"Standard", L"Keep detail", L"Clean hard" });
         FillCapsCombos();
@@ -8221,11 +8218,11 @@ public:
         if (pm::SaveSettings(s)) pm::NrImportApplied(m_nrImported);   // saved: the import's exact values live in the registry now
         g_settingsSerial++;
         Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
-            "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {})",
+            "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {}, Veyra's HDR curve {}, Neural Rendering highlight protection {})",
             s.enable, Narrow(pm::AutoPresetStr(s.preset)), Narrow(pm::ChoiceStr(s.smoother)), Narrow(pm::ChoiceStr(s.sharper)), Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))), Narrow(pm::OnOffStr(s.sdrToHdr)),
             Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthLabel(s.strength)),
             Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
-            Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler))));
+            Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler)), s.hdrCurve.empty() ? "Off" : s.hdrCurve, pm::NrHdrProtectOn(s.nrHdrProtect) ? "on" : "off"));
         // VRR turned off: NVIDIA's settings go back as PushMPC found them (the gated ones through Windows' permission)
         if (s.vrr == pm::VrrMode::Off && was != pm::VrrMode::Off) { std::wstring n; pm::NvGsyncRestore({ m_Dlg, pm::UpdaterPath(LocalAppData()) }, &n); Log("VRR off, NVIDIA restore: " + Narrow(n)); }
         return S_OK;
@@ -8248,9 +8245,21 @@ private:
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
     void UpdateNrRows()
     {
-        const bool custom = ComboSel(m_Dlg, IDC_PM_CLEAN) == pm::kNrPageCustom;
-        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH), custom);
-        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH_LBL), custom);
+        const pm::NrRows on = pm::NrRowsOn(ComboSel(m_Dlg, IDC_PM_CLEAN));
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH), on.strength);
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_NRHDR), on.hdrProtect);
+    }
+    // Veyra's HDR curve: Off + the loaded core's presets (pm::HdrCurveItems); greyed while no core with the stage is loaded
+    std::vector<std::string> m_curveIds;
+    std::string CurveSel() const { const int i = ComboSel(m_Dlg, IDC_PM_HDRCURVE); return i >= 0 && i < int(m_curveIds.size()) ? m_curveIds[i] : std::string(); }
+    void FillCurve(const std::string& keep)
+    {
+        std::string list; { std::lock_guard<std::mutex> lk(g_libLock); list = g_hdrCurvePresets; }
+        m_curveIds = pm::HdrCurveItems(list, keep);
+        SendDlgItemMessageW(m_Dlg, IDC_PM_HDRCURVE, CB_RESETCONTENT, 0, 0);
+        for (const auto& id : m_curveIds) SendDlgItemMessageW(m_Dlg, IDC_PM_HDRCURVE, CB_ADDSTRING, 0, (LPARAM)pm::HdrCurveLabel(id).c_str());
+        ComboSet(m_Dlg, IDC_PM_HDRCURVE, int(std::find(m_curveIds.begin(), m_curveIds.end(), keep) - m_curveIds.begin()));
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDRCURVE), !list.empty());
     }
     void FillCapsCombos()
     {
@@ -8277,6 +8286,7 @@ private:
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_UPSCALER), !m_capsKnown || count({ pm::kCapRtxVsr, pm::kCapFsrSr, pm::kCapNis, pm::kCapXessSr, pm::kCapIvsr, pm::kCapAnimeSr }) > 1);
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STYLE), !m_capsKnown || m_capsGpu.has(pm::kCapVsrFamilies));
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_HDR), !m_capsKnown || true);
+        FillCurve(CurveSel());
         UpdateCapsNote();
     }
     void UpdateCapsNote()
@@ -8324,6 +8334,8 @@ private:
         ComboSet(m_Dlg, IDC_PM_UPSCALER, s.upscaler == pm::Upscaler::Anime ? 6 : int(s.upscaler));
         ComboSet(m_Dlg, IDC_PM_TARGET, int(s.target));
         ComboSet(m_Dlg, IDC_PM_STRENGTH, int(s.strength));
+        ComboSet(m_Dlg, IDC_PM_NRHDR, pm::PinIdx(s.nrHdrProtect, pm::kNrHdrProtectDefault));
+        FillCurve(s.hdrCurve);
         ComboSet(m_Dlg, IDC_PM_STYLE, s.vsrStyle == pm::VsrStyle::Auto ? 0 : int(s.vsrStyle) + 1);
         ComboSet(m_Dlg, IDC_PM_DEBAND, OnOffIdx(s.deband));
         ComboSet(m_Dlg, IDC_PM_GRAIN, OnOffIdx(s.grainRemoval));
@@ -8352,7 +8364,8 @@ private:
         // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
         pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), pm::LoadSettings().nrPreset, s.cleanUp, s.nrPreset);
         s.nrPriority = pm::LoadSettings().nrPriority;   // NRS7: registry only until the page has its drop-down (an Apply never resets it)
-        s.nrHdrProtect = pm::LoadSettings().nrHdrProtect;   // HL-1: the same until the page has its switch
+        s.nrHdrProtect = pm::PinVal(ComboSel(m_Dlg, IDC_PM_NRHDR), pm::kNrHdrProtectDefault);
+        s.hdrCurve = CurveSel();
         s.hdrPin = pm::LoadSettings().hdrPin;   // HDRPIN: registry only until the page has its control (an Apply never resets it)
         s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
         s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
@@ -8413,10 +8426,10 @@ private:
     {
         m_advanced = on;
         if (!on) ScrollTo(0);   // back to the top before the section goes
-        for (int id : { IDC_PM_ADV_GROUP, IDC_PM_FGQ_LBL, IDC_PM_FGQ, IDC_PM_TARGET_LBL, IDC_PM_TARGET, IDC_PM_STRENGTH_LBL, IDC_PM_STRENGTH, IDC_PM_FRAMELOG, IDC_PM_IMPORT_NOTE,
+        for (int id : { IDC_PM_ADV_GROUP, IDC_PM_FGQ_LBL, IDC_PM_FGQ, IDC_PM_TARGET_LBL, IDC_PM_TARGET, IDC_PM_STRENGTH_LBL, IDC_PM_STRENGTH, IDC_PM_NRHDR_LBL, IDC_PM_NRHDR, IDC_PM_FRAMELOG, IDC_PM_IMPORT_NOTE,
                         IDC_PM_STYLE_LBL, IDC_PM_STYLE, IDC_PM_DEBAND_LBL, IDC_PM_DEBAND, IDC_PM_DBSTR_LBL, IDC_PM_DBSTR, IDC_PM_GRAIN_LBL, IDC_PM_GRAIN, IDC_PM_DEBAND_NOW,
                         IDC_PM_FGMETHOD_LBL, IDC_PM_FGMETHOD, IDC_PM_VRR_LBL, IDC_PM_VRR, IDC_PM_UPSCALER_LBL, IDC_PM_UPSCALER, IDC_PM_CAPS_NOTE,
-                        IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
+                        IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK, IDC_PM_HDRCURVE_LBL, IDC_PM_HDRCURVE,
                         IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_OSDDETAIL_LBL, IDC_PM_OSDDETAIL, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_OSDCORNER_LBL, IDC_PM_OSDCORNER, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
                         IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE,
                         IDC_PM_FLASH_LBL, IDC_PM_FLASH, IDC_PM_FLASH_NOTE, IDC_PM_POPIN_LBL, IDC_PM_POPIN, IDC_PM_POPIN_NOTE })

@@ -45,6 +45,8 @@ function rows(t) {
             if (rng && !(Number(rng[0]) <= n && n <= Number(rng[1]))) fail(`${f}: default ${d} out of range`);
             dv = real ? flt(n) : String(n);
         } else fail(`${f}: default ${JSON.stringify(d)} is no word and no number in range`);
+        if (r.ctype === 'string' && ![d, dv].every((s) => /^[\x20-\x7e]*$/.test(s)))   // Text<T>() widens byte by byte
+            fail(`${f}: string default ${JSON.stringify(d)} -> ${JSON.stringify(dv)} is not printable ASCII`);
         for (const x of r.reach) if (!t.routes.includes(x)) fail(`${f}: route ${x} unknown`);
         return { ...r, words, aliases, val, dv, rng, real };
     });
@@ -66,6 +68,8 @@ function gen(t) {
             ...x.aliases.map(([a, to]) => `{"${c(a)}", ${num(x.val.get(to))}, "${c(to)}"}`)];
         if (ws.length) L.push(`inline constexpr Word kWords_${x.field}[] = { ${ws.join(', ')} };`);
     }
+    L.push('', '// a string member value from a narrow literal, for std::string and std::wstring alike (ASCII ids)',
+        'template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }');
     L.push('', 'inline constexpr Desc kTable[] = {');
     for (const x of R) {
         const n = x.words.length + x.aliases.length, [lo, hi] = x.rng || ['0', '0'];
@@ -78,7 +82,7 @@ function gen(t) {
 
     const val = (x, poison) => {
         const f = x.field, v = x.dv;
-        if (x.ctype === 'string') return `decltype(s.${f})(L"${poison ? '\\x01poison' : c(v)}")`;
+        if (x.ctype === 'string') return `Text<decltype(s.${f})>("${poison ? '\\x01poison' : c(v)}")`;
         if (x.ctype === 'bool') return `${poison ? '!' : ''}decltype(s.${f})(${v})`;
         if (x.real) return `decltype(s.${f})(${poison ? flt(Number(v) + 1000.5) : v})`;
         return `decltype(s.${f})(${Math.trunc(Number(v)) + (poison ? 1000 : 0)})`;
