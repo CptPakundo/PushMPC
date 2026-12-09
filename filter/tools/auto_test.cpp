@@ -2076,7 +2076,7 @@ int main()
                 check(ok, L"DirectML VFG: AMD / Intel / other with the capability: VFG right before PushFlow, the rest unchanged");
                 check(sens, L"DirectML VFG: without the capability no VFG rung (sensitivity arm); at most 8x off NVIDIA");
                 bool nv = true;
-                for (uint32_t f : { kRtx50, kRtx40, kRtx30 }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b) && b.nativeVfg() && !DmlVfg(FgMethod::Vfg, b); }
+                for (uint32_t f : { kRtx50, kRtx40, kRtx30 }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; const std::vector<FgMethod> row = { FgMethod::Vfg, FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Nvof, FgMethod::Fsr }; nv = nv && FgOrder(a) == row && FgOrder(b) == row && b.nativeVfg() && !DmlVfg(FgMethod::Vfg, b); }
                 check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == Caps{}.vfg && Caps{}.vfg > 8, L"DirectML VFG: RTX 30 / 40 / 50 orders and native VFG ceiling unchanged (above 8x, sensitivity arm)");
                 {   // P832: RTX 20 and GTX (no native VFG) with the capability: DirectML VFG right after DLSS-G, before PushFlow; 8x; q 1..2; label
                     bool nn = true;

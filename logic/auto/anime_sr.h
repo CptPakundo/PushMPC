@@ -55,8 +55,7 @@ inline int AnimeSrModelIndex(const std::wstring& id) {
                        [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); })) return i;
     return -1;
 }
-// a note's number with one decimal (no <format>: the Kodi add-on builds this header on Debian bullseye's gcc 10 and for
-// macOS 10.15 / 11, whose libc++ has no floating-point to_chars)
+// a note's number with one decimal (no <format>: gcc 10 and macOS 10.15 / 11's libc++ have none for floating point)
 inline std::wstring AnimeSrMs(double v)
 {
     wchar_t b[32];

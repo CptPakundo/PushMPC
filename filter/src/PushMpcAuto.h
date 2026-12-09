@@ -39,8 +39,7 @@
 #include "../../logic/auto/plan_costs.h"   // Costs: this run's copy of the priors, what a measurement teaches it
 #include "../../logic/auto/nr_cost.h"      // Neural Rendering's work sizes and cost
 #include "../../logic/auto/sizes.h"        // Pix, Even, the upscale targets
-#include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
-#include "../../logic/auto/methods.h"  // the upscaler table, the anime upscalers' pick (anime_sr.h)
+#include "../../logic/auto/methods.h"  // the upscalers and the frame generation methods: rows, orders, tiers, names; the anime upscalers' pick (anime_sr.h)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
 #include "PushMpcPacing.h"   // the deliverer's timing rules (and the one cadence rule, logic/auto/cadence.h)
@@ -308,11 +307,6 @@ private:
     int m_key = -1, m_n = 0, m_head = 0, m_held = 0, m_sinceModel = 1 << 20;
     uint64_t m_stamp = 0;
 };
-// P654: the method's name on this GPU: VFG without native VFG (a known AMD / Intel / other family; P832: RTX 20, GTX) is the DirectML port
-inline const wchar_t* FgMethodLabel(FgMethod m, const Gpu& g)
-{
-    return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg() ? L"DirectML VFG (Experimental)" : FgMethodLabel(m);
-}
 inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
 // P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
 // (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
@@ -412,96 +406,6 @@ template <class P> inline bool CapHoldUpscaler(const P& cur, P& next, uint32_t a
     next.srMethod = cur.srMethod; next.animeSrModel = cur.animeSrModel; next.srFamily = cur.srFamily; next.srQuality = cur.srQuality;
     return true;
 }
-inline std::vector<FgMethod> FgOrder(const Gpu& g);
-// The order Auto tries the frame generation methods in, by GPU family. The weak GPUs
-// (IsWeakGpu) start with FSR 3.1 FG until PushFlow's speed test has measured the card (the cold start), then PushFlow
-// first again: Decide takes it only where its measured cost reaches 2x, else FSR FG (decided by the benchmark, never by a
-// fixed table).
-inline std::vector<FgMethod> FgOrder(const Gpu& g, const Costs& c)
-{
-    // HelixSR frame generation (where pushcore offers it: kCapHelixFg) before FSR FG: the same FidelityFX interpolation, 2x-6x
-    if (IsWeakGpu(g.family, g.name) && !c.pfBenched) return { FgMethod::Nvof, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::Vpl, FgMethod::XeFg, FgMethod::PushFlow, FgMethod::AmdFrc };
-    return FgOrder(g);
-}
-inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
-{
-    switch (g.family) {
-    // NVOF FG (NVIDIA's optical-flow hardware + FSR 3.1 interpolation) before FSR FG where the card has NVOFA: on held-out
-    // frames it measured 30.29 dB against FSR FG's 29.96 and PushFlow Fast's 28.82 (synthetic pan/zoom, 1080p 30 -> 60,
-    // RTX 5090, T5b), and its flow costs no shader time; Decide takes it only where it fits (else FSR FG)
-    case kRtx50: case kRtx40: case kRtx30: return { FgMethod::Vfg, FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Nvof, FgMethod::Fsr };
-    case kRtx20: return { FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Nvof, FgMethod::Fsr };
-    // HelixSR FG (community, 2x-6x, where pushcore offers it: kCapHelixFg) after the vendor and PushFlow candidates, before FSR FG
-    // GTX 10 / 16, RX 5000 and older Radeons, other GPUs: XeSS FG (any Shader Model 6.4 GPU since XeSS 2.1, after its self-test
-    // passed on this card) right after PushFlow, before the 2x-only methods; Decide takes the first that reaches 2x in budget
-    case kGtx: return { FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::XeFg, FgMethod::HelixFg, FgMethod::Nvof, FgMethod::Fsr };   // DLSS-G: GTX 16 with the port only (kCapDlssg)
-    // Intel: VPL AI frame interpolation first where it passed its default-on gate (discrete Arc: quality margin over a blend like
-    // PushFlow Fast's on the probe material, <= 20.8 ms per source frame), then XeSS FG (Intel's own frame generation on the
-    // XMX engines, the graph's flow as its motion; after its self-test), PushFlow, VPL as a candidate; Decide takes the first
-    // that reaches 2x within the budget (costs: the self-tests' measurements, then live)
-    case kIntel: return g.vplGate ? std::vector<FgMethod>{ FgMethod::Vpl, FgMethod::XeFg, FgMethod::PushFlow, FgMethod::HelixFg, FgMethod::Fsr }
-                                  : std::vector<FgMethod>{ FgMethod::XeFg, FgMethod::PushFlow, FgMethod::Vpl, FgMethod::HelixFg, FgMethod::Fsr };
-    case kOtherGpu: return { FgMethod::PushFlow, FgMethod::XeFg, FgMethod::HelixFg, FgMethod::Fsr };
-    case kRdna1: case kAmdOther: return { FgMethod::PushFlow, FgMethod::XeFg, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::AmdFrc };
-    default: return { FgMethod::PushFlow, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::AmdFrc };   // Radeon RX 6000+
-    }
-}
-// P639: DirectML VFG (AMD / Intel / other GPUs, Experimental). pushcore offers kCapVfg there only while its self-test is pending
-// or passed (the RTX 20 community-port precedent; a failure turns it off for this adapter + driver), so the rung is gated on the
-// capability alone and goes right before PushFlow (VFG ahead of PushFlow is the order measured on NVIDIA; its cost prior off
-// NVIDIA is unmeasured, the live costs correct it)
-inline std::vector<FgMethod> FgOrder(const Gpu& g)
-{
-    std::vector<FgMethod> o = FgOrderFamily(g);
-    // P832: also RTX 20 / GTX (no native VFG): there it lands after DLSS-G, right before PushFlow
-    if (!g.nativeVfg() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
-        const auto pf = std::find(o.begin(), o.end(), FgMethod::PushFlow);
-        o.insert(pf, FgMethod::Vfg);
-    }
-    return o;
-}
-// on this GPU: DirectML VFG stops at the engine's limit, native NVIDIA VFG (RTX 30+) at the core's
-inline int MaxMultiplier(FgMethod m, const Gpu& g) { const int c = MaxMultiplier(m, g.core); return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(c, kDmlVfgMax) : c; }
-inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : g.core.Max(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? std::min(4, MaxMultiplier(m, g)) : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
-// pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
-inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
-// base quality, upgrade, and the fallback when the base cannot reach 2x (VFG: Medium -> High, Low; PushFlow: Balanced ->
-// Quality, Fast); the user's FG quality fixes it (PushFlow: Low/Medium/High = Fast/Balanced/Quality)
-struct Tiers { int base, upgrade, fallback; };
-// lite: the GPU has DLSS-G's FG Lite (PUSHCORE_CAP_DLSSG_LITE): Auto keeps standard DLSS-G and takes FG Lite when that
-// reaches a higher multiplier (a weaker card); the fixed quality Low means FG Lite, Medium / High standard
-inline Tiers TiersOf(FgMethod m, FgQuality q, bool lite = false)
-{
-    if (m == FgMethod::Dlssg && lite) {
-        if (q == FgQuality::Auto) return { 0, -1, kDlssgLiteQ };
-        return { int(q) <= 0 ? kDlssgLiteQ : 0, -1, -1 };
-    }
-    if (m != FgMethod::Vfg && m != FgMethod::PushFlow) return { 0, -1, -1 };
-    if (q != FgQuality::Auto) return { int(q), -1, -1 };
-    return { 1, 2, 0 };
-}
-// P657: pushcore runs DirectML VFG (VFG on a known non-NVIDIA family, as FgMethodLabel) at quality 1..2 only
-// (pushmpc::dmlvfg::ClampQuality), so Auto plans, costs and applies that quality; NVIDIA and an unknown GPU unchanged
-inline bool DmlVfg(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg(); }   // P832: + RTX 20 / GTX
-inline int RunQuality(FgMethod m, int q, const Gpu& g) { return DmlVfg(m, g) ? std::clamp(q, 1, 2) : q; }
-inline Tiers TiersOf(FgMethod m, FgQuality q, const Gpu& g)
-{
-    Tiers t = TiersOf(m, q, g.has(kCapDlssgLite));
-    if (DmlVfg(m, g)) {
-        t.base = RunQuality(m, t.base, g);
-        if (t.upgrade >= 0) t.upgrade = RunQuality(m, t.upgrade, g);
-        if (t.fallback >= 0) t.fallback = RunQuality(m, t.fallback, g);
-    }
-    return t;
-}
-inline const wchar_t* QualityName(FgMethod m, int q)
-{
-    if (m == FgMethod::PushFlow) return q <= 0 ? L"Fast" : q >= 2 ? L"Quality" : L"Balanced";
-    if (m == FgMethod::Vfg) return q <= 0 ? L"Low" : q >= 2 ? L"High" : L"Medium";
-    if (m == FgMethod::Dlssg && q == kDlssgLiteQ) return L"FG Lite";
-    return L"";
-}
-
 // Anime round 5: Auto's animation mode until the user's verdict on the split-screen pairs (V1-V4: "Camera only" answers
 // set it to 1). 0 Full, 1 Camera only, 2 Off. One value for every drawn picture: no class is remembered per show.
 inline constexpr int kAnimModeAuto = 0;
