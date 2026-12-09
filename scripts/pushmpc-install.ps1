@@ -550,6 +550,33 @@ function Save-PinnedUrl([string]$url, [string]$pin, [string]$out) {
     Move-Item -LiteralPath $part $out -Force
     return ''
 }
+# An archive's pinned members ($row: Url + Pin of the archive, Members { '<path in the archive>' = pin }, optional Signer = a
+# subject pattern its DLLs / EXEs must be validly signed by): the archive through Save-PinnedUrl into $cache, the members into
+# <dest>.new, each checked, then <dest> replaced as a whole; all members already at pin = nothing to do. Returns '' or one error line.
+function Save-PinnedMembers($row, [string]$dest, [string]$cache) {
+    if (-not @($row.Members.Keys | Where-Object { -not (Test-PinnedFile (Join-Path $dest $_) $row.Members[$_]) }).Count) { return '' }
+    $zip = Join-Path $cache (Split-Path $row.Url -Leaf)
+    $err = Save-PinnedUrl $row.Url $row.Pin $zip
+    if ($err) { return $err }
+    $tmp = "$dest.new"; Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $z = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($m in $row.Members.Keys) {
+            $e = $z.GetEntry($m); $out = Join-Path $tmp $m
+            if (-not $e) { $err = "$zip has no $m"; break }
+            New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true)
+            if (-not (Test-PinnedFile $out $row.Members[$m])) { $err = "$m does not match its pin"; break }
+            $s = if ($row.Signer -and $m -match '\.(dll|exe)$') { Get-AuthenticodeSignature -FilePath $out }
+            if ($s -and ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch $row.Signer)) { $err = "$m is not validly signed by $($row.Signer) ($($s.Status))"; break }
+        }
+    } finally { $z.Dispose() }
+    if ($err) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return $err }
+    Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue   # members may be hard links: replaced, never written through
+    Move-Item -LiteralPath $tmp $dest
+    return ''
+}
 # Upstream overlays: each row whose path is in this vendor's pin table and not yet at its pin is fetched (the download cache
 # first), checked and laid over the package's copy (-FetchOnly: into the cache only); any failure keeps the package's copy (one
 # line). Returns the number of rows that failed.
@@ -1018,7 +1045,7 @@ function Add-ZludaVsrFile([string]$dest) {
 }
 # DLSS frame generation through the community port sdli1995/dlssg_for_sm86 on RTX 20 and GTX 16 (TU116 / TU117; unlock
 # TuringDlssg) and on RTX 30 (unlock AmpereDlssg: next to DlssgTransfusion, pushcore picks one per open from what it
-# measured; also FG Lite): downloaded from its GitHub release, pinned and hashed (scripts\dlssg-port-fetch.ps1), into
+# measured; also FG Lite): the port's own files from its GitHub release (Save-PinnedMembers), into
 # runtime\experimental\community\dlssg-sm75 (pins, version, folder: scripts\dlssg-port-pin.json), where pushcore looks for it; it runs on
 # the runtime package's dlssg-lite DLSS-G runtime. pushcore's first DLSS-G open on the port is the
 # self-test; a failure falls back to the next method. Off: -ExperimentalExtras No, PUSHMPC_DISABLE_TURINGDLSSG=1 /
@@ -1034,21 +1061,22 @@ function Add-DlssgPort([string]$dest) {
     $off = $ExperimentalExtras -eq 'No' -or [Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($unlock.ToUpperInvariant())") -match '^(1|true|yes|on)$'
     try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name $unlock -ErrorAction Stop).$unlock -eq 0) { $off = $true } } catch {}
     if ($off) { Info "DLSS-G port: switched off (unlock $unlock or -ExperimentalExtras No)"; return }
-    $fetch = Join-Path $PSScriptRoot 'dlssg-port-fetch.ps1'
     $pinFile = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
-    if (-not (Test-Path $fetch) -or -not (Test-Path $pinFile)) { Warn 'dlssg-port-fetch.ps1 / dlssg-port-pin.json are not next to the installer: no DLSS-G on this card'; return }
+    if (-not (Test-Path $pinFile)) { Warn 'dlssg-port-pin.json is not next to the installer: no DLSS-G on this card'; return }
     $pin = Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json
     $port = "community port $($pin.repo) $($pin.version)"
     $exp = Join-Path $dest 'runtime\experimental'
     $target = Join-Path $exp ($pin.folder -replace '/', '\')
-    if ($DryRun) { Dry "would add the $port (pinned) in $target (dlssg-port-fetch.ps1)"; return }
+    if ($DryRun) { Dry "would add the $port (pinned) in $target"; return }
     # the port runs on the runtime package's dlssg-lite DLSS-G runtime (checked against the pin table above; pushcore checks the same row)
     $rt = Join-Path $exp ($pin.runtime.path -replace '/', '\')
     if (-not (Test-Path -LiteralPath $rt)) { Warn "The $port is not installed: it needs the DLSS-G runtime $($pin.runtime.version) in $rt, which this runtime package lacks"; return }
     Step "DLSS frame generation for RTX 20 / GTX 16 / RTX 30 ($port), from its GitHub release, pinned"
     $cache = Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "dlssg-port-$($pin.version)"
-    & $fetch -Dest $target -Cache $cache -PinFile $pinFile
-    if ($LASTEXITCODE -ne 0) { Warn "Community DLSS-G port not installed (dlssg-port-fetch.ps1 exit $LASTEXITCODE): the other frame generation methods stay" }
+    $row = @{ Url = $pin.zip.url; Pin = "$($pin.zip.sha256) $($pin.zip.size)"; Members = @{} }   # the port's own files (the pin's backend, kernels, texts)
+    foreach ($f in @($pin.backend, $pin.kernels) + @($pin.texts)) { $row.Members[$f.path] = "$($f.sha256) $($f.size)" }
+    $err = Save-PinnedMembers $row $target $cache
+    if ($err) { Warn "Community DLSS-G port not installed ($err): the other frame generation methods stay" }
     else {
         Info 'The community DLSS-G port turns on after a self-test on your card (during the first videos with DLSS-G)'
         $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + community DLSS-G port $($pin.version)"
@@ -1421,7 +1449,7 @@ function Invoke-Stage {
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
     Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $f   # the installer travels with the filter (uninstall, update), the names table and the runtime pins with the scripts that read them
     # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
     foreach ($x in 'anime-models-fetch.ps1', 'anime-models-pin.json', 'content-model-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     $pg = $PmmlGraphs
@@ -1618,7 +1646,7 @@ function Invoke-Package {
     Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $out   # the installer and the two files it reads
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
     foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
     $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
              'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pushmpc-install.ps1" install %*', 'pause')
     [IO.File]::WriteAllText((Join-Path $out 'Install-PushMPC.cmd'), ($cmd -join "`r`n") + "`r`n")
