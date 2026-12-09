@@ -1,6 +1,7 @@
 // pushcore.dll version resource (configured by CMake). EngineVersion / EngineName name the engine the core is built
 // against (Veyra x.y.z with PushMPC changes); PushFPSVersion keeps the same number for older readers.
 #include <winver.h>
+#include "@PUSHMPC_STAMP_H@"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION @PUSHMPC_VER_COMMA@
@@ -28,7 +29,7 @@ BEGIN
             VALUE "PushFPSCommit", "@PUSHMPC_PUSHFPS_COMMIT@"
             VALUE "PushCoreAbi", "@PUSHMPC_ABI@"
             VALUE "PushCoreFeatures", "@PUSHMPC_FEATURES@"
-            VALUE "BuildStamp", "@PUSHMPC_BUILD_STAMP@"
+            VALUE "BuildStamp", PUSHMPC_BUILD_STAMP
         END
     END
     BLOCK "VarFileInfo"

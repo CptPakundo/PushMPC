@@ -1,4 +1,5 @@
 #include <winres.h>
+#include "@PUSHMPC_STAMP_H@"
 #include "@PUSHMPC_SETUP_SRC@/src/version.h"
 #include "@PUSHMPC_SETUP_SRC@/src/resource.h"
 1 RT_MANIFEST "@CMAKE_CURRENT_BINARY_DIR@/setup.manifest"
@@ -22,7 +23,7 @@ BEGIN
       VALUE "ProductVersion", PUSHMPC_SETUP_VERSION_STR
       VALUE "LegalCopyright", "GPL-3.0-or-later, @PM_kRepoUrl@"
       VALUE "OriginalFilename", "@PM_kSetupBuildExe@"
-      VALUE "BuildStamp", "@PUSHMPC_BUILD_STAMP@"
+      VALUE "BuildStamp", PUSHMPC_BUILD_STAMP
     END
   END
   BLOCK "VarFileInfo"
