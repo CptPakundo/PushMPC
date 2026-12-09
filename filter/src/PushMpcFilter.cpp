@@ -6090,7 +6090,7 @@ CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const
     p.fgLite = c.fgMethod == pm::FgMethod::Dlssg && c.fgQuality == pm::kDlssgLiteQ ? 1 : 0;   // RTX 50 performance mode / RTX 30 port preset C
     p.nr = c.nr ? 1 : 0;
     // an Auto preset's dials (Custom: NrLook above); an older core: the engine's default look (W3d, Decide's note says so)
-    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0, c.nrHdrProtect);
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0);
     pm::HdrCurveFillCore(p, s, dxgiPeak_);   // Veyra's HDR curve: the user's Display peak, else ItmDisplay's reading
     pm::wire::Fill(p, c.wire.v, pm::wire::FactsOf(p));   // the settings -> core wire (pinned rows; Auto sends nothing)
     bool hdrFmt = false;

@@ -10,6 +10,7 @@ enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Count };   // the run fact a 
 struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; };   // mask = the slice, in place
 struct Row { int desc; const Target* targets; int nTargets; const char* implType; const char* const* providers; int nProviders; };
 
+inline constexpr Target kTargets_nrHdrProtect[] = { {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect), 0, 0xffffffffu, Gate::Nr, false} };
 inline constexpr Target kTargets_fgBorderGuard[] = { {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards), 1, 0x2u, Gate::Fg, false} };
 inline constexpr Target kTargets_fgAntiFlicker[] = { {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards), 0, 0x1u, Gate::Fg, false} };
 inline constexpr Target kTargets_vsrStrength[] = { {PUSHCORE_EXT_VSR_STRENGTH, offsetof(PushCoreSettings, vsrStrength), 0, 0xffffffffu, Gate::Sr, false} };
@@ -31,6 +32,7 @@ inline constexpr Target kTargets_implNis[] = { {PUSHCORE_EXT_IMPL_PICK, offsetof
 inline constexpr const char* kProviders_implNis[] = { "pushfps.nis", "veyra.nis" };
 
 inline constexpr Row kRows[] = {
+    {9, kTargets_nrHdrProtect, 1, nullptr, nullptr, 0},
     {44, kTargets_fgBorderGuard, 1, nullptr, nullptr, 0},
     {45, kTargets_fgAntiFlicker, 1, nullptr, nullptr, 0},
     {46, kTargets_vsrStrength, 1, nullptr, nullptr, 0},
@@ -47,8 +49,8 @@ inline constexpr Row kRows[] = {
     {57, kTargets_implRife, 1, "fg.method", kProviders_implRife, 2},
     {58, kTargets_implNis, 1, "upscale.method", kProviders_implNis, 2},
 };
-inline constexpr int kRowCount = 15;
+inline constexpr int kRowCount = 16;
 // the settings member of each row (S = pm::Settings; a template keeps this header free of the filter)
-template <class S> inline constexpr int S::* kMembers[kRowCount] = { &S::fgBorderGuard, &S::fgAntiFlicker, &S::vsrStrength, &S::upscalerSharpness, &S::smartSr, &S::deblur, &S::videoDenoise, &S::hudProtect, &S::vfgFlowRes, &S::vfgHighFlowRes, &S::vfgMixedTiers, &S::implHud, &S::implSubtitle, &S::implRife, &S::implNis };
+template <class S> inline constexpr int S::* kMembers[kRowCount] = { &S::nrHdrProtect, &S::fgBorderGuard, &S::fgAntiFlicker, &S::vsrStrength, &S::upscalerSharpness, &S::smartSr, &S::deblur, &S::videoDenoise, &S::hudProtect, &S::vfgFlowRes, &S::vfgHighFlowRes, &S::vfgMixedTiers, &S::implHud, &S::implSubtitle, &S::implRife, &S::implNis };
 
 } }  // namespace pm::wire

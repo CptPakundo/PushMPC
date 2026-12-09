@@ -1470,15 +1470,10 @@ int main()
                 check(ok, L"NR presets: hand-drawn animation runs only Maximum (its exact dials); every other class runs the preset", bad);
             }
             {   // W3: the filter's NR wiring (PushMpcNrWire.h): fill only for an Auto preset, SameGraph / GraphKey see every dial
-                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat, bool hp = true) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
-                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat, hp); return s; };
-                PushCoreSettings badHp = core(true, false, NrPreset::Balanced, true); badHp.nrHdrProtect = 7;   // ResolveNr 1 / 0 implies the bit; -1 = no bit or bad
-                bool hpOk = core(false, true, NrPreset::Balanced, true).extMask == 0 && pushmpc::eabi::ResolveNr(badHp).hdrProtect == -1 && (pushmpc::eabi::ResolveNr(badHp).bad & pushmpc::eabi::NrBadHdrProtect)
-                            && Settings{}.nrHdrProtect == kAuto && !NrHdrProtectOn(kAuto) && !Choice{}.nrHdrProtect && NrHdrProtectOn(1) && !NrHdrProtectOn(kOff);
-                for (bool nrAuto : { true, false }) for (bool feat : { true, false }) {
-                    const PushCoreSettings on = core(true, nrAuto, NrPreset::Balanced, feat, true), off = core(true, nrAuto, NrPreset::Balanced, feat, false);
-                    hpOk = hpOk && pushmpc::eabi::ResolveNr(on).hdrProtect == 1 && pushmpc::eabi::ResolveNr(off).hdrProtect == 0 && !pm::NrSameDials(on, off) && NrKeyPart(on) != NrKeyPart(off);
-                }
+                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
+                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat); return s; };
+                bool hpOk = core(false, true, NrPreset::Balanced, true).extMask == 0   // HL-1 (HDR highlight protection) is the wire row NrHdrProtect: contract core_wire
+                            && Settings{}.nrHdrProtect == kAuto && !NrHdrProtectOn(kAuto) && NrHdrProtectOn(1) && !NrHdrProtectOn(kOff);
                 auto curve = [](const char* id, int user, float reading) { PushCoreSettings p{}; Settings st; st.hdrCurve = id; st.displayPeak = user; pm::HdrCurveFillCore(p, st, reading); return p; };
                 const PushCoreSettings cu = curve("darkRoom", 600, 1000.0f), cr = curve("darkRoom", 0, 1000.0f), c0 = curve("darkRoom", 0, 0.0f), cx = curve("", 600, 1000.0f);
                 hpOk = hpOk && Settings{}.hdrCurve.empty() && cx.extMask == 0 && cx.hdrCurvePeakNits == 0 && cu.extMask == PUSHCORE_EXT_HDR_CURVE && std::string(cu.hdrCurve) == "darkRoom" &&
@@ -1490,7 +1485,7 @@ int main()
                   PushCoreSettings db = cu; db.deband = 1;
                   hpOk = hpOk && gp(cu) == gp(cr) && gp(cu) == gp(cx) && gp(cu) == gp(curve("highlightGuard", 600, 0.0f)) && gp(cu) != gp(sr) && gp(c0) == gp(cr) && !pm::LiveSame(c0, cr) &&
                          gp(cu) == gp(db) && !pm::LiveSame(cu, db) && pm::LiveSame(cu, sr); }
-                check(hpOk, L"HL-1 NrFillCore: HDR highlight protection ON / OFF reaches ResolveNr as 1 / 0 for Auto presets and Custom, a toggle is another graph; NR off sends no bit; out of range = engine default; absent setting = off (HL-1b); HDRC-2d5 HdrCurveFillCore: empty = no bit (default), the user's peak beats the reading, the reading alone, neither = 0; LiveSame sees id and peak; HDRC-2d6/2d7 GraphPart: curve-only / peak-only / peak 0->reading / on-off / deband = live-only (no reopen, no pacing), sr = graph");
+                check(hpOk, L"NR off sends no bit; absent HDR highlight protection = off (HL-1b; ON / OFF, toggle, range: contract core_wire); HDRC-2d5 HdrCurveFillCore: empty = no bit (default), the user's peak beats the reading, the reading alone, neither = 0; LiveSame sees id and peak; HDRC-2d6/2d7 GraphPart: curve-only / peak-only / peak 0->reading / on-off / deband = live-only (no reopen, no pacing), sr = graph");
                 bool fillOk = true;
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, true);
@@ -1503,7 +1498,7 @@ int main()
                 check(fillOk, L"W3 NrFillCore: each Auto preset sets the NR extension bit and its exact dials (ResolveNr takes them, nothing out of range)");
                 bool restOk = true;
                 for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, false, NrPreset::Maximum, false) })
-                    restOk = restOk && (s.extMask & ~PUSHCORE_EXT_NR_HDR_PROTECT) == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
+                    restOk = restOk && s.extMask == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
                 check(restOk, L"W3 NrFillCore: Custom (not an Auto preset, with or without the dials) and NR off keep today's fields (no bit, NrLook's tone / structure)");
                 // W3d: an Auto preset on an older core (no dials): the engine's default look, never Custom's (no bit, 1 / 1); every
                 // preset gives the same graph there (NrSameDials, NrKeyPart), so a preset change is no rebuild on that core
@@ -1512,7 +1507,7 @@ int main()
                 for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
                     const PushCoreSettings s = core(true, true, p, false);
                     const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
-                    oldOk = oldOk && (s.extMask & ~PUSHCORE_EXT_NR_HDR_PROTECT) == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
+                    oldOk = oldOk && s.extMask == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
                             !r.dials && r.tone == 1.0f && r.structure == 1.0f && pm::NrSameDials(o0, s) && NrKeyPart(o0) == NrKeyPart(s);
                 }
                 check(oldOk, L"W3d NrFillCore: an Auto preset on a core without the dials runs the engine's default look (no bit, tone / structure 1 / 1 = ResolveNr's defaults), the same graph for every preset");
@@ -2012,7 +2007,7 @@ int main()
                         for (int anim : { kAuto, kOff, 1 }) {
                             Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = p; sa.animation = anim;
                             const Choice c = Decide(sa, sc, d60, {}, {});
-                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true, c.nrHdrProtect);
+                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true);
                             const NrDials d = NrPresetDials(p);
                             const bool fillOk = want ? (cs.extMask & PUSHCORE_EXT_NR_DIALS) && cs.nrIntensity == d.intensity && cs.nrTone == d.tone &&
                                                        cs.nrStructure == d.structure && cs.nrSkin == d.skin && cs.nrResidualTotal == d.residual &&

@@ -163,7 +163,7 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     // Neural Rendering's Auto presets: every dial from the preset (as the filter's ToCore). W3d: c.nrCoreDials = the loaded
     // core's pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS (Gpu.nrDials, set by each caller); without it the engine's default
     // look and Decide's note says so
-    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials, c.nrHdrProtect);
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials);
     pm::wire::Fill(p, c.wire.v, pm::wire::FactsOf(p));   // the settings -> core wire (pinned rows; Auto sends nothing)
     pm::HdrCurveFillCore(p, s, 0.0f);   // Veyra's HDR curve: the user's Display peak, else 0 (no display reading on this route: DISP-1)
     // SDR to HDR: RTX Video HDR runs in pushcore; PushMPC's own curve (hdrItm) runs in the DirectShow filter only

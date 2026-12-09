@@ -18,7 +18,8 @@ namespace {
 namespace ea = pushmpc::eabi;
 namespace w = pm::wire;
 // what the core resolved, as the field word it read (the one hand list: a reader per E-ABI field)
-uint32_t ReadBack(const ea::Resolved& r, size_t at) {
+uint32_t ReadBack(const PushCoreSettings& p, size_t at) {
+    const ea::Resolved r = ea::Resolve(p, true, true, false);            // RTX VSR on NVIDIA, VFG, no enlargement: every core gate open
     uint32_t impl = 0;
     for (size_t i = 0; i < size_t(ea::Impl::Count); ++i) impl |= uint32_t(r.impl[i] + 1) << ea::kImplSlots[i].shift;
     const std::pair<size_t, uint32_t> fields[] = {{offsetof(PushCoreSettings, vfgFlowRes), r.vfgFlowRes},
@@ -26,7 +27,8 @@ uint32_t ReadBack(const ea::Resolved& r, size_t at) {
         {offsetof(PushCoreSettings, vsrStrength), r.vsrStrength}, {offsetof(PushCoreSettings, smartSr), r.smartSr}, {offsetof(PushCoreSettings, deblur), r.deblurTier},
         {offsetof(PushCoreSettings, fsrSharpness), r.fsrSharpness}, {offsetof(PushCoreSettings, nisSharpness), r.nisSharpness},
         {offsetof(PushCoreSettings, fgGuards), uint32_t(r.antiFlicker) | uint32_t(r.borderGuard) << 1}, {offsetof(PushCoreSettings, hudProtect), r.hudProtect},
-        {offsetof(PushCoreSettings, videoDenoise), r.videoDenoise}, {offsetof(PushCoreSettings, implPick), impl}};
+        {offsetof(PushCoreSettings, videoDenoise), r.videoDenoise}, {offsetof(PushCoreSettings, implPick), impl},
+        {offsetof(PushCoreSettings, nrHdrProtect), uint32_t(ea::ResolveNr(p).hdrProtect)}};
     for (auto& [o, v] : fields) if (o == at) return v;
     return ~0u;   // a field without a reader fails every comparison
 }
@@ -55,7 +57,6 @@ LOGIC_MODULE(core_wire) {
             s.*w::kMembers<pm::Settings>[i] = v;
             w::Resolve(s, core.v);
             fill({true, true, true, true});
-            const ea::Resolved got = ea::Resolve(p, true, true, false);          // RTX VSR on NVIDIA, VFG, no enlargement: every core gate open
             PushCoreSettings rest = p;
             rest.extMask = 0;
             const std::wstring key = std::wstring(d.key, d.key + std::strlen(d.key)) + L"=" + std::to_wstring(v) + L" ";   // the key text: the raw value
@@ -63,7 +64,7 @@ LOGIC_MODULE(core_wire) {
                       && (w::KeyPart(p) + L" ").find(L" " + key) != std::wstring::npos;
             for (int k = 0; k < r.nTargets; ++k) {
                 const w::Target& t = r.targets[k];
-                ok = ok && Word(p, t.offset) == uint32_t(v) << t.shift && (ReadBack(got, t.offset) & t.mask) == uint32_t(v) << t.shift
+                ok = ok && Word(p, t.offset) == uint32_t(v) << t.shift && (ReadBack(p, t.offset) & t.mask) == uint32_t(v) << t.shift
                      && ea::ClampMask(t.bit, uint32_t(t.offset + sizeof(uint32_t))) == t.bit
                      && ea::ClampMask(t.bit, uint32_t(t.offset + sizeof(uint32_t) - 1)) == 0;
                 std::memset(reinterpret_cast<char*>(&rest) + t.offset, 0, sizeof(uint32_t));
@@ -78,7 +79,7 @@ LOGIC_MODULE(core_wire) {
                 PushCoreSettings bad = zero;
                 bad.extMask = t.bit;
                 std::memcpy(reinterpret_cast<char*>(&bad) + t.offset, &raw, sizeof raw);
-                CHECK((ReadBack(ea::Resolve(bad, true, true, false), t.offset) & t.mask) != raw);
+                CHECK((ReadBack(bad, t.offset) & t.mask) != raw);
             }
             if (t.gate == w::Gate::None) continue;                               // (4) core = the row's last value
             bool on[size_t(w::Gate::Count)] = {true, true, true, true, true};

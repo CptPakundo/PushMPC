@@ -397,8 +397,8 @@ function switchProviders(id) {
 }
 const GATES = ['fg', 'vfg', 'sr', 'nr'], REACH = ['live', 'graph'], SLICE = 32;
 function coreTargets(r, val, words) {   // the core column: names are checked by the compiler (macro, offsetof), numbers here
-    if (r.ctype !== 'int' || r.default !== 'Auto' || val.get('Auto') !== '-1') fail(`${r.field}: a core row is int, default Auto = -1`);
-    const vals = words.filter(([w]) => w !== 'Auto').map(([, v]) => Number(v));
+    if (r.ctype !== 'int' || val.get(r.default) !== '-1') fail(`${r.field}: a core row is int, its default the Auto word = -1`);
+    const vals = words.filter(([w]) => w !== r.default).map(([, v]) => Number(v));
     if (r.range) for (let v = Number(r.range[0]); v <= Number(r.range[1]); ++v) vals.push(v);
     return r.core.map((x) => {
         const shift = Number(x.shift), width = Number(x.width);
