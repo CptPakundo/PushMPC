@@ -101,3 +101,16 @@ inline std::wstring KeyPart(const PushCoreSettings& p) {
 }
 
 } }  // namespace pm::wire
+
+namespace pm {
+// what a core without the feature cannot take, taken out (f, f2 = its pushcore_features(), pushcore_features2()): the ONE fit, for ToCore and for the hosts that
+// translated before their core was open. The anime deband preset: Medium; HUD Lock: none (such a core composes Auto as On); DLSS SR: RTX VSR;
+// P40: Animation Off's flash test alone (heldFrames 3): none
+inline void FitCore(PushCoreSettings& p, uint32_t f, uint32_t f2)
+{
+    if (p.debandStrength == PUSHCORE_DEBAND_ANIME && !(f & PUSHCORE_FEATURE_ANIME_HOLD)) p.debandStrength = PUSHCORE_DEBAND_MEDIUM;
+    if (!(f & PUSHCORE_FEATURE_HUD_LOCK)) p.hudLock = 0;
+    if (p.srMethod == PUSHCORE_SR_METHOD_DLSS && !(f2 & PUSHCORE_FEATURE2_DLSS_SR)) p.srMethod = PUSHCORE_SR_METHOD_RTX;
+    if (p.heldFrames == PUSHCORE_HELD_FLASH_ONLY && !(f & PUSHCORE_FEATURE_FLASH_ONLY)) { p.heldFrames = 0; p.animationMode = 0; p.holdFlags = 0; }
+}
+}  // namespace pm

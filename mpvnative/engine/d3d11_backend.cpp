@@ -742,7 +742,7 @@ private:
     {
         Warm& w = W();
         if (!w.core || w.quick || w.old || !w.api || !w.api->applySettings || w.device != m_dev.Get()) return false;
-        pmvs::FitCore(m_ps, w.features);   // P40: Animation Off's flash test only with a core that has it
+        pm::FitCore(m_ps, w.features, w.features2);   // what this core cannot take (logic/settings/to_core.h)
         const ULONGLONG t0 = GetTickCount64();
         Lock();
         int r = w.api->setSettings(w.core, &m_ps);
@@ -768,7 +768,7 @@ private:
         si.range = m_col[0]; si.matrix = m_col[1]; si.primaries = m_col[2]; si.transfer = m_col[3];
         si.masteringPeakNits = m_st.mastering_peak_nits; si.maxCllNits = m_st.max_cll_nits; si.maxFallNits = m_st.max_fall_nits;
         si.displayHdr = m_disp.hdr ? 1u : 0u;
-        pmvs::FitCore(m_ps, w.features);   // P40: Animation Off's flash test only with a core that has it
+        pm::FitCore(m_ps, w.features, w.features2);   // what this core cannot take (logic/settings/to_core.h)
         std::vector<uint8_t> settings(reinterpret_cast<const uint8_t*>(&m_ps), reinterpret_cast<const uint8_t*>(&m_ps) + sizeof(m_ps));
         std::vector<uint8_t> key(reinterpret_cast<const uint8_t*>(&si), reinterpret_cast<const uint8_t*>(&si) + sizeof(si));
         const ULONGLONG t0 = GetTickCount64();

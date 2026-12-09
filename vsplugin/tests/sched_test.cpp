@@ -463,10 +463,10 @@ static void TestAuto()
         CHECK(ResolveDisplay(w, true, pm::VrrMode::Auto, 240, -1, 1).fullscreen && !ResolveDisplay(w, true, pm::VrrMode::Auto, 240, -1, 0).fullscreen);
         CHECK(!ResolveDisplay(w, false, pm::VrrMode::Auto, 240, -1).fullscreen && ResolveDisplay(w, false, pm::VrrMode::Auto, 240, -1, 1).fullscreen);
         // who tone-maps is the route's: pushcore (mpv routes) or the player (VLC); the player's map costs per shown frame
-        CHECK(pm::ForRoute(s, pm::kRoutePcHost).hdrToSdr == pm::HdrToSdr::PushMpc && pm::ForRoute(s, pm::kRoutePcBridge).hdrToSdr == pm::HdrToSdr::Player);
+        CHECK(pm::ForRoute(s, pm::kRoutePcHost).hdrToSdr == pm::HdrToSdr::PushMpc && pm::ForRoute(s, pm::kRoutePcBridgeSr).hdrToSdr == pm::HdrToSdr::Player);
         pm::Source hdrSrc; hdrSrc.w = 3840; hdrSrc.h = 2160; hdrSrc.fps = 24000.0 / 1001; hdrSrc.hdr = true; hdrSrc.tenBit = true;
         pm::Display sdr = ResolveDisplay(w, true, pm::VrrMode::Auto, 239.96, 0, 0);
-        const pm::Choice core = pm::Decide(pm::ForRoute(s, pm::kRoutePcHost), hdrSrc, sdr, costs, g), player = pm::Decide(pm::ForRoute(s, pm::kRoutePcBridge), hdrSrc, sdr, costs, g);
+        const pm::Choice core = pm::Decide(pm::ForRoute(s, pm::kRoutePcHost), hdrSrc, sdr, costs, g), player = pm::Decide(pm::ForRoute(s, pm::kRoutePcBridgeSr), hdrSrc, sdr, costs, g);
         CHECK(core.coreToneMap && !player.coreToneMap && player.multiplier <= core.multiplier);
         std::printf("  4K HDR on an SDR 240 Hz window: pushcore tone map x%d, the player's x%d\n", core.multiplier, player.multiplier);
     }
@@ -526,9 +526,9 @@ static void TestAuto()
         CHECK(ToCore(pp, pm::Decide(pp, src, d, costs, g), d, src.w, src.h, false, false, nullptr).holdFlags == (ca.holdFlags & ~PUSHCORE_HOLD_UNEXPLAINED));
         pm::Settings fo = an; fo.holdTransients = 1; PushCoreSettings po = ToCore(fo, cf, d, src.w, src.h, false, false, nullptr);
         CHECK(po.heldFrames == PUSHCORE_HELD_FLASH_ONLY && po.animationMode == 0 && po.holdFlags == live);
-        PushCoreSettings old = po; FitCore(old, PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_HOLD);
+        PushCoreSettings old = po; pm::FitCore(old, PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_HOLD, 0);
         CHECK(old.heldFrames == 0 && old.animationMode == 0 && old.holdFlags == 0);
-        FitCore(po, PUSHCORE_FEATURE_FLASH_ONLY); CHECK(po.heldFrames == PUSHCORE_HELD_FLASH_ONLY);
+        pm::FitCore(po, PUSHCORE_FEATURE_FLASH_ONLY, 0); CHECK(po.heldFrames == PUSHCORE_HELD_FLASH_ONLY);
         pm::Settings nt = an; nt.holdTransients = pm::kOff; const pm::Choice cn = pm::Decide(nt, src, d, costs, g);
         CHECK(ToCore(nt, cn, d, src.w, src.h, false, false, nullptr).heldFrames == 0);
         pm::Choice c1 = c; c1.multiplier = 1; CHECK(ToCore(s3, c1, d, src.w, src.h, false, false, nullptr).heldFrames == 0);
