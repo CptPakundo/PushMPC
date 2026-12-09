@@ -1,7 +1,7 @@
 // pushcore: Intel XeSS methods (G10). Internal to pushcore.dll.
 //
 //  - XeFG (XeSS frame generation, PUSHCORE_FG_XEFG): Intel's frame generation runs on a headless swap chain shim (the
-//    proven xefg_headless_spike design: ShimSwapChain / ShimFactory, a few import hooks, a fake window and a virtual
+//    design: ShimSwapChain / ShimFactory, a few import hooks, a fake window and a virtual
 //    monitor). The graph runs in PushFPS's XeSS present-sink mode: it produces the real frames at the output size (after
 //    the upscaler) plus the motion PushFPS's XeSS presenter gives XeFG (the graph's refined optical flow, current ->
 //    previous in output pixels) and constant depth. XefgStage copies each real frame into XeFG's proxy back buffer,

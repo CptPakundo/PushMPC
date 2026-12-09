@@ -26,7 +26,7 @@ on:
     paths: ['.github/workflows/intel-video.yml', 'pushmpc/src/PushCoreD3D11Bridge.*', 'pushmpc/src/PushCoreIntelVsr.*', 'pushmpc/src/PushCoreVplFi.*',
             'pushmpc/src/PushCoreIntel.*', 'pushmpc/src/PushCoreXe*', 'pushmpc/src/PushCoreSelfTest.*', 'pushmpc/tools/pushcore_selftest.cpp',
             'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'logic/auto/caps.h', 'platform/**', 'filter/tools/auto_test.cpp',
-            'tests/intel-*-manual.ps1', 'tests/xess-fg-manual.ps1']
+            'tests/intel-*-manual.ps1']
   workflow_dispatch:
 # a push whose commit message contains [libvpl only] builds and uploads only libvpl's install (a developer convenience)
 
@@ -101,7 +101,7 @@ jobs:
 
       - name: Tester scripts parse
         run: |
-          foreach ($f in 'repo/tests/intel-selftest-manual.ps1', 'repo/tests/intel-vpl-manual.ps1', 'repo/tests/xess-fg-manual.ps1', 'repo/scripts/xess-fetch.ps1') {
+          foreach ($f in 'repo/tests/intel-selftest-manual.ps1', 'repo/scripts/xess-fetch.ps1') {
             $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
             if ($e) { $e | ForEach-Object { Write-Host "::error::$f $_" }; exit 1 }
             "$f parses"

@@ -8,7 +8,7 @@
 #   Nothing of NVIDIA's is built into or shipped with a release (package refuses NVIDIA files).
 #
 # Triggers: a tag vX.Y.Z (stable) or vX.Y.Z-beta.N (pre-release, the updater's Beta channel); "Run workflow" by hand;
-# or a call from another workflow (a branch built as a beta). New Veyra / PushFPS releases: engine-watch.yml.
+# or a call from another workflow (a branch built as a beta). New Veyra / PushFPS releases: pins.yml (upstream).
 #
 # Secrets (Settings > Secrets and variables > Actions):
 #   PUSHMPC_SIGNING_KEY  the RSA private key XML that signs release.json (scripts/new-signing-key.ps1); required to publish

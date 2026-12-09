@@ -122,7 +122,7 @@ secrets `CODESIGN_PFX_BASE64` and `CODESIGN_PFX_PASSWORD` set it up.
 | Workflow | When | Does |
 |---|---|---|
 | `release.yml` | a tag `vX.Y.Z` (stable) or `vX.Y.Z-beta.N` (pre-release), by hand, or called by the watch | on `windows-latest`: the engine, Veyra at the tag pinned in `scripts/engine-pin.json` with `patches/engine/` applied and the result checked against the pinned tree (`scripts/engine-tree.ps1`; its dependencies fetched with the pins read from Veyra's own `scripts/ci/fetch-sdks.ps1` at that tag plus the pin file's overrides, `scripts/engine-sdks.ps1`), pushcore, MPC Video Renderer's base classes at the pinned commit, the filter, the updater (release build), `pushmpc_vs.dll` (the optional vsplugin component), `stage` and `package`; then the optional GPU smoke test; then a GitHub release with Setup, the zips, `release.json` and its signature, its body from `docs/release-notes-<version>.md` when that file exists. By hand it runs as a dry run by default (no release, no tag) |
-| `engine-watch.yml` | by hand ("Run workflow", optionally with a Veyra and a PushFPS tag; its daily schedule is switched off for now) | compares Veyra's and PushFPS's latest releases with `scripts/engine-pin.json` (`scripts/engine-watch.ps1`): a newer Veyra tag, or a PushFPS release that changes the engine layer's files, opens an issue with the report (the engine patch is carried over by hand; the report marks the rows of the source table `patches/engine/sources.json` whose files changed, so each pick between Veyra's and PushFPS's take on a feature is looked at again); a PushFPS release that changes none of them opens a pull request that moves only the PushFPS pin |
+| `pins.yml`, `jobs` = `upstream` | by hand ("Run workflow", optionally with a Veyra and a PushFPS tag; its daily schedule is switched off for now) | compares Veyra's and PushFPS's latest releases with `scripts/engine-pin.json` (`scripts/engine-watch.ps1`): a newer Veyra tag, or a PushFPS release that changes the engine layer's files, opens an issue with the report (the engine patch is carried over by hand; the report marks the rows of the source table `patches/engine/sources.json` whose files changed, so each pick between Veyra's and PushFPS's take on a feature is looked at again); a PushFPS release that changes none of them opens a pull request that moves only the PushFPS pin |
 
 GPU test: hosted runners have no GPU. With the variable `PUSHMPC_GPU_RUNNER` = `true`, a self-hosted Windows runner
 labelled `gpu` installs the build into a scratch folder (no MPC-HC change), downloads a public test clip (Big Buck
@@ -143,12 +143,10 @@ In this order:
 3. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
    hand), and `release.yml` builds the VLC, mpv and Kodi parts without their tests. So dispatch every test workflow on
    `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv`,
-   `vlc-plugin`, `kodi-addon`, `vsplugin`,
-   `pmml`, `capture`, `players`, `players-layout`, `apple`, `release-ux`,
-   `runtime-pins`, `pins`, `intel-video`, and `apple` (job metal) when the self-hosted Mac runner is there (`deps.yml` too
-   when a pin changed). Give `integrations` and `release-ux` the dry run's id as `release_run`, and `players` as
-   `hook_run`: without it, `integrations` takes the newest release artifact of any branch and `players` an old fixed
-   run, so they would test another build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
+   `vlc-plugin`, `kodi-addon`, `vsplugin`, `pmml`, `capture`, `pins` (`verify`, then `resolve`), `intel-video`, and
+   `apple` (its job metal too when the self-hosted Mac runner is there; `deps.yml` too when a pin changed). Start
+   `integrations` with `jobs` = `all` and the dry run's id as `release_run`: without it, its jobs would test another
+   build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
    archives) must install and test the formula (`brew install`, `brew test`). Note each run id; all must be green, and
    a skipped job counts as not tested. On a Windows PC with Visual Studio, also run the updater's end-to-end check from
    Git Bash, `py -3 tests/e2e/updater-sandbox.py updater/build/bin/PushMpcUpdater.exe` (a throwaway folder and registry

@@ -89,7 +89,7 @@ target_include_directories(pushcore_dll PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/incl
 # d3dcompiler: PushMPC's deband compute shader (PushCoreDeband.h) is compiled at open with the system's d3dcompiler_47.dll
 target_link_libraries(pushcore_dll PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d11 d3d12 dxgi d3dcompiler)
 # Vendor self-tests (pushcore_selfTest; PushCoreSelfTest.h: each method registers its own test and feature bits) and their
-# test tool (CI on WARP, testers on hardware: tests/xess-fg-manual.ps1, tests/intel-vsr-manual.ps1, tests/intel-vpl-manual.ps1)
+# test tool (CI on WARP, testers on hardware: tests/intel-selftest-manual.ps1)
 target_sources(pushcore_dll PRIVATE src/PushCoreSelfTest.cpp src/PushCoreSelfTest.h)
 add_executable(pushcore_selftest tools/pushcore_selftest.cpp)
 target_compile_features(pushcore_selftest PRIVATE cxx_std_20)

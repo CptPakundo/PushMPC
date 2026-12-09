@@ -19,12 +19,12 @@
 param([switch]$Id, [switch]$Check, [string]$Build = '', [string]$Read = '', [string]$Tree = '', [string[]]$Targets = @('all'),
       [string[]]$Carrier = @(), [string]$Output = '', [string]$Out = '')
 $ErrorActionPreference = 'Stop'; $Targets = @($Targets -split '[, ]+' -ne '')   # -File passes 'a,b' as one string
-$ninja = 'C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
 
 function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     $Bld = [IO.Path]::GetFullPath($Bld).TrimEnd('\')
     $full = { param($p) [IO.Path]::GetFullPath([IO.Path]::Combine($Bld, $p)) }
     $cache = [IO.File]::ReadAllLines("$Bld\CMakeCache.txt")
+    $ninja = @($cache -match '^CMAKE_MAKE_PROGRAM:')[0] -replace '^[^=]*='   # the ninja that tree is built with (any Visual Studio edition)
     $srcDir = (@($cache -match '^PUSHMPC_SOURCE_DIR:') + @($cache -match '^CMAKE_HOME_DIRECTORY:'))[0] -replace '^[^=]*='
     $src = "$(git -C $srcDir rev-parse --show-toplevel)".Trim()
     # roots, longest first: the build dir (derived, excluded), its parent <tip> (engine sibling), <src> read from -Tree if given
@@ -59,6 +59,8 @@ function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     $paths = [Collections.Generic.List[string]]::new(); $lines = [Collections.Generic.List[string]]::new()
     foreach ($kv in $keyed.GetEnumerator()) { if ([IO.File]::Exists($kv.Value)) { $paths.Add($kv.Value) } }
     foreach ($t in $tools) { $paths.Add($t.FullName) }
+    # a UTF-8 console (the cloud runners') would put a BOM before the first path git reads
+    if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
     $blobs = @($paths | git -C $PSScriptRoot hash-object --no-filters --stdin-paths); $i = 0
     if ($blobs.Count -ne $paths.Count) { throw "build-stamp: git hash-object gave $($blobs.Count) hashes for $($paths.Count) files" }
     foreach ($kv in $keyed.GetEnumerator()) { if ([IO.File]::Exists($kv.Value)) { $lines.Add("$($kv.Key) $($blobs[$i])"); $i++ } else { $lines.Add("$($kv.Key) missing") } }
@@ -76,7 +78,7 @@ function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
         }
     }
     $sha = -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))) | ForEach-Object { $_.ToString('x2') })
-    [pscustomobject]@{ id = 's-' + $sha.Substring(0, 10); digest = $sha; lines = $lines; outputs = $inA; src = $src; deps = $deps }
+    [pscustomobject]@{ id = 's-' + $sha.Substring(0, 10); digest = $sha; lines = $lines; outputs = $inA; src = $src; deps = $deps; ninja = $ninja }
 }
 
 # a carrier's stamp = the String "BuildStamp" of the file's OWN version resource (Windows version API; payloads such as
@@ -118,7 +120,7 @@ if (-not (Test-Path -LiteralPath $f)) { "build-stamp: no stamp in $Build"; exit 
 $s = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json
 if ($s.v -ne 2) { "build-stamp: old stamp format in ${f}: rebuild once"; exit 1 }
 $dir = Split-Path -Parent $f
-$now = Get-Inputs $dir @($s.targets) $Tree
+$now = Get-Inputs $dir @($s.targets) $Tree; $ninja = $now.ninja
 $bad = @()
 if ($now.digest -ne $s.digest -or $s.id -ne "s-$($s.digest.Substring(0, 10))") {
     $bad += "inputs changed ($($now.id)): " + ((Compare-Object @($s.inputs) @($now.lines) | Select-Object -First 5 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ', ')

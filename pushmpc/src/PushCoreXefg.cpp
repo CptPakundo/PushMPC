@@ -1,5 +1,5 @@
-// pushcore: XeSS frame generation (XeFG) on a headless swap chain (PushCoreXess.h). The shim is the one of
-// pushmpc/tools/xefg_headless_spike.cpp (CI xefg-spike: 2X/3X/4X on WARP), reduced to what pushcore needs:
+// pushcore: XeSS frame generation (XeFG) on a headless swap chain (PushCoreXess.h). The shim is reduced from a headless
+// spike that ran 2X/3X/4X on WARP, to what pushcore needs:
 //   * ShimFactory creates ShimSwapChains (no window, no DXGI swap chain). XeFG releases the application swap chain we give
 //     InitFromSwapChain and creates its native one through the factory; that one is a shim as well. Its Present copies the
 //     presented buffer (real or generated) into one of pushcore's output textures on the presenting queue.

@@ -102,7 +102,7 @@ with a release signed by the old key that ships the new public key.
 ## GitHub Actions
 
 `.github/workflows/release.yml` builds a release on `windows-latest` from a tag (`v1.0.1`, or `v1.0.1-beta.1` for the
-Beta channel) and publishes it; `engine-watch.yml` follows Veyra's and PushFPS's releases when started by hand (see
+Beta channel) and publishes it; `pins.yml` (input `jobs` = `upstream`) follows Veyra's and PushFPS's releases when started by hand (see
 [release model](release-model.md#build-pipeline-github-actions)). The steps of a release, from the merge into `main`
 to the tag: [release checklist](release-model.md#release-checklist). Repository settings they use:
 
@@ -125,15 +125,13 @@ and approve pull requests", for the watch's branch and pull request.
 | `core.yml` | the Windows core build (pushcore, filter, updater, VapourSynth plugin), for `release.yml` and `dev-build.yml`; its steps are the `pushmpc-core` and `pushmpc-package` actions |
 | `dev-build.yml` | a quick Windows test build (below) |
 | `deps.yml` | builds the dependencies on `main` once per pin change, so other runs restore them (below) |
-| `release-ux.yml` | Setup on Windows and `setup.sh` on Linux with real players, including a clean uninstall |
-| `integrations.yml`, `players-layout.yml` | the player configuration writers, MPC-BE and PotPlayer settings layouts |
+| `integrations.yml` | by its input `jobs`: `players`, the configuration writers, the players themselves and the Linux, winget and Scoop packages; `setup`, Setup on Windows and `setup.sh` on Linux with real players, including a clean uninstall; `apps`, the players that bundle their own mpv |
 | `vsplugin*.yml` | the VapourSynth route: the pushcore, portable CPU, Vulkan and Linux NVIDIA backends |
 | `mpv.yml` | PushMPC's own mpv build, the distro-mpv hook for every FFmpeg 6.0-9.1 release, the Plex proxies |
 | `vlc-plugin.yml`, `kodi-addon.yml` | the VLC module and the Kodi add-on, built and played headless |
 | `pmml.yml`, `nvidia-vfx.yml`, `vendor-paths.yml` | the PushFlow runtime layer, NVIDIA Video Effects on Linux, the vendor routes |
 | `apple.yml`, `apple-metal.yml` | the Homebrew formula, IINA bridge and Apple backends on macOS |
-| `pins.yml`, `runtime-pins.yml` | the pinned downloads (VapourSynth, Veyra's packages) against their official sources |
-| `engine-watch.yml` | follows Veyra's and PushFPS's releases: a new Veyra tag, or PushFPS changes in the engine layer's files, opens an issue (the engine patch is carried over by hand; the bump commit also refreshes `tests/contract/hdr_curve.ref.txt` from the `hdr_curve.out.txt` the contract checks write, once its diff is reviewed); a PushFPS release that leaves those files alone opens a pull request that moves the pin |
+| `pins.yml` | by its input `jobs`: `verify` (also on a push that changes a pin) checks the pinned downloads (Veyra's packages, PushFPS's zip, RIFE's models) against their official sources; `resolve` finds the newest VapourSynth, Python and mpv; `upstream` follows Veyra's and PushFPS's releases: a new Veyra tag, or PushFPS changes in the engine layer's files, opens an issue (the engine patch is carried over by hand; the bump commit also refreshes `tests/contract/hdr_curve.ref.txt` from the `hdr_curve.out.txt` the contract checks write, once its diff is reviewed); a PushFPS release that leaves those files alone opens a pull request that moves the pin |
 
 Hosted runners have no GPU, so these run on synthetic clips, stand-in GPUs or software Vulkan (lavapipe); the real-GPU
 checks run on a self-hosted runner (below) or by hand.
@@ -229,7 +227,7 @@ Setup (`PushMPC-Setup.exe`) runs `scripts/pushmpc-install.ps1 install` from its 
   (PushFPS's installer with `-InstallDir`, `-NoShortcuts` and its own TEMP), so logs, caches and `runtime_local` stay in
   that folder; it starts PushFPS with `--data-dir`, `--no-update-check`, `QML_DISK_CACHE_PATH` and TEMP inside it, and
   opens the player's window directly (`screen:0:<hwnd>:0:0:2:0:0:0:0`) on tested PushFPS versions. `-Capture On|Off`.
-- **CI:** `.github/workflows/release-ux.yml` runs Setup headless on windows-2025 and `setup.sh` in Arch with players from
+- **CI:** `.github/workflows/integrations.yml` (`jobs` = `setup`) runs Setup headless on windows-2025 and `setup.sh` in Arch with players from
   their packages, and checks that uninstall leaves nothing behind.
 - **Community unlocks:** the unlocks and ports in Veyra's package (the SF Neural Rendering build for RTX 20-50, the DLSS-G
   unlocks for RTX 30/40, the AMD Neural Rendering runtimes) are installed by default; `-ExperimentalExtras No` leaves them

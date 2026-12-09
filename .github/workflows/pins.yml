@@ -1,22 +1,167 @@
-# Resolves concrete versions for scripts/vapoursynth-pin.json on the runners (nothing is downloaded on a user's machine):
-#   - Windows: VapourSynth portable (official GitHub release), the Python embeddable package from python.org that this
-#     VapourSynth release targets, shinchiro's mpv (x86_64) and libmpv (mpv-dev, for the Plex swap);
-#   - Linux / macOS: the VapourSynth wheel of the same release from PyPI (for the portable CI's vspipe test).
-# It downloads them, prints URL + SHA-256 as the job summary and uploads pins-*.json as an artifact. A maintainer copies
-# the values into scripts/vapoursynth-pin.json; this workflow never changes the repository.
+# The pinned downloads and the engine's two sources, one workflow (started by hand, input "jobs"; a push that changes a pin
+# file runs verify):
+#   verify    every pin against its official source: Veyra's runtime packages (NVIDIA, AMD) and PushFPS's release zip
+#             (PushFlow) with each pinned file inside them (scripts/runtime-pins.json; Veyra's package URL and SHA-256:
+#             scripts/pushmpc-install.ps1), RIFE's model archives unpacked by the installer's own code
+#   resolve   concrete versions for scripts/vapoursynth-pin.json: VapourSynth portable, the Python embeddable package it
+#             targets, shinchiro's mpv and libmpv, the VapourSynth wheel of the same release for Linux / macOS. Prints URL +
+#             SHA-256 as the job summary and uploads pins-*.json; a maintainer copies the values, nothing is changed here
+#   upstream  new releases of the engine's sources (scripts/engine-pin.json); the decisions come from
+#             scripts/engine-watch.ps1, which runs the same way by hand: the changed files between the pinned commit and the new
+#             tag are read against the source table (engine.sources), rows whose files changed are reported stale.
+#             Veyra newer -> an issue (the engine patch is carried over by hand). PushFPS newer -> a pull request that moves
+#             only pushfpsLayer's tag and commit when none of the table's PushFPS files changed, else an issue with the list.
+#             Check it before each major step (by hand: its daily schedule is off until the release pipeline is green)
 name: pins
 
 on:
   workflow_dispatch:
     inputs:
-      vapoursynth_tag: { description: 'VapourSynth tag (empty = latest release)', required: false, default: '' }
-      mpv_tag: { description: 'shinchiro mpv tag (empty = latest release)', required: false, default: '' }
+      jobs: { description: 'what to run', type: choice, options: [verify, resolve, upstream], default: verify }
+      vapoursynth_tag: { description: 'resolve: VapourSynth tag (empty = latest release)', default: '' }
+      mpv_tag: { description: 'resolve: shinchiro mpv tag (empty = latest release)', default: '' }
+      veyra_tag: { description: 'upstream: Veyra tag to try (empty = its latest release)', default: '' }
+      pushfps_tag: { description: 'upstream: PushFPS tag to try (empty = its latest release)', default: '' }
+  push:
+    paths: ['scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'scripts/pushmpc-capture.ps1', '.github/workflows/pins.yml']
 
 permissions:
   contents: read
 
+concurrency:   # one upstream run at a time (its pull request and issues); the other runs never wait for each other
+  group: pins-${{ inputs.jobs == 'upstream' && 'upstream' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
-  windows:
+  # ---- verify: the package's (zip's) SHA-256, then every pinned file inside it (SHA-256 and size)
+  files:
+    if: github.event_name == 'push' || inputs.jobs == 'verify'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pins: [NVIDIA, AMD, PushFlow]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - name: Read pins
+        id: pins
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $v = '${{ matrix.pins }}'
+          $t = (Get-Content scripts/runtime-pins.json -Raw | ConvertFrom-Json).$v
+          if ($v -eq 'PushFlow') {
+            $z = $t.zip; $files = $t.files; $sha = $z.sha256.ToUpper(); $size = $z.size
+            $url = "https://github.com/$($z.repository)/releases/download/$($z.tag)/PushFPS-$($z.tag -replace '^v', '')-win64.zip"
+          } else {
+            $m = [regex]::Match((Get-Content scripts/pushmpc-install.ps1 -Raw), "Vendor = '$v'[\s\S]*?Url\s*=\s*'([^']+)'[\s\S]*?Sha256\s*=\s*'([0-9A-Fa-f]{64})'")
+            if (-not $m.Success) { throw "no package pin for $v" }
+            $files = $t; $url = $m.Groups[1].Value; $sha = $m.Groups[2].Value; $size = ''
+          }
+          "url=$url", "sha=$sha", "size=$size", "rel=$($t.rel)" >> $env:GITHUB_OUTPUT
+          $rows = @($files.PSObject.Properties | ForEach-Object { $fsha, $fsize = $_.Value -split ' '; "$($_.Name)|$fsha|$fsize" })
+          if ($rows.Count -lt 10) { throw "runtime-pins.json $v too small: $($rows.Count)" }
+          $rows | Set-Content pins.txt
+          "Package $url`n$($rows.Count) pinned files"
+      - name: Cache package
+        uses: actions/cache@v4
+        with:
+          path: pkg
+          key: veyra-${{ steps.pins.outputs.sha }}
+      - name: Download and verify package
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          $zip = Join-Path pkg (Split-Path -Leaf '${{ steps.pins.outputs.url }}')
+          if (-not (Test-Path $zip)) { curl.exe -sSfL --retry 3 -o $zip '${{ steps.pins.outputs.url }}' }
+          $h = (Get-FileHash $zip -Algorithm SHA256).Hash; $len = (Get-Item $zip).Length
+          if ($h -ne '${{ steps.pins.outputs.sha }}') { throw "package SHA-256 $h != pin" }
+          if ('${{ steps.pins.outputs.size }}' -and $len -ne [int64]'${{ steps.pins.outputs.size }}') { throw "package size $len != pin" }
+          "package SHA-256 OK: $h ($len bytes)"
+          Expand-Archive $zip -DestinationPath x -Force
+      - name: Check every pinned file
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $rel = '${{ steps.pins.outputs.rel }}'
+          # PushFlow: its folder inside the zip (PushFlow.rel); a Veyra package: the folder that holds its program
+          $root = if ($rel) { (Get-ChildItem x -Recurse -Directory | Where-Object { $_.FullName.Replace('\', '/').EndsWith("/$rel", 'OrdinalIgnoreCase') } | Select-Object -First 1).FullName }
+                  else { (Get-ChildItem x -Recurse -Filter veyra_qml_ui.exe | Select-Object -First 1).DirectoryName }
+          if (-not $root) { throw 'the pinned files'' folder was not found: unknown package layout' }
+          "runtime root: $($root.Substring((Resolve-Path x).Path.Length))"
+          $bad = 0; $n = 0
+          foreach ($row in Get-Content pins.txt) {
+            $rel, $sha, $size = $row -split '\|'
+            $f = Join-Path $root $rel
+            $n++
+            if (-not (Test-Path -LiteralPath $f)) { "MISSING $rel"; $bad++; continue }
+            $len = (Get-Item -LiteralPath $f).Length
+            $h = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash
+            if ($h -ne $sha -or $len -ne [int64]$size) { "MISMATCH $rel  actual $h $len  pinned $sha $size"; $bad++ }
+          }
+          "$n pinned files checked, $bad problems"
+          if ($bad) { exit 1 }
+
+  # RIFE's models (scripts/pushmpc-install.ps1 $RifeModels): each vs-mlrt archive's SHA-256, then the model inside it, unpacked by the
+  # installer's own Expand-RifeModel (lifted from its syntax tree) three ways: its normal order, stock tar.exe alone (a warning where
+  # this image's tar lacks LZMA) and the pinned official 7zr.exe alone (PUSHMPC_RIFE_UNPACK=7zr, so the fallback is proved even where
+  # tar works); each model against its SHA-256 and size, and nothing (7zr.exe included) left in the staging folder.
+  rife-models:
+    if: github.event_name == 'push' || inputs.jobs == 'verify'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - name: Download and check the RIFE model archives and models (tar, 7zr.exe)
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $inst = Get-Content scripts/pushmpc-install.ps1 -Raw
+          $t = [regex]::Match($inst, "\`$RifeModels = @\(([\s\S]*?)\r?\n\)")
+          if (-not $t.Success) { throw 'no $RifeModels table' }
+          $rows = [regex]::Matches($t.Groups[1].Value, "File = '([^']+)'; Asset = '([^']+)'; Member = '([^']+)'\s+Url = '([^']+)'\s+Sha256 = '([0-9A-Fa-f]{64})'[^\r\n]*\s+Pin = '([0-9A-Fa-f]{64}) (\d+)'")
+          if ($rows.Count -lt 2) { throw "RifeModels table too small: $($rows.Count)" }
+          # the installer's own unpack code (Expand-RifeModel, Get-SevenZr, pins), lifted from its syntax tree
+          $e = $null; $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/pushmpc-install.ps1), [ref]$null, [ref]$e)
+          if ($e.Count) { throw "installer parse errors: $($e.Count)" }
+          $want = 'Get-Sha256', 'Test-PinnedFile', 'Get-SevenZr', 'Remove-SevenZr', 'Expand-RifeModel'
+          $fns = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $want -contains $n.Name }, $true))
+          $vars = @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$SevenZr', '$RifeModels', '$script:SevenZrDir' })
+          if ($fns.Count -ne $want.Count -or $vars.Count -ne 3) { throw "installer pieces not found: $($fns.Count) functions, $($vars.Count) tables" }
+          foreach ($s in $vars + $fns) { . ([scriptblock]::Create($s.Extent.Text)) }
+          function Step($s) { "  step: $s" | Out-Host }; function Info($s) { "  info: $s" | Out-Host }; function Warn($s) { "  warn: $s" | Out-Host }
+          $InstallDir = Join-Path $env:RUNNER_TEMP 'inst'; $ErrorActionPreference = 'Stop'
+          $tar = "$env:SystemRoot\System32\tar.exe"; "stock $((& $tar --version) -join ' ')"
+          $bad = 0
+          foreach ($r in $rows) {
+            $file, $asset, $member, $url, $sha, $msha, $msize = $r.Groups[1..7].Value
+            $arc = Join-Path $env:RUNNER_TEMP $asset
+            if (-not ((Test-Path $arc) -and (Get-Sha256 $arc) -eq $sha)) { curl.exe -sSfL --retry 3 -o $arc $url }
+            $h = Get-Sha256 $arc
+            if ($h -ne $sha) { "MISMATCH $asset actual $h"; $bad++; continue }
+            $m = $RifeModels | Where-Object { $_.File -eq $file }
+            # '' = the installer's order; tar = stock tar.exe alone (measured: a warning where it lacks LZMA); 7zr = the pinned 7zr.exe alone (must pass)
+            foreach ($mode in '', 'tar', '7zr') {
+              $env:PUSHMPC_RIFE_UNPACK = $mode
+              $out = Join-Path $env:RUNNER_TEMP "out-$mode\$file"; Remove-Item $out -Force -ErrorAction SilentlyContinue
+              $ok = Expand-RifeModel $m $arc $out; Remove-SevenZr
+              $left = @(Get-ChildItem (Join-Path $InstallDir 'staging') -Recurse -File -ErrorAction SilentlyContinue).Count
+              $name = if ($mode) { $mode } else { 'installer order' }
+              if ($ok -and (Test-PinnedFile $out "$msha $msize") -and $left -eq 0) { "OK $asset -> $file via $name" }
+              elseif ($mode -eq 'tar') { "::warning::stock tar.exe could not unpack $asset on this image (the installer falls back to 7-Zip / 7zr.exe here)" }
+              else { "FAIL $asset via $name (ok=$ok, staging files left=$left)"; $bad++ }
+            }
+          }
+          $env:PUSHMPC_RIFE_UNPACK = ''
+          if ($bad) { exit 1 }
+
+  # ---- resolve
+  resolve-windows:
+    if: inputs.jobs == 'resolve'
     runs-on: windows-latest
     outputs:
       vstag: ${{ steps.r.outputs.vstag }}
@@ -87,8 +232,8 @@ jobs:
           name: pins-windows
           path: ${{ runner.temp }}/pins/pins-windows.json
 
-  wheels:
-    needs: windows
+  resolve-wheels:
+    needs: resolve-windows
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +246,7 @@ jobs:
         shell: bash
         run: |
           set -u
-          tag='${{ needs.windows.outputs.vstag }}'; ver="${tag#R}"
+          tag='${{ needs.resolve-windows.outputs.vstag }}'; ver="${tag#R}"
           key=$([ "$RUNNER_OS" = macOS ] && echo macos || echo linux)
           mkdir -p w
           python -m pip download "vapoursynth==$ver" --only-binary :all: --no-deps -d w 2>&1 | tail -5 || true
@@ -125,3 +270,102 @@ jobs:
         with:
           name: pins-${{ runner.os }}
           path: pins-*.json
+
+  # ---- upstream
+  upstream:
+    if: inputs.jobs == 'upstream'
+    runs-on: ubuntu-latest
+    outputs:
+      veyra: ${{ steps.veyra.outputs.decision }}
+      veyra_tag: ${{ steps.veyra.outputs.tag }}
+      pushfps: ${{ steps.pushfps.outputs.decision }}
+      pushfps_tag: ${{ steps.pushfps.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Veyra
+        id: veyra
+        shell: pwsh
+        env:
+          WANT: ${{ inputs.veyra_tag }}
+        run: |
+          $repo = (Get-Content scripts/engine-pin.json -Raw | ConvertFrom-Json).engine.repository
+          $tag = if ($env:WANT) { $env:WANT } else { gh release view -R $repo --json tagName -q .tagName }
+          & scripts/engine-watch.ps1 -Source veyra -NewTag $tag -Work "$env:RUNNER_TEMP/vy" 6>&1 | Tee-Object "$env:RUNNER_TEMP/veyra.txt"
+          exit $LASTEXITCODE
+      - name: PushFPS
+        id: pushfps
+        shell: pwsh
+        env:
+          WANT: ${{ inputs.pushfps_tag }}
+        run: |
+          $repo = (Get-Content scripts/engine-pin.json -Raw | ConvertFrom-Json).pushfpsLayer.repository
+          $tag = if ($env:WANT) { $env:WANT } else { gh release view -R $repo --json tagName -q .tagName }
+          & scripts/engine-watch.ps1 -Source pushfps -NewTag $tag -Work "$env:RUNNER_TEMP/pf" 6>&1 | Tee-Object "$env:RUNNER_TEMP/pushfps.txt"
+          exit $LASTEXITCODE
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-watch-reports
+          path: |
+            ${{ runner.temp }}/veyra.txt
+            ${{ runner.temp }}/pushfps.txt
+          retention-days: 7
+
+  move-tag:
+    needs: upstream
+    if: ${{ needs.upstream.outputs.pushfps == 'move-tag' }}
+    permissions: { contents: write, pull-requests: write }
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.upstream.outputs.pushfps_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Move pushfpsLayer to the new tag
+        shell: pwsh
+        run: |
+          $branch = "bot/engine-pushfps-$env:TAG"
+          git ls-remote --exit-code --heads origin $branch *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "$branch exists: already handled"; exit 0 }
+          & scripts/engine-watch.ps1 -Source pushfps -NewTag $env:TAG -Work "$env:RUNNER_TEMP/pf" -Write 6>&1 | Tee-Object "$env:RUNNER_TEMP/report.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          git config user.name '${{ github.repository_owner }}'; git config user.email '${{ github.repository_owner }}@users.noreply.github.com'   # the project's own identity (the repository owner), not a bot
+          git checkout -q -b $branch
+          git add scripts/engine-pin.json
+          git commit -q -m "PushFPS $($env:TAG): move the engine layer's pin" -m "Automatic by engine-watch: none of the layer's files changed, so the engine patch stays as it is."
+          git push -q origin $branch
+          $pinned = (git show HEAD~1:scripts/engine-pin.json | ConvertFrom-Json).pushfpsLayer.tag
+          gh pr create --base "${{ github.event.repository.default_branch }}" --head $branch --title "PushFPS $($env:TAG) (engine layer pin)" `
+            --body "PushFPS $($env:TAG) is out (pinned: $pinned). None of the files the PushFPS engine layer takes changed, so only the tag and commit move: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+  port-issue:
+    needs: upstream
+    # also when the other source's step failed (e.g. a table file missing): a Veyra port is still reported
+    if: ${{ !cancelled() && (needs.upstream.outputs.veyra == 'port' || needs.upstream.outputs.pushfps == 'port') }}
+    permissions: { contents: read, issues: write }
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-watch-reports
+          path: reports
+      - name: Open an issue per source that needs a port
+        shell: pwsh
+        run: |
+          $todo = @()
+          if ('${{ needs.upstream.outputs.veyra }}' -eq 'port') { $todo += @{ n = 'Veyra'; t = '${{ needs.upstream.outputs.veyra_tag }}'; f = 'reports/veyra.txt' } }
+          if ('${{ needs.upstream.outputs.pushfps }}' -eq 'port') { $todo += @{ n = 'PushFPS'; t = '${{ needs.upstream.outputs.pushfps_tag }}'; f = 'reports/pushfps.txt' } }
+          foreach ($x in $todo) {
+            $title = "$($x.n) $($x.t): the engine patches need a port"
+            if (gh issue list --state open --search "`"$title`" in:title" --json number -q '.[0].number') { Write-Host "issue exists: $title"; continue }
+            @("engine-watch found $($x.n) $($x.t). Report:", '', '```', (Get-Content $x.f), '```', '',
+              "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}") | Set-Content body.md
+            gh issue create --title $title --body-file body.md
+          }
