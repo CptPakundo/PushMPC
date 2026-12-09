@@ -10,6 +10,7 @@
 # then Setup again over an installed newer filter and core while a process holds core: both are kept and so is the runtime
 # that core requires (Setup's --kept), nothing moves, so nothing is refused and the installed units are checked. Nothing outside the work folder and the sandbox registry root is touched (PUSHMPC_REG_ROOT, which every child inherits; --install-dir,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
+# Row h: the runtime's load check, each kind of fault planted in a waiting runtime.
 # The runtime upstream overlay (runtime-pins.json "overlay"): the stub runtimes carry a stand-in for the package's file; a fresh
 # install (e), an update over an installed runtime of the package without it (d) end on the row's file with its pin in the manifest,
 # fetched once per install folder; a re-run (d's prepare-runtime, f) is current. Row a is the automatic path (the updater exe,
@@ -39,6 +40,8 @@ def build_stubs():
     cl = [f'cl /nologo /O1 /LD /DGOOD "{SRC}\\fakefilter.c" /Fe:filter-good.ax /link /NOLOGO ole32.lib /EXPORT:DllGetClassObject',
           f'cl /nologo /O1 /LD "{SRC}\\fakefilter.c" /Fe:filter-bad.ax /link /NOLOGO ole32.lib /EXPORT:DllGetClassObject',
           f'cl /nologo /O1 /LD /DPUSHCORE_BUILD /I"{inc}" "{SRC}\\fakecore.c" /Fe:pushcore.dll']
+    write(os.path.join(STUBS, 'dep.c'), b'__declspec(dllexport) int dep(void) { return 1; }'); write(os.path.join(STUBS, 'use.c'), b'int dep(void); __declspec(dllexport) int use(void) { return dep(); }')
+    for d in ('pm-driver', 'pm-part'): cl += [f'cl /nologo /LD dep.c /Fe:{d}.dll', f'cl /nologo /LD use.c {d}.lib /Fe:needs-{d}.dll']   # row h: pm-*.dll itself is never installed
     bat = os.path.join(STUBS, 'b.cmd')
     open(bat, 'w').write(f'@call "{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul || exit /b 1\n' + ''.join(c + ' || exit /b 1\n' for c in cl))
     r = subprocess.run(['cmd', '/c', bat], cwd=STUBS, capture_output=True, text=True, creationflags=0x08000000)
@@ -162,6 +165,16 @@ CASES = [
      ['kept with what requires it runtime ' + pin['Version'], 'kept the newer core 2.0.2', 'kept the newer filter 2.0.2'], {'core': '2.0.2', 'filter': '2.0.2'},
      [f'@@info|runtime {pin["Version"]} stays (the installed PushMPC that uses it is newer', '@@info|core 2.0.2 stays', '@@info|filter 2.0.2 stays']),
 ]
+def load_check():   # row h: what the runtime's load check counts; one added DLL per waiting runtime (a pass stays installed, a fault rolls back)
+    stub, files, lp = lambda n: open(os.path.join(STUBS, n), 'rb').read(), dict(RT), os.path.join(INS, 'logs', 'updater.log')
+    for name, data, rc, word in (('driver', stub('needs-pm-driver.dll'), 0, 'driver.dll is not loadable here (absent pm-driver.dll: a graphics driver'), ('part', stub('needs-pm-part.dll'), 1, 'part.dll, fail 126 needs pm-part.dll)'),
+                                 ('damaged', stub('pushcore.dll')[:3000], 1, 'damaged.dll, fail 193)'), ('model', stub('needs-pm-part.dll'), 0, 'runtime load check -> 0'), ('model2', stub('pushcore.dll')[:3000], 1, 'model2.dll, fail 193)')):
+        new, w, before, log0 = {**files, name + '.dll': data}, os.path.join(INS, 'staging', 'runtime-h'), tree(), os.path.getsize(lp)
+        for p, b in {**new, 'manifest.txt': manifest('runtime', f'h-{name}', new, 'vendor=NVIDIA\ndriver-dlls=pm-driver.dll\ndata-only=model.dll|model2.dll\n')}.items(): write(os.path.join(w, p), b)
+        json.dump([{'name': 'runtime', 'version': f'h-{name}', 'staging': w, 'release': '2.0.3'}], open(os.path.join(INS, 'pending.json'), 'w'))
+        got = upd('--apply', WORK); log = open(lp, 'rb').read()[log0:].decode('utf-8', 'replace')
+        expect('h', f'{name}: apply exit {rc} ({got}), {"rolled back" if rc else "installed"}, log says "{word}"', got == rc and word in log and (tree() == before) == bool(rc))
+        if not rc: files = new
 INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
 subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
@@ -227,6 +240,7 @@ try:
         if mode == 'script':   # the script's rollback (an in-use refusal: Setup's, row f)
             dll = os.path.join(INS, 'core', 'pushcore.dll'); r = script('rollback', '-Component', 'core')
             expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
+    load_check()
     expect('all', 'no regsvr32 call', not any('regsvr32' in open(os.path.join(i, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read() for i in INSES))
 finally:
     subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
