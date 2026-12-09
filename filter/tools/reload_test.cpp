@@ -222,12 +222,42 @@ static void TestSwapVerdict()
     Check(rl::HoldsOnlyRoute(true, false, true) == HS::Defer, "holds only: a swap refused since the last input change keeps them as they run (no retry every tick)");
 }
 
+// The never-freeze contract (PushMpcReload.h Health + DropOutput, SWAP-D design 5): one table, both failure replays.
+static void TestHealth()
+{
+    using O = rl::OutStep; using W = rl::OpenStep; using H = rl::HealthIn;
+    const rl::Limits lim; const double N = lim.noOutputMs, T = lim.timeoutMs;
+    auto is = [&](const H& in, O out, W open = W::Wait) { const auto s = rl::Health(in, lim); return s.out == out && s.open == open; };
+    constexpr int64_t none = INT64_MIN;
+    const struct { const char* what; bool ok; } rows[] = {
+        { "1 paused: nothing owed", is(H{ .now = 30000, .firstInAfterOut = 0, .held = true, .excluded = true }, O::Healthy) },
+        { "2 no frame since the last output (starved decoder / end of file)", is(H{ .now = 30100, .lastOut = 100, .firstInAfterOut = 50 }, O::Healthy) },
+        { "3 owed, 1 ms short of noOutputMs", is(H{ .now = 100 + N - 1, .lastOut = 0, .firstInAfterOut = 100 }, O::Healthy) },
+        { "4 owed noOutputMs -> source frames", is(H{ .now = 100 + N, .lastOut = 0, .firstInAfterOut = 100 }, O::ShowSource) },
+        { "5 SWAP-2 s1 replay: held frame, outputs released after it arrived", is(H{ .now = 100 + N, .lastOut = 100, .firstInAfterOut = 0, .held = true }, O::ShowSource) },
+        { "5b frames each held briefly: the clock runs from the first arrival", is(H{ .now = 500 + N, .lastOut = 0, .firstInAfterOut = 500 }, O::ShowSource) },
+        { "6 = 5, 1 ms earlier", is(H{ .now = 100 + N - 1, .lastOut = 100, .firstInAfterOut = 0, .held = true }, O::Healthy) },
+        { "7 ST-HANG replay: catch-up only, stuck open -> source frames + abandon", is(H{ .now = T, .lastOut = 0, .firstInAfterOut = 40, .openRunning = true, .openStart = 0 }, O::ShowSource, W::Abandon) },
+        { "8a start/seek grace: clock from the exclusion's end", is(H{ .now = 5000 + N - 1, .lastOut = 0, .firstInAfterOut = 40, .lastExcluded = 5000 }, O::Healthy) },
+        { "8b start/seek grace over", is(H{ .now = 5000 + N, .lastOut = 0, .firstInAfterOut = 40, .lastExcluded = 5000 }, O::ShowSource) },
+        { "9a open ended: the graph gets timeoutMs alone", is(H{ .now = 2 * T - 1, .lastOut = 0, .firstInAfterOut = 40, .lastOpenEnd = T }, O::ShowSource) },
+        { "9b dead engine -> the one rebuild", is(H{ .now = 2 * T, .lastOut = 0, .firstInAfterOut = 40, .lastOpenEnd = T }, O::Rebuild) },
+        { "10 rebuilt and still dead -> give up (source frames to the end)", is(H{ .now = 40 + T, .lastOut = 0, .firstInAfterOut = 40, .rebuiltForStall = true }, O::GiveUp) },
+        { "11 a fresh output resumes", is(H{ .now = 5 * T, .lastOut = 4 * T, .firstInAfterOut = 40, .rebuiltForStall = true }, O::Healthy) },
+        { "D1 new graph: its copy of the handover frame drops", rl::DropOutput(100, true, 100, none) && !rl::DropOutput(101, true, 100, none) },
+        { "D2 old graph: delivers its tail up to the handover frame", !rl::DropOutput(100, false, 100, none) },
+        { "D3 any graph: a frame shown as source drops, later (generated) frames deliver", rl::DropOutput(100, false, none, 100) && !rl::DropOutput(101, false, none, 100) },
+    };
+    for (const auto& r : rows) Check(r.ok, std::string("health: ") + r.what);
+}
+
 int main()
 {
     g_release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     { char b[8] = {}; g_coarse = GetEnvironmentVariableA("PUSHMPC_TEST_COARSE_TIMER", b, sizeof(b)) > 0 && b[0] == '1'; }
     TestDrainVerdict();
     TestSwapVerdict();
+    TestHealth();
 
     {   // 1. a fast reload: the same instance back in the slot, quickly, as before
         Reset();

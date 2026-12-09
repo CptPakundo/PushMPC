@@ -357,10 +357,48 @@ inline Outcome Wait(Job& job, const std::function<bool()>& quit, const std::func
 }
 
 struct Limits {
-    double timeoutMs = 20000;      // the whole reload (closes first, then the rebuild); the source frames show meanwhile
+    double timeoutMs = 20000;      // the ONE bound: a reload (closes, then the rebuild), a swap's open, each dead-engine step
     double quitGraceMs = 1000;     // Stop: how long a nearly finished reload may still take
     double closesWaitMs = 15000;   // how long the reload waits for earlier closes before it gives up
+    double noOutputMs = 2000;      // output owed this long -> source frames (SWAP-2 GapHist: healthy max gap 1516 ms, n=1372)
 };
+
+// Output health: the never-freeze guarantee as ONE pure verdict, evaluated by the copier only. Every input timestamp has
+// one writer and is never cleared; "owed" is derived by comparing them (no event-latched flag). All ms on one clock,
+// -1 = never. A held frame that arrived before the last output counts from that output; `held` never moves the clock.
+struct HealthIn {
+    double now = 0;
+    double lastOut = -1;           // copier: the last FRESH output (a stale trickle below the shown mark does not count)
+    double firstInAfterOut = -1;   // Receive: the first source frame that arrived after lastOut
+    bool held = false;             // Receive: a frame waits in back-pressure now
+    double lastExcluded = -1;      // copier: the end of the last pause / seek / start / reload
+    bool excluded = false;         // copier: paused, flushing, reloading, faulted or not yet active: nothing is owed
+    bool openRunning = false;      // a swap's open runs (openStart valid)
+    double openStart = -1, lastOpenEnd = -1;
+    bool rebuiltForStall = false;  // the one dead-engine rebuild was used (cleared by a later output)
+};
+enum class OpenStep { Wait, Abandon };                         // Abandon: the swap's open ran timeoutMs
+enum class OutStep { Healthy, ShowSource, Rebuild, GiveUp };   // Rebuild: reload the playing instance once; GiveUp: source frames to the end
+struct HealthStep { OpenStep open = OpenStep::Wait; OutStep out = OutStep::Healthy; };
+inline HealthStep Health(const HealthIn& in, const Limits& lim)
+{
+    HealthStep s;
+    if (in.openRunning && in.now - in.openStart >= lim.timeoutMs) s.open = OpenStep::Abandon;
+    const bool arrived = in.firstInAfterOut > in.lastOut;
+    if (in.excluded || !(in.held || arrived)) return s;
+    const double ref = std::max(arrived ? in.firstInAfterOut : in.lastOut, in.lastExcluded);
+    if (in.now - ref < lim.noOutputMs) return s;
+    s.out = OutStep::ShowSource;   // while an open runs it is the suspect: Rebuild / GiveUp wait; the graph then gets timeoutMs alone
+    if (in.openRunning || in.now - std::max(ref, in.lastOpenEnd) < lim.timeoutMs) return s;
+    s.out = in.rebuiltForStall ? OutStep::GiveUp : OutStep::Rebuild;
+    return s;
+}
+// The one drop rule for polled outputs (presented without delivery): a new graph's copy of the handover frame and before
+// (the old graph delivers its own tail), and any graph's frame at or before the last source frame shown. INT64_MIN = no mark.
+inline bool DropOutput(int64_t pts, bool isNewGraph, int64_t handoverUpTo, int64_t shownUpTo)
+{
+    return (isNewGraph && pts <= handoverUpTo) || pts <= shownUpTo;
+}
 struct Hooks {
     CloseFn close = nullptr;
     LogFn log = nullptr;
