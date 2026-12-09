@@ -107,6 +107,7 @@ std::string FfErr(int e)
 // ------------------------------------------------------------------------------------------- settings (add-on UI)
 struct Settings {
     bool enabled = true;
+    bool readable = false;   // Kodi answered the read of "enabled"
     int smoother = 0;   // 0 Auto, 1 off, 2..16 fixed (clamped to what the engine reports: IEngine::MaxK, pushcore's own k)
     int quality = 1;
     bool hdr = true;
@@ -121,7 +122,8 @@ struct Settings {
     static Settings Read()
     {
         Settings s;
-        s.enabled = kodi::addon::GetSettingBoolean("enabled", true);
+        s.readable = kodi::addon::CheckSettingBoolean("enabled", s.enabled);
+        s.enabled = s.enabled && s.readable;   // an unreadable switch is never taken as on
         s.smoother = kodi::addon::GetSettingInt("smoother", 0);
         s.quality = kodi::addon::GetSettingInt("quality", 1);
         s.hdr = kodi::addon::GetSettingBoolean("hdr", true);
@@ -834,7 +836,7 @@ private:
                 m_mdmFromFrame ? " from the first frame" : "", m_hasCll ? m_cll.MaxCLL : 0u, m_hasCll ? m_cll.MaxFALL : 0u);
         Log(ADDON_LOG_INFO, "colour: %s, %s, %s, %s range%s", av_color_transfer_name(trc), av_color_primaries_name(m_prim),
             av_color_space_name(m_space), av_color_range_name(p->color_range), trc != p->color_trc ? " (transfer from the first frame)" : "");
-        if (!m_settings.enabled) why = "off in the add-on settings";
+        if (!m_settings.enabled) why = m_settings.readable ? "off in the add-on settings" : "Kodi could not read the add-on settings";
         else if (!avcodec_find_decoder(p->codec_id)) why = std::string("no decoder for ") + avcodec_get_name(p->codec_id);
         else if (HasDolbyVision(st)) why = "Dolby Vision: Kodi's own decoder keeps it";
         else if (IsHdrTransfer(trc) && PM_KODI22 && !m_settings.hdr) why = "HDR is off in the add-on settings";
@@ -2342,6 +2344,16 @@ ADDON_STATUS CPushInputStream::CreateInstance(const kodi::addon::IInstanceInfo& 
 class CPushAddon : public kodi::addon::CAddonBase
 {
 public:
+    // Kodi loads an add-on's settings at the first read, without a lock, and opens a file it has not played before on two
+    // threads at once (the player and its stream-detail probe): two first reads in Open() collided, and one thread died or
+    // got default values, so a switched-off add-on processed the video. Create() runs under Kodi's instance lock, before
+    // any instance exists: after this read every later one finds the settings loaded.
+    ADDON_STATUS Create() override
+    {
+        const Settings s = Settings::Read();
+        Log(ADDON_LOG_INFO, "settings loaded: %s", !s.readable ? "Kodi could not read them" : s.enabled ? "on" : "off");
+        return ADDON_STATUS_OK;
+    }
     ADDON_STATUS CreateInstance(const kodi::addon::IInstanceInfo& instance, KODI_ADDON_INSTANCE_HDL& hdl) override
     {
         if (instance.IsType(ADDON_INSTANCE_INPUTSTREAM)) {

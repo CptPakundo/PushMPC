@@ -34,8 +34,6 @@ ap.add_argument("--diag", default="", help="command run on a harness failure (no
                 "for a failed case, its log: prints the diagnostics into the job log")
 ap.add_argument("--baseline-case", default="", help="Kodi alone (a case of the list, 'disabled'): played first and again last; the render check of the "
                 "other cases is judged against the slower of the two (a host that slows down while the cases run)")
-ap.add_argument("--settle-baseline", action="store_true", help="start Kodi once without a file on the baseline case's settings before the "
-                "first baseline (Kodi for Android played the first baseline with the add-on on although it logged it off: job 140985967927)")
 a = ap.parse_args()
 here = os.path.dirname(os.path.abspath(__file__))
 pclips = a.player_clips or a.clips
@@ -222,12 +220,6 @@ def addon_settings(settings):
     write(os.path.join(ud, "addon_data", "inputstream.pushmpc", "settings.xml"),
           "<settings version=\"2\">\n" + "".join(f"    <setting id=\"{k_}\">{v}</setting>\n" for k_, v in s.items()) + "</settings>\n")
     return noalloc
-
-# the baseline's settings taken by Kodi once before it is judged, as every later case finds its settings: written for the
-# run before it too (Kodi for Android played the first baseline through the add-on although the add-on logged itself off)
-if BASE and a.settle_baseline:
-    addon_settings(BASE[0][2])
-    launch([], a.first, "enable", os.path.join(a.out, "settle-baseline.txt"))   # drive.py quits Kodi once it answers
 
 failed, judged = [], []
 for name, clip, settings, k, decode, size, drive_case in CASES:
