@@ -61,8 +61,8 @@ const screenChange = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string cls, string title);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);'
-  $w = [IntPtr]::Zero; $p = 0
-  while (($w = $u::FindWindowEx([IntPtr]::Zero, $w, '${names.kTrayTip}', $null)) -ne [IntPtr]::Zero) { [void]$u::GetWindowThreadProcessId($w, [ref]$p); if ($p -eq ${pid}) { $u::PostMessage($w, 0x7E, [IntPtr]::Zero, [IntPtr]::Zero) } }`], { encoding: 'utf8', windowsHide: true }).stdout.trim();
+  $w = [IntPtr]::Zero; [uint32]$p = 0
+  while (($w = $u::FindWindowEx([IntPtr]::Zero, $w, '${names.kTrayTip}', '${names.kTrayTip}')) -ne [IntPtr]::Zero) { [void]$u::GetWindowThreadProcessId($w, [ref]$p); if ($p -eq ${pid}) { $u::PostMessage($w, 0x7E, [IntPtr]::Zero, [IntPtr]::Zero) } }`], { encoding: 'utf8', windowsHide: true }).stdout.trim();
 const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).Modules.ModuleName`], { encoding: 'utf8', windowsHide: true }).stdout.toLowerCase().split(/\s+/);
 
 (async () => {
@@ -103,7 +103,7 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   check('a pressed slider keeps its place while the rest follows', await shows('Brief') && (v = await p.run(`[document.querySelector('#s-Smoother:active') !== null, document.getElementById('s-Smoother').value === was].join()`)) === 'true,true', v);
   await p.mouse('mouseReleased', thumb);
   check('and takes the stored value when let go', await until('the slider', async () => await p.run(`document.getElementById('s-Smoother').getAttribute('aria-valuetext')`) === '4x', 5000).catch(() => false) && stored('Smoother') === '4', stored('Smoother'));
-  reg('delete', hkcu, '/v', 'Smoother', '/f'); await p.run(`document.getElementById('t-picture').click(); window.told = reads`);
+  reg('delete', hkcu, '/v', 'Smoother', '/f'); await p.run(`document.getElementById('t-picture').click()`); await sleep(1000); await p.run('window.told = reads');
   const second = start();
   check('a second start ends by itself', (v = await Promise.race([second.done, sleep(10000).then(() => 'still running')])) === 0, v);
   check('and the first one is told: its page reads again', await until('the signal', async () => await p.run('reads > told'), 5000).catch(() => false), await p.run('reads'));
