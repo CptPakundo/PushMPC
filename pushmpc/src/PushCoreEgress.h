@@ -53,11 +53,18 @@ struct Egress {
         veyra::log::error("pushcore", "HDR curve: ring or pass not made: the curve is off until the next egress build");
         return false;
     }
-    // The ring the next graph frame (mode = curveMode, as handOut's: >= 0 only with the curve ring made) goes into is held by
-    // the host: the curve ring for a curved frame, else the copy ring in COPY mode. Nothing changes until frames return
+    // The ring the next graph frame (mode = curveMode, as handOut's) goes into is held by the host: the curve ring for a curved
+    // frame, else the copy ring in COPY mode (a ring not made yet is not full). Nothing changes until frames return
     bool ringFull(int mode, bool copyMode) const {
-        if (mode >= 0) return curveSlots[curveNext % curveSlots.size()].held;
-        return copyMode && !outSlots.empty() && outSlots[outNext % outSlots.size()].held;
+        const auto& r = mode >= 0 ? curveSlots : outSlots;
+        return (mode >= 0 || copyMode) && !r.empty() && r[(mode >= 0 ? curveNext : outNext) % r.size()].held;
+    }
+    // Free curve ring slots in handout order (size = the ring a first use makes); XeFG takes no more outputs than this
+    uint32_t curveRoom(uint32_t size) const {
+        if (curveSlots.empty()) return size;
+        uint32_t n = 0;
+        while (n < curveSlots.size() && !curveSlots[(curveNext + n) % curveSlots.size()].held) ++n;
+        return n;
     }
     // A host lease's ring slot (curve ring, else copy ring) is free once value (the host's draw) is done. A lease never
     // outlives its ring: no egress rebuild while a lease is out (reload returns BUSY with leases out, close clears them)

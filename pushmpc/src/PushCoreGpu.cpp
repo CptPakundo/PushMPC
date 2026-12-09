@@ -4252,7 +4252,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     int pollXefg(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         std::vector<pushmpc::xess::XefgStage::Output> outs;
         pushmpc::xess::XefgStage::Output o;
-        while (count + outs.size() < capacity && xefg->take(o)) {
+        // a taken output cannot go back: the curve ring's free slots bound the take (curveRoom = the ring size before it is made)
+        const uint32_t room = std::min(capacity - count, curveRoom(curveRingSize()));
+        while (outs.size() < room && xefg->take(o)) {
             if (o.dropped) { ++st.skippedGenerated; continue; }
             outs.push_back(o);
         }
@@ -4284,9 +4286,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             const PushCoreFrame f{.texture = x.texture, .readyFence = fence12in11.Get(), .readyValue = value12, .pts100ns = x.pts100ns,
                 .sourceIndex = xsource[x.sourceIndex % kXSource].sourceIndex, .kind = uint32_t(x.generated ? PUSHCORE_FRAME_GENERATED : PUSHCORE_FRAME_REAL),
                 .subframe = x.subframe};
-            if (handOut(frames, count, f, Lease{.xefgSlot = int(x.slot)}) != PUSHCORE_OK) return PUSHCORE_ERROR;
+            if (handOut(frames, count, f, Lease{.xefgSlot = int(x.slot)}, nullptr, &xsource[x.sourceIndex % kXSource].curve, x.resource) != PUSHCORE_OK)
+                return fail("XeFG route: an output was not handed out");   // kHandoutFull cannot happen here (room above)
         }
-        return PUSHCORE_OK;
+        return flushCopies(frames);   // the curve pass on the graph queue after the holds (readyValue = the pass's signal)
     }
 
     // AMD FRC's AMF runtime needs the system's d3dcompiler_47.dll: an old copy (Qt's in Veyra's folder; MPC-HC ships its
@@ -4304,8 +4307,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         else veyra::log::info("amd-frc", "d3dcompiler_47.dll from System32 loaded before AMF");
     }
     // VideoPresenter::applyHdrMetadata: the HDR10 metadata hint goes out only when the user's PushFPS setting asks for
-    // it (off by default: PushFPS then clears the swap chain's metadata) and the output is HDR10. HDRC-7: the ONE resolve
-    // point, re-run wherever an input of curveMode or the hint changes (open, applySettingsLive, setSettings, vplFailed)
+    // it (off by default: PushFPS then clears the swap chain's metadata) and the output is HDR10. The ONE resolve point (open,
+    // applySettingsLive). HDRC-8: the output curve does not touch the metadata (no cap)
     void resolveHdrHint() {
         using namespace veyra::engine;
         hdrHint = false; hdrMeta = {};
@@ -4317,16 +4320,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         if (!hdrHint) return;
         HdrSourceMetadata src;
         src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
-        const auto in = resolveHdrMetadataLuminance(meta, src);
-        const bool capped = curveMode(&hdrCurve.k) >= 0;   // the curve stage's cap, only where its pass runs (HDRC-6)
-        const auto light = capped ? clampMetadataToCurve(in, hdrCurve.base, {}) : in;
+        const auto light = resolveHdrMetadataLuminance(meta, src);
         hdrMeta.RedPrimary[0] = 35400; hdrMeta.RedPrimary[1] = 14600;     // BT.2020 + D65, as PushFPS sends them
         hdrMeta.GreenPrimary[0] = 8500; hdrMeta.GreenPrimary[1] = 39850;
         hdrMeta.BluePrimary[0] = 6550; hdrMeta.BluePrimary[1] = 2300;
         hdrMeta.WhitePoint[0] = 15635; hdrMeta.WhitePoint[1] = 16450;
         hdrMeta.MaxMasteringLuminance = light.peak; hdrMeta.MinMasteringLuminance = light.minX10000;
         hdrMeta.MaxContentLightLevel = uint16_t(light.cll); hdrMeta.MaxFrameAverageLightLevel = uint16_t(light.fall);
-        veyra::log::info("display-color", std::format("HDR10 hint: peak={} cll={} fall={} curve cap {}", light.peak, light.cll, light.fall, capped ? "on" : "off"));
+        veyra::log::info("display-color", std::format("HDR10 hint: peak={} cll={} fall={}", light.peak, light.cll, light.fall));
     }
 
     int buildEgress() {
@@ -6428,18 +6429,21 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // D3D11 texture) or into the copy ring (COPY: a job for flushCopies, its readyValue set there). Nothing is touched
     // before the two early returns: kHandoutFull = the caller holds the whole copy ring (return frames first).
     static constexpr int kHandoutFull = 1;
-    // HDRC-6: the ONE answer "the curve pass runs on this output" (handOut records the pass by it, ringFull's caller waits by
-    // it, resolveHdrHint caps the HDR10 hint by it): the graph's own egress only (XeFG and Intel VPL FI outputs have no pass
-    // yet, so on those routes no frame gets it), HDR output in FP16/R10, the ring + pass made. -1 = no pass, else its mode
-    int curveMode(const pushmpc::hdrcurve::Constants* k) {
-        const int m = xefg || vplOn ? -1 : pushmpc::hdrcurve::Mode(k, hdrOut, graph->outputFormat());
-        return m >= 0 && curveReady(2 * graphMultiplier + 2) ? m : -1;   // not made: logged once, frames go out without the curve
+    // HDRC-6/8: the ONE answer "the curve pass runs on this output" (handOut records the pass by it, the poll's ring wait waits
+    // by it), free of side effects: the graph's egress and XeFG's outputs (Intel VPL FI outputs have no pass yet: on that route
+    // no frame gets it), HDR output in FP16/R10, the ring + pass not failed. -1 = no pass, else its mode. handOut makes the ring
+    int curveMode(const pushmpc::hdrcurve::Constants* k) const {
+        return vplOn || curveFailed ? -1 : pushmpc::hdrcurve::Mode(k, hdrOut, graph->outputFormat());
     }
+    uint32_t curveRingSize() const { return 2 * graphMultiplier + 2; }
     // HDRC-2d2b: curve = the source frame's record (Batch::curve); no pass (off, SDR) = the two paths below unchanged
+    // src = the D3D12 frame the pass reads (the graph lease's texture, or XeFG's capture); none = no pass (Intel VPL)
     int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr,
-                const pushmpc::hdrcurve::Constants* curve = nullptr) {
-        const int mode = graphLease ? curveMode(curve) : -1;
-        if (graphLease && (mode >= 0 || egressMode == PUSHCORE_EGRESS_COPY)) {
+                const pushmpc::hdrcurve::Constants* curve = nullptr, ID3D12Resource* src = nullptr) {
+        if (graphLease) src = (*graphLease)->texture.Get();
+        int mode = src ? curveMode(curve) : -1;
+        if (mode >= 0 && !curveReady(curveRingSize())) mode = -1;   // not made: logged once, frames go out without the curve
+        if (mode >= 0 || (graphLease && egressMode == PUSHCORE_EGRESS_COPY)) {
             auto& r = mode >= 0 ? curveSlots : outSlots;
             auto& next = mode >= 0 ? curveNext : outNext;
             auto& slot = r[next % r.size()];
@@ -6448,9 +6452,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             slot.held = true;
             o.texture = slot.tex.Get();
             o.readyFence = fence12in11.Get();   // the flush's signal (a DIRECT hold compose is waited there: composeAfter11)
-            copyJobs.push_back({(*graphLease)->texture.Get(), &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}});
+            copyJobs.push_back({src, &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}});
             copyWaiting.push_back(count);
-            pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
+            if (graphLease) pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
         } else if (graphLease) {
             ID3D12Resource* src = (*graphLease)->texture.Get();
             auto it = opened.find(src);
@@ -6563,7 +6567,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         vplOn = false; runFg = PUSHCORE_FG_NONE; multiplier = 1; fgFellBack = true; cutGuardOn = false;
         fgNote = "Intel VPL failed mid-stream (" + why.substr(0, 100) + "): none";
         vpl.dropJobs();
-        resolveHdrHint();   // vplOn was an input of curveMode: the real frames get the pass from now on
     }
 
     int poll(PushCoreFrame* frames, uint32_t capacity, uint32_t* countOut, uint32_t timeoutMs) {
@@ -7442,7 +7445,6 @@ int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
     core->haveSettings = settings != nullptr;
     core->hdrCurve = core->haveSettings ? pushmpc::hdrcurve::Resolve(core->settings) : pushmpc::hdrcurve::Resolved{};
-    core->resolveHdrHint();   // the curve is an input of the hint's cap
     return PUSHCORE_OK;   // the deband choice applies from the next submit; the rest with applySettings / reload
 }
 int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
