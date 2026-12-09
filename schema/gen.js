@@ -538,8 +538,8 @@ function genSettings(t) {
     L.push('// sets every member to a value no default has (the contract\'s start): each default moved by kPoison',
         'inline constexpr int kPoison = 1000;', 'inline constexpr double kPoisonReal = 1000.5;',
         'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...R.map((x) => `    s.${x.field} = ${off(x)};`), '}');
-    L.push('// f(the member of row i): the one way from a row to its member', 'template <class S, class F> void Visit(S& s, int i, F&& f)', '{', '    switch (i) {',
-        ...R.map((x, i) => `    case ${i}: f(s.${x.field}); break;`), '    }', '}');
+    L.push('// f(the member of row i): the one way from a row to its member', 'template <class S, class F> void Visit(S& s, int i, F&& f)', '{',
+        '    const auto row = [&](auto& m) { if (i-- == 0) f(m); };', ...R.map((x) => `    row(s.${x.field});`), '}');
     L.push('// how many members differ between a and b', 'template <class S> int Diffs(const S& a, const S& b)', '{', '    return 0',
         ...R.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
     L[L.length - 1] += ';';

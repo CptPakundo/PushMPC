@@ -77,6 +77,7 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   await p.run(pickOff);
   await until('the second write', () => stored('Osd') === 'Off');
   check('the calibration block lists the screens, off', (v = await p.run(`Bridge.ask('hdrpin.read').then(m => [m.mode, m.screens.length > 0, document.querySelectorAll('.hp .hp-top').length, m.screens.every(s => !s.profiles.length && !s.windowsProfile)].join())`)) === 'off,true,2,true', v);
+  check('every drop-down has its caption, none offers 0 or 1, and nothing to give back = the button is off', (v = await p.run(`[[...document.querySelectorAll('select')].every(s => s.labels.length === 1 && s.labels[0].textContent), [...document.querySelectorAll('option')].some(o => /^[01]$/.test(o.text)), document.querySelector('.hp .btn:last-of-type').getAttribute('aria-disabled')].join()`)) === 'true,false,true', v);
   check('and the colour library was never loaded', (v = modules(app.pid)).includes('kernel32.dll') && !v.includes('mscms.dll'), v);
   check('the browser part runs while the window is open', (v = left()) !== '0' && v !== '', v);
   p.close();

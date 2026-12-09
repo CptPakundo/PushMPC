@@ -53,6 +53,7 @@ LOGIC_MODULE(app_bridge) {
     const Row rows[] = {
         { R"([{"v":1,"name":"settings.read"}])", R"("key":"Osd","label":)", nullptr },
         { R"([{"v":1,"name":"settings.read","args":{}}])", R"("value":"Always","default":"Brief","words":["Off","Brief","Always"],"writable":true})", nullptr },
+        { R"([{"v":1,"name":"settings.read"}])", R"("value":"Off","default":"Off","words":["Off","On"],"writable":true})", nullptr },   // a yes / no row (the frame log) in words
         { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Off"}}])", R"({"v":1,"ok":true,"data":{"key":"Deband","value":"Off","changed":true}})", [](Settings& s) { s.deband = kOff; } },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Off"}}])", R"({"v":1,"ok":true,"data":{"key":"Deband","value":"Off","changed":false}})", nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"GrainStrength","value":"0.75"}}])", R"("value":"0.75","changed":true)", [](Settings& s) { s.grainStrength = 0.75; } },
@@ -95,9 +96,9 @@ LOGIC_MODULE(app_bridge) {
         { R"({"screen":"p1","profile":"a.icc"})", { R"("chosen":"b.icc")", R"("error":"busy")" }, 0, true, [] { F::busy = true; } },
         { R"({"mode":"player"})", { R"("mode":"player")", R"("error":null)" }, 0, true, [] { F::busy = false; } },
         { R"({"giveBack":true})", { R"("mode":"off")", R"("state":"done","failedScreens":[])" }, 1, false, nullptr },
-        { nullptr, { R"("mode":"off")", R"("profiles":[],"chosen":"b.icc","decision":"none","windowsProfile":"","blocked":null)", R"("state":"idle")" }, 0, false, nullptr },   // Off asks nothing about colour
+        { nullptr, { R"("mode":"off")", R"("profiles":[],"chosen":"b.icc","decision":"none","windowsProfile":"","blocked":null)", R"("saved":false,"state":"idle")" }, 0, false, nullptr },   // Off asks nothing about colour
         { R"({"screen":"p1","profile":"a.icc"})", { "badValue" }, 0, false, nullptr },
-        { R"({"giveBack":true})", { R"("state":"partial","failedScreens":["p9"])" }, 1, false, [] { hdr::PinStore st; hdr::PinRecord r{ "p9" }; r.snapshotTaken = true; st.records = { r }; F::disk = hdr::SaveStore(st); F::fails = true; } },
+        { R"({"giveBack":true})", { R"("saved":true,"state":"partial","failedScreens":["p9"])" }, 1, false, [] { hdr::PinStore st; hdr::PinRecord r{ "p9" }; r.snapshotTaken = true; st.records = { r }; F::disk = hdr::SaveStore(st); F::fails = true; } },
         { R"({"mode":"everywhere"})", { R"("mode":"everywhere")", R"("error":"reset")" }, 0, true, [] { F::disk = "junk"; } },
         { R"({"screen":"p1","profile":"a.icc"})", { R"("chosen":"a.icc")", R"("error":"reset")" }, 0, true, nullptr },
         { nullptr, { R"("chosen":"a.icc")", R"("error":null)" }, 0, true, nullptr },

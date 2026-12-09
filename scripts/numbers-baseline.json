@@ -97,7 +97,7 @@
     "kodiaddon/src/tonemap.h": 10,
     "logic/auto/motion.h": 1,
     "logic/auto/policy.h": 2,
-    "logic/hdr/profile_pin.h": 22,
+    "logic/hdr/profile_pin.h": 17,
     "logic/hdr/side_trace.h": 2,
     "logic/hdr/tier.h": 34,
     "logic/json.h": 11,

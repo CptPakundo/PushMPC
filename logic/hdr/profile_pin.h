@@ -229,6 +229,7 @@ inline std::string SaveStore(const PinStore& st)
 inline bool LoadStore(const std::string& text, PinStore& st)
 {
     using namespace detail;
+    constexpr size_t kPickCols = 3, kAliasCols = 5, kSeenCols = 3;   // P: letter, profile, time, then one group per alias; S: letter, time, name
     st = {};
     try {
         for (size_t at = 0, end; at < text.size(); at = end + 1) {
@@ -236,9 +237,9 @@ inline bool LoadStore(const std::string& text, PinStore& st)
             if (end == std::string::npos) end = text.size();
             std::vector<std::string> f(1);
             for (size_t i = at; i < end; ++i) if (text[i] == '\t') f.emplace_back(); else f.back() += text[i];
-            if (f[0] == "P" && f.size() >= 3 && (f.size() - 3) % 5 == 0) {
+            if (f[0] == "P" && f.size() >= kPickCols && (f.size() - kPickCols) % kAliasCols == 0) {
                 Pairing p; p.profile = Unesc(f[1]); p.confirmedAt = std::stoll(f[2]);
-                for (size_t i = 3; i < f.size(); i += 5)
+                for (size_t i = kPickCols; i < f.size(); i += kAliasCols)
                     p.aliases.push_back({ Unesc(f[i]), Unesc(f[i + 1]), Unesc(f[i + 2]), uint32_t(std::stoul(f[i + 3])), uint16_t(std::stoul(f[i + 4])) });
                 st.pairings.push_back(std::move(p));
             } else if (f[0] == "C" && f.size() == 2 && !st.pairings.empty()) {
@@ -249,7 +250,7 @@ inline bool LoadStore(const std::string& text, PinStore& st)
                 if (!UnB64(f[7], r.list)) throw 0;
                 for (size_t i = 9; i < f.size(); ++i) r.written.push_back(Unesc(f[i]));
                 st.records.push_back(std::move(r));
-            } else if (f[0] == "S" && f.size() == 3 && !st.records.empty()) {
+            } else if (f[0] == "S" && f.size() == kSeenCols && !st.records.empty()) {
                 st.records.back().seenAt = std::stoll(f[1]); st.records.back().seen = Unesc(f[2]);
             } else throw 0;
         }

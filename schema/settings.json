@@ -29,10 +29,10 @@
   "kinds": {
     "onoff": { "words": [["Auto", -1], ["Off", 0], ["On", 1]], "aliases": [["0", "Off"], ["1", "On"]] },
     "choice": { "words": [["Auto", -1], ["Off", 0]] },
-    "dwordbool": { "words": [["0", 0], ["1", 1]], "aliases": [["Off", "0"], ["On", "1"]] }
+    "dwordbool": { "words": [["Off", 0], ["On", 1]], "aliases": [["0", "Off"], ["1", "On"]] }
   },
   "settings": [
-    { "field": "enable", "key": "Enable", "ctype": "bool", "store": "dword", "kind": "dwordbool", "default": "1", "reach": ["dshow"], "label": "Enable PushMPC", "tip": "" },
+    { "field": "enable", "key": "Enable", "ctype": "bool", "store": "dword", "kind": "dwordbool", "default": "On", "reach": ["dshow"], "label": "Enable PushMPC", "tip": "" },
     { "field": "smoother", "key": "Smoother", "ctype": "int", "store": "sz", "kind": "choice", "range": [2, 16], "default": "Auto", "reach": ["dshow"], "label": "Smoother", "tip": "" },
     { "field": "autoCap", "key": "", "ctype": "int", "store": "none", "default": "0", "reach": [], "label": "", "tip": "" },
     { "field": "sharper", "key": "Sharper", "ctype": "int", "store": "sz", "kind": "choice", "range": [1, 4], "default": "Auto", "reach": ["dshow"], "label": "Sharper", "tip": "" },
@@ -48,7 +48,7 @@
     { "field": "hdrMethod", "key": "HdrMethod", "ctype": "enum", "store": "sz", "words": [["Auto", 0], ["RTX", 1]], "aliases": [["RTX Video HDR", "RTX"]], "default": "Auto", "reach": ["dshow"], "label": "HDR method", "tip": "" },
     { "field": "sdrGamma24", "key": "SdrGamma", "ctype": "bool", "store": "read", "words": [["2.2", 0], ["2.4", 1]], "default": "2.2", "reach": ["dshow"], "label": "", "tip": "" },
     { "field": "hdrToSdr", "key": "HdrToSdr", "ctype": "enum", "store": "read", "words": [["Auto", 0], ["Player", 1], ["PushMPC", 2]], "aliases": [["Renderer", "Player"]], "default": "Auto", "reach": ["dshow"], "label": "", "tip": "" },
-    { "field": "hdrLimit", "key": "HdrLimit", "ctype": "bool", "store": "dword", "kind": "dwordbool", "default": "1", "reach": ["dshow"], "label": "Limit brightness on bright scenes", "tip": "" },
+    { "field": "hdrLimit", "key": "HdrLimit", "ctype": "bool", "store": "dword", "kind": "dwordbool", "default": "On", "reach": ["dshow"], "label": "Limit brightness on bright scenes", "tip": "" },
     { "field": "osd", "key": "Osd", "ctype": "enum", "store": "sz", "words": [["Off", 0], ["Brief", 1], ["Always", 2]], "default": "Brief", "reach": ["dshow"], "label": "On-screen status", "tip": "" },
     { "field": "osdDetail", "key": "OsdDetail", "ctype": "enum", "store": "sz", "words": [["Basic", 0], ["Detailed", 1], ["Stats", 2]], "default": "Basic", "reach": ["dshow"], "label": "Detail", "tip": "" },
     { "field": "osdCorner", "key": "OsdCorner", "ctype": "enum", "store": "sz", "words": [["TopLeft", 0], ["TopRight", 1]], "default": "TopLeft", "reach": ["dshow"], "label": "Status corner", "tip": "" },
@@ -75,7 +75,7 @@
     { "field": "holdTransients", "key": "HoldTransients", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "Flash protection", "tip": "On: camera flashes and anime impact frames shown as they are, not smoothed" },
     { "field": "holdUnexplained", "key": "HoldUnexplained", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "Pop-in protection", "tip": "Anime: smears and things that pop into view shown as drawn, not morphed" },
     { "field": "lineArt", "key": "LineArt", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "", "tip": "" },
-    { "field": "frameLog", "key": "FrameLog", "ctype": "bool", "store": "dword", "kind": "dwordbool", "default": "0", "reach": ["dshow"], "label": "Write a frame log (for troubleshooting)", "tip": "" },
+    { "field": "frameLog", "key": "FrameLog", "ctype": "bool", "store": "dword", "kind": "dwordbool", "default": "Off", "reach": ["dshow"], "label": "Write a frame log (for troubleshooting)", "tip": "" },
     { "field": "fgBorderGuard", "key": "FgBorderGuard", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "", "tip": "", "core": [{ "bit": "FG_GUARDS", "field": "fgGuards", "shift": 1, "width": 1, "gate": "fg", "reach": "graph", "def": 0 }] },
     { "field": "fgAntiFlicker", "key": "FgAntiFlicker", "ctype": "int", "store": "sz", "kind": "onoff", "default": "Auto", "reach": ["dshow"], "label": "", "tip": "", "core": [{ "bit": "FG_GUARDS", "field": "fgGuards", "shift": 0, "width": 1, "gate": "fg", "reach": "graph", "def": 0 }] },
     { "field": "vsrStrength", "key": "VsrStrength", "ctype": "int", "store": "sz", "words": [["Auto", -1]], "range": [0, 100], "default": "Auto", "reach": ["dshow"], "label": "", "tip": "", "core": [{ "bit": "VSR_STRENGTH", "field": "vsrStrength", "shift": 0, "width": 32, "gate": "sr", "reach": "graph" }] },
