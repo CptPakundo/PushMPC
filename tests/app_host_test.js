@@ -41,6 +41,7 @@ async function page() {
   return { run, close: () => ws.close() };
 }
 const shown = `document.getElementById('s-Osd').value`;
+const pickOff = `{ const s = document.getElementById('s-Osd'); s.value = 'Off'; s.dispatchEvent(new Event('change')); }`;
 const ask = (name, args) => `Bridge.ask('${name}', ${JSON.stringify(args)}).then(() => 'accepted', e => e.message)`;
 // the same way a user closes it: WM_CLOSE to this process's window (taskkill without /F)
 async function close(p) {
@@ -58,7 +59,7 @@ const left = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
   seed('Osd', 'Always');
   let app = start(), p = await page(), v;
   check('the page shows the stored value', (v = await p.run(shown)) === 'Always', v);
-  await p.run(`{ const s = document.getElementById('s-Osd'); s.value = 'Off'; s.dispatchEvent(new Event('change')); }`);
+  await p.run(pickOff);
   check('a pick in the page is stored', await until('the write', () => stored('Osd') === 'Off').catch(() => false), stored('Osd'));
   const before = reg('query', hkcu).stdout;
   for (const [js, want] of [[ask('settings.erase', {}), 'unknownRequest'], [ask('settings.write', { key: 'Osd', value: 'Purple' }), 'badValue'],
@@ -70,12 +71,15 @@ const left = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
   const second = start();
   check('a second start ends by itself', (v = await Promise.race([second.done, sleep(10000).then(() => 'still running')])) === 0, v);
   check('and the first one is told: its page reads again', await until('the signal', async () => await p.run(shown) === 'Brief', 5000).catch(() => false), await p.run(shown));
+  await p.run(pickOff);
+  await until('the second write', () => stored('Osd') === 'Off');
+  check('the browser part runs while the window is open', (v = left()) !== '0' && v !== '', v);
   p.close();
   check('closing the window ends the program', (v = await close(app)) === 0, v);
   check('and the browser part with it', await until('no process left', () => left() === '0', 15000).catch(() => false), left());
   fs.rmSync(path.join(data, 'EBWebView', 'DevToolsActivePort'), { force: true });
   app = start(); p = await page();
-  check('a later start reads the stored value', (v = await p.run(shown)) === 'Brief', v);
+  check('a later start reads what the page stored', (v = await p.run(shown)) === 'Off', v);
   p.close(); await close(app);
 })().catch(e => { console.log('FAIL ' + e.message); ++failed; }).finally(() => {
   reg('delete', hkcu, '/f');
