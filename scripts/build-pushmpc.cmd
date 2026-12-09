@@ -15,7 +15,8 @@ rem                                       <repo>\tests\contract\build; more CMak
 rem   build-pushmpc.cmd installer         Setup (repo installer\): <tree>\bin\PushMPC-Setup.exe; its payload (package
 rem                                       step) in PUSHMPC_INSTALLER_CMAKE_ARGS (-DPUSHMPC_PAYLOAD=<setup-payload.bin>)
 rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo vlcplugin\pushcore_bridge\): <tree>\pm_pushcore.dll and
-rem                                       its WARP tests | the stub core (repo vsplugin\): <tree>\bin\stub\pushcore.dll
+rem                                       its WARP tests | the VapourSynth plugin project (repo vsplugin\), every target as
+rem                                       on CI: <tree>\bin\stub\pushcore.dll (the stub core), bin\pushmpc_vs.dll, the tests
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
 rem <base>\build (PUSHMPC_BUILD_DIR) side by side, one <base> per checkout.
 rem A new build tree is configured for pushcore only, as release.yml does (no PushFPS app, Qt or streaming clients), so
@@ -47,7 +48,7 @@ if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_C
 if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
 if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
 if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
-if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=vsplugin"& set "_CCAR=bin\stub\pushcore.dll"& set _DEFT=pushcore_stub)
+if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=vsplugin"& set "_CCAR=bin\stub\pushcore.dll")
 if %_COMP%==core set _CENG=1
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
 if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
