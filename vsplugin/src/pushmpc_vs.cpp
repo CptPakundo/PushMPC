@@ -561,7 +561,7 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     }
     const HWND wnd = MpvWindow();
     d->disp = ResolveDisplay(pm::QueryDisplay(wnd, s.vrr, g.nvidia()), wnd != nullptr, s.vrr, displayFps, displayHdrArg, int(ArgInt(in, a, "display_fs", -1)));
-    d->choice = pm::Decide(WithToneMapBy(s, true), d->src, d->disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
+    d->choice = pm::Decide(pm::ForRoute(s, pm::kRoutePcHost), d->src, d->disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
     // this route reads every output frame back to the CPU: Auto stops at the readback the route sustains (schedule.h)
     if (s.smoother == pm::kAuto && d->choice.multiplier > 1) {
         const bool ten = f.bitsPerSample > 8 || d->src.hdr;

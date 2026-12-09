@@ -81,6 +81,7 @@
 #include "PushMpcSideTraceWire.h"    // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
 #include "PushMpcNrWire.h"          // Neural Rendering's Auto presets: the dials to pushcore, SameGraph's NR part
 #include "PushMpcPacing.h"          // P71: the Deliver lead from the window's display, the late rule per pair
+#include "../../logic/settings/to_core.h"   // the one settings -> pushcore translation (ToCore)
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
@@ -6059,66 +6060,12 @@ static int LateralRank(const PushCoreSettings& a)
 }
 CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c)
 {
-    PlanSettings p = {};
-    p.structSize = sizeof(PushCoreSettings);
-    p.source = PUSHCORE_SETTINGS_PUSHMPC;
-    p.multiplier = 1; p.srQuality = 2; p.srTarget = PUSHCORE_SR_TARGET_4K; p.vfgQuality = 1;
-    p.srFamily = PUSHCORE_SR_FAMILY_STANDARD; p.deband = 0; p.debandStrength = uint32_t(s.debandStrength);
-    p.fgBackend = PUSHCORE_FG_VFG; p.fgTier = 1; p.srMethod = PUSHCORE_SR_METHOD_RTX; p.cutGuard = 1; p.fgLite = 0;
-    pm::NrLook(s, p.nrTone, p.nrStructure);
-    if (!s.enable) return p; // everything off: frames pass through pushcore unchanged (switch it on again any time)
-    p.sr = c.sr ? 1 : 0;
-    p.srQuality = c.srLevel >= 1 ? uint32_t(c.srLevel) : 2u;
-    p.srFamily = c.sr && c.srMethod == pm::Upscaler::Rtx ? uint32_t(std::clamp(c.srFamily, 0, 2)) : PUSHCORE_SR_FAMILY_STANDARD;
-    p.srMethod = c.srMethod == pm::Upscaler::Fsr ? PUSHCORE_SR_METHOD_FSR : c.srMethod == pm::Upscaler::Nis ? PUSHCORE_SR_METHOD_NIS
-               : c.srMethod == pm::Upscaler::IntelVsr ? PUSHCORE_SR_METHOD_IVSR : c.srMethod == pm::Upscaler::Xess ? PUSHCORE_SR_METHOD_XESS : PUSHCORE_SR_METHOD_RTX;
-    if (c.srMethod == pm::Upscaler::Anime && c.animeModel >= 0 && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR)) { p.srMethod = PUSHCORE_SR_METHOD_PMML; p.animeSrModel = uint32_t(c.animeModel); }
-    p.deband = c.deband ? 1 : 0;
-    // the anime preset (3) only on cores with PUSHCORE_FEATURE_ANIME_HOLD; an older core gets Medium
-    p.debandStrength = c.debandStrength == 3 ? ((g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) ? PUSHCORE_DEBAND_ANIME : PUSHCORE_DEBAND_MEDIUM) : uint32_t(std::clamp(c.debandStrength, 0, 2));
-    pm::UpscaleTarget t = pm::ResolvedTarget(s.target, m_display);
-    if (c.artifactReduction) t = m_visH > 2160 || m_visW > 3840 ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::K4; // never a downscale
-    p.srTarget = t == pm::UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == pm::UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
-    pm::AskMultOf(p, c, pm::CoreCeiling());   // the graph at part B's M (Choice.built) + its plan
-    p.fgBackend = pm::CoreFg(c.fgMethod, int(p.multiplier));
-    p.vfgQuality = c.fgMethod == pm::FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
-    p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
-    p.fgLite = c.fgMethod == pm::FgMethod::Dlssg && c.fgQuality == pm::kDlssgLiteQ ? 1 : 0;   // RTX 50 performance mode / RTX 30 port preset C
-    p.nr = c.nr ? 1 : 0;
-    // an Auto preset's dials (Custom: NrLook above); an older core: the engine's default look (W3d, Decide's note says so)
-    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0);
-    pm::HdrCurveFillCore(p, s, dxgiPeak_);   // Veyra's HDR curve: the user's Display peak, else ItmDisplay's reading
-    pm::wire::Fill(p, c.wire.v);   // the settings -> core wire (every pinned row; Auto sends nothing; the core gates)
-    bool hdrFmt = false;
-    { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
-    p.videoHdr = c.hdr && !c.hdrItm && hdrFmt && !InputHdr() ? 1 : 0;   // PushMPC's curve runs in the filter instead
-    p.cutGuard = c.guardFlow ? 3 : 1;   // 3: with NVIDIA's optical flow (Auto: when it fits the budget)
-    p.videoHdrPeak = uint32_t(c.rtxHdrPeak);                             // HDR boost: RTX Video HDR's peak (Low 500 / Medium 700 / High 1000)
-    // PushFPS 4.5's Subtitle Hold: only with frame generation (pushcore leaves it out of a graph without it anyway)
-    p.subtitleHold = (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD) && p.multiplier > 1
-        ? pm::SubtitleHoldValue(s, (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) != 0, pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off) : 0;
-    p.hudLock = (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) && p.multiplier > 1 ? pm::HudLockValue(s, true) : 0;   // "Steady logos"
-    // film-grain removal (settings plumbing: pushcore reads and logs it, no pass acts on it yet); 0 for a core without it
-    p.grainRemoval = (g_coreFeatures2 & PUSHCORE_FEATURE2_GRAIN) ? c.grainRemoval : 0;
-    p.grainStrength = float(c.grainStrength);
-    // held-frame re-timing (animation drawn on twos / threes): with frame generation, unless Animation is Off. Auto (1):
-    // pushcore runs only its held-frame test until it finds held drawings (HeldFrames.h RouteGate); until then, and
-    // again once they stop, frames go to frame generation as with Animation Off, but for the live flash / impact hold
-    // (two frames of look-ahead, a whole-frame test: HoldPlan.h DetectTransientLite): live action is not planned,
-    // re-timed or repaired (it was, and a planner wait there cut 216 fps to 13-16 on an RTX 5090). On (2): once the full setup
-    // takes over (the full graph's first frame; never on the quick-start graph, round 8).
-    p.heldFrames = (g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && p.multiplier > 1 && s.enable && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
-    // round 5: the animation mode and the holds (pushcore makes hold plans only with heldFrames)
-    if ((g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }
-    // P40 (the user's decision 2026-12-03): Animation Off keeps the live flash / impact hold, which fires only on a
-    // near-still shot (HoldPlan.h StillBefore): heldFrames 3 runs that test alone (no held-frame route, no other hold).
-    // P51 (the user's decision 2026-12-03): only with Flash protection (HoldTransients) On; Auto has it off (PushMpcAuto.h)
-    constexpr uint32_t kLiveHold = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
-    if (!p.heldFrames && (g_coreFeatures & PUSHCORE_FEATURE_FLASH_ONLY) && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && (g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) &&
-        p.multiplier > 1 && s.enable && s.animation == pm::kOff && (c.holdFlags & kLiveHold) == kLiveHold) {
-        p.heldFrames = PUSHCORE_HELD_FLASH_ONLY; p.animationMode = PUSHCORE_ANIM_FULL; p.holdFlags = kLiveHold;
-    }
-    return p;
+    pm::CoreIn in;   // logic/settings/to_core.h: the one translation, with this filter's facts
+    in.features = g_coreFeatures; in.features2 = g_coreFeatures2; in.display = m_display; in.visW = uint32_t(m_visW); in.visH = uint32_t(m_visH);
+    { std::lock_guard<std::mutex> lk(m_fmtLock); in.hdrOut = IsHdrFmt(m_outFmt.fmt); }
+    in.srcHdr = InputHdr(); in.displayPeak = dxgiPeak_;
+    in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;
+    return pm::ToCore<PlanSettings>(s, c, in);
 }
 template <class S> static bool SameGraph(const S& a, const S& b)   // CAD-3b9: S = PlanSettings (+ the plan, pm::SamePlan)
 {
@@ -8292,24 +8239,18 @@ private:
     }
     pm::Settings Read() const
     {
-        pm::Settings s;
-        {   // the wire rows the page has no control for keep their stored values (an Apply never erases a registry pin); a row with a control sets it below
-            const pm::Settings stored = pm::LoadSettings();
-            for (int i = 0; i < pm::wire::kRowCount; ++i) s.*pm::wire::kMembers<pm::Settings>[i] = stored.*pm::wire::kMembers<pm::Settings>[i];
-        }
+        const pm::Settings stored = pm::LoadSettings();
+        pm::Settings s = stored;   // a row without a control here keeps its stored value: an Apply never resets a row the user did not touch (LineArt, GrainStrength, AnimationMode with a show playing, the wire rows, NrPriority, HdrPin, SdrGamma)
         s.enable = IsDlgButtonChecked(m_Dlg, IDC_PM_ENABLE) == BST_CHECKED;
         s.smoother = SmoothVal(ComboSel(m_Dlg, IDC_PM_SMOOTH));
         s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));
         // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
-        pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), pm::LoadSettings().nrPreset, s.cleanUp, s.nrPreset);
-        s.nrPriority = pm::LoadSettings().nrPriority;   // NRS7: registry only until the page has its drop-down (an Apply never resets it)
+        pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), stored.nrPreset, s.cleanUp, s.nrPreset);
         s.nrHdrProtect = pm::PinVal(ComboSel(m_Dlg, IDC_PM_NRHDR), pm::kNrHdrProtectDefault);
         s.hdrCurve = CurveSel();
-        s.hdrPin = pm::LoadSettings().hdrPin;   // HDRPIN: registry only until the page has its control (an Apply never resets it)
         s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
         s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
         s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));
-        s.sdrGamma24 = pm::LoadSettings().sdrGamma24;   // registry only
         s.osd = pm::OsdMode(std::clamp(ComboSel(m_Dlg, IDC_PM_OSD), 0, 2));
         s.osdDetail = pm::OsdDetail(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDDETAIL), 0, 2));
         s.onBattery = pm::BatteryMode(std::clamp(ComboSel(m_Dlg, IDC_PM_BATTERY), 0, 1));
@@ -8325,7 +8266,7 @@ private:
         }
         s.target = pm::UpscaleTarget(std::clamp(ComboSel(m_Dlg, IDC_PM_TARGET), 0, 3));
         s.strength = pm::CleanStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_STRENGTH), 0, 2));
-        pm::KeepNrExact(s, pm::LoadSettings());   // registry only: Custom's exact NrTone / NrStructure, while the strength is unchanged
+        pm::KeepNrExact(s, stored);   // registry only: Custom's exact NrTone / NrStructure, while the strength is unchanged
         pm::KeepNrImported(s, m_nrImported);      // after an Import: PushFPS's exact values win, while the strength is the imported one
         { const int v = ComboSel(m_Dlg, IDC_PM_STYLE); s.vsrStyle = v <= 0 ? pm::VsrStyle::Auto : pm::VsrStyle(std::clamp(v - 1, 0, 2)); }
         s.deband = OnOffVal(ComboSel(m_Dlg, IDC_PM_DEBAND));

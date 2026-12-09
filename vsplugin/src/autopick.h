@@ -7,10 +7,7 @@
 //  - plugin arguments override the HKCU\Software\PushMPC values;
 //  - full screen (the renderer's share per shown frame, PushMpcAuto.h ShowCost): mpv's window covering its monitor, or
 //    mpv started with --fs, or display_fs from pushmpc-display.lua (mpv's own fullscreen property); else a window;
-//  - who tone-maps an HDR source on an SDR display (WithToneMapBy): pushcore on these routes (displayHdr 0), the player
-//    on VLC (HDR10 stays HDR10 there);
-//  - the mapping onto PushCoreSettings (the filter's ToCore without the filter-only parts: PushMPC's own SDR-to-HDR
-//    curve and deband-by-renderer bookkeeping live in the filter).
+//  - who tone-maps, and the mapping onto PushCoreSettings: route data + the one translation (logic/settings/to_core.h).
 #pragma once
 #include <windows.h>
 #include <format>
@@ -19,6 +16,7 @@
 #include "PushMpcAuto.h"
 #include "vs_options.h"     // the one settings-option list (ApplyOptions below)
 #include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
+#include "../../logic/settings/to_core.h"   // the one settings -> pushcore translation
 #include "PushMpcLearned.h"   // the Learned key's model (pm::learned::kModel) and its rules
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/unlocks.h"
@@ -142,75 +140,17 @@ inline pm::Display ResolveDisplay(const pm::Display& queried, bool haveWindow, p
     return d;
 }
 
-// Who tone-maps an HDR source on an SDR display, for Auto's cost (PushMpcAuto.h ShowCost): the route decides it, not Auto
-// (core = true: pushcore, displayHdr 0; false: the player, HDR10 kept)
-inline pm::Settings WithToneMapBy(pm::Settings s, bool core) { s.hdrToSdr = core ? pm::HdrToSdr::PushMpc : pm::HdrToSdr::Player; return s; }
-
 // ------------------------------------------------------------------------------------------------ PushCoreSettings
-// srcW/srcH: the visible source size; srcHdr: PQ/HLG source; displayHdr: what the output is presented as
-inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d, UINT srcW, UINT srcH, bool srcHdr, bool displayHdr, std::wstring* note)
+// the one translation (logic/settings/to_core.h) with this route's facts: srcW/srcH the visible source size; srcHdr a PQ/HLG source;
+// displayHdr what the output is presented as. The core is not open yet: all features, FitCore takes out what it lacks
+inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d, UINT srcW, UINT srcH, bool srcHdr, bool displayHdr, std::wstring* note,
+                               pm::CoreRouteId route = pm::kRoutePcHost, uint32_t features = ~0u, uint32_t features2 = ~0u)
 {
-    PushCoreSettings p;
-    memset(&p, 0, sizeof(p));
-    p.structSize = sizeof(p);
-    p.source = PUSHCORE_SETTINGS_PUSHMPC;
-    p.multiplier = 1; p.srQuality = 2; p.srTarget = PUSHCORE_SR_TARGET_4K; p.vfgQuality = 1;
-    p.srFamily = PUSHCORE_SR_FAMILY_STANDARD; p.deband = 0; p.debandStrength = uint32_t(s.debandStrength);
-    p.fgBackend = PUSHCORE_FG_VFG; p.fgTier = 1; p.srMethod = PUSHCORE_SR_METHOD_RTX; p.cutGuard = 1; p.fgLite = 0;
-    pm::NrLook(s, p.nrTone, p.nrStructure);
-    if (!s.enable) return p;
-    p.sr = c.sr ? 1 : 0;
-    p.srQuality = c.srLevel >= 1 ? uint32_t(c.srLevel) : 2u;
-    p.srFamily = c.sr && c.srMethod == pm::Upscaler::Rtx ? uint32_t(std::clamp(c.srFamily, 0, 2)) : PUSHCORE_SR_FAMILY_STANDARD;
-    p.srMethod = pm::CoreSrMethod(c.srMethod);   // RTX / FSR / NIS / XeSS SR / Intel VSR (PUSHCORE_SR_METHOD_* = Upscaler - 1)
-    if (c.srMethod == pm::Upscaler::Anime) {   // PUSHCORE_SR_METHOD_PMML with the chosen model; none chosen: RTX VSR / FSR
-        if (c.animeModel >= 0) p.animeSrModel = uint32_t(c.animeModel); else p.srMethod = PUSHCORE_SR_METHOD_RTX;
-    }
-    p.deband = c.deband ? 1 : 0;
-    p.debandStrength = uint32_t(std::clamp(c.debandStrength, 0, 2));
-    pm::UpscaleTarget t = pm::ResolvedTarget(s.target, d);
-    if (c.artifactReduction) t = srcH > 2160 || srcW > 3840 ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::K4;
-    p.srTarget = t == pm::UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == pm::UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
-    p.multiplier = uint32_t(std::clamp(c.multiplier, 1, pm::CoreCeiling()));
-    p.fgBackend = pm::CoreFg(c.fgMethod, int(p.multiplier));
-    p.vfgQuality = c.fgMethod == pm::FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
-    p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
-    p.nr = c.nr ? 1 : 0;
-    // Neural Rendering's Auto presets: every dial from the preset (as the filter's ToCore). W3d: c.nrCoreDials = the loaded
-    // core's pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS (Gpu.nrDials, set by each caller); without it the engine's default
-    // look and Decide's note says so
-    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials);
-    pm::wire::Fill(p, c.wire.v);   // the settings -> core wire (every pinned row; Auto sends nothing; the core gates)
-    pm::HdrCurveFillCore(p, s, 0.0f);   // Veyra's HDR curve: the user's Display peak, else 0 (no display reading on this route: DISP-1)
-    // SDR to HDR: RTX Video HDR runs in pushcore; PushMPC's own curve (hdrItm) runs in the DirectShow filter only
-    p.videoHdr = c.hdr && !c.hdrItm && displayHdr && !srcHdr ? 1 : 0;
-    if (note && c.hdr && c.hdrItm) *note = L"SDR to HDR: PushMPC's own curve is part of the MPC-HC filter, not of the VapourSynth route: off here (RTX Video HDR works)";
-    p.cutGuard = c.guardFlow ? 3 : 1;
-    p.videoHdrPeak = uint32_t(c.rtxHdrPeak);
-    // burned-in subtitles only (mpv draws soft ones after the filter); Auto = held only while burned-in text is found. The
-    // stub core and older cores ignore 2 (the plugin and the core ship together)
-    p.subtitleHold = p.multiplier > 1 ? pm::SubtitleHoldValue(s, true, pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off) : 0;
-    // "Steady logos" (Live HUD Lock): Auto = composed only while a still overlay over a moving picture is found; a core
-    // without the gate (no PUSHCORE_FEATURE_HUD_LOCK) gets 0 from the caller (CoreHost::Acquire, the VLC bridge)
-    p.hudLock = p.multiplier > 1 ? pm::HudLockValue(s, true) : 0;
-    // held-frame re-timing (animation drawn on twos / threes), as the DirectShow filter: with frame generation unless
-    // Animation is Off; Auto (1) = pushcore runs its route only while held drawings are found (HeldFrames.h RouteGate) and
-    // otherwise only the held-frame and live flash tests, On (2) = from the full graph's first frame (never on the quick-start
-    // graph: it starts once the full setup takes over, round 8). pushcore then holds up to a dozen
-    // source frames (its queue): both callers take a pair's outputs that much later (the VapourSynth Pipeline's
-    // look-ahead, pushmpc_vs.cpp kCoreLookahead; vf_pushmpc feeds on while outputs are held, its outputs mapped by
-    // timestamp, mpvnative/engine/core_out_map.h). The animation mode and the holds come with it (the core ships with the
-    // plugin). The VLC bridge (vlcplugin/pushcore_bridge) sets its own held frames after this.
-    p.heldFrames = p.multiplier > 1 && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
-    if (p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }
-    // P40 (the user's decision 2026-12-03): Animation Off keeps the live flash / impact hold, still shots only (pushcore's
-    // HoldPlan.h StillBefore): heldFrames 3 runs that test alone. A core without it gets 0 from the caller (FitCore).
-    // P51: only with Flash protection (HoldTransients) On; Auto has it off (PushMpcAuto.h kHoldTransientsAuto)
-    constexpr uint32_t kLiveHold = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
-    if (!p.heldFrames && p.multiplier > 1 && s.animation == pm::kOff && (c.holdFlags & kLiveHold) == kLiveHold) {
-        p.heldFrames = PUSHCORE_HELD_FLASH_ONLY; p.animationMode = PUSHCORE_ANIM_FULL; p.holdFlags = kLiveHold;
-    }
-    return p;
+    pm::CoreIn in; in.route = route; in.features = features; in.features2 = features2; in.display = d; in.visW = srcW; in.visH = srcH;
+    in.hdrOut = displayHdr; in.srcHdr = srcHdr;   // no display peak reading on these routes (DISP-1)
+    in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;
+    if (note && s.enable && c.hdr && c.hdrItm) *note = L"SDR to HDR: PushMPC's own curve is part of the MPC-HC filter, not of the VapourSynth route: off here (RTX Video HDR works)";
+    return pm::ToCore<PushCoreSettings>(s, c, in);
 }
 // what the loaded core cannot take, taken out (features: its pushcore_features())
 inline void FitCore(PushCoreSettings& p, uint32_t features)
