@@ -49,6 +49,7 @@ static_assert(pmvs::kPortableMaxK == int(PUSHCORE_MAX_MULTIPLIER), "the portable
 #include "mp_params.h"   // mpv's frame-0 colour from the init dummy's _MP_IMAGE (pushmpc.MpvColour)
 #include "mp_out.h"      // the output's colour in _MP_IMAGE (F1: mpv reads nothing else)
 #include "player_file.h" // the player's file number (the mpv scripts' side file)
+#include "../../logic/settings/core_wire.h"   // every wire row is an Enhance option (the registration below, every platform)
 #include <cstdio>
 #include <cstdlib>
 #ifndef _WIN32
@@ -484,17 +485,7 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
 
     // settings: HKCU\Software\PushMPC, then the plugin arguments
     pm::Settings s = pm::LoadSettings();
-    static const std::vector<std::string> keys = [] {   // the named options, then every wire row by its registry name (one loop over the table)
-        std::vector<std::string> k = { "enable", "auto_preset", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
-                                  "neural_rendering", "neural_rendering_preset", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
-        for (int i = 0; i < pm::wire::kRowCount; ++i) k.push_back(pm::settings::kTable[pm::wire::kRows[i].desc].key);
-        return k;
-    }();
-    std::string overrides;   // W4a: neural_rendering_preset after neural_rendering, so an explicit preset wins over auto-<preset>
-    for (const std::string& key : keys) {
-        const std::wstring v = ArgStr(in, a, key.c_str());
-        if (!v.empty() && ApplyOverride(s, Widen(key), v)) overrides += std::format(" {}={}", key, Narrow(v));
-    }
+    const std::string overrides = Narrow(ApplyOptions(s, [&](const std::wstring& k) { return ArgStr(in, a, Narrow(k).c_str()); }));   // the hosts' one option list
     if (!s.enable) {
         Log("PushMPC is off (Enable = 0): the clip passes through");
         a->mapConsumeNode(out, "clip", node, maReplace);
@@ -948,7 +939,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
 {
     vspapi->configPlugin("com.pushmpc.enhance", "pushmpc", "PushMPC: frame generation (pushcore on NVIDIA RTX; PushFPS's portable core elsewhere), RTX VSR, scene-cut guard",
                          VS_MAKE_VERSION(1, 1), VAPOURSYNTH_API_VERSION, 0, plugin);
-    static const std::string wireArgs = [] { std::string w; for (int i = 0; i < pm::wire::kRowCount; ++i) w += std::string(pm::settings::kTable[pm::wire::kRows[i].desc].key) + ":data:opt;"; return w; }();
+    static const std::string wireArgs = [] { std::string w; for (const pm::wire::Row& r : pm::wire::kRows) w += std::string(pm::wire::Name(r)) + ":data:opt;"; return w; }();
     vspapi->registerFunction("Enhance",
         ("clip:vnode;enable:data:opt;auto_preset:data:opt;smoother:data:opt;sharper:data:opt;cleanup:data:opt;sdr_to_hdr:data:opt;deband:data:opt;fg_quality:data:opt;"
         "fg_method:data:opt;vrr:data:opt;upscaler:data:opt;target:data:opt;vsr_style:data:opt;cleanup_strength:data:opt;on_battery:data:opt;subtitle_hold:data:opt;hud_lock:data:opt;"

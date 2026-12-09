@@ -13,7 +13,9 @@
 //    curve and deband-by-renderer bookkeeping live in the filter).
 #pragma once
 #include <windows.h>
+#include <format>
 #include <string>
+#include <vector>
 #include "PushMpcAuto.h"
 #include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
 #include "PushMpcLearned.h"   // the Learned key's model (pm::learned::kModel) and its rules
@@ -66,6 +68,22 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     for (int i = 0; i < pm::wire::kRowCount; ++i)   // the wire rows: key = the registry name (any case), the row's words (an unknown word keeps the value)
         if (_wcsicmp(key.c_str(), pm::wire::Key(pm::wire::kRows[i]).c_str()) == 0) { pm::wire::Parse(pm::wire::kRows[i], std::wstring_view(v), s.*pm::wire::kMembers<pm::Settings>[i]); return true; }
     return false;
+}
+// the options every Windows host reads (VapourSynth Enhance, mpv's D3D11 engine), in order (neural_rendering_preset after
+// neural_rendering, so an explicit preset wins over auto-<preset>): the named ones, then every wire row by its registry name.
+// get(key) = the option's text ("" = not given; mpv's options have lower-case keys); returns " key=value" per option applied
+template <class Get> std::wstring ApplyOptions(pm::Settings& s, Get&& get)
+{
+    static const std::vector<std::wstring> keys = [] {
+        std::vector<std::wstring> k = { L"enable", L"auto_preset", L"smoother", L"sharper", L"cleanup", L"sdr_to_hdr", L"deband", L"fg_quality", L"fg_method", L"vrr", L"upscaler", L"target", L"vsr_style", L"cleanup_strength",
+                                        L"on_battery", L"subtitle_hold", L"hud_lock", L"neural_rendering", L"neural_rendering_preset", L"neural_rendering_strength", L"neural_rendering_tone", L"neural_rendering_structure", L"flash_protection", L"popin_protection" };
+        for (const pm::wire::Row& r : pm::wire::kRows) k.push_back(pm::wire::Key(r));
+        return k;
+    }();
+    std::wstring applied;
+    for (const std::wstring& k : keys)
+        if (const std::wstring v = get(k); !v.empty() && ApplyOverride(s, k, v)) applied += std::format(L" {}={}", k, v);
+    return applied;
 }
 
 // ------------------------------------------------------------------------------------------------ the display

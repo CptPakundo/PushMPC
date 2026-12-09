@@ -485,15 +485,19 @@ static void TestAuto()
         pm::Settings sp = s3; sp.fgBorderGuard = 1;
         const PushCoreSettings pp = ToCore(sp, pm::Decide(sp, src, d, costs, g), d, src.w, src.h, false, false, nullptr);
         CHECK((ps.extMask & wireBits) == 0 && (pp.extMask & wireBits) == PUSHCORE_EXT_FG_GUARDS && pp.fgGuards == 2u && !pm::wire::SameGraph(ps, pp));
-        // the plugin options (ApplyOverride's one loop over the table): every row's key with each of its words lands what wire::Parse gives
+        // the hosts' one option list (ApplyOptions: VapourSynth by the exact name, mpv's D3D11 engine by the lower-cased key):
+        // every row's key with each of its words lands what wire::Parse gives
         bool all = true;
         for (int i = 0; i < pm::wire::kRowCount; ++i) {
             const pm::settings::Desc& dd = pm::settings::kTable[pm::wire::kRows[i].desc];
+            const std::wstring key = pm::wire::Key(pm::wire::kRows[i]);
             for (int j = 0; j < dd.nWords; ++j) {
                 const std::string wd = dd.words[j].word; const std::wstring ww(wd.begin(), wd.end());
-                pm::Settings so = s3; so.*pm::wire::kMembers<pm::Settings>[i] = 99; int want = 0;
-                all = all && pm::wire::Parse(pm::wire::kRows[i], std::wstring_view(ww), want) && ApplyOverride(so, pm::wire::Key(pm::wire::kRows[i]), ww)
-                      && so.*pm::wire::kMembers<pm::Settings>[i] == want;
+                pm::Settings vs = s3, mpv = s3; vs.*pm::wire::kMembers<pm::Settings>[i] = mpv.*pm::wire::kMembers<pm::Settings>[i] = 99; int want = 0;
+                ApplyOptions(vs, [&](const std::wstring& k) { return k == key ? ww : std::wstring(); });
+                ApplyOptions(mpv, [&](std::wstring k) { for (wchar_t& c : k) c = wchar_t(towlower(c)); return _wcsicmp(k.c_str(), key.c_str()) == 0 && k != key ? ww : std::wstring(); });
+                all = all && pm::wire::Parse(pm::wire::kRows[i], std::wstring_view(ww), want)
+                      && vs.*pm::wire::kMembers<pm::Settings>[i] == want && mpv.*pm::wire::kMembers<pm::Settings>[i] == want;
             }
         }
         CHECK(all);

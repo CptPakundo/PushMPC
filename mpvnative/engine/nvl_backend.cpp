@@ -99,11 +99,12 @@ public:
         if (!g.caps.vsr && !g.caps.vfg && !g.caps.nvof) { why = g.name + ": no RTX VSR, VFG or optical-flow hardware"; return false; }
         if (m_cuda && !Engine::ContextOnDevice(m_devCtx, g.device, why)) { why = "CUDA frames: " + why; return false; }
         Settings s = LoadSettings([](const char* n) { return ReadSetting(n); });
-        std::string overrides;
-        for (const char* key : { "enable", "auto_preset", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method" })
-            if (const std::string v = Opt(o, key); !v.empty() && LowerAscii(v) != "auto" && ApplyArg(s, key, v)) overrides += std::string(" ") + key + "=" + v;
-        // hud_lock: Auto is a value of its own (HUD Lock's default), so hud_lock=auto overrides an ini's On / Off
-        if (const std::string v = Opt(o, "hud_lock"); !v.empty() && ApplyArg(s, "hud_lock", v)) overrides += " hud_lock=" + v;
+        // the hosts' one argument list (mpv lower-cases option keys); "auto" keeps the ini's value, except where Auto is a value of
+        // its own: hud_lock (HUD Lock's default) and the wire rows (Auto = the engine default), which then override the ini
+        const std::string overrides = ApplyArgs(s, [&](const std::string& k) {
+            const std::string v = Opt(o, LowerAscii(k).c_str());
+            return LowerAscii(v) == "auto" && k != "hud_lock" && WireRow(k) < 0 ? std::string() : v;
+        });
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
 
         // colour: FFmpeg's enums are H.273's codes (range: 1 limited, 2 full)

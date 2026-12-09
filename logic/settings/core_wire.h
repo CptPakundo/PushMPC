@@ -36,8 +36,9 @@ template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& ou
     for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
     return Legal(r, v) ? (out = v, true) : false;
 }
-// the row's registry value name / plugin option (the settings table's key, ASCII)
-inline std::wstring Key(const Row& r) { const char* k = settings::kTable[r.desc].key; return std::wstring(k, k + std::strlen(k)); }
+// the row's registry value name / plugin option (the settings table's key, ASCII; Name narrow, Key wide)
+inline const char* Name(const Row& r) { return settings::kTable[r.desc].key; }
+inline std::wstring Key(const Row& r) { const char* k = Name(r); return std::wstring(k, k + std::strlen(k)); }
 // the row's canonical word for a pinned value (a number on a ranged row); empty = Auto or not legal (nothing stored)
 inline std::string Word(const Row& r, int v) {
     const settings::Desc& d = settings::kTable[r.desc];
