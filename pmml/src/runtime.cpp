@@ -101,8 +101,15 @@ MlRuntime acquireMlRuntime(const std::string& flavor, const RuntimeRoots& roots,
     const RuntimePair want = pickMlRuntime(flavor, roots, L.exists);
     const auto dmls = L.loaded(L"DirectML.dll");
     for (const auto& [p, h] : L.loaded(ortFileName()))   // the latch: a flavor already in the process (core/directml by API, others by path)
-        if ((dml || core) ? L.accepts(h, dml) : p.lexically_normal() == want.ort)
-            return {h, dml && !dmls.empty() ? dmls.front().second : nullptr, {dml && !dmls.empty() ? dmls.front().first : fs::path(), p, "already loaded"}};
+        if ((dml || core) ? L.accepts(h, dml) : p.lexically_normal() == want.ort) {
+            if (!dml || !dmls.empty()) return {h, dml ? dmls.front().second : nullptr, {dml ? dmls.front().first : fs::path(), p, "already loaded"}};
+            // a DirectML ONNX Runtime another module loaded before its DirectML.dll: the one beside it (else the pick's) is loaded
+            // now, so ort.cpp's DMLCreateDevice and the runtime's own load by name share one DirectML.dll (never an empty pair.dml)
+            const fs::path d = L.exists(p.parent_path() / "DirectML.dll") ? p.parent_path() / "DirectML.dll" : want.dml;
+            void* hd = d.empty() ? nullptr : L.load(d);
+            if (!hd) { if (err) *err = p.u8string() + " is loaded without DirectML.dll and none is installed"; return {}; }
+            return {h, hd, {d, p, "already loaded"}};
+        }
     if (want.empty()) { if (err) *err = "no ONNX Runtime '" + flavor + "' installed (pmml " + roots.pmml.u8string() + ")"; return {}; }
     RuntimePair got = want;
     void* hd = nullptr;

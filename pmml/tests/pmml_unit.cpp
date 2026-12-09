@@ -901,6 +901,10 @@ static void mlRuntime() {
     CHECK(a.ort && a.ort == b.ort && a.dml && a.dml == b.dml && loads == 2 && a.pair.dml == dirs[3] / "DirectML.dll" && b.pair.dml == a.pair.dml);
     const pmml::MlRuntime c = pmml::acquireMlRuntime("core", roots, &err, fake);
     CHECK(c.ort && c.ort != a.ort && loads == 3 && c.pair.ort == dirs[9] / pmml::ortFileName());
+    // a DirectML ONNX Runtime another module loaded without its DirectML.dll: the one beside it is loaded (never an empty pair.dml)
+    proc = {{dirs[1] / pmml::ortFileName(), reinterpret_cast<void*>(99)}}, loads = 0;
+    const pmml::MlRuntime d = pmml::acquireMlRuntime("directml", roots, &err, fake);
+    CHECK(d.ort == reinterpret_cast<void*>(99) && d.dml && loads == 1 && d.pair.dml == dirs[1] / "DirectML.dll");
     // pm::MlRuntimeFolder's order (pure overload on temp folders: a set env authoritative, stored value, <dir>\pmml walking up, data roots;
     // usable = holds one of the host's marks)
     std::error_code ec;
