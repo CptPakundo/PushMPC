@@ -497,7 +497,7 @@ static void TestAuto()
                 ApplyOptions(vs, [&](const std::wstring& k) { return k == key ? ww : std::wstring(); });
                 ApplyOptions(mpv, [&](std::wstring k) { for (wchar_t& c : k) c = wchar_t(towlower(c)); return _wcsicmp(k.c_str(), key.c_str()) == 0 && k != key ? ww : std::wstring(); });
                 all = all && pm::wire::Parse(pm::wire::kRows[i], std::wstring_view(ww), want)
-                      && vs.*pm::wire::kMembers<pm::Settings>[i] == want && mpv.*pm::wire::kMembers<pm::Settings>[i] == want;
+                      && vs.*pm::wire::kMembers<pm::Settings>[i] == (ww.empty() ? 99 : want) && mpv.*pm::wire::kMembers<pm::Settings>[i] == (ww.empty() ? 99 : want);   // an empty option = not given
             }
         }
         CHECK(all);

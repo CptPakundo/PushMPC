@@ -349,7 +349,7 @@ static void TestSettings()
             Settings args = d, low = d; args.wire.v[i] = low.wire.v[i] = 99;
             ApplyArgs(args, [&](const std::string& k) { return std::string(k == name ? w : ""); });
             all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want) && ApplyArg(low, pmvs::LowerAscii(name), w)
-                  && ini.wire.v[i] == want && args.wire.v[i] == want && low.wire.v[i] == want;
+                  && ini.wire.v[i] == want && args.wire.v[i] == (w.empty() ? 99 : want) && low.wire.v[i] == want;   // an empty argument = not given
         }
     }
     CHECK(all, "every wire row: settings.ini, the argument list and a lower-cased key land wire::Parse");
