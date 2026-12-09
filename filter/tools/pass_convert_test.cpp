@@ -1,6 +1,7 @@
 // pass_convert_test: the pass-through's CPU conversions (filter/src/PushMpcPassConvert.h) on synthetic NV12 / P010
 // pictures: YUY2 byte order and chroma rows, RGB32 colours for black / white / grey / the primaries in BT.601 and
-// BT.709, P010 at its top byte, row strides wider than the picture. CPU only. Exit code 0 = all passed.
+// BT.709, P010 at its top byte, row strides wider than the picture; and (PASS-8) the output samples' side data per
+// pm::OutputSideRule (filter/src/PushMpcHdrOut.h ApplyOutputSide). CPU only. Exit code 0 = all passed.
 #define NOMINMAX
 #include <cmath>
 #include <cstdio>
@@ -10,6 +11,9 @@
 #include <vector>
 
 #include "PushMpcPassConvert.h"
+#include <unknwn.h>
+#include <initguid.h>   // the IID_MediaSideData* definitions (IMediaSideData.h DEFINE_GUIDs), as the filter gets them
+#include "PushMpcHdrOut.h"
 
 static int g_fail = 0, g_checks = 0;
 static void Check(bool ok, const std::string& what)
@@ -26,6 +30,27 @@ static std::vector<uint8_t> Picture(int w, int h, size_t stride, int Y, int U, i
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) put(&b[stride * y], x, Y);
     for (int y = 0; y < h / 2; ++y) for (int x = 0; x < w; x += 2) { put(&b[stride * (h + y)], x, U); put(&b[stride * (h + y)], x + 1, V); }
     return b;
+}
+
+// PASS-8: ApplyOutputSide on one source sample (P3 primaries, so a kept source block shows) per pm::OutputSideRule case,
+// compared whole (every entry, by bytes): rewritten -> exactly the core's block (BT.2020 mastering + CLL; CLL 0 = none),
+// HDR10+ and Dolby Vision gone; not rewritten -> the source's unchanged (DV removed only where the rule strips it); never a mix
+static void SideRows()
+{
+    SideData src;
+    SetHdr10Side(src, 0, 4000.0, 0.005, 1000, 400);
+    src.m[IID_MediaSideDataHDR10Plus] = { 1, 2, 3 }; src.m[IID_MediaSideDataDOVIRPU] = { 4, 5 }; src.m[IID_MediaSideDataDOVIMetadataV2] = { 6 };
+    const auto core = [](uint16_t cll, uint16_t fall) { PushCoreOutputInfo oi = {}; oi.hdrMetaRewritten = 1; auto& h = oi.hdr10Metadata;
+        h.maxMasteringLuminance = 360; h.minMasteringLuminance = 50; h.maxContentLightLevel = cll; h.maxFrameAverageLightLevel = fall; return oi; };
+    SideData noDv = src; noDv.m.erase(IID_MediaSideDataDOVIRPU); noDv.m.erase(IID_MediaSideDataDOVIMetadataV2);
+    SideData block, blockNoCll; SetHdr10Side(block, 1, 360.0, 50 / 10000.0, 420, 180); SetHdr10Side(blockNoCll, 1, 360.0, 50 / 10000.0, 0, 0);
+    const struct { bool hlg, rw; PushCoreOutputInfo oi; const SideData& want; const char* what; } rows[] = {
+        { false, false, core(420, 180), src,        "side data, not rewritten: the source's passes through unchanged (core block ignored)" },
+        { true,  false, core(420, 180), noDv,       "side data, HLG->PQ not rewritten: only Dolby Vision removed, source HDR10 / CLL / HDR10+ kept" },
+        { false, true,  core(420, 180), block,      "side data, rewritten: exactly the core's mastering + CLL; HDR10+ and Dolby Vision gone" },
+        { false, true,  core(0, 0),     blockNoCll, "side data, rewritten, core CLL 0: no CLL (the source's 1000/400 not kept: never a mix)" } };
+    for (const auto& r : rows) { SideData s = src; ApplyOutputSide(s, pm::OutputSideRule(false, r.hlg, r.rw), r.oi);
+        Check(s.m == r.want.m, std::format("{} ({} entries, want {})", r.what, s.m.size(), r.want.m.size())); }
 }
 
 int main()
@@ -68,6 +93,7 @@ int main()
             Check(worst <= 3 && alpha, std::format("{} -> RGB32 {}: within {} of B {} G {} R {} (3 allowed: 8-bit reference values)", tag, c.name, worst, c.B, c.G, c.R));
         }
     }
+    SideRows();
     std::printf("RESULT %s: %d of %d checks passed\n", g_fail ? "FAIL" : "PASS", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;
 }

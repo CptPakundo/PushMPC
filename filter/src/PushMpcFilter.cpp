@@ -1039,30 +1039,11 @@ struct OutFmt {
 class CPushMpcFilter;
 
 // ------------------------------------------------------------------------------------------------ D3D11 sample + allocator
-// Side data (IMediaSideData, LAV's contract) travels with the sample: HDR mastering metadata and content light level
-// for MPC-VR's HDR passthrough/tone mapping; HDR10+ and the Dolby Vision RPU go on every processed sample (a generated
-// frame carries the earlier source frame's), except where the RPU no longer fits the picture: profile 5 (converted,
-// ToP5Output), an HLG base converted to PQ and a curved picture (pm::OutputSideRule); the 3D offset as it came.
-static const GUID* const kSideGuids[] = { &IID_MediaSideDataHDR, &IID_MediaSideDataHDRContentLightLevel, &IID_MediaSideDataHDR10Plus,
-    &IID_MediaSideDataDOVIMetadataV2, &IID_MediaSideDataDOVIRPU, &IID_MediaSideData3DOffset };
-struct SideData {
-    std::map<GUID, std::vector<BYTE>, bool(*)(const GUID&, const GUID&)> m{ [](const GUID& a, const GUID& b) { return memcmp(&a, &b, sizeof(GUID)) < 0; } };
-    void CopyFrom(IUnknown* src, bool all)
-    {
-        m.clear();
-        ComPtr<IMediaSideData> sd;
-        if (!src || FAILED(src->QueryInterface(__uuidof(IMediaSideData), (void**)&sd))) return;
-        for (const GUID* g : kSideGuids) {
-            if (!all && *g != IID_MediaSideDataHDR && *g != IID_MediaSideDataHDRContentLightLevel) continue;
-            const BYTE* p = nullptr; size_t n = 0;
-            if (SUCCEEDED(sd->GetSideData(*g, &p, &n)) && p && n) m[*g] = std::vector<BYTE>(p, p + n);
-        }
-    }
-};
+
 
 
 #include "PushMpcDolbyVision.h"  // Dolby Vision profile 5: the conversion of LAV's parsed RPU (DvP5, BuildDvP5)
-#include "PushMpcHdrOut.h"       // PASS-5: the output samples' HDR10 side data (builder, the core's block per OutputSideRule, its re-read)
+#include "PushMpcHdrOut.h"       // the output samples' side data (SideData, the HDR10 builder, the core's block per OutputSideRule)
 static double PqToNits(double e)
 {
     const double p = std::pow(std::clamp(e, 0.0, 1.0), 1.0 / 78.84375);

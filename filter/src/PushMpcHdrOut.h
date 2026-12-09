@@ -1,15 +1,39 @@
-// PushMPC filter: the HDR10 side data of the output samples (IMediaSideData, LAV's contract). The builder every path that makes
-// its own block uses, the source-min fix, the core's output block applied per pm::OutputSideRule, and the one re-read of the core's
-// output info when its generation moved. Included after SideData (PushMpcFilter.cpp); the filter keeps only the call sites.
+// PushMPC filter: the side data of the output samples (IMediaSideData, LAV's contract): SideData, the HDR10 builder every path
+// that makes its own block uses, the source-min fix and the core's output block applied per pm::OutputSideRule. The re-read of
+// the core's output info (SyncOutputInfo) is shared with the other hosts in pushmpc/pushcore_outinfo.h, included from here.
 #pragma once
 #include <format>
 #include <iterator>
+#include <cstring>
+#include <map>
 #include <string>
+#include <vector>
+#include <wrl/client.h>
 #include "IMediaSideData.h"
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/pushcore_outinfo.h"   // SyncOutputInfo, shared with the other hosts
 #include "../../logic/hdr/side_trace.h"
 
+// Side data (IMediaSideData, LAV's contract) travels with the sample: HDR mastering metadata and content light level
+// for MPC-VR's HDR passthrough/tone mapping; HDR10+ and the Dolby Vision RPU go on every processed sample (a generated
+// frame carries the earlier source frame's), except where the RPU no longer fits the picture: profile 5 (converted,
+// ToP5Output), an HLG base converted to PQ and a curved picture (pm::OutputSideRule); the 3D offset as it came.
+static const GUID* const kSideGuids[] = { &IID_MediaSideDataHDR, &IID_MediaSideDataHDRContentLightLevel, &IID_MediaSideDataHDR10Plus,
+    &IID_MediaSideDataDOVIMetadataV2, &IID_MediaSideDataDOVIRPU, &IID_MediaSideData3DOffset };
+struct SideData {
+    std::map<GUID, std::vector<BYTE>, bool(*)(const GUID&, const GUID&)> m{ [](const GUID& a, const GUID& b) { return memcmp(&a, &b, sizeof(GUID)) < 0; } };
+    void CopyFrom(IUnknown* src, bool all)
+    {
+        m.clear();
+        Microsoft::WRL::ComPtr<IMediaSideData> sd;
+        if (!src || FAILED(src->QueryInterface(__uuidof(IMediaSideData), (void**)&sd))) return;
+        for (const GUID* g : kSideGuids) {
+            if (!all && *g != IID_MediaSideDataHDR && *g != IID_MediaSideDataHDRContentLightLevel) continue;
+            const BYTE* p = nullptr; size_t n = 0;
+            if (SUCCEEDED(sd->GetSideData(*g, &p, &n)) && p && n) m[*g] = std::vector<BYTE>(p, p + n);
+        }
+    }
+};
 // mastering display primaries (x, y of G, B, R, IMediaSideData's order) and D65 white; the min stated instead of 0 ("unknown")
 inline constexpr double kBt2020Gbr[6] = {0.170, 0.797, 0.131, 0.046, 0.708, 0.292}, kP3Gbr[6] = {0.265, 0.690, 0.150, 0.060, 0.680, 0.320};
 inline constexpr double kD65[2] = {0.3127, 0.3290}, kMinNonZero = 0.0001;

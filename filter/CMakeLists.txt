@@ -172,5 +172,5 @@ target_link_libraries(sink_host PRIVATE baseclasses strmiids winmm ole32 oleaut3
 # The pass-through's CPU conversions (src/PushMpcPassConvert.h: YUY2, RGB32 for renderers that refuse NV12 / P010)
 add_executable(pass_convert_test tools/pass_convert_test.cpp)
 set_target_properties(pass_convert_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
-target_include_directories(pass_convert_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_include_directories(pass_convert_test PRIVATE "${CMAKE_SOURCE_DIR}/src" "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include")   # + PushMpcHdrOut.h
 target_compile_options(pass_convert_test PRIVATE /W3 /EHsc /O2 /utf-8)
