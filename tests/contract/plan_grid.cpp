@@ -96,6 +96,17 @@ struct Inv { const char* rule; int rows = 0; std::vector<std::string> bad; };
 // rows (RTX 40, 59.94 fps drawn content, 4K 240 Hz HDR, Prefer visuals) came from Decide's deband and hold guards testing
 // the FG choice at RTX VSR level 4 while the Visuals VSR / VFG-tier step-down set the final plan; both now test planFg.
 const std::map<std::string, std::vector<std::string>> kKnown = {};
+// wire.def: a pin at a shared-bit target's def compares as Auto (core_wire.h Slice), right only while Auto never resolves such a
+// row off its def; the first row Decide moved off its def under Auto, else -1. If it fires, Slice needs the hosts' per-row pins.
+int AutoOffDef(const Settings& s, const wire::Values& got)
+{
+    int pin[wire::kRowCount];
+    wire::Resolve(s, pin);
+    for (int i = 0; i < wire::kRowCount; ++i)
+        for (int k = 0; pin[i] == wire::kUnset && k < wire::kRows[i].nTargets; ++k)
+            if (wire::kRows[i].targets[k].def >= 0 && got.v[i] != wire::kUnset && got.v[i] != wire::kRows[i].targets[k].def) return i;
+    return -1;
+}
 struct Grid {
     std::map<std::string, Inv> inv;
     std::string text;
@@ -149,6 +160,7 @@ struct Grid {
         Expect("r6.hdr", "rule 6: SDR to HDR Auto on iff Windows HDR on and SDR source", s.sdrToHdr == kAuto, r.hdr == (d.hdr && !src.hdr), id);
         // rule 7: deband never on 10-bit or HDR; Auto's deband never costs a frame generation step
         Expect("r7.bits", "rule 7: no deband on 10-bit or HDR", src.hdr || src.tenBit, !r.deband, id);
+        Expect("wire.def", "Auto never resolves a shared-bit row off its def (else Slice's at-def = Auto is wrong)", true, AutoOffDef(s, r.wire) < 0, id);
         if (r.deband && s.deband == kAuto) {
             Settings m = s; m.deband = kOff;
             const int m0 = Decide(m, src, d, c, g).multiplier;
@@ -233,6 +245,13 @@ std::string RefPath()
 }  // namespace
 
 LOGIC_MODULE(plan) {
+    {   // the wire.def instrument: Auto's own Values pass; the first def row moved off its def under Auto is named
+        int at = 0;
+        while (at < wire::kRowCount && (wire::kRows[at].nTargets == 0 || wire::kRows[at].targets[0].def < 0)) ++at;
+        wire::Values off;
+        if (at < wire::kRowCount) off.v[at] = wire::kRows[at].targets[0].def + 1;
+        CHECK(AutoOffDef(Settings{}, wire::Values{}) == -1 && at < wire::kRowCount && AutoOffDef(Settings{}, off) == at);
+    }
     Grid grid;
     for (const auto& gr : kGpus) {
         const Gpu g = MakeGpu(gr);
