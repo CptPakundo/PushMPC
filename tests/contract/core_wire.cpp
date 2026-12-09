@@ -98,12 +98,13 @@ LOGIC_MODULE(core_wire) {
             bool other = false;
             for (const w::Row& o : w::kRows) for (int j = 0; j < o.nTargets; ++j)
                 other = other || (&o != &r && o.targets[j].bit == t.bit && ea::Holds(o.targets[j].gate, f));
-            // the host's compare (Slice under MayOf): nothing on -> no gated pin counts; SR alone, asked RTX VSR (may run as FSR) -> SR and flow pins count
+            // the host's compare (the target's Slice under MayOf, what SameGraph / KeyPart read): nothing on -> the pin does not count;
+            // SR alone, asked RTX VSR (may run as FSR) -> SR and flow pins count
             PushCoreSettings x = p, y = zero;
             x.multiplier = y.multiplier = 1; x.sr = y.sr = x.nr = y.nr = 0;
-            const bool none = w::SameGraph(x, y) && w::KeyPart(x).empty();
+            const bool none = w::Slice(x, t) == w::Slice(y, t);
             x.sr = y.sr = 1; x.srMethod = y.srMethod = PUSHCORE_SR_METHOD_RTX;
-            const bool rtx = w::SameGraph(x, y) == !(t.gate == w::Gate::Sr || t.gate == w::Gate::Flow);
+            const bool rtx = (w::Slice(x, t) == w::Slice(y, t)) == !(t.gate == w::Gate::Sr || t.gate == w::Gate::Flow);
             CHECK(none && rtx && (p.extMask & t.bit) && w::Raw(p, t) != 0 && std::memcmp(&every, &p, sizeof p) == 0 && w::Raw(g, t) == 0
                   && ((g.extMask & t.bit) != 0) == other && (other || !(ea::Resolve(p, f, true, false).mask & t.bit)));
         }
