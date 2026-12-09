@@ -8,7 +8,8 @@
 #   Nothing of NVIDIA's is built into or shipped with a release (package refuses NVIDIA files).
 #
 # Triggers: a tag vX.Y.Z (stable) or vX.Y.Z-beta.N (pre-release, the updater's Beta channel); "Run workflow" by hand;
-# or a call from another workflow (a branch built as a beta). New Veyra / PushFPS releases: pins.yml (upstream).
+# or a call from another workflow (a branch built as a beta). A dry run on main also fills the dependency caches every
+# branch restores (each saved right after its build): start one after a pin moved there. New Veyra / PushFPS releases: pins.yml (upstream).
 #
 # Secrets (Settings > Secrets and variables > Actions):
 #   PUSHMPC_SIGNING_KEY  the RSA private key XML that signs release.json (scripts/new-signing-key.ps1); required to publish
@@ -51,15 +52,10 @@ on:
         required: false
         default: false
       dry_run:
-        description: 'Dry run: no NVOF requirement, never published (dev-build.yml)'
+        description: 'Dry run: no NVOF requirement, never published'
         type: boolean
         required: false
         default: false
-      components:
-        description: 'Also build the VLC, mpv, Plex, Kodi and Linux/macOS pieces (false: Windows filter + core + Setup only, dev-build.yml)'
-        type: boolean
-        required: false
-        default: true
     secrets:
       PUSHMPC_SIGNING_KEY:
         required: false
@@ -88,25 +84,21 @@ jobs:
   # the VLC module for the release (vlc-plugin.yml); the build and Linux jobs take its artifacts. A failure there
   # leaves VLC out of the release (Setup then covers VLC with capture mode), nothing else.
   vlc:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
     uses: ./.github/workflows/vlc-plugin.yml
     with: { tests: true, part: release }   # VLC module tests ON: test-linux/-arm/-distros/-hw/-windows + snap-spike (~30 runner-min, ~9 min longest)
   vlc-extra:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
     uses: ./.github/workflows/vlc-plugin.yml
     with: { tests: false, part: extra }    # stays false: its macos test steps download the clips artifact, and clips does not run in part extra
 
   # the native mpv route (mpv.yml): the runtime hook for distro mpv (Linux tarballs), PushMPC's own mpv build
   # for Windows (a release asset) and the Plex proxy; extra: the Linux AppImage and the Plex for Mac bundle
   mpvnative:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
     uses: ./.github/workflows/mpv.yml
     with:
       tests: false
       part: release
       fresh: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
   mpvnative-extra:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
     uses: ./.github/workflows/mpv.yml
     with:
       tests: false
@@ -116,18 +108,15 @@ jobs:
   # PushMPC's own mpv for Windows on Arm (mpv.yml, only arm64: windows-11-arm, MSYS2 CLANGARM64; engine with the portable
   # GPU engine for Adreno and NVIDIA's engine for RTX Spark): a release asset; a failure there leaves it out, nothing else
   mpvnative-arm64:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
     uses: ./.github/workflows/mpv.yml
     with: { only: arm64 }
 
   # the Kodi add-on (kodi-addon.yml): Kodi 21 and 22 builds with their installer, for Setup (Windows) and the Linux
   # tarballs; extra: the Android builds. A failure leaves the add-on out (Kodi then plays through mpv), nothing else
   kodi:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
     uses: ./.github/workflows/kodi-addon.yml
     with: { wayland: false, tests: false, part: release }   # the playback tests build nothing for the release
   kodi-extra:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
     uses: ./.github/workflows/kodi-addon.yml
     with: { wayland: false, tests: false, part: extra }
 
@@ -149,7 +138,7 @@ jobs:
     secrets: inherit
 
   # Setup, the component zips and the signed release.json from the core build and the components' artifacts
-  # (the pushmpc-package action, shared with dev-build)
+  # (the pushmpc-package action, shared with core.yml's test build)
   build:
     needs: [core, vlc, mpvnative, kodi, mpvnative-arm64]
     if: ${{ !cancelled() && needs.core.result == 'success' }}
@@ -174,13 +163,9 @@ jobs:
           path: repo
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
-        if: needs.core.outputs.built == 'true'
-        with: { name: core-build, path: '${{ github.workspace }}/core-out' }
-      # core skipped (nothing in it changed): the outputs of the run that built it, and its GPU harness for gpu-smoke
-      - uses: actions/cache/restore@v4
-        if: needs.core.outputs.built != 'true'
-        with: { path: core-out, key: '${{ needs.core.outputs.key }}', enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - uses: ./repo/.github/actions/core-out
+        with: { built: '${{ needs.core.outputs.built }}', key: '${{ needs.core.outputs.key }}' }
+      # core skipped (nothing in it changed): its GPU harness for gpu-smoke
       - uses: actions/upload-artifact@v4
         if: needs.core.outputs.built != 'true'
         with: { name: pushmpc-gpu-harness, path: '${{ github.workspace }}/core-out/harness/pushcore_gpu_harness.exe', if-no-files-found: error }
@@ -262,7 +247,7 @@ jobs:
   # manylinux_2_28 with static libstdc++, as integrations.yml builds and tests it), attached to the release
   linux:
     needs: [vlc, mpvnative, kodi, nvl-kernels]
-    if: ${{ !cancelled() && format('{0}', inputs.components) != 'false' }}
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -424,7 +409,7 @@ jobs:
   # checked here first.
   macos:
     needs: [mpvnative-extra, kodi-extra]
-    if: ${{ !cancelled() && format('{0}', inputs.components) != 'false' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -507,7 +492,7 @@ jobs:
   # G13: the "extra" lines of scripts/release-components.txt are checked here (a release fails without one).
   extras:
     needs: [vlc-extra, mpvnative-extra, kodi, kodi-extra]
-    if: ${{ !cancelled() && format('{0}', inputs.components) != 'false' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

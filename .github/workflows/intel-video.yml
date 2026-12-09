@@ -1,24 +1,21 @@
 # Intel methods in pushcore (G10: Intel Video Super Resolution, Intel VPL AI frame interpolation, XeSS frame generation,
-# XeSS SR): build and the checks a hosted runner can do (it has no Intel GPU; its only adapter is WARP, Windows' software GPU):
-#   - libvpl (Intel's MIT dispatcher), pinned by tag + SHA-256, built static with the static CRT, linked into pushcore;
-#   - pushcore.dll + pushcore_selftest.exe with it, the XeSS SDK headers (PushFPS's pin) and the XeSS slot patch;
+# XeSS SR): the checks a hosted runner can do (it has no Intel GPU; its only adapter is WARP, Windows' software GPU), on
+# the core every other workflow builds too (core.yml; on a cache hit nothing is built):
 #   - scripts/xess-fetch.ps1 as Setup runs it: Intel's XeSS DLLs from Intel's repository, pins, versions, Intel signature;
+#     AMD's FSR SDK through Setup's pinned step;
 #   - on WARP: the D3D11 <-> D3D12 bridge round trip (D3D12 frame -> D3D11 video processor blit -> D3D12, pixels
 #     compared; NV12 upscale opened in D3D12), Intel VSR's self-test (the VPE extension must be refused cleanly ->
 #     capability reason), VPL frame interpolation's self-test (no Intel runtime -> a clean refusal), the procedural
 #     material's 50/50 blend baseline (calibration of the VPL quality gate), XeSS FG's self-test (its square test through
-#     pushcore's XefgStage on the headless swap chain), XeSS SR's self-test (runs or a clean
-#     refusal);
-#   - the tester scripts parse (auto_test, Intel rows included, runs in vendor-paths);
+#     pushcore's XefgStage on the headless swap chain), XeSS SR's self-test (runs or a clean refusal);
 #   - Live HUD Lock on WARP: PushFPS's pass tests (veyra_push_gpu_tests, VEYRA_PUSH_GPU_TESTS=hud: the lock, the still
 #     rule, PushMPC's count and compose gate), then the real pushcore graph with PushFlow (Fast) on WARP over synthetic
 #     scenes with static overlays, lock off / on / Auto, scored against a ground truth rendered at twice the rate
-#     (tests/hud-lock-score.py; fidelity only, never speed: WARP is a software adapter).
-# Jobs (build once, test many): libvpl -> core (the build; vcpkg's FFmpeg from the cache the pushmpc-core action fills)
-# -> warp (the WARP checks) beside hud (the HUD Lock runs in three shards, split by scene) -> hud-score (the scores over
-# every shard's runs). The checks, runs and scores are the single job's, unchanged; only where they run moved.
-# Uploaded (7 days): libvpl's install (its MIT licence included) and, for Arc testers, pushcore.dll + pushcore_selftest.exe
-# with FFmpeg's DLLs (tests/intel-selftest-manual.ps1). Nothing of Intel's is uploaded.
+#     (tests/hud-lock-score.py; fidelity only, never speed: WARP is a software adapter). The pass tests' program left the
+#     engine with the move to Veyra: shard null-slowpan stays red until the tests have a new home.
+# Jobs: core -> warp (the WARP checks) beside hud (the HUD Lock runs in three shards, split by scene) -> hud-score (the
+# scores over every shard's runs). The test programs and what they load are core-out\harness (the pushmpc-core action).
+# Artifact intel-selftest: the self-test for testers with Intel hardware (tests/intel-selftest-manual.ps1).
 name: intel-video
 on:
   push:
@@ -28,7 +25,6 @@ on:
             'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'logic/auto/caps.h', 'platform/**', 'filter/tools/auto_test.cpp',
             'tests/intel-*-manual.ps1']
   workflow_dispatch:
-# a push whose commit message contains [libvpl only] builds and uploads only libvpl's install (a developer convenience)
 
 permissions:
   contents: read
@@ -37,251 +33,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}   # a newer run on a branch replaces the older one; never on main
 
-env:
-  LIBVPL_TAG: v2.17.0
-  LIBVPL_COMMIT: d77f9195cf495b937631607333288fd917ae8939
-  LIBVPL_SHA256: 4DE3E2FAF1E8307FB282E4A43F443191810F6A6B0A484FFFA7995BA1C814C6EC
-
 jobs:
-  libvpl:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    steps:
-      - name: Fetch, verify and build libvpl (static, static CRT)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $d = "$env:RUNNER_TEMP\dl"; New-Item -ItemType Directory -Force $d | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/intel/libvpl/archive/refs/tags/$env:LIBVPL_TAG.tar.gz" -OutFile "$d\libvpl.tar.gz"
-          $h = (Get-FileHash "$d\libvpl.tar.gz" -Algorithm SHA256).Hash
-          if ($h -ne $env:LIBVPL_SHA256) { throw "libvpl SHA-256 mismatch: $h" }
-          tar -xzf "$d\libvpl.tar.gz" -C $d
-          $src = (Get-ChildItem $d -Directory -Filter 'libvpl-*' | Select-Object -First 1).FullName
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/intel/libvpl/$env:LIBVPL_COMMIT/api/vpl/mfxdefs.h" -OutFile "$d\mfxdefs.h"
-          if ((Get-FileHash "$d\mfxdefs.h").Hash -ne (Get-FileHash "$src\api\vpl\mfxdefs.h").Hash) { throw "libvpl archive does not match commit $env:LIBVPL_COMMIT" }
-          cmake -S $src -B "$env:RUNNER_TEMP\vplb" -A x64 -DBUILD_SHARED_LIBS=OFF -DUSE_MSVC_STATIC_RUNTIME=ON -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$env:RUNNER_TEMP\vpl"
-          if ($LASTEXITCODE) { throw "libvpl configure failed" }
-          cmake --build "$env:RUNNER_TEMP\vplb" --config Release --target install
-          if ($LASTEXITCODE) { throw "libvpl build failed" }
-          Copy-Item "$src\LICENSE" "$env:RUNNER_TEMP\vpl\LICENSE.libvpl.txt"
-          Get-ChildItem "$env:RUNNER_TEMP\vpl" -Recurse -Include *.lib | ForEach-Object { "$($_.Name) $($_.Length)" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: libvpl-install
-          path: ${{ runner.temp }}/vpl
-          retention-days: 7
-
   core:
-    needs: libvpl
-    if: ${{ !contains(github.event.head_commit.message, '[libvpl only]') }}
-    runs-on: windows-2025
-    timeout-minutes: 180
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with: { path: repo, persist-credentials: false }
-      - uses: actions/download-artifact@v4
-        with: { name: libvpl-install, path: '${{ runner.temp }}/vpl' }
+    uses: ./.github/workflows/core.yml
+    with: { source_ref: '${{ github.sha }}', dry_run: true }
+    secrets: inherit
 
-      - name: Paths and pins
-        run: |
-          $deps = Join-Path $env:RUNNER_TEMP 'deps'; New-Item -ItemType Directory -Force $deps | Out-Null
-          # the engine (Veyra + patches/engine), as in .github/actions/pushmpc-core
-          $route = 'engine'; $e = Get-Content repo/scripts/engine-pin.json -Raw | ConvertFrom-Json
-          $src = [pscustomobject]@{ repository = $e.engine.repository; tag = $e.engine.tag; commit = $e.engine.commit; patch = ''; displayVersion = $e.displayVersion }
-          @("DEPS=$deps", "BUILD=$(Join-Path $env:RUNNER_TEMP 'b')", "PUSHFPS_REPO=$($src.repository)", "PUSHFPS_TAG=$($src.tag)",
-            "PUSHFPS_COMMIT=$($src.commit)", "PUSHFPS_PATCH=$($src.patch)", "PUSHFPS_DISPLAY_VERSION=$($src.displayVersion)", "ENGINE_ROUTE=$route") | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
-        with: { arch: x64 }
-
-      - name: Tester scripts parse
-        run: |
-          foreach ($f in 'repo/tests/intel-selftest-manual.ps1', 'repo/scripts/xess-fetch.ps1') {
-            $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
-            if ($e) { $e | ForEach-Object { Write-Host "::error::$f $_" }; exit 1 }
-            "$f parses"
-          }
-
-      - name: Engine source (Veyra + the engine patch)
-        timeout-minutes: 10
-        run: |
-          git config --global advice.detachedHead false; git config --global core.autocrlf false
-          & repo/scripts/engine-tree.ps1 -Out PushFPS -Strict; if ($LASTEXITCODE -ne 0) { exit 1 }
-          & repo/scripts/engine-sdks.ps1 -EngineRoot PushFPS -EnvFile $env:GITHUB_ENV; exit $LASTEXITCODE
-
-      - name: SDK headers (as release.yml)
-        timeout-minutes: 15
-        working-directory: ${{ env.DEPS }}
-        shell: bash
-        run: |
-          set -e
-          GIT_LFS_SKIP_SMUDGE=1 git clone -q --depth 1 --branch "$DLSS_TAG" --filter=blob:none --sparse https://github.com/NVIDIA/DLSS.git dlss
-          git -C dlss sparse-checkout set include lib/Windows_x86_64/x64
-          git clone -q --depth 1 --branch "$NVCODEC_TAG" https://github.com/FFmpeg/nv-codec-headers.git nv-codec-headers
-          curl -sSfL "$CUDART_ZIP" -o cudart.zip && unzip -q cudart.zip -d cudart && mv cudart/*/ cudart-root
-          gh release download "$XESS_TAG" -R intel/xess -p '*.zip' -O xess.zip && unzip -q xess.zip -d xess
-          GIT_LFS_SKIP_SMUDGE=1 git clone -q --depth 1 --branch "$FFX2_TAG" --filter=blob:none --sparse https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git ffx2
-          git -C ffx2 sparse-checkout set Kits/FidelityFX/api/include Kits/FidelityFX/framegeneration/include Kits/FidelityFX/upscalers/include
-          gh release download "$FFX1_TAG" -R GPUOpen-LibrariesAndSDKs/FidelityFX-SDK -p '*.zip' -O ffx1.zip && unzip -q ffx1.zip -d ffx1
-          git init -q amf && git -C amf remote add origin https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git
-          git -C amf fetch -q --depth 1 --filter=blob:none origin "$AMF_COMMIT"
-          git -C amf sparse-checkout set amf/public/include && git -C amf checkout -q FETCH_HEAD
-
-      - name: FidelityFX 1.x optical flow (static, /MT)
-        timeout-minutes: 20
-        working-directory: ${{ env.DEPS }}/ffx1/sdk
-        run: |
-          cmake -S . -B build -A x64 -DFFX_API_BACKEND=DX12_X64 -DFFX_ALL=OFF -DFFX_OF=ON -DFFX_AUTO_COMPILE_SHADERS=1 -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          cmake --build build --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-
-      - name: Locate SDK roots
-        shell: bash
-        run: |
-          deps=$(cygpath -u "$DEPS")
-          xess=$(dirname "$(dirname "$(dirname "$(find "$deps/xess" -name xefg_swapchain_d3d12.h | head -1)")")")
-          ffx1lib=$(find "$deps/ffx1/sdk/bin" -iname 'ffx_opticalflow_x64.lib' | head -1)
-          ffx1=$(dirname "$(dirname "$(dirname "$ffx1lib")")")
-          { echo "XESS_ROOT=$(cygpath -m "$xess")"; echo "FFX1_ROOT=$(cygpath -m "$ffx1")"; } >> "$GITHUB_ENV"
-
-      # vcpkg's FFmpeg: the installed tree the pushmpc-core action caches (same vcpkg commit, same port list, same path;
-      # deps.yml fills it on main, so every branch restores it). The old vcpkg-binary restore had no save anywhere and
-      # never hit: every run built FFmpeg (about 26 min). A miss builds it as before and saves the tree.
-      - name: Restore vcpkg's FFmpeg
-        id: vcpkg-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.DEPS }}/vcpkg/installed
-          key: pushmpc-vcpkg-installed-v1-${{ env.VCPKG_COMMIT }}-ffmpeg-core-avcodec-avformat-avfilter-swresample-swscale
-
-      - name: FFmpeg (vcpkg at PushFPS's baseline)
-        id: vcpkg
-        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 50
-        working-directory: ${{ env.DEPS }}
-        run: |
-          git init -q vcpkg; git -C vcpkg remote add origin https://github.com/microsoft/vcpkg.git
-          git -C vcpkg fetch -q --depth 1 origin $env:VCPKG_COMMIT; git -C vcpkg checkout -q FETCH_HEAD
-          & vcpkg\bootstrap-vcpkg.bat -disableMetrics
-          New-Item -ItemType Directory -Force vcpkg-binary | Out-Null
-          $env:VCPKG_DEFAULT_BINARY_CACHE = "$env:DEPS\vcpkg-binary"
-          & vcpkg\vcpkg.exe install "ffmpeg[core,avcodec,avformat,avfilter,swresample,swscale]:x64-windows" --clean-after-build
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Save vcpkg's FFmpeg
-        if: steps.vcpkg.outcome == 'success'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.DEPS }}/vcpkg/installed
-          key: pushmpc-vcpkg-installed-v1-${{ env.VCPKG_COMMIT }}-ffmpeg-core-avcodec-avformat-avfilter-swresample-swscale
-
-      - uses: actions/setup-python@v5
-        id: py
-        with: { python-version: '3.12', update-environment: false }
-      - name: Cache PushFlow inputs
-        id: pushflow-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.DEPS }}/pushflow
-          key: pushmpc-pushflow-${{ hashFiles('PushFPS/scripts/pushflow/prepare_runtime.py') }}
-      - name: PushFlow build inputs
-        if: steps.pushflow-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 15
-        run: |
-          $venv = Join-Path $env:RUNNER_TEMP 'pf-venv'; & '${{ steps.py.outputs.python-path }}' -m venv $venv
-          $py = Join-Path $venv 'Scripts\python.exe'
-          & $py -m pip install --disable-pip-version-check -q onnx==1.17.0 onnxconverter-common==1.14.0 onnxruntime==1.20.1 numpy==1.26.4
-          Push-Location PushFPS; & $py -I scripts/pushflow/prepare_runtime.py --out "$env:DEPS\pushflow"; $rc = $LASTEXITCODE; Pop-Location
-          if ($rc -ne 0) { exit $rc }
-      - name: pmml headers
-        run: |
-          & '${{ steps.py.outputs.python-path }}' -I repo/pmml/scripts/fetch_runtime.py --pin repo/scripts/ml-runtime-pin.json --platform win-x64 --out "$env:DEPS\pmml" --cache "$env:DEPS\pmml-dl" --flavors core,directml --headers
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          # pmml's DirectML path needs the DirectML flavor's factory header beside the core headers (pushmpc-core action)
-          Copy-Item "$env:DEPS\pmml\ort\directml\include\dml_provider_factory.h" "$env:DEPS\pmml\ort\core\include\" -Force
-
-      - name: Configure and build pushcore with libvpl
-        timeout-minutes: 50
-        run: |
-          $ffmpeg = "$env:DEPS\vcpkg\installed\x64-windows"
-          # Release with debug information (/Z7 in the objects, /DEBUG: PDBs beside pushcore.dll and pushcore_selftest.exe):
-          # the self-test's crash report then names the function and line (run 45973619605 crashed in the FSR probe with
-          # nothing but 0xC0000005); the code is the Release code (/O2 /Ob2, /OPT:REF /OPT:ICF as without /DEBUG)
-          cmake -S PushFPS -B $env:BUILD -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$ffmpeg" `
-            "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Z7" "-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Z7" `
-            "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF" "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF" `
-            -DVEYRA_BUILD_QML_UI=OFF -DVEYRA_BUILD_QT_PROBE=OFF -DVEYRA_ENABLE_EXPERIMENTAL_DLSSNR=ON -DVEYRA_ENABLE_D3D12_DEBUG=OFF `
-            -DVEYRA_ENABLE_REMOTEPLAY=OFF -DVEYRA_ENABLE_MOONLIGHT=OFF -DVEYRA_ENABLE_XBOX=OFF -DVEYRA_ENABLE_LIBDOVI=OFF `
-            "-DVEYRA_DISPLAY_VERSION=$env:PUSHFPS_DISPLAY_VERSION" "-DVEYRA_FFMPEG_ROOT=$ffmpeg" "-DVEYRA_DLSS_SDK_ROOT=$env:DEPS\dlss" `
-            "-DVEYRA_NVENC_HEADERS_ROOT=$env:DEPS\nv-codec-headers" "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=$env:DEPS\cudart-root\include" `
-            "-DVEYRA_XESS_ROOT=$env:XESS_ROOT" "-DVEYRA_FIDELITYFX_ROOT=$env:FFX1_ROOT" "-DVEYRA_FIDELITYFX2_ROOT=$env:DEPS\ffx2\Kits\FidelityFX" `
-            "-DVEYRA_AMF_SDK_ROOT=$env:DEPS\amf\amf\public" "-DVEYRA_ONNXRUNTIME_ROOT=$env:DEPS\pushflow\ort" "-DVEYRA_DIRECTML_ROOT=$env:DEPS\pushflow\dml" `
-            "-DPUSHMPC_SOURCE_DIR=$($env:GITHUB_WORKSPACE.Replace('\','/'))/repo/pushmpc" `
-            "-DPUSHMPC_PMML_ORT_INCLUDE=$($env:DEPS.Replace('\','/'))/pmml/ort/core/include" `
-            "-DPUSHMPC_VPL_ROOT=$($env:RUNNER_TEMP.Replace('\','/'))/vpl"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          # every PushFPS shader target, read from Ninja's own target list (CMake's `--target help` came back empty on CI,
-          # which left each shader no library depends on unbuilt); an empty list fails the build
-          $ninja = (Select-String -Path "$env:BUILD\CMakeCache.txt" -Pattern '^CMAKE_MAKE_PROGRAM:[A-Z]+=(.+)$').Matches[0].Groups[1].Value
-          $shaders = @(& $ninja -C $env:BUILD -t targets all | ForEach-Object { ($_ -split ':')[0].Trim() } | Where-Object { $_ -match '^veyra_shader_[A-Za-z0-9_]+$' } | Sort-Object -Unique)
-          if ($shaders.Count -eq 0) { Write-Host "::error::no veyra_shader_* targets found in the build"; exit 1 }
-          Write-Host "$($shaders.Count) shader targets"
-          cmake --build $env:BUILD --target @shaders pushcore_dll pushcore_selftest pushcore_gpu_harness --parallel
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Get-Item "$env:BUILD\pushmpc\pushcore.dll" | Format-List Name, Length
-
-      # HUD Lock's pass tests (PushFPS's GPU tests): built on their own, as before (this build has never made that
-      # target); a failure here is reported by the shard that runs them (no exe -> error), the graph still runs
-      - name: PushFPS's GPU tests for HUD Lock's pass (veyra_push_gpu_tests)
-        if: ${{ hashFiles('repo/tests/hud-lock-score.py') != '' }}
-        run: |
-          cmake --build $env:BUILD --target veyra_push_gpu_tests --parallel 2>&1 | Select-Object -Last 30
-          "veyra_push_gpu_tests build exit $LASTEXITCODE (the shard with the pass tests fails when the exe is missing)"
-          exit 0
-      # build once, test many: what the WARP checks and the HUD Lock shards run, at the same paths under RUNNER_TEMP
-      # (b\ = BUILD, deps\ = DEPS): pushcore.dll, pushcore_selftest.exe and pushcore_gpu_harness.exe with their PDBs,
-      # the shaders, FFmpeg's DLLs, the PushFlow runtime and the GPU tests
-      - name: Run bundle (build once, test in the parallel jobs)
-        run: |
-          $o = "$env:RUNNER_TEMP\bundle"
-          New-Item -ItemType Directory -Force "$o\b\pushmpc", "$o\b\shaders", "$o\b\tests", "$o\deps\vcpkg\installed\x64-windows\bin", "$o\deps\pushflow\runtime" | Out-Null
-          Get-ChildItem "$env:BUILD\pushmpc" -File | Where-Object { $_.Extension -in '.dll', '.exe', '.pdb' } | Copy-Item -Destination "$o\b\pushmpc"
-          Copy-Item "$env:BUILD\shaders\*.dxil" "$o\b\shaders"
-          $t = Get-ChildItem $env:BUILD -Recurse -Filter veyra_push_gpu_tests.exe | Select-Object -First 1
-          if ($t) { Copy-Item $t.FullName "$o\b\tests" }
-          Copy-Item "$env:DEPS\vcpkg\installed\x64-windows\bin\*.dll" "$o\deps\vcpkg\installed\x64-windows\bin"
-          Copy-Item -Recurse "$env:DEPS\pushflow\runtime\pushflow" "$o\deps\pushflow\runtime\pushflow"
-          Get-ChildItem $o -Recurse -File | Measure-Object Length -Sum | ForEach-Object { "{0} files, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB) }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: intel-video-bundle
-          path: ${{ runner.temp }}/bundle
-          retention-days: 1
-          compression-level: 1
-          if-no-files-found: error
-
-      - name: Tester bundle (pushcore + pushcore_selftest + FFmpeg)
-        if: always()
-        run: |
-          $o = "$env:RUNNER_TEMP\intel-selftest"; New-Item -ItemType Directory -Force $o | Out-Null
-          Copy-Item "$env:BUILD\pushmpc\pushcore.dll", "$env:BUILD\pushmpc\pushcore_selftest.exe", repo/tests/intel-selftest-manual.ps1 $o -ErrorAction SilentlyContinue
-          Copy-Item "$env:DEPS\vcpkg\installed\x64-windows\bin\*.dll" $o -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: intel-selftest
-          path: ${{ runner.temp }}/intel-selftest
-          retention-days: 7
-          if-no-files-found: ignore
-
-  # The WARP checks, beside the HUD Lock shards (both from the core job's bundle, at the core job's paths)
+  # The WARP checks, beside the HUD Lock shards
   warp:
     needs: core
+    if: ${{ !cancelled() && needs.core.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -292,12 +53,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { path: repo, persist-credentials: false }
-      - uses: actions/download-artifact@v4
-        with: { name: intel-video-bundle, path: '${{ runner.temp }}' }
-      - name: Paths (as the core job's)
-        run: |
-          @("DEPS=$(Join-Path $env:RUNNER_TEMP 'deps')", "BUILD=$(Join-Path $env:RUNNER_TEMP 'b')") | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-
       - name: xess-fetch.ps1 (Setup's XeSS step) - Intel's repository, pins, versions, Intel signature
         if: hashFiles('repo/scripts/xess-fetch.ps1') != ''
         timeout-minutes: 10
@@ -315,15 +70,27 @@ jobs:
           $err = Save-PinnedMembers (Get-PinnedRow $x $x.files) "$root\runtime_local\amd\fidelityfx" "$env:RUNNER_TEMP\ffx-cache"; if ($err) { Write-Host "::error::$err"; exit 1 }
           Get-ChildItem "$root\runtime_local\amd\fidelityfx" | Format-Table Name, Length
 
+      - uses: ./repo/.github/actions/core-out
+        with: { built: '${{ needs.core.outputs.built }}', key: '${{ needs.core.outputs.key }}' }
+      - name: Tester bundle (the core, its self-test and FFmpeg; intel-selftest-manual.ps1 must parse)
+        run: |
+          $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path repo/tests/intel-selftest-manual.ps1), [ref]$null, [ref]$e) | Out-Null
+          if ($e) { $e | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
+          $o = "$env:RUNNER_TEMP\intel-selftest"; New-Item -ItemType Directory -Force $o | Out-Null
+          Copy-Item core-out\build\pushmpc\pushcore.dll, core-out\harness\pushcore_selftest.exe, core-out\harness\*.dll, repo\tests\intel-selftest-manual.ps1 $o
+      - uses: actions/upload-artifact@v4
+        with: { name: intel-selftest, path: '${{ runner.temp }}/intel-selftest', retention-days: 7, if-no-files-found: error }
+
       - name: WARP checks (bridge round trip, Intel VSR and VPL refusals, XeSS FG and SR self-tests)
         timeout-minutes: 15
         run: |
-          $env:PATH = "$env:DEPS\vcpkg\installed\x64-windows\bin;$env:BUILD\pushmpc;$env:PATH"
+          $core = "$env:GITHUB_WORKSPACE\core-out"
+          $env:PATH = "$core\harness;$core\build\pushmpc;$env:PATH"
           $root = "$env:RUNNER_TEMP\core-root"; New-Item -ItemType Directory -Force "$root\shaders" | Out-Null
-          Copy-Item "$env:BUILD\shaders\*.dxil" "$root\shaders" -ErrorAction SilentlyContinue
+          Copy-Item "$core\build\shaders\*.dxil" "$root\shaders"
           # 48 frames: the upscaler probe reports frames 0, 1 and 36-47 (pan, still picture, still with a reset every frame)
           $env:PUSHMPC_SELFTEST_FRAMES = '48'
-          & "$env:BUILD\pushmpc\pushcore_selftest.exe" --core "$env:BUILD\pushmpc\pushcore.dll" --root $root --warp --all --json "$env:RUNNER_TEMP\selftest.json" 2>&1 | Tee-Object -Variable log
+          & "$core\harness\pushcore_selftest.exe" --core "$core\build\pushmpc\pushcore.dll" --root $root --warp --all --json "$env:RUNNER_TEMP\selftest.json" 2>&1 | Tee-Object -Variable log
           $code = $LASTEXITCODE
           # the self-test's own exit counts WARP's refusals (Intel VSR, VPL) as failures: informational here, the
           # checks below decide (a pwsh step otherwise ends with the last native exit code: run 45953530419 printed
@@ -366,6 +133,7 @@ jobs:
   #   rest          ticker, translucent, noise, startmove
   hud:
     needs: core
+    if: ${{ !cancelled() && needs.core.result == 'success' }}
     name: hud (${{ matrix.shard }})
     runs-on: windows-2025
     timeout-minutes: 60
@@ -382,11 +150,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { path: repo, persist-credentials: false }
-      - uses: actions/download-artifact@v4
-        with: { name: intel-video-bundle, path: '${{ runner.temp }}' }
-      - name: Paths (as the core job's)
-        run: |
-          @("DEPS=$(Join-Path $env:RUNNER_TEMP 'deps')", "BUILD=$(Join-Path $env:RUNNER_TEMP 'b')") | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: ./repo/.github/actions/core-out
+        with: { built: '${{ needs.core.outputs.built }}', key: '${{ needs.core.outputs.key }}' }
       - uses: actions/setup-python@v5
         id: py
         with: { python-version: '3.12', update-environment: false }
@@ -396,25 +161,22 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           $scenes = @('${{ matrix.scenes }}' -split ' ')
-          $ffbin = "$env:DEPS\vcpkg\installed\x64-windows\bin"
-          $env:PATH = "$ffbin;$env:PATH"
+          $core = "$env:GITHUB_WORKSPACE\core-out"
           # a run folder laid out as an install: pushcore.dll + FFmpeg, shaders\, the PushFlow runtime in rt\pushflow
           $run = "$env:RUNNER_TEMP\hud-run"; $out = "$env:RUNNER_TEMP\hud-out"
           New-Item -ItemType Directory -Force "$run\shaders", "$run\rt", $out | Out-Null
-          Copy-Item "$env:BUILD\shaders\*.dxil" "$run\shaders"
-          Copy-Item "$env:BUILD\pushmpc\pushcore.dll", "$env:BUILD\pushmpc\pushcore_gpu_harness.exe" $run
-          Copy-Item "$ffbin\*.dll" $run
-          Copy-Item -Recurse "$env:DEPS\pushflow\runtime\pushflow" "$run\rt\pushflow"
+          Copy-Item "$core\build\shaders\*.dxil" "$run\shaders"
+          Copy-Item "$core\build\pushmpc\pushcore.dll", "$core\harness\*.exe", "$core\harness\*.dll" $run
+          Copy-Item -Recurse "$core\harness\pushflow" "$run\rt\pushflow"
+          $env:PATH = "$run;$env:PATH"
           Get-ChildItem "$run\rt\pushflow" -Recurse | Select-Object -First 12 | ForEach-Object { $_.FullName.Substring($run.Length) }
           $fail = 0
           "| check | result |`n|---|---|" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          # 1. the pass on WARP (PushFPS's GPU tests, only HUD Lock's: the lock, the still rule, the count and the gate),
-          #    built in the core job on its own; a failure here is reported, the graph still runs
+          # 1. the pass on WARP (PushFPS's GPU tests, only HUD Lock's: the lock, the still rule, the count and the gate);
+          #    the engine has no such program any more (see the header): reported as a failure, the graph still runs
           if ('${{ matrix.pass }}' -eq 'true') {
-            $t = Get-ChildItem $env:BUILD -Recurse -Filter veyra_push_gpu_tests.exe | Select-Object -First 1
-            if (-not $t) { Write-Host "::error::veyra_push_gpu_tests.exe was not built"; $fail++; $passText = 'not built' }
+            if (-not (Test-Path "$run\veyra_push_gpu_tests.exe")) { Write-Host "::error::HUD Lock's pass tests have no program: the engine has no veyra_push_gpu_tests any more"; $fail++; $passText = 'no program' }
             else {
-              Copy-Item $t.FullName $run
               $env:VEYRA_PUSH_GPU_TESTS = 'hud'
               & "$run\veyra_push_gpu_tests.exe" 2>&1 | Tee-Object -FilePath "$out\pass-tests.txt"
               $pc = $LASTEXITCODE

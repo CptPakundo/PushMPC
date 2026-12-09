@@ -122,9 +122,8 @@ and approve pull requests", for the watch's branch and pull request.
 | Workflow | What it checks or builds |
 |---|---|
 | `release.yml` | the release: Windows build, Setup, component zips, signed manifest, Linux tarballs, and the separate downloads (VLC for macOS, the mpv AppImage, Kodi for Android, Plex for Mac); builds the VLC, mpv-native and Kodi pieces through their workflows (build jobs and one smoke test each; their full test suites run on their own pushes) |
-| `core.yml` | the Windows core build (pushcore, filter, updater, VapourSynth plugin), for `release.yml` and `dev-build.yml`; its steps are the `pushmpc-core` and `pushmpc-package` actions |
-| `dev-build.yml` | a quick Windows test build (below) |
-| `deps.yml` | builds the dependencies on `main` once per pin change, so other runs restore them (below) |
+| `core.yml` | the Windows core build (pushcore, filter, updater, VapourSynth plugin), for `release.yml` and `intel-video.yml`, and on its own a quick Windows test build (below); its steps are the `pushmpc-core` and `pushmpc-package` actions |
+| `intel-video.yml` | the Intel methods and the HUD Lock on Windows' software graphics adapter, on `core.yml`'s build |
 | `integrations.yml` | by its input `jobs`: `players`, the configuration writers, the players themselves and the Linux, winget and Scoop packages; `setup`, Setup on Windows and `setup.sh` on Linux with real players, including a clean uninstall; `apps`, the players that bundle their own mpv |
 | `vsplugin*.yml` | the VapourSynth route: the pushcore, portable CPU, Vulkan and Linux NVIDIA backends |
 | `mpv.yml` | PushMPC's own mpv build, the distro-mpv hook for every FFmpeg 6.0-9.1 release, the Plex proxies |
@@ -138,17 +137,17 @@ checks run on a self-hosted runner (below) or by hand.
 
 ### Test builds
 
-For a Windows build to try out, use `dev-build.yml`, not a release dry run. It builds pushcore, the filter, the
-updater, the VapourSynth plugin and `PushMPC-Setup.exe` with the same steps as a release (`core.yml`, with the
+For a Windows build to try out, use `core.yml` on its own, not a release dry run. It builds pushcore, the filter, the
+updater, the VapourSynth plugin and `PushMPC-Setup.exe` with the same steps as a release (the
 `pushmpc-core` and `pushmpc-package` actions in `.github/actions`), in one Windows job, without the VLC, mpv, Plex, Kodi
 and Linux pieces. It takes about 3 minutes with a warm compiler cache, and less when nothing that goes into the core
 changed. It runs on every push to a `track/**` branch that touches the Windows build, or by hand:
-`gh workflow run dev-build.yml --ref <branch>`. The result is the `pushmpc-release` artifact (Setup, the component
+`gh workflow run core.yml --ref <branch>`. The result is the `pushmpc-release` artifact (Setup, the component
 zips, `release.json`), the same as a dry run's: `gh run download <run id> -n pushmpc-release`.
 
 The caches are keyed by what goes into them (pins, build scripts, sources) and saved right after each build step.
-Caches made on `main` are the ones every branch can restore: `deps.yml` builds the dependencies there when a pin or a
-dependency build script changes, and by hand. A tag build compiles PushMPC's own code fresh (no cached core or
+Caches made on `main` are the ones every branch can restore: a release dry run builds the dependencies there
+(`gh workflow run release.yml --ref main`, after a pin or a dependency build script changed). A tag build compiles PushMPC's own code fresh (no cached core or
 compiler output), with MSVC's reproducible-output switch (`/Brepro`), so its binaries can be compared with a dry run's.
 
 ### GPU runner
