@@ -1,15 +1,18 @@
-# PushMPC's D3D11 compute shaders are compiled with the program that uses them: pm_d3d11_shaders(<target> [<file>...]) turns the rows below (of
-# those files, else all) into bytecode arrays inside the target, named in its generated d3d11_built.h (pushmpc::shaders::built), so nothing
+# PushMPC's D3D11 shaders are compiled with the program that uses them: pm_d3d11_shaders(<target> <file>...) turns the rows below of those
+# files into bytecode arrays inside the target, named in its generated d3d11_built.h (pushmpc::shaders::built), so nothing
 # compiles on the user's PC. The step is the engine's own (cmake/VeyraShaders.cmake: one custom command per shader, the compiler from the newest
 # Windows kit) with fxc: dxc writes DXIL only, D3D11 takes DXBC only. Needs no engine: the core, its tests and the filter's share it.
 
-# "<file>|<defines>|<entries>", one row per distinct bytecode: a define that changes nothing in an entry has no row for it (the stage uses the
+# "<file>|<defines>|<entries>[|<profile>, else cs_5_0]", one row per distinct bytecode: a define that changes nothing in an entry has no row for it (the stage uses the
 # plain name). An array's name = the entry + each define without its GM_ / GA_ prefix (GA_PK_L=16 -> _PK_L16)
 set(PM_D3D11_ROWS
   "deband||CS_DebandY CS_DebandUV CS_Seed"
   "held_test||CS_Held"
   "hold||CS_Hold"
   "source_repair||CS_ToRgb CS_RepairY CS_RepairUV"
+  "filter_output||VS|vs_5_0"
+  "filter_output||PS_RGB PS_YUV|ps_5_0"
+  "filter_output||CS_RGB2Y410 CS_P0102Y410 CS_RGB2Y416 CS_P0102Y416 CS_RGB2P010_Y CS_RGB2P010_UV CS_P0102P010_Y CS_P0102P010_UV CS_ItmStats"
   "grain_merge||GmCut GmEpoch GmH1 GmV1 GmH2 GmV2 GmWarp"
   "grain_merge|GM_NV12|GmCut GmH1 GmV2 GmWarp"
   "grain_merge|GM_WSF|GmCut GmH1 GmV2"
@@ -43,21 +46,27 @@ function(pm_d3d11_shaders target)
   file(MAKE_DIRECTORY "${dir}")
   set(decl "")
   foreach(row IN LISTS PM_D3D11_ROWS)
-    string(REGEX MATCH "^(.*)\\|(.*)\\|(.*)$" _ "${row}")
+    string(REGEX MATCH "^([^|]*)\\|([^|]*)\\|([^|]*)\\|?(.*)$" _ "${row}")
     set(file "${CMAKE_MATCH_1}")
     string(REPLACE " " ";" defines "${CMAKE_MATCH_2}")
     string(REPLACE " " ";" entries "${CMAKE_MATCH_3}")
-    if(ARGN AND NOT file IN_LIST ARGN)
+    set(profile "${CMAKE_MATCH_4}")
+    if(NOT file IN_LIST ARGN)
       continue()
     endif()
+    if(NOT profile)
+      set(profile cs_5_0)
+    endif()
+    file(STRINGS "${src}/${file}.hlsl" incs REGEX "^#include \"")   # a changed include compiles its shaders again
+    list(TRANSFORM incs REPLACE "^#include \"(.*)\".*$" "${src}/\\1")
     list(TRANSFORM defines REPLACE "^G[AM]_(.*)$" "_\\1" OUTPUT_VARIABLE sfx)
     string(REGEX REPLACE "[;=]" "" sfx "${sfx}")
     list(TRANSFORM defines PREPEND "/D")
     foreach(e IN LISTS entries)
       set(n "${e}${sfx}")
       add_custom_command(OUTPUT "${dir}/${n}.h"
-        COMMAND "${fxc}" /nologo /T cs_5_0 /O3 /E ${e} ${defines} /Vn k${n} /Fh "${dir}/${n}.h" "${src}/${file}.hlsl"
-        DEPENDS "${src}/${file}.hlsl" COMMENT "fxc ${file}.hlsl ${n}" VERBATIM)
+        COMMAND "${fxc}" /nologo /T ${profile} /O3 /E ${e} ${defines} /Vn k${n} /Fh "${dir}/${n}.h" "${src}/${file}.hlsl"
+        DEPENDS "${src}/${file}.hlsl" ${incs} COMMENT "fxc ${file}.hlsl ${n}" VERBATIM)
       target_sources(${target} PRIVATE "${dir}/${n}.h")
       string(APPEND decl "#include \"${n}.h\"\ninline constexpr Built ${n}{\"${n}\", k${n}, sizeof k${n}};\n")
     endforeach()

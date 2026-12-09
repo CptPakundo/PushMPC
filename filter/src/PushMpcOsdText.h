@@ -13,6 +13,7 @@
 // ("...") only if it alone does not fit. A name is never cut mid-word.
 #include "PushMpcAuto.h"
 #include "PushMpcOsdGraph.h"   // P878: OsdGraphHistBins for the layout's graph block
+#include "../../pushmpc/shaders/osd_cbuffer.h"   // OSD_CB_LINES, OSD_LINE_CHARS: the one home, the shader includes it too
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -23,16 +24,10 @@
 
 namespace pm {
 
-constexpr int kOsdLineChars = 160;   // per line (the FillOsd cbuffer holds kOsdCbLines x kOsdLineChars glyphs; P836: 128 -> 160 for the facts line)
+constexpr int kOsdLineChars = OSD_LINE_CHARS;   // per line (the FillOsd cbuffer holds kOsdCbLines x kOsdLineChars glyphs; P836: 128 -> 160 for the facts line)
 constexpr int kOsdLabelRuns = 8;     // G6: the cbuffer's label-run table (osdRuns[8]: the stacked graphs' stats line + axis labels, 7 used)
-// the cbuffer's line table, sized from the row list (OSD-M7b): headline + OsdLinesV2's body rows (Video, PushMPC GPU, Auto now, Picture,
-// HDR, Display, Versions) + OsdStatsRows (Delivery, Frames, Renderer) + the change row; the shader's cbuffer O takes its sizes from
-// these constants (OsdHlslDefines), so a new row changes one number here
-constexpr int kOsdBodyRows = 7, kOsdStatsRows = 3;
-constexpr int kOsdCbLines = 1 + kOsdBodyRows + kOsdStatsRows + 1;
+constexpr int kOsdCbLines = OSD_CB_LINES;   // the cbuffer's line table: osd_cbuffer.h, which the shader includes too
 constexpr int kOsdMaxLines = 5;      // Basic: up to 3 (run, versions, change); Detailed: + "Auto now", facts; Detailed + stats passes its own maxLines
-// OSD-M7b: the shader text's size defines, put before kHlsl by every compile (the filter, its shader cache key, osd_picture)
-inline std::string OsdHlslDefines() { return "#define OSD_CB_LINES " + std::to_string(kOsdCbLines) + "\n#define OSD_LINE_CHARS " + std::to_string(kOsdLineChars) + "\n"; }
 constexpr int kOsdVersionChars = 24;
 
 // text from a file, a manifest or the driver: ASCII only, trimmed, capped at a word (or, for a version, at a separator: never a
@@ -921,7 +916,7 @@ inline std::vector<std::wstring> OsdSplit(const std::wstring& t)
 struct OsdCb { float box[4], text[4], params[4], glyph[kOsdAtlasGlyphs][4], lines[kOsdCbLines][4], chars[kOsdCbLines * kOsdLineChars / 2][4],
                pal[int(OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4], graphA2[4], graphScale2[4], graphStyle2[4], runs[kOsdLabelRuns][4]; };
 static_assert(sizeof(OsdCb) / 16 == 3 + kOsdAtlasGlyphs + kOsdCbLines * (1 + kOsdLineChars / 2) + int(OsdCol::Count) + 7 + kOsdLabelRuns && sizeof(OsdGraphGeom) == 3 * 16,
-              "OsdCb = the HLSL cbuffer O (sizes from these constants, OsdHlslDefines; style + graph 1 / 2 = 7 float4s); graph params = OsdGraphGeom");
+              "OsdCb = the HLSL cbuffer O (sizes from osd_cbuffer.h; style + graph 1 / 2 = 7 float4s); graph params = OsdGraphGeom");
 // fills o (zero it first: OsdCb o{}) for a visible box; graph = nullptr keeps the graph off (on = 0); G5: graph2 = the stacked box's
 // second graph (its t3 follows graph 1's: graph 1's scale[2] must equal its t3 element count)
 inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH, const OsdGraphGeom* graph = nullptr,
