@@ -3347,7 +3347,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             namespace mo = pm::motion;
             mo::Facts f;
             f.fg = mo::activeFg(tryFg, s.multiplier);
-            f.temporalSr = s.sr && (runSr == PUSHCORE_SR_METHOD_FSR || runSr == PUSHCORE_SR_METHOD_XESS || runSr == PUSHCORE_SR_METHOD_DLSS);
+            f.temporalSr = s.sr && (runSr == PUSHCORE_SR_METHOD_FSR || runSr == PUSHCORE_SR_METHOD_XESS || (runSr == PUSHCORE_SR_METHOD_DLSS && s.dlssSrHistory));   // DLSS SR: temporal only with its history field (engine default off)
             f.nrTemporal = s.nr && s.nrTemporal;   // NR at the engine's own extent (0)
             f.nr = s.nr;
             f.guardFlow = guardFlowMode() == 1;   // wanted; the rule's per-method table says if it is read. Mode 2 (calibration): after the rule

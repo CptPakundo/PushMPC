@@ -236,7 +236,7 @@ index 81c1515..16f45b3 100644
 +
  } // namespace veyra::runtime
 diff --git a/include/veyra/engine/EnhancementSettings.h b/include/veyra/engine/EnhancementSettings.h
-index 723a9c9..008c2fa 100644
+index 723a9c9..caf3f9f 100644
 --- a/include/veyra/engine/EnhancementSettings.h
 +++ b/include/veyra/engine/EnhancementSettings.h
 @@ -51,7 +51,9 @@ inline bool validNrReuseMode(NrReuseMode v) {
@@ -278,7 +278,7 @@ index 723a9c9..008c2fa 100644
  constexpr bool rtxVideoSr(uint32_t q){return ngxVideoSr(q)||deblurVideoSr(q)||vfxVideoSr(q);}
  // Keep the experimental preset ID readable. The D3D12 provider currently
  // uses the verified VideoSR 1.0 path for both stored AMD IDs.
-@@ -141,12 +150,13 @@ constexpr uint32_t currentVideoSrQuality(uint32_t quality) {
+@@ -141,16 +150,17 @@ constexpr uint32_t currentVideoSrQuality(uint32_t quality) {
  constexpr bool amdVideoSr(uint32_t q){return q==kVideoSrAmf10||q==kVideoSrAmf11;}
  constexpr bool spatialVideoSr(uint32_t q){return q==kVideoSrNis||amdVideoSr(q);}
  constexpr bool lowResolutionMotionSr(uint32_t q){return q==kVideoSrFsr||q==kVideoSrXess||q==kVideoSrFsr4;}
@@ -293,6 +293,11 @@ index 723a9c9..008c2fa 100644
      return validVideoSrQuality(q) && (nvidia || lowResolutionMotionSr(q) || q==kVideoSrNis);
  }
  // Temporal SR reads the configured SR motion source.
+-constexpr bool temporalVideoSr(uint32_t q){return q==0||lowResolutionMotionSr(q);}
++constexpr bool temporalVideoSr(uint32_t q,bool dlssHistory=true){return (q==0&&dlssHistory)||lowResolutionMotionSr(q);}   // DLSS SR (0): temporal only with history
+ inline constexpr uint32_t kVfxVideoSrQualities[]={16,17,18,19,21,23};
+ inline constexpr uint32_t kDeblurVideoSrQualities[]={12,13,14,15};
+ constexpr VideoSrFamily videoSrFamily(uint32_t q){
 @@ -232,6 +242,7 @@ enum class MotionSource { Zero, OpticalFlow, Automatic };
  constexpr bool motionUsesFlow(MotionSource source,FrameGenerationBackend backend=FrameGenerationBackend::Dlss) {
      // VFG, AMD VFG, AMD FRC and RIFE estimate motion themselves from the two pictures.
@@ -309,7 +314,27 @@ index 723a9c9..008c2fa 100644
      }
      return "unknown";
  }
-@@ -744,6 +756,7 @@ struct EnhancementSettings {
+@@ -533,6 +545,10 @@ struct EnhancementSettings {
+     pipeline::SrTarget srTarget=pipeline::SrTarget::Uhd4K;
+     uint32_t videoSrQuality=kDefaultVideoSrQuality; // 0 DLSS SR; 5 FSR; RTX Video SR family/tier values (videoSrFamily)
+     uint32_t dlssSrModel=0;    // DLSS SR only; see kDlssSrModelCount
++    // PushMPC (local addition, C1-E3): DLSS SR history. false (default) = reset every frame, DLSS as a spatial upscaler, no
++    // motion; true = temporal history on the SR motion. On video history lost to reset on every fair segment, more per frame
++    // (halo 525: -0.48 dB f32, -0.88 f64 refined; PushMPC notes C1-E2e..E2g).
++    bool dlssSrHistory=false;
+     FsrSrVersion fsrSrVersion=FsrSrVersion::Auto; // FSR SR only (base or second of double SR)
+     uint32_t fsrSrSharpness=0;  // Percentage for the final FSR pass, 0 disables RCAS.
+     uint32_t vsrStrength=100;   // Percentage [0..100] -> VSR.ModelStrength [0.0..1.0] (nvngx_vsr 1.8.3.0).
+@@ -552,7 +568,7 @@ struct EnhancementSettings {
+     pipeline::SrTarget dualSrTarget=pipeline::SrTarget::Uhd4K;
+     uint32_t dualSrQuality=kDefaultVideoSrQuality; // upscaling backend and tier, independent of the base
+     // A DLSS SR / FSR / XeSS / FSR4 pass reads srMotion: the base, or the second of a double SR.
+-    bool temporalSr() const { return temporalVideoSr(videoSrQuality)||(dualSrEnabled&&temporalVideoSr(dualSrQuality)); }
++    bool temporalSr() const { return temporalVideoSr(videoSrQuality,dlssSrHistory)||(dualSrEnabled&&temporalVideoSr(dualSrQuality,dlssSrHistory)); }
+     // Any FSR SR pass (base or the second of a double SR) in this configuration.
+     bool usesFsrSr() const {
+         return sr&&(currentVideoSrQuality(videoSrQuality)==kVideoSrFsr||
+@@ -744,6 +760,7 @@ struct EnhancementSettings {
              active.vfgQuality=defaults.vfgQuality;
              active.vfgFlowResolution=defaults.vfgFlowResolution;active.vfgHighFlowResolution=defaults.vfgHighFlowResolution;
          }
@@ -317,7 +342,7 @@ index 723a9c9..008c2fa 100644
          if(multiplier<=1||frameGenerationBackend!=FrameGenerationBackend::AmdVfg)
              active.amdVfgFlowResolution=defaults.amdVfgFlowResolution;
          if(!color.enabled)active.color=defaults.color;
-@@ -968,7 +981,7 @@ struct EnhancementSettings {
+@@ -968,7 +985,7 @@ struct EnhancementSettings {
                  return "active NR layers must share runtime and NR/SR order";
          }
          if(nr&&nrLayerCount&&!activeNrLayerCount())return "enabled NR stack has no active layer";
@@ -326,7 +351,7 @@ index 723a9c9..008c2fa 100644
          if(vfgQuality>=kVfgQualityCount)return "invalid VFG quality";
          if(!validVfgMediumFlowResolution(vfgFlowResolution))return "invalid VFG flow resolution";
          if(!validVfgHighFlowResolution(vfgHighFlowResolution))return "invalid VFG high flow resolution";
-@@ -982,6 +995,7 @@ struct EnhancementSettings {
+@@ -982,6 +999,7 @@ struct EnhancementSettings {
          if(fsrFrameGeneration(frameGenerationBackend)&&multiplier>2)return "AMD FSR frame generation supports up to 2X";
          if(frameGenerationBackend==FrameGenerationBackend::AmdFrc&&multiplier>2)return "AMD FRC supports 2X only";
          if(frameGenerationBackend==FrameGenerationBackend::Rife&&multiplier>3)return "RIFE supports 2X and 3X";
@@ -334,7 +359,7 @@ index 723a9c9..008c2fa 100644
          if(!validVideoSrQuality(videoSrQuality))return "invalid video SR quality";
          if(dlssSrModel>=kDlssSrModelCount)return "invalid DLSS SR model";
          if(uint32_t(fsrSrVersion)>=kFsrSrVersionCount)return "invalid FSR SR version";
-@@ -993,7 +1007,8 @@ struct EnhancementSettings {
+@@ -993,7 +1011,8 @@ struct EnhancementSettings {
          if(!pipeline::validSrOutput(srOutput))return "invalid SR output";
          if(!pipeline::validSrTarget(dualSrTarget)||!validVideoSrQuality(dualSrQuality))return "invalid second SR target or quality";
          if(opticalFlowBackend!=OpticalFlowBackend::Nvidia&&opticalFlowBackend!=OpticalFlowBackend::AmdFidelityFx&&opticalFlowBackend!=OpticalFlowBackend::GpuDis)return "invalid optical flow backend";
@@ -359,7 +384,7 @@ index 9f89b4c..3918601 100644
  }
  }
 diff --git a/include/veyra/engine/GraphDescription.h b/include/veyra/engine/GraphDescription.h
-index 99f3b0b..43a59b9 100644
+index 99f3b0b..e70e970 100644
 --- a/include/veyra/engine/GraphDescription.h
 +++ b/include/veyra/engine/GraphDescription.h
 @@ -5,6 +5,10 @@
@@ -399,6 +424,15 @@ index 99f3b0b..43a59b9 100644
  // Fills the stage, size and parameter fields of `desc` from `settings`.
  // Source-format fields (hdrInput, rgbInput, packedInput, ...), hdrOutput and
  // host hooks are left untouched: the caller owns those.
+@@ -266,7 +282,7 @@ inline pipeline::ResolutionPlan describeStages(const StageRequest& request,const
+     const bool fgSmoothGraph3x = desc.fgSmooth && !request.stillImage && desc.liveSource;
+     desc.fgMultiplier = fgSmoothGraph3x ? 3u : request.fgMultiplier;
+     desc.videoSrQuality=currentVideoSrQuality(settings.videoSrQuality);
+-    desc.dlssSrModel=settings.dlssSrModel;
++    desc.dlssSrModel=settings.dlssSrModel;desc.dlssSrHistory=settings.dlssSrHistory;
+     desc.fsrSrVersion=settings.fsrSrVersion;
+     desc.fsrSrSharpness=float(settings.fsrSrSharpness)*0.01f;
+     desc.vsrStrength=float(settings.vsrStrength)*0.01f;
 @@ -274,10 +290,19 @@ inline pipeline::ResolutionPlan describeStages(const StageRequest& request,const
      desc.frameGenerationBackend=settings.frameGenerationBackend;
      const bool amdOnlyAdapter = request.amdAdapter && !request.nvidiaAdapter;
@@ -784,7 +818,7 @@ index 0f501aa..ad0d574 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919..58aa011 100644
+index bcfd919..443bda6 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -822,7 +856,15 @@ index bcfd919..58aa011 100644
  
  namespace veyra::ngx {
  class NgxCoreHost;
-@@ -179,13 +188,38 @@ struct EnhanceGraphDesc {
+@@ -102,6 +111,7 @@ struct EnhanceGraphDesc {
+     uint32_t workHeight = 2160;
+     uint32_t videoSrQuality=0;
+     uint32_t dlssSrModel=0;      // engine::EnhancementSettings::dlssSrModel (DLSS SR only)
++    bool dlssSrHistory=false;    // engine::EnhancementSettings::dlssSrHistory
+     engine::FsrSrVersion fsrSrVersion=engine::FsrSrVersion::Auto; // FSR SR provider generation
+     float fsrSrSharpness=0.0f;   // The optional SDK RCAS pass on the final FSR SR stage.
+     float vsrStrength=1.0f;      // [0..1] VSR.ModelStrength for nvngx_vsr 1.8.3.0.
+@@ -179,13 +189,38 @@ struct EnhanceGraphDesc {
      // A first DLSS SR / FSR pass runs only when it enlarges; at the source size
      // its result is the source (as for the Video Effects families).
      bool firstSrRuns(uint32_t quality)const{return dualSr&&videoSrQuality==quality&&firstSrEnlarges();}
@@ -861,7 +903,7 @@ index bcfd919..58aa011 100644
      bool vfgAutoRegulate=false;
      bool fgSmooth=false;
      bool vfgFastFallback=false; // live 2X with vfgAutoRegulate: also load the next faster VFG model
-@@ -228,6 +262,15 @@ struct EnhanceGraphDesc {
+@@ -228,6 +263,15 @@ struct EnhanceGraphDesc {
      bool borderGuardOwnHalfFlow=false;
      // DLSS-G performance mode (ngx/DlssgLite.h): DLSS frame generation only.
      bool dlssgLite=false;
@@ -877,7 +919,7 @@ index bcfd919..58aa011 100644
      engine::ContentRate contentRate=engine::ContentRate::Transport;
      engine::NrSettings model;
      engine::ResidualSettings residual;
-@@ -682,6 +725,16 @@ struct EnhanceGraphDesc {
+@@ -682,6 +726,16 @@ struct EnhanceGraphDesc {
      std::optional<uint32_t> nrAutoPoolLayer;
  };
  
@@ -894,7 +936,7 @@ index bcfd919..58aa011 100644
  class EnhanceGraph {
  public:
      EnhanceGraph(gfx::D3D12DeviceContext& context, gfx::CommandSlotRing& ring,
-@@ -722,6 +775,14 @@ public:
+@@ -722,6 +776,14 @@ public:
          FrameBatch batch;
          uint32_t fgCandidates=0,fgEvaluated=0,fgSkippedBeforeEval=0,fgSkippedForReset=0;
          bool historyReset=false,fgRecovery=false,fgBudgetSeed=false,fgReduced=false,fgFast=false,fgMixedFallback=false,fgFastForBudget=false;
@@ -909,7 +951,7 @@ index bcfd919..58aa011 100644
          ResetReason detectedReset=ResetReason::None;
          int measuredContentRate=0;
          double ptsMs = 0.0;
-@@ -875,8 +936,32 @@ public:
+@@ -875,8 +937,32 @@ public:
      Extent smartSrExtent() const { return {smartSrW_,smartSrH_}; }
      const SmartSrVerdict& smartSrVerdict() const { return smartSrVerdict_; }
      bool nrEnabled() const { return nrEnabled_ && !nrPreparing_; }
@@ -942,7 +984,7 @@ index bcfd919..58aa011 100644
      bool hdrOutput() const { return desc_.hdrOutput; }
      // Whether the *source* is HDR (PQ/HLG ingress). The brightness curve is restricted
      // to real HDR sources: an SDR source has no true highlights, so the roll-off and
-@@ -935,6 +1020,33 @@ public:
+@@ -935,6 +1021,33 @@ public:
      bool fsrEnabled() const { return desc_.enableFg && !desc_.noFeatures && !desc_.stillImage && engine::fsrFrameGeneration(desc_.frameGenerationBackend); }
      bool fsrActive() const;
      bool amfFrcEnabled() const { return desc_.enableFg && !desc_.noFeatures && !desc_.stillImage && desc_.frameGenerationBackend==engine::FrameGenerationBackend::AmdFrc; }
@@ -976,7 +1018,7 @@ index bcfd919..58aa011 100644
      bool amfFrcActive() const;
      bool rifeEnabled() const { return desc_.enableFg && !desc_.noFeatures && !desc_.stillImage && desc_.frameGenerationBackend==engine::FrameGenerationBackend::Rife; }
      bool rifeActive() const;
-@@ -949,6 +1061,42 @@ public:
+@@ -949,6 +1062,42 @@ public:
      // XeSS generates in the present sink; FSR and DLSSG generate in the graph.
      // All backends consume the same guidance motion texture.
      bool presentSinkFg() const { return xessEnabled(); }
@@ -1019,7 +1061,7 @@ index bcfd919..58aa011 100644
      // AMD FSR upscaling replaces the SR stage; it is a FidelityFX effect, not
      // an NGX feature, so it also works on non-NVIDIA adapters.
      // Double SR may run FSR in either pass; each pass is its own FidelityFX context.
-@@ -956,6 +1104,10 @@ public:
+@@ -956,6 +1105,10 @@ public:
          (desc_.finalSrQuality()==engine::kVideoSrFsr || desc_.firstSrRuns(engine::kVideoSrFsr)); }
      // Out of line: the backend type is only forward declared here.
      bool fsrSrEnabled() const;
@@ -1030,7 +1072,7 @@ index bcfd919..58aa011 100644
      // AMD FSR4 ML upscaling via user-supplied driver DLL: Intel Arc only;
      // temporal, same low-resolution motion harness as FSR/XeSS.
      bool fsr4SrRequested() const { return desc_.enableSr && !desc_.stillImage &&
-@@ -982,6 +1134,7 @@ public:
+@@ -982,6 +1135,7 @@ public:
      ID3D12Resource* generatedFrameResource(uint32_t slot) const;
      // Guidance outputs (quality statistics; diagnostic readback only).
      ID3D12Resource* flowResource() const { return flowTex_.Get(); }
@@ -1038,7 +1080,7 @@ index bcfd919..58aa011 100644
      ID3D12Resource* confidenceResource() const { return confTex_.Get(); }
      // Test-only borrowed ingress output. Read after process, restore NON_PIXEL_SHADER_RESOURCE.
      ID3D12Resource* diagnosticLinearInput() const { return srcRgba_.Get(); }
-@@ -1094,9 +1247,17 @@ private:
+@@ -1094,9 +1248,17 @@ private:
      bool initVfg();
      bool initAmdVfg();
      bool initAmfFrc();
@@ -1056,7 +1098,7 @@ index bcfd919..58aa011 100644
      // RTX 40 series: opens the Blackwell-only multi-frame gate in the mapped
      // DLSS-G runtime. Never touched on any other architecture.
      void applyAdaMfgUnlock();
-@@ -1140,6 +1301,7 @@ private:
+@@ -1140,6 +1302,7 @@ private:
      size_t rgbPitch_=0;
      ComPtr<ID3D12Resource> workRgba_;
      ComPtr<ID3D12Resource> videoSrInput_,videoSrOutput_;
@@ -1064,7 +1106,7 @@ index bcfd919..58aa011 100644
      ComPtr<ID3D12Resource> srPrescaled_; // linear second-SR input: the double SR reduction of the first result
      // Smart SR (SmartSr.h): probes every kSmartSrProbeInterval frames; after
      // kSmartSrProbeStreak equal votes the render extent (smartSrW_ x smartSrH_,
-@@ -1210,6 +1372,9 @@ private:
+@@ -1210,6 +1373,9 @@ private:
      // (uncovered background). Only with flowRefine_; VEYRA_TEST_FLOW_CONSISTENCY=0 leaves
      // NVOF forward-only (photometric refinement). NR/SR never read it.
      bool flowConsistency_=false;
@@ -1074,7 +1116,7 @@ index bcfd919..58aa011 100644
      ComPtr<ID3D12Resource> nvofReverseTex_,nvofReverseCostTex_;
      // FidelityFX flow has no backward output: FlowClaim's previous-frame claims stand in
      // for the forward-backward check (same VEYRA_TEST_FLOW_CONSISTENCY switch).
-@@ -1243,6 +1408,7 @@ private:
+@@ -1243,6 +1409,7 @@ private:
      ComputePass yuvPass_, encPass_, decPass_, blitPass_, uploadPass_, densifyPass_;
      ComputePass amdHdrEncodePass_, amdHdrRestorePass_;
      float toneMapPeakNits_=0; // latched per graph/source; never varies with frame brightness
@@ -1082,7 +1124,7 @@ index bcfd919..58aa011 100644
      ComputePass rgbPass_,hdrVideoSrPass_;
      ComputePass srPrescalePass_,srResolvePass_;
      ComputePass workReducePass_;   // source -> display-capped preview extent
-@@ -1441,10 +1607,55 @@ private:
+@@ -1441,10 +1608,55 @@ private:
      // pass and, under double SR, the first pass when that family is chosen there.
      std::unique_ptr<VfxSrBackend> vfxSrBackend_;
      std::unique_ptr<VfxSrBackend> firstVfxSrBackend_;
@@ -1138,7 +1180,7 @@ index bcfd919..58aa011 100644
      std::unique_ptr<gfx::RifeDmlBackend> rife_;
      std::unique_ptr<HudLock> hudLock_;  // Live HUD Lock (from PushFPS)
      bool initHudLock();
-@@ -1470,9 +1681,10 @@ private:
+@@ -1470,9 +1682,10 @@ private:
      // Index 0 is the optional first pass, index 1 is the final or only pass.
      std::array<std::unique_ptr<NisScaler>, 2> nisSr_;
      std::array<std::unique_ptr<gfx::AmfVideoSrBackend>, 2> amfSr_;
@@ -9670,7 +9712,7 @@ index b4591a4..724abd0 100644
 +}
  }
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index 2bd0379..532226d 100644
+index 2bd0379..31ed07c 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
 @@ -8,6 +8,7 @@
@@ -9899,6 +9941,18 @@ index 2bd0379..532226d 100644
      const auto isNgx = [vsr183Native](uint32_t q) {
          return engine::ngxVideoSr(q) || (vsr183Native && (engine::vfxVideoSr(q) || engine::deblurVideoSr(q)));
      };
+@@ -118,9 +308,9 @@ unsigned vfxVideoSrPasses(const EnhanceGraphDesc& d, bool vsr183Native = false){
+     if (vsr183Native) return 0u;
+     return unsigned(engine::vfxVideoSr(finalVideoSrQuality(d))) + unsigned(vfxFirstSrPass(d, false));
+ }
+-bool temporalSrQuality(uint32_t quality){return engine::temporalVideoSr(quality);}
++bool temporalSrQuality(uint32_t quality){return engine::temporalVideoSr(quality);}   // sizes: any temporal SR the graph may run
+ bool temporalSrPass(const EnhanceGraphDesc& d){
+-    return temporalSrQuality(finalVideoSrQuality(d))||(d.dualSr&&temporalSrQuality(d.videoSrQuality));
++    return engine::temporalVideoSr(finalVideoSrQuality(d),d.dlssSrHistory)||(d.dualSr&&engine::temporalVideoSr(d.videoSrQuality,d.dlssSrHistory));
+ }
+ // Double SR with at least one DLSS SR / FSR pass. Two RTX Video SR passes keep
+ // their original path (runVideoSr) command for command.
 @@ -134,6 +324,7 @@ const char* srRuntimeName(uint32_t quality){
      case engine::kVideoSrXess:return "xess";
      case engine::kVideoSrFsr4:return "fsr4";
@@ -11245,6 +11299,15 @@ index 2bd0379..532226d 100644
      // The pair straddling a cut is not dispatched. Drop CPU history as soon
      // as it is skipped so the first pair in the new scene never reads it.
      if(amdPyr_&&(reset||!prevValid_||!runMotion)){
+@@ -5121,7 +6040,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+     }
+     const bool needNrFlowForMotion = nrEnabled_ && (desc_.nrUsesFlow() || nrReusePass_ != nullptr);
+     const bool needBaseFlowForMotion = (!flowRefine_ && !amdPlaneMotionActive() && effectiveFgUsesFlow() && (presentSinkFg() || fgEnabled_ || hudProtect_ != nullptr)) ||
+-        (srEnabled_ && desc_.srUsesFlow() && desc_.finalSrQuality() == 0);
++        (srEnabled_ && desc_.srUsesFlow() && desc_.finalSrQuality() == 0 && desc_.dlssSrHistory);
+     const bool needDenseFlow = (!flowRefine_ && !amdPlaneMotionActive()) || nvofStandalone_ || borderGuard_ != nullptr ||
+         needNrFlowForMotion || needBaseFlowForMotion || (srEnabled_ && desc_.srUsesFlow() && temporalSrPass(desc_)) ||
+         firstSrFlow_ != nullptr || secondSrFlow_ != nullptr || dlaaRequested();
 @@ -5170,19 +6089,34 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
                                    exact3To2?downsampleEncode3To2Pass_:downsampleEncodePass_;
              recordLanczos2Reduce(list, reduction,
@@ -11443,6 +11506,15 @@ index 2bd0379..532226d 100644
          else tracker_.transition(list,output,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
          failedBackend_ = failureBeforeSr;
          return true;
+@@ -5533,7 +6509,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+             auto* target=restore.raw?restore.raw.Get():output;
+             readable({color,motion,fsrSrDepth_.Get()});tracker_.transition(list,target,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+             ngx::DlssSrBackend::EvalDesc ed{};
+-            ed.color=color;ed.output=target;ed.depth=fsrSrDepth_.Get();ed.motionVectors=motion;ed.reset=reset;
++            ed.color=color;ed.output=target;ed.depth=fsrSrDepth_.Get();ed.motionVectors=motion;ed.reset=reset||!desc_.dlssSrHistory;
+             if(!backend.evaluate(list,ngxParams_,ed,st)){failedBackend_=engine::FailedBackend::Sr;veyra::log::error("dual-sr","DLSS SR evaluate failed");return false;}
+             finishTemporalOutput(list,restore,output);return true;
+         };
 @@ -5612,6 +6588,7 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
          if(quality==engine::kVideoSrXess)return first?bool(firstXessSrBackend_):bool(xessSrBackend_);
          if(quality==engine::kVideoSrFsr4)return first?(firstFsr4SrBackend_&&firstFsr4SrBackend_->created()):(fsr4SrBackend_&&fsr4SrBackend_->created());
@@ -11460,10 +11532,15 @@ index 2bd0379..532226d 100644
          if(!runVideoSr())return false;
      } else if (!mixed && srEnabled_ && srBackend_ && srBackend_->created()) {
          gpuTimer_.mark(list,GpuStage::Sr);
-@@ -5690,13 +6667,28 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
-         ed.motionVectors = haveFlow&&desc_.srUsesFlow()&&hasBaseFlow_?baseFlow_.Get():nrZeroMotion_.Get();
+@@ -5687,16 +6664,31 @@ bool EnhanceGraph::process(const AVFrame* frame, double ptsMs, bool reset, Frame
+         tracker_.transition(list,ed.color,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+         ed.output = target;
+         ed.depth = nrZeroDepth_.Get();
+-        ed.motionVectors = haveFlow&&desc_.srUsesFlow()&&hasBaseFlow_?baseFlow_.Get():nrZeroMotion_.Get();
++        ed.motionVectors = desc_.dlssSrHistory&&haveFlow&&desc_.srUsesFlow()&&hasBaseFlow_?baseFlow_.Get():nrZeroMotion_.Get();
          if(desc_.srMotionProbe)ed.motionVectors=desc_.srMotionProbe;
-         ed.reset = reset;
+-        ed.reset = reset;
++        ed.reset = reset||!desc_.dlssSrHistory;
 +        auto* codedIn=srCodedInput_[1].Get();auto* codedOut=srCodedOutput_[1].Get();
 +        if(codedIn){
 +            transferCodedSdr(list,slot,ed.color,codedIn,true);ed.color=codedIn;
@@ -11991,6 +12068,15 @@ index 2bd0379..532226d 100644
          frame.validity=GenerationValidity::Valid;++metrics_.fgGeneratedFrames;
          return true;
      }
+@@ -6784,7 +7986,7 @@ bool EnhanceGraph::applySettings(const engine::EnhancementSettings& s,const Enha
+         ?s.effectiveFgMotion(amdAdapter):s.fgMotion;
+     if(nextAmdObject!=desc_.amdFlowObject||s.hdrOutputMode!=desc_.hdrOutputMode||
+        (desc_.enableFg&&nextFgMotion!=desc_.fgMotion)||
+-       (desc_.enableSr&&s.srMotion!=desc_.srMotion)||
++       (desc_.enableSr&&(s.srMotion!=desc_.srMotion||s.dlssSrHistory!=desc_.dlssSrHistory))||
+        (desc_.enableNr&&s.nrMotion!=desc_.nrMotion))return false;
+     // These change the admitted split topology/reference contract. Refuse
+     // before mutating any live parameter; the controller must rebuild.
 @@ -6850,7 +8052,8 @@ bool EnhanceGraph::applySettings(const engine::EnhancementSettings& s,const Enha
         (desc_.enableNr&&s.nrRuntime!=desc_.nrRuntime)||
         (desc_.enableFg&&(nextFgMultiplier!=desc_.fgMultiplier||s.frameGenerationBackend!=desc_.frameGenerationBackend||
@@ -17780,7 +17866,7 @@ index 0000000..b39c18f
 +}
 +}
 diff --git a/tests/integration/SrQualityTests.cpp b/tests/integration/SrQualityTests.cpp
-index 150c1fb..20b1904 100644
+index 150c1fb..f9f74ba 100644
 --- a/tests/integration/SrQualityTests.cpp
 +++ b/tests/integration/SrQualityTests.cpp
 @@ -1,5 +1,6 @@
@@ -17811,7 +17897,7 @@ index 150c1fb..20b1904 100644
      gfx::D3D12DeviceContext ctx;gfx::CommandSlotRing ring;Status status;
      if(!ctx.initialize({},status)||!ring.initialize(ctx.device(),ctx.directQueue(),ctx.fence(),ctx.fenceEvent(),4,status))return 2;
 -    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;};
-+    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;float vectors=0;bool probe=true,refined=false,validate=true,zero=false,resetEach=false;};
++    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;float vectors=0;bool probe=true,refined=false,validate=true,zero=false,history=true;};
      bool ok=true;
 -    const std::vector<Case> cases=models
 +    // product-flow arms (pan and real motion): flow, validation off, refined, refined + validation off
@@ -17822,8 +17908,8 @@ index 150c1fb..20b1904 100644
 +        ?withFlow({{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},
 +            {"dlss-M",0,false,true,1,1},{"dlss-M-zero",0,false,true,1,0},{"dlss-M-neg",0,false,true,1,-1}})
 +        :moving?withFlow({{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},
-+            // floors: zero vectors (history kept); reset every frame (DLSS as a spatial upscaler)
-+            {"dlss-M-zero",0,false,true,1,0,false,false,true,true},{"dlss-M-reset",0,false,true,1,1,false,false,true,false,true}})
++            // floors: zero vectors (history kept); the default, no history (reset every frame, DLSS as a spatial upscaler)
++            {"dlss-M-zero",0,false,true,1,0,false,false,true,true},{"dlss-M-reset",0,false,true,1,1,false,false,true,false,false}})
 +        :models
          ?std::vector<Case>{{"dlss-K",0,false,true,0},{"dlss-M",0,false,true,1},{"dlss-L",0,false,true,2}}
          :xessOnly?std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"xess",engine::kVideoSrXess,false,true}}
@@ -17833,11 +17919,13 @@ index 150c1fb..20b1904 100644
      for(const auto test:cases){
          source::MediaFileSource media;source::SourceOpenDesc open;open.path=path;open.preferHardwareDecode=false;
          if(!media.open(open)||!media.seek({seconds,1}))return 2;
-@@ -49,11 +64,24 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+@@ -48,12 +63,25 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+         }while(packet.pts.toDouble()+1e-6<seconds);
          const double startPts=packet.pts.toDouble();
          engine::EnhancementSettings settings;settings.nr=false;settings.sr=!test.reference;settings.multiplier=1;
-         settings.videoSrQuality=test.quality;settings.dlssSrModel=test.model;settings.srTarget=outputHeight==1440?pipeline::SrTarget::Qhd:pipeline::SrTarget::Uhd4K;
+-        settings.videoSrQuality=test.quality;settings.dlssSrModel=test.model;settings.srTarget=outputHeight==1440?pipeline::SrTarget::Qhd:pipeline::SrTarget::Uhd4K;
 -        settings.nrPolicy=pipeline::NrSizePolicy::Native;settings.srMotion=zeroMotion?engine::MotionSource::Zero:engine::MotionSource::OpticalFlow;
++        settings.videoSrQuality=test.quality;settings.dlssSrModel=test.model;settings.dlssSrHistory=test.history;settings.srTarget=outputHeight==1440?pipeline::SrTarget::Qhd:pipeline::SrTarget::Uhd4K;
 +        settings.nrPolicy=pipeline::NrSizePolicy::Native;settings.srMotion=zeroMotion||test.zero?engine::MotionSource::Zero:engine::MotionSource::OpticalFlow;
          engine::StageRequest request;request.height=test.reference?outputHeight:inputHeight;request.width=request.height*16/9;request.sr=settings.sr;
          pipeline::EnhanceGraphDesc desc;engine::describeStages(request,settings,desc);
@@ -17933,8 +18021,7 @@ index 150c1fb..20b1904 100644
              frame->color_range=AVCOL_RANGE_JPEG;frame->color_primaries=natural->color_primaries;frame->color_trc=natural->color_trc;frame->colorspace=AVCOL_SPC_RGB;
              pipeline::EnhanceGraph::FrameOutputs out;
              lastPts=moving?packet.pts.toDouble():seconds+i/30.0;
--            passed=graph.process(frame,lastPts*1000,i==0,out,i+1)&&ring.waitIdle();
-+            passed=graph.process(frame,lastPts*1000,i==0||test.resetEach,out,i+1)&&ring.waitIdle();
+             passed=graph.process(frame,lastPts*1000,i==0,out,i+1)&&ring.waitIdle();
              for(const auto& t:graph.takeGpuTimings()){const auto& v=t.gpu[size_t(diagnostics::GpuStage::Sr)];if(v.milliseconds)timings<<t.identity.sourceFrameId<<','<<*v.milliseconds<<'\n';}
              if(i==0)firstEvaluations=graph.metrics().srEvaluateCount;
 -            if(passed&&(i==0||i==7||i==31)){
