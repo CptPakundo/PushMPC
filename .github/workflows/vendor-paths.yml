@@ -12,7 +12,7 @@
 name: vendor-paths
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
   workflow_dispatch:
 
 concurrency:
@@ -40,7 +40,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & repo/scripts/run-tests.ps1 .\auto_test.exe "$env:RUNNER_TEMP\contract\logic_test.exe"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: check-size (big files only shrink against scripts/size-baseline.json; module files capped)
+      - name: check-size (big files only shrink against scripts/size-baseline.json; module files capped; bare numbers only go down)
         timeout-minutes: 5
         env: { BEFORE: '${{ github.event.before }}', REF: '${{ github.ref }}' }
         run: |
