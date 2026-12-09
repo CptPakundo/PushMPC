@@ -62,6 +62,7 @@ struct Egress {
         curveSlots.clear();
         curvePass = {};
         curveFailed = true;
+        core().resolveHdrHint();   // the output info now says not rewritten + the source's values (hosts re-read it)
         veyra::log::error("pushcore", "HDR curve: ring or pass not made: the curve is off until the next egress build");
         return false;
     }

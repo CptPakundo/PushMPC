@@ -794,8 +794,12 @@ int wmain(int argc, wchar_t** argv) {
     api->outputInfo(core, &oi);
     std::cout << "pushcore: " << oi.description << std::format("\nopen {:.0f} ms, egress {}, output format {}\n", openMs,
                                                                  oi.egressMode == PUSHCORE_EGRESS_DIRECT ? "direct" : "copy", oi.dxgiFormat);
-    if (oi.hdrOutput) std::cout << std::format("OUTPUT META: rewritten={} peak={} min={} cll={} fall={}\n", oi.hdrMetaRewritten, oi.hdr10Metadata.maxMasteringLuminance,
-                                               oi.hdr10Metadata.minMasteringLuminance, oi.hdr10Metadata.maxContentLightLevel, oi.hdr10Metadata.maxFrameAverageLightLevel);
+    const auto outputMeta = [&](const char* when) {   // at open and after the run (a failed curve pass re-resolves it)
+        PushCoreOutputInfo i{};
+        if (api->outputInfo(core, &i) == PUSHCORE_OK && i.hdrOutput) std::cout << std::format("OUTPUT META{}: rewritten={} peak={} min={} cll={} fall={}\n", when,
+            i.hdrMetaRewritten, i.hdr10Metadata.maxMasteringLuminance, i.hdr10Metadata.minMasteringLuminance, i.hdr10Metadata.maxContentLightLevel, i.hdr10Metadata.maxFrameAverageLightLevel);
+    };
+    outputMeta("");
     const uint32_t m = oi.multiplier;
 
     // "Backbuffer": what MPC-VR's presenter would draw into.
@@ -1173,6 +1177,7 @@ int wmain(int argc, wchar_t** argv) {
     std::cout << std::format(
         "RESULT source={} outputs={} real={} generated={} skippedGenerated={} expectedOutputs={} countMismatches={} orderErrors={} ptsErrors={} sizeErrors={} pngs={} pngFailures={}\n",
         submitted, presentedCount, real, generated, s.skippedGenerated, expected, countMismatch, orderErrors, ptsErrors, sizeErrors, pngs, pngFail);
+    outputMeta(" end");
     std::cout << std::format("CUTS held by the cut guard (pushcore stats, read back): {}\n", s.cutGuardCuts);
     std::cout << std::format("SUBTITLE HOLD state {} (0 off, 1 running, 2 unavailable, 3 not in this graph, 4 Auto waiting for text); pixels held: last {}, max {}; loop samples with pixels {}\n",
                              s.subtitleHoldState, s.subtitleHoldPixels, subtitleMax, subtitleSamples);

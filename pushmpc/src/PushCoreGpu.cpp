@@ -4309,7 +4309,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // Every HDR10 output; curve off: the source's own values (0 = absent: hosts keep the source's side data). Curve pass on
     // an HDR source: Veyra's resolve (its fallbacks + overrides; not its swap-chain "send" gate: PushMPC's hosts own no swap
     // chain) through Veyra's clampMetadataToCurve (CLL/FALL to the curve's cap) and hdrMetaRewritten, so hosts replace the static metadata and drop HDR10+ / Dolby Vision (they describe
-    // the un-curved picture; pm::OutputSideRule). Resolved at open and applySettingsLive, as the curve is.
+    // the un-curved picture; pm::OutputSideRule). The preset's metadata block (hdrCurve.meta) is the one Veyra sends with its curve
+    // (VideoPresenter.cpp:560 + 1717-1718): its mastering peak/CLL/FALL override the source's. Resolved at open, applySettingsLive
+    // and a failed curve pass (Egress::curveReady: then not rewritten, the source's values).
     void resolveHdrHint() {
         using namespace veyra::engine;
         hdrRewritten = false; hdrMeta = {};
@@ -4318,7 +4320,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         src.observe(1, gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits);
         hdrRewritten = gd.hdrInput && curveMode(&hdrCurve.k) >= 0;
         HdrMetadataLuminance light{ src.peak, 0, src.cll, src.fall };   // curve off: the source's values as they are (0 = absent)
-        if (hdrRewritten) light = clampMetadataToCurve(resolveHdrMetadataLuminance(gd.hdrMetadata, src), hdrCurve.base, {});
+        if (hdrRewritten) light = clampMetadataToCurve(resolveHdrMetadataLuminance(hdrCurve.meta, src), hdrCurve.base, {});
         hdrMeta.RedPrimary[0] = 35400; hdrMeta.RedPrimary[1] = 14600;     // BT.2020 + D65, as Veyra sends them
         hdrMeta.GreenPrimary[0] = 8500; hdrMeta.GreenPrimary[1] = 39850;
         hdrMeta.BluePrimary[0] = 6550; hdrMeta.BluePrimary[1] = 2300;
