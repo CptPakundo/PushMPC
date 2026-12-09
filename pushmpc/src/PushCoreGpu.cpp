@@ -6428,13 +6428,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // D3D11 texture) or into the copy ring (COPY: a job for flushCopies, its readyValue set there). Nothing is touched
     // before the two early returns: kHandoutFull = the caller holds the whole copy ring (return frames first).
     static constexpr int kHandoutFull = 1;
-    // HDRC-6/8: the ONE answer "the curve pass runs on this output" (handOut, the poll's ring wait), no side effects: graph and
-    // XeFG outputs (Intel VPL FI outputs: no pass yet), HDR in FP16/R10, ring + pass not failed. -1 = none. handOut makes the ring
+    // HDRC-6/8/9: the ONE answer "the curve pass runs on this output" (handOut, the poll's ring wait), no side effects: every
+    // route's outputs (graph, XeFG, Intel VPL FI), HDR in FP16/R10, ring + pass not failed. -1 = none. handOut makes the ring
     int curveMode(const pushmpc::hdrcurve::Constants* k) const {
-        return vplOn || curveFailed ? -1 : pushmpc::hdrcurve::Mode(k, hdrOut, graph->outputFormat());
+        return curveFailed ? -1 : pushmpc::hdrcurve::Mode(k, hdrOut, graph->outputFormat());
     }
-    uint32_t curveRingSize() const { return 2 * graphMultiplier + 2; }
-    // HDRC-2d2b/8: curve = the source frame's record; src = the D3D12 frame the pass reads (graph lease or XeFG capture; none: VPL)
+    uint32_t curveRingSize() const { return 2 * std::max(graphMultiplier, multiplier) + 2; }   // outputs per source frame (VPL/XeFG: theirs)
+    // HDRC-2d2b/8: curve = the source frame's record; src = the D3D12 frame the pass reads (graph lease, XeFG capture, VPL slot)
     int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr,
                 const pushmpc::hdrcurve::Constants* curve = nullptr, ID3D12Resource* src = nullptr) {
         if (graphLease) src = (*graphLease)->texture.Get();
@@ -6525,7 +6525,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                     const PushCoreFrame o{.texture = g.texture, .readyFence = fence12in11.Get(), .readyValue = b.vplReady,
                         .pts100ns = b.prevPts + (b.realPts - b.prevPts) * int64_t(sub) / int64_t(m), .sourceIndex = b.sourceIndex,
                         .kind = PUSHCORE_FRAME_GENERATED, .subframe = sub};
-                    if (handOut(frames, count, o, Lease{.vplSlot = g.slot & 0xFFFF}) != PUSHCORE_OK) return PUSHCORE_ERROR;
+                    const int rv = handOut(frames, count, o, Lease{.vplSlot = g.slot & 0xFFFF}, nullptr, &b.curve, g.res);
+                    if (rv == kHandoutFull) { --b.vplNext; break; }   // the host holds the curve ring: this frame next poll
+                    if (rv != PUSHCORE_OK) return PUSHCORE_ERROR;
                 }
                 if (b.vplNext < b.vplGen.size() || count >= capacity) break;   // the caller's array is full: the real frame next time
             }
@@ -6645,16 +6647,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             }
             if (hrFail(lastPresentCtx4->Signal(fence11.Get(), ++value11), "D3D11 Signal(presented)")) return PUSHCORE_ERROR;
         }
-        if (const int xs = it->second.xefgSlot; xs >= 0) {
-            // XeFG route: the slot may take another capture once the caller's draw (signalled above) is done
-            if (xefg) xefg->release(uint32_t(xs), c ? fence11in12.Get() : nullptr, c ? value11 : 0);
-            leases.erase(it);
-            return PUSHCORE_OK;
-        }
+        // HDRC-9: ONE release: the producer's slot (XeFG capture / VPL frame: reusable once the caller's draw, signalled above,
+        // is done) AND the ring slot the frame went out in (curve or copy ring)
         auto& l = it->second;
-        if (l.vplSlot >= 0) { vpl.released(l.vplSlot, c ? value11 : 0); leases.erase(it); return PUSHCORE_OK; }
-        if (l.curveSlot >= 0 || l.outSlot >= 0) release(l.curveSlot, l.outSlot, value11);   // a ring slot (curve or copy ring)
-        else if (egressMode == PUSHCORE_EGRESS_DIRECT) {
+        if (l.xefgSlot >= 0 && xefg) xefg->release(uint32_t(l.xefgSlot), c ? fence11in12.Get() : nullptr, c ? value11 : 0);
+        if (l.vplSlot >= 0) vpl.released(l.vplSlot, c ? value11 : 0);
+        if (l.curveSlot >= 0 || l.outSlot >= 0) release(l.curveSlot, l.outSlot, value11);
+        else if (egressMode == PUSHCORE_EGRESS_DIRECT && l.graphLease) {
             // The real frame comes last in its batch, so its value also covers the batch's generated reads.
             if (l.kind == PUSHCORE_FRAME_REAL && value11) graph->presentationSubmitted(l.parity, fence11in12.Get(), value11);
         }

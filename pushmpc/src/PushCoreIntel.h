@@ -60,7 +60,7 @@ public:
     bool waitDone(uint32_t ms);           // true when no job is in flight
     // After the job: the D3D12 side (cut guard test, hold over the generated frames, the held copy) and fence12's value
     // covering it (value12 is pushcore's counter for fence12). gens = the generated frames for the caller, in time order.
-    struct Gen { ID3D11Texture2D* texture; int slot; };
+    struct Gen { ID3D11Texture2D* texture; int slot; ID3D12Resource* res; };   // res: the frame on D3D12 (the curve pass reads it)
     bool finish(uint64_t& value12, std::vector<Gen>& gens, std::string& why);
     // the caller is done with a generated frame (fence value of pushcore's caller fence after its draw; 0 = not drawn)
     void released(int slot, uint64_t callerFenceValue);
