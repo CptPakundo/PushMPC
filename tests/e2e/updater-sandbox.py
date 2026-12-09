@@ -73,11 +73,15 @@ PS1 = open(os.path.join(REPO, 'scripts', 'pushmpc-install.ps1'), encoding='utf-8
 pin = {k: re.search(k + r"\s*=\s*'([^']+)'", PS1[PS1.index('NVIDIA = @{'):]).group(1) for k in ('Version', 'Sha256', 'Subset')}   # Prepare-Runtime takes a staged runtime of the pin
 PINS = json.load(open(os.path.join(REPO, 'scripts', 'runtime-pins.json'), encoding='utf-8-sig'))
 OVR, OV = next(iter(PINS['overlay'].items())); OVF = os.path.join(WORK, 'overlay', OVR.rsplit('/', 1)[1])
-if '--real-overlay' not in sys.argv: OV = dict(OV, url='file:///' + OVF.replace('\\', '/'), pin=f'{sha(b"overlay stub")} 12')
-RT = {'rt.txt': b'runtime stub\n', OVR: b'package copy stand-in\n'}   # a runtime of the pinned package: its manifest has no overlay=
-RTM = manifest('runtime', pin['Version'], RT, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n")
-def scripts(d):   # the installer script and the two files it reads; the copied pins carry OV
-    for n in ('pushmpc-install.ps1', 'pm_names.ps1'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
+def runtime_stubs():   # after build_stubs: the package's copy and the offline overlay are stub DLLs (the updater loads runtime DLLs)
+    global OV, RT, RTM
+    if '--real-overlay' not in sys.argv:
+        write(OVF, open(os.path.join(STUBS, 'pushcore.dll'), 'rb').read()); OV = dict(OV, url='file:///' + OVF.replace('\\', '/'), pin=f'{sha(open(OVF, "rb").read())} {os.path.getsize(OVF)}')
+    RT = {'rt.txt': b'runtime stub\n', OVR.replace('/', '\\'): open(os.path.join(STUBS, 'filter-good.ax'), 'rb').read()}   # a runtime of the pinned package, no overlay= (paths as Write-Manifest writes them)
+    RTM = manifest('runtime', pin['Version'], RT, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n")
+    os.makedirs(os.path.join(WORK, 'scripts')); scripts(os.path.join(WORK, 'scripts'))
+def scripts(d):   # the installer script and the files it reads (as Invoke-Package copies them); the copied pins carry OV
+    for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
     json.dump(dict(PINS, overlay={OVR: OV}), open(os.path.join(d, 'runtime-pins.json'), 'w'))
 def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
     d = os.path.join(WORK, f'setup-{ver}')
@@ -150,11 +154,10 @@ CASES = [
      [f'@@info|runtime {pin["Version"]} stays (the installed PushMPC that uses it is newer', '@@info|core 2.0.2 stays', '@@info|filter 2.0.2 stays']),
 ]
 INSES = [INS]
-shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS); os.makedirs(os.path.join(WORK, 'scripts')); scripts(os.path.join(WORK, 'scripts'))
-write(OVF, b'overlay stub')
+shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
 subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
 try:
-    build_stubs()
+    build_stubs(); runtime_stubs()
     for u in ('core', 'filter', 'plexnative'): put(os.path.join(INS, u), u, '1.0.0')
     for p, b in {**RT, 'manifest.txt': RTM}.items(): write(os.path.join(INS, 'runtime', p), b)   # in no release before d
     shutil.copy(EXE, INS)   # an install has it at its root (the script runs that one)
@@ -181,7 +184,7 @@ try:
         if mode == 'tamper':
             st = os.path.join(INS, 'staging', f'plexnative-{ver}', 'unit.txt'); b = bytearray(open(st, 'rb').read()); b[0] ^= 1; write(st, bytes(b))
         before, log0, apps0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log')) if os.path.exists(os.path.join(INS, 'logs', 'updater.log')) else 0, reg(key=APPS)
-        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned') if mode == 'script' else (holding(setup) if newer else setup()) if mode == 'setup' else None
+        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned', '-Xess', 'No') if mode == 'script' else (holding(setup) if newer else setup()) if mode == 'setup' else None
         expect(case, f'apply exit {rc}', (r.returncode if r else upd('--apply', fd)) == rc)
         if r and 'DisplayName' not in apps0: print(f'{case} NOT ASSERTED --no-register (no Apps entry in this hive)')
         elif r: expect(case, '-NoRegister reached the updater: the Apps entry kept its version and size', reg(key=APPS) == apps0)
@@ -204,7 +207,7 @@ try:
         if case in 'def': expect(case, f'runtime has the overlay ({OV["url"]}), its pin in the manifest, fetched once', overlay_ok())
         if case == 'f': expect(case, 'a re-run: the runtime is current', f'@@info|runtime {pin["Version"]} (subset {pin["Subset"]}) is already installed' in out)
         if mode == 'script':
-            r = script('prepare-runtime', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-Machine'); expect(case, 'a re-run: prepare-runtime says current', '@@result|current=1' in r.stdout)
+            r = script('prepare-runtime', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-Xess', 'No', '-Machine'); expect(case, 'a re-run: prepare-runtime says current', '@@result|current=1' in r.stdout)
         if bad and mode != 'setup':
             upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))
         if mode == 'script':   # the script's rollback (an in-use refusal: Setup's, row f)
