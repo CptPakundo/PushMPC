@@ -119,13 +119,13 @@ LOGIC_MODULE(hdr_pin)
     // with every byte value mod 256, escapes in names, two aliases, a written set); malformed text = empty store ----
     { PinStore st; st.pairings = { { { tv1, ScreenId{ "BBB", "TV\tB%", "", 4242, 0x2223 } }, "tv cal.icc", 1765000000123 } };
       PinRecord r; r.instance = "DISPLAY\\X\\1"; r.lastWritten = "tv cal.icc"; r.written = { "tv cal.icc", "a%b.icc" }; r.lastWrittenAt = 1765000000456;
-      r.changeBacks = 3; r.snapshotTaken = r.listPresent = true; for (int i = 0; i < 146; ++i) r.list.push_back(uint8_t(i * 7 + 1)); r.prevDefault = "mon-cal.icc";
+      r.changeBacks = 3; r.snapshotTaken = r.listPresent = true; for (int i = 0; i < 146; ++i) r.list.push_back(uint8_t(i * 7 + 1)); r.prevDefault = "mon-cal.icc"; r.seen = "tv\tcal.icc"; r.seenAt = 1765000000123;
       st.records = { r, PinRecord{ "i2" } };
       const std::string text = SaveStore(st); PinStore back;
       CHECK(LoadStore(text, back)); CHECK_EQ(SaveStore(back), text);
       CHECK(back.pairings.size() == 1 && back.pairings[0].aliases.size() == 2 && SameScreen(back.pairings[0].aliases[0], tv1) && back.pairings[0].aliases[1].name == "TV\tB%");
       CHECK(back.records.size() == 2 && back.records[0].list == r.list && back.records[0].written == r.written && back.records[0].lastWrittenAt == r.lastWrittenAt
-            && back.records[0].changeBacks == 3 && back.records[0].prevDefault == r.prevDefault && back.records[1].list.empty() && !back.records[1].listPresent);
+            && back.records[0].changeBacks == 3 && back.records[0].prevDefault == r.prevDefault && back.records[0].seen == r.seen && back.records[0].seenAt == r.seenAt && !back.records[1].seenAt && back.records[1].list.empty() && !back.records[1].listPresent);
       CHECK(!LoadStore("R\tx\ty\t1\t0\t1\t1\tnot*b64\t\n", back) && back.records.empty() && back.pairings.empty());
       // the pick (only setter of confirmedAt): new screen -> new pairing; a second identity joins via sameAs; re-pick updates
       PinStore p; PickProfile(p, mon, "a.icc", 1); PickProfile(p, tv1, "b.icc", 2); PickProfile(p, other, "b.icc", 2, &tv1); PickProfile(p, tv2, "c.icc", 3);
@@ -155,6 +155,9 @@ LOGIC_MODULE(hdr_pin)
         { "switched by hand after our write: kept", { a }, { "tv-cal.icc" }, "start hand=old-unpaired.icc play start start", { "old-unpaired.icc" }, 1, PinWord::Changed },
         { "switched by hand after it was found right: kept", { a }, { "mon-cal.icc" }, "start hand=tv-cal.icc start start", { "tv-cal.icc" }, 0, PinWord::Changed },
         { "a new pick ends the user's own switch", { a }, { "mon-cal.icc" }, "start hand=tv-cal.icc start pick=mon-cal.icc start", { "mon-cal.icc" }, 1, PinWord::Pinned },
+        { "switched by hand between the pick and the first start: kept", { a }, { "tv-cal.icc" }, "pick=mon-cal.icc hand=old-unpaired.icc play start start", { "old-unpaired.icc" }, 0, PinWord::Changed },
+        { "the same, with no default at the pick", { a }, { "" }, "pick=mon-cal.icc hand=tv-cal.icc start", { "tv-cal.icc" }, 0, PinWord::Changed },
+        { "picked and left alone: set once", { a }, { "tv-cal.icc" }, "pick=mon-cal.icc start start", { "mon-cal.icc" }, 1, PinWord::Pinned },
         { "a screen plugged in while playing", { a, b }, { "mon-cal.icc", "mon-cal.icc" }, "unplug start plug join", { "mon-cal.icc", "tv-cal.icc" }, 1, PinWord::Pinned },
         { "the TV's other identity on a new connection", { real("p3", tv2) }, { "" }, "start", { "tv-cal.icc" }, 1, PinWord::Pinned },
         { "two identical screens: not told apart, not written", { b, real("p3", tv1) }, { "", "" }, "start", { "", "" }, 0, PinWord::OwnOnly },
@@ -169,6 +172,13 @@ LOGIC_MODULE(hdr_pin)
         { "PushMPC only", { a }, { "tv-cal.icc" }, "mode=own start", { "tv-cal.icc" }, 0, PinWord::OwnOnly },
         { "off: a player already open stops pinning", { a, b }, { "tv-cal.icc", "" }, "unplug start mode=off plug join", { "mon-cal.icc", "" }, 1, PinWord::None },
     };
+    // a screen that may not be pinned: the page's key, and the pick stores nothing
+    const auto f = [&](void (*m)(display::DisplayFacts&)) { return display::Resolve({ with(a, m) })[0]; };
+    const std::pair<display::Display, const char*> blocked[] = {
+        { f([](display::DisplayFacts& x) { x.transport = display::Transport::IndirectVirtual; }), "virtual" }, { f([](display::DisplayFacts& x) { x.remoteSession = true; }), "remote" },
+        { f([](display::DisplayFacts& x) { x.edidValid = false; }), "unknown" }, { f(clone), "cloned" }, { display::Resolve({ b, real("p3", tv1) })[0], "identical" } };
+    for (const auto& x : blocked) { PinStore st; const char* why = PinBlocked(x.first); CHECK_EQ(std::string(why ? why : ""), std::string(x.second)); CHECK(!PickOnScreen(st, x.first, { true, true, "" }, "mon-cal.icc", 1) && st.pairings.empty() && st.records.empty()); }
+    CHECK(!PinBlocked(display::Resolve({ a })[0]));
     for (const PcRow& r : pc) {
         struct Dies {};
         std::vector<display::DisplayFacts> now = r.live; std::vector<std::string> def = r.def;
@@ -179,7 +189,7 @@ LOGIC_MODULE(hdr_pin)
             const std::string arg = step.substr((std::min)(step.size(), step.find('=') + 1));
             ++t;
             if (step.rfind("hand=", 0) == 0) { def[0] = arg; continue; }
-            if (step.rfind("pick=", 0) == 0) { PinStore st; LoadStore(disk, st); PickProfile(st, now[0].edid, arg, t); disk = SaveStore(st); continue; }
+            if (step.rfind("pick=", 0) == 0) { PinStore st; LoadStore(disk, st); PickOnScreen(st, display::Resolve(now)[0], { true, true, def[0] }, arg, t); disk = SaveStore(st); continue; }
             if (step.rfind("mode=", 0) == 0) { mode = arg == "off" ? PinMode::Off : PinMode::OwnNumbers; continue; }
             if (step == "unplug") { now.resize(1); continue; }
             if (step == "plug") { now = r.live; continue; }

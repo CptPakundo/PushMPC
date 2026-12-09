@@ -1,14 +1,18 @@
 // PushMPC companion app: the "HDR calibration" block (HDRPIN design: one confirmed calibration profile per screen).
 // Data in, change out, like rows.js: HdrPin.render(el, model) draws from ONE model object and every user action calls
 // model.onChange({mode} | {screen, profile} | {screen, keep: true} | {screen, switchBack: true} | {giveBack: true}); the
-// host maps them to the store (UpdatePinStore + PickProfile / UndoAllPins) and renders again with the result.
+// host maps them to the store (UpdatePinStore + PickOnScreen / UndoAllPins) and renders again with the result.
 // model = {mode: 'off'|'player'|'everywhere', screens: [{id, name, edidMaxNits, profiles: [{name, peakNits}], chosen,
-//          decision: 'none'|'pinned'|'askKeepMine', windowsProfile}], giveBack: {state: 'idle'|'done'|'partial',
+//          decision: 'none'|'pinned'|'askKeepMine', windowsProfile,
+//          blocked: null|'virtual'|'remote'|'unknown'|'cloned'|'identical' (PinBlocked's key)}], giveBack: {state: 'idle'|'done'|'partial',
 //          failedScreens: [id]}, error: null|'busy'|'reset'} (the host's key from PinSaveNote). Shared controls only (style.css .dd/.btn, tip.js).
 (() => {
   const P = (typeof module !== 'undefined' ? require('./pm_names.js') : window.PmNames).kProductName;   // the names table
   const MODES = [['off', 'Off'], ['player', 'Use for ' + P + ' only'], ['everywhere', 'Use everywhere']];
   const ERR = { busy: 'Couldn\'t save the choice; try again', reset: 'Saved choices were damaged and were reset' };
+  const WHY = { virtual: 'This is a virtual screen; it has no calibration of its own.', remote: 'This is a remote session; its screen can\'t be calibrated from here.',
+    unknown: 'This screen doesn\'t say what it is, so a pick could land on the wrong one.', cloned: 'This screen shows the same picture as another one. Extend the desktop to pick.',
+    identical: 'Two screens of this model look the same to Windows, so a pick could land on the wrong one.' };
   const { h, dd: select } = typeof module !== 'undefined' ? require('./dom.js') : window.Dom;   // the one helper + drop-down
   const btn = (cls, txt, tip, act) => { const b = h('button', cls, txt, tip); b.type = 'button'; b.onclick = act; return b; };
 
@@ -25,11 +29,11 @@
     const grid = h('div', 'hp-grid');
     (m.screens || []).forEach(s => {
       const opts = [['', 'None'], ...s.profiles.map(p => [p.name, p.name + ' - ' + p.peakNits + ' nits'])];
-      const dd = select(opts, s.chosen || '', 'Calibration profile for ' + s.name + '. The figure is the peak brightness stored in ' +
+      const dd = select(opts, s.blocked ? '' : s.chosen || '', WHY[s.blocked] || 'Calibration profile for ' + s.name + '. The figure is the peak brightness stored in ' +
         'the profile; screen max is what the screen itself reports. None leaves this screen alone.' +
-        (off ? ' Turn HDR calibration on to pick.' : ''), v => send({ screen: s.id, profile: v }), off);
+        (off ? ' Turn HDR calibration on to pick.' : ''), v => send({ screen: s.id, profile: v }), off || !!s.blocked);
       grid.append(h('span', 'hp-name', s.name), dd, h('span', 't2', 'screen max ' + s.edidMaxNits));
-      if (s.decision === 'askKeepMine' && !off) {
+      if (s.decision === 'askKeepMine' && !off && !s.blocked) {
         const k = h('div', 'hp-ask');
         k.append(h('span', 't2', 'Windows uses ' + (s.windowsProfile || 'no profile') + ' now'),
           btn('btn sm', 'Keep', 'Keep the profile Windows uses now and pick it for this screen from here on.', () => send({ screen: s.id, keep: true })),
