@@ -44,7 +44,7 @@
     });
     el.append(grid);
     const end = h('div', 'hp-top');
-    end.append(btn('btn', 'Give Windows its old profiles back', gb.saved ? 'Turns HDR calibration off and sets every screen back to the ' +
+    end.append(btn('btn', 'Restore Windows profiles', gb.saved ? 'Turns HDR calibration off and sets every screen back to the ' +
       'profile it had before ' + P + ' changed it.' : 'Nothing to give back: ' + P + ' has not changed a screen\'s profile.', () => send({ giveBack: true }), !gb.saved));
     const name = id => ((m.screens || []).find(s => s.id === id) || { name: 'a screen not connected now' }).name;
     if (gb.state === 'done') end.append(h('span', 'hp-note', 'Done'));

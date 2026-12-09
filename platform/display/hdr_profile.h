@@ -160,7 +160,7 @@ inline bool ReadIcmList(const std::string& instance, bool& present, std::vector<
     return ok;
 }
 
-// Called only by UndoAllPins (the "give Windows its old profiles back" path). Undo = remove every name PushMPC added (never one
+// Called only by UndoAllPins (the "Restore Windows profiles" button, Uninstall). Undo = remove every name PushMPC added (never one
 // the snapshot held; a name that is not there is no failure: a crash may have come before the write) and put the previous
 // default back, unless the user has chosen another one since (that choice stays). True = the list equals the snapshot byte for
 // byte, or the user's own choice is kept (mismatch: report, no retry; critic #12).
@@ -270,7 +270,7 @@ inline PinOs WinPinOs(const std::vector<ActiveDisplay>& live)
     os.clock = &UnixMs;
     return os;
 }
-// Uninstall / "give Windows its old profiles back": live screens through the OS calls (UndoPin), absent ones from their saved
+// Uninstall / "Restore Windows profiles": live screens through the OS calls (UndoPin), absent ones from their saved
 // raw list (RestoreIcmList), under the store lock. Restored rows leave the store, pairings stay (the user can switch it back
 // on); all = false: at least one did not restore (kept, reported by the host; rows of a store that was Reset cannot be read,
 // so they are not given back). The host sets the setting to Off BEFORE this call.
