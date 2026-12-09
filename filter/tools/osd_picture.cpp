@@ -4,9 +4,8 @@
 // 0.93). No window. Versions shown are read from files (scripts/engine-pin.json for the engine, the DLSS-G / NGX VSR DLL's file
 // version, the adapter's driver), never typed in; an unreadable one shows the name alone.
 //   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [unused] [runtime manifest] [detail 0|1|2]
-//               [still.png of width x height, or -] [proof line 0|1] [corner 0|1] [graph seq 0|1|2|4] [--gpu=<PushMpcHlsl.h>]
-// P882 --gpu: ALSO renders the REAL shader offscreen (kHlsl read from the given source between the filter's markers, compiled as
-// the filter compiles it: D3DCompile "pushmpcfilter", after OsdHlslDefines (OSD-M7b), OPTIMIZATION_LEVEL3; VS + PS_RGB; cbuffer O by the filter's own
+//               [still.png of width x height, or -] [proof line 0|1] [corner 0|1] [graph seq 0|1|2|4] [--gpu]
+// P882 --gpu: ALSO renders the REAL shaders offscreen (the same arrays as the filter: VS + PS_RGB, CS_RGB2Y416); cbuffer O by the filter's own
 // OsdCbFill; t3 from OsdGraphGpuCols; adapter 0, WARP fallback; offscreen texture, no window / swap chain), writes <out>-gpu.png,
 // <out>-diff.png (max |diff| over channels x 32) and crops, and prints max-abs / count > 2/255 per region (frame, box, graph A).
 #include "../src/PushMpcOsdSources.h"   // OSD-M7b: the Detail view's outside facts (includes PushMpcOsdText.h)
@@ -18,7 +17,7 @@
 #include "wic_png.h"   // VRR-W7: the tools' one PNG writer
 #include <dxgi.h>
 #include <d3d11.h>
-#include <d3dcompiler.h>
+#include "d3d11_built.h"   // the filter's own shader arrays (pushmpc/shaders/d3d11.cmake)
 #include <wrl/client.h>
 #include <fstream>
 #include <memory>
@@ -81,18 +80,12 @@ static bool LoadPng(const std::wstring& path, std::vector<uint8_t>& bgr, UINT w,
     return ok;
 }
 
-// P882: the REAL PS_RGB offscreen. src = PushMpcHlsl.h (kHlsl between its markers, as hlsl_check.py); bg = the BGR
+// P882: the REAL PS_RGB offscreen. bg = the BGR
 // picture under the box (w x h), out = the BGR result; t3 = the graph columns or nullptr (unbound, as the live filter today).
 using Microsoft::WRL::ComPtr;
-static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw, const std::vector<OsdGraphGpuCol>* t3,
-                      const std::vector<uint8_t>& bg, UINT w, UINT h, std::vector<uint8_t>& out, std::string& dev, const std::wstring& dumpHlsl)
+static bool GpuRender(const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw, const std::vector<OsdGraphGpuCol>* t3,
+                      const std::vector<uint8_t>& bg, UINT w, UINT h, std::vector<uint8_t>& out, std::string& dev)
 {
-    std::ifstream f(src, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); const std::string all = ss.str();
-    const std::string m0 = "static const char* kHlsl = R\"(";
-    const size_t a = all.find(m0); const size_t b = a == std::string::npos ? a : all.find(")\";", a + m0.size());
-    if (a == std::string::npos || b == std::string::npos) { dev = "kHlsl markers not found"; return false; }
-    const std::string hlsl = OsdHlslDefines() + all.substr(a + m0.size(), b - a - m0.size());   // OSD-M7b: the size defines, as the filter
-    if (!dumpHlsl.empty()) { std::ofstream d(dumpHlsl, std::ios::binary); d << hlsl; }
     ComPtr<ID3D11Device> d3d; ComPtr<ID3D11DeviceContext> ctx;
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &ctx);
     bool warp = false;
@@ -105,17 +98,9 @@ static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vecto
             for (const wchar_t* p = desc.Description; *p; ++p) dev += char(*p < 128 ? *p : '?');
         }
     }
-    auto compile = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& blob) {   // as the filter's Compile / PushMpcFastStart.h
-        ComPtr<ID3DBlob> err;
-        const HRESULT r = D3DCompile(hlsl.data(), hlsl.size(), "pushmpcfilter", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
-        if (FAILED(r) && err) printf("shader compile %s: %s\n", entry, (const char*)err->GetBufferPointer());
-        return SUCCEEDED(r);
-    };
-    ComPtr<ID3DBlob> vsb, psb;
-    if (!compile("VS", "vs_5_0", vsb) || !compile("PS_RGB", "ps_5_0", psb)) { dev += " (compile failed)"; return false; }
     ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps;
-    d3d->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs);
-    d3d->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps);
+    namespace sh = pushmpc::shaders;
+    if (const char* bad = sh::Create(d3d.Get(), { { &vs, &sh::built::VS }, { &ps, &sh::built::PS_RGB } }, hr)) { dev += " (" + sh::Failed(bad, hr) + ")"; return false; }
     // t0: pushcore's RGBA8 (UNORM, sRGB-encoded values, no _SRGB format), from the BGR still
     std::vector<uint8_t> rgba(size_t(w) * h * 4);
     for (size_t i = 0; i < size_t(w) * h; ++i) { rgba[i * 4] = bg[i * 3 + 2]; rgba[i * 4 + 1] = bg[i * 3 + 1]; rgba[i * 4 + 2] = bg[i * 3]; rgba[i * 4 + 3] = 255; }
@@ -174,25 +159,16 @@ static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vecto
     ctx->Unmap(stg.Get(), 0);
     return true;
 }
-// P904: the REAL HDR10 output offscreen: CS_RGB2Y416 (kHlsl as GpuRender), bound as the filter's SetComputeConstants / Dispatch for an
+// P904: the REAL HDR10 output offscreen: CS_RGB2Y416 (the filter's array, as GpuRender), bound as the filter's SetComputeConstants / Dispatch for an
 // SDR pushcore output (cbuffer S: sdrIn = 1, itmOn = 0, itm2.x = 0 -> PushRgb = SdrToPq): t0 the still as RGBA8, t2 atlas, s0, b1 size,
 // b2 S, b5 O (b0 / b3 / b4 unbound: not read on this path), u3 R16G16B16A16_UNORM; out = 4 x uint16 per pixel (R = Cb, G = Y', B = Cr, A)
-static bool GpuRenderHdr(const std::wstring& src, const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw, const std::vector<uint8_t>& bg,
+static bool GpuRenderHdr(const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw, const std::vector<uint8_t>& bg,
                          UINT w, UINT h, std::vector<uint16_t>& out, std::string& dev, const std::vector<OsdGraphGpuCol>* t3 = nullptr)
 {
-    std::ifstream f(src, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); const std::string all = ss.str();
-    const std::string m0 = "static const char* kHlsl = R\"(";
-    const size_t a = all.find(m0); const size_t b = a == std::string::npos ? a : all.find(")\";", a + m0.size());
-    if (a == std::string::npos || b == std::string::npos) { dev = "kHlsl markers not found"; return false; }
-    const std::string hlsl = OsdHlslDefines() + all.substr(a + m0.size(), b - a - m0.size());   // OSD-M7b: the size defines, as the filter
     ComPtr<ID3D11Device> d3d; ComPtr<ID3D11DeviceContext> ctx;
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &ctx))) { dev = "no hardware D3D11 device"; return false; }
-    ComPtr<ID3DBlob> csb, err;
-    if (FAILED(D3DCompile(hlsl.data(), hlsl.size(), "pushmpcfilter", nullptr, nullptr, "CS_RGB2Y416", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &csb, &err))) {
-        if (err) printf("shader compile CS_RGB2Y416: %s\n", (const char*)err->GetBufferPointer());
-        dev = "CS compile failed"; return false;
-    }
-    ComPtr<ID3D11ComputeShader> cs; d3d->CreateComputeShader(csb->GetBufferPointer(), csb->GetBufferSize(), nullptr, &cs);
+    ComPtr<ID3D11ComputeShader> cs; HRESULT hr = S_OK;
+    if (const char* bad = pushmpc::shaders::Create(d3d.Get(), { { &cs, &pushmpc::shaders::built::CS_RGB2Y416 } }, hr)) { dev = pushmpc::shaders::Failed(bad, hr); return false; }
     std::vector<uint8_t> rgba(size_t(w) * h * 4);
     for (size_t i = 0; i < size_t(w) * h; ++i) { rgba[i * 4] = bg[i * 3 + 2]; rgba[i * 4 + 1] = bg[i * 3 + 1]; rgba[i * 4 + 2] = bg[i * 3]; rgba[i * 4 + 3] = 255; }
     D3D11_TEXTURE2D_DESC td{ w, h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE };
@@ -756,8 +732,7 @@ int wmain(int argc, wchar_t** argv)
         printf("graph crop %dx%d at %d,%d: %s\n", x1 - x0, y1 - y0, x0, y0, SavePng(co, crop, UINT(x1 - x0), UINT(y1 - y0)) ? "PNG-OK" : "FAIL");
     }
     bool gpuOk = true;
-    if (argc > 14 && wcsncmp(argv[14], L"--gpu=", 6) == 0) {   // P882: the REAL shader, offscreen, vs the CPU copy above
-        const std::wstring src = argv[14] + 6;
+    if (argc > 14 && wcscmp(argv[14], L"--gpu") == 0) {   // P882: the REAL shader, offscreen, vs the CPU copy above
         auto named = [&](const wchar_t* suffix, const wchar_t* ext) { std::wstring co = out; const size_t dot = co.rfind(L'.'); co = co.substr(0, dot) + suffix + ext; return co; };
         auto cropSave = [&](const std::vector<uint8_t>& im, const float r[4], int pad, const wchar_t* suffix) {
             const int x0 = std::max(0, int(r[0]) - pad), y0 = std::max(0, int(r[1]) - pad), x1 = std::min(int(w), int(r[2]) + pad), y1 = std::min(int(h), int(r[3]) + pad);
@@ -769,7 +744,7 @@ int wmain(int argc, wchar_t** argv)
         // self-test 1 (pass-through): a zero cbuffer (osdText.w = 0) -> the GPU output must be the still exactly
         auto zero = std::make_unique<OsdCb>();
         std::vector<uint8_t> pass; std::string dev;
-        if (!GpuRender(src, *zero, atlas, aw, nullptr, bg, w, h, pass, dev, named(L"-khlsl", L".hlsl"))) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
+        if (!GpuRender(*zero, atlas, aw, nullptr, bg, w, h, pass, dev)) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
         int passMax = 0; for (size_t i = 0; i < bg.size(); ++i) passMax = std::max(passMax, std::abs(int(pass[i]) - int(bg[i])));
         printf("gpu device: %s\nself-test pass-through (zero cbuffer): max-abs %d -> %s\n", dev.c_str(), passMax, passMax == 0 ? "PASS" : "FAIL");
         gpuOk = passMax == 0;
@@ -796,7 +771,7 @@ int wmain(int argc, wchar_t** argv)
         std::vector<uint8_t> gpu;
         std::vector<OsdGraphGpuCol> gpuT3 = liveArm ? t3live : gcols;
         if (!(liveArm && stacked)) gpuT3.insert(gpuT3.end(), gcols2.begin(), gcols2.end());   // G5: graph 2's points after graph 1's (G8: the live stack's t3 has them)
-        if (!GpuRender(src, *cb, atlas, aw, gpuT3.empty() ? nullptr : &gpuT3, bg, w, h, gpu, dev, L"")) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
+        if (!GpuRender(*cb, atlas, aw, gpuT3.empty() ? nullptr : &gpuT3, bg, w, h, gpu, dev)) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
         SavePng(named(L"-gpu", L".png"), gpu, w, h);
         // the comparison: per pixel max |diff| over channels; heat = x32 (gain), red; regions: frame, box rect, graph A rect
         std::vector<uint8_t> heat(size_t(w) * h * 3, 0);
@@ -826,7 +801,7 @@ int wmain(int argc, wchar_t** argv)
         { char pv[8] = {}; size_t pn = 0; hdrPerturb = getenv_s(&pn, pv, sizeof pv, "PM_P904_HDRPERTURB") == 0 && pn > 1 && pv[0] == '1'; }
         if (hdrArm) {
             std::vector<uint16_t> hz, ho; std::string hd;
-            if (!GpuRenderHdr(src, *zero, atlas, aw, bg, w, h, hz, hd) || !GpuRenderHdr(src, *cb, atlas, aw, bg, w, h, ho, hd, &gpuT3)) { printf("HDR GPU FAIL: %s\n", hd.c_str()); return 7; }
+            if (!GpuRenderHdr(*zero, atlas, aw, bg, w, h, hz, hd) || !GpuRenderHdr(*cb, atlas, aw, bg, w, h, ho, hd, &gpuT3)) { printf("HDR GPU FAIL: %s\n", hd.c_str()); return 7; }
             if (hdrPerturb) printf("HDR PERTURB: CPU mirror white 209 nits (known-answer arm)\n");
             // S1 identity: outside the box rect the OSD render == the zero-cbuffer render, exactly
             int s1 = 0;

@@ -25,7 +25,6 @@
 #include <dxva2api.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
-#include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <shlobj.h>
 #include <KnownFolders.h>
@@ -878,26 +877,8 @@ static int FfTransfer(UINT v) { switch (v) { case 4: return 4; case 5: return 1;
 static constexpr UINT kTransPQ = 15, kTransHLG = 16; // MFVideoTransFunc_2084 / _HLG
 
 // ------------------------------------------------------------------------------------------------ shaders
-#include "PushMpcHlsl.h"         // kHlsl: the shader text (OSD-M3: its own file); OSD-M7b: compiled after its size defines
-static const std::string& HlslText() { static const std::string t = pm::OsdHlslDefines() + kHlsl; return t; }
-
-static HRESULT Compile(const char* entry, const char* target, ComPtr<ID3DBlob>& out)
-{
-    if (fs::Shaders().Get(entry, target, out)) return S_OK;   // fast start: compiled at the input connection or read from the cache
-    ComPtr<ID3DBlob> err;
-    HRESULT hr = D3DCompile(HlslText().data(), HlslText().size(), "pushmpcfilter", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
-    if (FAILED(hr) && err) Log(std::string("shader compile: ") + (const char*)err->GetBufferPointer());
-    return hr;
-}
-// fast start: every entry point the filter compiles, compiled in parallel once per process and kept in a cache file
-static void StartShaderCache()
-{
-    static const std::vector<fs::ShaderCache::Entry> entries = {
-        { "VS", "vs_5_0" }, { "PS_RGB", "ps_5_0" }, { "PS_YUV", "ps_5_0" }, { "CS_RGB2Y410", "cs_5_0" }, { "CS_P0102Y410", "cs_5_0" },
-        { "CS_RGB2Y416", "cs_5_0" }, { "CS_P0102Y416", "cs_5_0" }, { "CS_RGB2P010_Y", "cs_5_0" }, { "CS_RGB2P010_UV", "cs_5_0" },
-        { "CS_P0102P010_Y", "cs_5_0" }, { "CS_P0102P010_UV", "cs_5_0" }, { "CS_ItmStats", "cs_5_0" } };
-    fs::Shaders().Start(HlslText().c_str(), entries, pm::DataPath(L"cache"), PUSHMPC_VERSION_STR, &Log);
-}
+#include "d3d11_built.h"   // the filter's shaders, compiled with it (pushmpc/shaders/d3d11.cmake, filter_output.hlsl)
+namespace built = pushmpc::shaders::built;
 // ------------------------------------------------------------------------------------------------ output formats
 // NV12/P010 = the source format (pass-through); Y416/Y410/P010H = processed HDR10 output (in that order of preference)
 enum class Fmt { None, BGRA, Y410, NV12, P010, P010H, Y416 };
@@ -1839,7 +1820,7 @@ public:
             hr = CreateDevice(idx);
             if (FAILED(hr)) { m_lastRefusal = L"no D3D11 device on MPC Video Renderer's adapter"; return VFW_E_TYPE_NOT_ACCEPTED; }
         }
-        if (m_outFmt.fmt == Fmt::Y416 && !m_y416Uav) { Log("Y416 refused: no typed UAV for Y416 on this GPU; Y410 next"); return VFW_E_TYPE_NOT_ACCEPTED; }
+        if (m_fmtOff >> int(m_outFmt.fmt) & 1) { Log(std::format("{} refused: this GPU cannot draw it (reason above); the next format", FmtName(m_outFmt.fmt))); return VFW_E_TYPE_NOT_ACCEPTED; }
         hr = cfg->ActivateD3D11Decoding(m_device.Get(), m_ctx.Get(), nullptr, 0);
         Log(std::format("ActivateD3D11Decoding(our device, adapter index from MPC-VR {}) -> 0x{:08X}", idx, uint32_t(hr)));
         if (FAILED(hr)) { m_lastRefusal = L"MPC Video Renderer refused ActivateD3D11Decoding"; return VFW_E_TYPE_NOT_ACCEPTED; }
@@ -2332,7 +2313,7 @@ private:
     ComPtr<ID3D11VertexShader> m_vs;
     ComPtr<ID3D11PixelShader> m_psRgb, m_psYuv;
     ComPtr<ID3D11ComputeShader> m_csRgb2Y410, m_csP0102Y410, m_csRgb2Y416, m_csP0102Y416;
-    bool m_y416Uav = false; // typed UAV support of Y416 on our device (else Y416 is refused at connection)
+    unsigned m_fmtOff = 0;   // bit per Fmt our device cannot draw (a refused shader, Y416 without a typed UAV): refused at connection
     ComPtr<ID3D11Buffer> m_cbSize;
     void Dispatch(ID3D11DeviceContext* def, CD3D11Sample* s, ID3D11ComputeShader* cs, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, bool sdrIn, bool srcSdr);
     // P010 HDR output: written through plane UAVs into a scratch texture, then copied into the sample's decoder-bound texture
@@ -2595,7 +2576,6 @@ private:
     std::shared_ptr<SpecDevice> m_spec;
     void FastStartKick()
     {
-        StartShaderCache();
         if (!m_spec && !m_device) {
             auto spec = std::make_shared<SpecDevice>();
             m_spec = spec;
@@ -3078,36 +3058,25 @@ HRESULT CPushMpcFilter::CreateDevice(UINT preferredIndex)
     if (mt) mt->SetMultithreadProtected(TRUE);
     m_device = dev; m_ctx = ctx;
     ctx.As(&m_ctx4);
-    ComPtr<ID3DBlob> vs, p1, p2, p3, p4;
-    if (FAILED(Compile("VS", "vs_5_0", vs)) || FAILED(Compile("PS_RGB", "ps_5_0", p1)) || FAILED(Compile("PS_YUV", "ps_5_0", p2))
-        || FAILED(Compile("CS_RGB2Y410", "cs_5_0", p3)) || FAILED(Compile("CS_P0102Y410", "cs_5_0", p4))) return E_FAIL;
-    dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &m_vs);
-    dev->CreatePixelShader(p1->GetBufferPointer(), p1->GetBufferSize(), nullptr, &m_psRgb);
-    dev->CreatePixelShader(p2->GetBufferPointer(), p2->GetBufferSize(), nullptr, &m_psYuv);
-    dev->CreateComputeShader(p3->GetBufferPointer(), p3->GetBufferSize(), nullptr, &m_csRgb2Y410);
-    dev->CreateComputeShader(p4->GetBufferPointer(), p4->GetBufferSize(), nullptr, &m_csP0102Y410);
-    {
-        ComPtr<ID3DBlob> r1, r2;
-        if (FAILED(Compile("CS_RGB2Y416", "cs_5_0", r1)) || FAILED(Compile("CS_P0102Y416", "cs_5_0", r2))) return E_FAIL;
-        dev->CreateComputeShader(r1->GetBufferPointer(), r1->GetBufferSize(), nullptr, &m_csRgb2Y416);
-        dev->CreateComputeShader(r2->GetBufferPointer(), r2->GetBufferSize(), nullptr, &m_csP0102Y416);
-        UINT y416 = 0;
-        dev->CheckFormatSupport(DXGI_FORMAT_Y416, &y416);
-        m_y416Uav = (y416 & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) != 0;
-        Log(std::format("Y416 support 0x{:08X} (typed UAV {})", y416, m_y416Uav ? "yes" : "no"));
+    if (const char* bad = pushmpc::shaders::Create(dev.Get(), { { &m_vs, &built::VS }, { &m_psRgb, &built::PS_RGB }, { &m_psYuv, &built::PS_YUV } }, hr)) {
+        Log(pushmpc::shaders::Failed(bad, hr)); m_device.Reset(); m_ctx.Reset(); m_ctx4.Reset(); return hr;
     }
+    UINT y416 = 0;
+    dev->CheckFormatSupport(DXGI_FORMAT_Y416, &y416);
+    const bool y416Uav = (y416 & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) != 0;
+    Log(std::format("Y416 support 0x{:08X} (typed UAV {})", y416, y416Uav ? "yes" : "no"));
+    m_fmtOff = y416Uav ? 0u : 1u << int(Fmt::Y416);
+    const std::pair<Fmt, std::vector<pushmpc::shaders::Want>> hdrOut[] = {
+        { Fmt::Y410, { { &m_csRgb2Y410, &built::CS_RGB2Y410 }, { &m_csP0102Y410, &built::CS_P0102Y410 } } },
+        { Fmt::Y416, { { &m_csRgb2Y416, &built::CS_RGB2Y416 }, { &m_csP0102Y416, &built::CS_P0102Y416 } } },
+        { Fmt::P010H, { { &m_csRgb2P010Y, &built::CS_RGB2P010_Y }, { &m_csRgb2P010UV, &built::CS_RGB2P010_UV },
+                        { &m_csP0102P010Y, &built::CS_P0102P010_Y }, { &m_csP0102P010UV, &built::CS_P0102P010_UV } } } };
+    for (const auto& [fmt, want] : hdrOut)
+        if (const char* bad = pushmpc::shaders::Create(dev.Get(), want, hr)) { m_fmtOff |= 1u << int(fmt); Log(std::format("{}: {} output off", pushmpc::shaders::Failed(bad, hr), FmtName(fmt))); }
     D3D11_BUFFER_DESC cbd = {};
     cbd.ByteWidth = 16; cbd.Usage = D3D11_USAGE_DEFAULT; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     dev->CreateBuffer(&cbd, nullptr, &m_cbSize);
     {
-        // P010 HDR output shaders: compiled here too, so a failure shows at device creation, not on first use
-        ComPtr<ID3DBlob> q1, q2, q3, q4;
-        if (FAILED(Compile("CS_RGB2P010_Y", "cs_5_0", q1)) || FAILED(Compile("CS_RGB2P010_UV", "cs_5_0", q2))
-            || FAILED(Compile("CS_P0102P010_Y", "cs_5_0", q3)) || FAILED(Compile("CS_P0102P010_UV", "cs_5_0", q4))) return E_FAIL;
-        dev->CreateComputeShader(q1->GetBufferPointer(), q1->GetBufferSize(), nullptr, &m_csRgb2P010Y);
-        dev->CreateComputeShader(q2->GetBufferPointer(), q2->GetBufferSize(), nullptr, &m_csRgb2P010UV);
-        dev->CreateComputeShader(q3->GetBufferPointer(), q3->GetBufferSize(), nullptr, &m_csP0102P010Y);
-        dev->CreateComputeShader(q4->GetBufferPointer(), q4->GetBufferSize(), nullptr, &m_csP0102P010UV);
         D3D11_BUFFER_DESC sbd = cbd; sbd.ByteWidth = 80;
         dev->CreateBuffer(&sbd, nullptr, &m_cbSrc);
         D3D11_BUFFER_DESC dbd = cbd; dbd.ByteWidth = 112; // 7 float4: the Dolby Vision profile 5 block
@@ -3296,12 +3265,12 @@ void CPushMpcFilter::ItmLimit(ID3D11ShaderResourceView* srv, CD3D11Sample* s, bo
     Itm itm; { std::lock_guard<std::mutex> lk(m_itmLock); itm = m_itm; }
     if (itm.kUser <= 0.0f || !itm.limit) { m_itmK = -1.0f; return; }
     if (!m_lim.acc) {
-        ComPtr<ID3DBlob> b;
+        HRESULT hr = S_OK; const char* bad = pushmpc::shaders::Create(m_device.Get(), { { &m_lim.cs, &built::CS_ItmStats } }, hr);
+        if (bad) Log(pushmpc::shaders::Failed(bad, hr));
         D3D11_BUFFER_DESC d = {}; d.ByteWidth = 16; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS; d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
         D3D11_UNORDERED_ACCESS_VIEW_DESC u = {}; u.Format = DXGI_FORMAT_R32_TYPELESS; u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; u.Buffer.NumElements = 4; u.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
         D3D11_BUFFER_DESC sd = {}; sd.ByteWidth = 16; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        bool ok = SUCCEEDED(Compile("CS_ItmStats", "cs_5_0", b)) && SUCCEEDED(m_device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &m_lim.cs))
-               && SUCCEEDED(m_device->CreateBuffer(&d, nullptr, &m_lim.acc)) && SUCCEEDED(m_device->CreateUnorderedAccessView(m_lim.acc.Get(), &u, &m_lim.uav));
+        bool ok = !bad && SUCCEEDED(m_device->CreateBuffer(&d, nullptr, &m_lim.acc)) && SUCCEEDED(m_device->CreateUnorderedAccessView(m_lim.acc.Get(), &u, &m_lim.uav));
         for (auto& st : m_lim.staging) ok = ok && SUCCEEDED(m_device->CreateBuffer(&sd, nullptr, &st));
         if (!ok) { m_lim.failed = true; m_lim.acc.Reset(); Log("SDR to HDR limiter: GPU resources failed; the boost runs without the limiter"); return; }
     }

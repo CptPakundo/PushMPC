@@ -83,11 +83,12 @@ ${_dp_pins}}  // namespace pmport
 add_library(pushcore_dll SHARED src/PushCoreGpu.cpp src/PushCoreDlssgPort.cpp src/PushCoreDlssgPort.h src/PushCoreDeband.h src/PushCoreAnimeSr.h include/pushmpc/pushcore_abi.h ${CMAKE_CURRENT_BINARY_DIR}/pushcore.rc
             src/PushCoreZludaVsr.cpp src/PushCoreZludaVsr.h src/ZludaVsrClient.h include/pushmpc/zluda_vsr.h)
 set_target_properties(pushcore_dll PROPERTIES OUTPUT_NAME pushcore ARCHIVE_OUTPUT_NAME pushcore_import)
+include(shaders/d3d11.cmake)
+pm_d3d11_shaders(pushcore_dll deband held_test hold source_repair grain_merge grain_align grain_seed grain_meter)
 target_compile_features(pushcore_dll PRIVATE cxx_std_20)
 target_compile_options(pushcore_dll PRIVATE /utf-8)
 target_include_directories(pushcore_dll PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE_DIRS})
-# d3dcompiler: PushMPC's deband compute shader (PushCoreDeband.h) is compiled at open with the system's d3dcompiler_47.dll
-target_link_libraries(pushcore_dll PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d11 d3d12 dxgi d3dcompiler)
+target_link_libraries(pushcore_dll PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d11 d3d12 dxgi)
 # Vendor self-tests (pushcore_selfTest; PushCoreSelfTest.h: each method registers its own test and feature bits) and their
 # test tool (CI on WARP, testers on hardware: tests/intel-selftest-manual.ps1)
 target_sources(pushcore_dll PRIVATE src/PushCoreSelfTest.cpp src/PushCoreSelfTest.h)
@@ -250,4 +251,5 @@ target_compile_definitions(pmml_winml_ep PRIVATE UNICODE _UNICODE)
 add_executable(deband_test tools/deband_test.cpp)
 target_compile_features(deband_test PRIVATE cxx_std_20)
 target_compile_options(deband_test PRIVATE /utf-8)
-target_link_libraries(deband_test PRIVATE d3d11 d3dcompiler)
+pm_d3d11_shaders(deband_test deband)
+target_link_libraries(deband_test PRIVATE d3d11)

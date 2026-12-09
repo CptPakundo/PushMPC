@@ -1,7 +1,6 @@
-// TEST ONLY (P384, grain meter step a; no host sets it and it is no user setting): PUSHMPC_TEST_GRAIN_METER=1 makes
-// pushcore copy the grain meter's 16 luma tiles of a few source frame triplets per shot into staging textures and read
-// them back without waiting (frames later), logging a checksum per tile. No meter maths yet. Unset (or anything but "1"):
-// nothing is created and the ingress path is unchanged.
+// The grain meter's capture (P384): with grain removal on or Auto pushcore copies 16 luma tiles of a few source frame triplets per
+// shot into staging textures and reads them back without waiting (frames later), for the worker in grain_meter.h. Off: nothing is
+// created and the ingress path is unchanged (PUSHMPC_TEST_GRAIN_METER=1, test only, runs the meter with the setting off).
 // Layout and schedule as the offline reference (grain_meter_ref.cpp --front, P359 tiles.json): 4 x 4 tiles of 512 x 512,
 // tile j = row * 4 + col, each centred in its quarter cell of the picture; triplets centre-1, centre, centre+1 for the
 // centres 4, 10, 16, 22 (frames since the shot start). Header-only so the filter's auto_test can check it without a GPU.

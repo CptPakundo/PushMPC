@@ -1053,7 +1053,7 @@ inline constexpr bool kSignsAuto = true;
 // decide: Prefer visuals (the default) keeps the anime upscaler at the lower step, Prefer smoothness keeps the higher step
 // with the driver's Video Super Resolution. withAnime: Auto's choice with the anime upscaler; withVsr: the same input
 // without it. A pinned upscaler never comes here (pinned values win).
-// Film-grain removal (R10 part 1, settings plumbing): Prefer visuals and Prefer smoothness both leave it to the meter
+// Film-grain removal: Prefer visuals and Prefer smoothness both leave it to the meter
 // (Auto = pushcore 2: on while the meter has evidence); a pinned On / Off wins in both presets.
 inline int GrainRemovalValue(const Settings& s, AutoPreset /*preset: both the same*/)
 {
@@ -1554,7 +1554,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (planFg(false).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
     }
     r.deband = deband;
-    // film-grain removal (settings plumbing; the pass is not in yet): both presets the same, a pinned value wins
+    // film-grain removal: both presets the same, a pinned value wins
     r.grainRemoval = GrainRemovalValue(s, s.preset);
     r.grainStrength = s.grainStrength;
     r.grainNote = s.grainRemoval == kOff ? L"off" : s.grainRemoval != kAuto ? L"on (pinned)" : L"Auto: on while the grain meter has evidence";
