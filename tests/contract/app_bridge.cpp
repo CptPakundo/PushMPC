@@ -50,6 +50,8 @@ LOGIC_MODULE(app_bridge) {
     Settings want;
     want.osd = OsdMode::Always;
     CHECK(UpdateSettings([&](Settings& s) { s = want; }) == StoreSave::Ok);   // the seeded value
+    int kept = 1;   // a store that does not keep the value as given: refused, and put back
+    CHECK(UpdateStored(L"pm-test-kept", [&] { return kept; }, [&](int v) { kept = v > 5 ? 5 : v; return true; }, [](int& v) { v = 9; }) == StoreSave::Failed && kept == 1);
     struct Row { std::string message, reply; void (*change)(Settings&); };
     const Row rows[] = {
         { R"([{"v":1,"name":"settings.read"}])", R"("key":"Osd","label":)", nullptr },
