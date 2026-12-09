@@ -1062,29 +1062,7 @@ struct SideData {
 
 
 #include "PushMpcDolbyVision.h"  // Dolby Vision profile 5: the conversion of LAV's parsed RPU (DvP5, BuildDvP5)
-// One HDR10 static metadata builder for every path that makes its own (Dolby Vision P5, SDR to HDR, HLG): mastering
-// display (primaries: 0 = P3-D65, 1 = BT.2020; max / min cd/m2, min never 0: MPC-VR then ignores MaxCLL) and content
-// light levels (cll 0 = none)
-static void SetHdr10Side(SideData& s, int primaries, double maxLum, double minLum, unsigned cll, unsigned fall)
-{
-    MediaSideDataHDR h = {};
-    if (primaries == 1) { h.display_primaries_x[0] = 0.170; h.display_primaries_y[0] = 0.797; h.display_primaries_x[1] = 0.131; h.display_primaries_y[1] = 0.046;
-                          h.display_primaries_x[2] = 0.708; h.display_primaries_y[2] = 0.292; }   // G, B, R
-    else { h.display_primaries_x[0] = 0.265; h.display_primaries_y[0] = 0.690; h.display_primaries_x[1] = 0.150; h.display_primaries_y[1] = 0.060;
-           h.display_primaries_x[2] = 0.680; h.display_primaries_y[2] = 0.320; }
-    h.white_point_x = 0.3127; h.white_point_y = 0.3290;
-    h.max_display_mastering_luminance = maxLum; h.min_display_mastering_luminance = minLum > 0.0 ? minLum : 0.0001;
-    s.m[IID_MediaSideDataHDR] = std::vector<BYTE>((const BYTE*)&h, (const BYTE*)&h + sizeof(h));
-    if (cll) { MediaSideDataHDRContentLightLevel l = { cll, fall }; s.m[IID_MediaSideDataHDRContentLightLevel] = std::vector<BYTE>((const BYTE*)&l, (const BYTE*)&l + sizeof(l)); }
-}
-// a source's mastering metadata with min 0 ("unknown"): 0.0001, so MPC-VR uses its MaxCLL (it skips MaxCLL when min is 0)
-static void FixHdrMin(SideData& s)
-{
-    auto it = s.m.find(IID_MediaSideDataHDR);
-    if (it == s.m.end() || it->second.size() != sizeof(MediaSideDataHDR)) return;
-    auto* h = reinterpret_cast<MediaSideDataHDR*>(it->second.data());
-    if (h->min_display_mastering_luminance <= 0.0) h->min_display_mastering_luminance = 0.0001;
-}
+#include "PushMpcHdrOut.h"       // PASS-5: the output samples' HDR10 side data (builder, the core's block per OutputSideRule, its re-read)
 static double PqToNits(double e)
 {
     const double p = std::pow(std::clamp(e, 0.0, 1.0), 1.0 / 78.84375);
@@ -2409,7 +2387,6 @@ private:
     size_t ReadySize() { std::lock_guard<std::mutex> lk(m_readyLock); return m_ready.size(); }
     ID3D11ShaderResourceView* SrvFor(ID3D11Texture2D* t);
     void CopierLoop();
-    bool SyncOutputInfo(PushCore* c);
     void DelivererLoop();
     bool WaitUntil(REFERENCE_TIME due, uint32_t gen);
     bool StreamNow(REFERENCE_TIME& t)
@@ -4974,7 +4951,7 @@ void CPushMpcFilter::CopierLoop()
             const int64_t qP2 = Qpc();
             src = m_oldCore ? m_oldCore : m_core;
             if (src) pr = m_api->poll(src, fr, 8, &n, 0);
-            if (n && src == m_core) SyncOutputInfo(src);   // m_oi is the current core's: a failed curve pass reaches the side data too
+            if (n && src == m_core) SyncOutputInfo(m_api, src, m_oi, Log);   // m_oi is the current core's: a failed curve pass reaches the side data too
             if (const int64_t qP3 = Qpc(); QpcMs(qP3 - qP0) > StallLogMs())
                 Log(std::format("P419 copier: slow poll step {:.1f} ms (core lock wait {:.1f}, SwapDrainOld {:.1f}, pushcore_poll {:.1f}), {} frame(s)",
                     QpcMs(qP3 - qP0), QpcMs(qP1 - qP0), QpcMs(qP2 - qP1), QpcMs(qP3 - qP2), n));
@@ -5061,16 +5038,7 @@ void CPushMpcFilter::CopierLoop()
                 if (m_hlgOut.load() && !s->side.m.count(IID_MediaSideDataHDR)) SetHdr10Side(s->side, 1, 1000.0, 0.005, 1000, 0);   // HLG: the BT.2100 reference display
                 if (m_sceneCll.load()) SceneMaxCll(s->side);   // reads Dolby Vision L1 before a strip below
                 const pm::OutputSide rule = pm::OutputSideRule(m_dvP5, m_hlgOut.load(), m_oi.hdrOutput && m_oi.hdrMetaRewritten);
-                if (rule.dv == pm::DvRpu::Strip) {   // the RPU no longer describes the picture (profile 5 lost it at submit)
-                    s->side.m.erase(IID_MediaSideDataDOVIMetadataV2);
-                    s->side.m.erase(IID_MediaSideDataDOVIRPU);
-                }
-                if (rule.rewritten) {   // HDR curve: the core's whole static block (m_oi, current per its generation) replaces the
-                    const auto& h = m_oi.hdr10Metadata;   // sample's (BT.2020 + D65 as the core sends; 0 CLL = none), never a mix
-                    s->side.m.erase(IID_MediaSideDataHDR10Plus);
-                    s->side.m.erase(IID_MediaSideDataHDRContentLightLevel);
-                    SetHdr10Side(s->side, 1, h.maxMasteringLuminance, h.minMasteringLuminance / 10000.0, h.maxContentLightLevel, h.maxFrameAverageLightLevel);
-                }
+                ApplyOutputSide(s->side, rule, m_oi);   // m_oi: current per its generation (SyncOutputInfo)
                 if (!hdrIn && m_itmOn.load() && IsHdrFmt(s->fmt.fmt)) {   // SDR shown as HDR10: the curve's static metadata
                     std::lock_guard<std::mutex> il(m_itmLock);
                     for (const auto& kv : m_itmSide.m) s->side.m[kv.first] = kv.second;
@@ -7788,18 +7756,6 @@ void CPushMpcFilter::AdoptLate()
     Log(std::format("settings reload: the late reload ({:.0f} ms) is taken over: {}; output {}x{} x{}", ms, oi.description, oi.width, oi.height, oi.multiplier));
     SetStatus(L"active: " + Widen(oi.description) + std::format(L" (settings reloaded {}x, late)", m_reloads));
 }
-// PASS-4: the one re-read of the running core's output info (copier thread, under m_coreLock): m_oi takes it when its
-// generation moved (the core publishes one at open, at every live apply and on a failed HDR curve pass)
-bool CPushMpcFilter::SyncOutputInfo(PushCore* c)
-{
-    PushCoreOutputInfo oi = {};
-    if (!c || m_api->outputInfo(c, &oi) != PUSHCORE_OK) return false;
-    if (oi.generation == m_oi.generation) return true;
-    if (oi.hdrOutput) Log(std::format("output info generation {} (was {}): HDR metadata rewritten={} peak={} min={} cll={} fall={}", oi.generation, m_oi.generation,
-        oi.hdrMetaRewritten, oi.hdr10Metadata.maxMasteringLuminance, oi.hdr10Metadata.minMasteringLuminance, oi.hdr10Metadata.maxContentLightLevel, oi.hdr10Metadata.maxFrameAverageLightLevel));
-    m_oi = oi;
-    return true;
-}
 // Copier thread: PushFPS's live path (pushcore_applySettings: no rebuild, nothing dropped); true = applied
 bool CPushMpcFilter::TryApplyLive(int64_t t0)
 {
@@ -7808,7 +7764,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     {
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
-        if (lr == PUSHCORE_OK && m_core) haveOi = SyncOutputInfo(m_core);   // the apply published a new generation
+        if (lr == PUSHCORE_OK && m_core) haveOi = SyncOutputInfo(m_api, m_core, m_oi, Log);   // the apply published a new generation
     }
     const PushCoreOutputInfo& oi = m_oi;
     if (lr != PUSHCORE_OK) return false;

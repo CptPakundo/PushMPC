@@ -32,7 +32,7 @@ struct Egress {
     uint64_t copyAllocValue[kCopyLists]{};
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> copyList;
     uint32_t copyNext = 0;
-    bool curveFailed = false;             // HDRC-2d3: the curve ring or pass was not made: the curve stays off until the next egress build
+    std::atomic<bool> curveFailed{false}; // HDRC-2d3 (atomic: the resolve reads it via curveMode on any thread): the curve ring or pass was not made: the curve stays off until the next egress build
     // HDRC-9: the curve pass's GPU time (StageCost Curve): a timestamp pair per copy list (span of a list of only curve passes / its
     // passes), read when that list's allocator is next reused (its fence passed: allocatorFree). No heap = not measured
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> curveQ;

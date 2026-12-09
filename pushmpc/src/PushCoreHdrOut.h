@@ -1,0 +1,59 @@
+// The core's output HDR state (PASS-5, one owner, one lock): the HDR curve record in force (Resolve(settings) at open and at
+// every pushcore_setSettings) and the output HDR info the one resolve publishes for hosts (PushCoreOutputInfo: hdrMetaRewritten,
+// hdr10Metadata, generation). Writers: open + setSettings (setCurve), the resolve at open / applySettingsLive / a failed curve
+// pass on the poll thread (Publish); readers: submit (the Batch's curve stamp), pushcore_outputInfo (Read). All under `lock`.
+#pragma once
+#include "PushCoreHdrCurve.h"
+#include <cstring>
+#include <mutex>
+
+namespace pushmpc::hdrout {
+
+// BT.2020 primaries + D65 white (x, y in 0.00002 units, DXGI_HDR_METADATA_HDR10), as Veyra sends them
+inline constexpr UINT16 kRed[2] = {35400, 14600}, kGreen[2] = {8500, 39850}, kBlue[2] = {6550, 2300}, kWhite[2] = {15635, 16450};
+
+struct State {
+    void setCurve(const hdrcurve::Resolved& r) { std::lock_guard<std::mutex> lk(lock); curve = r; }
+    hdrcurve::Constants k() const { std::lock_guard<std::mutex> lk(lock); return curve.k; }
+    // Every HDR10 output; curve off: the source's own values (0 = absent: hosts keep the source's side data). Curve pass on an HDR
+    // source (mode(k) >= 0: the egress's curveMode): Veyra's resolve of the preset's metadata block (hdrCurve.meta, the one Veyra
+    // sends with its curve, VideoPresenter.cpp:560 + 1717-1718; not its swap-chain "send" gate: hosts own no swap chain) through
+    // clampMetadataToCurve (CLL/FALL to the curve's cap): rewritten, so hosts replace the static block and drop HDR10+ / Dolby Vision
+    // (pm::OutputSideRule). hdr10Out false (no graph yet / SDR output): all 0. Returns the new generation (+1 per call, never skipped:
+    // hosts take the multiplier of a live apply on it too)
+    template <class ModeFn>
+    uint32_t Publish(bool hdr10Out, bool hdrIn, double peak, double cll, double fall, ModeFn mode) {
+        using namespace veyra::engine;
+        std::lock_guard<std::mutex> lk(lock);
+        rewritten = false; meta = {};
+        if (hdr10Out) {
+            HdrSourceMetadata src;
+            src.observe(1, hdrIn, peak, cll, fall);
+            rewritten = hdrIn && mode(curve.k) >= 0;
+            HdrMetadataLuminance light{ src.peak, 0, src.cll, src.fall };   // curve off: the source's values as they are (0 = absent)
+            if (rewritten) light = clampMetadataToCurve(resolveHdrMetadataLuminance(curve.meta, src), curve.base, {});
+            std::memcpy(meta.RedPrimary, kRed, sizeof kRed); std::memcpy(meta.GreenPrimary, kGreen, sizeof kGreen);
+            std::memcpy(meta.BluePrimary, kBlue, sizeof kBlue); std::memcpy(meta.WhitePoint, kWhite, sizeof kWhite);
+            meta.MaxMasteringLuminance = light.peak; meta.MinMasteringLuminance = light.minX10000;
+            meta.MaxContentLightLevel = uint16_t(light.cll); meta.MaxFrameAverageLightLevel = uint16_t(light.fall);
+        }
+        veyra::log::info("display-color", std::format("output HDR10 metadata (generation {}): peak={} min={} cll={} fall={} rewritten={}", gen + 1,
+            meta.MaxMasteringLuminance, meta.MinMasteringLuminance, meta.MaxContentLightLevel, meta.MaxFrameAverageLightLevel, int(rewritten)));
+        return ++gen;
+    }
+    void Read(PushCoreOutputInfo& info) const {
+        static_assert(sizeof(info.hdr10Metadata) == sizeof(DXGI_HDR_METADATA_HDR10), "HDR10 metadata layout");
+        std::lock_guard<std::mutex> lk(lock);
+        info.generation = gen;
+        info.hdrMetaRewritten = rewritten ? 1 : 0;
+        std::memcpy(&info.hdr10Metadata, &meta, sizeof(meta));
+    }
+private:
+    mutable std::mutex lock;
+    hdrcurve::Resolved curve;
+    bool rewritten = false;   // meta is the curve-clamped one
+    DXGI_HDR_METADATA_HDR10 meta{};
+    uint32_t gen = 0;         // PushCoreOutputInfo.generation
+};
+
+}  // namespace pushmpc::hdrout
