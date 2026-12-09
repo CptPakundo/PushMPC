@@ -1126,6 +1126,7 @@ jobs:
   # (their PTX 7.5 is JIT-compiled for SM 12.1 by the driver). No GPU on the runner: build + structure only.
   nvl-winarm64:
     needs: nvl-linux
+    if: ${{ !cancelled() && needs.nvl-linux.result == 'success' }}   # its need's own need (changes) is skipped on a manual run
     runs-on: windows-11-arm
     timeout-minutes: 30
     env:
