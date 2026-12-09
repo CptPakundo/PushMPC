@@ -105,7 +105,7 @@ std::string StateDir()
 {
     const char* x = std::getenv("XDG_STATE_HOME");
     const char* h = std::getenv("HOME");
-    std::string d = x && *x == '/' ? std::string(x) + strrchr(PM_kStateRootLinux, '/') : h ? std::string(h) + (PM_kStateRootLinux + 1) : std::string();
+    std::string d = x && *x == '/' ? std::string(x) + strrchr(PM_kStateRootLinux_HOME, '/') : h ? std::string(h) + PM_kStateRootLinux_HOME : std::string();
     return d;
 }
 

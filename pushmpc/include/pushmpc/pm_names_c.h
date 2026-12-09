@@ -32,10 +32,8 @@
 #define PM_kTrayAutosaveMac_W L"PushMP"
 #define PM_kAppDataWin "%LOCALAPPDATA%\\PushMP\\app"
 #define PM_kAppDataWin_W L"%LOCALAPPDATA%\\PushMP\\app"
-#define PM_kAppDataLinux "~/.local/share/pushmp/app"
-#define PM_kAppDataLinux_W L"~/.local/share/pushmp/app"
-#define PM_kAppDataMac "~/Library/Application Support/PushMP/app"
-#define PM_kAppDataMac_W L"~/Library/Application Support/PushMP/app"
+#define PM_kAppDataLinux_HOME "/.local/share/pushmp/app"
+#define PM_kAppDataMac_HOME "/Library/Application Support/PushMP/app"
 #define PM_kWaiterMutexPrefixWin "Local\\PushMP.Updater.Wait-"
 #define PM_kWaiterMutexPrefixWin_W L"Local\\PushMP.Updater.Wait-"
 #define PM_kApplyLockFile "apply.lock"
@@ -102,16 +100,12 @@
 #define PM_kIniFile_W L"settings.ini"
 #define PM_kDataRootWin "%LOCALAPPDATA%\\PushMPC"
 #define PM_kDataRootWin_W L"%LOCALAPPDATA%\\PushMPC"
-#define PM_kDataRootLinux "~/.local/share/pushmpc"
-#define PM_kDataRootLinux_W L"~/.local/share/pushmpc"
-#define PM_kDataRootMac "~/Library/Application Support/PushMPC"
-#define PM_kDataRootMac_W L"~/Library/Application Support/PushMPC"
+#define PM_kDataRootLinux_HOME "/.local/share/pushmpc"
+#define PM_kDataRootMac_HOME "/Library/Application Support/PushMPC"
 #define PM_kMarkerRootWin "%APPDATA%\\PushMPC"
 #define PM_kMarkerRootWin_W L"%APPDATA%\\PushMPC"
-#define PM_kStateRootLinux "~/.local/state/pushmpc"
-#define PM_kStateRootLinux_W L"~/.local/state/pushmpc"
-#define PM_kLogRootMac "~/Library/Logs/PushMPC"
-#define PM_kLogRootMac_W L"~/Library/Logs/PushMPC"
+#define PM_kStateRootLinux_HOME "/.local/state/pushmpc"
+#define PM_kLogRootMac_HOME "/Library/Logs/PushMPC"
 #define PM_kMachineRootWin "%PROGRAMDATA%\\PushMPC"
 #define PM_kMachineRootWin_W L"%PROGRAMDATA%\\PushMPC"
 
@@ -173,8 +167,8 @@
 #include <stdlib.h>
 #include <string.h>
 #define PM_ROOT_CAP 1024
-/* the data roots in search order: Windows <LOCALAPPDATA>\<PM_DATA_FOLDER_A>; else (mac) the PM_kDataRootMac folder, then
-   $XDG_DATA_HOME/<leaf of PM_kDataRootLinux> (absolute only, the XDG rule), then PM_kDataRootLinux under HOME. Writes up to 3
+/* the data roots in search order: Windows <LOCALAPPDATA>\<PM_DATA_FOLDER_A>; else (mac) PM_kDataRootMac_HOME under HOME, then
+   $XDG_DATA_HOME/<leaf of PM_kDataRootLinux_HOME> (absolute only, the XDG rule), then that under HOME. Writes up to 3
    roots to out (a root that would not fit is dropped) and returns the count. */
 static inline int pm_data_roots_for(const char *la, const char *home, const char *xdg, int win, int mac, char out[3][PM_ROOT_CAP])
 {
@@ -183,9 +177,9 @@ static inline int pm_data_roots_for(const char *la, const char *home, const char
         if (la && *la && (k = snprintf(out[n], PM_ROOT_CAP, "%s\\%s", la, PM_DATA_FOLDER_A)) > 0 && k < PM_ROOT_CAP) n++;
         return n;
     }
-    if (mac && home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootMac + 1)) > 0 && k < PM_ROOT_CAP) n++;
-    if (xdg && *xdg == '/' && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", xdg, strrchr(PM_kDataRootLinux, '/'))) > 0 && k < PM_ROOT_CAP) n++;
-    if (home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootLinux + 1)) > 0 && k < PM_ROOT_CAP) n++;
+    if (mac && home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootMac_HOME)) > 0 && k < PM_ROOT_CAP) n++;
+    if (xdg && *xdg == '/' && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", xdg, strrchr(PM_kDataRootLinux_HOME, '/'))) > 0 && k < PM_ROOT_CAP) n++;
+    if (home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootLinux_HOME)) > 0 && k < PM_ROOT_CAP) n++;
     return n;
 }
 /* the override: env PM_DATA_DIR_ENV names the data root itself (tests and harnesses point it at a scratch folder); every

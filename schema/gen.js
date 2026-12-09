@@ -78,14 +78,17 @@ function genH(j) {
 }
 
 // C header: string-literal macros (PM_<id> narrow, PM_<id>_W wide), so C files and C++ files built without the STL
-// (mingw forks, FFmpeg's tree) compose paths by literal concatenation. PM_DATA_FOLDER_A/_W is the data-root folder,
-// derived from kDataRootWin here, once (the text after the first backslash): pm::DataRootWin(A) and pm_data_roots use it.
+// (mingw forks, FFmpeg's tree) compose paths by literal concatenation. A "~/" path exists only as PM_<id>_HOME, the part
+// after $HOME ("/.local/..."): no C code expands "~", and cutting it off a literal there is clang's -Wstring-plus-int.
+// PM_DATA_FOLDER_A/_W is the data-root folder, derived from kDataRootWin here, once (the text after the first backslash):
+// pm::DataRootWin(A) and pm_data_roots use it.
 function genC(j) {
     const L = [`/* ${HEAD} */`, '/* The names table as C macros (design v4 s2.8); C++ code uses pm_names.h / pm_root.h. */',
         '#ifndef PUSHMPC_PM_NAMES_C_H', '#define PUSHMPC_PM_NAMES_C_H', ''];
     for (const [g, list] of Object.entries(j.groups)) {
         L.push(`/* ---- ${g} */`);
         for (const e of list) {
+            if (e.value.startsWith('~/')) { L.push(`#define PM_${e.id}_HOME "${cEsc(e.value.slice(1))}"`); continue; }
             L.push(`#define PM_${e.id} "${cEsc(e.value)}"`);
             L.push(`#define PM_${e.id}_W L"${cEsc(e.value)}"`);
         }
@@ -100,8 +103,8 @@ function genC(j) {
     L.push(`#define PM_ENV_PREFIX "${cEsc(j.env.prefix)}"`);
     // the ONE data-root order (pm_root.h's DataRoots wraps it; C hosts call it): pure in its inputs, the #if only in the env wrapper
     L.push('', '#ifndef RC_INVOKED', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>', '#define PM_ROOT_CAP 1024',
-        '/* the data roots in search order: Windows <LOCALAPPDATA>\\<PM_DATA_FOLDER_A>; else (mac) the PM_kDataRootMac folder, then',
-        '   $XDG_DATA_HOME/<leaf of PM_kDataRootLinux> (absolute only, the XDG rule), then PM_kDataRootLinux under HOME. Writes up to 3',
+        '/* the data roots in search order: Windows <LOCALAPPDATA>\\<PM_DATA_FOLDER_A>; else (mac) PM_kDataRootMac_HOME under HOME, then',
+        '   $XDG_DATA_HOME/<leaf of PM_kDataRootLinux_HOME> (absolute only, the XDG rule), then that under HOME. Writes up to 3',
         '   roots to out (a root that would not fit is dropped) and returns the count. */',
         'static inline int pm_data_roots_for(const char *la, const char *home, const char *xdg, int win, int mac, char out[3][PM_ROOT_CAP])',
         '{',
@@ -110,9 +113,9 @@ function genC(j) {
         '        if (la && *la && (k = snprintf(out[n], PM_ROOT_CAP, "%s\\\\%s", la, PM_DATA_FOLDER_A)) > 0 && k < PM_ROOT_CAP) n++;',
         '        return n;',
         '    }',
-        '    if (mac && home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootMac + 1)) > 0 && k < PM_ROOT_CAP) n++;',
-        '    if (xdg && *xdg == \'/\' && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", xdg, strrchr(PM_kDataRootLinux, \'/\'))) > 0 && k < PM_ROOT_CAP) n++;',
-        '    if (home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootLinux + 1)) > 0 && k < PM_ROOT_CAP) n++;',
+        '    if (mac && home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootMac_HOME)) > 0 && k < PM_ROOT_CAP) n++;',
+        '    if (xdg && *xdg == \'/\' && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", xdg, strrchr(PM_kDataRootLinux_HOME, \'/\'))) > 0 && k < PM_ROOT_CAP) n++;',
+        '    if (home && *home && (k = snprintf(out[n], PM_ROOT_CAP, "%s%s", home, PM_kDataRootLinux_HOME)) > 0 && k < PM_ROOT_CAP) n++;',
         '    return n;',
         '}',
         '/* the override: env PM_DATA_DIR_ENV names the data root itself (tests and harnesses point it at a scratch folder); every',
