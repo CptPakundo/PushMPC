@@ -33,6 +33,7 @@
 #include "veyra/pipeline/PushMpcCutGuard.h" // the cut guard of the XeFG route (pushcore's own, on the real frames it hands XeFG)
 #include "PushCoreHeld.h"          // held-frame re-timing (HeldFrames.h): animation on twos / threes
 #include "HoldPlan.h"              // anime round 5: hold plans for generated frames (motion classes, transients)
+#include "PushCoreGrainShaders.h"   // the grain removal stage's shader lists
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
 #include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
