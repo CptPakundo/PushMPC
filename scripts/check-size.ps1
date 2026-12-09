@@ -6,6 +6,7 @@
   over); -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0).
   A source file under logic/, platform/ or tests/contract/ may have at most -Cap lines (default 1500; generated data such as
   .inc tables is not capped). The working tree is measured (staged and unstaged edits count).
+  It also runs check-numbers.py (the bare-number ratchet, numbers-baseline.json; -Base and -Update pass through).
   Exit code 0 = within limits (or updated), 1 = over a limit or a raised entry (listed), 3 = baseline missing or unreadable.
     check-size.ps1 [-Root <repo>] [-Baseline <json>] [-Base <ref>] [-Cap <lines>] [-Update]
 #>
@@ -50,6 +51,10 @@ foreach ($g in ($listed -join '') -split "`0") {
     $n = Get-Lines $p
     if ($n -gt $Cap) { Write-Host "$g : $n lines (cap $Cap)"; $over++ }
 }
+$py = @(if (Get-Command py -ErrorAction SilentlyContinue) { 'py', '-3' } else { 'python' })   # the bare-number ratchet
+$na = @('-I', '-B', (Join-Path $PSScriptRoot 'check-numbers.py'), '--root', $Root) + @(if ($Base) { '--base', $Base }) + @(if ($Update -and -not $over) { '--update' })
+& $py[0] ($py[1..9] + $na) | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { $over++ }
 if ($over) { Write-Host "check-size: $over over the limit"; exit 1 }
 if ($Update) {
     foreach ($k in $lower.Keys) {   # only the number on that file's line changes; LF, no BOM

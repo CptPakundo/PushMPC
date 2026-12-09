@@ -96,28 +96,29 @@ jobs:
     uses: ./.github/workflows/vlc-plugin.yml
     with: { tests: false, part: extra }    # stays false: its macos test steps download the clips artifact, and clips does not run in part extra
 
-  # the native mpv route (mpv-native.yml): the runtime hook for distro mpv (Linux tarballs), PushMPC's own mpv build
+  # the native mpv route (mpv.yml): the runtime hook for distro mpv (Linux tarballs), PushMPC's own mpv build
   # for Windows (a release asset) and the Plex proxy; extra: the Linux AppImage and the Plex for Mac bundle
   mpvnative:
     if: ${{ format('{0}', inputs.components) != 'false' }}
-    uses: ./.github/workflows/mpv-native.yml
+    uses: ./.github/workflows/mpv.yml
     with:
       tests: false
       part: release
       fresh: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
   mpvnative-extra:
     if: ${{ format('{0}', inputs.components) != 'false' }}
-    uses: ./.github/workflows/mpv-native.yml
+    uses: ./.github/workflows/mpv.yml
     with:
       tests: false
       part: extra
       fresh: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
 
-  # PushMPC's own mpv for Windows on Arm (mpv-native-arm64.yml: windows-11-arm, MSYS2 CLANGARM64; engine with the portable
+  # PushMPC's own mpv for Windows on Arm (mpv.yml, only arm64: windows-11-arm, MSYS2 CLANGARM64; engine with the portable
   # GPU engine for Adreno and NVIDIA's engine for RTX Spark): a release asset; a failure there leaves it out, nothing else
   mpvnative-arm64:
     if: ${{ format('{0}', inputs.components) != 'false' }}
-    uses: ./.github/workflows/mpv-native-arm64.yml
+    uses: ./.github/workflows/mpv.yml
+    with: { only: arm64 }
 
   # the Kodi add-on (kodi-addon.yml): Kodi 21 and 22 builds with their installer, for Setup (Windows) and the Linux
   # tarballs; extra: the Android builds. A failure leaves the add-on out (Kodi then plays through mpv), nothing else
@@ -130,10 +131,11 @@ jobs:
     uses: ./.github/workflows/kodi-addon.yml
     with: { wayland: false, tests: false, part: extra }
 
-  # the Linux NVIDIA engine's kernels (nvl-kernels.yml: nvcc + Slang, cached by source): linked into the Linux plugin,
+  # the Linux NVIDIA engine's kernels (mpv.yml, only nvl: nvcc + Slang, cached by source): linked into the Linux plugin,
   # the hook's NVIDIA sidecar and pushmpc-nvvfx-selftest by the linux job (its container has no nvcc)
   nvl-kernels:
-    uses: ./.github/workflows/nvl-kernels.yml
+    uses: ./.github/workflows/mpv.yml
+    with: { only: nvl }
 
   # PushFPS's pushcore, the filter, the updater and the VapourSynth plugin (core.yml): skipped when nothing that goes
   # into it changed since a run that built it (its output is cached under a hash of its inputs); a release (tag or
@@ -304,7 +306,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: matrix.arch == 'x86_64'
         with: { name: nvl-kernels, path: nvl-kernels }
-      # the native hook for distro mpv (mpv-native.yml, this run, the same runner type)
+      # the native hook for distro mpv (mpv.yml, this run, the same runner type)
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: 'mpvnative-hook-${{ matrix.runner }}', path: mpvnative-art }
@@ -413,7 +415,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: 'pushmpc-linux-${{ matrix.arch }}', path: dist/, if-no-files-found: error }
 
-  # Plex for Mac / Plex HTPC: pushmpc-plex-mac-<version>.tar.gz, the bundle mpv-native.yml built and tested on macOS
+  # Plex for Mac / Plex HTPC: pushmpc-plex-mac-<version>.tar.gz, the bundle mpv.yml built and tested on macOS
   # (universal proxy libavfilter.8.dylib, the vf_pushmpc builds, the engines: VideoToolbox, Vulkan on MoltenVK, CPU;
   # the self-test and pushmpc-plex-mac.sh). The Homebrew formula's plex-mac resource; pushmpc-setup installs it into
   # the Plex apps. A failure there leaves it out of the release, nothing else. The bundle also carries setup.sh with
@@ -484,7 +486,7 @@ jobs:
             tar -tzvf "dist/pushmpc-plex-mac-$ver.tar.gz"
             shasum -a 256 "dist/pushmpc-plex-mac-$ver.tar.gz"
           else
-            echo "::warning title=Plex for Mac::no plexmac artifact (mpv-native.yml plex-macos): the release has no Plex for Mac bundle"
+            echo "::warning title=Plex for Mac::no plexmac artifact (mpv.yml plex-macos): the release has no Plex for Mac bundle"
             [ "$STRICT" != true ] || { echo "::error title=Plex for Mac::a release needs the Plex for Mac bundle"; exit 1; }
           fi
           if [ -f kodimac/install.sh ] && [ -f kodimac/kodi22/inputstream.pushmpc/addon.xml ]; then

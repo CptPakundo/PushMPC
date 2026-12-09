@@ -1,0 +1,136 @@
+"""check-numbers.py: the bare-number ratchet beside check-size.ps1 (which calls it). Counts, per product source file, the
+numeric literals no name explains. Scope, excluded paths and the benign values are data in numbers-baseline.json, with the
+per-file counts. The total may only fall (numbers may move between existing files); a new file (not in the --base tree) must have none; a base
+older than the guard (no numbers-baseline.json there) is judged by the stored total only. Not counted: comments, strings and char literals (format widths, version strings),
+preprocessor lines except a function-like #define's body, named definitions (a const/constexpr declaration's
+initializer, object-like #define, enum bodies), static_assert, array sizes/indexes [n], shift counts, hex/binary bit
+patterns, numbers next to a *version* name, and the benign values in the JSON (0, 1, 2, 0.5, 2^n, 2^n-1 ranges, powers of
+ten as unit conversions). Exit 0 ok, 1 a count rose, 3 baseline unreadable or base
+not found.
+    py -3 -I -B check-numbers.py [--root R] [--base REF] [--update] [--list FILE (line: literal)]"""
+import json, re, subprocess, sys
+from pathlib import Path
+
+LEX = re.compile(r'''(?P<skip>//[^\n]*|/\*.*?\*/|R"(?P<d>[^(\s]{0,16})\(.*?\)(?P=d)"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+')'''
+                 r'''|(?P<num>(?:0[xX][0-9a-fA-F']+|0[bB][01']+|(?:\d[\d']*\.?[\d']*|\.\d[\d']*)(?:[eEpP][+-]?\d+)?)[uUlLfFzZ]*)'''
+                 r'''|(?P<id>[A-Za-z_]\w*)|(?P<op><<=?|>>=?|==|!=|<=|>=|[^\s\w])''', re.S)
+
+def tokens(text):
+    out, pp, cont, body = [], [], False, False
+    for line in text.replace('\r\n', '\n').split('\n'):   # preprocessor: only a function-like #define's body is scanned
+        s = line.lstrip()
+        if cont:   # a directive's continuation line
+            line = line if body else ''
+        elif s.startswith('#'):
+            m = re.match(r'#\s*define\s+\w+\(', s)
+            body, line = bool(m), (s[m.end():].split(')', 1)[-1] if m else '')
+        cont = (cont or s.startswith('#')) and s.endswith('\\')
+        pp.append(line.rstrip('\\'))
+    src = '\n'.join(pp)
+    for m in LEX.finditer(src):
+        if not m.group('skip'):
+            out.append((m.lastgroup, m.group(m.lastgroup), m.start()))
+    return out, src
+
+def value(tok):
+    t = tok.replace("'", '').rstrip('uUlLfFzZ')
+    try:
+        return float(t)
+    except ValueError:
+        return None   # hex/binary (bit pattern) or odd form
+
+def benign_values(cfg):
+    v = set(cfg['values'])
+    v |= {2.0 ** n for n in range(2, 33)} | {2.0 ** n - 1 for n in range(8, 33)}
+    v |= {float(f'1e{k}') for k in cfg['powers_of_ten']}
+    return v
+
+def count(text, ok, hits=None):
+    (toks, src), n, depth, paren, named, allow_to, enum_wait, enum_to, sa = tokens(text), 0, 0, 0, False, None, False, None, None
+    for i, (kind, t, pos) in enumerate(toks):
+        if kind == 'op':
+            if t == '(':
+                paren, enum_wait = paren + 1, False   # enum in a cast or parameter: no body follows
+            elif t == ')':
+                paren -= 1
+                if sa is not None and paren < sa: sa = None
+            elif t == '{':
+                depth += 1
+                if enum_wait: enum_to, enum_wait = depth, False
+                if allow_to is None: named = False
+            elif t == '}':
+                if enum_to == depth: enum_to = None
+                depth -= 1
+                if allow_to is None: named = False
+            elif t == ';':
+                if allow_to == depth: allow_to = None
+                if allow_to is None: named, enum_wait = False, False
+            elif t == '=' and named and paren == 0 and allow_to is None:
+                allow_to = depth
+        elif kind == 'id':
+            if t in ('const', 'constexpr', 'constinit', 'consteval') and paren == 0 and toks[i - 1][1] != ')':
+                named = True   # not a parameter's const, not a method qualifier
+            elif t == 'enum':
+                enum_wait = True
+            elif t == 'static_assert':
+                sa = paren + 1
+        elif kind == 'num':
+            prev, nxt = toks[i - 1][1] if i else '', toks[i + 1][1] if i + 1 < len(toks) else ''
+            near = ' '.join(x for _, x, _ in toks[max(0, i - 3):i]).lower()
+            v = value(t)
+            if allow_to is not None or enum_to is not None or sa is not None or v is None or v in ok \
+                    or (prev == '[' and nxt == ']') or prev in ('<<', '>>', '<<=', '>>=') or 'version' in near:
+                continue
+            n += 1
+            if hits is not None: hits.append(f'{src.count(chr(10), 0, pos) + 1}: {t}')
+    return n
+
+def scan(root, cfg):
+    ok, exts = benign_values(cfg), tuple(cfg['extensions'])
+    ex = [re.compile(p) for p in cfg['exclude']]
+    files = subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', 'ls-files', '-z', '--cached', '--others',
+                            '--exclude-standard'], capture_output=True, check=True).stdout.decode('utf-8').split('\0')
+    res = {}
+    for f in sorted(files):
+        if f.endswith(exts) and not any(r.search(f) for r in ex) and (root / f).is_file():
+            c = count((root / f).read_text('utf-8', 'replace'), ok)
+            if c: res[f] = c
+    return res
+
+def main(a):
+    root = Path(a[a.index('--root') + 1] if '--root' in a else Path(__file__).resolve().parents[1])
+    bl_path = root / 'scripts' / 'numbers-baseline.json'
+    try:
+        bl = json.loads(bl_path.read_text('utf-8'))
+    except (OSError, ValueError) as e:
+        print(f'check-numbers: cannot read {bl_path} ({e})'); return 3
+    if '--list' in a:   # where a file's bare numbers are (line: literal)
+        hits = []; count((root / a[a.index('--list') + 1]).read_text('utf-8', 'replace'), benign_values(bl), hits)
+        print('\n'.join(hits)); return 0
+    now, files, bad = scan(root, bl), bl['files'], 0
+    ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'   # new = not in the base (HEAD) tree
+    git = lambda *c: subprocess.run(['git', '-C', str(root), *c], capture_output=True)
+    if git('rev-parse', '--verify', '-q', ref + '^{commit}').returncode:
+        print(f'check-numbers: base {ref} not found'); return 3
+    r = git('show', ref + ':scripts/numbers-baseline.json')   # absent: the guard did not exist at the base, so only the
+    old = set(git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)))   # stored baseline judges
+    for f, c in now.items():   # a new file starts clean; an existing one may take numbers as long as the total falls
+        if r.returncode == 0 and f not in old:
+            print(f'{f} : {c} bare numbers in a new file: name them'); bad += 1
+    if sum(now.values()) > sum(files.values()):
+        print(f'total {sum(now.values())} > baseline total {sum(files.values())}'); bad += 1
+    if r.returncode == 0 and sum(files.values()) > sum(json.loads(r.stdout.decode('utf-8'))['files'].values()):
+        print('baseline total raised against ' + ref); bad += 1   # the committed total only goes down
+    if bad:
+        print(f'check-numbers: {bad} over'); return 1
+    if '--update' in a:   # only lowers or drops entries; never raises one
+        bl['files'] = {f: now[f] for f in sorted(now)}
+        bl_path.write_bytes((json.dumps(bl, indent=2) + '\n').encode('utf-8'))
+        print(f'check-numbers: baseline updated (total {sum(now.values())})'); return 0
+    lower = sum(1 for f, c in files.items() if now.get(f, 0) < c)
+    print(f'check-numbers: ok ({len(now)} files, {sum(now.values())} bare numbers'
+          + (f'; {lower} went down: run check-size -Update to lower the baseline)' if lower else ')'))
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

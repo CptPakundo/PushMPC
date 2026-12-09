@@ -42,10 +42,10 @@ extern "C" {
 #include "pushmpc/content_model.h"   // the image model behind it (pmml)
 #endif
 #include "win_anime_route.h"   // Auto's anime upscaler: the measured class through its DrawnPolicy; the Windows plan
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // the data root from the names table
 #if defined(_WIN32)
 #include <kodi/gui/General.h>   // GetHWContext: Kodi's own D3D11 device (logged next to pushcore's)
 #include "pushcore_route.h"
-#include "../../pushmpc/include/pushmpc/pm_root.h"   // the data root from the names table
 #endif
 
 #include <algorithm>

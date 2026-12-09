@@ -4,7 +4,7 @@ What changed in each PushMPC release.
 
 ## 1.0.0
 
-First release. PushMPC brings PushFPS's frame generation and upscaling into the video players people already use, and
+First release. PushMPC brings frame generation and upscaling into the video players people already use, and
 sets itself up for your graphics card and display.
 
 ### Players
@@ -111,7 +111,8 @@ sets itself up for your graphics card and display.
   is waiting). After a Plex or player update, PushMPC sets that player up again the next time a player with PushMPC
   starts.
 
-Engine: Veyra 2.2.4 with PushMPC changes (it carries the frame generation and sharpening parts of PushFPS 4.7.1).
+Engine: Veyra with PushMPC changes. It also carries PushFPS's PushFlow frame generation and PushFPS's own versions
+of HUD Lock (steady logos) and NIS sharpening.
 
 ### Known limits
 

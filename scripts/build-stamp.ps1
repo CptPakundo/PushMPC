@@ -7,10 +7,11 @@
     -Check -Build <dir or stamp file> [-Tree <repo>]        exit 0 + prints the id when the stamp matches the tree's current
            state (branch, content of the worktree, and of the engine tree + the SDK pins it names when the build has one)
            and every carrier carries the same id; 1 = mismatch (printed), 2 = no stamp.
+    -Read <file>    prints the file's own BuildStamp ('' when empty or absent).
   Identity of a tree = git write-tree of its whole working state (tracked + untracked, .gitignore honoured) through a
   temporary index, so the real index is never touched; dirty = that tree differs from HEAD's.
 #>
-param([switch]$Id, [switch]$Check, [Parameter(Mandatory)][string]$Build, [string]$Tree = '', [string]$Engine = '', [string[]]$Carrier = @())
+param([switch]$Id, [switch]$Check, [string]$Build = '', [string]$Read = '', [string]$Tree = '', [string]$Engine = '', [string[]]$Carrier = @())
 $ErrorActionPreference = 'Stop'
 
 function Get-TreeState([string]$Repo) {
@@ -31,6 +32,27 @@ function Get-StampId($s) {
     $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key))).Replace('-', '').Substring(0, 8).ToLower()
     $s.source.commit.Substring(0, 7) + $(if ($s.source.dirty) { '+d' } else { '' }) + '-' + $h
 }
+
+# a carrier's stamp = the String "BuildStamp" of the file's OWN version resource (Windows version API; payloads such as
+# Setup's embedded components or appended bytes are never read); '' when the value is empty or absent
+function Get-CarrierStamp([string]$Path) {
+    Add-Type -Namespace PmStamp -Name Ver -MemberDefinition @'
+[DllImport("version.dll", CharSet = CharSet.Unicode)] public static extern int GetFileVersionInfoSizeW(string f, IntPtr h);
+[DllImport("version.dll", CharSet = CharSet.Unicode)] public static extern bool GetFileVersionInfoW(string f, int h, int n, IntPtr b);
+[DllImport("version.dll", CharSet = CharSet.Unicode)] public static extern bool VerQueryValueW(IntPtr b, string k, out IntPtr p, out int n);
+'@ -ErrorAction SilentlyContinue
+    $n = [PmStamp.Ver]::GetFileVersionInfoSizeW($Path, [IntPtr]::Zero); if ($n -le 0) { return '' }
+    # the block lives in unmanaged memory: VerQueryValueW's pointers point into it, so the GC can never move it under them
+    $M = [Runtime.InteropServices.Marshal]; $b = $M::AllocHGlobal($n); $p = [IntPtr]::Zero; $len = 0
+    try {
+        if (-not [PmStamp.Ver]::GetFileVersionInfoW($Path, 0, $n, $b)) { return '' }
+        # the block named by the Translation table, else 040904b0 (a resource without VarFileInfo, as the contract check's)
+        $t = 0x04b00409; if ([PmStamp.Ver]::VerQueryValueW($b, '\VarFileInfo\Translation', [ref]$p, [ref]$len) -and $len -ge 4) { $t = $M::ReadInt32($p) }
+        if (-not [PmStamp.Ver]::VerQueryValueW($b, ('\StringFileInfo\{0:x4}{1:x4}\BuildStamp' -f ($t -band 0xffff), (($t -shr 16) -band 0xffff)), [ref]$p, [ref]$len) -or $len -le 0) { return '' }
+        $M::PtrToStringUni($p, $len).TrimEnd([char]0)
+    } finally { $M::FreeHGlobal($b) }
+}
+if ($Read) { Get-CarrierStamp $Read; exit 0 }
 
 if ($Id) {
     $sdk = [ordered]@{}
@@ -61,15 +83,7 @@ if ($s.engine.path) {
 if (-not $s.carriers) { $bad += 'no carrier named' }
 foreach ($c in @($s.carriers)) {
     $p = Join-Path (Split-Path -Parent $f) $c
-    # the version resource's String "BuildStamp": header wLength, wValueLength (characters), wType, the key, padding to 4
-    # bytes, the value; the value is read by its own length, so an empty one reads as '' (not as the bytes after it)
-    $v = 'nothing (missing)'
-    if (Test-Path -LiteralPath $p) {
-        $b = [IO.File]::ReadAllBytes($p); $k = [Text.Encoding]::Unicode.GetString($b).IndexOf("BuildStamp`0", [StringComparison]::Ordinal) * 2
-        $v = if ($k -lt 6) { 'no BuildStamp' } else {
-            $n = [Math]::Min([int][BitConverter]::ToUInt16($b, $k - 4), [Math]::Floor(([BitConverter]::ToUInt16($b, $k - 6) - 28) / 2))
-            [Text.Encoding]::Unicode.GetString($b, $k + 22, [Math]::Max(0, 2 * $n)).TrimEnd([char]0) }
-    }
+    $v = if (Test-Path -LiteralPath $p) { Get-CarrierStamp $p } else { 'nothing (missing)' }
     if ($v -ne $s.id) { $bad += "$c carries '$v', not $($s.id)" }
 }
 if ($bad) { "build-stamp: $($s.id) does NOT match ${Tree}: " + ($bad -join '; '); exit 1 }

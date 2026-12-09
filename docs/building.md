@@ -17,7 +17,7 @@ releases are made. For using PushMPC, see the [README](../README.md) and the [us
 
 | Folder | What |
 |---|---|
-| `pushmpc/` | **pushcore**: the engine (Veyra 2.2.4 with PushMPC changes) behind a C interface, built inside the engine's CMake tree. The engine is Veyra at the tag pinned in `scripts/engine-pin.json` plus one patch, `patches/engine/`, that carries PushFPS's engine parts (PushFlow frame generation, NIS sharpening, HUD and subtitle hold) and PushMPC's changes |
+| `pushmpc/` | **pushcore**: the engine (Veyra with PushMPC changes) behind a C interface, built inside the engine's CMake tree. The engine is Veyra at the tag pinned in `scripts/engine-pin.json` plus one patch, `patches/engine/`, that carries PushFPS's engine parts (PushFlow frame generation, NIS sharpening, HUD and subtitle hold) and PushMPC's changes |
 | `filter/` | the DirectShow filter for MPC-HC, MPC-BE and PotPlayer (settings page, on-screen status, Auto) |
 | `vsplugin/` | `pushmpc.Enhance`, the VapourSynth filter for the mpv family, with its backends: pushcore (Windows), NVIDIA Video Effects (Linux), the portable CPU and Vulkan engines, the ML backend (pmml), Apple VideoToolbox |
 | `mpvnative/` | the native mpv route: `vf_pushmpc` in PushMPC's own mpv build (Windows) and a runtime hook for distro mpv and Plex's libmpv (Linux, Windows proxy, macOS) |
@@ -37,7 +37,7 @@ upscaling with the time left; Neural Rendering only when the user turns it on) a
 
 Clone into a folder **without spaces** in its path (FFmpeg/vcpkg and MSYS tools break on spaces). Layout:
 
-    <repo>\PushFPS            the engine source: Veyra 2.2.4 (tag v2.2.4) with patches\engine applied (made by scripts\engine-tree.ps1;
+    <repo>\PushFPS            the engine source: Veyra at the tag pinned in scripts\engine-pin.json, with patches\engine applied (made by scripts\engine-tree.ps1;
                               the folder keeps the name PushFPS, which the build scripts expect)
     <repo>\MpcVideoRenderer   MPC Video Renderer source (DirectShow base classes and interfaces)
     <repo>\pushmpc            pushcore (C ABI, built inside the engine's CMake tree)
@@ -50,10 +50,11 @@ Clone into a folder **without spaces** in its path (FFmpeg/vcpkg and MSYS tools 
 Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` overrides), CMake and Ninja (bundled with VS).
 
     powershell -File scripts\engine-tree.ps1 -Out PushFPS     (Veyra's tag + patches\engine; checks the pinned tree)
-    scripts\build-pushmpc.cmd release         (the shaders, pushcore.dll and its helpers; pushcore only, no PushFPS app)
+    scripts\build-pushmpc.cmd core            (the shaders, pushcore.dll, its helpers and checks; no engine app)
     scripts\build-pushmpc.cmd filter          (PushMpcFilter.ax, PushMpcExit.dll, the filter's test executables)
     scripts\build-pushmpc.cmd contract        (logic_test.exe: the contract checks of every logic/ and platform/ module)
-    scripts\build-pushmpc.cmd setup           (PushMPC-Setup.exe without components: repair, update, uninstall only)
+    scriptsuild-pushmpc.cmd installer       (PushMPC-Setup.exe without components: repair, update, uninstall only)
+    scripts\build-pushmpc.cmd bridge | stub   (pm_pushcore.dll, the portable bridge, with its tests | the test stand-in for pushcore.dll)
     updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
     powershell -File scripts\pushmpc-install.ps1 stage
     powershell -File scripts\pushmpc-install.ps1 install -DryRun            (shows the download of Veyra's package)
@@ -71,11 +72,11 @@ the parallel compile jobs, `PUSHMPC_LOAD` makes the build wait while the machine
 builds at once). Your own settings can go into a `pushmpc-build-env.cmd` in the repository folder or next to it; the
 scripts run it first.
 
-Every MSVC build uses `/d2NoLUR` (`cmake/msvc-loop-guard.cmake`, also passed to PushFPS's build): it turns off a loop
+Every MSVC build uses `/d2NoLUR` (`cmake/msvc-loop-guard.cmake`, also passed to the engine app's build): it turns off a loop
 unroller in MSVC (19.44, 19.52) that can silently drop loop iterations at `/O2`; `tests/msvc-loop-guard.cpp` checks it
 on each configure and in CI.
 
-`package` builds Setup itself (`scripts\build-pushmpc.cmd setup` with the payload; `-NoSetup` skips it) and signs `release.json` with
+`package` builds Setup itself (`scripts\build-pushmpc.cmd installer` with the payload; `-NoSetup` skips it) and signs `release.json` with
 `-SigningKey <xml>`, the environment variable `PUSHMPC_SIGNING_KEY` (the key's XML text) or
 `deps\signing\release-private.xml`. A release build of the updater: `set PUSHMPC_UPDATER_CMAKE_ARGS=-DPUSHMPC_UPDATER_DEV=OFF`
 before `updater\build.cmd`. Code signing of the exes: set `PUSHMPC_CODESIGN` (see [release model](release-model.md#signing)).
@@ -124,7 +125,7 @@ and approve pull requests", for the watch's branch and pull request.
 | `release-ux.yml` | Setup on Windows and `setup.sh` on Linux with real players, including a clean uninstall |
 | `integrations.yml`, `players-layout.yml` | the player configuration writers, MPC-BE and PotPlayer settings layouts |
 | `vsplugin*.yml` | the VapourSynth route: the pushcore, portable CPU, Vulkan and Linux NVIDIA backends |
-| `mpv-native.yml` | PushMPC's own mpv build, the distro-mpv hook for every FFmpeg 6.0-9.1 release, the Plex proxies |
+| `mpv.yml` | PushMPC's own mpv build, the distro-mpv hook for every FFmpeg 6.0-9.1 release, the Plex proxies |
 | `vlc-plugin.yml`, `kodi-addon.yml` | the VLC module and the Kodi add-on, built and played headless |
 | `pmml.yml`, `nvidia-vfx.yml`, `vendor-paths.yml` | the PushFlow runtime layer, NVIDIA Video Effects on Linux, the vendor routes |
 | `apple.yml`, `apple-metal.yml` | the Homebrew formula, IINA bridge and Apple backends on macOS |
@@ -168,9 +169,9 @@ repository's workflows: keep it for this repository only and do not enable it fo
 A release never contains the runtime; see [release model](release-model.md). On a developer machine that already has
 Veyra's zip: `stage -WithRuntime -PackageCache <folder>` (or `install -PackageCache <folder>`).
 
-NVIDIA's Optical Flow SDK interface headers (`NvOFInterface\nvOpticalFlowCommon.h`, `nvOpticalFlowD3D12.h`, version
-5.0.7 as PushFPS expects; from NVIDIA's developer site) in `deps\nvof-sdk` or `PUSHMPC_NVOF_SDK` build PushFPS's
-hardware optical flow in. NVIDIA VFG needs it: without it VFG fails with "failed backend 2" and Auto falls back to
+NVIDIA's Optical Flow SDK interface headers (`NvOFInterface\nvOpticalFlowCommon.h`, `nvOpticalFlowD3D12.h`, the version
+the engine's `scripts/ci/fetch-sdks.ps1` names; from NVIDIA's developer site) in `deps\nvof-sdk` or `PUSHMPC_NVOF_SDK`
+build the engine's hardware optical flow in. NVIDIA VFG needs it: without it VFG fails with "failed backend 2" and Auto falls back to
 DLSS-G. `pushmpc-install.ps1 stage` records it in the core manifest (`nvof=1` or `nvof=0`; `pushcore.dll`'s version
 resource has `PushCoreFeatures` = `nvof` or `no-nvof`), and `stage -RequireNvof` refuses a core without it. The
 headers are never published.
@@ -201,7 +202,7 @@ Setup (`PushMPC-Setup.exe`) runs `scripts/pushmpc-install.ps1 install` from its 
   state; a later run whose options are still `Auto` (Setup's Repair and Update, quiet or not) follows them, so it never
   adds a download the first install did not have. `-Pmml Yes` / `-PlexSwap Yes` ask for one explicitly.
 - **Plex:** two routes, never both (state `plexNative` / `plexSwap`). First the proxy: the optional `plexnative`
-  component (mpv-native.yml's `plexnative` artifact: proxy `avfilter-8.dll`, `pushmpc-avfilter-8.*.dll`,
+  component (mpv.yml's `plexnative` artifact: proxy `avfilter-8.dll`, `pushmpc-avfilter-8.*.dll`,
   `pushmpc_engine.dll`, staged with `-PlexNative`) installed by `mpvnative/install/pushmpc-plex-native.ps1 install -Json
   -AllowBoth` (elevated once), which renames Plex's `avfilter-8.dll`, writes its own `mpv.conf` block and self-tests
   through Plex's own libmpv; mpv-integration then leaves that Plex alone. If the self-test fails, the proxy is

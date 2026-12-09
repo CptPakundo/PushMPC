@@ -259,8 +259,8 @@ if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.
     fs.rmSync(ctmp, { recursive: true, force: true });
     const H = 'A'.repeat(64), e = (name, more) => Object.assign({ name, version: '1', url: 'x.zip', sha256: H }, more);
     const rel = (comps, schema = 3) => gen.checkRelease({ schema, components: comps }, c);
-    ok(rel([e('filter', { files: [{ path: 'a/b.dll', sha256: H, size: 1 }], experimental: true }), e('runtime', { vendor: 'NVIDIA' }), e('runtime', { vendor: 'AMD' })]) === '',
-        'a fake release with per-file hashes and two runtime vendors passes');
+    ok(rel([e('filter', { files: [{ path: 'a/b.dll', sha256: H, size: 1 }], experimental: true }), e('vsplugin', { optional: true }), e('runtime', { vendor: 'NVIDIA' }), e('runtime', { vendor: 'AMD' })]) === '',
+        'a fake release with per-file hashes, an optional unit and two runtime vendors passes');
     const bad = [
         [[e('nosuch')], 'not a listed component'], [[e('runtime')], 'vendor missing'], [[e('core', { vendor: 'AMD' })], 'vendor not allowed'],
         [[e('core', { sha256: 'abc' })], 'not 64 hex'], [[e('core', { url: '' })], 'url missing'], [[e('core', { extra: 1 })], 'unknown field extra'],

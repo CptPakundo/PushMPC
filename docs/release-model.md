@@ -19,10 +19,10 @@ matches its pinned SHA-256, else downloaded at install time.
 
 | Source | Pinned | Gives |
 |---|---|---|
-| `Veyra-2.2.4-NVIDIA-win64-portable.zip` (Veyra's release v2.2.4) | zip SHA-256 `B3DEAF80...3AFB9A6B` and every file's SHA-256 | NVIDIA runtime, FidelityFX |
-| `Veyra-2.2.4-AMD-win64-portable.zip` (Veyra's release v2.2.4) | zip SHA-256 `3FDA91CB...BCD7344F` and every file's SHA-256 | FidelityFX, AMD Neural Rendering runtimes |
+| `Veyra-2.2.5-NVIDIA-win64-portable.zip` (Veyra's release v2.2.5) | zip SHA-256 `33570E69...6ECA5E4E` and every file's SHA-256 | NVIDIA runtime, FidelityFX |
+| `Veyra-2.2.5-AMD-win64-portable.zip` (Veyra's release v2.2.5) | zip SHA-256 `64E59F6B...1B5F1B52` and every file's SHA-256 | FidelityFX, AMD Neural Rendering runtimes |
 | `PushFPS-4.7.1-win64.zip` (PushFPS's release v4.7.1), or an installed PushFPS (4.2.0 or newer: the same PushFlow files) | every PushFlow file's SHA-256 | PushFlow (ONNX Runtime, DirectML, RIFE models) |
-| `VapourSynth64-Portable-R82.zip` (VapourSynth's release R82) and `python-3.12.10-embed-amd64.zip` (python.org), only for the mpv route | each zip's SHA-256 (`scripts/vapoursynth-pin.json`) | the VapourSynth runtime in `%LOCALAPPDATA%\PushMPC\vapoursynth` (R82's wheel unpacked to `lib\site-packages`) |
+| `VapourSynth64-Portable-R82.zip` (VapourSynth's release R82) and the Python embeddable package its portable installer targets (python.org; versions in `scripts/vapoursynth-pin.json`), only for the mpv route | each zip's SHA-256 (`scripts/vapoursynth-pin.json`) | the VapourSynth runtime in `%LOCALAPPDATA%\PushMPC\vapoursynth` (R82's wheel unpacked to `lib\site-packages`) |
 
 ## Install
 
@@ -93,9 +93,9 @@ from the new `filter\` component. Log: `%LOCALAPPDATA%\PushMPC\logs\updater.log`
 `release.json` (schema 3) lists `filter` and `core` as PushMPC's zips (URL relative to the release + SHA-256) and the
 runtime only as a **reference** to Veyra's package, one per GPU vendor:
 
-    { "name": "runtime", "vendor": "NVIDIA", "format": "veyra-package", "version": "veyra-2.2.4-nvidia", "subset": "3",
-      "asset": "Veyra-2.2.4-NVIDIA-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo",
-      "tag": "v2.2.4", "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/...", "sha256": "..." }
+    { "name": "runtime", "vendor": "NVIDIA", "format": "veyra-package", "version": "veyra-2.2.5-nvidia", "subset": "4",
+      "asset": "Veyra-2.2.5-NVIDIA-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo",
+      "tag": "v2.2.5", "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.5/...", "sha256": "..." }
 
 Both the updater and `pushmpc-install.ps1 update -ReleaseManifest release.json` refuse a runtime entry that is not
 such a reference (format `veyra-package` and a GitHub release URL). The runtime is prepared again only when the package
@@ -122,7 +122,7 @@ secrets `CODESIGN_PFX_BASE64` and `CODESIGN_PFX_PASSWORD` set it up.
 | Workflow | When | Does |
 |---|---|---|
 | `release.yml` | a tag `vX.Y.Z` (stable) or `vX.Y.Z-beta.N` (pre-release), by hand, or called by the watch | on `windows-latest`: the engine, Veyra at the tag pinned in `scripts/engine-pin.json` with `patches/engine/` applied and the result checked against the pinned tree (`scripts/engine-tree.ps1`; its dependencies fetched with the pins read from Veyra's own `scripts/ci/fetch-sdks.ps1` at that tag plus the pin file's overrides, `scripts/engine-sdks.ps1`), pushcore, MPC Video Renderer's base classes at the pinned commit, the filter, the updater (release build), `pushmpc_vs.dll` (the optional vsplugin component), `stage` and `package`; then the optional GPU smoke test; then a GitHub release with Setup, the zips, `release.json` and its signature, its body from `docs/release-notes-<version>.md` when that file exists. By hand it runs as a dry run by default (no release, no tag) |
-| `engine-watch.yml` | by hand ("Run workflow", optionally with a Veyra and a PushFPS tag; its daily schedule is switched off for now) | compares Veyra's and PushFPS's latest releases with `scripts/engine-pin.json` (`scripts/engine-watch.ps1`): a newer Veyra tag, or a PushFPS release that changes the engine layer's files (`patches/engine/pushfps-closure.txt`), opens an issue with the report (the engine patch is carried over by hand); a PushFPS release that changes none of them opens a pull request that moves only the PushFPS pin |
+| `engine-watch.yml` | by hand ("Run workflow", optionally with a Veyra and a PushFPS tag; its daily schedule is switched off for now) | compares Veyra's and PushFPS's latest releases with `scripts/engine-pin.json` (`scripts/engine-watch.ps1`): a newer Veyra tag, or a PushFPS release that changes the engine layer's files, opens an issue with the report (the engine patch is carried over by hand; the report marks the rows of the source table `patches/engine/sources.json` whose files changed, so each pick between Veyra's and PushFPS's take on a feature is looked at again); a PushFPS release that changes none of them opens a pull request that moves only the PushFPS pin |
 
 GPU test: hosted runners have no GPU. With the variable `PUSHMPC_GPU_RUNNER` = `true`, a self-hosted Windows runner
 labelled `gpu` installs the build into a scratch folder (no MPC-HC change), downloads a public test clip (Big Buck
@@ -142,15 +142,17 @@ In this order:
    test is skipped: no CI job then tests a graphics card's features. Note the run id: the next step tests this build.
 3. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
    hand), and `release.yml` builds the VLC, mpv and Kodi parts without their tests. So dispatch every test workflow on
-   `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv-native`,
-   `mpv-native-arm64`, `vlc-plugin`, `kodi-addon`, `vsplugin`, `vsplugin-portable`, `vsplugin-gpu`,
-   `vsplugin-nvidia-linux`, `nvl-kernels`, `pmml`, `capture`, `players`, `players-layout`, `apple`, `release-ux`,
-   `runtime-pins`, `pins`, `intel-video`, and `apple-metal` when the self-hosted Mac runner is there (`deps.yml` too
+   `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv`,
+   `vlc-plugin`, `kodi-addon`, `vsplugin`,
+   `pmml`, `capture`, `players`, `players-layout`, `apple`, `release-ux`,
+   `runtime-pins`, `pins`, `intel-video`, and `apple` (job metal) when the self-hosted Mac runner is there (`deps.yml` too
    when a pin changed). Give `integrations` and `release-ux` the dry run's id as `release_run`, and `players` as
    `hook_run`: without it, `integrations` takes the newest release artifact of any branch and `players` an old fixed
    run, so they would test another build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
    archives) must install and test the formula (`brew install`, `brew test`). Note each run id; all must be green, and
-   a skipped job counts as not tested.
+   a skipped job counts as not tested. On a Windows PC with Visual Studio, also run the updater's end-to-end check from
+   Git Bash, `py -3 tests/e2e/updater-sandbox.py updater/build/bin/PushMpcUpdater.exe` (a throwaway folder and registry
+   key; it must print PASS): no CI job runs it.
 4. **Tag `main`.** Only with the maintainer's go: tag the commit on `main` that steps 2 and 3 tested (`vX.Y.Z`, or
    `vX.Y.Z-beta.N`) and push the tag. `release.yml` builds and publishes from it.
 5. **After publishing.** The `publish` job's step "Homebrew formula on main" commits `Formula/pushmpc.rb` with the
@@ -185,7 +187,7 @@ In this order:
     pushmpc-install.ps1 package [-ReleaseDir <folder>] [-ReleaseVersion 1.0.1] [-Prerelease] [-SigningKey <xml>]
 
 `package` writes the component zips, `release.json` and its signature, and builds `PushMPC-Setup.exe` with the
-components inside (`scripts\build-pushmpc.cmd setup` with the payload). It refuses to finish if any file in the release folder carries
+components inside (`scripts\build-pushmpc.cmd installer` with the payload). It refuses to finish if any file in the release folder carries
 NVIDIA's company name. For a developer's own
 machine, `stage -WithRuntime -PackageCache <folder>` also stages the runtime from a zip already on disk; that staged
 runtime is used by `install` and never packaged.

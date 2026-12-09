@@ -32,7 +32,7 @@
 namespace pmvs::gpu {
 
 struct CutGuard {
-    // Calibrated on the CI benchmark's cut matrix (vsplugin-gpu.yml: 20 junctions between 5 public clips, 300 motion pairs
+    // Calibrated on the CI benchmark's cut matrix (vsplugin.yml (gpu-* jobs): 20 junctions between 5 public clips, 300 motion pairs
     // incl. rippling water, a fast pan, zooms, CG animation): forward-backward agreement was <= 0.014 at every junction
     // and >= 0.818 on every motion pair. So:
     //  - PushMPC's guard: a cut when the two fields disagree (agreement < maxAgreement), the picture changed (zero-motion

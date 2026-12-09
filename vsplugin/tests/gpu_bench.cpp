@@ -1,5 +1,5 @@
 // gpu_bench: quality and speed of the portable engines on real clips (Y4M, 4:2:0, 8 or 10 bits). CI fetches public
-// clips (vsplugin-gpu.yml); it also runs on a real GPU. Every number is printed as a Markdown table row
+// clips (vsplugin.yml (gpu-* jobs)); it also runs on a real GPU. Every number is printed as a Markdown table row
 // (| clip | test | method | PSNR-Y | SSIM-Y | ms | note |) and appended to --csv.
 //   interp   held-out frames: frame 2i+1 made from frames 2i and 2i+2 at t = 1/2 by each method (the GPU engine with the
 //            block matcher at quality 1 and 2, NVIDIA optical flow where the device has it, the CPU engine, a blend,

@@ -7,6 +7,7 @@
     pushmpc-install.ps1 update    -ReleaseManifest <release.json> [-PackageCache <dir>] [-AllowUnsigned] [-DryRun]
     pushmpc-install.ps1 apply-pending          (finish an update that waited for MPC-HC to close)
     pushmpc-install.ps1 rollback  -Component filter|core|runtime
+      (install, update, apply-pending and rollback all through PushMpcUpdater.exe --apply, the one apply path: checks, self-tests, rollback on failure)
     pushmpc-install.ps1 uninstall [-KeepSettings]
     pushmpc-install.ps1 status    [-Verify]
   Used by PushMPC-Setup.exe and PushMpcUpdater.exe (-Machine: "@@kind|text" lines instead of coloured text):
@@ -141,16 +142,16 @@ param(
     # staged as kodi\ with kodiaddon\install\install.ps1; install: -NoKodi skips it
     [string]$KodiPackage = '',
     [switch]$NoKodi,
-    # stage: the Plex proxy build (mpv-native.yml's plexnative artifact: avfilter-8.dll, pushmpc-avfilter-8.*.dll,
+    # stage: the Plex proxy build (mpv.yml's plexnative artifact: avfilter-8.dll, pushmpc-avfilter-8.*.dll,
     # pushmpc_engine.dll), staged as plexnative\ with mpvnative\install\pushmpc-plex-native.ps1
     [string]$PlexNative = '',
-    # PushMPC's own mpv build for Windows (mpv-native.yml): stage: the release asset's zip and its download URL (the
+    # PushMPC's own mpv build for Windows (mpv.yml): stage: the release asset's zip and its download URL (the
     # filter component gets mpvbuild.json with both and the SHA-256); install: -MpvBuild Auto (default) installs it when
     # an mpv-family player is found (mpv, mpv.net, MPC-QT, Jellyfin Desktop, Stremio), Yes always, No never (Setup's
     # checkbox). Players with their own libmpv then get PushMPC's (-LibmpvSwap Auto | No; pushmpc-libmpv.ps1).
     [string]$MpvBuildZip = '',
     [string]$MpvBuildUrl = '',
-    # its Windows on Arm build (mpv-native-arm64.yml): stage: zip + URL -> filter\mpvbuild-arm64.json; install: taken
+    # its Windows on Arm build (mpv.yml (arm64-* jobs)): stage: zip + URL -> filter\mpvbuild-arm64.json; install: taken
     # instead of the x64 build when the OS is ARM64 (also under Prism)
     [string]$MpvBuildArm64Zip = '',
     [string]$MpvBuildArm64Url = '',
@@ -193,7 +194,7 @@ param(
     [switch]$Machine,
     [switch]$NoRegister,
     [switch]$NoTask,
-    # stage: the updater build (default <repo>\updater\bin\PushMpcUpdater.exe)
+    # stage: the updater build (default <repo>\updater\build\bin\PushMpcUpdater.exe)
     [string]$UpdaterExe = '',
     # package: release version (tag v<version>; default the filter version), pre-release, signing key, no Setup build
     [string]$ReleaseVersion = '',
@@ -258,45 +259,41 @@ function New-RegKey([string]$Key) { if (-not (Test-Path -LiteralPath $Key)) { Ne
 # Setup's own settings key (MlRuntime, MlModels, Unlocks). Tests only: PUSHMPC_TEST_REGKEY="HKCU:\Software\<test key>" reads
 # and writes that key instead, so a test run never sees (or changes) this PC's own values.
 $PmKey = if ("$env:PUSHMPC_TEST_REGKEY" -match '^HKCU:\\Software\\[^\\]+') { $env:PUSHMPC_TEST_REGKEY } else { $PmRegRoot }
+$UpdKey = "$PmKey\$($PmNames.kRegSubUpdate)"   # the updater's status key (passed to it as --reg-key, so a test root reaches it too)
 $ProgressPreference = 'SilentlyContinue'
 
 # ------------------------------------------------------------------------------------------------ constants
 $PushMpcRepo = 'https://github.com/CptPakundo/PushMPC'
 # Future update feed (not used yet: "update" takes a local -ReleaseManifest for now).
 $UpdateFeed = "$PushMpcRepo/releases/latest/download/release.json"
-# Veyra's runtime packages, tag v2.2.4 (PushFPS 4.5.3 to 4.7.1 are built on v2.2.1, 4.1.0 to 4.4.0 on v2.1.9), pinned like
-# PushFPS's installer pins them (package SHA-256 = the digest of Veyra's GitHub release asset). 2.2.4 against 2.2.3 (both
-# packages' zip directories compared by name, size and CRC-32, NVIDIA and AMD): every file PushMPC takes, every file under
-# $RuntimeDirs included, is byte-identical; only licence texts changed (THIRD_PARTY_NOTICES.md, three new files under
-# licenses\). The 2.2.4 packages are larger (GameSub's Python libraries; on NVIDIA also runtime\vfg-dml, DirectML + ONNX
-# Runtime, the same files as the AMD package's runtime\amd-vfg): PushMPC takes the AMD package's runtime\amd-vfg (AMD
-# DirectML frame generation's model DLL with ONNX Runtime 1.24.4 + DirectML 1.15.4, AMD subset 4) and NVIDIA's runtime\vfg-dml
-# (the same ONNX Runtime 1.24.4 + DirectML 1.15.4 pair Veyra tests, NVIDIA subset 4; NVIDIA frame generation stays on the CUDA
-# route by default). Either pair is also copied into runtime\rife for RIFE (Add-RifeRuntime). 2.2.3 against 2.2.1 changed only
-# FFmpeg 9.0.2's avutil-61.dll and swscale-10.dll (same major versions); 2.2.1 had the same vendor runtimes as 2.1.9.
-# The package's program sits under Veyra-<version>-<vendor>-win64-portable\app\ since 2.2.4 (versions\<version>\ in 2.2.1
-# to 2.2.3; a Veyra.exe launcher at the top): the root is still found by
-# veyra_qml_ui.exe, and an installed PushFPS has the program flat in its folder as before. The runtime component's version IS this package reference; Subset counts
+# Veyra's runtime packages, tag v2.2.5, pinned like PushFPS's installer pins them (package SHA-256 = the digest of Veyra's
+# GitHub release asset; per-file pins and their provenance in runtime-pins.json). 2.2.5 against 2.2.4: every NVIDIA file
+# PushMPC takes is byte-identical; on AMD only the RX 7000 NR worker (runtime\amd-nr-rdna3\veyra_amd_nr_worker.exe) and its
+# manifest changed. PushMPC takes the AMD package's runtime\amd-vfg and NVIDIA's runtime\vfg-dml (ONNX Runtime 1.24.4 +
+# DirectML 1.15.4, subset 4; NVIDIA frame generation stays on the CUDA route by default); either pair is also copied into
+# runtime\rife for RIFE (Add-RifeRuntime). The package's program sits under Veyra-<version>-<vendor>-win64-portable\app\
+# (versions\<version>\ before 2.2.4): the root is found by veyra_qml_ui.exe, and an installed PushFPS has the program flat
+# in its folder. The runtime component's version IS this package reference; Subset counts
 # the revisions of the file list below (an installed runtime from an older list is extracted again from the same package).
 # -Gpu picks the package as PushFPS's installer does (Auto: NVIDIA when a video controller's name says NVIDIA, else AMD;
 # the AMD package also serves Intel and other GPUs: FSR, PushFlow and AMD FRC need no vendor files).
 $Packages = @{
     NVIDIA = @{
-        Version = 'veyra-2.2.4-nvidia'; Vendor = 'NVIDIA'
+        Version = 'veyra-2.2.5-nvidia'; Vendor = 'NVIDIA'
         Repo    = 'Likely7/Veyra-NRVideo'
-        Tag     = 'v2.2.4'
-        Asset   = 'Veyra-2.2.4-NVIDIA-win64-portable.zip'
-        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/Veyra-2.2.4-NVIDIA-win64-portable.zip'
-        Sha256  = 'B3DEAF80BCD6CDD060ED99A9A2ACBB0B4CE1C0FAA3FE1D0D8FD46C403AFB9A6B'   # 1,087,704,997 B
+        Tag     = 'v2.2.5'
+        Asset   = 'Veyra-2.2.5-NVIDIA-win64-portable.zip'
+        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.5/Veyra-2.2.5-NVIDIA-win64-portable.zip'
+        Sha256  = '33570E6958582FC73304F470EC5E0D1B88C1D7225CB042A5EE521B286ECA5E4E'   # 801,517,967 B
         Subset  = '4'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow; 4: + runtime\vfg-dml, runtime\rife
     }
     AMD = @{
-        Version = 'veyra-2.2.4-amd'; Vendor = 'AMD'
+        Version = 'veyra-2.2.5-amd'; Vendor = 'AMD'
         Repo    = 'Likely7/Veyra-NRVideo'
-        Tag     = 'v2.2.4'
-        Asset   = 'Veyra-2.2.4-AMD-win64-portable.zip'
-        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/Veyra-2.2.4-AMD-win64-portable.zip'
-        Sha256  = '3FDA91CB73E539186C738B24F5D07480538318BB99488DA22642ABC051D7344F'   # 1,273,516,146 B
+        Tag     = 'v2.2.5'
+        Asset   = 'Veyra-2.2.5-AMD-win64-portable.zip'
+        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.5/Veyra-2.2.5-AMD-win64-portable.zip'
+        Sha256  = '64E59F6B8CDDC4E131EF4B3237A3198965FFE9F8728FC97E6F1B4C491B5F1B52'   # 987,337,062 B
         Subset  = '5'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs); 5: its model DLL required, + runtime\rife
     }
 }
@@ -685,10 +682,10 @@ function Get-RuntimePackage($pkg = $Runtime) {
     }
     if ($DryRun) {
         Dry "would download $($pkg.Url)"
-        Dry "  to $own (resumable; about $(if ($pkg.Vendor -eq 'AMD') { '960' } else { '760' }) MB), then check SHA-256 $($pkg.Sha256) and delete it on a mismatch"
+        Dry "  to $own (resumable; about $(if ($pkg.Vendor -eq 'AMD') { '990' } else { '800' }) MB), then check SHA-256 $($pkg.Sha256) and delete it on a mismatch"
         return $null
     }
-    Step "Downloading Veyra's runtime package (about $(if ($pkg.Vendor -eq 'AMD') { '960' } else { '760' }) MB) from Veyra's GitHub release"
+    Step "Downloading Veyra's runtime package (about $(if ($pkg.Vendor -eq 'AMD') { '990' } else { '800' }) MB) from Veyra's GitHub release"
     Info $pkg.Url
     New-Item -ItemType Directory -Force (Split-Path $own) | Out-Null
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
@@ -1064,8 +1061,7 @@ function Add-DlssgPort([string]$dest) {
 # RIFE (Veyra's DirectML RIFE, SDR, 2X / 3X): the engine looks for DirectML.dll + onnxruntime.dll and the models only in
 # <userData>\components\rife and <appRoot>\runtime\rife (RifeDmlBackend.cpp); no Veyra package ships them (Veyra's own UI downloads
 # them, RifeDownload.cpp). PushMPC fills runtime\rife: the runtime's own ONNX Runtime 1.24.4 + DirectML 1.15.4 trio (AMD package:
-# runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), else PushFlow's pair (DirectML
-# 1.15.4 + ONNX Runtime 1.20.1, enough for the ONNX Runtime API version the core is built with), and the two models Veyra uses
+# runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), and the two models Veyra uses
 # from vs-mlrt's external-models release (archive and model SHA-256 = RifeDownload.cpp's pins): 2X rife_v4.26, 3X rife_v4.22_lite.
 # Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma: this
 # Windows 11 build's does; older Windows 10 / Server 2022 / Windows 11 builds are believed not to), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
@@ -1086,12 +1082,16 @@ $RifeModels = @(
        Pin = '2A1ECA144923E6F5D9B10C07F8355883361AE378D67539E50BBA1616EFFAA0CC 19539632' }
 )
 $RifeDlls = @('DirectML.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll')
+# The trio's sources in order: Veyra's ONNX Runtime 1.24.4 + DirectML 1.15.4 (pins: runtime-pins.json = Veyra's
+# RifeDownload.cpp manifest). The runtime always ships Veyra's pinned files (the updater keeps it matched to the core), so
+# there is no other source. The first source whose pinned files all match is used; the files it copies are those.
+$RifeDllSources = @(@{ Dir = 'runtime\amd-vfg'; Vendor = 'AMD' }, @{ Dir = 'runtime\vfg-dml'; Vendor = 'NVIDIA' })
 function Get-RifeDllSource([string]$dest) {
-    foreach ($s in 'runtime\amd-vfg', 'runtime\vfg-dml', $PushFlow.Rel) {
-        $d = Join-Path $dest $s
-        if ((Test-Path (Join-Path $d 'DirectML.dll')) -and (Test-Path (Join-Path $d 'onnxruntime.dll'))) { return $s }
+    foreach ($r in $RifeDllSources) {
+        $pins = @{}; foreach ($n in $RifeDlls) { $p = $RuntimePins[$r.Vendor]["$($r.Dir)\$n"]; if ($p) { $pins[$n] = $p } }
+        if ($pins.Count -ge 2 -and -not @($pins.Keys | Where-Object { -not (Test-PinnedFile (Join-Path (Join-Path $dest $r.Dir) $_) $pins[$_]) }).Count) { return @{ Dir = $r.Dir; Files = @($pins.Keys) } }
     }
-    return ''
+    return $null
 }
 function Get-SevenZr {
     # the pinned official 7zr.exe in a private staging folder (fetched once per run; Remove-SevenZr deletes it); '' when unavailable
@@ -1139,8 +1139,8 @@ function Add-RifeRuntime([string]$dest) {
     $target = Join-Path $dest 'runtime\rife'
     if ($DryRun) { Dry "would fill runtime\rife: ONNX Runtime + DirectML from the runtime's own pair, $(@($RifeModels | ForEach-Object { $_.File }) -join ' + ') from vs-mlrt's release (pinned)"; return }
     $src = Get-RifeDllSource $dest
-    if (-not $src) { Warn 'RIFE: the runtime has no ONNX Runtime + DirectML pair; RIFE stays unavailable'; return }
-    foreach ($n in $RifeDlls) { $p = Join-Path (Join-Path $dest $src) $n; if (Test-Path $p) { Copy-Existing $p (Join-Path $target $n) } }
+    if (-not $src) { Warn 'RIFE: the runtime has no pinned ONNX Runtime + DirectML pair; RIFE stays unavailable'; return }
+    foreach ($n in $src.Files) { Copy-Existing (Join-Path (Join-Path $dest $src.Dir) $n) (Join-Path $target $n) }
     $cache = if ($PackageCache) { Join-Path $PackageCache 'rife-models' } else { Join-Path $InstallDir 'download\rife-models' }
     $prev = Join-Path $InstallDir 'runtime\runtime\rife'
     $ok = 0
@@ -1159,7 +1159,7 @@ function Add-RifeRuntime([string]$dest) {
         if ((Get-Sha256 $arc) -ine $m.Sha256) { Warn "$($m.Asset) does not match its pinned SHA-256: not used"; Remove-Item $arc -Force -ErrorAction SilentlyContinue; continue }
         if (Expand-RifeModel $m $arc $out) { $ok++ } else { Warn "$($m.Asset): $($m.File) could not be unpacked or does not match its pin" }
     } } finally { Remove-SevenZr }
-    if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $src; RIFE 4.26 for 2X, 4.22 lite for 3X)" }
+    if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $($src.Dir); RIFE 4.26 for 2X, 4.22 lite for 3X)" }
     else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update)" }
 }
 function Add-HelixSr([string]$dest) {
@@ -1422,7 +1422,7 @@ function Invoke-Stage {
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
     Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $f   # the installer travels with the filter (uninstall, update), the names table and the runtime pins with the scripts that read them
     # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
     foreach ($x in 'anime-models-fetch.ps1', 'anime-models-pin.json', 'content-model-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     $pg = $PmmlGraphs
@@ -1438,7 +1438,7 @@ function Invoke-Stage {
         Copy-Item (Join-Path $pg 'anime-sr\*.onnx') (Join-Path $ag 'anime-sr')
     } else { Warn 'anime upscalers: no pmml graphs to ship (-PmmlGraphs or PUSHFLOW_PYTHON): Setup will not offer them' }
     # the updater travels with the filter too (install copies it to <InstallDir>\PushMpcUpdater.exe; it updates itself from here)
-    if (-not $UpdaterExe) { $script:UpdaterExe = Join-Path $repo 'updater\bin\PushMpcUpdater.exe' }
+    if (-not $UpdaterExe) { $script:UpdaterExe = Join-Path $repo 'updater\build\bin\PushMpcUpdater.exe' }
     if (-not (Test-Path $UpdaterExe)) { Fail "Build output missing: $UpdaterExe (run updater\build.cmd)" }
     Copy-Item $UpdaterExe $f
     $key = Join-Path $repo 'updater\release-key.xml'   # public key: the script's update action checks release.json.sig with it
@@ -1467,10 +1467,17 @@ function Invoke-Stage {
     elseif ($RequireNvof) { Fail "pushcore.dll was built WITHOUT NVIDIA optical flow (no NVOF SDK headers): NVIDIA VFG would not start. Not staged (-RequireNvof)." }
     else { Warn "pushcore.dll was built WITHOUT NVIDIA optical flow (no NVOF SDK headers): NVIDIA VFG will not start, Auto falls back to DLSS-G." }
     # RC2 F6: the core is the same for every GPU: both runtime packages are named (the install picks one by vendor)
-    Write-Manifest $c @{ component = 'core'; version = "$filterVersion+veyra$engineVer"; engine = $engineName; 'engine-version' = $engineVer; 'requires-runtime' = ($Packages.NVIDIA.Version + '|' + $Packages.AMD.Version)
-                         'runtime-package-nvidia' = $Packages.NVIDIA.Url; 'runtime-sha256-nvidia' = $Packages.NVIDIA.Sha256
-                         'runtime-package-amd' = $Packages.AMD.Url; 'runtime-sha256-amd' = $Packages.AMD.Sha256
-                         'runtime-subset' = $Runtime.Subset; abi = '3'; nvof = $(if ($nvof) { '1' } else { '0' }) }
+    $coreKv = @{ component = 'core'; version = "$filterVersion+veyra$engineVer"; engine = $engineName; 'engine-version' = $engineVer; 'requires-runtime' = ($Packages.NVIDIA.Version + '|' + $Packages.AMD.Version)
+                 'runtime-package-nvidia' = $Packages.NVIDIA.Url; 'runtime-sha256-nvidia' = $Packages.NVIDIA.Sha256
+                 'runtime-package-amd' = $Packages.AMD.Url; 'runtime-sha256-amd' = $Packages.AMD.Sha256
+                 'runtime-subset' = $Runtime.Subset; abi = '3'; nvof = $(if ($nvof) { '1' } else { '0' }) }
+    # the PushFPS layer inside the engine (the status box names it): engine-pin.json's pushfpsLayer.tag without its "v", never a constant
+    $pinFile = Join-Path $here 'engine-pin.json'
+    if (Test-Path -LiteralPath $pinFile) {
+        $pfv = ([string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsLayer.tag) -replace '^v', ''
+        if ($pfv) { $coreKv['pushfps-layer'] = $pfv }
+    }
+    Write-Manifest $c $coreKv
     # The runtime is never part of a release. -WithRuntime stages it too, for a developer's local install from a
     # package already on disk (-PackageCache / -RuntimePackage); "package" leaves it out either way.
     if ($WithRuntime) {
@@ -1673,14 +1680,14 @@ function Invoke-Package {
             Info 'release.json signed (verified with updater\release-key.xml)'
         } else { Warn 'release.json signed, but updater\release-key.xml is missing: the updater cannot check it' }
     } else { Warn 'release.json is NOT signed (no -SigningKey, PUSHMPC_SIGNING_KEY or deps\signing\release-private.xml): updaters in the field refuse it' }
-    # PushMPC-Setup.exe: the filter and core components embedded (the one build entry's setup component links the
+    # PushMPC-Setup.exe: the filter and core components embedded (the one build entry's installer component links the
     # payload in, stamped, in its own tree: <repo>\installer\build, so a branch tip's developer Setup is not rebuilt)
     if (-not $NoSetup) {
         $payload = Join-Path $ReleaseDir 'setup-payload.bin'
         Write-SetupPayload $out $payload $relVersion
         $tree = Join-Path $repo 'installer\build'
-        & cmd.exe /d /c "set `"PUSHMPC_BUILD_DIR=$tree`"& set `"PUSHMPC_SETUP_CMAKE_ARGS=-DPUSHMPC_PAYLOAD=$payload`"& `"$(Join-Path $repo 'scripts\build-pushmpc.cmd')`" setup"
-        if ($LASTEXITCODE -ne 0) { Fail "build-pushmpc.cmd setup failed (exit $LASTEXITCODE)" }
+        & cmd.exe /d /c "set `"PUSHMPC_BUILD_DIR=$tree`"& set `"PUSHMPC_INSTALLER_CMAKE_ARGS=-DPUSHMPC_PAYLOAD=$payload`"& `"$(Join-Path $repo 'scripts\build-pushmpc.cmd')`" installer"
+        if ($LASTEXITCODE -ne 0) { Fail "build-pushmpc.cmd installer failed (exit $LASTEXITCODE)" }
         $setup = Join-Path $ReleaseDir 'PushMPC-Setup.exe'
         Copy-Item (Join-Path $tree 'bin\PushMPC-Setup.exe') $setup -Force
         Remove-Item $payload -Force
@@ -2255,8 +2262,8 @@ function Install-MpvRoute($state) {
     $new = Read-Manifest $src
     $diff = Get-ComponentDifference (Join-Path $InstallDir 'vsplugin') $src
     if (-not $diff) { Info "vsplugin $($new.kv['version']) is already installed (every file matches this setup's)" }
-    elseif (Swap-Component 'vsplugin' $src) { Info "vsplugin $($new.kv['version']) installed" }
-    else { Warn 'vsplugin is in use (close mpv / SMPlayer): the mpv route is not updated'; return }
+    elseif ((Invoke-UpdaterApply @([pscustomobject]@{ name = 'vsplugin'; version = $new.kv['version']; staging = $src })) -eq 2) { Warn "$UpdMessage Only the files move then: run Setup again afterwards so mpv and SMPlayer use them."; return }
+    else { Info "vsplugin $($new.kv['version']) installed" }
     $rt = Get-VapourSynthRuntime
     if (-not $rt) { Warn 'mpv route: mpv.conf / smplayer.ini not changed until the VapourSynth runtime is there (mpv would fail to load the filter).'; return }
     $smRunning = -not $DryRun -and @(Get-Process -Name 'smplayer' -ErrorAction SilentlyContinue).Count
@@ -2614,7 +2621,7 @@ function Show-AutoPlan($p) {
     Info "AMD FSR SDK 2.4: $($p.fsrSdk240)"
 }
 # pmml.txt beside PushFlow's models (<InstallDir>\runtime\runtime\experimental\pushflow: the runtime component keeps the
-# package's runtime\ folder): pushcore reads runtime= and backend= from it (patches/engine/veyra-2.2.4-pushmpc.patch,
+# package's runtime\ folder): pushcore reads runtime= and backend= from it (the engine patch named in scripts/engine-pin.json,
 # pmmlChoice); without it, or with dml, PushFlow runs on its own DirectML session.
 function Write-PmmlChoice($p, $state) {
     $dir = Join-Path (Join-Path $InstallDir 'runtime') $PushFlow.Rel
@@ -3125,31 +3132,54 @@ function Install-CaptureRoute($state, [string[]]$players) {
     if (-not $DryRun) { Set-StateValue $state 'capture' ($players -join ', ') }
 }
 
-# ------------------------------------------------------------------------------------------------ swap (shared by install and update)
-# Replaces $InstallDir\<name> with $src; the old one goes to previous\<name> (rollback). False = held by MPC-HC.
-function Swap-Component([string]$name, [string]$src) {
-    $dst = Join-Path $InstallDir $name
-    $prev = Join-Path $InstallDir "previous\$name"
-    $holders = Get-Holders $dst
-    if ($holders.Count) { Warn "$name is in use by MPC-HC (pid $(($holders | ForEach-Object Id) -join ', '))"; return $false }
-    if ($DryRun) { Dry "would move $dst to $prev and copy $src to $dst"; return $true }
-    if (Test-Path $dst) {
-        if (Test-Path $prev) { Remove-Item $prev -Recurse -Force }
-        New-Item -ItemType Directory -Force (Split-Path $prev) | Out-Null
-        Move-Item $dst $prev
+# ------------------------------------------------------------------------------------------------ the one apply path
+# install, update, apply-pending, rollback and the mpv route's vsplugin: PushMpcUpdater.exe --apply installs pending.json's entries (every file's SHA-256, the swap
+# in unit order, the self-tests, rollback on failure). It moves each staged folder, so one outside staging\ is copied
+# there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail); -Alone
+# (rollback) never writes over a waiting update's pending.json: 3, nothing done; -Now (install, rollback): in use = not
+# left for later (pending.json and the staged copies removed, the status as before) and Fail naming the holder; nothing
+# to install (-Install, Setup's own units: --setup): every installed unit is checked (Setup asks --kept first, before fetching);
+# -Setup (Setup's own units, id=version|...): a waiting unit Setup carries a same or newer version of is dropped, and a failed
+# one is rolled back and dropped (a warning, Setup goes on).
+function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [string]$Setup, [switch]$Install) {
+    if ($Alone -and (Test-Path (Join-Path $InstallDir 'pending.json'))) { return 3 }
+    if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run PushMpcUpdater.exe --apply"; return -1 }
+    $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $tool) { Fail 'PushMpcUpdater.exe is not installed: run Setup again to repair PushMPC.' }
+    $stg = [IO.Path]::GetFullPath((Join-Path $InstallDir 'staging'))
+    foreach ($e in $entries) {
+        if (-not ([IO.Path]::GetFullPath($e.staging) + '\').StartsWith("$stg\", [StringComparison]::OrdinalIgnoreCase)) {
+            $to = Join-Path $stg "$($e.name)-$($e.version)"
+            if (Test-Path $to) { Remove-Item $to -Recurse -Force }
+            New-Item -ItemType Directory -Force $stg | Out-Null
+            Copy-Item $e.staging $to -Recurse; $e.staging = $to
+        }
     }
-    New-Item -ItemType Directory -Force $dst | Out-Null
-    & robocopy $src $dst /E /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
-    $why = ''
-    if ($LASTEXITCODE -ge 8) { $why = "copying failed (robocopy exit $LASTEXITCODE)" }
-    else { $b = Test-ComponentFiles $dst -Hash; if ($b) { $why = "copy check failed: $b" } }
-    if ($why) {
-        # rollback, as the native updater does: the previous files come back, then the failure is reported
-        Remove-Item $dst -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path $prev) { Move-Item $prev $dst; Warn "$name : $why; the previous version was restored" }
-        Fail "$name : $why."
+    [IO.File]::WriteAllText((Join-Path $InstallDir 'pending.json'), (ConvertTo-Json -InputObject @($entries)), (New-Object Text.UTF8Encoding $false))
+    $a = @('--apply', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") + @(if ($NoRegister) { '--no-register' }) +
+         @(if ($Install) { '--setup' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
+    $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
+    $rc = (Start-Process -FilePath $tool -ArgumentList $a -Wait -PassThru -WindowStyle Hidden).ExitCode
+    $script:UpdMessage = (Get-ItemProperty $UpdKey -Name Message -ErrorAction SilentlyContinue).Message   # exit 2: names the holder
+    if ($rc -ne 0 -and $rc -ne 2 -and $Setup) { Warn "$UpdMessage The waiting update was dropped; Setup installs its own." }
+    elseif ($rc -ne 0 -and $rc -ne 2) { Fail "$UpdMessage (updater exit $rc)" }
+    if ($rc -eq 2 -and $Now) {
+        Remove-Item (@(Join-Path $InstallDir 'pending.json') + @($entries | ForEach-Object staging)) -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($null -ne $st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }
+        Fail "PushMPC is $(if ($UpdMessage -match '\((in use by .+)\)\.$') { $Matches[1] } else { 'in use' }): close it first, then try again."
     }
-    return $true
+    return $rc
+}
+# what pending.json holds (apply-pending; -First: Setup and mpv-apply run it before their own apply, which must not write
+# over a waiting update, so a held one stops them)
+function Invoke-PendingApply([switch]$First, [string]$Setup) {
+    $p = Join-Path $InstallDir 'pending.json'
+    if (-not (Test-Path $p)) { return 0 }
+    # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
+    $rc = Invoke-UpdaterApply @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ }) -Setup $Setup
+    if ($rc -eq 2) { Warn $UpdMessage } elseif ($rc -eq 0) { Info $UpdMessage }
+    if ($rc -eq 2 -and $First) { Fail 'A downloaded update is waiting and PushMPC is in use: close it first, then run Setup again.' }
+    return $rc
 }
 
 function Show-Selection([string]$from) {
@@ -3190,28 +3220,36 @@ switch ($Action) {
         if (-not $DryRun) { New-Item -ItemType Directory -Force $InstallDir, (Join-Path $InstallDir 'logs') | Out-Null }
         $state = Read-State
         Use-EarlierChoices $state
+        # the updater installs: its exe first (a fresh PC has none), then what is waiting, then one list labelled with the product version
+        $upd = Join-Path $StageDir 'filter\PushMpcUpdater.exe'; $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
+        if ((Test-Path $upd) -and -not $DryRun) { Copy-Item $upd $rootUpd -Force }
+        $own = (@('filter', 'core' | ForEach-Object { "$_=$((Read-Manifest (Join-Path $StageDir $_)).kv['version'])" }) + "runtime=$($Runtime.Version)") -join '|'
+        $null = Invoke-PendingApply -First -Setup $own
+        # the update module's keep-or-take rule (as an update's plan), before anything is fetched: a kept unit stays as installed
+        $kept = @(if (Test-Path $rootUpd) { & $rootUpd --kept $own --install-dir $InstallDir --reg-key $UpdKey.Substring(6) | ForEach-Object Trim })
+        $rel = (Read-Manifest (Join-Path $StageDir 'filter')).kv['version']; $units = @()
         # the runtime first: a download that fails leaves the installed filter and core untouched
         $rtDir = Join-Path $InstallDir 'runtime'
-        if (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
+        if ($kept -contains 'runtime') { Info "runtime $((Read-Manifest $rtDir).kv['version']) stays (the installed PushMPC that uses it is newer than this setup's)" }
+        elseif (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
         else {
             $cur = Read-Manifest $rtDir
             if ($cur) { Info "runtime: installed $($cur.kv['version']) subset $($cur.kv['subset']) -> $($Runtime.Version) subset $($Runtime.Subset)" }
             $src = Prepare-Runtime
-            if ($src) {
-                Progress 82 'Installing the runtime'
-                if (-not (Swap-Component 'runtime' $src)) { Fail 'runtime is in use: close MPC-HC first.' }
-                if ($src -like (Join-Path $InstallDir 'staging\*')) { Remove-Item $src -Recurse -Force }
-                Info "runtime $($Runtime.Version) installed"
-            } elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
+            if ($src) { $units += [pscustomobject]@{ name = 'runtime'; version = $Runtime.Version; staging = $src; release = $rel } }
+            elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
         }
-        Progress 88 'Installing the filter and the core'
         foreach ($n in @('filter', 'core')) {
+            if ($kept -contains $n) { Info "$n $((Read-Manifest (Join-Path $InstallDir $n)).kv['version']) stays (newer than this setup's)"; continue }
             $new = Read-Manifest (Join-Path $StageDir $n)
             $diff = Get-ComponentDifference (Join-Path $InstallDir $n) (Join-Path $StageDir $n)
             if (-not $diff) { Info "$n $($new.kv['version']) is already installed (every file matches this setup's)"; continue }
             Info "$n : $diff"
-            if (-not (Swap-Component $n (Join-Path $StageDir $n))) { Fail "$n is in use: close MPC-HC first." }
-            Info "$n $($new.kv['version']) installed (previous kept for rollback)"
+            $units += [pscustomobject]@{ name = $n; version = $new.kv['version']; staging = (Join-Path $StageDir $n); release = $rel }
+        }
+        Progress 88 'Installing the runtime, the filter and the core'
+        if ((Invoke-UpdaterApply $units -Now -Install) -eq 0) {   # nothing to install: every installed unit is checked
+            if ((Get-ItemProperty $UpdKey -Name Status -ErrorAction SilentlyContinue).Status -eq 'Error') { Warn $UpdMessage } else { Info $UpdMessage }
         }
         Progress 92 'Registering the filter'
         Step 'Registering the filter (per user)'
@@ -3260,17 +3298,14 @@ switch ($Action) {
         # player closes) and, ONLY while automatic updates are on, the logon task \PushMPC\Apply pending update (installs a
         # downloaded update when MPC-HC is not running). "--sync-task" registers or removes it from the setting; Setup and
         # the settings page call it again whenever the setting is written.
-        $upd = Join-Path $InstallDir 'filter\PushMpcUpdater.exe'
         if (Test-Path $upd) {
             Progress 97 'Setting up updates'
-            $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
-            if ($DryRun) { Dry "would copy $upd to $rootUpd and register the logon task \PushMPC\Apply pending update when automatic updates are on" }
+            if ($DryRun) { Dry "would register the logon task \PushMPC\Apply pending update when automatic updates are on" }
             else {
-                Copy-Item $upd $rootUpd -Force
                 if ($NoTask) { Info 'Logon task skipped (-NoTask)' }
                 else {
-                    $auto = (Get-ItemProperty 'HKCU:\Software\PushMPC\Update' -Name Enabled -ErrorAction SilentlyContinue).Enabled -ne 0
-                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"") -Wait -PassThru -WindowStyle Hidden
+                    $auto = (Get-ItemProperty $UpdKey -Name Enabled -ErrorAction SilentlyContinue).Enabled -ne 0
+                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") -Wait -PassThru -WindowStyle Hidden
                     if ($p.ExitCode -ne 0) { Warn "The logon task could not be set up (exit $($p.ExitCode)); updates still install when the filter next checks." }
                     elseif ($auto) { Info 'Updates: PushMpcUpdater.exe and the logon task \PushMPC\Apply pending update (automatic updates are on)' }
                     else { Info 'Updates: PushMpcUpdater.exe; automatic updates are off, so no logon task' }
@@ -3325,8 +3360,7 @@ switch ($Action) {
                 Info "runtime: $curVer -> $($c.version) (Veyra's package $($pkg.Asset))"
                 $src = Prepare-Runtime $pkg
                 if (-not $src) { continue }   # dry run
-                if (Swap-Component 'runtime' $src) { if ($src -like (Join-Path $InstallDir 'staging\*')) { Remove-Item $src -Recurse -Force }; Info "runtime $($c.version) installed (previous kept for rollback)" }
-                else { $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src } }
+                $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src; release = "$($rel.release)" }
                 continue
             }
             if ($curVer -eq $c.version) {
@@ -3354,36 +3388,28 @@ switch ($Action) {
             $bad = Test-ComponentFiles $staging -Hash
             if ($bad) { Fail "$($c.name) package check failed: $bad" }
             if ($c.manifestSha256 -and (Get-Sha256 (Join-Path $staging 'manifest.txt')) -ine $c.manifestSha256) { Fail "$($c.name) package: its manifest.txt does not match manifestSha256 in the release manifest." }
-            if (Swap-Component $c.name $staging) { Remove-Item $staging -Recurse -Force; Info "$($c.name) $($c.version) installed (previous kept for rollback)"; if ($c.name -eq 'plexnative') { $plexNew = $true } }
-            else { $pending += [pscustomobject]@{ name = $c.name; version = $c.version; staging = $staging } }
+            $pending += [pscustomobject]@{ name = $c.name; version = $c.version; staging = $staging; release = "$($rel.release)" }
+            $plexNew = $plexNew -or $c.name -eq 'plexnative'
         }
+        # every staged unit in one --apply (all or nothing; exit 2: pending.json stays until the holder closes)
+        if (-not $pending.Count) { break }
+        $rc = Invoke-UpdaterApply $pending
+        if ($rc -eq 2) { Warn $UpdMessage } elseif ($rc -eq 0) { Info $UpdMessage }
         # new proxy files: "recheck" puts them into Plex the next time a PushMPC player starts (it sees the new build)
-        if ($plexNew -and -not $DryRun) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
-        if ($pending.Count -and -not $DryRun) {
-            $pending | ConvertTo-Json | Set-Content (Join-Path $InstallDir 'pending.json') -Encoding UTF8
-            Warn "Staged until MPC-HC closes: $(($pending | ForEach-Object name) -join ', '). Run apply-pending then (a later version does it automatically)."
-        }
+        if ($plexNew -and $rc -eq 0) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
     }
 
-    'apply-pending' {
-        $p = Join-Path $InstallDir 'pending.json'
-        if (-not (Test-Path $p)) { Info 'Nothing pending.'; break }
-        $left = @()
-        # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
-        foreach ($c in @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ })) {
-            if (Swap-Component $c.name $c.staging) { if (-not $DryRun) { Remove-Item $c.staging -Recurse -Force }; Info "$($c.name) $($c.version) installed" } else { $left += $c }
-        }
-        if ($DryRun) { break }
-        if ($left.Count) { $left | ConvertTo-Json | Set-Content $p -Encoding UTF8; Warn 'Still in use; try again after closing MPC-HC.' } else { Remove-Item $p -Force }
-    }
+    'apply-pending' { if (-not (Test-Path (Join-Path $InstallDir 'pending.json'))) { Info 'Nothing pending.' } else { $null = Invoke-PendingApply } }
 
     'rollback' {
         $prev = Join-Path $InstallDir "previous\$Component"
         if (-not (Test-Path $prev)) { Fail "No previous $Component to go back to." }
-        $tmp = Join-Path $InstallDir "staging\rollback-$Component"
-        if (-not $DryRun) { if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; Copy-Item $prev $tmp -Recurse }
-        if (Swap-Component $Component $tmp) { if (-not $DryRun) { Remove-Item $tmp -Recurse -Force }; Info "$Component rolled back to $((Read-Manifest (Join-Path $InstallDir $Component)).kv['version'])" }
-        else { Fail "$Component is in use: close MPC-HC first." }
+        # the previous version goes in as a pending update (the current one becomes previous\, as before)
+        $v = (Read-Manifest $prev).kv['version']
+        # -Now: in use = not left pending (the logon task would roll back later), the status as it was (no "Downloaded")
+        $rc = Invoke-UpdaterApply @([pscustomobject]@{ name = $Component; version = $v; staging = $prev }) -Alone -Now
+        if ($rc -eq 3) { Fail 'An update is waiting to be installed: run apply-pending first, then roll back.' }
+        if ($rc -eq 0) { Info "$Component rolled back to $((Read-Manifest (Join-Path $InstallDir $Component)).kv['version'])" }
     }
 
     'uninstall' {
@@ -3597,6 +3623,7 @@ switch ($Action) {
         # test path: only the mpv steps of install (state.json in -InstallDir; use -MpvRoot for a fake root)
         if (-not $DryRun) { New-Item -ItemType Directory -Force $InstallDir | Out-Null }
         $state = Read-State
+        $null = Invoke-PendingApply -First
         Install-MpvRoute $state
         Write-State $state
     }
