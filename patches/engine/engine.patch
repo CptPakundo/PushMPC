@@ -17780,7 +17780,7 @@ index 0000000..b39c18f
 +}
 +}
 diff --git a/tests/integration/SrQualityTests.cpp b/tests/integration/SrQualityTests.cpp
-index 150c1fb..c8a20ce 100644
+index 150c1fb..67a5e50 100644
 --- a/tests/integration/SrQualityTests.cpp
 +++ b/tests/integration/SrQualityTests.cpp
 @@ -1,5 +1,6 @@
@@ -17790,7 +17790,7 @@ index 150c1fb..c8a20ce 100644
  #include "veyra/engine/GraphDescription.h"
  #include "veyra/gfx/D3D12DeviceContext.h"
  #include "veyra/gfx/CommandSlotRing.h"
-@@ -22,19 +23,28 @@
+@@ -22,23 +23,35 @@
  extern "C" {
  #include <libavutil/frame.h>
  #include <libavutil/pixfmt.h>
@@ -17814,15 +17814,24 @@ index 150c1fb..c8a20ce 100644
 +    struct Case{const char* name;unsigned quality;bool reference,enabled;unsigned model=0;float vectors=0;bool probe=true,refined=false,validate=true;};
      bool ok=true;
 -    const std::vector<Case> cases=models
++    // product-flow arms (pan and real motion): flow, validation off, refined, refined + validation off
++    const std::vector<Case> flowCases{{"dlss-M-flow",0,false,true,1,1,false},{"dlss-M-flow-nv",0,false,true,1,1,false,false,false},
++        {"dlss-M-refined",0,false,true,1,1,false,true},{"dlss-M-refined-nv",0,false,true,1,1,false,true,false}};
++    auto withFlow=[&](std::vector<Case> v){v.insert(v.end(),flowCases.begin(),flowCases.end());return v;};
 +    const std::vector<Case> cases=pan
-+        ?std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},
-+            {"dlss-M",0,false,true,1,1},{"dlss-M-flow",0,false,true,1,1,false},{"dlss-M-flow-nv",0,false,true,1,1,false,false,false},{"dlss-M-refined",0,false,true,1,1,false,true},{"dlss-M-zero",0,false,true,1,0},{"dlss-M-neg",0,false,true,1,-1},
-+            {"dlss-M-half",0,false,true,1,.5f},{"dlss-M-double",0,false,true,1,2}}
++        ?withFlow({{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},
++            {"dlss-M",0,false,true,1,1},{"dlss-M-zero",0,false,true,1,0},{"dlss-M-neg",0,false,true,1,-1}})
++        :moving?withFlow({{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true}})
 +        :models
          ?std::vector<Case>{{"dlss-K",0,false,true,0},{"dlss-M",0,false,true,1},{"dlss-L",0,false,true,2}}
          :xessOnly?std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"xess",engine::kVideoSrXess,false,true}}
-         :std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},
-@@ -52,8 +62,21 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+-        :std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},
+-            {"vsr1",1,false,true},{"vsr4",4,false,true},{"dlss",0,false,true},{"fsr",5,false,true}};
++        :std::vector<Case>{{"reference",4,true,false},{"bilinear",4,false,false},{"vsr1",1,false,true},{"vsr4",4,false,true},{"dlss",0,false,true},{"fsr",5,false,true}};
+     for(const auto test:cases){
+         source::MediaFileSource media;source::SourceOpenDesc open;open.path=path;open.preferHardwareDecode=false;
+         if(!media.open(open)||!media.seek({seconds,1}))return 2;
+@@ -52,8 +65,21 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
          settings.nrPolicy=pipeline::NrSizePolicy::Native;settings.srMotion=zeroMotion?engine::MotionSource::Zero:engine::MotionSource::OpticalFlow;
          engine::StageRequest request;request.height=test.reference?outputHeight:inputHeight;request.width=request.height*16/9;request.sr=settings.sr;
          pipeline::EnhanceGraphDesc desc;engine::describeStages(request,settings,desc);
@@ -17846,7 +17855,7 @@ index 150c1fb..c8a20ce 100644
          graph.recordGpuTimings();std::ofstream timings(directory/(std::string(test.name)+"-gpu.csv"));timings<<"frame,srMs\n";
          auto freeFrame=[](AVFrame* frame){av_frame_free(&frame);};
          std::unique_ptr<AVFrame,decltype(freeFrame)> owned(av_frame_alloc(),freeFrame);auto* frame=owned.get();
-@@ -69,27 +92,73 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
+@@ -69,27 +95,82 @@ static int referenceTest(const std::filesystem::path& directory,const std::wstri
          const int* coefficients=sws_getCoefficients(matrix);
          if(sws_setColorspaceDetails(scaler,coefficients,natural->color_range==AVCOL_RANGE_JPEG,
              coefficients,1,0,1<<16,1<<16)<0){sws_freeContext(scaler);return 2;}
@@ -17866,19 +17875,28 @@ index 150c1fb..c8a20ce 100644
 +        // off-quarter-pel shares, block interior medians. Expected current->previous: background (-pan, -(i odd)), block (+5,-3).
 +        auto flowStats=[&](const char* what,unsigned i,ID3D12Resource* tex,D3D12_RESOURCE_STATES state){
 +            std::vector<float> f;if(!tex||!testing::readFlow(ctx,ring,tex,state,f))return false;
-+            const auto d=tex->GetDesc();const int w=int(d.Width),ox=2400-5*int(i),oy=600+3*int(i);const float ex=-float(pan),ey=i%2?-1.f:0.f;
-+            std::vector<float> bx,by,kx,ky;double sx=0,sy=0;uint64_t zero=0,hits=0,off=0;
++            const auto d=tex->GetDesc();const int w=int(d.Width),ox=2400-5*int(i),oy=600+3*int(i);const float ex=-float(pan),ey=i%2?-1.f:0.f,el=std::hypot(ex,ey);
++            // per class (0 flat, 1 edge: current-frame luma |dY/dx|+|dY/dy| >= 32, full central differences; pan only): count,
++            // zero (|v| < .05), partial (.05 <= |v| < |truth| - .5: shrunk, not zeroed), near (<= .25 px), gross (> 1 px), sum |v|
++            struct Cls{double n,zero,partial,hit,gross,mag;};Cls c[2]{};
++            auto luma=[&](int x,int y){const auto* p=shifted->data[0]+size_t(y)*shifted->linesize[0]+size_t(x)*4;return (54*p[0]+183*p[1]+19*p[2])>>8;};
++            std::vector<float> bx,by,kx,ky;double sx=0,sy=0;uint64_t off=0;
 +            for(int y=32;y<2144&&y<int(d.Height);y+=2)for(int x=109;x<3824&&x<w;x+=2){
 +                const float vx=f[(size_t(y)*w+x)*2],vy=f[(size_t(y)*w+x)*2+1];
 +                if(object&&x>=ox+32&&x<ox+480&&y>=oy+32&&y<oy+480){kx.push_back(vx);ky.push_back(vy);continue;}
 +                if(object&&x>=ox-32&&x<ox+544&&y>=oy-32&&y<oy+544)continue;
-+                bx.push_back(vx);by.push_back(vy);sx+=vx;sy+=vy;zero+=vx==0&&vy==0;hits+=std::hypot(vx-ex,vy-ey)<=.25f;
++                const float m=std::hypot(vx,vy),e=std::hypot(vx-ex,vy-ey);
++                auto& k=c[pan&&std::abs(luma(x+1,y)-luma(x-1,y))+std::abs(luma(x,y+1)-luma(x,y-1))>=32];
++                bx.push_back(vx);by.push_back(vy);sx+=vx;sy+=vy;k.n++;k.mag+=m;k.zero+=m<.05f;k.partial+=m>=.05f&&m<el-.5f;k.hit+=e<=.25f;k.gross+=e>1;
 +                off+=std::abs(vx*2-std::round(vx*2))>.01f||std::abs(vy*2-std::round(vy*2))>.01f;}
 +            auto median=[](std::vector<float>& v){if(v.empty())return 0.f;std::nth_element(v.begin(),v.begin()+v.size()/2,v.end());return v[v.size()/2];};
 +            const double n=double(bx.size());
-+            std::cout<<"SR_FLOW case="<<test.name<<" field="<<what<<" i="<<i<<" size="<<d.Width<<'x'<<d.Height<<" expected="<<ex<<','<<ey<<" medX="<<median(bx)<<" medY="<<median(by)
-+                     <<" meanX="<<sx/n<<" meanY="<<sy/n<<" zero%="<<100*zero/n<<" near%="<<100*hits/n<<" offLattice%="<<100*off/n
-+                     <<" blockMedX="<<median(kx)<<" blockMedY="<<median(ky)<<" blockN="<<kx.size()<<std::endl;
++            std::cout<<"SR_FLOW case="<<test.name<<" field="<<what<<" i="<<i<<" size="<<d.Width<<'x'<<d.Height<<" medX="<<median(bx)<<" medY="<<median(by)
++                     <<" meanX="<<sx/n<<" meanY="<<sy/n<<" zero%="<<100*(c[0].zero+c[1].zero)/n<<" mag="<<(c[0].mag+c[1].mag)/n;
++            if(pan){std::cout<<" expected="<<ex<<','<<ey<<" offLattice%="<<100*off/n<<" blockMedX="<<median(kx)<<" blockMedY="<<median(ky)<<" blockN="<<kx.size();
++                for(int k=0;k<2;++k){const auto& q=c[k];const double m=std::max(1.,q.n);std::cout<<(k?" edge:":" flat:")<<" share%="<<100*q.n/n<<" zero%="<<100*q.zero/m<<" partial%="<<100*q.partial/m
++                    <<" near%="<<100*q.hit/m<<" gross%="<<100*q.gross/m<<" mag="<<q.mag/m;}}
++            std::cout<<std::endl;
 +            return true;};
          for(unsigned i=0;i<32&&passed;++i){
              if(i&&moving&&(media.read(packet,&natural)!=source::SourceReadStatus::Frame||!natural)){passed=false;break;}
@@ -17906,7 +17924,7 @@ index 150c1fb..c8a20ce 100644
              for(const auto& t:graph.takeGpuTimings()){const auto& v=t.gpu[size_t(diagnostics::GpuStage::Sr)];if(v.milliseconds)timings<<t.identity.sourceFrameId<<','<<*v.milliseconds<<'\n';}
              if(i==0)firstEvaluations=graph.metrics().srEvaluateCount;
 -            if(passed&&(i==0||i==7||i==31)){
-+            if(passed&&pan&&test.enabled&&test.quality==0&&!test.probe&&(i==7||i==30||i==31)){auto* tex=graph.diagnosticSrMotion();passed=tex&&flowStats("delivered",i,tex,graph.diagnosticResourceState(tex));}
++            if(passed&&(pan||moving)&&test.enabled&&test.quality==0&&!test.probe&&i&&(i<8||i>=30)){auto* tex=graph.diagnosticSrMotion();passed=tex&&flowStats("delivered",i,tex,graph.diagnosticResourceState(tex));}
 +            if(passed&&(i==0||i==7||i==31||(pan&&i==30))){
                  sink::RgbaImage image;passed=sink::readRgba8(ctx,ring,graph.videoFrameResource(out.videoSlot),image)&&
                      sink::saveImage((directory/(std::string(test.name)+"-f"+std::to_string(i+1)+".png")).wstring(),image,false);
@@ -17926,7 +17944,7 @@ index 150c1fb..c8a20ce 100644
          ring.drainQueue();graph.shutdown();media.close();
      }
      ring.shutdown();ctx.shutdown();return ok?0:1;
-@@ -939,7 +1008,7 @@ int wmain(int argc,wchar_t** argv){
+@@ -939,7 +1020,7 @@ int wmain(int argc,wchar_t** argv){
          if(mode.starts_with(L"legacy-"))return 2; // withdrawn experiment; no production toggle remains
          const int result=referenceTest(argv[1],argv[3],std::stoi(argv[4]),mode.ends_with(L"moving"),mode.starts_with(L"zero-"),
              mode.find(L"p720")!=std::wstring_view::npos?720:1080,mode.find(L"qhd")!=std::wstring_view::npos?1440:2160,
