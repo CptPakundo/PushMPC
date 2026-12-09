@@ -47,6 +47,7 @@ if(MSVC)
   add_compile_options(/EHsc /utf-8)
 endif()
 set(PFP "${VS}/third_party/pushfps-portable")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pm_pushfps_portable STATIC "${PFP}/src/Motion.cpp" "${PFP}/src/Interpolate.cpp")
 target_include_directories(pm_pushfps_portable PUBLIC "${PFP}/include")
 target_link_libraries(pm_pushfps_portable PUBLIC Threads::Threads)

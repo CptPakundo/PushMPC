@@ -41,6 +41,7 @@ else()
   message(STATUS "pmml: ONNX Runtime headers API ${PMML_ORT_API} (plugin EPs built in)")
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/runtime.cpp src/autobench.cpp src/upscale.cpp
             src/vfg_ema.cpp third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp)
 # the vendored VFG-EMA builder keeps Veyra's namespace (veyra::pipeline::amd_vfg_detail); the engine library linked into

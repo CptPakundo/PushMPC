@@ -2,51 +2,27 @@
 // Order: the override env PUSHMPC_DATA_DIR (PM_DATA_DIR_ENV: the data root itself, read live on every call so a test's
 // in-process SetEnvironmentVariable counts), else the known Local AppData folder + PM_DATA_FOLDER, else <LOCALAPPDATA> +
 // PM_DATA_FOLDER; elsewhere the first of pm_data_roots (override first there too). Tests and harnesses set the override;
-// nothing else in PushMPC resolves the folder. Kept apart from pm_root.h so pure headers do not pull in windows.h.
+// nothing else in PushMPC resolves the folder. On Windows the bodies that need Win32 live in ../../src/pm_data_root.cpp
+// (cmake/pm_data_root.cmake: one static library each binary links), so this header brings no windows.h to any includer.
 #pragma once
 #include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
 #include "pm_root.h"
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX   // std::min / std::max in every includer
-#endif
-#include <windows.h>
-#include <shlobj.h>
-#include <knownfolders.h>
-#endif
-
 namespace pm {
 
 #if defined(_WIN32)
 // an environment value, wide (read live; empty when unset or longer than 1023 characters)
-inline std::wstring EnvW(const wchar_t* name)
-{
-    wchar_t b[1024];
-    const DWORD n = GetEnvironmentVariableW(name, b, 1024);
-    return n && n < 1024 ? std::wstring(b, n) : std::wstring();
-}
-#endif
-
+std::wstring EnvW(const wchar_t* name);
+std::wstring DataRoot();
+#else
 inline std::wstring DataRoot()
 {
-#if defined(_WIN32)
-    const auto env = EnvW;
-    const std::string ovr = PM_DATA_DIR_ENV;
-    if (std::wstring o = env(std::wstring(ovr.begin(), ovr.end()).c_str()); !o.empty()) return o;
-    PWSTR p = nullptr;
-    std::wstring la;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p)) && p) la = p;
-    CoTaskMemFree(p);
-    if (la.empty()) la = env(L"LOCALAPPDATA");
-    return la.empty() ? std::wstring() : DataRootWin(la);
-#else
     const std::vector<std::string> r = DataRoots();
     return r.empty() ? std::wstring() : std::wstring(r[0].begin(), r[0].end());
-#endif
 }
+#endif
 
 // <data root>\<sub> (empty when there is no root)
 inline std::wstring DataPath(const std::wstring& sub)
@@ -100,36 +76,23 @@ inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& env, c
 }
 
 // the stored MlRuntime setting: HKCU <root> MlRuntime on Windows; elsewhere none here (a host passes its settings file's value)
-inline std::filesystem::path StoredMlRuntime()
-{
-#if defined(_WIN32)
-    wchar_t buf[1024]{};
-    DWORD size = sizeof(buf);
-    return RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS ? buf : L"";
-#else
-    return {};
-#endif
-}
-
 // The live pick, the same order on every OS and host: PMML_RUNTIME, the stored setting (default StoredMlRuntime(); a host
-// passes its own ReadSetting("MlRuntime")), the calling module (<install>\core\pushcore.dll -> <install>\pmml; Windows), the
-// data roots; usable = holds one of marks (the host's check). A per-call option (a host's ml_runtime) stays above this.
+// passes its own ReadSetting("MlRuntime")), the calling module (<install>\core\pushcore.dll -> <install>\pmml; Windows: the
+// binary that linked pm_data_root.cpp, whose StoredMlRuntime is the anchor), the data roots; usable = holds one of marks
+// (the host's check). A per-call option (a host's ml_runtime) stays above this.
+#if defined(_WIN32)
+std::filesystem::path StoredMlRuntime();
+std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored = StoredMlRuntime(), const MlMarks& marks = OrtMarks());
+#else
+inline std::filesystem::path StoredMlRuntime() { return {}; }
 inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored = StoredMlRuntime(), const MlMarks& marks = OrtMarks())
 {
     namespace fs = std::filesystem;
-#if defined(_WIN32)
-    wchar_t path[MAX_PATH]{};
-    HMODULE self = nullptr;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(&StoredMlRuntime), &self))
-        GetModuleFileNameW(self, path, MAX_PATH);
-    return MlRuntimeFolder(EnvW(L"PMML_RUNTIME"), stored, path, {DataPath(L"pmml")}, marks);
-#else
     const char* e = std::getenv("PMML_RUNTIME");
     const std::vector<std::string> d = DataRoots("pmml");
     return MlRuntimeFolder(e ? fs::path(e) : fs::path(), stored, {}, std::vector<fs::path>(d.begin(), d.end()), marks);
-#endif
 }
+#endif
 
 // the same pick for a host's narrow file APIs. storedOffWindows: the host's ReadSetting("MlRuntime") (its settings file);
 // on Windows that is the registry value StoredMlRuntime() reads wide. Empty when none is usable or the folder has no

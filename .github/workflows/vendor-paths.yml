@@ -36,7 +36,7 @@ jobs:
       - name: auto_test (every Auto row) and logic_test (the build entry's contract component), one loop
         timeout-minutes: 15
         run: |
-          cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX repo\filter\tools\auto_test.cpp /Fe:auto_test.exe /link user32.lib advapi32.lib shell32.lib
+          cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX repo\filter\tools\auto_test.cpp repo\pushmpc\src\pm_data_root.cpp /Fe:auto_test.exe /link user32.lib advapi32.lib shell32.lib ole32.lib
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\contract"; cmd /c "repo\scripts\build-pushmpc.cmd contract"
           if ($LASTEXITCODE -ne 0) { exit 1 }

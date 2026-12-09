@@ -8,8 +8,6 @@
 //   - VideoPlayerVideo polls GetPicture until VC_BUFFER, so one packet may yield several pictures; each carries its own
 //     pts, and RenderManager picks pictures by pts at the display rate.
 // Audio and subtitle streams are reported without DECODE, so Kodi decodes, renders and passes them through as usual.
-// first: its <windows.h> A/W name macros (CreateDirectory ...) must rename Kodi's kodi::vfs declarations below too
-#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // the data root from the names table; pm::MlRuntimeDirA
 #include <kodi/AddonBase.h>
 #include <kodi/Filesystem.h>
 #include <kodi/General.h>
@@ -44,6 +42,7 @@ extern "C" {
 #include "pushmpc/content_model.h"   // the image model behind it (pmml)
 #endif
 #include "win_anime_route.h"   // Auto's anime upscaler: the measured class through its DrawnPolicy; the Windows plan
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // the data root from the names table; pm::MlRuntimeDirA
 #if defined(_WIN32)
 #include <kodi/gui/General.h>   // GetHWContext: Kodi's own D3D11 device (logged next to pushcore's)
 #include "pushcore_route.h"
