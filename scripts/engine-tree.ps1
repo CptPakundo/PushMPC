@@ -40,7 +40,7 @@ if ($old) {
     $odd = if (-not $have) { 'is not a git tree' } elseif (& git -C $Out diff --name-only) { 'has changes outside its index' } `
            elseif (& git -C $Out ls-files -o --exclude-standard) { 'has untracked files' } `
            elseif ($have -ne $p.engine.tree -and -not (& git -C $repo log --all --format=%h -S $have -- scripts/engine-pin.json)) { "holds tree $have, which no engine pin named" }
-    if ($odd) { Fail "$Out $odd: refused, not as this script made it (move it away to make a new one)" }
+    if ($odd) { Fail "$Out ${odd}: refused, not as this script made it (move it away to make a new one)" }
     if ($have -eq $p.engine.tree -and -not $Patch.Count -and -not $ExpectTree) { Write-Host "engine-tree: $Out = pinned tree $have (made before)"; exit 0 }
     Write-Host "engine-tree: $Out holds tree $have (made before): brought to the pin"
     Invoke-Git reset -q --hard
