@@ -4826,14 +4826,15 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         for (;;) {
             if (m_flushing || m_stopReq || m_quit || m_mode != Mode::Active) return S_OK;
             if (m_reloading) break;
+            health = m_health.load();
             {
                 // try-lock: a reload holds the core lock for seconds, and the source frames are shown meanwhile
                 std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
-                if (!lk.owns_lock()) { WaitForSingleObject(m_hLease, 1); continue; }
+                if (!lk.owns_lock()) { if (health) break; WaitForSingleObject(m_hLease, 1); continue; }
                 if (!m_core) return S_OK;
                 can = m_api->canSubmit(m_core);
             }
-            if ((health = m_health.load()) != 0 || can) break;
+            if (health || can) break;
             m_held = true;
             WaitForSingleObject(m_hLease, 5);
         }
@@ -5066,6 +5067,7 @@ void CPushMpcFilter::CopierLoop()
                 if (src != m_core && src != m_oldCore) break;
                 if (pm::reload::DropOutput(fr[i].pts100ns, src == m_core, m_discardUpTo, m_shownUpTo)) {
                     m_api->presented(src, fr[i].lease, nullptr); SetEvent(m_hLease);
+                    if (pm::reload::FreshDrop(fr[i].pts100ns, m_shownUpTo, m_atpf)) m_lastCoreOutQpc = Qpc();
                     if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("its last frame shown as source");
                     continue;
                 }

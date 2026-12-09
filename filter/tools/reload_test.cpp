@@ -246,7 +246,8 @@ static void TestHealth()
         { "11 a fresh output resumes", is(H{ .now = 5 * T, .lastOut = 4 * T, .firstInAfterOut = 40, .rebuiltForStall = true }, O::Healthy) },
         { "D1 new graph: its copy of the handover frame drops", rl::DropOutput(100, true, 100, none) && !rl::DropOutput(101, true, 100, none) },
         { "D2 old graph: delivers its tail up to the handover frame", !rl::DropOutput(100, false, 100, none) },
-        { "D3 any graph: a frame shown as source drops, later (generated) frames deliver", rl::DropOutput(100, false, none, 100) && !rl::DropOutput(101, false, none, 100) },
+        { "D3 any graph: a frame shown as source drops (fresh within 2 source frames), later (generated) frames deliver", rl::DropOutput(100, false, none, 100) && !rl::DropOutput(101, false, none, 100)
+            && rl::FreshDrop(80, 100, 10) && !rl::FreshDrop(79, 100, 10) && rl::FreshDrop(0, none, 10) },
     };
     for (const auto& r : rows) Check(r.ok, std::string("health: ") + r.what);
 }
