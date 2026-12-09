@@ -25,7 +25,7 @@
   },
   "mpcvr": {
     "repository": "Aleksoid1978/VideoRenderer",
-    "commit": "39a5fe00a9a619a7aed3cc279aeb86bc0892b962"
+    "commit": "883bbc743213e442ae4d7c75a8153d642131e019"
   },
   "note": "The engine pin: Veyra (engine.repository) at engine.tag, checked against engine.commit, then engine.patch: one combined patch (git diff --binary from the tag to the PushMPC engine line) that carries the PushFPS engine layer and PushMPC's changes; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). pushfpsLayer names where the PushFPS layer comes from (the PushFlow models are prepared from it; engine.sources is the table of which source each engine feature comes from; scripts/engine-watch.ps1 reads it on a Veyra or PushFPS release and marks the rows whose files changed). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository (a commit with its version; empty: every SDK the engine pins is used as the engine pins it), sdk.extra adds what that file does not pin; scripts/engine-sdks.ps1 -FetchTo fetches them by commit for CI and local builds alike (scripts/build-pushmpc.cmd). engineName is how the about text and release notes name the engine.",
   "upstream": [
