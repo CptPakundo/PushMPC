@@ -40,7 +40,10 @@ async function page() {
   };
   await until('the rows', () => run(`!!document.getElementById('s-Osd')`));
   const mouse = (type, at) => cmd('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 });
-  return { run, mouse, close: () => ws.close() };
+  // the browser itself calls the list open, without one on the screen
+  const listOpen = async (sel, on) => { await cmd('DOM.enable'); await cmd('CSS.enable'); const { root } = (await cmd('DOM.getDocument')).result;
+    await cmd('CSS.forcePseudoState', { nodeId: (await cmd('DOM.querySelector', { nodeId: root.nodeId, selector: sel })).result.nodeId, forcedPseudoClasses: on ? ['open'] : [] }); };
+  return { run, mouse, listOpen, close: () => ws.close() };
 }
 const shown = `document.getElementById('s-Osd').value`;
 const pickOff = `{ const s = document.getElementById('s-Osd'); s.value = 'Off'; s.dispatchEvent(new Event('change')); }`;
@@ -96,13 +99,13 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   check('nothing is read again while no setting changes', (v = await p.run('reads')) === reads && reads > 0, [reads, v]);
   const count = await p.run('reads');
   check('a screen that changes = the page reads again', screenChange(app.pid) === 'True' && await until('the read', async () => await p.run('reads') > count, 5000).catch(() => false), await p.run('reads'));
-  // a slider pressed where it stands keeps its place; let go without a move, it takes what was stored meanwhile
+  // an open list and a slider pressed where it stands keep their place; let go without a pick, they take what was stored meanwhile
   const thumb = JSON.parse(await p.run(`{ const s = document.getElementById('s-Smoother'); document.getElementById(s.closest('[role=tabpanel]').getAttribute('aria-labelledby')).click(); s.scrollIntoView(); const r = s.getBoundingClientRect(); window.was = s.value; JSON.stringify([r.left + 8, r.top + r.height / 2]); }`));
-  await p.mouse('mousePressed', thumb);
-  seed('Smoother', '4'); seed('Osd', 'Brief');
-  check('a pressed slider keeps its place while the rest follows', await shows('Brief') && (v = await p.run(`[document.querySelector('#s-Smoother:active') !== null, document.getElementById('s-Smoother').value === was].join()`)) === 'true,true', v);
-  await p.mouse('mouseReleased', thumb);
-  check('and takes the stored value when let go', await until('the slider', async () => await p.run(`document.getElementById('s-Smoother').getAttribute('aria-valuetext')`) === '4x', 5000).catch(() => false) && stored('Smoother') === '4', stored('Smoother'));
+  await p.mouse('mousePressed', thumb); await p.listOpen('#s-Upscaler', true);
+  seed('Smoother', '4'); seed('Upscaler', 'RTX'); seed('Osd', 'Brief');
+  check('a pressed slider and an open list keep their place while the rest follows', await shows('Brief') && (v = await p.run(`[document.querySelector('#s-Smoother:active') !== null, document.getElementById('s-Smoother').value === was, document.getElementById('s-Upscaler').value].join()`)) === 'true,true,Auto', v);
+  await p.mouse('mouseReleased', thumb); await p.listOpen('#s-Upscaler', false);
+  check('and take the stored value when let go', await until('both', async () => await p.run(`document.getElementById('s-Smoother').getAttribute('aria-valuetext') + document.getElementById('s-Upscaler').value`) === '4xRTX', 5000).catch(() => false) && stored('Smoother') === '4', stored('Smoother'));
   reg('delete', hkcu, '/v', 'Smoother', '/f'); await p.run(`document.getElementById('t-picture').click()`); await sleep(1000); await p.run('window.told = reads');
   const second = start();
   check('a second start ends by itself', (v = await Promise.race([second.done, sleep(10000).then(() => 'still running')])) === 0, v);
