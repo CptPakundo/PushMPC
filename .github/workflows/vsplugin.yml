@@ -109,7 +109,7 @@ jobs:
           'build|pr|*|logic/**' \
           'portable|push pr|*|vsplugin/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
           'portable|pr|*|logic/** pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
-          'gpu|push|*|vsplugin/** capture/shaders/** capture/spv/** pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* .github/workflows/vsplugin.yml' \
+          'gpu|push|*|vsplugin/** logic/picture/** capture/shaders/** capture/spv/** pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* .github/workflows/vsplugin.yml' \
           'nvl|push|track/nvidia-linux track/nvidia-linux-2|logic/** vsplugin/** pushmpc/include/pushmpc/hud_lock*.h pushmpc/include/pushmpc/hud_scene.h scripts/nvidia-vfx-* scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml'
 
   build:
