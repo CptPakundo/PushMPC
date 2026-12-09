@@ -24,7 +24,7 @@
     "NrStructure":{"notIn":["VLC","Kodi","PushMPC Capture"],"say":{"":"Auto"},"step":0.05},
     "NrAutoPreset":{"notIn":["VLC","Kodi","PushMPC Capture"]},
     "NrPriority":{"notIn":["VLC","Kodi","PushMPC Capture"]},
-    "NrHdrProtect":{"notIn":["VLC","Kodi","PushMPC Capture"],"say":{"":"Default"}},
+    "NrHdrProtect":{"notIn":["VLC","Kodi","PushMPC Capture"],"say":{"":"Auto (off)"}},
     "HdrCurve":{"notIn":["PushMPC Capture"]},
     "SdrToHdr":{"notIn":["VLC","PushMPC Capture"]},
     "HdrBoost":{"notIn":["VLC","Kodi","PushMPC Capture"]},

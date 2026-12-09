@@ -157,7 +157,10 @@ function genPs1(j) {
     L.push('$PmEnvNames = @(');
     for (const n of j.env.names) L.push(`    ${psEsc(n)}`);
     L.push(')', `# the registry root this run uses (HKCU-relative): env ${j.env.prefix}REG_ROOT, else kRegRoot`,
-        `$PmRegRoot = if ($env:${j.env.prefix}REG_ROOT) { $env:${j.env.prefix}REG_ROOT } else { $PmNames.kRegRoot }`, '');
+        `$PmRegRoot = if ($env:${j.env.prefix}REG_ROOT) { $env:${j.env.prefix}REG_ROOT } else { $PmNames.kRegRoot }`,
+        '# a named kernel object of this root: pm::ScopedName (pm_root.h), the same name for the same root', 'function Get-PmScopedName([string]$base) {',
+        '    if ($PmRegRoot -ceq $PmNames.kRegRoot) { return $base }', '    [long]$h = 2166136261   # FNV-1a 32-bit',
+        '    foreach ($c in $PmRegRoot.ToCharArray()) { $h = (($h -bxor [int]$c) * 16777619) % 4294967296 }', "    '{0}-{1:x8}' -f $base, $h", '}', '');
     return L.join('\n');
 }
 
@@ -569,8 +572,8 @@ function genSettings(t) {
     L.push('// sets every member to a value no default has (the contract\'s start): each default moved by kPoison',
         'inline constexpr int kPoison = 1000;', 'inline constexpr double kPoisonReal = 1000.5;',
         'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...R.map((x) => `    s.${x.field} = ${off(x)};`), '}');
-    L.push('// f(the member of row i): the one way from a row to its member', 'template <class S, class F> void Visit(S& s, int i, F&& f)', '{',
-        '    const auto row = [&](auto& m) { if (i-- == 0) f(m); };', ...R.map((x) => `    row(s.${x.field});`), '}');
+    L.push('// f(the member of row i [, the same member of each of o]): the one way from a row to its member', 'template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)', '{',
+        '    const auto row = [&](auto&... m) { if (i-- == 0) f(m...); };', ...R.map((x) => `    row(s.${x.field}, o.${x.field}...);`), '}');
     L.push('// how many members differ between a and b', 'template <class S> int Diffs(const S& a, const S& b)', '{', '    return 0',
         ...R.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
     L[L.length - 1] += ';';

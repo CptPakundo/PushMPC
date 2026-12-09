@@ -1,6 +1,6 @@
 // Module "settings": the settings round-trip corpus. Every stored value the parsers of filter/src/PushMpcSettings.h accept
 // (aliases, case, numeric edges), plus wrong types, junk and missing values, under each stored SettingsVersion, goes through
-// the unchanged LoadSettings -> SaveSettings -> LoadSettings. One text line per row; the whole text must equal the committed
+// the unchanged LoadSettings -> the raw writer (SaveSettings in the reference) -> LoadSettings. One text line per row; the whole text must equal the committed
 // reference settings_corpus.ref.txt next to this file (PM_SETTINGS_CORPUS_REF overrides the path). The text of this run is
 // written next to the exe (settings_corpus.out.txt) for review. Round-trip stability is recorded per row, not asserted.
 // The real key is never touched: HKCU is overridden for this process (RegOverridePredefKey) to a private scratch key, and a
@@ -190,9 +190,10 @@ LOGIC_MODULE(settings) {
             for (bool blank : { false, true })   // the page shown and read back with no change gives exactly the stored settings
                 for (bool show : { false, true }) {
                     PageMap page{ blank }; PageRows(PageShow<PageMap>{ page }, s1, show);
-                    if (const Settings r = ReadPage(page, s1, show); !(r == s1) && pageLost.empty()) pageLost = ver + " | " + shown + " |" + Diff(Fields(r), Fields(s1));
+                    Settings r = s1; ReadPage(page, s1, r, show);
+                    if (!(r == s1) && pageLost.empty()) pageLost = ver + " | " + shown + " |" + Diff(Fields(r), Fields(s1));
                 }
-            SaveSettings(s1);
+            detail::SaveAll(s1);
             const Kv saved = Stored(r.root);
             const Settings s2 = LoadSettings();
             if (keyAbsent) defSaved = saved;   // the first row: the defaults' Save from no key
@@ -232,13 +233,18 @@ LOGIC_MODULE(settings) {
             if (d.ranged) { vals.push_back(int(d.lo)); vals.push_back(int(d.hi)); }
             for (int v : vals) {
                 Settings s; s.*wire::kMembers<Settings>[i] = v;
-                SaveSettings(s);
+                detail::SaveAll(s);
                 const bool stored = Stored(r.root).count(d.key) != 0;
                 bad += !(LoadSettings() == s && stored == (v != kAuto)); ++n;
             }
         }
         CHECK(bad == 0 && n > wire::kRowCount);
         CHECK_EQ(pageLost, std::string());
+        // the page shows the defaults, every stored value changes behind it, the user changes one row: only that row is applied
+        const Settings shown; Settings stored; settings::Poison(stored); Settings want = stored; want.deband = kOff;
+        PageMap page{ false }; PageRows(PageShow<PageMap>{ page }, shown, false);
+        page.set(IDC_PM_DEBAND, Level<1>::idx(kOff)); ReadPage(page, shown, stored, false);
+        CHECK_EQ(settings::Diffs(stored, want), 0);
     }
     const FILETIME after = RealKeyStamp();
     CHECK(CompareFileTime(&before, &after) == 0);   // the real key was not written

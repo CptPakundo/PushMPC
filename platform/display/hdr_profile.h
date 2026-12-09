@@ -8,6 +8,7 @@
 #include "hdr_watch.h"
 #include "dxgi_output.h"
 #include "../../logic/hdr/profile_pin.h"
+#include "../os/writer_lock.h"
 
 #ifdef _WIN32
 #include <dxgi1_6.h>
@@ -236,25 +237,18 @@ inline bool WritePinStore(const PinStore& st)   // only under UpdatePinStore's l
     return RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, t.c_str(), DWORD((t.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
 }
 // The ONE writer (player hook records, the page's picks, the give-back button): load -> fn -> save when fn changed it,
-// all under one cross-process mutex so no writer overwrites another's part. Lock not had in 2 s = Busy, no write. A damaged
+// all under one cross-process mutex so no writer overwrites another's part. Lock not had (WriterLock) = Busy, no write. A damaged
 // store is moved aside (KeepDamagedStore) and fn starts from an empty one = Reset; if the copy fails nothing is replaced.
 template <class F> inline PinSave UpdatePinStore(F&& fn)
 {
-    const HANDLE m = CreateMutexW(nullptr, FALSE, ScopedName(names::kHdrPinMutexWin).c_str());
-    if (!m) return PinSave::WriteFailed;
-    const DWORD w = WaitForSingleObject(m, 2000);
-    PinSave r = PinSave::Busy;
-    if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) {
-        PinStore st;
-        const bool damaged = !LoadPinStore(st);
-        if (damaged) st = {};
-        if (damaged && !KeepDamagedStore()) r = PinSave::WriteFailed;
-        else if (!fn(st) && !damaged) r = PinSave::Unchanged;
-        else r = !WritePinStore(st) ? PinSave::WriteFailed : damaged ? PinSave::Reset : PinSave::Ok;
-        ReleaseMutex(m);
-    }
-    CloseHandle(m);
-    return r;
+    const WriterLock lock(names::kHdrPinMutexWin);
+    if (!lock.held()) return PinSave::Busy;
+    PinStore st;
+    const bool damaged = !LoadPinStore(st);
+    if (damaged) st = {};
+    if (damaged && !KeepDamagedStore()) return PinSave::WriteFailed;
+    if (!fn(st) && !damaged) return PinSave::Unchanged;
+    return !WritePinStore(st) ? PinSave::WriteFailed : damaged ? PinSave::Reset : PinSave::Ok;
 }
 inline int64_t UnixMs()
 {

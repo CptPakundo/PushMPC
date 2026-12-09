@@ -46,9 +46,10 @@ LOGIC_MODULE(app_bridge) {
     Scratch scratch;
     CHECK(SettingsKey() == scratch.root);
     if (SettingsKey() != scratch.root) return;
+    SetRoot(L"Software\\PushMPC-test-x"); CHECK(ScopedName(L"n") == L"n-303864c8"); SetRoot(scratch.root);   // the same name as Setup's Get-PmScopedName (scripts/pm_names.ps1) gives
     Settings want;
     want.osd = OsdMode::Always;
-    CHECK(SaveSettings(want));   // the seeded value
+    CHECK(UpdateSettings([&](Settings& s) { s = want; }) == StoreSave::Ok);   // the seeded value
     struct Row { std::string message, reply; void (*change)(Settings&); };
     const Row rows[] = {
         { R"([{"v":1,"name":"settings.read"}])", R"("key":"Osd","label":)", nullptr },
@@ -133,13 +134,21 @@ LOGIC_MODULE(app_bridge) {
     }
     CHECK_EQ(bad, 0);
     CHECK(n > settings::kCount);
-    {   // another writer holds the store: refused, nothing changed
-        const Settings was = LoadSettings();
-        HANDLE in = CreateEventW(nullptr, TRUE, FALSE, nullptr), out = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        std::thread t([&] { app::WinStore::Lock l; SetEvent(in); WaitForSingleObject(out, INFINITE); });
-        WaitForSingleObject(in, INFINITE);
-        CHECK_EQ(Write("Osd", "Off"), Err(app::kBusy));
-        SetEvent(out); t.join(); CloseHandle(in); CloseHandle(out);
-        CHECK(LoadSettings() == was);
+    {   // the page applies one row while the app writes another: A = the page, stopped inside its change; B = the app
+        HANDLE in = CreateEventW(nullptr, FALSE, FALSE, nullptr), out = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        Settings both = LoadSettings();
+        const auto hold = [&](int deband) { return std::thread([=] { UpdateSettings([=](Settings& s) { s.deband = deband; SetEvent(in); WaitForSingleObject(out, INFINITE); }); }); };
+        for (const bool late : { false, true }) {   // late = A finishes while B waits: both rows stay; else B gives up: busy, its row stays as it was
+            both.deband = late ? kOff : 1;
+            std::thread a = hold(both.deband);
+            WaitForSingleObject(in, INFINITE);
+            std::string reply;
+            std::thread b([&] { reply = Write("Osd", late ? "Brief" : "Off"); });
+            if (late) { both.osd = OsdMode::Brief; WaitForSingleObject(b.native_handle(), 200); } else b.join();   // 200 ms: time for a B that does not wait to be done first
+            SetEvent(out); a.join(); if (late) b.join();
+            CHECK(late ? reply.find("\"changed\":true") != std::string::npos : reply == Err(app::kBusy));
+            CHECK_EQ(settings::Diffs(LoadSettings(), both), 0);
+        }
+        CloseHandle(in); CloseHandle(out);
     }
 }

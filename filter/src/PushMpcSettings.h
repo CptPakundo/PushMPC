@@ -1,10 +1,10 @@
 // PushMPC's own settings as stored: HKCU\Software\PushMPC (REG_SZ unless DWORD, absent = the default). The values, words and
-// defaults are logic/settings/settings.h; tests/contract/settings_corpus replays every stored value through these two functions.
+// defaults are logic/settings/settings.h; tests/contract/settings_corpus replays every stored value through LoadSettings and the raw writer.
 // Debug and test values stay in HKCU\Software\PushMPC\Filter (see ReadConfig in PushMpcFilter.cpp).
 #pragma once
 #include <windows.h>
 #include "../../logic/settings/settings.h"
-#include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../platform/os/writer_lock.h"
 
 namespace pm {
 
@@ -88,7 +88,8 @@ inline Settings LoadSettings()
     return s;
 }
 
-inline bool SaveSettings(const Settings& s)
+namespace detail {
+inline bool SaveAll(const Settings& s)   // the whole set; only UpdateSettings calls it (and the corpus, on its scratch key)
 {
     HKEY k = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
@@ -141,5 +142,9 @@ inline bool SaveSettings(const Settings& s)
     RegCloseKey(k);
     return true;
 }
+}  // namespace detail
+
+// The ONE writer of the settings (the property page, the companion app): fn(Settings&) gets them as stored now, under the lock
+template <class F> StoreSave UpdateSettings(F&& fn) { return UpdateStored(names::kSettingsWriteMutexWin, LoadSettings, detail::SaveAll, fn); }
 
 } // namespace pm

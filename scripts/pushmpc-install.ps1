@@ -265,6 +265,31 @@ function New-RegKey([string]$Key) { if (-not (Test-Path -LiteralPath $Key)) { Ne
 # table's), so a test run on its own root never sees (or changes) this PC's own values; the updater inherits the env.
 $PmKey = "HKCU:\$PmRegRoot"
 $UpdKey = "$PmKey\$($PmNames.kRegSubUpdate)"   # the updater's status key
+# a change in that key, as the players and the app make theirs: under the key's writer locks (settings, HDR pins; platform/os/writer_lock.h)
+function Invoke-SettingsWrite([string]$what, [scriptblock]$change) {
+    $held = @()
+    try {
+        foreach ($lockName in $PmNames.kSettingsWriteMutexWin, $PmNames.kHdrPinMutexWin) {
+            $lock = New-Object Threading.Mutex($false, (Get-PmScopedName $lockName))
+            try { $got = $lock.WaitOne(2000) } catch [Threading.AbandonedMutexException] { $got = $true }
+            if (-not $got) { $lock.Dispose(); Warn "$what`: not done, another program is changing PushMPC's settings"; return }
+            $held += $lock
+        }
+        & $change
+    } finally { foreach ($lock in $held) { $lock.ReleaseMutex(); $lock.Dispose() } }
+}
+# Setup's own values there: set when the user has none (the state file remembers it), taken back only while they are still Setup's
+function Set-OwnValue($state, [string]$name, [string]$value, [string]$stateName) {
+    Invoke-SettingsWrite "The setting $name" {
+        if ((Get-ItemProperty $PmKey -Name $name -ErrorAction SilentlyContinue).$name) { return }
+        New-RegKey $PmKey; Set-ItemProperty $PmKey -Name $name -Value $value; Set-StateValue $state $stateName $value
+    }
+}
+function Clear-OwnValue($state, [string]$name, [string]$stateName) {
+    $own = Get-StateValue $state $stateName
+    if (-not $own -or $DryRun) { return }
+    Invoke-SettingsWrite "The setting $name" { if ((Get-ItemProperty $PmKey -Name $name -ErrorAction SilentlyContinue).$name -eq $own) { Remove-ItemProperty $PmKey -Name $name -ErrorAction SilentlyContinue } }
+}
 $ProgressPreference = 'SilentlyContinue'
 
 # ------------------------------------------------------------------------------------------------ constants
@@ -2448,13 +2473,7 @@ function Complete-PmmlArm64([string]$dir, $state, [switch]$Fresh) {
     if (Test-Path -LiteralPath $q) { New-Item -ItemType Directory -Force (Join-Path $dir 'qdq') | Out-Null; Copy-Item (Join-Path $q 'pushflow-*-qdq.*'), (Join-Path $q 'NOTICE.txt'), (Join-Path $q 'RIFE_LICENSE.txt') (Join-Path $dir 'qdq') -Force -ErrorAction SilentlyContinue }
     $models = Join-Path (Join-Path (Join-Path $InstallDir 'runtime') $PushFlow.Rel) 'models'
     if (-not (Test-Path -LiteralPath (Join-Path $models 'pushflow-fast.onnx'))) { Warn "PushFlow on this PC's NPU: the PushFlow models are not installed ($models): the portable GPU engine runs"; return }
-    if (-not $NoRegister) {
-        New-RegKey $PmKey
-        foreach ($kv in @(@('MlModels', $models, 'mlModelsSet'), @('MlRuntime', $dir, 'mlRuntimeSet'))) {
-            $cur = (Get-ItemProperty $PmKey -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])
-            if (-not $cur) { Set-ItemProperty $PmKey -Name $kv[0] -Value $kv[1]; Set-StateValue $state $kv[2] $kv[1] }
-        }
-    }
+    if (-not $NoRegister) { Set-OwnValue $state 'MlModels' $models 'mlModelsSet'; Set-OwnValue $state 'MlRuntime' $dir 'mlRuntimeSet' }
     # pmml_cli keeps its results per device + driver + size: a measured PC is not measured again until its driver changes
     # (or, -Fresh, a new ONNX Runtime / QNN EP). Its probes also write the QNN EP context cache (<pmml>/ep-context: the
     # compiled NPU / GPU graphs, keyed by model, device + driver, EP and ONNX Runtime versions), so playback skips the compile
@@ -2572,10 +2591,7 @@ function Write-PmmlChoice($p, $state) {
     [IO.File]::WriteAllText($file, $text, (New-Object System.Text.UTF8Encoding($false)))
     Info "pmml.txt written: backend=$($p.pmmlBackend), runtime=$($p.pmmlRuntime)"
     # the mpv route's ml backend finds the same runtime (vsplugin ReadSetting MlRuntime)
-    if (-not $NoRegister) {
-        $cur = (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime
-        if (-not $cur) { New-RegKey $PmKey; Set-ItemProperty $PmKey -Name MlRuntime -Value $p.pmmlRuntime; Set-StateValue $state 'mlRuntimeSet' $p.pmmlRuntime }
-    }
+    if (-not $NoRegister) { Set-OwnValue $state 'MlRuntime' $p.pmmlRuntime 'mlRuntimeSet' }
 }
 function Save-AutoPlan($p) {
     if ($DryRun) { return }
@@ -3382,11 +3398,9 @@ switch ($Action) {
         Uninstall-VlcRoute $state
         if ((Get-StateValue $state 'capture') -or (Test-Path (Join-Path $InstallDir 'capture'))) { Invoke-Capture 'disable' }
         # the PushFlow models path Setup gave the ARM64 mpv's ml engine (G15; only when Setup set it)
-        $mm = Get-StateValue $state 'mlModelsSet'
-        if ($mm -and -not $DryRun -and (Get-ItemProperty $PmKey -Name MlModels -ErrorAction SilentlyContinue).MlModels -eq $mm) { Remove-ItemProperty $PmKey -Name MlModels -ErrorAction SilentlyContinue }
+        Clear-OwnValue $state 'MlModels' 'mlModelsSet'
         # the pmml runtime path Setup gave the mpv route (only when Setup set it)
-        $ml = Get-StateValue $state 'mlRuntimeSet'
-        if ($ml -and -not $DryRun -and (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime -eq $ml) { Remove-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue }
+        Clear-OwnValue $state 'MlRuntime' 'mlRuntimeSet'
         # the updater and its logon task (the elevated tasks of earlier builds went at the start)
         Progress 40 'Removing the updater'
         $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
@@ -3414,16 +3428,16 @@ switch ($Action) {
             Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC' -Recurse -Force; Info 'Windows Apps entry removed'
         }
         if (-not $KeepSettings) {
-            if ($DryRun) { Dry 'would remove HKCU\Software\PushMPC' }
-            elseif (Test-Path 'HKCU:\Software\PushMPC') {
+            if ($DryRun) { Dry "would remove HKCU\$PmRegRoot" }
+            elseif (Test-Path $PmKey) { Invoke-SettingsWrite 'Removing the settings' {
                 # an NVIDIA profile backup that could not be restored stays (after a restore it is gone already)
-                if (Test-Path 'HKCU:\Software\PushMPC\NvBackup') {
-                    Get-ChildItem 'HKCU:\Software\PushMPC' | Where-Object { $_.PSChildName -ne 'NvBackup' } | Remove-Item -Recurse -Force
-                    Get-Item 'HKCU:\Software\PushMPC' | Select-Object -ExpandProperty Property | ForEach-Object { Remove-ItemProperty 'HKCU:\Software\PushMPC' -Name $_ }
-                    Warn 'Settings removed; HKCU\Software\PushMPC\NvBackup kept (the NVIDIA profile was not restored)'
-                } else { Remove-Item 'HKCU:\Software\PushMPC' -Recurse -Force; Info 'Settings removed' }
+                if (Test-Path "$PmKey\NvBackup") {
+                    Get-ChildItem $PmKey | Where-Object { $_.PSChildName -ne 'NvBackup' } | Remove-Item -Recurse -Force
+                    Get-Item $PmKey | Select-Object -ExpandProperty Property | ForEach-Object { Remove-ItemProperty $PmKey -Name $_ }
+                    Warn "Settings removed; HKCU\$PmRegRoot\NvBackup kept (the NVIDIA profile was not restored)"
+                } else { Remove-Item $PmKey -Recurse -Force; Info 'Settings removed' }
                 if ($pinKeep) { New-RegKey $PmKey; Set-ItemProperty $PmKey -Name HdrPinStore -Value $pinKeep }
-            }
+            } }
         }
         Progress 60 'Removing the files'
         # pmml: the PushFlow runtime Setup installed (a folder someone else put there stays); cache: the filter's compiled shaders

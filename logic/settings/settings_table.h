@@ -108,7 +108,7 @@ inline constexpr Desc kTable[] = {
     {"nrStructure", "NrStructure", "float", "sz", kWords_nrStructure, 1, true, 0, 1, "", nullptr, kHost_dshow, "Structure", "Neural Rendering on Custom: the exact structure, 0 to 1. Auto takes it from the strength.", kEngine_pushcore, 0x3u, List::None},
     {"nrPreset", "NrAutoPreset", "enum", "sz", kWords_nrPreset, 4, false, 0, 0, "Balanced", nullptr, kHost_dshow, "Look", "Neural Rendering on Auto: how far it may go from the original picture.", kEngine_pushcore, 0x3u, List::None},
     {"nrPriority", "NrPriority", "enum", "sz", kWords_nrPriority, 4, false, 0, 0, "Visuals", nullptr, kHost_dshow, "Priority", "Visuals: Neural Rendering keeps its full size and other Auto settings give way first. Performance: its size drops before the frame rate does.", kEngine_pushcore, 0x3u, List::None},
-    {"nrHdrProtect", "NrHdrProtect", "int", "sz", kWords_nrHdrProtect, 6, false, 0, 0, "", nullptr, kHost_dshow, "Keep HDR highlights", "Neural Rendering on HDR video. On: the brightest areas stay as the video has them. Off: it works on the whole picture. Default is Off.", kEngine_pushcore, 0x3u, List::None},
+    {"nrHdrProtect", "NrHdrProtect", "int", "sz", kWords_nrHdrProtect, 6, false, 0, 0, "", nullptr, kHost_dshow, "Keep HDR highlights", "Neural Rendering on HDR video. On: the brightest areas stay as the video has them. Off: it works on the whole picture. Auto: the default, which is Off.", kEngine_pushcore, 0x3u, List::None},
     {"hdrCurve", "HdrCurve", "string", "sz", kWords_hdrCurve, 2, false, 0, 0, "", nullptr, kHost_dshow, "", "", kEngine_pushcore, 0x1fu, List::HdrCurve},
     {"sdrToHdr", "SdrToHdr", "int", "sz", kWords_sdrToHdr, 5, false, 0, 0, "Auto", nullptr, kHost_dshow, "SDR to HDR", "Shows ordinary video in HDR on an HDR screen. Auto: on while Windows HDR is on.", kEngine_pushcore | kEngine_nvidia_vfx, 0x23u, List::None},
     {"hdrBoost", "HdrBoost", "enum", "sz", kWords_hdrBoost, 5, false, 0, 0, "Auto", nullptr, kHost_dshow, "HDR boost", "SDR to HDR: how bright the highlights get. Off keeps ordinary brightness.", kEngine_pushcore, 0x3u, List::None},
@@ -302,73 +302,73 @@ template <class S> void Poison(S& s)
     s.implRife = decltype(s.implRife)(int(s.implRife) + kPoison);
     s.implNis = decltype(s.implNis)(int(s.implNis) + kPoison);
 }
-// f(the member of row i): the one way from a row to its member
-template <class S, class F> void Visit(S& s, int i, F&& f)
+// f(the member of row i [, the same member of each of o]): the one way from a row to its member
+template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)
 {
-    const auto row = [&](auto& m) { if (i-- == 0) f(m); };
-    row(s.enable);
-    row(s.smoother);
-    row(s.autoCap);
-    row(s.sharper);
-    row(s.cleanUp);
-    row(s.nrTone);
-    row(s.nrStructure);
-    row(s.nrPreset);
-    row(s.nrPriority);
-    row(s.nrHdrProtect);
-    row(s.hdrCurve);
-    row(s.sdrToHdr);
-    row(s.hdrBoost);
-    row(s.hdrMethod);
-    row(s.sdrGamma24);
-    row(s.hdrToSdr);
-    row(s.hdrLimit);
-    row(s.osd);
-    row(s.osdDetail);
-    row(s.osdCorner);
-    row(s.onBattery);
-    row(s.hdrPin);
-    row(s.displayPeak);
-    row(s.fgQuality);
-    row(s.preset);
-    row(s.fgMethod);
-    row(s.vrr);
-    row(s.upscaler);
-    row(s.animeModel);
-    row(s.target);
-    row(s.strength);
-    row(s.vsrStyle);
-    row(s.deband);
-    row(s.debandStrength);
-    row(s.grainRemoval);
-    row(s.grainStrength);
-    row(s.subtitleHold);
-    row(s.hudLock);
-    row(s.animation);
-    row(s.animMode);
-    row(s.holdTransients);
-    row(s.holdUnexplained);
-    row(s.lineArt);
-    row(s.frameLog);
-    row(s.fgBorderGuard);
-    row(s.fgAntiFlicker);
-    row(s.vsrStrength);
-    row(s.upscalerSharpness);
-    row(s.smartSr);
-    row(s.deblur);
-    row(s.videoDenoise);
-    row(s.hudProtect);
-    row(s.vfgFlowRes);
-    row(s.vfgHighFlowRes);
-    row(s.vfgMixedTiers);
-    row(s.vfgFastFallback);
-    row(s.flowQuality);
-    row(s.nvidiaFlowGrid);
-    row(s.amdFlowHalfRes);
-    row(s.implHud);
-    row(s.implSubtitle);
-    row(s.implRife);
-    row(s.implNis);
+    const auto row = [&](auto&... m) { if (i-- == 0) f(m...); };
+    row(s.enable, o.enable...);
+    row(s.smoother, o.smoother...);
+    row(s.autoCap, o.autoCap...);
+    row(s.sharper, o.sharper...);
+    row(s.cleanUp, o.cleanUp...);
+    row(s.nrTone, o.nrTone...);
+    row(s.nrStructure, o.nrStructure...);
+    row(s.nrPreset, o.nrPreset...);
+    row(s.nrPriority, o.nrPriority...);
+    row(s.nrHdrProtect, o.nrHdrProtect...);
+    row(s.hdrCurve, o.hdrCurve...);
+    row(s.sdrToHdr, o.sdrToHdr...);
+    row(s.hdrBoost, o.hdrBoost...);
+    row(s.hdrMethod, o.hdrMethod...);
+    row(s.sdrGamma24, o.sdrGamma24...);
+    row(s.hdrToSdr, o.hdrToSdr...);
+    row(s.hdrLimit, o.hdrLimit...);
+    row(s.osd, o.osd...);
+    row(s.osdDetail, o.osdDetail...);
+    row(s.osdCorner, o.osdCorner...);
+    row(s.onBattery, o.onBattery...);
+    row(s.hdrPin, o.hdrPin...);
+    row(s.displayPeak, o.displayPeak...);
+    row(s.fgQuality, o.fgQuality...);
+    row(s.preset, o.preset...);
+    row(s.fgMethod, o.fgMethod...);
+    row(s.vrr, o.vrr...);
+    row(s.upscaler, o.upscaler...);
+    row(s.animeModel, o.animeModel...);
+    row(s.target, o.target...);
+    row(s.strength, o.strength...);
+    row(s.vsrStyle, o.vsrStyle...);
+    row(s.deband, o.deband...);
+    row(s.debandStrength, o.debandStrength...);
+    row(s.grainRemoval, o.grainRemoval...);
+    row(s.grainStrength, o.grainStrength...);
+    row(s.subtitleHold, o.subtitleHold...);
+    row(s.hudLock, o.hudLock...);
+    row(s.animation, o.animation...);
+    row(s.animMode, o.animMode...);
+    row(s.holdTransients, o.holdTransients...);
+    row(s.holdUnexplained, o.holdUnexplained...);
+    row(s.lineArt, o.lineArt...);
+    row(s.frameLog, o.frameLog...);
+    row(s.fgBorderGuard, o.fgBorderGuard...);
+    row(s.fgAntiFlicker, o.fgAntiFlicker...);
+    row(s.vsrStrength, o.vsrStrength...);
+    row(s.upscalerSharpness, o.upscalerSharpness...);
+    row(s.smartSr, o.smartSr...);
+    row(s.deblur, o.deblur...);
+    row(s.videoDenoise, o.videoDenoise...);
+    row(s.hudProtect, o.hudProtect...);
+    row(s.vfgFlowRes, o.vfgFlowRes...);
+    row(s.vfgHighFlowRes, o.vfgHighFlowRes...);
+    row(s.vfgMixedTiers, o.vfgMixedTiers...);
+    row(s.vfgFastFallback, o.vfgFastFallback...);
+    row(s.flowQuality, o.flowQuality...);
+    row(s.nvidiaFlowGrid, o.nvidiaFlowGrid...);
+    row(s.amdFlowHalfRes, o.amdFlowHalfRes...);
+    row(s.implHud, o.implHud...);
+    row(s.implSubtitle, o.implSubtitle...);
+    row(s.implRife, o.implRife...);
+    row(s.implNis, o.implNis...);
 }
 // how many members differ between a and b
 template <class S> int Diffs(const S& a, const S& b)
