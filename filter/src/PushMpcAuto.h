@@ -1124,7 +1124,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         const bool animeFirst = !g.has(kCapIvsr) || pushmpc::content::AutoAnimeSrBesideVsr(true, src.h);
         if (animeFirst && g.has(kCapAnimeSr)) {
             Gpu ga = g; ga.available &= ~((1u << kCapXessSr) | (1u << kCapIvsr));   // no recursion back into this branch
-            Choice ca = Decide(s, src, d, c, ga);
+            Choice ca = Decide(s, src, d, costsIn, ga);   // costsIn: the inner plan applies the family factors itself
             if (ca.srMethod == Upscaler::Anime) {
                 if (!g.has(kCapIvsr)) return ca;
                 ca.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
@@ -1133,13 +1133,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             }
         }
         Settings sf = s; sf.upscaler = g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
-        Choice cf = Decide(sf, src, d, c, g);
+        Choice cf = Decide(sf, src, d, costsIn, g);
         std::wstring why;
         for (const Upscaler u : { Upscaler::Xess, Upscaler::IntelVsr }) {
             if (u == Upscaler::Xess ? !xessAuto : !g.has(kCapIvsr)) continue;
             const wchar_t* name = u == Upscaler::Xess ? L"XeSS SR" : L"Intel VSR";
             Settings si = s; si.upscaler = u;
-            Choice ci = Decide(si, src, d, c, g);
+            Choice ci = Decide(si, src, d, costsIn, g);
             if (!ci.sr) return cf;   // nothing to upscale: the same either way
             if (ci.multiplier >= cf.multiplier && (ci.predictedMs <= ci.budgetMs || ci.predictedMs <= cf.predictedMs)) {
                 ci.sharperNote += std::format(L" ({}: no frame generation step lost){}", name, why);
