@@ -1167,7 +1167,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // --- the upscaler: the user's choice when this GPU can run it, else the one that runs in its place, with the reason
     Upscaler method = UpscalerThatRuns(g, s.upscaler);
     const UpRow& picked = UpRowOf(s.upscaler);
-    const std::wstring methodNote = s.upscaler == Upscaler::Auto || g.has(picked.cap) ? L"" : std::format(L" ({}: {})", picked.name, g.reason[picked.cap]);
+    const std::wstring methodNote = s.upscaler == Upscaler::Auto || method == s.upscaler ? L"" : std::format(L" ({}: {})", picked.name, g.reason[picked.cap]);
     r.srMethod = method;
     bool rtxSr = method == Upscaler::Rtx;
 
