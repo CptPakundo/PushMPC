@@ -155,16 +155,18 @@ LOGIC_MODULE(pacing) {
         { stamps(stamps({ 0 }, kMs24, 40), kMs30, 40), {} },
         { stamps(burst, kMs24, 10), { 21, 22, 23, 24, 25 } },
     };
-    for (const auto& row : inputs) {
+    for (const auto& row : inputs) {   // one check per row: the first sample off its expected output (-1 = none), then the count
         StepTracker t;
         long long prevOut = 0;
+        int firstOff = -1;
         for (size_t i = 0; i < row.ms.size(); ++i) {
             const long long pts = std::llround(row.ms[i] * 1e4), step = t.base > 0 ? std::llround(t.Step(1.0) * 1e4) : 417083;
             const bool wild = std::count(row.wild.begin(), row.wild.end(), int(i)) > 0;
             const auto out = t.In(pts, true, i == 0, 1.0, 417083);
-            CHECK(out.replaced == wild && out.pts == (wild ? prevOut + step : pts));
+            if (firstOff < 0 && !(out.replaced == wild && out.pts == (wild ? prevOut + step : pts))) firstOff = int(i);
             prevOut = out.pts;
         }
+        CHECK_EQ(firstOff, -1);
         CHECK_EQ(t.replaced, (unsigned long long)row.wild.size());
     }
 }

@@ -2312,7 +2312,7 @@ private:
     void WatcherLoop();
     int LeadUs();
     REFERENCE_TIME PairStep(REFERENCE_TIME pts, int kind, uint32_t& k);   // P71: the pair's own span (VFR), else the median step; CAD-4b: k = the pair's k (0 = none)
-    HRESULT PassSysmem(IMediaSample* pIn);
+    HRESULT PassSysmem(IMediaSample* pIn, bool timed, REFERENCE_TIME t0, REFERENCE_TIME t1);
 
     Config m_cfg;
     Runtime m_rt;
@@ -4402,11 +4402,9 @@ bool CPushMpcFilter::RequestReopen()
 }
 
 // ------------------------------------------------------------------------------------------------ Receive (streaming thread)
-HRESULT CPushMpcFilter::PassSysmem(IMediaSample* pIn)
+HRESULT CPushMpcFilter::PassSysmem(IMediaSample* pIn, bool timed, REFERENCE_TIME t0, REFERENCE_TIME t1)   // t0, t1: TrackPts's output time
 {
     IMediaSample* out = nullptr;
-    REFERENCE_TIME t0 = 0, t1 = 0;
-    const bool timed = SUCCEEDED(pIn->GetTime(&t0, &t1));
     HRESULT hr = m_pOutput->GetDeliveryBuffer(&out, timed ? &t0 : nullptr, timed ? &t1 : nullptr, 0);
     if (FAILED(hr) || !out) return S_OK; // stopping or flushing
     AM_MEDIA_TYPE* omt = nullptr;
@@ -4524,12 +4522,11 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         ~ClearSideOnExit() { ComPtr<IPushMpcSideClear> c; if (SUCCEEDED(s->QueryInterface(__uuidof(IPushMpcSideClear), (void**)&c))) c->ClearSide(); }
     } clearSide{ pIn };
     m_inFrames++;
-    if (m_mode == Mode::PassSys) return PassSysmem(pIn);
-
     REFERENCE_TIME rtStart = 0, rtStop = 0;
     const bool timed = SUCCEEDED(pIn->GetTime(&rtStart, &rtStop));
     const REFERENCE_TIME rawStart = rtStart;   // as the upstream gave it (the side trace's src column)
-    rtStart = TrackPts(rtStart, timed, pIn->IsDiscontinuity() == S_OK);
+    rtStart = TrackPts(rtStart, timed, pIn->IsDiscontinuity() == S_OK);   // the one input-time check, pass-through included (TS-2)
+    if (m_mode == Mode::PassSys) return PassSysmem(pIn, timed, rtStart, rtStart + (rtStop - rawStart));
     if (m_openDeferred && !m_openStarted && m_mode == Mode::Warmup && (m_baseStepMs.load() > 0 || QpcMs(Qpc() - m_deferQpc) >= 700.0)) {
         Log(std::format("deferred open starts {:.0f} ms later: {}", QpcMs(Qpc() - m_deferQpc),
             m_baseStepMs.load() > 0 ? std::format("{:.3f} fps measured", SourceInfo().fps) : std::string("no timestamps yet (700 ms), the media type's rate is used")));
