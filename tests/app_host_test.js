@@ -8,6 +8,7 @@ const names = require('../app/ui/pm_names.js');
 const exe = path.resolve(process.argv[2]), dir = path.resolve(process.argv[3]);
 const key = names.kRegRoot + '-test-apphost-' + process.pid, hkcu = 'HKCU\\' + key;
 const data = names.kAppDataWin.replace('%LOCALAPPDATA%', () => dir);
+const stray = path.join(process.env.APPDATA, names.kAppExeWin), hadStray = fs.existsSync(stray);   // where the web view library would put the browser part's data
 const env = { ...process.env, LOCALAPPDATA: dir, PUSHMPC_REG_ROOT: key, [names.kEnvNoWindow]: '1',
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0' };
 const reg = (...a) => spawnSync('reg.exe', a, { encoding: 'utf8', windowsHide: true });
@@ -106,13 +107,49 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   check('a pressed slider and an open list keep their place while the rest follows', await shows('Brief') && (v = await p.run(`[document.querySelector('#s-Smoother:active') !== null, document.getElementById('s-Smoother').value === was, document.getElementById('s-Upscaler').value].join()`)) === 'true,true,Auto', v);
   await p.mouse('mouseReleased', thumb); await p.listOpen('#s-Upscaler', false);
   check('and take the stored value when let go', await until('both', async () => await p.run(`document.getElementById('s-Smoother').getAttribute('aria-valuetext') + document.getElementById('s-Upscaler').value`) === '4xRTX', 5000).catch(() => false) && stored('Smoother') === '4', stored('Smoother'));
-  reg('delete', hkcu, '/v', 'Smoother', '/f'); await p.run(`document.getElementById('t-picture').click()`); await sleep(1000); await p.run('window.told = reads');
+  reg('delete', hkcu, '/v', 'Smoother', '/f'); await p.run(`document.getElementById('t-picture').click()`);
+  // a row another setting leaves without effect is greyed, at once and in place, and nothing else is
+  const grey = () => p.run(`[...document.querySelectorAll('[role=tabpanel] :is(select,input)[aria-disabled=true]:not([id^=pin-])')].map(e => e.id.slice(2)).sort().join(' ')`);
+  const greyIs = (want, w = want.split(' ').sort().join(' ')) => until('the grey rows', async () => await grey() === w, 5000).catch(() => false);
+  const usual = 'AnimeModel CleanUpStrength NrAutoPreset NrHdrProtect NrPriority NrStructure NrTone', parents = ['Smoother', 'Deband', 'GrainRemoval', 'SdrToHdr', 'Osd'];
+  const usualOk = await greyIs(usual), usualGot = await grey();
+  seed('GrainStrength', '0.8'); seed('DebandStrength', 'High'); for (const k of parents) seed(k, 'Off');
+  check('every row another setting rules out is greyed at once, and only those', usualOk && await greyIs(usual + ' AnimationMode DebandStrength FgAntiFlicker FgBorderGuard FgQuality GrainStrength HdrBoost HdrLimit HdrMethod ' +
+    'HoldTransients HoldUnexplained HudProtect ImplHud ImplRife ImplSubtitle LineArt OsdCorner OsdDetail SubtitleHold VfgFlowRes VfgHighFlowRes VfgMixedTiers'), [usualGot, await grey()]);
+  const had = reg('query', hkcu).stdout;
+  const spot = JSON.parse(await p.run(`{ const s = document.getElementById('s-GrainStrength'); s.scrollIntoView(); const r = s.getBoundingClientRect(); JSON.stringify([r.left + 8, r.top + r.height / 2]); }`));
+  await p.mouse('mousePressed', spot); await p.mouse('mouseReleased', spot);
+  v = await p.run(`(() => { const g = document.getElementById('s-GrainStrength'), d = document.getElementById('s-DebandStrength'), out = [g.getAttribute('aria-valuetext')];
+    g.value = 0; g.dispatchEvent(new Event('change')); d.value = 'Low'; d.dispatchEvent(new Event('change')); d.focus();
+    const key = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }); d.dispatchEvent(key);
+    return [...out, g.getAttribute('aria-valuetext'), d.value, key.defaultPrevented, document.activeElement === d, document.getElementById(d.getAttribute('aria-describedby')).textContent].join('|'); })()`);
+  check('a greyed row keeps its value against mouse and keys, takes the focus and says which setting it needs', v === '0.8|0.8|High|true|true|How strongly Deband smooths. Not used in PushMPC Capture. No effect while Deband is Off.' && reg('query', hkcu).stdout === had, v);
+  await p.run(`{ const s = document.getElementById('s-Deband'); s.value = 'On'; s.dispatchEvent(new Event('change')); }`);
+  check('a pick in the page gives the row back', await until('the row', async () => !/DebandStrength/.test(await grey()) && await p.run(`document.getElementById('s-DebandStrength').value`) === 'High', 5000).catch(() => false), await grey());
+  for (const k of [...parents, 'DebandStrength', 'GrainStrength']) reg('delete', hkcu, '/v', k, '/f');
+  await greyIs(usual); await p.run('window.told = reads');
   const second = start();
   check('a second start ends by itself', (v = await Promise.race([second.done, sleep(10000).then(() => 'still running')])) === 0, v);
   check('and the first one is told: its page reads again', await until('the signal', async () => await p.run('reads > told'), 5000).catch(() => false), await p.run('reads'));
   await p.run(pickOff);
   await until('the second write', () => stored('Osd') === 'Off');
   check('the calibration block lists the screens, off', (v = await p.run(`Bridge.ask('hdrpin.read').then(m => [m.mode, m.screens.length > 0, document.querySelectorAll('.hp .hp-top').length, m.screens.every(s => !s.profiles.length && !s.windowsProfile)].join())`)) === 'off,true,2,true', v);
+  // the block with another model: made-up answers in front of the program's own, then given back
+  const model = chosen => p.run(`{ window.real ??= window.pmRequest; window.pmRequest = m => m.name !== 'hdrpin.read' ? real(m) : Promise.resolve({ ok: true, data: { mode: 'player', giveBack: { saved: false, state: 'idle', failedScreens: [] }, error: null,
+    screens: [{ id: 'a', name: 'Screen A', edidMaxNits: 1000, profiles: [{ name: 'One', peakNits: 900 }, { name: 'Two', peakNits: 700 }], chosen: '${chosen}', decision: 'pinned', windowsProfile: '', blocked: null }] } }); dispatchEvent(new Event('pm-read')); }`);
+  const pin = want => until('the block', async () => await p.run(`(document.getElementById('pin-a') || {}).value`) === want, 5000).catch(() => false);
+  await p.run(`document.getElementById('t-hdr').click()`);
+  await model('One'); await pin('One');
+  await p.run(`window.pinA = document.getElementById('pin-a'); pinA.focus()`);
+  await model('Two');
+  check('the calibration block drawn again keeps the focus on the same screen', await pin('Two') && (v = await p.run(`[document.activeElement.id, document.activeElement !== pinA].join()`)) === 'pin-a,true', v);
+  await p.listOpen('#pin-a', true); await model('One'); await sleep(1000);
+  const open = await p.run(`document.getElementById('pin-a').value`);
+  await p.listOpen('#pin-a', false);
+  check('and an open list in it is left alone until it closes', open === 'Two' && await pin('One'), open);
+  await p.run(`window.pmRequest = real; dispatchEvent(new Event('pm-read'))`);
+  await until('the real block', () => p.run(`document.getElementById('pin-mode').value === 'off'`));
+  await p.run(`document.getElementById('t-picture').click()`);
   check('every drop-down has its caption, none offers 0 or 1, and nothing to give back = the button is off', (v = await p.run(`[[...document.querySelectorAll('select')].every(s => s.labels.length === 1 && s.labels[0].textContent), [...document.querySelectorAll('option')].some(o => /^[01]$/.test(o.text)), document.querySelector('.hp .btn:last-of-type').getAttribute('aria-disabled')].join()`)) === 'true,false,true', v);
   check('tabs: one panel shows, the arrow key moves to the next, every setting of the layout has its control with a caption and a tip', (v = await p.run(`(() => {
     const panels = () => [...document.querySelectorAll('[role=tabpanel]')].filter(x => !x.hidden).map(x => x.id).join(), was = panels(), one = document.querySelector('[role=tab][aria-selected=true]');
@@ -137,6 +174,7 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   fs.rmSync(path.join(data, 'EBWebView', 'DevToolsActivePort'), { force: true });
   app = start(); p = await page();
   check('a later start reads what the page stored', (v = await p.run(shown)) === 'Off', v);
+  check('the browser part keeps its data in the folder of the app only', fs.existsSync(path.join(data, 'EBWebView')) && fs.existsSync(stray) === hadStray && (v = fs.readdirSync(dir)).join() === 'PushMP', v);
   p.close(); await close(app);
 })().catch(e => { console.log('FAIL ' + e.message); ++failed; }).finally(() => {
   reg('delete', hkcu, '/f');

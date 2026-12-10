@@ -3456,6 +3456,16 @@ switch ($Action) {
             if (Test-Path $p) { if ($DryRun) { Dry "would remove $p" } else { Remove-Item $p -Recurse -Force } }
         }
         foreach ($f in @('state.json', 'pending.json', 'auto-plan.json', 'recheck-declined.txt')) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
+        # the companion app's data (the browser part's folder; no setting is in it) and the folder above it once empty
+        $appData = [Environment]::ExpandEnvironmentVariables($PmNames.kAppDataWin)
+        if ($DryRun) { if (Test-Path -LiteralPath $appData) { Dry "would remove $appData" } }
+        elseif (Test-Path -LiteralPath $appData) {
+            try {
+                Remove-Item -LiteralPath $appData -Recurse -Force
+                $up = Split-Path $appData
+                if (-not @(Get-ChildItem -LiteralPath $up -Force).Count) { Remove-Item -LiteralPath $up -Force }
+            } catch { Warn "The companion app's data was not all removed ($($_.Exception.Message)): close the app, then delete $appData" }
+        }
         # U-1: early builds (2026-11-22) kept a copy of MPC Video Renderer's file in backup\; nothing uses it any more
         $bk = Join-Path $InstallDir 'backup'
         if (Test-Path -LiteralPath $bk) {

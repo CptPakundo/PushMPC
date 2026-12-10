@@ -3,24 +3,31 @@
 // drop-down, or a slider where the row has a range) and a note that is empty unless a save failed. A pick is saved at once; a
 // refusal puts the stored value back and says so. A block of the layout is a page script of its own (hdrpin.js), drawn again
 // from an answer that differs. pm-read = the host says something changed (app/host/platform.h OnReadAgain): read again. The page
+// A row another setting leaves without effect (needs: schema/settings.json enabledIf) is greyed, keeps its value and says why. The page
 // is drawn once; a later read sets the values that differ in place, and a control in the user's hand once it is let go.
 (() => {
   const { h, dd, num, label, held } = window.Dom, ask = window.Bridge.ask, S = window.PmSettings, root = document.getElementById('page');
   const list = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0];
-  let takes, reading = false, again = false, missed = false, waiting = false;   // takes: key -> take a value another program stored; missed: a held control was left
-  const row = s => {
+  let takes, greys, reading = false, again = false, missed = false, waiting = false;   // takes: key -> take a value another program stored; greys: each row's look at what it needs, after any value changed; missed: a held control was left
+  const said = (s, w) => (S.rows[s.key].say || {})[w] || (s.texts || {})[w] || w;
+  const row = (s, byKey) => {
     const x = S.rows[s.key], note = h('span', 'hp-note'); note.setAttribute('role', 'status');
-    const said = w => (x.say && x.say[w]) || (s.texts && s.texts[w]) || w, figure = v => v + (x.unit || '');
-    const base = s.words.map(w => [w, said(w)]);
+    const figure = v => v + (x.unit || '');
+    const base = s.words.map(w => [w, said(s, w)]);
     if (s.range) for (let i = 0, v; (v = +(s.range[0] + i * x.step).toFixed(3)) <= s.range[1]; ++i) base.push([String(v), figure(v)]);
     const opts = () => s.range || s.words.includes(s.value) ? base : [...base, [s.value, s.value]];   // a stored text no list has: shown, so a look changes nothing
-    const put = () => f.set(opts(), s.value, figure(s.value));
+    const put = () => { f.set(opts(), s.value, figure(s.value)); greys.forEach(g => g()); };
     const tip = s.tip + (x.notIn.length ? ' Not used in ' + list(x.notIn) + '.' : '');
     const f = (s.range ? num : dd)(opts(), s.value, tip, async v => {
       try { s.value = (await ask('settings.write', { key: s.key, value: v })).value; note.textContent = ''; }
       catch (e) { note.textContent = 'Not saved; try again'; }
       put();
-    }, !s.writable);
+    });
+    greys.push(() => {
+      const n = (x.needs || []).find(n => { const v = byKey.get(n.key).value; return n.is ? !n.is.includes(v) : n.not.includes(v); }), by = n && byKey.get(n.key);
+      f.still(!s.writable || !!n);
+      f.dataset.tip = tip + (n ? ' No effect while ' + by.label + ' is ' + said(by, by.value) + '.' : '');
+    });
     put();
     takes.set(s.key, v => {
       if (v === s.value) return;
@@ -45,11 +52,11 @@
     if (c.label) { el.setAttribute('role', 'group'); el.setAttribute('aria-label', c.label); }
     if (c.label) el.append(h(c.fold ? 'summary' : 'h2', '', c.label));
     el.append(grid);
-    c.rows.forEach(r => typeof r === 'string' ? grid.append(...row(byKey.get(r))) : el.append(blocks[r.block]));
+    c.rows.forEach(r => typeof r === 'string' ? grid.append(...row(byKey.get(r), byKey)) : el.append(blocks[r.block]));
     return el;
   };
   function draw(byKey) {
-    takes = new Map();
+    takes = new Map(); greys = [];
     const main = h('div', 'main hp'), bar = h('div', 'seg tabs'), tabs = [], panels = [];
     bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', 'Settings');
     const show = (i, focus) => {

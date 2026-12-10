@@ -512,11 +512,23 @@ function layout(l, R) {
 }
 // the app's view: per route only the stored rows it does not take from the user; per row what the host's table does not carry
 // (players = those with no route that takes it); the tabs
+// what a row needs to have an effect (enabledIf, after those of its gates): a setting the page offers, earlier in the table (so no
+// two rows can grey each other), by its words, and one every route that takes the row takes too (else the row works without it there)
+function needs(x, t, R, P, tabs) {
+    const offered = tabs.flatMap((tab) => tab.cards.flatMap((k) => k.rows)), gates = x.core.map((g) => t.gates[g.gate]);
+    return Object.entries({ ...(gates.every(Boolean) ? Object.assign({}, ...gates) : {}), ...x.enabledIf }).map(([f, cond]) => {
+        const p = R.find((y) => y.field === f), [[op, words], more] = Object.entries(cond), bad = (why) => fail(`${x.field}: enabledIf ${f}: ${why}`);
+        if (!p || !offered.includes(p.key) || R.indexOf(p) >= R.indexOf(x)) bad('no earlier row of the page');
+        if (more || !['is', 'not'].includes(op) || !words.length || words.some((w) => !p.words.some(([v]) => v === w))) bad('is or not, with words of that row');
+        const r = P.find((y) => !y.state(x) && y.state(p)); if (r) bad(`route ${r.id} takes the row without it`);
+        return { key: p.key, [op]: words };
+    });
+}
 function genSettingsJs(t, l = layoutJson()) {
     const R = rows(t).filter((x) => x.key), P = routes(t), tabs = layout(l, R);
     for (const x of hostsOfRoutes(t)) if (!t.hosts[x]) fail(`host ${x} has no name`);
-    const of = (x) => ({ notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
-        ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}) });
+    const of = (x) => { const n = needs(x, t, R, P, tabs); return { notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
+        ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}), ...(n.length ? { needs: n } : {}) }; };
     const texts = R.map((x) => `    ${JSON.stringify(x.key)}:${JSON.stringify(of(x))}`);
     const lines = P.map((r) => {
         const st = R.map((x) => [x.key, r.state(x)]).filter(([, v]) => v), of = (w) => st.filter(([, v]) => v === w).map(([k]) => k);

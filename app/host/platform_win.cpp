@@ -1,6 +1,7 @@
 // Windows part of the host (platform.h). One named event is both the single-instance mark and the "come forward" signal.
 #include <windows.h>
 #include <objbase.h>
+#include <WebView2.h>
 #include <optional>
 #include <stdexcept>
 #include "platform.h"
@@ -13,6 +14,7 @@ constexpr int kWidth = 960, kHeight = 720;   // at 100 % scaling
 HANDLE g_one = nullptr, g_wait = nullptr;
 HWND g_wnd = nullptr, g_view = nullptr;
 std::function<void()> g_again;
+wchar_t g_data[MAX_PATH];   // the app's data folder: the browser part keeps everything of its own in it
 
 // The settings key, watched for ONE change: kStoreChanged is posted once, from a pool thread. Values and the key itself only:
 // players keep their own records in its subkeys. No key = the nearest level above it is watched for a new one.
@@ -106,10 +108,8 @@ bool Claim()
 
 void* MakeWindow()
 {
-    // the browser part's folder: the app's data folder (the web view library would use a roaming folder of its own)
-    wchar_t dir[MAX_PATH];
-    const DWORD n = ExpandEnvironmentStringsW(names::kAppDataWin, dir, MAX_PATH);
-    if (!n || n > MAX_PATH || !SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER", dir)) throw std::runtime_error("no folder for the app's data");
+    const DWORD n = ExpandEnvironmentStringsW(names::kAppDataWin, g_data, MAX_PATH);
+    if (!n || n > MAX_PATH) throw std::runtime_error("no folder for the app's data");
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) throw std::runtime_error("COM did not start");
     WNDCLASSW c{};
     c.lpfnWndProc = Proc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = names::kTrayTip;
@@ -132,3 +132,11 @@ void Fail(const std::string& why)
 }
 
 } } }  // namespace pm::app::os
+
+// What the web view library calls in place of CreateCoreWebView2EnvironmentWithOptions (renamed for main.cpp in CMakeLists.txt): the
+// library has no way to take a folder and asks for a roaming one; the app's own goes in here. Not through the environment, which
+// the browser part ignores in a program started as administrator.
+STDAPI AppWebEnvironment(PCWSTR browser, PCWSTR, ICoreWebView2EnvironmentOptions* options, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* done)
+{
+    return CreateCoreWebView2EnvironmentWithOptions(browser, pm::app::os::g_data, options, done);
+}

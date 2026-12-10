@@ -22,6 +22,10 @@ pairs.push(['selected segment text', 'white', 'seg-on', 4.5], ['primary label', 
 for (const s of ['row', 'rowh', 'grp']) pairs.push(['drag handle', 'hnd', s, 3], ['marker', 'tx', s, 3],
   ['saving bar', 'nb', s, 3], ['locked name', 'dim', s, 4.5], ['limits span', 'blue', s, 3]);
 pairs.push(['saving bar on its track', 'nb', 'nb-trk', 3], ['frame-rate line text', 'amber', 'page', 4.5]);
+// a disabled control: its text on its fill, both seen through the one dim (--dis) over the page: still readable
+const dis = +css.match(/--dis:([0-9.]+)/)[1], mix = t => '#' + [1, 3, 5].map(i => Math.round(dis * parseInt(tok[t].substr(i, 2), 16) + (1 - dis) * parseInt(tok.page.substr(i, 2), 16)).toString(16).padStart(2, '0')).join('');
+Object.assign(tok, { 'tx-dis': mix('tx'), 'ctl-dis': mix('ctl') });
+pairs.push(['disabled control text', 'tx-dis', 'ctl-dis', 4.5], ['disabled row name', 'dim', 'page', 4.5]);
 let fail = 0;
 for (const [what, f, b, floor] of pairs) {
   if (!tok[f] || !tok[b]) { console.log(`FAIL missing token --${tok[f] ? b : f}`); fail++; continue; }
