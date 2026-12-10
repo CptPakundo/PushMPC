@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <format>
 #include <string>
+#include <utility>
 #include <vector>
 #include "caps.h"         // Gpu, Caps: what the GPU and the loaded core can do; the per-family / per-method table
 #include "methods.h"      // the upscalers and the frame generation methods: rows, orders, tiers, names; the anime upscalers' pick (anime_sr.h)
@@ -558,14 +559,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         return at(nrStep, false);
     };
 
-    // deband Auto must never cost a frame generation step
-    if (deband && s.deband == kAuto) {
-        const double keep = debandMs; debandMs = 0;
-        const int without = planFg(false).mult;
-        debandMs = keep;
-        if (planFg(false).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
-    }
-    r.deband = deband;
+    // Auto's deband gives way to the holds below (line art, sign hold), to Neural Rendering and to frame generation: its cost counts after all three
+    const bool debandAuto = deband && s.deband == kAuto;
+    const double debandAutoMs = debandAuto ? std::exchange(debandMs, 0.0) : 0.0;
     // film-grain removal: both presets the same, a pinned value wins
     r.grainRemoval = GrainRemovalValue(s, s.preset);
     r.grainStrength = s.grainStrength;
@@ -651,6 +647,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         add(r.nrDials.size);
         for (int z : kNrSizeSteps) if (nrWorkMpxAt(z) < nrWorkMpxAt(nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
     }
+    // deband Auto must never cost a frame generation step, beside the holds and Neural Rendering
+    if (debandAuto) {
+        const int without = planFg(nr).mult;
+        debandMs = debandAutoMs;
+        if (planFg(nr).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
+    }
+    r.deband = deband;
     const Pick fg = planFg(nr);
     r.nrCountedMs = nr ? nrPrior : 0.0;
     if (nrStep > 0) {
