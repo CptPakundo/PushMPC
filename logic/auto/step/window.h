@@ -282,6 +282,9 @@ struct Evidence {
 struct Pace { int64_t lastUp = 0, lastDown = 0, lastProbe = 0, holdUntil = 0; double backoffS = 1.0; int changes = 0; };
 inline double TickMs(int64_t ticks, double freq) { return double(ticks) * 1000.0 / freq; }
 
+// nothing is judged (not running, admission off, a single multiplier, a reload): the evidence starts over
+inline void NotJudged(Evidence& e) { e.histN = 0; e.good = 0; e.scr.Reset(); }
+
 // Facts of one window: the one set the filter fills and the trace reader parses (tests/contract/step_trace.h).
 // the renderer's own counts for one window (the screen evidence)
 struct Screen { uint32_t expected = 0, drawn = 0, rdrop = 0; bool known = false; ScrUnknown unknown = ScrUnknown::No; int qpState = -1; };
@@ -330,7 +333,7 @@ struct Window {
 inline Window Classify(Evidence& e, Pace& p, const WindowFacts& f, const Params& P = kParams)
 {
     Window w;
-    if (!f.running) { e.histN = 0; e.good = 0; e.scr.Reset(); w.cls = WinClass::NotRunning; return w; }
+    if (!f.running) { NotJudged(e); w.cls = WinClass::NotRunning; return w; }
     e.scr.Push(f.scr);
     w.swapOpenMs = LadderSwapOpenAgeMs(f.swap.traceOpen, f.swap.msSinceStart, f.swap.open, f.swap.coreMs);
     w.path = LadderWindowPath(f.screenOn, f.w.level, e.scr.Catastrophic(), f.swap.traceOpen || f.swap.open, w.swapOpenMs);

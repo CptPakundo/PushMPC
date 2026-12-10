@@ -63,6 +63,7 @@
 
 // ------------------------------------------------------------------------------------------------ filter
 struct ReadyItem {
+    static constexpr int kEos = 3;
     CD3D11Sample* sample = nullptr; // AddRef'd
     REFERENCE_TIME start = 0, stop = 0;
     int kind = 0;                   // 0 real, 1 generated, 2 source (warm-up, reload, pass-through), 3 EOS marker
@@ -537,9 +538,10 @@ private:
     std::mutex m_readyLock;
     std::condition_variable m_readyCv;
     // P419 (log-only): the copier's breadcrumb (stage + qpc + frame pts) and the core lock's last blocking taker (source line,
-    // thread, qpc), read by the deliverer ("copier stuck"), StopThreads and Pause. Stages: 1 loop top, 2 core lock wait (poll),
-    // 3 SwapDrainOld + pushcore_poll, 12 frame: discard-check lock, 4 frame: GetFree, 5 frame: core lock wait, 6 frame: ctx4->Wait,
-    // 7 frame: draw/dispatch, 8 frame: pushcore_presented, 9 frame: side data + PushReady, 10 1-s stats block, 11 idle wait, 14 reload.
+    // thread, qpc), read by the deliverer ("copier stuck"), StopThreads and Pause. The log shows the number: 1 loop top, 2 core lock wait
+    // (poll), 3 SwapDrainOld + pushcore_poll; per frame 4 GetFree, 5 core lock wait, 6 ctx4->Wait, 7 draw / dispatch, 8 pushcore_presented,
+    // 9 side data + PushReady, 12 discard-check lock (before 4); 10 the 1-s stats block, 11 idle wait, 14 reload.
+    enum CopierStage { kCpTop = 1, kCpPollLock, kCpPoll, kCpGetFree, kCpDrawLock, kCpFence, kCpDraw, kCpPresented, kCpReady, kCpStats, kCpIdle, kCpDiscard, kCpReload = 14 };
     std::atomic<int> m_cpStage{ 0 }; std::atomic<int64_t> m_cpStageQpc{ 0 }, m_cpPts{ 0 }; bool m_cpStuckLogged = false;
     std::atomic<int> m_coSite{ 0 }; std::atomic<uint32_t> m_coTid{ 0 }; std::atomic<int64_t> m_coQpc{ 0 };
     void CpStage(int st) { m_cpStage.store(st, std::memory_order_relaxed); m_cpStageQpc.store(Qpc(), std::memory_order_relaxed); }
@@ -633,7 +635,6 @@ private:
     pm::LadderCostMem m_ladCostMem;
     std::atomic<bool> m_ladCostClear = false;
     std::atomic<bool> m_ladMultHoldClear = false;   // P707: a new source clears Auto's multiplier hold at once (consumed by Auto)
-    pm::LadderMultHold m_ladMultHold;               // P707: Auto thread only
     // P690 (B2b-2a): Auto's view under the ask (pm::LadderCostSeen, written by the Auto thread, read by the delivery tick) + the epoch Auto
     // last applied on (Auto thread only; -1 = none): no "same" on it (the in-place / live apply clears the settings flag before the epoch moves)
     std::atomic<uint64_t> m_ladCostSeen = 0;

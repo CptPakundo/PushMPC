@@ -4,6 +4,7 @@
 #include <windows.h>
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../logic/auto/decide.h"   // Decide: the plan (with its facts, costs, GPU table, methods and the settings)
+#include "../../logic/auto/step/plan.h"   // the Auto tick's plan step (LadderUpCapNext with it)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
 #include "PushMpcPacing.h"   // the deliverer's timing rules (and the one cadence rule, logic/auto/cadence.h)
@@ -387,21 +388,6 @@ inline double BitsPerPixel(double bitsPerSecond, UINT w, UINT h, double fps, DWO
     // 4K needs about 2.8x the bits of 1080p, not 4x); the thresholds below are set at 1080p
     const double pix = double(w) * h;
     return bitsPerSecond * CodecEfficiency(fourcc) / (pix * fps) * std::pow(pix / (1920.0 * 1080.0), 0.25);
-}
-
-// P676 (B1): the FG ladder's next per-frame-cost step. base = Auto's plan this tick; trial(k) = Decide under Running.ladderUpCap k
-// with the multiplier capped at the running one. The smallest code in (taken, kLadderUpCapMax] whose plan keeps the multiplier,
-// the FG method and quality and costs strictly less; 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a
-// pinned upscaler gives the same plan -> 0)
-// P809: a pinned upscaler with Auto's deband on goes 0 -> 5 directly (codes 1-4 change nothing there); correct, no extra rule
-template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken, Trial&& trial)
-{
-    if (base.multiplier < 2) return 0;
-    for (int k = std::max(0, taken) + 1; k <= kLadderUpCapMax; ++k) {
-        const Choice t = trial(k);
-        if (t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6) return k;
-    }
-    return 0;
 }
 
 // ------------------------------------------------------------------------------------------------ the host player

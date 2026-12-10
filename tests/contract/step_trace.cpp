@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <vector>
 
 namespace {
@@ -104,8 +105,12 @@ std::string Rewrite(const TraceRow& r)
     x.scr = Gate(t); x.dec = t.hasDec ? t.dec : nullptr;   // S2a-2
     char buf[2048];
     const int n = pm::AdmCsvLine(buf, sizeof buf, o, r.action.c_str(), r.why.c_str(), t.has ? &x : nullptr);
-    return n > 0 ? std::string(buf, size_t(n) < sizeof buf ? size_t(n) : sizeof buf - 1) : std::string();
+    std::string s = n > 0 ? std::string(buf, size_t(n) < sizeof buf ? size_t(n) : sizeof buf - 1) : std::string();
+    for (int cut = t.hasDec && !s.empty() ? pm::kDecIn - t.decN : 0; cut > 0; --cut) { const size_t k = s.rfind(','); s.erase(k, s.size() - 1 - k); }   // a line from before out_graph: as read
+    return s;
 }
+struct Tally;
+int ReplayRc(const Tally& all, const Tally& fault);
 struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0; std::map<std::string, int> missing, mism; };
 // one trace's lines through the reader + classifier (the chain restarts at a header line)
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
@@ -129,6 +134,8 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
         prev = p.row; havePrev = true;
     }
 }
+// green = every row read, written back as read and matched, and the seeded fault seen
+int ReplayRc(const Tally& all, const Tally& fault) { return all.identityFail || all.mismatched || all.rejected || fault.matched >= all.matched ? 1 : 0; }
 const char* kHeader = pm::kAdmCsvHeader;
 static_assert(pm::kDecIn == pm::step::kTraceDecColumns);
 // embedded rows (real lines from a recorded trace, notes-close3): a not-judged reset, a grace window left out, a judged keep
@@ -163,6 +170,17 @@ LOGIC_MODULE(step)
     CHECK(pp.row.action == "apply|latch set" && pp.row.why == "over 'budget'" && pp.row.rec.hasDec && pp.row.rec.dec[4] == 23.976 && pp.row.rec.dec[0] == -1);
     Tally t; Replay({ kHeader, kReset, plan, kGrace }, t);
     CHECK_EQ(t.rows, 2); CHECK_EQ(t.plans, 1); CHECK_EQ(t.matched, 1); CHECK_EQ(t.undetermined, 1); CHECK_EQ(t.identityFail, 0); CHECK_EQ(t.rejected, 0);
+    // a plan row from before out_graph (16 decision values) reads as 16 and is written back as 16; 15 is no row
+    const std::string plan16 = plan.substr(0, plan.rfind(',')), plan15 = plan16.substr(0, plan16.rfind(','));
+    const auto p16 = pm::step::ParseTraceLine(plan16);
+    CHECK(p16.kind == TraceLine::Row && p16.row.rec.decN == 16 && pp.row.rec.decN == 17 && Rewrite(p16.row) == plan16 + "\n" && Rewrite(pp.row) == plan + "\n");
+    CHECK(pm::step::ParseTraceLine(plan15).kind == TraceLine::Reject);
+    // the tool's rc: green on these rows with the fault seen; a planted mismatch (the grace window recorded as kept) and a rejected row end 1
+    std::string kept = kGrace; kept.replace(kept.find("left out,"), 8, "keep");
+    Tally t16, seen, tm, tr; seen.matched = -1;   // seen = a fault's tally that matched fewer rows
+    Replay({ kHeader, kReset, plan16, kGrace }, t16); Replay({ kHeader, kReset, kept }, tm); Replay({ kHeader, kReset, plan15, kGrace }, tr);
+    CHECK_EQ(t16.identityFail, 0); CHECK_EQ(t16.plans, 1); CHECK_EQ(ReplayRc(t, seen), 0); CHECK_EQ(ReplayRc(t, t), 1);
+    CHECK_EQ(tm.mismatched, 1); CHECK_EQ(ReplayRc(tm, seen), 1); CHECK_EQ(tr.rejected, 1); CHECK_EQ(ReplayRc(tr, seen), 1);
     // seeded fault: one grace window fewer (entry grace 7 still leaves it out, so seed on a row entered with grace 1)
     const auto g = pm::step::ParseTraceLine(kGrace), k = pm::step::ParseTraceLine(kKeep);
     CHECK(Classify(k.row, &k.row).cls == Cls::Judged);   // entry grace 0 (the keep row's own state before it)
@@ -196,31 +214,244 @@ LOGIC_MODULE(step_state)
     }
 }
 
-// The moves as data (a05 to a07): a row = the inputs of a hand ladder row of filter/tools/auto_test.cpp (its avail and its chain of
-// LadderCtlDown calls), sent through PlanDown and a store that holds, with that row's own numbers. Hand rows covered so far, for a14:
-// "ladder cost rung (P673 no fast)", "(P673 fast)" (its first two steps), "(P673 pinned)"
+// The moves as data (a05 to a07). A row = a hand ladder row of filter/tools/auto_test.cpp: its start ctl, its chain of calls and the
+// fields its check asserts, with the hand row's own numbers. The calls go through the pure moves and a store that holds:
+//   D fast half cost [k=graph k] [b backstop] [r cost release] [o a swap is open] = LadderCtlDown -> PlanDown
+//   U fast half cost = LadderCtlUp (at full with a landed code: LadderCostLower) -> PlanUp, its clean count and clocks open
+//   B level = LadderCtlBackstopTo, F = LadderCtlFlushUp -> PlanFlush;  T mult ms signal [xN] [retry base] = LadderCtlTick
+//   (signal letters: o swap opened, s same graph, l landed, h held, - none);  S field=value.. = a field the hand row sets;
+//   N epoch = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemOf(ctl, {}, epoch)).  want: field=value, field!=value, field<value,
+//   kind=<Move>, moved=1/0 (the last call changed the position). A raw RungAvail{fast, half, cost} is halfPub = half at graph k 8.
+// For a14, by hand check title ("ladder half ON (..)", "ladder cost rung (..)", "ladder (..)" in auto_test.cpp). Replaced by rows
+// of the same name: P667 order, P667 never (its ladder calls; the sources stay with LadderHalfFromSrc's rows), P667 flush,
+// P667 lift window (the calls; the offered half is LadderAvailLive's), P673 no fast / fast / pinned / pending / give-up,
+// P676 several steps, P676 ask after the pending, P721 no up-step, P681 delivery (the calls; the availability and the hold
+// predicates stay), P764 a failed lowering, P773 (the two downs), P787 same graph (its down ask), P795 both checks (the downs
+// and ticks around them), P733 stuck swap, P738, P742 (the same two downs as P738), P624 W4 (its down is "P667 order: no fast
+// model"; the check itself is on LadderCtlNewGraph), P624 W7, P629 B and its sensitivity, P630 1 and its sensitivity, P630 2,
+// P683 persistence and P690 seen word (their one down is "P673 no fast"; the checks are on the memory and the seen word).
+// Not rows, with the reason: P667 half-off regression and P673 regression (a 48-case grid whose expected value is another
+// function's result, no numbers of its own); P721 landing swap (its one up feeds a predicate over a re-seeded ctl from
+// LadderTickTop); P787 b a down give-up retries (4 of its 5 downs follow a loop through LadderTickTop with the memory per tick;
+// the first is the row "P787 b"); P624 W1 (a closed-loop simulation with its own load model, not a chain of calls).
+namespace {
+struct Fld { const char* name; double (*get)(const pm::LadderCtl&); void (*set)(pm::LadderCtl&, double); };
+#define FLD(n, m) { #n, [](const pm::LadderCtl& c) { return double(c.m); }, [](pm::LadderCtl& c, double v) { c.m = decltype(c.m)(v); } }
+const Fld kFld[] = { FLD(level, pos.level), FLD(rung2On, pos.rung2On), FLD(halfOn, pos.halfOn), FLD(cap, cap), FLD(pending, pending), FLD(pendingMs, pendingMs),
+    FLD(halfDead, halfDead), FLD(liftedCap, liftedCap), FLD(costPending, costPending), FLD(costPendingMs, costPendingMs), FLD(costAsk, costAsk), FLD(costTaken, costTaken),
+    FLD(costDead, costDead), FLD(costHeld, costHeld), FLD(costWithdrawn, costWithdrawn), FLD(lowerDead, lowerDead), FLD(lowerFails, lowerFails), FLD(deadFails, deadFails),
+    FLD(deadRetryMs, deadRetryMs) };
+#undef FLD
+const char* const kMoveName[] = { "None", "Held", "Withdrawn", "CostAsk", "Rung2", "Down", "HalfUp", "Rung2Up", "AskLowered", "Up", "RateRung2", "RateDown", "FlushUp", "GiveUp", "HalfLanded", "CostLanded", "Rung2Lost" };
+struct MoveRow { const char* id, *start, *ops, *want; };
+bool RunMoveRow(const MoveRow& w)
+{
+    using namespace pm::step;
+    Rungs r; Evidence e; Pace p; Move kind = Move::None; pm::LadderPos before; bool ok = true;
+    const auto field = [&](const std::string& t, bool set) {
+        const size_t at = t.find_first_of("=!<"), val = t.find_first_of("=<");
+        if (at == std::string::npos) { ok = false; return; }
+        const std::string name = t.substr(0, at); const double v = std::atof(t.c_str() + val + 1); double got = 0; bool found = false;
+        if (!set && name == "kind") { ok = ok && t.substr(val + 1) == kMoveName[int(kind)]; return; }
+        if (!set && name == "moved") { got = !(r.ctl.pos == before); found = true; }
+        for (const Fld& f : kFld) if (name == f.name) { found = true; if (set) f.set(r.ctl, v); else got = f.get(r.ctl); }
+        ok = ok && found && (set || (t[at] == '!' ? got != v : t[at] == '<' ? got < v : got == v));
+    };
+    const auto fields = [&](std::istringstream& in, bool set) { for (std::string t; in >> t;) field(t, set); };
+    std::istringstream start(w.start), ops(w.ops), want(w.want); fields(start, true);
+    for (std::string op; std::getline(ops, op, ';');) {
+        std::istringstream in(op); std::string o; in >> o;
+        if (o == "S") { fields(in, true); continue; }
+        if (o == "N") { uint32_t ep = 0; in >> ep; r.ctl = pm::LadderCtlReseed(pm::LadderCtlNewGraph(), pm::LadderCostMemOf(r.ctl, {}, ep)); continue; }
+        if (o == "T") {
+            int mult = 0, n = 1; double ms = 0, base = pm::kCostLowerRetryMs; std::string sig;
+            in >> mult >> ms >> sig;
+            for (std::string x; in >> x;) { if (x[0] == 'x') n = std::atoi(x.c_str() + 1); else base = std::atof(x.c_str()); }
+            const auto has = [&](char c) { return sig.find(c) != std::string::npos; };
+            for (int i = 0; i < n; ++i) r.ctl = pm::LadderCtlTick(r.ctl, mult, ms, { has('o'), has('s'), has('l'), has('h') }, base);
+            continue;
+        }
+        before = r.ctl.pos;
+        MoveFacts f; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
+        Plan m;
+        if (o == "D" || o == "U") {
+            bool back = false, rel = false;
+            in >> f.fast >> f.halfPub >> f.costNext;
+            for (std::string x; in >> x;) {
+                if (x == "b") back = true; else if (x == "r") rel = true; else if (x == "o") f.anySwapOpen = true;
+                else if (x.rfind("k=", 0) == 0) f.halfFor = f.graphK = std::atoi(x.c_str() + 2); else ok = false;
+            }
+            if (o == "U") e.good = 100000;
+            m = o == "D" ? PlanDown(e, r, f, back, rel) : PlanUp(e, p, r, f);
+        }
+        else if (o == "B") { int to = 0; in >> to; f.rateChanged = true; f.budget = 10.0; f.predictedFull = 100.0; f.reducedPredicted = to == 1 ? 5.0 : 50.0; m = PlanFlush(e, r, f); }
+        else if (o == "F") m = PlanFlush(e, r, f);
+        else ok = false;
+        kind = m.kind;
+        if (kind != Move::None && kind != Move::Held) r.ctl = m.ctl;   // the store holds
+    }
+    fields(want, false);
+    return ok;
+}
+}  // namespace
 LOGIC_MODULE(step_move)
 {
-    using pm::step::Move;
-    struct Row { const char* id; bool fast; int cost, steps; Move kind; int rung2On; bool halfOn; int cap; bool costPending; int costAsk; };   // rung2On -1: the hand row does not say
-    const Row rows[] = {
-        { "P673 no fast: the first step asks the cheaper per-frame graph", false, 3, 1, Move::CostAsk, 0, false, 0, true, 3 },
-        { "P673 no fast, no code published: the half", false, 0, 1, Move::Rung2, 0, true, 4, false, 0 },
-        { "P673 fast: rung 2 first", true, 3, 1, Move::Rung2, 1, false, 0, false, 0 },
-        { "P673 fast: then the cost ask, rung 2 kept", true, 3, 2, Move::CostAsk, 1, false, 0, true, 3 },
-        { "P673 pinned: rung 2, then the half", true, 0, 2, Move::Rung2, -1, true, 4, false, 0 } };
-    for (const Row& w : rows) {
-        pm::step::Rungs r; pm::step::Evidence e; pm::step::Plan m;
-        for (int i = 0; i < w.steps; ++i) {
-            pm::step::MoveFacts f; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.fast = w.fast; f.halfPub = 4; f.halfFor = f.graphK = 8; f.costNext = w.cost;
-            m = pm::step::PlanDown(e, r, f, false, false); r.ctl = m.ctl;   // the store holds
-        }
-        const pm::LadderCtl& c = r.ctl;
-        const bool ok = m.kind == w.kind && (w.rung2On < 0 || c.pos.rung2On == (w.rung2On != 0)) && c.pos.halfOn == w.halfOn && c.cap == w.cap && c.costPending == w.costPending
-            && c.costAsk == w.costAsk && c.pos.level == 0;
+    const MoveRow rows[] = {
+        { "P667 order: fast model first", "", "D 1 4 0", "rung2On=1 halfOn=0 cap=0 kind=Rung2" },
+        { "P667 order: the half second, landed at 4x", "", "D 1 4 0;D 1 4 0;T 4 250 -", "halfOn=1 rung2On=0 cap=4 pending=0" },
+        { "P667 order: 2X third keeps the cap", "", "D 1 4 0;D 1 4 0;T 4 250 -;D 1 4 0 k=4", "level=1 cap=4 kind=Down" },
+        { "P667 order: no fast model, the half first", "", "D 0 4 0;T 4 250 -", "halfOn=1 cap=4 pending=0" },
+        { "P667 order / never: no half, 2X second", "", "D 1 0 0;D 1 0 0", "level=1 halfOn=0 cap=0" },
+        { "P667 flush: a held cap survives the backstop", "", "D 0 4 0;T 4 250 -;B 1", "level=1 cap=4 kind=RateDown" },
+        { "P667 flush: the flush lands on the half with the cap", "", "D 0 4 0;T 4 250 -;B 1;F", "halfOn=1 cap=4 kind=FlushUp" },
+        { "P667 flush: no cap, full groups", "", "D 0 4 0;T 4 250 -;B 1;S cap=0;F", "halfOn=0 level=0 cap=0" },
+        { "P667 lift window: the half's way up lifts the cap", "", "D 0 4 0;T 4 250 -;U 0 4 0", "cap=0 liftedCap=4 kind=HalfUp" },
+        { "P667 lift window: the lift landed", "", "D 0 4 0;T 4 250 -;U 0 4 0;T 8 250 -", "liftedCap=0" },
+        { "P673 no fast: the first step asks the cheaper graph", "", "D 0 4 3", "costPending=1 costAsk=3 level=0 rung2On=0 halfOn=0 cap=0 pending=0 kind=CostAsk" },
+        { "P673 no fast: cost 0, the half", "", "D 0 4 0", "halfOn=1 cap=4" },
+        { "P673 fast: rung 2 first", "", "D 1 4 3", "rung2On=1 costPending=0" },
+        { "P673 fast: then the cost ask, rung 2 kept", "", "D 1 4 3;D 1 4 3", "costPending=1 rung2On=1 halfOn=0" },
+        { "P673 fast: landed", "", "D 1 4 3;D 1 4 3;T 8 250 l", "costPending=0 costTaken!=0 level=0 rung2On=1 halfOn=0" },
+        { "P673 fast: then the half", "", "D 1 4 3;D 1 4 3;T 8 250 l;D 1 4 3", "halfOn=1 cap=4 pending=1 costPending=0" },
+        { "P673 fast: not taken, asks again", "", "D 1 4 3;D 1 4 3;T 8 250 l;S costTaken=0;D 1 4 3", "costPending=1 halfOn=0" },
+        { "P673 pinned: rung 2", "", "D 1 4 0", "rung2On=1" },
+        { "P673 pinned: then the half", "", "D 1 4 0;D 1 4 0", "halfOn=1 cap=4 costPending=0" },
+        { "P673 pinned: cost published, the cost ask at step 2", "", "D 1 4 0;D 1 4 3", "costPending=1 halfOn=0" },
+        { "P673 pending: holds at full", "", "D 0 4 3;D 0 4 3", "level=0 rung2On=0 halfOn=0 costPending=1 cap=0 kind=Held" },
+        { "P673 pending: holds on rung 2", "", "D 1 4 3;D 1 4 3;D 1 4 3", "level=0 rung2On=1 halfOn=0 cap=0 kind=Held" },
+        { "P673 pending: holds at 2X", "", "D 0 4 3;S level=1;D 0 4 3", "level=1 rung2On=0 halfOn=0" },
+        { "P673 pending: the backstop steps", "", "D 1 4 3;D 1 4 3;D 1 4 3 b;T 8 250 -", "level=1 rung2On=0 costPending=1 costPendingMs=250" },
+        { "P673 pending: the rate change steps to 2X", "", "D 1 4 3;D 1 4 3;B 1;T 8 250 -", "level=1 rung2On=0 costPending=1 costPendingMs=250" },
+        { "P673 pending: the rate change steps to none", "", "D 0 4 3;B 2;T 8 250 -", "level=2 rung2On=0 costPending=1 costPendingMs=250" },
+        { "P673 pending: not pending, the half", "", "D 1 4 3;D 1 4 3;S costPending=0 costTaken=3;D 1 4 3", "halfOn=1" },
+        { "P673 give-up: 9.75 s still pending", "", "D 0 4 3;T 8 250 - x39", "costPending=1 costDead=0" },
+        { "P673 give-up: 9.75 s holds the step", "", "D 0 4 3;T 8 250 - x39;D 0 4 3", "level=0 rung2On=0 halfOn=0" },
+        { "P673 give-up: 10 s dead", "", "D 0 4 3;T 8 250 - x40", "costDead=1 costPending=0" },
+        { "P673 give-up: the half next", "", "D 0 4 3;T 8 250 - x40;D 0 4 3", "halfOn=1 cap=4" },
+        { "P673 give-up: an opened swap waits past 10 s", "", "D 0 4 3;T 8 250 - x39;T 8 250 o", "costPending=1" },
+        { "P673 give-up: an opened swap gives up at 30 s", "", "D 0 4 3;T 8 250 - x39;T 8 250 o x81", "costPending=0 costDead=1" },
+        { "P673 give-up: the same graph at once", "", "D 0 4 3;T 8 250 s", "costDead=1" },
+        { "P673 give-up: after a backstop, level and cap kept", "", "D 0 4 3;D 0 4 3 b;S cap=4 pending=0;T 8 250 s", "costDead=1 level=1 cap=4" },
+        { "P673 give-up: landed after a backstop", "", "D 0 4 3;D 0 4 3 b;S cap=4 pending=0;T 8 250 l", "costTaken!=0 level=1 cap=4" },
+        { "P673 give-up: both timers independent", "", "D 0 4 3;D 0 4 3 b;S cap=4 level=0 rung2On=0 halfOn=1 pending=1 pendingMs=1000;T 8 250 s", "costDead=1 pending=1 pendingMs=1250 cap=4 halfDead=0" },
+        { "P676 several steps: a tighter code asks again", "costTaken=2", "D 0 4 3", "costPending=1 costAsk=3 halfOn=0" },
+        { "P676 several steps: the same code, the half", "costTaken=2", "D 0 4 2", "costPending=0 halfOn=1" },
+        { "P676 ask after the pending: landed keeps the cap", "", "D 0 4 3;T 8 250 l", "costTaken=3 costAsk=3 costPending=0" },
+        { "P676 ask after the pending: a give-up withdraws it", "", "D 0 4 3;T 8 250 s", "costDead=1 costAsk=0" },
+        { "P676 ask after the pending: a later give-up keeps the landed code", "costTaken=2 costAsk=2", "D 0 4 3;T 8 250 s", "costDead=1 costAsk=2 costTaken=2" },
+        { "P721 T2: no up-step while the cost step is pending", "level=1 costPending=1 costAsk=4", "U 1 4 0", "level=1 rung2On=0 halfOn=0 cap=0 pending=0 kind=None" },
+        { "P721 T2: nothing pending, the up moves", "level=1 costAsk=4", "U 1 4 0", "moved=1 kind=Up" },
+        { "P681 delivery: the published code is asked", "", "D 0 0 3", "costPending=1 costAsk=3 level=0 rung2On=0 halfOn=0" },
+        { "P681 delivery: cost 0, no ask", "", "D 0 0 0", "costPending=0" },
+        { "P764: a failed lowering survives the new graph as lowering dead", "costAsk=3 costTaken=3", "U 0 0 0;T 2 10000 -;N 30", "lowerDead=1 costDead=0" },
+        { "P764: a later overload still asks a cheaper code first", "costAsk=3 costTaken=3", "U 0 0 0;T 2 10000 -;N 30;D 0 4 4", "costPending=1 costAsk=4 costTaken<4 moved=0" },
+        { "P764: a dead cost rung takes the next rung", "costAsk=3 costTaken=3", "U 0 0 0;T 2 10000 -;N 30;S costDead=1;D 0 4 4", "costPending=0 moved=1" },
+        { "P773: after the give-up the republished code is asked first", "costAsk=3 costTaken=3", "U 0 0 0;T 2 10000 -;D 0 4 4", "costPending=1 costAsk=4 moved=0" },
+        { "P773: the stale code takes a frame-rate rung", "costAsk=3 costTaken=3", "U 0 0 0;T 2 10000 -;D 0 4 3", "costPending=0 moved=1" },
+        { "P787: a down ask", "costAsk=3 costTaken=3", "D 0 4 4", "costPending=1 costAsk=4" },
+        { "P787: a down ask's same graph gives up", "costAsk=3 costTaken=3", "D 0 4 4;T 2 250 s", "costDead=1 costAsk=3" },
+        { "P795: a down ask's held same graph gives up", "costAsk=3 costTaken=3", "D 0 4 4;T 2 250 sh", "costDead=1 costPending=0 costAsk=3 costHeld=0" },
+        { "P795: a held lowering waits", "costAsk=3 costTaken=3", "U 0 0 0;T 2 250 sh x80", "costPending=1 costHeld=1 costPendingMs=0 costAsk=2 costTaken=3 lowerDead=0 lowerFails=0 costDead=0" },
+        { "P795: a bad window while held withdraws it", "costAsk=3 costTaken=3", "U 0 0 0;T 2 250 sh x80;D 0 4 4", "costPending=0 costAsk=3 costTaken=3 costWithdrawn=1 moved=0 lowerFails=0 lowerDead=0 kind=Withdrawn" },
+        { "P795: the next bad window asks code 4", "costAsk=3 costTaken=3", "U 0 0 0;T 2 250 sh x80;D 0 4 4;D 0 4 4", "costPending=1 costAsk=4 level=0 rung2On=0 halfOn=0 kind=CostAsk" },
+        { "P795: off full the backstop steps", "costAsk=3 costTaken=3", "U 0 0 0;T 2 250 sh x80;D 0 0 0 b", "level!=0" },
+        { "P795: off full the tick withdraws", "costAsk=3 costTaken=3", "U 0 0 0;T 2 250 sh x80;D 0 0 0 b;T 2 250 sh", "costPending=0 costAsk=3 costWithdrawn=1 lowerFails=0" },
+        { "P787 b: a down ask times out", "costAsk=2 costTaken=2", "D 0 4 3;T 2 10000 -", "costDead=1 deadFails=1 deadRetryMs=30000 costAsk=2" },
+        { "P733 stuck swap: no cost code while the swap is open", "", "D 0 0 3 o", "costPending=0 moved=1" },
+        { "P733 stuck swap: a pending ask holds", "costAsk=4 costPending=1 costPendingMs=500", "D 0 0 0", "moved=0 costPending=1" },
+        { "P733 stuck swap: the backstop steps", "costAsk=4 costPending=1 costPendingMs=500", "D 0 0 0 b", "moved=1" },
+        { "P738: a severe window releases the hold", "costAsk=4 costPending=1 costPendingMs=500", "D 0 0 3 o r", "moved=1 costPending=1 costAsk=4" },
+        { "P738: an ordinary window holds", "costAsk=4 costPending=1 costPendingMs=500", "D 0 0 3 o", "moved=0" },
+        { "P738: a pending half holds even released", "costAsk=4 costPending=1 costPendingMs=500 pending=1", "D 0 0 3 o r", "moved=0" },
+        { "P624 W7 / P629 B: rung 2 stays on while the half is pending", "rung2On=1", "D 1 4 0", "pending=1 cap=4 rung2On=1 halfOn=1" },
+        { "P624 W7: the landing ends rung 2", "rung2On=1", "D 1 4 0;T 4 250 -", "halfOn=1 rung2On=0" },
+        { "P629 B: a backstop during a pending half clears the cap", "rung2On=1", "D 1 4 0;D 1 4 0 b", "cap=0 pending=0 level=1" },
+        { "P629 B: 2X, the up re-asks the half", "rung2On=1", "D 1 4 0;D 1 4 0 b;U 1 4 0", "halfOn=1 pending=1 pendingMs=0 cap=4" },
+        { "P629 B sensitivity: a kept cap gives a capped half with no timer", "rung2On=1", "D 1 4 0;S level=1 rung2On=0 halfOn=0 pending=0 pendingMs=0;U 1 4 0", "halfOn=1 pending=0 cap=4" },
+        { "P630 1: the rate change during a pending half clears the cap", "rung2On=1", "D 1 4 0;B 2", "level=2 cap=0 pending=0" },
+        { "P630 1: a landed half keeps its cap at 2X", "halfOn=1 cap=4", "B 1", "level=1 cap=4" },
+        { "P630 1 sensitivity: a kept cap, two ups", "rung2On=1", "D 1 4 0;S level=2 rung2On=0 halfOn=0 pending=0 pendingMs=0;U 1 4 0;U 1 4 0", "halfOn=1 pending=0 cap=4" },
+        { "P630 2: the flush up with a held cap lands on the half", "level=1 cap=4", "F", "halfOn=1 cap=4" },
+        { "P630 2: the flush up with no cap lands on full", "level=2", "F", "level=0 rung2On=0 halfOn=0 cap=0" },
+    };
+    for (const MoveRow& w : rows) {
+        const bool ok = RunMoveRow(w);
         if (!ok) std::printf("  step move: %s\n", w.id);
         CHECK(ok);
     }
+    CHECK(!RunMoveRow({ "planted: a wrong number is seen", "", "D 0 4 3", "costAsk=2" }) && !RunMoveRow({ "planted: an unknown field is seen", "", "D 0 4 3", "costAsks=3" }));
+}
+
+// a08: the Auto tick's plan step (pm::step::PlanTick) on data rows. script: ticks split by ';', a tick is "key=value ..." and runs
+// n times (default 1), one second apart unless dt= (ms). Kept from tick to tick: pos (full r2 half l1 l2), mult (the applied k), cap,
+// ask, pend, swap (a swap is open), held, idle, dcap (the delivery cap), swapv (the host's swap verdict). One tick only: retire=
+// (a teardown that many ms ago), drop, clear (the hold's), apply (the apply half's asked stamp, after the tick). want: fields of the
+// state and of the last tick's actions; ev: 0 kept, 1 set, 2 yield, 3 cleared. Decide runs on default inputs: its plan is not in the
+// rows (the generated old-against-new run of notes-stepper-4 covers it). For a14: these rows drive the step; the hand checks of its
+// helpers in filter/tools/auto_test.cpp (50 lines call LadderSwapLatchTick, Rung2SwapLatch, SwapRungAllowed, LiveRungAccum,
+// LadderMultHoldTick, LadderMultHoldCap, LadderCapReadOnce, LadderCapResolved or LadderUpCapNext) are the ones to weigh against them
+namespace {
+struct PlanRow { const char* id; const char* script; const char* want; };
+bool RunPlanRow(const PlanRow& w)
+{
+    using namespace pm::step;
+    PlanState st; PlanOut o; PushCoreSettings ap{}; std::map<std::string, double> v{ { "mult", 1.0 } };
+    int64_t q = 10000000, td = 0; int verdicts = 0; pm::Source src; pm::Display d; pm::Costs costs; pm::Gpu g;
+    std::istringstream ticks(w.script);
+    for (std::string t; std::getline(ticks, t, ';');) {
+        std::map<std::string, double> one; std::istringstream ts(t);
+        for (std::string kv; ts >> kv;) {
+            const size_t e = kv.find('='); const std::string k = kv.substr(0, e), x = kv.substr(e + 1);
+            const double n = x == "full" ? 0 : x == "r2" ? 1 : x == "half" ? 2 : x == "l1" ? 3 : x == "l2" ? 4 : std::atof(x.c_str());
+            (k == "dt" || k == "n" || k == "retire" || k == "drop" || k == "clear" || k == "apply" ? one : v)[k] = n;
+        }
+        const int pos = int(v["pos"]); pm::LadderPos p; p.rung2On = pos == 1; p.halfOn = pos == 2; p.level = pos >= 3 ? pos - 2 : 0;
+        for (int rep = one.count("n") ? int(one["n"]) : 1; rep-- > 0;) {
+            q += int64_t((one.count("dt") ? one["dt"] : 1000.0) * 10000.0);
+            if (one.count("retire")) td = q - int64_t(one["retire"] * 10000.0);
+            ap.multiplier = uint32_t(v["mult"]); pm::Settings s; s.autoCap = int(v["dcap"]);
+            const PlanFacts f{ q, 1e7, p, int(v["cap"]), int(v["ask"]), v["pend"] != 0, td, one.count("drop") != 0, v["swap"] != 0, one.count("clear") != 0, int(v["held"]), v["idle"] == 0, 0u, false, ap };
+            o = PlanTick(st, f, { s, src, d, costs, g }, [&](const pm::Settings&, const pm::Choice&) { ++verdicts; return v["swapv"] != 0; });
+            if (one.count("apply") && st.latch && !st.askQ) st.askQ = q;
+        }
+    }
+    const std::map<std::string, double> got{ { "latch", st.latch }, { "ev", o.latchEv }, { "retired", o.retired }, { "onMs", st.acc.onMs }, { "asked", st.askQ != 0 }, { "hold", st.hold.latched },
+        { "holdMoved", o.holdMoved }, { "raw", st.capRead.raw }, { "res", st.capRead.resolved }, { "rawWas", o.capRawWas }, { "runK", o.runK }, { "floor", o.run.ladderFloor }, { "verdicts", verdicts }, { "decideCap", o.asked.autoCap } };
+    std::istringstream ws(w.want); bool ok = true;
+    for (std::string kv; ws >> kv;) { const size_t e = kv.find('='); const auto i = got.find(kv.substr(0, e)); ok = ok && i != got.end() && i->second == std::atof(kv.c_str() + e + 1); }
+    return ok;
+}
+}  // namespace
+LOGIC_MODULE(step_plan)
+{
+    const PlanRow rows[] = {
+        { "P603 set: the live rung held 10 s", "pos=r2 mult=4 n=11", "latch=1 ev=1 onMs=10000 floor=0 raw=0 res=0 verdicts=0" },
+        { "P607: a stalled tick counts 1.5 s at most", "pos=r2 mult=4;dt=9000 n=6", "latch=0 ev=0 onMs=9000" },
+        { "P607: a new graph zeroes the sum", "pos=r2 mult=4 n=10;retire=1000", "latch=0 onMs=1000" },
+        { "P603: held through the swap, cleared at its retire", "pos=r2 mult=4 n=11;swap=1;pos=full;retire=500 swap=0", "latch=0 ev=3 retired=1" },
+        { "P603: a clean return with nothing asked clears", "pos=r2 mult=4 n=11;pos=full", "latch=0 ev=3 retired=0" },
+        { "P607 R-b: an apply while latched holds it under 10 s", "pos=r2 mult=4 n=11;apply=1;pos=full n=9", "latch=1 ev=0 asked=1" },
+        { "P607 R-b: and lets go at 10 s", "pos=r2 mult=4 n=11;apply=1;pos=full n=10", "latch=0 ev=3 asked=0" },
+        { "P681: a pending cost rung goes first, the set is vetoed without a line", "pos=r2 mult=4 ask=2 pend=1 n=11", "latch=0 ev=0 hold=4 decideCap=4" },
+        { "P681 yield: a held latch gives way to a fresh pending ask", "pos=r2 mult=4 n=11;ask=2 pend=1", "latch=0 ev=2 hold=4 holdMoved=1" },
+        { "P795: a held lowering does not make the latch yield", "pos=r2 mult=4 n=11;ask=2 pend=1 held=2", "latch=1 ev=0" },
+        { "P681: no yield while the latch's own rebuild is asked", "pos=r2 mult=4 n=11;apply=1;ask=2 pend=1", "latch=1 ev=0 asked=1" },
+        { "P765: a dropped plan clears the asked stamp", "pos=r2 mult=4 n=11;apply=1;drop=1", "latch=1 asked=0" },
+        { "P707: the hold stays 2 s after the ask went", "mult=4 ask=2 pend=1;ask=0 pend=0 n=2", "hold=4 holdMoved=0 decideCap=4" },
+        { "P707: and clears after 2.5 s", "mult=4 ask=2 pend=1;ask=0 pend=0 n=3", "hold=0 holdMoved=1 decideCap=0" },
+        { "P713: a new source clears the hold at once", "mult=4 ask=2 pend=1;clear=1", "hold=0 holdMoved=1" },
+        { "P713: not active, nothing latches", "mult=4 ask=2 pend=1 idle=1", "hold=0 runK=4" },
+        { "P667: the ladder cap merges with the delivery cap", "pos=half mult=5 cap=4 dcap=3", "raw=4 res=3 rawWas=0 runK=5 verdicts=0" },
+        { "CAD-24: latched with the cap on, the half's k is floor and cap", "pos=half mult=5 cap=4 dcap=6 n=11", "latch=1 floor=4 raw=4 res=4 verdicts=1" },
+        { "CAD-24: there the swap verdict does not move the cap", "pos=half mult=5 cap=4 dcap=6 swapv=1 n=11", "latch=1 floor=4 res=4 verdicts=1" },
+        { "P640: no graph, latched and asked: the delivery cap alone", "pos=half mult=5 cap=4 dcap=6 n=11;apply=1;idle=1", "latch=1 floor=0 raw=4 res=6" },
+    };
+    for (const PlanRow& w : rows) {
+        const bool ok = RunPlanRow(w);
+        if (!ok) std::printf("  step plan: %s\n", w.id);
+        CHECK(ok);
+    }
+    CHECK(!RunPlanRow({ "planted: a wrong value is seen", "pos=r2 mult=4 n=11", "latch=0" }) && !RunPlanRow({ "planted: an unknown field is seen", "pos=r2 mult=4 n=11", "latched=1" }));
 }
 
 LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals
@@ -249,5 +480,5 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
     for (auto& [k, n] : all.missing) std::printf("  %d  %s\n", n, k.c_str());
     std::printf("mismatches by recorded action / why:\n");
     for (auto& [k, n] : all.mism) std::printf("  %d  %s\n", n, k.c_str());
-    return all.identityFail || fault.matched >= all.matched ? 1 : 0;
+    return ReplayRc(all, fault);
 }

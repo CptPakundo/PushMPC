@@ -34,3 +34,8 @@ bool FindHevcSpsColour(const BYTE* p, size_t n, SpsColour& c);
 DWORD CtrlFromH273(const SpsColour& c);
 double PqToNits(double e);
 bool DvLevel6(const MediaSideDataDOVIMetadata& m, double& maxLum, double& minLum, unsigned& cll, unsigned& fall);
+
+int FfRange(UINT v);
+int FfMatrix(UINT v);
+int FfPrimaries(UINT v);
+int FfTransfer(UINT v);

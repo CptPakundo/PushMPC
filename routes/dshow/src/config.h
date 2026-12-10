@@ -1,8 +1,12 @@
 // The filter's settings as it reads them: the user's (PushMpcSettings.h) and the debug and test values.
 #pragma once
 #include <windows.h>
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include "filter/src/PushMpcSettings.h"
+
+namespace pm { struct LateLoadCfg; }   // PushMpcAdmission.h
 
 struct Config {
     pm::Settings user;         // HKCU\Software\PushMPC
@@ -40,3 +44,8 @@ struct Config {
 };
 bool EnvStr(const wchar_t* name, std::wstring& out);
 Config ReadConfig();
+
+bool HoldExempt();
+const pm::LateLoadCfg& LateLoad();
+std::atomic<int>& TestStuckOpen();
+uint32_t TestLateK();
