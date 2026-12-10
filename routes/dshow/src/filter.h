@@ -584,7 +584,11 @@ private:
     uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0, m_capLateOld = 0;
     pm::LogGate m_oldStepGate, m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
-    std::atomic<int> m_admGrace = 2;
+    // a05: the admission tick's grace windows (delivery thread only). Other threads post (pm::step::Posted: a new graph, a grace at least n);
+    // the tick top takes the posts
+    int m_admGrace = 2;
+    std::atomic<uint32_t> m_admPosted = 0;
+    void AdmPost(const pm::step::Posted& p) { uint32_t was = m_admPosted.load(); while (!m_admPosted.compare_exchange_weak(was, pm::step::PostedPack(pm::step::PostFold(pm::step::PostedUnpack(was), p)))) {} }
     // P659: the ladder's published state is ONE word (pm::LadderWord: graph epoch, cap, level, half, rung 2). Writers: the
     // admission tick (LadderStore: compare-exchange against the word it read) and the copier's new graph (Rung2NewGraph: epoch + 1).
     // The read-only views below keep the old names for the readers (a write through them does not compile)

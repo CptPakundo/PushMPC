@@ -148,7 +148,8 @@ void CPushMpcFilter::AdmissionTick()
     if (!flushed && QpcMs(q - m_admQpc) < 250.0) return;
     const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
-    pm::AdmRec rec; rec.graceIn = m_admGrace.load(); rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2a: the record (log-only): state at entry
+    m_admGrace = pm::step::TakePosted(m_ev, m_admGrace, pm::step::PostedUnpack(m_admPosted.exchange(0)));   // a05: what other threads posted since the last tick
+    pm::AdmRec rec; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2a: the record (log-only): state at entry
     // P645: a new graph's ladder reset (raised off this thread by Rung2NewGraph), then the pending half's tick and the cap sweep;
     // stored only on a change (half off: pending never set, cap 0 -> no store, as before)
     // P648: republish zeros on the consume; the tick's view of level + rung 2 is re-read EVERY tick (the copier's writes win)
@@ -199,7 +200,7 @@ void CPushMpcFilter::AdmissionTick()
         else if (costLanded) {
             // P707 (orchestrator 12-06): the cheaper plan is judged on fresh windows (no frame-rate step from windows before the landing)
             // P713 (c): no catastrophic step from pre-landing windows (the screen gate starts over too)
-            pm::step::Plan cl; cl.kind = pm::step::Move::CostLanded; cl.graceWas = m_admGrace.load();
+            pm::step::Plan cl; cl.kind = pm::step::Move::CostLanded; cl.graceWas = m_admGrace;
             m_admGrace = pm::step::Commit(m_ev, m_pace, m_rungs, cl, q, QpcFreq()).grace;
             // P809: the deband step (code 5) is named as such; codes 1-4 keep the upscaler wording
             if (nc.costTaken < costTakenWas) Log(std::format("FG ladder: {} step landed (recovery: cap code {} -> {}, the dearer per-frame graph runs at the same frame rate; window history cleared [P707]) [P756]", pm::LadderStepName(costTakenWas), costTakenWas, nc.costTaken));
@@ -268,7 +269,7 @@ void CPushMpcFilter::AdmissionTick()
     const char* admAction = nullptr;   // P455: the CSV line's action (set where the tick steps; else derived from the exit)
     auto admCsv = [&](const char* exitWhy, int feed) {
         if (!m_admCsv) return;
-        row.grace = m_admGrace.load(); row.histN = m_ev.histN; row.goodRun = m_ev.good; row.backoffS = m_pace.backoffS;
+        row.grace = m_admGrace; row.histN = m_ev.histN; row.goodRun = m_ev.good; row.backoffS = m_pace.backoffS;
         row.holdUntilLeftMs = m_pace.holdUntil > q ? QpcMs(m_pace.holdUntil - q) : 0.0; row.heldNetOn = m_heldNetOn.load();
         const char* action = admAction ? admAction : feed < 0 ? "reset" : (feed == 2 && std::strncmp(exitWhy, "history pushed", 14) == 0) ? "keep" : "left out";
         rec.flags = RecFlags() | pm::kRecCtl | (flushed ? pm::kRecFlushed : 0) | (rateChanged ? pm::kRecRateChanged : 0) | (ladTop.reset ? pm::kRecLadReset : 0)
@@ -298,7 +299,7 @@ void CPushMpcFilter::AdmissionTick()
     const bool trOn = trId != 0 && pm::SwapTraceSpan(trOpen, (trOpen || !trEnd) ? -1.0 : QpcMs(q - trEnd));
     if (trOn && m_trSeenId != trId) {
         m_trSeenId = trId; m_trLines = 0; m_trRetired = false;
-        m_trBuilt.Seed(m_ev.hist, m_ev.histN, m_admGrace.load(), m_fgLevel.load()); m_trDesigned = m_trBuilt;
+        m_trBuilt.Seed(m_ev.hist, m_ev.histN, m_admGrace, m_fgLevel.load()); m_trDesigned = m_trBuilt;
     }
     const bool trQuick = m_trQuick.load();
     if (trOn && !trOpen && trHo && !m_trRetired) {
@@ -329,7 +330,7 @@ void CPushMpcFilter::AdmissionTick()
         const char* phase = trQuick ? (trOpen ? "after quick handover" : "after quick retire")
                                     : trOpen ? (trHo ? "after handover" : "before handover") : (trHo ? "after retire" : "after the swap was abandoned");
         Log(pm::SwapTraceLine({ QpcMs(q - trStart), phase, why.c_str(),
-            pres, late, dropped, m_fgLevel.load(), m_admGrace.load(), trExcused, built.c_str(), designed.c_str() }));
+            pres, late, dropped, m_fgLevel.load(), m_admGrace, trExcused, built.c_str(), designed.c_str() }));
     };
     if (!m_cfg.admission || m_mult < 2 || m_reloading || m_mode != Mode::Active) {
         pm::step::NotJudged(m_ev);
@@ -509,7 +510,7 @@ void CPushMpcFilter::AdmissionTick()
     const bool screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
     const double msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
     pm::step::WindowFacts wf;
-    wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.w.level = level; wf.grace = m_admGrace.load();
+    wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.w.level = level; wf.grace = m_admGrace;
     wf.w.pres = pres; wf.w.late = late; wf.w.dropped = dropped; wf.w.lateRaw = rawW; wf.scr = row.scr; wf.screenOn = screenOn; wf.lateLoadHit = lateLoadHit;
     wf.w.holdExcused = holdExcused; wf.holdExempt = HoldExempt(); wf.heldNet = m_heldNet.active;
     wf.swap.open = swapOpen; wf.swap.oldAttached = oldAttached; wf.swap.traceOpen = trOpen; wf.swap.coreMs = swapMs; wf.swap.msSinceStart = trOpen && trStart ? QpcMs(q - trStart) : -1.0; wf.swap.msSinceHandover = msSinceHandover;

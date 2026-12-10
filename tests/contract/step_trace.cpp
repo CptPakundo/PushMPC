@@ -379,6 +379,37 @@ LOGIC_MODULE(step_move)
         if (!ok) std::printf("  step move: %s\n", w.id);
         CHECK(ok);
     }
+    // a05: what other threads post to the tick (f<n> a grace at least n, n<n> a new graph with grace n, c the counts only), folded in
+    // their order and taken at the tick top from histN 3, good 5 and the grace given. For a14: these rows carry the new graph's reset
+    // (auto_test's AdmissionNewGraph / AdmShadow::NewGraph rows) and Run's, the seek's and the activation's grace
+    using namespace pm::step;
+    struct PostRow { const char* name; const char* posts; int grace; int histN, good, graceWant; };
+    const PostRow posts[] = {
+        { "nothing posted: the state stays", "", 1, 3, 5, 1 },
+        { "Run: at least 2", "f2", 0, 3, 5, 2 }, { "Run keeps a longer grace", "f2", 6, 3, 5, 6 },
+        { "activation: 8", "f8", 2, 3, 5, 8 }, { "a seek after the activation keeps 8", "f8 f2", 0, 3, 5, 8 },
+        { "new graph: counts start over, grace 2", "n2", 0, 0, 0, 2 }, { "new graph: a longer grace ends", "n2", 7, 0, 0, 2 },
+        { "swap retire: the retire's 8, then the new graph's 2", "f8 n2", 5, 0, 0, 2 },
+        { "quick retire: 8 and the counts", "f8 c", 1, 0, 0, 8 }, { "quick retire, admission off: 8 only", "f8", 1, 3, 5, 8 },
+        { "a seek on a new graph", "n2 f2", 0, 0, 0, 2 }, { "activation after a reload", "n2 f8", 0, 0, 0, 8 },
+        { "counts only keep the grace", "c", 4, 0, 0, 4 }, { "two new graphs are one", "n2 f8 n2", 3, 0, 0, 2 },
+    };
+    const auto runPosts = [](const PostRow& w) {
+        uint32_t word = 0; std::istringstream ps(w.posts);
+        for (std::string p; ps >> p;) {
+            const int n = std::atoi(p.c_str() + 1);
+            word = PostedPack(PostFold(PostedUnpack(word), p[0] == 'f' ? PostGrace(n) : p[0] == 'n' ? PostNewGraph(n) : PostCounts()));
+        }
+        Evidence e; e.histN = 3; e.good = 5;
+        const int g = TakePosted(e, w.grace, PostedUnpack(word));
+        return e.histN == w.histN && e.good == w.good && g == w.graceWant;
+    };
+    for (const PostRow& w : posts) {
+        const bool ok = runPosts(w);
+        if (!ok) std::printf("  step post: %s\n", w.name);
+        CHECK(ok);
+    }
+    CHECK(!runPosts({ "planted: a floor before a new graph must not survive it", "f8 n2", 0, 0, 0, 8 }));
     CHECK(!RunMoveRow({ "planted: a wrong number is seen", "", "D 0 4 3", "costAsk=2" }) && !RunMoveRow({ "planted: an unknown field is seen", "", "D 0 4 3", "costAsks=3" }));
 }
 

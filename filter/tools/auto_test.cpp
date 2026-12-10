@@ -4429,13 +4429,13 @@ int main()
             const char* w6 = AdmissionOverlapLeftOut(true, false);
             check(w6 && std::string(w6) == "left out: quick handover..quick retire (the quick graph's last frames, the full graph's level)",
                   L"admission overlap (P289): P285 run 6, 18 ms after the quick handover, cost -1: left out");
-            const AdmQuickRetire q1 = AdmissionAtQuickRetire(true, 1, 3, 2), q0 = AdmissionAtQuickRetire(true, 0, 3, 2), q2 = AdmissionAtQuickRetire(true, 2, 1, 0), qOff = AdmissionAtQuickRetire(false, 1, 3, 2);
-            check(q1.level == 0 && q1.histN == 0 && q1.good == 0 && q1.changed && q1.line
+            const AdmQuickRetire q1 = AdmissionAtQuickRetire(true, 1), q0 = AdmissionAtQuickRetire(true, 0), q2 = AdmissionAtQuickRetire(true, 2), qOff = AdmissionAtQuickRetire(false, 1);
+            check(q1.level == 0 && q1.reset && q1.changed && q1.line
                       && std::string(q1.line) == "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to 2X midpoints only)",
                   L"admission quick retire (P289): quick graph at 2X -> the full graph at full groups, history reset, one line");
-            check(q0.level == 0 && q0.histN == 0 && !q0.changed && !q0.line, L"admission quick retire (P289): already full groups -> history reset, no line");
+            check(q0.level == 0 && q0.reset && !q0.changed && !q0.line, L"admission quick retire (P289): already full groups -> history reset, no line");
             check(q2.level == 0 && q2.changed && q2.line && std::string(q2.line).find("no generated frames") != std::string::npos, L"admission quick retire (P289): no generated frames -> full groups, one line");
-            check(qOff.level == 1 && qOff.histN == 3 && qOff.good == 2 && !qOff.changed && !qOff.line, L"admission quick retire (P289): admission off -> nothing changes");
+            check(qOff.level == 1 && !qOff.reset && !qOff.changed && !qOff.line, L"admission quick retire (P289): admission off -> nothing changes");
             // item 3: the excuse from the swap's start to the handover, at most 3.5 s (measured swaps 1563-2864 ms); cost fits,
             // not severe, as before
             check(SwapExcusedBeforeHandover(true, false, 2864.0, true, 50, 10) && SwapExcusedBeforeHandover(true, false, 3500.0, true, 50, 10)

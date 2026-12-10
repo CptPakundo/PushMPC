@@ -361,15 +361,15 @@ inline AdmHandover AdmissionAtHandover(bool admission, int levelWas)
 }
 // P289 (P285 runs 1/2/6: a step down just before or after the quick handover kept the full graph at 2X for 3.1-4.4 s): the
 // quick graph's retire resets the level for the full graph as the swap's retire does (AdmissionNewGraph: full groups,
-// history and clean count reset); the quick start's own grace (8 windows) stays. admission off -> nothing changes.
+// history and clean count reset: reset, posted to the tick); the quick start's own grace (8 windows) stays. admission off -> nothing changes.
 // changed = the level differs from the quick graph's (then one line is logged).
-struct AdmQuickRetire { int level; int histN; int good; bool changed; const char* line; };
-inline AdmQuickRetire AdmissionAtQuickRetire(bool admission, int levelWas, int histN, int good)
+struct AdmQuickRetire { int level; bool reset; bool changed; const char* line; };
+inline AdmQuickRetire AdmissionAtQuickRetire(bool admission, int levelWas)
 {
-    if (!admission) return { levelWas, histN, good, false, nullptr };
+    if (!admission) return { levelWas, false, false, nullptr };
     const AdmNewGraph ng = AdmissionNewGraph(levelWas);
-    if (levelWas == ng.level) return { ng.level, ng.histN, ng.good, false, nullptr };
-    return { ng.level, ng.histN, ng.good, true,
+    if (levelWas == ng.level) return { ng.level, true, false, nullptr };
+    return { ng.level, true, true,
              levelWas == 1 ? "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to 2X midpoints only)"
                            : "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to no generated frames)" };
 }
