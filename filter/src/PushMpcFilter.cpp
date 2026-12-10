@@ -5979,16 +5979,6 @@ void CPushMpcFilter::DoReload()
         Fallback(L"pushcore reload failed");
     }
 }
-
-HRESULT CPushOutPin::InitAllocator(IMemAllocator** ppAlloc)
-{
-    if (static_cast<CPushMpcFilter*>(m_pFilter)->IsPassType(&m_mt)) return CTransformOutputPin::InitAllocator(ppAlloc); // not by subtype: the processed P010 output has the input's subtype
-    HRESULT hr = S_OK;
-    auto* a = new CD3D11Allocator(&hr);
-    if (FAILED(hr)) { delete a; return hr; }
-    ours = a;
-    return a->NonDelegatingQueryInterface(IID_IMemAllocator, (void**)ppAlloc);
-}
 #include "routes/dshow/src/pages.h"
 
 // ------------------------------------------------------------------------------------------------ registration (per user: HKCU\Software\Classes)
