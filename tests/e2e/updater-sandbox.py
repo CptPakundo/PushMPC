@@ -221,7 +221,10 @@ def ms_files():   # row i
                                    ('nothing, the write fails', {}, short, None), ('a stopped run\'s part, no download', {'vcruntime999.dll.vcpart': real[:700]}, none, None)):
             f = fresh(re.sub(r'\W', '', name), need, vc, row, at); r = script('prepare-runtime', '-ReleaseManifest', rj, '-Xess', 'No', '-Machine', ps1=os.path.join(INS, 'filter', 'pushmpc-install.ps1')); said = [l for l in r.stdout.splitlines() if l.startswith('@@warn')]
             expect('i', f'{name}: {"the pinned file" if want == real else "left as it was" if want else "no file"}, no part left, {len(said)} warning {said}', has(f) == want and not os.path.exists(f + '.vcpart') and '@@result|current=1' in r.stdout and bool(said) == (want != real))
-        scripts(os.path.join(INS, 'filter'), row, good); put(os.path.join(INS, 'core'), 'core', '3.0.0'); upd('--download', fd); st = reg()   # the last one's runtime: nothing to install, the file is fetched
+        # the last one's runtime: nothing to install, the file is fetched; its manifest is replaced, never written into (a second name keeps the old one), and a stopped run's part is no file of it
+        scripts(os.path.join(INS, 'filter'), row, good); put(os.path.join(INS, 'core'), 'core', '3.0.0'); mf, old = os.path.join(INS, 'runtime', 'manifest.txt'), os.path.join(WORK, 'old-manifest'); os.link(mf, old); was = has(old); write(mf + '.new', b'cut')
+        upd('--download', fd); st = reg()
+        expect('i', 'its manifest was replaced in one step, the part is gone', has(old) == was != has(mf) and not os.path.exists(mf + '.new') and b'manifest.txt.new' not in has(mf))
         expect('i', f'nothing to install: the missing file came, no version offered: {st.get("Status")} "{st.get("Message")}"', has(f) == real and st.get('Status') == 'UpToDate' and not st.get('AvailableVersion') and not os.path.exists(os.path.join(INS, 'pending.json')))
     finally: RTE['overlay'] = keep
 INSES = [INS]
