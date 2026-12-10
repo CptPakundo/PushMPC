@@ -177,9 +177,10 @@ LOGIC_MODULE(step)
     CHECK(pm::step::ParseTraceLine(plan15).kind == TraceLine::Reject);
     // the tool's rc: green on these rows with the fault seen; a planted mismatch (the grace window recorded as kept) and a rejected row end 1
     std::string kept = kGrace; kept.replace(kept.find("left out,"), 8, "keep");
-    Tally tf, tm, tmf, tr; Replay({ kHeader, kReset, plan16, kGrace }, tf, 1); Replay({ kHeader, kReset, kept }, tm); Replay({ kHeader, kReset, kept }, tmf, 1);
-    Replay({ kHeader, kReset, plan15, kGrace }, tr);
-    CHECK_EQ(ReplayRc(t, tf), 0); CHECK_EQ(tm.mismatched, 1); CHECK_EQ(ReplayRc(tm, tmf), 1); CHECK_EQ(tr.rejected, 1); CHECK_EQ(ReplayRc(tr, tf), 1);
+    Tally t16, seen, tm, tr; seen.matched = -1;   // seen = a fault's tally that matched fewer rows
+    Replay({ kHeader, kReset, plan16, kGrace }, t16); Replay({ kHeader, kReset, kept }, tm); Replay({ kHeader, kReset, plan15, kGrace }, tr);
+    CHECK_EQ(t16.identityFail, 0); CHECK_EQ(t16.plans, 1); CHECK_EQ(ReplayRc(t, seen), 0); CHECK_EQ(ReplayRc(t, t), 1);
+    CHECK_EQ(tm.mismatched, 1); CHECK_EQ(ReplayRc(tm, seen), 1); CHECK_EQ(tr.rejected, 1); CHECK_EQ(ReplayRc(tr, seen), 1);
     // seeded fault: one grace window fewer (entry grace 7 still leaves it out, so seed on a row entered with grace 1)
     const auto g = pm::step::ParseTraceLine(kGrace), k = pm::step::ParseTraceLine(kKeep);
     CHECK(Classify(k.row, &k.row).cls == Cls::Judged);   // entry grace 0 (the keep row's own state before it)
