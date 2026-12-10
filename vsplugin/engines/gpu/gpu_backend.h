@@ -5,10 +5,7 @@
 // frame unchanged (byte for byte); generated frames and upscaled real frames come from the GPU, each with its own
 // ticket, and are copied out when the GPU has them (Poll), so the CPU copies one while the GPU makes the next.
 //
-// The cut guard: PushFPS's scene-cut rule (most blocks changed and motion explains little of it), and
-// PushMPC's guard (the idea of the pushcore guard, with this engine's own measures): forward and backward fields that
-// disagree on a changed picture make a cut; fields that agree on real motion veto the rule (see CutGuard). A cut
-// pair's outputs show the nearer real frame (no morph).
+// The cut guard (the rule and its limits: logic/picture/cut.h): a cut pair's outputs show the nearer real frame (no morph).
 #pragma once
 #include <algorithm>
 #include <chrono>
@@ -22,6 +19,7 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#include "../../../logic/picture/cut.h"
 #include "cadence.h"
 #include "gpu_engine.h"
 #include "region_repair.h"
@@ -31,41 +29,15 @@
 
 namespace pmvs::gpu {
 
-struct CutGuard {
-    // Calibrated on the CI benchmark's cut matrix (vsplugin.yml (gpu-* jobs): 20 junctions between 5 public clips, 300 motion pairs
-    // incl. rippling water, a fast pan, zooms, CG animation): forward-backward agreement was <= 0.014 at every junction
-    // and >= 0.818 on every motion pair. So:
-    //  - PushMPC's guard: a cut when the two fields disagree (agreement < maxAgreement), the picture changed (zero-motion
-    //    error > minChange) and motion leaves some of it unexplained (>= minUnexplained): 20/20 junctions, 0/300 false;
-    //  - PushFPS's rule (most blocks unexplained) is vetoed when the fields agree on real motion (agreement >=
-    //    vetoAgreement with >= vetoMoving of the blocks moving): it fired on 45 of 57 rippling-water pairs that motion
-    //    in fact explains (blend-like interpolation is right there), and on no junction the guard missed.
-    // Then the CC-BY film set (Tears of Steel, Sintel: 279 labelled cuts, 900 negative windows): the misses all had agreement
-    // <= 0.045 and a large change but under 10 % unexplained blocks (same-palette cuts), so the unexplained condition
-    // went and the agreement limit tightened to 0.15.
-    float maxAgreement = 0.15f, minChange = 8.0f, minUnexplained = 0.0f;
-    // (the film set: no labelled cut had agreement above 0.28; 33 of Big Buck Bunny's calm-shot negatives were cut by the
-    // rule while few blocks moved, so the veto no longer asks for moving blocks)
-    float vetoAgreement = 0.50f, vetoMoving = 0.0f;
-    bool enabled = true;
-    // returns 0 no cut, 1 PushFPS's rule, 2 the guard
-    int Decide(const PairStats& st)
-    {
-        if (!enabled) return st.cutRule ? 1 : 0;
-        const bool coherent = st.consistent >= vetoAgreement && st.moving >= vetoMoving;
-        if (st.cutRule && !coherent) return 1;
-        if (st.consistent < maxAgreement && st.zeroCost > minChange && std::max(st.unexplainedF, st.unexplainedB) >= minUnexplained) return 2;
-        return 0;
-    }
-    void Reset() {}
-};
+// pm::cut::Verdict: 0 no cut, 1 PushFPS's rule, 2 the guard
+inline int DecideCut(const PairStats& st) { return pm::cut::Decide(pm::cut::kPortable, st.cutRule, st.consistent, st.zeroCost); }
 
 // the decision for a pair of real frames (d0, d1), with the thumbnails of d0 - 1, d0, d1, d1 + 1 (any may be null):
 // 0 interpolate, 1 cut by PushFPS's rule, 2 cut by the guard, 3 a flash on either side (hold; only with r.holdFlashes), 4 a dissolve or fade that
 // a cut rule fired on (the plain blend instead of a jump). transitions.h says why.
-inline int DecidePair(CutGuard& guard, const PairStats& st, const TransitionRules& r, const Thumb* t0m, const Thumb* t0, const Thumb* t1, const Thumb* t1p)
+inline int DecidePair(const PairStats& st, const TransitionRules& r, const Thumb* t0m, const Thumb* t0, const Thumb* t1, const Thumb* t1p)
 {
-    int cut = guard.Decide(st);
+    int cut = DecideCut(st);
     if (cut && ((t0m && t0 && t1 && LinearTransition(*t0m, *t0, *t1, r)) || (t0 && t1 && t1p && LinearTransition(*t0, *t1, *t1p, r)))) cut = 4;
     if (r.holdFlashes && ((t0m && t0 && t1 && Flash(*t0m, *t0, *t1, r)) || (t0 && t1 && t1p && Flash(*t0, *t1, *t1p, r)))) cut = 3;
     return cut;
@@ -146,7 +118,6 @@ public:
     Engine engine;
     Cadence cadence;
     Grid grid;
-    CutGuard guard;
     bool dedup = true, subtitleHold = true;
     // HUD Lock (pushmpc::hud::Mode: 0 off, 1 on, 2 Auto): applied to the engine before the first frame (Engine::SetHudLock)
     // when it differs from the engine's Config::hudLock; Engine::Hud() has its state
@@ -270,7 +241,6 @@ private:
         m_lastDistinctSlot = -1;
         m_prevDistinct = -1;
         cadence.Reset();
-        guard.Reset();
         m_last = -1000000;
         repair.Reset();
         return ok;
@@ -313,7 +283,7 @@ private:
         const int id = it->second.id;
         if (!engine.EstimateEnd(id, st, err)) return false;
         PairInfo pi; pi.id = id;
-        pi.cut = transitionRules ? DecidePair(guard, st, transitions, ThumbAt(d0 - 1), ThumbAt(d0), ThumbAt(d1), ThumbAt(d1 + 1)) : guard.Decide(st);
+        pi.cut = transitionRules ? DecidePair(st, transitions, ThumbAt(d0 - 1), ThumbAt(d0), ThumbAt(d1), ThumbAt(d1 + 1)) : DecideCut(st);
         if (pi.cut == 4) stats.linearBlends++;
         if (pi.cut == 3) stats.flashes++;
         stats.pairs++; stats.meMs += st.ms;

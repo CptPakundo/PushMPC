@@ -83,11 +83,12 @@ ${_dp_pins}}  // namespace pmport
 add_library(pushcore_dll SHARED src/PushCoreGpu.cpp src/PushCoreDlssgPort.cpp src/PushCoreDlssgPort.h src/PushCoreDeband.h src/PushCoreAnimeSr.h include/pushmpc/pushcore_abi.h ${CMAKE_CURRENT_BINARY_DIR}/pushcore.rc
             src/PushCoreZludaVsr.cpp src/PushCoreZludaVsr.h src/ZludaVsrClient.h include/pushmpc/zluda_vsr.h)
 set_target_properties(pushcore_dll PROPERTIES OUTPUT_NAME pushcore ARCHIVE_OUTPUT_NAME pushcore_import)
+include(shaders/d3d11.cmake)
+pm_d3d11_shaders(pushcore_dll deband held_test hold source_repair grain_merge grain_align grain_seed grain_meter)
 target_compile_features(pushcore_dll PRIVATE cxx_std_20)
 target_compile_options(pushcore_dll PRIVATE /utf-8)
 target_include_directories(pushcore_dll PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE_DIRS})
-# d3dcompiler: PushMPC's deband compute shader (PushCoreDeband.h) is compiled at open with the system's d3dcompiler_47.dll
-target_link_libraries(pushcore_dll PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d11 d3d12 dxgi d3dcompiler)
+target_link_libraries(pushcore_dll PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d11 d3d12 dxgi)
 # Vendor self-tests (pushcore_selfTest; PushCoreSelfTest.h: each method registers its own test and feature bits) and their
 # test tool (CI on WARP, testers on hardware: tests/intel-selftest-manual.ps1)
 target_sources(pushcore_dll PRIVATE src/PushCoreSelfTest.cpp src/PushCoreSelfTest.h)
@@ -161,6 +162,14 @@ target_compile_features(pushflow_pmml_check PRIVATE cxx_std_20)
 target_compile_options(pushflow_pmml_check PRIVATE /utf-8)
 target_include_directories(pushflow_pmml_check PRIVATE ${FFMPEG_INCLUDE_DIRS})
 target_link_libraries(pushflow_pmml_check PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d12 dxgi)
+
+# Test tool: the engine's HUD Lock passes on WARP against the plain C++ rule (pushmpc/hud_lock.h) (intel-video.yml).
+add_executable(hud_lock_pass_test tools/hud_lock_pass_test.cpp)
+target_compile_features(hud_lock_pass_test PRIVATE cxx_std_20)
+target_compile_options(hud_lock_pass_test PRIVATE /utf-8)
+target_include_directories(hud_lock_pass_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${FFMPEG_INCLUDE_DIRS})
+target_link_libraries(hud_lock_pass_test PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d12 dxgi)
+add_dependencies(hud_lock_pass_test veyra_shader_push_hud_lock_update veyra_shader_push_hud_lock_compose veyra_shader_pushmpc_hud_count)
 
 # The AMD HIP self-test child (PushFPS's AmdHipPreflight; PushFPS.exe --amd-hip-preflight): shipped in core\ next to
 # pushcore.dll, which points AmdHipPreflight at it on AMD GPUs (RX 9000 NR, lmxxf).
@@ -250,4 +259,5 @@ target_compile_definitions(pmml_winml_ep PRIVATE UNICODE _UNICODE)
 add_executable(deband_test tools/deband_test.cpp)
 target_compile_features(deband_test PRIVATE cxx_std_20)
 target_compile_options(deband_test PRIVATE /utf-8)
-target_link_libraries(deband_test PRIVATE d3d11 d3dcompiler)
+pm_d3d11_shaders(deband_test deband)
+target_link_libraries(deband_test PRIVATE d3d11)

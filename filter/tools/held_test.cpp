@@ -249,7 +249,7 @@ static void TestGpu()
     Check(SUCCEEDED(hr), "WARP device (feature level 11.1)");
     if (FAILED(hr)) return;
     pushmpc::HeldDetector det;
-    Check(det.init(dev.Get()), "held-frame test pass compiles and initialises" + (det.ready() ? std::string() : ": " + det.why()));
+    Check(det.init(dev.Get()), "held-frame test pass initialises" + (det.ready() ? std::string() : ": " + det.why()));
     if (!det.ready()) return;
 
     Clip clip;
@@ -1196,7 +1196,7 @@ static void TestRound5Compose()
     const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1 };
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) { Check(false, "WARP device (hold compose)"); return; }
     pushmpc::HoldCompose hc;
-    if (!hc.init(dev.Get())) { Check(false, "hold compose compiles: " + hc.why()); return; }
+    if (!hc.init(dev.Get())) { Check(false, "hold compose initialises: " + hc.why()); return; }
     const uint32_t W = 256, H = 144;
     auto make = [&](auto fn) {
         std::vector<uint32_t> px(size_t(W) * H);

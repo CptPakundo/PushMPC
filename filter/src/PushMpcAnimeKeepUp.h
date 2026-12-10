@@ -24,7 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
-#include "PushMpcAnimeSr.h"
+#include "../../logic/auto/anime_sr.h"
 
 namespace pm {
 

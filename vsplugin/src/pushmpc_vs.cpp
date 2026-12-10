@@ -605,7 +605,7 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     d->pipe.Init(d->k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
     // held-frame re-timing (ToCore: Animation Auto / On): pushcore gives a source frame's outputs only once the frames
     // after it are in (its queue), so the Pipeline submits that far ahead
-    d->pipe.SetLookahead(d->ps.heldFrames ? kPushcoreLookahead : 0);
+    d->pipe.SetLookahead((d->ps.heldFrames ? kPushcoreLookahead : 0) + (d->ps.grainRemoval ? 1 : 0));   // grain removal merges with the next frame
     d->pipe.Reset();
 
     VSFilterDependency deps[] = { { node, rpGeneral } };

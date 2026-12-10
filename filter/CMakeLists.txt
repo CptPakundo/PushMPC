@@ -33,8 +33,10 @@ set_target_properties(PushMpcFilter PROPERTIES SUFFIX ".ax" RUNTIME_OUTPUT_DIREC
 target_include_directories(PushMpcFilter PRIVATE "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include" "${PUSHMPC_MPCVR_DIR}/Source" "${CMAKE_BINARY_DIR}")
 # /Z7: debug info in the objects (the linker still writes the PDB), so compiler caches (ccache, sccache) can store them
 target_compile_options(PushMpcFilter PRIVATE /W3 /EHsc /O2 /Z7 /utf-8)
+include("${CMAKE_SOURCE_DIR}/../pushmpc/shaders/d3d11.cmake")
+pm_d3d11_shaders(PushMpcFilter filter_output)
 target_link_options(PushMpcFilter PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB%)  # only the PDB file name in the binary, no build path
-target_link_libraries(PushMpcFilter PRIVATE baseclasses strmiids winmm avrt version d3d11 dxgi d3dcompiler dxguid advapi32 ole32 oleaut32 user32 shell32 uuid comctl32 bcrypt gdi32)
+target_link_libraries(PushMpcFilter PRIVATE baseclasses strmiids winmm avrt version d3d11 dxgi dxguid advapi32 ole32 oleaut32 user32 shell32 uuid comctl32 bcrypt gdi32)
 
 # LAV Video's settings interface (scripts/lav-pin.json): the double-rate deinterlacer for files measured interlaced. CI
 # fetches the pinned header (-DPUSHMPC_FETCH_LAV=ON; its SHA-256 must match the pin), or -DPUSHMPC_LAV_INCLUDE=<dir>
@@ -97,7 +99,8 @@ add_executable(osd_picture tools/osd_picture.cpp)
 set_target_properties(osd_picture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 target_compile_definitions(osd_picture PRIVATE UNICODE _UNICODE NOMINMAX PM_ENGINE_PIN="${CMAKE_CURRENT_SOURCE_DIR}/../scripts/engine-pin.json")   # OSD-M2: the versions' one home
 target_compile_options(osd_picture PRIVATE /W3 /EHsc /O2 /utf-8)
-target_link_libraries(osd_picture PRIVATE user32 gdi32 ole32 windowscodecs dxgi version d3d11 d3dcompiler)
+target_link_libraries(osd_picture PRIVATE user32 gdi32 ole32 windowscodecs dxgi version d3d11)
+pm_d3d11_shaders(osd_picture VS PS_RGB CS_RGB2Y416)
 
 # A property page as a PNG off screen (VRR-W7): the page template from the built filter (resources only), a fixture, WM_PRINT;
 # hidden parent, never shown. Layout checks (text that does not fit, overlaps) and the pictures for rebuild row b07
@@ -130,7 +133,8 @@ set_target_properties(held_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BIN
 target_include_directories(held_test PRIVATE "${CMAKE_SOURCE_DIR}/../pushmpc/src")
 target_compile_definitions(held_test PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(held_test PRIVATE /W3 /EHsc /O2 /utf-8)
-target_link_libraries(held_test PRIVATE d3d11 dxgi d3dcompiler)
+pm_d3d11_shaders(held_test held_test hold)
+target_link_libraries(held_test PRIVATE d3d11 dxgi)
 
 # pushcore's CPU fence waits (pushmpc/src/FenceWait.h, P71): a stale wake of the shared event never lets an allocator be
 # reset before its fence value; a removed device ends the wait within slices (fake fence + a real D3D12 fence on WARP)

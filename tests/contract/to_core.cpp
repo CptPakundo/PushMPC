@@ -21,6 +21,7 @@ const Fx kFx[] = {
       [](Plan& b, const Plan& a) { b.fgLite = a.fgLite; } },
     { "anime deband",   [](Choice& c) { c.deband = true; c.debandStrength = 3; },                          0, nullptr },
     { "anime, deband off", [](Choice& c) { c.deband = false; c.debandStrength = 3; },                      0, nullptr },
+    { "grain Auto",     [](Choice& c) { c.grainRemoval = 2; },                                             0, nullptr },
     { "part B",         [](Choice& c) { c.built = 4; },                                                    settings::kHold_builtMult,
       [](Plan& b, const Plan& a) { b.multiplier = a.multiplier; b.plan = a.plan; b.fgBackend = a.fgBackend; } },
 };
@@ -43,6 +44,9 @@ LOGIC_MODULE(to_core)
                 CHECK_EQ(std::memcmp(&a, &b, sizeof(a)) != 0, (k.holds & fx.word) != 0);
                 if (fx.take) fx.take(b, a);
                 CHECK(std::memcmp(&a, &b, sizeof(a)) == 0);   // field level: nothing but the word's fields differs
+                CHECK_EQ(a.grainRemoval, c.grainRemoval);
+                HeldFill(b, s, c, in.features, false);   // a caller that takes every picture at once: no pass that waits for the next one
+                CHECK(b.grainRemoval == 0 && b.heldFrames == 0);
                 c.sr = true; c.artifactReduction = true;   // no upscaler: none of its fields; a caller's target wins over Auto's 4K
                 s.target = UpscaleTarget::P1440; b = ToCore<Plan>(s, c, in);
                 CHECK_EQ(b.sr, uint32_t(sr));

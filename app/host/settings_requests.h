@@ -1,14 +1,17 @@
 // The settings requests of the bridge (bridge.h): read all, write one. Names, words, ranges and labels come from the
 // generated settings table (logic/settings/settings_table.h); the values go through the platform's existing store only:
-// Store = { Settings type; Load(); Save(s); Follow(now, was); Lock } (store_win.h). A write is load, change one member, save
-// the whole set (the store's own form), read back; a value the store does not give back as asked is undone and refused.
+// Store = { Settings type; Load(); Update(fn) -> StoreSave; Follow(now, was) } (store_win.h). A write changes one member of what
+// is stored at that moment; a value the store does not give back as asked is undone by it and refused here.
 #pragma once
 #include <charconv>
 #include <format>
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <vector>
+#include "../../logic/auto/anime_sr.h"   // the anime models: the one list, plain data
 #include "../../logic/settings/settings_table.h"
+#include "../../platform/os/writer_lock.h"   // StoreSave
 #include "bridge.h"
 
 namespace pm { namespace app {
@@ -43,6 +46,20 @@ inline std::optional<double> ValueOf(const Desc& d, const std::string& w)
     return v;
 }
 
+// the words a text row takes beside the table's own, from the list its users read: the stored id and the text to show
+struct Listed { std::string id, text; };
+inline std::vector<Listed> ListOf(const Desc& d)
+{
+    const auto ascii = [](std::wstring_view w) { std::string s; for (wchar_t c : w) s += char(c); return s; };
+    std::vector<Listed> l;
+    switch (d.list) {
+    case settings::List::AnimeModel: for (int i = 0; i < kAnimeSrModels; ++i) l.push_back({ ascii(AnimeSrModel(i).id), ascii(AnimeSrModel(i).label) }); break;
+    case settings::List::HdrCurve:   // no row yet (noRow in the schema)
+    case settings::List::None: break;
+    }
+    return l;
+}
+
 template <class Store> Reply SettingsRead(const JValue&)
 {
     typename Store::Settings s = Store::Load();
@@ -50,11 +67,12 @@ template <class Store> Reply SettingsRead(const JValue&)
     for (int i = 0; i < settings::kCount; ++i) {
         const Desc& d = settings::kTable[i];
         if (!Stored(d)) continue;
-        std::string words;
+        std::string words, texts;
         for (int w = 0; w < d.nWords; ++w) if (!d.words[w].means) words += (words.empty() ? "" : ",") + Text(d.words[w].word);
+        for (const Listed& l : ListOf(d)) { words += "," + Text(l.id); texts += (texts.empty() ? "" : ",") + Text(l.id) + ":" + Text(l.text); }
         settings::Visit(s, i, [&](auto& m) {
             o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":" + Text(d.key) + ",\"label\":" + Text(d.label) + ",\"tip\":" + Text(d.tip)
-               + ",\"value\":" + Text(WordOf(d, m)) + ",\"default\":" + Text(d.def) + ",\"words\":[" + words + "]"
+               + ",\"value\":" + Text(WordOf(d, m)) + ",\"default\":" + Text(d.def) + ",\"words\":[" + words + "]" + (texts.empty() ? "" : ",\"texts\":{" + texts + "}")
                + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + ",\"writable\":" + (Writable(d) ? "true" : "false") + "}";
         });
     }
@@ -72,26 +90,24 @@ template <class Store> Reply SettingsWrite(const JValue& args)
     const Desc& d = settings::kTable[row];
     if (!Writable(d)) return { {}, kReadOnly };
     const std::optional<double> v = ValueOf(d, value->s);
-    if (!v) return { {}, kBadValue };
-    const typename Store::Lock lock;
-    if (!lock.held()) return { {}, kBusy };
-    const typename Store::Settings was = Store::Load();
-    typename Store::Settings now = was;
-    settings::Visit(now, row, [&](auto& m) {
-        using M = std::remove_reference_t<decltype(m)>;
-        if constexpr (requires { m.empty(); }) m.clear();   // a text row's words all mean "none"; other texts are no table words
-        else if constexpr (std::is_enum_v<M>) m = M(int(*v));
-        else if constexpr (std::is_same_v<M, bool>) m = *v != 0;
-        else m = M(*v);
-    });
-    Store::Follow(now, was);
-    if (!(now == was)) {
-        const bool saved = Store::Save(now);
-        if (!saved || !(Store::Load() == now)) { if (saved) Store::Save(was); return { {}, kNotSaved }; }
-    }
+    bool listed = false;
+    for (const Listed& l : ListOf(d)) listed |= l.id == value->s;
+    if (!v && !listed) return { {}, kBadValue };
     std::string word;
-    settings::Visit(now, row, [&](auto& m) { word = WordOf(d, m); });
-    return { "{\"key\":" + Text(d.key) + ",\"value\":" + Text(word) + ",\"changed\":" + (now == was ? "false" : "true") + "}" };
+    const StoreSave saved = Store::Update([&](typename Store::Settings& now) {
+        const typename Store::Settings was = now;
+        settings::Visit(now, row, [&](auto& m) {
+            using M = std::remove_reference_t<decltype(m)>;
+            if constexpr (requires { m.empty(); }) { m.clear(); if (listed) m.assign(value->s.begin(), value->s.end()); }   // the table's words all mean "none"
+            else if constexpr (std::is_enum_v<M>) m = M(int(*v));
+            else if constexpr (std::is_same_v<M, bool>) m = *v != 0;
+            else m = M(*v);
+            word = WordOf(d, m);
+        });
+        Store::Follow(now, was);
+    });
+    if (saved == StoreSave::Busy || saved == StoreSave::Failed) return { {}, saved == StoreSave::Busy ? kBusy : kNotSaved };
+    return { "{\"key\":" + Text(d.key) + ",\"value\":" + Text(word) + ",\"changed\":" + (saved == StoreSave::Ok ? "true" : "false") + "}" };
 }
 
 } }  // namespace pm::app

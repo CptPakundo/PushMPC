@@ -265,6 +265,31 @@ function New-RegKey([string]$Key) { if (-not (Test-Path -LiteralPath $Key)) { Ne
 # table's), so a test run on its own root never sees (or changes) this PC's own values; the updater inherits the env.
 $PmKey = "HKCU:\$PmRegRoot"
 $UpdKey = "$PmKey\$($PmNames.kRegSubUpdate)"   # the updater's status key
+# a change in that key, as the players and the app make theirs: under the key's writer locks (settings, HDR pins; platform/os/writer_lock.h)
+function Invoke-SettingsWrite([string]$what, [scriptblock]$change) {
+    $held = @()
+    try {
+        foreach ($lockName in $PmNames.kSettingsWriteMutexWin, $PmNames.kHdrPinMutexWin) {
+            $lock = New-Object Threading.Mutex($false, (Get-PmScopedName $lockName))
+            try { $got = $lock.WaitOne(2000) } catch [Threading.AbandonedMutexException] { $got = $true }
+            if (-not $got) { $lock.Dispose(); Warn "$what`: not done, another program is changing PushMPC's settings"; return }
+            $held += $lock
+        }
+        & $change
+    } finally { foreach ($lock in $held) { $lock.ReleaseMutex(); $lock.Dispose() } }
+}
+# Setup's own values there: set when the user has none (the state file remembers it), taken back only while they are still Setup's
+function Set-OwnValue($state, [string]$name, [string]$value, [string]$stateName) {
+    Invoke-SettingsWrite "The setting $name" {
+        if ((Get-ItemProperty $PmKey -Name $name -ErrorAction SilentlyContinue).$name) { return }
+        New-RegKey $PmKey; Set-ItemProperty $PmKey -Name $name -Value $value; Set-StateValue $state $stateName $value
+    }
+}
+function Clear-OwnValue($state, [string]$name, [string]$stateName) {
+    $own = Get-StateValue $state $stateName
+    if (-not $own -or $DryRun) { return }
+    Invoke-SettingsWrite "The setting $name" { if ((Get-ItemProperty $PmKey -Name $name -ErrorAction SilentlyContinue).$name -eq $own) { Remove-ItemProperty $PmKey -Name $name -ErrorAction SilentlyContinue } }
+}
 $ProgressPreference = 'SilentlyContinue'
 
 # ------------------------------------------------------------------------------------------------ constants
@@ -290,7 +315,7 @@ $Packages = @{
         Asset   = 'Veyra-2.2.5-NVIDIA-win64-portable.zip'
         Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.5/Veyra-2.2.5-NVIDIA-win64-portable.zip'
         Sha256  = '33570E6958582FC73304F470EC5E0D1B88C1D7225CB042A5EE521B286ECA5E4E'   # 801,517,967 B
-        Subset  = '4'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow; 4: + runtime\vfg-dml, runtime\rife
+        Subset  = '5'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow; 4: + runtime\vfg-dml, runtime\rife; 5: VC++ runtime from Microsoft, beside each DLL
     }
     AMD = @{
         Version = 'veyra-2.2.5-amd'; Vendor = 'AMD'
@@ -299,7 +324,7 @@ $Packages = @{
         Asset   = 'Veyra-2.2.5-AMD-win64-portable.zip'
         Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.5/Veyra-2.2.5-AMD-win64-portable.zip'
         Sha256  = '64E59F6B8CDDC4E131EF4B3237A3198965FFE9F8728FC97E6F1B4C491B5F1B52'   # 987,337,062 B
-        Subset  = '5'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs); 5: its model DLL required, + runtime\rife
+        Subset  = '6'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs); 5: its model DLL required, + runtime\rife; 6: as NVIDIA's 5
     }
 }
 # The video controllers' vendors (NVIDIA, AMD, Intel, Other), from the PCI vendor id or the name.
@@ -348,7 +373,6 @@ $Runtime = $Packages[$GpuVendor]
 $RuntimeFilesByVendor = @{
     NVIDIA = @(
         'avutil-61.dll', 'swscale-10.dll',                                   # FFmpeg, imported by pushcore.dll
-        'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',            # VC++ runtime for FFmpeg and the NVIDIA Video Effects DLLs (fallback when the system has none)
         'runtime\config\ngx-local.json',                                     # NGX project id (required by the NGX core)
         'runtime\experimental\nvngx_vsr.dll',                                # RTX Video Super Resolution, standard family (NGX)
         'runtime\experimental\nvngx_truehdr.dll',                            # RTX Video HDR (NGX)
@@ -363,7 +387,7 @@ $RuntimeFilesByVendor = @{
         'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll'
     )
     AMD = @(
-        'avutil-61.dll', 'swscale-10.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',
+        'avutil-61.dll', 'swscale-10.dll',
         'runtime\amd-vfg\nvVFXVideoFrameGeneration.dll',                     # DirectML frame generation's model DLL (required: an existing install without it is not reused)
         'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll',      # FSR 4.1 / 3.1 upscaling, FSR 3.1 / FSR 4 ML frame generation
         'runtime_local\amd\fidelityfx\amd_fidelityfx_upscaler_dx12.dll',
@@ -371,8 +395,8 @@ $RuntimeFilesByVendor = @{
     )
 }
 # Runtime DLLs this release drops on purpose (relative paths as in the manifest): written into removed= so the updater does not
-# roll the update back for them. A release that drops a DLL adds it here; empty for 1.0.0.
-$RuntimeRemovedDlls = @()
+# roll the update back for them. A release that drops a DLL adds it here. These two: nothing in the runtime's root needs them (Add-VcFiles).
+$RuntimeRemovedDlls = @('msvcp140.dll', 'vcruntime140_1.dll')
 $RuntimeDirsByVendor = @{
     NVIDIA = @('runtime\experimental\nr-ampere',              # Neural Rendering (NR): the community SF build (RTX 20-50), PushFPS's default slot
                'runtime\experimental\dlssg-lite',             # DLSS-G performance mode (RTX 50)
@@ -930,7 +954,17 @@ function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
     Add-FidelityFxSdk $dest; Add-XessSdk $dest; Add-ZludaVsrFile $dest; Add-DlssgPort $dest; Add-HelixSr $dest
     $pf = Add-PushFlow $dest
     Add-RifeRuntime $dest
+    [void](Add-VcFiles $dest)   # last: for whatever the steps above brought
     Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls
+}
+# Microsoft's Visual C++ runtime beside every DLL under $dir that needs it (pm_fetch.ps1 Add-VcRuntime finds them). A failure is a
+# warning: a PC with Microsoft's runtime installed needs none of them, and on another the updater's load check names what is missing.
+# Every install and repair comes here for every such folder, so what one run could not get, the next one does. $true: nothing is missing.
+function Add-VcFiles([string]$dir) {
+    if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return $true }
+    $err = try { Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) } catch { $_.Exception.Message }
+    if ($err) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir} (the next Setup tries again): $err" }
+    return -not $err
 }
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
 # the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
@@ -1123,7 +1157,7 @@ function Get-RuntimeDlls([string]$dir) {
 #             have and that neither marks optional (nor vendor-only when $Prev is another vendor's), plus this release's
 #             deliberate drops ($Dropped = $RuntimeRemovedDlls) that are absent now: dropped on purpose (a required file that is
 #             missing fails the packaging).
-# The DLLs every vendor's runtime has (FFmpeg, the VC++ runtime, FidelityFX).
+# The DLLs every vendor's runtime has (FFmpeg, FidelityFX).
 function Get-CommonRuntimeDlls([hashtable]$ByVendor) {
     $common = $null
     foreach ($list in $ByVendor.Values) {
@@ -1163,6 +1197,7 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
     Write-Manifest $dest @{ component = 'runtime'; version = $pkg.Version; vendor = $pkg.Vendor; subset = $Runtime.Subset; package = $pkg.Asset; 'package-url' = $pkg.Url
                             'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote; overlay = (Get-OverlayPins $dest)
                             optional = $lists.Optional; 'vendor-only' = $lists.VendorOnly; removed = $lists.Removed
+                            'data-only' = ($pinsJson.loadCheck.dataOnly -join '|').Replace('/', '\'); 'driver-dlls' = ($pinsJson.loadCheck.driverDlls -join '|')   # the updater's load check
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
 # Is the runtime in $dir this release's package with this installer's file list and the pins file's upstream overlays (manifest
@@ -1223,12 +1258,15 @@ function Save-Choices($state) {
 }
 # The runtime for install/update: the installed one when current (returned as is: nothing to do), else the staged copy when
 # current, else into staging\runtime-<version>: a runtime of this package already here (installed, then staged) with the upstream
-# overlays it lacks laid over a copy (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
+# overlays it lacks laid over a copy, Microsoft's Visual C++ files it lacks added (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
 # install's files or the package (cache, own download folder, or Veyra's release), completed by Complete-Runtime.
 function Prepare-Runtime($pkg = $Runtime) {
     $dest = Join-Path $InstallDir "staging\runtime-$($pkg.Version)"
     foreach ($base in @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))) {
         if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
+        $had = @(Get-RuntimeDlls $base); [void](Add-VcFiles $base)   # in place: it only adds files, so nothing is fetched or copied again
+        $new = @(Get-RuntimeDlls $base | Where-Object { $had -notcontains $_ })
+        if ($new.Count) { $kv = (Read-Manifest $base).kv; $kv['optional'] = @(@("$($kv['optional'])" -split '\|') + $new | Where-Object { $_ } | Sort-Object -Unique) -join '|'; Write-Manifest $base $kv; Info "Microsoft's Visual C++ runtime: $($new.Count) missing files added" }
         if (Test-RuntimeCurrent $base $pkg) { Info "Runtime: $base"; return $base }
         Step "Runtime: $base with the upstream overlays"
         if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { return $(if ($DryRun) { $null } else { $base }) }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
@@ -2131,8 +2169,17 @@ function Get-VsSearchPath {
     if (-not (Test-Path -LiteralPath $f)) { return @() }
     return @([IO.File]::ReadAllText($f) -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
+# our VapourSynth, new or from an earlier Setup, with Microsoft's files: 'ours', or '' when it cannot start on this PC. Starting it
+# loads the programs of Python's folder and of the one with VSScript.dll: what these lack must be in Windows' own folder, where the
+# loader looks next. A plugin that lacks a file only stays out itself.
+function Complete-VapourSynth {
+    if (Add-VcFiles $VsRuntimeDir) { return 'ours' }
+    $start = @($VsRuntimeDir, (Get-VsScriptDir $VsRuntimeDir) | Sort-Object -Unique | ForEach-Object { Get-ChildItem -LiteralPath $_ -File } | ForEach-Object FullName)
+    if (@(Get-VcGaps $start | Where-Object { -not $_.Arch -or -not (Test-Path -LiteralPath "$env:SystemRoot\System32\$($_.Name)") }).Count) { return '' }
+    return 'ours'
+}
 function Get-VapourSynthRuntime {
-    if (Get-VsScriptDir $VsRuntimeDir) { Info "VapourSynth runtime: $VsRuntimeDir"; return 'ours' }
+    if (Get-VsScriptDir $VsRuntimeDir) { Info "VapourSynth runtime: $VsRuntimeDir"; return (Complete-VapourSynth) }
     foreach ($d in (Get-VsSearchPath)) {
         if (-not (Test-Path -LiteralPath (Join-Path $d 'VSScript.dll'))) { continue }
         if ((Join-Path $d '.').TrimEnd('.\') -ieq $VsRuntimeDir.TrimEnd('\')) { continue }
@@ -2180,7 +2227,7 @@ function Get-VapourSynthRuntime {
     New-Item -ItemType Directory -Force (Split-Path $VsRuntimeDir) | Out-Null
     Move-Item $stage $VsRuntimeDir
     Info "VapourSynth runtime installed: $VsRuntimeDir"
-    return 'ours'
+    return (Complete-VapourSynth)
 }
 function Install-MpvRoute($state) {
     if ($NoMpv) { Info 'mpv route skipped (-NoMpv)'; return }
@@ -2197,7 +2244,11 @@ function Install-MpvRoute($state) {
     elseif ((Invoke-UpdaterApply @([pscustomobject]@{ name = 'vsplugin'; version = $new.kv['version']; staging = $src })) -eq 2) { Warn "$UpdMessage Only the files move then: run Setup again afterwards so mpv and SMPlayer use them."; return }
     else { Info "vsplugin $($new.kv['version']) installed" }
     $rt = Get-VapourSynthRuntime
-    if (-not $rt) { Warn 'mpv route: mpv.conf / smplayer.ini not changed until the VapourSynth runtime is there (mpv would fail to load the filter).'; return }
+    if (-not $rt) {
+        Warn 'PushMPC stays off in mpv and SMPlayer: VapourSynth, which it needs there, cannot start on this PC yet. Run Setup again with an internet connection.'
+        if ((Test-Path $MpvStateFile) -and -not $DryRun) { foreach ($r in (Invoke-MpvIntegration 'Uninstall')) { Info ("{0}: {1} ({2})" -f $r.Player, $r.Result, $r.Config) } }   # an earlier Setup had switched it on
+        return
+    }
     $smRunning = -not $DryRun -and (Get-PlayerProcesses 'smplayer').Count
     if ($smRunning) { Warn 'SMPlayer is running: its smplayer.ini is left alone (SMPlayer rewrites it when it closes); run setup again with SMPlayer closed.' }
     $rows = Invoke-MpvIntegration 'Install' -onPath:($rt -ne 'user') -noSm:$smRunning
@@ -2224,7 +2275,7 @@ function Uninstall-MpvRoute($state) {
 
 # ------------------------------------------------------------------------------------------------ Auto plan (Setup's engine choice)
 # What Auto starts with on this PC, per player route, by the same rules the players' Auto uses: pushcore's GPU family
-# (PushCoreGpu.cpp familyOf), the filter's frame generation order (PushMpcAuto.h FgOrder), the unlocks (unlocks.h) and
+# (PushCoreGpu.cpp familyOf), the filter's frame generation order (logic/auto/methods.h FgOrder), the unlocks (unlocks.h) and
 # the mpv route's engine (vsplugin backend.h SelectBackend). Setup logs it, writes <InstallDir>\auto-plan.json, and
 # writes PushFlow's pmml.txt from it. During playback Auto still measures this GPU and steps down where a method does
 # not fit; nothing here is a fixed setting.
@@ -2448,13 +2499,7 @@ function Complete-PmmlArm64([string]$dir, $state, [switch]$Fresh) {
     if (Test-Path -LiteralPath $q) { New-Item -ItemType Directory -Force (Join-Path $dir 'qdq') | Out-Null; Copy-Item (Join-Path $q 'pushflow-*-qdq.*'), (Join-Path $q 'NOTICE.txt'), (Join-Path $q 'RIFE_LICENSE.txt') (Join-Path $dir 'qdq') -Force -ErrorAction SilentlyContinue }
     $models = Join-Path (Join-Path (Join-Path $InstallDir 'runtime') $PushFlow.Rel) 'models'
     if (-not (Test-Path -LiteralPath (Join-Path $models 'pushflow-fast.onnx'))) { Warn "PushFlow on this PC's NPU: the PushFlow models are not installed ($models): the portable GPU engine runs"; return }
-    if (-not $NoRegister) {
-        New-RegKey $PmKey
-        foreach ($kv in @(@('MlModels', $models, 'mlModelsSet'), @('MlRuntime', $dir, 'mlRuntimeSet'))) {
-            $cur = (Get-ItemProperty $PmKey -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])
-            if (-not $cur) { Set-ItemProperty $PmKey -Name $kv[0] -Value $kv[1]; Set-StateValue $state $kv[2] $kv[1] }
-        }
-    }
+    if (-not $NoRegister) { Set-OwnValue $state 'MlModels' $models 'mlModelsSet'; Set-OwnValue $state 'MlRuntime' $dir 'mlRuntimeSet' }
     # pmml_cli keeps its results per device + driver + size: a measured PC is not measured again until its driver changes
     # (or, -Fresh, a new ONNX Runtime / QNN EP). Its probes also write the QNN EP context cache (<pmml>/ep-context: the
     # compiled NPU / GPU graphs, keyed by model, device + driver, EP and ONNX Runtime versions), so playback skips the compile
@@ -2572,10 +2617,7 @@ function Write-PmmlChoice($p, $state) {
     [IO.File]::WriteAllText($file, $text, (New-Object System.Text.UTF8Encoding($false)))
     Info "pmml.txt written: backend=$($p.pmmlBackend), runtime=$($p.pmmlRuntime)"
     # the mpv route's ml backend finds the same runtime (vsplugin ReadSetting MlRuntime)
-    if (-not $NoRegister) {
-        $cur = (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime
-        if (-not $cur) { New-RegKey $PmKey; Set-ItemProperty $PmKey -Name MlRuntime -Value $p.pmmlRuntime; Set-StateValue $state 'mlRuntimeSet' $p.pmmlRuntime }
-    }
+    if (-not $NoRegister) { Set-OwnValue $state 'MlRuntime' $p.pmmlRuntime 'mlRuntimeSet' }
 }
 function Save-AutoPlan($p) {
     if ($DryRun) { return }
@@ -3204,6 +3246,7 @@ switch ($Action) {
         try { Install-LibmpvSwap $state } catch { Warn "Players with their own libmpv: not changed ($($_.Exception.Message))" }
         Step 'PushFlow runtime for this GPU (pmml)'
         try { Install-PmmlRuntime $state } catch { Warn "PushFlow runtime: not installed ($($_.Exception.Message)); PushFlow runs on DirectML" }
+        [void](Add-VcFiles (Join-Path $InstallDir 'pmml'))
         # Auto's engine for this PC (logged; auto-plan.json; PushFlow's pmml.txt from it)
         Step 'Auto: the engine for this PC'
         Progress 96 'Choosing the engine'
@@ -3382,11 +3425,9 @@ switch ($Action) {
         Uninstall-VlcRoute $state
         if ((Get-StateValue $state 'capture') -or (Test-Path (Join-Path $InstallDir 'capture'))) { Invoke-Capture 'disable' }
         # the PushFlow models path Setup gave the ARM64 mpv's ml engine (G15; only when Setup set it)
-        $mm = Get-StateValue $state 'mlModelsSet'
-        if ($mm -and -not $DryRun -and (Get-ItemProperty $PmKey -Name MlModels -ErrorAction SilentlyContinue).MlModels -eq $mm) { Remove-ItemProperty $PmKey -Name MlModels -ErrorAction SilentlyContinue }
+        Clear-OwnValue $state 'MlModels' 'mlModelsSet'
         # the pmml runtime path Setup gave the mpv route (only when Setup set it)
-        $ml = Get-StateValue $state 'mlRuntimeSet'
-        if ($ml -and -not $DryRun -and (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime -eq $ml) { Remove-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue }
+        Clear-OwnValue $state 'MlRuntime' 'mlRuntimeSet'
         # the updater and its logon task (the elevated tasks of earlier builds went at the start)
         Progress 40 'Removing the updater'
         $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
@@ -3414,16 +3455,16 @@ switch ($Action) {
             Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC' -Recurse -Force; Info 'Windows Apps entry removed'
         }
         if (-not $KeepSettings) {
-            if ($DryRun) { Dry 'would remove HKCU\Software\PushMPC' }
-            elseif (Test-Path 'HKCU:\Software\PushMPC') {
+            if ($DryRun) { Dry "would remove HKCU\$PmRegRoot" }
+            elseif (Test-Path $PmKey) { Invoke-SettingsWrite 'Removing the settings' {
                 # an NVIDIA profile backup that could not be restored stays (after a restore it is gone already)
-                if (Test-Path 'HKCU:\Software\PushMPC\NvBackup') {
-                    Get-ChildItem 'HKCU:\Software\PushMPC' | Where-Object { $_.PSChildName -ne 'NvBackup' } | Remove-Item -Recurse -Force
-                    Get-Item 'HKCU:\Software\PushMPC' | Select-Object -ExpandProperty Property | ForEach-Object { Remove-ItemProperty 'HKCU:\Software\PushMPC' -Name $_ }
-                    Warn 'Settings removed; HKCU\Software\PushMPC\NvBackup kept (the NVIDIA profile was not restored)'
-                } else { Remove-Item 'HKCU:\Software\PushMPC' -Recurse -Force; Info 'Settings removed' }
+                if (Test-Path "$PmKey\NvBackup") {
+                    Get-ChildItem $PmKey | Where-Object { $_.PSChildName -ne 'NvBackup' } | Remove-Item -Recurse -Force
+                    Get-Item $PmKey | Select-Object -ExpandProperty Property | ForEach-Object { Remove-ItemProperty $PmKey -Name $_ }
+                    Warn "Settings removed; HKCU\$PmRegRoot\NvBackup kept (the NVIDIA profile was not restored)"
+                } else { Remove-Item $PmKey -Recurse -Force; Info 'Settings removed' }
                 if ($pinKeep) { New-RegKey $PmKey; Set-ItemProperty $PmKey -Name HdrPinStore -Value $pinKeep }
-            }
+            } }
         }
         Progress 60 'Removing the files'
         # pmml: the PushFlow runtime Setup installed (a folder someone else put there stays); cache: the filter's compiled shaders
@@ -3432,6 +3473,16 @@ switch ($Action) {
             if (Test-Path $p) { if ($DryRun) { Dry "would remove $p" } else { Remove-Item $p -Recurse -Force } }
         }
         foreach ($f in @('state.json', 'pending.json', 'auto-plan.json', 'recheck-declined.txt')) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
+        # the companion app's data (the browser part's folder; no setting is in it) and the folder above it once empty
+        $appData = [Environment]::ExpandEnvironmentVariables($PmNames.kAppDataWin)
+        if ($DryRun) { if (Test-Path -LiteralPath $appData) { Dry "would remove $appData" } }
+        elseif (Test-Path -LiteralPath $appData) {
+            try {
+                Remove-Item -LiteralPath $appData -Recurse -Force
+                $up = Split-Path $appData
+                if (-not @(Get-ChildItem -LiteralPath $up -Force).Count) { Remove-Item -LiteralPath $up -Force }
+            } catch { Warn "The companion app's data was not all removed ($($_.Exception.Message)): close the app, then delete $appData" }
+        }
         # U-1: early builds (2026-11-22) kept a copy of MPC Video Renderer's file in backup\; nothing uses it any more
         $bk = Join-Path $InstallDir 'backup'
         if (Test-Path -LiteralPath $bk) {
@@ -3526,6 +3577,11 @@ switch ($Action) {
             Info ("{0,-8} {1}" -f $n, $line)
             $pv = Join-Path $InstallDir "previous\$n"
             if (Test-Path $pv) { Info ("         previous: {0}" -f (Component-Summary $pv)) }
+        }
+        if ($Verify) {   # every program file in the install folder: does it start on a PC without Microsoft's Visual C++ runtime?
+            $gaps = @(Get-VcGaps @(Get-ChildItem -LiteralPath $InstallDir | Where-Object { $_.Name -notin 'previous', 'backup', 'staging', 'download' } | ForEach-Object FullName))
+            foreach ($g in $gaps) { Warn "Visual C++ runtime: $($g.Text)" }
+            if (-not $gaps.Count) { Info 'Visual C++ runtime: complete' }
         }
         $core = Read-Manifest (Join-Path $InstallDir 'core'); $run = Read-Manifest (Join-Path $InstallDir 'runtime')
         if ($core -and $run -and ($core.kv['requires-runtime'] -split '\|') -notcontains $run.kv['version']) { Warn "The core needs runtime $($core.kv['requires-runtime']) but $($run.kv['version']) is installed." }

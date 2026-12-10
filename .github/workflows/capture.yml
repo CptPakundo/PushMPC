@@ -30,7 +30,7 @@ name: capture
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['capture/**', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h', 'pushmpc/include/pushmpc/pm_names_c.h']
+    paths: ['capture/**', 'logic/**', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h', 'pushmpc/include/pushmpc/pm_names_c.h']
 
 concurrency:
   group: capture-${{ github.ref }}

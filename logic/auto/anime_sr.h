@@ -1,22 +1,17 @@
-#pragma once
-// PushMPC Auto: the anime upscalers (pushcore srMethod PUSHCORE_SR_METHOD_PMML; PushCoreSettings.animeSrModel) as
-// candidates next to RTX VSR / FSR / NIS for animation. ArtCNN (MIT), CuNNy (LGPL-3.0), AnimeSR v2 (Apache-2.0).
+// logic/auto/anime_sr.h - the anime upscalers (pushcore srMethod PUSHCORE_SR_METHOD_PMML; PushCoreSettings.animeSrModel) as candidates
+// next to RTX VSR / FSR / NIS for animation: ArtCNN (MIT), CuNNy (LGPL-3.0), AnimeSR v2 (Apache-2.0). Pure, plain C++17 without
+// <format> (Kodi's and the VapourSynth ml route build it too). Costs: rows AnimeSr and AnimeSrTransfer of costs.h, until the running
+// core's measurement (PushCoreStats.animeSrMs) replaces a model's on this card.
 //
 // Quality order: the offline check (pmml/scripts/anime_sr_quality.py, CPU, 14 clips x 3 frames, crops reduced 2x / 4x
-// and upscaled again, luma PSNR and line-pixel PSNR against bicubic; 2026-11-26):
-//   2x, clean 1080p anime: R8F64 +7.0 dB, C4F32 +5.3, C4F16 +4.7, CuNNy 8x32 +4.6, 4x16 +3.5, fast +2.3 (line pixels alike);
+// and upscaled again, luma PSNR against bicubic, line pixels alike; 2026-11-26):
+//   2x, clean 1080p anime: R8F64 +7.0 dB, C4F32 +5.3, C4F16 +4.7, CuNNy 8x32 +4.6, 4x16 +3.5, fast +2.3;
 //   DVD anime: R8F64 +4.4, C4F32 +3.0, CuNNy 8x32 +2.8, C4F16 +2.7, 4x16 +2.0, fast +1.6;
-//   4x, DVD anime: R8F64 twice +3.3, C4F32 twice +2.2, CuNNy 8x32 twice +1.9, AnimeSR v2 -2.0 (a restoration GAN: it
-//   redraws, which a fidelity score cannot credit; the user's verdict pairs decide it);
+//   4x, DVD anime: R8F64 twice +3.3, C4F32 twice +2.2, CuNNy 8x32 twice +1.9, AnimeSR v2 -2.0 (a restoration GAN redraws,
+//   which a fidelity score cannot credit);
 //   the _DS (denoise + sharpen) variants cost 0.1-0.6 dB on clean sources: only for low-bitrate sources.
-// The user's verdict (side-by-side pairs at the local test) may reorder kAnimeSrRank and set kAnimeSrBeforeDriverVsr
-// (pushmpc/content_detect.h: one constant for every player).
-//
-// Cost: a prior per input megapixel on an RTX 5090-class card (calibrated on a published RealESRGAN-compact speed figure; DirectML /
-// TensorRT-RTX FP16) times the card factor, plus the host round trip of this version (readback of the source picture,
-// upload of the output); the running core's measurement (PushCoreStats.animeSrMs) replaces it per model on this card.
-// Portable (no Windows types): the VapourSynth ml route uses it too.
-// Fit: the upscaler may take at most kAnimeSrShare of a source frame's time (frame generation keeps the rest).
+// The user's verdict may reorder kAnimeSrRank and set kAnimeSrBeforeDriverVsr (pushmpc/content_detect.h, every player).
+#pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +19,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <string>
+#include "costs.h"
 
 namespace pm {
 
@@ -31,24 +27,25 @@ struct AnimeSrModelInfo {
     const wchar_t* id;      // setting value (as pmml's model id)
     const wchar_t* label;
     int scale;
-    double msPerMpx;        // prior: ms per input megapixel, RTX 5090 class
+    double msPerMpx;        // prior (row AnimeSr): ms per input megapixel, RTX 5090
     bool dvdOnly;           // heavy: only on DVD-class sources (<= 576 lines)
     int variantOf;          // the DS / DN variants: the base model's index, else -1
 };
 constexpr int kAnimeSrModels = 11;   // PUSHCORE_ANIME_SR_COUNT, same order as PUSHCORE_ANIME_SR_*
 inline const AnimeSrModelInfo& AnimeSrModel(int i) {
+    static constexpr auto ms = costs::priors<costs::Id::AnimeSr, size_t(kAnimeSrModels)>();
     static const AnimeSrModelInfo m[kAnimeSrModels] = {
-        {L"artcnn-c4f16", L"ArtCNN C4F16", 2, 0.5, false, -1},
-        {L"artcnn-c4f16-ds", L"ArtCNN C4F16 DS", 2, 0.5, false, 0},
-        {L"artcnn-c4f16-dn", L"ArtCNN C4F16 DN", 2, 0.5, false, 0},
-        {L"artcnn-c4f32", L"ArtCNN C4F32", 2, 1.5, false, -1},
-        {L"artcnn-c4f32-ds", L"ArtCNN C4F32 DS", 2, 1.5, false, 3},
-        {L"artcnn-c4f32-dn", L"ArtCNN C4F32 DN", 2, 1.5, false, 3},
-        {L"artcnn-r8f64", L"ArtCNN R8F64", 2, 29.0, true, -1},
-        {L"cunny-fast", L"CuNNy fast", 2, 0.3, false, -1},
-        {L"cunny-4x16", L"CuNNy 4x16", 2, 0.5, false, -1},
-        {L"cunny-8x32", L"CuNNy 8x32", 2, 2.5, false, -1},
-        {L"animesr-v2", L"AnimeSR v2", 4, 25.0, true, -1},
+        {L"artcnn-c4f16", L"ArtCNN C4F16", 2, ms[0], false, -1},
+        {L"artcnn-c4f16-ds", L"ArtCNN C4F16 DS", 2, ms[1], false, 0},
+        {L"artcnn-c4f16-dn", L"ArtCNN C4F16 DN", 2, ms[2], false, 0},
+        {L"artcnn-c4f32", L"ArtCNN C4F32", 2, ms[3], false, -1},
+        {L"artcnn-c4f32-ds", L"ArtCNN C4F32 DS", 2, ms[4], false, 3},
+        {L"artcnn-c4f32-dn", L"ArtCNN C4F32 DN", 2, ms[5], false, 3},
+        {L"artcnn-r8f64", L"ArtCNN R8F64", 2, ms[6], true, -1},
+        {L"cunny-fast", L"CuNNy fast", 2, ms[7], false, -1},
+        {L"cunny-4x16", L"CuNNy 4x16", 2, ms[8], false, -1},
+        {L"cunny-8x32", L"CuNNy 8x32", 2, ms[9], false, -1},
+        {L"animesr-v2", L"AnimeSR v2", 4, ms[10], true, -1},
     };
     return m[std::clamp(i, 0, kAnimeSrModels - 1)];
 }
@@ -58,8 +55,7 @@ inline int AnimeSrModelIndex(const std::wstring& id) {
                        [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); })) return i;
     return -1;
 }
-// a note's number with one decimal (no <format>: the Kodi add-on builds this header on Debian bullseye's gcc 10 and for
-// macOS 10.15 / 11, whose libc++ has no floating-point to_chars)
+// a note's number with one decimal (no <format>: gcc 10 and macOS 10.15 / 11's libc++ have none for floating point)
 inline std::wstring AnimeSrMs(double v)
 {
     wchar_t b[32];
@@ -69,7 +65,7 @@ inline std::wstring AnimeSrMs(double v)
 // best first (offline evidence above); the DS / DN variants are chosen from their base, never ranked themselves
 constexpr int kAnimeSrRank[] = {6, 3, 0, 9, 8, 7, 10};
 constexpr double kAnimeSrShare = 0.35;         // the most of a source frame's time the upscaler may take
-constexpr double kAnimeSrTransferMsPerMpx = 0.35;   // host round trip per megapixel (source in + output out), PCIe 4/5
+constexpr double kAnimeSrTransferMsPerMpx = costs::prior<costs::Id::AnimeSrTransfer>();
 constexpr unsigned kDvdClassLines = 576;
 
 // the cost of a model for a source of srcW x srcH upscaled to outW x outH: learned (ms per input Mpx on this card, < 0

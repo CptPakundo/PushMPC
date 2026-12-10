@@ -1,5 +1,5 @@
 # The Windows core build (PushFPS's pushcore with our patches, its shaders and helpers, the filter, the updater, the
-# VapourSynth plugin), shared by core.yml's two shapes: the release's core job and dev-build's single job. Leaves the
+# VapourSynth plugin), shared by core.yml's two shapes: the called core job and the single job that also packages. Leaves the
 # outputs in <workspace>\core-out (what the packaging stages) and sets BUILD (the PushFPS build tree).
 # Expects: the repository checked out at <workspace>\repo, a Windows runner, the job env SCCACHE_DIR, SCCACHE_CACHE_SIZE,
 # SCCACHE_IDLE_TIMEOUT and GH_TOKEN (core.yml sets them).
@@ -283,8 +283,8 @@ runs:
         # beside the core headers the builds use (one folder: its #include "onnxruntime_c_api.h" then takes the core's)
         Copy-Item "$env:DEPS\pmml\ort\directml\include\dml_provider_factory.h" "$env:DEPS\pmml\ort\core\include\" -Force
 
-    # G10: Intel VPL frame interpolation in pushcore needs Intel's MIT dispatcher (libvpl), pinned by tag + SHA-256 (as
-    # intel-video.yml), static with the static CRT; the runtime itself comes with Intel's graphics driver
+    # G10: Intel VPL frame interpolation in pushcore needs Intel's MIT dispatcher (libvpl), pinned by tag + SHA-256,
+    # static with the static CRT; the runtime itself comes with Intel's graphics driver
     - name: Intel VPL dispatcher (libvpl, pinned)
       shell: pwsh
       env:
@@ -354,7 +354,7 @@ runs:
         $env:PUSHMPC_COMPILER_CACHE = $env:SCCACHE_EXE; $env:PUSHMPC_NVOF_SDK = $env:NVOF_SDK_ROOT
         if (-not (Test-Path "$env:DEPS\libdovi\bin\dolby_vision.dll")) { Write-Host '::warning::libdovi was not built: no Dolby Vision RPU parsing in this build' }
         if (-not (Test-Path "$env:DEPS\vpl\lib\vpl.lib")) { Write-Host '::warning::no libvpl: Intel VPL frame interpolation not in this build' }
-        cmd /c "repo\scripts\build-pushmpc.cmd core"
+        cmd /c "repo\scripts\build-pushmpc.cmd core pushcore_selftest hud_lock_pass_test veyra_hud_lock_gpu_tests"   # + intel-video.yml's WARP checks: the vendor self-tests, HUD Lock's passes (PushFPS's, Veyra's)
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Write-Host "$((Get-ChildItem "$env:BUILD\shaders" -Recurse -Filter *.dxil).Count) .dxil files"
         Get-Item "$env:BUILD\pushmpc\pushcore.dll" | Format-List Name, Length, VersionInfo
@@ -427,7 +427,7 @@ runs:
         $env:PUSHMPC_DEPS = $env:DEPS; $env:PUSHMPC_COMPILER_CACHE = $env:SCCACHE_EXE; $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\filter-build"
         cmd /c "repo\scripts\build-pushmpc.cmd filter"   # MPC-VR's source: the pinned commit, fetched by the build into DEPS
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        # the filter's tests, each once (auto_test runs in vendor-paths): held-frame re-timing (WARP GPU pass), ContentDetect,
+        # the filter's tests, each once (auto_test runs beside the contract checks, not here): held-frame re-timing (WARP GPU pass), ContentDetect,
         # the settings reload beside open / close (F-T1), the per-process engine logs, the pass-through conversions; the
         # core's ZLUDA VSR worker round trip (G11, stub worker on WARP)
         & repo/scripts/run-tests.ps1 (@('held_test', 'content_test', 'reload_test', 'logs_test', 'pass_convert_test' | ForEach-Object { "$env:RUNNER_TEMP\filter-build\$_.exe" }) + "$env:BUILD\pushmpc\zluda_vsr_test.exe")
@@ -478,7 +478,7 @@ runs:
         $m = [regex]::Match($s, '(?m)^Cache misses\s+(\d+)')
         "misses=$(if ($m.Success) { $m.Groups[1].Value } else { 9999 })" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
 
-    # main (deps.yml, release runs) always saves; a branch saves only when it compiled a fair amount (> 50 misses):
+    # main (release runs) always saves; a branch saves only when it compiled a fair amount (> 50 misses):
     # otherwise main's entry serves it as well, and the 10 GB repository cache is not filled with near-copies
     - name: Save the compiler cache
       # a failed or cancelled build saves what it has under a partial key (picked up by the restore-keys)
@@ -504,6 +504,8 @@ runs:
         foreach ($x in 'pushcore_zluda_vsr_worker.exe', 'pmml_winml_ep.exe') { if (Test-Path "$env:BUILD\pushmpc\$x") { Copy-Item "$env:BUILD\pushmpc\$x" "$o\build\pushmpc" } }   # G11 (staged into core\)
         if (Test-Path "$env:BUILD\pushmpc\licenses") { Copy-Item "$env:BUILD\pushmpc\licenses" "$o\build\pushmpc" -Recurse }   # libvpl, XeSS SDK notices
         Copy-Item "$env:BUILD\shaders" "$o\build\shaders" -Recurse
+        # harness\: what the tests without a GPU run (never staged): the test programs, FFmpeg's DLLs, the PushFlow runtime
         New-Item -ItemType Directory -Force "$o\harness" | Out-Null
-        Copy-Item "$env:BUILD\pushmpc\pushcore_gpu_harness.exe" "$o\harness"
+        Copy-Item "$env:BUILD\pushmpc\pushcore_gpu_harness.exe", "$env:BUILD\pushmpc\pushcore_selftest.exe", "$env:BUILD\pushmpc\hud_lock_pass_test.exe", "$env:BUILD\veyra_hud_lock_gpu_tests.exe", "$env:DEPS\vcpkg\installed\x64-windows\bin\*.dll" "$o\harness"
+        Copy-Item "$env:DEPS\pushflow\runtime\pushflow" "$o\harness\pushflow" -Recurse
         Get-ChildItem $o -Recurse -File | Measure-Object Length -Sum | ForEach-Object { "{0} files, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB) }

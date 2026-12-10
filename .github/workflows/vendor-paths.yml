@@ -6,13 +6,14 @@
 #     is the new baseline (a ratchet) and only the growth a push brings in is judged;
 #   - vsr_gate_probe (the Gtx16Vsr / ZludaVsr self-test tool): builds against NVIDIA's DLSS SDK (headers + static NGX
 #     library, the tag PushFPS pins) and runs on the runner, where every route must fail cleanly (no NVIDIA GPU);
-#   - the FidelityFX SDK releases: which upscaler DLL version each release ships and whether it carries the FSR 4 INT8
-#     provider (FSR 4.1 on RX 7000 / RX 6000), with SHA-256, so the runtime pin can move to it. Nothing third-party is
-#     uploaded (artifacts hold our logs only).
+#   - AMD's FSR SDK and NVIDIA's Windows files through Setup's own fetch steps, against the pins;
+#   - NVIDIA's Video Effects wheels (Linux x64, Windows x64, Windows ARM64; by hand only: large downloads): the index's
+#     published hash, every file the pin lists, the Windows DLLs' machine types.
+#   Nothing third-party is uploaded.
 name: vendor-paths
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
   workflow_dispatch:
 
 concurrency:
@@ -92,22 +93,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - name: FidelityFX SDK signed DLLs per tag (version, FSR 4 INT8 provider, SHA-256)
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          foreach ($tag in 'v2.4.0', 'v2.3.0') {
-            $d = Join-Path $env:RUNNER_TEMP "ffx-$tag"
-            git -c advice.detachedHead=false clone -q --depth 1 --branch $tag --filter=blob:none --sparse https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git $d
-            git -C $d sparse-checkout set Kits/FidelityFX/signedbin
-            Get-ChildItem "$d/Kits/FidelityFX/signedbin" -Filter 'amd_fidelityfx_*_dx12.dll' | Where-Object { $_.Name -match 'upscaler|loader|framegeneration' } | ForEach-Object {
-              $s = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName))
-              $int8 = $s.Contains('ffxProvider_FSR4_Int8') -or $s.Contains('FSR4-i8')
-              $gfx = ([regex]::Matches($s, 'gfx1[0-9]{3}') | ForEach-Object Value | Sort-Object -Unique) -join ' '
-              "{0} {1} version {2} size {3} sha256 {4} fsr4Int8Provider={5} gfx=[{6}]" -f $tag, $_.Name, $_.VersionInfo.FileVersion, $_.Length, (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $int8, $gfx
-            }
-            Remove-Item $d -Recurse -Force
-          }
       - uses: actions/checkout@v4
         with: { path: repo }
       - name: FSR SDK 2.4.0 (Setup's pinned step, its own functions) - pins, AMD signature
@@ -146,3 +131,19 @@ jobs:
           Remove-Item "$env:RUNNER_TEMP\vfg", "$env:RUNNER_TEMP\cache" -Recurse -Force
           if ($bad) { Write-Host "::error::$bad file(s) differ"; exit 1 }
           'all seven runtime\nvidia-vfg files from the wheel equal the installer pins'
+
+  vfx-wheels:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: NVIDIA's three wheels against the pin (SHA-256 of wheel and files; machine types of the Windows DLLs)
+        run: |
+          w() { python3 -I scripts/nvidia-vfx-wheel.py "$@"; }
+          for p in linux_x86_64 win_amd64 win_arm64; do
+            f=$(w fetch "$p" "$RUNNER_TEMP/wheels")
+            w extract "$f" "v-$p" "$p" > /dev/null; w verify "$p" "v-$p"
+            case $p in win_*) w extract "$f" "x-$p" --all; m=x64; [ "$p" = win_amd64 ] || m=ARM64; w pe "x-$p/nvvfx/libs" "$m" ;; esac
+            rm -rf "v-$p" "x-$p" "$f"
+          done

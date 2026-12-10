@@ -126,29 +126,27 @@ for _ in range(60):
     time.sleep(0.5)
 time.sleep(min(4.0, secs))
 p0 = props(); w0 = time.time(); print("DRIVE props0", json.dumps(p0))
-if case == "seek":
-    # Kodi's accurate seek decodes from the keyframe before 12 s and drops the pictures before the target: on a slow
-    # runner the clock reaches 12 s some seconds later (Kodi 22, run 45942669950: 3.0 s). Wait for it while a jump is
-    # still distinguishable from plain playback (until the clock without the seek would be 1 s short of 12 s), then
-    # require the clock inside [12 s, 16.5 s] and more than 1 s ahead of where plain playback would be
+if case in ("seek", "chapter"):
+    # One rule for both jumps: the clock must pass the mark and stand where plain playback could not be. Kodi decodes from the
+    # keyframe before the mark (a chapter step also shows those pictures), so a slow runner passes it some seconds later (Kodi 22,
+    # run 45942669950: 3.0 s): wait for it while the jump is still distinguishable (until plain playback would be 1 s short of the
+    # mark), then require the clock inside [mark, mark + 4.5 s] and more than 1 s ahead of plain playback
+    mark, method, params = {
+        "seek": (12000, "Player.Seek", {"playerid": PLAYER[0], "value": {"time": {"hours": 0, "minutes": 0, "seconds": 12, "milliseconds": 0}}}),
+        "chapter": (10000, "Input.ExecuteAction", {"action": "chapterorbigstepforward"}),   # gen_clips.py: chapter 2
+    }[case]
     t0 = ms(p0.get("time", {}))
-    rpc("Player.Seek", {"playerid": PLAYER[0], "value": {"time": {"hours": 0, "minutes": 0, "seconds": 12, "milliseconds": 0}}})
+    rpc(method, params)
     ws = time.time()
     while True:
         time.sleep(0.5)
         p1 = props(); t1 = ms(p1.get("time", {}))
         plain = t0 + (time.time() - w0) * 1000.0
-        if t1 >= 12000 or plain >= 11000:
+        if t1 >= mark or plain >= mark - 1000:
             break
     print("DRIVE props1", json.dumps(p1))
-    print(f"DRIVE seek {t0} -> {t1} ms, {time.time() - ws:.1f} s after the seek; plain playback would be at {plain:.0f} ms")
-    print("DRIVE seek_ok", 12000 <= t1 <= 16500 and t1 > plain + 1000)
-elif case == "chapter":
-    t0 = ms(p0.get("time", {}))
-    rpc("Input.ExecuteAction", {"action": "chapterorbigstepforward"})
-    time.sleep(3)
-    p1 = props(); print("DRIVE props1", json.dumps(p1))
-    print("DRIVE chapter_ok", ms(p1.get("time", {})) >= 9500 and ms(p1.get("time", {})) > t0 + 4000)
+    print(f"DRIVE {case} {t0} -> {t1} ms, {time.time() - ws:.1f} s after the jump; plain playback would be at {plain:.0f} ms")
+    print(f"DRIVE {case}_ok", mark <= t1 <= mark + 4500 and t1 > plain + 1000)
 elif case == "subs":
     subs = rpc("Player.GetProperties", {"playerid": PLAYER[0], "properties": ["subtitles"]})
     print("DRIVE subtitles", json.dumps(subs))

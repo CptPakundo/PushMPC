@@ -1,13 +1,17 @@
 #pragma once
 // The settings page's rows: the ONE list that says which control holds which setting, used in both directions. PageShow
-// writes a Settings to the controls; PageRead starts from the stored Settings and takes over only the rows whose control
-// no longer shows the stored value. So a row without a control, a control without a row for the stored value (a combo with
-// nothing selected) and a value the control can only show rounded (an explicit Off shown as the default Off) all keep what
-// is stored: an Apply without a change gives back exactly the stored settings (tests/contract/settings_corpus.cpp).
+// writes a Settings to the controls; PageRead starts from the Settings the page SHOWED and takes over only the rows whose
+// control no longer shows that value; ReadPage puts just those rows onto what is stored now. So a row without a control, a
+// control without a row for the value (a combo with nothing selected), a value the control can only show rounded (an explicit
+// Off shown as the default Off) and a row another writer changed while the page was open all keep what is stored
+// (tests/contract/settings_corpus.cpp, app_bridge.cpp).
 // Dlg = the controls: sel / set (combo index, -1 = nothing selected), checked / check, text / setText, curve / setCurve (the
 // HDR curve's id). The filter's is the dialog, the contract's a plain map.
 #include "PushMpcAuto.h"   // kUpRows: the upscaler combo's rows
 #include "resource.h"
+#include "../../logic/settings/settings_table.h"
+#include "../../platform/os/writer_lock.h"   // StoreSave
+#include <format>
 
 namespace pm {
 // combo index <-> value. Level: Auto 0, Off 1, then the levels from `First` on (Smoother 2 = 2x, Sharper and on/off 1)
@@ -78,12 +82,25 @@ template <class Rows, class S> void PageRows(Rows r, S& s, bool showPlaying)
     r.check(IDC_PM_FRAMELOG, s.frameLog);
     r.check(IDC_PM_HDRLIMIT, s.hdrLimit);
 }
-// the page read back over the stored settings
-template <class Dlg> Settings ReadPage(const Dlg& d, const Settings& stored, bool showPlaying)
+// the rows the user changed since the page showed `shown`, onto s (what is stored now)
+template <class Dlg> void ReadPage(const Dlg& d, const Settings& shown, Settings& s, bool showPlaying)
 {
-    Settings s = stored;
-    PageRows(PageRead<Dlg>{ d }, s, showPlaying);
+    const Settings stored = s;
+    Settings page = shown;
+    PageRows(PageRead<Dlg>{ d }, page, showPlaying);
+    for (int i = 0; i < settings::kCount; ++i) settings::Visit(s, i, [](auto& to, const auto& was, const auto& is) { if (!(is == was)) to = is; }, shown, page);
     KeepNrExact(s, stored);   // registry only: Custom's exact NrTone / NrStructure, while the strength is unchanged
-    return s;
+}
+// the log's line for an Apply
+inline std::string SavedLine(StoreSave saved, const Settings& s)
+{
+    if (saved == StoreSave::Busy) return "settings NOT saved: another program is changing them";
+    if (saved == StoreSave::Failed) return "settings NOT saved: Windows did not keep them";
+    const auto n = [](const std::wstring& w) { std::string t; for (wchar_t c : w) t += char(c); return t; };   // ASCII labels
+    return std::format("settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
+        "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {}, Veyra's HDR curve {}, Neural Rendering highlight protection {})",
+        s.enable, n(AutoPresetStr(s.preset)), n(ChoiceStr(s.smoother)), n(ChoiceStr(s.sharper)), n(NrPageLabel(NrPageIndex(s.cleanUp, s.nrPreset))), n(OnOffStr(s.sdrToHdr)),
+        n(FgQualityStr(s.fgQuality)), n(TargetStr(s.target)), n(StrengthLabel(s.strength)), n(VsrStyleStr(s.vsrStyle)), n(OnOffStr(s.deband)), n(DebandStrengthStr(s.debandStrength)), s.frameLog,
+        n(FgMethodStr(s.fgMethod)), n(VrrStr(s.vrr)), n(UpscalerStr(s.upscaler)), s.hdrCurve.empty() ? "Off" : s.hdrCurve, NrHdrProtectOn(s.nrHdrProtect) ? "on" : "off");
 }
 }  // namespace pm

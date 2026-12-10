@@ -1,6 +1,6 @@
 // pushmpc.Enhance, backend "nvidia" on Linux: what the GPU can run, and Auto. The rules are the Windows filter's
 // (filter/src/PushMpcAuto.h: "highest multiplier that fits", VFG Medium then High with 3 ms to spare, RTX VSR quality
-// with the rest of the budget, the same cost table measured on an RTX 5090 and the same card factors), restated here
+// with the rest of the budget, the same card factors; the cost priors are the same rows), restated here
 // because PushMpcAuto.h is Windows-only (wide strings, the registry). Pure C++: nvl_test.cpp checks every rule.
 //
 // GPU classes (compute capability + name, from the CUDA driver):
@@ -10,10 +10,14 @@
 //   GTX 16 (7.5 "GTX"), A100 (8.0 has no VFG either): VSR where it loads; else nothing from this backend.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include "../../../logic/auto/cadence.h"         // the cadence rule, the hold, the budget share: the same as the Windows plan
+#include "../../../logic/auto/costs.h"           // the cost priors: the same rows as the Windows plan
+#include "../../../logic/auto/sizes.h"           // Pix, Even, the upscale targets
 #include "../../../logic/settings/core_wire.h"   // pm::wire::Values (path-independent, like hud_lock.h)
 
 namespace pmvs::nvl {
@@ -58,18 +62,15 @@ inline double CardFactor(const std::string& name, GpuClass c)
     return c == GpuClass::Rtx50 || c == GpuClass::Rtx40 ? 2.0 : c == GpuClass::Rtx30 ? 3.5 : c == GpuClass::Datacenter ? 1.5 : 5.0;
 }
 
-// PushMpcAuto.h Costs (RTX 5090, p95 ms per source frame for a 4K output) plus what this route adds: the upload, the
+// The priors of logic/auto/costs.h (RTX 5090, p95 ms per source frame for a 4K output) plus what this route adds: the upload, the
 // two conversions and the readback of every output frame (CUDA copies over PCIe, overlapped; kOverheadPerOutput4k is
 // the GPU-side share at 4K).
 struct Costs {
-    double vfgMedium[15] = { 4.22, 7.12, 10.02, 13.78, 14.91, 18.71, 22.51, 25.09, 27.66, 30.38, 33.09, 35.80, 38.51, 41.22, 43.93 };   // = PushMpcAuto.h
-    double vfgHigh[15]   = { 9.39, 17.72, 26.04, 34.74, 44.14, 53.50, 62.91, 72.32, 81.73, 91.14, 100.55, 109.96, 119.37, 128.78, 138.19 };
-    double vfgLowShare = 0.40;
-    double vsrUp[4] = { 0.61, 0.76, 1.59, 2.40 };   // standard 1080p -> 4K
-    double vsrUpHb[4] = { 1.19, 1.80, 2.73, 4.40 }; // high bitrate 16..19
-    double vsrUpSt[4] = { 1.59, 1.59, 4.52, 4.52 }; // streaming 21 / 23
-    double vsrP95 = 1.20;
-    double hdr4k = 2.0;                             // RTX Video HDR at 4K (prior)
+    std::array<double, 15> vfgMedium = pm::costs::priors<pm::costs::Id::VfgMedium, 15>(), vfgHigh = pm::costs::priors<pm::costs::Id::VfgHigh, 15>();
+    double vfgLowShare = pm::costs::prior<pm::costs::Id::VfgLowShare>();
+    std::array<double, 4> vsrUp = pm::costs::priors<pm::costs::Id::VsrStandard, 4>(), vsrUpHb = pm::costs::priors<pm::costs::Id::VsrHighBitrate, 4>(), vsrUpSt = pm::costs::priors<pm::costs::Id::VsrStreaming, 4>();   // standard, high bitrate, streaming
+    double vsrP95 = pm::costs::prior<pm::costs::Id::VsrP95>();
+    double hdr4k = pm::costs::prior<pm::costs::Id::Hdr4k>();   // RTX Video HDR at 4K
     double overheadPerOutput4k = 0.35;              // conversion + copy engine share per output frame at 4K
     double guard = 0.0;                             // the cut guard runs on the CPU here
     double card = 1.0;
@@ -78,11 +79,11 @@ struct Costs {
     // the engine measures both with CUDA events and Auto then uses the measurement (flowMeasured / warpMeasured > 0).
     double nvofPair1080 = 3.0, warp4k = 0.35;
     double flowMeasured = 0, warpMeasured = 0;      // ms at the measured source / output size (as is)
-    double guardFlow = 1.0;                         // the guard's flow measures on top of VFG (Windows: +1.0 ms at 1080p)
+    double guardFlow = pm::costs::prior<pm::costs::Id::GuardFlow>();   // the guard's flow measures on top of VFG
     // the player's work per SHOWN frame at 4K on the same GPU (PushMpcAuto.h ShowCost, RTX 5090 priors): a window's
     // desktop composition, and mpv's HDR to SDR tone map (this route hands HDR sources on as HDR; mpv maps them for an SDR
     // display)
-    double compose4k = 0.33, rendererTm4k = 0.38;
+    double compose4k = pm::costs::prior<pm::costs::Id::Compose4k>(), rendererTm4k = pm::costs::prior<pm::costs::Id::RendererToneMap4k>();
 };
 // the optical-flow tier's cost per source frame at multiplier m (src = source pixels / 1080p, out = output pixels / 4K)
 inline double NvofCost(const Costs& c, int m, double srcPix1080, double pixOut)
@@ -94,41 +95,6 @@ inline double NvofCost(const Costs& c, int m, double srcPix1080, double pixOut)
 }
 // NVIDIA VFG up to 16x (the SDK multiplier mode to 8x, its timestep mode above; nvl_engine.cpp); the optical-flow tier to 8x
 inline constexpr int kVfgMaxK = 16;
-inline constexpr double kBudgetShare = 0.85, kRefreshSlack = 1.02, kCadenceTolerance = 0.02, kHighSpareMs = 3.0;
-// a fixed refresh (no VRR) with one new frame on every refresh (refresh / fps < 1.5): a late frame repeats a whole
-// refresh, so the plan needs this much more to spare (PushMpcAuto.h kFixedRefreshSpareMs)
-inline constexpr double kFixedRefreshSpareMs = 1.0;
-
-inline bool CadenceEven(double refresh, double outFps)
-{
-    if (outFps <= 0) return false;
-    const double r = refresh / outFps, k = std::round(r);
-    return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance;
-}
-inline double HoldMs(double refresh, bool vrr, double outFps)
-{
-    if (outFps <= 0) return 1e9;
-    if (vrr) return 1000.0 / outFps;
-    const double k = refresh / outFps;
-    const double n = CadenceEven(refresh, outFps) ? std::round(k) : std::ceil(k);
-    return std::max(1.0, n) * 1000.0 / refresh;
-}
-inline double Pix(int w, int h) { return double(w) * double(h) / (3840.0 * 2160.0); }
-inline double VfgCost(const Costs& c, int quality, int m, double pix)
-{
-    if (m < 2) return 0;
-    const double sizeVfg = 0.75 + 0.25 * pix;
-    const double med = c.vfgMedium[std::clamp(m, 2, kVfgMaxK) - 2], high = c.vfgHigh[std::clamp(m, 2, kVfgMaxK) - 2];
-    const double v = quality >= 2 ? high : quality <= 0 ? med * c.vfgLowShare : med;
-    return v * sizeVfg * c.card;
-}
-// style: 0 standard, 1 high bitrate, 2 streaming
-inline double VsrCost(const Costs& c, int level, int style, double pix)
-{
-    if (level < 1) return 0;
-    const double* t = style == 1 ? c.vsrUpHb : style == 2 ? c.vsrUpSt : c.vsrUp;
-    return t[std::min(level, 4) - 1] * pix * c.vsrP95 * c.card;
-}
 // the VFX VideoSuperRes QualityLevel for a style and tier (PushFPS videoSrQualityFor)
 inline int VsrQualityLevel(int style, int tier)
 {
@@ -180,23 +146,21 @@ struct Plan {
     std::string why;
 };
 
-// UpscaleTarget Screen with a known display height: the Windows rule (PushMpcAuto.h TargetExtent): up to 1440 -> 1440p,
-// up to 2160 -> 4K, above -> 5K
-inline int TargetForDisplay(int displayHeight) { return displayHeight <= 0 ? 2160 : displayHeight <= 1440 ? 1440 : displayHeight <= 2160 ? 2160 : 2880; }
-inline int EvenUp(double v) { return int(v + 0.5) & ~1; }
+// UpscaleTarget Screen (sizes.h ScreenTarget); an unknown display height: 4K
+inline int TargetForDisplay(int displayHeight) { return int(pm::kTargets[displayHeight <= 0 ? pm::kTarget4k : pm::ScreenTarget(uint32_t(displayHeight))].h); }
 
 inline Plan Decide(const Settings& s, const Source& src, const Display& d, const Caps& caps, Costs c)
 {
     Plan r;
     const double fps = src.fps > 1 ? src.fps : 23.976;
-    r.budgetMs = 1000.0 / fps * kBudgetShare;
+    r.budgetMs = 1000.0 / fps * pm::kBudgetShare;
     char b[512];
     std::string notes;
     // --- size: VSR to the target, or the source size when it is already there
     const double scale = double(s.targetH) / double(src.h);
     const bool atOutput = scale <= 1.05;
     int upW = src.w, upH = src.h;
-    if (!atOutput) { upW = EvenUp(src.w * scale); upH = EvenUp(src.h * scale); }
+    if (!atOutput) { upW = int(pm::Even(src.w * scale)); upH = int(pm::Even(src.h * scale)); }
     const bool wantVsr = caps.vsr && s.sharper != -1 && !atOutput;
     // --- style: Auto = high bitrate at every bitrate, never streaming (Windows rule: the standard style at level 4
     // flickers on still areas, the streaming style rings; measured on an RTX 5090, 2026-12-02)
@@ -206,9 +170,9 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     r.hdr = caps.hdr && !src.hdr && (s.sdrToHdr == 1 || (s.sdrToHdr == 0 && d.hdr));
     if (s.sdrToHdr >= 0 && !src.hdr && d.hdr && !caps.hdr) notes += "; RTX Video HDR not available";
     const int outW = wantVsr ? upW : src.w, outH = wantVsr ? upH : src.h;
-    const double pixOut = Pix(outW, outH);
+    const double pixOut = pm::Pix(outW, outH);
     const double base = (r.hdr ? c.hdr4k * pixOut * c.card : 0.0);
-    auto vsr = [&](int level) { return wantVsr ? VsrCost(c, level, style, pixOut) : 0.0; };
+    auto vsr = [&](int level) { return wantVsr ? pm::costs::vsrMs(c, pm::costs::vsrTable(c, style), level, pixOut) * c.card : 0.0; };
     // per shown frame: this route's conversion and readback, the window's composition, mpv's tone map of an HDR source
     const double showPer = (d.fullscreen ? 0.0 : c.compose4k) + (src.hdr && !d.hdr ? c.rendererTm4k : 0.0);
     auto over = [&](int m) { return (c.overheadPerOutput4k + showPer) * pixOut * c.card * m; };
@@ -225,27 +189,27 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     // the method: VFG where it runs (unless optical flow is asked for), else NVIDIA optical flow + our warp
     const bool useNvof = caps.nvof && (s.fgMethod == 1 || (!caps.vfg && s.fgMethod != 0));
     const double srcPix1080 = double(src.w) * double(src.h) / (1920.0 * 1080.0);
-    auto fgCost = [&](int quality, int m) { return useNvof ? NvofCost(c, m, srcPix1080, pixOut) : VfgCost(c, quality, m, pixOut); };
+    auto fgCost = [&](int quality, int m) { return useNvof ? NvofCost(c, m, srcPix1080, pixOut) : pm::costs::vfgMs(c, quality, m, pixOut); };
     if (s.smoother == 1) stop = "Smoother off";
     else if (!caps.vfg && !useNvof) { r.interpElsewhere = true; stop = "no VFG on this GPU (" + caps.vfgWhy + ") and no optical-flow hardware: interpolation by ml / rife / portable, this backend upscales"; }
     else if (s.smoother >= 2) { k = std::min(s.smoother, useNvof ? 8 : kVfgMaxK); stop = "your setting"; }
     else {
         auto pick = [&](int quality, std::string& why) {
-            int best = 1, lastFit = 1; double bestHold = HoldMs(refresh, d.vrr, fps); bool bestEven = true;
+            int best = 1, lastFit = 1; double bestHold = pm::HoldMs(refresh, d.vrr, fps); bool bestEven = true;
             why.clear();
             for (int m = 2; m <= (useNvof ? 8 : kVfgMaxK); ++m) {
                 const double out = fps * m;
-                if (out > refresh * kRefreshSlack) { snprintf(b, sizeof(b), "refresh %.2f Hz (%dx would be %.1f fps)", refresh, m, out); why = b; break; }
+                if (out > refresh * pm::kRefreshSlack) { snprintf(b, sizeof(b), "refresh %.2f Hz (%dx would be %.1f fps)", refresh, m, out); why = b; break; }
                 const double cost = base + vsr(level) + fgCost(quality, m) + over(m);
                 if (cost > r.budgetMs) { snprintf(b, sizeof(b), "GPU budget (%dx would take %.1f of %.1f ms)", m, cost, r.budgetMs); why = b; break; }
-                if (!d.vrr && refresh / out < 1.5 && cost + kFixedRefreshSpareMs > r.budgetMs) {
+                if (pm::EveryRefresh(refresh, d.vrr, out) && cost + pm::kFixedRefreshSpareMs > r.budgetMs) {
                     snprintf(b, sizeof(b), "GPU budget (%dx would take %.1f of %.1f ms; a new frame on every refresh of a fixed %.2f Hz needs %.0f ms spare)",
-                             m, cost, r.budgetMs, refresh, kFixedRefreshSpareMs);
+                             m, cost, r.budgetMs, refresh, pm::kFixedRefreshSpareMs);
                     why = b; break;
                 }
                 lastFit = m;
-                const double h = HoldMs(refresh, d.vrr, out);
-                const bool even = d.vrr || CadenceEven(refresh, out);
+                const double h = pm::HoldMs(refresh, d.vrr, out);
+                const bool even = d.vrr || pm::CadenceEven(refresh, out);
                 const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && ((even && !bestEven) || even == bestEven));
                 if (best == 1 || better) { best = m; bestHold = h; bestEven = even; }
             }
@@ -288,8 +252,8 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
         }
         // High at the same multiplier with 3 ms to spare (Auto quality only)
         if (k >= 2 && s.fgQuality < 0 && q == 1 && !useNvof) {
-            const double up = base + vsr(level) + VfgCost(c, 2, k, pixOut) + over(k);
-            if (up <= r.budgetMs - kHighSpareMs) q = 2;
+            const double up = base + vsr(level) + pm::costs::vfgMs(c, 2, k, pixOut) + over(k);
+            if (up <= r.budgetMs - pm::kHighSpareMs) q = 2;
         }
     }
     r.k = k; r.vfgQuality = q;

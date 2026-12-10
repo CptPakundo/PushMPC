@@ -5,7 +5,7 @@
 // (schema/players.json: pm_players.h, .ps1, .sh; contract: loadPlayers()); the component list (schema/components.json:
 // pm_components.h; contract: loadComponents(), a release.json against it: checkRelease()); the settings table
 // (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b; its core column -> core_wire_table.h,
-// its routes -> the app's pm_settings.js) and the Auto policy data (schema/auto/ ->
+// its routes and the app's layout, schema/layout.json -> the app's pm_settings.js) and the Auto policy data (schema/auto/ ->
 // logic/auto/policy_builtin.h, embedded as exact bytes). `node schema/gen.js` writes what is stale; `--check` only
 // compares (exit 1 when any output is stale or a table breaks its contract); stale() is the same check for tests.
 // Outputs are LF, byte-exact, so the check is the same on every OS.
@@ -25,7 +25,7 @@ const OUT = {
     psh: 'scripts/pm_players.sh',
     comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
-    jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes and what each does with a row (PmSettings)
+    jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes, the page's texts per row and its tabs (PmSettings)
 };
 
 // the per-run overrides (env name after the prefix): DATA_DIR = the data root folder, REG_ROOT = the HKCU-relative registry
@@ -157,7 +157,10 @@ function genPs1(j) {
     L.push('$PmEnvNames = @(');
     for (const n of j.env.names) L.push(`    ${psEsc(n)}`);
     L.push(')', `# the registry root this run uses (HKCU-relative): env ${j.env.prefix}REG_ROOT, else kRegRoot`,
-        `$PmRegRoot = if ($env:${j.env.prefix}REG_ROOT) { $env:${j.env.prefix}REG_ROOT } else { $PmNames.kRegRoot }`, '');
+        `$PmRegRoot = if ($env:${j.env.prefix}REG_ROOT) { $env:${j.env.prefix}REG_ROOT } else { $PmNames.kRegRoot }`,
+        '# a named kernel object of this root: pm::ScopedName (pm_root.h), the same name for the same root', 'function Get-PmScopedName([string]$base) {',
+        '    if ($PmRegRoot -ceq $PmNames.kRegRoot) { return $base }', '    [long]$h = 2166136261   # FNV-1a 32-bit',
+        '    foreach ($c in $PmRegRoot.ToCharArray()) { $h = (($h -bxor [int]$c) * 16777619) % 4294967296 }', "    '{0}-{1:x8}' -f $base, $h", '}', '');
     return L.join('\n');
 }
 
@@ -441,6 +444,9 @@ function rows(t) {
         const k = 'kind' in r ? kinds[r.kind] : {};
         const words = r.words || k.words || [], aliases = r.aliases || k.aliases || [];
         const val = new Map(words);
+        if ((r.ctype === 'string') !== /^[a-z][A-Za-z]*$/.test(r.list || '')) fail(`${f}: a text row, and only that, names its list`);
+        for (const w of Object.keys(r.say || {})) if (!val.has(w)) fail(`${f}: say names ${w}, no word of the row`);
+        if (r.range && /float|double/.test(r.ctype) && !(Number(r.step) > 0)) fail(`${f}: a fraction has a step`);
         for (const [a, to] of aliases) if (!val.has(to) || val.has(a)) fail(`${f}: alias ${a} -> ${to}`);
         const rng = r.range, d = r.default, real = r.ctype === 'float' || r.ctype === 'double';
         let dv;
@@ -484,14 +490,52 @@ function routes(t, R = rows(t)) {
         return { ...r, stages: r.stages || [], forces, caller, holds, state, name: 'kRoute' + camel(r.id) };
     });
 }
-// the app's view: per route only the stored rows it does not take from the user
-function genSettingsJs(t) {
-    const R = rows(t).filter((x) => x.key), lines = routes(t).map((r) => {
+// the app's tabs (schema/layout.json): every setting the app can offer stands in one place exactly once (a tab or a block);
+// the row itself says when it cannot: the store only reads it, or noRow with the reason
+const layoutJson = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/layout.json'), 'utf8'));
+function layout(l, R) {
+    const left = new Set(R.filter((x) => x.store !== 'read' && !x.noRow).map((x) => x.key)), ids = new Set();
+    const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${R.some((x) => x.key === k) ? 'stands twice, or its row cannot be offered' : 'is no stored setting'}`); };
+    for (const t of l.tabs) {
+        if (!/^[a-z]+$/.test(t.id) || ids.has(t.id) || !t.label || !t.cards.some((x) => x.rows.length)) fail(`layout: tab ${t.id}: id twice, no label or nothing in it`);
+        ids.add(t.id);
+        for (const x of t.cards) {
+            if (x.fold && !x.label) fail(`layout: ${t.id}: a fold has a label`);
+            for (const r of x.rows) if (typeof r === 'string') { place(r); const s = R.find((y) => y.key === r); if (!s.label || !s.tip) fail(`layout: ${r} has no label or no tip`); } else {
+                if (!fs.existsSync(path.join(root, 'app/ui', r.block + '.js'))) fail(`layout: block ${r.block} has no page script`);
+                r.holds.forEach(place);
+            }
+        }
+    }
+    if (left.size) fail(`layout: in no tab: ${[...left].join(', ')}`);
+    return l.tabs;
+}
+// the app's view: per route only the stored rows it does not take from the user; per row what the host's table does not carry
+// (players = those with no route that takes it); the tabs
+// what a row needs to have an effect (enabledIf, after those of its gates): a setting the page offers, earlier in the table (so no
+// two rows can grey each other), by its words, and one every route that takes the row takes too (else the row works without it there)
+function needs(x, t, R, P, tabs) {
+    const offered = tabs.flatMap((tab) => tab.cards.flatMap((k) => k.rows)), gates = x.core.map((g) => t.gates[g.gate]);
+    return Object.entries({ ...(gates.every(Boolean) ? Object.assign({}, ...gates) : {}), ...x.enabledIf }).map(([f, cond]) => {
+        const p = R.find((y) => y.field === f), [[op, words], more] = Object.entries(cond), bad = (why) => fail(`${x.field}: enabledIf ${f}: ${why}`);
+        if (!p || !offered.includes(p.key) || R.indexOf(p) >= R.indexOf(x)) bad('no earlier row of the page');
+        if (more || !['is', 'not'].includes(op) || !words.length || words.some((w) => !p.words.some(([v]) => v === w))) bad('is or not, with words of that row');
+        const r = P.find((y) => !y.state(x) && y.state(p)); if (r) bad(`route ${r.id} takes the row without it`);
+        return { key: p.key, [op]: words };
+    });
+}
+function genSettingsJs(t, l = layoutJson()) {
+    const R = rows(t).filter((x) => x.key), P = routes(t), tabs = layout(l, R);
+    for (const x of hostsOfRoutes(t)) if (!t.hosts[x]) fail(`host ${x} has no name`);
+    const of = (x) => { const n = needs(x, t, R, P, tabs); return { notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
+        ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}), ...(n.length ? { needs: n } : {}) }; };
+    const texts = R.map((x) => `    ${JSON.stringify(x.key)}:${JSON.stringify(of(x))}`);
+    const lines = P.map((r) => {
         const st = R.map((x) => [x.key, r.state(x)]).filter(([, v]) => v), of = (w) => st.filter(([, v]) => v === w).map(([k]) => k);
         return '    ' + JSON.stringify({ id: r.id, label: r.label, engine: r.engine, hosts: r.hosts, unused: of('unused'), caller: of('caller'),
             fixed: Object.fromEntries(st.filter(([, v]) => v !== 'unused' && v !== 'caller')) });
     });
-    return jsFile(SHEAD, 'pm_settings.js', 'PmSettings', 'PmSettings.routes (by registry value name)', `{ routes: [\n${lines.join(',\n')}\n] }`);
+    return jsFile(SHEAD, 'pm_settings.js', 'PmSettings', 'PmSettings.routes, .rows (by registry value name), .tabs', `{ routes: [\n${lines.join(',\n')}\n], rows: {\n${texts.join(',\n')}\n}, tabs: [\n${tabs.map((x) => '    ' + JSON.stringify(x)).join(',\n')}\n] }`);
 }
 
 function genSettings(t) {
@@ -500,11 +544,13 @@ function genSettings(t) {
     const bits = (p, l) => l.forEach((x, i) => L.push(`inline constexpr unsigned ${p}_${x} = 1u << ${i};`));
     const mask = (p, l) => l.map((x) => `${p}_${x}`).join(' | ') || '0u';
     bits('kHost', hostsOfRoutes(t)); bits('kEngine', engines); bits('kStage', Object.keys(t.stages).filter((x) => x !== 'none')); bits('kHold', t.holds);
-    L.push('', 'struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
+    const lists = [...new Set(R.map((x) => x.list).filter(Boolean))], listName = (x) => 'List::' + (x.list ? x.list[0].toUpperCase() + x.list.slice(1) : 'None');
+    L.push('', `enum class List { None, ${lists.map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} };   // where a text row's words come from, beside the table's own`);
+    L.push('struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
         '    const Word* words; int nWords; bool ranged; double lo, hi;',
         '    const char* def; const char* migrate; unsigned reach; const char* label; const char* tip;',
-        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '};',
+        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
         `inline constexpr const char* kVersion = "${c(t.version.value)}";`, '');
     for (const x of R) {
@@ -521,7 +567,7 @@ function genSettings(t) {
         const takes = P.map((r) => !r.state(x)), on = engines.filter((e) => P.some((r, i) => takes[i] && r.engine === e));
         L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
             + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, "${c(x.default)}", ${x.migrate ? `"${c(x.migrate)}"` : 'nullptr'}, `
-            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u},`);
+            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}},`);
     }
     L.push('};', `inline constexpr int kCount = ${R.length};`, '');
 
@@ -538,8 +584,8 @@ function genSettings(t) {
     L.push('// sets every member to a value no default has (the contract\'s start): each default moved by kPoison',
         'inline constexpr int kPoison = 1000;', 'inline constexpr double kPoisonReal = 1000.5;',
         'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...R.map((x) => `    s.${x.field} = ${off(x)};`), '}');
-    L.push('// f(the member of row i): the one way from a row to its member', 'template <class S, class F> void Visit(S& s, int i, F&& f)', '{',
-        '    const auto row = [&](auto& m) { if (i-- == 0) f(m); };', ...R.map((x) => `    row(s.${x.field});`), '}');
+    L.push('// f(the member of row i [, the same member of each of o]): the one way from a row to its member', 'template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)', '{',
+        '    const auto row = [&](auto&... m) { if (i-- == 0) f(m...); };', ...R.map((x) => `    row(s.${x.field}, o.${x.field}...);`), '}');
     L.push('// how many members differ between a and b', 'template <class S> int Diffs(const S& a, const S& b)', '{', '    return 0',
         ...R.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
     L[L.length - 1] += ';';
@@ -637,7 +683,7 @@ const all = () => ({ ...generate(load()), 'logic/settings/settings_table.h': gen
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });
 
-module.exports = { load, loadPlayers, loadComponents, checkRelease, generate, stale, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
+module.exports = { settingsTable, layoutJson, genSettingsJs, load, loadPlayers, loadComponents, checkRelease, generate, stale, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
 
 if (require.main === module) {
     const check = process.argv.includes('--check'), files = all(), st = stale(files);

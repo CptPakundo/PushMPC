@@ -235,3 +235,10 @@ $PmEnvNames = @(
 )
 # the registry root this run uses (HKCU-relative): env PUSHMPC_REG_ROOT, else kRegRoot
 $PmRegRoot = if ($env:PUSHMPC_REG_ROOT) { $env:PUSHMPC_REG_ROOT } else { $PmNames.kRegRoot }
+# a named kernel object of this root: pm::ScopedName (pm_root.h), the same name for the same root
+function Get-PmScopedName([string]$base) {
+    if ($PmRegRoot -ceq $PmNames.kRegRoot) { return $base }
+    [long]$h = 2166136261   # FNV-1a 32-bit
+    foreach ($c in $PmRegRoot.ToCharArray()) { $h = (($h -bxor [int]$c) * 16777619) % 4294967296 }
+    '{0}-{1:x8}' -f $base, $h
+}

@@ -1,4 +1,4 @@
-// TEST ONLY (P386, grain meter step b; PUSHMPC_TEST_GRAIN_METER=1, see grain_meter_capture.h): the grain meter's maths and the
+// The grain meter's maths (P386; its tiles: grain_meter_capture.h; its levels drive the grain merge) and the
 // worker thread that runs them on the read-back tiles, off the render path.
 // ref::      the CPU reference's back end (motion gate, rule G3, luma bands, rule A, cluster bootstrap, sparse-band inheritance,
 //            clip state) and ref::fe:: its pixel front end (phasecorr seed, REG16 align RF 8, warp_bic, flat mask, per-block
@@ -1020,7 +1020,7 @@ private:
     }
 };
 
-// P723g TEST ONLY (R7b, PUSHMPC_TEST_GRAIN_METER_C=1): meter (c)'s host derivation from the GPU block table (PushCoreGrain.h kHlslMc record:
+// P723g TEST ONLY (R7b, PUSHMPC_TEST_GRAIN_METER_C=1): meter (c)'s host derivation from the GPU block table (shaders/grain_meter.hlsl record:
 // 6400 x 11 doubles gx1 gy1 gx2 gy2 sp se sl f0y f0x f1y f1x, tile-major, 400 blocks a tile) the way meter_c.front / frontRest do it:
 // em = max of hypot over the two largest squared gradients, per tile flat = em <= numpy 40th percentile of the tile's 400 em,
 // pb / ge / lvl = sum / 256, fm = max over the 4 flow means (float of sum / 256) of |m - nearbyint(m)|.

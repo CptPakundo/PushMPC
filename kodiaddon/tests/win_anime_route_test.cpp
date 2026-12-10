@@ -4,7 +4,7 @@
 // stays fixed, and on Windows the plan never takes Video Super Resolution away.
 #include "win_anime_route.h"
 #include "kodi_engine.h"
-#include "../../filter/src/PushMpcAnimeSr.h"
+#include "../../logic/auto/anime_sr.h"
 #include "../../filter/src/PushMpcAnimeKeepUp.h"
 #include <cmath>
 #include <cstdio>

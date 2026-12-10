@@ -40,7 +40,7 @@
 #include <vector>
 #include "pm_pushcore.h"
 #include "win_anime_route.h"    // kodiaddon/src/engine: AnimeAutoSwitch (the measured class -> the anime model)
-#include "PushMpcAnimeSr.h"     // filter/src: the models' ids and their index as the bridge takes it
+#include "../../logic/auto/anime_sr.h"   // the models' ids and their index as the bridge takes it
 #include "PushMpcAnimeKeepUp.h" // filter/src: the lateness rule's constants, shared with the Kodi and VapourSynth routes
 
 namespace pmpc {

@@ -20,6 +20,7 @@ pushmpc/CMakeLists.txt
 pushmpc/include/**
 pushmpc/src/**
 pushmpc/res/**
+pushmpc/shaders/**
 pushmpc/tools/**
 scripts/pushmpc-install.ps1
 scripts/check-public.ps1

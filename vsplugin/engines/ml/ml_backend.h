@@ -21,6 +21,7 @@
 #include <vector>
 #include "../portable/hud_planes.h"   // HUD Lock (first path to the rule: it sets how the rule compiles)
 #include "pmml/pmml.h"
+#include "../../../logic/picture/cut.h"   // SmallPictureCut
 #include "../../src/backend.h"    // HeldPair (held-pair bypass)
 // the held-drawing repair (pushmpc/src/HeldRepair.h); a tree without it builds without the repair
 #if __has_include("../../../pushmpc/src/HeldRepair.h")
@@ -63,26 +64,6 @@ inline void FromPlanes16(const Planes16& s, int bits, const YuvOut& o)
             else for (int x = 0; x < w; ++x) row[x] = uint8_t(src[x]);
         }
     }
-}
-
-// a hard cut: the mean absolute luma difference of 1/8-size pictures above `threshold` of full scale (a pan of a
-// textured picture stays well below it at 1/8 size; a cut to unrelated content goes above)
-inline bool LooksLikeCut(const Planes16& a, const Planes16& b, int bits, double threshold = 0.12)
-{
-    const int f = 8, w = a.w / f, h = a.h / f;
-    if (w < 4 || h < 4) return false;
-    double sum = 0;
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            double sa = 0, sb = 0;
-            for (int dy = 0; dy < f; dy += 2)
-                for (int dx = 0; dx < f; dx += 2) {
-                    const size_t i = size_t(y * f + dy) * a.w + x * f + dx;
-                    sa += a.p[0][i]; sb += b.p[0][i];
-                }
-            sum += std::fabs(sa - sb) / 16.0;
-        }
-    return sum / (double(w) * h) / double((1 << bits) - 1) > threshold;
 }
 
 // a held drawing (backend.h HeldPair, source codes: ToPlanes16 keeps them): the pair's frames are the nearer real frame,
@@ -145,7 +126,7 @@ public:
         ToPlanes16(v, m_cur);
         HudReal(m_cur, contiguous ? &m_prev : nullptr);
         if (contiguous && grid.k > 1) {
-            const bool cut = LooksLikeCut(m_prev, m_cur, bits);
+            const bool cut = pm::cut::SmallPictureCut(m_prev.p[0].data(), m_cur.p[0].data(), m_prev.w, m_prev.h, bits);
             const bool held = !cut && LooksHeld(m_prev, m_cur);   // a held drawing: the cut branch, never the generator
             if (cut) ++cuts;
             if (held) ++heldPairs;
@@ -238,7 +219,7 @@ private:
     {
         HudReal(b, a);
         if (a && grid.k > 1) {
-            const bool cut = LooksLikeCut(*a, b, bits);
+            const bool cut = pm::cut::SmallPictureCut(a->p[0].data(), b.p[0].data(), a->w, a->h, bits);
             const bool held = !cut && LooksHeld(*a, b);   // a held drawing: the cut branch, never the generator
             if (cut) ++cuts;
             if (held) ++heldPairs;

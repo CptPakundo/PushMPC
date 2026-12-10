@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Names table test (design v4 s2.8, round N1). Run: node tests/names_test.js [--report <file>]
 //  1. generator: every file schema/gen.js generates is checked in byte for byte (its one stale() check)
+//  1b. the app's tabs: every stored setting in one place, else the generator refuses
 //  2. escaping: a backslash name and a '$' name come out right in each target
 //  3. drift: each table value with a "source" file:line still matches the literal at that line (until N2-N4 move it)
 //  4. literal grep self-test: a planted hard-coded name in a fixture is found, a clean fixture has no hit
@@ -24,6 +25,21 @@ const files = gen.generate(j);
 // 1
 const st = gen.stale();
 ok(!st.length, `every generated file is current (the generator's one check)${st.length ? ': stale ' + st.join(', ') : ''}`);
+
+// 1b: the app's tabs (schema/layout.json): each broken layout is refused for its own reason
+const broken = (why, edit) => { const l = gen.layoutJson(), t = gen.settingsTable(); edit(l, (f) => t.settings.find((r) => r.field === f)); let got = ''; try { gen.genSettingsJs(t, l); } catch (e) { got = e.message; }
+    ok(got.includes(why), `layout: refused with "${why}"${got.includes(why) ? '' : ' (got "' + got + '")'}`); };
+broken('Nope is no stored setting', (l) => l.tabs[0].cards[0].rows.push('Nope'));
+broken('Osd stands twice', (l) => l.tabs[0].cards[0].rows.push('Osd'));
+broken('in no tab: FrameLog', (l) => { for (const t of l.tabs) for (const c of t.cards) c.rows = c.rows.filter((r) => r !== 'FrameLog'); });
+broken('HdrToSdr stands twice, or its row cannot be offered', (l) => l.tabs[1].cards[0].rows.push('HdrToSdr'));
+broken('in no tab: HdrCurve', (l, row) => { delete row('hdrCurve').noRow; });
+broken('Osd has no label or no tip', (l, row) => { row('osd').tip = ''; });
+broken('animeModel: a text row, and only that, names its list', (l, row) => { delete row('animeModel').list; });
+broken('fgMethod: enabledIf smoother: route vs_ml takes the row without it', (l, row) => { row('fgMethod').enabledIf = { smoother: { not: ['Off'] } }; });
+broken('deband: enabledIf debandStrength: no earlier row of the page', (l, row) => { row('deband').enabledIf = { debandStrength: { not: ['Low'] } }; });
+broken('osdDetail: enabledIf osd: is or not, with words of that row', (l, row) => { row('osdDetail').enabledIf = { osd: { not: ['Never'] } }; });
+broken('block nothere has no page script', (l) => l.tabs[1].cards[1].rows.push({ block: 'nothere', holds: [] }));
 
 // 2
 const h = files[gen.OUT.h], ps1 = files[gen.OUT.ps1], sh = files[gen.OUT.sh], ch = files[gen.OUT.ch];

@@ -1,5 +1,5 @@
 // PushMPC's settings: the values, their words and their parsers. Pure (no OS call, no registry): Auto (Decide), the hosts and
-// the checks take a Settings as plain data; the stored copy (HKCU) is filter/src/PushMpcSettings.h LoadSettings / SaveSettings.
+// the checks take a Settings as plain data; the stored copy (HKCU) is filter/src/PushMpcSettings.h LoadSettings / UpdateSettings.
 //
 // Words are case-insensitive, absent = the default; every word list is the generated one (schema/settings.json ->
 // settings_table.h), read through FromWord below. What each setting means to the user: docs/user-guide.md (the settings
@@ -121,7 +121,7 @@ struct Settings {
     FgMethod fgMethod = FgMethod::Auto;
     VrrMode vrr = VrrMode::Auto;
     Upscaler upscaler = Upscaler::Auto;
-    std::wstring animeModel;   // AnimeModel: "" = Auto (the best that fits the source and this GPU), else a pmml model id (PushMpcAnimeSr.h)
+    std::wstring animeModel;   // AnimeModel: "" = Auto (the best that fits the source and this GPU), else a pmml model id (anime_sr.h)
     UpscaleTarget target = UpscaleTarget::Screen;
     CleanStrength strength = CleanStrength::Strong;   // Neural Rendering strength (CleanUpStrength): PushFPS's presets, Strong its default
     VsrStyle vsrStyle = VsrStyle::Auto;

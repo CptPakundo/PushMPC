@@ -269,7 +269,7 @@ static void TestAuto()
     CHECK(p.vsrStyle == 1 && p.vsrQuality >= 16 && p.vsrQuality <= 19, "high bitrate style: %d", p.vsrQuality);
     CHECK(TargetForDisplay(1440) == 1440 && TargetForDisplay(1080) == 1440 && TargetForDisplay(2160) == 2160 && TargetForDisplay(2880) == 2880 && TargetForDisplay(0) == 2160, "display height -> upscale target (Windows rule)");
     CHECK(VsrQualityLevel(2, 1) == 21 && VsrQualityLevel(2, 4) == 23 && VsrQualityLevel(0, 3) == 3, "VSR quality levels");
-    CHECK(CadenceEven(240, 120) && !CadenceEven(240, 143.86) && std::fabs(HoldMs(240, false, 143.86) - 8.333) < 0.01, "cadence");
+    CHECK(pm::CadenceEven(240, 120) && !pm::CadenceEven(240, 143.86) && std::fabs(pm::HoldMs(240, false, 143.86) - 8.333) < 0.01, "cadence");
 }
 
 // a synthetic fatbin: header + entries (kind, sm, ELF payload with e_flags)

@@ -41,7 +41,7 @@ name: mpv
 on:
   push:
     branches: ['track/mpv-native', 'track/mpv-native-*', 'track/linuxgpu', 'track/vendor-arm64', 'track/vendor-arm64-*']
-    paths: ['mpvnative/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'vsplugin/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml']
+    paths: ['mpvnative/**', 'logic/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'vsplugin/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml']
   # release.yml builds the release's native hook, mpv and the Plex proxy through this workflow (artifacts
   # mpvnative-hook-<runner>, mpvnative-windows, plexnative)
   workflow_call:
@@ -112,8 +112,8 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           scripts/ci-changes.sh \
-          'native|push|track/mpv-native track/mpv-native-* track/linuxgpu|mpvnative/** vsplugin/engines/** pushmpc/include/pushmpc/hud_*.h pushmpc/include/pushmpc/pm_names_c.h vsplugin/src/** vsplugin/stub/** pmml/** .github/workflows/mpv.yml' \
-          'arm64|push|track/vendor-arm64 track/vendor-arm64-*|mpvnative/** vsplugin/engines/** vsplugin/src/** pmml/** scripts/pmml-fetch.ps1 scripts/ml-runtime-pin.json scripts/pushmpc-install.ps1 scripts/runtime-pins.json scripts/nvidia-vfx-* .github/workflows/mpv.yml .github/workflows/pmml.yml'
+          'native|push|track/mpv-native track/mpv-native-* track/linuxgpu|mpvnative/** logic/** vsplugin/engines/** pushmpc/include/pushmpc/hud_*.h pushmpc/include/pushmpc/pm_names_c.h vsplugin/src/** vsplugin/stub/** pmml/** .github/workflows/mpv.yml' \
+          'arm64|push|track/vendor-arm64 track/vendor-arm64-*|mpvnative/** logic/** vsplugin/engines/** vsplugin/src/** pmml/** scripts/pmml-fetch.ps1 scripts/ml-runtime-pin.json scripts/pushmpc-install.ps1 scripts/runtime-pins.json scripts/nvidia-vfx-* .github/workflows/mpv.yml .github/workflows/pmml.yml'
 
   linux:
     needs: changes
@@ -541,7 +541,8 @@ jobs:
 
   hook-libs:
     needs: hook-cache
-    if: ${{ inputs.only == '' && (needs.hook-cache.outputs.hit != 'true') }}
+    # !cancelled() here and in every job below a skipped one (changes runs on a push only): without it GitHub skips the job too
+    if: ${{ !cancelled() && needs.hook-cache.result == 'success' && inputs.only == '' && (needs.hook-cache.outputs.hit != 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1017,7 +1018,7 @@ jobs:
   # Plex desktop / HTPC on Linux (Flathub): Plex bundles libmpv + FFmpeg 5.x (libavfilter.so.8); pushmpc_preload.so via
   # `flatpak override --env=LD_PRELOAD` adds vf_pushmpc. Self-test inside the sandbox with Plex's own libmpv.
   plex-linux:
-    if: ${{ inputs.only == '' && (github.event_name == 'workflow_dispatch' && inputs.plex_linux) }}
+    if: ${{ !cancelled() && needs.hook-libs.result == 'success' && inputs.only == '' && (github.event_name == 'workflow_dispatch' && inputs.plex_linux) }}
     needs: hook-libs
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1219,7 +1220,7 @@ jobs:
 
   plex-macos:
     needs: plexmac-cache
-    if: ${{ inputs.only == '' && (needs.plexmac-cache.result == 'success' && needs.plexmac-cache.outputs.hit != 'true') }}
+    if: ${{ !cancelled() && inputs.only == '' && (needs.plexmac-cache.result == 'success' && needs.plexmac-cache.outputs.hit != 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1353,7 +1354,7 @@ jobs:
   # players: no OpenGL on hosted runners) through their own folder's libmpv in a host.
   libmpv-players:
     needs: windows
-    if: ${{ inputs.only == '' && (inputs.part != 'extra' && format('{0}', inputs.tests) != 'false') }}
+    if: ${{ !cancelled() && needs.windows.result == 'success' && inputs.only == '' && (inputs.part != 'extra' && format('{0}', inputs.tests) != 'false') }}
     runs-on: windows-2025
     timeout-minutes: 40
     defaults: { run: { shell: pwsh } }

@@ -1,5 +1,5 @@
 // PushMPC HUD Lock: one fixed sequence of real frames through the plain C++ rule (hud_lock.h), hashed. The same
-// sequence runs through PushFPS's D3D12 passes on WARP (the patched tests/integration/PushGpuTests.cpp, "hud ref"),
+// sequence runs through PushFPS's D3D12 passes on WARP (pushmpc/tools/hud_lock_pass_test.cpp),
 // which checks the passes and this rule against each other frame by frame and prints this hash; every port's unit
 // test checks the hash on its own compiler and CPU, so one chain covers all of them (a compiler that contracts the
 // rule's arithmetic differently shows here). Test-only; header-only C++17.
@@ -13,7 +13,7 @@
 namespace pushmpc::hud::golden {
 
 constexpr int kW = 256, kH = 144;
-// the HUD: high-contrast stripes that never move (PushGpuTests' testHudLock)
+// the HUD: high-contrast stripes that never move
 inline bool HudAt(int x, int y) { return x >= 20 && x < 100 && y >= 10 && y < 40; }
 // RGBA8 picture: hashed noise shifted by `shift` (5 px a frame is a pan), raised by `drift` code values (a slow change
 // below the stillness threshold), with or without the HUD

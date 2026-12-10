@@ -5,7 +5,7 @@
 //  - VRR: the NVIDIA scope logic needs the player's window; without one (SMPlayer embeds mpv, MPC-QT is libmpv, vspipe)
 //    a fixed refresh is assumed, and said so;
 //  - plugin arguments override the HKCU\Software\PushMPC values;
-//  - full screen (the renderer's share per shown frame, PushMpcAuto.h ShowCost): mpv's window covering its monitor, or
+//  - full screen (the renderer's share per shown frame, plan_costs.h ShowCost): mpv's window covering its monitor, or
 //    mpv started with --fs, or display_fs from pushmpc-display.lua (mpv's own fullscreen property); else a window;
 //  - who tone-maps, and the mapping onto PushCoreSettings: route data + the one translation (logic/settings/to_core.h).
 #pragma once

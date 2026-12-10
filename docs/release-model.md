@@ -132,7 +132,7 @@ Bunny, 10 s) and runs `pushcore_gpu_harness` at 2x and 4x; a release is publishe
 ## Release checklist
 
 A release is made from `main`. The README and the release notes link to `blob/main`, `brew tap` reads `Formula/` on
-the default branch, and `deps.yml` builds the shared caches on `main` only, so `main` must hold the released commit.
+the default branch, and only runs on `main` fill the caches every branch shares, so `main` must hold the released commit.
 In this order:
 
 1. **Merge into `main`.** Merge the branch the release was prepared on into `main`, so that `main` is exactly the
@@ -142,9 +142,9 @@ In this order:
    test is skipped: no CI job then tests a graphics card's features. Note the run id: the next step tests this build.
 3. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
    hand), and `release.yml` builds the VLC, mpv and Kodi parts without their tests. So dispatch every test workflow on
-   `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv`,
+   `main` (`gh workflow run <file> --ref main`): `core`, `vendor-paths`, `integrations`, `mpv`,
    `vlc-plugin`, `kodi-addon`, `vsplugin`, `pmml`, `capture`, `pins` (`verify`, then `resolve`), `intel-video`, and
-   `apple` (its job metal too when the self-hosted Mac runner is there; `deps.yml` too when a pin changed). Start
+   `apple` (its job metal too when the self-hosted Mac runner is there). Start
    `integrations` with `jobs` = `all` and the dry run's id as `release_run`: without it, its jobs would test another
    build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
    archives) must install and test the formula (`brew install`, `brew test`). Note each run id; all must be green, and
@@ -164,7 +164,6 @@ In this order:
 | File | For |
 |---|---|
 | `avutil-61.dll`, `swscale-10.dll` | FFmpeg (pushcore imports) |
-| `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` | Visual C++ runtime, when the system has none |
 | `runtime_local\amd\fidelityfx\*` (loader, upscaler, frame generation) | FidelityFX: FSR upscaling, FSR frame generation, the optical flow DLSS-G uses (both packages) |
 | `runtime\config\ngx-local.json` | NGX project id (NVIDIA) |
 | `runtime\experimental\nvngx_vsr.dll` | RTX Video Super Resolution (NVIDIA) |
@@ -178,6 +177,11 @@ In this order:
 | `runtime\rife\*` (5 files, every vendor; 4 when PushFlow's pair is the source) | RIFE frame generation (SDR, 2X / 3X): a copy of the runtime's ONNX Runtime + DirectML pair and vs-mlrt's `rife_v4.26` / `rife_v4.22_lite` models (pinned download) |
 | `runtime\experimental\pushflow\*` (20 files, from PushFPS) | PushFlow frame generation (any DirectX 12 GPU) |
 | `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`, `licenses\*` | the package's licence texts |
+
+Microsoft's Visual C++ runtime does not come from the package. Setup takes it from Microsoft (`runtime-pins.json` `VcRuntime`, x64 and
+ARM64) and puts the files beside every DLL that needs them (runtime, PushFlow runtime, VapourSynth), because a clean Windows has none.
+`pushmpc-install.ps1 status -Verify` lists any that are missing.
+
 ## Building a release
 
     updater\build.cmd                          (PushMpcUpdater.exe; it goes into the filter component)
