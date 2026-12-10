@@ -181,7 +181,7 @@ def load_check():   # row h: what the runtime's load check counts; one added DLL
         if not rc: files = new
 def own_record():   # row j: what uninstall leaves is what was there before, whatever state.json holds
     global INS
-    pot, fd, exe, lav = ROOT + r'\Pot', stage('2.0.1', None), os.path.join(WORK, 'PotPlayerMini64.exe'), os.path.join(WORK, 'LAVVideo.ax'); write(exe, b'x'); write(lav, b'x')
+    pot, fd, exe, lav = ROOT + '-Pot', stage('2.0.1', None), os.path.join(WORK, 'PotPlayerMini64.exe'), os.path.join(WORK, 'LAVVideo.ax'); write(exe, b'x'); write(lav, b'x')
     add = lambda n, **v: [subprocess.run(['reg', 'add', f'HKCU\\{pot}\\Override\\{n}', '/v', k, '/t', 'REG_DWORD' if isinstance(d, int) else 'REG_SZ', '/d', str(d), '/f'], capture_output=True) for k, d in v.items()]
     listed = lambda: sorted((e, *sorted(reg(key=f'{pot}\\Override\\{e}').items())) for e in (f'{n:04}' for n in range(8)) if reg(key=f'{pot}\\Override\\{e}'))
     flags = [a for a in SETUP if a != '-NoPotPlayer'] + ['-PotRegRoot', 'HKCU:\\' + pot, '-PotPlayerExe', exe, '-PotLavPath', lav]
@@ -192,7 +192,7 @@ def own_record():   # row j: what uninstall leaves is what was there before, wha
             def damage():   # cut = inside the last, nested value (a first install: a cut piece of an old file)
                 b = open(sj, 'rb').read() if os.path.exists(sj) else b'\xef\xbb\xbf{\r\n    "choices":  {\r\n        "vendor"'
                 os.path.exists(sj) and os.remove(sj); how != 'gone' and write(sj, (b[:b.find(b'"vendor"') + 5] if b'"vendor"' in b else b) if how == 'cut' else b'')
-            subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
+            for k in (ROOT, pot): subprocess.run(['reg', 'delete', 'HKCU\\' + k, '/f'], capture_output=True)   # beside the settings root: uninstall removes that whole
             add('0000', Type=1, Disabled=0, Name='LAV Video Decoder' if own_lav else 'A filter of the user', CLSID='{EE30215D-164F-4A92-A4EB-9D4C13390F9F}' if own_lav else '{00000000-1111-2222-3333-444444444444}', Path=lav, FilterType=0, Merit=0x00800003, MeritHi=0, mod0000='{73646976-0000-0010-8000-00AA00389B71}')
             add('0001', Type=0, Disabled=0, Name='VapourSynth Filter', CLSID='{3AB7506B-FC4A-4144-8EE3-A97FAB4F9CB3}'); add('0002', Type=0xFFFFFFFE); was = listed()
             rcs = []
@@ -207,7 +207,7 @@ def own_record():   # row j: what uninstall leaves is what was there before, wha
             expect('j', f'{how}{", the user has LAV and a pmml folder" if own_lav else ""}: install, repair, uninstall exit 0 ({rcs}), one entry of ours in between ({len(mine)})', rcs == [0, 0, 0] and len(mine) == 1)
             expect('j', f'{how}: PotPlayer\'s list as before{"" if svp else ", SVP stays off and Setup says so"} {"" if end == was else end} {said}', end == was and svp != any('switched off in PotPlayer' in l for l in said))
             expect('j', f'{how}: VLC put back, only {"the foreign pmml folder and " if own_lav else ""}logs left ({left})', left == ['logs'] + ['pmml'] * own_lav + ['vlc.back'])
-    finally: os.environ.update(kept)
+    finally: os.environ.update(kept); subprocess.run(['reg', 'delete', 'HKCU\\' + pot, '/f'], capture_output=True)
 def ms_files():   # row i
     global INS
     stub, rel = lambda n: open(os.path.join(STUBS, n), 'rb').read(), OVR.replace('/', '\\')
