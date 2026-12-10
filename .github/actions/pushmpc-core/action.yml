@@ -108,7 +108,7 @@ runs:
       shell: bash
       run: |
         set -e
-        gh release download "$FFX1_TAG" -R GPUOpen-LibrariesAndSDKs/FidelityFX-SDK -p '*.zip' -O ffx1.zip && unzip -q ffx1.zip -d ffx1
+        gh release download "$FFX1_TAG" -R GPUOpen-LibrariesAndSDKs/FidelityFX-SDK -p '*.zip' -O ffx1.zip && python -m zipfile -e ffx1.zip ffx1   # the runner image has no unzip since 2026-12-07
 
     - name: FidelityFX 1.x optical flow (static, /MT)
       shell: pwsh
