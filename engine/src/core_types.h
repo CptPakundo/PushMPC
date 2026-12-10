@@ -27,6 +27,7 @@ namespace pushmpc::core {
 
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
+inline double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
 // a source frame that waits for its turn
 struct Pending {

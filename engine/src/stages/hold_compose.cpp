@@ -201,7 +201,7 @@ void HoldComposeStage::runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& gra
     const int sides = holdSplit ? 2 : 1;
     const int ct = timing_->routeTimer.begin(w.imm.Get(), b.sourceIndex);
     const float out2src = config_->stream.width ? float(graph.workWidth()) / float(config_->stream.width) : 1.f;
-    const float px = holdCellPx.load() * out2src;
+    const float px = cells_->px.load() * out2src;
     const double a100 = double(b.out.batch.a100ns), span = double(b.out.batch.b100ns) - a100;
     bool pairHeld = false, pairFlash = false, pairUnexpl = false;
     uint8_t cls = 0;   // the stage block: what this pair's compose carried
@@ -226,7 +226,7 @@ void HoldComposeStage::runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& gra
                 pass.flags |= p.whole ? pushmpc::HoldCompose::kWhole : pushmpc::HoldCompose::kMask;
                 if (p.nearest) pass.flags |= pushmpc::HoldCompose::kNearest;
                 pass.tSwitch = p.tSwitch;
-                if (!p.whole && !holdPass.setMask(w.imm.Get(), p.mask, p.w, p.h, holdCoverW.load(), holdCoverH.load(), 2.0f)) { ++holdFail; continue; }
+                if (!p.whole && !holdPass.setMask(w.imm.Get(), p.mask, p.w, p.h, cells_->coverW.load(), cells_->coverH.load(), 2.0f)) { ++holdFail; continue; }
                 pairHeld = true; pairFlash = pairFlash || p.whole; pairUnexpl = pairUnexpl || (!p.whole && (p.kinds & HoldPlan::Unexplained));
             }
             if (pick.line) pass.flags |= pushmpc::HoldCompose::kLineArt;
@@ -319,11 +319,11 @@ int HoldComposeStage::composeDeferred(GpuWork& w, veyra::pipeline::EnhanceGraph&
     holdSnapRing.Composed(b.hold.snap, w.value11);
     return PUSHCORE_OK;
 }
-void HoldComposeStage::logClose(const HoldPlanState& plan, bool signsOn) {
+void HoldComposeStage::logClose(const FramePlanner& plan, bool signsOn) {
     veyra::log::info("pushcore", std::format("hold compose: {} pairs held ({} flash / impact pairs whole, {} with an unexplained object held), {} generated frames composed, {} with line art; "
         "{} pairs gated (not animation), {} failures; block match {:.2f} ms a pair (planner thread); class {} (0 unknown, 1 feature, 2 TV limited, 3 mixed CG); "
         "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs with over half the cells changed, {} with no plan (nothing composed); cut guard: {} pairs held, {} answer not known (whole holds only); {} Camera only plans after a whole-frame lay-in (camera scaled)",
-        holdPairs, holdFlashes, holdUnexplPairs, holdFrames, holdLineFrames, holdGated, holdFail, plan.holdMatchMs.load(), plan.animClassNow.load(), plan.holdScrollPairs.load(), holdShedPairs,
+        holdPairs, holdFlashes, holdUnexplPairs, holdFrames, holdLineFrames, holdGated, holdFail, plan.matchMs(), plan.animClass(), plan.scrollPairs(), holdShedPairs,
         signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs, holdGuardHeld, holdGuardUnknown, holdAfterLayIn));
     // the path the composes took (the -Step mpchold proof: pairs actually deferred, not only the path asked for) and the
     // route's D3D11 GPU times (timestamps after any queued wait: a compose p50 far below the FG group = the compose only)

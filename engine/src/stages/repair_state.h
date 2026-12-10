@@ -1,4 +1,4 @@
-// repair_state.h: the state of the source repair: its span streams, its planner thread and the frames under way
+// repair_state.h: the state of the source repair: its span streams and the frames under way (its plans: planner.h)
 #pragma once
 #include "engine/src/core_types.h"
 #include "engine/src/gpu_timers.h"
@@ -11,11 +11,8 @@
 #include "veyra/gfx/AmfFrcBackend.h"
 #include "veyra/gfx/FsrFgPresenter.h"   // VEYRA_FSR_PAIR_API: the anime FSR pair hunks of the engine patch named in scripts/engine-pin.json
 #include <atomic>
-#include <condition_variable>
-#include <cstdlib>
 #include <deque>
 #include <map>
-#include <mutex>
 #include <set>
 #include <thread>
 #include <tuple>
@@ -58,13 +55,7 @@ struct SpanStreams {
 // source repair: cells, regions and the cadence evidence per frame
 struct RegionState {
     pushmpc::RegionRepair repairPass;
-    std::map<uint64_t, pushmpc::held::CellGrid> gridOf;
-    std::map<uint64_t, pushmpc::held::RegionFrame> regionOf;   // seq -> its change against seq - 1
     std::map<uint64_t, uint32_t> slotOf;                       // seq -> ingress slot (while it is alive)
-    std::map<uint64_t, bool> whollyHeld;                       // seq -> the whole frame repeats the one before (strict test, or a phase-locked repeat)
-    std::set<uint64_t> repeatSeq;                              // planner thread: the phase-locked repeats among them (round 16)
-    uint64_t repeatMovers = 0;                                 // planner thread: repeats with a mover of their own, planned per cell (round 16)
-    pushmpc::held::NoiseFloor noiseFloor;                      // the clip's cell noise: the change threshold follows it
     static constexpr uint32_t kEvidencePairs = 240;            // the pairs the evidence looks back over
     pushmpc::held::CadenceEvidence evidence{kEvidencePairs};              // the live-action gate for partly held frames
     pushmpc::held::CadenceEvidence partialEvidence{kEvidencePairs};       // round 17: exact partial holds only (DrawnEvidence)
@@ -100,33 +91,8 @@ struct MidpointState {
     double midErrSum = 0;                                      // their phase error (sum, in spans)
 };
 
-// the planner thread: its queue and the plans it made
-struct PlannerState {
-    // ---- the planner thread: classification (CompareRegions) and PlanRepairs off the submit thread (3-4 + 2-9 ms per
-    // source frame, measured offline). It owns gridOf, regionOf, whollyHeld, noiseFloor and cadenceHist; the submit thread
-    // queues jobs and takes finished plans. A seek bumps planEpoch: the thread then starts over.
-    // repeat (round 16): a phase-locked repeat (HeldFrames.h RepeatCadence): wholly held for the plan, no evidence of drawings
-    // drawn (round 19): the submit thread's drawn-animation evidence (holdAnimNow) when it queued the frame: the planner reads
-    // it from the job, not from the live flag (which the submit thread has moved on by then, by a number of frames that
-    // depends on timing)
-    struct PlanJob { uint64_t seq = 0, epoch = 0; bool plan = false, wholly = false, repeat = false, drawn = false; int64_t pts = INT64_MIN; pushmpc::held::CellGrid grid; };
-    std::thread planner;
-    std::mutex planMx;
-    std::condition_variable planCv;
-    std::deque<PlanJob> planJobs;
-    std::map<uint64_t, PlanResult> plans;
-    uint64_t planEpoch = 0, lastQueued = 0, lastPlanQueued = 0; bool anyQueued = false, anyPlanQueued = false, planStop = false;
-    uint64_t firstQueued = 0;                  // the first frame classified in this epoch
-    uint64_t lastPlanDone = 0; bool anyPlanDone = false;   // the newest plan the planner finished in this epoch (planMx)
-    // round 14 (log only): the planner thread's own time per job and its longest backlog, this graph (read after stopPlanner)
-    uint64_t plClassN = 0, plPlanN = 0; double plClassMs = 0, plClassMax = 0, plPlanMs = 0, plPlanMax = 0; size_t plBacklogMax = 0;
-    pushmpc::held::CellCadence cadenceHist;
-    pushmpc::held::PlanStats planStats = [] { pushmpc::held::PlanStats p; const char* e = std::getenv("PUSHMPC_REPAIR_TRACE"); p.trace = e && std::atoi(e) == 1; return p; }();   // planner thread (round 16: parts held as drawn); read after stopPlanner
-};
-
 // source repair: thresholds, command lists and timestamp queries
 struct RepairPassState {
-    std::atomic<float> planThr{pushmpc::held::kCellChangeCodes}, planNoise{0.f};
     ComPtr<ID3D11Texture2D> repairOut;                         // NV12 / P010 with plane UAVs
     uint64_t pairA = UINT64_MAX, pairB = UINT64_MAX; int pairParity = 0;   // what the span stream holds now
     pushmpc::SpanGuard spanGuard;                              // the hold on cuts, for every span stream

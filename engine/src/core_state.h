@@ -118,7 +118,6 @@ struct DeadlineClock {
     // graph only (cleared with the graph's cost windows); not cleared at the arm: the measure starts at the hand-off, so
     // the held queue does not change it, and the arm is where it is needed
     std::deque<double> handoutHist; double handoutP95 = 0; bool leadLogged = false, leadCapLogged = false;
-    uint64_t planDeadlineGone = 0; Clock::time_point planDeadlineLast{};   // P361: frames that went at the deadline without their plan (per graph)
     uint64_t deadlineFlushes = 0, deadlineGraphBase = 0; bool inDeadline = false;   // base: the count at this graph's start (round 12's per-graph line)
 };
 
@@ -147,6 +146,13 @@ struct SourceInterval {
     pushmpc::content::IntervalMeter intervalMeter;   // submit thread
     std::atomic<double> measuredIntervalMs{0.0};
 };
+inline double SourceIntervalMs(const OpenConfig& config, const SourceInterval& interval) {
+    constexpr double kMsPerSecond = 1000.0, kFilmFps = 23.976;   // a stream without a rate counts as film
+    const double m = interval.measuredIntervalMs.load(std::memory_order_relaxed);
+    if (m > 1.0) return m;
+    const auto& stream = config.stream;
+    return stream.fpsNum > 0 && stream.fpsDen > 0 ? kMsPerSecond * double(stream.fpsDen) / double(stream.fpsNum) : kMsPerSecond / kFilmFps;
+}
 
 // the frame description handed to the graph
 struct FrameInput {

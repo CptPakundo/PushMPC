@@ -1,9 +1,9 @@
 // hold_compose.h: the hold compose in the form stage.h asks for: the generated frames of a pair composed with its hold plans (HoldPlan.h,
-// PushCoreHold.h, HoldDefer.h) on the host's device, after the graph and before egress. The planner thread makes the plans (hold_plan_state.h).
+// PushCoreHold.h, HoldDefer.h) on the host's device, after the graph and before egress. The planner thread makes the plans (planner.h).
 #pragma once
 #include "engine/src/core_state.h"
 #include "engine/src/gpu_work.h"
-#include "engine/src/stages/hold_plan_state.h"
+#include "engine/src/stages/planner.h"
 #include "engine/src/stages/stage.h"
 #include "pushmpc/src/PushCoreHold.h"   // the compose pass
 #include "pushmpc/src/HoldDefer.h"   // round 6b: the hold compose without a GPU wait on the host's D3D11 context
@@ -18,7 +18,7 @@ public:
     static constexpr stagecost::Stage kStage = stagecost::Compose;
     // what the graph costs against the source's interval: the extras (line art, sign hold) are shed from it
     struct Budget { double graphP95 = 0, intervalMs = 0; uint32_t multiplier = 1; };
-    void reads(const OpenConfig& config, StageTiming& timing) { config_ = &config; timing_ = &timing; }   // both live as long as the stage
+    void reads(const OpenConfig& config, StageTiming& timing, const CellCover& cells) { config_ = &config; timing_ = &timing; cells_ = &cells; }   // all live as long as the stage
     void modes(bool flashOnly);   // the animation mode and the holds of each side, from the settings
     bool wanted() const { return holdSplit || holdMode[0] != pushmpc::held::AnimMode::Full || holdFlg[0] != 0; }
     bool open(Device11& device);   // for one graph: its shaders, its counts from zero; false = not available here (why())
@@ -29,7 +29,7 @@ public:
     int composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, uint32_t gap, uint64_t seq, bool drawn, bool mayDefer, const Budget& at);
     int composeDeferred(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, bool& ready);
     void clipRepairToSplit(PlanResult& r, uint64_t seq) const;
-    void logClose(const HoldPlanState& plan, bool signsOn);
+    void logClose(const FramePlanner& plan, bool signsOn);
 
     // ---- anime round 5: the hold compose (HoldPlan.h, PushCoreHold.h) ----
     // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. holdOn: plans are made
@@ -39,7 +39,6 @@ public:
     pushmpc::held::AnimMode holdMode[2]{};
     uint32_t holdFlg[2]{};
     uint64_t holdSwapAt = UINT64_MAX;                            // PUSHMPC_AB_SWAP=<source frame>: the sides swap there
-    std::atomic<float> holdCellPx{4.f}, holdCoverW{1.f}, holdCoverH{1.f};
     // Budget (research §9), round 16 (the user's decision 8): the multiplier drops first, line-art protection and the sign
     // hold stay: they are shed only at 2x, the lowest multiplier (HeldFrames.h HoldShed). holdShedPairs counts the pairs
     // without them.
@@ -74,11 +73,13 @@ private:
     int snapshotPrev(GpuWork& w, ID3D12Resource* src);
     const OpenConfig* config_ = nullptr;
     StageTiming* timing_ = nullptr;
+    const CellCover* cells_ = nullptr;
 };
 static_assert(Stage<HoldComposeStage>);
 
 struct HoldState {
     HoldComposeStage hold;
+    std::atomic<bool> holdAnimNow{false};   // submit thread: the drawn evidence is there (line art, sign hold, held objects)
 };
 
 }  // namespace pushmpc::core
