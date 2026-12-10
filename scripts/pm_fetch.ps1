@@ -83,6 +83,7 @@ function Get-VcNeeds([string]$path) {
         $n = $r.ReadUInt16(); $opt = $pe + 24; $sec = $opt + ((At ($pe + 20)) -band 0xFFFF)
         $dirs = $opt + $(if (((At $opt) -band 0xFFFF) -eq 0x20B) { 112 } else { 96 })
         $map = @(for ($i = 0; $i -lt $n; $i++) { $va = At ($sec + 40 * $i + 12); $size = $r.ReadUInt32(); , @($va, $size, $r.ReadUInt32()) })
+        if (@($map | Where-Object { $_[2] -and $_[1] + $_[2] -gt $s.Length }).Count) { throw 'the file is cut short' }
         function Off([int64]$rva) { foreach ($m in $map) { if ($rva -ge $m[0] -and $rva -lt $m[0] + $m[1]) { return $rva - $m[0] + $m[2] } } }
         $names = foreach ($t in @(8, 20, 12), @(104, 32, 4)) {   # the import and the delay-import table: directory, entry size, name field
             $rva = At ($dirs + $t[0]); if (-not $rva) { continue }
@@ -107,30 +108,47 @@ function Get-VcGaps([string[]]$paths) {
         if (-not $have[$k]) { $have[$k] = $true; [pscustomobject]@{ Folder = $f.Dir; Arch = $f.Arch; Name = $n; By = $f.Name; Text = "$($f.Name) needs $n ($($f.Arch)), which is not in $($f.Dir)" } }
     } }
 }
+# One entry of the pinned package to $out: written beside it as <out>.vcpart, read back against the entry's bytes, then renamed. A
+# file already there is replaced only when it is the beginning of this one (a write that was cut off). '' or why not.
+function Expand-VcFile($entry, [string]$out) {
+    $m = New-Object IO.MemoryStream; $s = $entry.Open(); try { $s.CopyTo($m) } finally { $s.Dispose() }
+    $new = $m.ToArray(); $part = "$out.vcpart"
+    if (Test-Path -LiteralPath $out) {
+        $old = [IO.File]::ReadAllBytes($out)
+        if ($old.Length -ge $new.Length -or [BitConverter]::ToString($old) -cne [BitConverter]::ToString($new, 0, $old.Length)) { return "$out is there, but not the one from Microsoft's package" }
+    }
+    try {
+        [IO.File]::WriteAllBytes($part, $new)
+        if (-not (Test-PinnedFile $part "$([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($new)).Replace('-', '')) $($entry.Length)")) { throw 'the written file differs' }
+        Move-Item -LiteralPath $part $out -Force
+    } finally { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+    return ''
+}
 # Fills those gaps under $dir from Microsoft's own redistributable package ($pins: runtime-pins.json VcRuntime, one version for x64
-# and arm64; its archive's SHA-256 is the pin of every file in it). What cannot be filled is left and said: '' or one line.
+# and arm64; its archive's SHA-256 is the pin of every file in it). What cannot be filled is left and said: { Error = '' or one
+# line; Added = the files that came }.
 function Add-VcRuntime($pins, [string]$dir, [string]$cache) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $got = @{}; $err = @{}   # per processor: the package's fetch, '' = there (one try each); per file: why not
-    while ($gaps = @(Get-VcGaps $dir | Where-Object { -not $err["$($_.Folder)|$($_.Name)"] })) {   # again after a round: these DLLs need each other
-        foreach ($g in $gaps) {
-            if (-not $g.Arch) { $err["$($g.Folder)|$($g.Name)"] = $g.Text; continue }
-            $p = $pins.$($g.Arch); $out = Join-Path $g.Folder $g.Name; $why = ''
+    Get-ChildItem -LiteralPath $dir -Recurse -File -Force -Filter '*.vcpart' | Remove-Item -Force   # of a run that was stopped
+    $got = @{}; $err = @{}; $added = @()   # per processor: the package's fetch, '' = there (one try each); per row of the walk: why not
+    while ($gaps = @(Get-VcGaps $dir | Where-Object { -not $err["$($_.Folder)|$($_.Name)|$($_.Arch)"] })) {   # again after a round: these DLLs need each other
+        foreach ($g in @($gaps | Sort-Object Arch)) {   # a damaged file's own row first: the row of what needs it may mend it
+            $k = "$($g.Folder)|$($g.Name)|"
+            if (-not $g.Arch) { $err[$k] = $g.Text; continue }
+            $p = $pins.$($g.Arch); $out = Join-Path $g.Folder $g.Name
             if ($p) { $zip = Join-Path $cache (Split-Path $p.url -Leaf) }
             if (-not $got.ContainsKey($g.Arch)) { $got[$g.Arch] = if ($p) { Save-PinnedUrl $p.url $p.pin $zip } else { "no pinned package for $($g.Arch) ($($g.By))" } }
-            if ($got[$g.Arch]) { $why = $got[$g.Arch] }
-            elseif (Test-Path -LiteralPath $out) { $why = "$out is there, but damaged or for another processor than $($g.By)" }
-            else {
-                $z = [IO.Compression.ZipFile]::OpenRead($zip)
+            $why = $got[$g.Arch]; $z = $null
+            if (-not $why) {
                 try {
-                    $e = $z.GetEntry($p.folder + $g.Name)
-                    if ($e) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out) } else { $why = "$($g.By) needs $($g.Name), which Microsoft's package $($pins.version) lacks" }
-                } finally { $z.Dispose() }
+                    $z = [IO.Compression.ZipFile]::OpenRead($zip); $e = $z.GetEntry($p.folder + $g.Name)
+                    $why = if ($e) { Expand-VcFile $e $out } else { "$($g.By) needs $($g.Name), which Microsoft's package $($pins.version) lacks" }
+                } catch { $why = "$out could not be written ($($_.Exception.GetBaseException().Message.Trim()))" } finally { if ($z) { $z.Dispose() } }
             }
-            if ($why) { $err["$($g.Folder)|$($g.Name)"] = $why }
+            if ($why) { $err[$k + $g.Arch] = $why } else { $added += $out; $err.Remove($k) }
         }
     }
-    return (@($err.Values | Sort-Object -Unique) -join '; ')
+    return [pscustomobject]@{ Error = @($err.Values | Sort-Object -Unique) -join '; '; Added = $added }
 }
 # A Save-PinnedMembers row from a runtime-pins.json entry (url / pin of an archive if any, signer) and its file sets { <path> = [<source>, pin] }
 function Get-PinnedRow($j, $sets) {

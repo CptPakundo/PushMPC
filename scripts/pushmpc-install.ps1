@@ -959,12 +959,21 @@ function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
 }
 # Microsoft's Visual C++ runtime beside every DLL under $dir that needs it (pm_fetch.ps1 Add-VcRuntime finds them). A failure is a
 # warning: a PC with Microsoft's runtime installed needs none of them, and on another the updater's load check names what is missing.
-# Every install and repair comes here for every such folder, so what one run could not get, the next one does. $true: nothing is missing.
+# Every install and repair comes here for every such folder, so what one run could not get, the next one does. Returns its result.
 function Add-VcFiles([string]$dir) {
-    if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return $true }
-    $err = try { Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) } catch { $_.Exception.Message }
-    if ($err) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir} (the next Setup tries again): $err" }
-    return -not $err
+    $vc = [pscustomobject]@{ Error = ''; Added = @() }
+    if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return $vc }
+    try { $vc = Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) } catch { $vc.Error = $_.Exception.Message }
+    if ($vc.Error) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir} (the next Setup tries again): $($vc.Error)" }
+    return $vc
+}
+# The same for a runtime that has its manifest: in place (files are only added or mended), then recorded there.
+function Complete-RuntimeVc([string]$dir) {
+    $vc = Add-VcFiles $dir; $m = Read-Manifest $dir; $kv = $m.kv; $had = @($m.files | ForEach-Object { $_.Rel })
+    if ($DryRun -or -not $vc.Added.Count) { return }
+    $new = @(Get-RuntimeDlls $dir | Where-Object { $had -notcontains $_ })
+    $kv['optional'] = @(@("$($kv['optional'])" -split '\|') + $new | Where-Object { $_ } | Sort-Object -Unique) -join '|'
+    Write-Manifest $dir $kv; Info "Microsoft's Visual C++ runtime: $($vc.Added.Count) missing files added"
 }
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
 # the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
@@ -1264,9 +1273,7 @@ function Prepare-Runtime($pkg = $Runtime) {
     $dest = Join-Path $InstallDir "staging\runtime-$($pkg.Version)"
     foreach ($base in @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))) {
         if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
-        $had = @(Get-RuntimeDlls $base); [void](Add-VcFiles $base)   # in place: it only adds files, so nothing is fetched or copied again
-        $new = @(Get-RuntimeDlls $base | Where-Object { $had -notcontains $_ })
-        if ($new.Count) { $kv = (Read-Manifest $base).kv; $kv['optional'] = @(@("$($kv['optional'])" -split '\|') + $new | Where-Object { $_ } | Sort-Object -Unique) -join '|'; Write-Manifest $base $kv; Info "Microsoft's Visual C++ runtime: $($new.Count) missing files added" }
+        Complete-RuntimeVc $base   # in place, so nothing is fetched or copied again
         if (Test-RuntimeCurrent $base $pkg) { Info "Runtime: $base"; return $base }
         Step "Runtime: $base with the upstream overlays"
         if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { return $(if ($DryRun) { $null } else { $base }) }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
@@ -2173,7 +2180,7 @@ function Get-VsSearchPath {
 # loads the programs of Python's folder and of the one with VSScript.dll: what these lack must be in Windows' own folder, where the
 # loader looks next. A plugin that lacks a file only stays out itself.
 function Complete-VapourSynth {
-    if (Add-VcFiles $VsRuntimeDir) { return 'ours' }
+    if (-not (Add-VcFiles $VsRuntimeDir).Error) { return 'ours' }
     $start = @($VsRuntimeDir, (Get-VsScriptDir $VsRuntimeDir) | Sort-Object -Unique | ForEach-Object { Get-ChildItem -LiteralPath $_ -File } | ForEach-Object FullName)
     if (@(Get-VcGaps $start | Where-Object { -not $_.Arch -or -not (Test-Path -LiteralPath "$env:SystemRoot\System32\$($_.Name)") }).Count) { return '' }
     return 'ours'
