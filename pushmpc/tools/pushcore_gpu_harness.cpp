@@ -49,8 +49,8 @@
 //   alone must start the stream over
 // --step-out S: a --step-mode 1 seek flushes as soon as source frame S is out, whatever waits behind it; with S the last frame whose
 //   look-ahead is complete at --step-at, every run shows and drops the same frames
-// --prepared 1: every synthetic picture is made before the first submit. Made during the run one costs up to 100 ms of CPU, and after 250 ms
-//   without a submit the core takes the stream for paused: it then plans held frames without their look-ahead, another picture
+// --prepared 1: every synthetic picture is made before the first submit, and the end of the stream is told with pushcore_drain. With
+//   PUSHMPC_TEST_OFF=idle no gap between two submits counts as a pause, so this PC's load cannot change which frames are planned together
 // --drawn K: the synthetic source (a --scene too) holds each picture for K frames (drawings on twos, threes). With --check 1, --cut N (a multiple
 //   of K) and PUSHMPC_TEST_OFF=vetoes,budget the source repair lays its span streams' pictures over the held frames right before the
 //   cut: the REPAIR line says whether each is the one whole picture before the cut (PUSHMPC_SPAN_STREAM=flow | fsr | frc picks the stream)
@@ -1177,6 +1177,7 @@ int wmain(int argc, wchar_t** argv) {
             ++busy;
         }
         const bool moreToSubmit = haveFrame && submitted < maxFrames;
+        if (prepared && !moreToSubmit && drainFn) drainFn(core, 1);
         uint32_t n = 0;
         if (api->poll(core, got, 32, &n, queue.empty() ? 2 : 0) != PUSHCORE_OK) { std::cout << "POLL FAILED: " << api->lastError(core) << "\n"; failed = true; break; }
         for (uint32_t i = 0; i < n; ++i) { got[i].sourceIndex += srcBase; queue.push_back(got[i]); }

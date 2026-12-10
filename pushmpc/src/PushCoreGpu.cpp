@@ -278,7 +278,8 @@ static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_LIVE_MULT, "PushCoreS
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
 // "tolerant" (no effect since round 17: the held test is strict everywhere), "layin" (the repair plans, lays nothing
-// in), "repeat" (no pulldown repeat is taken), "budget" (the repair admits every span) and "vetoes" (every wholly held frame is
+// in), "repeat" (no pulldown repeat is taken), "budget" (the repair admits every span), "idle" (a
+// gap of 250 ms between two submits is no pause: a loaded PC changes no plan; the caller ends the stream with pushcore_drain) and "vetoes" (every wholly held frame is
 // planned whole on its own pair, also across a cut: the harness's --drawn check of the span streams' hold). Unset: no effect.
 bool testOff(const char* part) {
     const char* e = std::getenv("PUSHMPC_TEST_OFF");
@@ -4742,7 +4743,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             // P351: the deadline alone (not off, draining or idle) is told apart: its armed reads never wait
             const bool off = !queueOn() || drainGate.On();   // draining: nothing new will come
             const bool dl = !off && pumpFinal();
-            const bool idle = msSince(lastIngest) > 250.0;
+            static const bool noIdle = testOff("idle");   // TEST ONLY
+            const bool idle = !noIdle && msSince(lastIngest) > 250.0;
             fin = off || dl || idle;
             PumpSiteScope site(pumpSite, kSitePoll);
             const auto tp = Clock::now(); const int rp = pumpHeld(fin, false, dl && !idle); tPump = p419Ms(tp);
