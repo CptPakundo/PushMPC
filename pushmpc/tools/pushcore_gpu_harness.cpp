@@ -54,6 +54,7 @@
 // --drawn K: the synthetic source (a --scene too) holds each picture for K frames (drawings on twos, threes). With --check 1, --cut N (a multiple
 //   of K) and PUSHMPC_TEST_OFF=vetoes,budget the source repair lays its span streams' pictures over the held frames right before the
 //   cut: the REPAIR line says whether each is the one whole picture before the cut (PUSHMPC_SPAN_STREAM=flow | fsr | frc picks the stream)
+// --flash N: from frame N on the synthetic picture is 60 codes brighter, the same shot (the jump into a flash, with Flash protection on)
 // --runtime DIR: PushCoreConfig.runtimeDir (PushFlow's files in DIR\pushflow)
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/hud_scene.h"
@@ -360,7 +361,7 @@ int wmain(int argc, wchar_t** argv) {
     // (--record 1 stores the hardware results; tools/pushcore_selftest is the stand-alone version)
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0, drawn = 1; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
+    uint64_t cutAt = 0, drawn = 1, flashAt = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
     uint64_t stepAt = 0, stepOut = UINT64_MAX, shown = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
     std::vector<std::pair<uint64_t, std::function<void(PushCoreSettings&)>>> live;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live changes (after source N)
@@ -387,6 +388,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--flash") { flashAt = uint64_t(_wtoi64(v.c_str())); continue; }
         if (k == L"--drawn") { drawn = uint64_t(std::max(1, _wtoi(v.c_str()))); continue; }
         if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; swscanf_s(v.c_str(), L"%*d,%f,%f,%f", &synMeta[0], &synMeta[1], &synMeta[2]); continue; }
         if (k == L"--check") { checkMotion = _wtoi(v.c_str()) != 0; continue; }
@@ -719,6 +721,7 @@ int wmain(int argc, wchar_t** argv) {
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
             std::vector<uint8_t> rgb = synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex);
+            if (flashAt && synIndex >= flashAt) for (uint8_t& c : rgb) c = uint8_t(std::min(255, c + 60));
             D3D11_MAPPED_SUBRESOURCE m{};
             if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_WRITE, 0, &m))) return false;
             if (synHdr) syn.p010(static_cast<uint8_t*>(m.pData), m.RowPitch); else syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
@@ -913,6 +916,7 @@ int wmain(int argc, wchar_t** argv) {
     // G10 --check: the square's position in each generated frame against the interpolation of its two real neighbours'
     // positions (measured in the real outputs), and on the cut pair the hold (each generated frame = one of the pair's real
     // frames, not a blend across the cut)
+    const uint64_t edgeAt = cutAt ? cutAt : flashAt;
     struct CheckState {
         std::map<uint64_t, std::vector<uint8_t>> real;              // source index -> real output
         std::vector<std::pair<PushCoreFrame, std::vector<uint8_t>>> pendingGen;
@@ -953,10 +957,10 @@ int wmain(int argc, wchar_t** argv) {
             if (chk.posErr.back() > 4.0 * std::max(1.0, double(oi.width) / double(si.width))) std::cout << std::format("CHECK source {} subframe {}: square {:.2f} px off\n", k, g.subframe, chk.posErr.back());
         }
         chk.pendingGen.clear();
-        if (const auto a = chk.real.find(cutAt - drawn); drawn > 1 && k < cutAt && a != chk.real.end()) {   // --drawn: a held frame right before the cut
+        if (const auto a = chk.real.find(edgeAt - drawn); drawn > 1 && edgeAt && k < edgeAt && a != chk.real.end()) {   // --drawn: a held frame right before the cut or flash
             const double p = psnr8(img, a->second);
             ++(p >= 45.0 ? chk.repairOk : chk.repairBad);
-            std::cout << std::format("REPAIR held frame {} before the cut at {}: PSNR to the picture it holds {:.1f} dB{}\n", k, cutAt, p, p >= 45.0 ? "" : " (a mix of two shots)");
+            std::cout << std::format("REPAIR held frame {} before the {} at {}: PSNR to the picture it holds {:.1f} dB{}\n", k, cutAt ? "cut" : "flash", edgeAt, p, p >= 45.0 ? "" : " (a mix of two shots)");
         }
         chk.real[k] = std::move(img);
         if (chk.real.size() > 4) chk.real.erase(chk.real.begin());
@@ -1271,7 +1275,7 @@ int wmain(int argc, wchar_t** argv) {
         std::vector<double> e = chk.posErr; std::sort(e.begin(), e.end());
         const double med = e.empty() ? -1 : e[e.size() / 2], p90 = e.empty() ? -1 : e[std::min(e.size() - 1, size_t(0.9 * double(e.size())))];
         const double tol = 2.0 * std::max(1.0, double(oi.width) / double(si.width));   // 2 source pixels
-        checkPass = m == 1 || (!e.empty() && med <= tol && (!cutAt || cutAt >= submitted || (chk.holdsBad == 0 && chk.holdsOk > 0))) && chk.repairBad == 0 && (drawn == 1 || !cutAt || chk.repairOk == drawn - 1);
+        checkPass = m == 1 || (!e.empty() && med <= tol && (!cutAt || cutAt >= submitted || (chk.holdsBad == 0 && chk.holdsOk > 0))) && chk.repairBad == 0 && (drawn == 1 || !edgeAt || chk.repairOk == drawn - 1);
         std::cout << std::format("CHECK generated frames checked {}: square position error median {:.2f} p90 {:.2f} px (tolerance {:.1f}), no square {}; cut pair {}: held {} not held {}; "
                                  "cuts counted {}\n", chk.gens, med, p90, tol, chk.noSquare, cutAt, chk.holdsOk, chk.holdsBad, s.cutGuardCuts);
     }

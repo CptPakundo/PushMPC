@@ -1140,7 +1140,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         spanLowInit = std::thread([this] {
             const auto t = Clock::now();
             const bool ok = spanLow.initialize(ctx, runtimeDir, spanW, spanH, spanFmt, veyra::pipeline::FrameBatch::Capacity, 0u, false, false);
-            if (!ok) spanLow.shutdown();
+            if (ok) guardRules(spanLow.cutGuard()); else spanLow.shutdown();
             spanLowLoadMs = msSince(t);
             spanLowState.store(ok ? 2 : 3, std::memory_order_release);
         });
@@ -1163,6 +1163,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             veyra::log::info("pushcore", "source repair: the VFG Low span stream did not start with the open (it is tried again if the budget drops spans)");
             return;
         }
+        guardRules(spanLow.cutGuard());
         spanLowLoadMs = msSince(t);
         spanLowState.store(2, std::memory_order_release);
         ++lowMade; ++lowEager; lowPolicy.Created();
@@ -2270,9 +2271,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (!xefg->init(xc, why)) { xefg.reset(); lastFailed = engine::FailedBackend::Fg; return fail("XeFG did not start: " + why); }
             if (!initXefgGuard()) veyra::log::warn("pushcore", "XeFG: the cut guard did not start (no hold on cuts; XeFG's own scene-change detection stays)");
         }
-        if (haveSettings && settings.activeArea[2] > settings.activeArea[0] && settings.activeArea[3] > settings.activeArea[1])
-            graph->setCutGuardActiveArea(settings.activeArea[0], settings.activeArea[1], settings.activeArea[2], settings.activeArea[3]);
-        graph->setCutGuardSameShot(cutGuardSameShot());
+        guardRules([&](bool on) { graph->setCutGuardSameShot(on); }, [&](auto... a) { graph->setCutGuardActiveArea(a...); });
         if (fg && graph->cutGuardActive())
             veyra::log::info("pushcore", cutGuardSameShot() ? "cut guard: a brightness step inside the same shot (flash, lightning) is interpolated, not cut (Flash protection off)"
                                                            : "cut guard: brightness steps decided by the cut rules alone (Flash protection On)");
@@ -2328,13 +2327,21 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // 8: the jump into a flash, lightning or a muzzle flash is interpolated like the rest of the shot). With Flash protection
     // On the guard decides exactly as before and the flash hold holds the flash.
     bool cutGuardSameShot() const { return !haveSettings || (settings.holdFlags & PUSHCORE_HOLD_TRANSIENTS) == 0; }
+    // The one set-up of a cut guard, for every guard a picture goes through (the graph's, a span stream's own, makeGuard's): the
+    // same-shot rule follows Flash protection, the picture area is the caller's
+    template <class SameShot, class Area>
+    void guardRules(SameShot sameShot, Area area) const {
+        sameShot(cutGuardSameShot());
+        if (const float* a = settings.activeArea; haveSettings && a[2] > a[0] && a[3] > a[1]) area(a[0], a[1], a[2], a[3]);
+    }
+    void guardRules(veyra::pipeline::CutGuard* g) const {
+        if (g) guardRules([&](bool on) { g->setSameShot(on); }, [&](auto... a) { g->setActiveArea(a...); });
+    }
     // a cut guard of pushcore's own for w x h frames (the XeFG route; the source repair's streams without one), by the graph's rules
     std::unique_ptr<veyra::pipeline::CutGuard> makeGuard(uint32_t w, uint32_t h, DXGI_FORMAT format, const char* who) {
         auto g = std::make_unique<veyra::pipeline::CutGuard>();
         if (!g->initialize(ctx.device(), w, h, format, true, who)) { veyra::log::warn("pushcore", std::format("{}: the cut guard did not start (no hold on cuts)", who)); return nullptr; }
-        g->setSameShot(cutGuardSameShot());
-        if (haveSettings && settings.activeArea[2] > settings.activeArea[0] && settings.activeArea[3] > settings.activeArea[1])
-            g->setActiveArea(settings.activeArea[0], settings.activeArea[1], settings.activeArea[2], settings.activeArea[3]);
+        guardRules(g.get());
         if (UINT64 f = 0; SUCCEEDED(ring.queue()->GetTimestampFrequency(&f))) g->setTimestampFrequency(f);   // read with PUSHMPC_CUT_TRACE only
         return g;
     }
@@ -3987,6 +3994,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 veyra::log::warn("pushcore", "source repair off: the span stream (a second VFG effect) did not start");
                 return;
             }
+            guardRules(spanVfg.cutGuard());
             spanW = w; spanH = h; spanFmt = rgbFmt;   // the lazy Low stream (lowSpanPoll) is made at the same size
             lowPolicy.Reset(); lowMemLogged = false; lowPairA = lowPairB = UINT64_MAX; lowParity = 0;
         } else if (!spanFlow.initialize(ctx.device(), ring.queue(), runtimeDir, w, h, rgbFmt, veyra::pushflow::Encoding::Encoded, 1)) {
