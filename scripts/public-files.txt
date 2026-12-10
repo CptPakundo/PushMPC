@@ -8,6 +8,11 @@ filter/CMakeLists.txt
 filter/src/**
 logic/**
 platform/**
+routes/**
+engine/**
+engines/**
+app/**
+schema/**
 filter/tools/auto_test.cpp
 filter/tools/dshow_graph_test.cpp
 filter/tools/held_test.cpp

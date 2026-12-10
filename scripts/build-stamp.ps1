@@ -72,7 +72,7 @@ function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     if ([IO.File]::Exists($vg)) {
         foreach ($m in [regex]::Matches([IO.File]::ReadAllText($vg), 'file\(GLOB(_RECURSE)? NEW_GLOB (LIST_DIRECTORIES (true|false) )?"([^"]+)"\)')) {
             $pat = $m.Groups[4].Value; $rt = & $tok $pat; $dir = Split-Path $(if ($rt[0] -eq '<src>') { "$($sr.r)/$($rt[1])" } else { $pat })
-            $now = [string[]]@(Get-ChildItem $dir -Filter (Split-Path $pat -Leaf) -Recurse:($m.Groups[1].Success) -File:($m.Groups[3].Value -eq 'false') | ForEach-Object { $_.FullName.Substring((& $fp $dir).Length + 1) -replace '\\', '/' })
+            $now = [string[]]@(if ([IO.Directory]::Exists($dir)) { Get-ChildItem $dir -Filter (Split-Path $pat -Leaf) -Recurse:($m.Groups[1].Success) -File:($m.Groups[3].Value -eq 'false') | ForEach-Object { $_.FullName.Substring((& $fp $dir).Length + 1) -replace '\\', '/' } })   # a folder that is not there yet: an empty list
             [Array]::Sort($now, [StringComparer]::Ordinal)
             $lines.Add('glob ' + (& $norm "$pat $($now -join ';')"))
         }

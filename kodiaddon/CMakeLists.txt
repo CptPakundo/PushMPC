@@ -52,6 +52,7 @@ add_library(pm_pushfps_portable STATIC "${PFP}/src/Motion.cpp" "${PFP}/src/Inter
 target_include_directories(pm_pushfps_portable PUBLIC "${PFP}/include")
 target_link_libraries(pm_pushfps_portable PUBLIC Threads::Threads)
 add_library(pm_portable STATIC "${VS}/engines/portable/portable_engine.cpp")
+pm_folder_sources(pm_portable engines/portable/*.cpp)
 target_include_directories(pm_portable PUBLIC "${VS}/engines/portable" "${VS}/src")
 target_link_libraries(pm_portable PUBLIC pm_pushfps_portable)
 add_library(pm_engine_portable STATIC src/engine/engine_portable.cpp)
@@ -100,6 +101,7 @@ endif()
 if(PM_GPU_ON)
   add_library(pm_gpu STATIC "${VS}/engines/gpu/vk_context.cpp" "${VS}/engines/gpu/gpu_engine.cpp" "${VS}/engines/gpu/subtitle_hold.cpp"
               "${PFP}/src/CrosshairHold.cpp" "${PMVS_VOLK_DIR}/volk.c")
+  pm_folder_sources(pm_gpu engines/gpu/*.cpp)
   target_include_directories(pm_gpu PUBLIC "${VS}/engines/gpu" "${PMVS_VULKAN_HEADERS_DIR}/include" "${PMVS_VOLK_DIR}" "${VS}/third_party/nis"
                              PRIVATE "${VS}/engines/gpu/spv")
   target_compile_definitions(pm_gpu PUBLIC PMVS_GPU VK_NO_PROTOTYPES)
@@ -314,6 +316,7 @@ foreach(l ${_ff_libs})
 endforeach()
 
 add_library(inputstream.pushmpc SHARED src/pushmpc_kodi.cpp src/engine/display_hz.c)
+pm_folder_sources(inputstream.pushmpc routes/kodi/src/*.cpp)
 # Android: MediaCodec into AImageReader hardware buffers, imported into the GPU engine (src/android); the conversion
 # shader is compiled by glslang at build time (-DPM_GLSLANG=<glslangValidator>); without it the zero-copy path is left
 # out and FFmpeg's MediaCodec decoders (NDK mode) remain
@@ -371,6 +374,7 @@ if(WIN32)
   if(PM_PUSHCORE AND MSVC)
     set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
     add_library(pm_pushcore SHARED "${ROOT}/vlcplugin/pushcore_bridge/pm_pushcore.cpp" "${ROOT}/vsplugin/src/corehost.cpp")
+    pm_folder_sources(pm_pushcore routes/vlc/pushcore_bridge/*.cpp EXCEPT pm_pc_zc_test pm_pc_abi_test pm_pcsr_test)
     target_include_directories(pm_pushcore PRIVATE "${ROOT}/vlcplugin/pushcore_bridge" "${ROOT}/vsplugin/src" "${ROOT}/filter/src" "${ROOT}/pushmpc/include"
                                "${ROOT}/mpvnative/include")
     target_compile_definitions(pm_pushcore PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
