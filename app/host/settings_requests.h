@@ -9,7 +9,7 @@
 #include <string>
 #include <type_traits>
 #include <vector>
-#include "../../filter/src/PushMpcAnimeSr.h"   // the anime models: the one list, plain data
+#include "../../logic/auto/anime_sr.h"   // the anime models: the one list, plain data
 #include "../../logic/settings/settings_table.h"
 #include "../../platform/os/writer_lock.h"   // StoreSave
 #include "bridge.h"
