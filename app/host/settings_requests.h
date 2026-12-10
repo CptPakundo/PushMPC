@@ -10,7 +10,7 @@
 #include <type_traits>
 #include <vector>
 #include "../../logic/auto/anime_sr.h"   // the anime models: the one list, plain data
-#include "../../logic/settings/settings_table.h"
+#include "../../logic/settings/stored.h"
 #include "../../platform/os/writer_lock.h"   // StoreSave
 #include "bridge.h"
 
@@ -22,9 +22,7 @@ inline constexpr const char* kBadValue = "badValue";       // no word of the row
 inline constexpr const char* kBusy = "busy";               // another writer holds the store
 inline constexpr const char* kNotSaved = "notSaved";       // the store refused the write, or did not keep the value
 
-using settings::Desc;
-inline bool Stored(const Desc& d) { return std::string_view(d.store) != "none"; }
-inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.store) != "read"; }
+using settings::Desc; using stored::Stored; using stored::Writable;
 
 // the member as the table's word (a number in a range as a number; a text row holds its own text, empty = the default word)
 template <class T> std::string WordOf(const Desc& d, const T& m)

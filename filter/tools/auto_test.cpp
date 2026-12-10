@@ -3,6 +3,7 @@
 #include "../src/PushMpcLearned.h"
 #include "../src/PushMpcExtras.h"
 #include "../../logic/vrr/policy.h"
+#include "../../logic/settings/stored.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
 #include "../src/PushMpcNrWire.h"   // W3: the filter's NR wiring rows
@@ -27,6 +28,16 @@
 #include <map>
 #include <list>
 using namespace pm;
+// stored values through the one reader / writer (logic/settings/stored.h), by value name
+using Kept = std::map<std::string, std::wstring>;
+static Settings FromStored(Kept in) { return stored::Read([&](const char* n) { return stored::Value{ in[n] }; }); }
+static Kept ToStored(const Settings& s) { Kept m; stored::Write(s, [&](const char* n, const stored::Value& v) { m[n] = v.text; }, [](const char*) {}); return m; }
+static bool Trip(const Settings& s) { return FromStored(ToStored(s)) == s; }
+static int NrFromStored(const std::wstring& nr, const std::wstring& cleanUp) { return FromStored({ { "NeuralRendering", nr }, { "CleanUp", cleanUp } }).cleanUp; }
+static double Grain(const std::wstring& w) { return FromStored({ { "GrainStrength", w } }).grainStrength; }
+static Settings Nr(int mode, NrPreset p) { Settings s; s.cleanUp = mode; s.nrPreset = p; return s; }
+static Settings Strong(CleanStrength c) { Settings s; s.strength = c; return s; }
+static Settings Priority(NrPriority p) { Settings s; s.nrPriority = p; return s; }
 // W3c: with the default 1 MB stack the run stopped with a stack overflow (0xC00000FD) once Source grew by one field; with 8 MB
 // it passes (cause not pinned down). Set here, so every build line (CMake, the CI workflows' cl lines, local scripts) gets it
 #pragma comment(linker, "/STACK:8388608")
@@ -625,8 +636,8 @@ int main()
                   L"grain removal through Decide: Auto 0 in both presets, pinned On 1, strength 0.5, a note", gv.grainNote + L" | " + gpin.grainNote);
             // registry round trip (string form, no registry write): Auto / Off / On and the strength survive, junk falls back
             check(ParseOnOff(OnOffStr(kAuto), kAuto) == kAuto && ParseOnOff(OnOffStr(kOff), kAuto) == kOff && ParseOnOff(OnOffStr(1), kAuto) == 1
-                  && ParseOnOff(L"", kAuto) == kAuto && GrainStrengthStr(0.5) == L"0.50" && ParseGrainStrength(GrainStrengthStr(0.65)) == 0.65
-                  && ParseGrainStrength(L"") == 0.5 && ParseGrainStrength(L"junk") == 0.5 && ParseGrainStrength(L"5") == 0.5 && ParseGrainStrength(L"0") == 0.5,
+                  && ParseOnOff(L"", kAuto) == kAuto && ToStored(Settings{})["GrainStrength"] == L"0.50" && Grain(DecimalStr(0.65)) == 0.65
+                  && Grain(L"") == 0.5 && Grain(L"junk") == 0.5 && Grain(L"5") == 0.5 && Grain(L"0") == 0.5,
                   L"grain removal registry values: GrainRemoval Auto/Off/On and GrainStrength round-trip; empty, junk or out of range = 0.5");
         }
         {   // P405 E-ABI: the extMask block (pushmpc/eabi_settings.h is the rule pushcore applies in buildFromPushMpc)
@@ -1390,8 +1401,8 @@ int main()
                   L"NR drop-down: default Off; legacy CleanUp On = Custom, a legacy Auto = Off; NeuralRendering Off / Auto / Custom read first");
             // a CleanUp written later (an older build, a test script) that no longer matches the mirror wins: Off stays off
             check(NrFromStored(L"Custom", L"Off") == kOff && NrFromStored(L"Auto", L"Off") == kOff && NrFromStored(L"Off", L"On") == kNrCustom &&
-                  NrFromStored(L"Auto", L"On") == kNrCustom && NrFromStored(L"Custom", L"Auto") == kOff && NrLegacyStr(kNrAuto) == std::wstring(L"Auto") &&
-                  ParseNeuralRendering(NrLegacyStr(kNrAuto), kNrCustom) == kOff,
+                  NrFromStored(L"Auto", L"On") == kNrCustom && NrFromStored(L"Custom", L"Auto") == kOff && ToStored(Nr(kNrAuto, {}))["CleanUp"] == L"Auto" &&
+                  ParseNeuralRendering(L"Auto", kNrCustom) == kOff,
                   L"NR drop-down: a later legacy CleanUp wins over a stale NeuralRendering; an older build reads NR's Auto as Off");
             {   // the page keeps Custom's exact values while its strength is unchanged; another strength drops them
                 Settings stored; stored.strength = CleanStrength::Balanced; stored.nrTone = 0.6f; stored.nrStructure = 0.9f;
@@ -1402,9 +1413,10 @@ int main()
             }
             {   // the saved words read back: the three modes (with their legacy mirror), Custom's exact values
                 bool rt = true;
-                for (int m : { kOff, kNrAuto, kNrCustom }) rt = rt && ParseNrMode(NrModeStr(m), -7) == m && NrFromStored(NrModeStr(m), NrLegacyStr(m)) == m;
-                rt = rt && ParseNrUnit(NrUnitStr(0.35f)) == 0.35f && ParseNrUnit(NrUnitStr(1.0f)) == 1.0f && ParseNrUnit(L"") < 0 && ParseNrUnit(L"1.5") < 0 &&
-                     ParseNrUnit(L"x") < 0 && NrUnitStr(-1.0f).empty();
+                for (int m : { kOff, kNrAuto, kNrCustom }) rt = rt && Trip(Nr(m, NrPreset::Balanced));
+                for (float v : { 0.35f, 1.0f, -1.0f }) { Settings s; s.nrTone = s.nrStructure = v; rt = rt && Trip(s) && ToStored(s)["NrTone"].empty() == (v < 0); }
+                rt = rt && ParseNrUnit(L"") < 0 && ParseNrUnit(L"1.5") < 0 &&
+                     ParseNrUnit(L"x") < 0;
                 check(rt, L"NR drop-down: Off / Auto / Custom and Custom's tone / structure survive a save and load (the words written)");
             }
             {   // what runs: Custom = the strength preset, then the exact values
@@ -1433,26 +1445,15 @@ int main()
             }
             {   // A2: all six menu entries survive a save and load through the words written (NeuralRendering, CleanUp, NrAutoPreset)
                 bool rt = true;
-                auto trip = [&](int m, NrPreset p) {
-                    int m2 = -7; NrPreset p2 = NrPreset(-1);
-                    NrMenuFromStored(NrModeStr(m), NrLegacyStr(m), NrPresetStr(p), m2, p2);
-                    return m2 == m && p2 == p;
-                };
-                rt = rt && trip(kOff, NrPreset::Maximum) && trip(kNrCustom, NrPreset::Subtle);   // the preset survives Off and Custom
-                for (NrPreset p : allP) rt = rt && trip(kNrAuto, p);
+                rt = rt && Trip(Nr(kOff, NrPreset::Maximum)) && Trip(Nr(kNrCustom, NrPreset::Subtle));   // the preset survives Off and Custom
+                for (NrPreset p : allP) rt = rt && Trip(Nr(kNrAuto, p)) && ToStored(Nr(kNrAuto, p))["CleanUp"] == L"Auto";   // what an older build reads is Auto for every preset
                 check(rt, L"NR presets: Off, the four Auto presets and Custom survive a save and load (the words written)");
             }
             {   // A3: a stored Auto from before the presets (no NrAutoPreset) = Auto - Balanced; an unknown preset word = Balanced
-                int m = -7; NrPreset p = NrPreset::Maximum; NrMenuFromStored(L"Auto", L"Auto", L"", m, p);
-                int m2 = -7; NrPreset p2 = NrPreset::Maximum; NrMenuFromStored(L"Auto", L"Auto", L"nonsense", m2, p2);
-                check(m == kNrAuto && p == NrPreset::Balanced && m2 == kNrAuto && p2 == NrPreset::Balanced && Settings{}.nrPreset == NrPreset::Balanced,
+                const Settings none = FromStored({ { "NeuralRendering", L"Auto" }, { "CleanUp", L"Auto" } });
+                const Settings odd = FromStored({ { "NeuralRendering", L"Auto" }, { "CleanUp", L"Auto" }, { "NrAutoPreset", L"nonsense" } });
+                check(none == Nr(kNrAuto, NrPreset::Balanced) && odd == none && Settings{}.nrPreset == NrPreset::Balanced,
                       L"NR presets: a stored Auto without a preset reads as Auto - Balanced (also an unknown word; the default)");
-            }
-            {   // A4: the legacy CleanUp mirror is "Auto" for every preset, and NrFromStored keeps them as Auto
-                bool ok = true;
-                for (NrPreset p : allP) { int m = -7; NrPreset q = NrPreset(-1); NrMenuFromStored(L"Auto", NrLegacyStr(kNrAuto), NrPresetStr(p), m, q);
-                                          ok = ok && NrLegacyStr(kNrAuto) == std::wstring(L"Auto") && m == kNrAuto && NrFromStored(L"Auto", L"Auto") == kNrAuto && q == p; }
-                check(ok, L"NR presets: the legacy CleanUp mirror is Auto for every preset and reads back as Auto");
             }
             {   // A5: the per-content rule, classes 0 / 1 / 1+CG / 2 / 3 / 4 x the four presets
                 struct Cls { int c; bool cg; } cls[6] = { { 0, false }, { 1, false }, { 1, true }, { 2, false }, { 3, false }, { 4, false } };
@@ -1586,9 +1587,9 @@ int main()
                          && HdrCurveLabel("") == L"Off" && HdrCurveLabel("darkAndBright") == L"Dark and bright" && HdrCurveLabel("punch") == L"Punch";
                 bool wordsOk = true;
                 for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong })
-                    wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(StrengthStr(cs)) == cs;
+                    wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(ToStored(Strong(cs))["CleanUpStrength"]) == cs;
                 wordsOk = wordsOk && ParseStrength(L"light") == CleanStrength::Subtle && ParseStrength(L"MEDIUM") == CleanStrength::Balanced && ParseStrength(L"x") == CleanStrength::Strong &&
-                          std::wstring(StrengthStr(CleanStrength::Subtle)) == L"Subtle";   // the stored word is unchanged (older builds read it)
+                          ToStored(Strong(CleanStrength::Subtle))["CleanUpStrength"] == L"Subtle";   // the stored word is unchanged (older builds read it)
                 check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong; HDRC-2e: strength greyed unless Custom, highlight protection unless NR on (Off/On, default unpinned); HDR curve Off + core ids, a stored id kept, plain labels",
                       std::format(L"page {} labels {} [{}] words {} (m2 {} p2 {})", int(pageOk), int(labelOk), labels, int(wordsOk), m2, NrPresetStr(p2)));
             }
@@ -1804,9 +1805,9 @@ int main()
                               op2.multiplier == ov2.multiplier && op2.nrCountedMs == ov2.nrCountedMs && op2.nrDials.size == ov2.nrDials.size,
                               L"NRS7 the engine's own NR size (Custom, an older core) is never moved by NR priority Performance",
                               std::format(L"custom x{} {:.2f} / x{} {:.2f} | old core x{} {:.2f} / x{} {:.2f}", cv.multiplier, cv.nrCountedMs, cp.multiplier, cp.nrCountedMs, ov2.multiplier, ov2.nrCountedMs, op2.multiplier, op2.nrCountedMs));
-                        check(ParseNrPriority(L"Performance", NrPriority::Visuals) == NrPriority::Performance && ParseNrPriority(L"visuals", NrPriority::Performance) == NrPriority::Visuals &&
-                              ParseNrPriority(L"x", NrPriority::Visuals) == NrPriority::Visuals && Settings{}.nrPriority == NrPriority::Visuals &&
-                              std::wstring(NrPriorityStr(NrPriority::Performance)) == L"Performance",
+                        check(Trip(Priority(NrPriority::Performance)) && FromStored({ { "NrPriority", L"visuals" } }).nrPriority == NrPriority::Visuals &&
+                              FromStored({ { "NrPriority", L"x" } }).nrPriority == NrPriority::Visuals && Settings{}.nrPriority == NrPriority::Visuals &&
+                              ToStored(Priority(NrPriority::Performance))["NrPriority"] == L"Performance",
                               L"NRS7 NrPriority: default Visuals; Visuals / Performance parse and print", L"");
                         // info: case A (23.976p) under NR Performance (NR may shrink to gain a multiplier step: the orchestrator's call)
                         std::wstring dAP;

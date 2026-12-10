@@ -21,12 +21,12 @@ inline constexpr size_t kMaxDigits = 9;      // the most decimal digits that alw
 struct Values { int v[kRowCount]; constexpr Values() : v{} { for (int& x : v) x = kUnset; } bool operator==(const Values&) const = default; };
 
 // a value the row's words or range allow (Auto excluded)
-inline bool Legal(const Row& r, int v) {
-    const settings::Desc& d = settings::kTable[r.desc];
+inline bool Legal(const settings::Desc& d, int v) {
     if (v == kUnset) return false;
     for (int i = 0; i < d.nWords; ++i) if (!d.words[i].means && d.words[i].v == v) return true;
     return d.ranged && d.lo <= v && v <= d.hi;
 }
+inline bool Legal(const Row& r, int v) { return Legal(settings::kTable[r.desc], v); }
 
 // the word of a generated list (its words and aliases, any case), or null: one lookup for the registry, the plugin options and the harness
 template <class C> const settings::Word* FindWord(const settings::Word* words, int n, std::basic_string_view<C> w) {
@@ -35,13 +35,13 @@ template <class C> const settings::Word* FindWord(const settings::Word* words, i
     return nullptr;
 }
 // a stored / typed word of the row (Auto = kUnset) or an in-range number: true and the value; an unknown word = false (the caller keeps its value)
-template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) {
-    const settings::Desc& d = settings::kTable[r.desc];
+template <class C> bool Parse(const settings::Desc& d, std::basic_string_view<C> w, int& out) {
     if (const settings::Word* k = FindWord(d.words, d.nWords, w)) { out = k->v < 0 ? kUnset : int(k->v); return true; }
     int v = 0; if (w.empty() || w.size() > kMaxDigits) return false;
     for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
-    return Legal(r, v) ? (out = v, true) : false;
+    return Legal(d, v) ? (out = v, true) : false;
 }
+template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) { return Parse(settings::kTable[r.desc], w, out); }
 // the row's registry value name / plugin option (the settings table's key, ASCII; Name narrow, Key wide)
 inline const char* Name(const Row& r) { return settings::kTable[r.desc].key; }
 inline std::wstring Key(const Row& r) { const char* k = Name(r); return std::wstring(k, k + std::strlen(k)); }
