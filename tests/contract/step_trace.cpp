@@ -6,6 +6,7 @@
 #include "step_trace.h"
 #include "logic/auto/step/types.h"
 #include "logic/auto/step/cap.h"
+#include "logic/auto/step/gates.h"
 #include "filter/src/PushMpcAdmission.h"
 #include <array>
 #include <chrono>
@@ -537,6 +538,82 @@ LOGIC_MODULE(step_cap)
         CHECK(ok);
     }
     CHECK(!RunCapRow({ "planted: a wrong value is seen", "late=5 gen=100 n=11", "cap=4" }) && !RunCapRow({ "planted: an unknown field is seen", "late=5 gen=100 n=11", "caps=3" }));
+}
+
+// a08: the Auto tick's small gates (logic/auto/step/gates.h), one table per gate
+namespace {
+constexpr uint32_t kFgA = 1, kFgB = 2, kFgNone = ~0u;   // two core method ids and one no method has
+struct MethodRow { const char* id; pm::step::MethodFacts f; bool struck; };
+bool RunMethodRow(const MethodRow& w) { return pm::step::MethodStruck(w.f) == (w.struck ? pm::MethodOf(w.f.asked) : pm::FgMethod::Auto); }
+struct RouteTick { double ms; bool counted, seen; };
+struct RouteRow { const char* id; std::vector<RouteTick> ticks; bool held; };
+bool RunRouteRow(const RouteRow& w)
+{
+    pm::RouteDwell d; bool held = false;
+    for (const RouteTick& t : w.ticks) held = pm::step::RouteTermHeld(d, { t.counted, t.seen, t.ms });
+    return held == w.held;
+}
+struct SettleRow { const char* id; pm::step::SettleFacts f; uint64_t logged[2]; int seeKey; bool change, line; pm::step::SettlePicture picture; };
+bool RunSettleRow(const SettleRow& w)
+{
+    uint64_t logged[2] = { w.logged[0], w.logged[1] };
+    const pm::step::SettleOut o = pm::step::SettleTick(logged, w.f);
+    return o.seeKey == w.seeKey && o.change == w.change && o.line == w.line && o.picture == w.picture && (!o.line || logged[w.f.settled ? 1 : 0] == w.f.stamp);
+}
+struct NrTick { uint64_t meter; bool coreRead; uint64_t core; int cls; bool running, input, newFile; };
+struct NrRow { const char* id; pm::NrPreset preset; std::vector<NrTick> ticks; int nrCut; uint64_t cuts; };
+bool RunNrRow(const NrRow& w)
+{
+    pm::step::NrHoldState st; pm::step::NrHoldOut o;
+    for (const NrTick& t : w.ticks) o = pm::step::NrHoldTick(st, { t.newFile, t.meter, t.coreRead, t.core, true, w.preset, t.cls, false, t.running, t.input });
+    return o.nrCut == w.nrCut && st.cuts == w.cuts;
+}
+}  // namespace
+LOGIC_MODULE(step_gates)
+{
+    using pm::step::SettlePicture;
+    const pm::NrPreset bal = pm::NrPreset::Balanced;
+    const MethodRow methods[] = {
+        { "another method runs after a fallback: struck for this session", { true, true, kFgA, kFgB }, true },
+        { "the running method did not move", { false, true, kFgA, kFgB }, false },
+        { "moved, but no fallback", { true, false, kFgA, kFgB }, false },
+        { "the asked method is the one that runs", { true, true, kFgB, kFgB }, false },
+        { "the ask names no method", { true, true, kFgNone, kFgB }, false },
+    };
+    const RouteRow routes[] = {
+        { "an arm 3 s old the choice did not count: Decide sees the settled term", { { 0, false, false }, { 1000, true, false }, { 4000, true, false } }, true },
+        { "10 s in that state: the live term", { { 0, false, false }, { 1000, true, false }, { 11000, true, false } }, false },
+        { "the choice counted it already: the live term", { { 0, false, false }, { 1000, true, true } }, false },
+        { "a flap back starts the 10 s again", { { 0, true, false }, { 9000, false, false }, { 10000, true, false }, { 19000, true, false } }, true },
+        { "a disarm 3 s old against a choice that counted the route", { { 0, true, true }, { 11000, true, true }, { 14000, false, true } }, true },
+    };
+    const SettleRow settles[] = {
+        { "the plan's class: nothing", { 2, 2, 2, true, 5 }, { 0, 0 }, 2, false, false, SettlePicture::None },
+        { "still measuring: the measuring item", { 0, 0, 0, false, 1 }, { 0, 0 }, 0, false, false, SettlePicture::Measure },
+        { "a change not settled: Decide sees the plan's class, the check item, one line", { 2, 6, 2, false, 5 }, { 0, 0 }, 6, false, true, SettlePicture::Check },
+        { "the same verdict again: no second line", { 2, 6, 2, false, 5 }, { 5, 0 }, 6, false, false, SettlePicture::Check },
+        { "settled: the change passes, its own line", { 2, 6, 2, true, 5 }, { 5, 0 }, 2, true, true, SettlePicture::None },
+        { "the gate judges another class: the plan's class, no line", { 2, 6, 4, true, 5 }, { 0, 0 }, 6, false, false, SettlePicture::None },
+        { "back to measuring: the measuring item, never the check", { 0, 6, 0, false, 7 }, { 0, 0 }, 6, false, true, SettlePicture::Measure },
+    };
+    const NrRow nrs[] = {
+        { "hand-drawn measured while NR runs: held on", bal, { { 0, false, 0, 1, true, false, false } }, 1, 0 },
+        { "the meter's cut releases", bal, { { 0, false, 0, 1, true, false, false }, { 1, false, 0, 1, true, false, false } }, 2, 1 },
+        { "the core's cut count releases", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 6, 1, true, false, false } }, 2, 6 },
+        { "a new core's lower count is no cut", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 2, 1, true, false, false } }, 1, 5 },
+        { "a count not read is no cut", bal, { { 0, true, 5, 1, true, false, false }, { 0, false, 9, 1, true, false, false } }, 1, 5 },
+        { "an input change ends the hold", bal, { { 0, false, 0, 1, true, false, false }, { 0, false, 0, 1, true, true, false } }, 0, 0 },
+        { "the class left hand-drawn before the cut", bal, { { 0, false, 0, 1, true, false, false }, { 0, false, 0, 3, true, false, false } }, 0, 0 },
+        { "Maximum runs on hand-drawn: no hold", pm::NrPreset::Maximum, { { 0, false, 0, 1, true, false, false } }, 0, 0 },
+        { "a new file starts over (the count stays)", bal, { { 0, false, 0, 1, true, false, false }, { 1, false, 0, 1, true, false, false }, { 1, false, 0, 1, true, false, true } }, 1, 1 },
+    };
+    for (const MethodRow& w : methods) { const bool ok = RunMethodRow(w); if (!ok) std::printf("  step gates, method: %s\n", w.id); CHECK(ok); }
+    for (const RouteRow& w : routes) { const bool ok = RunRouteRow(w); if (!ok) std::printf("  step gates, route: %s\n", w.id); CHECK(ok); }
+    for (const SettleRow& w : settles) { const bool ok = RunSettleRow(w); if (!ok) std::printf("  step gates, settle: %s\n", w.id); CHECK(ok); }
+    for (const NrRow& w : nrs) { const bool ok = RunNrRow(w); if (!ok) std::printf("  step gates, NR: %s\n", w.id); CHECK(ok); }
+    // planted: a wrong expectation is seen in every table
+    CHECK(!RunMethodRow({ "planted", { true, true, kFgB, kFgB }, true }) && !RunRouteRow({ "planted", { { 0, false, false }, { 1000, true, false }, { 11000, true, false } }, true }));
+    CHECK(!RunSettleRow({ "planted", { 2, 6, 4, true, 5 }, { 0, 0 }, 2, true, false, SettlePicture::None }) && !RunNrRow({ "planted", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 2, 1, true, false, false } }, 2, 5 }));
 }
 
 LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals

@@ -765,11 +765,11 @@ void CPushMpcFilter::AutoLoop()
     pm::LadderWord ladTickWord;   // P667: the tick's one ladder-word read (the cap Decide got: plan.capRead)
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load(), ladSerTick = 0, ladDropSeen = m_planDropSerial.load();
     uint32_t displayWoke = m_displays.Changes(), dropWoke = ladDropSeen;   // displayWoke: another display answer wakes the tick (a plan made from the old one is made again); P773: tickWait's own copy (ladDropSeen moves only in the tick body; comparing it would spin after an early continue)
-    // W3c-2: Neural Rendering Auto's cut hold. nrCuts: one monotone scene-cut count from per-source deltas (the meter's
+    // W3c-2: Neural Rendering Auto's cut hold with its cut count (pm::step::NrHoldState): one monotone scene-cut count from per-source deltas (the meter's
     // cut-closed shots; pushcore's cut guard count, which counts only with frame generation: a lower reading = a new core,
     // re-based without adding, so a core reset never swallows a meter cut of the same tick)
-    pm::NrCutHold nrHold; uint64_t nrCuts = 0, nrMeterSeen = m_nrMeterCuts.load(), nrCoreSeen = 0, nrCoreNow = 0; bool nrCoreRead = false;
-    uint64_t nrCutWoke = nrMeterSeen;   // tickWait's own copy: a meter cut during a hold wakes the tick (no 1 s wait)
+    pm::step::NrHoldState nr; nr.meterSeen = m_nrMeterCuts.load(); uint64_t nrCoreNow = 0; bool nrCoreRead = false;
+    uint64_t nrCutWoke = nr.meterSeen;   // tickWait's own copy: a meter cut during a hold wakes the tick (no 1 s wait)
     // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph); P745: so does a
     // ladder new graph / epoch-only landing (the cost code it zeroed is republished at once, not up to 1 s later); P773: and a cost give-up
     // (the same serial) and a P765 plan drop (the replan under the ask comes at once)
@@ -778,7 +778,7 @@ void CPushMpcFilter::AutoLoop()
             if (WaitForSingleObject(m_hAutoStop, 50) != WAIT_TIMEOUT) return false;
             const uint32_t rNow = m_rateSerial.load(), lNow = m_ladWakeSerial.load(), dNow = m_planDropSerial.load(), sNow = m_displays.Changes();
             if (pm::AutoTickWakes(rateWoke, rNow, ladWoke, lNow, dropWoke, dNow) || sNow != displayWoke) { rateWoke = rNow; ladWoke = lNow; dropWoke = dNow; displayWoke = sNow; return true; }
-            if (const uint64_t cNow = m_nrMeterCuts.load(); cNow != nrCutWoke) { nrCutWoke = cNow; if (nrHold.state == 1) return true; }   // W3c-2
+            if (const uint64_t cNow = m_nrMeterCuts.load(); cNow != nrCutWoke) { nrCutWoke = cNow; if (nr.hold.state == 1) return true; }   // W3c-2
         }
         return true;
     };
@@ -851,19 +851,15 @@ void CPushMpcFilter::AutoLoop()
                                         share * 100.0, st.heldTested, st.heldSpans, st.heldDropped, st.heldGraphMultiplier));
                     }
                 }
-                if (changed && st.fgFallback) {
-                    // the method Auto asked for did not start on this GPU: not offered again in this session
-                    PushCoreSettings asked;
-                    { std::lock_guard<std::mutex> lk(m_autoLock); asked = m_applied; }
-                    const pm::FgMethod bad = MethodOf(asked.fgBackend);
-                    if (bad != pm::FgMethod::Auto && asked.fgBackend != st.fgBackend) {
-                        std::lock_guard<std::mutex> lk(m_autoLock);
-                        m_gpu.available &= ~(1u << pm::CapOf(bad));
-                        m_gpu.reason[pm::CapOf(bad)] = L"did not start here (" + m_fgRunNote + L")";
-                        { std::lock_guard<std::mutex> sl(g_statusLock); g_gpu = m_gpu; }
-                        LogW(std::format(L"Auto: {} did not start ({}); pushcore runs {}; not chosen again in this session", pm::FgMethodLabel(bad, m_gpu), m_fgRunNote,
-                                         pm::FgMethodLabel(MethodOf(st.fgBackend), m_gpu)));
-                    }
+                // the method Auto asked for did not start on this GPU: not offered again in this session (pm::step::MethodStruck)
+                uint32_t askedFg; { std::lock_guard<std::mutex> lk(m_autoLock); askedFg = m_applied.fgBackend; }
+                if (const pm::FgMethod bad = pm::step::MethodStruck({ changed, st.fgFallback != 0, askedFg, st.fgBackend }); bad != pm::FgMethod::Auto) {
+                    std::lock_guard<std::mutex> lk(m_autoLock);
+                    m_gpu.available &= ~(1u << pm::CapOf(bad));
+                    m_gpu.reason[pm::CapOf(bad)] = L"did not start here (" + m_fgRunNote + L")";
+                    { std::lock_guard<std::mutex> sl(g_statusLock); g_gpu = m_gpu; }
+                    LogW(std::format(L"Auto: {} did not start ({}); pushcore runs {}; not chosen again in this session", pm::FgMethodLabel(bad, m_gpu), m_fgRunNote,
+                                     pm::FgMethodLabel(MethodOf(st.fgBackend), m_gpu)));
                 }
             }
         }
@@ -924,7 +920,7 @@ void CPushMpcFilter::AutoLoop()
         // one), so neither the measured-cost path nor an upgrade at a disarm acts on a state that may flap back
         {
             pm::RouteWatch rw0; { std::lock_guard<std::mutex> lk(m_routeLock); rw0 = m_route; }
-            if (!m_routeDwell.Settled(rw0.Counted(), QpcMs(Qpc())) && rw0.Counted() != m_routeSeen.counted) src.route = m_routeSeen.term;
+            if (pm::step::RouteTermHeld(m_routeDwell, { rw0.Counted(), m_routeSeen.counted, QpcMs(Qpc()) })) src.route = m_routeSeen.term;
         }
         // P258/P264: a content class the running plan was not made with drives a plan change only once settled
         // (pm::ContentSettleGate: held long enough, a running majority of its windows, the image model agreeing when
@@ -932,25 +928,20 @@ void CPushMpcFilter::AutoLoop()
         // for cost is not held up
         int planContent; { std::lock_guard<std::mutex> lk(m_autoLock); planContent = m_planContent; }
         const int contentKey = src.contentClass * 2 + (src.contentCg ? 1 : 0);
-        bool contentChange = false;
+        pm::ContentSettleGate::Verdict verdict; int gateKey;   // the gate's facts, read once (the verdict's numbers are the line's and the status box's)
+        { std::lock_guard<std::mutex> g(m_settleMx); gateKey = m_settle.Key(); verdict = m_settle.Evaluate(planContent / 2 == 0); }
+        const pm::step::SettleOut so = pm::step::SettleTick(m_settleLogged, { contentKey, planContent, gateKey, verdict.settled, verdict.stamp });
+        const bool contentChange = so.change;
         pm::OsdNowItem osdPicture;   // P836: the status box's picture check (the settle gate's own numbers)
-        if (contentKey / 2 == 0) osdPicture.kind = pm::OsdNow::PictureMeasure;
-        if (contentKey != planContent) {
-            pm::ContentSettleGate::Verdict v; int gateKey;
-            { std::lock_guard<std::mutex> g(m_settleMx); gateKey = m_settle.Key(); v = m_settle.Evaluate(planContent / 2 == 0); }
-            if (gateKey == contentKey && !v.settled && contentKey / 2 != 0)
-                osdPicture = { pm::OsdNow::PictureCheck, v.heldSec, v.needSec, Widen(pushmpc::content::ClassName(contentKey / 2)) };
-            if (gateKey == contentKey && v.settled) contentChange = true;
-            else { src.contentClass = planContent / 2; src.contentCg = (planContent & 1) != 0; }
-            if (gateKey == contentKey && m_settleLogged[v.settled ? 1 : 0] != v.stamp) {   // once per class change and verdict
-                m_settleLogged[v.settled ? 1 : 0] = v.stamp;
-                recTag(pm::kActSettle), Log(std::format("Auto: content change to {}{} {}: held {:.1f} s of {:.0f} s needed ({}), {:.0f} % of its windows agree (need {:.0f} %), image model {}",
-                                pushmpc::content::ClassName(contentKey / 2), (contentKey & 1) ? " (rendered 3D CG)" : "", v.settled ? "passed" : "withheld",
-                                v.heldSec, v.needSec, v.firstDecision ? "first decision" : v.modelPresent ? "later change" : "later change, cues only",
-                                100.0 * v.share, 100.0 * pm::kContentSettleShare,
-                                v.modelPresent ? std::format("present, {} ({} readings)", v.modelAgrees ? "agrees" : "disagrees", v.modelReadings) : std::string("absent")));
-            }
-        }
+        if (so.picture == pm::step::SettlePicture::Measure) osdPicture.kind = pm::OsdNow::PictureMeasure;
+        if (so.picture == pm::step::SettlePicture::Check) osdPicture = { pm::OsdNow::PictureCheck, verdict.heldSec, verdict.needSec, Widen(pushmpc::content::ClassName(contentKey / 2)) };
+        if (so.seeKey != contentKey) { src.contentClass = so.seeKey / 2; src.contentCg = (so.seeKey & 1) != 0; }
+        if (so.line)   // once per class change and verdict
+            recTag(pm::kActSettle), Log(std::format("Auto: content change to {}{} {}: held {:.1f} s of {:.0f} s needed ({}), {:.0f} % of its windows agree (need {:.0f} %), image model {}",
+                            pushmpc::content::ClassName(contentKey / 2), (contentKey & 1) ? " (rendered 3D CG)" : "", verdict.settled ? "passed" : "withheld",
+                            verdict.heldSec, verdict.needSec, verdict.firstDecision ? "first decision" : verdict.modelPresent ? "later change" : "later change, cues only",
+                            100.0 * verdict.share, 100.0 * pm::kContentSettleShare,
+                            verdict.modelPresent ? std::format("present, {} ({} readings)", verdict.modelAgrees ? "agrees" : "disagrees", verdict.modelReadings) : std::string("absent")));
         pm::Choice c;
         bool weakPf = false;   // a weak GPU with PushFlow installed (its speed test decides PushFlow vs FSR FG)
         {
@@ -968,20 +959,14 @@ void CPushMpcFilter::AutoLoop()
                 // starts a hold). No cut signal (the meter not sampling, no frame generation): the hold lasts until the next
                 // input change or new file. A rebuild for another reason during the hold keeps NR on (the plan is made with
                 // it); the hold still ends at the next counted cut.
-                if (m_nrNewFile.exchange(false)) nrHold.NewFile();
-                const uint64_t mNow = m_nrMeterCuts.load();
-                nrCuts += mNow - nrMeterSeen; nrMeterSeen = mNow;
-                if (nrCoreRead) { if (nrCoreNow > nrCoreSeen) nrCuts += nrCoreNow - nrCoreSeen; nrCoreSeen = nrCoreNow; }
-                const bool nrAuto = s.cleanUp == pm::kNrAuto && pr.g.has(pm::kCapNr);
-                const bool pickOff = nrAuto && !pm::NrAutoPick(s.nrPreset, src.contentClass, src.contentCg).on;
-                const int was = nrHold.state;
-                src.nrCut = nrHold.Step(nrAuto, pickOff, nrRunning, nrCuts, nrInput);
-                m_nrCut = src.nrCut;
-                if (src.nrCut != was) {   // W4e: the menu word (Subtle ... Maximum, or Off / Custom once it left the presets)
+                const pm::step::NrHoldOut nh = pm::step::NrHoldTick(nr, { m_nrNewFile.exchange(false), m_nrMeterCuts.load(), nrCoreRead, nrCoreNow, s.cleanUp == pm::kNrAuto && pr.g.has(pm::kCapNr),
+                                                                          s.nrPreset, src.contentClass, src.contentCg, nrRunning, nrInput });
+                src.nrCut = nh.nrCut; m_nrCut = src.nrCut;
+                if (nh.nrCut != nh.was) {   // W4e: the menu word (Subtle ... Maximum, or Off / Custom once it left the presets)
                     const std::string nrWord = Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset)));
-                    recTag(pm::kActNrHold), nrLine = (src.nrCut == 1 ? std::format("Auto: Neural Rendering {}: hand-drawn animation measured: stays on until the next scene cut ({} cuts counted so far)", nrWord, nrCuts)
-                        : src.nrCut == 2 ? std::format("Auto: Neural Rendering {}: scene cut ({} counted): switched off now (hand-drawn animation; until a settings change or the next file)", nrWord, nrCuts)
-                        : was == 1 ? std::format("Auto: Neural Rendering {}: the hold ended before a cut (the class changed, an input changed, Neural Rendering stopped or left the presets, or Auto is off): no switch-off", nrWord)
+                    recTag(pm::kActNrHold), nrLine = (src.nrCut == 1 ? std::format("Auto: Neural Rendering {}: hand-drawn animation measured: stays on until the next scene cut ({} cuts counted so far)", nrWord, nr.cuts)
+                        : src.nrCut == 2 ? std::format("Auto: Neural Rendering {}: scene cut ({} counted): switched off now (hand-drawn animation; until a settings change or the next file)", nrWord, nr.cuts)
+                        : nh.was == 1 ? std::format("Auto: Neural Rendering {}: the hold ended before a cut (the class changed, an input changed, Neural Rendering stopped or left the presets, or Auto is off): no switch-off", nrWord)
                                    : std::format("Auto: Neural Rendering {}: the switch-off ended (an input changed, Neural Rendering left the presets or Auto is off): decided again", nrWord));
                 }
             }
@@ -1192,7 +1177,7 @@ void CPushMpcFilter::AutoLoop()
         }
         // W3c-2: NR Auto's switch-off released at a scene cut and NR still running: applied at once (the clamp below), not
         // after the measured-cost path's waits
-        const bool nrDue = pm::NrCutDue(nrHold.state, cur.nr != 0);
+        const bool nrDue = pm::NrCutDue(nr.hold.state, cur.nr != 0);
         // P667: a new graph or a ladder cap change since this tick's one read: the plan is stale (a k/2 apply would be classed against
         // the wrong graph); decided again at the next tick, BEFORE anything below takes the inputs as seen (m_appliedSettings)
         // P757: a cost ask (or its landing / give-up) since the read too: the latch's yield and the apply's ask bit used the old word
@@ -1512,7 +1497,7 @@ void CPushMpcFilter::AutoLoop()
         const pm::AutoWhy rec = pm::AutoWhyOf(whyIn);
         const char* why = rec.dyn == pm::AutoWhyDyn::Route ? routeWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Nr ? nrWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Ladder ? ladWhy.c_str() : rec.log;
         OsdWhyIs(rec.osd, rec.what);
-        if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nrHold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
+        if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nr.hold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c); recTag(pm::kActApply, why);
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));

@@ -4,6 +4,8 @@
 // filter's Auto header.
 #pragma once
 #include <cstdint>
+#include "../methods.h"                 // MethodOf
+#include "../../settings/settings.h"   // NrAutoPick
 
 namespace pm {
 
@@ -48,3 +50,60 @@ struct NrCutHold {
 };
 
 }  // namespace pm
+
+namespace pm::step {
+
+// A method that did not start. changed: pushcore's running method moved at this tick; fallback: pushcore says it runs its own fallback;
+// asked / running: the applied ask's method and the one that runs (core ids). Out: the method not offered again in this session
+// (FgMethod::Auto: none)
+struct MethodFacts { bool changed, fallback; uint32_t asked, running; };
+inline FgMethod MethodStruck(const MethodFacts& f)
+{
+    return f.changed && f.fallback && f.asked != f.running ? MethodOf(f.asked) : FgMethod::Auto;
+}
+
+// P583 (E): until an arm / disarm held kRouteDwellMs, Decide sees the route term Auto last settled on. counted: the route counts now;
+// seenCounted: what the last settled choice counted. True: Decide sees the settled term, not the live one. Steps the dwell every tick
+struct RouteTermFacts { bool counted, seenCounted; double nowMs; };
+inline bool RouteTermHeld(RouteDwell& dwell, const RouteTermFacts& f)
+{
+    const bool settled = dwell.Settled(f.counted, f.nowMs);
+    return !settled && f.counted != f.seenCounted;
+}
+
+// P258/P264: a content class the running plan was not made with drives a plan change only once settled. Keys are class * 2 + CG: the
+// measured one, the plan's, the settle gate's; settled and stamp are the gate's verdict. Out: the key Decide sees (the plan's until
+// settled), change (a settled change), the status box's picture item, line (the verdict is logged: once per class change and verdict)
+struct SettleFacts { int key, planKey, gateKey; bool settled; uint64_t stamp; };
+enum class SettlePicture { None, Measure, Check };
+struct SettleOut { int seeKey = 0; bool change = false, line = false; SettlePicture picture = SettlePicture::None; };
+inline SettleOut SettleTick(uint64_t logged[2], const SettleFacts& f)
+{
+    SettleOut o; o.seeKey = f.key;
+    if (f.key / 2 == 0) o.picture = SettlePicture::Measure;
+    if (f.key == f.planKey) return o;
+    const bool own = f.gateKey == f.key;   // the gate judges this class
+    if (own && !f.settled && f.key / 2 != 0) o.picture = SettlePicture::Check;
+    if (own && f.settled) o.change = true;
+    else o.seeKey = f.planKey;
+    if (own && logged[f.settled ? 1 : 0] != f.stamp) { logged[f.settled ? 1 : 0] = f.stamp; o.line = true; }
+    return o;
+}
+
+// W3c-2: Neural Rendering Auto's cut hold with its cut count: one monotone scene-cut count from per-source deltas (the meter's cut-closed
+// shots; pushcore's cut guard count, which counts only with frame generation: a lower reading = a new core, re-based without adding).
+// The class is the one Decide sees (after the settle step). Out: Source::nrCut and what it was
+struct NrHoldState { NrCutHold hold; uint64_t cuts = 0, meterSeen = 0, coreSeen = 0; };
+struct NrHoldFacts { bool newFile; uint64_t meterNow; bool coreRead; uint64_t coreNow; bool nrAuto; NrPreset preset; int contentClass; bool contentCg, nrRunning, input; };
+struct NrHoldOut { int nrCut = 0, was = 0; };
+inline NrHoldOut NrHoldTick(NrHoldState& st, const NrHoldFacts& f)
+{
+    if (f.newFile) st.hold.NewFile();
+    st.cuts += f.meterNow - st.meterSeen; st.meterSeen = f.meterNow;
+    if (f.coreRead) { if (f.coreNow > st.coreSeen) st.cuts += f.coreNow - st.coreSeen; st.coreSeen = f.coreNow; }
+    NrHoldOut o; o.was = st.hold.state;
+    o.nrCut = st.hold.Step(f.nrAuto, f.nrAuto && !NrAutoPick(f.preset, f.contentClass, f.contentCg).on, f.nrRunning, st.cuts, f.input);
+    return o;
+}
+
+}  // namespace pm::step
