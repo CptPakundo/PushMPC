@@ -53,7 +53,7 @@ inline int Reach(const Running& run, const Choice& p)
 // smoothness: for any multiplier more; Prefer visuals: only up to the better one's own limit above
 inline bool GivesWay(AutoPreset preset, const Running& run, const UpRank& u, const Choice& better, const Choice& next)
 {
-    const int most = preset == AutoPreset::Visuals ? u.visuals : PUSHCORE_MAX_MULTIPLIER, b = Reach(run, better), n = Reach(run, next);
+    const int most = preset != AutoPreset::Visuals ? PUSHCORE_MAX_MULTIPLIER : u.visuals ? std::max(u.visuals, run.atLeast) : 0, b = Reach(run, better), n = Reach(run, next);
     if (next.srMethod == u.late && b < better.multiplier && n < next.multiplier) return next.predictedMs < better.predictedMs;
     return std::min(n, most) > std::min(b, most);
 }

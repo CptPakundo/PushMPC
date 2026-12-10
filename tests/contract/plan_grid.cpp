@@ -144,6 +144,12 @@ struct Grid {
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r3.vsrLast", "rule 3 (Smoothness): Auto VSR level never lowers M against VSR level 1", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
+        // what runs makes a plan cheaper or steadier: it never takes a multiplier away (RTX VSR's takeover from the anime upscaler, cost code 1, is dearer: not a row)
+        if (autoM) for (const Running& run : { Running{ -1, int(FgMethod::Vfg), 2, 2 }, Running{ -1, int(FgMethod::Vfg), 1, 2, true }, Running{ -1, int(FgMethod::Dlssg), 0, 2 }, Running{ -1, int(FgMethod::PushFlow), 1, 2 }, Running{ -1, 0, -1, 0, false, 0, 2 } })
+            for (double load : { 1.0, 1.3, 1.8 }) {
+                Costs l = c; l.card *= load; const int with = Decide(s, src, d, l, g, run).multiplier, without = Decide(s, src, d, l, g).multiplier;
+                Expect("run.keeps", "what runs never lowers Auto's multiplier", true, with >= without, id + " M " + std::to_string(with) + " vs " + std::to_string(without) + " running " + std::to_string(run.fgRunningMethod) + " q" + std::to_string(run.fgRunningQ) + " load " + std::to_string(load));
+            }
         // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks
         // (ToCore's multiplier and plan by AskMultOf; built too), so a new stream's first sustained cadence is no swap
         { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, core.Max()); AskMultOf(b, o, core.Max());

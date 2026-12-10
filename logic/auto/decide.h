@@ -155,12 +155,12 @@ inline int PickMultiplier(const PlanState& p, FgMethod m, int q, std::wstring& s
     stop = pass && p.src.nCad ? L"part A, no whole count for every seen cadence; " + brk : brk;
     return best;
 }
-// the first method of the order that reaches 2x, with its quality. only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
+// the first method of the order that reaches 2x (Running.atLeast), with its quality; where none does, the one with the highest multiplier. only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
 inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
 {
     const Settings& s = p.s; const Gpu& g = p.g;
-    FgPick k;
-    if (s.smoother == kOff) { k.mult = 1; k.stop = L"off"; return k; }
+    const int need = p.run.atLeast; FgPick k;
+    if (s.smoother == kOff) { k.stop = L"off"; return k; }
     std::vector<FgMethod> order = only != FgMethod::Auto ? std::vector<FgMethod>{ only } : FgOrder(g, p.c);
     std::wstring notes;
     // animation: DLSS-G after PushFlow. On a big jump between two drawings (a fast pan on twos, RTX 5090, 2026-11-26)
@@ -199,7 +199,7 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
             }
         } else if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
             std::wstring s2; const int m2 = PickMultiplier(p, m, t.upgrade, s2);
-            if (m2 >= 2) { mult = m2; q = t.upgrade; stop = s2; }
+            if (m2 >= need) { mult = m2; q = t.upgrade; stop = s2; }
         }
         // Prefer smoothness: the lowest quality (VFG Low, PushFlow Fast) where it reaches a higher multiplier
         if (s.smoother == kAuto && s.preset == AutoPreset::Smoothness &&t.fallback >= 0 && t.fallback != kDlssgLiteQ && mult >= 2) {
@@ -215,15 +215,12 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
             std::wstring s2; const int m2 = PickMultiplier(p, m, kDlssgLiteQ, s2);
             if (m2 > mult) { mult = m2; q = kDlssgLiteQ; stop = s2; }
         }
-        if (mult >= 2) {
-            k.m = m; k.mult = mult; k.q = q; k.stop = stop.empty() ? L"fixed" : stop;
-            if (!notes.empty()) k.stop = notes + k.stop;
-            return k;
-        }
-        notes += std::format(L"{} cannot reach 2x ({}); ", FgMethodLabel(m, g), stop);
+        if (mult > k.mult) { k.m = m; k.mult = mult; k.q = q; k.stop = notes + (stop.empty() ? L"fixed" : stop); }
+        if (mult >= need) return k;
+        notes += std::format(L"{} cannot reach {}x ({}); ", FgMethodLabel(m, g), need, stop);
         if (s.fgMethod != FgMethod::Auto && m == s.fgMethod) break;   // a forced method: no other
     }
-    k.mult = 1; k.stop = notes.empty() ? L"no frame generation method on this GPU" : notes;
+    if (k.mult < 2) k.stop = notes.empty() ? L"no frame generation method on this GPU" : notes;
     return k;
 }
 // P837 (item 4, pick b): on an RX 9000 with FSR 4 FG, Auto (method and multiplier Auto) takes FSR 4 FG at 2x whenever it
@@ -262,8 +259,8 @@ inline FgPick StartPick(PlanState& p)
         while (p.level > 1 && !p.fits(FgMethod::Vfg, fg.q, fg.mult)) { --p.level; fg = PickMethod(p); }
     // P832: on RTX 20 DLSS-G comes before DirectML VFG in the order: a DLSS-G pick at 2x+ stays (RTX VSR is not lowered for VFG)
     const bool dlssgAheadOfVfg = g.family == kRtx20 && fg.m == FgMethod::Dlssg && fg.mult >= 2;
-    if (p.vsrFirst && vfgAuto && s.smoother != kOff && !dlssgAheadOfVfg && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
-        auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
+    if (p.vsrFirst && vfgAuto && s.smoother != kOff && !dlssgAheadOfVfg && !(fg.m == FgMethod::Vfg && fg.mult >= p.run.atLeast)) {
+        auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= p.run.atLeast; };
         const FgPick fg4 = fg;
         // the notes name the VFG qualities the loop below tried (visTier 0 / 1 / 2 = TiersOf's upgrade / base / fallback),
         // each once: "VFG High, Medium and Low"; DirectML VFG runs 1..2 only (P657, tiers 2 / 1 / 1), so there "VFG High and Medium"
@@ -715,8 +712,8 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     return r;
 }
 
-// Auto's plan: the upscaler the user picked, or the best one of the ranked list (methods.h kUpRanks) that does not give way to a later one (GivesWay)
-inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
+// Auto's plan with what runs: the upscaler the user picked, or the best one of the ranked list (methods.h kUpRanks) that does not give way to a later one (GivesWay)
+inline Choice PlanBest(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run)
 {
     auto plan = [&](Upscaler u) { return PlanWith(s, src, d, costsIn, g, run, u); };
     const Upscaler usual = UpscalerThatRuns(g, s.upscaler);
@@ -742,6 +739,19 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     best.sharperNote += why;
     if (lost > best.multiplier) (at->v == Upscaler::Anime ? best.animeSrNote : best.sharperNote) += std::format(L"; frame generation {}x instead of {}x: Prefer visuals keeps {}", best.multiplier, lost, UpRowOf(at->v).name);
     return best;
+}
+
+// Auto's plan. What runs (its tier, the ladder's cost code and floor) makes a plan cheaper or steadier, so it never takes a multiplier away: where an earlier
+// method or a better upscaler reaches 2x only thanks to it, the plan must reach what it would reach without it
+inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
+{
+    Choice c = PlanBest(s, src, d, costsIn, g, run);
+    if (s.smoother != kAuto || !(run.fgRunningMethod || run.ladderUpCap || run.ladderFloor)) return c;
+    Running held = run, scratch; scratch.guardFlowRunning = run.guardFlowRunning; scratch.nrRunningSize = run.nrRunningSize;
+    held.atLeast = PlanBest(s, src, d, costsIn, g, scratch).multiplier;
+    if (c.multiplier >= held.atLeast) return c;
+    Choice more = PlanBest(s, src, d, costsIn, g, held);
+    return more.multiplier > c.multiplier ? more : c;
 }
 
 } // namespace pm
