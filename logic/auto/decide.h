@@ -125,6 +125,8 @@ struct PlanState {
     double base() const { return c.base4k * pixFg * c.card + debandMs + holdMs + (nr ? nrMs : 0) + hdrMs; }
     // the plan at mm: frame generation, the cut guard's test (always with it), the renderer's work for mm shown frames. P597 (B): its frame generation cost is rung 2's per-pair cost for the running tier (Rung2Carries)
     double at(FgMethod m, int q, int mm) const { return base() + vsr(level) + FgCost(c, m, Rung2Carries(run, m, q, mm) ? q - 1 : q, mm, pixFg) + c.guardScore * c.card + show(mm) + lines(mm) + routeMs; }
+    // the chosen plan without its upscaler and the cut guard
+    double rest(const Choice& r) const { return base() + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lines(r.multiplier) + r.routeMs; }
     // NRS6: the margin for FG beside NR (kNrFgMargin4kMs), waived for the running tier (the deband / sign-hold checks plan without NR)
     double nrMargin(FgMethod m, int q, int mm) const { return nr && mm >= 2 && (nrAboveRunning || !IsRunningTier(run, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; }
     double tierHold(FgMethod m, int q, int mm) const { return nrAboveRunning ? 0.0 : TierHoldMs(run, m, q, mm); }
@@ -326,6 +328,48 @@ inline FgPick PlanFg(PlanState& p, bool withNr)
             for (FgPick k; p.nrStep + 1 < p.nrSteps.size(); ++p.nrStep)
                 if (k = at(p.nrStep, true); k.mult >= w.mult && k.m == w.m && k.q == w.q) break;
     return at(p.nrStep, false);
+}
+// The fill: what is left after the frame generation plan (in r) goes to its quality, then to RTX VSR's level; it never changes the multiplier.
+// Out: r.fgQuality, r.deband (the ladder's last code), r.routeMs, the level; returns the plan's cost without the upscaler
+inline double FillBudget(PlanState& p, Choice& r)
+{
+    const Settings& s = p.s; const Display& d = p.d; const Costs& c = p.c; const Gpu& g = p.g;
+    // --- the quality upgrade at the same multiplier (Auto quality only)
+    if (r.multiplier >= 2 && s.fgQuality == FgQuality::Auto) {
+        const Tiers t = TiersOf(r.fgMethod, s.fgQuality, g);
+        if (t.upgrade >= 0 && r.fgQuality == t.base) {
+            const double up = p.base() + p.vsr(p.level) + FgCost(c, r.fgMethod, t.upgrade, r.multiplier, p.pixFg) + p.show(r.multiplier) + p.lines(r.multiplier) + p.routeMs;
+            if (up <= r.budgetMs - kHighSpareMs) { r.fgQuality = t.upgrade; r.qualityNote = std::format(L"{} ({:.1f} ms of {:.1f}, 3 ms spare)", QualityName(r.fgMethod, t.upgrade), up, r.budgetMs); }
+            else r.qualityNote = std::format(L"{} ({} at {}x would take {:.1f} of {:.1f} ms; it needs 3 ms spare)", QualityName(r.fgMethod, t.base),
+                                             QualityName(r.fgMethod, t.upgrade), r.multiplier, up, r.budgetMs);
+        } else r.qualityNote = QualityName(r.fgMethod, r.fgQuality);
+    } else if (r.multiplier >= 2) r.qualityNote = std::wstring(QualityName(r.fgMethod, r.fgQuality)) + L" (your choice)";
+
+    // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
+    // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
+    // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
+    if (p.run.ladderUpCap >= kLadderUpCapMax && r.deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
+        p.debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
+    }
+
+    // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
+    r.routeMs = r.multiplier >= 2 ? p.routeMs : 0.0;
+    const double fixedCost = p.rest(r);
+    if (s.sharper == kAuto && !p.atOutput && p.method == Upscaler::Rtx) {
+        // with frame generation the cut guard's test runs too (added to the plan below): every preset's fill counts it,
+        // so a raised level never takes its plan over the budget
+        const double guardMs = r.multiplier >= 2 ? c.guardScore * c.card : 0.0;
+        // P324: the guard's optical flow is reserved before the fill (it guards against garbled cuts; the last VSR
+        // level is a small sharpness step), when it fits at the starting level (with the running graph's hold)
+        const double flowMs = r.multiplier >= 2 && g.rtx() ? c.guardFlow * c.card : 0.0;
+        const double keepMs = p.run.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
+        const double flowRes = flowMs > 0 && fixedCost + guardMs + flowMs + p.vsr(p.level) <= r.budgetMs + keepMs ? flowMs : 0.0;
+        // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
+        const int lvMax = p.run.ladderUpCap >= 2 ? std::max(1, 5 - std::min(p.run.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
+        while (p.level < lvMax && fixedCost + guardMs + flowRes + p.vsr(p.level + 1) <= r.budgetMs) ++p.level;
+        if (p.level > lvMax) p.level = lvMax;
+    }
+    return fixedCost;
 }
 
 // the plan with the best upscaler this GPU has (or the user's)
@@ -663,55 +707,14 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     }
     r.multiplier = fg.mult; r.fgMethod = fg.m; r.fgQuality = fg.q; r.stoppedAt = fg.stop;
 
-    // --- the quality upgrade at the same multiplier (Auto quality only)
-    if (r.multiplier >= 2 && s.fgQuality == FgQuality::Auto) {
-        const Tiers t = TiersOf(r.fgMethod, s.fgQuality, g);
-        if (t.upgrade >= 0 && r.fgQuality == t.base) {
-            const double up = p.base() + p.vsr(p.level) + FgCost(c, r.fgMethod, t.upgrade, r.multiplier, pixFg) + p.show(r.multiplier) + p.lines(r.multiplier) + p.routeMs;
-            if (up <= r.budgetMs - kHighSpareMs) { r.fgQuality = t.upgrade; r.qualityNote = std::format(L"{} ({:.1f} ms of {:.1f}, 3 ms spare)", QualityName(r.fgMethod, t.upgrade), up, r.budgetMs); }
-            else r.qualityNote = std::format(L"{} ({} at {}x would take {:.1f} of {:.1f} ms; it needs 3 ms spare)", QualityName(r.fgMethod, t.base),
-                                             QualityName(r.fgMethod, t.upgrade), r.multiplier, up, r.budgetMs);
-        } else r.qualityNote = QualityName(r.fgMethod, r.fgQuality);
-    } else if (r.multiplier >= 2) r.qualityNote = std::wstring(QualityName(r.fgMethod, r.fgQuality)) + L" (your choice)";
-
-    // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
-    // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
-    // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
-    if (run.ladderUpCap >= kLadderUpCapMax && deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
-        deband = false; p.debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
-    }
-
-    // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
-    r.routeMs = r.multiplier >= 2 ? p.routeMs : 0.0;
-    const double fixedCost = p.base() + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + p.show(r.multiplier) + p.lines(r.multiplier) + r.routeMs;
-    const std::wstring mname = UpscalerName(method, 0, r.animeModel);
-    if (s.sharper == kAuto) {
-        if (!atOutput) {
-            // with frame generation the cut guard's test runs too (added to the plan below): every preset's fill counts it,
-            // so a raised level never takes its plan over the budget
-            const double guardMs = r.multiplier >= 2 ? c.guardScore * c.card : 0.0;
-            // P324: the guard's optical flow is reserved before the fill (it guards against garbled cuts; the last VSR
-            // level is a small sharpness step), when it fits at the starting level (with the running graph's hold)
-            const double flowMs = r.multiplier >= 2 && g.rtx() ? c.guardFlow * c.card : 0.0;
-            const double keepMs = run.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
-            const double flowRes = rtxSr && flowMs > 0 && fixedCost + guardMs + flowMs + p.vsr(p.level) <= r.budgetMs + keepMs ? flowMs : 0.0;
-            // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
-            const int lvMax = run.ladderUpCap >= 2 ? std::max(1, 5 - std::min(run.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
-            if (rtxSr) while (p.level < lvMax && fixedCost + guardMs + flowRes + p.vsr(p.level + 1) <= r.budgetMs) ++p.level;
-            if (rtxSr && p.level > lvMax) p.level = lvMax;
-            r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", p.level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
-        } else if (scale > kEnlargeFrom) {
-            r.sharperNote = std::format(L"off, the video already fills the {}x{} screen", d.width, d.height);
-        } else if (lowBitrate && rtxSr) {
-            // artifact reduction of a low-bitrate picture already at the output size measured no closer to the original
-            // than the picture as it is (-0.44 to +0.12 dB, RTX 5090, 2026-12-02): Auto leaves it off; the user's level applies
-            r.sharperNote = std::format(L"off, the video is already {}x{} ({}; artifact reduction measured no closer to the original)", src.w, src.h, rateNote);
-        } else {
-            r.sharperNote = std::format(L"off, the video is already {}x{} ({})", src.w, src.h, rateNote);
-        }
-    } else if (s.sharper == kOff) r.sharperNote = L"off";
-    else r.sharperNote = !srOn ? L"off, artifact reduction needs RTX VSR" : atOutput ? std::format(L"artifact reduction level {}", p.level)
-                       : rtxSr ? std::format(L"level {}, to {}x{}", p.level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
+    const double fixedCost = FillBudget(p, r);
+    if (srOn && !atOutput) r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", p.level, upW, upH) : std::format(L"{} to {}x{}", UpscalerName(method, 0, r.animeModel), upW, upH);
+    else if (srOn) r.sharperNote = std::format(L"artifact reduction level {}", p.level);
+    else if (s.sharper != kAuto) r.sharperNote = s.sharper == kOff ? L"off" : L"off, artifact reduction needs RTX VSR";
+    else if (scale > kEnlargeFrom) r.sharperNote = std::format(L"off, the video already fills the {}x{} screen", d.width, d.height);
+    // artifact reduction of a low-bitrate picture already at the output size measured no closer to the original
+    // than the picture as it is (-0.44 to +0.12 dB, RTX 5090, 2026-12-02): Auto leaves it off; the user's level applies
+    else r.sharperNote = std::format(L"off, the video is already {}x{} ({}{})", src.w, src.h, rateNote, lowBitrate && rtxSr ? L"; artifact reduction measured no closer to the original" : L"");
     r.sr = srOn; r.srLevel = srOn ? p.level : 0; r.artifactReduction = srOn && atOutput;
     if (r.artifactReduction) r.srFamily = int(VsrStyle::Standard);
     r.outW = srOn && !atOutput ? upW : src.w; r.outH = srOn && !atOutput ? upH : src.h;
@@ -755,8 +758,7 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
         // P820: the predicted cost describes the plan that runs (it was the pre-clamp plan's, so the FG ladder's base, Decide under
         // the resolved / hold cap, could cost a higher multiplier than every 2x trial). Same terms as fixedCost / VSR / the guard above
         p.debandMs = 0;
-        r.predictedMs = p.base() + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + p.show(r.multiplier) + p.lines(r.multiplier) + r.routeMs
-                      + p.vsr(r.srLevel) + (r.multiplier >= 2 ? c.guardScore * c.card : 0.0);
+        r.predictedMs = p.rest(r) + p.vsr(r.srLevel) + (r.multiplier >= 2 ? c.guardScore * c.card : 0.0);
     }
     // --- HDR to SDR: decided for the multiplier in use (the filter applies it when the player connects)
     r.coreToneMap = p.coreTm(r.multiplier);
