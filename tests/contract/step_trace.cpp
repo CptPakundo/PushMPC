@@ -26,7 +26,7 @@ Cls Recorded(const TraceRow& r)
 pm::ScrWin Scr(const TraceRow& r)
 {
     pm::ScrWin s; s.expected = r.w.scr.expected; s.drawn = r.w.scr.drawn; s.rdrop = r.w.scr.rdrop; s.qpOk = r.qpOk != 0;
-    s.costKnown = r.costKnown != 0; s.costOver = r.costOver != 0; s.transition = r.swap.transition; s.unknown = pm::ScrUnknown(r.w.scr.unknown);
+    s.costKnown = r.costKnown != 0; s.costOver = r.costOver != 0; s.transition = r.swap.transition; s.unknown = r.w.scr.unknown;
     return s;
 }
 pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window screen gate (newest first)
@@ -35,42 +35,50 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     for (int i = 0; i < t.scrN; ++i) { const pm::step::TraceScr& w = t.scr[i]; g.h[i] = { w.expected, w.drawn, w.rdrop, (w.bits & 1) != 0, (w.bits & 2) != 0, (w.bits & 4) != 0, (w.bits & 8) != 0, pm::ScrUnknown(w.bits >> 4) }; }
     g.n = t.scrN; return g;
 }
-// the exits in AdmissionTick order; inputs only (never the columns the path taken writes: suspicion, gate, probing, hist_n,
-// good_run, backoff, hold left, stats_ok's exit marker); graceAbove = the seeded fault's knob (0 = the code's "grace > 0").
-// S2b: a window row with the record (flags kRecCtl) reads the mode / flush / running / new-graph flags, the lock, the core's
-// swap age, the entry grace and the screen gate from it; a row without it keeps the old inference (undetermined where blind).
-// S2a-2: busyRun = the record's busy-lock windows in a row up to this one (lock 0 rows since the last lock 1; -1 unknown); the
-// busy skip comes before the flush / not-running exits, as in AdmissionTick
+// a row with the record (flags kRecCtl) goes through the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the
+// core's swap age, the entry grace and the screen gate come from the record; this side keeps only the exits the loop takes before the step (multiplier,
+// mode, busy skip, flush). graceAbove = the seeded fault's knob (0 = the code's "grace > 0"); busyRun = the record's busy-lock windows in a row up to
+// this one (lock 0 rows since the last lock 1; -1 unknown)
+Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int busyRun)
+{
+    const pm::step::TraceRec& x = r.rec;
+    if (!(x.flags & pm::kRecAdmOn) || (x.flags & pm::kRecReloading) || !(x.flags & pm::kRecActive)) return { Cls::NotJudged };
+    if (x.lock == 0 && busyRun < pm::kAdmBusyJudgeAfter) return busyRun < 0 ? Verdict{ Cls::Undetermined, "busy run (chain start)" } : Verdict{ Cls::LeftOut };
+    if ((x.flags & pm::kRecFlushed) || !(x.flags & pm::kRecRunning)) return { Cls::NotJudged };
+    pm::step::Evidence e; pm::step::Pace p; pm::step::WindowFacts f;
+    e.scr = Gate(x);   // recorded after this window's push: taken back (the step pushes it again), or the row before where a step reset it at the exit
+    if (e.scr.n > 0) { for (int i = 0; i + 1 < e.scr.n; ++i) e.scr.h[i] = e.scr.h[i + 1]; --e.scr.n; }
+    else if (prev && prev->rec.has) e.scr = Gate(prev->rec);
+    else if (r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50) return { Cls::Undetermined, "screen gate history (8 windows)" };
+    e.histN = x.histIn; e.good = x.goodIn;
+    f.grace = x.graceIn - graceAbove; f.w = r.w; f.swap = r.swap; f.swap.coreMs = x.swapAgeMs; f.scr = Scr(r); f.screenOn = r.w.scr.qpState == 1;
+    f.fullFits = r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget;
+    using pm::step::WinClass;
+    const WinClass k = pm::step::Classify(e, p, f).cls;
+    if (k == WinClass::Backstop) return { Cls::Judged };
+    if (k == WinClass::Overlap || k == WinClass::HoldExcuse || k == WinClass::Grace) return { Cls::LeftOut };
+    if (r.cost.busyRun >= 3) return { Cls::Undetermined, "busy-lock swap path inputs" };
+    if (k != WinClass::Judged) return { Cls::LeftOut };
+    if (x.flags & pm::kRecNewGraph) return { Cls::Undetermined, "new graph in the window (a step's store may be lost)" };
+    return { Cls::Judged };
+}
+// an old line without the record: the facts it lacks are inferred, undetermined where blind (mode flags, the lock, the core's swap age, the gate)
 Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0, int busyRun = -1)
 {
     if (r.w.mult < 2) return { Cls::NotJudged };
-    const pm::step::TraceRec& x = r.rec; const bool rec = x.has && (x.flags & pm::kRecCtl);
-    if (rec && (!(x.flags & pm::kRecAdmOn) || (x.flags & pm::kRecReloading) || !(x.flags & pm::kRecActive))) return { Cls::NotJudged };
-    if (rec && x.lock == 0 && busyRun < pm::kAdmBusyJudgeAfter) return busyRun < 0 ? Verdict{ Cls::Undetermined, "busy run (chain start)" } : Verdict{ Cls::LeftOut };
-    if (rec && ((x.flags & pm::kRecFlushed) || !(x.flags & pm::kRecRunning))) return { Cls::NotJudged };
-    // never recorded on an old line: admission on / reloading / active, flush or rate change, running, a lost store (new graph)
-    if (!rec && Recorded(r) == Cls::NotJudged) return { Cls::Undetermined, "mode flags / flush / running / new-graph event" };
-    if (!rec && r.why.rfind("skipped: the core lock was busy", 0) == 0) return { Cls::Undetermined, "core lock state" };
+    if (r.rec.has && (r.rec.flags & pm::kRecCtl)) return ClassifyRec(r, prev, graceAbove, busyRun);
+    if (Recorded(r) == Cls::NotJudged) return { Cls::Undetermined, "mode flags / flush / running / new-graph event" };
+    if (r.why.rfind("skipped: the core lock was busy", 0) == 0) return { Cls::Undetermined, "core lock state" };
     const uint64_t pres = r.w.pres, late = r.w.late;
-    if (r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50) {   // this window could complete the backstop
-        pm::ScreenGate g = rec ? Gate(x) : pm::ScreenGate{};   // the gate after this window's push, unless a step reset it at the exit
-        if (rec && g.n == 0 && prev && prev->rec.has) { g = Gate(prev->rec); g.Push(Scr(r)); }
-        if (g.n == 0) return { Cls::Undetermined, "screen gate history (8 windows)" };
-        if (g.Catastrophic()) return { Cls::Judged };
-    }
+    if (r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50) return { Cls::Undetermined, "screen gate history (8 windows)" };
     if (pm::AdmissionOverlapLeftOut(r.swap.oldAttached, r.swap.open, r.swap.msSinceHandover)) return { Cls::LeftOut };
     if (r.w.holdExcused && late > 0) return { Cls::LeftOut };
-    const int grace = rec ? x.graceIn : prev ? prev->after.grace : -1;
-    if (grace < 0) return { Cls::Undetermined, "previous row (chain start)" };
-    if (grace > graceAbove && !pm::GraceSevere(pres, late)) return { Cls::LeftOut };
+    if (!prev) return { Cls::Undetermined, "previous row (chain start)" };
+    if (prev->after.grace > graceAbove && !pm::GraceSevere(pres, late)) return { Cls::LeftOut };
     if (r.cost.busyRun >= 3) return { Cls::Undetermined, "busy-lock swap path inputs" };
-    const bool fits = r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget;
-    if (rec && pm::SwapExcusedBeforeHandover(r.swap.open, r.swap.oldAttached, x.swapAgeMs, fits, pres, late)) return { Cls::LeftOut };
-    if (!rec && r.swap.open && !r.swap.oldAttached && fits && late > 0 && !pm::GraceSevere(pres, late)) return { Cls::Undetermined, "core swap age" };
-    if (!rec && r.swap.open) return r.swap.traceOpen && r.swap.msSinceStart >= pm::kSwapHoldMaxMs ? Verdict{ Cls::Judged } : Verdict{ Cls::Undetermined, "core swap age" };
-    const double openMs = pm::LadderSwapOpenAgeMs(r.swap.traceOpen, r.swap.msSinceStart, r.swap.open, rec ? x.swapAgeMs : -1.0);
-    if (pm::LadderWindowPath(false, r.w.level, false, r.swap.traceOpen || r.swap.open, openMs) == pm::LadderWinPath::SwapHold) return { Cls::LeftOut };
-    if (rec && (x.flags & pm::kRecNewGraph)) return { Cls::Undetermined, "new graph in the window (a step's store may be lost)" };
+    if (r.swap.open && !r.swap.oldAttached && r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget && late > 0 && !pm::GraceSevere(pres, late)) return { Cls::Undetermined, "core swap age" };
+    if (r.swap.open) return r.swap.traceOpen && r.swap.msSinceStart >= pm::kSwapHoldMaxMs ? Verdict{ Cls::Judged } : Verdict{ Cls::Undetermined, "core swap age" };
+    if (pm::LadderWindowPath(false, r.w.level, false, r.swap.traceOpen, pm::LadderSwapOpenAgeMs(r.swap.traceOpen, r.swap.msSinceStart, false, -1.0)) == pm::LadderWinPath::SwapHold) return { Cls::LeftOut };
     return { Cls::Judged };
 }
 // identity: the parsed row written again by the filter's own line writer = the original line, byte for byte

@@ -5658,10 +5658,10 @@ void CPushMpcFilter::AdmissionTick()
     const bool screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
     const double msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
     pm::step::WindowFacts wf;
-    wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.level = level; wf.grace = m_admGrace.load();
-    wf.pres = pres; wf.late = late; wf.dropped = dropped; wf.lateRaw = rawW; wf.scr = row.scr; wf.screenOn = screenOn; wf.lateLoadHit = lateLoadHit;
-    wf.holdExcused = holdExcused; wf.holdExempt = HoldExempt(); wf.heldNet = m_heldNet.active;
-    wf.swapOpen = swapOpen; wf.oldAttached = oldAttached; wf.trOpen = trOpen; wf.swapMs = swapMs; wf.msSinceTrStart = trOpen && trStart ? QpcMs(q - trStart) : -1.0; wf.msSinceHandover = msSinceHandover;
+    wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.w.level = level; wf.grace = m_admGrace.load();
+    wf.w.pres = pres; wf.w.late = late; wf.w.dropped = dropped; wf.w.lateRaw = rawW; wf.scr = row.scr; wf.screenOn = screenOn; wf.lateLoadHit = lateLoadHit;
+    wf.w.holdExcused = holdExcused; wf.holdExempt = HoldExempt(); wf.heldNet = m_heldNet.active;
+    wf.swap.open = swapOpen; wf.swap.oldAttached = oldAttached; wf.swap.traceOpen = trOpen; wf.swap.coreMs = swapMs; wf.swap.msSinceStart = trOpen && trStart ? QpcMs(q - trStart) : -1.0; wf.swap.msSinceHandover = msSinceHandover;
     wf.fullFits = fullFits; wf.busyJudged = busyJudged; wf.busyPath = busyPath;
     const pm::step::Window win = pm::step::Classify(m_ev, m_pace, wf);
     using pm::step::WinClass;

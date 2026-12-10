@@ -276,14 +276,39 @@ struct Evidence {
 struct Pace { int64_t lastUp = 0, lastDown = 0, lastProbe = 0, holdUntil = 0; double backoffS = 1.0; int changes = 0; };
 inline double TickMs(int64_t ticks, double freq) { return double(ticks) * 1000.0 / freq; }
 
-// Facts of one window. What another thread writes (grace, level) comes in as read and goes out as an action
+// Facts of one window: the one set the filter fills and the trace reader parses (tests/contract/step_trace.h).
+// the renderer's own counts for one window (the screen evidence)
+struct Screen { uint32_t expected = 0, drawn = 0, rdrop = 0; bool known = false; ScrUnknown unknown = ScrUnknown::No; int qpState = -1; };
+
+// one 250 ms admission window: delivery counts and the window's own facts
+struct WindowSample {
+    double nowMs = 0, winMs = -1;
+    int level = 0; uint32_t mult = 0; double srcStepMs = 0, refreshHz = 0;
+    uint64_t pres = 0, late = 0, dropped = 0, lateRaw = 0, heldOnTime = 0;
+    Screen scr;
+    bool holdExcused = false, heldNetOn = false;
+};
+// the core's measured costs as the window saw them (today's stats; later the measurement account)
+struct CostFacts {
+    int statsOk = -1, busyRun = 0;
+    double fullRecentMs = -1; int fullRecentN = 0; double reducedRecentMs = -1; int reducedRecentN = 0;
+    double ratio = -1, routeMs = 0, predictedFull = -1, budget = -1, ageMs = -1;
+};
+// the seamless swap / quick start as the window saw it (-1 = no such moment)
+struct SwapFacts {
+    bool open = false, oldAttached = false, quickPhase = false, traceOpen = false, transition = false;
+    double msSinceStart = -1, msSinceHandover = -1, msSinceTeardown = -1;
+    uint32_t landSerial = 0;
+    double coreMs = -1;   // the core's own swap age (the record tail; the filter reads it under the lock)
+};
+
+// What another thread writes (grace, level) comes in as read and goes out as an action
 struct WindowFacts {
     int64_t q = 0; double freq = 1.0;
-    bool running = true; int level = 0; int grace = 0;
-    uint64_t pres = 0, late = 0, dropped = 0, lateRaw = 0;
+    bool running = true; int grace = 0;
+    WindowSample w; SwapFacts swap;   // counts, level, hold excuse; the swap as the window saw it
     ScrWin scr; bool screenOn = false, lateLoadHit = false;
-    bool holdExcused = false, holdExempt = false, heldNet = false;
-    bool swapOpen = false, oldAttached = false, trOpen = false; double swapMs = -1.0, msSinceTrStart = -1.0, msSinceHandover = -1.0;
+    bool holdExempt = false, heldNet = false;
     bool fullFits = false, busyJudged = false; BusySwapPath busyPath = BusySwapPath::NoLiveSwap;
 };
 enum class WinClass : uint8_t { NotRunning, Backstop, Overlap, HoldExcuse, Grace, SwapExcuse, SwapHold, Judged };
@@ -301,42 +326,42 @@ inline Window Classify(Evidence& e, Pace& p, const WindowFacts& f, const Params&
     Window w;
     if (!f.running) { e.histN = 0; e.good = 0; e.scr.Reset(); w.cls = WinClass::NotRunning; return w; }
     e.scr.Push(f.scr);
-    w.swapOpenMs = LadderSwapOpenAgeMs(f.trOpen, f.msSinceTrStart, f.swapOpen, f.swapMs);
-    w.path = LadderWindowPath(f.screenOn, f.level, e.scr.Catastrophic(), f.trOpen || f.swapOpen, w.swapOpenMs);
+    w.swapOpenMs = LadderSwapOpenAgeMs(f.swap.traceOpen, f.swap.msSinceStart, f.swap.open, f.swap.coreMs);
+    w.path = LadderWindowPath(f.screenOn, f.w.level, e.scr.Catastrophic(), f.swap.traceOpen || f.swap.open, w.swapOpenMs);
     if (w.path == LadderWinPath::Backstop) { w.cls = WinClass::Backstop; return w; }
-    if (AdmissionOverlapLeftOut(f.oldAttached, f.swapOpen, f.msSinceHandover)) { e.good = 0; w.cls = WinClass::Overlap; return w; }
-    if (f.holdExcused && f.late > 0) { e.good = 0; w.cls = WinClass::HoldExcuse; return w; }
+    if (AdmissionOverlapLeftOut(f.swap.oldAttached, f.swap.open, f.swap.msSinceHandover)) { e.good = 0; w.cls = WinClass::Overlap; return w; }
+    if (f.w.holdExcused && f.w.late > 0) { e.good = 0; w.cls = WinClass::HoldExcuse; return w; }
     if (f.grace > 0) {
         w.graceUsed = true;
-        if (!GraceSevere(f.pres, f.late)) { e.histN = 0; e.good = 0; w.cls = WinClass::Grace; return w; }
+        if (!GraceSevere(f.w.pres, f.w.late)) { e.histN = 0; e.good = 0; w.cls = WinClass::Grace; return w; }
         w.severe = true;
     }
-    if (f.busyJudged ? f.busyPath == BusySwapPath::Excused : SwapExcusedBeforeHandover(f.swapOpen, f.oldAttached, f.swapMs, f.fullFits, f.pres, f.late)) {
+    if (f.busyJudged ? f.busyPath == BusySwapPath::Excused : SwapExcusedBeforeHandover(f.swap.open, f.swap.oldAttached, f.swap.coreMs, f.fullFits, f.w.pres, f.w.late)) {
         e.good = 0; w.cls = WinClass::SwapExcuse; return w;
     }
     if (w.path == LadderWinPath::SwapHold) { e.good = 0; w.cls = WinClass::SwapHold; return w; }
     const int last = P.histWins - 1;
     for (int i = last; i > 0; --i) e.hist[i] = e.hist[i - 1];
-    e.hist[0] = { uint32_t(f.pres), uint32_t(f.late) };
-    const uint64_t lateOldW = f.dropped + f.lateRaw;
-    const bool oldExcused = (f.holdExcused && lateOldW > 0) || (!f.busyJudged && SwapExcusedBeforeHandover(f.swapOpen, f.oldAttached, f.swapMs, f.fullFits, f.pres, lateOldW));
+    e.hist[0] = { uint32_t(f.w.pres), uint32_t(f.w.late) };
+    const uint64_t lateOldW = f.w.dropped + f.w.lateRaw;
+    const bool oldExcused = (f.w.holdExcused && lateOldW > 0) || (!f.busyJudged && SwapExcusedBeforeHandover(f.swap.open, f.swap.oldAttached, f.swap.coreMs, f.fullFits, f.w.pres, lateOldW));
     if (e.histN == 0) e.histOldN = 0;
     if (!oldExcused) {
         for (int i = last; i > 0; --i) e.histOld[i] = e.histOld[i - 1];
-        e.histOld[0] = { uint32_t(f.pres), uint32_t(lateOldW) };
+        e.histOld[0] = { uint32_t(f.w.pres), uint32_t(lateOldW) };
         e.histOldN = std::min(P.histWins, e.histOldN + 1);
     }
     e.histN = std::min(P.histWins, e.histN + 1);
-    w.probing = p.changes && f.level < 2 && TickMs(f.q - p.lastUp, f.freq) < P.probeMs && p.lastUp > p.lastDown;
-    w.suspicion = AdmissionBad(e.hist, e.histN, f.level, w.probing);
+    w.probing = p.changes && f.w.level < 2 && TickMs(f.q - p.lastUp, f.freq) < P.probeMs && p.lastUp > p.lastDown;
+    w.suspicion = AdmissionBad(e.hist, e.histN, f.w.level, w.probing);
     w.gate = f.screenOn ? e.scr.Decide(w.suspicion, w.probing) : ScrWhy::No;
     w.bad = ScrBad(f.screenOn && !f.lateLoadHit, w.gate, w.suspicion);
-    if (f.holdExempt && !f.heldNet && !w.suspicion && f.level < 2 && AdmissionBad(e.histOld, e.histOldN, f.level, w.probing)) {
+    if (f.holdExempt && !f.heldNet && !w.suspicion && f.w.level < 2 && AdmissionBad(e.histOld, e.histOldN, f.w.level, w.probing)) {
         w.oldWouldStep = true; w.oldN = e.histOldN;
         for (int i = 0; i < e.histOldN; ++i) { w.oldPres += e.histOld[i].pres; w.oldLate += e.histOld[i].late; w.oldHeld += e.hist[i].late; }
         e.histOldN = 0;
     }
-    e.good = (f.late == 0) ? e.good + 1 : 0;
+    e.good = (f.w.late == 0) ? e.good + 1 : 0;
     if (TickMs(f.q - p.lastUp, f.freq) > P.backoffResetMs) p.backoffS = P.backoffStartS;
     return w;
 }
