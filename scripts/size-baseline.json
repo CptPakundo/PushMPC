@@ -3,8 +3,8 @@
   "allow": 10,
   "files": {
     "filter/src/PushMpcAuto.h": 441,
-    "filter/src/PushMpcFilter.cpp": 3526,
-    "filter/src/PushMpcSettings.h": 145,
+    "filter/src/PushMpcFilter.cpp": 1546,
+    "filter/src/PushMpcSettings.h": 3,
     "filter/tools/auto_test.cpp": 5738,
     "pushmpc/src/PushCoreGpu.cpp": 6579,
     "pushmpc/src/PushCoreGrainStage.inl": 1753

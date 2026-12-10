@@ -537,7 +537,7 @@ private:
     HANDLE m_hWake = nullptr, m_hLease = nullptr, m_hSubmit = nullptr, m_hTimer = nullptr, m_hWatchStop = nullptr;
     std::mutex m_readyLock;
     std::condition_variable m_readyCv;
-    // P419 (log-only): the copier's breadcrumb (stage + qpc + frame pts) and the core lock's last blocking taker (source line,
+    // P419 (log-only): the copier's breadcrumb (stage + qpc + frame pts) and the core lock's last blocking taker (source line and file,
     // thread, qpc), read by the deliverer ("copier stuck"), StopThreads and Pause. The log shows the number: 1 loop top, 2 core lock wait
     // (poll), 3 SwapDrainOld + pushcore_poll; per frame 4 GetFree, 5 core lock wait, 6 ctx4->Wait, 7 draw / dispatch, 8 pushcore_presented,
     // 9 side data + PushReady, 12 discard-check lock (before 4); 10 the 1-s stats block, 11 idle wait, 14 reload.
@@ -545,7 +545,7 @@ private:
     std::atomic<int> m_cpStage{ 0 }; std::atomic<int64_t> m_cpStageQpc{ 0 }, m_cpPts{ 0 }; bool m_cpStuckLogged = false;
     std::atomic<int> m_coSite{ 0 }; std::atomic<uint32_t> m_coTid{ 0 }; std::atomic<int64_t> m_coQpc{ 0 };
     void CpStage(int st) { m_cpStage.store(st, std::memory_order_relaxed); m_cpStageQpc.store(Qpc(), std::memory_order_relaxed); }
-    void CoreOwn(int line) { m_coSite.store(line, std::memory_order_relaxed); m_coTid.store(GetCurrentThreadId(), std::memory_order_relaxed); m_coQpc.store(Qpc(), std::memory_order_relaxed); }
+    void CoreOwn(int line, CodeFile f = __builtin_FILE()) { m_coSite.store(line, std::memory_order_relaxed); for (int i = 0; i < 2; ++i) m_coFile[i].store(f.w[i], std::memory_order_relaxed); m_coTid.store(GetCurrentThreadId(), std::memory_order_relaxed); m_coQpc.store(Qpc(), std::memory_order_relaxed); }
     std::string CopierWhere();
     // slow-step threshold (20 ms); TEST ONLY: PUSHMPC_TEST_STALL_LOG_MS lowers it (0 = every step logs)
     static double StallLogMs() { static const double t = [] { const char* e = std::getenv("PUSHMPC_TEST_STALL_LOG_MS"); return e && *e ? std::atof(e) : 20.0; }(); return t; }
@@ -850,4 +850,5 @@ private:
     std::wstring m_showKey;                     // round 5: this file's show (PushMpcShows.h), empty = none
     std::atomic<int> m_showChoice = -1;
     bool m_heldLogged = false;
+    std::atomic<uint64_t> m_coFile[2]{};   // CoreOwn: the name of the file its line is in (CodeFile)
 };
