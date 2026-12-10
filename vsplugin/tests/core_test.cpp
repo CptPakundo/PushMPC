@@ -377,7 +377,7 @@ static void FileTests(CoreHost& h)
     const bool newCore = (h.Features() & PUSHCORE_FEATURE_ROUTE_STATE) != 0;
     uint32_t c0[4] = {}; rfn(c0);
     const int k = 3;
-    SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", L"3000");   // the quick graph stays the core for these opens
+    SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_HOLD", L"1");   // the quick graph stays the core for these opens, however long they take
     const int reset0 = LogCount("a new file: the route's gate starts from zero"), adopt0 = LogCount("handed to the reopened core");
     auto one = [&](int64_t file, int kk, Reuse expect) {
         h.SetFile(file);
@@ -401,7 +401,7 @@ static void FileTests(CoreHost& h)
     one(-1, k, Reuse::Reopen);
     uint32_t c6[4] = {}; rfn(c6);
     h.SetFile(-1);
-    SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", nullptr);
+    SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_HOLD", nullptr);
     const int resets = LogCount("a new file: the route's gate starts from zero") - reset0, adopts = LogCount("handed to the reopened core") - adopt0;
     if (newCore) {
         CHECK(c2[2] == c1[2]);                       // the seek: no reset
