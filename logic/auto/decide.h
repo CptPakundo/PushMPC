@@ -135,10 +135,10 @@ struct PlanState {
     bool fits(FgMethod m, int q, int mm) const { return at(m, q, mm) + spare(mm) + nrMargin(m, q, mm) <= budgetMs + tierHold(m, q, mm); }
     // CAD-7: part B's built multiplier at mm x fps (pass 0 and the outcome gate): the whole count for every seen cadence (0 = none); the live cap (LiveMax
     // with Auto's caps as ONE value: delivery cap, battery Light 2x) binds only where k must change live (above mm); one seen cadence = fps is never capped
-    int built(FgMethod m, int mm, bool intelVsr) const
+    int built(FgMethod m, int mm) const
     {
         const int u = BuiltMult(fps * mm, src.cad, src.nCad, g.core.Max()), cap = d.battery && s.onBattery == BatteryMode::Light ? 2 : s.autoCap;
-        return u > mm && u > LiveMax(m, g, intelVsr, cap) ? 0 : u;
+        return u > mm && u > LiveMax(m, g, srOn && method == Upscaler::IntelVsr, cap) ? 0 : u;
     }
 };
 inline int PickMultiplier(const PlanState& p, FgMethod m, int q, std::wstring& stop)
@@ -162,7 +162,7 @@ inline int PickMultiplier(const PlanState& p, FgMethod m, int q, std::wstring& s
                                     : std::format(L"; frame generation beside NR needs {:.1f} ms spare", p.nrMargin(m, q, mm));
             brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{}{})", FgMethodLabel(m, g), mm, cost, p.budgetMs, route, need); break;
         }
-        if (!pass && !p.built(m, mm, false) && ++skipped) continue;
+        if (!pass && !p.built(m, mm) && ++skipped) continue;
         lastFit = mm; on.Offer(mm, d.refreshHz, d.vrr, p.fps);
     }
     if (pass || on.k >= 2 || !skipped) break; }
@@ -744,7 +744,7 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
     } else r.guardNote = r.multiplier >= 2 ? L"scene score only (no NVIDIA optical flow)" : L"";
-    if (const int b = s.smoother == kAuto ? p.built(r.fgMethod, r.multiplier, r.sr && r.srMethod == Upscaler::IntelVsr) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate, built: the same rule as pass 0)
+    if (const int b = s.smoother == kAuto ? p.built(r.fgMethod, r.multiplier) : 0; b > r.multiplier) r.built = b;   // CAD-4c: part B only where the final method varies k live (outcome gate, built: the same rule as pass 0)
     // on battery (OnBattery = Light): frame generation 2x at most, VSR level 2 at most, no Neural Rendering / deband, SDR to HDR
     // boost Low, the cut guard without optical flow
     if (d.battery && s.onBattery == BatteryMode::Light) {
