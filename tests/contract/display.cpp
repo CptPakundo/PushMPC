@@ -1,9 +1,15 @@
 // Module "display": contract check of the pure display model (logic/display/identity.h) over synthetic display lists:
-// no OS calls. Three tables (lists -> kind/identity/features/rate; window -> screen; before/after -> events); one row per
-// situation. Generic names only ("ScreenA", maker "AAA").
+// no OS calls. Four tables (lists -> kind/identity/features/rate; window -> screen; before/after -> events; when to ask
+// again); one row per situation; then the one reader (platform/display/reader.h) over a driver that does not answer until
+// told to. Generic names only ("ScreenA", maker "AAA").
 #include "logic_test.h"
+#include "../../logic/display/ask.h"
 #include "../../logic/display/identity.h"
 #include <functional>
+#ifdef _WIN32
+#include "../../platform/display/reader.h"
+#include <future>
+#endif
 
 using namespace pm::display;
 
@@ -111,4 +117,83 @@ LOGIC_MODULE(display)
         for (const Event& e : Diff(kThree, after, c.pBefore, c.pAfter)) got += "ARMHV"[int(e.what)] + e.session;
         CHECK_EQ(c.label + std::string(" ") + got, c.label + std::string(" ") + c.want);
     }
+
+    // last question and the facts then, now -> why the display is asked again (- nothing, F first, A asked about something else, S screen changed, T timer)
+    const Question q0{ 1, 1, pm::VrrMode::Auto, true };
+    struct Ask { const char* label; std::function<void(Question&, pm::Display&, int64_t&)> edit; char want; };
+    const Ask asks[] = {
+        {"nothing moved", [](auto&, auto&, auto&) {}, '-'},
+        {"a second old", [](auto&, auto&, auto& ms) { ms = kAskEveryMs; }, 'T'},
+        {"same model, same mode, other screen", [](auto& q, auto&, auto&) { q.screen = 2; }, 'A'},
+        {"VRR setting", [](auto& q, auto&, auto&) { q.vrr = pm::VrrMode::Off; }, 'A'},
+        {"other vendor", [](auto& q, auto&, auto&) { q.nvidia = false; }, 'A'},
+        {"rate", [](auto&, auto& d, auto&) { d.refreshHz = kHz144; }, 'S'},
+        {"HDR", [](auto&, auto& d, auto&) { d.hdr = true; }, 'S'},
+        {"fullscreen", [](auto&, auto& d, auto&) { d.fullscreen = true; }, 'S'},
+        {"no screen: the last answer stands", [](auto& q, auto& d, auto& ms) { q.screen = 0; d = {}; ms = kAskEveryMs; }, '-'},
+    };
+    pm::Display seen; seen.refreshHz = kHz240;
+    CHECK(WakeOf({}, q0, seen, 0) == Wake::First);
+    CHECK_EQ(AgeMs({}, kAskEveryMs), int64_t(-1));
+    for (const Ask& a : asks) {
+        Question q = q0; pm::Display d = seen; int64_t age = 0; a.edit(q, d, age);
+        const int64_t begun = 7;
+        CHECK_EQ(a.label + std::string(" ") + "-FAST"[int(WakeOf({ begun, q0, seen }, q, d, begun + age))], a.label + std::string(" ") + a.want);
+    }
+
+#ifdef _WIN32
+    // The reader over a driver that stays in its call until the gate opens. "waited" is read from the fake (still inside), never from a clock.
+    struct Fake {
+        std::mutex m; std::condition_variable cv; bool open = false, gaveUp = false; int inside = 0, calls = 0; double hz = kHz240;
+        void Gate(bool o) { std::lock_guard<std::mutex> lk(m); open = o; cv.notify_all(); }
+        bool Until(const std::function<bool()>& f) { std::unique_lock<std::mutex> lk(m); return cv.wait_for(lk, std::chrono::seconds(10), f); }   // 10 s: only a failing run gets there
+    };
+    const auto fk = std::make_shared<Fake>();
+    pm::DisplayIo io;
+    io.look = [fk](HWND) { std::lock_guard<std::mutex> lk(fk->m); pm::ScreenLook l; l.mon = HMONITOR(1); l.d.refreshHz = fk->hz; return l; };
+    io.light = [](HMONITOR) { OutputLuminance o; o.peakNits = kPeak; return o; };
+    io.driver = [fk](pm::Display& d, HWND, const MONITORINFOEXW&, pm::VrrMode, bool) {
+        std::unique_lock<std::mutex> lk(fk->m); ++fk->calls; ++fk->inside; fk->cv.notify_all();
+        fk->gaveUp |= !fk->cv.wait_for(lk, std::chrono::seconds(10), [&] { return fk->open; });
+        --fk->inside; fk->cv.notify_all(); d.vrr = true;
+    };
+    std::vector<std::thread> threads;
+    pm::DisplayReader rd([&](std::function<void()> f) { threads.emplace_back(std::move(f)); }, io);
+    const pm::DisplayReader::Want w;
+    const auto inside = [&] { std::lock_guard<std::mutex> lk(fk->m); return fk->inside > 0 && !fk->gaveUp; };
+    CHECK(!rd.Latest() && !rd.Now(w)->d.vrr);                               // not started: nothing known, an open gets Windows' own facts
+    rd.Start(w);
+    CHECK(fk->Until([&] { return fk->inside == 1; }));
+    CHECK(!rd.Latest() && inside());                                        // the tick before the first answer does not wait
+    auto open = std::async(std::launch::async, [&] { return rd.Now(w); });
+    CHECK(open.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);   // the open waits for the first answer
+    fk->Gate(true);
+    const auto first = open.get();
+    CHECK(first->d.vrr && first->d.refreshHz == kHz240 && first->light.peakNits == kPeak && first->asked.atMs > 0);
+    const uint32_t ch = rd.Changes();
+    fk->Gate(false);
+    { std::lock_guard<std::mutex> lk(fk->m); fk->hz = kHz60; }               // the screen's rate changes; its driver answer hangs
+    CHECK(fk->Until([&] { return fk->inside == 1; }));
+    rd.Ask(w);
+    CHECK(rd.Latest() && rd.Latest()->d.refreshHz == kHz240 && rd.Changes() == ch && inside());   // the tick goes on with the old answer
+    { std::lock_guard<std::mutex> lk(fk->m); fk->hz = kHz144; }              // and changes again while that answer is on its way
+    fk->Gate(true);
+    const auto now = rd.Now(w);
+    CHECK(now->d.refreshHz == kHz144 && rd.Changes() != ch);                // a change during an answer is newer than the answer
+    fk->Gate(false);
+    { std::lock_guard<std::mutex> lk(fk->m); fk->hz = kHz120; }
+    auto stopped = std::async(std::launch::async, [&] { return rd.Now(w); });
+    CHECK(fk->Until([&] { return fk->inside == 1; }));
+    while (stopped.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) rd.Cancel();   // a stop ends an open's wait
+    CHECK(inside() && !stopped.get()->d.vrr);
+    rd.Stop();                                                              // closing while the driver hangs
+    CHECK(inside() && !rd.Latest());
+    rd.Start(w);                                                            // the next file: its own state and thread
+    CHECK(fk->Until([&] { return fk->inside == 2; }) && !rd.Latest());
+    rd.Stop();
+    CHECK(inside());
+    fk->Gate(true);
+    for (auto& t : threads) t.join();                                       // and once the driver answers, both threads end
+    CHECK(threads.size() == 2 && !rd.Latest() && !fk->gaveUp);
+#endif
 }
