@@ -1,4 +1,4 @@
-# Packaging, shared by core.yml's single-job mode (dev-build) and release.yml's build job: the version, the optional
+# Packaging, shared by core.yml's test build and release.yml's build job: the version, the optional
 # code signing, the components' artifacts of this run (each optional), "pushmpc-install.ps1 stage" and "package"
 # (Setup, component zips, the signed release.json), the G13 component check, and the pushmpc-release artifact.
 # Expects: the repository at <workspace>\repo and the core build's outputs at <workspace>\core-out.
