@@ -413,7 +413,10 @@ $RuntimeDirs = $RuntimeDirsByVendor[$GpuVendor]
 # to this script. Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.
 $PinsFile = "$PSScriptRoot\runtime-pins.json"
 if (-not (Test-Path -LiteralPath $PinsFile)) { Fail "runtime-pins.json is missing next to ${PSCommandPath}: run the Setup again" }
-$pinsJson = Get-Content -LiteralPath $PinsFile -Raw | ConvertFrom-Json
+# The one way a JSON file is read: UTF-8, with or without a mark (Get-Content in Windows PowerShell takes the PC's old code page without one,
+# so a folder name with an accent or Japanese letters came back wrong)
+function Read-Json([string]$path) { ConvertFrom-Json ([IO.File]::ReadAllText($path)) }
+$pinsJson = Read-Json $PinsFile
 $RuntimePins = @{}   # vendor -> @{ 'runtime\...' = '<SHA-256> <size>' } (@{}: case-insensitive keys, as Windows paths)
 foreach ($pv in 'NVIDIA', 'AMD') { $RuntimePins[$pv] = @{}; foreach ($pp in $pinsJson.$pv.PSObject.Properties) { $RuntimePins[$pv][$pp.Name.Replace('/', '\')] = $pp.Value } }
 $RuntimeFileHashesNvidia = $RuntimePins.NVIDIA; $RuntimeFileHashesAmd = $RuntimePins.AMD
@@ -1069,7 +1072,7 @@ function Add-DlssgPort([string]$dest) {
     if ($off) { Info "DLSS-G port: switched off (unlock $unlock or -ExperimentalExtras No)"; return }
     $pinFile = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
     if (-not (Test-Path $pinFile)) { Warn 'dlssg-port-pin.json is not next to the installer: no DLSS-G on this card'; return }
-    $pin = Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json
+    $pin = Read-Json $pinFile
     $port = "community port $($pin.repo) $($pin.version)"
     $exp = Join-Path $dest 'runtime\experimental'
     $target = Join-Path $exp ($pin.folder -replace '/', '\')
@@ -1459,7 +1462,7 @@ function Invoke-Stage {
     # the PushFPS layer inside the engine (the status box names it): engine-pin.json's pushfpsLayer.tag without its "v", never a constant
     $pinFile = Join-Path $here 'engine-pin.json'
     if (-not (Test-Path -LiteralPath $pinFile)) { Fail "engine-pin.json is missing next to ${PSCommandPath}: the stage needs the engine pin" }
-    $pfv = ([string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsLayer.tag) -replace '^v', ''
+    $pfv = ([string](Read-Json $pinFile).pushfpsLayer.tag) -replace '^v', ''
     if (-not $pfv) { Fail "engine-pin.json has no pushfpsLayer.tag" }
     $coreKv['pushfps-layer'] = $pfv
     Write-Manifest $c $coreKv
@@ -1729,10 +1732,10 @@ function Get-MpcEntries {
 }
 function Read-State {
     $p = Join-Path $InstallDir 'state.json'
-    if (Test-Path $p) { return (Get-Content $p -Raw | ConvertFrom-Json) }
+    if (Test-Path $p) { return (Read-Json $p) }
     return [pscustomobject]@{ mpcEntry = ''; disabledVapourSynth = ''; installed = '' }
 }
-function Write-State($s) { if (-not $DryRun) { Write-Whole (Join-Path $InstallDir 'state.json') "$($s | ConvertTo-Json)`r`n" ([Text.Encoding]::UTF8) } }   # with a BOM: Read-State (Get-Content) needs it
+function Write-State($s) { if (-not $DryRun) { Write-Whole (Join-Path $InstallDir 'state.json') "$($s | ConvertTo-Json)`r`n" ([Text.Encoding]::UTF8) } }   # with a BOM: an older Setup reads it with Get-Content
 function Set-MpcHcEntry($state) {
     if ($NoMpcHc) { Info 'MPC-HC entry skipped (-NoMpcHc)'; return }
     foreach ($ini in @((Join-Path $env:APPDATA 'MPC-HC\mpc-hc64.ini'), (Join-Path ${env:ProgramFiles} 'MPC-HC\mpc-hc64.ini'))) {
@@ -2207,7 +2210,7 @@ function Get-VapourSynthRuntime {
     $pinPath = @($VsPinFile, (Join-Path $InstallDir 'vsplugin\vapoursynth-pin.json'), $(if ($StageDir) { Join-Path $StageDir 'vsplugin\vapoursynth-pin.json' }), (Join-Path $here 'vapoursynth-pin.json')) |
         Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
     if (-not $pinPath) { Warn 'VapourSynth runtime not fetched: vapoursynth-pin.json not found'; return '' }
-    $pin = Get-Content -LiteralPath $pinPath -Raw | ConvertFrom-Json
+    $pin = Read-Json $pinPath
     if ((Test-PinTodo $pin.python) -or (Test-PinTodo $pin.vapoursynth)) {
         Warn "VapourSynth runtime not fetched: $pinPath is not filled in yet (its versions, URLs and SHA-256 still say TODO)."
         return ''
@@ -2376,7 +2379,7 @@ function Get-CatalogEpTool { foreach ($d in @((Join-Path $InstallDir 'core'), (J
 function Test-CatalogEpPresent([string]$dir, [string]$ep) {
     $j = Join-Path $dir "eps\$ep\ep.json"
     if (-not (Test-Path -LiteralPath $j)) { return $false }
-    try { $lib = (Get-Content -LiteralPath $j -Raw | ConvertFrom-Json).library; return [bool]($lib -and (Test-Path -LiteralPath $lib)) } catch { return $false }
+    try { $lib = (Read-Json $j).library; return [bool]($lib -and (Test-Path -LiteralPath $lib)) } catch { return $false }
 }
 function Get-PmmlFetchFiles { foreach ($d in @((Join-Path $InstallDir 'filter'), (Join-Path $StageDir 'filter'), $here)) { $s = Join-Path $d 'pmml-fetch.ps1'; $p = Join-Path $d 'ml-runtime-pin.json'; if ((Test-Path -LiteralPath $s) -and (Test-Path -LiteralPath $p)) { return @($s, $p) } }; return @() }
 # The folders a fetch step filled (relative to <InstallDir>), listed in state.json "fetched", each with a manifest.txt
@@ -2411,7 +2414,7 @@ function Install-AnimeUpscalers($state) {
     $rc = $LASTEXITCODE
     foreach ($l in @($out)) { if ("$l" -match '^(ok|fetch|anime-models)') { Info "  $l" } }
     if ($rc -ne 0) { Warn "anime upscalers: some files were not installed (exit $rc); the ones that are run, Auto skips the rest; run Repair to try again" }
-    Set-StateValue $state 'animeModels' ((Get-Content -LiteralPath $pin -Raw | ConvertFrom-Json).files.Count)
+    Set-StateValue $state 'animeModels' ((Read-Json $pin).files.Count)
     Set-Fetched $state 'pmml\graphs\anime-sr'
 }
 # ContentDetect's image model (CLIP ViT-B/32 image encoder, MIT, 168 MB, pinned by size and SHA-256) into <InstallDir>\pmml\content-model:
@@ -2451,7 +2454,7 @@ function Install-PmmlRuntime($state) {
     }
     $ff = @(Get-PmmlFetchFiles)
     if (-not $ff.Count) { Warn 'PushFlow runtime: pmml-fetch.ps1 / ml-runtime-pin.json not found: not installed'; return }
-    $pins = Get-Content -LiteralPath $ff[1] -Raw | ConvertFrom-Json
+    $pins = Read-Json $ff[1]
     # G11: catalog EPs (amdgpu) come from Windows ML's catalog, not from pmml-fetch; they need the pinned Windows ML DLL
     $catalog = @($eps | Where-Object { Test-CatalogEp $pins $_ })
     $pinned = @($eps | Where-Object { -not (Test-CatalogEp $pins $_) })
@@ -2460,7 +2463,7 @@ function Install-PmmlRuntime($state) {
     $want = (@($flavors | ForEach-Object { "ort/$_ $($pins.onnxruntime.$_.version)" }) + @($eps | Where-Object { $winml -or $_ -notin $catalog } | ForEach-Object { "eps/$_ $($pins.eps.$_.version)" })) -join ', '
     $have = ''
     if (Test-Path -LiteralPath (Join-Path $dir 'fetched.json')) {
-        try { $f = Get-Content -LiteralPath (Join-Path $dir 'fetched.json') -Raw | ConvertFrom-Json; $have = (@($f.ort.PSObject.Properties | ForEach-Object { "ort/$($_.Name) $($_.Value.version)" }) + @($f.eps.PSObject.Properties | Where-Object { $_.Value.version -ne 'catalog' -or $_.Value.unavailable -or (Test-CatalogEpPresent $dir $_.Name) } | ForEach-Object { "eps/$($_.Name) $($_.Value.version)" })) -join ', ' } catch { }
+        try { $f = Read-Json (Join-Path $dir 'fetched.json'); $have = (@($f.ort.PSObject.Properties | ForEach-Object { "ort/$($_.Name) $($_.Value.version)" }) + @($f.eps.PSObject.Properties | Where-Object { $_.Value.version -ne 'catalog' -or $_.Value.unavailable -or (Test-CatalogEpPresent $dir $_.Name) } | ForEach-Object { "eps/$($_.Name) $($_.Value.version)" })) -join ', ' } catch { }
     }
     if ($have -eq $want) { Info "PushFlow runtime ($want) is already installed"; if (-not $DryRun) { Set-StateValue $state 'pmmlInstalled' $want; Set-Fetched $state $PmmlRuntimeDirs; Complete-PmmlArm64 $dir $state }; return }
     Info "PushFlow runtime for $fam`: $want (ONNX Runtime and the EP from nuget.org / pypi.org, pinned by SHA-256$(if ($catalog.Count) { '; AMD''s EP from Windows ML''s catalog' }))"
@@ -2478,7 +2481,7 @@ function Install-PmmlRuntime($state) {
     if ($winml) {
         $tool = Get-CatalogEpTool
         $fj = Join-Path $dir 'fetched.json'
-        $rec = try { Get-Content -LiteralPath $fj -Raw | ConvertFrom-Json } catch { $null }
+        $rec = try { Read-Json $fj } catch { $null }
         foreach ($ep in $catalog) {
             # Windows downloads and installs the EP here on its first request (Windows Update delivery; can take minutes)
             Progress 94 'Asking Windows ML for AMD''s AI engine'
@@ -2542,7 +2545,7 @@ function Get-PmmlChoice([string]$rt, [string]$fam, $g) {
     $cache = Join-Path $rt 'pmml-autobench.json'
     if (Test-Path -LiteralPath $cache) {
         try {
-            $j = Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json
+            $j = Read-Json $cache
             $entries = @($j.entries.PSObject.Properties | Where-Object { -not $g.Name -or $_.Name -like "*$($g.Name)*" })
             $best = $null
             foreach ($e in $entries) { foreach ($r in $e.Value.results.PSObject.Properties) { $v = $r.Value; if ($v.ok -and $v.netMs -gt 0 -and (-not $best -or $v.netMs -lt $best.netMs)) { $best = $v } } }
@@ -2972,7 +2975,7 @@ function Install-MpvBuild($state) {
     $mbName = if ($arm -and (Test-Path -LiteralPath (Join-Path $fd 'mpvbuild-arm64.json'))) { 'mpvbuild-arm64.json' } else { 'mpvbuild.json' }
     if (-not (Test-Path -LiteralPath (Join-Path $fd $mbName))) { Warn "PushMPC's mpv: this build has none for this Windows"; return }
     if ($arm) { Info "Windows on Arm: $(if ($mbName -eq 'mpvbuild-arm64.json') { "PushMPC's native ARM64 mpv" } else { "the x64 mpv build (emulated): this release has no ARM64 build" })" }
-    $mb = Get-Content -LiteralPath (Join-Path $fd $mbName) -Raw | ConvertFrom-Json
+    $mb = Read-Json (Join-Path $fd $mbName)
     # already installed from this very build (a repair, or an update without a new mpv): nothing to download
     if ((Get-StateValue $state 'mpvBuildSha') -ieq $mb.sha256 -and (Test-Path -LiteralPath (Join-Path $InstallDir 'mpv-native\mpv.exe'))) { Info "PushMPC's mpv is installed (this build)"; return }
     $zip = Join-Path $InstallDir "download\$($mb.asset)"
@@ -3167,7 +3170,7 @@ function Invoke-PendingApply([switch]$First, [string]$Setup) {
     $p = Join-Path $InstallDir 'pending.json'
     if (-not (Test-Path $p)) { return 0 }
     # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
-    $rc = Invoke-UpdaterApply @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ }) -Setup $Setup
+    $rc = Invoke-UpdaterApply @(Read-Json $p | ForEach-Object { $_ }) -Setup $Setup
     if ($rc -eq 2) { Warn $UpdMessage } elseif ($rc -eq 0) { Info $UpdMessage }
     if ($rc -eq 2 -and $First) { Fail 'A downloaded update is waiting and PushMPC is in use: close it first, then run Setup again.' }
     return $rc
@@ -3322,7 +3325,7 @@ switch ($Action) {
             Info 'Release manifest signature verified.'
         } elseif (-not $AllowUnsigned) { Fail 'The release manifest is not signed (no .sig or no release key): pass -AllowUnsigned for a local build.' }
         else { Warn 'Unsigned release manifest accepted (-AllowUnsigned).' }
-        $rel = Get-Content $rmPath -Raw | ConvertFrom-Json
+        $rel = Read-Json $rmPath
         Step "Release $($rel.release)"
         $pending = @(); $plexNew = $false
         # the runtime first (a failed download leaves filter and core as they are)
@@ -3547,7 +3550,7 @@ switch ($Action) {
     'plan' {
         # What install (or an update to -ReleaseManifest) needs; nothing is changed. Lines "@@plan|key=value" with -Machine.
         $pkg = $Runtime
-        if ($ReleaseManifest) { $r = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json); if ($r) { $pkg = $r } }
+        if ($ReleaseManifest) { $r = Get-ReleaseRuntime (Read-Json (Resolve-Path $ReleaseManifest).Path); if ($r) { $pkg = $r } }
         $out = [ordered]@{ vendor = $GpuVendor; 'runtime-version' = $pkg.Version; 'runtime-asset' = $pkg.Asset; 'runtime-url' = $pkg.Url; 'runtime-sha256' = $pkg.Sha256
                            'runtime-file' = (Join-Path $InstallDir "download\$($pkg.Asset)") }
         if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg -Package) { $out.runtime = 'current' }   # the overlays: a small fetch by install
@@ -3576,7 +3579,7 @@ switch ($Action) {
         # For PushMpcUpdater.exe: the release's runtime in staging\runtime-<version> (the updater swaps it in later).
         # Without one: only what Microsoft's server did not deliver for the installed runtime (its unfetched=), in place.
         if (-not $ReleaseManifest) { Complete-RuntimeVc (Join-Path $InstallDir 'runtime'); break }
-        $pkg = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json)
+        $pkg = Get-ReleaseRuntime (Read-Json (Resolve-Path $ReleaseManifest).Path)
         if (-not $pkg) { Fail 'The release manifest has no runtime for this GPU.' }
         $src = Prepare-Runtime $pkg
         if ($src -eq (Join-Path $InstallDir 'runtime')) { Info "runtime $($pkg.Version) is current"; if ($Machine) { M 'result|current=1' } }
