@@ -8266,30 +8266,30 @@ gtx16/ten1080/4k240/vis/1/c16/smoother4 | FSR FG x2 q0 | NIS L1 s0 3840x2160 | N
 gtx16/ten1080/4k240hdr/vis/1/c16/smoother4 | FSR FG x2 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 gtx16/ten1080/1080p60/vis/1/c16/smoother4 | FSR FG x2 q0 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/ten1080/4k240bat/vis/1/c16/smoother4 | FSR FG x2 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/web1080/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rx9070/web1080/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx9070/web1080/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx9070/web1080/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 rx9070/web1080/1080p60/vis/1/c16/smoother4 | PushFlow x4 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rx9070/web1080/4k240bat/vis/1/c16/smoother4 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/hdr4k/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/hdr4k/1080p60/vis/1/c16/smoother4 | PushFlow x4 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/vis/1/c16/smoother4 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/ten1080/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/ten1080/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx9070/ten1080/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/ten1080/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rx9070/ten1080/1080p60/vis/1/c16/smoother4 | PushFlow x4 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/ten1080/4k240bat/vis/1/c16/smoother4 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-arc770/web1080/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-arc770/web1080/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arc770/web1080/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arc770/web1080/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 arc770/web1080/1080p60/vis/1/c16/smoother4 | PushFlow x4 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-arc770/web1080/4k240bat/vis/1/c16/smoother4 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arc770/web1080/4k240bat/vis/1/c16/smoother4 | PushFlow x2 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 arc770/hdr4k/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 arc770/hdr4k/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 arc770/hdr4k/1080p60/vis/1/c16/smoother4 | PushFlow x4 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 arc770/hdr4k/4k240bat/vis/1/c16/smoother4 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-arc770/ten1080/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-arc770/ten1080/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arc770/ten1080/4k240/vis/1/c16/smoother4 | PushFlow x4 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arc770/ten1080/4k240hdr/vis/1/c16/smoother4 | PushFlow x4 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 arc770/ten1080/1080p60/vis/1/c16/smoother4 | PushFlow x4 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-arc770/ten1080/4k240bat/vis/1/c16/smoother4 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arc770/ten1080/4k240bat/vis/1/c16/smoother4 | PushFlow x2 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/web1080/4k240/vis/1/c16/hdrOff | NVIDIA VFG x4 q2 | RTX L4 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 1
 rtx50/web1080/4k240hdr/vis/1/c16/hdrOff | NVIDIA VFG x4 q2 | RTX L4 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 1
 rtx50/web1080/1080p60/vis/1/c16/hdrOff | NVIDIA VFG x2 q2 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 1
@@ -8684,10 +8684,10 @@ rx9070/bd1080/1440p144/vis/3/c16/nrAutoVis | FSR FG x2 q0 | FSR L1 s0 2560x1386 
 rx9070/bd1080/1440p144/smo/3/c16/nrAutoVis | PushFlow x6 q0 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240bat/vis/3/c16/nrAutoVis | FSR FG x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k120/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k120/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240/vis/3/c16/nrAutoVis | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240/smo/3/c16/nrAutoVis | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k120/vis/3/c16/nrAutoVis | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k120/smo/3/c16/nrAutoVis | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/vis/3/c16/nrAutoVis | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/smo/3/c16/nrAutoVis | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/4k240bat/vis/3/c16/nrAutoVis | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -8700,20 +8700,20 @@ rx9070/hdr4k/1440p144/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0
 rx9070/hdr4k/1440p144/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/vis/3/c16/nrAutoVis | FSR FG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/bd1080/4k240/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k120/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k120/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/1440p144/vis/3/c16/nrAutoVis | off | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/1440p144/smo/3/c16/nrAutoVis | off | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240/vis/3/c16/nrAutoVis | off | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240/smo/3/c16/nrAutoVis | off | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k120/vis/3/c16/nrAutoVis | off | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k120/smo/3/c16/nrAutoVis | off | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/1440p144/vis/3/c16/nrAutoVis | off | NIS L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/1440p144/smo/3/c16/nrAutoVis | off | NIS L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/vis/3/c16/nrAutoVis | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k120/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k120/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/1440p144/vis/3/c16/nrAutoVis | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/1440p144/smo/3/c16/nrAutoVis | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240/vis/3/c16/nrAutoVis | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240/smo/3/c16/nrAutoVis | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k120/vis/3/c16/nrAutoVis | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k120/smo/3/c16/nrAutoVis | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/1440p144/vis/3/c16/nrAutoVis | off | NIS L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/1440p144/smo/3/c16/nrAutoVis | off | NIS L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240bat/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240bat/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/hdr4k/4k240/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
@@ -8828,10 +8828,10 @@ rx9070/bd1080/1440p144/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 2560x1386
 rx9070/bd1080/1440p144/smo/3/c16/nrAutoPerf | PushFlow x6 q1 | FSR L1 s0 2560x1386 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240bat/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k120/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k120/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240/vis/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240/smo/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k120/vis/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k120/smo/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/vis/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/smo/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/4k240bat/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -8844,20 +8844,20 @@ rx9070/hdr4k/1440p144/vis/3/c16/nrAutoPerf | PushFlow x3 q1 | off 3840x2160 | NR
 rx9070/hdr4k/1440p144/smo/3/c16/nrAutoPerf | PushFlow x3 q1 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/bd1080/4k240/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k120/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k120/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/1440p144/vis/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/1440p144/smo/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240/vis/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240/smo/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k120/vis/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k120/smo/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/1440p144/vis/3/c16/nrAutoPerf | off | NIS L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/1440p144/smo/3/c16/nrAutoPerf | off | NIS L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/vis/3/c16/nrAutoPerf | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k120/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k120/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/1440p144/vis/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/1440p144/smo/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240/vis/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240/smo/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k120/vis/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k120/smo/3/c16/nrAutoPerf | off | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/1440p144/vis/3/c16/nrAutoPerf | off | NIS L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/1440p144/smo/3/c16/nrAutoPerf | off | NIS L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240bat/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240bat/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/hdr4k/4k240/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
@@ -8996,12 +8996,12 @@ rx7800/bd1080/1440p144/vis/3/c16/nrCustom | off | FSR L1 s0 2560x1386 | NR 1 | D
 rx7800/bd1080/1440p144/smo/3/c16/nrCustom | off | FSR L1 s0 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/vis/3/c16/nrCustom | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/smo/3/c16/nrCustom | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k120/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k120/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/1440p144/vis/3/c16/nrCustom | off | FSR L1 s0 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/1440p144/smo/3/c16/nrCustom | off | FSR L1 s0 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240/vis/3/c16/nrCustom | off | NIS L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240/smo/3/c16/nrCustom | off | NIS L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k120/vis/3/c16/nrCustom | off | NIS L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k120/smo/3/c16/nrCustom | off | NIS L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/1440p144/vis/3/c16/nrCustom | off | NIS L1 s0 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/1440p144/smo/3/c16/nrCustom | off | NIS L1 s0 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240bat/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240bat/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/hdr4k/4k240/vis/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
@@ -9108,21 +9108,21 @@ rtx20/hdr4k/1440p144/vis/3/c16/nrAutoPerfM2 | DLSS-G x2 q0 | off 3840x2160 | NR 
 rtx20/hdr4k/1440p144/smo/3/c16/nrAutoPerfM2 | DLSS-G x2 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k240bat/vis/3/c16/nrAutoPerfM2 | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k240bat/smo/3/c16/nrAutoPerfM2 | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/bd1080/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/bd1080/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/bd1080/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/bd1080/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k120/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/1440p144/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/1440p144/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240bat/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q2 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240bat/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q2 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k120/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/1440p144/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/1440p144/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240bat/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k120/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/1440p144/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/1440p144/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240bat/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/4k240bat/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/hdr4k/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | off 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 1 | GF 0
@@ -9132,22 +9132,22 @@ rx9070/hdr4k/1440p144/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | off 3840x2160 | 
 rx9070/hdr4k/1440p144/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | off 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q2 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q2 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/bd1080/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k120/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/1440p144/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/1440p144/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k120/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/1440p144/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/1440p144/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k120/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/1440p144/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/1440p144/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240bat/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/p60/4k240bat/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k120/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/1440p144/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/1440p144/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240bat/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/p60/4k240bat/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/hdr4k/4k240/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/hdr4k/4k240/smo/3/c16/nrAutoPerfM2 | PushFlow x2 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/hdr4k/4k120/vis/3/c16/nrAutoPerfM2 | PushFlow x2 q1 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0

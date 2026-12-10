@@ -171,7 +171,7 @@ struct Grid {
             Expect("r7.noStep", "rule 7: Auto deband never lowers M against deband Off", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
         // upscaler against frame generation, one rule (methods.h GivesWay): a better upscaler gives way only where that buys frame generation (Visuals: to have
-        // any; Smoothness: any step), and then it does. Reach: the multiplier that fits; 0 = the upscaler alone is too slow. Auto's anime upscaler stays in Visuals
+        // any; Smoothness: any step), and then it does; where neither fits, the cheaper one runs. Reach: the multiplier that fits; 0 = the upscaler alone is too slow. Auto's anime upscaler stays in Visuals
         if (s.upscaler == Upscaler::Auto && r.sr) {
             const int most = s.preset == AutoPreset::Visuals ? 2 : 99;
             auto reach = [&](const Choice& p) { return std::min(most, p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : p.multiplier >= 2 ? 1 : 0); };
@@ -179,9 +179,11 @@ struct Grid {
             for (Upscaler u : { Upscaler::Rtx, Upscaler::Xess, Upscaler::IntelVsr, Upscaler::Fsr, Upscaler::Nis }) {   // the best picture first; RTX VSR gives way by its levels
                 if (!g.has(UpRowOf(u).cap) || (u == Upscaler::Xess && !FactsOf(g.family).xess)) continue;
                 Settings m = s; m.upscaler = u; before = before && u != r.srMethod;
-                const int other = reach(Decide(m, src, d, c, g)); const std::string what = id + " " + std::to_string(now) + " vs " + std::to_string(other) + " with " + Narrow(UpscalerStr(u));
+                const Choice o = Decide(m, src, d, c, g); const int other = reach(o); const std::string what = id + " " + std::to_string(now) + " vs " + std::to_string(other) + " with " + Narrow(UpscalerStr(u));
+                const bool late = r.predictedMs > r.budgetMs + 1e-6 && o.predictedMs > o.budgetMs + 1e-6;
+                Expect("up.late", "where neither plan fits the budget, the cheaper upscaler runs", late && now == other, r.predictedMs <= o.predictedMs + 1e-9, what);
                 Expect("up.first", "the upscaler gives way before frame generation (Visuals: to have any; Smoothness: any step)", most > 2 || r.animeModel < 0, now >= other, what);
-                Expect("up.only", "a better upscaler gives way only where that buys frame generation", before, now > other, what);
+                Expect("up.only", "a better upscaler gives way only where that buys frame generation", before && !late, now > other, what);
                 if (u == Upscaler::Rtx) break;
             }
         }
