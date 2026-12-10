@@ -61,7 +61,7 @@ struct Costs {
     std::array<double, 4> vsrUpHb = costs::priors<costs::Id::VsrHighBitrate, 4>();  // VFX "high bitrate"
     std::array<double, 4> vsrUpSt = costs::priors<costs::Id::VsrStreaming, 4>();    // VFX "streaming"
     std::array<double, 4> vsrAr = costs::priors<costs::Id::VsrArtifact, 4>();       // 4K -> 4K artifact reduction
-    double fsrSr = costs::prior<costs::Id::FsrSr>(), nisSr = costs::prior<costs::Id::NisSr>();   // FSR upscale incl. its flow, NIS
+    double dlssSr = costs::prior<costs::Id::DlssSr>(), fsrSr = costs::prior<costs::Id::FsrSr>(), nisSr = costs::prior<costs::Id::NisSr>();   // DLSS SR, FSR upscale incl. its flow, NIS
     double deband1080 = costs::prior<costs::Id::Deband1080>();   // deband pass at 1080p (medium), p95
     double vsrP95 = costs::prior<costs::Id::VsrP95>();
     double base4k = costs::prior<costs::Id::Base4k>();   // colour, conversion, upload (whole graph minus stages)
