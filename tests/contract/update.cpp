@@ -29,7 +29,7 @@ struct DiskFs : Fs {
 struct FakeChecks : Checks {
     std::string fail; std::string before, after;   // fail: "b" fails b's check, "B" = b's check does not count
     void Before(const Row& r) override { before += r.id; }
-    std::optional<std::string> After(const Row& r) override { after += r.id; if (fail == r.id) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
+    std::optional<std::string> After(const Row& r) override { after += r.id; later = fail == r.id + std::string("+"); if (later || fail == r.id) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
 };
 struct Case { const char* label; const char* staged; const char* fail; bool badHash, fresh; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; const char* cleared; };
 }  // namespace
@@ -45,6 +45,7 @@ LOGIC_MODULE(update)
         { "a changed, unchanged b fails: a blamed and back, record a; c no longer checked", "a", "b", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "ab", "" },
         { "a fails with a+c changed, b not: c requires a through b, so c goes back too; record a only", "ac", "a", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "a", "" },
         { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc", "" },
+        { "a fails for now (a file could not be downloaded): a+c back as above, no record", "ac", "a+", false, false, Outcome::RolledBack, "1111", "0000", "", "abc", "a", "" },
         { "nothing staged, check all: abc checked after only, nothing moves, abc cleared", "*", "", false, false, Outcome::Done, "1111", "0000", "", "", "abc", "abc" },
         { "all pass but c's check does not count: c not cleared (a b by b's check, d no check)", "abcd", "C", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "abd" },
         { "staged hash mismatch: nothing moves", "abcd", "", true, false, Outcome::Restage, "1111", "0000", "", "", "", "" },

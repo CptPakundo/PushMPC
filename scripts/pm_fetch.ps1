@@ -126,11 +126,11 @@ function Expand-VcFile($entry, [string]$out) {
 }
 # Fills those gaps under $dir from Microsoft's own redistributable package ($pins: runtime-pins.json VcRuntime, one version for x64
 # and arm64; its archive's SHA-256 is the pin of every file in it). What cannot be filled is left and said: { Error = '' or one
-# line; Added = the files that came }.
+# line; Added = the files that came; Unfetched = the names of those whose download or write failed ('|'-joined): another try may bring them }.
 function Add-VcRuntime($pins, [string]$dir, [string]$cache) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     Get-ChildItem -LiteralPath $dir -Recurse -File -Force -Filter '*.vcpart' | Remove-Item -Force   # of a run that was stopped
-    $got = @{}; $err = @{}; $added = @()   # per processor: the package's fetch, '' = there (one try each); per row of the walk: why not
+    $got = @{}; $err = @{}; $late = @{}; $added = @()   # per processor: the package's fetch, '' = there (one try each); per row of the walk: why not
     while ($gaps = @(Get-VcGaps $dir | Where-Object { -not $err["$($_.Folder)|$($_.Name)|$($_.Arch)"] })) {   # again after a round: these DLLs need each other
         foreach ($g in @($gaps | Sort-Object Arch)) {   # a damaged file's own row first: the row of what needs it may mend it
             $k = "$($g.Folder)|$($g.Name)|"
@@ -138,17 +138,18 @@ function Add-VcRuntime($pins, [string]$dir, [string]$cache) {
             $p = $pins.$($g.Arch); $out = Join-Path $g.Folder $g.Name
             if ($p) { $zip = Join-Path $cache (Split-Path $p.url -Leaf) }
             if (-not $got.ContainsKey($g.Arch)) { $got[$g.Arch] = if ($p) { Save-PinnedUrl $p.url $p.pin $zip } else { "no pinned package for $($g.Arch) ($($g.By))" } }
-            $why = $got[$g.Arch]; $z = $null
+            $why = $got[$g.Arch]; $z = $null; $again = $why -and $p
             if (-not $why) {
                 try {
                     $z = [IO.Compression.ZipFile]::OpenRead($zip); $e = $z.GetEntry($p.folder + $g.Name)
                     $why = if ($e) { Expand-VcFile $e $out } else { "$($g.By) needs $($g.Name), which Microsoft's package $($pins.version) lacks" }
-                } catch { $why = "$out could not be written ($($_.Exception.GetBaseException().Message.Trim()))" } finally { if ($z) { $z.Dispose() } }
+                } catch { $why = "$out could not be written ($($_.Exception.GetBaseException().Message.Trim()))"; $again = $true } finally { if ($z) { $z.Dispose() } }
             }
+            if ($again) { $late[$g.Name] = $true }
             if ($why) { $err[$k + $g.Arch] = $why } else { $added += $out; $err.Remove($k) }
         }
     }
-    return [pscustomobject]@{ Error = @($err.Values | Sort-Object -Unique) -join '; '; Added = $added }
+    return [pscustomobject]@{ Error = @($err.Values | Sort-Object -Unique) -join '; '; Added = $added; Unfetched = @($late.Keys | Sort-Object) -join '|' }
 }
 # A Save-PinnedMembers row from a runtime-pins.json entry (url / pin of an archive if any, signer) and its file sets { <path> = [<source>, pin] }
 function Get-PinnedRow($j, $sets) {
