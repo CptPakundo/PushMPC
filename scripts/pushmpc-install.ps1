@@ -973,7 +973,7 @@ function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
 function Add-VcFiles([string]$dir) {
     $vc = [pscustomobject]@{ Error = ''; Added = @(); Unfetched = '' }
     if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return $vc }
-    try { $vc = Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) } catch { $vc.Error = $_.Exception.Message }
+    try { $vc = Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) (Join-Path $InstallDir 'runtime') } catch { $vc.Error = $_.Exception.Message }
     if ($vc.Error) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir} (the next Setup tries again): $($vc.Error)" }
     return $vc
 }

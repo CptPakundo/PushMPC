@@ -785,12 +785,24 @@
     }
   },
   "VcRuntime": {
-    "note": "Microsoft's Visual C++ runtime, from the package Visual Studio itself installs it from (a zip; url and SHA-256 as in Visual Studio 18.12.1's own catalog). Read by scripts/pm_fetch.ps1 Add-VcRuntime, which takes the files it finds needed: no file list here. x64 and arm64 are always the same version.",
+    "note": "Microsoft's Visual C++ runtime, from the package Visual Studio itself installs it from (a zip; url and SHA-256 as in Visual Studio 18.12.1's own catalog). Read by scripts/pm_fetch.ps1 Add-VcRuntime, which takes the files it finds needed. files: the same files' own pins (from Visual Studio's catalog entry of this package), so a copy the installed runtime has is taken without a download; arm64 has none here: always from the package. x64 and arm64 are always the same version.",
     "version": "14.52.37029",
     "x64": {
       "url": "https://download.visualstudio.microsoft.com/download/pr/aad09a18-fd5d-45d3-91e5-9fc87e932d9f/40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b/Microsoft.VC.14.52.CRT.Redist.X64.base.vsix",
       "pin": "40D09D7E3EE369B84C7FB47CB76E773C54F2614E24D72FBCBF38A3821F67F86B 3380682",
-      "folder": "Contents/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT/"
+      "folder": "Contents/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT/",
+      "files": {
+        "concrt140.dll": "8EFDA0374A4B4DF975FEEEFBEA3D86CAFDD36802A0144C3D261295BD268071C7 368064",
+        "msvcp140.dll": "59D325227321D52B9A523EA401CE6787A5D59F78229A0FF3A6F124E5D3445685 652136",
+        "msvcp140_1.dll": "1C6522F4D005539109AA040F063659704BFDA94A224142F50942573CFBCF7EC9 35696",
+        "msvcp140_2.dll": "56318C983ACC3914F8523BE61F6B1F1C91E6C1AE4B6C531169882AA59BAAEC6B 271800",
+        "msvcp140_atomic_wait.dll": "8B10C6BD4C3C427CE7C8BE96EF0FEF0F8187BC236962BE62A03CAEF834B37DCD 58736",
+        "msvcp140_codecvt_ids.dll": "695DBB4921CC1536429D238488CBEE73581357A2FA05BB5C87B0F6AE48EFCACA 31080",
+        "vccorlib140.dll": "D247B63CF9B93A5769B5AC205E10FE29029C8DDCE1B800159DC6061A36A1C149 351600",
+        "vcruntime140.dll": "EB1EE979BF02324712346E5BDBFC59C785388BC50D18CC2688AAE4B0734915A0 176488",
+        "vcruntime140_1.dll": "A14B4A42A2C6DF04D6D53A8340816023D953406F7F3D94996C7CAB30C414FF63 50544",
+        "vcruntime140_threads.dll": "44A0A0B925242699F2B31BF40A43B54AB3513584DFE7869521D1983E40EA1F06 38840"
+      }
     },
     "arm64": {
       "url": "https://download.visualstudio.microsoft.com/download/pr/aad09a18-fd5d-45d3-91e5-9fc87e932d9f/3ec7dc6c7d665e64b86f0f517d090377e9f08b4b479447e163ecc2376d481613/Microsoft.VC.14.52.CRT.Redist.ARM64.base.vsix",

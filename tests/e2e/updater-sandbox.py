@@ -12,7 +12,8 @@
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 # Row h: the runtime's load check, each kind of fault planted in a waiting runtime.
 # Row i: Microsoft's files (a stand-in vcruntime999.dll, which no Windows has, in a local package): the download fails in an update, then
-# works (nothing is swapped, the staged folders stay and are completed in place; state.json and pending.json are never written into); what lies at the file's place before; a write that fails; the installed runtime completed after a check with nothing to install.
+# works (nothing is swapped, the staged folders stay and are completed in place; state.json and pending.json are never written into); what lies at the file's place before; a write that fails; the installed runtime completed after a check with nothing to install; a broken
+# installed runtime, which nothing waits for (updater, Setup); the file taken from the installed runtime.
 # Row j: Setup's own record (state.json) cut, empty or gone, before a first install, a repair and an uninstall, with PotPlayer's list under the sandbox root.
 # The runtime upstream overlay (runtime-pins.json "overlay"): the stub runtimes carry a stand-in for the package's file; a fresh
 # install (e), an update over an installed runtime of the package without it (d) end on the row's file with its pin in the manifest,
@@ -218,11 +219,11 @@ def ms_files():   # row i
             with zipfile.ZipFile(z, 'w') as f: f.writestr('x/vcruntime999.dll', data)
             b = bytearray(open(z, 'rb').read()); c = b.index(b'PK\x01\x02')
             if size: struct.pack_into('<H', b, 8, 8); struct.pack_into('<I', b, 22, size); struct.pack_into('<H', b, c + 10, 8); struct.pack_into('<I', b, c + 24, size); write(z, bytes(b))
-        return {'version': 'stub', 'x64': {'url': 'file:///' + z.replace('\\', '/'), 'pin': f'{sha(open(z, "rb").read())} {os.path.getsize(z)}' if data is not None else '0' * 64, 'folder': 'x/'}}
+        return {'version': 'stub', 'x64': {'url': 'file:///' + z.replace('\\', '/'), 'pin': f'{sha(open(z, "rb").read())} {os.path.getsize(z)}' if data is not None else '0' * 64, 'folder': 'x/', 'files': {'vcruntime999.dll': f'{sha(real)} {len(real)}'}}}
     none, good, short = package('none'), package('good', real), package('short', zlib.compress(real, 9)[2:-4][:len(real) // 8], len(real))
-    def fresh(name, over, vc, pins, at=None):   # an install whose overlay file is <over>; at = what lies at the missing file's place
+    def fresh(name, over, vc, pins, at=None, own={}):   # an install whose overlay file is <over>; at = what lies at the missing file's place; own = more files of its runtime
         global INS
-        INS = os.path.join(WORK, 'i-' + name); INSES.append(INS); os.makedirs(INS); shutil.copy(EXE, INS); f = dict(RT, **{rel: over}); keys = f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\noverlay={rel} {sha(over)} {len(over)}\n"
+        INS = os.path.join(WORK, 'i-' + name); INSES.append(INS); os.makedirs(INS); shutil.copy(EXE, INS); f = dict(RT, **{rel: over}, **own); keys = f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\noverlay={rel} {sha(over)} {len(over)}\n"
         subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
         for u in ('core', 'filter'): put(os.path.join(INS, u), u, '1.0.0')
         for p, b in {**f, 'manifest.txt': manifest('runtime', pin['Version'], f, keys)}.items(): write(os.path.join(INS, 'runtime', p), b)
@@ -241,7 +242,7 @@ def ms_files():   # row i
                 st = json.load(open(os.path.join(INS, 'pending.json'), encoding='utf-8-sig'))[0]['staging']; b = stub('pushcore.dll')[:3000]; write(os.path.join(st, 'zz.dll'), b)
                 with open(os.path.join(st, 'manifest.txt'), 'ab') as m: m.write(f'file {sha(b)} {len(b)} zz.dll\n'.encode())
             got = upd('--apply', fd); st = reg(); msg = st.get('Message', ''); held, pj, bad = set(reg(r'\Failed')), os.path.join(INS, 'pending.json'), []
-            good1 = got == 1 and tree() == before and bool(held) == really and (st.get('FailedVersion') == '3.0.0') == really and not os.path.exists(pj) and ('self-test' in msg) == really
+            good1 = got == 1 and tree() == before and bool(held) == really and (st.get('FailedVersion') == '3.0.0') == really and not os.path.exists(pj) and ('self-test' in msg) == really and ('it needs vcruntime999.dll from Microsoft' in msg) != really
             if not really:   # the next check, still without the file; an open file here = a write that stops before its rename
                 sd, sj = os.path.join(INS, 'staging'), os.path.join(INS, 'state.json'); put(os.path.join(sd, 'core-2.9.0'), 'core', '2.9.0'); write(sj, b'{ "choices": { "pmml": "No" } }'); was, name2 = has(sj), os.path.join(WORK, 'old-state'); os.link(sj, name2)
                 ids = lambda: {q: (os.stat(q).st_ino, os.stat(q).st_mtime_ns) for u in ('core-3.0.0', 'runtime-' + pin['Version']) for q in glob.glob(os.path.join(sd, u, '**'), recursive=True) if os.path.isfile(q)}
@@ -256,6 +257,13 @@ def ms_files():   # row i
         scripts(os.path.join(INS, 'filter'), row, good)
         expect('i', f'the download works: installed, the file is there, nothing of it open', (upd('--download', fd), upd('--apply', fd)) == (0, 0) and has(f) == real and 'unfetched=\n' in open(os.path.join(INS, 'runtime', 'manifest.txt')).read())
         expect('i', f'state.json and pending.json: a write stopped before its rename leaves the old one whole {cut}, the next one is in place, not written into it (a second name keeps it)', not cut and b'NVIDIA' in has(sj) and has(name2) == b'{ "choices": { "pmml": "No" } }')
+        for how in ('the updater', 'Setup'):   # the installed runtime lacks a file of its own: no version that works to wait with, the incomplete new one goes in
+            f = fresh('gone' + how[-3:], RT[rel], none, row); how == 'Setup' or upd('--download', fd); os.remove(os.path.join(INS, 'runtime', 'rt.txt'))
+            if how == 'Setup': sd = stage('3.0.0', None); scripts(sd, row, none); got = script(*SETUP, ps1=os.path.join(sd, 'pushmpc-install.ps1')).returncode
+            else: got = upd('--apply', fd)
+            msg = reg().get('Message', ''); expect('i', f'a broken installed runtime, {how}: exit 0 ({got}), replaced, not recorded: "{msg}"', got == 0 and has(os.path.join(INS, 'runtime', 'rt.txt')) == RT['rt.txt'] and has(os.path.join(INS, 'runtime', rel)) == need and not reg(r'\Failed') and 'is installed, but vcruntime999.dll' in msg)
+        f = fresh('same', RT[rel], none, row, own={r'other\vcruntime999.dll': real})
+        got = upd('--download', fd), upd('--apply', fd); expect('i', f'no download, the installed runtime has the same file: installed {got}, "{reg().get("Message")}"', got == (0, 0) and has(f) == real)
         # what lies at the file's place | the package | what must lie there after the script ran
         for name, at, vc, want in (('half of it', {'vcruntime999.dll': real[:len(real) * 3 // 4]}, good, real), ('its first bytes', {'vcruntime999.dll': real[:100]}, good, real), ('a foreign file', {'vcruntime999.dll': RT[rel][:700]}, good, RT[rel][:700]),
                                    ('nothing, the write fails', {}, short, None), ('a stopped run\'s part, no download', {'vcruntime999.dll.vcpart': real[:700]}, none, None)):

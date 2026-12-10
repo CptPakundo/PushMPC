@@ -882,7 +882,7 @@ int Apply() {
     const std::wstring productBefore = ProductVersion();
     Prog(90, L"Installing the update");
     WinFs wfs; WinChecks checks;
-    const update::ApplyResult res = update::Apply(kUnits, fs::path(InstallDir()), staged, wfs, checks, [&](const update::Record& f) {
+    const update::ApplyResult res = update::Apply(kUnits, fs::path(InstallDir()), staged, InstalledUnit, wfs, checks, [&](const update::Record& f) {
         std::wstring combo;   // the failure record, keyed on the combination of every blamed unit's version
         // the whole changed set the failing check requires is marked, not only the failing unit: a filter failure can come from its pairing with a new core or runtime
         for (auto& [u, v] : f.versions) combo += (combo.empty() ? L"" : L"|") + Widen(u) + L"=" + Widen(v);
@@ -900,7 +900,13 @@ int Apply() {
         const std::string pkg = ReadManifest(dir).get("package");
         if (!pkg.empty()) DeleteFileW(JoinPath(Dir(L"download"), Widen(pkg)).c_str());
     };
-    if (res.later) Log::Write(why + L": not held against this release (Microsoft's files could not be downloaded)");
+    std::wstring lacks;   // Microsoft's files that did not come, by name
+    if (res.later) {
+        std::wstring dir = UnitDir(kUnits[update::IndexOf(kUnits, res.unit)]);
+        for (auto& s : staged) if (res.outcome == update::Outcome::Later && kUnits[s.row].id == res.unit) dir = W(s.dir);
+        for (auto& f : ManifestList(ReadManifest(dir), "unfetched")) lacks += (lacks.empty() ? L"" : L", ") + f;
+        Log::Write(why + L": not held against this release (not downloaded from Microsoft: " + lacks + L")");
+    }
     if (res.outcome == update::Outcome::Restage) {
         for (auto& s : staged) if (kUnits[s.row].id == res.unit) RemoveTree(W(s.dir));   // else a staged runtime of the right sizes would be taken again
         DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + unit + L" is incomplete (" + why + L"); it will be downloaded again."); return 1;
@@ -908,7 +914,7 @@ int Apply() {
     if (res.outcome == update::Outcome::Later) {   // nothing moved; the staged folders stay: the next check completes them (Download)
         for (auto& s : staged) dropPackage(W(s.dir));
         DeleteFileW(pending.c_str());
-        SetStatus(L"Error", PN + L" " + rv + L" is not installed yet: some files it needs from Microsoft could not be downloaded. Your previous version keeps working. " + PN +
+        SetStatus(L"Error", PN + L" " + rv + L" is not installed yet: it needs " + lacks + L" from Microsoft, which could not be downloaded. Your previous version keeps working. " + PN +
                   L" tries again at its next update check; if this stays, check your internet connection.", &rv);
         return 1;
     }
@@ -951,7 +957,7 @@ int Apply() {
     std::wstring none;
     // InstalledVersion is PushMPC's own (the filter's) version: an update that leaves it says what it swapped instead
     // a check failed with nothing installed before (first install): the unit stays (module rule), recorded; reported, not fatal
-    if (res.later) SetStatus(L"Error", PN + L" " + rv + L" is installed, but some files it needs from Microsoft could not be downloaded, so a few features may not work yet. Check your internet connection, then run Setup again (Repair).", &none);
+    if (res.later) SetStatus(L"Error", PN + L" " + rv + L" is installed, but " + lacks + L" from Microsoft could not be downloaded, so a few features may not work yet. Check your internet connection, then run Setup again (Repair).", &none);
     else if (!why.empty()) SetStatus(L"Error", PN + L" " + rv + L" is installed, but " + why + (with.empty() ? L"." : L"; nothing was installed before, so it stays."), &none);
     else if (staged.empty()) SetStatus(L"UpToDate", PN + L" " + product + L" is installed and passed its checks.", &none);
     else if (product != productBefore) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
