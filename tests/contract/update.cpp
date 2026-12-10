@@ -29,10 +29,10 @@ struct DiskFs : Fs {
     std::string Hash(const fs::path& p) override { return std::to_string(std::hash<std::string>{}(Read(p))); }
 };
 struct FakeChecks : Checks {
-    std::string fail; std::string before, after;   // fail: "b" fails b's check, "B" = b's check does not count; a is judged where it is staged, "a+" = later
+    std::string fail; std::string before, after;   // fail: "b" fails b's check, "B" = b's check does not count; a is judged where it is staged, "a+" = later, "a+b" = and b's check fails
     void Before(const Row& r) override { before += r.id; }
     std::optional<std::string> Staged(const Row& r, const fs::path& dir) override { if (r.check != Check::RuntimeLoad) return {}; return Read(dir / "v") == "2" ? After(r) : "not the staged folder"; }
-    std::optional<std::string> After(const Row& r) override { after += r.id; later = fail == r.id + std::string("+"); if (later || fail == r.id) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
+    std::optional<std::string> After(const Row& r) override { after += r.id; later = fail.find(r.id + std::string("+")) != std::string::npos; if (fail.find(r.id) != std::string::npos) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
 };
 struct Case { const char* label; const char* staged; const char* fail; bool badHash, fresh; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; const char* cleared; const char* broken = ""; };
 }  // namespace
@@ -51,6 +51,7 @@ LOGIC_MODULE(update)
         { "a fails for now (a file could not be downloaded): nothing moves, no record, b and c not asked", "acd", "a+", false, false, Outcome::Later, "1111", "0000", "", "a", "a", "" },
         { "first install, a fails for now: nothing to keep, all stay new, no record", "abcd", "a+", false, true, Outcome::Done, "2222", "----", "", "abc", "abc", "d" },
         { "a fails for now, the installed a is broken: no working version to wait with, all go in and stay, no record", "acd", "a+", false, false, Outcome::Done, "2122", "1011", "", "abc", "abc", "d", "a" },
+        { "the same, and b, which requires a, fails its own check: for now too, all stay, no record", "abcd", "a+b", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "d", "a" },
         { "the same with a broken c, which requires a: all go in and stay", "acd", "a+", false, false, Outcome::Done, "2122", "1011", "", "abc", "abc", "d", "c" },
         { "a broken d has nothing to do with a: nothing moves", "acd", "a+", false, false, Outcome::Later, "1111", "0000", "", "a", "a", "", "d" },
         { "nothing staged, check all: abc checked after only, nothing moves, abc cleared", "*", "", false, false, Outcome::Done, "1111", "0000", "", "", "abc", "abc" },

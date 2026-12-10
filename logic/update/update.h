@@ -246,6 +246,7 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         if (!v || v->empty()) { passed[i] = v.has_value(); continue; }
         const std::string why = *v;
         auto q = Requires(rows, i); q[i] = true;
+        for (int j = 0; j < n; j++) checks.later = checks.later || (q[j] && late[j]);   // a unit it requires went in incomplete: not this version's fault either
         std::vector<bool> blamed(n), roll(n);
         for (int j = 0; j < n; j++) blamed[j] = roll[j] = q[j] && changed[j];
         for (int k = 0; k < n; k++) if (changed[k]) { auto d = Requires(rows, k); for (int j = 0; j < n; j++) if (d[j] && blamed[j]) roll[k] = true; }
