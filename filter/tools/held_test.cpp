@@ -1187,7 +1187,7 @@ static void TestRound5Plans()
         CellGrid shot[2];
         for (int s = 0; s < 2; ++s) {
             shot[s].w = 160; shot[s].h = 90; shot[s].v.assign(160 * 90, 18.f);
-            for (int y = 15; y < 75; ++y) for (int x = 15 + 65 * s; x < 75 + 65 * s; ++x) shot[s].v[size_t(y) * 160 + x] = 120.f + 60.f * std::sin(float(x * (3 + s) + y * 5) * 0.4f);
+            for (int y = 15; y < 75; ++y) for (int x = 20 + 70 * s; x < 70 + 70 * s; ++x) shot[s].v[size_t(y) * 160 + x] = 120.f + 60.f * std::sin(float(x * y) * 0.31f);
         }
         const RegionFrame r = CompareRegions(shot[0], shot[1]);
         std::vector<int16_t> nx, ny;
