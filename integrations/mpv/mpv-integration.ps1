@@ -406,7 +406,7 @@ function Install-PmSmplayer {
     $k = Find-PmIniKey $lines 'advanced' 'mplayer_additional_options'
     $cur = if ($k.Value -ne $null) { $k.Value } else { '' }
     if (Test-Path -LiteralPath $side) {
-        $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+        $s = (Read-PmText $side).Text | ConvertFrom-Json
         $orig = [string]$s.value; $hadKey = [bool]$s.hadKey
     } else { $orig = $cur; $hadKey = $k.Line -ge 0 }
     $value = ($orig.Trim() + ' ' + $Flags).Trim()
@@ -423,7 +423,7 @@ function Uninstall-PmSmplayer {
     [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Ini)
     $side = "$Ini.pushmpc-backup.json"
     if (-not (Test-Path -LiteralPath $side)) { return 'not installed' }
-    $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+    $s = (Read-PmText $side).Text | ConvertFrom-Json
     if (-not (Test-Path -LiteralPath $Ini)) { if ($PSCmdlet.ShouldProcess($side, 'remove')) { Remove-Item -LiteralPath $side }; return 'smplayer.ini is gone' }
     $t = Read-PmText $Ini
     $nl = Get-PmNewline $t.Text
@@ -473,7 +473,7 @@ function Set-PmJsonValues {
     if ($PSCmdlet.ShouldProcess($Path, "set $(@($Values.Keys) -join ', ')")) {
         $bom = $exists -and (Read-PmText $Path).Bom
         Write-PmText $Path (([pscustomobject]$cur | ConvertTo-Json -Depth 20) + "`n") $bom
-        $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+        $s = (Read-PmText $side).Text | ConvertFrom-Json
         $s.written = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
         [IO.File]::WriteAllText($side, ($s | ConvertTo-Json -Depth 8))
     }
@@ -482,7 +482,7 @@ function Restore-PmJsonValues {
     [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Path)
     $side = "$Path.pushmpc-backup.json"; $backup = "$Path.pushmpc-backup"; $absent = "$Path.pushmpc-absent"
     if (-not (Test-Path -LiteralPath $side)) { return 'not installed' }
-    $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+    $s = (Read-PmText $side).Text | ConvertFrom-Json
     $note = ''; $rmDir = ''
     if (-not (Test-Path -LiteralPath $Path)) { $note = 'the file is gone' }
     elseif ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $s.written) {
@@ -523,7 +523,7 @@ function Install-PmMpcQt {
     $side = "$Settings.pushmpc-backup.json"
     $useOwn = $true
     if (Test-Path -LiteralPath $side) {
-        $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+        $s = (Read-PmText $side).Text | ConvertFrom-Json
         $useOwn = -not ($s.old.tweaksMpvOptionsFileChkBox.had -and $s.old.tweaksMpvOptionsFileChkBox.value -eq $true)
     } elseif ($cur.Contains('tweaksMpvOptionsFileChkBox') -and $cur['tweaksMpvOptionsFileChkBox'] -eq $true) { $useOwn = $false }
     $w = @()
@@ -550,7 +550,7 @@ function Uninstall-PmMpcQt {
     [CmdletBinding(SupportsShouldProcess = $true)] param($E, [string]$Settings)
     $side = "$Settings.pushmpc-backup.json"
     if (-not (Test-Path -LiteralPath $side)) { return 'not installed' }
-    $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+    $s = (Read-PmText $side).Text | ConvertFrom-Json
     if ($s.PSObject.Properties['userFile'] -and $s.userFile) {
         $r = Uninstall-PmMpvConf $s.userFile
         if ($PSCmdlet.ShouldProcess($side, 'remove')) { Remove-Item -LiteralPath $side }
@@ -619,7 +619,7 @@ function Uninstall-PmStremio {
     [CmdletBinding(SupportsShouldProcess = $true)] param($E, [string]$Txt)
     $side = "$Txt.pushmpc-backup.json"; $backup = "$Txt.pushmpc-backup"; $absent = "$Txt.pushmpc-absent"
     if (-not (Test-Path -LiteralPath $side)) { $r = Uninstall-PmMpvConf (Get-PmStremioOwnFile $E); return "own config file: $r" }
-    $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+    $s = (Read-PmText $side).Text | ConvertFrom-Json
     if ($s.PSObject.Properties['userFile'] -and $s.userFile) {
         $r = Uninstall-PmMpvConf $s.userFile
         if ($PSCmdlet.ShouldProcess($side, 'remove')) { Remove-Item -LiteralPath $side }
@@ -885,7 +885,7 @@ function Invoke-PmMpvIntegration {
             }
             if ($PSCmdlet.ShouldProcess($state, 'record the installed targets')) {
                 New-Item -ItemType Directory -Path (Split-Path -Parent $state) -Force | Out-Null
-                $old = if (Test-Path -LiteralPath $state) { Get-Content -LiteralPath $state -Raw | ConvertFrom-Json } else { $null }
+                $old = if (Test-Path -LiteralPath $state) { (Read-PmText $state).Text | ConvertFrom-Json } else { $null }
                 $keepPath = $addedPath -or ($old -and $old.addedPath)
                 # the user PATH as it was, and as written: an untouched PATH goes back exactly (separators included)
                 if (-not $addedPath -and $old -and $old.PSObject.Properties['pathBefore']) { $pathBefore = $old.pathBefore; $pathWritten = $old.pathWritten }
@@ -895,7 +895,7 @@ function Invoke-PmMpvIntegration {
         }
         'Uninstall' {
             $targets = @()
-            if (Test-Path -LiteralPath $state) { $s = Get-Content -LiteralPath $state -Raw | ConvertFrom-Json; $targets = @($s.targets) } else { $s = $null }
+            if (Test-Path -LiteralPath $state) { $s = (Read-PmText $state).Text | ConvertFrom-Json; $targets = @($s.targets) } else { $s = $null }
             foreach ($p in $players) { if ($p.Managed -and -not ($targets | Where-Object { $_.Config -ieq $p.Config })) { $targets += [pscustomobject]@{ Kind = $p.Kind; Config = $p.Config } } }
             foreach ($t in $targets) {
                 $r = switch ($t.Kind) {
