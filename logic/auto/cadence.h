@@ -1,0 +1,56 @@
+// logic/auto/cadence.h - the one cadence rule and what a frame may cost: whole counts of refreshes or frames, the longest hold on
+// screen, the share of the source interval a plan may use. Every route's Auto reads it (the plan, the deliverer's pacing in
+// filter/src/PushMpcPacing.h, the Linux NVIDIA route's nvl_auto.h). Pure, plain C++17, the standard library only.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+namespace pm {
+
+// The one cadence rule (CAD-1 part B): a / b is a whole number k >= 1 within 2 % -> k, else 0. Refresh per output frame
+// (CadenceEven: one new frame per k refreshes) and output rate per source cadence (part B: R = M_c * fps_c for every seen
+// cadence; 24p and 30p share R = 8 x 29.97 with M = 10 / 8; 24p and 25p share none up to 10x -> a fixed M, part A).
+inline constexpr double kCadenceTolerance = 0.02;
+inline int WholeMult(double a, double b)
+{
+    if (!(b > 0)) return 0;
+    const double r = a / b, k = std::round(r);
+    return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance ? int(k) : 0;
+}
+inline bool CadenceEven(double refresh, double outFps) { return WholeMult(refresh, outFps) > 0; }
+// Part B's built multiplier at on-screen rate R: the largest M_c = WholeMult(R, fps_c) over the cadences (the graph is built
+// at it; one cadence = the submit path's per-pair k), 0 = part A (no cadence, one not whole at R or below 2x: never live, or above the ceiling).
+inline int BuiltMult(double R, const double* fps, size_t n, int ceiling)
+{
+    int m = 0;
+    for (size_t i = 0; i < n; i++) { const int k = WholeMult(R, fps[i]); if (k < 2) return 0; m = std::max(m, k); }
+    return m <= ceiling ? m : 0;
+}
+
+// The longest time one output frame stays on screen (ms): with VRR 1 / fps; on a fixed refresh round(k) refreshes for an
+// even cadence and ceil(k) for an uneven one (k = refresh / fps).
+inline constexpr double kNoHoldMs = 1e9;   // no output rate
+inline double HoldMs(double refreshHz, bool vrr, double outFps)
+{
+    if (outFps <= 0) return kNoHoldMs;
+    if (vrr) return 1000.0 / outFps;
+    const double k = refreshHz / outFps;
+    const double n = CadenceEven(refreshHz, outFps) ? std::round(k) : std::ceil(k);
+    return std::max(1.0, n) * 1000.0 / refreshHz;
+}
+// One new frame on every refresh at a fixed refresh rate (kFixedRefreshSpareMs)
+inline constexpr double kEveryRefreshBelow = 1.5;   // refreshes per output frame
+inline bool EveryRefresh(double refreshHz, bool vrr, double outFps) { return !vrr && outFps > 0 && refreshHz / outFps < kEveryRefreshBelow; }
+
+// ---- what the plan may use
+inline constexpr double kBudgetShare = 0.85;      // 15 % headroom against the p95 cost
+inline constexpr double kRefreshSlack = 1.02;     // output fps <= refresh x 1.02
+inline constexpr double kHighSpareMs = 3.0;       // High (PushFlow Quality) only with this much p95 to spare
+// Fixed refresh (no VRR): a multiplier whose output reaches one new frame per refresh (refresh / fps < 1.5) has no slack
+// for a late frame (it repeats a whole refresh, the hold doubles), so it must fit with this much more to spare. Measured
+// (2026-11-26, 240 Hz windowed, 10x): clip A at a graph p95 of 34.9 of the 35.4 ms budget played clean; a 4K HDR episode
+// at 40.0 dropped frames.
+inline constexpr double kFixedRefreshSpareMs = 1.0;
+
+} // namespace pm

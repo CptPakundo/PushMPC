@@ -2249,7 +2249,7 @@ function Uninstall-MpvRoute($state) {
 
 # ------------------------------------------------------------------------------------------------ Auto plan (Setup's engine choice)
 # What Auto starts with on this PC, per player route, by the same rules the players' Auto uses: pushcore's GPU family
-# (PushCoreGpu.cpp familyOf), the filter's frame generation order (PushMpcAuto.h FgOrder), the unlocks (unlocks.h) and
+# (PushCoreGpu.cpp familyOf), the filter's frame generation order (logic/auto/methods.h FgOrder), the unlocks (unlocks.h) and
 # the mpv route's engine (vsplugin backend.h SelectBackend). Setup logs it, writes <InstallDir>\auto-plan.json, and
 # writes PushFlow's pmml.txt from it. During playback Auto still measures this GPU and steps down where a method does
 # not fit; nothing here is a fixed setting.

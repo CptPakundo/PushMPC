@@ -34,11 +34,15 @@
 #pragma once
 #include <windows.h>
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
+#include "../../logic/auto/plan_types.h"   // Display, Source, Choice, the budget and bitrate constants (and the settings)
 #include "../../logic/auto/caps.h"     // Gpu, Caps: what the GPU and the loaded core can do; the per-family / per-method table
-#include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
+#include "../../logic/auto/plan_costs.h"   // Costs: this run's copy of the priors, what a measurement teaches it
+#include "../../logic/auto/nr_cost.h"      // Neural Rendering's work sizes and cost
+#include "../../logic/auto/sizes.h"        // Pix, Even, the upscale targets
+#include "../../logic/auto/methods.h"  // the upscalers and the frame generation methods: rows, orders, tiers, names; the anime upscalers' pick (anime_sr.h)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
-#include "PushMpcPacing.h"   // kCadenceTolerance, WholeMult / CadenceEven (the one cadence rule)
+#include "PushMpcPacing.h"   // the deliverer's timing rules (and the one cadence rule, logic/auto/cadence.h)
 #include "../../logic/measure/step.h"   // StepTracker: the source frame interval + the one input-time check (TS-1)
 #include <algorithm>
 #include <cmath>
@@ -51,61 +55,11 @@
 #include <format>
 #include <string>
 #include <vector>
-#include "../../logic/settings/settings.h"
-#include "PushMpcAnimeSr.h"   // anime upscalers: models, costs, PickAnimeSr
-#include "../../pushmpc/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
 #include "../../platform/display/vrr_query.h"   // ProbeVrr: the VRR state of the window's display (NVIDIA / AMD)
 
 namespace pm {
 
-// ------------------------------------------------------------------------------------------------ inputs
-struct Display {
-    std::wstring name = L"display";   // monitor friendly name
-    double refreshHz = 60.0;          // exact rational rate of the mode
-    uint32_t width = 1920, height = 1080; // desktop mode
-    bool hdr = false;                 // Windows HDR (advanced colour) on for this display
-    bool refreshRead = false, hdrRead = false;   // OSD-M7d: refresh / HDR state + bits came from their own query (false: defaults)
-    int bitsPerColor = 0;             // OSD-M7b: the link's bits per colour channel (same advanced-colour call; 0 = unknown)
-    bool vrr = false;                 // variable refresh active for MPC-HC's window (detected, or the user's override)
-    bool vrrKnown = false;            // false: could not be determined (fixed refresh assumed)
-    std::wstring vrrHow;              // how vrr was decided (status line)
-    bool vrrCapable = false;          // the display can do G-SYNC / VRR in this mode (NVIDIA), whatever the profile says
-    int vrrReach = -1;                // OSD-F1: the driver setting that applies to this player (VrrProbe::reach): 0 off, 1 fullscreen only, 2 also windowed; -1 = the user's override / not read
-    bool battery = false;             // the system runs on battery (GetSystemPowerStatus)
-    bool fullscreen = false;          // the player's window covers its monitor (no desktop composition); false = windowed or unknown
-    bool operator==(const Display& o) const { return name == o.name && std::fabs(refreshHz - o.refreshHz) < 0.01 && width == o.width && height == o.height && hdr == o.hdr && vrr == o.vrr && battery == o.battery && fullscreen == o.fullscreen; }
-};
-// The armed held-frame route's own GPU work (round 6): pushcore's measured route block (PushCoreStats, structSize >=
-// PUSHCORE_STATS_SIZE_ROUTE_COST), outside the graph's stage costs that fgScale / base4k learn from. Per kind the median
-// per event (ms; <= 0 = not measured) and the share of the source frames it runs on (0..1): the held-frame / flash test
-// on every queued frame, the source repair on the frames it repairs, the hold compose on the pairs it composes.
-struct RouteCost {
-    double testMs = -1, repairMs = -1, composeMs = -1;
-    double repairShare = 0, composeShare = 0;
-    // round 12b: the measured hold compose carried line-art protection (pushcore's stage block measured composeLine).
-    // Line art is composed inside the hold compose, on every generated frame of a composed pair, so composeMs x
-    // composeShare counts it already; Decide then leaves out its line-art prior (lineMs), which counted it a second time
-    // (mpcfix F2L, window 9: 0.49 ms per source frame in the route term beside the 1.8 ms prior at 10x). Set by the hosts'
-    // one reader (PushMpcRouteCost.h RouteCostFromStats); false for a core without the stage block.
-    bool lineInCompose = false;
-};
-// What the route adds per source frame on average. FG admission and Auto both predict a sustained rate (the presenter's
-// queue absorbs a single slow frame; the stage costs beside it are medians too), so each kind counts its median times
-// the share of frames it runs on; 0 when nothing is measured. Kept apart from the learned costs: a measurement of this
-// stream in this route state, never stored, never folded into fgScale or base4k. FG admission adds it to its prediction;
-// Decide counts it in every plan with frame generation (round 10, the user's "Count the cost"; Choice.routeMs).
-inline double RouteMeanMs(const RouteCost& r)
-{
-    auto share = [](double s) { return std::isfinite(s) ? std::clamp(s, 0.0, 1.0) : 0.0; };
-    auto ms = [](double v) { return v > 0 && std::isfinite(v) ? v : 0.0; };
-    return ms(r.testMs) + ms(r.repairMs) * share(r.repairShare) + ms(r.composeMs) * share(r.composeShare);
-}
-// Round 12b: the term counts the line-art compose (the compose carried line art and its part of the term is measured):
-// Decide leaves out the line-art prior then (RouteCost.lineInCompose)
-inline bool RouteCountsLineArt(const RouteCost& r)
-{
-    return r.lineInCompose && r.composeMs > 0 && std::isfinite(r.composeMs) && std::isfinite(r.composeShare) && r.composeShare > 0;
-}
+// ------------------------------------------------------------------------------------------------ time state (moves with the stepper: logic/auto/step)
 // pushcore's route shares cover the source frames given to the graph in the last 3 s (PushCoreStats route block,
 // routeShares in PushCoreGpu.cpp): a measurement window of the core, not a tuned number
 inline constexpr double kRouteShareWindowS = 3.0;
@@ -209,23 +163,6 @@ inline bool RouteGrowthApplies(uint32_t runningMultiplier, uint32_t newMultiplie
 {
     return newMultiplier < runningMultiplier;
 }
-struct Source {
-    uint32_t w = 1920, h = 1080;
-    double fps = 23.976;      // in stream time (playback rate included); the PLAN cadence = StepTracker::Plan, the fastest seen (whichever part plays)
-    bool hdr = false;         // PQ / HLG
-    double bppEq = -1;        // H.264-equivalent bits per pixel per frame (< 0 = unknown)
-    bool tenBit = false;      // P010 input (10-bit)
-    double heldShare = -1;    // held frames pushcore found (share of the last ~10 s; < 0 = not measured)
-    int contentClass = 0;     // ContentDetect's class of the picture now (pushmpc/content_detect.h: 0 measuring, 1 hand-drawn
-                              // animation, 2 3D CG animation, 3 live action, 4 game footage), measured per shot with hysteresis
-    float contentConf = 0;    // its smoothed probability
-    bool contentCg = false;   // drawn, and rendered 3D CG (cel-shaded / toon-rendered) rather than hand-drawn (ContentDetect)
-    int showChoice = -1;      // the user's own mode for this show (0 Full, 1 Camera only, 2 Off; -1 none): a preference, not detection
-    RouteCost route;          // the held-frame route's measured work while it is armed (nothing measured / not armed: no term)
-    double cad[4] = {}; size_t nCad = 0;   // CAD-3b5: the seen cadences (fps, rate included; StepTracker::seen); none = part A. fps is their fastest, so Decide's multiplier is the smallest k (CAD-4f)
-    int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
-                              // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
-};
 // W3c: Neural Rendering Auto's switch-off for measured hand-drawn animation lands at the next scene cut, not mid-shot. One
 // Step per Auto tick, with the class Decide sees (after the settle gate). cuts: a scene-cut counter (the host's: the
 // artifact meter's cut-closed shots + pushcore's cut guard count, which counts only with frame generation); the baseline is
@@ -370,159 +307,7 @@ private:
     int m_key = -1, m_n = 0, m_head = 0, m_held = 0, m_sinceModel = 1 << 20;
     uint64_t m_stamp = 0;
 };
-// P654: the method's name on this GPU: VFG without native VFG (a known AMD / Intel / other family; P832: RTX 20, GTX) is the DirectML port
-inline const wchar_t* FgMethodLabel(FgMethod m, const Gpu& g)
-{
-    return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg() ? L"DirectML VFG (Experimental)" : FgMethodLabel(m);
-}
-// Budget priors of line-art protection (compose on every generated frame, ms per generated frame at 4K) and of the sign
-// FIND (ms per source frame at 4K work size); research §9: 1-2 ms per source frame at 8x 4K, 0.3-0.6 ms. The sign hold's
-// is the default of Costs.signs4k until this GPU measured it (round 12b, LearnRest).
-inline constexpr double kLineArtMs4k = 0.2, kSignsMs4k = 0.45;
-
-// Measured costs (RTX 5090), ms per source frame at p95 for a
-// 4K output; refined by measurement (fgScale per method and quality, PushFlow's own speed test).
-struct Costs {
-    // FG batch p95 per multiplier M = 2..16 at 3840x2160 after VSR (the slower of the two runs, 3840x2080 x 1/0.963;
-    // 3x and 7x interpolated). The old single 7.4 ms per frame was High's. 10x, 12x and 16x Medium: measured 2026-11-26
-    // the same way (RTX 5090, clip A 1080p -> 3840x2080 VSR 4, two runs; batch p95 26.6 / 31.9 / 42.3 ms, 8x 20.3 in the
-    // same runs: about 2.6 ms per generated frame); 9x, 11x, 13x-15x interpolated. High above 8x: 8x plus 9.4 ms per frame (not measured).
-    double vfgMedium[15] = { 4.22, 7.12, 10.02, 13.78, 14.91, 18.71, 22.51, 25.09, 27.66, 30.38, 33.09, 35.80, 38.51, 41.22, 43.93 };
-    // vfgHigh 10x-16x: extrapolated (8x + 9.4 ms per frame) until the phase-4 harness run (--backend vfg --q 2 --multiplier 10/12/16)
-    double vfgHigh[15]   = { 9.39, 17.72, 26.04, 34.74, 44.14, 53.50, 62.91, 72.32, 81.73, 91.14, 100.55, 109.96, 119.37, 128.78, 138.19 };
-    double vfgLowShare = 0.40;                      // VFG Low ~0.35-0.4 x Medium (1080p quality runs)
-    // DLSS-G with FidelityFX flow: flow + refine per source frame, then per generated frame (2x 1.47, 4x 3.87 p95)
-    double dlssgFlow = 1.8, dlssgPerFrame = 1.2;
-    // FG Lite: each generated frame skips the second network (the port's RTX 3070 figures: -29..-34 % per generated
-    // frame at 2x, -45 % at 4x); a prior until measured (fgScale[kKeyDlssgLite])
-    double dlssgLiteShare = 0.62;
-    // HelixSR frame generation (FidelityFX frame interpolation + its own work): the 2x frame about FSR FG's cost, each further
-    // generated frame ~0.3 of it (HelixSR's BC-250 1080p figures: 2.1 ms for 2x, 3.2 ms for all three of 4x); a prior
-    double helixNextShare = 0.3;
-    // PushFlow (4K p95, gpu-best 4b): first generated frame of a pair, each further one; Fast, Balanced, Quality
-    double pfFirst[3] = { 4.49, 5.68, 11.96 }, pfNext[3] = { 3.15, 3.93, 11.40 };
-    bool pfBenched = false;                         // replaced by PushFlowBench on this card (already absolute)
-    // PushFlow above 4x (flow once, PUSHCORE_FEATURE_PUSHFLOW16): each frame of a pair after the first is a rebuild from
-    // the grids alone (one full-size pass, no network). Prior: not measured yet (an estimate for a 4K rebuild on the
-    // RTX 5090); the speed test measures it per tier (PfRebuild*, pfRebuildBenched) and fgScale learns the rest
-    double pfRebuild[3] = { 0.8, 0.8, 0.8 };
-    bool pfRebuildBenched = false;
-    double fsrFg = 4.2;                            // FSR 3.1 FG 2x incl. FidelityFX flow
-    // NVOF FG 2x: NVIDIA's optical-flow engine (fixed time per source frame, off the shaders; Turing's NVOFA about half
-    // the speed of Ampere+'s) + FSR 3.1's interpolation without its own flow (~60 % of fsrFg). RTX 5090, clip A 1080p ->
-    // 4K NIS, 2x: graph span 4.9-5.0 ms against FSR FG's 3.0 ms (T5b, 2026-11-25)
-    double nvofEngine = 2.0, nvofInterpShare = 0.6;
-    bool nvofTuring = false;                        // set by Decide for RTX 20 / GTX 16
-    double frc = 6.7;                               // AMD FRC 2x
-    // Intel VPL AI frame interpolation: ms per source frame at 1080p 2x (an estimate for Arc until its self-test measured it;
-    // then that number, absolute), per further generated frame the same again, with the output pixels
-    double vplFi = 12.0; bool vplMeasured = false;
-    // Intel VSR (the driver's video processor super resolution): ms for a 4K output (estimate; the self-test's measurement)
-    double ivsrSr = 2.0; bool ivsrMeasured = false;
-    double ivsrScale = 1.0; bool learnedIvsr = false;   // learned measured/prior ratio (pushcore's srMs while it runs)
-    // Intel XeSS frame generation (headless swap chain): the graph's flow + refine per source frame (as DLSS-G's), XeFG's
-    // interpolation per generated frame at 4K (estimate for Arc with the card factor; learned through fgScale)
-    double xefgFlow = 1.8, xefgPerFrame = 4.0; bool xefgMeasured = false;   // measured: per frame absolute (the self-test)
-    // Intel XeSS SR (temporal, XMX on Arc): ms for a 4K output (estimate; the self-test's measurement), learned ratio
-    double xessSr = 3.5; bool xessMeasured = false;
-    double xessScale = 1.0; bool learnedXess = false;
-    double vsrUp[4] = { 0.61, 0.76, 1.59, 2.40 };   // RTX VSR standard 1080p -> 4K, median
-    double vsrUpHb[4] = { 1.19, 1.80, 2.73, 4.40 }; // VFX "high bitrate" 16..19 (measured, gpu-best 4b)
-    double vsrUpSt[4] = { 1.59, 1.59, 4.52, 4.52 }; // VFX "streaming" 21 (tiers 1-2) / 23 (tiers 3-4)
-    double vsrAr[4] = { 1.46, 3.60, 5.70, 7.77 };   // 4K -> 4K artifact reduction (L2, L3 interpolated)
-    double fsrSr = 0.65, nisSr = 0.19;              // FSR upscale incl. its flow, NIS (4K)
-    double deband1080 = 0.15;                       // deband pass at 1080p (medium), p95 prior
-    double vsrP95 = 1.20;
-    double base4k = 0.45;                           // colour, conversion, upload (whole graph minus stages)
-    double signs4k = kSignsMs4k;                    // the sign hold (the subtitle pass over the whole picture) at 4K: prior, then measured (LearnRest)
-    double nrMs = 4.0;                             // Neural Rendering p95 (prior; per family below until measured)
-    // W4c: NR measured per processed megapixel, by work-size class (kNrCostClassMpx) and temporal flag ([class][temporal]);
-    // the old learned "NrMs" counts as the 1080p temporal-off class (NrPlanMs)
-    double nrPerMpx[4][2] = {};
-    bool nrLearnedAt[4][2] = {};
-    // W4e: the work size (Mpx) each nrPerMpx value was measured at (0 = unknown, an older key: the class representative)
-    double nrAtMpx[4][2] = {};
-    double hdr4k = 2.0;                             // RTX Video HDR at 4K (prior)
-    double itm4k = 0.2;                             // PushMPC's inverse tone map in the filter (estimate)
-    // The renderer's work per SHOWN frame at 4K (MPC Video Renderer, RTX 5090), seen as the extra VFG batch time at 10x in
-    // the 2026-11-26 MPC-HC runs (harness without a renderer 26.6 ms p95): clip A SDR fullscreen 27.2, windowed 30.5;
-    // a 4K HDR10 episode on the SDR desktop fullscreen 31.0, windowed 34.0. So about 0.33 ms per shown frame for the desktop
-    // composition of a window and 0.38 ms for the renderer's HDR to SDR tone map. Priors until the phase-4 A/B (MPC-VR's
-    // own Times(ms) line, Y410 vs PushMPC's tone map).
-    double rendererTm4k = 0.38;                     // the renderer's HDR to SDR tone map, per shown frame
-    double compose4k = 0.33;                        // desktop composition of a windowed player, per shown frame
-    double coreTm4k = 0.10;                         // PushMPC's tone map at ingress (PushFPS BT.2390), per source frame (estimate)
-    double guardScore = 0.3;                        // the cut guard's own test per source frame (scene score + Fourier-Mellin: 0.25-0.29 ms, round 5)
-    double guardFlow = 1.0;                         // the cut guard's NVOF pass per source frame: +1.0 ms graph time at 1080p, RTX 5090 (round 4)
-    double card = 1.0;                              // CardFactor for the priors (or the measured one, ApplyMeasuredCard)
-    bool cardMeasured = false;                      // card comes from this GPU's own speed test, not the name table
-    double vsrScale = 1.0;                          // learned measured/prior ratio for VSR
-    double fgScale[kFgKeys] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };   // learned measured/prior ratio per method and quality
-    bool fgLearned[kFgKeys] = {};
-    bool learnedVsr = false, learnedNr = false, learnedHdr = false, learnedDeband = false;
-    bool learnedBase = false;                       // base4k from the measured graph minus its stages (LearnCosts)
-    bool learnedSigns = false;                      // signs4k measured (LearnRest): the graph's rest minus base4k while the sign hold runs
-    // anime upscalers (PushMpcAnimeSr.h): measured ms per input megapixel on this card per model (< 0 = not yet)
-    double animeSrLearned[11] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
-    double animeSrMs = 0;                           // set by Decide: the chosen anime upscaler's cost a frame
-    // not a cost: the running graph's cut guard for Decide's hysteresis (1 with optical flow, 0 scene score only, -1 no
-    // graph or no frame generation). Set by the caller from the applied settings; never learned or saved.
-    int guardFlowRunning = -1;
-    // P583 (E, not costs either): the running graph's frame generation for Decide's tier hysteresis (TierHoldMs): method
-    // (FgMethod as int, 0 = none), quality (as Choice::fgQuality), built multiplier. Set by the caller from the applied
-    // settings; never learned or saved. Unset (0 / -1 / 0) = no running tier: Decide as before.
-    int fgRunningMethod = 0, fgRunningQ = -1, fgRunningMult = 0;
-    // P597 (design notes-p579 3B, not a cost): the running VFG graph has rung 2 (the fast model, quality-1 per pair, live)
-    // loaded. Set by the caller from the ladder's availability; never learned or saved. False = Decide as before.
-    bool rung2Loaded = false;
-    // P676 (B1, not a cost): the FG ladder's per-frame-cost cap on Auto's own upscaler choices (runtime only, never learned or
-    // saved). Nested codes, larger = cheaper: 1 = Auto's anime upscaler off (the driver / shader upscaler instead), 2..4 = also
-    // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
-    // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
-    int ladderUpCap = 0;
-    // CAD-23 (orchestrator (a), not a cost): the FG ladder half's k while its cap is on and the P603/P607 latch holds (runtime only, never
-    // learned or saved). Auto's multiplier pick never goes below it (the half already IS the multiplier rung; the rest is per-frame cost).
-    // Pinned multipliers ignore it. 0 = none.
-    int ladderFloor = 0;
-    // NRS7 (not a cost): the running graph's NR work size (PushCoreSettings.nrSize, -1 = no NR running / unknown). Set by the caller
-    // from the applied settings (SetRunningTier); never learned or saved. Decide's NR-size step (NR priority Performance) needs
-    // kNrSizeUpSpareMs more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce).
-    int nrRunningSize = -1;
-};
 inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
-// P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
-// multiplier choice at the fast model's per-pair cost (q-1): rung 2 carries an overrun live, so Auto does not swap to a
-// q-1 graph at the same multiplier. P603: on both presets (Prefer visuals too: P603 R3, running High 4x over budget keeps
-// High 4x at the same VSR level where the gated rule stepped to 3x); the swap behind it after 10 s is Rung2SwapLatch. The VSR
-// fill, the quality upgrade and the predicted plan stay on the true cost (else the fill takes the room and rung 2 never leaves).
-inline bool Rung2Carries(const Costs& c, FgMethod m, int q, int mm)
-{
-    return c.rung2Loaded && m == FgMethod::Vfg && c.fgRunningMethod == int(FgMethod::Vfg) && q >= 1 && q == c.fgRunningQ && mm >= 2 && mm <= c.fgRunningMult;
-}
-// P583 (design notes-p579 3E): Auto's memory of the running FG tier. A candidate that LOWERS the running FG quality must beat
-// it by more than kTierHoldMs: the running (method, quality) gets that much more budget at multipliers up to the running one
-// (the cut guard's kGuardFlowHoldMs idiom). Raises get no slack (they keep the 5 % spare). 1.5 ms: the 12-06 logs showed
-// Medium 8x predicted 27.3-28.1 of 28.4 ms with sub-ms row-to-row drift of the learned terms (a knife edge of <= 0.8 ms);
-// 1.5 ms covers about twice that and is about 5 % of that budget. From logs + replay, not from a perf number on this PC.
-constexpr double kTierHoldMs = 1.5;
-// the running graph's FG tier (method, quality, multiplier up to the running one): TierHoldMs' slack and the NR margin's waiver
-inline bool IsRunningTier(const Costs& c, FgMethod m, int q, int mm)
-{
-    if (c.fgRunningMethod == 0 || c.fgRunningQ < 0 || c.fgRunningMult < 2) return false;
-    return int(m) == c.fgRunningMethod && q == c.fgRunningQ && mm <= c.fgRunningMult;
-}
-inline double TierHoldMs(const Costs& c, FgMethod m, int q, int mm) { return IsRunningTier(c, m, q, mm) ? kTierHoldMs : 0.0; }
-// NRS6: frame generation beside NR, a margin at every FG fit test (pickFor, fitsAt), waived for the running tier (its in-session
-// learned costs already carry the rise; a margin there would step the running graph down by itself). NRS4 measured, native 4K
-// 59.94p, RTX 5090: with FG beside NR the learned Base4kMs rose 1.55 -> ~3.5 ms and NR 1.034 -> ~1.15 ms per Mpx (+~1.0 ms at
-// 8.29 Mpx), ~3 ms in all, which the plan did not count. 2.5 ms at 4K, scaled by the frame size the base term uses (pixFg) [I:
-// one clip, one card; the split between the base and NR terms is not separated]. Only nr && multiplier >= 2; x1 never sees it.
-constexpr double kNrFgMargin4kMs = 2.5;
-// NRS6: the learned NR (the NR stage's own timing) under-read the graph's NR by 19-26 % (NRS2; NRS4: native 4K 1.034 ms per Mpx =
-// 8.58 ms vs the harness's 60p graph p95 11.59 ms on the same clip). Where the NR prior is a guess, a learned value is planned x 1.25.
-constexpr double kNrLearnedUnderRead = 1.25;
-// NRS6: only a family whose NR prior is measured (FamilyFacts.nrMeasured) plans NR at no less than the prior x the size scale (the NRS5
-// floor); a guessed prior never overrides a real measurement.
 // P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
 // (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
 // settle, or while the running plan is over budget (the admission stepped down or rung 2 carries it); never from "room for
@@ -544,75 +329,6 @@ struct RouteDwell {
     }
 };
 
-// Round 12b: what the graph's measured rest (its span minus the timed stages, the cut guard and deband; ms at 4K per card
-// factor, as base4k is kept) teaches. The sign hold (PUSHCORE_HOLD_SIGNS: the subtitle pass over the whole picture) runs
-// inside that rest, and Decide counts it apart (signs4k), so:
-//   - sign hold off: the rest is base4k (as before);
-//   - sign hold on: base4k is left alone and the rest minus base4k is signs4k. Before, the sign hold's cost went into
-//     base4k (window 9, F2L: "unstaged" 0.45 -> 2.85 ms once it was on), Decide added the sign-hold prior on top, and the
-//     inflated base4k was saved and used for every video.
-// The base it is measured against: base4k when this session measured it with the sign hold off (baseThisSession), else
-// the prior: a stored base4k may still hold a sign hold's cost from before this rule (it would leave signs4k near 0).
-// Smoothed as the other learned costs (the first value taken, then halfway to each new one; a stored value counts as
-// the first). Returns what it learned.
-enum class RestLearned { None, Base, Signs };
-inline constexpr double kSigns4kMin = 0.01;   // the stored floor (a learned value must be > 0): "no measurable cost"
-inline RestLearned LearnRest(Costs& c, double rest4k, bool signsRan, bool baseThisSession)
-{
-    if (!std::isfinite(rest4k)) return RestLearned::None;
-    auto ema = [](double& v, double x) { v = v * 0.5 + x * 0.5; };
-    if (!signsRan) {
-        const double v = std::clamp(rest4k, 0.2, 20.0);
-        if (!c.learnedBase) c.base4k = v; else ema(c.base4k, v);
-        c.learnedBase = true;
-        return RestLearned::Base;
-    }
-    const double ref = baseThisSession ? c.base4k : Costs{}.base4k;
-    const double v = std::clamp(rest4k - ref, kSigns4kMin, 20.0);
-    if (!c.learnedSigns) c.signs4k = v; else ema(c.signs4k, v);
-    c.learnedSigns = true;
-    return RestLearned::Signs;
-}
-
-struct Choice {               // resolved values for pushcore and the filter
-    bool sr = false; int srLevel = 0; bool artifactReduction = false; uint32_t outW = 0, outH = 0;
-    bool coreToneMap = false;            // HDR source, Windows HDR off: PushMPC tone-maps it to SDR (else the renderer); connect time
-    std::wstring toneMapNote;
-    int srFamily = 0;         // VsrStyle actually used (Standard for artifact reduction)
-    Upscaler srMethod = Upscaler::Rtx;
-    int animeModel = -1;      // srMethod Anime: the model (PushMpcAnimeSr.h index = PUSHCORE_ANIME_SR_*)
-    int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
-    std::wstring animeSrNote; // what Auto made of the anime upscalers
-    int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (PushMpcPacing.h BuiltMult), else part A
-    bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
-    NrDials nrDials = NrPresetDials(NrPreset::Balanced);
-    bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
-    HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
-    int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
-    bool hdrLimit = true;                // the bright-scene limiter (PushMPC's curve, or on RTX Video HDR's output)
-    bool guardFlow = false;              // the cut guard also uses NVIDIA's optical flow (else its scene score alone)
-    std::wstring guardNote;
-    std::wstring batteryNote;            // "on battery: light profile" when it applies
-    FgMethod fgMethod = FgMethod::Vfg;   // the method in use (Auto never)
-    int fgQuality = 1;        // VFG model 0..2, or PushFlow tier 0..2
-    bool deband = false; int debandStrength = 1; wire::Values wire;   // wire: the wire rows' pinned values (Decide's wire::Resolve; kUnset = Auto)
-    int grainRemoval = 0;      // pushcore grainRemoval: 0 off, 1 on (pinned), 2 Auto (on while the grain meter has evidence)
-    double grainStrength = pm::grain::kStrengthDefault;
-    std::wstring grainNote;
-    bool animation = false;   // treated as animation (Settings.animation On, or Auto: measured as hand-drawn animation)
-    bool drawnCg = false;     // Auto: drawn, measured as rendered 3D CG (kPolicyDrawnCg: no sign hold, line art, anime deband, _DS)
-    pushmpc::content::DrawnPolicy policy = pushmpc::content::kPolicyNotDrawn;   // what the drawn treatment includes
-    std::wstring animNote;
-    int animMode = 0;         // PUSHCORE_ANIM_*: 0 Full, 1 Camera only, 2 Off
-    uint32_t holdFlags = 0;   // PUSHCORE_HOLD_* bits (pushcore_abi.h)
-    std::wstring animModeNote;
-    double predictedMs = 0, budgetMs = 0;
-    double nrCountedMs = 0;   // W4a: the Neural Rendering cost the plan counted (0 with NR off)
-    bool rung2Carried = false;   // P597 (B): the running VFG tier kept at this multiplier because rung 2 carries its overrun live
-    double routeMs = 0;       // of predictedMs: the armed held-frame route's measured work (Source.route; 0 = none; counted since round 10)
-    std::wstring smootherNote, sharperNote, cleanNote, hdrNote, debandNote, stoppedAt, fgNote, qualityNote;
-    bool sameGraph(const Choice& o) const { return sr == o.sr && srLevel == o.srLevel && srFamily == o.srFamily && multiplier == o.multiplier && nr == o.nr && (!nr || (nrAuto == o.nrAuto && nrDials == o.nrDials)) && hdr == o.hdr && outW == o.outW && outH == o.outH && fgMethod == o.fgMethod && fgQuality == o.fgQuality && srMethod == o.srMethod && animeModel == o.animeModel; }
-};
 // Round 12b (orchestrator, 2026-11-30): a grown route term also applies at once when frame generation keeps its
 // multiplier and method but steps its quality down (VFG High -> Medium -> Low, PushFlow Quality -> Balanced -> Fast,
 // DLSS-G standard -> FG Lite): the same "frame generation gives way" as a lower multiplier, so the running plan does not
@@ -631,183 +347,6 @@ inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
 }
 
 // ------------------------------------------------------------------------------------------------ rules
-inline constexpr double kBudgetShare = 0.85;      // 15 % headroom against the p95 cost
-inline constexpr double kRefreshSlack = 1.02;     // output fps <= refresh x 1.02
-inline constexpr double kHighSpareMs = 3.0;       // High (PushFlow Quality) only with this much p95 to spare
-// Fixed refresh (no VRR): a multiplier whose output reaches one new frame per refresh (refresh / fps < 1.5) has no slack
-// for a late frame (it repeats a whole refresh, the hold doubles), so it must fit with this much more to spare. Measured
-// (2026-11-26, 240 Hz windowed, 10x): clip A at a graph p95 of 34.9 of the 35.4 ms budget played clean; a 4K HDR episode
-// at 40.0 dropped frames.
-inline constexpr double kFixedRefreshSpareMs = 1.0;
-// Low bitrate (for the Auto rules below that use it): H.264-equivalent bits per pixel per frame at or below this is
-// "streaming level". Blu-ray 1080p H.264 at 25-35 Mbit/s is 0.5-0.7; a web stream 1080p24 at 6 Mbit/s H.264 is 0.12, YouTube AV1 at 2.5 Mbit/s ~0.09
-// equivalent; a UHD Blu-ray HEVC at 60 Mbit/s is ~0.68 equivalent, a 4K HEVC web stream at 16.5 Mbit/s 0.19 (at
-// 1080p quality, BitsPerPixel). Codec factors in CodecEfficiency.
-inline constexpr double kLowBitrateBpp = 0.18;
-inline constexpr double kDebandBpp8Bit = 0.25;
-// anime round 5 (V10): deband Auto on for 8-bit animation whatever the bitrate (anime preset), Low from Blu-ray class up
-inline constexpr bool kDebandAnimationAuto = true;
-inline constexpr double kDebandAnimeLowBpp = 0.5;
-// VSR style Auto: Blu-ray class at or above this (1080p H.264 remux 0.5-0.7, UHD HEVC ~0.68): high bitrate
-inline constexpr double kHighBitrateBpp = 0.40;
-
-// The longest time one output frame stays on screen (ms): with VRR 1 / fps; on a fixed refresh round(k) refreshes for an
-// even cadence and ceil(k) for an uneven one (k = refresh / fps).
-inline double HoldMs(const Display& d, double outFps)
-{
-    if (outFps <= 0) return 1e9;
-    if (d.vrr) return 1000.0 / outFps;
-    const double k = d.refreshHz / outFps;
-    const double n = CadenceEven(d.refreshHz, outFps) ? std::round(k) : std::ceil(k);
-    return std::max(1.0, n) * 1000.0 / d.refreshHz;
-}
-inline uint32_t Even(double v) { return uint32_t(v + 0.5) & ~1u; }
-
-inline void TargetExtent(UpscaleTarget t, const Display& d, uint32_t& w, uint32_t& h)
-{
-    if (t == UpscaleTarget::Screen) t = d.height <= 1440 ? UpscaleTarget::P1440 : d.height <= 2160 ? UpscaleTarget::K4 : UpscaleTarget::K5;
-    if (t == UpscaleTarget::P1440) { w = 2560; h = 1440; } else if (t == UpscaleTarget::K5) { w = 5120; h = 2880; } else { w = 3840; h = 2160; }
-}
-inline UpscaleTarget ResolvedTarget(UpscaleTarget t, const Display& d)
-{
-    if (t != UpscaleTarget::Screen) return t;
-    return d.height <= 1440 ? UpscaleTarget::P1440 : d.height <= 2160 ? UpscaleTarget::K4 : UpscaleTarget::K5;
-}
-
-inline double Pix(uint32_t w, uint32_t h) { return double(w) * double(h) / (3840.0 * 2160.0); }
-
-// W4c: Neural Rendering's learned cost by the size it works at and its temporal flag.
-// The engine's NR work size (veyra pipeline::ResolutionPlan, read in the PushFPS 4.5.4 headers): size Native = the NR input;
-// Realtime (the engine default: Custom and an older core) / Auto / P480..P1440 fit it into a 16:9 box of that height, never
-// enlarged. W4f: the input is NR's INPUT = the SR OUTPUT (pushcore logs "[pipeline-order] SR -> NR -> residual -> FG"; a
-// 1080p source with SR to 4K and the Native dials logs "nr=3840x2160", harness route, NRT1): Decide passes the enlarged size
-// when the plan enlarges, else the source; LearnCosts passes the running graph's output size (pushcore's output = the SR
-// output). Every size policy takes that input (Realtime too: the engine fits the NR input into its box; for a source below
-// 1080p with SR this is inferred from the engine's ResolutionPlan, not seen in a log). Recording and planning both use this
-// function, so one configuration round-trips exactly at or above its measured work size (W4e: the size is kept with the
-// value; an older value without it floors at its class representative and over-counts below it, W4d). A value a W4c-W4e
-// build stored while SR enlarged was divided by the source's Mpx: it now plans high (e.g. ~4x for 1080p -> 4K Native).
-inline constexpr int kNrSizeRealtime = 0;
-inline constexpr int kNrCostClasses = 4;
-inline constexpr double kNrCostClassMpx[kNrCostClasses] = { 1920.0 * 1080 / 1e6, 2560.0 * 1440 / 1e6, 3840.0 * 2160 / 1e6, 7680.0 * 4320 / 1e6 };
-inline constexpr int kNrCostClassH[kNrCostClasses] = { 1080, 1440, 2160, 4320 };
-static_assert(sizeof(Costs{}.nrPerMpx) / sizeof(Costs{}.nrPerMpx[0]) == kNrCostClasses, "Costs.nrPerMpx: one row per class");
-inline double NrWorkMpx(double w, double h, int size)
-{
-    if (w <= 0 || h <= 0) return 0;
-    const int lim = size == kNrSizeRealtime || size == 6 ? 1080 : size == 2 ? 480 : size == 3 ? 720 : size == 4 ? 900 : size == 5 ? 1440 : 0;
-    if (lim > 0) {
-        const double fit = std::min({ 1.0, lim * 16.0 / 9.0 / w, lim / h });
-        if (fit < 1.0) { w = double(std::max(1u, uint32_t(w * fit) & ~1u)); h = double(std::max(1u, uint32_t(h * fit) & ~1u)); }
-    }
-    return w * h / 1e6;
-}
-// W4f: the unmeasured prior's size scale (work Mpx over 1080p's). Measured (NRT1, RTX 5090, harness, model B, one clip):
-// 4K / 1080p work = 2.84x for 4x the pixels (10.18 vs 3.59 ms; 2.7-2.9 across the grids), so sub-linear; the orchestrator's
-// call: 3.0 at 4K, rounded up for caution. 1080p..4K: r^(ln 3 / ln 4) (1 at 1080p, 3 at 4K); above 4K nothing is measured,
-// so no further discount: linear from the 4K point (3 x r / 4); never below 1. 1440p 1.578, 5K 5.333, 8K 12.
-inline constexpr double kNrSizeScaleK = 0.7924812503605781;   // ln 3 / ln 4
-inline double NrSizeScale(double mpx)
-{
-    const double r = mpx / kNrCostClassMpx[0];
-    if (!(r > 1.0)) return 1.0;
-    return r <= 4.0 ? std::pow(r, kNrSizeScaleK) : 3.0 * r / 4.0;
-}
-// NRS7: NR priority Performance's work-size steps, largest first (engine NrSizePolicy numbers: Native, 1440p, the 1080p box =
-// Realtime). Auto lowers NR's work size along these before any frame generation multiplier step-down; NR priority Visuals and a
-// size the presets do not set (Custom / an older core: the engine's default) never move. The quiet-PC measurement may re-size
-// the costs (kNrFgMargin4kMs, the NR priors); these are the only copies of the steps and the raise spare.
-inline constexpr int kNrSizeSteps[] = { kNrSizeNative, 5, kNrSizeRealtime };
-// NRS7: a size above the running one needs this much more room (the kTierHoldMs idiom: 1.5 ms covers twice the 12-06 row-to-row
-// drift of the learned terms), so a step down does not flip back on the next re-plan
-constexpr double kNrSizeUpSpareMs = 1.5;
-// NRS7: a work-size order for the apply gate (larger = more NR work); a manual percent (125..200) by its percent
-inline int NrSizeRank(int size)
-{
-    return size == kNrSizeNative ? 100000 : size == 5 ? 1440 : size == kNrSizeRealtime || size == 6 ? 1080 : size == 4 ? 900 : size == 3 ? 720 : size == 2 ? 480
-         : size >= 125 && size <= 200 ? (size - 100) * 2160 / 100 : 0;
-}
-inline const wchar_t* NrSizeLabel(int size) { return size == kNrSizeNative ? L"native" : size == 5 ? L"1440p" : size == kNrSizeRealtime || size == 6 ? L"1080p" : size == 4 ? L"900p" : size == 3 ? L"720p" : size == 2 ? L"480p" : L"manual"; }
-// W4g: the learned cross-class scale's curve: NrSizeScale above 1080p (the prior's curve), linear in pixels at or below it
-// (a value measured below 1080p scales up by its pixels to 1080p first: the over-count-safe side; NrSizeScale's floor of 1
-// would plan a 720p measurement at 4K at only 3x its own ms)
-inline double NrSizeCurve(double mpx)
-{
-    const double r = std::max(1e-6, mpx) / kNrCostClassMpx[0];
-    return r <= 1.0 ? r : NrSizeScale(mpx);
-}
-// the work-size class: the nearest representative by pixel ratio
-inline int NrCostClass(double mpx)
-{
-    int best = 0; double bd = 1e30;
-    for (int i = 0; i < kNrCostClasses; ++i) { const double d = std::abs(std::log(std::max(1e-6, mpx) / kNrCostClassMpx[i])); if (d < bd) { bd = d; best = i; } }
-    return best;
-}
-inline std::wstring NrCostSlotName(int cls, bool temporal) { return std::format(L"NrMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
-// W4e: the companion value: the work Mpx the slot's value was measured at (PushMpcLearned.h pairs it by session)
-inline std::wstring NrAtSlotName(int cls, bool temporal) { return std::format(L"NrAtMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
-inline constexpr double kNrAtMpxLo = 0.01, kNrAtMpxHi = 50;
-// The learned NR ms for a plan at `mpx` work megapixels: the same class + temporal flag -> its per-Mpx value x mpx, never below
-// per-Mpx x the size it was measured at (W4e: nrAtMpx; a value without a stored size - an older key - floors at the class
-// representative as in W4d: the old NrMs never plans below itself, and such a value measured below its class size plans above
-// its own measurement); else the nearest measured class of the same flag, its measured ms scaled by the size curve (W4g:
-// NrSizeCurve, the prior's NrSizeScale above 1080p, pixels below; was the pixel ratio) but never below that measured ms; else
-// the other flag the same way. The same class stays linear per Mpx (a small step at class boundaries).
-// Temporal on with only temporal-off measurements: NOT MODELLED (no factor): the temporal-off number, so the temporal pass's own
-// cost is under-counted until a temporal-on graph is measured. The reverse (only temporal-on measured) over-counts. The old
-// "NrMs" (one ms value, recorded without size / temporal) counts as the 1080p temporal-off class at 1920x1080 when that class has
-// no new value (the old route's Realtime size fit; a smaller source then was smaller work: unknowable, taken as 1080p).
-// false: nothing learned (the caller uses the priors).
-inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
-{
-    double per[kNrCostClasses][2], at[kNrCostClasses][2]; bool has[kNrCostClasses][2];
-    for (int i = 0; i < kNrCostClasses; ++i)
-        for (int t = 0; t < 2; ++t) {
-            per[i][t] = c.nrPerMpx[i][t]; has[i][t] = c.nrLearnedAt[i][t] && c.nrPerMpx[i][t] > 0;
-            at[i][t] = c.nrAtMpx[i][t] > 0 ? c.nrAtMpx[i][t] : kNrCostClassMpx[i];   // W4e: the measured size, else the class
-        }
-    if (!has[0][0] && c.learnedNr && c.nrMs > 0) { per[0][0] = c.nrMs / kNrCostClassMpx[0]; at[0][0] = kNrCostClassMpx[0]; has[0][0] = true; }
-    const int want = NrCostClass(mpx);
-    for (int pass = 0; pass < 2; ++pass) {
-        const int t = (pass == 0) == temporal ? 1 : 0;
-        if (has[want][t]) { out = per[want][t] * std::max(mpx, at[want][t]); return true; }   // W4d/W4e: never below its measured ms
-        int best = -1; double bd = 1e30;
-        for (int i = 0; i < kNrCostClasses; ++i)
-            if (has[i][t]) { const double d = std::abs(std::log(kNrCostClassMpx[i] / kNrCostClassMpx[want])); if (d < bd) { bd = d; best = i; } }
-        if (best >= 0) { out = per[best][t] * at[best][t] * std::max(1.0, NrSizeCurve(mpx) / NrSizeCurve(at[best][t])); return true; }   // W4g
-    }
-    return false;
-}
-// The upscalers in the settings page's order, ONE row each: the page's text, the short and the full name, the capability it needs, its DLL
-// (version line), and its cost: whose law it counts (itself, or a stand-in's: DLSS SR has NO MEASURED COST of its own, RTX VSR's is counted),
-// that law's ms for a 4K output, the learned ratio, and the flag that makes the ms this GPU's own. No ms: RTX VSR's level tables, the anime model's.
-struct UpRow { Upscaler v; const wchar_t *text, *name, *full; uint32_t cap; const wchar_t* dll; Upscaler cost; double Costs::*ms = nullptr; double Costs::*scale = nullptr; bool Costs::*measured = nullptr; };
-inline constexpr UpRow kUpRows[] = {
-    { Upscaler::Auto, L"Auto", L"", L"upscaling", kCapCount, nullptr, Upscaler::Rtx },
-    { Upscaler::Rtx, L"RTX VSR", L"RTX VSR", L"RTX Video Super Resolution", kCapRtxVsr, L"nvngx_vsr.dll", Upscaler::Rtx },
-    { Upscaler::Dlss, L"DLSS SR", L"DLSS SR", L"DLSS Super Resolution", kCapDlssSr, L"nvngx_dlss.dll", Upscaler::Rtx },
-    { Upscaler::Fsr, L"FSR", L"FSR", L"AMD FSR", kCapFsrSr, L"amd_fidelityfx_upscaler_dx12.dll", Upscaler::Fsr, &Costs::fsrSr },
-    { Upscaler::Nis, L"NIS", L"NIS", L"NVIDIA Image Scaling", kCapNis, nullptr, Upscaler::Nis, &Costs::nisSr },
-    { Upscaler::Xess, L"XeSS SR (Intel)", L"XeSS SR", L"Intel XeSS Super Resolution", kCapXessSr, L"libxess.dll", Upscaler::Xess, &Costs::xessSr, &Costs::xessScale, &Costs::xessMeasured },
-    { Upscaler::IntelVsr, L"Intel VSR", L"Intel VSR", L"Intel Video Super Resolution", kCapIvsr, nullptr, Upscaler::IntelVsr, &Costs::ivsrSr, &Costs::ivsrScale, &Costs::ivsrMeasured },
-    { Upscaler::Anime, L"Anime upscaler", L"anime upscaler", L"Anime upscaler", kCapAnimeSr, nullptr, Upscaler::Anime } };
-inline constexpr const UpRow& UpRowOf(Upscaler u) { for (const UpRow& r : kUpRows) if (r.v == u) return r; return kUpRows[0]; }
-// what runs when `asked` is picked: itself where this GPU can, else (and for Auto) RTX VSR on NVIDIA RTX, else FSR, else NIS
-inline Upscaler UpscalerThatRuns(const Gpu& g, Upscaler asked) { return asked != Upscaler::Auto && g.has(UpRowOf(asked).cap) ? asked : g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis; }
-inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family = 0, Upscaler method = Upscaler::Rtx)
-{
-    if (level < 1) return 0;
-    const UpRow& u = UpRowOf(UpRowOf(method).cost);
-    if (u.ms) return c.*u.ms * pix * c.vsrP95 * (u.scale ? c.*u.scale : 1.0) * (u.measured && c.*u.measured ? 1.0 : c.card);
-    if (u.v == Upscaler::Anime) return c.animeSrMs;   // absolute (PickAnimeSr)
-    const double* table = ar ? c.vsrAr : family == int(VsrStyle::HighBitrate) ? c.vsrUpHb : family == int(VsrStyle::Streaming) ? c.vsrUpSt : c.vsrUp;
-    return table[std::min(level, 4) - 1] * pix * c.vsrP95 * c.vsrScale * c.card;
-}
-inline double DebandCost(const Costs& c, int strength, uint32_t w, uint32_t h)
-{
-    const double k = strength <= 0 ? 0.6 : strength == 3 ? 1.2 : strength >= 2 ? 1.8 : 1.0;   // 3: the anime preset (2 iterations, radius 24)
-    return c.deband1080 * k * double(w) * double(h) / (1920.0 * 1080.0);
-}
 // The delivery check (the filter, every 10 s of playback): this many generated frames dropped or shown late in the window
 // means the multiplier does not hold here even when the GPU timings fit (the renderer's own per-frame work, for one, is
 // not in them): Auto caps the multiplier one step lower (DeliveryCap below)
@@ -867,169 +406,6 @@ template <class P> inline bool CapHoldUpscaler(const P& cur, P& next, uint32_t a
     next.srMethod = cur.srMethod; next.animeSrModel = cur.animeSrModel; next.srFamily = cur.srFamily; next.srQuality = cur.srQuality;
     return true;
 }
-// The prior (before fgScale): p95 GPU ms per source frame of the frame generation group at multiplier m.
-// pix = output pixels / 4K. VFG and DLSS-G barely depend on the size (2.2-2.8 ms per Medium frame from 1080p to 4K).
-inline double FgPrior(const Costs& c, FgMethod method, int quality, int m, double pix)
-{
-    if (m < 2) return 0;
-    const double sizeVfg = 0.75 + 0.25 * pix;
-    switch (method) {
-    case FgMethod::Vfg: {
-        const double med = c.vfgMedium[std::clamp(m, 2, 16) - 2], high = c.vfgHigh[std::clamp(m, 2, 16) - 2];
-        const double v = quality >= 2 ? high : quality <= 0 ? med * c.vfgLowShare : med;
-        return v * sizeVfg * c.card;
-    }
-    case FgMethod::Dlssg: return (c.dlssgFlow * pix + c.dlssgPerFrame * (quality == kDlssgLiteQ ? c.dlssgLiteShare : 1.0) * (m - 1) * sizeVfg) * c.card;
-    case FgMethod::PushFlow: {
-        const int t = std::clamp(quality, 0, 2);
-        // up to 4x a network run per frame; above, flow once: the first frame of the pair (pack + network + rebuild), then
-        // a rebuild per further frame
-        // (a speed test from before the rebuild was measured: the rebuild prior scaled by the measured card)
-        const double rebuild = c.pfRebuild[t] * (c.pfBenched && !c.pfRebuildBenched ? c.card : 1.0);
-        const double v = m <= kPushFlowOnceAbove ? c.pfFirst[t] + c.pfNext[t] * (m - 2) : c.pfFirst[t] + rebuild * (m - 2);
-        return v * (0.6 + 0.4 * pix) * (c.pfBenched ? 1.0 : c.card);
-    }
-    case FgMethod::Fsr: return c.fsrFg * pix * c.card;
-    case FgMethod::AmdFrc: return c.frc * pix * c.card;
-    case FgMethod::Nvof: return c.nvofEngine * (c.nvofTuring ? 2.0 : 1.0) + c.fsrFg * c.nvofInterpShare * pix * c.card;
-    case FgMethod::Vpl: return c.vplFi * (pix / 0.25) * (m - 1) * (c.vplMeasured ? 1.0 : c.card);
-    case FgMethod::XeFg: return (c.xefgFlow * c.card + c.xefgPerFrame * (m - 1) * (c.xefgMeasured ? 1.0 : c.card)) * pix;
-    case FgMethod::HelixFg: return c.fsrFg * pix * c.card * (1.0 + c.helixNextShare * (m - 2));
-    default: return 0;
-    }
-}
-inline double FgCost(const Costs& c, FgMethod method, int quality, int m, double pix)
-{
-    return FgPrior(c, method, quality, m, pix) * c.fgScale[FgKeyOf(method, quality)];
-}
-// The renderer's work per source frame interval for m shown frames of pixShow (/ 4K): its HDR to SDR tone map unless
-// PushMPC tone-maps (then PushMPC's own pass once per source frame of pixSrc), and the desktop composition of a window.
-inline double ShowCost(const Costs& c, const Display& d, bool hdrToSdr, bool coreTm, int m, double pixShow, double pixSrc)
-{
-    const int shown = std::max(1, m);
-    double ms = d.fullscreen ? 0.0 : c.compose4k * pixShow * shown;
-    if (hdrToSdr) ms += coreTm ? c.coreTm4k * pixSrc : c.rendererTm4k * pixShow * shown;
-    return ms * c.card;
-}
-// HDR to SDR Auto: PushMPC's tone map when it costs less than the renderer's at m shown frames per source frame
-inline bool CoreToneMapCheaper(const Costs& c, int m, double pixShow, double pixSrc)
-{
-    return c.coreTm4k * pixSrc < c.rendererTm4k * pixShow * std::max(1, m);
-}
-// One new frame on every refresh at a fixed refresh rate (kFixedRefreshSpareMs)
-inline bool EveryRefresh(const Display& d, double outFps) { return !d.vrr && outFps > 0 && d.refreshHz / outFps < 1.5; }
-inline std::vector<FgMethod> FgOrder(const Gpu& g);
-// The measured card factor (T5b item 11): where no per-method measurement exists, the priors scale with the card. The
-// name table (CardFactor) is a guess; PushFlow's speed test (pushcore_pushFlowBench, run once per card, cached in
-// HKCU\Software\PushMPC\Learned) is a measurement of this GPU's shader + ML throughput at the real size. Its Balanced
-// first-frame p95, normalised to 4K, against the RTX 5090's 5.68 ms, replaces the table once it exists.
-inline constexpr double kPfBalanced5090 = 5.68;
-inline bool ApplyMeasuredCard(Costs& c)
-{
-    if (!c.pfBenched || c.pfFirst[1] <= 0) return false;
-    c.card = std::clamp(c.pfFirst[1] / kPfBalanced5090, 0.25, 80.0);
-    c.cardMeasured = true;
-    return true;
-}
-// The order Auto tries the frame generation methods in, by GPU family. The weak GPUs
-// (IsWeakGpu) start with FSR 3.1 FG until PushFlow's speed test has measured the card (the cold start), then PushFlow
-// first again: Decide takes it only where its measured cost reaches 2x, else FSR FG (decided by the benchmark, never by a
-// fixed table).
-inline std::vector<FgMethod> FgOrder(const Gpu& g, const Costs& c)
-{
-    // HelixSR frame generation (where pushcore offers it: kCapHelixFg) before FSR FG: the same FidelityFX interpolation, 2x-6x
-    if (IsWeakGpu(g.family, g.name) && !c.pfBenched) return { FgMethod::Nvof, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::Vpl, FgMethod::XeFg, FgMethod::PushFlow, FgMethod::AmdFrc };
-    return FgOrder(g);
-}
-inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
-{
-    switch (g.family) {
-    // NVOF FG (NVIDIA's optical-flow hardware + FSR 3.1 interpolation) before FSR FG where the card has NVOFA: on held-out
-    // frames it measured 30.29 dB against FSR FG's 29.96 and PushFlow Fast's 28.82 (synthetic pan/zoom, 1080p 30 -> 60,
-    // RTX 5090, T5b), and its flow costs no shader time; Decide takes it only where it fits (else FSR FG)
-    case kRtx50: case kRtx40: case kRtx30: return { FgMethod::Vfg, FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Nvof, FgMethod::Fsr };
-    case kRtx20: return { FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Nvof, FgMethod::Fsr };
-    // HelixSR FG (community, 2x-6x, where pushcore offers it: kCapHelixFg) after the vendor and PushFlow candidates, before FSR FG
-    // GTX 10 / 16, RX 5000 and older Radeons, other GPUs: XeSS FG (any Shader Model 6.4 GPU since XeSS 2.1, after its self-test
-    // passed on this card) right after PushFlow, before the 2x-only methods; Decide takes the first that reaches 2x in budget
-    case kGtx: return { FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::XeFg, FgMethod::HelixFg, FgMethod::Nvof, FgMethod::Fsr };   // DLSS-G: GTX 16 with the port only (kCapDlssg)
-    // Intel: VPL AI frame interpolation first where it passed its default-on gate (discrete Arc: quality margin over a blend like
-    // PushFlow Fast's on the probe material, <= 20.8 ms per source frame), then XeSS FG (Intel's own frame generation on the
-    // XMX engines, the graph's flow as its motion; after its self-test), PushFlow, VPL as a candidate; Decide takes the first
-    // that reaches 2x within the budget (costs: the self-tests' measurements, then live)
-    case kIntel: return g.vplGate ? std::vector<FgMethod>{ FgMethod::Vpl, FgMethod::XeFg, FgMethod::PushFlow, FgMethod::HelixFg, FgMethod::Fsr }
-                                  : std::vector<FgMethod>{ FgMethod::XeFg, FgMethod::PushFlow, FgMethod::Vpl, FgMethod::HelixFg, FgMethod::Fsr };
-    case kOtherGpu: return { FgMethod::PushFlow, FgMethod::XeFg, FgMethod::HelixFg, FgMethod::Fsr };
-    case kRdna1: case kAmdOther: return { FgMethod::PushFlow, FgMethod::XeFg, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::AmdFrc };
-    default: return { FgMethod::PushFlow, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::AmdFrc };   // Radeon RX 6000+
-    }
-}
-// P639: DirectML VFG (AMD / Intel / other GPUs, Experimental). pushcore offers kCapVfg there only while its self-test is pending
-// or passed (the RTX 20 community-port precedent; a failure turns it off for this adapter + driver), so the rung is gated on the
-// capability alone and goes right before PushFlow (VFG ahead of PushFlow is the order measured on NVIDIA; its cost prior off
-// NVIDIA is unmeasured, the live costs correct it)
-inline std::vector<FgMethod> FgOrder(const Gpu& g)
-{
-    std::vector<FgMethod> o = FgOrderFamily(g);
-    // P832: also RTX 20 / GTX (no native VFG): there it lands after DLSS-G, right before PushFlow
-    if (!g.nativeVfg() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
-        const auto pf = std::find(o.begin(), o.end(), FgMethod::PushFlow);
-        o.insert(pf, FgMethod::Vfg);
-    }
-    return o;
-}
-// on this GPU: DirectML VFG stops at the engine's limit, native NVIDIA VFG (RTX 30+) at the core's
-inline int MaxMultiplier(FgMethod m, const Gpu& g) { const int c = MaxMultiplier(m, g.core); return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(c, kDmlVfgMax) : c; }
-inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : g.core.Max(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? std::min(4, MaxMultiplier(m, g)) : 0); }   // CAD-4c: the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
-// pushcore's numbering of the upscaler (PUSHCORE_SR_METHOD_* = Upscaler - 1; Auto never reaches pushcore: RTX)
-inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uint32_t(int(u) - 1); }
-// pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
-inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
-// pushcore's upscaler number (PushCoreStats.srMethod): 5 (RTX VSR through ZLUDA) is RTX VSR, 6 (PMML) the anime upscaler, 7 (plain resize) and 255 (none) no upscaler (Auto)
-inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u || m == PUSHCORE_SR_METHOD_DLSS ? Upscaler(int(m) + 1) : m == 5u ? Upscaler::Rtx : m == 6u ? Upscaler::Anime : Upscaler::Auto; }
-// the upscaler's visible name, the one map (status line, Decide's notes, VLC/Kodi bridge): full names, RTX VSR with its level (> 0), the anime model's label; nothing for none
-inline std::wstring UpscalerName(Upscaler u, int rtxLevel = 0, int animeModel = -1) {
-    if (u == Upscaler::Rtx) return rtxLevel > 0 ? std::format(L"RTX VSR {}", rtxLevel) : std::wstring(L"RTX VSR");
-    if (u == Upscaler::Anime) return animeModel >= 0 ? std::wstring(AnimeSrModel(animeModel).label) : std::wstring();
-    return UpRowOf(u).name;
-}
-// base quality, upgrade, and the fallback when the base cannot reach 2x (VFG: Medium -> High, Low; PushFlow: Balanced ->
-// Quality, Fast); the user's FG quality fixes it (PushFlow: Low/Medium/High = Fast/Balanced/Quality)
-struct Tiers { int base, upgrade, fallback; };
-// lite: the GPU has DLSS-G's FG Lite (PUSHCORE_CAP_DLSSG_LITE): Auto keeps standard DLSS-G and takes FG Lite when that
-// reaches a higher multiplier (a weaker card); the fixed quality Low means FG Lite, Medium / High standard
-inline Tiers TiersOf(FgMethod m, FgQuality q, bool lite = false)
-{
-    if (m == FgMethod::Dlssg && lite) {
-        if (q == FgQuality::Auto) return { 0, -1, kDlssgLiteQ };
-        return { int(q) <= 0 ? kDlssgLiteQ : 0, -1, -1 };
-    }
-    if (m != FgMethod::Vfg && m != FgMethod::PushFlow) return { 0, -1, -1 };
-    if (q != FgQuality::Auto) return { int(q), -1, -1 };
-    return { 1, 2, 0 };
-}
-// P657: pushcore runs DirectML VFG (VFG on a known non-NVIDIA family, as FgMethodLabel) at quality 1..2 only
-// (pushmpc::dmlvfg::ClampQuality), so Auto plans, costs and applies that quality; NVIDIA and an unknown GPU unchanged
-inline bool DmlVfg(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg(); }   // P832: + RTX 20 / GTX
-inline int RunQuality(FgMethod m, int q, const Gpu& g) { return DmlVfg(m, g) ? std::clamp(q, 1, 2) : q; }
-inline Tiers TiersOf(FgMethod m, FgQuality q, const Gpu& g)
-{
-    Tiers t = TiersOf(m, q, g.has(kCapDlssgLite));
-    if (DmlVfg(m, g)) {
-        t.base = RunQuality(m, t.base, g);
-        if (t.upgrade >= 0) t.upgrade = RunQuality(m, t.upgrade, g);
-        if (t.fallback >= 0) t.fallback = RunQuality(m, t.fallback, g);
-    }
-    return t;
-}
-inline const wchar_t* QualityName(FgMethod m, int q)
-{
-    if (m == FgMethod::PushFlow) return q <= 0 ? L"Fast" : q >= 2 ? L"Quality" : L"Balanced";
-    if (m == FgMethod::Vfg) return q <= 0 ? L"Low" : q >= 2 ? L"High" : L"Medium";
-    if (m == FgMethod::Dlssg && q == kDlssgLiteQ) return L"FG Lite";
-    return L"";
-}
-
 // Anime round 5: Auto's animation mode until the user's verdict on the split-screen pairs (V1-V4: "Camera only" answers
 // set it to 1). 0 Full, 1 Camera only, 2 Off. One value for every drawn picture: no class is remembered per show.
 inline constexpr int kAnimModeAuto = 0;
@@ -1172,14 +548,14 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     bool rtxSr = method == Upscaler::Rtx;
 
     // --- output size: VSR to the target, or the source size (a source at or above the target: artifact reduction)
-    uint32_t tw, th; TargetExtent(s.target, d, tw, th);
-    const double scale = std::min(double(tw) / src.w, double(th) / src.h);
+    const Extent target = TargetExtent(s.target, d.height);
+    const double scale = std::min(double(target.w) / src.w, double(target.h) / src.h);
     const bool fillsScreen = s.target == UpscaleTarget::Screen && d.height < 1440 && std::min(double(d.width) / src.w, double(d.height) / src.h) <= 1.05;
     const bool atOutput = scale <= 1.05 || (fillsScreen && s.sharper == kAuto);
     uint32_t upW = src.w, upH = src.h;
     if (!atOutput) { upW = Even(src.w * scale); upH = Even(src.h * scale); }
 
-    // --- anime upscalers (PushMpcAnimeSr.h): animation only, and only when the picture is enlarged (they are 2x / 4x
+    // --- anime upscalers (anime_sr.h): animation only, and only when the picture is enlarged (they are 2x / 4x
     // models, no artifact reduction at the output size). Asked for (Upscaler Anime): the setting's model or Auto's; Auto:
     // the best fitting one where the driver's Video Super Resolution (RTX VSR, ZLUDA VSR, Intel VSR) is not available, and
     // before it once the verdict sets kAnimeSrBeforeDriverVsr (content_detect.h, every player); HDR by AutoAnimeSrTakesTransfer
@@ -1348,19 +724,19 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // even multiplier wins whenever it is as smooth (5x over 6x-8x at 240 Hz), but Auto never drops to a much lower
         // multiplier just for evenness (High at 240 Hz: 4x, uneven, holds 12.5 ms; 2x, even, would hold 20.8 ms).
         int best = 1, lastFit = 1, skipped = 0;
-        double bestHold = HoldMs(d, fps);
+        double bestHold = HoldMs(d.refreshHz, d.vrr, fps);
         bool bestEven = true;
         std::wstring brk;
         const int maxM = s.autoCap >= 2 ? std::min(MaxMultiplier(m, g), s.autoCap) : MaxMultiplier(m, g);
         int pass = src.nCad ? 0 : 1;   // CAD-3b6: pass 0 keeps only a whole count for every seen cadence (part B); none kept but some skipped: pass 1 = part A (today's loop)
-        for (;; ++pass, best = lastFit = 1, bestHold = HoldMs(d, fps), bestEven = true, brk.clear()) {
+        for (;; ++pass, best = lastFit = 1, bestHold = HoldMs(d.refreshHz, d.vrr, fps), bestEven = true, brk.clear()) {
         for (int mm = 2; mm <= maxM; ++mm) {
             const double out = fps * mm;
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
             const double cost = costAt(m, q, mm, base);
-            const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
+            const double spare = EveryRefresh(d.refreshHz, d.vrr, out) ? kFixedRefreshSpareMs : 0.0;
             const double tierHold = tierHoldFor(m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
             if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
             if (cost + spare > r.budgetMs + tierHold) {
@@ -1375,7 +751,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             }
             if (!pass && !builtAt(m, mm) && ++skipped) continue;
             lastFit = mm;
-            const double h = HoldMs(d, out);
+            const double h = HoldMs(d.refreshHz, d.vrr, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
             const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && (even && !bestEven || even == bestEven));
             if (best == 1 || better) { best = mm; bestHold = h; bestEven = even; }
@@ -1393,7 +769,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // lets VFG Medium reach 2x either)
     int visTier = 0;
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
-    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm); };   // P583 tier hold; NRS6 margin
+    auto fitsAt = [&](FgMethod m, int q, int mm, double base) { return costAt(m, q, mm, base) + (EveryRefresh(d.refreshHz, d.vrr, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm); };   // P583 tier hold; NRS6 margin
     // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
     auto chooseFgIn = [&](double base, FgMethod only) {
         Pick p;
@@ -1704,7 +1080,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // P597 (B): the running tier kept only because rung 2 carries it: its true plan (the fit test with the fixed-refresh spare) misses
     if (r.multiplier >= 2 && Rung2Carries(c, r.fgMethod, r.fgQuality, r.multiplier)) {
         const double trueCost = r.predictedMs + c.guardScore * c.card;
-        r.rung2Carried = trueCost + (EveryRefresh(d, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(c, r.fgMethod, r.fgQuality, r.multiplier);
+        r.rung2Carried = trueCost + (EveryRefresh(d.refreshHz, d.vrr, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(c, r.fgMethod, r.fgQuality, r.multiplier);
         if (r.rung2Carried) r.qualityNote += std::format(L"; VFG {} per pair on demand (rung 2) instead of a {} graph", QualityName(r.fgMethod, r.fgQuality - 1), QualityName(r.fgMethod, r.fgQuality - 1));
     }
     if (srOn && !atOutput) r.sharperNote += styleNote;

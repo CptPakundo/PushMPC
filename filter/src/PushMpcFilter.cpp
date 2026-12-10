@@ -6243,13 +6243,13 @@ void CPushMpcFilter::MaybeBenchPushFlow(UINT w, UINT h)
                 r == PUSHCORE_OK ? "done" : "FAILED", QpcMs(Qpc() - q0), b.firstMsP95[0], b.nextMsP95[0], b.rebuildMsP95[0], b.firstMsP95[1], b.nextMsP95[1], b.rebuildMsP95[1],
                 b.firstMsP95[2], b.nextMsP95[2], b.rebuildMsP95[2], b.firstMsP50[1], b.nextMsP50[1], b.rebuildMsP50[1], b.note));
             if (r == PUSHCORE_OK && b.firstMsP95[1] > 0 && c->session) {
-                const double pix = double(b.width) * b.height / (3840.0 * 2160.0), size = 0.6 + 0.4 * pix;   // to 4K as FgPrior scales it
+                const double size = pm::costs::sizeShare<pm::costs::Id::PfSize>(pm::Pix(b.width, b.height));   // to 4K as FgPrior scales it
                 double first[3], next[3], rebuild[3];
                 for (int t = 0; t < 3; ++t) {
                     // a tier that did not run: from Balanced, by the 5090's tier ratios
-                    const double ratio[3] = { 4.49 / 5.68, 1.0, 11.96 / 5.68 };
-                    first[t] = (b.firstMsP95[t] > 0 ? b.firstMsP95[t] : b.firstMsP95[1] * ratio[t]) / size;
-                    next[t] = (b.nextMsP95[t] > 0 ? b.nextMsP95[t] : b.nextMsP95[1] * ratio[t]) / size;
+                    const double ratio = pm::Costs{}.pfFirst[t] / pm::Costs{}.pfFirst[1];
+                    first[t] = (b.firstMsP95[t] > 0 ? b.firstMsP95[t] : b.firstMsP95[1] * ratio) / size;
+                    next[t] = (b.nextMsP95[t] > 0 ? b.nextMsP95[t] : b.nextMsP95[1] * ratio) / size;
                     // flow once: a measured tier's rebuild, else Balanced's (the same pass at every tier), else not measured
                     const double rb = b.rebuildMsP95[t] > 0 ? b.rebuildMsP95[t] : b.rebuildMsP95[1] > 0 ? b.rebuildMsP95[1] : -1;
                     rebuild[t] = rb > 0 ? rb / size : -1;
