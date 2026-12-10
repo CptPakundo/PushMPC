@@ -1349,7 +1349,8 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\setup-out.txt" | Select-Object -Last 40
           "Setup exit $($p.ExitCode)" | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
           Get-ChildItem "$env:LOCALAPPDATA\PushMPC\logs" -Filter 'setup*.log' -ErrorAction SilentlyContinue | Get-Content | Select-Object -Last 40
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1" status -Verify 2>&1 | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
+          $st = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1" status -Verify 2>&1); $st | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
+          if (-not ($st -match 'Visual C\+\+ runtime: complete')) { throw 'an installed file needs a Visual C++ runtime DLL that was not installed with it (the lines above)' }
           $reg = (Get-ItemProperty 'HKCU:\Software\Classes\CLSID\{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}\InprocServer32' -ErrorAction SilentlyContinue).'(default)'
           "filter registered: $reg" | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
           "regsvr32 in System32 is $(if ((Get-Item "$env:SystemRoot\System32\regsvr32.exe").VersionInfo) { 'present' })" | Out-Null
@@ -1756,6 +1757,9 @@ jobs:
           "capture mode: $(if ($cap) { 'on for ' + (@($cap.players) -join ', ') } else { 'off' }); Start menu entry: $lnk; MPC-HC entry: $mpc" | Tee-Object -Append $log
           $bad = @()
           if ($p.ExitCode -ne 0) { $bad += "Setup exit $($p.ExitCode)" }
+          # the runner has Microsoft's Visual C++ runtime, a user's PC may not: the installed files' import tables say what is missing
+          $vc = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1" status -Verify 2>&1 | Select-String 'Visual C\+\+ runtime'); $vc | Tee-Object -Append $log
+          if (-not ($vc -match 'runtime: complete')) { $bad += 'an installed file needs a Visual C++ runtime DLL that was not installed with it' }
           if ($text -notmatch 'Engine for MPC-HC / MPC-BE / PotPlayer: pushcore: NVIDIA VFG') { $bad += 'no engine choice in the Setup log' }
           if ($plan.family -ne 'RTX 40') { $bad += "auto-plan.json family $($plan.family)" }
           if (-not ($pmml -match '(?m)^backend=ort:core:trt-rtx:0')) { $bad += 'pmml.txt not written with the TensorRT-RTX EP' }

@@ -569,16 +569,48 @@ int SelfTestCore(const std::wstring& dll, const std::wstring& runtimeRoot = L"")
     if (rc == PUSHCORE_OK) return 0;
     return report.find("\"adapter\": \"none") != std::string::npos ? 27 : 26;
 }
-// The runtime's load check (29): every DLL its manifest lists is loaded from its own folder (its imports from that folder and
-// System32 only: no PATH, no ML-runtime folder, no setting read) and freed. One line per file into outFile, flushed as it goes,
-// "done" at the end: "ok <rel>", "fail <error> <rel>", "crash <rel>" (an exception on this thread: the child ends there, the
-// loader's state is unknown). 0 every DLL loads; 29 one does not; 30 no manifest or no list file. Loaded, not exercised: a fault
-// that shows only in a playback session is not seen here.
-static bool LoadFreeGuarded(const wchar_t* path, DWORD* err) {
+// The runtime's load check (29): every DLL its manifest lists is opened as the engine opens it and freed: loaded with its imports from
+// its own folder, the runtime's root (the filter adds it) and System32 only (no PATH, no ML-runtime folder, no setting read); a file
+// of data-only= is mapped as an image, not loaded. One line per file into outFile, flushed as it goes, "done" at the end:
+// "ok|<rel>"; "absent <DLLs>|<rel>" (all it lacks is a graphics driver's, driver-dlls=: not loadable on this PC, no fault of the
+// runtime); "fail <error>[ needs <DLLs>]|<rel>"; "crash|<rel>" (an exception on this thread: the child ends there, the loader's state
+// is unknown). 0 no fault; 29 one; 30 no manifest or no list file. Loaded, not exercised: a fault that shows only in a playback
+// session is not seen here.
+using Names = std::set<std::wstring>;
+Names ManifestList(const Manifest& m, const char* key) {   // a |-separated manifest key, lower case
+    Names r;
+    const std::wstring v = Lower(Widen(m.get(key)));
+    for (size_t p = 0; p <= v.size();) {
+        const size_t e = (std::min)(v.find(L'|', p), v.size());
+        if (e > p) r.insert(v.substr(p, e - p));
+        p = e + 1;
+    }
+    return r;
+}
+// what the import tables of a DLL and of the runtime's DLLs it needs name and neither the two folders nor System32 has (nothing of them runs)
+void MissingImports(const std::wstring& path, const std::wstring& root, Names& seen, Names& missing) {
+    if (!seen.insert(Lower(path)).second) return;
+    HMODULE h = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!h) return;
+    const auto* base = reinterpret_cast<const char*>(uintptr_t(h) & ~uintptr_t(3));   // the low bits mark the mapping's kind
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    for (auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + rva); rva && d->Name; ++d) {
+        const std::wstring n = Lower(Widen(base + d->Name)), own = JoinPath(ParentDir(path), n), shared = JoinPath(root, n);
+        if (FileExists(own)) MissingImports(own, root, seen, missing);
+        else if (FileExists(shared)) MissingImports(shared, root, seen, missing);
+        else if (HMODULE s = LoadLibraryExW(n.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) FreeLibrary(s);
+        else missing.insert(n);
+    }
+    FreeLibrary(h);
+}
+static bool OpenGuarded(const std::wstring& path, const std::wstring& root, bool dataOnly, DWORD* err, Names* seen, Names* missing) {
     __try {
-        HMODULE h = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE h = LoadLibraryExW(path.c_str(), nullptr, dataOnly ? LOAD_LIBRARY_AS_IMAGE_RESOURCE
+                                   : LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32);
         *err = h ? 0 : GetLastError();
         if (h) FreeLibrary(h);
+        else if (*err == ERROR_MOD_NOT_FOUND) MissingImports(path, root, *seen, *missing);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -589,24 +621,31 @@ int SelfTestRuntime(const std::wstring& dir, const std::wstring& outFile) {
     Manifest m = ReadManifest(dir);
     FILE* f = nullptr;
     if (!m.valid || _wfopen_s(&f, outFile.c_str(), L"wb") != 0 || !f) return 30;
+    const Names dataOnly = ManifestList(m, "data-only"), driver = ManifestList(m, "driver-dlls");
+    AddDllDirectory(dir.c_str());
     int rc = 0;
     for (auto& mf : m.files) {
         if (!IsDll(mf.rel)) continue;
         const std::string rel = Narrow(mf.rel);
         DWORD err = 0;
-        if (!LoadFreeGuarded(JoinPath(dir, mf.rel).c_str(), &err)) {
-            fprintf(f, "crash %s\n", rel.c_str()); fflush(f); fclose(f);
+        Names seen, missing;
+        if (!OpenGuarded(JoinPath(dir, mf.rel), dir, dataOnly.count(Lower(mf.rel)) != 0, &err, &seen, &missing)) {
+            fprintf(f, "crash|%s\n", rel.c_str()); fflush(f); fclose(f);
             TerminateProcess(GetCurrentProcess(), 29);
         }
-        if (err) { fprintf(f, "fail %lu %s\n", err, rel.c_str()); rc = 29; }
-        else fprintf(f, "ok %s\n", rel.c_str());
+        std::string ours, drivers;
+        for (auto& n : missing) (driver.count(n) ? drivers : ours) += " " + Narrow(n);
+        const bool absent = ours.empty() && !drivers.empty();
+        if (!err) fprintf(f, "ok|%s\n", rel.c_str());
+        else if (absent) fprintf(f, "absent%s|%s\n", drivers.c_str(), rel.c_str());
+        else { fprintf(f, "fail %lu%s%s|%s\n", err, ours.empty() ? "" : " needs", ours.c_str(), rel.c_str()); rc = 29; }
         fflush(f);
     }
     fputs("done\n", f);
     fclose(f);
     return rc;
 }
-// a load-check list: lower-case relative path -> "ok" / "fail <error>" / "crash"; done = the list is complete
+// a load-check list: lower-case relative path -> its verdict; done = the list is complete
 std::map<std::wstring, std::string> ReadLoadList(const std::wstring& file, bool* done) {
     std::map<std::wstring, std::string> r;
     std::string text;
@@ -616,54 +655,38 @@ std::map<std::wstring, std::string> ReadLoadList(const std::wstring& file, bool*
     while (pos < text.size()) {
         size_t e = text.find('\n', pos);
         if (e == std::string::npos) e = text.size();
-        std::string line = text.substr(pos, e - pos), verdict;
+        const std::string line = text.substr(pos, e - pos);
         pos = e + 1;
         if (line == "done") { *done = true; continue; }
-        size_t a = line.find(' ');
-        if (a == std::string::npos) continue;
-        verdict = line.substr(0, a); line = line.substr(a + 1);
-        if (verdict == "fail") { size_t b = line.find(' '); if (b == std::string::npos) continue; verdict += " " + line.substr(0, b); line = line.substr(b + 1); }
-        r[Lower(Widen(line))] = verdict;
+        const size_t a = line.find('|');
+        if (a != std::string::npos) r[Lower(Widen(line.substr(a + 1)))] = line.substr(0, a);
     }
     return r;
 }
 // what the runtime check counts (empty = passed): a DLL of the installed runtime that the new manifest lacks and does not name
-// in its removed= key (|-separated relative paths); a DLL of the new runtime that does not load where the installed runtime's
-// same file did load or was absent. The same file failing in both = "not loadable here" (e.g. another vendor's driver DLL):
-// logged, not counted. A list cut short (a timeout or a crash on another thread) counts only through a fail line written before.
+// in its removed= key (|-separated relative paths); a fault of a DLL of the new runtime ("fail", "crash"). One rule for an update, a
+// first install and a card change. Logged, not counted: "absent" (a graphics driver this PC does not have), and a fault this PC had
+// before: the installed runtime's same file fails too, or one of its files needs the same missing DLL (e.g. a part of Windows).
+// A list cut short (a timeout or a crash on another thread) counts only through a line written before.
 // The first rule compares manifests only (files on disk that the installed manifest does not list are never looked at) and holds only
 // when the installed runtime's manifest is our packaging's own: a runtime taken over from an existing install (source "existing
 // install ...", extras "... from an existing install") or one without a manifest has no shipped file list to compare against, so
 // files it may lack are not checked for that update (one log line says so).
 std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const std::wstring& oldList, const std::wstring& newList) {
-    std::set<std::wstring> have, removed;
+    Names have;
     for (auto& f : newM.files) have.insert(Lower(f.rel));
     // removed= (dropped on purpose) and optional= of either manifest (an add-on that may fail to download or be skipped here):
     // neither counts as dropped; a failed add-on is absent from the new manifest, so the installed one's optional= matters most
-    auto addList = [&](const std::string& v) {
-        const std::wstring rm = Widen(v);
-        for (size_t p = 0; p <= rm.size();) {
-            size_t e = rm.find(L'|', p);
-            if (e == std::wstring::npos) e = rm.size();
-            if (e > p) removed.insert(Lower(rm.substr(p, e - p)));
-            p = e + 1;
-        }
-    };
-    addList(newM.get("removed")); addList(newM.get("optional")); addList(oldM.get("optional"));
+    Names removed = ManifestList(newM, "removed");
+    removed.merge(ManifestList(newM, "optional")); removed.merge(ManifestList(oldM, "optional"));
     // a GPU vendor change swaps the installed runtime's vendor-only= DLLs on purpose: exempt them ONLY when the vendors differ
     // (both manifests name a vendor= and they differ); same vendor or a missing vendor= -> a vendor DLL that vanishes still
     // counts. A DLL every vendor's runtime has (not in vendor-only=) always counts.
-    std::set<std::wstring> vendorSwap;
+    Names vendorSwap;
     {
         const std::string ov = oldM.get("vendor"), nv = newM.get("vendor");
         if (!ov.empty() && !nv.empty() && _stricmp(ov.c_str(), nv.c_str()) != 0) {
-            const std::wstring vo = Widen(oldM.get("vendor-only"));
-            for (size_t p = 0; p <= vo.size();) {
-                size_t e = vo.find(L'|', p);
-                if (e == std::wstring::npos) e = vo.size();
-                if (e > p) vendorSwap.insert(Lower(vo.substr(p, e - p)));
-                p = e + 1;
-            }
+            vendorSwap = ManifestList(oldM, "vendor-only");
             Log::Writef(L"runtime load check: GPU vendor change (%s -> %s): the installed runtime's %zu vendor-only DLLs do not count as dropped",
                         Widen(ov).c_str(), Widen(nv).c_str(), vendorSwap.size());
         }
@@ -679,8 +702,9 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
     if (!newDone) Log::Writef(L"runtime load check: the list of the new runtime is incomplete (%zu files)", n.size());
     for (auto& [rel, v] : n) {
         if (v == "ok") continue;
-        auto it = o.find(rel);
-        if (it != o.end() && it->second != "ok") { Log::Write(L"runtime load check: " + rel + L" is not loadable here (" + Widen(v) + L"; the installed runtime: " + Widen(it->second) + L"): not counted"); continue; }
+        const bool needs = v.find(" needs ") != std::string::npos;
+        const bool before = std::any_of(o.begin(), o.end(), [&, &rel = rel, &v = v](auto& i) { return i.second != "ok" && i.second.rfind("absent", 0) != 0 && (i.first == rel || (needs && i.second == v)); });
+        if (before || v.rfind("absent", 0) == 0) { Log::Write(L"runtime load check: " + rel + L" is not loadable here (" + Widen(v) + (before ? L"; the installed runtime has the same fault)" : L": a graphics driver this PC does not have)") + L": not counted"); continue; }
         return L"a file of the runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
     }
     return L"";

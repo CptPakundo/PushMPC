@@ -164,7 +164,6 @@ In this order:
 | File | For |
 |---|---|
 | `avutil-61.dll`, `swscale-10.dll` | FFmpeg (pushcore imports) |
-| `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` | Visual C++ runtime, when the system has none |
 | `runtime_local\amd\fidelityfx\*` (loader, upscaler, frame generation) | FidelityFX: FSR upscaling, FSR frame generation, the optical flow DLSS-G uses (both packages) |
 | `runtime\config\ngx-local.json` | NGX project id (NVIDIA) |
 | `runtime\experimental\nvngx_vsr.dll` | RTX Video Super Resolution (NVIDIA) |
@@ -178,6 +177,11 @@ In this order:
 | `runtime\rife\*` (5 files, every vendor; 4 when PushFlow's pair is the source) | RIFE frame generation (SDR, 2X / 3X): a copy of the runtime's ONNX Runtime + DirectML pair and vs-mlrt's `rife_v4.26` / `rife_v4.22_lite` models (pinned download) |
 | `runtime\experimental\pushflow\*` (20 files, from PushFPS) | PushFlow frame generation (any DirectX 12 GPU) |
 | `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`, `licenses\*` | the package's licence texts |
+
+Microsoft's Visual C++ runtime does not come from the package. Setup takes it from Microsoft (`runtime-pins.json` `VcRuntime`, x64 and
+ARM64) and puts the files beside every DLL that needs them (runtime, PushFlow runtime, VapourSynth), because a clean Windows has none.
+`pushmpc-install.ps1 status -Verify` lists any that are missing.
+
 ## Building a release
 
     updater\build.cmd                          (PushMpcUpdater.exe; it goes into the filter component)

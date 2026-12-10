@@ -12,11 +12,11 @@
     "AMD table: runtime\\amd-vfg (subset 4): DirectML.dll = DirectML 1.15.4 x64 (CRC-32 92489BC5 in the package = the NuGet file's, SHA-256 below);",
     "AMD table: nvVFXVideoFrameGeneration.dll: same size and CRC-32 (033C0E0E) as NVIDIA's runtime\\nvidia-vfg copy pinned below. onnxruntime.dll and",
     "AMD table: onnxruntime_providers_shared.dll (ONNX Runtime 1.24.4): SHA-256 = Veyra's RifeDownload.cpp pins (NuGet 1.24.4), proved 2026-12-06 on",
+    "loadCheck: what the updater's load check of a runtime must know about its files (written into the runtime's manifest): dataOnly = a DLL the engine reads as a file and never loads (DirectML frame generation maps its model out of it: VfgEma32OnnxBuilder.cpp loadFgxEma32Weights; Veyra's own amd-vfg manifest: 'Read-only FGXEMA32 weight container', loadedAsModule false); driverDlls = DLLs the graphics driver brings, not the package.",
     "AMD table: AMD 2.2.4's runtime\\amd-vfg members and NVIDIA 2.2.4's runtime\\vfg-dml members (bytes range-read from the packages and hashed)."
   ],
   "NVIDIA": {
     "avutil-61.dll": "5D5F254A13A66AC15723740ED2A68F879A103F88B9B18F0C29C95914A1AFCBA2 1224704",
-    "msvcp140.dll": "0F885B509A685D2BBFA652FED26B5FB31D88FBDAB0A978C641D1C7B8AA460AA9 557728",
     "runtime/config/ngx-local.json": "A768D74B16AEDF98DA1C85BA2696C5085AEFA1499566AD6641028CC91091D54D 151",
     "runtime/experimental/dlssg-kernels/k4000.ptx": "A58AD1C5F8AB5E82EFD2E15AAEB178113C1720C3EBD8164CA10474B50E1D342A 71483",
     "runtime/experimental/dlssg-kernels/k4002.ptx": "78CDADD921AFB74B78B1A2B2798FAE069577AA94931DBCC15C34F1ADBB6AF1FB 89932",
@@ -68,13 +68,10 @@
     "runtime_local/amd/fidelityfx/amd_fidelityfx_framegeneration_dx12.dll": "02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18 40085776",
     "runtime_local/amd/fidelityfx/amd_fidelityfx_loader_dx12.dll": "E2D85AA05A9BD9ED8B38935FDF5199372CCA6F74C12015143BB6F945EE1608AA 26376",
     "runtime_local/amd/fidelityfx/amd_fidelityfx_upscaler_dx12.dll": "D0DCCCC74A43C44BA435B7A369B456E0970D8A4464E4BD683119B374F2C9FB46 28761864",
-    "swscale-10.dll": "ACD74A4017232A872AB9B5DFB4242DC21FD58AAE6DD0FBBAFE0DF564A645CD96 1603584",
-    "vcruntime140.dll": "D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066 124544",
-    "vcruntime140_1.dll": "1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792"
+    "swscale-10.dll": "ACD74A4017232A872AB9B5DFB4242DC21FD58AAE6DD0FBBAFE0DF564A645CD96 1603584"
   },
   "AMD": {
     "avutil-61.dll": "5D5F254A13A66AC15723740ED2A68F879A103F88B9B18F0C29C95914A1AFCBA2 1224704",
-    "msvcp140.dll": "0F885B509A685D2BBFA652FED26B5FB31D88FBDAB0A978C641D1C7B8AA460AA9 557728",
     "runtime/amd-nr/assets/block0-attention.f32": "2863026814BAD0F2475F6EC03D35E7F5CD5FF9EA30355F3DAD37145B509E9004 32900",
     "runtime/amd-nr/assets/block0-ffn.f16": "4A7F02E41DA6AD46DDA1947B2DA7820F0766865D209BA60E013CE799CC8F6CED 17472",
     "runtime/amd-nr/assets/block1-attention.f32": "3B5212FA9AC96296E02D1EFC1A005FDB6A6ABDF49D82CF7A6EB664F1B7D66BBD 32900",
@@ -758,9 +755,7 @@
     "runtime_local/amd/fidelityfx/amd_fidelityfx_framegeneration_dx12.dll": "02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18 40085776",
     "runtime_local/amd/fidelityfx/amd_fidelityfx_loader_dx12.dll": "E2D85AA05A9BD9ED8B38935FDF5199372CCA6F74C12015143BB6F945EE1608AA 26376",
     "runtime_local/amd/fidelityfx/amd_fidelityfx_upscaler_dx12.dll": "D0DCCCC74A43C44BA435B7A369B456E0970D8A4464E4BD683119B374F2C9FB46 28761864",
-    "swscale-10.dll": "ACD74A4017232A872AB9B5DFB4242DC21FD58AAE6DD0FBBAFE0DF564A645CD96 1603584",
-    "vcruntime140.dll": "D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066 124544",
-    "vcruntime140_1.dll": "1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792"
+    "swscale-10.dll": "ACD74A4017232A872AB9B5DFB4242DC21FD58AAE6DD0FBBAFE0DF564A645CD96 1603584"
   },
   "PushFlow": {
     "note": "PushFlow (PushFPS's own frame generation: ONNX Runtime + DirectML and the RIFE models), from PushFPS's release zip. zip = the release it comes from: asset PushFPS-<tag without v>-win64.zip, URL https://github.com/<repository>/releases/download/<tag>/<asset> (every reader derives both). Read by scripts/pushmpc-install.ps1 (Setup, updater), scripts/pushmpc-capture.ps1 (capture mode's PushFPS, same zip), integrations/linux/setup.sh and pmml/scripts/pmml-models.py (the models), .github/workflows/pmml.yml (the two model rows), .github/workflows/pins.yml (verify) (checks the zip and every file). files: <path under rel, with /> = '<SHA-256> <size>', identical in PushFPS 4.2.0 through 4.8.0 (the 4.8.0 zip, SHA-256 C6FF19A5...2BA30C2511, 140696918 bytes, holds the same 20 files: a move is the zip row only).",
@@ -789,6 +784,20 @@
       "models/pushflow-quality.onnx.txt": "6775FC2A67772AD9FD964C192919C4764C21E3692E7EE8F424D4260FCF16543C 61"
     }
   },
+  "VcRuntime": {
+    "note": "Microsoft's Visual C++ runtime, from the package Visual Studio itself installs it from (a zip; url and SHA-256 as in Visual Studio 18.12.1's own catalog). Read by scripts/pm_fetch.ps1 Add-VcRuntime, which takes the files it finds needed: no file list here. x64 and arm64 are always the same version.",
+    "version": "14.52.37029",
+    "x64": {
+      "url": "https://download.visualstudio.microsoft.com/download/pr/aad09a18-fd5d-45d3-91e5-9fc87e932d9f/40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b/Microsoft.VC.14.52.CRT.Redist.X64.base.vsix",
+      "pin": "40D09D7E3EE369B84C7FB47CB76E773C54F2614E24D72FBCBF38A3821F67F86B 3380682",
+      "folder": "Contents/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT/"
+    },
+    "arm64": {
+      "url": "https://download.visualstudio.microsoft.com/download/pr/aad09a18-fd5d-45d3-91e5-9fc87e932d9f/3ec7dc6c7d665e64b86f0f517d090377e9f08b4b479447e163ecc2376d481613/Microsoft.VC.14.52.CRT.Redist.ARM64.base.vsix",
+      "pin": "3EC7DC6C7D665E64B86F0F517D090377E9F08B4B479447E163ECC2376D481613 5454514",
+      "folder": "Contents/VC/Redist/MSVC/14.52.37025/arm64/Microsoft.VC145.CRT/"
+    }
+  },
   "FidelityFX": {
     "note": "AMD FSR SDK 2.4.0's signed DLLs (upscaler 4.1.2.4555: FSR 4.1 INT8 also on RX 6000; frame generation 4.0.2.4555; loader 2.3.0.4555) from AMD's repository (GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, tag v2.4.0, Kits/FidelityFX/signedbin); not redistributed. Setup (Add-FidelityFxSdk -> Save-PinnedMembers, unlock Fsr4Int8) puts them in runtime_local/amd/fidelityfx over the package's 2.3.0 set, each pinned and Authenticode-signed by signer; the result goes to SelfTest\\Fsr4Int8. files: <name> = [<official URL>, '<SHA-256> <size>'] (pins from vendor-paths.yml job fsr-sdk, run 45611733275).",
     "version": "2.4.0",
@@ -810,6 +819,10 @@
       "Fsr4Full": { "fsr4-full/amd_fidelityfx_upscaler_dx12.dll": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll", "31D59A0F95BCDAF268D2F37ED6885C05037AD07B4D07131BB29835365D70FC57 22876979"], "fsr4-full/hlx_fsr4.ini": ["HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/hlx_fsr4.ini", "D78DC1D929ED10B0D3FB2C9A9C5F8E420A9339A0F4FD5C261720EB49B392CAB7 1104"] },
       "Fsr4Lite": { "fsr4/amd_fidelityfx_upscaler_dx12.dll": ["HelixSR-3.4.1/HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll", "8B3DEF5F363E3221C484EF6D196360C4695AC0EA66C02D8A88C26F51FC63FC94 58185808"] }
     }
+  },
+  "loadCheck": {
+    "dataOnly": ["runtime/amd-vfg/nvVFXVideoFrameGeneration.dll"],
+    "driverDlls": ["nvcuda.dll"]
   },
   "overlay": {
     "runtime/experimental/nvngx_dlss.dll": {"component": "DLSS Super Resolution", "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll", "pin": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E 58956912"}
