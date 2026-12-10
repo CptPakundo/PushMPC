@@ -134,6 +134,22 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   await p.run(pickOff);
   await until('the second write', () => stored('Osd') === 'Off');
   check('the calibration block lists the screens, off', (v = await p.run(`Bridge.ask('hdrpin.read').then(m => [m.mode, m.screens.length > 0, document.querySelectorAll('.hp .hp-top').length, m.screens.every(s => !s.profiles.length && !s.windowsProfile)].join())`)) === 'off,true,2,true', v);
+  // the block with another model: made-up answers in front of the program's own, then given back
+  const model = chosen => p.run(`{ window.real ??= window.pmRequest; window.pmRequest = m => m.name !== 'hdrpin.read' ? real(m) : Promise.resolve({ ok: true, data: { mode: 'player', giveBack: { saved: false, state: 'idle', failedScreens: [] }, error: null,
+    screens: [{ id: 'a', name: 'Screen A', edidMaxNits: 1000, profiles: [{ name: 'One', peakNits: 900 }, { name: 'Two', peakNits: 700 }], chosen: '${chosen}', decision: 'pinned', windowsProfile: '', blocked: null }] } }); dispatchEvent(new Event('pm-read')); }`);
+  const pin = want => until('the block', async () => await p.run(`(document.getElementById('pin-a') || {}).value`) === want, 5000).catch(() => false);
+  await p.run(`document.getElementById('t-hdr').click()`);
+  await model('One'); await pin('One');
+  await p.run(`window.pinA = document.getElementById('pin-a'); pinA.focus()`);
+  await model('Two');
+  check('the calibration block drawn again keeps the focus on the same screen', await pin('Two') && (v = await p.run(`[document.activeElement.id, document.activeElement !== pinA].join()`)) === 'pin-a,true', v);
+  await p.listOpen('#pin-a', true); await model('One'); await sleep(1000);
+  const open = await p.run(`document.getElementById('pin-a').value`);
+  await p.listOpen('#pin-a', false);
+  check('and an open list in it is left alone until it closes', open === 'Two' && await pin('One'), open);
+  await p.run(`window.pmRequest = real; dispatchEvent(new Event('pm-read'))`);
+  await until('the real block', () => p.run(`document.getElementById('pin-mode').value === 'off'`));
+  await p.run(`document.getElementById('t-picture').click()`);
   check('every drop-down has its caption, none offers 0 or 1, and nothing to give back = the button is off', (v = await p.run(`[[...document.querySelectorAll('select')].every(s => s.labels.length === 1 && s.labels[0].textContent), [...document.querySelectorAll('option')].some(o => /^[01]$/.test(o.text)), document.querySelector('.hp .btn:last-of-type').getAttribute('aria-disabled')].join()`)) === 'true,false,true', v);
   check('tabs: one panel shows, the arrow key moves to the next, every setting of the layout has its control with a caption and a tip', (v = await p.run(`(() => {
     const panels = () => [...document.querySelectorAll('[role=tabpanel]')].filter(x => !x.hidden).map(x => x.id).join(), was = panels(), one = document.querySelector('[role=tab][aria-selected=true]');
