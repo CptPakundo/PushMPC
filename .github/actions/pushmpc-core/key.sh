@@ -9,7 +9,7 @@ h=$(git -C "$r" ls-tree -r HEAD -- \
       filter logic platform pushmpc updater patches cmake \
       vsplugin/CMakeLists.txt vsplugin/src vsplugin/engines vsplugin/stub vsplugin/third_party \
       integrations/mpv/content-helper \
-      pmml/CMakeLists.txt pmml/include pmml/src pmml/tools pmml/scripts/fetch_runtime.py \
+      pmml/CMakeLists.txt pmml/include pmml/src pmml/third_party pmml/tools pmml/scripts/fetch_runtime.py \
       scripts/engine-pin.json scripts/engine-tree.ps1 scripts/engine-sdks.ps1 scripts/build-pushmpc.cmd scripts/cmake-configure.cmd scripts/build-env.cmd scripts/ml-runtime-pin.json scripts/dlssg-port-pin.json scripts/runtime-pins.json \
       .github/workflows/core.yml .github/actions/pushmpc-core \
     | sha256sum | cut -c1-40)
