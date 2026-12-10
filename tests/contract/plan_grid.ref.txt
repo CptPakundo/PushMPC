@@ -2518,42 +2518,42 @@ gtx16/web1080/4k240bat/smo/1/c16 | FSR FG x2 q0 | NIS L1 s0 3840x2160 | NR 0 | D
 gtx16/web1080/4k240bat/smo/1/c8 | FSR FG x2 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/web1080/4k240bat/smo/3/c16 | FSR FG x2 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/web1080/4k240bat/smo/3/c8 | FSR FG x2 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240vrr/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240hdr/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-gtx16/p60/4k240hdr/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240/vis/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/vis/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/vis/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/vis/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/smo/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/smo/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/smo/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240/smo/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/vis/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/vis/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/vis/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/vis/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/smo/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/smo/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/smo/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240vrr/smo/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240hdr/vis/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/vis/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/vis/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/vis/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/smo/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/smo/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/smo/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+gtx16/p60/4k240hdr/smo/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 gtx16/p60/1440p144/vis/0/c16 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/p60/1440p144/vis/0/c8 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/p60/1440p144/vis/1/c16 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
@@ -2578,30 +2578,30 @@ gtx16/p60/1080p60/smo/1/c16 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 
 gtx16/p60/1080p60/smo/1/c8 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 gtx16/p60/1080p60/smo/3/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/p60/1080p60/smo/3/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k120/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-gtx16/p60/4k240bat/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/vis/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/vis/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/vis/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/vis/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/smo/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/smo/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/smo/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k120/smo/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/vis/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/vis/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/vis/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/vis/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/smo/0/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/smo/0/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/smo/3/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+gtx16/p60/4k240bat/smo/3/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/uhd/4k240/vis/0/c16 | FSR FG x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/uhd/4k240/vis/0/c8 | FSR FG x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/uhd/4k240/vis/1/c16 | FSR FG x2 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
@@ -4872,14 +4872,14 @@ rx5700/web1080/4k240bat/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HD
 rx5700/web1080/4k240bat/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k240/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k240/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k240/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k240/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k240/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k240/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k240/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k240/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240vrr/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -4896,14 +4896,14 @@ rx5700/p60/4k240vrr/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 
 rx5700/p60/4k240vrr/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240hdr/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rx5700/p60/4k240hdr/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-rx5700/p60/4k240hdr/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
-rx5700/p60/4k240hdr/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx5700/p60/4k240hdr/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx5700/p60/4k240hdr/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 rx5700/p60/4k240hdr/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rx5700/p60/4k240hdr/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rx5700/p60/4k240hdr/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rx5700/p60/4k240hdr/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-rx5700/p60/4k240hdr/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
-rx5700/p60/4k240hdr/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx5700/p60/4k240hdr/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx5700/p60/4k240hdr/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 rx5700/p60/4k240hdr/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rx5700/p60/4k240hdr/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rx5700/p60/1440p144/vis/0/c16 | off | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -4932,26 +4932,26 @@ rx5700/p60/1080p60/smo/3/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 
 rx5700/p60/1080p60/smo/3/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k120/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k120/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k120/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k120/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k120/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k120/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k120/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k120/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k120/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k120/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k120/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k120/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k120/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k120/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k120/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k120/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240bat/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240bat/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k240bat/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k240bat/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k240bat/vis/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k240bat/vis/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240bat/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240bat/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240bat/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240bat/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k240bat/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx5700/p60/4k240bat/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k240bat/smo/1/c16 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx5700/p60/4k240bat/smo/1/c8 | off | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240bat/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/p60/4k240bat/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx5700/uhd/4k240/vis/0/c16 | FSR FG x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -6466,6 +6466,1182 @@ irisxe/ten1080/4k240bat/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | 
 irisxe/ten1080/4k240bat/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 irisxe/ten1080/4k240bat/smo/3/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 irisxe/ten1080/4k240bat/smo/3/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/vis/1/c16 | off | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/vis/1/c8 | off | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/smo/1/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/smo/1/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/vis/0/c16 | FSR FG x2 q0 | IntelVSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/vis/0/c8 | FSR FG x2 q0 | IntelVSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/vis/1/c16 | FSR FG x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/vis/1/c8 | FSR FG x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/vis/3/c16 | FSR FG x2 q0 | IntelVSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/vis/3/c8 | FSR FG x2 q0 | IntelVSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/smo/0/c16 | FSR FG x2 q0 | IntelVSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/smo/0/c8 | FSR FG x2 q0 | IntelVSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/smo/1/c16 | FSR FG x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/smo/1/c8 | FSR FG x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/smo/3/c16 | FSR FG x2 q0 | IntelVSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240vrr/smo/3/c8 | FSR FG x2 q0 | IntelVSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/vis/1/c16 | off | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/vis/1/c8 | off | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/smo/1/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 1 s0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/smo/1/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 1 s0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/4k240hdr/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/bd1080/1440p144/vis/0/c16 | PushFlow x2 q1 | XeSS L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/vis/0/c8 | PushFlow x2 q1 | XeSS L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/vis/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1386 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/vis/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1386 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/vis/3/c16 | PushFlow x2 q1 | XeSS L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/vis/3/c8 | PushFlow x2 q1 | XeSS L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/smo/0/c16 | PushFlow x3 q0 | NIS L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/smo/0/c8 | PushFlow x3 q0 | NIS L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/smo/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1386 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/smo/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1386 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/smo/3/c16 | PushFlow x3 q0 | NIS L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1440p144/smo/3/c8 | PushFlow x3 q0 | NIS L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/vis/0/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/vis/0/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/vis/1/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/vis/1/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/vis/3/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/vis/3/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/smo/0/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/smo/0/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/smo/1/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/smo/1/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/smo/3/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/1080p60/smo/3/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/vis/1/c16 | off | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/vis/1/c8 | off | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/smo/1/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/smo/1/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k120/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/vis/1/c16 | off | Anime L1 s0 m0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/vis/1/c8 | off | Anime L1 s0 m0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/smo/1/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/smo/1/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/bd1080/4k240bat/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/vis/1/c16 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/vis/1/c8 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240vrr/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240hdr/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/vis/1/c16 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/vis/1/c8 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/4k240hdr/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+arcb580/web1080/1440p144/vis/0/c16 | PushFlow x2 q0 | XeSS L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/vis/0/c8 | PushFlow x2 q0 | XeSS L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/vis/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/vis/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/vis/3/c16 | PushFlow x2 q0 | XeSS L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/vis/3/c8 | PushFlow x2 q0 | XeSS L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/smo/0/c16 | PushFlow x3 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/smo/0/c8 | PushFlow x3 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/smo/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/smo/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/smo/3/c16 | PushFlow x3 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1440p144/smo/3/c8 | PushFlow x3 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/vis/0/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/vis/0/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/vis/1/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/vis/1/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/vis/3/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/vis/3/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/smo/0/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/smo/0/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/smo/1/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/smo/1/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/smo/3/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/1080p60/smo/3/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/vis/1/c16 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/vis/1/c8 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k120/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/vis/1/c16 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/vis/1/c8 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/web1080/4k240bat/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240vrr/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240hdr/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/4k240hdr/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/p60/1440p144/vis/0/c16 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/vis/0/c8 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/vis/1/c16 | off | Anime L1 s0 m7 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/vis/1/c8 | off | Anime L1 s0 m7 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/vis/3/c16 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/vis/3/c8 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/smo/0/c16 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/smo/0/c8 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/smo/1/c16 | off | Anime L1 s0 m7 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/smo/1/c8 | off | Anime L1 s0 m7 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/smo/3/c16 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1440p144/smo/3/c8 | off | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/vis/0/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/vis/0/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/vis/1/c16 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/vis/1/c8 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/vis/3/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/vis/3/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/smo/0/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/smo/0/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/smo/1/c16 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/smo/1/c8 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/smo/3/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/1080p60/smo/3/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k120/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/p60/4k240bat/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/smo/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/smo/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/smo/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/smo/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/smo/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240/smo/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/smo/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/smo/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/smo/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/smo/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/smo/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240vrr/smo/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240hdr/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/smo/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/smo/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/smo/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/smo/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/smo/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/4k240hdr/smo/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/uhd/1440p144/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/smo/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/smo/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/smo/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/smo/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/smo/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1440p144/smo/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/smo/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/smo/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/smo/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/smo/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/smo/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/1080p60/smo/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/smo/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/smo/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/smo/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/smo/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/smo/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k120/smo/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/smo/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/smo/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/smo/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/smo/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/smo/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/uhd/4k240bat/smo/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240/vis/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/vis/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/vis/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/vis/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/vis/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/vis/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/smo/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/smo/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/smo/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/smo/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/smo/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240/smo/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/vis/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/vis/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/smo/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/smo/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/smo/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/smo/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/smo/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240vrr/smo/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240hdr/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/vis/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/vis/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/smo/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/smo/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/smo/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/smo/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/smo/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/4k240hdr/smo/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/hdr4k/1440p144/vis/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/vis/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/vis/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/vis/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/vis/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/vis/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/smo/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/smo/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/smo/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/smo/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/smo/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1440p144/smo/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/vis/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/vis/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/vis/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/vis/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/vis/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/vis/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/smo/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/smo/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/smo/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/smo/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/smo/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/1080p60/smo/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/vis/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/vis/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/vis/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/vis/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/vis/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/vis/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/smo/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/smo/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/smo/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/smo/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/smo/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k120/smo/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/vis/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/vis/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/vis/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/vis/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/vis/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/vis/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/smo/0/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/smo/0/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/smo/1/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/smo/1/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/smo/3/c16 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/hdr4k/4k240bat/smo/3/c8 | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+arcb580/sd480/4k240/vis/0/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/vis/0/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/vis/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/vis/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/vis/3/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/vis/3/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/smo/0/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/smo/0/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/smo/3/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240/smo/3/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/vis/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/vis/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240vrr/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240hdr/vis/0/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/vis/0/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/vis/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/vis/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/vis/3/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/vis/3/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/smo/0/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/smo/0/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/smo/3/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/4k240hdr/smo/3/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/sd480/1440p144/vis/0/c16 | PushFlow x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/vis/0/c8 | PushFlow x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/vis/1/c16 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/vis/1/c8 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/vis/3/c16 | PushFlow x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/vis/3/c8 | PushFlow x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/smo/0/c16 | PushFlow x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/smo/0/c8 | PushFlow x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/smo/1/c16 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/smo/1/c8 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/smo/3/c16 | PushFlow x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1440p144/smo/3/c8 | PushFlow x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/vis/0/c16 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/vis/0/c8 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/vis/1/c16 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/vis/1/c8 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/vis/3/c16 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/vis/3/c8 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/smo/0/c16 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/smo/0/c8 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/smo/1/c16 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/smo/1/c8 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/smo/3/c16 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/1080p60/smo/3/c8 | FSR FG x2 q0 | XeSS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/vis/0/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/vis/0/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/vis/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/vis/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/vis/3/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/vis/3/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/smo/0/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/smo/0/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/smo/3/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k120/smo/3/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/vis/0/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/vis/0/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/vis/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/vis/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/vis/3/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/vis/3/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/smo/0/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/smo/0/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/smo/3/c16 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/sd480/4k240bat/smo/3/c8 | FSR FG x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/vis/1/c16 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/vis/1/c8 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240vrr/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/vis/1/c16 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/vis/1/c8 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/4k240hdr/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+arcb580/ten1080/1440p144/vis/0/c16 | PushFlow x2 q1 | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/vis/0/c8 | PushFlow x2 q1 | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/vis/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/vis/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/vis/3/c16 | PushFlow x2 q1 | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/vis/3/c8 | PushFlow x2 q1 | XeSS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/smo/0/c16 | PushFlow x3 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/smo/0/c8 | PushFlow x3 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/smo/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/smo/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/smo/3/c16 | PushFlow x3 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1440p144/smo/3/c8 | PushFlow x3 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/vis/0/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/vis/0/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/vis/1/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/vis/1/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/vis/3/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/vis/3/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/smo/0/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/smo/0/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/smo/1/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/smo/1/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/smo/3/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/1080p60/smo/3/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/vis/1/c16 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/vis/1/c8 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k120/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/vis/1/c16 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/vis/1/c8 | off | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/smo/1/c16 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/smo/1/c8 | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+arcb580/ten1080/4k240bat/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/vis/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/vis/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/smo/0/c16 | PushFlow x3 q0 | NIS L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/smo/0/c8 | PushFlow x3 q0 | NIS L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/smo/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/smo/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/smo/3/c16 | PushFlow x3 q0 | NIS L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240vrr/smo/3/c8 | PushFlow x3 q0 | NIS L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/4k240hdr/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/vis/1/c16 | PushFlow x2 q1 | Anime L1 s0 m3 2560x1386 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/vis/1/c8 | PushFlow x2 q1 | Anime L1 s0 m3 2560x1386 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/smo/0/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/smo/0/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/smo/1/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1386 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/smo/1/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1386 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/smo/3/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1440p144/smo/3/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1386 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/vis/0/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/vis/0/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/vis/1/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/vis/1/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/vis/3/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/vis/3/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/smo/0/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/smo/0/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/smo/1/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/smo/1/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/smo/3/c16 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/1080p60/smo/3/c8 | PushFlow x2 q1 | off 1920x1040 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 1 s0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k120/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/bd1080/4k240bat/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/smo/0/c16 | PushFlow x3 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/smo/0/c8 | PushFlow x3 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/smo/3/c16 | PushFlow x3 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240vrr/smo/3/c8 | PushFlow x3 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/4k240hdr/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/web1080/1440p144/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/smo/0/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/smo/0/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/smo/1/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/smo/1/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/smo/3/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1440p144/smo/3/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/vis/0/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/vis/0/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/vis/1/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/vis/1/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/vis/3/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/vis/3/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/smo/0/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/smo/0/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/smo/1/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/smo/1/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/smo/3/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/1080p60/smo/3/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k120/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/web1080/4k240bat/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240vrr/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/4k240hdr/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/p60/1440p144/vis/0/c16 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/vis/0/c8 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/vis/1/c16 | off | Anime L1 s0 m7 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/vis/1/c8 | off | Anime L1 s0 m7 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/vis/3/c16 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/vis/3/c8 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/smo/0/c16 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/smo/0/c8 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/smo/1/c16 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/smo/1/c8 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/smo/3/c16 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1440p144/smo/3/c8 | FSR FG x2 q0 | NIS L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/vis/0/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/vis/0/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/vis/1/c16 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/vis/1/c8 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/vis/3/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/vis/3/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/smo/0/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/smo/0/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/smo/1/c16 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/smo/1/c8 | off | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/smo/3/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/1080p60/smo/3/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k120/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/vis/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/vis/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/vis/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/vis/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/vis/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/vis/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/smo/0/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/smo/0/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/smo/1/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/smo/1/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/smo/3/c16 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/p60/4k240bat/smo/3/c8 | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/smo/0/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/smo/0/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/smo/1/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/smo/1/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/smo/3/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240/smo/3/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/smo/0/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/smo/0/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/smo/1/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/smo/1/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/smo/3/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240vrr/smo/3/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/smo/0/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/smo/0/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/smo/1/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/smo/1/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/smo/3/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/4k240hdr/smo/3/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/uhd/1440p144/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/smo/0/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/smo/0/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/smo/1/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/smo/1/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/smo/3/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1440p144/smo/3/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/smo/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/smo/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/smo/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/smo/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/smo/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/1080p60/smo/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/smo/0/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/smo/0/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/smo/1/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/smo/1/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/smo/3/c16 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k120/smo/3/c8 | PushFlow x3 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/vis/0/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/vis/0/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/vis/1/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/vis/1/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/vis/3/c16 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/vis/3/c8 | PushFlow x2 q1 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/smo/0/c16 | PushFlow x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/smo/0/c8 | PushFlow x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/smo/1/c16 | PushFlow x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/smo/1/c8 | PushFlow x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/smo/3/c16 | PushFlow x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/uhd/4k240bat/smo/3/c8 | PushFlow x2 q0 | off 3840x1608 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/vis/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/vis/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/smo/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/smo/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/smo/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/smo/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/smo/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240/smo/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/vis/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/vis/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/smo/0/c16 | PushFlow x3 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/smo/0/c8 | PushFlow x3 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/smo/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/smo/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/smo/3/c16 | PushFlow x3 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240vrr/smo/3/c8 | PushFlow x3 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240hdr/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/vis/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/vis/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/smo/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/smo/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/smo/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/smo/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/smo/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/4k240hdr/smo/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/hdr4k/1440p144/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/vis/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/vis/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/smo/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/smo/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/smo/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/smo/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/smo/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1440p144/smo/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/vis/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/vis/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/smo/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/smo/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/smo/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/smo/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/smo/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/1080p60/smo/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/vis/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/vis/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/smo/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/smo/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/smo/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/smo/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/smo/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k120/smo/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/vis/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/vis/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/vis/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/vis/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/vis/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/vis/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/smo/0/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/smo/0/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/smo/1/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/smo/1/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/smo/3/c16 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/hdr4k/4k240bat/smo/3/c8 | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx6800anime/sd480/4k240/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240vrr/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/4k240hdr/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/sd480/1440p144/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/vis/1/c16 | PushFlow x2 q1 | Anime L1 s0 m3 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/vis/1/c8 | PushFlow x2 q1 | Anime L1 s0 m3 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/smo/0/c16 | PushFlow x3 q0 | NIS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/smo/0/c8 | PushFlow x3 q0 | NIS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/smo/1/c16 | PushFlow x3 q0 | NIS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/smo/1/c8 | PushFlow x3 q0 | NIS L1 s0 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/smo/3/c16 | PushFlow x3 q0 | NIS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1440p144/smo/3/c8 | PushFlow x3 q0 | NIS L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/vis/1/c16 | PushFlow x2 q1 | Anime L1 s0 m3 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/vis/1/c8 | PushFlow x2 q1 | Anime L1 s0 m3 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/smo/1/c16 | PushFlow x2 q1 | Anime L1 s0 m3 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/smo/1/c8 | PushFlow x2 q1 | Anime L1 s0 m3 2160x1440 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/1080p60/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 2160x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k120/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/vis/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/vis/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/vis/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/vis/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/smo/0/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/smo/0/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/smo/3/c16 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/sd480/4k240bat/smo/3/c8 | PushFlow x2 q0 | FSR L1 s0 3240x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/vis/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/vis/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/smo/0/c16 | PushFlow x3 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/smo/0/c8 | PushFlow x3 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/smo/1/c16 | PushFlow x2 q1 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/smo/1/c8 | PushFlow x2 q1 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/smo/3/c16 | PushFlow x3 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240vrr/smo/3/c8 | PushFlow x3 q0 | NIS L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/4k240hdr/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m3 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m3 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/smo/0/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/smo/0/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/smo/1/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/smo/1/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/smo/3/c16 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1440p144/smo/3/c8 | PushFlow x3 q0 | FSR L1 s0 2560x1440 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/vis/0/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/vis/0/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/vis/1/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/vis/1/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/vis/3/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/vis/3/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/smo/0/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/smo/0/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/smo/1/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/smo/1/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/smo/3/c16 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/1080p60/smo/3/c8 | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k120/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/vis/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/vis/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/vis/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/vis/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/vis/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/vis/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/smo/0/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/smo/0/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/smo/1/c16 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/smo/1/c8 | PushFlow x2 q0 | Anime L1 s0 m0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/smo/3/c16 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx6800anime/ten1080/4k240bat/smo/3/c8 | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/web1080/4k240/vis/1/c16/nrLegacyAuto | NVIDIA VFG x4 q2 | RTX L4 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 1
 rtx50/web1080/4k240hdr/vis/1/c16/nrLegacyAuto | NVIDIA VFG x4 q2 | RTX L4 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 1
 rtx50/web1080/1080p60/vis/1/c16/nrLegacyAuto | NVIDIA VFG x2 q2 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 1
@@ -7812,10 +8988,10 @@ rx9070/hdr4k/1440p144/vis/3/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1
 rx9070/hdr4k/1440p144/smo/3/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/vis/3/c16/nrCustom | FSR FG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/smo/3/c16/nrCustom | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/bd1080/4k240/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k120/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k120/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240/vis/3/c16/nrCustom | off | NIS L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240/smo/3/c16/nrCustom | off | NIS L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k120/vis/3/c16/nrCustom | off | NIS L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k120/smo/3/c16/nrCustom | off | NIS L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/1440p144/vis/3/c16/nrCustom | off | FSR L1 s0 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/1440p144/smo/3/c16/nrCustom | off | FSR L1 s0 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240bat/vis/3/c16/nrCustom | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0

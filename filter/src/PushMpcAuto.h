@@ -347,7 +347,7 @@ struct DeliveryCap {
 // never turns into a seamless swap (run r11: 8x q0 -> 4x q1). A later decision may still change them on its own
 inline bool CapJustTightened(int capNow, int capApplied) { return capNow > 0 && (capApplied <= 0 || capNow < capApplied); }
 // P464: a cap step lowers the multiplier alone (pushcore's live path, liveMultiplierOk). At the lower multiplier Decide may
-// also flip fields that path rebuilds for: the upscaler (Prefer smoothness: AnimeSrOrFgStep takes the anime upscaler once
+// also flip fields that path rebuilds for: the upscaler (Prefer smoothness: GivesWay takes the anime upscaler once
 // the cap evens the two multipliers), the cut guard's optical flow (more room at a lower multiplier) and the hold flags
 // (deferred since the last input change; the cap counts as one). They stay as they run for the step. P = PushCoreSettings.
 // Returns what was kept: 1 the upscaler (method, anime model, style, level), 2 the cut guard, 4 the hold flags.

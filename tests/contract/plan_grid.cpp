@@ -22,14 +22,15 @@ using namespace pm;
 namespace {
 std::string Narrow(const wchar_t* w) { std::string s; for (; *w; ++w) s += *w < 128 ? char(*w) : '?'; return s; }
 
-struct GpuRow { const char* id; uint32_t family; const wchar_t* name; };
+struct GpuRow { const char* id; uint32_t family; const wchar_t* name; uint32_t more = 0; };   // more: capabilities beyond the family's below
 const GpuRow kGpus[] = { { "rtx50", kRtx50, L"RTX 5090" }, { "rtx40", kRtx40, L"RTX 4070" }, { "rtx30", kRtx30, L"RTX 3060" },
     { "rtx20", kRtx20, L"RTX 2080" }, { "gtx16", kGtx, L"GTX 1660 Ti" }, { "rx9070", kRdna4, L"RX 9070 XT" }, { "rx7800", kRdna3, L"RX 7800 XT" },
-    { "rx6800", kRdna2, L"RX 6800" }, { "rx5700", kRdna1, L"RX 5700" }, { "arc770", kIntel, L"Intel Arc A770" }, { "irisxe", kIntel, L"Intel Iris Xe" } };
+    { "rx6800", kRdna2, L"RX 6800" }, { "rx5700", kRdna1, L"RX 5700" }, { "arc770", kIntel, L"Intel Arc A770" }, { "irisxe", kIntel, L"Intel Iris Xe" },
+    { "arcb580", kIntel, L"Intel(R) Arc(TM) B580", 1u << kCapXessSr | 1u << kCapIvsr | 1u << kCapAnimeSr }, { "rx6800anime", kRdna2, L"RX 6800", 1u << kCapAnimeSr } };
 // the capabilities per family as auto_test's Family() gives them (the cases Decide is already fed)
 Gpu MakeGpu(const GpuRow& r)
 {
-    Gpu g; g.family = r.family; g.name = r.name; g.available = 0;
+    Gpu g; g.family = r.family; g.name = r.name; g.available = r.more;
     auto on = [&](uint32_t c) { g.available |= 1u << c; };
     const uint32_t f = r.family;
     const bool rtx = f >= kRtx50 && f <= kRtx20, nv = f >= kRtx50 && f <= kGtx;
@@ -163,15 +164,20 @@ struct Grid {
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r7.noStep", "rule 7: Auto deband never lowers M against deband Off", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
-        // no RTX VSR: the last resort (NIS) runs before Prefer visuals loses frame generation or Prefer smoothness a step, and for nothing else
-        if (s.upscaler == Upscaler::Auto && !g.has(kCapRtxVsr) && g.has(kCapFsrSr) && r.sr && r.animeModel < 0) {
-            auto reach = [](const Choice& p) { return p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : 1; };
-            const bool vis = s.preset == AutoPreset::Visuals;
-            Settings m = s; m.upscaler = Upscaler::Nis;
-            Gpu gb = g; gb.available &= ~(1u << kCapNis);
-            const int last = reach(Decide(m, src, d, c, g)), better = reach(Decide(s, src, d, c, gb)), now = reach(r);
-            Expect("up.first", "the upscaler gives way before frame generation (Visuals: to reach 2x; Smoothness: any step)", true, now >= (vis ? std::min(2, last) : last), id + " M " + std::to_string(now) + " vs " + std::to_string(last) + " with NIS");
-            Expect("up.lastOnly", "NIS only where it buys that frame generation", r.srMethod == Upscaler::Nis, vis ? better < 2 && now >= 2 : now > better, id + " M " + std::to_string(now) + " vs " + std::to_string(better) + " without NIS");
+        // upscaler against frame generation, one rule (methods.h GivesWay): a better upscaler gives way only where that buys frame generation (Visuals: to have
+        // any; Smoothness: any step), and then it does. Reach: the multiplier that fits; 0 = the upscaler alone is too slow. Auto's anime upscaler stays in Visuals
+        if (s.upscaler == Upscaler::Auto && r.sr) {
+            const int most = s.preset == AutoPreset::Visuals ? 2 : 99;
+            auto reach = [&](const Choice& p) { return std::min(most, p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : p.multiplier >= 2 ? 1 : 0); };
+            const int now = reach(r); bool before = r.animeModel < 0;
+            for (Upscaler u : { Upscaler::Rtx, Upscaler::Xess, Upscaler::IntelVsr, Upscaler::Fsr, Upscaler::Nis }) {   // the best picture first; RTX VSR gives way by its levels
+                if (!g.has(UpRowOf(u).cap) || (u == Upscaler::Xess && !FactsOf(g.family).xess)) continue;
+                Settings m = s; m.upscaler = u; before = before && u != r.srMethod;
+                const int other = reach(Decide(m, src, d, c, g)); const std::string what = id + " " + std::to_string(now) + " vs " + std::to_string(other) + " with " + Narrow(UpscalerStr(u));
+                Expect("up.first", "the upscaler gives way before frame generation (Visuals: to have any; Smoothness: any step)", most > 2 || r.animeModel < 0, now >= other, what);
+                Expect("up.only", "a better upscaler gives way only where that buys frame generation", before, now > other, what);
+                if (u == Upscaler::Rtx) break;
+            }
         }
         {   // Auto's NIS reaches the core unsharpened, a pinned sharpness as pinned (the hosts' one translation, the core's own reading of it)
             auto sent = [&](const Settings& q) {

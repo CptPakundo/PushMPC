@@ -175,9 +175,9 @@ typedef int (*pm_pc_busy_fn)(void);
 typedef pm_pc *(*pm_pc_measure_open_fn)(const pm_pc_cfg *, void *, void *, char *, size_t);
 typedef int (*pm_pc_measure_push_fn)(pm_pc *, void *, unsigned, int64_t, int, char *, size_t);
 /* pm_pc_anime_step (additive): whether Auto's anime upscaler may be armed on this open stream once the picture is
- *   measured as drawn, by the user's Auto preset (the MPC filter's rule, decide.h AnimeSrOrFgStep): 1 yes (Prefer
- *   visuals, or no frame generation step is lost), 0 no (Prefer smoothness keeps the higher step with the driver's Video
- *   Super Resolution; the reason in err), < 0 an error. Only for Auto's own arming: a pinned model never asks. A bridge
+ *   measured as drawn, by the user's Auto preset (the MPC filter's rule, methods.h GivesWay): 1 yes (Prefer
+ *   visuals, or no frame generation step is lost), 0 no (Prefer smoothness keeps the higher step with the next
+ *   upscaler; the reason in err), < 0 an error. Only for Auto's own arming: a pinned model never asks. A bridge
  *   without it: arm as before. */
 __declspec(dllexport) int pm_pc_anime_step(pm_pc *pc, char *err, size_t errsize);
 typedef int (*pm_pc_anime_step_fn)(pm_pc *, char *, size_t);
