@@ -86,45 +86,51 @@ function Get-VcNeeds([string]$path) {
         function Off([int64]$rva) { foreach ($m in $map) { if ($rva -ge $m[0] -and $rva -lt $m[0] + $m[1]) { return $rva - $m[0] + $m[2] } } }
         $names = foreach ($t in @(8, 20, 12), @(104, 32, 4)) {   # the import and the delay-import table: directory, entry size, name field
             $rva = At ($dirs + $t[0]); if (-not $rva) { continue }
-            for ($e = Off $rva; $nm = At ($e + $t[2]); $e += $t[1]) { $s.Position = Off $nm; -join $(while ($c = $r.ReadByte()) { [char]$c }) }
+            for ($e = Off $rva; $nm = At ($e + $t[2]); $e += $t[1]) { $s.Position = Off $nm; [Text.Encoding]::ASCII.GetString($r.ReadBytes(64)).Split([char]0)[0] }   # 64: longer than any name asked for below
         }
         [pscustomobject]@{ Arch = $arch; Needs = @($names | Where-Object { $_ -match '^(msvcp|vcruntime|concrt|vccorlib|vcomp)\d+(_\w+)?\.dll$' } | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique) }
     } finally { $r.Dispose() }
 }
-# The VC++ runtime DLLs that files under $paths need and do not have beside them, as rows { Folder; Arch; Name; By }. System32 is
+# The VC++ runtime DLLs that files under $paths need and do not have beside them, as rows { Folder; Arch; Name; By; Text }, Text
+# = the row in words. A file that cannot be read (damaged, in use) is a row of its own, without an Arch, and the walk goes on. System32 is
 # never asked: this PC may have Microsoft's runtime installed, another may not. VapourSynth loads every DLL of its plugins folder as
 # a plugin, after its own DLLs: there the folder above counts.
 function Get-VcGaps([string[]]$paths) {
     $files = @(Get-ChildItem -LiteralPath $paths -Recurse -File -Force | Where-Object { $_.Extension -in '.dll', '.exe', '.ax', '.pyd' } | ForEach-Object {
-        $v = Get-VcNeeds $_.FullName
-        if ($v) { [pscustomobject]@{ Path = $_.FullName; Dir = ($_.DirectoryName -replace '(\\vapoursynth)\\plugins$', '$1'); Own = $_.DirectoryName; Name = $_.Name; Arch = $v.Arch; Needs = $v.Needs } } })
+        $bad = ''; $v = try { Get-VcNeeds $_.FullName } catch { $bad = $_.Exception.GetBaseException().Message }
+        if ($v -or $bad) { [pscustomobject]@{ Bad = $bad; Path = $_.FullName; Dir = ($_.DirectoryName -replace '(\\vapoursynth)\\plugins$', '$1'); Own = $_.DirectoryName; Name = $_.Name; Arch = $v.Arch; Needs = $v.Needs } } })
     $have = @{}; foreach ($f in $files) { $have["$($f.Own)|$($f.Arch)|$($f.Name)"] = $true }
-    foreach ($f in $files) { foreach ($n in $f.Needs) {
+    foreach ($f in $files) {
+        if ($f.Bad) { [pscustomobject]@{ Folder = $f.Own; Arch = ''; Name = $f.Name; By = $f.Name; Text = "$($f.Path) cannot be read, it may be damaged ($($f.Bad))" } }
+        foreach ($n in $f.Needs) {
         $k = "$($f.Dir)|$($f.Arch)|$n"
-        if (-not $have[$k]) { $have[$k] = $true; [pscustomobject]@{ Folder = $f.Dir; Arch = $f.Arch; Name = $n; By = $f.Name } }
+        if (-not $have[$k]) { $have[$k] = $true; [pscustomobject]@{ Folder = $f.Dir; Arch = $f.Arch; Name = $n; By = $f.Name; Text = "$($f.Name) needs $n ($($f.Arch)), which is not in $($f.Dir)" } }
     } }
 }
 # Fills those gaps under $dir from Microsoft's own redistributable package ($pins: runtime-pins.json VcRuntime, one version for x64
-# and arm64; its archive's SHA-256 is the pin of every file in it). Returns '' or one error line.
+# and arm64; its archive's SHA-256 is the pin of every file in it). What cannot be filled is left and said: '' or one line.
 function Add-VcRuntime($pins, [string]$dir, [string]$cache) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    while ($gaps = @(Get-VcGaps $dir)) {   # again after a round: these DLLs need each other
+    $got = @{}; $err = @{}   # per processor: the package's fetch, '' = there (one try each); per file: why not
+    while ($gaps = @(Get-VcGaps $dir | Where-Object { -not $err["$($_.Folder)|$($_.Name)"] })) {   # again after a round: these DLLs need each other
         foreach ($g in $gaps) {
-            $p = $pins.$($g.Arch); $out = Join-Path $g.Folder $g.Name
-            if (-not $p) { return "$($g.By) needs $($g.Name) for $($g.Arch): no pinned package" }
-            if (Test-Path -LiteralPath $out) { return "$out is there for another processor than $($g.By)" }
-            $zip = Join-Path $cache (Split-Path $p.url -Leaf)
-            $err = Save-PinnedUrl $p.url $p.pin $zip
-            if ($err) { return $err }
-            $z = [IO.Compression.ZipFile]::OpenRead($zip)
-            try {
-                $e = $z.GetEntry($p.folder + $g.Name)
-                if (-not $e) { return "$($g.By) needs $($g.Name), which Microsoft's package $($pins.version) lacks" }
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out)
-            } finally { $z.Dispose() }
+            if (-not $g.Arch) { $err["$($g.Folder)|$($g.Name)"] = $g.Text; continue }
+            $p = $pins.$($g.Arch); $out = Join-Path $g.Folder $g.Name; $why = ''
+            if ($p) { $zip = Join-Path $cache (Split-Path $p.url -Leaf) }
+            if (-not $got.ContainsKey($g.Arch)) { $got[$g.Arch] = if ($p) { Save-PinnedUrl $p.url $p.pin $zip } else { "no pinned package for $($g.Arch) ($($g.By))" } }
+            if ($got[$g.Arch]) { $why = $got[$g.Arch] }
+            elseif (Test-Path -LiteralPath $out) { $why = "$out is there, but damaged or for another processor than $($g.By)" }
+            else {
+                $z = [IO.Compression.ZipFile]::OpenRead($zip)
+                try {
+                    $e = $z.GetEntry($p.folder + $g.Name)
+                    if ($e) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out) } else { $why = "$($g.By) needs $($g.Name), which Microsoft's package $($pins.version) lacks" }
+                } finally { $z.Dispose() }
+            }
+            if ($why) { $err["$($g.Folder)|$($g.Name)"] = $why }
         }
     }
-    return ''
+    return (@($err.Values | Sort-Object -Unique) -join '; ')
 }
 # A Save-PinnedMembers row from a runtime-pins.json entry (url / pin of an archive if any, signer) and its file sets { <path> = [<source>, pin] }
 function Get-PinnedRow($j, $sets) {
