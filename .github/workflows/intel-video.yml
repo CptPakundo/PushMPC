@@ -20,8 +20,8 @@ name: intel-video
 on:
   push:
     branches: ['track/vendor-intelvp', 'track/vendor-xess']
-    paths: ['.github/workflows/intel-video.yml', 'pushmpc/src/PushCoreD3D11Bridge.*', 'pushmpc/src/PushCoreIntelVsr.*', 'pushmpc/src/PushCoreVplFi.*',
-            'pushmpc/src/PushCoreIntel.*', 'pushmpc/src/PushCoreXe*', 'pushmpc/src/PushCoreSelfTest.*', 'pushmpc/tools/pushcore_selftest.cpp',
+    paths: ['.github/workflows/intel-video.yml', 'pushmpc/src/PushCoreD3D11Bridge.*', 'engine/src/PushCoreD3D11Bridge.*', 'pushmpc/src/PushCoreIntelVsr.*', 'engine/src/PushCoreIntelVsr.*', 'pushmpc/src/PushCoreVplFi.*', 'engine/src/PushCoreVplFi.*',
+            'pushmpc/src/PushCoreIntel.*', 'engine/src/PushCoreIntel.*', 'pushmpc/src/PushCoreXe*', 'engine/src/PushCoreXe*', 'pushmpc/src/PushCoreSelfTest.*', 'engine/src/PushCoreSelfTest.*', 'pushmpc/tools/pushcore_selftest.cpp',
             'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'filter/tools/auto_test.cpp',
             'tests/intel-*-manual.ps1']
   workflow_dispatch:

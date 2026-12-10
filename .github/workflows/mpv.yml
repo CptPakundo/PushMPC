@@ -41,7 +41,7 @@ name: mpv
 on:
   push:
     branches: ['track/mpv-native', 'track/mpv-native-*', 'track/linuxgpu', 'track/vendor-arm64', 'track/vendor-arm64-*']
-    paths: ['mpvnative/**', 'logic/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'vsplugin/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml']
+    paths: ['mpvnative/**', 'routes/mpv/**', 'logic/**', 'vsplugin/engines/**', 'engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'routes/vapoursynth/src/**', 'vsplugin/stub/**', 'routes/vapoursynth/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml']
   # release.yml builds the release's native hook, mpv and the Plex proxy through this workflow (artifacts
   # mpvnative-hook-<runner>, mpvnative-windows, plexnative)
   workflow_call:
@@ -112,8 +112,8 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           scripts/ci-changes.sh \
-          'native|push|track/mpv-native track/mpv-native-* track/linuxgpu|mpvnative/** logic/** vsplugin/engines/** pushmpc/include/pushmpc/hud_*.h pushmpc/include/pushmpc/pm_names_c.h vsplugin/src/** vsplugin/stub/** pmml/** .github/workflows/mpv.yml' \
-          'arm64|push|track/vendor-arm64 track/vendor-arm64-*|mpvnative/** logic/** vsplugin/engines/** vsplugin/src/** pmml/** scripts/pmml-fetch.ps1 scripts/ml-runtime-pin.json scripts/pushmpc-install.ps1 scripts/runtime-pins.json scripts/nvidia-vfx-* .github/workflows/mpv.yml .github/workflows/pmml.yml'
+          'native|push|track/mpv-native track/mpv-native-* track/linuxgpu|mpvnative/** routes/mpv/** logic/** vsplugin/engines/** engines/** pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h pushmpc/include/pushmpc/pm_names_c.h vsplugin/src/** routes/vapoursynth/src/** vsplugin/stub/** routes/vapoursynth/stub/** pmml/** .github/workflows/mpv.yml' \
+          'arm64|push|track/vendor-arm64 track/vendor-arm64-*|mpvnative/** routes/mpv/** logic/** vsplugin/engines/** engines/** vsplugin/src/** routes/vapoursynth/src/** pmml/** scripts/pmml-fetch.ps1 scripts/ml-runtime-pin.json scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/runtime-pins.json scripts/nvidia-vfx-* .github/workflows/mpv.yml .github/workflows/pmml.yml'
 
   linux:
     needs: changes
@@ -523,11 +523,14 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             mpvnative
+            routes/mpv
             vsplugin/engines/gpu
+            engines/gpu
             pushmpc/include
+            engine/include
       - name: Key (the pins, the build scripts, the filter sources, the branch list)
         id: key
-        run: echo "key=mpvnative-hooklibs-out-v2-${{ hashFiles('mpvnative/pins.json', 'vsplugin/engines/gpu/gpu-pins.json', 'mpvnative/ci/fetch-commit.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/hook/build-hook-branch.sh', 'mpvnative/hook/build-hook.sh', 'mpvnative/hook/pushmpc_hook_glue.c', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}-n50-n51-snap-n60-n61-n70-n71-n80-n81-n90-n91" >> "$GITHUB_OUTPUT"
+        run: echo "key=mpvnative-hooklibs-out-v2-${{ hashFiles('mpvnative/pins.json', 'vsplugin/engines/gpu/gpu-pins.json', 'mpvnative/ci/fetch-commit.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/hook/build-hook-branch.sh', 'mpvnative/hook/build-hook.sh', 'mpvnative/hook/pushmpc_hook_glue.c', 'mpvnative/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'mpvnative/include/**', 'routes/mpv/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}-n50-n51-snap-n60-n61-n70-n71-n80-n81-n90-n91" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: x64
         with: { path: '${{ runner.temp }}/hooklibs', key: '${{ steps.key.outputs.key }}-x64', lookup-only: true }
@@ -562,7 +565,7 @@ jobs:
         run: |
           g=$(echo "${{ matrix.group }}" | tr -d '.' | tr ' ' '-')
           echo "name=$g" >> "$GITHUB_OUTPUT"
-          echo "key=mpvnative-ffbuild-hook-$ARCH-$g-${{ hashFiles('mpvnative/pins.json', 'vsplugin/engines/gpu/gpu-pins.json', 'mpvnative/hook/build-hook.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'pushmpc/include/pushmpc/pm_names_c.h', 'mpvnative/hook/pushmpc_hook_glue.c') }}" >> "$GITHUB_OUTPUT"
+          echo "key=mpvnative-ffbuild-hook-$ARCH-$g-${{ hashFiles('mpvnative/pins.json', 'vsplugin/engines/gpu/gpu-pins.json', 'mpvnative/hook/build-hook.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'mpvnative/include/**', 'routes/mpv/include/**', 'pushmpc/include/pushmpc/pm_names_c.h', 'mpvnative/hook/pushmpc_hook_glue.c') }}" >> "$GITHUB_OUTPUT"
       # every tag's configured and built tree (ffbuild-cache.sh): the newest entry of this group, whatever changed since
       - uses: actions/cache/restore@v4
         if: ${{ !inputs.fresh }}
@@ -718,7 +721,7 @@ jobs:
         id: cache
         with:
           path: nvl-kernels
-          key: nvl-kernels-${{ env.CUDA_PKG_VERSION }}-${{ hashFiles('vsplugin/engines/nvidia-linux/nvl_kernels.cu', 'vsplugin/engines/nvidia-linux/nvl_colour.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock.cu', 'vsplugin/engines/nvidia-linux/nvl_hudlock.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock_kernels.cuh', 'pushmpc/include/pushmpc/hud_lock.h', 'vsplugin/engines/nvidia-linux/shaders/**', 'vsplugin/engines/nvidia-linux/nvl.cmake', 'scripts/slang-pin.json') }}
+          key: nvl-kernels-${{ env.CUDA_PKG_VERSION }}-${{ hashFiles('vsplugin/engines/nvidia-linux/nvl_kernels.cu', 'vsplugin/engines/nvidia-linux/nvl_colour.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock.cu', 'vsplugin/engines/nvidia-linux/nvl_hudlock.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock_kernels.cuh', 'pushmpc/include/pushmpc/hud_lock.h', 'vsplugin/engines/nvidia-linux/shaders/**', 'engines/nvidia-linux/shaders/**', 'vsplugin/engines/nvidia-linux/nvl.cmake', 'scripts/slang-pin.json') }}
       - name: CUDA toolkit (nvcc, NVIDIA's apt repository) and Slang (pinned)
         if: steps.cache.outputs.cache-hit != 'true'
         timeout-minutes: 15
@@ -853,7 +856,7 @@ jobs:
       # the builds' output depends only on these (every FFmpeg tree is pinned by commit)
       - name: Output key
         shell: bash
-        run: echo "PLEXLIBS_KEY=mpvnative-plexlibs-out-v2-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/fetch-commit.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex/**', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}" >> "$GITHUB_ENV"
+        run: echo "PLEXLIBS_KEY=mpvnative-plexlibs-out-v2-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/fetch-commit.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex/**', 'routes/mpv/plex/**', 'mpvnative/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'mpvnative/include/**', 'routes/mpv/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         if: ${{ !inputs.fresh }}
         id: out-cache
@@ -874,7 +877,7 @@ jobs:
         id: trees
         with:
           path: ${{ runner.temp }}/ffb
-          key: mpvnative-ffbuild-plex-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex/**', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}
+          key: mpvnative-ffbuild-plex-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex/**', 'routes/mpv/plex/**', 'mpvnative/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'mpvnative/include/**', 'routes/mpv/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}
           restore-keys: mpvnative-ffbuild-plex-
       - name: FFmpeg 5.0 / 5.1 builds (every pinned tag) and the proxy avfilter-8.dll
         id: plexbuild
@@ -893,7 +896,7 @@ jobs:
         if: ${{ steps.plexbuild.outcome == 'success' && steps.trees.outputs.cache-hit != 'true' && !inputs.fresh }}
         with:
           path: ${{ runner.temp }}/ffb
-          key: mpvnative-ffbuild-plex-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex/**', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}
+          key: mpvnative-ffbuild-plex-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex/**', 'routes/mpv/plex/**', 'mpvnative/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'mpvnative/include/**', 'routes/mpv/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}
       - name: Engine module (MSVC) next to the proxy
         run: |
           cmake -S mpvnative/engine -B build-engine -A x64 -DPME_VULKAN=OFF
@@ -1194,17 +1197,24 @@ jobs:
         with:
           sparse-checkout: |
             mpvnative
+            routes/mpv
             vsplugin
+            routes/vapoursynth
+            engines
             pushmpc/include
+            engine/include
             filter/src
+            routes/dshow/src
             logic
             platform
+            cmake
             vlcplugin
+            routes/vlc
             integrations/iina
           persist-credentials: false
       - name: Key (everything the bundle is built from)
         id: key
-        run: echo "key=mpvnative-plexmac-out-v2-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/fetch-commit.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/ci/SOURCES.txt', 'mpvnative/plex-mac/**', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'mpvnative/engine/**', 'mpvnative/hook/libmpv_host.c', 'mpvnative/install/pushmpc-plex-mac.sh', 'vsplugin/engines/**', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/third_party/nis/**', 'vsplugin/src/**', 'vsplugin/stub/**', 'pushmpc/include/**', 'filter/src/*.h', 'logic/**', 'platform/**', 'vlcplugin/**', 'integrations/iina/**', 'mpvnative/install/pushmpc-mac-players.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=mpvnative-plexmac-out-v2-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/fetch-commit.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/ci/SOURCES.txt', 'mpvnative/plex-mac/**', 'routes/mpv/plex-mac/**', 'mpvnative/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'mpvnative/include/**', 'routes/mpv/include/**', 'mpvnative/engine/**', 'routes/mpv/engine/**', 'mpvnative/hook/libmpv_host.c', 'mpvnative/install/pushmpc-plex-mac.sh', 'vsplugin/engines/**', 'engines/**', 'vsplugin/third_party/pushfps-portable/**', 'routes/vapoursynth/third_party/pushfps-portable/**', 'vsplugin/third_party/nis/**', 'routes/vapoursynth/third_party/nis/**', 'vsplugin/src/**', 'routes/vapoursynth/src/**', 'vsplugin/stub/**', 'routes/vapoursynth/stub/**', 'pushmpc/include/**', 'engine/include/**', 'filter/src/*.h', 'routes/dshow/src/*.h', 'logic/**', 'platform/**', 'cmake/**', 'vlcplugin/**', 'routes/vlc/**', 'integrations/iina/**', 'mpvnative/install/pushmpc-mac-players.sh') }}" >> "$GITHUB_OUTPUT"
       # only with tests off (a test run always builds and tests on macOS) and never for a tag build
       - uses: actions/cache/restore@v4
         if: ${{ format('{0}', inputs.tests) == 'false' && !inputs.fresh }}
@@ -1231,7 +1241,7 @@ jobs:
         id: trees
         with:
           path: ${{ runner.temp }}/ffb
-          key: mpvnative-ffbuild-mac-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex-mac/**', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}
+          key: mpvnative-ffbuild-mac-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex-mac/**', 'routes/mpv/plex-mac/**', 'mpvnative/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'mpvnative/include/**', 'routes/mpv/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}
           restore-keys: mpvnative-ffbuild-mac-
       - name: Build the Mac pieces (8.29.100 filter build, proxy, engine, self-test host)
         id: build
@@ -1249,7 +1259,7 @@ jobs:
         if: ${{ !inputs.fresh && steps.trees.outputs.cache-hit != 'true' && matrix.runner == 'macos-15' }}
         with:
           path: ${{ runner.temp }}/ffb
-          key: mpvnative-ffbuild-mac-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex-mac/**', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}
+          key: mpvnative-ffbuild-mac-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/plex-mac/**', 'routes/mpv/plex-mac/**', 'mpvnative/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'mpvnative/include/**', 'routes/mpv/include/**', 'pushmpc/include/pushmpc/pm_names_c.h') }}
       # the bundle for plexmac-cache (Linux restores it; the path is relative so it is the same on both OSes)
       - uses: actions/cache/save@v4
         if: ${{ !inputs.fresh && matrix.runner == 'macos-15' }}
@@ -1461,7 +1471,7 @@ jobs:
         id: cache
         with:
           path: fatbin
-          key: nvl-fatbin-${{ hashFiles('vsplugin/engines/nvidia-linux/nvl_kernels.cu', 'vsplugin/engines/nvidia-linux/nvl_colour.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock.cu', 'vsplugin/engines/nvidia-linux/nvl_hudlock.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock_kernels.cuh', 'pushmpc/include/pushmpc/hud_lock.h', 'vsplugin/engines/nvidia-linux/shaders/**', 'vsplugin/engines/nvidia-linux/nvl.cmake', 'scripts/slang-pin.json') }}
+          key: nvl-fatbin-${{ hashFiles('vsplugin/engines/nvidia-linux/nvl_kernels.cu', 'vsplugin/engines/nvidia-linux/nvl_colour.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock.cu', 'vsplugin/engines/nvidia-linux/nvl_hudlock.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock_kernels.cuh', 'pushmpc/include/pushmpc/hud_lock.h', 'vsplugin/engines/nvidia-linux/shaders/**', 'engines/nvidia-linux/shaders/**', 'vsplugin/engines/nvidia-linux/nvl.cmake', 'scripts/slang-pin.json') }}
       - name: CUDA toolkit (nvcc, NVIDIA's apt repository; build time only) and Slang (pinned)
         if: steps.cache.outputs.cache-hit != 'true'
         timeout-minutes: 12

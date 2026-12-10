@@ -1,24 +1,16 @@
-// PushMpcSourceColour.h: what colour the source signals, the filter's one owner of it: the Dolby Vision profile 5
-// conversion from LAV's parsed RPU (MediaSideDataDOVIMetadata, IMediaSideData.h) to the per-submit data pushcore and the
-// warm-up shaders apply, and the colour description of an HEVC SPS (connect time, before the first sample). Both moved
-// verbatim out of PushMpcFilter.cpp (FILTER-ROOM) and included there at the spot the first sat, after the side data types
-// and the colour enums (kTransPQ, kTransHLG); no includes of its own.
-#pragma once
-// ------------------------------------------------------------------------------------------------ Dolby Vision profile 5
-// PushFPS's own player converts a profile-5 base layer per frame from its RPU (include/veyra/source/DolbyVisionRpu.h,
-// buildDolbyVisionP5, from FFmpeg's AVDOVIMetadata). LAV hands the same parsed RPU as MediaSideDataDOVIMetadata
-// (field for field the FFmpeg structure, matrices already as doubles), so this is that function on LAV's layout:
-// same 64-sample least-squares projection of each reshaping curve on {1, sqrt(x), x}, same placeholder rule, same
-// fixed HPE LMS->BT.2020 matrix folded with the RPU's rgb_to_lms. The result goes to pushcore with each submit and is
-// applied on the GPU by PushFPS's YUV pass (and by this filter's warm-up shaders).
-struct DvP5 {
-    bool active = false, usable = false, unsupported = false, placeholder = false;
-    float ycc[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    float lms[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    float curve[3][3] = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } };
-    bool exact = false;                 // the exact reshaping below (pushcore PUSHCORE_FEATURE_DV_P5_EXACT, the warm-up shader)
-    float exactCurve[3][59][4] = {};    // PushFPS's P7 curve-texture layout, see DvPackExact
-};
+#include "routes/dshow/src/stream_colour.h"
+#include <windows.h>
+#include <strmif.h>
+#include <dvdmedia.h>
+#include <d3d9.h>
+#include <dxva2api.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
 static constexpr double kDvP5LmsToRgb[9] = { 3.06441879, -2.16597676, 0.10155818, -0.65612108, 1.78554118, -0.12943749, 0.01736321, -0.04725154, 1.03004253 };
 using DvCurve = std::remove_reference_t<decltype(std::declval<MediaSideDataDOVIMetadata>().Mapping.curves[0])>;
 static int DvPiece(const DvCurve& c, double maxCode, double x)
@@ -106,7 +98,7 @@ static bool DvPackExact(const MediaSideDataDOVIMetadata& m, float out[3][59][4])
     }
     return true;
 }
-static DvP5 BuildDvP5(const MediaSideDataDOVIMetadata& m)
+DvP5 BuildDvP5(const MediaSideDataDOVIMetadata& m)
 {
     DvP5 out;
     double yccEnergy = 0, lmsEnergy = 0;
@@ -137,12 +129,6 @@ static DvP5 BuildDvP5(const MediaSideDataDOVIMetadata& m)
     if (out.exact) { out.usable = true; out.unsupported = false; out.placeholder = false; }
     return out;
 }
-
-// ------------------------------------------------------------------------------------------------ HEVC SPS colour
-// The colour description in an HEVC sequence parameter set's VUI (ITU-T H.265 7.3.2.2 / E.2.1), for streams whose
-// container carries none: the splitter's type holds the SPS (hvcC arrays or Annex B), so the HDR10 output format can be
-// chosen at connect time, before LAV's first sample. Returns false when no complete SPS with a colour description parses.
-struct SpsColour { int primaries = 2, transfer = 2, matrix = 2; bool full = false; uint32_t w = 0, h = 0; };
 class BitReader
 {
 public:
@@ -216,7 +202,7 @@ static bool ParseHevcSps(const BYTE* p, size_t n, SpsColour& c)
     return !b.bad;
 }
 // scans a format block for an HEVC SPS NAL (hvcC: 16-bit length before it; Annex B: start code before it)
-static bool FindHevcSpsColour(const BYTE* p, size_t n, SpsColour& c)
+bool FindHevcSpsColour(const BYTE* p, size_t n, SpsColour& c)
 {
     for (size_t i = 2; i + 4 < n; i++) {
         if (p[i] != 0x42 || p[i + 1] != 0x01) continue; // nal_unit_type 33, layer 0, tid 1
@@ -230,7 +216,7 @@ static bool FindHevcSpsColour(const BYTE* p, size_t n, SpsColour& c)
     return false;
 }
 // H.273 code points -> the DXVA2_ExtendedFormat fields the media types carry
-static DWORD CtrlFromH273(const SpsColour& c)
+DWORD CtrlFromH273(const SpsColour& c)
 {
     DXVA2_ExtendedFormat ex; ex.value = 0;
     ex.SampleFormat = AMCONTROL_USED | AMCONTROL_COLORINFO_PRESENT;
@@ -239,4 +225,23 @@ static DWORD CtrlFromH273(const SpsColour& c)
     ex.VideoPrimaries = c.primaries == 9 ? 9 : c.primaries == 5 ? 4 : c.primaries == 6 ? 5 : c.primaries == 7 ? 6 : 2;
     ex.VideoTransferFunction = c.transfer == 16 ? kTransPQ : c.transfer == 18 ? kTransHLG : c.transfer == 8 ? 1 : 5;
     return ex.value;
+}
+// SMPTE ST 2084's constants (EOTF)
+static constexpr double kPqM1 = 0.1593017578125, kPqM2 = 78.84375, kPqC1 = 0.8359375, kPqC2 = 18.8515625, kPqC3 = 18.6875;
+double PqToNits(double e)
+{
+    const double p = std::pow(std::clamp(e, 0.0, 1.0), 1.0 / kPqM2);
+    return 10000.0 * std::pow(std::max(p - kPqC1, 0.0) / (kPqC2 - kPqC3 * p), 1.0 / kPqM1);
+}
+// Dolby Vision level 6 (static HDR10 metadata in the RPU): mastering max/min luminance, MaxCLL, MaxFALL; false = absent
+static constexpr int kDvStaticHdr10 = 6;   // the RPU extension level that holds it
+bool DvLevel6(const MediaSideDataDOVIMetadata& m, double& maxLum, double& minLum, unsigned& cll, unsigned& fall)
+{
+    for (int i = 0; i < LAV_DOVI_MAX_EXTENSIONS; ++i) {
+        if (m.Extensions[i].level != kDvStaticHdr10) continue;
+        const auto& l6 = m.Extensions[i].Level6;
+        maxLum = l6.max_luminance; minLum = l6.min_luminance / 10000.0; cll = l6.max_cll; fall = l6.max_fall;
+        return l6.max_luminance > 0;
+    }
+    return false;
 }

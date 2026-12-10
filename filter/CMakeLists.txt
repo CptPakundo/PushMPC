@@ -24,6 +24,7 @@ target_compile_definitions(baseclasses PUBLIC UNICODE _UNICODE NOMINMAX WIN64 _W
 target_compile_options(baseclasses PRIVATE /W0 /wd4996)
 
 add_library(PushMpcFilter SHARED src/PushMpcFilter.cpp src/PushMpcFilter.def src/PushMpcFilter.rc)
+pm_folder_sources(PushMpcFilter routes/dshow/src/*.cpp EXCEPT PushMpcExit)
 # the .ax and PushMpcExit.dll go to <build tree>/bin (one build tree per branch tip, scripts/build-pushmpc.cmd filter); the
 # build stamp (scripts/build-stamp.ps1) is the version resource's VALUE "BuildStamp" through build_stamp.h
 set(PUSHMPC_FILTER_BIN_DIR "${CMAKE_BINARY_DIR}/bin")

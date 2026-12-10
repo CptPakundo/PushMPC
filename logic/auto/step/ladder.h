@@ -535,7 +535,7 @@ inline LadderCtl LadderCtlFlushUp(LadderCtl c)
     c.pending = false; c.pendingMs = 0.0;
     return c;
 }
-// a real return from rung 2 (stamps m_rung2ReturnAt for P508): rung 2 off onto full groups; the half landing is not one
+// a real return from rung 2 (stamps m_rungs.rung2.at for P508): rung 2 off onto full groups; the half landing is not one
 inline bool LadderRung2Returned(const LadderPos& was, const LadderPos& now) { return was.rung2On && !now.rung2On && !now.halfOn && now.level == 0; }
 
 }  // namespace pm
