@@ -55,6 +55,9 @@
 //   of K) and PUSHMPC_TEST_OFF=vetoes,budget the source repair lays its span streams' pictures over the held frames right before the
 //   cut: the REPAIR line says whether each is the one whole picture before the cut (PUSHMPC_SPAN_STREAM=flow | fsr | frc picks the stream)
 // --flash N: from frame N on the synthetic picture is 60 codes brighter, the same shot (the jump into a flash, with Flash protection on)
+// --flash-len L: the flash of --flash lasts L frames (1: the flash frame Flash protection holds whole); without it, to the end
+// --redraw K: a patch of the synthetic picture is drawn anew every K frames while the square goes on moving (drawings on twos over a moving
+//   layer: the drawn evidence of the hold compose needs about 50 such frames, then line art and the patch itself are held)
 // --runtime DIR: PushCoreConfig.runtimeDir (PushFlow's files in DIR\pushflow)
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/hud_scene.h"
@@ -387,7 +390,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     SpanLook spanLook; bool spanCheck = false;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0, drawn = 1, flashAt = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
+    uint64_t cutAt = 0, drawn = 1, flashAt = 0, flashLen = UINT64_MAX, redraw = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
     uint64_t stepAt = 0, stepOut = UINT64_MAX, shown = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
     std::vector<std::pair<uint64_t, std::function<void(PushCoreSettings&)>>> live;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live changes (after source N)
@@ -415,6 +418,8 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
         if (k == L"--flash") { flashAt = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--flash-len") { flashLen = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--redraw") { redraw = uint64_t(_wtoi64(v.c_str())); continue; }
         if (k == L"--drawn") { drawn = uint64_t(std::max(1, _wtoi(v.c_str()))); continue; }
         if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; swscanf_s(v.c_str(), L"%*d,%f,%f,%f", &synMeta[0], &synMeta[1], &synMeta[2]); continue; }
         if (k == L"--check") { checkMotion = _wtoi(v.c_str()) != 0; continue; }
@@ -657,6 +662,10 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
         }
+        void redrawn(uint64_t drawing, std::vector<uint8_t>& img) const {   // --redraw: a patch above the square's path, no drawing a shift of another
+            for (uint32_t y = H / 16; y < H / 16 + S; ++y) for (uint32_t x = W / 2; x < W / 2 + S; ++x)
+                std::fill_n(&img[(size_t(y) * W + x) * 3], 3, uint8_t((((x / 8) * 73) ^ ((y / 8) * 151) ^ (drawing * 199) ^ ((x / 8) * (y / 8) * (drawing + 3))) % 8 * 36));
+        }
         void nv12(const std::vector<uint8_t>& rgb, uint8_t* dst, uint32_t pitch) const {   // BT.709 limited range
             auto Y = [&](const uint8_t* p) { return 16.0 + 219.0 * (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0; };
             for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) dst[size_t(y) * pitch + x] = uint8_t(std::lround(Y(&rgb[(size_t(y) * W + x) * 3])));
@@ -741,6 +750,7 @@ int wmain(int argc, wchar_t** argv) {
         if (synHdr) {}
         else if (hudWanted) hud.rgb(drawnAt / double(fine), rgb);
         else syn.rgb(drawnAt, cutAt && i >= cutAt ? 1 : 0, rgb);
+        if (redraw && !rgb.empty()) syn.redrawn(i / redraw, rgb);
         return rgb;
     };
     std::vector<std::vector<uint8_t>> pictures;   // --prepared
@@ -748,7 +758,7 @@ int wmain(int argc, wchar_t** argv) {
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
             std::vector<uint8_t> rgb = synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex);
-            if (flashAt && synIndex >= flashAt) for (uint8_t& c : rgb) c = uint8_t(std::min(255, c + 60));
+            if (flashAt && synIndex >= flashAt && synIndex - flashAt < flashLen) for (uint8_t& c : rgb) c = uint8_t(std::min(255, c + 60));
             D3D11_MAPPED_SUBRESOURCE m{};
             if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_WRITE, 0, &m))) return false;
             if (synHdr) syn.p010(static_cast<uint8_t*>(m.pData), m.RowPitch); else syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
