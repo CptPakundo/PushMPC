@@ -475,12 +475,15 @@ function Read-Manifest([string]$dir) {
 function Write-Manifest([string]$dir, [hashtable]$kv) {
     $lines = @('# PushMPC component manifest: key=value, then "file <sha256> <size> <relative path>"')
     foreach ($k in ($kv.Keys | Sort-Object)) { $lines += "$k=$($kv[$k])" }
-    $root = (Resolve-Path $dir).Path.TrimEnd('\')
+    $root = (Resolve-Path $dir).Path.TrimEnd('\'); $to = "$root\manifest.txt"; $new = "$to.new"
+    if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force }   # of a run that was stopped: never a file of the component
     foreach ($f in (Get-ChildItem $dir -Recurse -File | Where-Object { $_.Name -ne 'manifest.txt' } | Sort-Object FullName)) {
         $rel = $f.FullName.Substring($root.Length + 1)
         $lines += "file $(Get-Sha256 $f.FullName) $($f.Length) $rel"
     }
-    [IO.File]::WriteAllLines((Join-Path $dir 'manifest.txt'), $lines, (New-Object System.Text.UTF8Encoding($false)))
+    # beside it, then renamed over the old one in one step (MoveFileEx; Move-Item -Force deletes first): a stop leaves the old one whole
+    [IO.File]::WriteAllLines($new, $lines, (New-Object System.Text.UTF8Encoding($false)))
+    Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::MoveFile($new, $to, $true)
 }
 function Test-ComponentFiles([string]$dir, [switch]$Hash) {
     $m = Read-Manifest $dir
