@@ -747,7 +747,8 @@ struct RepairGroup {
     bool whole = false;                   // round 18: the whole-frame plan (a phase-locked repeat, or a wholly held frame in a pan)
     std::vector<uint8_t> mask;            // per cell 0 / 255
 };
-// TEST ONLY (PUSHMPC_TEST_OFF=vetoes): a wholly held frame as one whole-frame group on its own pair, none of PlanRepairs' vetoes
+// TEST ONLY (PUSHMPC_TEST_OFF=vetoes): a wholly held frame as one whole-frame group on its own pair, none of PlanRepairs' vetoes;
+// nothing while a frame up to the pair's end is not classified yet
 inline std::vector<RepairGroup> WholeOnOwnPair(uint64_t s, const std::map<uint64_t, bool>& wholly, const CellGrid* grid)
 {
     auto held = [&](uint64_t q) { const auto it = wholly.find(q); return it != wholly.end() && it->second; };
@@ -755,6 +756,7 @@ inline std::vector<RepairGroup> WholeOnOwnPair(uint64_t s, const std::map<uint64
     RepairGroup g; g.d0 = g.d1 = s; g.whole = true; g.w = grid->w; g.h = grid->h; g.cells = uint32_t(grid->v.size()); g.mask.assign(grid->v.size(), 255);
     while (held(g.d0)) --g.d0;
     while (held(g.d1)) ++g.d1;
+    if (!wholly.count(g.d0) || !wholly.count(g.d1)) return {};
     g.pairFrom = g.d0; g.t = float(double(s - g.d0) / double(g.d1 - g.d0));
     return { g };
 }

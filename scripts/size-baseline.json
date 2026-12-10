@@ -6,7 +6,7 @@
     "filter/src/PushMpcFilter.cpp": 1546,
     "filter/src/PushMpcSettings.h": 3,
     "filter/tools/auto_test.cpp": 5738,
-    "pushmpc/src/PushCoreGpu.cpp": 6579,
-    "pushmpc/src/PushCoreGrainStage.inl": 1753
+    "pushmpc/src/PushCoreGpu.cpp": 5942,
+    "pushmpc/src/PushCoreGrainStage.inl": 1607
   }
 }
