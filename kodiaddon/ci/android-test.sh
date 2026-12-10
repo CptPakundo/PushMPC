@@ -72,7 +72,7 @@ adb shell ls -l "$dev/clips"
 before="sh '$here/android-step.sh' before '$home' '$dev'"
 after="sh '$here/android-step.sh' after '$home' '$dev'"
 export PM_KODI_MAX=100
-# a start without a file (run_cases.py's first start and settle start) lives until JSON-RPC answered the enable and Kodi
+# a start without a file (run_cases.py's first start) lives until JSON-RPC answered the enable and Kodi
 # quit, up to 300 s (drive.py waits up to --first seconds for the answer)
 export PM_KODI_FIRST_MAX=300
 # the CPU engine on 2 of the emulator's 4 cores: the emulator draws Kodi's GL on the same CPUs (SwiftShader), which a
@@ -82,11 +82,9 @@ export PM_KODI_FIRST_MAX=300
 # the engine still keeps its budget (19.9 of 25 ms, run 45960712431)
 # The emulator's speed drifts during a job (kodi-android job 140938256053: the first cases at a 56/s render loop, the last ones at 50/s, Kodi alone 21.1/s with
 # no PushMPC in the path): Kodi alone ("disabled") plays first and again last, and the render check of every other case
-# is judged against the slower of the two (run_cases.py --baseline-case, analyze.py --baseline). A start without a file
-# on the baseline's settings comes first (--settle-baseline): the first baseline of job 140985967927 played through the
-# add-on although the add-on logged itself off, the same case last did not
+# is judged against the slower of the two (run_cases.py --baseline-case, analyze.py --baseline)
 python3 "$here/run_cases.py" --kodi "sh $here/android-kodi.sh" --kill "adb shell am force-stop org.xbmc.kodi" \
-  --before "$before" --after "$after" --first 240 --require-enabled --diag "sh '$here/android-step.sh' diag '$dev'" --player-clips "$dev/clips" --threads 2 --baseline-case disabled --settle-baseline \
+  --before "$before" --after "$after" --first 240 --require-enabled --diag "sh '$here/android-step.sh' diag '$dev'" --player-clips "$dev/clips" --threads 2 --baseline-case disabled \
   --home "$home" --addon "$addon" --clips "$clips" --major "$major" --out "$out" --cases "$cases"
 rc=$?
 adb logcat -d > "$out/logcat.txt" 2>&1 || true

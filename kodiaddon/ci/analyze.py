@@ -43,7 +43,8 @@ for l in ours:
         notes.append(l.split("PushMPC:", 1)[1].strip())
 has_decoder = any("PushMPC: decoder" in l for l in lines)
 kodi_codec = [l for l in lines if "Creating video codec" in l or "CAddonVideoCodec" in l and "Failed" in l]
-res["addon"] = has_decoder if decode else (not has_decoder and any("video stays" in l for l in lines))
+# switched off: every open of the file is off, Kodi's parallel stream-detail probe too (only an open that is on measures interlacing)
+res["addon"] = has_decoder if decode else (any("video stays" in l for l in lines) and not (has_decoder or any("PushMPC: interlacing measured" in l for l in lines)))
 
 # --- pictures (the add-on's own log of each returned picture)
 out = [(int(m.group(1)), m.group(2) == "1") for m in re.finditer(r"PushMPC: out pts=(-?\d+) real=(\d)", text)]
