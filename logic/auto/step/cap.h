@@ -23,6 +23,7 @@ struct DeliveryCap {
     int cap = 0;                 // 0 = none
     int fails[kMaxSmoother + 2] = {};
     double cleanMs = 0;          // clean playback since the last change
+    static constexpr double kCleanMs = 60000.0, kCleanMaxMs = 960000.0;   // the clean stretch that opens the cap one step; its ceiling (16 min)
     // one 10-s window at the applied multiplier; true when the cap changed
     bool Update(bool overloaded, int applied, double windowMs)
     {
@@ -35,7 +36,7 @@ struct DeliveryCap {
         if (!cap) return false;
         cleanMs += windowMs;
         const int n = std::max(1, fails[std::min(cap + 1, kMaxSmoother + 1)]);
-        if (cleanMs < std::min(60000.0 * double(1 << std::min(n - 1, 4)), 960000.0)) return false;
+        if (cleanMs < std::min(kCleanMs * double(1 << std::min(n - 1, 4)), kCleanMaxMs)) return false;
         cap = cap + 1 >= kMaxSmoother ? 0 : cap + 1; cleanMs = 0;
         return true;
     }
