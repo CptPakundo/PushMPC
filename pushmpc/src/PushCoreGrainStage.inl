@@ -222,7 +222,7 @@
         gmHeld.debandPending = false;
         if (!deband.ready()) return false;
         D3D11_TEXTURE2D_DESC hd{}; inSlots[gmHeld.slot].tex->GetDesc(&hd);
-        if (!deband.run(imm.Get(), inSlots[gmHeld.slot].tex.Get(), 0, hd.Width, hd.Height, settings.debandStrength, gmHeld.pts)) return false;
+        if (!deband.run(*this, *this, inSlots[gmHeld.slot].tex.Get(), 0, hd.Width, hd.Height, gmHeld.pts)) return false;
         imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, deband.out(), 0, nullptr);
         ++gmDebandHeldRuns; return true;
     }

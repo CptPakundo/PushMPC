@@ -25,7 +25,7 @@
 // the generated frames over the whole held span; HeldFrames.h).
 #include "engine/src/core_device.h"
 #include "engine/src/core_state.h"
-#include "engine/src/stages/deband_state.h"
+#include "engine/src/stages/deband.h"
 #include "engine/src/stages/grain_state.h"
 #include "engine/src/stages/held_state.h"
 #include "engine/src/stages/hold_state.h"
@@ -880,7 +880,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         const int i = srcRing.Find(seq);
         return i >= 0 && srcTex[i] ? srcTex[i].Get() : inSlots[slot].tex.Get();
     }
-    bool debandWanted() const { return debandEligible && haveSettings && settings.deband != 0; }
 #include "PushCoreGrainStage.inl"   // the grain removal stage's passes (its state: GrainState)
     // The quick graph asked for Route B: when upscaling is wanted, the source gets larger, this is an NVIDIA adapter and
     // the driver's VSR answers the check, the video processor scales into the ingress ring and the graph runs on the SR
@@ -1198,7 +1197,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(holdOn, holdMode[0], holdMode[1]); }
     bool holdRetimeWanted() const { return !holdOn || (holdMode[0] == pushmpc::held::AnimMode::Full && holdMode[1] == pushmpc::held::AnimMode::Full); }
     void stageLog(const char* why) {
-        veyra::log::info("pushcore", stage.line(why, deband.pctMs(0.5), deband.pctMs(0.95), deband.samples()));
+        veyra::log::info("pushcore", stage.line(why, deband.pass().pctMs(0.5), deband.pass().pctMs(0.95), deband.pass().samples()));
     }
     void routeTimes() {
         routeTimer.collectMid(imm.Get(), [&](int i, double ms, double midMs) {
@@ -1713,10 +1712,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                                                  narrow(ctx.adapter().description), luid));
         // Deband: prepared for every 8-bit SDR stream (its shaders are created here, so switching it on later is immediate);
         // 10-bit and HDR sources rarely band and are left untouched.
-        if (stream.format == PUSHCORE_INPUT_NV12 && !hdrSource()) {
-            debandEligible = deband.init(d11.Get());
-            if (!debandEligible) veyra::log::warn("pushcore", "deband pass unavailable: " + deband.why());
-        }
+        if (stream.format == PUSHCORE_INPUT_NV12 && !hdrSource()) (void)deband.open(*this);
         if (grainMergeOn()) (void)grainShaders(stream.format == PUSHCORE_INPUT_NV12);   // a failure: grainWhy, in the description below
         // Held-frame test: prepared for every stream (8-bit and 10-bit); it runs only while re-timing is asked for
         heldEligible = held.init(d11.Get());
@@ -2858,25 +2854,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         UINT copySub = srcSub;
         if (gmSkipPts != INT64_MIN && gmSkipPts == pts && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) { gmSkipPts = INT64_MIN; gmm.merged = false; }   // P664g: merged in the hold-off branch already
         else if (grainMergeOn() && !warming) { gmSkipPts = INT64_MIN; grainMergeRun(src, srcSub, sd, pts, submitFlags, gmHold); }   // before the deband; off: this test only
-        const bool debandNow = debandWanted() && deband.ready();
+        const bool debandNow = deband.runs(*this);
         const bool gmDebandAfter = gmHold && debandNow && sd.Format == DXGI_FORMAT_NV12;   // P567 (N12): this frame's deband runs when it is the held frame
         gmDebandAfterHeld = gmDebandAfter;
         if (gmDebandAfter && !gmNv12DebandLogged) { gmNv12DebandLogged = true; veyra::log::info("pushcore", "grain merge: NV12 with the deband on: merge first, then the deband on the held frame"); }
         bool debanded = false;
-        if (debandNow && !gmDebandAfter && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
+        if (debandNow && !gmDebandAfter && deband.run(*this, *this, src, copySub, sd.Width, sd.Height, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
         // round 19 (HeldFrames.h SourceRing): the tests read the source, not the deband's output (with the driver's quick VSR
         // in the slot, a test-only A/B path, the slot's own picture as before)
         if ((debanded || (gmHold && heldDetecting())) && !qvsr.active() && heldEligible) keepSource(src, srcSub, ingestSeq);   // P664g: route E's hold merges the slot, the test reads the raw frame
-        {
-            const int state = debandNow && (copySrc != src || gmDebandAfter) ? 1 + int(std::min<uint32_t>(settings.debandStrength, 2)) : 0;
-            if (state != debandLogged) {
-                debandLogged = state;
-                veyra::log::info("pushcore", state ? std::format("deband on ({}): {} iteration(s) on the {}x{} NV12 source before the graph",
-                                                                 pushmpc::kDebandPresets[state - 1].name, pushmpc::kDebandPresets[state - 1].iterations, sd.Width, sd.Height)
-                                                   : std::string(debandNow ? "deband off: " + deband.why() : "deband off"));
-                deband.resetTimings();
-            }
-        }
+        deband.note(*this, debandNow, copySrc != src || gmDebandAfter, sd.Width, sd.Height);
         if (slot.freeValue) imm4->Wait(fence12in11.Get(), slot.freeValue);   // GPU-side: graph consumed it
         if (qvsr.active()) {   // Route B: driver RTX VSR scales the source into the slot
             std::string vpErr;
@@ -5170,7 +5157,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         qvsr.reset();
         setPhase("close: buffers, command ring, D3D11-on-12 bridge, D3D12 context");
         for (auto& s : inSlots) s = {};
-        deband = pushmpc::Deband{}; debandEligible = false;
+        deband.close();
         if (grainMeterCTest() && mc.ok && !deviceLost) {   // P728g TEST ONLY: meter (c) close drain: blocking maps of the ring (at most 4 slots, close only), then its worker
             const auto t0 = Clock::now(); const int n = mcPoll(mc, true);
             const bool done = !mc.wk || mc.wk->DrainFor(std::chrono::milliseconds(3000));
@@ -5639,8 +5626,8 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     if (!core || !s || s->structSize < PUSHCORE_STATS_SIZE_M2C) return PUSHCORE_ERROR;
     const uint32_t size = std::min<uint32_t>(s->structSize, uint32_t(sizeof(PushCoreStats)));
     core->st.structSize = size;
-    core->st.debandActive = core->debandWanted() && core->deband.ready() && core->debandLogged > 0 ? 1u : 0u;
-    core->st.debandMs = core->st.debandActive ? core->deband.medianMs() : -1.0;
+    core->st.debandActive = core->deband.active(*core) ? 1u : 0u;
+    core->st.debandMs = core->st.debandActive ? core->deband.pass().medianMs() : -1.0;
     core->st.leasesOut = core->leases.size();
     core->st.pendingFrames = core->pendingOut();   // batches not handed out, XeFG's, the source frames pushcore holds for re-timing
     core->st.heldActive = core->heldDetecting() && !core->flashOnly() ? 1u : 0u;   // the test runs (the route itself may wait for held drawings; P40: not Animation Off's flash test)
