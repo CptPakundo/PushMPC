@@ -156,7 +156,7 @@ inline WinAnimePlan PlanWindowsAnime(const WinAnimeIn& in)
 inline bool PushcoreSrDriverVsr(bool sr, unsigned method) { return sr && (method == 0 || method == 4 || method == 5); }
 // after pushcore opened its upscaler: whether Auto's anime model may be armed beside what it runs (the shared rule,
 // P305 = the MPC filter's P302 rule: beside the driver's VSR above DVD size, taller than 576 lines). The Auto preset
-// is the next check (PushcoreRoute::AnimeStepOk, the bridge's pm_pc_anime_step = the filter's AnimeSrOrFgStep): Prefer
+// is the next check (PushcoreRoute::AnimeStepOk, the bridge's pm_pc_anime_step = the filter's GivesWay): Prefer
 // smoothness keeps the higher frame generation step with VSR; Prefer visuals arms the model, the first time through the
 // bridge's one reopen at the drawn verdict (pm_pc_reopen_drawn, P431: the step Auto budgets for the anime upscaler, never
 // above the open's), later switches through the update

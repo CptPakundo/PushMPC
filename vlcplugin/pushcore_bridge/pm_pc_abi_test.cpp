@@ -375,7 +375,7 @@ static void TestP416()
     const Opened s = OpenInfo(DrawnSr(Base1080()), "Prefer smoothness, sr 1 anime Auto, drawn");
     if (!v.ok || !s.ok) return;
     CHECK(v.i.sr_method == PUSHCORE_SR_METHOD_PMML, "Prefer visuals runs the anime upscaler (%u)", v.i.sr_method);
-    // Prefer smoothness drops the anime upscaler only when it costs a step (AnimeSrOrFgStep); the presets also differ in
+    // Prefer smoothness drops the anime upscaler only when it costs a step (GivesWay); the presets also differ in
     // other ways (Prefer visuals plans the upscaler's top level and the higher frame generation quality first), so the
     // multipliers alone do not say whether a step was lost: the upscaler under Prefer smoothness does
     const bool stepLost = s.i.sr_method != PUSHCORE_SR_METHOD_PMML;
