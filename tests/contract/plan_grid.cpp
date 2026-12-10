@@ -171,7 +171,7 @@ struct Grid {
             Expect("r7.noStep", "rule 7: Auto deband never lowers M against deband Off", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
         // upscaler against frame generation, one rule (methods.h GivesWay): a better upscaler gives way only where that buys frame generation (Visuals: to have
-        // any; Smoothness: any step), and then it does; where neither fits, the cheaper one runs. Reach: the multiplier that fits; 0 = the upscaler alone is too slow. Auto's anime upscaler stays in Visuals
+        // any; Smoothness: any step), and then it does; a late plan gives way to one that fits, else to a cheaper one. Reach: the multiplier that fits; 0 = the upscaler alone is too slow. Auto's anime upscaler stays in Visuals
         if (s.upscaler == Upscaler::Auto && r.sr) {
             const int most = s.preset == AutoPreset::Visuals ? 2 : 99;
             auto reach = [&](const Choice& p) { return std::min(most, p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : p.multiplier >= 2 ? 1 : 0); };
@@ -180,7 +180,8 @@ struct Grid {
                 if (!g.has(UpRowOf(u).cap) || (u == Upscaler::Xess && !FactsOf(g.family).xess)) continue;
                 Settings m = s; m.upscaler = u; before = before && u != r.srMethod;
                 const Choice o = Decide(m, src, d, c, g); const int other = reach(o); const std::string what = id + " " + std::to_string(now) + " vs " + std::to_string(other) + " with " + Narrow(UpscalerStr(u));
-                const bool late = r.predictedMs > r.budgetMs + 1e-6 && o.predictedMs > o.budgetMs + 1e-6;
+                const bool isLate = r.predictedMs > r.budgetMs + 1e-6, late = isLate && o.predictedMs > o.budgetMs + 1e-6;
+                Expect("up.fits", "an upscaler whose plan is late never runs where another one's fits", isLate, late || o.multiplier < r.multiplier, what);
                 Expect("up.late", "where neither plan fits the budget, the cheaper upscaler runs", late && now == other, r.predictedMs <= o.predictedMs + 1e-9, what);
                 Expect("up.first", "the upscaler gives way before frame generation (Visuals: to have any; Smoothness: any step)", most > 2 || r.animeModel < 0, now >= other, what);
                 Expect("up.only", "a better upscaler gives way only where that buys frame generation", before && !late, now > other, what);
@@ -288,6 +289,10 @@ LOGIC_MODULE(plan) {
     }
     // an upscaler picked on a card without it (DLSS SR: RTX VSR runs on an RTX card, FSR on a GTX): planned as what runs
     for (int gi : { 2, 4 }) { Settings s; s.upscaler = Upscaler::Dlss; grid.Row(std::string(kGpus[gi].id) + "/bd1080/4k240/vis/0/c16/upDlss", s, kSrcs[0].s, kDisps[0].d, MakeGpu(kGpus[gi]), {}); }
+    // Prefer visuals' anime upscaler late where the next upscaler fits: by itself beside NR, and with a pinned 2x (up.fits)
+    const GpuRow lateAnime = { "rx7800anime", kRdna3, L"RX 7800 XT", 1u << kCapAnimeSr }; Source drawn = kSrcs[0].s; drawn.contentClass = 1; drawn.contentConf = 0.9f;
+    { Settings s; s.cleanUp = kNrCustom; grid.Row("rx7800anime/bd1080/1440p144/vis/1/c16/nrCustom", s, drawn, kDisps[3].d, MakeGpu(lateAnime), {}); }
+    { Settings s; s.smoother = 2; grid.Row("rx7800anime/bd1080/4k240/vis/1/c16/smoother2", s, drawn, kDisps[0].d, MakeGpu(lateAnime), {}); }
     // the NR sub-grid (LAD-NR1): NR's own drop-down (Auto at each priority, Custom) on the GPUs with an NR runtime, live action
     // (NR Auto's presets run on it), both general presets, incl. the battery display
     // (LAD-NR2: + NR Auto Performance with a pinned 2x, the multiplier the size rung never moves)

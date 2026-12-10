@@ -34,8 +34,8 @@ inline constexpr UpRow kUpRows[] = {
 inline constexpr const UpRow& UpRowOf(Upscaler u) { for (const UpRow& r : kUpRows) if (r.v == u) return r; return kUpRows[0]; }
 // what runs when `asked` is picked: itself where this GPU can, else (and for Auto) RTX VSR on NVIDIA RTX, else FSR, else NIS
 inline Upscaler UpscalerThatRuns(const Gpu& g, Upscaler asked) { return asked != Upscaler::Auto && g.has(UpRowOf(asked).cap) ? asked : g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis; }
-// Auto's upscalers, the best picture first. visuals: the multiplier up to which Prefer visuals lets this one give way: 2 = only to have frame generation
-// at all, 0 = never. levels: it gives way by its own levels inside its plan, so nothing is tried after it. only: just on the families with this flag
+// Auto's upscalers, the best picture first. visuals: the multiplier up to which Prefer visuals lets this one give way while its plan fits: 2 = only to have
+// frame generation at all, 0 = never (the user, 12-05: not even from none to 2x). levels: it gives way by its own levels inside its plan, so nothing is tried after it. only: just on the families with this flag
 struct UpRank { Upscaler v; int visuals = 2; bool levels = false; bool FamilyFacts::*only = nullptr; };
 inline constexpr UpRank kUpRanks[] = { { Upscaler::Anime, 0 }, { Upscaler::Rtx, 2, true }, { Upscaler::Xess, 2, false, &FamilyFacts::xess },
                                        { Upscaler::IntelVsr }, { Upscaler::Fsr }, { Upscaler::Nis } };
@@ -49,11 +49,13 @@ inline int Reach(const Running& run, const Choice& p)
     return p.rung2Carried || p.predictedMs <= p.budgetMs + hold ? p.multiplier : p.multiplier >= 2 ? 1 : 0;
 }
 // The ONE rule for upscaler against frame generation (the user, 12-02 and 12-05): does the better upscaler's plan give way to the next one's? Prefer
-// smoothness: for any multiplier more; Prefer visuals: only up to the better one's own limit above. Where neither fits its budget: to a cheaper one
+// smoothness: for any multiplier more; Prefer visuals: only up to the better one's own limit above. A late plan gives way in both presets: to one that fits
+// (the limit does not protect it), else to a cheaper one
 inline bool GivesWay(AutoPreset preset, const Running& run, const UpRank& u, const Choice& better, const Choice& next)
 {
-    const int most = preset != AutoPreset::Visuals ? PUSHCORE_MAX_MULTIPLIER : u.visuals ? std::max(u.visuals, run.atLeast) : 0, b = Reach(run, better), n = Reach(run, next);
-    if (b == n && b < better.multiplier && n < next.multiplier) return next.multiplier >= better.multiplier && next.predictedMs < better.predictedMs;
+    const int b = Reach(run, better), n = Reach(run, next); const bool late = b < better.multiplier, fits = n == next.multiplier;
+    if (late && !fits && b == n) return next.multiplier >= better.multiplier && next.predictedMs < better.predictedMs;
+    const int most = preset != AutoPreset::Visuals || (late && fits) ? PUSHCORE_MAX_MULTIPLIER : u.visuals ? std::max(u.visuals, run.atLeast) : 0;
     return std::min(n, most) > std::min(b, most);
 }
 // animeMs: the anime upscaler's cost a frame, absolute (PickAnimeSr; PlanState.animeSrMs)
