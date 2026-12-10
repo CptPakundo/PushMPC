@@ -1172,6 +1172,7 @@ public:
         // timed per step (RC1 F7: one close took 9.2 s; the exit helper's line says how long after these steps it ran)
         const int64_t q0 = Qpc();
         ExitMark("filter teardown started");
+        m_displays.Stop();   // first: nothing that is joined below may still wait for the display
         StopContent();   // ContentDetect's worker (the image model's thread ends with m_contentModel)
         if (!m_showKey.empty() && pm::CurrentShow() == m_showKey) pm::SetCurrentShow({});   // round 5: no show playing now
         StopThreads();
@@ -1663,7 +1664,7 @@ public:
             // HDR to SDR (Windows HDR off): PushMPC tone-maps (BGRA out) or the renderer does (HDR10 out). Decided now, as
             // the output format cannot change while playing: Auto's plan for this display (HdrToSdr Auto: the cheaper one)
             EnsureGpu(0);
-            m_display = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
+            m_display = DisplayForPlan();
             m_leadHz = m_display.refreshHz;
             const pm::Choice c = DecideNow(m_cfg.user, m_display);
             m_coreToneMap = !m_display.hdr && (m_cfg.hdrPushFps || c.coreToneMap);
@@ -1849,7 +1850,7 @@ public:
     {
         if (dir == PINDIR_INPUT) {
             if (!m_teardownTail.watch && m_openStarted) m_teardownTail.watch = StartTeardownWatch();   // RC2 F2: a stuck close explains itself
-            StopThreads(); StopWatcher(); StopAuto(); StopContent(); CloseCore(); m_openStarted = false; m_openDeferred = false; m_mode = Mode::None; m_bitrateProbed = false;
+            m_displays.Stop(); StopThreads(); StopWatcher(); StopAuto(); StopContent(); CloseCore(); m_openStarted = false; m_openDeferred = false; m_mode = Mode::None; m_bitrateProbed = false;
             LavRestore();   // LAV's deinterlacer back to the user's settings
         }
         if (dir == PINDIR_OUTPUT) {   // the renderer's VP back as the user had it (logged once the output was connected: failed type attempts break too)
@@ -1912,7 +1913,7 @@ public:
     {
         const int64_t q0 = Qpc();
         Log("Stop requested");
-        m_stopReq = true; m_stepMode = false; WakeAll();
+        m_stopReq = true; m_stepMode = false; WakeAll(); m_displays.Cancel();
         HRESULT hr = CTransformFilter::Stop();
         Log(std::format("Stop done in {:.1f} ms -> 0x{:08X}", QpcMs(Qpc() - q0), uint32_t(hr)));
         return hr;
@@ -2105,13 +2106,14 @@ private:
         { std::lock_guard<std::mutex> lk(g_statusLock); g_gpu = g; g_gpuKnown = m_gpuKnown; }
     }
     // The display's own reported peak, full-frame and minimum luminance of the output showing MPC-HC's window (the display
-    // module's one DXGI walk, platform/display/dxgi_output.h; 0 = not reported);
+    // reader's latest answer; before its first one, which only the connection can be, read here; 0 = not reported);
     // false = no peak. OSD-M7e: the values used (the user's Display peak replaces the reported one) go to the stats overlay
     bool ItmDisplay(float& peak, float& fullFrame)
     {
-        const pm::display::OutputLuminance l = pm::display::ReadOutputLuminance(MonitorFromWindow(pm::PlayerWindow(), MONITOR_DEFAULTTONEAREST));
+        const auto a = m_displays.Latest(); const HWND wnd = a ? a->wnd : pm::PlayerWindow();
+        const pm::display::OutputLuminance l = a ? a->light : pm::display::ReadOutputLuminance(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST));
         peak = float(l.peakNits); fullFrame = float(l.fullFrameNits); float minL = float(l.minNits);
-        const auto pin = m_pin.load(); const pm::hdr::PinView v = pin ? pin->On(pm::PlayerWindow()) : pm::hdr::PinView{}; m_osdSide.pin = int(v.word);
+        const auto pin = m_pin.load(); const pm::hdr::PinView v = pin ? pin->On(wnd) : pm::hdr::PinView{}; m_osdSide.pin = int(v.word);
         if (v.peakNits > 0) { peak = float(v.peakNits); minL = float(v.minNits); if (fullFrame > peak) fullFrame = peak; }   // the pinned calibration's own numbers
         dxgiPeak_ = peak; dxgiFull_ = fullFrame;
         // the user's display peak (a QD-OLED "True Black 400" mode reports what its 1000-nit mode reports)
@@ -2121,7 +2123,7 @@ private:
         return peak > 0.0f;
     }
     float dxgiPeak_ = 0.0f, dxgiFull_ = 0.0f; std::atomic<std::shared_ptr<pm::hdr::ScreenPin>> m_pin;   // m_pin: null without a pick or when Off
-    int64_t m_peakCheckQpc = 0;
+    pm::DisplayReader m_displays{ [](std::function<void()> f) { fs::Detach(std::move(f)); } };   // runs from the input connection to its end
     // MPC Video Renderer's HDR settings for an HDR display (user-approved, ManageMpcVr = 1, the default): its local tone
     // mapping on, type Spline (7), HdrDisplayNits = the display peak (the user's Display peak, else DXGI); one tone mapping,
     // only above the display's peak. The values found first are kept in HKCU\Software\PushMPC\MpcVrBackup (uninstall puts
@@ -2598,9 +2600,14 @@ private:
                 spec->cv.notify_all();
             });
         }
-        // the window's display (NVAPI start, the driver profile read): ready, and cached, before the connection asks for it
-        fs::Detach([] { const int64_t q0 = Qpc(); const pm::Display d = pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Auto, true);
-                        Log(std::format("fast start: display probed in {:.0f} ms ({} {:.3f} Hz)", QpcMs(Qpc() - q0), Narrow(d.name), d.refreshHz)); });
+        m_displays.Start({ pm::PlayerWindow(), m_cfg.user.vrr, true });   // NVAPI's start and the driver profile: asked before the connection needs them
+    }
+    // the open's display: an answer for where the window is now, so the first plan is right (it waits only while there is none; DisplayReader::Now)
+    pm::Display DisplayForPlan()
+    {
+        const int64_t q0 = Qpc(); const auto a = m_displays.Now({ pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia() });
+        Log(std::format("display for the plan: {} {:.3f} Hz, waited {:.0f} ms, asked {} ms ago", Narrow(a->d.name), a->d.refreshHz, QpcMs(Qpc() - q0), pm::display::AgeMs(a->asked, pm::DisplayReader::NowMs())));
+        return a->d;
     }
     void Prewarm()
     {
@@ -3555,7 +3562,7 @@ bool CPushMpcFilter::ShouldDeferOpen()
     NgxKey last;
     { std::lock_guard<std::mutex> lk(g_ngxLock); if (!g_haveNgx) return false; last = g_lastNgx; }
     EnsureGpu(m_gpuLuid);
-    const pm::Display d = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
+    const pm::Display d = DisplayForPlan();
     const NgxKey want = NgxKeyOf(ToCore(m_cfg.user, DecideNow(m_cfg.user, d), d));
     if (want == last) return false;
     m_openDeferred = true;
@@ -3639,7 +3646,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
     const bool legacy = LegacyMode();
     if (!legacy) {
         EnsureGpu(m_gpuLuid);
-        m_display = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
+        m_display = DisplayForPlan();
         m_leadHz = m_display.refreshHz;
         const pm::Choice c = DecideNow(m_cfg.user, m_display);
         ps = ToCore(m_cfg.user, c, m_display);
@@ -6712,7 +6719,7 @@ void CPushMpcFilter::AutoLoop()
     PlanSettings beforeUpgrade = {};
     pm::LadderWord ladTickWord; pm::LadderCapRead ladCapRead; int builtMultNow = 0, runK = 0;   // P667: the tick's one ladder-word read, the cap Decide got, the built multiplier
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load(), ladSerTick = 0, ladDropSeen = m_planDropSerial.load();
-    uint32_t dropWoke = ladDropSeen;   // P773: tickWait's own copy (ladDropSeen moves only in the tick body; comparing it would spin after an early continue)
+    uint32_t displayWoke = m_displays.Changes(), dropWoke = ladDropSeen;   // displayWoke: another display answer wakes the tick (a plan made from the old one is made again); P773: tickWait's own copy (ladDropSeen moves only in the tick body; comparing it would spin after an early continue)
     // W3c-2: Neural Rendering Auto's cut hold. nrCuts: one monotone scene-cut count from per-source deltas (the meter's
     // cut-closed shots; pushcore's cut guard count, which counts only with frame generation: a lower reading = a new core,
     // re-based without adding, so a core reset never swallows a meter cut of the same tick)
@@ -6724,8 +6731,8 @@ void CPushMpcFilter::AutoLoop()
     auto tickWait = [&]() {
         for (int i = 0; i < 20; ++i) {
             if (WaitForSingleObject(m_hAutoStop, 50) != WAIT_TIMEOUT) return false;
-            const uint32_t rNow = m_rateSerial.load(), lNow = m_ladWakeSerial.load(), dNow = m_planDropSerial.load();
-            if (pm::AutoTickWakes(rateWoke, rNow, ladWoke, lNow, dropWoke, dNow)) { rateWoke = rNow; ladWoke = lNow; dropWoke = dNow; return true; }
+            const uint32_t rNow = m_rateSerial.load(), lNow = m_ladWakeSerial.load(), dNow = m_planDropSerial.load(), sNow = m_displays.Changes();
+            if (pm::AutoTickWakes(rateWoke, rNow, ladWoke, lNow, dropWoke, dNow) || sNow != displayWoke) { rateWoke = rNow; ladWoke = lNow; dropWoke = dNow; displayWoke = sNow; return true; }
             if (const uint64_t cNow = m_nrMeterCuts.load(); cNow != nrCutWoke) { nrCutWoke = cNow; if (nrHold.state == 1) return true; }   // W3c-2
         }
         return true;
@@ -6748,7 +6755,9 @@ void CPushMpcFilter::AutoLoop()
         // W3c-2: and while Neural Rendering is on its Auto (the meter's cut-closed shots are its hold's cut signal at 1x)
         m_artInPlay = s.enable && (s.cleanUp == pm::kAuto || s.cleanUp == pm::kNrAuto || s.deband == pm::kAuto || s.vsrStyle == pm::VsrStyle::Auto || s.hdrBoost == pm::HdrBoost::Auto);
         if (g_benchSerial.load() != benchSeen) { benchSeen = g_benchSerial.load(); m_learnedLoaded = false; LoadLearned(); m_lastCostChangeQpc = 0; }
-        pm::Display d = pm::QueryDisplay(wnd, s.vrr, m_gpu.nvidia());
+        m_displays.Ask({ wnd, s.vrr, m_gpu.nvidia() });
+        const auto seen = m_displays.Latest(); if (!seen) continue;   // never waits for the driver (platform/display/reader.h); the open has had an answer
+        const pm::Display& d = seen->d;
         m_leadHz = d.refreshHz;   // P71: the deliverer's lead follows the window's display (a move, a mode change)
         {
             // the deband pass's measured cost and what pushcore runs (its own fallback when a method did not start)
@@ -7312,17 +7321,14 @@ void CPushMpcFilter::AutoLoop()
         if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedSrc = { src.fps, src.nCad }; rateSeen = rateSerial; }
         if (inputs) m_ladAskActed = ladTickWord.costAsk;   // P690: the raised ask is taken as an input once (as the inputs above)
         if (inputsBase) { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); m_sceneCll = InputHdr() && hdrFmt && !d.hdr; if (d.hdr) ConfigureMpcVr(); }   // the boost needs no rebuild
-        // the display's reported peak changes with its mode (some monitors): re-read every 5 s, re-apply when it moved
-        if (!m_peakCheckQpc || QpcMs(q - m_peakCheckQpc) >= 5000.0) {
-            m_peakCheckQpc = q;
-            float pk = 0, fl = 0; const float was = dxgiPeak_, wasFull = dxgiFull_;
-            ItmDisplay(pk, fl);
-            if (was > 0 && (std::fabs(dxgiPeak_ - was) >= 1.0f || std::fabs(dxgiFull_ - wasFull) >= 1.0f)) {
-                Log(std::format("display peak changed: DXGI MaxLuminance {:.0f} -> {:.0f}, MaxFullFrameLuminance {:.0f} -> {:.0f}", was, dxgiPeak_, wasFull, dxgiFull_));
-                bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
-                SetItm(c, c.hdr && hdrFmt && !InputHdr());
-                if (d.hdr) ConfigureMpcVr();
-            }
+        // the display's reported peak changes with its mode (some monitors): re-applied when the reader's answer moved
+        float pk = 0, fl = 0; const float was = dxgiPeak_, wasFull = dxgiFull_;
+        ItmDisplay(pk, fl);
+        if (was > 0 && (std::fabs(dxgiPeak_ - was) >= 1.0f || std::fabs(dxgiFull_ - wasFull) >= 1.0f)) {
+            Log(std::format("display peak changed: DXGI MaxLuminance {:.0f} -> {:.0f}, MaxFullFrameLuminance {:.0f} -> {:.0f}", was, dxgiPeak_, wasFull, dxgiFull_));
+            bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
+            SetItm(c, c.hdr && hdrFmt && !InputHdr());
+            if (d.hdr) ConfigureMpcVr();
         }
         // round 10 ("Count the cost"): the route counted (armed and measured) or gone (the gate disarmed) since the choice
         // Auto last settled on: decided again now, not after the measured-cost path's waits (its 10 s on a graph, 20 s

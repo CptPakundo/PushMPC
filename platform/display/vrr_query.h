@@ -1,6 +1,6 @@
 // VRR state of the window's display (NVIDIA: NVAPI + the driver profile; AMD: ADL FreeSync), the platform probe behind
 // pm::Display's VRR fields. Moved verbatim from filter/src/PushMpcAuto.h (notes-arc1 architecture.md: ProbeVrr leaves the
-// plan header for platform/display); the rules it applies are logic/vrr/policy.h; its caller is QueryDisplay (Auto.h).
+// plan header for platform/display); the rules it applies are logic/vrr/policy.h; its caller is QueryDisplay (reader.h).
 #pragma once
 #include <windows.h>
 #include <cstdint>
@@ -26,8 +26,8 @@ namespace pm {
 // The effective scope is the smaller of the two (each missing value = the driver default 1, fullscreen only). VRR
 // counts as active when the monitor supports it in its mode and the scope covers the window: scope 2, or scope 1 with
 // MPC-HC's window covering its monitor. The driver's "running" flag is display-wide, so it only confirms that
-// prediction (it is not a signal of its own). Fullscreen <-> windowed during playback: the Auto thread re-queries the
-// display every 2 s (pm::Display::operator== includes vrr), so a toggle re-runs the decision once.
+// prediction (it is not a signal of its own). Fullscreen <-> windowed during playback: the display reader (reader.h) sees
+// it and asks again (pm::Display::operator== includes vrr), so a toggle re-runs the decision once.
 // Windows' own "Variable refresh rate" switch (DirectXUserGlobalSettings VRROptimizeEnable) only lets older DirectX 11
 // games use VRR. MPC Video Renderer presents with a flip-model swap chain only with its "Use Flip model" setting on or
 // with HDR output; otherwise it uses a blt swap chain (DXGI_SWAP_EFFECT_DISCARD, Present(1, 0), no tearing flag), so
@@ -227,13 +227,11 @@ inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
     wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
     const vrr::NvProgram np = detail::NvProgramCached(exe);
     p.mode = np.mode; p.request = np.request; p.appOverride = np.appOverride; p.gated = np.f.gated;
-    RECT wr{}; bool fullscreen = false;
-    if (wnd && GetWindowRect(wnd, &wr)) fullscreen = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
     // the prediction for OUR window (G-SYNC is possible or running on the display, and the profile's scope covers the
     // window). capable is pm::vrr::NvCapable, the same rule as the portable routes (vsplugin's vrr_probe.h): the monitor's
     // capability bits alone no longer count (R3). The driver's "VRR running" flag is display-wide (any other program
     // presenting in VRR mode sets it); it shows that G-SYNC is switched on for the display.
-    VrrDecide(p, vrr::NvCapable(p.possible, p.caps, running), running, fullscreen);
+    VrrDecide(p, vrr::NvCapable(p.possible, p.caps, running), running, WindowFullscreen(wnd, mi));
     return p;
 }
 }  // namespace pm

@@ -1,6 +1,6 @@
 // logic/auto/plan_types.h - the plan's facts and result: what Auto's Decide is given about one run (the display, the source, the
 // held-frame route's measured work) and what it answers (Choice), with the bitrate constants its rules read (the budget and the cadence: cadence.h). Plain
-// data: no OS call, GPU or clock. Who fills them: the hosts (Display: QueryDisplay in filter/src/PushMpcAuto.h, the VapourSynth
+// data: no OS call, GPU or clock. Who fills them: the hosts (Display: QueryDisplay in platform/display/reader.h, the VapourSynth
 // and mpv readers); the settings are logic/settings/settings.h, the GPU logic/auto/caps.h, the costs logic/auto/costs.h.
 #pragma once
 #include <algorithm>
