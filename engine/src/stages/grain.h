@@ -1,6 +1,10 @@
-// grain_state.h: the state of the grain removal stage (its passes: PushCoreGrainStage.inl)
+// grain.h: the grain removal stage in the form stage.h asks for: tile capture and meter feed (grain_meter.cpp), the residual-weighted
+// merge with its GPU align, seed and median (grain_merge.cpp). Which frame waits for the merge is the core's (PushCoreGrainStage.inl).
 #pragma once
-#include "engine/src/core_types.h"
+#include "engine/src/core_state.h"
+#include "engine/src/stages/grain_knobs.h"
+#include "engine/src/stages/quick_vsr_state.h"
+#include "engine/src/stages/stage.h"
 #include "pushmpc/src/PushCoreGrainShaders.h"   // the grain removal stage's shader lists
 #include "pushmpc/grain_meter_capture.h"   // P384: the grain meter's tile capture
 #include "pushmpc/grain_meter.h"   // P386: the grain meter's maths on a worker thread (front + back end of the CPU reference)
@@ -12,8 +16,19 @@
 
 namespace pushmpc::core {
 
-// grain removal: tile capture and meter feed, the merge, its GPU align, seed and median, meter (c)
-struct GrainState {
+class GrainStage {
+public:
+    static constexpr stagecost::Stage kStage = stagecost::Grain;
+    // what it reads of the stream: the settings and the stream's shape, whether this is the quick-start graph, the cuts the graph's guard saw, and the
+    // driver upscaler in front of it (its source's size); all of them live as long as the stage
+    void reads(const OpenConfig& config, const bool& quickGraph, const std::atomic<uint64_t>& cutsSeen, const QuickVsrState& quick) {
+        config_ = &config; quickGraph_ = &quickGraph; cutsSeen_ = &cutsSeen; quick_ = &quick.qvsr; quickW_ = &quick.qvsrSrcW; quickH_ = &quick.qvsrSrcH;
+    }
+    bool open(Device11& device);   // its shaders when the setting is on; false = not available here (why())
+    void close();
+    bool ready() const { return !gmm.broken; }
+    const std::string& why() const { return grainWhy; }
+    void drain(bool deviceLost);   // TEST ONLY: what the meter still has in hand, read and logged before the close
     // ---- P384 (grain_meter_capture.h): the grain meter's tile capture ----
     // The 16 tiles of the source frames of up to 4 triplets per shot are copied (the caller's slice, before the deband) into
     // one of 3 staging textures (P533; was 2) (3 slots of 4 x 4 tiles stacked: 2048 x 6144, the source's format) and read back with
@@ -72,17 +87,6 @@ struct GrainState {
     // All of them are compiled with the core (shaders/d3d11.cmake). grainShaders() creates the stage's set at the open, or at the first picture after
     // the setting went on live. A device that refuses one, or a later set-up step that fails, ends in grainOff(): the stage is off and says why.
     std::string grainWhy;
-    // P418: hold-one-frame on the direct path while the merge runs: frame t waits for t+1's submit, gets the merged
-    // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
-    // seek/reload/close drop it. Counts in pendingOut().
-    int64_t gmSkipPts = INT64_MIN;   // P664g: the frame whose merge already ran in the hold-off branch (its BUSY resubmit skips it)
-    // P686g (route Q, TEST ONLY): q = the held frame entered on the queue path; it leaves into pendingIn (gmQOut), never straight to the graph
-    struct GmHeld { bool on = false, debandPending = false, q = false; uint32_t slot = 0; uint64_t copyValue = 0, seq = 0; int64_t pts = 0; uint32_t flags = 0; bool haveTiming = false; PushCoreSubmitTiming timing{}; } gmHeld;
-    int gmNoHoldSeen = 0;   // P637g TEST ONLY: non-warm-up submits counted for PUSHMPC_TEST_GRAIN_MERGE_NOHOLD
-    uint64_t gmHeldMerged = 0, gmHeldPlain = 0, gmDebandHeldRuns = 0; bool gmNv12DebandLogged = false;   // P566; P567: deband runs on held frames
-    uint64_t gmHeldEntered = 0, gmHeldDropped = 0, gmSwitchMerged = 0, gmSwitchCut = 0, gmBusySite[6] = {};   // P671g TEST ONLY: closed hold totals + BUSY per site (knob on)
-    int64_t gmBusyPts = INT64_MIN; std::chrono::steady_clock::time_point gmBusyT0{};
-    uint64_t gmQHeldRefused = 0;   // P686g TEST ONLY: canSubmit refusals the q held frame decided (cap or slot)
     // ---- TEST ONLY (P452, R7b-5, PUSHMPC_TEST_GRAIN_MERGE=2): the chain arm on the meter tile (1184,554) 512 ----
     // The offline tools of P445/P449 (gpuchain, gpuwarp, gpuseed) on 512 crops of the 3 ring frames: GPU 4x4 means -> blocking read-back ->
     // PcSeedFromMeans (CPU, reference code) -> seeded neighbour -> 4-level align + 2 refine passes + pix -> GmWarp of the unseeded neighbour
@@ -166,6 +170,88 @@ struct GrainState {
     bool mcNoDoublesLogged = false;   // P728g: once per session (McState is reset on a size change)
     bool mcTNv12Logged = false;   // P790g
     bool mcTDumped = false;   // P800g: the tile dump once per session (outside McState, which the close resets)
+
+    // ---- the passes ----
+    // ---- the ONE switch: PushCoreSettings.grainRemoval ----
+    // 1 (On) and 2 (Auto) run the same stage: the merge's levels are the meter's measured ones, so a shot without grain evidence (or not measured
+    // yet) passes through unchanged. Never on the quick-start graph (it ends before a shot's first table). The TEST knobs only override.
+    bool grainOn() const { return config_ && config_->haveSettings && config_->settings.grainRemoval != 0 && !*quickGraph_; }
+    int grainMergeMode() const { const int k = grainMergeKnob(); return k ? k : grainOn() ? 2 : 0; }
+    bool grainMergeOn() const { return grainMergeMode() != 0; }
+    bool grainMeterOn() const { return grainMeterKnob() || grainOn(); }
+    bool grainMergeProduct() const { return grainMergeMode() == 2 && !grainMergeTileKnob(); }
+    bool grainMergeTileOnly() const { return grainMergeTileKnob() || grainMergeProduct(); }
+    bool grainMergeFull() const { return grainMergeFullKnob() || grainMergeProduct(); }
+    bool grainMergeMedExact() const { return grainMergeMedKnob() || grainMergeProduct(); }
+    void grainReset();
+    bool gmRefuseOnce(uint64_t shot, uint64_t triplet);
+    void gmEndState(uint64_t shot, int triplet, const std::string& st);
+    static uint64_t gmReleaseN() { static const uint64_t n = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_METER_RELEASE_N"); const int v = e ? std::atoi(e) : 24; return uint64_t(v > 0 ? v : 24); }(); return n; }
+    void gmResetStages();
+    void grainMeterCapture(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, uint32_t submitFlags);
+    bool grainOff(const char* what, HRESULT hr);
+    bool grainShaders(bool nv);
+    bool d11Doubles() const { return pushmpc::grainshaders::Doubles(d11.Get()); }
+    void gmSlotDump();
+    void cutCopy(uint64_t s);
+    void grainMergeRun(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, int64_t pts, uint32_t submitFlags, bool shownUsed);
+    pushmpc::grainshaders::Arm grainArm(const Gm2State& g) const { return { g.meter, g.alignDbl, grainMergeFull(), grainMergeMedExact(), grainMergeCutG(), gmBlockPerturb() }; }
+    // P515 (step 3b part 1, TEST ONLY): the meter path's align set: double kernels (bit-exact vs the meter's CPU align, P512), RC/RF = the meter's
+    // (kMeterRC / kMeterRF). Created on first use under the knob; P516: gmADrive = the one-tile gate (origin, stacked-texture source, read-back).
+    bool gmAInit() { if (gmA.init) return true; if (gmA.broken) return false; gmA.meter = true; gmA.alignDbl = true; return gm2Init(gmA); }
+    Gm2Tex& gm2Mk(uint32_t w, uint32_t h, DXGI_FORMAT f) { return gm2Mk(gm2, w, h, f); }
+    Gm2Tex& gm2Mk(Gm2State& g, uint32_t w, uint32_t h, DXGI_FORMAT f);
+    static bool gmBlockPerturb() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_BLOCK_PERTURB", "1"); return on; }   // P564 TEST ONLY negative control
+    bool gm2Init(Gm2State& g);
+    bool gm2Init() { return gm2Init(gm2); }
+    void gm2MedDump(Gm2State& g, int n, int l, uint32_t pny, uint32_t pnx);
+    void gm2MedSyn(Gm2State& g, int n, int l, uint32_t N);
+    void gm2Chain(Gm2State& g, ID3D11ShaderResourceView* const src[3], const unsigned oy[3], const unsigned ox[3], Gm2Tex* centre, const int (*seed)[2], int rf, Gm2Tex* fl[2]);
+    static const std::vector<int>& gmATiles();
+    static bool gmATilesSet() { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_ALIGN_TILES"); return e && *e; }
+    static int gmATriplets() { static const int n = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_ALIGN_TRIPLETS"); const int v = e ? std::atoi(e) : 1; return std::clamp(v, 1, 64); }(); return n; }
+    void gmADrive(GmStage& st);
+    static void gmAFlowsOf(const std::vector<float>& v, const int sd[2][2], const double gp[2], pushmpc::grainmeter::TileFlows& o);
+    static int gmAFeedFloat() { static const int f = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_FLOAT"); return !e ? 0 : std::strcmp(e, "1") == 0 ? 1 : std::strcmp(e, "alt") == 0 ? 2 : 0; }(); return f; }
+    void gmAFeedFree(GmAFeedEnt& e);
+    void gmAFeedReset() { for (auto& e : gmAF) gmAFeedFree(e); }
+    static int gmAFeedWrong() { static const int w = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_FLOWS_WRONG"); return !e ? 0 : std::strcmp(e, "rf4") == 0 ? 1 : std::strcmp(e, "zero") == 0 ? 2 : 0; }(); return w; }
+    static const std::vector<int>& gmAFeedDrop();
+    // P545 TEST ONLY: PUSHMPC_TEST_GPU_METER_PROFILE=1: timestamp marks at each pass group of the feed chain (inside the P537 disjoint pair) with
+    // CPU counts (Dispatch calls, copies + clears, constant-buffer updates, thread groups); one line per group when read. _PROFILE_TILES=N: only the
+    // first N tiles are recorded (the triplet then gets no GPU flows: the worker's CPU path). Unset: no marks, no change.
+    static bool gmProfOn() { static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE")); return on; }
+    static int gmProfTiles() { static const int n = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE_TILES"); const int v = e ? std::atoi(e) : 0; return v > 0 ? std::min(v, pushmpc::grainmeter::kTiles) : pushmpc::grainmeter::kTiles; }(); return n; }
+    static bool gmProfSplit() { static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE_SPLIT")); return on; }
+    void gmPS(int l, int k) { if (gmProfE && (gmProfSplit() || gm2PSplit)) gmPMark(13 + l * 6 + k); }
+    static std::string gmPNm(int g);
+    void gmPMark(int grp);
+    void gmAFeed(GmStage& st);
+    void gmAFeedPoll(uint64_t gmShot);
+    static int gm2ProfMode();
+    void gm2ProfPoll(uint32_t FW, uint32_t FH);
+    bool gm2Ready(uint32_t vw, uint32_t vh);
+    bool gm2SeedOnly(uint64_t s, uint32_t vw, uint32_t vh);
+    int mcPoll(McState& mc, bool block);
+    bool mcInit(McState& mc, uint32_t W, uint32_t H);
+    bool mcTilesReady() { return mcInit(mcT, 2048, 2048); }   // P790g TEST ONLY: the atlas = the capture stage's 4 x 4 cells of 512
+    void mcTileRun(GmStage& st);
+    void mcRun(McState& mc, ID3D11ShaderResourceView* g, ID3D11ShaderResourceView* w0, ID3D11ShaderResourceView* w1, ID3D11ShaderResourceView* f0, ID3D11ShaderResourceView* f1, uint32_t W, uint32_t H, const char* dump, uint64_t frame, uint64_t shot = 0, int trip = -1, uint64_t idx = 0, bool cells = false);
+    void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF);
+
+private:
+    ComPtr<ID3D11Device> d11;
+    ComPtr<ID3D11DeviceContext> imm;
+    const OpenConfig* config_ = nullptr;
+    const bool* quickGraph_ = nullptr;
+    const std::atomic<uint64_t>* cutsSeen_ = nullptr;
+    const pushmpc::QuickVsr* quick_ = nullptr;
+    const uint32_t *quickW_ = nullptr, *quickH_ = nullptr;
+};
+static_assert(Stage<GrainStage>);
+
+struct GrainState {
+    GrainStage grain;
 };
 
 }  // namespace pushmpc::core

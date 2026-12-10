@@ -1,5 +1,5 @@
 #pragma once
-// The grain removal stage's D3D11 compute shaders (the stage: PushCoreGrainStage.inl): the passes' handles and, per input format and test arm,
+// The grain removal stage's D3D11 compute shaders (the stage: engine/src/stages/grain.h): the passes' handles and, per input format and test arm,
 // which of the shaders compiled with the core (shaders/d3d11.cmake) each pass runs. Only the lists: PushCoreShaderBlobs.h Create makes them.
 #include "PushCoreShaderBlobs.h"
 #include "d3d11_built.h"
