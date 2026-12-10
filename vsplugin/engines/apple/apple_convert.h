@@ -26,6 +26,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "../../../logic/auto/cadence.h"   // the best multiplier on this screen, the share of the frame interval a plan may use
 
 namespace pmvs::apple {
 
@@ -255,15 +256,10 @@ inline AppleK DecideAppleK(int smoother, double srcFps, double displayHz)
     if (smoother >= 2) { r.k = std::min(smoother, kAppleMaxK); snprintf(b, sizeof(b), "x%d (your setting)", r.k); r.why = b; return r; }
     if (displayHz <= 0) { r.k = 2; r.why = "Auto: display rate unknown: x2"; return r; }
     const int maxK = std::clamp(int(std::floor(displayHz / srcFps + 0.02)), 1, kAppleMaxK);
-    // the even cadence at a fixed refresh (PushMpcAuto.h's rule; ProMotion / VRR is not known here): among x1..maxK the one
-    // that shows frames shortest, a tie going to the even cadence, then the larger (24p at 240 Hz: x10, one refresh each; 120 Hz: x5)
-    double bestHold = 1e9; bool bestEven = true; r.k = 1;
-    for (int k = 1; k <= maxK; ++k) {
-        const double q = displayHz / (srcFps * k), n = std::round(q);
-        const bool even = n >= 1 && std::fabs(q - n) / n <= 0.02;
-        const double hold = std::max(1.0, even ? n : std::ceil(q)) * 1000.0 / displayHz;
-        if (k == 1 || hold < bestHold - 0.05 || (std::fabs(hold - bestHold) <= 0.05 && (even || !bestEven))) { r.k = k; bestHold = hold; bestEven = even; }
-    }
+    // a fixed refresh (ProMotion / VRR is not known here): the best of x1..maxK on this screen (24p at 240 Hz: x10, one refresh each; 120 Hz: x5)
+    pm::BestOnScreen best;
+    for (int k = 1; k <= maxK; ++k) best.Offer(k, displayHz, false, srcFps);
+    r.k = best.k;
     snprintf(b, sizeof(b), "Auto: display %.2f Hz / source %.3f fps: x%d%s", displayHz, srcFps, r.k, r.k < maxK ? " (the even cadence)" : "");
     r.why = b;
     return r;
@@ -395,14 +391,15 @@ inline bool SrContentRedo(const SrContent& used, int measuredCls, std::string sr
     const bool orderFollowsContent = srMode.empty() || srMode == "auto" || srMode == "2";
     return !used.pinned && srRunning && orderFollowsContent && measuredCls != 0 && (measuredCls == 1) != used.anime;
 }
+// what a source frame may take (ms): the real-time check, its note and Ladder (VideoToolbox runs on the ANE / GPU; the copies need the rest)
+inline double FrameBudgetMs(double srcFps) { return 1000.0 / (srcFps > 0 ? srcFps : 23.976) * pm::kBudgetShare; }
 // Configure's real-time check: per source frame the chain runs one interpolation call (fiMs, for all phases), the
-// optical flow (flowMs) and k super-resolution calls (srMs each); it must fit Ladder's share of the frame interval
+// optical flow (flowMs) and k super-resolution calls (srMs each)
 inline bool FitsRealTime(double srMs, double fiMs, double flowMs, int k, double srcFps, double* costOut = nullptr)
 {
-    const double budget = 1000.0 / (srcFps > 0 ? srcFps : 23.976) * 0.85;
     const double cost = srMs * double(std::max(1, k)) + fiMs + flowMs;
     if (costOut) *costOut = cost;
-    return cost <= budget;
+    return cost <= FrameBudgetMs(srcFps);
 }
 
 // ------------------------------------------------------------------------------------------------ denoise
@@ -441,8 +438,7 @@ inline DenoisePick DecideDenoise(std::string mode, std::string strength)
 class Ladder {
 public:
     static constexpr int kOverRun = 24;
-    static constexpr double kShare = 0.85;   // of the source frame interval (VideoToolbox runs on the ANE / GPU; the copies need the rest)
-    void Init(double srcFps, bool srOn, int exponent) { m_budget = 1000.0 / (srcFps > 0 ? srcFps : 23.976) * kShare; m_sr = srOn; m_exp = exponent; m_level = 0; m_over = 0; }
+    void Init(double srcFps, bool srOn, int exponent) { m_budget = FrameBudgetMs(srcFps); m_sr = srOn; m_exp = exponent; m_level = 0; m_over = 0; }
     // returns true when this pair changed the level
     bool Record(double ms)
     {

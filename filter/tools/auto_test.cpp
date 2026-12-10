@@ -814,27 +814,27 @@ int main()
             const Choice fp = Decide({}, pal, d, {}, rtx50);
             check(fd.srMethod == Upscaler::Rtx && fd.animeSrNote.find(L"candidate") == 0 && fd.animeSrNote.find(L"DVD size and below") != std::wstring::npos && fp.srMethod == Upscaler::Rtx,
                   L"anime SR (P302): DVD size (480 / 576 lines) on RTX: the driver's VSR stays first; the candidate is named", fd.animeSrNote);
-            {   // P676 (B1): the FG ladder's upscaler cap (Costs.ladderUpCap) as a Decide input; each row with a flipping arm
-                auto capC = [](int k) { Costs c; c.ladderUpCap = k; return c; };
-                const Choice l0 = Decide({}, live, d, {}, rtx50), l2 = Decide({}, live, d, capC(2), rtx50), l3 = Decide({}, live, d, capC(3), rtx50), l4 = Decide({}, live, d, capC(4), rtx50);
+            {   // P676 (B1): the FG ladder's upscaler cap (Running.ladderUpCap) as a Decide input; each row with a flipping arm
+                auto capC = [](int k) { Running c; c.ladderUpCap = k; return c; };
+                const Choice l0 = Decide({}, live, d, {}, rtx50), l2 = Decide({}, live, d, {}, rtx50, capC(2)), l3 = Decide({}, live, d, {}, rtx50, capC(3)), l4 = Decide({}, live, d, {}, rtx50, capC(4));
                 auto sameFg = [&](const Choice& x) { return x.multiplier == l0.multiplier && x.fgMethod == l0.fgMethod && x.fgQuality == l0.fgQuality; };
                 check(l0.srMethod == Upscaler::Rtx && l0.srLevel > 3 && l2.srLevel <= 3 && l3.srLevel <= 2 && l4.srLevel == 1 && sameFg(l2) && sameFg(l3) && sameFg(l4)
                       && l4.predictedMs < l0.predictedMs && l0.multiplier >= 2,
                       L"ladder upscaler cap (P676): codes 2 / 3 / 4 clamp Auto's RTX VSR level to 3 / 2 / 1 at the same multiplier, method and quality (arm: code 0 -> level 4)",
                       std::format(L"levels {} / {} / {} / {}; {}x q {} ms {:.2f} -> {:.2f}", l0.srLevel, l2.srLevel, l3.srLevel, l4.srLevel, l0.multiplier, l0.fgQuality, l0.predictedMs, l4.predictedMs));
                 Settings sh4; sh4.sharper = 4;
-                const Choice p4 = Decide(sh4, live, d, capC(4), rtx50);
-                // CAD-23: the half's multiplier floor (Costs.ladderFloor) the same way: Auto's pick never below it, a pinned multiplier ignores it
-                Costs hv; hv.base4k = 100.0; Costs hf = hv; hf.ladderFloor = 4; Settings pin2; pin2.smoother = 2;
-                const Choice h0 = Decide({}, live, d, hv, rtx50), h4 = Decide({}, live, d, hf, rtx50), hp = Decide(pin2, live, d, hf, rtx50);
+                const Choice p4 = Decide(sh4, live, d, {}, rtx50, capC(4));
+                // CAD-23: the half's multiplier floor (Running.ladderFloor) the same way: Auto's pick never below it, a pinned multiplier ignores it
+                Costs hv; hv.base4k = 100.0; Running hf; hf.ladderFloor = 4; Settings pin2; pin2.smoother = 2;
+                const Choice h0 = Decide({}, live, d, hv, rtx50), h4 = Decide({}, live, d, hv, rtx50, hf), hp = Decide(pin2, live, d, hv, rtx50, hf);
                 // CAD-24: the floor with the kept cap binds the GRAPH k on a mixed-speed source (24p + 30p): cap 4 -> graph 4 (arm: floor alone -> part B graph 5)
-                Source mix = live; mix.fps = 29.97; mix.cad[0] = 23.976; mix.cad[1] = 29.97; mix.nCad = 2; Costs f4; f4.ladderFloor = 4; Settings cap4; cap4.autoCap = 4;
-                const int gk = GraphMultOf(Decide(cap4, mix, d, f4, rtx50)), gk0 = GraphMultOf(Decide({}, mix, d, f4, rtx50));
+                Source mix = live; mix.fps = 29.97; mix.cad[0] = 23.976; mix.cad[1] = 29.97; mix.nCad = 2; Running f4; f4.ladderFloor = 4; Settings cap4; cap4.autoCap = 4;
+                const int gk = GraphMultOf(Decide(cap4, mix, d, {}, rtx50, f4)), gk0 = GraphMultOf(Decide({}, mix, d, {}, rtx50, f4));
                 check(p4.srLevel == 4 && l4.srLevel == 1 && h0.multiplier < 4 && h4.multiplier == 4 && hp.multiplier == 2 && gk == 4 && gk0 > 4,
                       L"ladder Decide inputs (P676, CAD-23/24): a pinned RTX VSR level ignores the upscaler cap, a pinned multiplier the half's floor; floor + cap bind the graph k (arms: Auto's level under code 4 -> 1; over budget Auto's k < 4, floor 4 -> 4; 24p+30p floor alone graph > 4)",
                       std::format(L"pinned level {} under code 4; Auto level {}; over budget k {} -> floor 4 k {}, pinned 2x {}; mixed graph k {} (floor alone {})", p4.srLevel, l4.srLevel, h0.multiplier, h4.multiplier, hp.multiplier, gk, gk0));
                 Settings pinAn; pinAn.upscaler = Upscaler::Anime;
-                const Choice a1 = Decide({}, bd, d, capC(1), rtx50), pa1 = Decide(pinAn, bd, d, capC(1), rtx50);
+                const Choice a1 = Decide({}, bd, d, {}, rtx50, capC(1)), pa1 = Decide(pinAn, bd, d, {}, rtx50, capC(1));
                 check(f.srMethod == Upscaler::Anime && a1.srMethod == Upscaler::Rtx && a1.animeModel < 0 && pa1.srMethod == Upscaler::Anime,
                       L"ladder upscaler cap (P676): code 1 turns Auto's anime upscaler off (RTX VSR instead); a pinned anime upscaler keeps it (arm: code 0 -> anime)",
                       std::format(L"code 0 {}, code 1 {}, pinned under code 1 {}", int(f.srMethod), int(a1.srMethod), int(pa1.srMethod)));
@@ -842,32 +842,32 @@ int main()
                 // (P801: the base is Auto's plan under the taken code, as the filter's Decide under the word's ask; it was the
                 // uncapped plan, which offered a same-plan code 5 at taken 4)
                 auto next = [&](const Settings& st, int taken) {
-                    const Choice b = Decide(st, live, d, capC(taken), rtx50);
+                    const Choice b = Decide(st, live, d, {}, rtx50, capC(taken));
                     Settings ts = st; ts.autoCap = b.multiplier;
-                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, live, d, capC(k), rtx50); });
+                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, live, d, {}, rtx50, capC(k)); });
                 };
                 const int n0 = next({}, 0), n2 = next({}, 2), n4 = next({}, 4), np = next(sh4, 0);
                 check(n0 == 2 && n2 == 3 && n4 == 0 && np == 0,
                       L"ladder upscaler cap (P676): the published code skips a same-plan code (anime off on live action), re-arms per taken code, ends at the last level; pinned -> 0 (arm: Auto -> 2)",
                       std::format(L"taken 0 -> {}, taken 2 -> {}, taken 4 -> {}, pinned level -> {}; drawn 1080p (info) -> {}", n0, n2, n4, np,
                                   [&] { const Choice b = Decide({}, bd, d, {}, rtx50); Settings ts; ts.autoCap = b.multiplier;
-                                        return LadderUpCapNext(b, 0, [&](int k) { return Decide(ts, bd, d, capC(k), rtx50); }); }()));
+                                        return LadderUpCapNext(b, 0, [&](int k) { return Decide(ts, bd, d, {}, rtx50, capC(k)); }); }()));
                 // P801 (C2): code 5 = Auto's deband off, the last per-frame-cost rung (low-bitrate 8-bit live action: Auto deband on)
                 Source lb = live; lb.bppEq = 0.2;
-                const Choice b4 = Decide({}, lb, d, capC(4), rtx50), b5 = Decide({}, lb, d, capC(5), rtx50), b0 = Decide({}, lb, d, {}, rtx50);
+                const Choice b4 = Decide({}, lb, d, {}, rtx50, capC(4)), b5 = Decide({}, lb, d, {}, rtx50, capC(5)), b0 = Decide({}, lb, d, {}, rtx50);
                 check(!live.tenBit && !l4.deband && b0.deband && b4.deband && !b5.deband && b5.srLevel == 1 && b4.srLevel == 1 && b5.multiplier == b4.multiplier && b5.fgMethod == b4.fgMethod &&
                       b5.fgQuality == b4.fgQuality && b5.guardFlow == b4.guardFlow && b5.predictedMs < b4.predictedMs - 1e-6 && b5.debandNote.find(L"to keep the frame rate") != std::wstring::npos && b5.debandNote.find(L"code") == std::wstring::npos,
                       L"ladder upscaler cap (P801): code 5 turns Auto's deband off at level 1, the same multiplier, method, quality and guard, cheaper (arm: code 4 -> deband on)",
                       std::format(L"deband code 0/4/5 {}/{}/{}; levels {} / {}; {}x q {} guard {}/{}; ms {:.3f} -> {:.3f}; {}", b0.deband, b4.deband, b5.deband, b4.srLevel, b5.srLevel,
                                   b5.multiplier, b5.fgQuality, b4.guardFlow, b5.guardFlow, b4.predictedMs, b5.predictedMs, b5.debandNote));
                 Settings pinDb; pinDb.deband = 1;
-                const Choice pd5 = Decide(pinDb, lb, d, capC(5), rtx50);
+                const Choice pd5 = Decide(pinDb, lb, d, {}, rtx50, capC(5));
                 check(pd5.deband && !b5.deband, L"ladder upscaler cap (P801): a pinned deband ignores code 5 (arm: Auto's deband under code 5 -> off)",
                       std::format(L"pinned {}, Auto {}", pd5.deband, b5.deband));
                 auto nextOn = [&](const Source& sr, int taken) {
-                    const Choice b = Decide({}, sr, d, capC(taken), rtx50);   // the filter's base: Auto's plan under the taken code
+                    const Choice b = Decide({}, sr, d, {}, rtx50, capC(taken));   // the filter's base: Auto's plan under the taken code
                     Settings ts; ts.autoCap = b.multiplier;
-                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, sr, d, capC(k), rtx50); });
+                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, sr, d, {}, rtx50, capC(k)); });
                 };
                 const int lb4 = nextOn(lb, 4), lb5 = nextOn(lb, 5), bd4 = nextOn(bd, 4);
                 check(lb4 == 5 && lb5 == 0 && bd4 == 5 && n4 == 0,
@@ -878,9 +878,9 @@ int main()
                     Display db = d; db.battery = true;
                     auto nextBat = [&](BatteryMode m) {
                         Settings bs; bs.onBattery = m;
-                        Settings ts = bs; ts.autoCap = Decide(bs, lb, db, capC(4), rtx50).multiplier;
-                        const Choice b = Decide(ts, lb, db, capC(4), rtx50);   // the base under the same cap (P820: Light re-costs the 2x plan; the uncapped base has its own row below)
-                        return LadderUpCapNext(b, 4, [&](int k) { return Decide(ts, lb, db, capC(k), rtx50); });
+                        Settings ts = bs; ts.autoCap = Decide(bs, lb, db, {}, rtx50, capC(4)).multiplier;
+                        const Choice b = Decide(ts, lb, db, {}, rtx50, capC(4));   // the base under the same cap (P820: Light re-costs the 2x plan; the uncapped base has its own row below)
+                        return LadderUpCapNext(b, 4, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
                     };
                     const int light = nextBat(BatteryMode::Light), same = nextBat(BatteryMode::Same);
                     check(light == 0 && same == 5, L"ladder upscaler cap (P809): battery Light (deband off anyway) offers no code 5 after 4 (arm: OnBattery = Same -> 5)",
@@ -890,8 +890,8 @@ int main()
                     {
                         Settings ls; ls.onBattery = BatteryMode::Light; ls.autoCap = 2;
                         Settings ss = ls; ss.onBattery = BatteryMode::Same;
-                        const Choice cl = Decide(ls, live, db, capC(4), rtx50), cs = Decide(ss, live, db, capC(4), rtx50);
-                        const Costs kc = capC(4);
+                        const Choice cl = Decide(ls, live, db, {}, rtx50, capC(4)), cs = Decide(ss, live, db, {}, rtx50, capC(4));
+                        const Costs kc{};
                         const double want = cs.guardFlow ? kc.guardFlow * kc.card : 0.0;
                         check(cl.multiplier == 2 && cs.multiplier == 2 && cl.srLevel == 1 && cs.srLevel == 1 && !cl.deband && !cs.deband && cl.fgMethod == cs.fgMethod && cl.fgQuality == cs.fgQuality
                               && cs.guardFlow && std::abs((cs.predictedMs - cl.predictedMs) - want) < 1e-6,
@@ -905,7 +905,7 @@ int main()
                         const Choice fb = Decide(bs, lb, db, {}, rtx50);
                         Settings ts = bs; ts.autoCap = fb.multiplier;
                         const Choice t0 = Decide(ts, lb, db, {}, rtx50);
-                        const int nb = LadderUpCapNext(fb, 0, [&](int k) { return Decide(ts, lb, db, capC(k), rtx50); });
+                        const int nb = LadderUpCapNext(fb, 0, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
                         check(fb.multiplier == 2 && t0.multiplier == 2 && fb.fgMethod == t0.fgMethod && fb.fgQuality == t0.fgQuality && fb.srLevel == t0.srLevel
                               && std::abs(fb.predictedMs - t0.predictedMs) < 1e-6 && nb == 4,
                               L"ladder upscaler cap (P820): battery Light, the filter's uncapped base costs the 2x plan that runs: taken 0 -> 4 (arm: costed before the clamp -> 1)",
@@ -1020,9 +1020,9 @@ int main()
                     const Choice r1 = Decide(s1, live, d, cc, rtx50);
                     if (r.multiplier >= 2 && r.sr && r.srLevel >= 2) { if (r.guardFlow) ++raisedWithFlow; else if (r1.guardFlow && r1.multiplier == r.multiplier) ++raisedNoFlow; }
                     for (const Settings& st : { sm, Settings{} }) {
-                        Costs c1 = cc; c1.guardFlowRunning = 1;
-                        Costs c0 = cc; c0.guardFlowRunning = 0;
-                        const Choice n = Decide(st, live, d, cc, rtx50), h = Decide(st, live, d, c1, rtx50), o = Decide(st, live, d, c0, rtx50);
+                        Running c1; c1.guardFlowRunning = 1;
+                        Running c0; c0.guardFlowRunning = 0;
+                        const Choice n = Decide(st, live, d, cc, rtx50), h = Decide(st, live, d, cc, rtx50, c1), o = Decide(st, live, d, cc, rtx50, c0);
                         if (n.multiplier >= 2 && !n.guardFlow && h.guardFlow) ++held;
                         if (h.multiplier >= 2 && h.guardFlow && h.predictedMs > h.budgetMs + kGuardFlowHoldMs + 1e-9) ++overHold;
                         if (o.guardFlow != n.guardFlow || o.srLevel != n.srLevel || o.multiplier != n.multiplier) ++offDiffers;
@@ -1729,8 +1729,8 @@ int main()
                         // (NR 7.78 ms): DLSS-G 2x 12.2 + 1 (fixed refresh) fits 14.18 without the margin, not with it -> x1; 0.60 (6.22 ms):
                         // DLSS-G 2x 10.6 + 1 + 2.5 fits -> stays x2; 0.80 (x1 by the margin alone: 12.7 + 1 + 2.5 = 16.2 > 14.18 + the 1.5 tier hold)
                         // with DLSS-G q0 2x running: waived -> x2 (only the waiver keeps it; the plan fits without the margin). Case A (23.976p) above: no pick changed by the margin.
-                        Costs run80 = store(0.80); run80.fgRunningMethod = int(FgMethod::Dlssg); run80.fgRunningQ = 0; run80.fgRunningMult = 2;
-                        const Choice m75 = Decide(na, b60, d144, store(0.75), g40), m60 = Decide(na, b60, d144, store(0.60), g40), w80 = Decide(na, b60, d144, run80, g40);
+                        Running run80; run80.fgRunningMethod = int(FgMethod::Dlssg); run80.fgRunningQ = 0; run80.fgRunningMult = 2;
+                        const Choice m75 = Decide(na, b60, d144, store(0.75), g40), m60 = Decide(na, b60, d144, store(0.60), g40), w80 = Decide(na, b60, d144, store(0.80), g40, run80);
                         check(m75.nr && m75.multiplier == 1 && m75.stoppedAt.find(L"beside NR needs 2.5 ms spare") != std::wstring::npos,
                               L"NRS6 margin: FG beside NR that fits only without the 2.5 ms margin stays off (RTX 40, 4K 59.94p, 0.75/Mpx)",
                               std::format(L"x{} {} {:.2f}/{:.2f} | {}", m75.multiplier, FgMethodLabel(m75.fgMethod), m75.predictedMs, m75.budgetMs, m75.stoppedAt.substr(0, 260)));
@@ -1784,8 +1784,8 @@ int main()
                               std::format(L"visuals x{} {} {:.2f}/{:.2f} | performance x{} {} {} {:.2f}/{:.2f}", ov.multiplier, NrSizeLabel(ov.nrDials.size), ov.predictedMs, ov.budgetMs,
                                           op.multiplier, FgMethodLabel(op.fgMethod), NrSizeLabel(op.nrDials.size), op.predictedMs, op.budgetMs));
                         // hysteresis: 0.55/Mpx (native fits 2x from scratch, < 1.5 ms spare) -> native; running 1440p 2x -> stays 1440p
-                        Costs hy = store(0.55); hy.fgRunningMethod = int(FgMethod::Dlssg); hy.fgRunningQ = 0; hy.fgRunningMult = 2; hy.nrRunningSize = 5;
-                        const Choice h0 = Decide(nap, b60, d144, store(0.55), g40), h1 = Decide(nap, b60, d144, hy, g40);
+                        Running hy; hy.fgRunningMethod = int(FgMethod::Dlssg); hy.fgRunningQ = 0; hy.fgRunningMult = 2; hy.nrRunningSize = 5;
+                        const Choice h0 = Decide(nap, b60, d144, store(0.55), g40), h1 = Decide(nap, b60, d144, store(0.55), g40, hy);
                         check(h0.multiplier == 2 && h0.nrDials.size == kNrSizeNative && h1.multiplier == 2 && h1.nrDials.size == 5,
                               L"NRS7 hysteresis: native needs 1.5 ms more spare above a running 1440p (stays 1440p; native from scratch)",
                               std::format(L"fresh x{} {} {:.2f}/{:.2f} | running 1440p x{} {} {:.2f}/{:.2f}", h0.multiplier, NrSizeLabel(h0.nrDials.size), h0.predictedMs, h0.budgetMs,
@@ -5203,8 +5203,8 @@ int main()
             const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
             const Settings st = Ladder();
             auto at = [&](double sc, int runQ, int runM) { Costs c; c.fgScale[kKeyVfgMed] = sc; c.fgLearned[kKeyVfgMed] = true;
-                if (runQ >= 0) { c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = runQ; c.fgRunningMult = runM; }
-                return Decide(st, src, d, c, g); };
+                Running run; if (runQ >= 0) { run.fgRunningMethod = int(FgMethod::Vfg); run.fgRunningQ = runQ; run.fgRunningMult = runM; }
+                return Decide(st, src, d, c, g, run); };
             const Choice c0 = at(1.0, -1, 0);
             double lo = 0.2, hi = 4.0; bool found = false;
             const Choice clo = at(lo, -1, 0), chi = at(hi, -1, 0);
@@ -5307,8 +5307,8 @@ int main()
         Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
         const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
         auto at = [&](const Settings& st, double sc, int runQ, int runM, bool r2, int guardRun = -1) { Costs c; c.fgScale[kKeyVfgMed] = sc; c.fgLearned[kKeyVfgMed] = true;
-            if (runQ >= 0) { c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = runQ; c.fgRunningMult = runM; }
-            c.rung2Loaded = r2; c.guardFlowRunning = guardRun; return Decide(st, src, d, c, g); };
+            Running run; if (runQ >= 0) { run.fgRunningMethod = int(FgMethod::Vfg); run.fgRunningQ = runQ; run.fgRunningMult = runM; }
+            run.rung2Loaded = r2; run.guardFlowRunning = guardRun; return Decide(st, src, d, c, g, run); };
         // the Medium edge (no running tier, no rung 2), as P583 replay (d)
         const Settings st = Ladder();
         double lo = 0.2, hi = 4.0; const Choice clo = at(st, lo, -1, 0, false), chi = at(st, hi, -1, 0, false);
@@ -5346,7 +5346,7 @@ int main()
         check(M == 8 && c1 == 4 && c2 == 4, L"P597 R4 autoCap 4 (running Medium 8x, rung 2): 4x on two consecutive Decides (multiplier only; the quality / VSR keep is the filter's P461 block)",
               std::format(L"{}x then {}x", c1, c2));
         check(!(n1 == 4 && n2 == 4), L"P597 R4 sensitivity: autoCap 0 -> not 4x (row FAILS)", std::format(L"{}x then {}x", n1, n2));
-        // ---- P603 (P591 Left b): the swap behind the live rung (Rung2SwapLatch -> Costs.rung2Loaded off), replayed 1 s ticks like the Auto loop ----
+        // ---- P603 (P591 Left b): the swap behind the live rung (Rung2SwapLatch -> Running.rung2Loaded off), replayed 1 s ticks like the Auto loop ----
         // live(t), swapping(t), retire time (s, -1 none) -> per tick: latch and Decide's FG quality with rung2Loaded = !latch (the R1 inputs)
         // P607: the live-rung time is LiveRungAccum (as the filter: first tick dt 0, a retire = new graph zeroes it); accMode 0 = the
         // helper, 1 = the old rule (zeroed whenever the live rung is off), 2 = a 30 s gap reset; askAt = the tick of an Auto apply made
@@ -5712,8 +5712,8 @@ int main()
             Settings vis; vis.preset = AutoPreset::Visuals;
             const Choice v0 = at(vis, sc2, -1, 0, false);
             auto atV = [&](int runM, bool r2, bool all) { Costs c; c.fgScale[kKeyVfgMed] = sc2; c.fgLearned[kKeyVfgMed] = true;
-                c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = v0.fgQuality; c.fgRunningMult = runM; c.rung2Loaded = r2 || all; c.guardFlowRunning = 1;
-                return Decide(vis, src, d, c, g); };
+                Running run; run.fgRunningMethod = int(FgMethod::Vfg); run.fgRunningQ = v0.fgQuality; run.fgRunningMult = runM; run.rung2Loaded = r2 || all; run.guardFlowRunning = 1;
+                return Decide(vis, src, d, c, g, run); };
             int runM = 0; Choice off0, on0;
             for (int m = v0.multiplier + 1; m <= 8 && !runM; ++m) { off0 = atV(m, false, false); on0 = atV(m, true, false);
                 if (!(off0.fgQuality == v0.fgQuality && off0.multiplier == m)) runM = m; }

@@ -8,7 +8,7 @@
 #include "../settings/settings.h"   // FgMethod, UpscaleTarget
 #include "caps.h"                   // kFgKeys
 #include "costs.h"
-#include "plan_types.h"             // Display, the 1080p picture
+#include "plan_types.h"             // Display, Running, the 1080p picture
 #include "sizes.h"
 
 namespace pm {
@@ -61,7 +61,7 @@ struct Costs {
     std::array<double, 4> vsrUpHb = costs::priors<costs::Id::VsrHighBitrate, 4>();  // VFX "high bitrate"
     std::array<double, 4> vsrUpSt = costs::priors<costs::Id::VsrStreaming, 4>();    // VFX "streaming"
     std::array<double, 4> vsrAr = costs::priors<costs::Id::VsrArtifact, 4>();       // 4K -> 4K artifact reduction
-    double fsrSr = costs::prior<costs::Id::FsrSr>(), nisSr = costs::prior<costs::Id::NisSr>();   // FSR upscale incl. its flow, NIS
+    double dlssSr = costs::prior<costs::Id::DlssSr>(), fsrSr = costs::prior<costs::Id::FsrSr>(), nisSr = costs::prior<costs::Id::NisSr>();   // DLSS SR, FSR upscale incl. its flow, NIS
     double deband1080 = costs::prior<costs::Id::Deband1080>();   // deband pass at 1080p (medium), p95
     double vsrP95 = costs::prior<costs::Id::VsrP95>();
     double base4k = costs::prior<costs::Id::Base4k>();   // colour, conversion, upload (whole graph minus stages)
@@ -91,37 +91,13 @@ struct Costs {
     // anime upscalers (anime_sr.h): measured ms per input megapixel on this card per model (< 0 = not yet)
     double animeSrLearned[11] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     double animeSrMs = 0;                           // set by Decide: the chosen anime upscaler's cost a frame
-    // ---- NOT COSTS: facts of the running graph and the ladder, down to the end. They go to the stepper's State (step a02-4).
-    // the running graph's cut guard for Decide's hysteresis (1 with optical flow, 0 scene score only, -1 no
-    // graph or no frame generation). Set by the caller from the applied settings; never learned or saved.
-    int guardFlowRunning = -1;
-    // P583 (E): the running graph's frame generation for Decide's tier hysteresis (TierHoldMs): method
-    // (FgMethod as int, 0 = none), quality (as Choice::fgQuality), built multiplier. Set by the caller from the applied
-    // settings; never learned or saved. Unset (0 / -1 / 0) = no running tier: Decide as before.
-    int fgRunningMethod = 0, fgRunningQ = -1, fgRunningMult = 0;
-    // P597 (design notes-p579 3B): the running VFG graph has rung 2 (the fast model, quality-1 per pair, live)
-    // loaded. Set by the caller from the ladder's availability; never learned or saved. False = Decide as before.
-    bool rung2Loaded = false;
-    // P676 (B1): the FG ladder's per-frame-cost cap on Auto's own upscaler choices (runtime only, never learned or
-    // saved). Nested codes, larger = cheaper: 1 = Auto's anime upscaler off (the driver / shader upscaler instead), 2..4 = also
-    // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
-    // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
-    int ladderUpCap = 0;
-    // CAD-23 (orchestrator (a)): the FG ladder half's k while its cap is on and the P603/P607 latch holds (runtime only, never
-    // learned or saved). Auto's multiplier pick never goes below it (the half already IS the multiplier rung; the rest is per-frame cost).
-    // Pinned multipliers ignore it. 0 = none.
-    int ladderFloor = 0;
-    // NRS7: the running graph's NR work size (PushCoreSettings.nrSize, -1 = no NR running / unknown). Set by the caller
-    // from the applied settings (SetRunningTier); never learned or saved. Decide's NR-size step (NR priority Performance) needs
-    // kNrSizeUpSpareMs more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce).
-    int nrRunningSize = -1;
 };
 // P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
 // multiplier choice at the fast model's per-pair cost (q-1): rung 2 carries an overrun live, so Auto does not swap to a
 // q-1 graph at the same multiplier. P603: on both presets (Prefer visuals too: P603 R3, running High 4x over budget keeps
 // High 4x at the same VSR level where the gated rule stepped to 3x); the swap behind it after 10 s is Rung2SwapLatch. The VSR
 // fill, the quality upgrade and the predicted plan stay on the true cost (else the fill takes the room and rung 2 never leaves).
-inline bool Rung2Carries(const Costs& c, FgMethod m, int q, int mm)
+inline bool Rung2Carries(const Running& c, FgMethod m, int q, int mm)
 {
     return c.rung2Loaded && m == FgMethod::Vfg && c.fgRunningMethod == int(FgMethod::Vfg) && q >= 1 && q == c.fgRunningQ && mm >= 2 && mm <= c.fgRunningMult;
 }
@@ -132,12 +108,12 @@ inline bool Rung2Carries(const Costs& c, FgMethod m, int q, int mm)
 // 1.5 ms covers about twice that and is about 5 % of that budget. From logs + replay, not from a perf number on this PC.
 constexpr double kTierHoldMs = 1.5;
 // the running graph's FG tier (method, quality, multiplier up to the running one): TierHoldMs' slack and the NR margin's waiver
-inline bool IsRunningTier(const Costs& c, FgMethod m, int q, int mm)
+inline bool IsRunningTier(const Running& c, FgMethod m, int q, int mm)
 {
     if (c.fgRunningMethod == 0 || c.fgRunningQ < 0 || c.fgRunningMult < 2) return false;
     return int(m) == c.fgRunningMethod && q == c.fgRunningQ && mm <= c.fgRunningMult;
 }
-inline double TierHoldMs(const Costs& c, FgMethod m, int q, int mm) { return IsRunningTier(c, m, q, mm) ? kTierHoldMs : 0.0; }
+inline double TierHoldMs(const Running& c, FgMethod m, int q, int mm) { return IsRunningTier(c, m, q, mm) ? kTierHoldMs : 0.0; }
 // Round 12b: what the graph's measured rest (its span minus the timed stages, the cut guard and deband; ms at 4K per card
 // factor, as base4k is kept) teaches. The sign hold (PUSHCORE_HOLD_SIGNS: the subtitle pass over the whole picture) runs
 // inside that rest, and Decide counts it apart (signs4k), so:

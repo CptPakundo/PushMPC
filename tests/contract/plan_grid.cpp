@@ -9,6 +9,8 @@
 //     numbers come from the rule text (1.02, 0.85), not from the header's constants, so a changed constant trips them.
 #include "logic_test.h"
 #include "../../filter/src/PushMpcAuto.h"
+#include "../../filter/src/PushMpcNrWire.h"
+#include "../../logic/settings/to_core.h"
 #pragma comment(lib, "user32.lib")     // the Auto header's windows.h users (as CI's auto_test link line)
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -161,6 +163,24 @@ struct Grid {
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r7.noStep", "rule 7: Auto deband never lowers M against deband Off", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
+        // no RTX VSR: the last resort (NIS) runs before Prefer visuals loses frame generation or Prefer smoothness a step, and for nothing else
+        if (s.upscaler == Upscaler::Auto && !g.has(kCapRtxVsr) && g.has(kCapFsrSr) && r.sr && r.animeModel < 0) {
+            auto reach = [](const Choice& p) { return p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : 1; };
+            const bool vis = s.preset == AutoPreset::Visuals;
+            Settings m = s; m.upscaler = Upscaler::Nis;
+            Gpu gb = g; gb.available &= ~(1u << kCapNis);
+            const int last = reach(Decide(m, src, d, c, g)), better = reach(Decide(s, src, d, c, gb)), now = reach(r);
+            Expect("up.first", "the upscaler gives way before frame generation (Visuals: to reach 2x; Smoothness: any step)", true, now >= (vis ? std::min(2, last) : last), id + " M " + std::to_string(now) + " vs " + std::to_string(last) + " with NIS");
+            Expect("up.lastOnly", "NIS only where it buys that frame generation", r.srMethod == Upscaler::Nis, vis ? better < 2 && now >= 2 : now > better, id + " M " + std::to_string(now) + " vs " + std::to_string(better) + " without NIS");
+        }
+        {   // Auto's NIS reaches the core unsharpened, a pinned sharpness as pinned (the hosts' one translation, the core's own reading of it)
+            auto sent = [&](const Settings& q) {
+                CoreIn in; in.display = &d; in.visW = src.w; in.visH = src.h; const PushCoreSettings p = ToCore<PushCoreSettings>(q, Decide(q, src, d, c, g), in);
+                return p.srMethod == PUSHCORE_SR_METHOD_NIS ? int(pushmpc::eabi::Resolve(p, pushmpc::eabi::MayOf(p), false, true).nisSharpness) : -1; };
+            Settings m = s; m.upscalerSharpness = 40;
+            const bool nis = s.upscaler == Upscaler::Auto && r.sr && r.srMethod == Upscaler::Nis;
+            Expect("up.plain", "Auto runs NIS without sharpening; a pinned sharpness wins", nis, !nis || (sent(s) == 0 && sent(m) == 40), id);
+        }
         // rule 8: VSR style Auto: High bitrate where its files are there, else Standard; never Streaming
         Expect("r8.style", "rule 8: Auto VSR style = High bitrate with the files, else Standard; never Streaming",
                s.vsrStyle == VsrStyle::Auto && r.sr && !r.artifactReduction && r.srMethod == Upscaler::Rtx,
@@ -222,6 +242,17 @@ LOGIC_MODULE(plan) {
         wire::Values off;
         if (at < wire::kRowCount) off.v[at] = int(wire::kRows[at].targets[0].def) + 1;
         CHECK(AutoOffDef(Settings{}, wire::Values{}) == -1 && at < wire::kRowCount && AutoOffDef(Settings{}, off) == at);
+    }
+    {   // DLSS SR counts its own cost, not RTX VSR's; from NIS to a better upscaler is an upgrade, the way back and RTX VSR's own steps are not
+        Costs c; const double own = VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss); c.vsrScale = 3;
+        CHECK(own > 0 && VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss) == own && own != VsrCost(c, 1, false, 1.0, 0, Upscaler::Rtx) / 3);
+        const uint32_t fsr = CoreSrMethod(Upscaler::Fsr), nis = CoreSrMethod(Upscaler::Nis);
+        CHECK(LeavesLastResort(nis, fsr) && !LeavesLastResort(fsr, nis) && !LeavesLastResort(nis, nis) && !LeavesLastResort(0, fsr));
+        // a kept upscaler (the filter's holds) takes its own sharpness along: Auto's NIS 0, any other and a picked NIS the engine's, a pinned one everywhere
+        auto sharp = [](int pin, Upscaler asked, Upscaler runs) {
+            Settings s; s.upscalerSharpness = pin; s.upscaler = asked; Choice x; x.sr = true; x.srMethod = runs == Upscaler::Nis ? Upscaler::Fsr : Upscaler::Nis; ChooseSharpness(s, x);
+            x.srMethod = runs; ChooseSharpness(s, x); PushCoreSettings p{}; wire::Fill(p, x.wire.v); return p.extMask & PUSHCORE_EXT_NIS_SHARP ? int(p.nisSharpness) : -1; };
+        CHECK(sharp(kAuto, Upscaler::Auto, Upscaler::Nis) == 0 && sharp(kAuto, Upscaler::Auto, Upscaler::Fsr) == -1 && sharp(kAuto, Upscaler::Nis, Upscaler::Nis) == -1 && sharp(40, Upscaler::Auto, Upscaler::Nis) == 40);
     }
     Grid grid;
     for (const auto& gr : kGpus) {

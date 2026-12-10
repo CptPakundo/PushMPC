@@ -34,7 +34,9 @@
 #include <security.h>
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <set>
+#include <sstream>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
@@ -499,6 +501,14 @@ bool Download(Plan& plan) {
     return true;
 }
 
+// After a check with nothing to install: a runtime whose manifest still names files Microsoft's server did not deliver (unfetched=)
+// gets another try, in place (files are only added). No offer and no version: the status stays the check's. Costs a manifest read.
+void CompleteInstalled() {
+    const std::wstring script = JoinPath(Dir(L"filter"), L"pushmpc-install.ps1");
+    std::map<std::string, std::string> kv;
+    for (auto& r : kUnits) if (r.kind == cl::Kind::Fetched && !ReadManifest(UnitDir(r)).get("unfetched").empty() && FileExists(script)) RunScript(script, L"prepare-runtime", kv);
+}
+
 // ------------------------------------------------------------------ self-tests (in a child process, so a crash cannot take the updater down)
 int RunChild(const std::wstring& args, DWORD timeoutMs) {
     std::wstring cmd = QuoteArg(ModulePath()) + L" " + args;
@@ -666,12 +676,14 @@ std::map<std::wstring, std::string> ReadLoadList(const std::wstring& file, bool*
 // in its removed= key (|-separated relative paths); a fault of a DLL of the new runtime ("fail", "crash"). One rule for an update, a
 // first install and a card change. Logged, not counted: "absent" (a graphics driver this PC does not have), and a fault this PC had
 // before: the installed runtime's same file fails too, or one of its files needs the same missing DLL (e.g. a part of Windows).
+// A fault whose every missing DLL is in the new manifest's unfetched= (Microsoft's download failed while it was prepared) sets later,
+// unless another fault counts: not this release's fault, the next check tries again.
 // A list cut short (a timeout or a crash on another thread) counts only through a line written before.
 // The first rule compares manifests only (files on disk that the installed manifest does not list are never looked at) and holds only
 // when the installed runtime's manifest is our packaging's own: a runtime taken over from an existing install (source "existing
 // install ...", extras "... from an existing install") or one without a manifest has no shipped file list to compare against, so
 // files it may lack are not checked for that update (one log line says so).
-std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const std::wstring& oldList, const std::wstring& newList) {
+std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const std::wstring& oldList, const std::wstring& newList, bool& later) {
     Names have;
     for (auto& f : newM.files) have.insert(Lower(f.rel));
     // removed= (dropped on purpose) and optional= of either manifest (an add-on that may fail to download or be skipped here):
@@ -699,14 +711,22 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
     bool oldDone = false, newDone = false;
     auto o = ReadLoadList(oldList, &oldDone), n = ReadLoadList(newList, &newDone);
     if (!newDone) Log::Writef(L"runtime load check: the list of the new runtime is incomplete (%zu files)", n.size());
+    const Names unfetched = ManifestList(newM, "unfetched");
+    std::wstring waits;
     for (auto& [rel, v] : n) {
         if (v == "ok") continue;
-        const bool needs = v.find(" needs ") != std::string::npos;
+        const std::string_view lacking = " needs ";   // SelfTestRuntime's word before the missing DLLs
+        const size_t at = v.find(lacking);
+        const bool needs = at != std::string::npos;
         const bool before = std::any_of(o.begin(), o.end(), [&, &rel = rel, &v = v](auto& i) { return i.second != "ok" && i.second.rfind("absent", 0) != 0 && (i.first == rel || (needs && i.second == v)); });
         if (before || v.rfind("absent", 0) == 0) { Log::Write(L"runtime load check: " + rel + L" is not loadable here (" + Widen(v) + (before ? L"; the installed runtime has the same fault)" : L": a graphics driver this PC does not have)") + L": not counted"); continue; }
-        return L"a file of the runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
+        const std::wstring why = L"a file of the runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
+        std::wistringstream lacks(needs ? Widen(v.substr(at + lacking.size())) : L"");
+        if (!needs || !std::all_of(std::istream_iterator<std::wstring, wchar_t>(lacks), {}, [&](auto& d) { return unfetched.count(d) != 0; })) return why;
+        if (waits.empty()) waits = why;
     }
-    return L"";
+    later = !waits.empty();
+    return waits;
 }
 bool Regsvr(const std::wstring& ax, bool unregister) {
     std::wstring cmd = QuoteArg(SystemExe(L"regsvr32.exe")) + L" /s " + (unregister ? L"/u " : L"") + QuoteArg(ax);
@@ -767,7 +787,7 @@ struct WinChecks : update::Checks {
             }
         } else if (r.check == cl::Check::RuntimeLoad) {
             Log::Writef(L"runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(UnitDir(r)) + L" " + QuoteArg(newList), 120000));
-            fail = RuntimeVerdict(rtOld, ReadManifest(UnitDir(r)), oldList, newList);
+            fail = RuntimeVerdict(rtOld, ReadManifest(UnitDir(r)), oldList, newList, later);
             DeleteFileW(oldList.c_str()); DeleteFileW(newList.c_str());
         }
         return Narrow(fail);
@@ -879,6 +899,12 @@ int Apply() {
     }
     for (int i : res.cleared) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(kUnits[i].id).c_str());   // what passed here is no longer held
     DeleteFileW(pending.c_str());
+    if (res.later) Log::Write(why + L": not held against this release (Microsoft's files could not be downloaded)");
+    if (res.later && res.outcome == update::Outcome::RolledBack) {
+        SetStatus(L"Error", PN + L" " + rv + L" is not installed yet: some files it needs from Microsoft could not be downloaded. Your previous version keeps working. " + PN +
+                  L" tries again at its next update check; if this stays, check your internet connection.", &rv);
+        return 1;
+    }
     if (res.outcome == update::Outcome::RolledBack) {
         SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + why + L". The previous version of " + restored + L" was restored" +
                   (kept.empty() ? L"." : L"; " + kept + L" stayed installed."));
@@ -896,7 +922,8 @@ int Apply() {
     std::wstring none;
     // InstalledVersion is PushMPC's own (the filter's) version: an update that leaves it says what it swapped instead
     // a check failed with nothing installed before (first install): the unit stays (module rule), recorded; reported, not fatal
-    if (!why.empty()) SetStatus(L"Error", PN + L" " + rv + L" is installed, but " + why + (with.empty() ? L"." : L"; nothing was installed before, so it stays."), &none);
+    if (res.later) SetStatus(L"Error", PN + L" " + rv + L" is installed, but some files it needs from Microsoft could not be downloaded, so a few features may not work yet. Check your internet connection, then run Setup again (Repair).", &none);
+    else if (!why.empty()) SetStatus(L"Error", PN + L" " + rv + L" is installed, but " + why + (with.empty() ? L"." : L"; nothing was installed before, so it stays."), &none);
     else if (staged.empty()) SetStatus(L"UpToDate", PN + L" " + product + L" is installed and passed its checks.", &none);
     else if (product != productBefore) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
     else SetStatus(L"UpToDate", PN + L" " + product + L": its " + kept + L" updated to release " + rv + L".", &none);
@@ -1065,6 +1092,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Plan p; rc = Check(p) ? 0 : 1;
     } else if (g.command == L"--download") {
         Plan p; rc = (Check(p) && (p.upToDate || Download(p))) ? 0 : 1;
+        if (p.upToDate && rc == 0) CompleteInstalled();
     } else if (g.command == L"--apply") {
         if (g.fromTask && !enabled) { Log::Write(L"automatic updates are off: the task removes itself"); RegisterTask(true); rc = 0; }
         else rc = Apply();
@@ -1088,6 +1116,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 Plan p;
                 if (!Check(p)) rc = 1;
                 else if (!p.upToDate) rc = Download(p) ? Apply() : 1;
+                else CompleteInstalled();
             }
         }
     }
