@@ -30,13 +30,14 @@ inline RungAvail Avail(const LadderCtl& c, const MoveFacts& f)
     return LadderAvailLive(c, f.fast, f.halfPub, f.halfFor, f.graphK, LadderCostDeliverCode(kLadderCostLive, f.costNext, f.anySwapOpen));
 }
 
-enum class Move : uint8_t { None, Held, Withdrawn, CostAsk, Rung2, Down, HalfUp, Rung2Up, AskLowered, Up, RateRung2, RateDown, FlushUp, GiveUp };
+enum class Move : uint8_t { None, Held, Withdrawn, CostAsk, Rung2, Down, HalfUp, Rung2Up, AskLowered, Up, RateRung2, RateDown, FlushUp, GiveUp, HalfLanded, CostLanded, Rung2Lost };
 inline bool IsDown(Move k) { return k >= Move::Held && k <= Move::Down; }   // what PlanDown returns
 struct Plan {
     Move kind = Move::None; LadderCtl ctl;        // the ctl to store
     int level = 0;                                // the level after the move
     bool postLand = false, costReleased = false;  // Held by a landing Auto has not republished for; a severe window let the step pass a pending cost ask
     bool r2Was = false;
+    int graceWas = 0;                             // CostLanded: the grace as read (the landing keeps a longer one)
     uint32_t pres = 0, late = 0; int wins = 0;    // the delivery history the step was taken on
     int good = 0, need = 0, takenWas = 0;         // clean windows; rung 2's damped need; the cost code before the lowering
     const char* why = ""; double reduced = -1.0;
@@ -121,10 +122,14 @@ inline Plan PlanFlush(Evidence& e, Rungs& r, const MoveFacts& f, const Params& P
     return m;
 }
 
+// The fast model is not loaded on this graph any more: rung 2 ends in place (level 0 was already sent)
+inline Plan PlanRung2Lost(const Rungs& r) { Plan m; m.kind = Move::Rung2Lost; m.ctl = r.ctl; m.ctl.pos.rung2On = false; m.r2Was = r.ctl.pos.rung2On; return m; }
+
 // What the host does after Commit: the grace (-1 = leave it) and, for a withdrawn lowering, the landing clock and serial
 struct Done { int grace = -1; bool landBump = false; };
 
-// The bookkeeping of a move whose store held (the half's give-up is stored by the tick top: Move::GiveUp)
+// The bookkeeping of a move whose store held. The tick top stores the pending half's and the cost ask's ends itself and passes
+// the stored ctl with rung 2 as it was: Move::GiveUp, HalfLanded, CostLanded
 inline Done Commit(Evidence& e, Pace& p, Rungs& r, const Plan& m, int64_t q, double freq, const Params& P = kParams)
 {
     Done d;
@@ -146,7 +151,13 @@ inline Done Commit(Evidence& e, Pace& p, Rungs& r, const Plan& m, int64_t q, dou
         if (m.ctl.pos.rung2On != m.r2Was) r.rung2Change = q;
         if (m.kind == Move::Rung2 && m.ctl.pos.rung2On && !m.r2Was && m.level == 0) r.rung2.count = Rung2RetripsAfterEntry(r.rung2.count, sinceReturn);
         e.histN = 0; e.good = 0; down(p.backoffS); e.scr.Reset(); break;
-    case Move::GiveUp: e.histN = 0; e.good = 0; down(p.backoffS); break;
+    case Move::GiveUp: if (m.ctl.pos.rung2On != m.r2Was) r.rung2Change = q; e.histN = 0; e.good = 0; down(p.backoffS); break;
+    case Move::HalfLanded: case Move::Rung2Lost: if (m.ctl.pos.rung2On != m.r2Was) r.rung2Change = q; break;
+    case Move::CostLanded: {   // the cheaper plan is judged on fresh windows; the window that straddles the landing is left out
+        const LadderAdmReset ar = LadderCostLandAdm(true, e.histN, e.good, m.graceWas);
+        e.histN = ar.histN; e.good = ar.good; d.grace = ar.grace;
+        if (ar.scrReset) e.scr.Reset();
+        break; }
     case Move::HalfUp: case Move::Up: otherEntry(); up(); break;
     case Move::Rung2Up:
         r.rung2Change = q;

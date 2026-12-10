@@ -90,15 +90,6 @@ inline int LadderMultHoldCap(int resolved, const LadderMultHold& h)
     if (h.latched < 2) return resolved;
     return resolved >= 2 ? std::min(resolved, h.latched) : h.latched;
 }
-// P707 (orchestrator 12-06): on the cost rung's LANDING the window history and good count clear (the cheaper plan is judged on fresh
-// windows) and grace 2 leaves out the window that straddles the landing unless severe (the half's give-up reset)
-// P713 (orchestrator 12-06 (c)): and the screen gate resets (Catastrophic() must not fire from the 8 pre-landing windows)
-struct LadderAdmReset { int histN = 0, good = 0, grace = 0; bool scrReset = false; };
-inline LadderAdmReset LadderCostLandAdm(bool costLanded, int histN, int good, int grace)
-{
-    if (!costLanded) return { histN, good, grace, false };
-    return { 0, 0, std::max(grace, 2), true };
-}
 // P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
 // carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
 inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }

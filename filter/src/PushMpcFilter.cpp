@@ -3607,22 +3607,21 @@ void CPushMpcFilter::AdmissionTick()
         if (posOrCap) stored = LadderStore(nc); else { m_rungs.ctl = nc; LadCostRemember(); }   // P683: the pending timer too
         if (stored) {   // P659: a lost store = a new graph came in: no bookkeeping, no line
         // P648: the pending half's bookkeeping (one line each; the on-screen kit greps "the half-step landed" / "the half-step gave up")
-        if ((landed || gaveUp) && r2Was != nc.pos.rung2On) m_rungs.rung2Change = q;
-        if (landed) Log(std::format("FG ladder: the half-step landed at {}x (the cap held) [P648]", capWas));
-        if (gaveUp) {   // GiveUp -> 2X: as a step down (history, grace, hold, change count)
-            pm::step::Plan gu; gu.kind = pm::step::Move::GiveUp;   // the tick top stored the ctl
-            m_admGrace = pm::step::Commit(m_ev, m_pace, m_rungs, gu, q, QpcFreq()).grace;
-            Log(std::format("FG ladder: the half-step gave up ({}x not applied within {:.0f} s) -> 2X midpoints; no half-step on this graph [P648]", capWas, pm::kHalfPendingMaxMs / 1000.0));
+        if (landed || gaveUp) {   // the tick top stored the ctl; GiveUp -> 2X: as a step down (history, grace, hold, change count)
+            pm::step::Plan hp; hp.kind = gaveUp ? pm::step::Move::GiveUp : pm::step::Move::HalfLanded; hp.ctl = nc; hp.r2Was = r2Was;
+            if (const pm::step::Done d = pm::step::Commit(m_ev, m_pace, m_rungs, hp, q, QpcFreq()); d.grace >= 0) m_admGrace = d.grace;
         }
+        if (landed) Log(std::format("FG ladder: the half-step landed at {}x (the cap held) [P648]", capWas));
+        if (gaveUp) Log(std::format("FG ladder: the half-step gave up ({}x not applied within {:.0f} s) -> 2X midpoints; no half-step on this graph [P648]", capWas, pm::kHalfPendingMaxMs / 1000.0));
         // P681 (B2a): the per-frame-cost rung's end (the next confirmed bad window takes the frame-rate step after a give-up)
         if (costLanded && ladTop.costSame) {   // P787: a lowering with nothing dearer to build: no rebuild, so no window reset, no hold
             Log(std::format("FG ladder: {} ask lowered without a rebuild (cap code {} -> {}: the dearer code plans the running graph, nothing dearer to build; no retry timer, no hold) [P787]", pm::LadderStepName(costTakenWas), costTakenWas, nc.costTaken));
         }
         else if (costLanded) {
             // P707 (orchestrator 12-06): the cheaper plan is judged on fresh windows (no frame-rate step from windows before the landing)
-            const pm::LadderAdmReset ar = pm::LadderCostLandAdm(true, m_ev.histN, m_ev.good, m_admGrace.load());
-            m_ev.histN = ar.histN; m_ev.good = ar.good; m_admGrace = ar.grace;
-            if (ar.scrReset) m_ev.scr.Reset();   // P713 (c): no catastrophic step from pre-landing windows
+            // P713 (c): no catastrophic step from pre-landing windows (the screen gate starts over too)
+            pm::step::Plan cl; cl.kind = pm::step::Move::CostLanded; cl.graceWas = m_admGrace.load();
+            m_admGrace = pm::step::Commit(m_ev, m_pace, m_rungs, cl, q, QpcFreq()).grace;
             // P809: the deband step (code 5) is named as such; codes 1-4 keep the upscaler wording
             if (nc.costTaken < costTakenWas) Log(std::format("FG ladder: {} step landed (recovery: cap code {} -> {}, the dearer per-frame graph runs at the same frame rate; window history cleared [P707]) [P756]", pm::LadderStepName(costTakenWas), costTakenWas, nc.costTaken));
             else Log(std::format("FG ladder: {} step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", pm::LadderStepName(nc.costTaken), nc.costTaken));
@@ -3754,7 +3753,7 @@ void CPushMpcFilter::AdmissionTick()
             pres, late, dropped, m_fgLevel.load(), m_admGrace.load(), trExcused, built.c_str(), designed.c_str() }));
     };
     if (!m_cfg.admission || m_mult < 2 || m_reloading || m_mode != Mode::Active) {
-        m_ev.histN = 0; m_ev.good = 0; m_ev.scr.Reset();
+        pm::step::NotJudged(m_ev);
         trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1);
         return;
     }
@@ -3829,7 +3828,7 @@ void CPushMpcFilter::AdmissionTick()
         const bool avail = pm::Rung2Available(st, true);
         if (avail != m_rung2Avail.load()) Log(std::format("FG ladder: rung 2 (VFG fast model, rate held) {} [P497]", avail ? "available" : "not available on this graph"));
         m_rung2Avail = avail;
-        if (!avail && m_rungs.ctl.pos.rung2On) if (pm::LadderCtl nc = m_rungs.ctl; nc.pos.rung2On = false, LadderStore(nc)) { m_rungs.rung2Change = q; Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
+        if (!avail && m_rungs.ctl.pos.rung2On) if (const pm::step::Plan lost = pm::step::PlanRung2Lost(m_rungs); LadderStore(lost.ctl)) { pm::step::Commit(m_ev, m_pace, m_rungs, lost, q, QpcFreq()); Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
     }
     {
         // P663: the half-step from its sources (k = the running graph k, one load; a busy-lock window uses the last locked

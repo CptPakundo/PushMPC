@@ -536,6 +536,15 @@ inline LadderCtl LadderCtlFlushUp(LadderCtl c)
     return c;
 }
 // a real return from rung 2 (stamps m_rungs.rung2.at for P508): rung 2 off onto full groups; the half landing is not one
+// P707 (orchestrator 12-06): on the cost rung's LANDING the window history and good count clear (the cheaper plan is judged on fresh
+// windows) and grace 2 leaves out the window that straddles the landing unless severe (the half's give-up reset)
+// P713 (orchestrator 12-06 (c)): and the screen gate resets (Catastrophic() must not fire from the 8 pre-landing windows)
+struct LadderAdmReset { int histN = 0, good = 0, grace = 0; bool scrReset = false; };
+inline LadderAdmReset LadderCostLandAdm(bool costLanded, int histN, int good, int grace)
+{
+    if (!costLanded) return { histN, good, grace, false };
+    return { 0, 0, std::max(grace, 2), true };
+}
 inline bool LadderRung2Returned(const LadderPos& was, const LadderPos& now) { return was.rung2On && !now.rung2On && !now.halfOn && now.level == 0; }
 
 }  // namespace pm

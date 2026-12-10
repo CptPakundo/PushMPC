@@ -242,7 +242,7 @@ const Fld kFld[] = { FLD(level, pos.level), FLD(rung2On, pos.rung2On), FLD(halfO
     FLD(costDead, costDead), FLD(costHeld, costHeld), FLD(costWithdrawn, costWithdrawn), FLD(lowerDead, lowerDead), FLD(lowerFails, lowerFails), FLD(deadFails, deadFails),
     FLD(deadRetryMs, deadRetryMs) };
 #undef FLD
-const char* const kMoveName[] = { "None", "Held", "Withdrawn", "CostAsk", "Rung2", "Down", "HalfUp", "Rung2Up", "AskLowered", "Up", "RateRung2", "RateDown", "FlushUp", "GiveUp" };
+const char* const kMoveName[] = { "None", "Held", "Withdrawn", "CostAsk", "Rung2", "Down", "HalfUp", "Rung2Up", "AskLowered", "Up", "RateRung2", "RateDown", "FlushUp", "GiveUp", "HalfLanded", "CostLanded", "Rung2Lost" };
 struct MoveRow { const char* id, *start, *ops, *want; };
 bool RunMoveRow(const MoveRow& w)
 {
