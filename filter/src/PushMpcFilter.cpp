@@ -74,7 +74,6 @@
 #include "PushMpcTips.h"            // VRR-W6: the pages' one tooltip helper
 #include "PushMpcFastStart.h"
 #include "PushMpcLearned.h"         // what Auto keeps between sessions (rules against foreign GPU load)
-#include "PushMpcLogs.h"            // old logs go (filter logs and the per-process engine log)
 #include "PushMpcPassConvert.h"     // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
 #include "PushMpcReload.h"          // F-T1: the settings reload on its own thread, bounded, never beside a close
 #include "PushMpcAdmission.h"       // round 6: FG admission and a hold compose (HoldExcuse)
@@ -114,11 +113,7 @@ DEFINE_GUID(MEDIASUBTYPE_P010_PM, 0x30313050, 0x0000, 0x0010, 0x80, 0x00, 0x00, 
 DEFINE_GUID(MEDIASUBTYPE_Y410_PM, 0x30313459, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71);
 DEFINE_GUID(MEDIASUBTYPE_Y416_PM, 0x36313459, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71);
 static const wchar_t* kFilterName = PM_kFilterName_W;   // the names table (version.h)
-
-// ------------------------------------------------------------------------------------------------ small helpers
-static int64_t Qpc() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
-static double QpcFreq() { static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return double(q.QuadPart); }(); return f; }
-static double QpcMs(int64_t v) { return double(v) * 1000.0 / QpcFreq(); }
+#include "routes/dshow/src/log.h"
 // P374: the FG admission's held-on-time exemption (pm::AdmissionLateGenerated) is the default (P298 r8 on-screen runs);
 // PUSHMPC_TEST_HOLD_EXEMPT=0 restores the old rule. Both counts are logged either way.
 static bool HoldExempt() { static const bool on = pm::HoldExemptFromEnv(std::getenv("PUSHMPC_TEST_HOLD_EXEMPT")); return on; }
@@ -129,27 +124,6 @@ static const pm::LateLoadCfg& LateLoad() { static const pm::LateLoadCfg c = pm::
 // SWAP-I3 TEST ONLY: PUSHMPC_TEST_STUCK_OPEN=1 the first settings swap's open waits until abandoned, canSubmit 0 while it lives; =2 also no ShowSource (self-test)
 static std::atomic<int>& TestStuckOpen() { static std::atomic<int> k = [] { const char* e = std::getenv("PUSHMPC_TEST_STUCK_OPEN"); return e && *e ? std::atoi(e) : 0; }(); return k; }
 static uint32_t TestLateK() { static const uint32_t k = [] { const char* e = std::getenv("PUSHMPC_TEST_LATE_K"); return e && *e ? uint32_t(std::max(0, std::atoi(e))) : 0u; }(); return k; }
-
-static std::string Narrow(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-static std::wstring Widen(const std::string& s)
-{
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
-    std::wstring w(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), w.data(), n);
-    return w;
-}
-static bool FileExists(const std::wstring& p) { const DWORD a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
-static bool DirExists(const std::wstring& p) { const DWORD a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
-static std::wstring TrimSlashes(std::wstring s) { while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) s.pop_back(); return s; }
-static std::wstring ParentDir(const std::wstring& p) { const auto i = p.find_last_of(L"\\/"); return i == std::wstring::npos ? std::wstring() : p.substr(0, i); }
 static bool ValidPushFpsFolder(const std::wstring& d) { return !d.empty() && FileExists(d + L"\\PushFPS.exe") && DirExists(d + L"\\shaders"); }
 static std::wstring Version3(const std::wstring& v)
 {
@@ -157,42 +131,6 @@ static std::wstring Version3(const std::wstring& v)
     if (swscanf_s(v.c_str(), L"%d.%d.%d", &a, &b, &c) >= 2) return std::format(L"{}.{}.{}", a, b, c);
     return v;
 }
-
-// ------------------------------------------------------------------------------------------------ log
-// Old logs go: PushMpcLogs.h (the filter's own files, the last 20 sessions within 50 MB; the engine log too since F-T1)
-static void PruneLogs(const std::wstring& dir) { pm::logs::PruneLogs(dir); }
-static std::wstring LogDir()
-{
-    static const std::wstring dir = [] {
-        std::wstring d = pm::DataRoot();
-        if (d.empty()) d = pm::DataRootWin(L"C:\\Temp");
-        CreateDirectoryW(d.c_str(), nullptr);
-        d += L"\\logs"; CreateDirectoryW(d.c_str(), nullptr);
-        PruneLogs(d);
-        return d;
-    }();
-    return dir;
-}
-static std::wstring Stamp()
-{
-    SYSTEMTIME st; GetLocalTime(&st);
-    return std::format(L"{:04}{:02}{:02}-{:02}{:02}{:02}-{}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId());
-}
-static std::mutex g_logLock;
-static FILE* g_log = nullptr;
-static void Log(const std::string& s)
-{
-    std::lock_guard<std::mutex> lk(g_logLock);
-    if (!g_log) {
-        const std::wstring path = LogDir() + L"\\filter-" + Stamp() + L".log";
-        g_log = _wfsopen(path.c_str(), L"a", _SH_DENYWR);
-    }
-    if (!g_log) return;
-    SYSTEMTIME st; GetLocalTime(&st);
-    fprintf(g_log, "%02d:%02d:%02d.%03d [%lu] qpc %.3f %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentThreadId(), QpcMs(Qpc()), s.c_str());
-    fflush(g_log);
-}
-static void LogW(const std::wstring& s) { Log(Narrow(s)); }
 
 // PushMpcExit.dll (next to this .ax): (re)loaded after every pushcore open so that it is initialised after pushcore,
 // NGX and CUDA, and its DLL_PROCESS_DETACH runs before theirs at process exit, where it ends the process without
@@ -875,17 +813,12 @@ static int FfRange(UINT v) { return v == DXVA2_NominalRange_16_235 ? 1 : v == DX
 static int FfMatrix(UINT v) { switch (v) { case 1: return 1; case 2: return 6; case 3: return 7; case 4: case 5: return 9; default: return 2; } }
 static int FfPrimaries(UINT v) { switch (v) { case 2: return 1; case 3: return 4; case 4: return 5; case 5: return 6; case 6: return 7; case 9: return 9; default: return 2; } }
 static int FfTransfer(UINT v) { switch (v) { case 4: return 4; case 5: return 1; case 6: return 7; case 7: return 13; case 15: return 16; case 16: return 18; default: return 2; } }
-static constexpr UINT kTransPQ = 15, kTransHLG = 16; // MFVideoTransFunc_2084 / _HLG
+#include "routes/dshow/src/stream_colour.h"
 
 // ------------------------------------------------------------------------------------------------ shaders
 #include "d3d11_built.h"   // the filter's shaders, compiled with it (pushmpc/shaders/d3d11.cmake, filter_output.hlsl)
 namespace built = pushmpc::shaders::built;
-// ------------------------------------------------------------------------------------------------ output formats
-// NV12/P010 = the source format (pass-through); Y416/Y410/P010H = processed HDR10 output (in that order of preference)
-enum class Fmt { None, BGRA, Y410, NV12, P010, P010H, Y416 };
-static const char* FmtName(Fmt f) { switch (f) { case Fmt::BGRA: return "ARGB32 (BGRA)"; case Fmt::Y410: return "Y410"; case Fmt::Y416: return "Y416"; case Fmt::NV12: return "NV12"; case Fmt::P010: return "P010"; case Fmt::P010H: return "P010 (HDR10 output)"; default: return "none"; } }
-static DXGI_FORMAT Dxgi(Fmt f) { switch (f) { case Fmt::BGRA: return DXGI_FORMAT_B8G8R8A8_UNORM; case Fmt::Y410: return DXGI_FORMAT_Y410; case Fmt::Y416: return DXGI_FORMAT_Y416; case Fmt::NV12: return DXGI_FORMAT_NV12; case Fmt::P010: case Fmt::P010H: return DXGI_FORMAT_P010; default: return DXGI_FORMAT_UNKNOWN; } }
-static bool IsHdrFmt(Fmt f) { return f == Fmt::Y410 || f == Fmt::Y416 || f == Fmt::P010H; }
+#include "routes/dshow/src/pins.h"
 // the multiplier cap has one source (VFG16 track): pushcore's PUSHCORE_MAX_MULTIPLIER; the filter's settings and Auto follow it
 static_assert(pm::kMaxSmoother == int(PUSHCORE_MAX_MULTIPLIER), "kMaxSmoother (PushMpcSettings.h) must equal PUSHCORE_MAX_MULTIPLIER (pushcore_abi.h)");
 // MPC Video Renderer's SDR "display nits" (HKCU\Software\MPC-BE Filters\MPC Video Renderer, DisplayNits, 25..400, default
@@ -902,232 +835,12 @@ static int MpcVrSdrNits()
     }
     return nits;
 }
-struct OutFmt {
-    Fmt fmt = Fmt::None;
-    UINT w = 0, h = 0;
-    bool operator==(const OutFmt& o) const { return fmt == o.fmt && w == o.w && h == o.h; }
-    bool operator!=(const OutFmt& o) const { return !(*this == o); }
-    std::string Str() const { return std::format("{} {}x{}", FmtName(fmt), w, h); }
-};
 
 class CPushMpcFilter;
 
 // ------------------------------------------------------------------------------------------------ D3D11 sample + allocator
 
-
-
-#include "PushMpcSourceColour.h"  // what colour the source signals: Dolby Vision profile 5 (DvP5, BuildDvP5), the HEVC SPS colour (FindHevcSpsColour, CtrlFromH273)
 #include "PushMpcHdrOut.h"       // the output samples' side data (SideData, the HDR10 builder, the core's block per OutputSideRule)
-static double PqToNits(double e)
-{
-    const double p = std::pow(std::clamp(e, 0.0, 1.0), 1.0 / 78.84375);
-    return 10000.0 * std::pow(std::max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);
-}
-// Dolby Vision level 6 (static HDR10 metadata in the RPU): mastering max/min luminance, MaxCLL, MaxFALL; false = absent
-static bool DvLevel6(const MediaSideDataDOVIMetadata& m, double& maxLum, double& minLum, unsigned& cll, unsigned& fall)
-{
-    for (int i = 0; i < LAV_DOVI_MAX_EXTENSIONS; ++i) {
-        if (m.Extensions[i].level != 6) continue;
-        const auto& l6 = m.Extensions[i].Level6;
-        maxLum = l6.max_luminance; minLum = l6.min_luminance / 10000.0; cll = l6.max_cll; fall = l6.max_fall;
-        return l6.max_luminance > 0;
-    }
-    return false;
-}
-// Input side: LAV attaches side data (HDR mastering metadata, content light level, Dolby Vision RPU) only to samples
-// that implement IMediaSideData, i.e. samples of the downstream pin's allocator. The input pin's allocator is a memory
-// allocator whose samples carry it; the filter clears it after each frame (samples are recycled).
-interface __declspec(uuid("6D3A6E2B-5B0B-4C9E-9F43-2B3C8B6C1A71")) IPushMpcSideClear : public IUnknown { STDMETHOD_(void, ClearSide)() PURE; };
-class CSideSample : public CMediaSample, public IMediaSideData, public IPushMpcSideClear
-{
-public:
-    CSideSample(CBaseAllocator* a, HRESULT* phr, LPBYTE buf, LONG len) : CMediaSample(NAME("PushMpc input sample"), a, phr, buf, len) {}
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override
-    {
-        if (riid == __uuidof(IMediaSideData)) { *ppv = static_cast<IMediaSideData*>(this); AddRef(); return S_OK; }
-        if (riid == __uuidof(IPushMpcSideClear)) { *ppv = static_cast<IPushMpcSideClear*>(this); AddRef(); return S_OK; }
-        return CMediaSample::QueryInterface(riid, ppv);
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return CMediaSample::AddRef(); }
-    STDMETHODIMP_(ULONG) Release() override { return CMediaSample::Release(); }
-    STDMETHODIMP SetSideData(GUID g, const BYTE* p, size_t n) override { if (!p || !n) return E_POINTER; side.m[g] = std::vector<BYTE>(p, p + n); return S_OK; }
-    STDMETHODIMP GetSideData(GUID g, const BYTE** pp, size_t* pn) override
-    {
-        if (!pp || !pn) return E_POINTER;
-        auto it = side.m.find(g);
-        if (it == side.m.end()) return E_FAIL;
-        *pp = it->second.data(); *pn = it->second.size();
-        return S_OK;
-    }
-    STDMETHODIMP_(void) ClearSide() override { side.m.clear(); }
-    SideData side;
-};
-class CSideMemAllocator : public CMemAllocator
-{
-public:
-    CSideMemAllocator(HRESULT* phr) : CMemAllocator(NAME("PushMpc input allocator"), nullptr, phr) {}
-protected:
-    HRESULT Alloc() override
-    {
-        // CMemAllocator::Alloc with CSideSample instead of CMediaSample
-        CAutoLock lck(this);
-        HRESULT hr = CBaseAllocator::Alloc();
-        if (FAILED(hr)) return hr;
-        if (hr == S_FALSE) return NOERROR;
-        if (m_pBuffer) ReallyFree();
-        if (m_lSize < 0 || m_lPrefix < 0 || m_lCount < 0) return E_OUTOFMEMORY;
-        LONG aligned = m_lSize + m_lPrefix;
-        if (m_lAlignment > 1 && aligned % m_lAlignment) aligned += m_lAlignment - aligned % m_lAlignment;
-        const LONGLONG total = LONGLONG(m_lCount) * aligned;
-        if (total > MAXLONG) return E_OUTOFMEMORY;
-        m_pBuffer = (PBYTE)VirtualAlloc(nullptr, SIZE_T(total), MEM_COMMIT, PAGE_READWRITE);
-        if (!m_pBuffer) return E_OUTOFMEMORY;
-        LPBYTE next = m_pBuffer;
-        for (long i = 0; i < m_lCount; i++, next += aligned) {
-            auto* s = new CSideSample(this, &hr, next + m_lPrefix, m_lSize);
-            if (FAILED(hr)) { delete s; return hr; }
-            m_lFree.Add(s);
-            m_lAllocated++;
-        }
-        m_bChanged = FALSE;
-        return NOERROR;
-    }
-};
-class CPushInPin : public CTransformInputPin
-{
-public:
-    CPushInPin(CTransformFilter* f, HRESULT* phr) : CTransformInputPin(NAME("PushMpc input"), f, phr, L"Input") {}
-    STDMETHODIMP GetAllocator(IMemAllocator** pp) override
-    {
-        CheckPointer(pp, E_POINTER);
-        CAutoLock lck(m_pLock);
-        if (!m_pAllocator) {
-            HRESULT hr = S_OK;
-            auto* a = new CSideMemAllocator(&hr);
-            if (FAILED(hr)) { delete a; return hr; }
-            a->NonDelegatingQueryInterface(IID_IMemAllocator, (void**)&m_pAllocator);
-        }
-        m_pAllocator->AddRef();
-        *pp = m_pAllocator;
-        return S_OK;
-    }
-};
-
-class CD3D11Sample : public CMediaSample, public IMediaSampleD3D11, public IMediaSideData
-{
-public:
-    CD3D11Sample(CBaseAllocator* a, HRESULT* phr) : CMediaSample(NAME("PushMpc D3D11 sample"), a, phr, nullptr, 0) {}
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override
-    {
-        if (riid == __uuidof(IMediaSampleD3D11)) { *ppv = static_cast<IMediaSampleD3D11*>(this); AddRef(); return S_OK; }
-        if (riid == __uuidof(IMediaSideData)) { *ppv = static_cast<IMediaSideData*>(this); AddRef(); return S_OK; }
-        return CMediaSample::QueryInterface(riid, ppv);
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return CMediaSample::AddRef(); }
-    STDMETHODIMP_(ULONG) Release() override { return CMediaSample::Release(); }
-    STDMETHODIMP GetD3D11Texture(int nView, ID3D11Texture2D** ppTexture, UINT* pArraySlice) override
-    {
-        if (nView != 0 || !ppTexture || !tex) return E_INVALIDARG;
-        *ppTexture = tex.Get(); tex->AddRef();
-        if (pArraySlice) *pArraySlice = 0;
-        return S_OK;
-    }
-    STDMETHODIMP SetSideData(GUID g, const BYTE* p, size_t n) override { if (!p || !n) return E_POINTER; side.m[g] = std::vector<BYTE>(p, p + n); return S_OK; }
-    STDMETHODIMP GetSideData(GUID g, const BYTE** pp, size_t* pn) override
-    {
-        if (!pp || !pn) return E_POINTER;
-        auto it = side.m.find(g);
-        if (it == side.m.end()) return E_FAIL;
-        *pp = it->second.data(); *pn = it->second.size();
-        return S_OK;
-    }
-    ComPtr<ID3D11Texture2D> tex;
-    ComPtr<ID3D11RenderTargetView> rtv;
-    ComPtr<ID3D11UnorderedAccessView> uav; // Y410 (R32_UINT view)
-    OutFmt fmt;
-    SideData side;
-    int index = 0;
-};
-
-class CD3D11Allocator : public CBaseAllocator
-{
-public:
-    CD3D11Allocator(HRESULT* phr) : CBaseAllocator(NAME("PushMpc D3D11 allocator"), nullptr, phr, TRUE, FALSE) {}
-    ~CD3D11Allocator() override { Decommit(); ReallyFree(); }
-    ComPtr<ID3D11Device> device;
-    OutFmt fmt;
-    // (re)creates the sample's texture for a format/size; only for a sample that is not in use (just taken from the free list)
-    static HRESULT EnsureTexture(ID3D11Device* dev, CD3D11Sample* s, const OutFmt& f)
-    {
-        if (s->tex && s->fmt == f) return S_OK;
-        s->tex.Reset(); s->rtv.Reset(); s->uav.Reset(); s->fmt = {};
-        D3D11_TEXTURE2D_DESC td = {};
-        td.Width = f.w; td.Height = f.h; td.MipLevels = 1; td.ArraySize = 1; td.Format = Dxgi(f.fmt);
-        td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
-        const bool yuv420 = f.fmt == Fmt::NV12 || f.fmt == Fmt::P010 || f.fmt == Fmt::P010H;
-        // P010H: bound like decoder textures (MPC-VR's D3D11 VP takes them as input; an NV12 texture without
-        // BIND_DECODER crashed stock MPC-VR's VP input setup, one with it played). Filled by a copy from a UAV scratch.
-        td.BindFlags = f.fmt == Fmt::P010H ? (D3D11_BIND_DECODER | D3D11_BIND_SHADER_RESOURCE)
-            : yuv420 ? D3D11_BIND_SHADER_RESOURCE /* source-format samples: not used (see Fallback) */
-            : (f.fmt == Fmt::Y410 || f.fmt == Fmt::Y416) ? (D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE) : (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-        HRESULT hr = dev->CreateTexture2D(&td, nullptr, &s->tex);
-        if (SUCCEEDED(hr) && (f.fmt == Fmt::Y410 || f.fmt == Fmt::Y416)) {
-            D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
-            ud.Format = f.fmt == Fmt::Y416 ? DXGI_FORMAT_R16G16B16A16_UNORM : DXGI_FORMAT_R32_UINT;
-            ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-            hr = dev->CreateUnorderedAccessView(s->tex.Get(), &ud, &s->uav);
-        } else if (SUCCEEDED(hr) && !yuv420) {
-            D3D11_RENDER_TARGET_VIEW_DESC rd = {};
-            rd.Format = td.Format;
-            rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-            hr = dev->CreateRenderTargetView(s->tex.Get(), &rd, &s->rtv);
-        }
-        if (FAILED(hr)) { Log(std::format("sample texture {} failed 0x{:08X}", f.Str(), uint32_t(hr))); s->tex.Reset(); s->rtv.Reset(); s->uav.Reset(); return hr; }
-        s->fmt = f;
-        return S_OK;
-    }
-protected:
-    void Free() override { ReallyFree(); }
-    HRESULT Alloc() override
-    {
-        CAutoLock lck(this);
-        HRESULT hr = CBaseAllocator::Alloc();
-        if (FAILED(hr)) return hr;
-        // S_FALSE = requirements unchanged; the samples still exist only if a decommit has not freed them (Free() deletes
-        // them, so a Stop -> Pause, e.g. a rate change, recommits with none: allocate again then)
-        if (hr == S_FALSE && m_lAllocated == m_lCount) return S_OK;
-        ReallyFree();
-        if (!device) return E_FAIL;
-        for (long i = 0; i < m_lCount; i++) {
-            HRESULT hrs = S_OK;
-            auto* s = new CD3D11Sample(this, &hrs);
-            hr = EnsureTexture(device.Get(), s, fmt);
-            if (FAILED(hr)) { delete s; return hr; }
-            s->index = int(i);
-            m_lFree.Add(s);
-            m_lAllocated++;
-        }
-        m_bChanged = FALSE;
-        Log(std::format("allocator: {} samples {} allocated", m_lCount, fmt.Str()));
-        return S_OK;
-    }
-    void ReallyFree()
-    {
-        CMediaSample* s;
-        while ((s = m_lFree.RemoveHead()) != nullptr) delete s;
-        m_lAllocated = 0;
-    }
-};
-
-// ------------------------------------------------------------------------------------------------ pins
-class CPushOutPin : public CTransformOutputPin
-{
-public:
-    CPushOutPin(CTransformFilter* f, HRESULT* phr) : CTransformOutputPin(NAME("PushMpc output"), f, phr, L"Output") {}
-    HRESULT InitAllocator(IMemAllocator** ppAlloc) override;
-    CD3D11Allocator* ours = nullptr; // set by InitAllocator in processed mode (the pin's m_pAllocator holds the reference)
-    void SetMt(const CMediaType& mt) { CAutoLock lck(m_pLock); m_mt = mt; }
-};
 
 // ------------------------------------------------------------------------------------------------ filter
 struct ReadyItem {
@@ -7850,16 +7563,6 @@ static void FillCombo(HWND dlg, int id, std::initializer_list<const wchar_t*> it
 }
 static int ComboSel(HWND dlg, int id) { return int(SendDlgItemMessageW(dlg, id, CB_GETCURSEL, 0, 0)); }
 static void ComboSet(HWND dlg, int id, int i) { SendDlgItemMessageW(dlg, id, CB_SETCURSEL, WPARAM(i), 0); }
-
-// Nothing may throw across the COM / Win32 boundary into MPC-HC (RC1 F4: a std::regex_error from Copy diagnostics
-// ended MPC-HC): every property-page handler and exported function runs inside this.
-template <class R, class F> static R Guarded(const char* where, R fail, F&& f) noexcept
-{
-    try { return f(); }
-    catch (const std::exception& e) { try { Log(std::format("{}: exception caught ({}), MPC-HC keeps running", where, e.what())); } catch (...) {} }
-    catch (...) { try { Log(std::format("{}: unknown exception caught, MPC-HC keeps running", where)); } catch (...) {} }
-    return fail;
-}
 class CPushMpcPage : public CBasePropertyPage
 {
 public:
