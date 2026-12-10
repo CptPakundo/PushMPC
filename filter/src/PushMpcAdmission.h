@@ -700,7 +700,7 @@ inline bool SwapRungAllowed(bool liveRungOn, double msLiveRungOn, bool swapping,
 // P603 (P591 Left b): the swap behind the live rung. Set when SwapRungAllowed; then it HOLDS through the swap (SwapRungAllowed is false
 // while swapping: without the latch Auto would flip back to the carried graph mid-swap). Cleared at the first retire after it was set
 // (the swap retire: the ladder cap comes off there too) or when the live rung is off with no swap open (a clean return to full groups
-// on the normal model before any swap started). While set, Auto sees no rung 2 (Costs.rung2Loaded false): the true tier cost decides.
+// on the normal model before any swap started). While set, Auto sees no rung 2 (Running.rung2Loaded false): the true tier cost decides.
 // P607 (R-b): an Auto apply made while latched (m_applied changes at once, the swap opens later) counts as swapping until the
 // retire or kSwapAskHoldMs (msSinceAsk < 0 = no apply since the latch set), so a clean return in that gap cannot flip Auto back.
 inline constexpr double kSwapAskHoldMs = 10000.0;

@@ -67,7 +67,7 @@ struct StageLaw {
 // are these rows; a measurement of this PC replaces the copy's value, never the row.
 // "harness" = pushcore's GPU harness on an RTX 5090, 1080p -> 4K, D3D12 time stamps (gpu-best 4b).
 enum class Id : uint8_t {
-    VsrStandard, VsrHighBitrate, VsrStreaming, VsrArtifact, VsrP95, FsrSr, NisSr, IntelVsr, XessSr, AnimeSr, AnimeSrTransfer,
+    VsrStandard, VsrHighBitrate, VsrStreaming, VsrArtifact, VsrP95, DlssSr, FsrSr, NisSr, IntelVsr, XessSr, AnimeSr, AnimeSrTransfer,
     VfgMedium, VfgHigh, VfgLowShare, DlssgFlow, DlssgPerFrame, DlssgLiteShare, HelixNextShare, PfFirst, PfNext, PfRebuild,
     FsrFg, NvofEngine, NvofInterpShare, AmdFrc, VplFi, XefgFlow, XefgPerFrame,
     VfgSize, PfSize, Deband1080, DebandStrength, Base4k, Signs4k, LineArt4k, Nr, Hdr4k, Itm4k, CoreToneMap4k, GuardScore, GuardFlow, RendererToneMap4k, Compose4k,
@@ -76,12 +76,13 @@ enum class Id : uint8_t {
 inline constexpr size_t kMaxPoints = 15;   // the frame generation curves: multipliers 2x to 16x
 struct Prior { Id id; double v[kMaxPoints]; const char* source; };
 inline constexpr Prior kPriors[] = {
-    // upscalers; RTX VSR: level 1..4, medians (VsrP95 raises them, as it does FSR, NIS, XeSS and Intel VSR)
+    // upscalers; RTX VSR: level 1..4, medians (VsrP95 raises them, as it does every upscaler below but the anime models)
     { Id::VsrStandard, { 0.61, 0.76, 1.59, 2.40 }, "harness" },
     { Id::VsrHighBitrate, { 1.19, 1.80, 2.73, 4.40 }, "harness, VFX quality 16 to 19" },
     { Id::VsrStreaming, { 1.59, 1.59, 4.52, 4.52 }, "harness, VFX quality 21 (levels 1, 2) and 23 (levels 3, 4; with other GPU load)" },
     { Id::VsrArtifact, { 1.46, 3.60, 5.70, 7.77 }, "no measurement cited; 4K -> 4K, levels 2 and 3 interpolated" },
     { Id::VsrP95, { 1.20 }, "no measurement cited; factor from median to p95" },
+    { Id::DlssSr, { 0.99 }, "harness (median), 1080p to 4K without its flow, as it runs by default (no history); 1.29 with it" },
     { Id::FsrSr, { 0.65 }, "harness: 0.62 with its flow (median)" },
     { Id::NisSr, { 0.19 }, "harness (median)" },
     { Id::IntelVsr, { 2.0 }, "no measurement cited; estimate until the self-test measured it" },

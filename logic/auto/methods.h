@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <vector>
 #include "../settings/settings.h"   // Upscaler, FgMethod, FgQuality
@@ -16,38 +17,64 @@ namespace pm {
 
 // ------------------------------------------------------------------------------------------------ the upscalers
 // The upscalers in the settings page's order, ONE row each: the page's text, the short and the full name, the capability it needs, its DLL
-// (version line), and its cost: whose law it counts (itself, or a stand-in's: DLSS SR has NO MEASURED COST of its own, RTX VSR's is counted),
-// that law's ms for a 4K output, the learned ratio, and the flag that makes the ms this GPU's own. No ms: RTX VSR's level tables, the anime model's.
-struct UpRow { Upscaler v; const wchar_t *text, *name, *full; uint32_t cap; const wchar_t* dll; Upscaler cost; double Costs::*ms = nullptr; double Costs::*scale = nullptr; bool Costs::*measured = nullptr; };
+// (version line), and its cost: the ms for a 4K output, the learned ratio, and the flag that makes the ms this GPU's own. No ms: RTX VSR's
+// level tables (Auto too), the anime model's. lastResort: the cheapest one, which Auto takes over a better one only for frame
+// generation (LastResortWins), and the sharpness Auto runs it at (NIS at 0: 0.09 dB closer to the master than a plain cubic resize and closer on 10 of 11 sources;
+// at the core's own 25: 0.51 dB further; 24 pictures, median of the sources); -1 = not a last resort.
+struct UpRow { Upscaler v; const wchar_t *text, *name, *full; uint32_t cap; const wchar_t* dll; double Costs::*ms = nullptr; double Costs::*scale = nullptr; bool Costs::*measured = nullptr; int lastResort = -1; };
 inline constexpr UpRow kUpRows[] = {
-    { Upscaler::Auto, L"Auto", L"", L"upscaling", kCapCount, nullptr, Upscaler::Rtx },
-    { Upscaler::Rtx, L"RTX VSR", L"RTX VSR", L"RTX Video Super Resolution", kCapRtxVsr, L"nvngx_vsr.dll", Upscaler::Rtx },
-    { Upscaler::Dlss, L"DLSS SR", L"DLSS SR", L"DLSS Super Resolution", kCapDlssSr, L"nvngx_dlss.dll", Upscaler::Rtx },
-    { Upscaler::Fsr, L"FSR", L"FSR", L"AMD FSR", kCapFsrSr, L"amd_fidelityfx_upscaler_dx12.dll", Upscaler::Fsr, &Costs::fsrSr },
-    { Upscaler::Nis, L"NIS", L"NIS", L"NVIDIA Image Scaling", kCapNis, nullptr, Upscaler::Nis, &Costs::nisSr },
-    { Upscaler::Xess, L"XeSS SR (Intel)", L"XeSS SR", L"Intel XeSS Super Resolution", kCapXessSr, L"libxess.dll", Upscaler::Xess, &Costs::xessSr, &Costs::xessScale, &Costs::xessMeasured },
-    { Upscaler::IntelVsr, L"Intel VSR", L"Intel VSR", L"Intel Video Super Resolution", kCapIvsr, nullptr, Upscaler::IntelVsr, &Costs::ivsrSr, &Costs::ivsrScale, &Costs::ivsrMeasured },
-    { Upscaler::Anime, L"Anime upscaler", L"anime upscaler", L"Anime upscaler", kCapAnimeSr, nullptr, Upscaler::Anime } };
+    { Upscaler::Auto, L"Auto", L"", L"upscaling", kCapCount, nullptr },
+    { Upscaler::Rtx, L"RTX VSR", L"RTX VSR", L"RTX Video Super Resolution", kCapRtxVsr, L"nvngx_vsr.dll" },
+    { Upscaler::Dlss, L"DLSS SR", L"DLSS SR", L"DLSS Super Resolution", kCapDlssSr, L"nvngx_dlss.dll", &Costs::dlssSr },
+    { Upscaler::Fsr, L"FSR", L"FSR", L"AMD FSR", kCapFsrSr, L"amd_fidelityfx_upscaler_dx12.dll", &Costs::fsrSr },
+    { Upscaler::Nis, L"NIS", L"NIS", L"NVIDIA Image Scaling", kCapNis, nullptr, &Costs::nisSr, nullptr, nullptr, 0 },
+    { Upscaler::Xess, L"XeSS SR (Intel)", L"XeSS SR", L"Intel XeSS Super Resolution", kCapXessSr, L"libxess.dll", &Costs::xessSr, &Costs::xessScale, &Costs::xessMeasured },
+    { Upscaler::IntelVsr, L"Intel VSR", L"Intel VSR", L"Intel Video Super Resolution", kCapIvsr, nullptr, &Costs::ivsrSr, &Costs::ivsrScale, &Costs::ivsrMeasured },
+    { Upscaler::Anime, L"Anime upscaler", L"anime upscaler", L"Anime upscaler", kCapAnimeSr, nullptr } };
 inline constexpr const UpRow& UpRowOf(Upscaler u) { for (const UpRow& r : kUpRows) if (r.v == u) return r; return kUpRows[0]; }
 // what runs when `asked` is picked: itself where this GPU can, else (and for Auto) RTX VSR on NVIDIA RTX, else FSR, else NIS
 inline Upscaler UpscalerThatRuns(const Gpu& g, Upscaler asked) { return asked != Upscaler::Auto && g.has(UpRowOf(asked).cap) ? asked : g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis; }
 inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family = 0, Upscaler method = Upscaler::Rtx)
 {
     if (level < 1) return 0;
-    const UpRow& u = UpRowOf(UpRowOf(method).cost);
+    const UpRow& u = UpRowOf(method);
     if (u.ms) return c.*u.ms * pix * c.vsrP95 * (u.scale ? c.*u.scale : 1.0) * (u.measured && c.*u.measured ? 1.0 : c.card);
     if (u.v == Upscaler::Anime) return c.animeSrMs;   // absolute (PickAnimeSr)
     return costs::vsrMs(c, ar ? c.vsrAr : costs::vsrTable(c, family), level, pix) * c.vsrScale * c.card;
+}
+// Auto's plan with the better upscaler against the plan with the last resort (the user, 12-05: the per-frame cost first, frame generation last; the
+// presets stand above it): Prefer visuals gives the better picture up only to have frame generation at all, as RTX VSR's level; Prefer smoothness for any
+// step. A multiplier counts where its plan fits (a pinned one may not)
+inline bool LastResortWins(AutoPreset preset, const Running& run, const Choice& better, const Choice& last)
+{
+    auto reach = [&](const Choice& p) { return p.rung2Carried || p.predictedMs <= p.budgetMs + TierHoldMs(run, p.fgMethod, p.fgQuality, p.multiplier) ? p.multiplier : 1; };
+    const int b = reach(better), l = reach(last);
+    return preset == AutoPreset::Visuals ? b < 2 && l >= 2 : l > b;
 }
 // pushcore's numbering of the upscaler (PUSHCORE_SR_METHOD_* = Upscaler - 1; Auto never reaches pushcore: RTX)
 inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uint32_t(int(u) - 1); }
 // pushcore's upscaler number (PushCoreStats.srMethod): RTX VSR through ZLUDA is RTX VSR; a plain resize and none are no upscaler (Auto)
 inline Upscaler UpscalerOfCore(uint32_t m) { return m <= PUSHCORE_SR_METHOD_IVSR || m == PUSHCORE_SR_METHOD_DLSS ? Upscaler(int(m) + 1) : m == PUSHCORE_SR_METHOD_ZLUDA_VSR ? Upscaler::Rtx : m == PUSHCORE_SR_METHOD_PMML ? Upscaler::Anime : Upscaler::Auto; }
+// from the last resort to a better upscaler (pushcore's numbers): an upgrade, paced and remembered as one, so the two cannot alternate
+inline bool LeavesLastResort(uint32_t from, uint32_t to) { return UpRowOf(UpscalerOfCore(from)).lastResort >= 0 && UpRowOf(UpscalerOfCore(to)).lastResort < 0; }
 // the upscaler's visible name, the one map (status line, Decide's notes, VLC/Kodi bridge): full names, RTX VSR with its level (> 0), the anime model's label; nothing for none
 inline std::wstring UpscalerName(Upscaler u, int rtxLevel = 0, int animeModel = -1) {
     if (u == Upscaler::Rtx) return rtxLevel > 0 ? L"RTX VSR " + std::to_wstring(rtxLevel) : std::wstring(L"RTX VSR");
     if (u == Upscaler::Anime) return animeModel >= 0 ? std::wstring(AnimeSrModel(animeModel).label) : std::wstring();
     return UpRowOf(u).name;
+}
+
+// the sharpness of the upscaler this choice runs: the user's, else the last resort's own where Auto runs it, else the engine's; true = the last resort's
+inline bool ChooseSharpness(const Settings& s, Choice& c) { return wire::Choose(c.wire, s, &Settings::upscalerSharpness, s.upscaler == Upscaler::Auto && c.sr ? UpRowOf(c.srMethod).lastResort : wire::kUnset); }
+
+// the plan of the two that runs, with the reason when it is the last resort's
+inline Choice UpscalerOrFgStep(AutoPreset preset, const Running& run, Choice better, Choice last)
+{
+    if (!LastResortWins(preset, run, better, last)) return better;
+    last.animeSrNote = better.animeSrNote;   // Auto's words, not a pin's
+    last.sharperNote += better.multiplier < last.multiplier ? std::format(L" ({} would cost frame generation: {}x instead of {}x)", UpscalerName(better.srMethod), better.multiplier, last.multiplier)
+                                                            : std::format(L" ({} beside {}x would take {:.1f} of {:.1f} ms)", UpscalerName(better.srMethod), better.multiplier, better.predictedMs, better.budgetMs);
+    return last;
 }
 
 // ------------------------------------------------------------------------------------------------ frame generation
