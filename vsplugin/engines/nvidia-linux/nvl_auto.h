@@ -80,7 +80,7 @@ struct Costs {
     double nvofPair1080 = 3.0, warp4k = 0.35;
     double flowMeasured = 0, warpMeasured = 0;      // ms at the measured source / output size (as is)
     double guardFlow = pm::costs::prior<pm::costs::Id::GuardFlow>();   // the guard's flow measures on top of VFG
-    // the player's work per SHOWN frame at 4K on the same GPU (PushMpcAuto.h ShowCost, RTX 5090 priors): a window's
+    // the player's work per SHOWN frame at 4K on the same GPU (plan_costs.h ShowCost, RTX 5090 priors): a window's
     // desktop composition, and mpv's HDR to SDR tone map (this route hands HDR sources on as HDR; mpv maps them for an SDR
     // display)
     double compose4k = pm::costs::prior<pm::costs::Id::Compose4k>(), rendererTm4k = pm::costs::prior<pm::costs::Id::RendererToneMap4k>();
@@ -195,7 +195,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     else if (s.smoother >= 2) { k = std::min(s.smoother, useNvof ? 8 : kVfgMaxK); stop = "your setting"; }
     else {
         auto pick = [&](int quality, std::string& why) {
-            int best = 1, lastFit = 1; double bestHold = pm::HoldMs(refresh, d.vrr, fps); bool bestEven = true;
+            int lastFit = 1; pm::BestOnScreen on;
             why.clear();
             for (int m = 2; m <= (useNvof ? 8 : kVfgMaxK); ++m) {
                 const double out = fps * m;
@@ -208,11 +208,9 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
                     why = b; break;
                 }
                 lastFit = m;
-                const double h = pm::HoldMs(refresh, d.vrr, out);
-                const bool even = d.vrr || pm::CadenceEven(refresh, out);
-                const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && ((even && !bestEven) || even == bestEven));
-                if (best == 1 || better) { best = m; bestHold = h; bestEven = even; }
+                on.Offer(m, refresh, d.vrr, fps);
             }
+            const int best = std::max(1, on.k);
             if (why.empty()) why = useNvof ? "8x, the most this backend makes" : "16x, the most VFG makes here";
             if (lastFit > best) { snprintf(b, sizeof(b), "cadence at %.2f Hz (%dx would not show frames shorter); next: ", refresh, lastFit); why = b + why; }
             return best;

@@ -39,6 +39,16 @@ inline double HoldMs(double refreshHz, bool vrr, double outFps)
     const double n = CadenceEven(refreshHz, outFps) ? std::round(k) : std::ceil(k);
     return std::max(1.0, n) * 1000.0 / refreshHz;
 }
+// The best multiplier on this screen among those offered, smallest first: the shortest longest hold, a tie going to the even cadence, then to the larger
+inline constexpr double kSameHoldMs = 0.05;
+struct BestOnScreen {
+    int k = 0; double holdMs = kNoHoldMs; bool even = false;   // k 0: none offered yet, the first one is taken
+    void Offer(int m, double refreshHz, bool vrr, double srcFps)
+    {
+        const double hold = HoldMs(refreshHz, vrr, srcFps * m); const bool e = vrr || CadenceEven(refreshHz, srcFps * m);
+        if (!k || hold < holdMs - kSameHoldMs || (std::fabs(hold - holdMs) <= kSameHoldMs && (e || !even))) *this = { m, hold, e };
+    }
+};
 // One new frame on every refresh at a fixed refresh rate (kFixedRefreshSpareMs)
 inline constexpr double kEveryRefreshBelow = 1.5;   // refreshes per output frame
 inline bool EveryRefresh(double refreshHz, bool vrr, double outFps) { return !vrr && outFps > 0 && refreshHz / outFps < kEveryRefreshBelow; }

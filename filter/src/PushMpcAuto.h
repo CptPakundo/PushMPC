@@ -718,18 +718,14 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // (LiveMax) binds only where k must change live (u above mm); one seen cadence = fps (u = mm) is never capped, so it asks what none asks
     auto builtAt = [&](FgMethod m, int mm) { const int u = BuiltMult(fps * mm, src.cad, src.nCad, g.core.Max()); return u > mm && u > LiveMax(m, g, r.sr && r.srMethod == Upscaler::IntelVsr, liveCap) ? 0 : u; };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
-        // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
-        // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
-        // VRR 1 / fps, so the largest). A tie (within 0.05 ms) goes to the cadence-even one, then to the larger. So an
-        // even multiplier wins whenever it is as smooth (5x over 6x-8x at 240 Hz), but Auto never drops to a much lower
-        // multiplier just for evenness (High at 240 Hz: 4x, uneven, holds 12.5 ms; 2x, even, would hold 20.8 ms).
-        int best = 1, lastFit = 1, skipped = 0;
-        double bestHold = HoldMs(d.refreshHz, d.vrr, fps);
-        bool bestEven = true;
+        // "Highest that fits": among the multipliers that fit the display and the budget, the best on this screen (cadence.h
+        // BestOnScreen). So an even multiplier wins whenever it is as smooth (5x over 6x-8x at 240 Hz), but Auto never drops to a
+        // much lower one just for evenness (High at 240 Hz: 4x, uneven, holds 12.5 ms; 2x, even, would hold 20.8 ms).
+        int lastFit = 1, skipped = 0; BestOnScreen on;
         std::wstring brk;
         const int maxM = s.autoCap >= 2 ? std::min(MaxMultiplier(m, g), s.autoCap) : MaxMultiplier(m, g);
         int pass = src.nCad ? 0 : 1;   // CAD-3b6: pass 0 keeps only a whole count for every seen cadence (part B); none kept but some skipped: pass 1 = part A (today's loop)
-        for (;; ++pass, best = lastFit = 1, bestHold = HoldMs(d.refreshHz, d.vrr, fps), bestEven = true, brk.clear()) {
+        for (;; ++pass, lastFit = 1, on = {}, brk.clear()) {
         for (int mm = 2; mm <= maxM; ++mm) {
             const double out = fps * mm;
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
@@ -750,16 +746,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                 break;
             }
             if (!pass && !builtAt(m, mm) && ++skipped) continue;
-            lastFit = mm;
-            const double h = HoldMs(d.refreshHz, d.vrr, out);
-            const bool even = d.vrr || CadenceEven(d.refreshHz, out);
-            const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && (even && !bestEven || even == bestEven));
-            if (best == 1 || better) { best = mm; bestHold = h; bestEven = even; }
+            lastFit = mm; on.Offer(mm, d.refreshHz, d.vrr, fps);
         }
-        if (pass || best >= 2 || !skipped) break; }
+        if (pass || on.k >= 2 || !skipped) break; }
+        int best = std::max(1, on.k);
         if (brk.empty()) brk = maxM < MaxMultiplier(m, g) ? std::format(L"{}x: Auto's cap after late frames in this file (delivery check or FG ladder hold)", maxM)
                                                         : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m, g));
-        if (best >= 2 && !bestEven) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, bestHold, brk);
+        if (best >= 2 && !on.even) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, on.holdMs, brk);
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
         if (const int fl = std::min(c.ladderFloor, maxM); fl > best) { brk = std::format(L"{}x: the FG ladder's half holds it (multiplier floor, per-frame cost first); {}", fl, brk); best = fl; }   // CAD-23
         stop = pass && src.nCad ? L"part A, no whole count for every seen cadence; " + brk : brk;

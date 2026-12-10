@@ -258,7 +258,7 @@
     "vsplugin/engines/portable/portable_engine.cpp": 24,
     "vsplugin/src/apple_vs.cpp": 3,
     "vsplugin/src/autopick.h": 16,
-    "vsplugin/src/backend.h": 23,
+    "vsplugin/src/backend.h": 17,
     "vsplugin/src/corehost.cpp": 18,
     "vsplugin/src/held_dedup.h": 4,
     "vsplugin/src/iina_bridge.mm": 6,
