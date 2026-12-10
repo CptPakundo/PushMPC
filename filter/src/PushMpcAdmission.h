@@ -22,15 +22,10 @@
 #include <format>
 #include <string>
 #include <string_view>
+#include "../../logic/auto/step/window.h"   // the window evidence and its pure step (pm::step::Classify)
 
 namespace pm {
 
-// One 250 ms admission window: generated frames presented, and late (dropped late, or Deliver returned more than half an
-// output interval after the frame's time).
-struct AdmWin { uint32_t pres, late; };
-// The step-down rules (moved here unchanged from AdmissionTick, round 6, so a replay can test them): hist[0] is the
-// newest of n (<= 4) windows. Two windows in a row more than a quarter late; while a step up is being probed, one; at
-// full groups (level 0), more than 12 % late over the last four.
 // P333 (run r3-07, 12-05): Auto's step back from an upgrade that did not hold (the admission stepped down within 10 s of
 // the take-over). P259 rebuilt it in place always (no second graph beside a GPU that could not hold the first); in run
 // r3-07 the step-down was to the 2X midpoints and the in-place rebuild cost a second native upscaler create and about
@@ -309,27 +304,6 @@ inline bool AutoTickWakes(uint32_t rateWoke, uint32_t rateNow, uint32_t ladWoke,
 // after the window's clock was read) counts as 0 (held)
 inline constexpr double kPostLandHoldMs = 1000.0;
 inline bool LadderPostLandHeld(bool backstop, uint32_t landSerial, uint32_t pubFor, double sinceLandMs) { return !backstop && landSerial != pubFor && std::max(0.0, sinceLandMs) < kPostLandHoldMs; }
-// P726 (orchestrator 12-06): while ANY swap is open (start..retire or abandon, the quick start included) the ladder takes no step at all
-// (no cost rung, half, 2X, rung 2 or frame-rate rung, no up-step) and the window is not counted (it measures the swap transient); only the
-// catastrophic backstop (screen gate on, level < 2) steps, checked first. After the landing the windows are judged again, the cost rung first.
-// P729 (orchestrator 12-06 14:15): the hold is CAPPED at kSwapHoldMaxMs per open swap (the P289 excuse limit, = kSwapExcuseBeforeHandoverMs,
-// asserted in auto_test): past it, or with no known age, the windows take the pre-P726 path again (P289: severe and past-3.5 s windows count;
-// P302: an old graph attached past the overlap cap is judged normally). This also bounds the no-screen-gate case (no backstop) and the
-// handover-to-retire span, which no timer ends. The quick start counts as a swap, capped the same way (its age from the quick handover)
-inline constexpr double kSwapHoldMaxMs = 3500.0;
-enum class LadderWinPath { Judge, Backstop, SwapHold };
-// the open swap's age: the larger known age of the traced span (m_trSwapOpen from m_trSwapQpc: swap start, or the quick handover for the
-// quick start) and the core's overlap (m_swap from m_swapQpc); -1 if none is open or no age is known
-inline double LadderSwapOpenAgeMs(bool trOpen, double msSinceTrStart, bool swapOpen, double swapMs)
-{
-    const double a = trOpen ? msSinceTrStart : -1.0, b = swapOpen ? swapMs : -1.0;
-    return a > b ? a : b;
-}
-inline LadderWinPath LadderWindowPath(bool screenOn, int level, bool catastrophic, bool anySwapOpen, double msOpen)
-{
-    if (screenOn && level < 2 && catastrophic) return LadderWinPath::Backstop;
-    return anySwapOpen && msOpen >= 0.0 && msOpen < kSwapHoldMaxMs ? LadderWinPath::SwapHold : LadderWinPath::Judge;
-}
 // P738 (orchestrator 12-06 14:31): a pending cost ask whose swap is open past kSwapHoldMaxMs (or of unknown age, as P729) stays pending
 // (the swap is not cancelled; kCostSwapMaxMs still ends it), but a SEVERE window (GraceSevere: the P289 meaning, excuse ordinary windows,
 // never severe ones) releases its hold for that step: the down step may take the next rung (LadderDownList: rung 2, half, 2X or the
@@ -890,29 +864,6 @@ inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, b
 }
 // the level sent from one read of the word (replaces LadderSentConsistent's re-read loop)
 inline int LadderSentWord(uint64_t v, bool rung2Avail) { const LadderWord w = LadderUnpack(v); return LadderLevelSent(LadderWanted(w.pos.level, w.pos.rung2On), rung2Avail); }
-inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
-{
-    auto lateFrac = [](const AdmWin& w) { return (w.pres + w.late) ? double(w.late) / double(w.pres + w.late) : 0.0; };
-    bool bad = false;
-    if (n >= 2) {
-        const AdmWin& a = hist[0]; const AdmWin& b = hist[1];
-        bad = a.pres + a.late >= 3 && b.pres + b.late >= 3 && lateFrac(a) > 0.25 && lateFrac(b) > 0.25;
-    }
-    if (!bad && probing && n >= 1) {
-        const AdmWin& a = hist[0];
-        bad = a.pres + a.late >= 3 && lateFrac(a) > 0.25;
-    }
-    if (!bad && n >= 4 && level == 0) {
-        uint32_t p = 0, l = 0;
-        for (int i = 0; i < 4; ++i) { p += hist[i].pres; l += hist[i].late; }
-        bad = p + l >= 8 && double(l) > 0.12 * double(p + l);
-    }
-    return bad;
-}
-
-// A grace window (after activation, a handover, Run, a seek: the first GPU batches run cold) is left out of the history
-// unless it is severe: at least 6 generated frames late and more than half of them (moved here from AdmissionTick, P71).
-inline bool GraceSevere(uint64_t pres, uint64_t late) { return late >= 6 && late * 2 > pres + late; }
 // P71: the grace windows a seek gets (armed at the first submit after the flush; Run gives the same two)
 constexpr int kSeekGraceWindows = 2;
 
@@ -952,72 +903,6 @@ private:
 struct AdmNewGraph { int level; int grace; int histN; int good; };
 inline AdmNewGraph AdmissionNewGraph(int /*levelOfTheOldGraph*/) { return { 0, 2, 0, 0 }; }
 
-// P278 (P274 run B, P275 diagnosis): during a seamless swap the playing graph went to the 2X midpoints for ~1.5 s
-// although its measured full groups (30.3 ms) stayed inside the budget (38.4 ms): its generated frames were delivered
-// 2-4 ms late while the new graph was being created beside it (the idle quick graph's teardown, a new D3D12 device, the
-// optical-flow session), and 33 of 248 over 1 s tripped the four-window 12 % rule by 1.3 points. That lateness is the
-// overlap's creation work, not this graph's groups: while the swap is open, for at most kSwapExcuseMs from its start, a
-// window whose measured cost fits the budget is left out unless it is severe (GraceSevere: a severe window still steps
-// down at once). After that the normal rules apply. true = this window's late frames do not count.
-constexpr double kSwapExcuseMs = 2000.0;   // 8 windows of 250 ms (P278's fixed span; P289: the filter uses the one below)
-inline bool SwapExcused(bool swapOpen, double msSinceSwapStart, bool costFits, uint64_t pres, uint64_t late, double capMs = kSwapExcuseMs)
-{
-    return swapOpen && msSinceSwapStart >= 0.0 && msSinceSwapStart <= capMs && costFits && late > 0 && !GraceSevere(pres, late);
-}
-// P289 (P286 analysis): the swap excuse is tied to the swap's state: from the swap's start to its handover (the new graph
-// being created beside the playing one), at most kSwapExcuseBeforeHandoverMs (measured swaps 1563-2864 ms start ->
-// retire); still only while the cost fits and the window is not severe. After the handover the window is left out
-// anyway (AdmissionOverlapLeftOut).
-constexpr double kSwapExcuseBeforeHandoverMs = 3500.0;
-inline bool SwapExcusedBeforeHandover(bool swapOpen, bool handedOver, double msSinceSwapStart, bool costFits, uint64_t pres, uint64_t late)
-{
-    return !handedOver && SwapExcused(swapOpen, msSinceSwapStart, costFits, pres, late, kSwapExcuseBeforeHandoverMs);
-}
-// P351 (P349 (2): the busy-lock fallback, P324, judged with the swap state of the last locked window, up to 759 ms old,
-// and with no cost figures, so the swap excuse could never apply there): when the core lock has been busy for several
-// windows, the swap excuse may apply ONLY when the swap's own live flags (set without the lock) say a swap is open NOW and
-// not yet handed over, using the last locked window's cost figures (predicted full groups, budget) if they are at most
-// kBusyCostMaxAgeMs old; the excuse's own rules then hold as for a locked window (start..handover, <= 3.5 s, cost fits,
-// not severe). Otherwise nothing changes: no excuse, real lateness keeps counting. Returns the path taken.
-constexpr double kBusyCostMaxAgeMs = 1000.0;
-enum class BusySwapPath : uint8_t { Excused, NoLiveSwap, CostsStale, NotExcused };
-inline BusySwapPath BusyLockSwapExcuse(bool liveOpen, bool liveHandedOver, double liveMsSinceSwapStart, double costAgeMs,
-                                       double lastPredictedFull, double lastBudget, uint64_t pres, uint64_t late)
-{
-    if (!liveOpen || liveHandedOver || liveMsSinceSwapStart < 0.0) return BusySwapPath::NoLiveSwap;
-    if (costAgeMs < 0.0 || costAgeMs > kBusyCostMaxAgeMs || lastPredictedFull <= 0.0 || lastBudget <= 0.0) return BusySwapPath::CostsStale;
-    return SwapExcusedBeforeHandover(true, false, liveMsSinceSwapStart, lastPredictedFull <= lastBudget, pres, late) ? BusySwapPath::Excused : BusySwapPath::NotExcused;
-}
-inline const char* BusySwapPathText(BusySwapPath p)
-{
-    switch (p) {
-    case BusySwapPath::Excused: return "swap excuse from the live swap flags (open, before the handover) and the last locked cost figures";
-    case BusySwapPath::NoLiveSwap: return "no swap excuse: the live swap flags say no swap open before a handover now";
-    case BusySwapPath::CostsStale: return "no swap excuse: no locked cost figures from the last 1 s";
-    default: return "no swap excuse: the excuse's rules do not hold (cost over the budget, severe, clean or past 3.5 s)";
-    }
-}
-// P289 (P286 analysis section 2, P285 runs 1 and 6): between a handover and the old graph's retire (seamless swap:
-// handover -> retire; quick start: quick handover -> quick retire) a window's deliveries are the OLD graph's last frames
-// while the stats and the level are the NEW graph's (no measured groups yet: cost -1). Such a window says nothing about
-// either graph: it is left out, severe or not (no step down, not pushed into the history, no clean window), as the plain
-// reload leaves its windows out; the retire then starts the new graph at full groups with its grace windows.
-// Returns the trace's exit reason, or nullptr = not in an overlap (the normal rules apply).
-// P302 (P299 review 5): the left-out span is capped in time, kOverlapLeftOutCapMs from the handover (the swap excuse's
-// cap; P286 measured handover -> retire well under it): an old graph that keeps trickling frames but never retires does
-// not keep admission switched off; past the cap the windows are judged by the normal rules (AdmissionOverlapPastCap).
-// msSinceHandover < 0 = unknown (no handover time): not capped.
-constexpr double kOverlapLeftOutCapMs = kSwapExcuseBeforeHandoverMs;
-inline bool AdmissionOverlapPastCap(bool oldGraphAttached, double msSinceHandover)
-{
-    return oldGraphAttached && msSinceHandover >= kOverlapLeftOutCapMs;
-}
-inline const char* AdmissionOverlapLeftOut(bool oldGraphAttached, bool swap, double msSinceHandover = -1.0)
-{
-    if (!oldGraphAttached || AdmissionOverlapPastCap(oldGraphAttached, msSinceHandover)) return nullptr;
-    return swap ? "left out: handover..retire (the old graph's last frames, the new graph's level)"
-                : "left out: quick handover..quick retire (the quick graph's last frames, the full graph's level)";
-}
 
 // P282: swap admission TRACE (shadow only: nothing here changes a decision). While a seamless swap is open (and 2 s past
 // its end) AdmissionTick logs one "FG admission trace:" line per window with two counterfactuals of the normal rules
@@ -1157,124 +1042,6 @@ template <class T> struct ParkedGraph {
     bool HasOlder() const { return older != nullptr; }
 };
 
-// P455 (P454's trigger, orchestrator decisions 12-05 19:12): the old rules (AdmissionBad) only raise a SUSPICION; an FG
-// step-down needs the screen to confirm it. All 9 logged step-downs of runs r9/r10 happened while the screen showed
-// 207-238 presents/s with 0 dropped in the renderer: the late count mixed real losses with hand-over timing the renderer
-// absorbs. One ScrWin per 250 ms admission window:
-//   expected  = frames the clock expects on screen (output rate at the current level x the window's length, capped at the refresh)
-//   drawn     = the renderer's IQualProp FramesDrawn delta; rdrop = FramesDroppedInRenderer delta; qpOk = both read, no reset
-//   costKnown / costOver = locked cost figures this window (busy lock: the last locked ones when <= 1 s old) and predicted > budget
-//   transition = a swap overlap open, the quick start (incl. its full-graph build), or < 1.5 s after a teardown event
-// A window misses when (expected - drawn + rdrop) > max(2 frames, the threshold x expected).
-constexpr int kScrWins = 8;                  // 2 s of history
-constexpr double kScrTeardownMs = 1500.0;    // no step-down this long after a retire / quick handover / idle-graph close
-// P456: a window whose screen term is not known: Stuck = this filter delivered frames but the renderer's drawn AND dropped
-// counts both stood still; Reset = a counter went backwards; Straddle = an FG level / multiplier change inside the window
-// (the filter does not record the multiplier per delivered frame, so the expected figure is not known: expected = 0).
-// An unknown window never counts as missing (no backstop, no screen step-down from it).
-enum class ScrUnknown : uint8_t { No = 0, Stuck, Reset, Straddle };
-struct ScrWin { uint32_t expected = 0, drawn = 0, rdrop = 0; bool qpOk = false, costKnown = false, costOver = false, transition = false; ScrUnknown unknown = ScrUnknown::No; };
-enum class ScrWhy { No, CostAndScreen, SevereScreen, Catastrophic, Transition, NoScreenMiss, Unknown };
-inline const char* ScrWhyText(ScrWhy w)
-{
-    switch (w) {
-    case ScrWhy::CostAndScreen: return "cost+screen"; case ScrWhy::SevereScreen: return "severe screen"; case ScrWhy::Catastrophic: return "catastrophic";
-    case ScrWhy::Transition: return "transition"; case ScrWhy::NoScreenMiss: return "screen ok";
-    case ScrWhy::Unknown: return "screen unknown (renderer counters stuck or reset): the delivery counts decide this window"; default: return "no";
-    }
-}
-inline double ScrMissFrac(const ScrWin& w)
-{
-    if (!w.qpOk || !w.expected || w.unknown != ScrUnknown::No) return 0.0;
-    const double m = double(w.expected) - double(w.drawn) + double(w.rdrop);
-    return m > 2.0 ? m / double(w.expected) : 0.0;
-}
-struct ScreenGate {
-    ScrWin h[kScrWins] = {}; int n = 0;   // h[0] newest
-    void Push(const ScrWin& w) { for (int i = kScrWins - 1; i > 0; --i) h[i] = h[i - 1]; h[0] = w; if (n < kScrWins) ++n; }
-    void Reset() { n = 0; }
-    // windows among the last `last` that miss more than thr (transition windows never count, except for the backstop)
-    int Missing(int last, double thr, bool countTransitions) const
-    {
-        int c = 0;
-        for (int i = 0; i < (n < last ? n : last); ++i) c += (countTransitions || !h[i].transition) && ScrMissFrac(h[i]) > thr;
-        return c;
-    }
-    // the catastrophic backstop: more than half the frames missing on screen for 2 s; steps down even inside a swap
-    bool Catastrophic() const { return n >= kScrWins && Missing(kScrWins, 0.50, true) >= kScrWins; }
-    // suspicion = the old rules' verdict (AdmissionBad); probing = a step up < 1.5 s ago (one-window take-back, screen-confirmed)
-    ScrWhy Decide(bool suspicion, bool probing) const
-    {
-        if (Catastrophic()) return ScrWhy::Catastrophic;
-        if (!n) return ScrWhy::No;
-        if (h[0].transition) return ScrWhy::Transition;
-        // P456: stuck / reset renderer counters: no screen evidence this window; the caller falls back to today's rule (ScrBad)
-        if (h[0].unknown == ScrUnknown::Stuck || h[0].unknown == ScrUnknown::Reset) return ScrWhy::Unknown;
-        // contention the GPU timings cannot see (another process): > 30 % missing in all of the last 8 windows (2 s)
-        if (n >= kScrWins && Missing(kScrWins, 0.30, false) >= kScrWins) return ScrWhy::SevereScreen;
-        if (!suspicion) return ScrWhy::No;
-        if (probing) return ScrMissFrac(h[0]) > 0.10 ? ScrWhy::CostAndScreen : ScrWhy::NoScreenMiss;
-        // sustained overload the GPU timings see: > 10 % missing in 4 of the last 6 windows, cost over budget in 3 of the
-        // last 4 windows that had cost figures
-        int known = 0, over = 0;
-        for (int i = 0; i < (n < 4 ? n : 4); ++i) if (h[i].costKnown) { ++known; over += h[i].costOver; }
-        if (Missing(6, 0.10, false) >= 4 && known >= 3 && over >= 3) return ScrWhy::CostAndScreen;
-        return ScrWhy::NoScreenMiss;
-    }
-    static bool Steps(ScrWhy w) { return w == ScrWhy::CostAndScreen || w == ScrWhy::SevereScreen || w == ScrWhy::Catastrophic; }
-};
-// P460: the screen evidence for Auto's delivery check (the P370 cap). The delivery thread pushes every admission window's
-// screen figures here (its own history: m_scrGate is reset at every step, flush and stop); the counts only grow, and the
-// Auto loop takes their change over its 10-s window. A window counts when the renderer's counters were read and are
-// trusted and no transition was open; "confirmed" = the P455 threshold (> 10 % missing in 4 of the last 6 such windows)
-// held after that window. No cost term: the P370 cap is for frames that come late although the GPU timings fit.
-constexpr uint64_t kCapScreenMinWins = 20;   // of ~40 windows per 10 s; fewer -> no screen evidence (today's rule)
-struct CapScreen {
-    ScreenGate g;
-    uint64_t valid = 0, confirmed = 0, expected = 0, missing = 0;
-    void Push(const ScrWin& w)
-    {
-        if (!w.qpOk || w.unknown != ScrUnknown::No || w.transition || !w.expected) return;
-        g.Push(w); ++valid; expected += w.expected;
-        const double m = double(w.expected) - double(w.drawn) + double(w.rdrop);
-        if (m > 0) missing += uint64_t(m);
-        if (g.Missing(6, 0.10, false) >= 4) ++confirmed;
-    }
-};
-// the delivery check with the screen's word (deltas over one Auto window): late frames cap only when the screen confirms
-// them; too few trusted windows (no IQualProp, counters fallen back, transitions) -> the delivery counts alone (before P460)
-inline bool DeliveryCapConfirmed(bool lateNow, uint64_t validWins, uint64_t confirmedWins)
-{
-    return lateNow && (validWins < kCapScreenMinWins || confirmedWins > 0);
-}
-// P456: the renderer's counters per window (AdmissionTick reads IQualProp once per window and passes the values here).
-// Stuck or reset -> the window's screen term is unknown (ScrUnknown); kScrUnknownFallback such windows in a row -> the
-// stream falls back to the rule without IQualProp (today's rule, the delivery counts) for good; Read returns true once then.
-constexpr int kScrUnknownFallback = 4;
-struct ScrCounters {
-    int lastDrawn = -1, lastDropped = -1, unknownRun = 0; bool fallback = false;
-    bool Read(int dr, int dp, uint64_t deliveredW, ScrWin& w)
-    {
-        bool tripped = false;
-        if (lastDrawn >= 0) {
-            if (dr < lastDrawn || dp < lastDropped) w.unknown = ScrUnknown::Reset;
-            else if (deliveredW > 0 && dr == lastDrawn && dp == lastDropped) w.unknown = ScrUnknown::Stuck;
-            else { w.qpOk = true; w.drawn = uint32_t(dr - lastDrawn); w.rdrop = uint32_t(dp - lastDropped); }
-            if (w.unknown != ScrUnknown::No) { if (++unknownRun >= kScrUnknownFallback && !fallback) fallback = tripped = true; }
-            else unknownRun = 0;
-        }
-        lastDrawn = dr; lastDropped = dp;
-        return tripped;
-    }
-    void Lost() { lastDrawn = lastDropped = -1; unknownRun = 0; }   // no IQualProp this window: no baseline
-};
-// P456: the step-down verdict of a judged window: without the renderer's counters (or after the stream fell back) the old
-// rules alone (the suspicion, today's rule); a window whose screen term is unknown: today's rule for that window only
-inline bool ScrBad(bool screenOn, ScrWhy gate, bool suspicion)
-{
-    if (!screenOn) return suspicion;
-    return gate == ScrWhy::Unknown ? suspicion : ScreenGate::Steps(gate);
-}
 // P455 (P454 section 3): one compact CSV line per admission window (every tick past the 250 ms check, judged or not):
 // every input of the decision, the suspicion, the gate's verdict and the action, so a replay can re-run each decision.
 // -1 = not known in this window. action: keep / down / up / left out / reset (and the exit's reason in the last column)
