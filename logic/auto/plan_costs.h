@@ -90,7 +90,6 @@ struct Costs {
     bool learnedSigns = false;                      // signs4k measured (LearnRest): the graph's rest minus base4k while the sign hold runs
     // anime upscalers (anime_sr.h): measured ms per input megapixel on this card per model (< 0 = not yet)
     double animeSrLearned[11] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
-    double animeSrMs = 0;                           // set by Decide: the chosen anime upscaler's cost a frame
 };
 // P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
 // multiplier choice at the fast model's per-pair cost (q-1): rung 2 carries an overrun live, so Auto does not swap to a

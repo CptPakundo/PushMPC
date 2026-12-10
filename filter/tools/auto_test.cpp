@@ -1727,19 +1727,14 @@ int main()
                     {   // NRS6 margin gate: FG beside NR needs kNrFgMargin4kMs x pixFg (2.5 ms at 4K) spare at every fit test, waived for the
                         // running tier. RTX 40 (learned NR x 1.25), 4K 59.94p NR Balanced, 143.936 Hz, Prefer visuals: learned 0.75 ms per Mpx
                         // (NR 7.78 ms): DLSS-G 2x 12.2 + 1 (fixed refresh) fits 14.18 without the margin, not with it -> x1; 0.60 (6.22 ms):
-                        // DLSS-G 2x 10.6 + 1 + 2.5 fits -> stays x2; 0.80 (x1 by the margin alone: 12.7 + 1 + 2.5 = 16.2 > 14.18 + the 1.5 tier hold)
-                        // with DLSS-G q0 2x running: waived -> x2 (only the waiver keeps it; the plan fits without the margin). Case A (23.976p) above: no pick changed by the margin.
-                        Running run80; run80.fgRunningMethod = int(FgMethod::Dlssg); run80.fgRunningQ = 0; run80.fgRunningMult = 2;
-                        const Choice m75 = Decide(na, b60, d144, store(0.75), g40), m60 = Decide(na, b60, d144, store(0.60), g40), w80 = Decide(na, b60, d144, store(0.80), g40, run80);
+                        // DLSS-G 2x 10.6 + 1 + 2.5 fits -> stays x2. The waiver: NRS7 run time. Case A (23.976p) above: no pick changed by the margin.
+                        const Choice m75 = Decide(na, b60, d144, store(0.75), g40), m60 = Decide(na, b60, d144, store(0.60), g40);
                         check(m75.nr && m75.multiplier == 1 && m75.stoppedAt.find(L"beside NR needs 2.5 ms spare") != std::wstring::npos,
                               L"NRS6 margin: FG beside NR that fits only without the 2.5 ms margin stays off (RTX 40, 4K 59.94p, 0.75/Mpx)",
                               std::format(L"x{} {} {:.2f}/{:.2f} | {}", m75.multiplier, FgMethodLabel(m75.fgMethod), m75.predictedMs, m75.budgetMs, m75.stoppedAt.substr(0, 260)));
                         check(m60.nr && m60.multiplier == 2 && m60.fgMethod == FgMethod::Dlssg,
                               L"NRS6 margin: just outside (0.60/Mpx, margin fits) keeps DLSS-G 2x beside NR",
                               std::format(L"x{} {} {:.2f}/{:.2f}", m60.multiplier, FgMethodLabel(m60.fgMethod), m60.predictedMs, m60.budgetMs));
-                        check(w80.nr && w80.multiplier == 2 && w80.fgMethod == FgMethod::Dlssg && w80.fgQuality == 0 && w80.predictedMs <= w80.budgetMs,
-                              L"NRS6 margin: waived for the running tier (DLSS-G q0 2x running at 0.80/Mpx keeps 2x)",
-                              std::format(L"x{} {} q{} {:.2f}/{:.2f}", w80.multiplier, FgMethodLabel(w80.fgMethod), w80.fgQuality, w80.predictedMs, w80.budgetMs));
                     }
                     {   // NRS7 (the user, 12-07): NR's own priority. Visuals (default): NR's work size never moves (FG goes x1 at 4K 59.94p, as NRS5);
                         // Performance: the largest NR size step (native -> 1440p -> 1080p box) that keeps the multiplier the smallest step reaches,
@@ -1775,14 +1770,24 @@ int main()
                         check(lg.multiplier == 2 && lg.nrDials.size == 5 && ln.multiplier == 2 && ln.nrDials.size == kNrSizeNative,
                               L"NRS7 NR Performance takes the largest size that keeps 2x (1440p over the 1080p box; native when native fits)",
                               std::format(L"1440p store x{} {} {:.2f} | 0.60 store x{} {} {:.2f}", lg.multiplier, NrSizeLabel(lg.nrDials.size), lg.nrCountedMs, ln.multiplier, NrSizeLabel(ln.nrDials.size), ln.nrCountedMs));
-                        // run time: the measured-cost re-plan (Decide with the in-session learned costs) while DLSS-G q0 2x runs at native and NR
-                        // measured 1.20/Mpx (RTX 40): Visuals -> FG x1 (the multiplier is the last rung, NR held); Performance -> 2x kept, NR smaller
-                        Costs over = store(0.90); over.nrPerMpx[1][1] = over.nrPerMpx[1][0] = 0.90; over.nrLearnedAt[1][0] = over.nrLearnedAt[1][1] = true; over.nrAtMpx[1][0] = over.nrAtMpx[1][1] = 2560.0 * 1440 / 1e6;   // a 4K-measured class never shrinks below its ms at smaller sizes (W4g), so measure the 1440p class\n                        over.fgRunningMethod = int(FgMethod::Dlssg); over.fgRunningQ = 0; over.fgRunningMult = 2; over.nrRunningSize = kNrSizeNative;
-                        const Choice ov = Decide(na, b60, d144, over, g40), op = Decide(nap, b60, d144, over, g40);
-                        check(ov.multiplier == 1 && ov.nrDials.size == kNrSizeNative && op.multiplier == 2 && op.fgMethod == FgMethod::Dlssg && op.nrDials.size != kNrSizeNative,
-                              L"NRS7 run time over budget: NR Visuals steps FG down (NR held); NR Performance lowers NR's size and keeps DLSS-G 2x",
-                              std::format(L"visuals x{} {} {:.2f}/{:.2f} | performance x{} {} {} {:.2f}/{:.2f}", ov.multiplier, NrSizeLabel(ov.nrDials.size), ov.predictedMs, ov.budgetMs,
-                                          op.multiplier, FgMethodLabel(op.fgMethod), NrSizeLabel(op.nrDials.size), op.predictedMs, op.budgetMs));
+                        // run time: the measured-cost re-plan (Decide with the in-session learned costs) while DLSS-G q0 2x runs at native. NR
+                        // measured 1.20/Mpx (RTX 40): Visuals -> FG x1 (the multiplier is the last rung, NR held); Performance -> 2x kept, NR smaller.
+                        // 0.80/Mpx: the running tier decides (NRS6: no margin beside NR). From scratch 12.7 + 1 + 2.5 ms > 14.18: the same step-down; running 2x stays, NR native
+                        Running rt; rt.fgRunningMethod = int(FgMethod::Dlssg); rt.fgRunningQ = 0; rt.fgRunningMult = 2; rt.nrRunningSize = kNrSizeNative;
+                        bool okOver = true, okTier = true; std::wstring dO;
+                        for (const double per : { 1.20, 0.80 }) for (const bool running : { true, false }) {
+                            Costs over = store(per);   // a 4K-measured class never shrinks below its ms at smaller sizes (W4g), so measure the 1440p class
+                            over.nrPerMpx[1][1] = over.nrPerMpx[1][0] = per; over.nrLearnedAt[1][0] = over.nrLearnedAt[1][1] = true; over.nrAtMpx[1][0] = over.nrAtMpx[1][1] = 2560.0 * 1440 / 1e6;
+                            const Choice ov = Decide(na, b60, d144, over, g40, running ? rt : Running{}), op = Decide(nap, b60, d144, over, g40, running ? rt : Running{});
+                            const bool held = per < 1.0 && running;
+                            (per < 1.0 ? okTier : okOver) &= ov.multiplier == (held ? 2 : 1) && ov.nrDials.size == kNrSizeNative &&
+                                op.multiplier == 2 && op.fgMethod == FgMethod::Dlssg && (op.nrDials.size == kNrSizeNative) == held &&
+                                (!held || (ov.fgMethod == FgMethod::Dlssg && ov.fgQuality == 0 && ov.predictedMs <= ov.budgetMs));
+                            dO += std::format(L"{}{:.2f} {}: visuals x{} {} {:.2f}/{:.2f}, performance x{} {} {} {:.2f}/{:.2f}", dO.empty() ? L"" : L" | ", per, running ? L"running" : L"fresh",
+                                              ov.multiplier, NrSizeLabel(ov.nrDials.size), ov.predictedMs, ov.budgetMs, op.multiplier, FgMethodLabel(op.fgMethod), NrSizeLabel(op.nrDials.size), op.predictedMs, op.budgetMs);
+                        }
+                        check(okOver, L"NRS7 run time over budget: NR Visuals steps FG down (NR held); NR Performance lowers NR's size and keeps DLSS-G 2x", dO);
+                        check(okTier, L"NRS6 / NRS7 run time at 0.80/Mpx: the running 2x needs no margin beside NR (both priorities keep it, NR native); the same costs from scratch step down", dO);
                         // hysteresis: 0.55/Mpx (native fits 2x from scratch, < 1.5 ms spare) -> native; running 1440p 2x -> stays 1440p
                         Running hy; hy.fgRunningMethod = int(FgMethod::Dlssg); hy.fgRunningQ = 0; hy.fgRunningMult = 2; hy.nrRunningSize = 5;
                         const Choice h0 = Decide(nap, b60, d144, store(0.55), g40), h1 = Decide(nap, b60, d144, store(0.55), g40, hy);
