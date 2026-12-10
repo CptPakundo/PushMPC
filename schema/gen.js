@@ -466,7 +466,17 @@ function rows(t) {
             if (Number(BigInt(had) & BigInt(bits))) fail(`${f}: ${x.field} slice overlaps another row`);
             slices.set(x.field, had + bits);
         }
-        return { ...r, words, aliases, val, dv, rng, real, core };
+        // what the store's reader takes beside the words: never shown, never written
+        const pairs = (l, what) => (l || []).map(([w, to]) => (val.has(to) ? [w, val.get(to)] : fail(`${f}: ${what} ${w} -> ${to}`)));
+        const reads = pairs(r.reads || k.reads, 'reads'), m = r.mirror, b = r.before;
+        for (const [w] of reads) if (val.has(w) || aliases.some(([a]) => a === w)) fail(`${f}: reads ${w}, a word of the row already`);
+        if (m && (!m.key || seenK.has(m.key.toLowerCase()) || m.writes.length !== words.length || m.writes.some(([w]) => !val.has(w)))) fail(`${f}: mirror`);
+        if (m) seenK.add(m.key.toLowerCase());
+        if (b && !(val.has(b.word) && val.has(b.means) && Number(b.version) <= Number(t.version.value))) fail(`${f}: before`);
+        if (r.maxLen && r.ctype !== 'string') fail(`${f}: maxLen is for text`);
+        return { ...r, words, aliases, val, dv, rng, real, core, reads,
+            mirror: m && { key: m.key, writes: m.writes.map(([w, o]) => [o, val.get(w)]), reads: pairs(m.reads, 'mirror'), alone: pairs(m.alone, 'mirror') },
+            before: b && [b.version, val.get(b.word), val.get(b.means)] };
     });
 }
 
@@ -547,9 +557,14 @@ function genSettings(t) {
     const lists = [...new Set(R.map((x) => x.list).filter(Boolean))], listName = (x) => 'List::' + (x.list ? x.list[0].toUpperCase() + x.list.slice(1) : 'None');
     L.push('', `enum class List { None, ${lists.map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} };   // where a text row's words come from, beside the table's own`);
     L.push('struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
+        '// a second value name older builds read and write (stored.h): writes = the old word per value, reads = the old words,',
+        '// the last nAll - nReads of them only where the row itself has no value', 'struct Mirror { const char* key; const Word* writes; int nWrites; const Word* reads; int nReads, nAll; };',
+        'struct Before { int version; double v, means; };   // a value stored under an older SettingsVersion stands for another one',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
-        '    const Word* words; int nWords; bool ranged; double lo, hi;',
-        '    const char* def; const char* migrate; unsigned reach; const char* label; const char* tip;',
+        '    const Word* words; int nWords; bool ranged; double lo, hi;', '    int nReads;         // words plus those only the store\'s reader takes (behind them in the list)',
+        '    bool pin;           // a core row: its default is kept as no value, and any legal number is read (core_wire.h Parse)',
+        '    int maxLen;         // text: the most characters (0: no limit)', '    const Before* before; const Mirror* mirror;',
+        '    const char* def; unsigned reach; const char* label; const char* tip;',
         '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
         `inline constexpr const char* kVersion = "${c(t.version.value)}";`, '');
@@ -557,7 +572,12 @@ function genSettings(t) {
         const num = (v) => (x.ctype === 'string' ? '0' : v);
         const ws = [...x.words.map(([w, v]) => `{"${c(w)}", ${num(v)}, nullptr}`),
             ...x.aliases.map(([a, to]) => `{"${c(a)}", ${num(x.val.get(to))}, "${c(to)}"}`)];
-        if (ws.length) L.push(`inline constexpr Word kWords_${x.field}[] = { ${ws.join(', ')} };`);
+        const plain = (l) => l.map(([w, v]) => `{"${c(w)}", ${v}, nullptr}`);
+        if (ws.length) L.push(`inline constexpr Word kWords_${x.field}[] = { ${[...ws, ...plain(x.reads)].join(', ')} };`);
+        if (x.before) L.push(`inline constexpr Before kBefore_${x.field} = { ${x.before.join(', ')} };`);
+        const m = x.mirror;
+        if (m) L.push(`inline constexpr Word kWrites_${x.field}[] = { ${plain(m.writes).join(', ')} }, kReads_${x.field}[] = { ${plain([...m.reads, ...m.alone]).join(', ')} };`,
+            `inline constexpr Mirror kMirror_${x.field} = { "${c(m.key)}", kWrites_${x.field}, ${m.writes.length}, kReads_${x.field}, ${m.reads.length}, ${m.reads.length + m.alone.length} };`);
     }
     L.push('', '// a string member value from a narrow literal, for std::string and std::wstring alike (ASCII ids)',
         'template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }');
@@ -566,7 +586,8 @@ function genSettings(t) {
         const n = x.words.length + x.aliases.length, [lo, hi] = x.rng || ['0', '0'];
         const takes = P.map((r) => !r.state(x)), on = engines.filter((e) => P.some((r, i) => takes[i] && r.engine === e));
         L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
-            + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, "${c(x.default)}", ${x.migrate ? `"${c(x.migrate)}"` : 'nullptr'}, `
+            + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, ${n + x.reads.length}, ${x.core.length > 0}, ${x.maxLen || 0}, `
+            + `${x.before ? '&kBefore_' + x.field : 'nullptr'}, ${x.mirror ? '&kMirror_' + x.field : 'nullptr'}, "${c(x.default)}", `
             + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}},`);
     }
     L.push('};', `inline constexpr int kCount = ${R.length};`, '');
