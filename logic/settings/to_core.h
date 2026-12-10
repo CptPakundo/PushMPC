@@ -1,13 +1,13 @@
 // The ONE settings -> pushcore translation (EMASK-A, design notes-emask-1 s4.1): a run's settings + Auto's choice -> PushCoreSettings,
 // for every pushcore host (the MPC-HC filter, VapourSynth Enhance + mpv D3D11, the VLC / Kodi bridge). Pure: no OS, no registry;
-// the host passes its facts in (CoreIn). Needs pm::Settings / Choice / Display and the core-field helpers declared first
-// (filter/src/PushMpcAuto.h, PushMpcNrWire.h: every host includes them). What differs per route is DATA (kRoutes, generated from
-// schema/settings.json routes; ForRoute = the route's fixed words over the user's), not code. A held word (kHold_*) is a gap a route still
-// has: it would change an Auto-picked picture there, so turning one on is the orchestrator's decision.
+// the host passes its facts in (CoreIn) and includes filter/src/PushMpcNrWire.h first (NrFillCore, HdrCurveFillCore). What differs per
+// route is DATA (kRoutes, generated from schema/settings.json routes; ForRoute = the route's fixed words over the user's), not code. A
+// held word (kHold_*) is a gap a route still has: it would change an Auto-picked picture there: turning one on is a decision of its own.
 #pragma once
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include "../auto/methods.h"   // Settings, Choice, Display; CoreSrMethod, CoreFg
 #include "settings_table.h"
 
 namespace pm {

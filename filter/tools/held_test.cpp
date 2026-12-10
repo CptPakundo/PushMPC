@@ -1181,6 +1181,28 @@ static void TestRound5Plans()
               "P55 pop-in: its own switch (Flash protection alone holds no smear, both = pop-in alone), not in mode Off, not on live action (" +
               std::to_string(flashOnly.cells) + " / " + std::to_string(both.cells) + " / " + std::to_string(offMode.cells) + " / " + std::to_string(live.cells) + ")");
     }
+    // two shots on one dark background: the share of changed cells says "no cut" and the plan holds objects; what is
+    // composed follows the cut guard's answer alone: held (1) or not known (-1) = only a whole hold, a real frame
+    {
+        CellGrid shot[2];
+        for (int s = 0; s < 2; ++s) {
+            shot[s].w = 160; shot[s].h = 90; shot[s].v.assign(160 * 90, 18.f);
+            for (int y = 15; y < 75; ++y) for (int x = 20 + 70 * s; x < 70 + 70 * s; ++x) shot[s].v[size_t(y) * 160 + x] = 120.f + 60.f * std::sin(float(x * y) * 0.31f);
+        }
+        const RegionFrame r = CompareRegions(shot[0], shot[1]);
+        std::vector<int16_t> nx, ny;
+        const TransientMarks z{};
+        const uint32_t flags = kHoldUnexplained | kHoldLineArt;
+        const HoldPlan p = PlanHolds(AnimMode::Full, flags, true, r, ClassifyObjects(r, MatchBlocks(shot[0], shot[1], r, kCellChangeCodes), {}, {}, &nx, &ny), z, z, z, 160, 90);
+        HoldPlan flash; flash.whole = true;
+        std::string wrong;
+        for (const int guard : { 1, -1, 0 }) {
+            const ComposePick c = PickCompose(p, flags, true, false, guard), f = PickCompose(flash, flags, true, false, guard);
+            if (c.hold != (guard == 0) || c.line != (guard == 0) || !f.hold || f.line) wrong += " " + std::to_string(guard);
+        }
+        Check(!r.cut && r.changedShare() > 0.3f && r.changedShare() < 0.5f && p.cells > 0 && wrong.empty(), "held pair: only a whole hold is composed where the cut guard held or its answer is not known (changed " +
+              std::to_string(r.changedShare()) + ", planned " + std::to_string(p.cells) + " cells; wrong for answer:" + (wrong.empty() ? " none" : wrong) + ")");
+    }
     // the show class from the cadence
     {
         ShowClassifier twos, ones, cg;

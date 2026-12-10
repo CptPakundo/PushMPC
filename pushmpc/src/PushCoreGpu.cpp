@@ -1551,7 +1551,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     static constexpr double kHoldReserveMs = 1.5;                // line-art compose at 8x 4K (1-2 ms) + sign FIND (0.3-0.6 ms), priors
     std::atomic<bool> holdShed{false};
     uint64_t holdShedPairs = 0;
-    uint64_t holdCutPairs = 0, holdNoPlanPairs = 0;   // round 17: pairs across a scene cut / with no plan (nothing composed)
+    uint64_t holdCutPairs = 0, holdNoPlanPairs = 0;   // round 17: pairs with over half the cells changed / with no plan (nothing composed)
+    uint64_t holdGuardHeld = 0, holdGuardUnknown = 0;   // compose pairs the cut guard held / whose answer was not known (whole holds only)
     bool holdOverLogged = false;
     void holdBudget() {
         const double graphP95 = costFull.pct(0.95), interval = sourceIntervalMs();
@@ -1735,7 +1736,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     struct HoldJob {
         bool pending = false;                     // deferred, not composed yet: the batch's outputs wait for it
         std::array<pushmpc::held::HoldPlan, 2> hp;
-        bool hold[2]{}, line[2]{}; uint32_t side[2]{};
+        uint32_t side[2]{}, flags[2]{}; bool drawn = false, shed = false;   // PickCompose's inputs
         ID3D12Resource* realNow = nullptr;        // the batch's own real frame (B)
         int snap = -1;                            // the snapshot slot holding the previous real frame (A)
         uint64_t done11 = 0;                      // fence11 value after the deferred compose (the outputs' ready value)
@@ -4259,7 +4260,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         holdPrevReal = nullptr; holdReady.clear();
         (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
         showClass.Reset(); animClassNow = 0;
-        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdUnexplPairs = 0; holdAfterLayIn = 0; wholeLaidOf.clear(); holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdShed = false; holdOverLogged = false;
+        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdUnexplPairs = 0; holdAfterLayIn = 0; wholeLaidOf.clear(); holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdGuardHeld = 0; holdGuardUnknown = 0; holdShed = false; holdOverLogged = false;
         startPlanner();
         auto modeName = [](AnimMode m) { return m == AnimMode::CameraOnly ? "Camera only" : m == AnimMode::Off ? "Off" : "Full"; };
         veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, unexplained objects (pop-in) {}, line art {}{}", modeName(holdMode[0]),
@@ -4372,8 +4373,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         bool havePlan = false;
         if (auto it = holdReady.find(seq); it != holdReady.end()) { hp = std::move(it->second); holdReady.erase(it); havePlan = true; }
         if (!realNow || !realPrev || gap != 1 || !(b.out.batch.b100ns > b.out.batch.a100ns)) return PUSHCORE_OK;
-        // round 17: a scene cut: the cut guard's frames stay as they are. A pair with no plan (none in time) may be a cut
-        // nobody looked at, so nothing is composed into it either (line art ran on every generated frame with or without one)
+        // no objects to plan from (PlanHolds), or no plan in time: nothing is composed
         if (hp[0].cut || hp[1].cut) { ++holdCutPairs; return PUSHCORE_OK; }
         if (!havePlan) { ++holdNoPlanPairs; return PUSHCORE_OK; }
         // P51: the pair right after a whole-frame lay-in that ends here moves only the rest of the step (HoldPlan.h
@@ -4387,27 +4387,20 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         holdBudget();
         const bool shed = holdShed.load(std::memory_order_relaxed);
         if (shed) ++holdShedPairs;
-        struct SidePass { const HoldPlan* plan = nullptr; bool hold = false, line = false; uint32_t side = 0; };
-        SidePass sp[2];
+        HoldJob job;
+        job.drawn = anim; job.shed = shed;
         const int sides = holdSplit ? 2 : 1;
         bool any = holdSplit;   // the split draws its divider on every generated frame
         for (int i = 0; i < sides; ++i) {
             const HoldPlan& p = hp[size_t(i)];
-            sp[i].plan = &p;
-            sp[i].side = uint32_t(swap ? 1 - i : i);
-            // a held object needs the animation gate; a flash / impact frame was planned with it already (live action too
-            // only with PUSHCORE_HOLD_LIVE_TRANSIENTS)
-            const bool liveOk = (holdFlg[i] & kHoldLiveTransients) != 0;
-            sp[i].hold = p.whole ? (anim || liveOk) : (p.cells > 0 && anim);
+            job.side[i] = uint32_t(swap ? 1 - i : i); job.flags[i] = holdFlg[i];
             if (!p.whole && p.cells > 0 && !anim) ++holdGated;
-            sp[i].line = (holdFlg[i] & kHoldLineArt) != 0 && anim && !p.whole && !shed;
-            any = any || sp[i].hold || sp[i].line;
+            const ComposePick want = PickCompose(p, holdFlg[i], anim, shed, 0);   // the guard is asked when the pair is composed
+            any = any || want.hold || want.line;
         }
         if (!any) return PUSHCORE_OK;
         if (!openDirect(realNow) || !openDirect(realPrev)) { ++holdFail; return PUSHCORE_OK; }
-        HoldJob job;
         job.hp = std::move(hp); job.realNow = realNow;
-        for (int i = 0; i < 2; ++i) { job.hold[i] = sp[i].hold; job.line[i] = sp[i].line; job.side[i] = sp[i].side; }
         lastComposed = true;
         if (holdDeferOn() && !xefg && !vplOn) {
             // round 6b (HoldDefer.h): only D3D12 work now (the previous real frame into a snapshot); the compose is issued
@@ -4417,7 +4410,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 b.hold = std::move(job);
                 return PUSHCORE_OK;
             }
-            ++holdDeferFallback;   // no snapshot slot free (or it failed): this pair the old way, never skipped
+            ++holdDeferFallback;   // no snapshot slot free (or it failed): this pair the old way (whole holds only: no guard answer yet)
         }
         // the old path (the test-only switch, XeFG / VPL, no free snapshot): the D3D11 context waits for the pair's group.
         // Inferred from the 9bf476f retest: every D3D11 command queued after this wait (the host's copies of outputs
@@ -4442,6 +4435,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         const double a100 = double(b.out.batch.a100ns), span = double(b.out.batch.b100ns) - a100;
         bool pairHeld = false, pairFlash = false, pairUnexpl = false;
         uint8_t cls = 0;   // the stage block: what this pair's compose carried
+        // the cut guard's answer for this pair: there once the GPU has the batch (the deferred path); the old path runs before it
+        const int guard = graph->cutAnswer(b.out.batch.identity.sourceFrameId);
+        holdGuardHeld += guard > 0; holdGuardUnknown += guard < 0;
         for (uint32_t i = 0; i < b.out.batch.count; ++i) {
             auto& f = b.out.batch.frames[i];
             if (f.kind != FrameKind::Generated || !f.lease) continue;
@@ -4452,21 +4448,22 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             bool composed = false;
             for (int k = 0; k < sides; ++k) {
                 const HoldPlan& p = j.hp[size_t(k)];
+                const ComposePick pick = PickCompose(p, j.flags[k], j.drawn, j.shed, guard);
                 pushmpc::HoldCompose::Pass pass;
                 pass.t = t; pass.camX = p.camDx * px; pass.camY = p.camDy * px; pass.camScale = p.camScale;
                 if (holdSplit) { pass.split = 0.5f * float(graph->workWidth()); pass.side = j.side[k]; if (k == 0) pass.flags |= pushmpc::HoldCompose::kDivider; }
-                if (j.hold[k]) {
+                if (pick.hold) {
                     pass.flags |= p.whole ? pushmpc::HoldCompose::kWhole : pushmpc::HoldCompose::kMask;
                     if (p.nearest) pass.flags |= pushmpc::HoldCompose::kNearest;
                     pass.tSwitch = p.tSwitch;
                     if (!p.whole && !holdPass.setMask(imm.Get(), p.mask, p.w, p.h, holdCoverW.load(), holdCoverH.load(), 2.0f)) { ++holdFail; continue; }
                     pairHeld = true; pairFlash = pairFlash || p.whole; pairUnexpl = pairUnexpl || (!p.whole && (p.kinds & HoldPlan::Unexplained));
                 }
-                if (j.line[k]) pass.flags |= pushmpc::HoldCompose::kLineArt;
+                if (pick.line) pass.flags |= pushmpc::HoldCompose::kLineArt;
                 if (!pass.flags) continue;
                 if (!holdPass.compose(imm.Get(), G, A, B, pass)) { ++holdFail; continue; }
                 composed = true;
-                if (j.line[k]) ++holdLineFrames;
+                if (pick.line) ++holdLineFrames;
                 if (pass.flags & pushmpc::HoldCompose::kLineArt) cls |= pushmpc::stagecost::kLine;
                 if (pass.flags & pushmpc::HoldCompose::kWhole) cls |= pushmpc::stagecost::kWhole;
                 if (pass.flags & pushmpc::HoldCompose::kMask) cls |= pushmpc::stagecost::kMask;
@@ -4555,9 +4552,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     void holdLogClose() {
         veyra::log::info("pushcore", std::format("hold compose: {} pairs held ({} flash / impact pairs whole, {} with an unexplained object held), {} generated frames composed, {} with line art; "
             "{} pairs gated (not animation), {} failures; block match {:.2f} ms a pair (planner thread); class {} (0 unknown, 1 feature, 2 TV limited, 3 mixed CG); "
-            "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs across a scene cut, {} with no plan (nothing composed); {} Camera only plans after a whole-frame lay-in (camera scaled)",
+            "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs with over half the cells changed, {} with no plan (nothing composed); cut guard: {} pairs held, {} answer not known (whole holds only); {} Camera only plans after a whole-frame lay-in (camera scaled)",
             holdPairs, holdFlashes, holdUnexplPairs, holdFrames, holdLineFrames, holdGated, holdFail, holdMatchMs.load(), animClassNow.load(), holdScrollPairs.load(), holdShedPairs,
-            signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs, holdAfterLayIn));
+            signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs, holdGuardHeld, holdGuardUnknown, holdAfterLayIn));
         // the path the composes took (the -Step mpchold proof: pairs actually deferred, not only the path asked for) and the
         // route's D3D11 GPU times (timestamps after any queued wait: a compose p50 far below the FG group = the compose only)
         veyra::log::info("pushcore", std::format("hold compose path: {} pairs deferred (no GPU wait on the host's D3D11 context), {} the old way ({}); "
@@ -5178,7 +5175,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             auto* l = regionBegin(); if (!l) return PUSHCORE_ERROR;
             if (rs.readyValue11) ring.queue()->Wait(fence11in12.Get(), rs.readyValue11);   // the last repair read it
             barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            const bool copied = sv.copyOutput(l, rs.res.Get(), gp, g.t > 0.5f);
+            const bool copied = sv.copyOutput(l, rs.res.Get(), gp);
+            if (auto* guard = sv.cutGuard()) {
+                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                guard->holdOnCut(l, rs.res.Get(), a->res.Get(), gp, b->res.Get(), g.t > 0.5f);
+                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+            }
             lowParts += low && copied;
             barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
             if (!regionSubmit()) return PUSHCORE_ERROR;

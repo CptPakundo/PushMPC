@@ -21,14 +21,16 @@ const Row kFake[] = {
 std::string Read(const fs::path& p) { std::ifstream s(p, std::ios::binary); std::stringstream b; b << s.rdbuf(); return s ? b.str() : "-"; }
 void Put(const fs::path& p, const std::string& v) { fs::create_directories(p.parent_path()); std::ofstream(p, std::ios::binary) << v; }
 struct DiskFs : Fs {
-    bool Move(const fs::path& a, const fs::path& b) override { std::error_code e; fs::create_directories(b.parent_path(), e); fs::rename(a, b, e); return !e; }
+    int moves = 0;
+    bool Move(const fs::path& a, const fs::path& b) override { moves++; std::error_code e; fs::create_directories(b.parent_path(), e); fs::rename(a, b, e); return !e; }
     bool Exists(const fs::path& p) override { return fs::exists(p); }
     void Remove(const fs::path& p) override { std::error_code e; fs::remove_all(p, e); }
     std::string Hash(const fs::path& p) override { return std::to_string(std::hash<std::string>{}(Read(p))); }
 };
 struct FakeChecks : Checks {
-    std::string fail; std::string before, after;   // fail: "b" fails b's check, "B" = b's check does not count
+    std::string fail; std::string before, after;   // fail: "b" fails b's check, "B" = b's check does not count; a is judged where it is staged, "a+" = later
     void Before(const Row& r) override { before += r.id; }
+    std::optional<std::string> Staged(const Row& r, const fs::path& dir) override { if (r.check != Check::RuntimeLoad) return {}; return Read(dir / "v") == "2" ? After(r) : "not the staged folder"; }
     std::optional<std::string> After(const Row& r) override { after += r.id; later = fail == r.id + std::string("+"); if (later || fail == r.id) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
 };
 struct Case { const char* label; const char* staged; const char* fail; bool badHash, fresh; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; const char* cleared; };
@@ -45,7 +47,8 @@ LOGIC_MODULE(update)
         { "a changed, unchanged b fails: a blamed and back, record a; c no longer checked", "a", "b", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "ab", "" },
         { "a fails with a+c changed, b not: c requires a through b, so c goes back too; record a only", "ac", "a", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "a", "" },
         { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc", "" },
-        { "a fails for now (a file could not be downloaded): a+c back as above, no record", "ac", "a+", false, false, Outcome::RolledBack, "1111", "0000", "", "abc", "a", "" },
+        { "a fails for now (a file could not be downloaded): nothing moves, no record, b and c not asked", "acd", "a+", false, false, Outcome::Later, "1111", "0000", "", "a", "a", "" },
+        { "first install, a fails for now: nothing to keep, all stay new, no record", "abcd", "a+", false, true, Outcome::Done, "2222", "----", "", "abc", "abc", "d" },
         { "nothing staged, check all: abc checked after only, nothing moves, abc cleared", "*", "", false, false, Outcome::Done, "1111", "0000", "", "", "abc", "abc" },
         { "all pass but c's check does not count: c not cleared (a b by b's check, d no check)", "abcd", "C", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "abd" },
         { "staged hash mismatch: nothing moves", "abcd", "", true, false, Outcome::Restage, "1111", "0000", "", "", "", "" },
@@ -69,7 +72,9 @@ LOGIC_MODULE(update)
         for (int i : r.cleared) cleared += kFake[i].id;
         for (auto& row : kFake) { got += Read(tmp / row.folder / "v"); slots += Read(tmp / row.rollback / "v"); keepLeft |= fs::exists(tmp / (std::string(row.rollback) + ".keep")) || fs::exists(tmp / (std::string(row.folder) + ".failed")); }
         // each row: outcome, the folders on disk, the rollback slots, the record, which checks ran, the records cleared; no .keep / .failed left
-        const bool ok = r.outcome == k.out && (k.out != Outcome::Done || r.unit == k.fail || isupper(*k.fail)) && got == k.disk && slots == k.slots && record == k.record && chk.after == k.checked && cleared == k.cleared && !keepLeft;
+        bool still = k.out != Outcome::Later || disk.moves == 0;   // Later: not even moved and moved back, and what was staged is still there
+        for (auto& s : st) still = still && (k.out != Outcome::Later || Read(s.dir / "v") == "2");
+        const bool ok = still && r.outcome == k.out && (k.out != Outcome::Done || r.unit == std::string(k.fail).substr(0, 1) || isupper(*k.fail)) && got == k.disk && slots == k.slots && record == k.record && chk.after == k.checked && cleared == k.cleared && !keepLeft;
         CHECK_EQ(std::string(ok ? "" : k.label) + (ok ? "" : " got " + got + "/" + slots + "/" + record + "/" + chk.after + "/" + cleared), std::string());
         CHECK_EQ(chk.before, std::string(k.before));
     }

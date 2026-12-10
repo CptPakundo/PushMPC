@@ -7,8 +7,8 @@
 //          kept: a fetched unit follows the release whose requiring unit is in place after the run (core kept -> the
 //          installed runtime kept; none installed -> the pin)
 //   Plan   which units change, in row order = apply order: Verdicts > 0, or 0 with other build identity or bad files
-//   Apply  verify every staged file, swap in row order (folder -> rollback slot, staged -> folder), run the checks,
-//          roll back what a failed check blames plus its changed dependants, record a failure per blamed unit, keyed on
+//   Apply  verify every staged file, judge what can be judged where it is staged (Checks::Staged), swap in row order
+//          (folder -> rollback slot, staged -> folder), run the other checks, roll back what a failed check blames plus its changed dependants, record a failure per blamed unit, keyed on
 //          the combination (every blamed unit's version): Plan holds the unit (and its changed dependants) only while the
 //          release offers that same combination again; a new version of any blamed unit lets it try again. A unit with
 //          no installed version (first install) is never rolled back to nothing: it stays, recorded; the outcome is
@@ -16,9 +16,10 @@
 //          the units whose failure record is void: each changed unblamed unit no check covers, and when no check failed,
 //          every unit a COUNTED passing check covered (its row + what it requires, current ones included); a check that
 //          does not count (After returns nullopt: no GPU) verifies nothing. Nothing staged = check every installed unit
-//          (Setup's repair), After only: Before is the baseline of a swap, and nothing swaps. A check that fails for a
-//          reason of this PC that can pass (Checks::later: a file could not be downloaded) rolls back the same way and
-//          records nothing: the next check offers the same units again
+//          (Setup's repair), After only: Before is the baseline of a swap, and nothing swaps. A staged unit that fails for
+//          a reason of this PC that can pass (Checks::later: a file could not be downloaded) holds everything back while an
+//          installed version of it can stay: Outcome::Later, nothing moves, nothing is recorded, the staged folders stay for
+//          the next check, which offers the same units again. Without an installed version it goes in, unrecorded
 //   Superseded  the waiting units Setup's own carry the same or a newer version of (Setup installs its own); one it does
 //          not carry stays
 //   CompareVersions  the one version order, below
@@ -165,13 +166,14 @@ struct Fs {
 };
 struct Checks {   // selected by Row::check in the updater
     virtual void Before(const Row&) {}                    // before the swap (e.g. the installed core's own start-up check)
-    virtual std::optional<std::string> After(const Row&) = 0;   // after it: "" passed, nullopt not counted, else why
-    bool later = false;                                   // set by After with a why: not this version's fault, worth another try
+    virtual std::optional<std::string> Staged(const Row&, const fs::path&) { return {}; }   // the unit's check on its staged folder, as After; nullopt: it needs the unit in its place
+    virtual std::optional<std::string> After(const Row&) = 0;   // after it (what Staged did not judge): "" passed, nullopt not counted, else why
+    bool later = false;                                   // set with a why: not this version's fault, worth another try
     virtual ~Checks() = default;
 };
 struct StagedFile { fs::path rel; std::string sha256; };
 struct Staged { int row; std::string version; fs::path dir; std::vector<StagedFile> files; };
-enum class Outcome { Done, Retry, Restage, RolledBack };   // Retry: a move failed (all back, no record); Restage: a hash mismatch (nothing moved)
+enum class Outcome { Done, Retry, Restage, Later, RolledBack };   // Retry: a move failed (all back, no record); Restage: a hash mismatch, Later: a file this PC could not get yet (nothing moved)
 struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed, cleared; bool later = false; };   // later: why's check said so
 using Sink = std::function<void(const Record&)>;
 
@@ -203,7 +205,16 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         changed[i] = false;
         res.rolledBack.push_back(i);
     };
-    for (int i = 0; i < n; i++) if (!all && toCheck(i)) checks.Before(rows[i]);
+    std::vector<std::optional<std::string>> early(n);
+    std::vector<bool> late(n);
+    for (int i = 0; i < n && !all; i++) {
+        if (toCheck(i)) checks.Before(rows[i]);
+        if (!by[i]) continue;
+        checks.later = false;
+        early[i] = checks.Staged(rows[i], by[i]->dir);
+        late[i] = checks.later;
+        if (late[i] && f.Exists(dst(i))) return { Outcome::Later, rows[i].id, *early[i], {}, {}, {}, true };
+    }
     std::vector<int> done;
     for (int i = 0; i < n; i++) {
         if (!by[i]) continue;
@@ -224,8 +235,8 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
     }
     for (int i = 0; i < n; i++) {
         if (!toCheck(i)) continue;
-        checks.later = false;
-        const auto v = checks.After(rows[i]);
+        checks.later = late[i];
+        const auto v = early[i] ? early[i] : checks.After(rows[i]);
         if (!v || v->empty()) { passed[i] = v.has_value(); continue; }
         const std::string why = *v;
         auto q = Requires(rows, i); q[i] = true;

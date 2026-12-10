@@ -6317,7 +6317,7 @@ void CPushMpcFilter::LearnCosts()
     if (sr.size() >= 48 && a.srMethod != PUSHCORE_SR_METHOD_PMML) {   // the anime upscaler's samples are its own (below)
         pm::Costs prior = c; prior.vsrScale = 1.0; prior.ivsrScale = 1.0; prior.xessScale = 1.0;
         const pm::Upscaler um = pm::UpscalerOfCore(a.srMethod) == pm::Upscaler::Auto ? pm::Upscaler::Rtx : pm::UpscalerOfCore(a.srMethod);   // the one map (plain / none: RTX, as asked)
-        const double base = pm::VsrCost(prior, int(a.srQuality), m_choice.artifactReduction, pix, int(a.srFamily), um);
+        const double base = pm::VsrCost(prior, int(a.srQuality), m_choice.artifactReduction, pix, int(a.srFamily), um, 0);
         const double x = base > 0 ? p95(sr) / base : 0;
         if (x > 0.1 && x < 10 && um == pm::Upscaler::Rtx) { if (!c.learnedVsr) c.vsrScale = x; else ema(c.vsrScale, x); c.learnedVsr = true; m_sessionLearned[L"VsrScale"] = c.vsrScale; }
         if (x > 0.1 && x < 10 && um == pm::Upscaler::IntelVsr) { if (!c.learnedIvsr) c.ivsrScale = x; else ema(c.ivsrScale, x); c.learnedIvsr = true; m_sessionLearned[L"IvsrScale"] = c.ivsrScale; }

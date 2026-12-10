@@ -472,15 +472,22 @@ function Read-Manifest([string]$dir) {
     }
     return $m
 }
+# The one way a file that must never be cut is written (manifest.txt, state.json, pending.json; the updater's is WriteFileBytes): beside
+# it, then renamed over the old one in one step (MoveFileEx; Move-Item -Force deletes first). A stop leaves the old one whole.
+function Write-Whole([string]$to, [string]$text, $encoding = (New-Object System.Text.UTF8Encoding($false))) {
+    [IO.File]::WriteAllText("$to.new", $text, $encoding)
+    Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::MoveFile("$to.new", $to, $true)
+}
 function Write-Manifest([string]$dir, [hashtable]$kv) {
     $lines = @('# PushMPC component manifest: key=value, then "file <sha256> <size> <relative path>"')
     foreach ($k in ($kv.Keys | Sort-Object)) { $lines += "$k=$($kv[$k])" }
-    $root = (Resolve-Path $dir).Path.TrimEnd('\')
+    $root = (Resolve-Path $dir).Path.TrimEnd('\'); $to = "$root\manifest.txt"
+    if (Test-Path -LiteralPath "$to.new") { Remove-Item -LiteralPath "$to.new" -Force }   # of a run that was stopped: never a file of the component
     foreach ($f in (Get-ChildItem $dir -Recurse -File | Where-Object { $_.Name -ne 'manifest.txt' } | Sort-Object FullName)) {
         $rel = $f.FullName.Substring($root.Length + 1)
         $lines += "file $(Get-Sha256 $f.FullName) $($f.Length) $rel"
     }
-    [IO.File]::WriteAllLines((Join-Path $dir 'manifest.txt'), $lines, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Whole $to (($lines -join "`r`n") + "`r`n")
 }
 function Test-ComponentFiles([string]$dir, [switch]$Hash) {
     $m = Read-Manifest $dir
@@ -1266,15 +1273,18 @@ function Save-Choices($state) {
     Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ vendor = $GpuVendor; pmml = $pm; fsr = $fsr; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
         mpvbuild = $(if ($MpvBuild -eq 'No') { 'No' } else { 'Yes' }); libmpv = $(if ($LibmpvSwap -eq 'No') { 'No' } else { 'Yes' }) })
 }
-# The runtime for install/update: the installed one when current (returned as is: nothing to do), else the staged copy when
-# current, else into staging\runtime-<version>: a runtime of this package already here (installed, then staged) with the upstream
+function Get-StagedRuntime($pkg) { Join-Path $InstallDir "staging\runtime-$($pkg.Version)" }
+# The runtime for install/update: the first that is current, as it is: the installed one (nothing to do), the one an earlier run prepared
+# (an update that waits for Microsoft's files), this setup's copy; else into staging\runtime-<version>: a runtime of this package already here (installed, then this setup's) with the upstream
 # overlays it lacks laid over a copy, Microsoft's Visual C++ files it lacks added (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
 # install's files or the package (cache, own download folder, or Veyra's release), completed by Complete-Runtime.
 function Prepare-Runtime($pkg = $Runtime) {
-    $dest = Join-Path $InstallDir "staging\runtime-$($pkg.Version)"
-    foreach ($base in @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))) {
-        if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
+    $dest = Get-StagedRuntime $pkg; $ours = @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))   # (not $here: the script's folder, read by what this calls)
+    foreach ($base in @($ours[0], $dest, $ours[1])) {
         if (Test-RuntimeCurrent $base $pkg) { Complete-RuntimeVc $base; Info "Runtime: $base"; return $base }   # in place, so nothing is fetched or copied again
+    }
+    foreach ($base in $ours) {
+        if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
         Step "Runtime: $base with the upstream overlays"
         if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { if ($DryRun) { return $null }; Complete-RuntimeVc $base; return $base }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
@@ -1722,7 +1732,7 @@ function Read-State {
     if (Test-Path $p) { return (Get-Content $p -Raw | ConvertFrom-Json) }
     return [pscustomobject]@{ mpcEntry = ''; disabledVapourSynth = ''; installed = '' }
 }
-function Write-State($s) { if (-not $DryRun) { $s | ConvertTo-Json | Set-Content -Path (Join-Path $InstallDir 'state.json') -Encoding UTF8 } }
+function Write-State($s) { if (-not $DryRun) { Write-Whole (Join-Path $InstallDir 'state.json') "$($s | ConvertTo-Json)`r`n" ([Text.Encoding]::UTF8) } }   # with a BOM: Read-State (Get-Content) needs it
 function Set-MpcHcEntry($state) {
     if ($NoMpcHc) { Info 'MPC-HC entry skipped (-NoMpcHc)'; return }
     foreach ($ini in @((Join-Path $env:APPDATA 'MPC-HC\mpc-hc64.ini'), (Join-Path ${env:ProgramFiles} 'MPC-HC\mpc-hc64.ini'))) {
@@ -3136,7 +3146,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
             Copy-Item $e.staging $to -Recurse; $e.staging = $to
         }
     }
-    [IO.File]::WriteAllText((Join-Path $InstallDir 'pending.json'), (ConvertTo-Json -InputObject @($entries)), (New-Object Text.UTF8Encoding $false))
+    Write-Whole (Join-Path $InstallDir 'pending.json') (ConvertTo-Json -InputObject @($entries))
     $a = @('--apply', '--install-dir', "`"$InstallDir`"") + @(if ($NoRegister) { '--no-register' }) +
          @(if ($Install) { '--setup' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
     $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
@@ -3480,7 +3490,7 @@ switch ($Action) {
             $p = Join-Path $InstallDir $d
             if (Test-Path $p) { if ($DryRun) { Dry "would remove $p" } else { Remove-Item $p -Recurse -Force } }
         }
-        foreach ($f in @('state.json', 'pending.json', 'auto-plan.json', 'recheck-declined.txt')) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
+        foreach ($f in @('state.json', 'state.json.new', 'pending.json', 'pending.json.new', 'auto-plan.json', 'recheck-declined.txt')) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
         # the companion app's data (the browser part's folder; no setting is in it) and the folder above it once empty
         $appData = [Environment]::ExpandEnvironmentVariables($PmNames.kAppDataWin)
         if ($DryRun) { if (Test-Path -LiteralPath $appData) { Dry "would remove $appData" } }
@@ -3541,7 +3551,7 @@ switch ($Action) {
         $out = [ordered]@{ vendor = $GpuVendor; 'runtime-version' = $pkg.Version; 'runtime-asset' = $pkg.Asset; 'runtime-url' = $pkg.Url; 'runtime-sha256' = $pkg.Sha256
                            'runtime-file' = (Join-Path $InstallDir "download\$($pkg.Asset)") }
         if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg -Package) { $out.runtime = 'current' }   # the overlays: a small fetch by install
-        elseif (Test-RuntimeCurrent (Join-Path $StageDir 'runtime') $pkg -Package) { $out.runtime = 'staged' }
+        elseif ((Test-RuntimeCurrent (Get-StagedRuntime $pkg) $pkg) -or (Test-RuntimeCurrent (Join-Path $StageDir 'runtime') $pkg -Package)) { $out.runtime = 'staged' }
         else {
             $ex = Find-ExistingRuntimeDir
             if ($ex) { $out.runtime = 'existing'; $out['runtime-existing'] = $ex }

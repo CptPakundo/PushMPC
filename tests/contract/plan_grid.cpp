@@ -91,7 +91,7 @@ struct Inv { const char* rule; int rows = 0; std::vector<std::string> bad; };
 // Known violations, each a finding reported to the orchestrator (never a rule bent to fit): the check wants exactly these
 // rows, so a new violation fails and so does a fix (then the row leaves this list). Empty since A2b: the two r7.noStep
 // rows (RTX 40, 59.94 fps drawn content, 4K 240 Hz HDR, Prefer visuals) came from Decide's deband and hold guards testing
-// the FG choice at RTX VSR level 4 while the Visuals VSR / VFG-tier step-down set the final plan; both now test planFg.
+// the FG choice at RTX VSR level 4 while the Visuals VSR / VFG-tier step-down set the final plan; both now test PlanFg.
 const std::map<std::string, std::vector<std::string>> kKnown = {};
 // wire.def: a pin at a shared-bit target's def compares as Auto (core_wire.h Slice), right only while Auto never resolves such a
 // row off its def (rows whose def is a legal pin word: an impl row's def 0 is no pin, so a policy value there is no violation); the first row Decide moved off its def under Auto, else -1. If it fires, Slice needs the hosts' per-row pins.
@@ -244,8 +244,8 @@ LOGIC_MODULE(plan) {
         CHECK(AutoOffDef(Settings{}, wire::Values{}) == -1 && at < wire::kRowCount && AutoOffDef(Settings{}, off) == at);
     }
     {   // DLSS SR counts its own cost, not RTX VSR's; from NIS to a better upscaler is an upgrade, the way back and RTX VSR's own steps are not
-        Costs c; const double own = VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss); c.vsrScale = 3;
-        CHECK(own > 0 && VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss) == own && own != VsrCost(c, 1, false, 1.0, 0, Upscaler::Rtx) / 3);
+        Costs c; const double own = VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss, 0); c.vsrScale = 3;
+        CHECK(own > 0 && VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss, 0) == own && own != VsrCost(c, 1, false, 1.0, 0, Upscaler::Rtx, 0) / 3);
         const uint32_t fsr = CoreSrMethod(Upscaler::Fsr), nis = CoreSrMethod(Upscaler::Nis);
         CHECK(LeavesLastResort(nis, fsr) && !LeavesLastResort(fsr, nis) && !LeavesLastResort(nis, nis) && !LeavesLastResort(0, fsr));
         // a kept upscaler (the filter's holds) takes its own sharpness along: Auto's NIS 0, any other and a picked NIS the engine's, a pinned one everywhere
@@ -286,8 +286,9 @@ LOGIC_MODULE(plan) {
         grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
     }
     // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
-    // fps = StepTracker::Plan, cad = SeenFps), 4K 240 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every
-    // other arm differs by one input, reaches its route and gets part A (built 0). FSR FG (2x at most): pacing's LiveMax(Fsr) == 0
+    // fps = StepTracker::Plan, cad = SeenFps), 4K 165 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every
+    // other arm differs by one input, reaches its route and gets part A: built 0, and the multiplier of the same
+    // input without seen cadences (at 165 Hz part B takes 4x, whole for both, and part A 5x). FSR FG (2x at most): pacing's LiveMax(Fsr) == 0
     struct GateArm { const char* id; uint32_t family; FgMethod method; Upscaler upscaler; int smoother; bool battery; bool partB; };
     const GateArm gateArms[] = {
         { "native VFG (RTX 50)", kRtx50, FgMethod::Vfg, Upscaler::Auto, kAuto, false, true },
@@ -304,13 +305,13 @@ LOGIC_MODULE(plan) {
         settings.fgMethod = arm.method;
         settings.upscaler = arm.upscaler;
         settings.smoother = arm.smoother;
-        Display display{ L"4K 240", 239.96, 3840, 2160, false };
+        Display display{ L"4K 165", 164.9, 3840, 2160, false };
         display.battery = arm.battery;
         StepTracker tracker;
         tracker.seen = { 41.7083, 1000.0 / 29.97 };
         Source source{ 1920, 1080, 1000.0 / tracker.Plan(1.0), false, 0.5 };
         source.nCad = SeenFps(tracker.seen.data(), tracker.seen.size(), 1.0, source.cad, 4);
-        Costs fastCard;   // a card factor of 0.2: 8x at 30p fits the budget, so the method rule decides, not the budget
+        Costs fastCard;   // a card factor of 0.2: 5x at 30p fits the budget, so the method rule decides, not the budget
         fastCard.card = 0.2;
         const Choice r = Decide(settings, source, display, fastCard, gpu);
         const bool intelVsr = r.sr && r.srMethod == Upscaler::IntelVsr;
@@ -318,6 +319,8 @@ LOGIC_MODULE(plan) {
         std::printf("  plan gate %-22s method %d %dx built %d, Intel VSR %d\n", arm.id, int(r.fgMethod), r.multiplier, r.built, int(intelVsr));
         CHECK(reached);
         CHECK((r.built > r.multiplier) == arm.partB);
+        source.nCad = 0;
+        CHECK((r.multiplier != Decide(settings, source, display, fastCard, gpu).multiplier) == arm.partB);
     }
     for (auto& [key, v] : grid.inv) {
         std::printf("  plan %-11s %5d rows, %zu violations  (%s)\n", key.c_str(), v.rows, v.bad.size(), v.rule);

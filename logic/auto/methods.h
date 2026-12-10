@@ -34,12 +34,13 @@ inline constexpr UpRow kUpRows[] = {
 inline constexpr const UpRow& UpRowOf(Upscaler u) { for (const UpRow& r : kUpRows) if (r.v == u) return r; return kUpRows[0]; }
 // what runs when `asked` is picked: itself where this GPU can, else (and for Auto) RTX VSR on NVIDIA RTX, else FSR, else NIS
 inline Upscaler UpscalerThatRuns(const Gpu& g, Upscaler asked) { return asked != Upscaler::Auto && g.has(UpRowOf(asked).cap) ? asked : g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis; }
-inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family = 0, Upscaler method = Upscaler::Rtx)
+// animeMs: the anime upscaler's cost a frame, absolute (PickAnimeSr; PlanState.animeSrMs)
+inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family, Upscaler method, double animeMs)
 {
     if (level < 1) return 0;
     const UpRow& u = UpRowOf(method);
     if (u.ms) return c.*u.ms * pix * c.vsrP95 * (u.scale ? c.*u.scale : 1.0) * (u.measured && c.*u.measured ? 1.0 : c.card);
-    if (u.v == Upscaler::Anime) return c.animeSrMs;   // absolute (PickAnimeSr)
+    if (u.v == Upscaler::Anime) return animeMs;
     return costs::vsrMs(c, ar ? c.vsrAr : costs::vsrTable(c, family), level, pix) * c.vsrScale * c.card;
 }
 // Auto's plan with the better upscaler against the plan with the last resort (the user, 12-05: the per-frame cost first, frame generation last; the

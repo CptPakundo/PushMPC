@@ -664,10 +664,8 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
     if (!r.valid) return p;
     p.camDx = r.dx + camFixX; p.camDy = r.dy + camFixY; p.camScale = r.scale;
     if (TransientHold(mode, flags, animation, atPrev2, atPrev, atCur, p)) return p;   // a flash (its own test; a flash frame is also 'cut' to the region test)
-    // Round 17: a scene cut between the pair's frames. The graph's cut guard shows the old shot until the new shot's first
-    // real frame; anything composed from B into those generated frames shows the next shot early (MEASURED on TV anime
-    // with Animation On: the old shot's generated frames before a cut carried the new shot's picture, a ghosted mix of
-    // both shots, where the route off and the armed route without line art showed the old shot). Nothing is composed.
+    // over half of the cells changed: no objects to plan from. Not the cut answer (two shots on one dark background change
+    // fewer, a flash changes more): what may go over a held picture is PickCompose's, from the cut guard.
     if (r.cut) { p.cut = true; return p; }
     if (objs.empty() || size_t(W) * H != r.changed.size()) return p;
     // P9 film time (filmSwitch in [0, 1): the drawn layer of a 24p-grid shot changes at the end of this pair): the drawn
@@ -695,6 +693,19 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
     if (film) p.tSwitch = filmSwitch;
     if (!p.cells) { p.mask.clear(); p.w = p.h = 0; }
     return p;
+}
+
+// What the compose writes into the generated pictures of a planned pair. drawn: the animation gate is open; shed: the
+// budget ladder dropped line art; guard: the cut guard's answer for the pair (EnhanceGraph::cutAnswer), the one cut answer:
+// 1 = it holds the pair, so each generated picture is one whole real frame and only another whole hold (a real frame too)
+// may go over it; 0 = not held; -1 = not known: never guessed, as held (the host counts and logs it).
+struct ComposePick { bool hold = false, line = false; };
+inline ComposePick PickCompose(const HoldPlan& p, uint32_t flags, bool drawn, bool shed, int guard)
+{
+    // a held object needs the animation gate; a flash / impact frame was planned with it already (live action too only
+    // with PUSHCORE_HOLD_LIVE_TRANSIENTS)
+    if (p.whole) return { drawn || (flags & kHoldLiveTransients) != 0, false };
+    return { guard == 0 && p.cells > 0 && drawn, guard == 0 && (flags & kHoldLineArt) != 0 && drawn && !shed };
 }
 
 // ---- P9 film time: is the drawn layer of this shot on a 24p grid inside 29.97 video (internal cadence report) ----
