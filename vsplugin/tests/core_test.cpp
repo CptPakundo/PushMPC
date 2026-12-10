@@ -130,6 +130,13 @@ static void WaitLog(const char* needle, int count, int ms)
 {
     for (int t = 0; t < ms && LogCount(needle) < count; t += 20) Sleep(20);
 }
+static void WaitHeld(int ms)   // until a full graph's open waits in the stub (PUSHCORE_STUB_FULL_HOLD): before that its worker may not have begun
+{
+    auto held = reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(L"pushcore.dll"), "pushcore_stub_held"));
+    CHECK(held != nullptr);
+    for (int t = 0; held && !held() && t < ms; t += 20) Sleep(20);
+    CHECK(held && held());
+}
 struct Quick {
     CoreHost& h; uint32_t w, hh; int k; int fpsNum;
     PushCoreSettings ps{}; CoreKey key; PushCoreStreamInfo si{};
@@ -310,7 +317,7 @@ static void QuickTests(CoreHost& h)
         const int late0 = LogCount("the full graph (no longer wanted) closed"), hand0 = LogCount("quick start: handover at"), open0 = LogCount("quick start: the full graph opened in");
         {
             Quick a(h, 160, 90, k, 24006);
-            if (a.Acquire(Reuse::Reopen, 30)) { CHECK(a.Produce(0, 3 * k)); a.Done(); }
+            if (a.Acquire(Reuse::Reopen, 30)) { CHECK(a.Produce(0, 3 * k)); WaitHeld(60000); a.Done(); }
         }
         Quick b(h, 128, 72, k, 24006);
         const bool opened = b.Acquire(Reuse::Reopen, 40);

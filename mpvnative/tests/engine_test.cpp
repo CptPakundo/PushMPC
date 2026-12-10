@@ -33,6 +33,7 @@
 #include "../../vsplugin/src/player_file.h"   // the mpv scripts' side file (the player's file number)
 #ifdef _WIN32
 #include <windows.h>
+#include <share.h>
 #include <d3d11_4.h>
 #include <wrl/client.h>
 using Microsoft::WRL::ComPtr;
@@ -498,8 +499,8 @@ static void TestD3D11Auto(const pmeng_api* api, bool capsFail)
 // missing or doubled at the handover, a flush (seek) right after it, and a close while the full graph is still opening.
 static std::string ReadFile(const char* path)
 {
-    std::string t; FILE* f = nullptr;
-    if (fopen_s(&f, path, "rb") || !f) return t;
+    std::string t; FILE* f = _fsopen(path, "rb", _SH_DENYNO);   // fopen_s shuts the engine out while the test reads, and the engine drops that log line
+    if (!f) return t;
     char b[4096]; size_t n;
     while ((n = fread(b, 1, sizeof(b), f)) > 0) t.append(b, n);
     fclose(f);
@@ -699,6 +700,10 @@ static void TestD3D11Quick(const pmeng_api* api)
         if (open(r, 26)) {
             for (int s = 0; s < 3; ++s) submit(r, s, 0);
             drain(r);
+            // its worker is inside the open before the stream closes: one that has not begun opens nothing, so nothing would be closed
+            auto held = reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(L"pushcore.dll"), "pushcore_stub_held"));
+            for (int i = 0; held && !held() && i < 3000; ++i) Sleep(20);
+            CHECK(held && held(), "quick: the full graph's open did not begin");
             api->close(r.h);
         }
         // the next open drops the quick state (a reopen) and the late full graph is closed by its worker
