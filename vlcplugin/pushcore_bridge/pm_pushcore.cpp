@@ -307,7 +307,7 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     if (!realOut || cfg.deband == 0) s.deband = pm::kOff;
     else if (cfg.deband == 1) s.deband = 1;
     // P416 guard: a caller without pushcore's upscaler (sr 0) never takes the anime upscaler's frame generation step
-    // (Prefer visuals can lower it for the anime upscaler, PushMpcAuto.h AnimeSrOrFgStep): Auto decides as on a GPU
+    // (Prefer visuals can lower it for the anime upscaler, decide.h AnimeSrOrFgStep): Auto decides as on a GPU
     // without the anime upscaler, the whole plan (multiplier, method, quality) of that decision
     // P427: the same with sr 1 wherever the anime upscaler will not run (anime_model NONE, as Kodi opens; a core or GPU
     // without it): an anime-lowered step is never applied unless the anime upscaler really runs. Decided up front where the

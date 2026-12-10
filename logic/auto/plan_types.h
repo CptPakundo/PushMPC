@@ -17,7 +17,7 @@ namespace pm {
 inline constexpr double kDesktopHz = 60.0, kFilmFps = 23.976;
 inline constexpr uint32_t kFullHdW = 1920, kFullHdH = 1080;
 inline constexpr double kSameHz = 0.01;        // two reads of one mode's rate
-inline constexpr int kRtxHdrPeakHigh = 1000;   // RTX Video HDR's peak at boost High
+inline constexpr int kRtxHdrPeakLow = 500, kRtxHdrPeakMedium = 700, kRtxHdrPeakHigh = 1000;   // RTX Video HDR's peak at boost Low / Medium / High
 
 // ------------------------------------------------------------------------------------------------ inputs
 struct Display {
@@ -84,6 +84,7 @@ struct Source {
     int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
                               // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
 };
+inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
 // What runs now, for Decide's hysteresis and the FG ladder's word. The host fills it from the applied settings on every decision;
 // the defaults = nothing runs: Decide plans from scratch.
 struct Running {

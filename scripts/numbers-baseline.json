@@ -63,7 +63,7 @@
     "capture/src/source_x11.cpp": 5,
     "filter/src/PushMpcAdmission.h": 27,
     "filter/src/PushMpcAnimeKeepUp.h": 5,
-    "filter/src/PushMpcAuto.h": 22,
+    "filter/src/PushMpcAuto.h": 11,
     "filter/src/PushMpcExtras.h": 5,
     "filter/src/PushMpcFilter.cpp": 276,
     "filter/src/PushMpcLearned.h": 18,
