@@ -108,10 +108,10 @@ function Get-VcGaps([string[]]$paths) {
         if (-not $have[$k]) { $have[$k] = $true; [pscustomobject]@{ Folder = $f.Dir; Arch = $f.Arch; Name = $n; By = $f.Name; Text = "$($f.Name) needs $n ($($f.Arch)), which is not in $($f.Dir)" } }
     } }
 }
-# One entry of the pinned package to $out: written beside it as <out>.vcpart, read back against the entry's bytes, then renamed. A
+# One file of the pinned package ($s, $size bytes) to $out: written beside it as <out>.vcpart, read back against those bytes, then renamed. A
 # file already there is replaced only when it is the beginning of this one (a write that was cut off). '' or why not.
-function Expand-VcFile($entry, [string]$out) {
-    $m = New-Object IO.MemoryStream; $s = $entry.Open(); try { $s.CopyTo($m) } finally { $s.Dispose() }
+function Expand-VcFile([IO.Stream]$s, [int64]$size, [string]$out) {
+    $m = New-Object IO.MemoryStream; $s.CopyTo($m)
     $new = $m.ToArray(); $part = "$out.vcpart"
     if (Test-Path -LiteralPath $out) {
         $old = [IO.File]::ReadAllBytes($out)
@@ -119,15 +119,16 @@ function Expand-VcFile($entry, [string]$out) {
     }
     try {
         [IO.File]::WriteAllBytes($part, $new)
-        if (-not (Test-PinnedFile $part "$([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($new)).Replace('-', '')) $($entry.Length)")) { throw 'the written file differs' }
+        if (-not (Test-PinnedFile $part "$([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($new)).Replace('-', '')) $size")) { throw 'the written file differs' }
         Move-Item -LiteralPath $part $out -Force
     } finally { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
     return ''
 }
 # Fills those gaps under $dir from Microsoft's own redistributable package ($pins: runtime-pins.json VcRuntime, one version for x64
-# and arm64; its archive's SHA-256 is the pin of every file in it). What cannot be filled is left and said: { Error = '' or one
+# and arm64; its archive's SHA-256 is the pin of every file in it), or without it from a copy under $have (the installed runtime) that
+# is the same file by its own pin there (files): only a file this PC does not have needs Microsoft's server. What cannot be filled is left and said: { Error = '' or one
 # line; Added = the files that came; Unfetched = the names of those whose download or write failed ('|'-joined): another try may bring them }.
-function Add-VcRuntime($pins, [string]$dir, [string]$cache) {
+function Add-VcRuntime($pins, [string]$dir, [string]$cache, [string]$have) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     Get-ChildItem -LiteralPath $dir -Recurse -File -Force -Filter '*.vcpart' | Remove-Item -Force   # of a run that was stopped
     $got = @{}; $err = @{}; $late = @{}; $added = @()   # per processor: the package's fetch, '' = there (one try each); per row of the walk: why not
@@ -137,13 +138,15 @@ function Add-VcRuntime($pins, [string]$dir, [string]$cache) {
             if (-not $g.Arch) { $err[$k] = $g.Text; continue }
             $p = $pins.$($g.Arch); $out = Join-Path $g.Folder $g.Name
             if ($p) { $zip = Join-Path $cache (Split-Path $p.url -Leaf) }
-            if (-not $got.ContainsKey($g.Arch)) { $got[$g.Arch] = if ($p) { Save-PinnedUrl $p.url $p.pin $zip } else { "no pinned package for $($g.Arch) ($($g.By))" } }
-            $why = $got[$g.Arch]; $z = $null; $again = $why -and $p
+            $pin = "$($p.files.$($g.Name))"; $z = $s = $null
+            $e = if ($pin -and $have) { Get-ChildItem -LiteralPath $have -Recurse -File -Filter $g.Name -ErrorAction SilentlyContinue | Where-Object { Test-PinnedFile $_.FullName $pin } | Select-Object -First 1 }
+            if (-not $e -and -not $got.ContainsKey($g.Arch)) { $got[$g.Arch] = if ($p) { Save-PinnedUrl $p.url $p.pin $zip } else { "no pinned package for $($g.Arch) ($($g.By))" } }
+            $why = if (-not $e) { $got[$g.Arch] }; $again = $why -and $p
             if (-not $why) {
                 try {
-                    $z = [IO.Compression.ZipFile]::OpenRead($zip); $e = $z.GetEntry($p.folder + $g.Name)
-                    $why = if ($e) { Expand-VcFile $e $out } else { "$($g.By) needs $($g.Name), which Microsoft's package $($pins.version) lacks" }
-                } catch { $why = "$out could not be written ($($_.Exception.GetBaseException().Message.Trim()))"; $again = $true } finally { if ($z) { $z.Dispose() } }
+                    if ($e) { $s = $e.OpenRead() } else { $z = [IO.Compression.ZipFile]::OpenRead($zip); $e = $z.GetEntry($p.folder + $g.Name); if ($e) { $s = $e.Open() } }
+                    $why = if ($s) { Expand-VcFile $s $e.Length $out } else { "$($g.By) needs $($g.Name), which Microsoft's package $($pins.version) lacks" }
+                } catch { $why = "$out could not be written ($($_.Exception.GetBaseException().Message.Trim()))"; $again = $true } finally { foreach ($o in $s, $z) { if ($o) { $o.Dispose() } } }
             }
             if ($again) { $late[$g.Name] = $true }
             if ($why) { $err[$k + $g.Arch] = $why } else { $added += $out; $err.Remove($k) }

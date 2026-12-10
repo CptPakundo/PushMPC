@@ -63,7 +63,7 @@ try {
     Check 'VapourSynth 001 disabled' ((Val "$filters\001" Enabled) -eq 0)
     Check 'HwDecoder 2, backup 1' ((Val $dec HwDecoder) -eq 2 -and (Val $bk HwDecoder) -eq 1)
     $st = Get-Content (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
-    Check 'state.json mpcBeEntry 002, mpcBeDisabledVapourSynth 001' ($st.mpcBeEntry -eq '002' -and $st.mpcBeDisabledVapourSynth -eq '001')
+    Check 'state.json mpcBeDisabledVapourSynth 001' ($st.mpcBeDisabledVapourSynth -eq '001')
 
     Write-Host 'apply again (repair)'
     $o = Run 'mpcbe-apply' @('-MpcBeExe', $exe)
@@ -78,7 +78,7 @@ try {
     Check '000 and 001 kept, VapourSynth enabled again' ((Val "$filters\000" Name) -eq 'Some filter' -and (Val "$filters\001" Enabled) -eq 1)
     Check 'HwDecoder restored to 1, backup removed' ((Val $dec HwDecoder) -eq 1 -and -not (Test-Path $bk))
     $st = Get-Content (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
-    Check 'state.json without the MPC-BE values' (-not $st.PSObject.Properties['mpcBeEntry'])
+    Check 'state.json without the MPC-BE value' (-not $st.PSObject.Properties['mpcBeDisabledVapourSynth'])
 
     Write-Host 'HwDecoder absent before: absent after'
     Reset-Fake; Remove-ItemProperty $dec -Name HwDecoder
