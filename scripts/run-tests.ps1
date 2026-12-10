@@ -39,3 +39,4 @@ foreach ($e in $Exe) {
 Remove-Item -LiteralPath $log, "$log.err" -ErrorAction SilentlyContinue
 if ($bad) { Write-Host "::error::failed: $($bad -join ', ')"; exit 1 }
 "run-tests: $($Exe.Count) passed"
+exit 0   # a caller that ran no program before this one has an empty $LASTEXITCODE, and empty -ne 0 is true: its step went red with every test passed
