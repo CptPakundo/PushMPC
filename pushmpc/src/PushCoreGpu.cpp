@@ -23,7 +23,10 @@
 // pushcore_pushFlowBench (PushFPS's PushFlowBench, ported), and held-frame re-timing (PushCoreSettings.heldFrames:
 // a held source frame is not given to the graph, the next distinct one comes with a per-call multiplier that spreads
 // the generated frames over the whole held span; HeldFrames.h).
-#include "engine/src/core_types.h"
+#include "engine/src/core_device.h"
+#include "engine/src/core_state.h"
+#include "engine/src/stages/intel_state.h"
+#include "engine/src/stages/overlay_state.h"
 #include "pushmpc/content_detect.h"     // IntervalMeter: the source frame interval from the submitted timestamps
 #include "PushCoreDeband.h"
 #include "PushCoreQuickVsr.h"        // fast start Route B: driver RTX VSR through the D3D11 video processor
@@ -33,7 +36,6 @@
 #include "PushCoreGrainShaders.h"   // the grain removal stage's shader lists
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
-#include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
 #include "../../logic/picture/grain.h"   // grain removal: the strength rule (GrainStrength x measured level)
@@ -42,18 +44,12 @@
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
-#include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384: the grain meter's tile capture
-#include "PushCoreHdrCurve.h"           // HDRC-2: Veyra's HDR output curve (settings -> per-batch shader constants)
-#include "PushCoreHdrOut.h"             // PASS-5: the curve record in force + the published output HDR info (one lock)
 #include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
-#include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/PushCoreGrain.h"         // P410: the grain merge on the frame path
 #include "d3d11_built.h"                   // generated (shaders/d3d11.cmake): every core D3D11 pass's shaders as bytecode
 namespace sh = pushmpc::shaders::built;
-#include <deque>                           // the grain chain's texture pool (stable references)
 #include "pushmpc/grain_meter.h"           // P386: the grain meter's maths on a worker thread (front + back end of the CPU reference)
-#include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
 #include "PushCoreSpanGuard.h"     // ... and the hold on cuts of its span streams
 #include "pushmpc/unlocks.h"            // T5b: off switches and self-test results of the vendor unlocks
@@ -66,7 +62,6 @@ namespace sh = pushmpc::shaders::built;
 #include "veyra/pipeline/VfgAmdDmlBackend.h"   // P633: DirectML VFG (AmdVfg) file probes
 #include "pushmpc/dmlvfg_caps.h"
 #include "veyra/pipeline/Rdna3NrBackend.h"
-#include "PushCoreIntelVsr.h"
 #include "veyra/pipeline/ResolutionPlan.h"   // srStageExtents: Intel VSR's output size = PushFPS's SR size rule
 #include "veyra/pipeline/AmdNrProvider.h"
 #include "veyra/pipeline/AmdHipPreflight.h"
@@ -78,22 +73,17 @@ namespace sh = pushmpc::shaders::built;
 #include "veyra/ngx/DlssgLite.h"
 #include "veyra/ngx/NvOfSession.h"          // builtWithSdk: the NVOF frame generation capability
 #include "PushCoreSelfTest.h"                // pushcore_features: the registered vendor methods' bits
-#include "PushCoreZludaVsr.h"               // G11: RTX VSR on AMD RX 7000 / 9000 through ZLUDA (worker process)
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
 #include <cwctype>
 
-#include "veyra/engine/EngineController.h"   // PlayerOptions
 #include "veyra/engine/GraphDescription.h"   // StageRequest, describeStages
 #include "veyra/engine/EffectChain.h"
 #include "veyra/engine/PresetLibrary.h"      // ChainSessionStore
 #include "veyra/engine/HdrOutputTuning.h"    // HDR metadata hint (VideoPresenter::applyHdrMetadata)
 #include "veyra/pipeline/FramePacket.h"
-#include "veyra/gfx/D3D12DeviceContext.h"
-#include "veyra/gfx/CommandSlotRing.h"
 #include "veyra/gfx/GpuSchedulingPriority.h"
-#include "veyra/ngx/NgxCoreCache.h"
 #include "veyra/ngx/FgCompatibilitySession.h"
 #include "veyra/diagnostics/FrameMetrics.h"
 #include "veyra/RuntimePaths.h"
@@ -101,18 +91,15 @@ namespace sh = pushmpc::shaders::built;
 
 #include <algorithm>
 #include <cmath>
-#include <atomic>
 #include <condition_variable>
 #include <fstream>
 #include <cstring>
 #include <filesystem>
 #include <format>
-#include <map>
 #include <set>
 #include <tuple>
 #include <mutex>
 #include <thread>
-#include <string>
 #include <unordered_map>
 
 extern "C" {
@@ -862,10 +849,10 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     return TRUE;
 }
 
-struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + their list: PushCoreEgress.h
-    // ---- F-T1 diagnostics: the step a reload / close / open is in (pushcore_debugPhase; each change is logged) ----
-    std::atomic<const char*> phase{ "idle" };
-    std::atomic<int64_t> phaseAt{ 0 };   // Clock ticks
+// The core's state is its base list (explicit structs, core_types.h); the order is the order it is made in and, backwards, destroyed in.
+struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + their list: PushCoreEgress.h
+                  OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, Device11,
+                  Device12, GraphState, Fences12, PlaybackShape, AdmissionState, SourceCopies, IngressRing {
     void setPhase(const char* p) {
         phase.store(p);
         phaseAt.store(Clock::now().time_since_epoch().count());
@@ -884,56 +871,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         }
         ~GraphHold() { std::lock_guard<std::mutex> h(gGraphHolderLock); if (gGraphHolder == core) gGraphHolder = nullptr; }   // before lk unlocks
     };
-    // ---- configuration ----
-    PushCoreStreamInfo stream{};
-    std::wstring dataDir, runtimeDir;
-    int cfgSr = -1, cfgFg = -1, cfgMultiplier = -1, cfgVfgQuality = -1;
-    uint32_t flags = 0;
-    // ABI 3: PushMPC's own settings (absent = the PushFPS chain session in dataDir)
-    bool haveSettings = false;
-    PushCoreSettings settings{};
-    // PushMPC 0.6: the frame generation method that is tried now (the fallback chain moves it), what runs, why
-    uint32_t tryFg = PUSHCORE_FG_VFG, tryMultiplierCap = PUSHCORE_MAX_MULTIPLIER;
-    uint32_t runFg = PUSHCORE_FG_NONE, runSr = PUSHCORE_SR_METHOD_RTX;
-    // anime upscaler (PUSHCORE_FEATURE_ANIME_SR): the running one; failed = not available / stopped: RTX VSR or FSR until reopen
-#if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
-    std::shared_ptr<pushmpc::AnimeSr> animeSr;
-#endif
-    bool animeSrFailed = false;
-    uint32_t builtAnimeSr = ~0u;
-    bool fgFellBack = false, cutGuardOn = false;
-    uint64_t cutBase = 0;                    // cuts of graphs torn down (the guard's count restarts with each graph)
-    std::atomic<uint64_t> cutsSeen{0};       // cuts the guard held so far (PushCoreStats.cutGuardCuts)
-    std::atomic<uint32_t> subtitleState{0}, subtitlePixels{0};   // PushFPS Subtitle Hold (PushCoreStats), read on the submit thread
-    std::atomic<bool> srPlain{false};   // route C: the graph's RTX VSR fell to the plain resize (EnhanceGraph::pushMpcSrPlain), per frame
-    uint32_t subtitlePoll = 0;
-    // Subtitle Hold Auto (settings.subtitleHold == 2): the pass detects on every frame, composes only while burned-in
-    // text is found (gate below); counters of consecutive polls above / below the thresholds
-    bool subCompose = false;
-    bool signsOn = false;       // anime round 5: the sign hold (the subtitle pass over the whole picture)
-    bool lineNvofOn = false, lineNvofCompose = true;  // anime round 5: NVOF FG line-art protection (PushMpcLinePass)
-    uint32_t subOnRun = 0, subOffRun = 0;
-    // Live HUD Lock (settings.hudLock; PushCoreStats.hudLock*), read on the submit thread. Auto (2): the lock learns and
-    // counts on every real frame and composes only while a static overlay over a moving picture is found (gate below)
-    std::atomic<uint32_t> hudState{0}, hudPixels{0}, hudMoving{0}; uint32_t implRun = 0;   // implRun: PushCoreStats.implRun (the E-ABI picks the graph is described with)
-    bool srRuns = false;   // an upscaler runs: the graph describes an SR stage, or Intel VSR runs before the graph (feeds the NIS slot + st.srMethod)
     bool hdrSource() const { return stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67; }   // PQ / HLG
-    uint32_t hudPoll = 0, hudOnRun = 0, hudOffRun = 0;
-    bool hudAutoInit = false, hudCompose = false;
-    std::string fgNote;
-    uint32_t family = PUSHCORE_FAMILY_UNKNOWN;
-    bool nvidiaFlow = false;   // nvidiaFlowFact(...).usable() for this adapter, set once at open: the motion rule's hardware fact
-    // ---- Intel video methods (PushCoreIntel.h): a D3D11 device beside the graph on the same adapter (the bridge),
-    // Intel VSR on it before the graph (the graph then takes the upscaled frame, its own upscaler off), Intel VPL frame
-    // interpolation on it after the graph (graph frame generation off)
-    pushmpc::D3D11Bridge bridge;
-    ComPtr<ID3D11Fence> fence11inBridge, fence12inBridge;   // pushcore's two fences as the bridge device sees them
-    pushmpc::IntelVsrStage ivsr;
-    bool ivsrOn = false; uint32_t ivsrW = 0, ivsrH = 0, ivsrFallback = PUSHCORE_SR_METHOD_FSR;
-    std::string ivsrNote;
-    pushmpc::VplEgress vpl;
-    bool vplWanted = false, vplOn = false; uint32_t vplWant = 2;
-    int64_t lastRealPts = 0;              // VPL: the previous real frame's time (the generated frames' timestamps)
     bool ensureBridge(std::string& why) {
         if (bridge.ready()) return true;
         if (!bridge.init(ctx.device(), ctx.adapter().luid, why)) return false;
@@ -941,66 +879,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         veyra::log::info("pushcore", "D3D11 bridge device ready on " + narrow(bridge.adapterName()));
         return true;
     }
-    // G11: RTX VSR through ZLUDA on RX 7000 / 9000 (decided at open; zludaFailed = it did not start or stopped in this
-    // instance: FSR from then on)
-    std::optional<pushmpc::ZludaVsrState> zvsr;
-    bool zludaFailed = false;
-    std::shared_ptr<pushmpc::ZludaVsrSr> zludaSr;
-
-    // ---- D3D11 side (borrowed device, our objects) ----
-    ComPtr<ID3D11Device> d11;
-    ComPtr<ID3D11Device1> d11_1;
-    ComPtr<ID3D11Device5> d11_5;
-    ComPtr<ID3D11DeviceContext> imm;
-    ComPtr<ID3D11DeviceContext4> imm4;
-    ComPtr<ID3D11Fence> fence11;          // D3D11 signals (ingress copy done, presentation done)
-    ComPtr<ID3D11Fence> fence12in11;      // D3D12 signals (ingress consumed, outputs ready)
-    uint64_t value11 = 0;                 // last value signalled on fence11
-    ID3D11DeviceContext* lastPresentCtx = nullptr;
-    ComPtr<ID3D11DeviceContext4> lastPresentCtx4;
-
-    // ---- D3D12 side ----
-    veyra::gfx::D3D12DeviceContext ctx;
-    veyra::gfx::CommandSlotRing ring;
-    veyra::ngx::NgxCoreCache ownCache;     // used when the shared cache is taken (or warm cache is off)
-    veyra::ngx::NgxCoreCache* cache = nullptr;
-    bool sharedCache = false;
-    bool deviceLost = false;
-    std::unique_ptr<veyra::pipeline::EnhanceGraph> graph;
-    veyra::pipeline::EnhanceGraphDesc gd;
-    veyra::engine::PlayerOptions options;
-    ComPtr<ID3D12Fence> fence11in12;      // fence11 opened in D3D12
-    ComPtr<ID3D12Fence> fence12;          // D3D12 signals on the graph queue
-    uint64_t value12 = 0;
-    HANDLE waitEvent = nullptr;
-    HANDLE readEvent = nullptr;           // round 7: the test reads' CPU wait on fence11 (testRead)
-    uint32_t multiplier = 1;              // outputs per source frame (what the renderer paces by)
-    uint32_t graphMultiplier = 1;         // the graph's built multiplier (> multiplier only with held-frame re-timing)
-    uint32_t retimeK = 0;                 // buildFromPushMpc: multiplier when the graph is built larger for re-timing
-    pushmpc::eabi::Resolved eabi;         // buildFromPushMpc: the E-ABI values of this graph (mask 0 = none applied)
-    bool fg = false;
-    bool hdrIn = false, hdrOut = false;
-    pushmpc::hdrout::State hdrInfo;   // HDRC-2 curve record (Batch::curve stamps its k) + PASS-4 output HDR info: PushCoreHdrOut.h
-
-    // ---- FG admission (PushFPS EngineController admitFg for a file, simplified: see admit()) ----
-    struct Inflight { double finishMs; uint64_t fenceValue; };
-    std::deque<Inflight> inflight;          // predicted GPU finish of submitted source frames (host ms)
-    // measured GPU ms (StageCost.h Window: the last 20 s, at most 64 samples, never aged below `keep`); pct(0.75) is the
-    // admission cost (p75; p90 kept 1.0x in 2X groups after load spikes), pct(0.5) the queue prediction
-    static constexpr double kAdmitPct = 0.75;   // the admission cost's percentile (p75: the reason in the comment above)
-    pushmpc::stagecost::Window costFull{.cap = 64, .keep = 8}, costReduced{.cap = 64, .keep = 4};   // graph span (full/reduced groups)
-    pushmpc::stagecost::Window costFirst{.cap = 64, .keep = 8}, costFirstBatch{.cap = 64, .keep = 8};   // FG1, FG batch
-    pushmpc::stagecost::Window costFast{.cap = 64, .keep = 8};   // P477: graph span of fast-model pairs (code 5), never in costFull
-    pushmpc::stagecost::ParkByK parkedCosts;   // CAD-4a: the costs below + stage + hand-off history per multiplier (StageCost.h)
-    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477), 6 another k (CAD-4a)
-    pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
-    uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
-    std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
-
-    // ---- round 19 (HeldFrames.h SourceRing): the source of the last frames while the deband applies (the tests read it) ----
-    pushmpc::held::SourceRing srcRing;
-    ComPtr<ID3D11Texture2D> srcTex[pushmpc::held::SourceRing::kSize];
-    UINT srcW = 0, srcH = 0; DXGI_FORMAT srcFmt = DXGI_FORMAT_UNKNOWN;
     // keeps `src` (the decoder's slice, before the deband) as frame seq's test input
     void keepSource(ID3D11Texture2D* src, UINT sub, uint64_t seq) {
         if (srcW != inW || srcH != inH || srcFmt != inFormat || !srcTex[0]) {
@@ -1022,12 +900,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         const int i = srcRing.Find(seq);
         return i >= 0 && srcTex[i] ? srcTex[i].Get() : inSlots[slot].tex.Get();
     }
-    // ---- ingress ring ----
-    static constexpr uint32_t kIngressSlots = 17;   // held-frame re-timing keeps up to kMaxQueued frames ahead of the graph and d0 behind it (12 + 3 + 2; 14 before the cascade)
-    struct InSlot { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D12Resource> res; uint64_t freeValue = 0; ComPtr<ID3D11Texture2D> br; /* on the bridge (Intel VSR) */ };
-    InSlot inSlots[kIngressSlots];
-    uint32_t inW = 0, inH = 0; DXGI_FORMAT inFormat = DXGI_FORMAT_UNKNOWN;
-    uint64_t inIndex = 0;
     // ---- deband (PushMPC's own pass on the source, PushCoreDeband.h) ----
     pushmpc::Deband deband;
     bool debandEligible = false;           // 8-bit SDR stream and the pass initialised on this device
@@ -3138,9 +3010,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // EngineController::admitFg (deadline vs predicted GPU cost) was tried first: its cost predictions were too
     // pessimistic under other GPU load and halved the rate at 1.0x where nothing would have been late; measured in the release tests.
     // The measured stage costs are still collected and logged ("fg-admission") for diagnosis.
-    Clock::time_point lastAdmitLog{};
-    struct AdmitContext { bool clock = false; int32_t level = 0; double queuedMs = 0; };
-    AdmitContext admitCtx;
     veyra::pipeline::EnhanceGraph::FgDecision admit(const veyra::pipeline::FrameBatch& batch, bool warmingHistory) {
         using D = veyra::pipeline::EnhanceGraph::FgDecision;
         if (Clock::now() - lastAdmitLog > std::chrono::seconds(10)) {
