@@ -8,6 +8,10 @@
 
 namespace pm {
 
+// named for the numbers guard when the block moved here (values as before): the level word sent for rung 2, the rank of the 2X
+// midpoints in LadderRank, the first cost code that is the deband step
+inline constexpr int kSentRung2 = 3, kRank2X = 3, kCostCodeDeband = 5;
+
 // P333 (run r3-07, 12-05): Auto's step back from an upgrade that did not hold (the admission stepped down within 10 s of
 // the take-over). P259 rebuilt it in place always (no second graph beside a GPU that could not hold the first); in run
 // r3-07 the step-down was to the 2X midpoints and the in-place rebuild cost a second native upscaler create and about
@@ -20,14 +24,14 @@ inline bool StepBackInPlace(int fgLevel) { return fgLevel >= 2; }
 // 0..2 as wanted; anything else clamped to 0..2 as before.
 inline int LadderLevelSent(int wanted, bool rung2)
 {
-    if (wanted == 3) return rung2 ? 3 : 0;
+    if (wanted == kSentRung2) return rung2 ? kSentRung2 : 0;
     return wanted < 0 ? 0 : wanted > 2 ? 2 : wanted;
 }
 // P497 (the filter ladder, rung 2 wired): the admission level stays 0..2; rung2On = "level 0 on the VFG fast model" (rate
 // held). The FG step-down is the last rung: a step down at level 0 takes rung 2 first where it is available; without it
 // (VPL, other routes, no model, older core) every decision is the old 0 -> 1 -> 2 path.
 struct LadderState { int level; bool rung2On; };
-inline int LadderWanted(int level, bool rung2On) { return level == 0 && rung2On ? 3 : level; }
+inline int LadderWanted(int level, bool rung2On) { return level == 0 && rung2On ? kSentRung2 : level; }
 inline LadderState LadderDown(int level, bool rung2On, bool rung2Avail)
 {
     if (level == 0 && !rung2On && rung2Avail) return { 0, true };
@@ -96,7 +100,7 @@ inline bool operator==(const LadderPos& a, const LadderPos& b) { return a.level 
 struct RungAvail { bool fast = false; int half = 0;   // half = the half-step multiplier (0 = none)
                   int cost = 0; };   // P673: the per-frame-cost rung's ask (Auto-published code, 0 = no cheaper graph at this multiplier / pinned)
 // 0 full, 1 fast, 2 half, 3 2X, 4 none
-inline int LadderRank(const LadderPos& p) { return p.level >= 2 ? 4 : p.level == 1 ? 3 : p.halfOn ? 2 : p.rung2On ? 1 : 0; }
+inline int LadderRank(const LadderPos& p) { return p.level >= 2 ? 4 : p.level == 1 ? kRank2X : p.halfOn ? 2 : p.rung2On ? 1 : 0; }
 inline LadderPos LadderDownList(const LadderPos& p, const RungAvail& a)
 {
     const int r = LadderRank(p);
@@ -111,7 +115,7 @@ inline LadderPos LadderUpList(const LadderPos& p, const RungAvail& a)
 {
     const int r = LadderRank(p);
     if (r == 4) return { 1, false, false };
-    if (r == 3) return a.half >= 2 ? LadderPos{ 0, false, true } : LadderPos{ 0, a.fast, false };
+    if (r == kRank2X) return a.half >= 2 ? LadderPos{ 0, false, true } : LadderPos{ 0, a.fast, false };
     if (r == 2) return { 0, a.fast, false };
     return { 0, false, false };
 }
@@ -480,7 +484,7 @@ inline bool LadderCostHeldNow(bool sameAfter, bool samePre) { return sameAfter &
 // P795: a plan-differs tick takes a stale held / same answer back (else a held pending lowering would wait on an old answer)
 inline LadderCostSeen LadderCostSeenUnheld(LadderCostSeen s) { if (s.held) { s.held = false; s.same = false; } return s; }
 // P809: the log's name for a per-frame-cost code (code 5 = Auto's deband off; 1-4 the upscaler's)
-inline const char* LadderStepName(int code) { return code >= 5 ? "deband" : "upscaler"; }
+inline const char* LadderStepName(int code) { return code >= kCostCodeDeband ? "deband" : "upscaler"; }
 // P809 (orchestrator 12-06): a held lowering whose hold ends WITHOUT an input (route keep, holds-only keep): the plan-differs tick lands it
 // as the lowered-ask input does (no 10 s / 20 s measured-cost gates, no "did not hold" watch). Not while the swap latch holds (that tick
 // did not yield to the cost step: the latch's rebuild may be in flight); an input already takes the input path

@@ -16,8 +16,14 @@ struct Params {
     int graceSevereLate;                  // a grace window counts from this many late frames (and more than half)
     double scrSevereMiss, scrMiss;        // missing on screen: in all of the last 2 s; in scrMissWins windows / the probing window
     int scrMissWins, scrCostWins;         // the windows looked at for scrMiss; cost over budget in this many of the last four known
+    // the moves (move.h)
+    double budgetFrac;                    // the share of the output interval a full group may cost
+    int upCleanWins; double probeUpMs;    // clean windows before a frame-rate level goes up; a level that cannot be predicted is tried after this long
+    double doubleWithinMs, backoffMinS, backoffMaxS, backoffFactor;   // a step down this soon after a step up multiplies the backoff, inside these bounds
+    double rateOver, rateHoldS;           // a faster playback rate: full groups over the new budget by this factor step at once; the hold after it
+    int graceDown;                        // grace windows after a step down
 };
-inline constexpr Params kParams = { 4, 1500.0, 15000.0, 1.0, 3, 0.25, 0.12, 6, 0.30, 0.10, 6, 3 };
+inline constexpr Params kParams = { 4, 1500.0, 15000.0, 1.0, 3, 0.25, 0.12, 6, 0.30, 0.10, 6, 3, 0.92, 4, 30000.0, 3000.0, 2.0, 30.0, 2.0, 1.15, 1.0, 2 };
 }  // namespace pm::step
 
 namespace pm {
