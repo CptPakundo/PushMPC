@@ -21,17 +21,20 @@
 # its runtime identity carries the overlay pins): first with the row's URL unreachable (one warning, the package's file stays,
 # no runtime staged), then the row's file laid, then a --check is UpToDate. The row points at a local stub file (offline)
 # unless --real-overlay (the official URL).
+# Each run has a registry root and (when none is given) a work folder of its own, so two may run at once.
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder] [--real-overlay] [--keep]      exit 0 = every case passed
-import ctypes, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, zipfile, zlib
+import ctypes, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, zipfile, zlib
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
 EXE = os.path.abspath(ARGS[0])
-WORK = os.path.abspath(ARGS[1] if len(ARGS) > 1 else os.path.join(tempfile.gettempdir(), 'pushmpc-updater-e2e'))
-INS, STUBS, ROOT = os.path.join(WORK, 'install'), os.path.join(WORK, 'stubs'), r'Software\PushMPC-E2E-Sandbox'
+WORK = os.path.abspath(ARGS[1] if len(ARGS) > 1 else tempfile.mkdtemp(prefix='pushmpc-updater-e2e-'))
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stubs')
+REPO = os.path.abspath(os.path.join(SRC, '..', '..', '..'))
+REGROOT = re.search(r"PM_kRegRoot='(.+)'", open(os.path.join(REPO, 'scripts', 'pm_names.sh'), encoding='utf-8').read()).group(1)
+INS, STUBS = os.path.join(WORK, 'install'), os.path.join(WORK, 'stubs')
+ROOT = REGROOT + f'-run\\updater-e2e-{os.getpid()}@{int(time.time())}'   # a run root by name and time, as every test run's: what a killed run leaves is swept with them
 KEY = ROOT + r'\Update'   # the updater's status key under the sandbox root
 os.environ['PUSHMPC_REG_ROOT'] = ROOT   # the one registry override: the updater, the script and Setup follow it
 APPS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC'   # read only: written by the updater unless --no-register
-SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stubs')
-REPO = os.path.abspath(os.path.join(SRC, '..', '..', '..'))
 ctypes.windll.kernel32.SetErrorMode(0x8003)   # no error boxes for us or the updater's children
 os.environ.update(PUSHMPC_TEST_GPU='10DE:2B85:test GPU', PUSHMPC_DISABLE_XESSFG='1', PUSHMPC_DISABLE_XESSSR='1')   # every script run, the updater's too
 sha = lambda b: hashlib.sha256(b).hexdigest().upper()
@@ -277,7 +280,6 @@ def ms_files():   # row i
     finally: RTE['overlay'] = keep
 INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
-subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
 try:
     build_stubs(); runtime_stubs()
     for u in ('core', 'filter', 'plexnative'): put(os.path.join(INS, u), u, '1.0.0')
