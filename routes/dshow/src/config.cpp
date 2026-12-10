@@ -1,4 +1,8 @@
 #include "routes/dshow/src/config.h"
+#include "filter/src/PushMpcAdmission.h"
+#include "filter/src/PushMpcPacing.h"
+#include <algorithm>
+#include <cstdlib>
 #include "pushmpc/include/pushmpc/pm_root.h"
 
 // ------------------------------------------------------------------------------------------------ config
@@ -73,3 +77,14 @@ Config ReadConfig()
     if (k) RegCloseKey(k);
     return c;
 }
+
+// P374: the FG admission's held-on-time exemption (pm::AdmissionLateGenerated) is the default (P298 r8 on-screen runs);
+// PUSHMPC_TEST_HOLD_EXEMPT=0 restores the old rule. Both counts are logged either way.
+bool HoldExempt() { static const bool on = pm::HoldExemptFromEnv(std::getenv("PUSHMPC_TEST_HOLD_EXEMPT")); return on; }
+// P504 TEST ONLY (PushMpcAdmission.h LateLoadFromEnv): PUSHMPC_TEST_LATE_LOAD counts a share of generated frames late in a time window
+const pm::LateLoadCfg& LateLoad() { static const pm::LateLoadCfg c = pm::LateLoadFromEnv(std::getenv("PUSHMPC_TEST_LATE_LOAD")); return c; }
+// CAD-15 TEST ONLY (no host sets it): PUSHMPC_TEST_LATE_K=N counts every generated frame of a k >= N call late at the one late count
+// (both consumers see it: the FG admission ladder and the delivery check); count only, the frames and the trace stay real. 0 / unset = off
+// SWAP-I3 TEST ONLY: PUSHMPC_TEST_STUCK_OPEN=1 the first settings swap's open waits until abandoned, canSubmit 0 while it lives; =2 also no ShowSource (self-test)
+std::atomic<int>& TestStuckOpen() { static std::atomic<int> k = [] { const char* e = std::getenv("PUSHMPC_TEST_STUCK_OPEN"); return e && *e ? std::atoi(e) : 0; }(); return k; }
+uint32_t TestLateK() { static const uint32_t k = [] { const char* e = std::getenv("PUSHMPC_TEST_LATE_K"); return e && *e ? uint32_t(std::max(0, std::atoi(e))) : 0u; }(); return k; }

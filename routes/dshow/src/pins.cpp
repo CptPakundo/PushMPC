@@ -1,4 +1,5 @@
 #include "routes/dshow/src/pins.h"
+#include "routes/dshow/src/filter.h"   // the output pin asks the filter which of its types pass through
 #include "routes/dshow/src/log.h"
 
 STDMETHODIMP CSideSample::QueryInterface(REFIID riid, void** ppv)
@@ -132,4 +133,14 @@ void CD3D11Allocator::ReallyFree()
     CMediaSample* s;
     while ((s = m_lFree.RemoveHead()) != nullptr) delete s;
     m_lAllocated = 0;
+}
+
+HRESULT CPushOutPin::InitAllocator(IMemAllocator** ppAlloc)
+{
+    if (static_cast<CPushMpcFilter*>(m_pFilter)->IsPassType(&m_mt)) return CTransformOutputPin::InitAllocator(ppAlloc); // not by subtype: the processed P010 output has the input's subtype
+    HRESULT hr = S_OK;
+    auto* a = new CD3D11Allocator(&hr);
+    if (FAILED(hr)) { delete a; return hr; }
+    ours = a;
+    return a->NonDelegatingQueryInterface(IID_IMemAllocator, (void**)ppAlloc);
 }

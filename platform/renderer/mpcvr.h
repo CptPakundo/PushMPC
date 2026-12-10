@@ -176,4 +176,18 @@ template <class S, class P> int HdrToneMapNow(const P& vr, const Identity& id)
     return st.s.bHdrLocalToneMapping && type > 0 && type < 256 && nits > 0 && nits <= 10000 ? type << 16 | (st.s.iHdrDoviToneMappingType != 0) << 15 | nits : 0;
 }
 
+// MPC Video Renderer's SDR "display nits" (HKCU\Software\MPC-BE Filters\MPC Video Renderer, DisplayNits, 25..400, default
+// 125: IVideoRenderer.h SDR_NITS_*): the SDR white its own HDR to SDR tone map uses. Read only; PushMPC's tone map uses the
+// same white, so the picture does not change brightness with the route.
+inline int MpcVrSdrNits()
+{
+    DWORD v = 0, sz = sizeof(v), type = 0;
+    HKEY k = nullptr;
+    int nits = 125;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\MPC-BE Filters\\MPC Video Renderer", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"DisplayNits", nullptr, &type, (BYTE*)&v, &sz) == ERROR_SUCCESS && type == REG_DWORD && v >= 25 && v <= 400) nits = int(v);
+        RegCloseKey(k);
+    }
+    return nits;
+}
 }  // namespace pm::mpcvr

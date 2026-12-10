@@ -245,3 +245,9 @@ bool DvLevel6(const MediaSideDataDOVIMetadata& m, double& maxLum, double& minLum
     }
     return false;
 }
+
+// ------------------------------------------------------------------------------------------------ colour enums (as the fork)
+int FfRange(UINT v) { return v == DXVA2_NominalRange_16_235 ? 1 : v == DXVA2_NominalRange_0_255 ? 2 : 0; }
+int FfMatrix(UINT v) { switch (v) { case 1: return 1; case 2: return 6; case 3: return 7; case 4: case 5: return 9; default: return 2; } }
+int FfPrimaries(UINT v) { switch (v) { case 2: return 1; case 3: return 4; case 4: return 5; case 5: return 6; case 6: return 7; case 9: return 9; default: return 2; } }
+int FfTransfer(UINT v) { switch (v) { case 4: return 4; case 5: return 1; case 6: return 7; case 7: return 13; case 15: return 16; case 16: return 18; default: return 2; } }
