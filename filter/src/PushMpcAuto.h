@@ -450,7 +450,7 @@ inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVs
 }
 // the cut guard's hysteresis (P324): how far over the budget a running guard with optical flow may stay
 constexpr double kGuardFlowHoldMs = 1.0;
-inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{})
+inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
 {
     Choice r; wire::Resolve(s, r.wire.v);   // the wire rows: the user's pinned words (policy values join here, B1)
     Costs c = costsIn;
@@ -514,22 +514,22 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         const bool animeFirst = !g.has(kCapIvsr) || pushmpc::content::AutoAnimeSrBesideVsr(true, src.h);
         if (animeFirst && g.has(kCapAnimeSr)) {
             Gpu ga = g; ga.available &= ~((1u << kCapXessSr) | (1u << kCapIvsr));   // no recursion back into this branch
-            Choice ca = Decide(s, src, d, costsIn, ga);   // costsIn: the inner plan applies the family factors itself
+            Choice ca = Decide(s, src, d, costsIn, ga, run);   // costsIn: the inner plan applies the family factors itself
             if (ca.srMethod == Upscaler::Anime) {
                 if (!g.has(kCapIvsr)) return ca;
                 ca.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
                 Gpu gv = g; gv.available &= ~(1u << kCapAnimeSr);   // the same input with Intel VSR (P305: the presets decide)
-                return AnimeSrOrFgStep(s.preset, std::move(ca), Decide(s, src, d, costsIn, gv));
+                return AnimeSrOrFgStep(s.preset, std::move(ca), Decide(s, src, d, costsIn, gv, run));
             }
         }
         Settings sf = s; sf.upscaler = UpscalerThatRuns(g, Upscaler::Auto);
-        Choice cf = Decide(sf, src, d, costsIn, g);
+        Choice cf = Decide(sf, src, d, costsIn, g, run);
         std::wstring why;
         for (const Upscaler u : { Upscaler::Xess, Upscaler::IntelVsr }) {
             if (u == Upscaler::Xess ? !xessAuto : !g.has(kCapIvsr)) continue;
             const wchar_t* name = u == Upscaler::Xess ? L"XeSS SR" : L"Intel VSR";
             Settings si = s; si.upscaler = u;
-            Choice ci = Decide(si, src, d, costsIn, g);
+            Choice ci = Decide(si, src, d, costsIn, g, run);
             if (!ci.sr) return cf;   // nothing to upscale: the same either way
             if (ci.multiplier >= cf.multiplier && (ci.predictedMs <= ci.budgetMs || ci.predictedMs <= cf.predictedMs)) {
                 ci.sharperNote += std::format(L" ({}: no frame generation step lost){}", name, why);
@@ -567,7 +567,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const bool asked = s.upscaler == Upscaler::Anime;
     if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= 1080) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
-        const bool autoWants = s.upscaler == Upscaler::Auto && c.ladderUpCap < 1 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
+        const bool autoWants = s.upscaler == Upscaler::Auto && run.ladderUpCap < 1 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
@@ -699,7 +699,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // --- frame generation: method, multiplier (base quality), then the quality upgrade
     struct Pick { FgMethod m = FgMethod::Vfg; int mult = 1; int q = 1; std::wstring stop; };
     // P597 (B): the FG cost the tier / multiplier choice counts (rung 2's per-pair cost for the running tier, Rung2Carries)
-    auto fgChoiceCost = [&](FgMethod m, int q, int mm) { return FgCost(c, m, Rung2Carries(c, m, q, mm) ? q - 1 : q, mm, pixFg); };
+    auto fgChoiceCost = [&](FgMethod m, int q, int mm) { return FgCost(c, m, Rung2Carries(run, m, q, mm) ? q - 1 : q, mm, pixFg); };
     // NRS6: NR is in the base these fit tests see (planFg's withNr; the deband / sign-hold checks plan without NR); the margin
     // for FG beside NR (kNrFgMargin4kMs), waived for the running tier
     bool nrInBase = false;
@@ -710,8 +710,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     std::vector<NrStep> nrSteps;
     size_t nrStep = 0;
     bool nrAboveRunning = false;
-    auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(c, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
-    auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(c, m, q, mm); };
+    auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(run, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
+    auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(run, m, q, mm); };
     auto costAt = [&](FgMethod m, int q, int mm, double base) { return base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs; };   // the plan at mm (pickFor, fitsAt)
     const int liveCap = d.battery && s.onBattery == BatteryMode::Light ? 2 : s.autoCap;   // CAD-4e: Auto's caps as ONE value (delivery cap, battery Light 2x) for part B's live max: pass 0 and the outcome gate
     // CAD-7: part B's built multiplier at mm x fps (pass 0 and the outcome gate): u = the whole count for every seen cadence (0 = none); the live cap
@@ -754,7 +754,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                                         : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m, g));
         if (best >= 2 && !on.even) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, on.holdMs, brk);
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
-        if (const int fl = std::min(c.ladderFloor, maxM); fl > best) { brk = std::format(L"{}x: the FG ladder's half holds it (multiplier floor, per-frame cost first); {}", fl, brk); best = fl; }   // CAD-23
+        if (const int fl = std::min(run.ladderFloor, maxM); fl > best) { brk = std::format(L"{}x: the FG ladder's half holds it (multiplier floor, per-frame cost first); {}", fl, brk); best = fl; }   // CAD-23
         stop = pass && src.nCad ? L"part A, no whole count for every seen cadence; " + brk : brk;
         return best;
     };
@@ -1002,7 +1002,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // Mpx). The measured-cost re-plan runs this same code, so over budget at run time lowers NR's size instead of the
     // multiplier. NR priority Visuals, Custom and an older core never move the size.
     if (nrDialsRun && s.nrPriority == NrPriority::Performance) {
-        const double presetMpx = nrWorkMpxAt(r.nrDials.size), runMpx = c.nrRunningSize >= 0 ? nrWorkMpxAt(c.nrRunningSize) : 0.0;
+        const double presetMpx = nrWorkMpxAt(r.nrDials.size), runMpx = run.nrRunningSize >= 0 ? nrWorkMpxAt(run.nrRunningSize) : 0.0;
         auto add = [&](int z) { const double mpx = nrWorkMpxAt(z); nrSteps.push_back({ z, nrMsAt(mpx), runMpx > 0 && mpx > runMpx + 1e-9 }); };
         add(r.nrDials.size);
         for (int z : kNrSizeSteps) if (nrWorkMpxAt(z) < nrWorkMpxAt(nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
@@ -1031,7 +1031,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
     // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
     // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
-    if (c.ladderUpCap >= 5 && deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
+    if (run.ladderUpCap >= 5 && deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
         deband = false; debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
     }
 
@@ -1047,10 +1047,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             // P324: the guard's optical flow is reserved before the fill (it guards against garbled cuts; the last VSR
             // level is a small sharpness step), when it fits at the starting level (with the running graph's hold)
             const double flowMs = r.multiplier >= 2 && g.rtx() ? c.guardFlow * c.card : 0.0;
-            const double holdMs = c.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
+            const double holdMs = run.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
             const double flowRes = rtxSr && flowMs > 0 && fixedCost + guardMs + flowMs + vsr(level) <= r.budgetMs + holdMs ? flowMs : 0.0;
             // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
-            const int lvMax = c.ladderUpCap >= 2 ? std::max(1, 5 - std::min(c.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
+            const int lvMax = run.ladderUpCap >= 2 ? std::max(1, 5 - std::min(run.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
             if (rtxSr) while (level < lvMax && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
             if (rtxSr && level > lvMax) level = lvMax;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
@@ -1071,9 +1071,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     r.outW = srOn && !atOutput ? upW : src.w; r.outH = srOn && !atOutput ? upH : src.h;
     r.predictedMs = fixedCost + (srOn ? VsrCost(c, level, atOutput, pixOut, r.srFamily, method) : 0);
     // P597 (B): the running tier kept only because rung 2 carries it: its true plan (the fit test with the fixed-refresh spare) misses
-    if (r.multiplier >= 2 && Rung2Carries(c, r.fgMethod, r.fgQuality, r.multiplier)) {
+    if (r.multiplier >= 2 && Rung2Carries(run, r.fgMethod, r.fgQuality, r.multiplier)) {
         const double trueCost = r.predictedMs + c.guardScore * c.card;
-        r.rung2Carried = trueCost + (EveryRefresh(d.refreshHz, d.vrr, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(c, r.fgMethod, r.fgQuality, r.multiplier);
+        r.rung2Carried = trueCost + (EveryRefresh(d.refreshHz, d.vrr, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(run, r.fgMethod, r.fgQuality, r.multiplier);
         if (r.rung2Carried) r.qualityNote += std::format(L"; VFG {} per pair on demand (rung 2) instead of a {} graph", QualityName(r.fgMethod, r.fgQuality - 1), QualityName(r.fgMethod, r.fgQuality - 1));
     }
     if (srOn && !atOutput) r.sharperNote += styleNote;
@@ -1090,7 +1090,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // hysteresis (P324): a running guard with optical flow keeps it unless it is more than kGuardFlowHoldMs over
         // (a guard change rebuilds the graph; a settings swap on the same clip must not flip it 3 -> 1)
         const bool fits = r.predictedMs + flowMs <= r.budgetMs;
-        r.guardFlow = fits || (c.guardFlowRunning == 1 && (r.predictedMs + flowMs <= r.budgetMs + kGuardFlowHoldMs || r.rung2Carried));   // P597: a carried plan keeps the running guard (a guard change is a rebuild)
+        r.guardFlow = fits || (run.guardFlowRunning == 1 && (r.predictedMs + flowMs <= r.budgetMs + kGuardFlowHoldMs || r.rung2Carried));   // P597: a carried plan keeps the running guard (a guard change is a rebuild)
         if (r.guardFlow) r.predictedMs += flowMs;
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
@@ -1126,7 +1126,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // P305: Auto's anime upscaler before the driver's Video Super Resolution: the presets decide a lost frame generation step
     if (s.upscaler == Upscaler::Auto && r.srMethod == Upscaler::Anime && r.animeModel >= 0 && (g.has(kCapRtxVsr) || g.has(kCapIvsr))) {
         Gpu gv = g; gv.available &= ~(1u << kCapAnimeSr);   // no recursion: without the anime upscaler this never comes back here
-        return AnimeSrOrFgStep(s.preset, std::move(r), Decide(s, src, d, costsIn, gv));
+        return AnimeSrOrFgStep(s.preset, std::move(r), Decide(s, src, d, costsIn, gv, run));
     }
     return r;
 }
@@ -1151,7 +1151,7 @@ inline double BitsPerPixel(double bitsPerSecond, UINT w, UINT h, double fps, DWO
     return bitsPerSecond * CodecEfficiency(fourcc) / (pix * fps) * std::pow(pix / (1920.0 * 1080.0), 0.25);
 }
 
-// P676 (B1): the FG ladder's next per-frame-cost step. base = Auto's plan this tick; trial(k) = Decide under Costs.ladderUpCap k
+// P676 (B1): the FG ladder's next per-frame-cost step. base = Auto's plan this tick; trial(k) = Decide under Running.ladderUpCap k
 // with the multiplier capped at the running one. The smallest code in (taken, kLadderUpCapMax] whose plan keeps the multiplier,
 // the FG method and quality and costs strictly less; 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a
 // pinned upscaler gives the same plan -> 0)

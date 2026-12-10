@@ -84,6 +84,24 @@ struct Source {
     int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
                               // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
 };
+// What runs now, for Decide's hysteresis and the FG ladder's word. The host fills it from the applied settings on every decision;
+// the defaults = nothing runs: Decide plans from scratch.
+struct Running {
+    int guardFlowRunning = -1;   // the cut guard: 1 with optical flow, 0 scene score only, -1 no graph or no frame generation
+    // P583 (E): the frame generation tier (TierHoldMs): method (FgMethod as int, 0 = none), quality (as Choice::fgQuality), built multiplier
+    int fgRunningMethod = 0, fgRunningQ = -1, fgRunningMult = 0;
+    bool rung2Loaded = false;    // P597: the running VFG graph has rung 2 (the fast model, quality-1 per pair, live) loaded
+    // P676 (B1): the FG ladder's per-frame-cost cap on Auto's own choices; pinned values ignore it. Nested codes, larger = cheaper:
+    // 0 no cap, 1 Auto's anime upscaler off (the driver / shader upscaler instead), 2..4 also RTX VSR level at most 3..1 (clamped at
+    // the fill, after frame generation is planned), 5 also Auto's deband off (P801, the last rung; after frame generation is planned)
+    int ladderUpCap = 0;
+    // CAD-23: the FG ladder half's k while its cap is on and the P603/P607 latch holds: Auto's multiplier never goes below it (the
+    // half already IS the multiplier rung; the rest is per-frame cost); a pinned multiplier ignores it. 0 = none
+    int ladderFloor = 0;
+    // NRS7: NR's work size (PushCoreSettings.nrSize, -1 = no NR running / unknown): NR priority Performance needs kNrSizeUpSpareMs
+    // more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce)
+    int nrRunningSize = -1;
+};
 
 // ------------------------------------------------------------------------------------------------ the result
 struct Choice {               // resolved values for pushcore and the filter
