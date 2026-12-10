@@ -305,16 +305,19 @@ static void QuickTests(CoreHost& h)
     // 5) teardown while the full graph is still opening: the stream changes (reopen); the late full graph is closed by its
     //    worker and never handed over to the new stream
     {
-        SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", L"700");
-        const int late0 = LogCount("the full graph (no longer wanted) closed"), hand0 = LogCount("quick start: handover at");
+        SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", nullptr);
+        SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_HOLD", L"1");   // no full graph opens before the second stream has, however long that takes
+        const int late0 = LogCount("the full graph (no longer wanted) closed"), hand0 = LogCount("quick start: handover at"), open0 = LogCount("quick start: the full graph opened in");
         {
             Quick a(h, 160, 90, k, 24006);
             if (a.Acquire(Reuse::Reopen, 30)) { CHECK(a.Produce(0, 3 * k)); a.Done(); }
         }
-        SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", L"100");
         Quick b(h, 128, 72, k, 24006);
-        if (b.Acquire(Reuse::Reopen, 40)) {
-            WaitLog("the full graph (no longer wanted) closed", late0 + 1, 3000);
+        const bool opened = b.Acquire(Reuse::Reopen, 40);
+        SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_HOLD", nullptr);
+        if (opened) {
+            WaitLog("the full graph (no longer wanted) closed", late0 + 1, 30000);
+            WaitLog("quick start: the full graph opened in", open0 + 2, 30000);
             CHECK(LogCount("the full graph (no longer wanted) closed") == late0 + 1);
             CHECK(b.Produce(0, 30 * k));
             CHECK(LogCount("quick start: handover at") == hand0 + 1);   // b's own full graph only

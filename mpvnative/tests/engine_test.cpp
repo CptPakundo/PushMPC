@@ -692,7 +692,8 @@ static void TestD3D11Quick(const pmeng_api* api)
         }
     }
     // 3) close while the full graph is still opening: its worker closes it later, nothing is left open
-    _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "700");
+    _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
+    _putenv_s("PUSHCORE_STUB_FULL_HOLD", "1");   // no full graph opens before the second stream has, however long that takes
     {
         Run r;
         if (open(r, 26)) {
@@ -702,11 +703,12 @@ static void TestD3D11Quick(const pmeng_api* api)
         }
         // the next open drops the quick state (a reopen) and the late full graph is closed by its worker
         Run r2;
-        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "100");
-        if (open(r2, 27)) {
-            for (int i = 0; i < 150 && Count(ReadFile(logPath), "no longer wanted) closed") < 1; ++i) Sleep(20);
+        const bool opened = open(r2, 27);
+        _putenv_s("PUSHCORE_STUB_FULL_HOLD", "");
+        if (opened) {
+            for (int i = 0; i < (haveLog ? 1500 : 50) && Count(ReadFile(logPath), "no longer wanted) closed") < 1; ++i) Sleep(20);
             CHECK(!haveLog || Count(ReadFile(logPath), "no longer wanted) closed") >= 1, "quick: the late full graph was not closed");
-            for (int s = 0; s < 10; ++s) { if (s == 3) Sleep(300); submit(r2, s, 0); }
+            for (int s = 0; s < 10; ++s) submit(r2, s, 0);
             drain(r2);
             CHECK(r2.reals == 10 && r2.wrong == 0, "quick: after the late open %d real, %d wrong", r2.reals, r2.wrong);
             api->close(r2.h);
