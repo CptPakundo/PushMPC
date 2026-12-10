@@ -11,6 +11,8 @@
 # that core requires (Setup's --kept), nothing moves, so nothing is refused and the installed units are checked. Nothing outside the work folder and the sandbox registry root is touched (PUSHMPC_REG_ROOT, which every child inherits; --install-dir,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 # Row h: the runtime's load check, each kind of fault planted in a waiting runtime.
+# Row i: Microsoft's files (a stand-in vcruntime999.dll, which no Windows has, in a local package): the download fails in an update, then
+# works; what lies at the file's place before; a write that fails; the installed runtime completed after a check with nothing to install.
 # The runtime upstream overlay (runtime-pins.json "overlay"): the stub runtimes carry a stand-in for the package's file; a fresh
 # install (e), an update over an installed runtime of the package without it (d) end on the row's file with its pin in the manifest,
 # fetched once per install folder; a re-run (d's prepare-runtime, f) is current. Row a is the automatic path (the updater exe,
@@ -18,7 +20,7 @@
 # no runtime staged), then the row's file laid, then a --check is UpToDate. The row points at a local stub file (offline)
 # unless --real-overlay (the official URL).
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder] [--real-overlay] [--keep]      exit 0 = every case passed
-import ctypes, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+import ctypes, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, zipfile, zlib
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
 EXE = os.path.abspath(ARGS[0])
 WORK = os.path.abspath(ARGS[1] if len(ARGS) > 1 else os.path.join(tempfile.gettempdir(), 'pushmpc-updater-e2e'))
@@ -41,7 +43,7 @@ def build_stubs():
           f'cl /nologo /O1 /LD "{SRC}\\fakefilter.c" /Fe:filter-bad.ax /link /NOLOGO ole32.lib /EXPORT:DllGetClassObject',
           f'cl /nologo /O1 /LD /DPUSHCORE_BUILD /I"{inc}" "{SRC}\\fakecore.c" /Fe:pushcore.dll']
     write(os.path.join(STUBS, 'dep.c'), b'__declspec(dllexport) int dep(void) { return 1; }'); write(os.path.join(STUBS, 'use.c'), b'int dep(void); __declspec(dllexport) int use(void) { return dep(); }')
-    for d in ('pm-driver', 'pm-part'): cl += [f'cl /nologo /LD dep.c /Fe:{d}.dll', f'cl /nologo /LD use.c {d}.lib /Fe:needs-{d}.dll']   # row h: pm-*.dll itself is never installed
+    for d in ('pm-driver', 'pm-part', 'vcruntime999'): cl += [f'cl /nologo /LD dep.c /Fe:{d}.dll', f'cl /nologo /LD use.c {d}.lib /Fe:needs-{d}.dll']   # rows h, i: pm-*.dll itself is never installed
     bat = os.path.join(STUBS, 'b.cmd')
     open(bat, 'w').write(f'@call "{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul || exit /b 1\n' + ''.join(c + ' || exit /b 1\n' for c in cl))
     r = subprocess.run(['cmd', '/c', bat], cwd=STUBS, capture_output=True, text=True, creationflags=0x08000000)
@@ -89,10 +91,10 @@ def runtime_stubs():   # after build_stubs: the package's copy and the offline o
     RTM = manifest('runtime', pin['Version'], RT, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n")
     RTE.update(version=pin['Version'], subset=pin['Subset'], sha256=pin['Sha256'], overlay=OVR.replace('/', '\\') + ' ' + OV['pin'])
     os.makedirs(os.path.join(WORK, 'scripts')); scripts(os.path.join(WORK, 'scripts'))
-def scripts(d, ov=None):   # the installer script and the files it reads (as Invoke-Package copies them); the copied pins carry OV
+def scripts(d, ov=None, vc=None):   # the installer script and the files it reads (as Invoke-Package copies them); the copied pins carry OV
     os.makedirs(d, exist_ok=True)
     for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_fetch.ps1'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
-    json.dump(dict(PINS, overlay={OVR: ov or OV}), open(os.path.join(d, 'runtime-pins.json'), 'w'))
+    json.dump(dict(PINS, overlay={OVR: ov or OV}, VcRuntime=vc or PINS['VcRuntime']), open(os.path.join(d, 'runtime-pins.json'), 'w'))
 RTE = {'name': 'runtime', 'vendor': 'NVIDIA', 'format': 'veyra-package', 'url': 'https://github.com/stub/stub/releases/download/stub/stub.zip'}   # the package of the stub runtimes
 def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
     d = os.path.join(WORK, f'setup-{ver}')
@@ -176,6 +178,52 @@ def load_check():   # row h: what the runtime's load check counts; one added DLL
         got = upd('--apply', WORK); log = open(lp, 'rb').read()[log0:].decode('utf-8', 'replace')
         expect('h', f'{name}: apply exit {rc} ({got}), {"rolled back" if rc else "installed"}, log says "{word}"', got == rc and word in log and (tree() == before) == bool(rc))
         if not rc: files = new
+def ms_files():   # row i
+    global INS
+    stub, rel = lambda n: open(os.path.join(STUBS, n), 'rb').read(), OVR.replace('/', '\\')
+    real, need = stub('vcruntime999.dll'), stub('needs-vcruntime999.dll')
+    def package(name, data=None, size=0):   # Microsoft's package with the one file; size: the entry claims that many bytes and holds fewer
+        z = os.path.join(WORK, 'vc', name + '.zip'); os.makedirs(os.path.dirname(z), exist_ok=True)
+        if data is not None:
+            with zipfile.ZipFile(z, 'w') as f: f.writestr('x/vcruntime999.dll', data)
+            b = bytearray(open(z, 'rb').read()); c = b.index(b'PK\x01\x02')
+            if size: struct.pack_into('<H', b, 8, 8); struct.pack_into('<I', b, 22, size); struct.pack_into('<H', b, c + 10, 8); struct.pack_into('<I', b, c + 24, size); write(z, bytes(b))
+        return {'version': 'stub', 'x64': {'url': 'file:///' + z.replace('\\', '/'), 'pin': f'{sha(open(z, "rb").read())} {os.path.getsize(z)}' if data is not None else '0' * 64, 'folder': 'x/'}}
+    none, good, short = package('none'), package('good', real), package('short', zlib.compress(real, 9)[2:-4][:len(real) // 8], len(real))
+    def fresh(name, over, vc, pins, at=None):   # an install whose overlay file is <over>; at = what lies at the missing file's place
+        global INS
+        INS = os.path.join(WORK, 'i-' + name); INSES.append(INS); os.makedirs(INS); shutil.copy(EXE, INS); f = dict(RT, **{rel: over}); keys = f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\noverlay={rel} {sha(over)} {len(over)}\n"
+        subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
+        for u in ('core', 'filter'): put(os.path.join(INS, u), u, '1.0.0')
+        for p, b in {**f, 'manifest.txt': manifest('runtime', pin['Version'], f, keys)}.items(): write(os.path.join(INS, 'runtime', p), b)
+        for p, b in (at or {}).items(): write(os.path.join(os.path.dirname(os.path.join(INS, 'runtime', rel)), p), b)
+        scripts(os.path.join(INS, 'filter'), pins, vc)
+        return os.path.join(os.path.dirname(os.path.join(INS, 'runtime', rel)), 'vcruntime999.dll')
+    has = lambda p: open(p, 'rb').read() if os.path.exists(p) else None
+    write(os.path.join(WORK, 'vc', 'need.dll'), need); row = dict(OV, url='file:///' + os.path.join(WORK, 'vc', 'need.dll').replace('\\', '/'), pin=f'{sha(need)} {len(need)}')
+    keep, RTE['overlay'] = RTE['overlay'], f'{rel} {row["pin"]}'; fd = feed('3.0.0', ('core',), None, True); rj = os.path.join(fd, 'release.json')
+    try:
+        # an update whose runtime needs the file; really = the same with a truly broken DLL beside it
+        for really in (True, False):
+            f = fresh('broken' if really else 'late', RT[rel], none, row); before = tree()
+            expect('i', 'download exit 0 without Microsoft\'s file', upd('--download', fd) == 0)
+            if really:
+                st = json.load(open(os.path.join(INS, 'pending.json'), encoding='utf-8-sig'))[0]['staging']; b = stub('pushcore.dll')[:3000]; write(os.path.join(st, 'zz.dll'), b)
+                with open(os.path.join(st, 'manifest.txt'), 'ab') as m: m.write(f'file {sha(b)} {len(b)} zz.dll\n'.encode())
+            got = upd('--apply', fd); st = reg(); msg = st.get('Message', ''); held = set(reg(r'\Failed'))
+            expect('i', f'{"and a broken DLL" if really else "only Microsoft's file missing"}: exit 1 ({got}), the old version back, {"recorded" if really else "not recorded"} ({held}): "{msg}"', got == 1 and tree() == before
+                   and bool(held) == really and (st.get('FailedVersion') == '3.0.0') == really and not os.path.exists(os.path.join(INS, 'pending.json')) and ('self-test' in msg) == really)
+            upd('--check', fd); msg = reg().get('Message', ''); expect('i', f'the next check {"holds it" if really else "offers it again"}: "{msg}"', ('waiting for a newer release' if really else 'is available (runtime') in msg)
+        scripts(os.path.join(INS, 'filter'), row, good)
+        expect('i', f'the download works: installed, the file is there, nothing of it open', (upd('--download', fd), upd('--apply', fd)) == (0, 0) and has(f) == real and 'unfetched=\n' in open(os.path.join(INS, 'runtime', 'manifest.txt')).read())
+        # what lies at the file's place | the package | what must lie there after the script ran
+        for name, at, vc, want in (('half of it', {'vcruntime999.dll': real[:len(real) * 3 // 4]}, good, real), ('its first bytes', {'vcruntime999.dll': real[:100]}, good, real), ('a foreign file', {'vcruntime999.dll': RT[rel][:700]}, good, RT[rel][:700]),
+                                   ('nothing, the write fails', {}, short, None), ('a stopped run\'s part, no download', {'vcruntime999.dll.vcpart': real[:700]}, none, None)):
+            f = fresh(re.sub(r'\W', '', name), need, vc, row, at); r = script('prepare-runtime', '-ReleaseManifest', rj, '-Xess', 'No', '-Machine', ps1=os.path.join(INS, 'filter', 'pushmpc-install.ps1')); said = [l for l in r.stdout.splitlines() if l.startswith('@@warn')]
+            expect('i', f'{name}: {"the pinned file" if want == real else "left as it was" if want else "no file"}, no part left, {len(said)} warning {said}', has(f) == want and not os.path.exists(f + '.vcpart') and '@@result|current=1' in r.stdout and bool(said) == (want != real))
+        scripts(os.path.join(INS, 'filter'), row, good); put(os.path.join(INS, 'core'), 'core', '3.0.0'); upd('--download', fd); st = reg()   # the last one's runtime: nothing to install, the file is fetched
+        expect('i', f'nothing to install: the missing file came, no version offered: {st.get("Status")} "{st.get("Message")}"', has(f) == real and st.get('Status') == 'UpToDate' and not st.get('AvailableVersion') and not os.path.exists(os.path.join(INS, 'pending.json')))
+    finally: RTE['overlay'] = keep
 INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
 subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
@@ -241,8 +289,8 @@ try:
         if mode == 'script':   # the script's rollback (an in-use refusal: Setup's, row f)
             dll = os.path.join(INS, 'core', 'pushcore.dll'); r = script('rollback', '-Component', 'core')
             expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
-    load_check()
-    expect('all', 'no regsvr32 call', not any('regsvr32' in open(os.path.join(i, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read() for i in INSES))
+    load_check(); ms_files()
+    expect('all', 'no regsvr32 call', not any('regsvr32' in open(l, encoding='utf-8', errors='replace').read() for i in INSES for l in glob.glob(os.path.join(i, 'logs', 'updater.log'))))
 finally:
     subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
     if '--keep' not in sys.argv: shutil.rmtree(WORK, ignore_errors=True)

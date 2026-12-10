@@ -180,7 +180,9 @@ In this order:
 
 Microsoft's Visual C++ runtime does not come from the package. Setup takes it from Microsoft (`runtime-pins.json` `VcRuntime`, x64 and
 ARM64) and puts the files beside every DLL that needs them (runtime, PushFlow runtime, VapourSynth), because a clean Windows has none.
-`pushmpc-install.ps1 status -Verify` lists any that are missing.
+`pushmpc-install.ps1 status -Verify` lists any that are missing. The names of those whose download failed go into the runtime manifest
+(`unfetched=`): an update that fails its load check only for them is rolled back but not marked as failed, so the next check offers it
+again, and after a check with nothing to install the updater tries them again for the installed runtime.
 
 ## Building a release
 

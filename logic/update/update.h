@@ -16,7 +16,9 @@
 //          the units whose failure record is void: each changed unblamed unit no check covers, and when no check failed,
 //          every unit a COUNTED passing check covered (its row + what it requires, current ones included); a check that
 //          does not count (After returns nullopt: no GPU) verifies nothing. Nothing staged = check every installed unit
-//          (Setup's repair), After only: Before is the baseline of a swap, and nothing swaps
+//          (Setup's repair), After only: Before is the baseline of a swap, and nothing swaps. A check that fails for a
+//          reason of this PC that can pass (Checks::later: a file could not be downloaded) rolls back the same way and
+//          records nothing: the next check offers the same units again
 //   Superseded  the waiting units Setup's own carry the same or a newer version of (Setup installs its own); one it does
 //          not carry stays
 //   CompareVersions  the one version order, below
@@ -164,12 +166,13 @@ struct Fs {
 struct Checks {   // selected by Row::check in the updater
     virtual void Before(const Row&) {}                    // before the swap (e.g. the installed core's own start-up check)
     virtual std::optional<std::string> After(const Row&) = 0;   // after it: "" passed, nullopt not counted, else why
+    bool later = false;                                   // set by After with a why: not this version's fault, worth another try
     virtual ~Checks() = default;
 };
 struct StagedFile { fs::path rel; std::string sha256; };
 struct Staged { int row; std::string version; fs::path dir; std::vector<StagedFile> files; };
 enum class Outcome { Done, Retry, Restage, RolledBack };   // Retry: a move failed (all back, no record); Restage: a hash mismatch (nothing moved)
-struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed, cleared; };
+struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed, cleared; bool later = false; };   // later: why's check said so
 using Sink = std::function<void(const Record&)>;
 
 inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed) {
@@ -221,6 +224,7 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
     }
     for (int i = 0; i < n; i++) {
         if (!toCheck(i)) continue;
+        checks.later = false;
         const auto v = checks.After(rows[i]);
         if (!v || v->empty()) { passed[i] = v.has_value(); continue; }
         const std::string why = *v;
@@ -232,9 +236,9 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         for (int k = n - 1; k >= 0; k--) if (roll[k] && hadOld[k]) { back(k); restored = true; }
         Record rec;
         for (int j = 0; j < n; j++) if (blamed[j]) rec.versions.push_back({ rows[j].id, by[j]->version });
-        for (int j = 0; j < n; j++) if (blamed[j]) { res.blamed.push_back(j); rec.unit = rows[j].id; failed(rec); }
+        for (int j = 0; j < n; j++) if (blamed[j]) { res.blamed.push_back(j); rec.unit = rows[j].id; if (!checks.later) failed(rec); }
         if (restored) res.outcome = Outcome::RolledBack;
-        if (res.unit.empty()) { res.unit = rows[i].id; res.why = why; }
+        if (res.unit.empty()) { res.unit = rows[i].id; res.why = why; res.later = checks.later; }
     }
     std::vector<bool> ok(n);
     for (int i = 0; i < n; i++) {

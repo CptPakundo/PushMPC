@@ -12,7 +12,7 @@
     pushmpc-install.ps1 status    [-Verify]
   Used by PushMPC-Setup.exe and PushMpcUpdater.exe (-Machine: "@@kind|text" lines instead of coloured text):
     pushmpc-install.ps1 plan            [-ReleaseManifest <json>]   what install/update needs from the network (no change)
-    pushmpc-install.ps1 prepare-runtime -ReleaseManifest <json> [-PackageCache <dir>]   stage the release's runtime
+    pushmpc-install.ps1 prepare-runtime -ReleaseManifest <json> [-PackageCache <dir>]   stage the release's runtime (no manifest: complete the installed one)
     pushmpc-install.ps1 gpu-vendor      which vendor's runtime package this PC takes (a swapped graphics card included)
     pushmpc-install.ps1 autoplan [-Apply]  Auto's engine choice for this PC per player route (-Apply: write auto-plan.json
                                         and pmml.txt as install does, e.g. after a GPU change)
@@ -954,17 +954,27 @@ function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
     Add-FidelityFxSdk $dest; Add-XessSdk $dest; Add-ZludaVsrFile $dest; Add-DlssgPort $dest; Add-HelixSr $dest
     $pf = Add-PushFlow $dest
     Add-RifeRuntime $dest
-    [void](Add-VcFiles $dest)   # last: for whatever the steps above brought
-    Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls
+    $vc = Add-VcFiles $dest   # last: for whatever the steps above brought
+    Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls $vc.Unfetched
 }
 # Microsoft's Visual C++ runtime beside every DLL under $dir that needs it (pm_fetch.ps1 Add-VcRuntime finds them). A failure is a
 # warning: a PC with Microsoft's runtime installed needs none of them, and on another the updater's load check names what is missing.
-# Every install and repair comes here for every such folder, so what one run could not get, the next one does. $true: nothing is missing.
+# Every install and repair comes here for every such folder, so what one run could not get, the next one does. Returns its result.
 function Add-VcFiles([string]$dir) {
-    if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return $true }
-    $err = try { Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) } catch { $_.Exception.Message }
-    if ($err) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir} (the next Setup tries again): $err" }
-    return -not $err
+    $vc = [pscustomobject]@{ Error = ''; Added = @(); Unfetched = '' }
+    if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return $vc }
+    try { $vc = Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) } catch { $vc.Error = $_.Exception.Message }
+    if ($vc.Error) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir} (the next Setup tries again): $($vc.Error)" }
+    return $vc
+}
+# The same for a runtime that has its manifest: in place (files are only added or mended), then recorded there.
+# unfetched= names what could not be downloaded now: the updater's load check does not hold that against the release.
+function Complete-RuntimeVc([string]$dir) {
+    $vc = Add-VcFiles $dir; $m = Read-Manifest $dir; $kv = $m.kv; $had = @($m.files | ForEach-Object { $_.Rel })
+    if ($DryRun -or (-not $vc.Added.Count -and "$($kv['unfetched'])" -eq $vc.Unfetched)) { return }
+    $new = @(Get-RuntimeDlls $dir | Where-Object { $had -notcontains $_ })
+    $kv['unfetched'] = $vc.Unfetched; $kv['optional'] = @(@("$($kv['optional'])" -split '\|') + $new | Where-Object { $_ } | Sort-Object -Unique) -join '|'
+    Write-Manifest $dir $kv; Info "Microsoft's Visual C++ runtime: $($vc.Added.Count) missing files added"
 }
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
 # the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
@@ -1184,7 +1194,7 @@ function Get-RuntimeManifestLists([string[]]$Now, [string[]]$Base, $Prev, [strin
     foreach ($r in @($Dropped)) { if ($r -and $Now -notcontains $r -and $removed -notcontains $r) { $removed += $r } }
     [pscustomobject]@{ Optional = ($optional -join '|'); VendorOnly = ($vendorOnly -join '|'); Removed = (@($removed | Sort-Object) -join '|') }
 }
-function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]$pushflow, [string[]]$baseDlls) {
+function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]$pushflow, [string[]]$baseDlls, [string]$unfetched) {
     $src = if ($script:RuntimeSource) { $script:RuntimeSource } else { $pkg.Asset }
     $pfNote = if ($pushflow) { $pushflow } else { 'not installed' }
     $prev = $null
@@ -1197,7 +1207,7 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
     Write-Manifest $dest @{ component = 'runtime'; version = $pkg.Version; vendor = $pkg.Vendor; subset = $Runtime.Subset; package = $pkg.Asset; 'package-url' = $pkg.Url
                             'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote; overlay = (Get-OverlayPins $dest)
                             optional = $lists.Optional; 'vendor-only' = $lists.VendorOnly; removed = $lists.Removed
-                            'data-only' = ($pinsJson.loadCheck.dataOnly -join '|').Replace('/', '\'); 'driver-dlls' = ($pinsJson.loadCheck.driverDlls -join '|')   # the updater's load check
+                            'data-only' = ($pinsJson.loadCheck.dataOnly -join '|').Replace('/', '\'); 'driver-dlls' = ($pinsJson.loadCheck.driverDlls -join '|'); unfetched = $unfetched   # the updater's load check
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
 # Is the runtime in $dir this release's package with this installer's file list and the pins file's upstream overlays (manifest
@@ -1264,18 +1274,16 @@ function Prepare-Runtime($pkg = $Runtime) {
     $dest = Join-Path $InstallDir "staging\runtime-$($pkg.Version)"
     foreach ($base in @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))) {
         if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
-        $had = @(Get-RuntimeDlls $base); [void](Add-VcFiles $base)   # in place: it only adds files, so nothing is fetched or copied again
-        $new = @(Get-RuntimeDlls $base | Where-Object { $had -notcontains $_ })
-        if ($new.Count) { $kv = (Read-Manifest $base).kv; $kv['optional'] = @(@("$($kv['optional'])" -split '\|') + $new | Where-Object { $_ } | Sort-Object -Unique) -join '|'; Write-Manifest $base $kv; Info "Microsoft's Visual C++ runtime: $($new.Count) missing files added" }
-        if (Test-RuntimeCurrent $base $pkg) { Info "Runtime: $base"; return $base }
+        if (Test-RuntimeCurrent $base $pkg) { Complete-RuntimeVc $base; Info "Runtime: $base"; return $base }   # in place, so nothing is fetched or copied again
         Step "Runtime: $base with the upstream overlays"
-        if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { return $(if ($DryRun) { $null } else { $base }) }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
+        if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { if ($DryRun) { return $null }; Complete-RuntimeVc $base; return $base }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
         $root = (Resolve-Path $base).Path.TrimEnd('\')
         foreach ($f in (Get-ChildItem $root -Recurse -File | Where-Object { $_.FullName -ne "$root\manifest.txt" })) { Copy-Existing $f.FullName (Join-Path $dest $f.FullName.Substring($root.Length + 1)) }
         [void](Add-UpstreamOverlay $dest)   # from the cache
         $kv = (Read-Manifest $base).kv; $kv['overlay'] = Get-OverlayPins $dest
         Write-Manifest $dest $kv   # a new file: manifest.txt is never a link into $base
+        Complete-RuntimeVc $dest
         return $dest
     }
     if (-not $DryRun) { if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }; New-Item -ItemType Directory -Force $dest | Out-Null }
@@ -2173,7 +2181,7 @@ function Get-VsSearchPath {
 # loads the programs of Python's folder and of the one with VSScript.dll: what these lack must be in Windows' own folder, where the
 # loader looks next. A plugin that lacks a file only stays out itself.
 function Complete-VapourSynth {
-    if (Add-VcFiles $VsRuntimeDir) { return 'ours' }
+    if (-not (Add-VcFiles $VsRuntimeDir).Error) { return 'ours' }
     $start = @($VsRuntimeDir, (Get-VsScriptDir $VsRuntimeDir) | Sort-Object -Unique | ForEach-Object { Get-ChildItem -LiteralPath $_ -File } | ForEach-Object FullName)
     if (@(Get-VcGaps $start | Where-Object { -not $_.Arch -or -not (Test-Path -LiteralPath "$env:SystemRoot\System32\$($_.Name)") }).Count) { return '' }
     return 'ours'
@@ -3556,7 +3564,8 @@ switch ($Action) {
 
     'prepare-runtime' {
         # For PushMpcUpdater.exe: the release's runtime in staging\runtime-<version> (the updater swaps it in later).
-        if (-not $ReleaseManifest) { Fail 'prepare-runtime needs -ReleaseManifest <release.json>' }
+        # Without one: only what Microsoft's server did not deliver for the installed runtime (its unfetched=), in place.
+        if (-not $ReleaseManifest) { Complete-RuntimeVc (Join-Path $InstallDir 'runtime'); break }
         $pkg = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json)
         if (-not $pkg) { Fail 'The release manifest has no runtime for this GPU.' }
         $src = Prepare-Runtime $pkg
