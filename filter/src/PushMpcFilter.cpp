@@ -4865,10 +4865,10 @@ void CPushMpcFilter::AutoLoop()
     uint32_t tick = 0, benchSeen = g_benchSerial.load();
     uint64_t lastDelivered = m_delivered.load();
     int64_t lastQpc = Qpc();
-    int64_t ladLatchTd = 0; m_ladSwapLatch = false;
-    pm::LiveAccum ladAcc; int64_t ladPrevQ = 0, ladTdSeen = 0, ladAskQpc = 0;   // P607: accumulated live-rung time; apply asked while latched
+    m_ladSwapLatch = false;
+    pm::step::PlanState plan;   // a08: the plan step's own state across ticks (the latch with its clocks, the apply asked while latched, the multiplier hold, the cap read)
     PlanSettings beforeUpgrade = {};
-    pm::LadderWord ladTickWord; pm::LadderCapRead ladCapRead; int builtMultNow = 0, runK = 0;   // P667: the tick's one ladder-word read, the cap Decide got, the built multiplier
+    pm::LadderWord ladTickWord; int builtMultNow = 0;   // P667: the tick's one ladder-word read, the built multiplier (the cap Decide got: plan.capRead)
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load(), ladSerTick = 0, ladDropSeen = m_planDropSerial.load();
     uint32_t displayWoke = m_displays.Changes(), dropWoke = ladDropSeen;   // displayWoke: another display answer wakes the tick (a plan made from the old one is made again); P773: tickWait's own copy (ladDropSeen moves only in the tick body; comparing it would spin after an early continue)
     // W3c-2: Neural Rendering Auto's cut hold. nrCuts: one monotone scene-cut count from per-source deltas (the meter's
@@ -5071,37 +5071,15 @@ void CPushMpcFilter::AutoLoop()
         }
         pm::Choice c;
         bool weakPf = false;   // a weak GPU with PushFlow installed (its speed test decides PushFlow vs FSR FG)
-        {   // P603 (P591 Left b): the swap behind the live rung (rung 2 on, or an FG level > 0) held >= 10 s: Auto then sees no rung 2
-            // (the true tier cost -> the cheaper graph); the latch holds through the swap and clears at its retire (Rung2SwapLatch)
-            const int64_t lq = Qpc();
-            // P765: the copier dropped the last plan at its swap start (the ask moved): nothing of it runs or is in flight (no latch
-            // rebuild, no upgrade to watch, no apply on this epoch); before the latch reads ladAskQpc
-            if (const uint32_t ds = m_planDropSerial.load(); ds != ladDropSeen) { ladDropSeen = ds; ladAskQpc = 0; m_lastUpgradeQpc = 0; m_ladAppliedEpoch = -1; m_ladAppliedAsk = 0; }
-            ladSerTick = m_ladWakeSerial.load();   // P749: the landing serial BEFORE the word read (published with the cost code)
-            ladTickWord = LadNow();   // P659/P667: ONE read of the word per tick: the live rung (the half counts) and the ladder cap
-            const bool liveOn = pm::LadderLiveRungOn(ladTickWord.pos);
-            const int64_t td = m_lastTeardownQpc.load();
-            // P607 (R-a): live-rung time accumulated across re-entries (kept through offs < 120 s, zeroed on a new graph: the next
-            // swap needs 10 s on it); the first tick only starts the clock
-            ladAcc = pm::LiveRungAccum(ladAcc, liveOn, ladPrevQ ? QpcMs(lq - ladPrevQ) : 0.0, td != ladTdSeen);
-            ladPrevQ = lq; ladTdSeen = td;
-            // P607 (R-b): an apply made while latched holds it; P681: a pending cost rung goes first (P795: a held lowering builds nothing)
-            const pm::SwapLatchTick lt = pm::LadderSwapLatchTick(m_ladSwapLatch, liveOn, ladAcc.onMs, m_trSwapOpen.load(), td ? QpcMs(lq - td) : -1.0, m_ladSwapLatch && td != ladLatchTd,
-                ladAskQpc ? QpcMs(lq - ladAskQpc) : -1.0, ladTickWord.costPending && !(m_ladHeldAsk > 0 && m_ladHeldAsk == ladTickWord.costAsk), ladAskQpc != 0 || m_trSwapOpen.load());
-            m_ladSwapLatch = lt.on;
-            if (lt.ev == pm::kLatchYield) { ladAskQpc = 0; recTag(pm::kActLatchClear), Log("FG ladder: swap latch cleared (the upscaler step is pending and goes first; no latch rebuild was in flight) [P681]"); }
-            if (lt.ev == pm::kLatchSet) { ladLatchTd = td; ladAskQpc = 0; recTag(pm::kActLatchSet), Log(std::format("FG ladder: live rung held {:.0f} s (summed over re-entries) -> Auto costs the running tier without rung 2 (the swap to a cheaper graph runs behind it) [P603/P607]", ladAcc.onMs / 1000.0)); }
-            if (lt.ev == pm::kLatchCleared) { ladAskQpc = 0; recTag(pm::kActLatchClear), Log(std::format("FG ladder: swap latch cleared ({}) [P603]", td != ladLatchTd ? "the swap retired" : "the live rung ended with no swap open or asked")); }
-        }
         {
-            pm::Costs costs; pm::Gpu g; pm::Running run;
+            pm::Costs costs; pm::Gpu g; PlanSettings curA; bool act = false, r2Avail = false; uint32_t fgRun = 0;   // the graph's facts, read once under the lock
             bool nrRunning = false, nrInput = false;   // W3c-2: the running graph's NR; an input change (as inputsBase below, read before Decide)
-            { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d;
-              nrRunning = m_mode == Mode::Active && m_applied.nr != 0;
+            { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d; curA = m_applied; act = m_mode == Mode::Active; fgRun = m_fgRun; r2Avail = m_rung2Avail.load();
+              nrRunning = act && curA.nr != 0;
               { pm::Settings sc = s; sc.autoCap = m_appliedSettings.autoCap;   // autoCap is re-resolved below: a cap change is no NR input
-                nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved); }
-              run = RunningNow(ladTickWord); }
+                nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved); } }
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
+            std::string nrLine;   // written below, after the latch's lines (the order of the log as it was)
             {
                 // W3c-2: Neural Rendering Auto's switch-off for measured hand-drawn animation waits for the next scene cut
                 // (pm::NrCutHold), with the class Decide sees (after the settle override above: an unsettled reading never
@@ -5119,55 +5097,38 @@ void CPushMpcFilter::AutoLoop()
                 m_nrCut = src.nrCut;
                 if (src.nrCut != was) {   // W4e: the menu word (Subtle ... Maximum, or Off / Custom once it left the presets)
                     const std::string nrWord = Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset)));
-                    recTag(pm::kActNrHold), Log(src.nrCut == 1 ? std::format("Auto: Neural Rendering {}: hand-drawn animation measured: stays on until the next scene cut ({} cuts counted so far)", nrWord, nrCuts)
+                    recTag(pm::kActNrHold), nrLine = (src.nrCut == 1 ? std::format("Auto: Neural Rendering {}: hand-drawn animation measured: stays on until the next scene cut ({} cuts counted so far)", nrWord, nrCuts)
                         : src.nrCut == 2 ? std::format("Auto: Neural Rendering {}: scene cut ({} counted): switched off now (hand-drawn animation; until a settings change or the next file)", nrWord, nrCuts)
                         : was == 1 ? std::format("Auto: Neural Rendering {}: the hold ended before a cut (the class changed, an input changed, Neural Rendering stopped or left the presets, or Auto is off): no switch-off", nrWord)
                                    : std::format("Auto: Neural Rendering {}: the switch-off ended (an input changed, Neural Rendering left the presets or Auto is off): decided again", nrWord));
                 }
             }
-            // P707 (B2b-2a part 2): the multiplier hold, latched at the ask; fed ONLY to Decide's settings copies (s.autoCap stays the
-            // resolved cap for every settings compare: the P461/P464 keeps, "delivery check", capOnly)
-            {
-                const bool act = m_mode == Mode::Active;
-                const int hw = m_ladMultHold.latched;
-                // CAD-17: the running k = the applied ask's graph k (pm::AskMultOf: part B the built k, part A the plan k). Not the core's
-                // graph multiplier: held-frame re-timing builds the graph larger than the ask (PushCoreGpu.cpp:3220-3226)
-                { std::lock_guard<std::mutex> lk(m_autoLock); runK = int(m_applied.multiplier); }
-                m_ladMultHold = pm::LadderMultHoldTick(m_ladMultHold, ladTickWord.costAsk, ladTickWord.costPending, runK, QpcMs(Qpc()), m_ladMultHoldClear.exchange(false), act);   // P713: the real ask; Active gates the latch + clock
-                if (m_ladMultHold.latched != hw) recTag(pm::kActMultHold), Log(std::format("FG ladder: multiplier hold {} (the upscaler step does not raise the frame rate) [P707]", m_ladMultHold.latched ? std::format("at {}x", m_ladMultHold.latched) : std::string("cleared")));
-            }
-            // P667: the ladder cap (the same read as liveOn) merged into Auto's cap AFTER the latch update: Decide never plans above it, so
-            // Auto does not re-raise the half until the ladder's own up-step lifts the cap. Latched, no swap asked, cap on: a trial with the
-            // delivery cap only says whether dropping the ladder cap would need a new graph (LadderTrialIsSwap; built multiplier 0 = a swap)
-            // CAD-22: the same trial (no ladder cap, the hold kept) also says whether the half's lift fits: a k above the cap on Auto's
-            // measured costs within its budget margin (m_ladLiftFits, the half's up gate after a re-trip). One trial, two readers
-            bool realSwap = false, liftFits = false;
-            if (ladTickWord.cap > 0 && m_mode == Mode::Active) {
-                pm::Settings ts = s; ts.autoCap = pm::LadderMultHoldCap(m_autoCap, m_ladMultHold);   // P707: + the hold
-                const pm::Choice tc = pm::Decide(ts, src, d, costs, g, pm::step::LiftTrial(run));
-                liftFits = pm::GraphMultOf(tc) > ladTickWord.cap;
-                if (m_ladSwapLatch && !ladAskQpc) {
-                    PlanSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
-                    realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc, d), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos);   // S3e: the hold's verdict
-                }
-            }
-            if (m_ladLiftFits.exchange(liftFits) != liftFits && ladTickWord.cap > 0) Log(std::format("FG ladder: the half's lift {} on Auto's measured costs (no ladder cap; cap {}x) [CAD-22]", liftFits ? "fits" : "does not fit", ladTickWord.cap));
-            // While the latch holds with the cap on, the half's k is Auto's multiplier floor (Running.ladderFloor; the trial has none) AND its cap (CAD-24: the latch keeps the merged cap; its liveCap bounds the GRAPH k): the latched
-            // Decide takes per-frame cost at the half's k; the only re-raise is this trial's fit (m_ladLiftFits -> LadderHalfUpOk)
-            if (const int rawWas = ladCapRead.raw; (ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, m_ladSwapLatch && !run.ladderFloor, ladAskQpc != 0, realSwap)).raw != rawWas) recTag(pm::CapJustTightened(ladCapRead.raw, rawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
-            s.autoCap = ladCapRead.resolved;
-            { pm::Settings sd = s; sd.autoCap = pm::LadderMultHoldCap(ladCapRead.resolved, m_ladMultHold); c = pm::Decide(sd, src, d, costs, g, run); recTag.In(serial, sd, src, d, m_learnSession, c); }   // P707: the hold, Decide's copy only
-            {   // P676 (B1): trial Decide under the next ladder upscaler cap at the running multiplier -> the cost availability
-                // (P733: the delivery side passes it, kLadderCostLive on, none while a swap is open). P683: taken = the word's ask (= the landed code after landed / give-up)
-                int nextCode = 0;
-                // P681/P721 (rebuild rule): no cost code while any swap is open or the latch's own rebuild is asked; CAD-16: graph k vs the running k
-                if (pm::LadderCostStepOpen(m_mode == Mode::Active, runK, pm::GraphMultOf(c), m_ladSwapLatch, ladAskQpc != 0, m_trSwapOpen.load())) {
-                    pm::Settings ts = s; ts.autoCap = runK;
-                    nextCode = pm::LadderUpCapNext(c, ladTickWord.costAsk, [&](int k) { pm::Running rt = run; rt.ladderUpCap = k; return pm::Decide(ts, src, d, costs, g, rt); });
-                }
-                m_ladderCostNext = nextCode;
-                m_ladCostPubFor = ladSerTick;   // P749: after the code (the delivery side's hold ends on this)
-            }
+            // a08: the tick's plan. The facts are read once here; pm::step::PlanTick (logic/auto/step/plan.h) runs the swap latch, the multiplier hold, the lift trial,
+            // the cap read, Decide and the next cost code; the stores another thread reads and the lines follow. The filter's one part in the step is the trial's swap
+            // verdict (ToCore, SameGraph and IsUpgrade live here until a09 moves them)
+            const int64_t lq = Qpc();
+            // P765: the copier dropped the last plan at its swap start (the ask moved): nothing of it runs or is in flight (no latch
+            // rebuild, no upgrade to watch, no apply on this epoch); the step clears the asked stamp before the latch reads it
+            const uint32_t ds = m_planDropSerial.load(); const bool dropped = ds != ladDropSeen;
+            if (dropped) { ladDropSeen = ds; m_lastUpgradeQpc = 0; m_ladAppliedEpoch = -1; m_ladAppliedAsk = 0; }
+            ladSerTick = m_ladWakeSerial.load();   // P749: the landing serial BEFORE the word read (published with the cost code)
+            ladTickWord = LadNow();   // P659/P667: ONE read of the word per tick: the live rung (the half counts) and the ladder cap
+            const pm::step::PlanFacts pf{ lq, QpcFreq(), ladTickWord.pos, ladTickWord.cap, ladTickWord.costAsk, ladTickWord.costPending, m_lastTeardownQpc.load(), dropped, m_trSwapOpen.load(),
+                                          m_ladMultHoldClear.exchange(false), m_ladHeldAsk, act, fgRun, r2Avail, curA };
+            const pm::step::PlanOut po = pm::step::PlanTick(plan, pf, { s, src, d, costs, g }, [&](const pm::Settings& ts, const pm::Choice& tc) {
+                return pm::LadderTrialIsSwap(curA, ToCore(ts, tc, d), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos); });   // S3e: the hold's verdict
+            m_ladSwapLatch = plan.latch;
+            if (po.latchEv == pm::kLatchYield) { recTag(pm::kActLatchClear), Log("FG ladder: swap latch cleared (the upscaler step is pending and goes first; no latch rebuild was in flight) [P681]"); }
+            if (po.latchEv == pm::kLatchSet) { recTag(pm::kActLatchSet), Log(std::format("FG ladder: live rung held {:.0f} s (summed over re-entries) -> Auto costs the running tier without rung 2 (the swap to a cheaper graph runs behind it) [P603/P607]", po.liveOnMs / 1000.0)); }
+            if (po.latchEv == pm::kLatchCleared) { recTag(pm::kActLatchClear), Log(std::format("FG ladder: swap latch cleared ({}) [P603]", po.retired ? "the swap retired" : "the live rung ended with no swap open or asked")); }
+            if (!nrLine.empty()) Log(nrLine);
+            if (po.holdMoved) recTag(pm::kActMultHold), Log(std::format("FG ladder: multiplier hold {} (the upscaler step does not raise the frame rate) [P707]", plan.hold.latched ? std::format("at {}x", plan.hold.latched) : std::string("cleared")));
+            if (m_ladLiftFits.exchange(po.liftFits) != po.liftFits && ladTickWord.cap > 0) Log(std::format("FG ladder: the half's lift {} on Auto's measured costs (no ladder cap; cap {}x) [CAD-22]", po.liftFits ? "fits" : "does not fit", ladTickWord.cap));
+            if (plan.capRead.raw != po.capRawWas) recTag(pm::CapJustTightened(plan.capRead.raw, po.capRawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
+            s.autoCap = plan.capRead.resolved;
+            c = po.choice; recTag.In(serial, po.asked, src, d, m_learnSession, c);   // P707: the settings copy Decide saw (the hold in it)
+            m_ladderCostNext = po.costNext;
+            m_ladCostPubFor = ladSerTick;   // P749: after the code (the delivery side's hold ends on this)
         }
         PublishNotes(s, c);
         // the speed test also runs on the cold start of a weak GPU (FSR FG first): its result decides PushFlow vs FSR FG
@@ -5408,7 +5369,7 @@ void CPushMpcFilter::AutoLoop()
         whyIn.display = !(d == appliedD); whyIn.battery = d.battery != appliedD.battery; whyIn.onBattery = d.battery; whyIn.vrr = d.vrr != appliedD.vrr;
         whyIn.rate = rateSerial != rateSeen;
         const int rateKey = int(std::lround(m_rate.load() * 100.0));
-        if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD && pm::LadderRateRestoreOk(ladTickWord.costAsk, m_ladMultHold.latched)) {   // P713 (d)
+        if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD && pm::LadderRateRestoreOk(ladTickWord.costAsk, plan.hold.latched)) {   // P713 (d)
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
             if (const RateGraph* rg = pm::RateGraphRecall(m_rateGraphs, rateKey, s, d)) {   // P718: the lookup as a pure helper (row)
@@ -5594,7 +5555,7 @@ void CPushMpcFilter::AutoLoop()
             // P667: the tick's one ladder-word read. P718: the store revived (P667 had left it inside this comment, so the tick's exit
             // had become the store's condition) and gated as the restore is (P713: not under a cost ask or a latched hold)
             const pm::LadderSameGraphOut sg = pm::LadderSameGraphTick(inputs, rateSerial == rateSeen, pm::LadderLiveRungOn(ladTickWord.pos),
-                                                                      ladTickWord.cap, ladTickWord.costAsk, m_ladMultHold.latched);
+                                                                      ladTickWord.cap, ladTickWord.costAsk, plan.hold.latched);
             if (sg.store) m_rateGraphs[rateKey] = { cur, c, s, d };
             if (sg.leave) continue;
         }
@@ -5675,14 +5636,14 @@ void CPushMpcFilter::AutoLoop()
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c); recTag(pm::kActApply, why);
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
-        if (m_ladSwapLatch && !ladAskQpc) ladAskQpc = Qpc();   // P607 (R-b): the swap was asked; it holds the latch until it opens / retires
+        if (plan.latch && !plan.askQ) plan.askQ = Qpc();   // P607 (R-b): the swap was asked; it holds the latch until it opens / retires
         OsdBrief();
         m_routeSeen.Take(rw);
         // P690 (B2b-2a): an apply under the pending ask (its rebuild is outstanding: the delivery side waits on the 30 s timer)
         m_ladAppliedEpoch = ladTickWord.epoch;
         m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
         m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
-        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(std::hash<std::wstring>{}(GraphKey(next)), true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(ladCapRead.raw, ladCapRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
+        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(std::hash<std::wstring>{}(GraphKey(next)), true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(plan.capRead.raw, plan.capRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
         // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         const bool capOnly = s.autoCap != appliedS.autoCap && pm::SameExceptCap(s, appliedS) && d == appliedD;
         if (inputsBase && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }

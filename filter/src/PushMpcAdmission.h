@@ -22,26 +22,10 @@
 #include <format>
 #include <string>
 #include <string_view>
-#include "../../logic/auto/step/move.h"   // the moves (Plan, Commit) and, through it, the ladder and the window evidence with its pure step
+#include "../../logic/auto/step/plan.h"   // the Auto tick's plan step and, through it, the moves (Plan, Commit), the ladder and the window evidence
 
 namespace pm {
 
-// the cap the Auto tick hands Decide, read AFTER the latch update. Latched with the swap asked (sticky until the retire) or the
-// dropped-cap Decide a real swap (the filter's own live-able predicate says it needs a new graph): the delivery cap alone. Latched
-// but not a real swap: the merged cap (a same-graph k/2 -> k live raise under load would reset the ladder). The P461 keep then
-// clears through CapKeepCleared(keepFor, this): a non-swap trial keeps it armed.
-inline int LadderCapResolved(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap)
-{
-    if (latched && (swapAsked || realSwap)) return deliveryCap > 0 ? deliveryCap : 0;
-    return LadderCapMerged(deliveryCap, ladderCap);
-}
-// P629 L: the Auto tick reads the ladder cap ONCE and keeps both values: raw (the lift reads it) and resolved (Decide reads it).
-// LadderLiftApply takes this pair, never a bare int: a resolved 0 (latched + swap asked) must not read as "lift owed" at k/2
-struct LadderCapRead { int raw = 0, resolved = 0; };
-inline LadderCapRead LadderCapReadOnce(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap)
-{
-    return { ladderCap > 0 ? ladderCap : 0, LadderCapResolved(deliveryCap, ladderCap, latched, swapAsked, realSwap) };
-}
 // TryApplyLive: what a landed live multiplier change resets. A ladder step (LadderMultStep on the caps the applied settings carried)
 // keeps the position, re-trips and the ladder state (no Rung2NewGraph / AdmissionNewGraph) but still clears the window history and
 // grace (the old multiplier's windows) and keeps the route hold
@@ -61,34 +45,6 @@ template <class S>
 inline bool LadderFgSame(const S& a, const S& b)
 {
     return a.fgBackend == b.fgBackend && a.vfgQuality == b.vfgQuality && a.fgTier == b.fgTier && a.fgLite == b.fgLite && a.multiplier == b.multiplier;
-}
-// P707 (B2b-2a part 2): the multiplier hold. Auto latches the running multiplier (>= 2) at a fresh or raised PENDING cost ask and caps
-// Decide's copy of the settings at it while the ask stays > 0 (pending or landed; a give-up that falls back to a lower code keeps it, no
-// re-latch), so the cheaper per-frame plan does not raise the frame rate. Ask 0 clears only after kLadderMultHoldClearMs with no ask (the
-// new-graph gap: the word's ask is 0 until the delivery tick re-seeds it; askSeen survives the gap, so the re-seeded ask is not fresh);
-// clearNow (a new source) clears at once
-inline constexpr double kLadderMultHoldClearMs = 2500.0;   // > two Auto ticks (one a second)
-// P713 (orchestrator 12-06 (a)): after a source clear the old source's ask may still be on the word (the delivery tick clears it later):
-// suppress = no latch and no "seen" until Auto has read ask 0 once (Active or not). (b): the clear clock runs only while Active (not
-// Active: frozen, nothing latches; clearNow and the ask-0 read still apply)
-struct LadderMultHold { int latched = 0, askSeen = 0; double lastAskMs = 0.0; bool suppress = false; };
-inline LadderMultHold LadderMultHoldTick(LadderMultHold h, int ask, bool pending, int runMult, double nowMs, bool clearNow = false, bool active = true)
-{
-    if (clearNow) { h = {}; h.suppress = true; }
-    if (ask <= 0) h.suppress = false;
-    if (!active) { if (h.askSeen > 0) h.lastAskMs = nowMs; return h; }
-    if (h.suppress) return h;
-    if (ask > 0) {
-        if (pending && ask > h.askSeen && runMult >= 2) h.latched = runMult;
-        h.askSeen = ask;   // a give-up's lower code is seen (no re-latch); a later raise above it re-latches
-        h.lastAskMs = nowMs;
-    } else if (h.askSeen > 0 && nowMs - h.lastAskMs >= kLadderMultHoldClearMs) h = {};
-    return h;
-}
-inline int LadderMultHoldCap(int resolved, const LadderMultHold& h)
-{
-    if (h.latched < 2) return resolved;
-    return resolved >= 2 ? std::min(resolved, h.latched) : h.latched;
 }
 // P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
 // carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
@@ -130,50 +86,6 @@ inline bool LadderAutoWaits(const LadderLift& l, bool p501Held, bool failedBlock
 // Left c: the P461 VSR clamp (filter ~7031) as a pure function: while the keep is armed and the graph is the same but the VSR level,
 // no raise
 inline int CapKeepSrClamp(bool keepArmed, bool sameButSr, int nextSrQ, int curSrQ) { return keepArmed && sameButSr && nextSrQ > curSrQ ? curSrQ : nextSrQ; }
-// swap rungs (VSR level down, anime upscaler -> RTX VSR) run only behind an active live rung that has held >= 10 s, never during
-// a swap and never within 3 s of a retire (P450 guard b). msSinceRetire < 0 = no retire yet
-inline constexpr double kSwapBehindLiveMs = 10000.0, kSwapAfterRetireMs = 3000.0;
-inline bool SwapRungAllowed(bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire)
-{
-    return liveRungOn && msLiveRungOn >= kSwapBehindLiveMs && !swapping && (msSinceRetire < 0 || msSinceRetire >= kSwapAfterRetireMs);
-}
-// P603 (P591 Left b): the swap behind the live rung. Set when SwapRungAllowed; then it HOLDS through the swap (SwapRungAllowed is false
-// while swapping: without the latch Auto would flip back to the carried graph mid-swap). Cleared at the first retire after it was set
-// (the swap retire: the ladder cap comes off there too) or when the live rung is off with no swap open (a clean return to full groups
-// on the normal model before any swap started). While set, Auto sees no rung 2 (Running.rung2Loaded false): the true tier cost decides.
-// P607 (R-b): an Auto apply made while latched (m_applied changes at once, the swap opens later) counts as swapping until the
-// retire or kSwapAskHoldMs (msSinceAsk < 0 = no apply since the latch set), so a clean return in that gap cannot flip Auto back.
-inline constexpr double kSwapAskHoldMs = 10000.0;
-inline bool Rung2SwapLatch(bool latched, bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire, bool retiredSinceLatch,
-                           double msSinceAsk = -1.0)
-{
-    if (latched) return !retiredSinceLatch && (liveRungOn || swapping || (msSinceAsk >= 0 && msSinceAsk < kSwapAskHoldMs));
-    return SwapRungAllowed(liveRungOn, msLiveRungOn, swapping, msSinceRetire);
-}
-// P603/P681: the Auto tick's one latch verdict: Rung2SwapLatch, then the rebuild rule (orchestrator 12-06: never two rebuilds at once):
-// a pending cost rung goes first unless the latch's own rebuild is in flight (asked or a swap open). ev: what the loop logs; a set the
-// yield vetoes is kLatchKept (nothing logged or reset), kLatchYield = the yield alone cleared a held latch
-enum SwapLatchEv { kLatchKept, kLatchSet, kLatchYield, kLatchCleared }; struct SwapLatchTick { bool on; SwapLatchEv ev; };
-inline SwapLatchTick LadderSwapLatchTick(bool was, bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire, bool retiredSinceLatch,
-                                         double msSinceAsk, bool costPending, bool rebuildInFlight)
-{
-    const bool raw = Rung2SwapLatch(was, liveRungOn, msLiveRungOn, swapping, msSinceRetire, retiredSinceLatch, msSinceAsk), on = raw && (!costPending || rebuildInFlight);
-    return {on, on == was ? kLatchKept : on ? kLatchSet : raw ? kLatchYield : kLatchCleared};
-}
-// P607 (R-a): the live-rung time that SwapRungAllowed needs is ACCUMULATED across re-entries: added while the live rung is on
-// (dt clamped, so a stalled tick cannot latch at once), kept through offs shorter than kLiveGapResetMs (longer than the P508 30 s
-// re-trip window: a load that comes back every 35 s with a 4 s dwell each time still reaches 10 s), zeroed after a 120 s off gap
-// and on any new graph (the caller passes newGraph on a teardown stamp change). Loads recurring slower than every 2 min still bounce.
-inline constexpr double kLiveGapResetMs = 120000.0, kLiveAccumMaxDtMs = 1500.0;
-struct LiveAccum { double onMs = 0.0, offMs = 0.0; };
-inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGraph)
-{
-    if (newGraph) a = {};
-    const double dt = dtMs < 0 ? 0.0 : dtMs > kLiveAccumMaxDtMs ? kLiveAccumMaxDtMs : dtMs;
-    if (liveOn) { a.onMs += dt; a.offMs = 0.0; }
-    else { a.offMs += dt; if (a.offMs >= kLiveGapResetMs) a.onMs = 0.0; }
-    return a;
-}
 // P501/P756: no Auto upgrade while the ladder is off full (rung 2 carries the load, the half-step, level > 0: 2X or no generated
 // frames): the upgrade waits (re-decided on a later tick) instead of counting as "not an upgrade" (which would skip the budget check
 // and the 5-minute block). An input that is ONLY the delivery cap's change (a ladder cap lift) does not bypass it while level > 0;

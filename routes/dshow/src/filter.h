@@ -633,7 +633,6 @@ private:
     pm::LadderCostMem m_ladCostMem;
     std::atomic<bool> m_ladCostClear = false;
     std::atomic<bool> m_ladMultHoldClear = false;   // P707: a new source clears Auto's multiplier hold at once (consumed by Auto)
-    pm::LadderMultHold m_ladMultHold;               // P707: Auto thread only
     // P690 (B2b-2a): Auto's view under the ask (pm::LadderCostSeen, written by the Auto thread, read by the delivery tick) + the epoch Auto
     // last applied on (Auto thread only; -1 = none): no "same" on it (the in-place / live apply clears the settings flag before the epoch moves)
     std::atomic<uint64_t> m_ladCostSeen = 0;
