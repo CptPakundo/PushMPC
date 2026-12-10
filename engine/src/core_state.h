@@ -11,7 +11,7 @@
 #include "pushmpc/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
 #include "pushmpc/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
-#include "pushmpc/src/PushCoreTimer11.h"   // the route's D3D11 passes timed (PushCoreStats route block)
+#include "engine/src/graph_spans.h"   // when each stage of a source frame ran (PushCoreStats span block), and the timers
 #include <atomic>
 #include <cstdlib>
 #include <deque>
@@ -126,15 +126,16 @@ struct DeadlineClock {
 struct StageTiming {
     pushmpc::stagecost::Window costRepair{.cap = 64};
     // The route's other GPU work (PushCoreStats route block, round 6): the hold compose per composed pair and the
-    // held-frame / flash test per tested frame, D3D11 timestamps (PushCoreTimer11.h), and what the source frames given to
+    // held-frame / flash test per tested frame, D3D11 timestamps (gpu_timers.h), and what the source frames given to
     // the graph carried (repaired, composed) over the last 3 s, for the shares. Measured only: nothing here is estimated.
     pushmpc::stagecost::Window costCompose{.cap = 64}, costTest{.cap = 64};
-    pushmpc::GpuTimer11 routeTimer;
-    uint8_t routeTimerKind[pushmpc::GpuTimer11::kSlots]{};   // 1 compose, 2 test
+    GpuTimer11 routeTimer;
+    static constexpr uint32_t kComposeSpan = 0x100;   // a span's tag: a compose | what the pair carried; without it a test
+    FrameSpans spans;
+    int64_t calibratedAt = 0;   // the graph queue's clock
     // the stage block (PushCoreStats, measured only): GPU ms per stage of this stream; the test span's mid point splits the
     // held-frame test from the flash test, a compose span's class says what the pair carried (stagecost::kLine / kWhole / kMask)
     pushmpc::stagecost::Set stage;
-    uint8_t routeTimerClass[pushmpc::GpuTimer11::kSlots]{};
     bool stageLogOn = [] { const char* e = std::getenv("PUSHMPC_STAGE_TIMING"); return e && std::atoi(e) == 1; }();   // the "stage cost" line every 5 s
     Clock::time_point stageLogNext{};
 };

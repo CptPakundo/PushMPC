@@ -1,6 +1,7 @@
 // repair_state.h: the state of the source repair: its span streams, its planner thread and the frames under way
 #pragma once
 #include "engine/src/core_types.h"
+#include "engine/src/gpu_timers.h"
 #include "pushmpc/src/PushCoreRegion.h"   // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/src/PushCoreSpanGuard.h"   // ... and the hold on cuts of its span streams
 #include "pushmpc/src/RepairSequence.h"   // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
@@ -139,8 +140,8 @@ struct RepairPassState {
     uint64_t repairWhy[10]{};  // spans / frames not repaired: gate (no animation evidence), budget (graph over it), no part, no RGB copy, capture, generate, copy, composite; 8: budget (one new span per frame); 9: redrawn (held as drawn, round 16)
     enum { kWhyCapture = 4, kWhyGenerate = 5, kWhyCopy = 6 };   // the steps of a span stream among them
     // the repair's GPU time: D3D12 timestamps around its span-stream work, per repaired frame (16 in flight)
-    ComPtr<ID3D12QueryHeap> repairQueries; ComPtr<ID3D12Resource> repairQueryBuf; const uint64_t* repairQueryMap = nullptr;
-    uint64_t repairQueryValue[16]{}; uint32_t repairQueryNext = 0; int repairQueryCur = -1; double tsPerMs = 0;
+    GpuTimer12 repairTimer; uint32_t repairSpanNext = 0; int repairSpan = -1;   // the open span's slot
+    uint64_t repairOf = 0;     // the source frame under repair
 };
 
 // source repair: the frames, jobs and lay-ins under way

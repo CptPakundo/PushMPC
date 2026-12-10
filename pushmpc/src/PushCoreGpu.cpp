@@ -273,7 +273,7 @@ static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZ
 static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
 static_assert(offsetof(PushCoreStats, vfgFastLoaded) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCoreStats stage block layout");
 static_assert(offsetof(PushCoreStats, liveMultiplierMax) == PUSHCORE_STATS_SIZE_VFG_FAST, "PushCoreStats live multiplier block offset (P663)");
-static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_LIVE_MULT, "PushCoreStats live multiplier block layout (P663)");
+static_assert(offsetof(PushCoreStats, spanFrame) == PUSHCORE_STATS_SIZE_LIVE_MULT && sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_SPANS, "PushCoreStats span block layout");
 // TEST ONLY (round 17: which part of the held-frame route changes a frame; no host sets it and it is no user setting):
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
@@ -1202,9 +1202,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         veyra::log::info("pushcore", stage.line(why, deband.pass().pctMs(0.5), deband.pass().pctMs(0.95), deband.pass().samples()));
     }
     void routeTimes() {
-        routeTimer.collectMid(imm.Get(), [&](int i, double ms, double midMs) {
-            (routeTimerKind[i] == 1 ? costCompose : costTest).push(ms);
-            if (routeTimerKind[i] == 1) stage.pushCompose(ms, routeTimerClass[i]); else stage.pushTest(ms, midMs);
+        namespace sc = pushmpc::stagecost;
+        routeTimer.collect(imm.Get(), [&](const TickSpan& s) {
+            if (s.tag & kComposeSpan) { costCompose.push(s.ms()); stage.pushCompose(s.ms(), uint8_t(s.tag)); spans.add(sc::Compose, s); return; }
+            costTest.push(s.ms()); stage.pushTest(s.ms(), s.firstMs());
+            TickSpan test = s, flash = s;   // the mid point ends the held-frame test, the flash test follows
+            if (s.mid) { test.end = flash.begin = s.mid; spans.add(sc::FlashTest, flash); }
+            spans.add(sc::HeldTest, test);
         });
     }
     void markGraphFrame(uint64_t seq, bool composed) {
@@ -2666,6 +2670,17 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return D::Skip;
     }
 
+    // the newest source frame with nothing left to come becomes the span block's: no timer holds a span of it and its outputs are out
+    void collectSpans() {
+        collectRepairTimes(); collectCurveTimes();
+        if (const int64_t now = Now100(); now - calibratedAt >= 10000000) {   // each second; what the clocks drift in one is measured (spanClockErrorMs)
+            uint64_t tick = 0, hz = 0; int64_t at = 0;
+            if (QueueNow(ring.queue(), tick, hz, at)) spans.clock(pushmpc::stagecost::Queue::Graph).calibrated(tick, hz, at);
+            calibratedAt = now;
+        }
+        spans.publish(std::min({ routeTimer.oldest(), deband.pass().oldest(), repairTimer.oldest(), curveTimer.oldest(),
+                                 copyJobs.empty() ? kNoFrame : copyJobs.front().frame, batches.empty() ? kNoFrame : batches.front().sourceIndex }));
+    }
     void collectTimings() {
         if (!graph) return;
         cutsSeen.store(cutBase + graph->cutGuardCuts() + (vplOn ? vpl.cuts() : 0), std::memory_order_relaxed);
@@ -2686,6 +2701,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         cutsSeen.store(cutBase + graph->cutGuardCuts() + (vplOn ? vpl.cuts() : 0), std::memory_order_relaxed);   // P525: keeps the VPL route's cuts (the store above)
         for (const auto& t : graph->takeGpuTimings()) {
             using veyra::diagnostics::GpuStage;
+            AddGraphSpans(spans, t);
             // round 15a: a pair given to the graph before a live multiplier change was made at the old multiplier: its
             // timing is not this multiplier's (the cost windows, the stage block and the hosts' learned costs)
             if (auto o = decisionOf.find(t.identity.sourceFrameId); t.identity.sourceFrameId <= liveTimingsUpTo || (o != decisionOf.end() && o->second == 6)) { decisionOf.erase(t.identity.sourceFrameId); gapOf.erase(t.identity.sourceFrameId); continue; }
@@ -2751,6 +2767,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (timings.size() >= 16384) timings.pop_front();
             timings.push_back(p);
         }
+        collectSpans();
         if (stageLogOn) {   // PUSHMPC_STAGE_TIMING=1 (the cost study): the stage block as a log line every 5 s
             const auto now = Clock::now();
             if (now >= stageLogNext) { if (stageLogNext != Clock::time_point{}) stageLog("every 5 s"); stageLogNext = now + std::chrono::seconds(5); }
@@ -2862,12 +2879,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         UINT copySub = srcSub;
         if (gmSkipPts != INT64_MIN && gmSkipPts == pts && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) { gmSkipPts = INT64_MIN; gmm.merged = false; }   // P664g: merged in the hold-off branch already
         else if (grainMergeOn() && !warming) { gmSkipPts = INT64_MIN; grainMergeRun(src, srcSub, sd, pts, submitFlags, gmHold); }   // before the deband; off: this test only
+        spans.arrived(ingestSeq, At100(t0));
+        deband.collect(*this, [&](const TickSpan& s) { spans.add(DebandStage::kStage, s); });
         const bool debandNow = deband.runs(*this);
         const bool gmDebandAfter = gmHold && debandNow && sd.Format == DXGI_FORMAT_NV12;   // P567 (N12): this frame's deband runs when it is the held frame
         gmDebandAfterHeld = gmDebandAfter;
         if (gmDebandAfter && !gmNv12DebandLogged) { gmNv12DebandLogged = true; veyra::log::info("pushcore", "grain merge: NV12 with the deband on: merge first, then the deband on the held frame"); }
         bool debanded = false;
-        if (debandNow && !gmDebandAfter && deband.run(*this, *this, src, copySub, sd.Width, sd.Height, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
+        if (debandNow && !gmDebandAfter && deband.run(*this, *this, src, copySub, sd.Width, sd.Height, ingestSeq, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
         // round 19 (HeldFrames.h SourceRing): the tests read the source, not the deband's output (with the driver's quick VSR
         // in the slot, a test-only A/B path, the slot's own picture as before)
         if ((debanded || (gmHold && heldDetecting())) && !qvsr.active() && heldEligible) keepSource(src, srcSub, ingestSeq);   // P664g: route E's hold merges the slot, the test reads the raw frame
@@ -2914,14 +2933,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             Pending p;
             p.slot = slotIndex; p.seq = seq; p.pts = pts; p.flags = submitFlags; p.copyValue = copyValue;
             if (timing) { p.haveTiming = true; std::memcpy(&p.timing, timing, std::min<size_t>(sizeof(p.timing), timing->structSize)); }
-            const int tt = !discIn && prevIngestSlot >= 0 ? routeTimer.begin(imm.Get()) : -1;   // the test's GPU time (both compares)
+            const int tt = !discIn && prevIngestSlot >= 0 ? routeTimer.begin(imm.Get(), seq) : -1;   // the test's GPU time (both compares)
             if (prevIngestSlot >= 0 && !discIn)
                 p.compared = held.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 1, prevIngestSlot), stream.width, stream.height, seq);
             if (held2Ok && transientsWanted() && prevIngestSlot2 >= 0 && !discIn) {
                 routeTimer.mid(imm.Get(), tt);   // the stage block: the held-frame test ends here, the flash test follows
                 p.compared2 = held2.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 2, prevIngestSlot2), stream.width, stream.height, seq);
             }
-            if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
+            routeTimer.end(imm.Get(), tt);
             if ((p.compared || p.compared2) && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) p.test11 = ++value11;   // round 7: testRead waits on the CPU for this
             imm4->Flush();
             prevIngestSlot2 = discIn ? -1 : prevIngestSlot;
@@ -2961,9 +2980,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (detect) {
             bool compared = false;
             if (prevIngestSlot >= 0 && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) {
-                const int tt = routeTimer.begin(imm.Get());
+                const int tt = routeTimer.begin(imm.Get(), seq);
                 compared = held.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 1, prevIngestSlot), stream.width, stream.height, seq);
-                if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
+                routeTimer.end(imm.Get(), tt);
             }
             uint64_t test11 = 0;
             if (compared && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) test11 = ++value11;   // round 7: testRead waits on the CPU for this
@@ -3241,6 +3260,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         int decision = 2;
         const uint64_t frameId = ++sequence;
+        spans.given(frameId, sourceIndex);
         const auto admitFn = [&](const veyra::pipeline::FrameBatch& fb, bool warming) {
             veyra::pipeline::EnhanceGraph::FgDecision d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate;
             try { d = admit(fb, warming); } catch (...) { d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate; pushmpc::WarnCaughtOnce("FG admission", "this pair runs full FG (Evaluate), the value it had before admission"); }
@@ -3808,7 +3828,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         using namespace pushmpc::held;
         using veyra::pipeline::FrameKind;
         const int sides = holdSplit ? 2 : 1;
-        const int ct = routeTimer.begin(imm.Get());
+        const int ct = routeTimer.begin(imm.Get(), b.sourceIndex);
         const float out2src = stream.width ? float(graph->workWidth()) / float(stream.width) : 1.f;
         const float px = holdCellPx.load() * out2src;
         const double a100 = double(b.out.batch.a100ns), span = double(b.out.batch.b100ns) - a100;
@@ -3850,7 +3870,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (composed) ++holdFrames;
         }
         holdPairs += pairHeld; holdFlashes += pairFlash; holdUnexplPairs += pairUnexpl;
-        if (ct >= 0) { routeTimerKind[ct] = 1; routeTimerClass[ct] = cls; routeTimer.end(imm.Get(), ct); }
+        routeTimer.end(imm.Get(), ct, kComposeSpan | cls);
     }
     // round 6b: the previous real frame (A) into a snapshot slot, on the D3D12 queue right after the pair's group (nothing
     // later on the queue has overwritten it yet; the graph may reuse its texture once the host presented it). -1: no slot
@@ -4033,21 +4053,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (FAILED(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, regionAlloc[0].Get(), nullptr, IID_PPV_ARGS(&regionList)))) { spanShutdown(); return; }
             regionList->Close();
         }
-        if (!repairQueries) {
-            D3D12_QUERY_HEAP_DESC qh{}; qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qh.Count = 32;
-            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
-            D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 32 * 8; bd.Height = 1; bd.DepthOrArraySize = 1;
-            bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            uint64_t freq = 0;
-            void* map = nullptr;
-            if (SUCCEEDED(ctx.device()->CreateQueryHeap(&qh, IID_PPV_ARGS(&repairQueries))) &&
-                SUCCEEDED(ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&repairQueryBuf))) &&
-                SUCCEEDED(ring.queue()->GetTimestampFrequency(&freq)) && freq > 0 && SUCCEEDED(repairQueryBuf->Map(0, nullptr, &map))) {
-                repairQueryMap = static_cast<const uint64_t*>(map); tsPerMs = double(freq) / 1000.0;
-            } else { repairQueries.Reset(); repairQueryBuf.Reset(); veyra::log::warn("pushcore", "source repair: no GPU timestamps (its cost is not measured)"); }
-        }
-        for (auto& v : repairQueryValue) v = 0;
-        repairQueryCur = -1;
+        if (!repairTimer.ready() && !repairTimer.init(ctx.device(), ring.queue(), 16)) veyra::log::warn("pushcore", "source repair: no GPU timestamps (its cost is not measured)");
+        repairTimer.reset(); repairSpan = -1;
         spanVfgOk = true;
         pairA = pairB = UINT64_MAX;
         spanGuard.set(useVfg || !cutGuardWanted() ? nullptr : makeGuard(w, h, rgbFmt, "source repair"));   // VFG: the stream's own
@@ -4062,33 +4069,24 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (!allocatorFree(regionAllocValue[a], "region list")) return nullptr;
         if (FAILED(regionAlloc[a]->Reset()) || FAILED(regionList->Reset(regionAlloc[a].Get(), nullptr))) return nullptr;
         regionCurAlloc = a;
-        if (repairQueries && repairQueryCur < 0) {   // the first list of a repaired frame: its start time
-            repairQueryCur = int(repairQueryNext++ % 16);
-            repairQueryValue[repairQueryCur] = 0;
-            regionList->EndQuery(repairQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(2 * repairQueryCur));
+        if (repairTimer.ready() && repairSpan < 0) {   // the first list of a repaired frame: its start time
+            repairSpan = int(repairSpanNext++ % repairTimer.slots());
+            repairTimer.begin(regionList.Get(), uint32_t(repairSpan), repairOf);
         }
         return regionList.Get();
     }
     // the end time of the repaired frame's span-stream work, resolved for collectRepairTimes
     void regionEndTiming() {
-        if (repairQueryCur < 0) return;
-        const int q = repairQueryCur;
+        if (repairSpan < 0) return;
         if (auto* l = regionBegin()) {
-            l->EndQuery(repairQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(2 * q + 1));
-            l->ResolveQueryData(repairQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(2 * q), 2, repairQueryBuf.Get(), uint64_t(16 * q));
-            if (regionSubmit()) repairQueryValue[q] = value12;
+            repairTimer.end(l, uint32_t(repairSpan));
+            if (regionSubmit()) repairTimer.submitted(uint32_t(repairSpan), value12);
         }
-        repairQueryCur = -1;
+        repairSpan = -1;
     }
     void collectRepairTimes() {
-        if (!repairQueryMap) return;
-        const uint64_t done = fence12->GetCompletedValue();
-        for (int q = 0; q < 16; ++q) {
-            if (!repairQueryValue[q] || repairQueryValue[q] > done) continue;
-            const uint64_t a = repairQueryMap[2 * q], b = repairQueryMap[2 * q + 1];
-            if (b > a) { costRepair.push(double(b - a) / tsPerMs); stage.push(pushmpc::stagecost::Repair, double(b - a) / tsPerMs); }
-            repairQueryValue[q] = 0;
-        }
+        if (!repairTimer.ready()) return;
+        repairTimer.collect(fence12->GetCompletedValue(), [&](const TickSpan& s) { costRepair.push(s.ms()); stage.push(pushmpc::stagecost::Repair, s.ms()); spans.add(pushmpc::stagecost::Repair, s); });
     }
     // one midpoint call: out = mid(x, y) on the midpoint stream (keys say what x and y are, so a pair that starts where
     // the last one ended feeds only its new end)
@@ -4422,7 +4420,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     int repairWith(Pending& p, PlanResult& plan, bool own) {
         using namespace pushmpc::held;
         auto& groups = plan.groups;
-        const bool wholly = plan.wholly;
+        const bool wholly = plan.wholly; repairOf = p.seq;
         pushDrawnEvidence(plan, p.seq, p.pts);
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
         // round 18 (HeldFrames.h LayInAllowed): a partly held frame steps aside (its held parts keep their source drawing)
@@ -4607,7 +4605,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             slot.held = true;
             o.texture = slot.tex.Get();
             o.readyFence = fence12in11.Get();   // the flush's signal (a DIRECT hold compose is waited there: composeAfter11)
-            copyJobs.push_back({src, &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}});
+            copyJobs.push_back({src, &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}, o.sourceIndex});
             copyWaiting.push_back(count);
             if (graphLease) pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
         } else if (graphLease) {
@@ -5135,7 +5133,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         dropQueued();
         haveReal = false; needReset = true;
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
-        stage.clear(); stageLogNext = {}; parkedCosts.clear();
+        stage.clear(); stageLogNext = {}; parkedCosts.clear(); spans.clear(); calibratedAt = 0;
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
         if (graph) (void)graph->takeGpuTimings();
@@ -5685,6 +5683,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
         q(sc::ComposeMask, t.composeMaskMsP50, t.composeMaskMsP95);
         t.stageSamples = S.graphFrames(now);
     }
+    if (s->structSize >= PUSHCORE_STATS_SIZE_SPANS) core->spans.write(core->st);
     core->st.fgBackend = core->runFg;
     core->st.fgFallback = core->fgFellBack ? 1u : 0u;
     // route C: the plain-resize tier is reported as such, not as the RTX VSR that was asked for
