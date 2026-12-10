@@ -92,12 +92,6 @@ static bool ParkedReleaseQuiet()
         return r > 0 && r < 32 && _wcsicmp(b, L"quiet") == 0; }();
     return q;
 }
-
-// ------------------------------------------------------------------------------------------------ colour enums (as the fork)
-static int FfRange(UINT v) { return v == DXVA2_NominalRange_16_235 ? 1 : v == DXVA2_NominalRange_0_255 ? 2 : 0; }
-static int FfMatrix(UINT v) { switch (v) { case 1: return 1; case 2: return 6; case 3: return 7; case 4: case 5: return 9; default: return 2; } }
-static int FfPrimaries(UINT v) { switch (v) { case 2: return 1; case 3: return 4; case 4: return 5; case 5: return 6; case 6: return 7; case 9: return 9; default: return 2; } }
-static int FfTransfer(UINT v) { switch (v) { case 4: return 4; case 5: return 1; case 6: return 7; case 7: return 13; case 15: return 16; case 16: return 18; default: return 2; } }
 #include "routes/dshow/src/stream_colour.h"
 
 // ------------------------------------------------------------------------------------------------ shaders
@@ -106,20 +100,6 @@ namespace built = pushmpc::shaders::built;
 #include "routes/dshow/src/pins.h"
 // the multiplier cap has one source (VFG16 track): pushcore's PUSHCORE_MAX_MULTIPLIER; the filter's settings and Auto follow it
 static_assert(pm::kMaxSmoother == int(PUSHCORE_MAX_MULTIPLIER), "kMaxSmoother (PushMpcSettings.h) must equal PUSHCORE_MAX_MULTIPLIER (pushcore_abi.h)");
-// MPC Video Renderer's SDR "display nits" (HKCU\Software\MPC-BE Filters\MPC Video Renderer, DisplayNits, 25..400, default
-// 125: IVideoRenderer.h SDR_NITS_*): the SDR white its own HDR to SDR tone map uses. Read only; PushMPC's tone map uses the
-// same white, so the picture does not change brightness with the route.
-static int MpcVrSdrNits()
-{
-    DWORD v = 0, sz = sizeof(v), type = 0;
-    HKEY k = nullptr;
-    int nits = 125;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\MPC-BE Filters\\MPC Video Renderer", 0, KEY_READ, &k) == ERROR_SUCCESS) {
-        if (RegQueryValueExW(k, L"DisplayNits", nullptr, &type, (BYTE*)&v, &sz) == ERROR_SUCCESS && type == REG_DWORD && v >= 25 && v <= 400) nits = int(v);
-        RegCloseKey(k);
-    }
-    return nits;
-}
 
 CUnknown* WINAPI CPushMpcFilter::CreateInstance(LPUNKNOWN pUnk, HRESULT* phr)
 {
@@ -1893,7 +1873,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         // default 125) so both routes give the same brightness
         { std::lock_guard<std::mutex> lk(m_fmtLock); si.displayHdr = (!m_coreToneMap && IsHdrFmt(m_outFmt.fmt)) ? 1 : 0; }
         if (!si.displayHdr) {
-            const int nits = MpcVrSdrNits();
+            const int nits = pm::mpcvr::MpcVrSdrNits();
             SetEnvironmentVariableW(L"VEYRA_HDR_SDR_WHITE_NITS", std::to_wstring(nits).c_str());
             Log(std::format("HDR to SDR in PushMPC: BT.2390 to SDR white {} cd/m2 (MPC Video Renderer's DisplayNits), gamma 2.2", nits));
         }
