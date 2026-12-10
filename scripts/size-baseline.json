@@ -2,7 +2,7 @@
   "note": "check-size.ps1: the big files line counts. A file may be at most allow lines over its entry (room for the call sites a lane leaves when it moves code out; one shared headroom, not per lane). Entries only go down: check-size.ps1 -Update lowers an entry to the file's current count when it shrank, never raises one, and the CI step fails when an entry is higher than on rel/1.0. Recorded at rel/1.0 864c144 (2026-12-07).",
   "allow": 10,
   "files": {
-    "filter/src/PushMpcAuto.h": 498,
+    "filter/src/PushMpcAuto.h": 455,
     "filter/src/PushMpcFilter.cpp": 8572,
     "filter/src/PushMpcSettings.h": 145,
     "filter/tools/auto_test.cpp": 5738,
