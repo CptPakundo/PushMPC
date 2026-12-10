@@ -1312,7 +1312,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\setup-out.txt" | Select-Object -Last 40
           "Setup exit $($p.ExitCode)" | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
           Get-ChildItem "$env:LOCALAPPDATA\PushMPC\logs" -Filter 'setup*.log' -ErrorAction SilentlyContinue | Get-Content | Select-Object -Last 40
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1" status -Verify 2>&1 | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt" -Variable st
+          $st = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1" status -Verify 2>&1); $st | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"
           if (-not ($st -match 'Visual C\+\+ runtime: complete')) { throw 'an installed file needs a Visual C++ runtime DLL that was not installed with it (the lines above)' }
           $reg = (Get-ItemProperty 'HKCU:\Software\Classes\CLSID\{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}\InprocServer32' -ErrorAction SilentlyContinue).'(default)'
           "filter registered: $reg" | Tee-Object -Append "$env:RUNNER_TEMP\arm.txt"

@@ -936,7 +936,7 @@ function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
 # warning: a PC with Microsoft's runtime installed needs none of them, and on another the updater's load check names what is missing.
 function Add-VcFiles([string]$dir) {
     if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return }
-    $err = Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' })
+    $err = try { Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) } catch { $_.Exception.Message }
     if ($err) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir}: $err" }
 }
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
