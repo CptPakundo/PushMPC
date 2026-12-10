@@ -125,18 +125,20 @@ inline Plan PlanFlush(Evidence& e, Rungs& r, const MoveFacts& f, const Params& P
 // The fast model is not loaded on this graph any more: rung 2 ends in place (level 0 was already sent)
 inline Plan PlanRung2Lost(const Rungs& r) { Plan m; m.kind = Move::Rung2Lost; m.ctl = r.ctl; m.ctl.pos.rung2On = false; m.r2Was = r.ctl.pos.rung2On; return m; }
 
-// What another thread wants of the admission state (a new graph's counts and grace; a grace after a start, Run or a seek) is posted:
+// What another thread wants of the admission state (a new graph's counts and grace; a grace after a start, Run or a seek; a swap's
+// start, where its excuse counts of the log begin again) is posted:
 // one word, folded where it is posted, taken at the next tick top. The tick in flight neither sees nor touches a post.
-struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; };   // the counts start over; the grace is set (-1 = kept); then at least this
+struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started
 inline Posted PostNewGraph(int grace) { return { true, grace, 0 }; }
 inline Posted PostCounts() { return { true, -1, 0 }; }
 inline Posted PostGrace(int atLeast) { return { false, -1, atLeast }; }
-inline uint32_t PostedPack(const Posted& p) { return (p.reset ? 1u << 16 : 0u) | uint32_t(p.graceSet + 1) << 8 | uint32_t(p.graceFloor); }
-inline Posted PostedUnpack(uint32_t v) { return { (v >> 16 & 1u) != 0, int(v >> 8 & 0xFFu) - 1, int(v & 0xFFu) }; }
+inline Posted PostSwapStart() { return { false, -1, 0, true }; }
+inline uint32_t PostedPack(const Posted& p) { return (p.swapStart ? 1u << 17 : 0u) | (p.reset ? 1u << 16 : 0u) | uint32_t(p.graceSet + 1) << 8 | uint32_t(p.graceFloor); }
+inline Posted PostedUnpack(uint32_t v) { return { (v >> 16 & 1u) != 0, int(v >> 8 & 0xFFu) - 1, int(v & 0xFFu), (v >> 17 & 1u) != 0 }; }
 // the posts in their order as one: a set grace replaces a floor posted before it, a floor after it holds
 inline Posted PostFold(Posted was, const Posted& add)
 {
-    was.reset = was.reset || add.reset;
+    was.reset = was.reset || add.reset; was.swapStart = was.swapStart || add.swapStart;
     if (add.graceSet >= 0) { was.graceSet = add.graceSet; was.graceFloor = 0; }
     was.graceFloor = std::max(was.graceFloor, add.graceFloor);
     return was;

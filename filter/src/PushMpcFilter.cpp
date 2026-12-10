@@ -148,7 +148,9 @@ void CPushMpcFilter::AdmissionTick()
     if (!flushed && QpcMs(q - m_admQpc) < 250.0) return;
     const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
-    m_admGrace = pm::step::TakePosted(m_ev, m_admGrace, pm::step::PostedUnpack(m_admPosted.exchange(0)));   // a05: what other threads posted since the last tick
+    const pm::step::Posted posted = pm::step::PostedUnpack(m_admPosted.exchange(0));   // a05: what other threads posted since the last tick
+    m_admGrace = pm::step::TakePosted(m_ev, m_admGrace, posted);
+    if (posted.swapStart) { m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0; }   // P278: the swap's excuse counts start again
     pm::AdmRec rec; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2a: the record (log-only): state at entry
     // P645: a new graph's ladder reset (raised off this thread by Rung2NewGraph), then the pending half's tick and the cap sweep;
     // stored only on a change (half off: pending never set, cap 0 -> no store, as before)

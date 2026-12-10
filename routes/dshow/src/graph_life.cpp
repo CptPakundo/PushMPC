@@ -613,7 +613,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         parked = m_parkedQuick.Has();
         AskCore(m_runSettings);   // the running graph plays on as it was built
         m_swapJob = job; m_swap = true; m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
-        m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0;   // P278: the swap's excuse counts start again
+        AdmPost(pm::step::PostSwapStart());   // P278: the swap's excuse counts start again (the tick's own, taken at its top)
         m_trQuick = false; m_trSwapQpc = m_swapQpc; m_trHandoverQpc = 0; m_trEndQpc = 0; ++m_trSwapId; m_trSwapOpen = true;   // P282: trace only
         m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
     }
