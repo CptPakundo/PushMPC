@@ -1,6 +1,7 @@
 // The DirectShow route's small services every file of it uses: clock, text, file tests, the log, and Guarded (nothing throws into the player).
 #pragma once
 #include <windows.h>
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <format>
@@ -10,6 +11,18 @@
 inline int64_t Qpc() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 inline double QpcFreq() { static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return double(q.QuadPart); }(); return f; }
 inline double QpcMs(int64_t v) { return double(v) * 1000.0 / QpcFreq(); }
+// The calling source file's name without folder and ending, as a default argument (CodeFile f = __builtin_FILE()): up to 15 characters, made while
+// compiling, so no folder of the build gets into the program, and in two words, so atomics can hold it.
+struct CodeFile {
+    static constexpr int kChars = 16;
+    std::array<uint64_t, 2> w{};
+    consteval CodeFile(const char* path)
+    {
+        const char* n = path;
+        for (const char* p = path; *p; ++p) if (*p == '/' || *p == '\\') n = p + 1;
+        for (int i = 0; i < kChars - 1 && n[i] && n[i] != '.'; ++i) w[i / 8] |= uint64_t(uint8_t(n[i])) << (i % 8 * 8);
+    }
+};
 std::string Narrow(const std::wstring& w);
 std::wstring Widen(const std::string& s);
 bool FileExists(const std::wstring& p);

@@ -31,9 +31,11 @@ bool CPushMpcFilter::StreamNow(REFERENCE_TIME& t)
     return true;
 }
 std::string CPushMpcFilter::CopierWhere() {
+    char file[CodeFile::kChars + 1] = {};
+    for (int i = 0; i < 2; ++i) { const uint64_t w = m_coFile[i].load(); std::memcpy(file + i * sizeof(w), &w, sizeof(w)); }
     const int64_t sq = m_cpStageQpc.load(), oq = m_coQpc.load(), now = Qpc();
-    return std::format("copier stage {} for {:.1f} ms (since qpc {:.3f}), frame pts {:.3f} ms; core lock last taken at line {} by thread {} {:.1f} ms ago",
-        m_cpStage.load(), sq ? QpcMs(now - sq) : -1.0, QpcMs(sq), m_cpPts.load() / 1e4, m_coSite.load(), m_coTid.load(), oq ? QpcMs(now - oq) : -1.0);
+    return std::format("copier stage {} for {:.1f} ms (since qpc {:.3f}), frame pts {:.3f} ms; core lock last taken at line {} of {} by thread {} {:.1f} ms ago",
+        m_cpStage.load(), sq ? QpcMs(now - sq) : -1.0, QpcMs(sq), m_cpPts.load() / 1e4, m_coSite.load(), file, m_coTid.load(), oq ? QpcMs(now - oq) : -1.0);
 }
 // P71 (P68 compare.md #7, 4c): the source step an output is judged by (its stop time, the late rules). pushcore's outputs
 // (real 0, generated 1) use their own pair's span from the submitted timestamps (PushMpcPacing.h PairSpan100ns): on VFR
