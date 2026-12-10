@@ -5175,7 +5175,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             auto* l = regionBegin(); if (!l) return PUSHCORE_ERROR;
             if (rs.readyValue11) ring.queue()->Wait(fence11in12.Get(), rs.readyValue11);   // the last repair read it
             barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            const bool copied = sv.copyOutput(l, rs.res.Get(), gp, g.t > 0.5f);
+            const bool copied = sv.copyOutput(l, rs.res.Get(), gp);
+            if (auto* guard = sv.cutGuard()) {
+                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                guard->holdOnCut(l, rs.res.Get(), a->res.Get(), gp, b->res.Get(), g.t > 0.5f);
+                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+            }
             lowParts += low && copied;
             barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
             if (!regionSubmit()) return PUSHCORE_ERROR;
