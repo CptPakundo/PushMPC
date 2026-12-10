@@ -8,6 +8,7 @@
 #include "IMediaSideData.h"
 
 static constexpr UINT kTransPQ = 15, kTransHLG = 16; // MFVideoTransFunc_2084 / _HLG
+static constexpr UINT kPrimBt2020 = 9;                // MFVideoPrimaries_BT2020
 // ------------------------------------------------------------------------------------------------ Dolby Vision profile 5
 // PushFPS's own player converts a profile-5 base layer per frame from its RPU (include/veyra/source/DolbyVisionRpu.h,
 // buildDolbyVisionP5, from FFmpeg's AVDOVIMetadata). LAV hands the same parsed RPU as MediaSideDataDOVIMetadata
