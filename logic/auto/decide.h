@@ -309,6 +309,24 @@ inline FgPick StartPick(PlanState& p)
     if (p.vsrFirst && fg.mult < 2) p.level = 1;
     return fg;
 }
+// NRS7 (the user, 12-07): NR priority Performance's work size is the rung after RTX VSR's level and before frame generation's
+// quality and multiplier (LAD1 order): the largest step whose final plan keeps the smallest step's FG method and quality at
+// its multiplier or more (when that is 2x or more). The search costs a step above the running size with kNrSizeUpSpareMs
+// more; the chosen step plans at its own cost
+// In: the prices and nrSteps. Out: the plan; nrStep, nrMs and level for it
+inline FgPick PlanFg(PlanState& p, bool withNr)
+{
+    p.nr = withNr; p.nrStep = 0;
+    auto at = [&](size_t i, bool search) {
+        if (withNr && i < p.nrSteps.size()) { p.nrAboveRunning = search && p.nrSteps[i].above; p.nrMs = p.nrSteps[i].ms + (p.nrAboveRunning ? kNrSizeUpSpareMs : 0.0); }
+        return StartPick(p);
+    };
+    if (withNr && p.nrSteps.size() > 1)
+        if (const FgPick w = at(p.nrSteps.size() - 1, true); w.mult >= 2)
+            for (FgPick k; p.nrStep + 1 < p.nrSteps.size(); ++p.nrStep)
+                if (k = at(p.nrStep, true); k.mult >= w.mult && k.m == w.m && k.q == w.q) break;
+    return at(p.nrStep, false);
+}
 
 // the plan with the best upscaler this GPU has (or the user's)
 inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run)
@@ -542,23 +560,6 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     p.debandMs = deband ? DebandCost(c, r.debandStrength, src.w, src.h) : 0.0;
     p.nrMs = nrPriorOf(c.nrMs);
 
-    // NRS7 (the user, 12-07): NR priority Performance's work size is the rung after RTX VSR's level and before frame generation's
-    // quality and multiplier (LAD1 order): the largest step whose final plan keeps the smallest step's FG method and quality at
-    // its multiplier or more (when that is 2x or more). The search costs a step above the running size with kNrSizeUpSpareMs
-    // more; the chosen step plans at its own cost
-    auto planFg = [&](bool withNr) {
-        p.nr = withNr; p.nrStep = 0;
-        auto at = [&](size_t i, bool search) {
-            if (withNr && i < p.nrSteps.size()) { p.nrAboveRunning = search && p.nrSteps[i].above; p.nrMs = p.nrSteps[i].ms + (p.nrAboveRunning ? kNrSizeUpSpareMs : 0.0); }
-            return StartPick(p);
-        };
-        if (withNr && p.nrSteps.size() > 1)
-            if (const FgPick w = at(p.nrSteps.size() - 1, true); w.mult >= 2)
-                for (FgPick k; p.nrStep + 1 < p.nrSteps.size(); ++p.nrStep)
-                    if (k = at(p.nrStep, true); k.mult >= w.mult && k.m == w.m && k.q == w.q) break;
-        return at(p.nrStep, false);
-    };
-
     // Auto's deband gives way to the holds below (line art, sign hold), to Neural Rendering and to frame generation: its cost counts after all three
     const bool debandAuto = deband && s.deband == kAuto;
     const double debandAutoMs = debandAuto ? std::exchange(p.debandMs, 0.0) : 0.0;
@@ -573,13 +574,13 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     // drops them at run time when the measured p95 has no room (its safety net, not the plan)
     constexpr uint32_t kLineOrSigns = PUSHCORE_HOLD_LINE_ART | PUSHCORE_HOLD_SIGNS;
     if (r.holdFlags & kLineOrSigns) {
-        const int without = planFg(false).mult;
+        const int without = PlanFg(p, false).mult;
         // round 12b: no line-art prior when the counted route term measured the line-art compose (it runs inside the
         // hold compose: RouteCost.lineInCompose); the prior stays for a plan without that measurement
         p.linePerGenMs = (r.holdFlags & 2u) && !RouteCountsLineArt(src.route) ? kLineArtMs4k * pixFg * c.card : 0.0;
         // the sign hold: its measured cost once learned (round 12b, LearnRest; kept out of base4k), else the prior
         p.holdMs = (r.holdFlags & 4u) ? c.signs4k * pixFg * c.card : 0.0;
-        const int with = planFg(false).mult;
+        const int with = PlanFg(p, false).mult;
         const wchar_t* what = (r.holdFlags & kLineOrSigns) == kLineOrSigns ? L"line art and sign hold" : (r.holdFlags & 2u) ? L"line art" : L"sign hold";
         if (with < 2 && without >= 2) { r.holdFlags &= ~kLineOrSigns; p.holdMs = 0; p.linePerGenMs = 0; r.animModeNote += std::format(L"; {} off (with them no frame generation would fit)", what); }
         else if (with < without) r.animModeNote += std::format(L"; {} kept at {}x ({}x without them)", what, with, without);
@@ -638,7 +639,7 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
         return nrPrior0 * NrSizeScale(mpx);
     };
     if (nr) p.nrMs = nrMsAt(nrWorkMpx);
-    // NRS7 (the user, 12-07): NR priority Performance's size rung (planFg): the preset's size, then each smaller step (by work
+    // NRS7 (the user, 12-07): NR priority Performance's size rung (PlanFg): the preset's size, then each smaller step (by work
     // Mpx). The measured-cost re-plan runs this same code, so over budget at run time lowers NR's size instead of the
     // multiplier. NR priority Visuals, Custom and an older core never move the size.
     if (nrDialsRun && s.nrPriority == NrPriority::Performance) {
@@ -649,12 +650,12 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     }
     // deband Auto must never cost a frame generation step, beside the holds and Neural Rendering
     if (debandAuto) {
-        const int without = planFg(nr).mult;
+        const int without = PlanFg(p, nr).mult;
         p.debandMs = debandAutoMs;
-        if (planFg(nr).mult < without) { deband = false; p.debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
+        if (PlanFg(p, nr).mult < without) { deband = false; p.debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
     }
     r.deband = deband;
-    const FgPick fg = planFg(nr);
+    const FgPick fg = PlanFg(p, nr);
     r.nrCountedMs = nr ? p.nrMs : 0.0;
     if (p.nrStep > 0) {
         r.nrDials.size = p.nrSteps[p.nrStep].size;
