@@ -12,7 +12,7 @@
     pushmpc-install.ps1 status    [-Verify]
   Used by PushMPC-Setup.exe and PushMpcUpdater.exe (-Machine: "@@kind|text" lines instead of coloured text):
     pushmpc-install.ps1 plan            [-ReleaseManifest <json>]   what install/update needs from the network (no change)
-    pushmpc-install.ps1 prepare-runtime -ReleaseManifest <json> [-PackageCache <dir>]   stage the release's runtime
+    pushmpc-install.ps1 prepare-runtime -ReleaseManifest <json> [-PackageCache <dir>]   stage the release's runtime (no manifest: complete the installed one)
     pushmpc-install.ps1 gpu-vendor      which vendor's runtime package this PC takes (a swapped graphics card included)
     pushmpc-install.ps1 autoplan [-Apply]  Auto's engine choice for this PC per player route (-Apply: write auto-plan.json
                                         and pmml.txt as install does, e.g. after a GPU change)
@@ -3564,7 +3564,8 @@ switch ($Action) {
 
     'prepare-runtime' {
         # For PushMpcUpdater.exe: the release's runtime in staging\runtime-<version> (the updater swaps it in later).
-        if (-not $ReleaseManifest) { Fail 'prepare-runtime needs -ReleaseManifest <release.json>' }
+        # Without one: only what Microsoft's server did not deliver for the installed runtime (its unfetched=), in place.
+        if (-not $ReleaseManifest) { Complete-RuntimeVc (Join-Path $InstallDir 'runtime'); break }
         $pkg = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json)
         if (-not $pkg) { Fail 'The release manifest has no runtime for this GPU.' }
         $src = Prepare-Runtime $pkg

@@ -501,6 +501,14 @@ bool Download(Plan& plan) {
     return true;
 }
 
+// After a check with nothing to install: a runtime whose manifest still names files Microsoft's server did not deliver (unfetched=)
+// gets another try, in place (files are only added). No offer and no version: the status stays the check's. Costs a manifest read.
+void CompleteInstalled() {
+    const std::wstring script = JoinPath(Dir(L"filter"), L"pushmpc-install.ps1");
+    std::map<std::string, std::string> kv;
+    for (auto& r : kUnits) if (r.kind == cl::Kind::Fetched && !ReadManifest(UnitDir(r)).get("unfetched").empty() && FileExists(script)) RunScript(script, L"prepare-runtime", kv);
+}
+
 // ------------------------------------------------------------------ self-tests (in a child process, so a crash cannot take the updater down)
 int RunChild(const std::wstring& args, DWORD timeoutMs) {
     std::wstring cmd = QuoteArg(ModulePath()) + L" " + args;
@@ -1083,6 +1091,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Plan p; rc = Check(p) ? 0 : 1;
     } else if (g.command == L"--download") {
         Plan p; rc = (Check(p) && (p.upToDate || Download(p))) ? 0 : 1;
+        if (p.upToDate && rc == 0) CompleteInstalled();
     } else if (g.command == L"--apply") {
         if (g.fromTask && !enabled) { Log::Write(L"automatic updates are off: the task removes itself"); RegisterTask(true); rc = 0; }
         else rc = Apply();
@@ -1106,6 +1115,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 Plan p;
                 if (!Check(p)) rc = 1;
                 else if (!p.upToDate) rc = Download(p) ? Apply() : 1;
+                else CompleteInstalled();
             }
         }
     }
