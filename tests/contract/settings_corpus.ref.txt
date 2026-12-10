@@ -7,7 +7,7 @@ v- | Enable=SZ:"0" | load enable=0 | save Enable=DWORD:0 | reload same
 v- | Enable=SZ:"1" | load - | save - | reload same
 v- | Enable=SZ:"On" | load - | save - | reload same
 v- | Enable=SZ:"off" | load enable=0 | save Enable=DWORD:0 | reload same
-v- | Enable=SZ:"Auto" | load enable=0 | save Enable=DWORD:0 | reload same
+v- | Enable=SZ:"Auto" | load - | save - | reload same
 v- | Enable=DWORD:7 | load - | save - | reload same
 v- | Enable=SZ:"" | load - | save - | reload same
 v- | Enable=SZ:"junk" | load - | save - | reload same
@@ -664,7 +664,7 @@ v=1 | SettingsVersion=SZ:"1" Enable=SZ:"0" | load enable=0 | save Enable=DWORD:0
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"1" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"off" | load enable=0 | save Enable=DWORD:0 | reload same
-v=1 | SettingsVersion=SZ:"1" Enable=SZ:"Auto" | load enable=0 | save Enable=DWORD:0 | reload same
+v=1 | SettingsVersion=SZ:"1" Enable=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=DWORD:7 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"junk" | load - | save - | reload same
@@ -1321,7 +1321,7 @@ v=2 | SettingsVersion=SZ:"2" Enable=SZ:"0" | load enable=0 | save Enable=DWORD:0
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"1" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"off" | load enable=0 | save Enable=DWORD:0 | reload same
-v=2 | SettingsVersion=SZ:"2" Enable=SZ:"Auto" | load enable=0 | save Enable=DWORD:0 | reload same
+v=2 | SettingsVersion=SZ:"2" Enable=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=DWORD:7 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"junk" | load - | save - | reload same

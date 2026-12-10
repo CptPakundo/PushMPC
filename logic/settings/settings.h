@@ -39,7 +39,8 @@ enum class FgMethod { Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFr
 enum class VrrMode { Auto = 0, On = 1, Off = 2 };   // Auto: detected (NVIDIA G-SYNC state); On / Off: assume VRR / fixed refresh
 // RTX VSR on NVIDIA RTX; XeSS SR or Intel VSR on Intel when they fit; else FSR; Anime = AnimeModel through pmml. Auto: on
 // animation, the best fitting anime upscaler where RTX VSR is not
-enum class Upscaler { Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7, Dlss = 9 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only; 8: plain resize, reported only)
+enum class Upscaler { Off = -1, Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7, Dlss = 9 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only; 8: plain resize, reported only). Off: only settings.ini says it, for the portable engines
+enum class PortableMotion { Auto = 0, Blocks = 1, Nvof = 2, Hybrid = 3 };   // Auto: hybrid where NVIDIA optical flow is there, else the block matcher
 enum class UpscaleTarget { Screen = 0, P1440 = 1, K4 = 2, K5 = 3 };
 enum class CleanStrength { Subtle = 0, Balanced = 1, Strong = 2 };
 // Neural Rendering Auto's presets (registry NrAutoPreset). W4a: Custom's strength is shown as Light / Medium / Strong
@@ -140,6 +141,12 @@ struct Settings {
     int fgBorderGuard = kAuto, fgAntiFlicker = kAuto, vsrStrength = kAuto, upscalerSharpness = kAuto, smartSr = kAuto, deblur = kAuto,
         videoDenoise = kAuto, hudProtect = kAuto, vfgFlowRes = kAuto, vfgHighFlowRes = kAuto, vfgMixedTiers = kAuto,
         vfgFastFallback = kAuto, flowQuality = kAuto, nvidiaFlowGrid = kAuto, amdFlowHalfRes = kAuto, implHud = kAuto, implSubtitle = kAuto, implRife = kAuto, implNis = kAuto;
+    // settings.ini alone has these (store ini), for the portable engines
+    int dedup = kAuto;           // kAuto (on), kOff, 1 = on: a repeated frame is recognised
+    int portableQuality = kAuto; // kAuto (balanced), 0 fast, 1 balanced, 2 high (8 px vectors at full size)
+    std::wstring portableDevice; // "" = Auto (the best Vulkan GPU), cpu (the CPU engine), a number or a part of a name; the file's bytes, one a character
+    PortableMotion portableMotion = PortableMotion::Auto;
+    int portableThreads = 0;     // 0 = all hardware threads (at most 16)
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)

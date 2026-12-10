@@ -395,7 +395,7 @@ function generate(j, p = loadPlayers(), c = loadComponents()) {
 // (or the number itself), never typed twice. The header is pure (no OS, no filter include).
 const SHEAD = head('schema/settings.json', 'the JSON');
 const CTYPES = new Set(['bool', 'int', 'enum', 'float', 'double', 'string']);
-const STORES = new Set(['sz', 'dword', 'read', 'none']);
+const STORES = new Set(['sz', 'dword', 'read', 'ini', 'none']);
 
 const fail = (msg) => { throw new Error(`gen: ${msg}`); };
 const c = cEsc;   // C string literal body
@@ -445,7 +445,7 @@ function rows(t) {
         const k = 'kind' in r ? kinds[r.kind] : {};
         const words = r.words || k.words || [], aliases = r.aliases || k.aliases || [];
         const val = new Map(words);
-        if ((r.ctype === 'string') !== /^[a-z][A-Za-z]*$/.test(r.list || '')) fail(`${f}: a text row, and only that, names its list`);
+        if ((r.ctype === 'string' && r.store !== 'ini') !== /^[a-z][A-Za-z]*$/.test(r.list || '')) fail(`${f}: a text row, and only that, names its list`);
         for (const w of Object.keys(r.say || {})) if (!val.has(w)) fail(`${f}: say names ${w}, no word of the row`);
         if (r.range && /float|double/.test(r.ctype) && !(Number(r.step) > 0)) fail(`${f}: a fraction has a step`);
         for (const [a, to] of aliases) if (!val.has(to) || val.has(a)) fail(`${f}: alias ${a} -> ${to}`);
@@ -467,9 +467,9 @@ function rows(t) {
             if (Number(BigInt(had) & BigInt(bits))) fail(`${f}: ${x.field} slice overlaps another row`);
             slices.set(x.field, had + bits);
         }
-        // what the store's reader takes beside the words: never shown, never written
+        // what a store takes beside the words: never shown, never written
         const pairs = (l, what) => (l || []).map(([w, to]) => (val.has(to) ? [w, val.get(to)] : fail(`${f}: ${what} ${w} -> ${to}`)));
-        const reads = pairs(r.reads || k.reads, 'reads'), m = r.mirror, b = r.before;
+        const reads = r.reads || [], m = r.mirror, b = r.before;
         for (const [w] of reads) if (val.has(w) || aliases.some(([a]) => a === w)) fail(`${f}: reads ${w}, a word of the row already`);
         if (m && (!m.key || seenK.has(m.key.toLowerCase()) || m.writes.length !== words.length || m.writes.some(([w]) => !val.has(w)))) fail(`${f}: mirror`);
         if (m) seenK.add(m.key.toLowerCase());
@@ -505,7 +505,7 @@ function routes(t, R = rows(t)) {
 // the row itself says when it cannot: the store only reads it, or noRow with the reason
 const layoutJson = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/layout.json'), 'utf8'));
 function layout(l, R) {
-    const left = new Set(R.filter((x) => x.store !== 'read' && !x.noRow).map((x) => x.key)), ids = new Set();
+    const left = new Set(R.filter((x) => !['read', 'ini'].includes(x.store) && !x.noRow).map((x) => x.key)), ids = new Set();
     const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${R.some((x) => x.key === k) ? 'stands twice, or its row cannot be offered' : 'is no stored setting'}`); };
     for (const t of l.tabs) {
         if (!/^[a-z]+$/.test(t.id) || ids.has(t.id) || !t.label || !t.cards.some((x) => x.rows.length)) fail(`layout: tab ${t.id}: id twice, no label or nothing in it`);
@@ -536,7 +536,7 @@ function needs(x, t, R, P, tabs) {
     });
 }
 function genSettingsJs(t, l = layoutJson()) {
-    const R = rows(t).filter((x) => x.key), P = routes(t), tabs = layout(l, R);
+    const R = rows(t).filter((x) => x.key && x.store !== 'ini'), P = routes(t), tabs = layout(l, R);
     for (const x of hostsOfRoutes(t)) if (!t.hosts[x]) fail(`host ${x} has no name`);
     const of = (x) => { const n = needs(x, t, R, P, tabs); return { notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
         ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}), ...(n.length ? { needs: n } : {}) }; };
@@ -562,13 +562,15 @@ function genSettings(t) {
         '// the last nAll - nReads of them only where the row itself has no value', 'struct Mirror { const char* key; const Word* writes; int nWrites; const Word* reads; int nReads, nAll; };',
         'struct Before { int version; double v, means; };   // a value stored under an older SettingsVersion stands for another one',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
-        '    const Word* words; int nWords; bool ranged; double lo, hi;', '    int nReads;         // words plus those only the store\'s reader takes (behind them in the list)',
+        '    const Word* words; int nWords; bool ranged; double lo, hi;', '    int nReads;         // words plus those only a store typed by hand takes (behind them in the list)',
         '    bool pin;           // a core row: its default is kept as no value, and any legal number is read (core_wire.h Parse)',
         '    int maxLen;         // text: the most characters (0: no limit)', '    const Before* before; const Mirror* mirror;',
         '    const char* def; unsigned reach; const char* label; const char* tip;',
         '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
-        `inline constexpr const char* kVersion = "${c(t.version.value)}";`, '');
+        `inline constexpr const char* kVersion = "${c(t.version.value)}";`,
+        '// other spellings a store typed by hand takes: word stands for means, on every row that has that word and not the spelling',
+        'struct Spelling { const char* word; const char* means; };', `inline constexpr Spelling kTyped[] = { ${t.typed.map(([w, m]) => `{"${c(w)}", "${c(m)}"}`).join(', ')} };`, '');
     for (const x of R) {
         const num = (v) => (x.ctype === 'string' ? '0' : v);
         const ws = [...x.words.map(([w, v]) => `{"${c(w)}", ${num(v)}, nullptr}`),

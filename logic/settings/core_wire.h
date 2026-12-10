@@ -5,7 +5,6 @@
 // one clamp; the contract (tests/contract/core_wire.cpp) proves every word of the table survives it.
 #pragma once
 #include <cstring>
-#include <format>
 #include <string>
 #include <string_view>
 #include "core_wire_table.h"
@@ -104,7 +103,7 @@ inline std::wstring KeyPart(const PushCoreSettings& p) {
     std::wstring k;
     for (const Row& r : kRows) {
         const Target& t = r.targets[0];
-        if (Slice(p, t)) k += std::format(L" {}={}", Key(r), Raw(p, t) >> t.shift);
+        if (Slice(p, t)) k += L" " + Key(r) + L"=" + std::to_wstring(Raw(p, t) >> t.shift);
     }
     return k;
 }

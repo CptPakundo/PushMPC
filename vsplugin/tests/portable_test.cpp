@@ -246,6 +246,15 @@ static void TestPlatform()
     auto get = [&](const char* n) { auto it = m.find(LowerAscii(n)); return it == m.end() ? std::string() : it->second; };
     PortableSettings s = LoadPortableSettings(get);
     CHECK(!s.enable && s.smoother == 3 && s.quality == 0 && s.threads == 0, "settings");
+    // settings.ini is typed by hand: its spellings and its words without a version, by the one reader; the registry takes none of them
+    const auto one = [](const char* key, const char* w, pm::stored::Store store) {
+        return pm::stored::Read([&](const char* n) { const std::string v = std::string(n) == key ? w : ""; return pm::stored::Value{ std::wstring(v.begin(), v.end()) }; }, pm::settings::kTable, store); };
+    const auto ini = [&](const char* key, const char* w) { return one(key, w, pm::stored::kIni); };
+    CHECK(!ini("Enable", " no ").enable && ini("Enable", "Auto").enable && ini("Smoother", "x4").smoother == 4 && ini("FgQuality", "Medium").fgQuality == pm::FgQuality::Medium
+          && ini("Upscaler", "off").upscaler == pm::Upscaler::Off && ini("PortableMotion", "optical-flow").portableMotion == pm::PortableMotion::Nvof, "settings.ini spellings");
+    const auto reg = [&](const char* key, const char* w) { return one(key, w, pm::stored::kRegistry); };
+    CHECK(reg("Enable", " no ").enable && reg("Smoother", "x4").smoother == pm::kAuto && reg("FgQuality", "Medium").fgQuality == pm::FgQuality::Auto && reg("Upscaler", "off").upscaler == pm::Upscaler::Auto
+          && reg("PortableMotion", "nvof") == pm::Settings{}, "the registry's rules stay its own");
     CHECK(ParseSmoother("Auto", 5) == 0 && ParseSmoother("Off", 0) == 1 && ParseSmoother("x4", 0) == 4 && ParseSmoother("9", 0) == 9 && ParseSmoother("x16", 0) == 16 && ParseSmoother("17", 0) == 0 && ParseSmoother("", 7) == 7, "smoother words");
     CHECK(ResolveSettingsIni("", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "ini home");
     CHECK(ResolveSettingsIni("/x/cfg", "/home/u") == "/x/cfg/pushmpc/settings.ini", "ini xdg");

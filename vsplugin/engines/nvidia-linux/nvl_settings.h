@@ -36,34 +36,27 @@ inline int ParseLevel(const std::string& v, int lo, int hi, int def)
     const int n = std::atoi((s[0] == 'x' ? s.substr(1) : s).c_str());
     return n >= lo && n <= hi ? n : def;
 }
-// get(name) returns the stored value or ""; names: the registry's ("Enable", "Smoother", "Sharper", "FgQuality",
-// "SdrToHdr", "VsrStyle", "UpscaleTarget", "DisplayPeak", "HudLock")
-template <class Get> Settings LoadSettings(Get&& get)
+// this engine's view of the stored settings (platform.h StoredSettings): its own codes, in this one place
+inline Settings FromStored(const pm::Settings& p)
 {
     Settings s;
-    s.enable = ParseBool(get("Enable"), true);
-    const int sm = ParseLevel(get("Smoother"), 2, 16, 0);
-    s.smoother = sm < 0 ? 1 : sm;   // Settings: 0 Auto, 1 off, 2..16
-    s.sharper = ParseLevel(get("Sharper"), 1, 4, 0);
-    const std::string pr = LowerAscii(TrimAscii(get("AutoPreset")));
-    s.preset = ParsePreset(pr, 0);
-    const std::string q = LowerAscii(TrimAscii(get("FgQuality")));
-    s.fgQuality = q == "low" ? 0 : q == "medium" ? 1 : q == "high" ? 2 : -1;
-    s.fgMethod = ParseFgMethod(get("FgMethod"));
-    const std::string h = LowerAscii(TrimAscii(get("SdrToHdr")));
-    s.sdrToHdr = h == "on" || h == "1" ? 1 : h == "off" || h == "0" ? -1 : 0;
-    const std::string st = LowerAscii(TrimAscii(get("VsrStyle")));
-    s.vsrStyle = st == "standard" ? 0 : st == "highbitrate" ? 1 : st == "streaming" ? 2 : -1;
-    const std::string t = LowerAscii(TrimAscii(get("UpscaleTarget")));
-    s.targetH = t == "1440p" ? 1440 : t == "5k" ? 2880 : 2160;   // Screen: the display's size when mpv reports it, else 4K
-    s.targetScreen = !(t == "1440p" || t == "4k" || t == "5k");
-    const double peak = std::atof(get("DisplayPeak").c_str());
-    if (peak >= 400 && peak <= 2000) { s.hdrPeak = peak; s.hdrPeakSet = true; }
-    // HUD Lock: Auto / On / Off (also -1 / 1 / 0, the registry's words); anything else keeps Auto
-    s.hudLock = pushmpc::hud::ParseMode(TrimAscii(get("HudLock")).c_str(), pushmpc::hud::kAuto);
-    for (int i = 0; i < pm::wire::kRowCount; ++i) pm::wire::Parse(pm::wire::kRows[i], std::string_view(TrimAscii(get(pm::wire::Name(pm::wire::kRows[i])))), s.wire.v[i]);   // the wire rows (absent / unknown = Auto)
+    s.enable = p.enable;
+    s.smoother = p.smoother == pm::kAuto ? 0 : p.smoother == pm::kOff ? 1 : p.smoother;   // Settings: 0 Auto, 1 off, 2..16
+    s.sharper = p.sharper == pm::kAuto ? 0 : p.sharper == pm::kOff ? -1 : p.sharper;
+    s.preset = p.preset == pm::AutoPreset::Smoothness ? 2 : 0;
+    s.fgQuality = p.fgQuality == pm::FgQuality::Auto ? -1 : int(p.fgQuality);
+    s.fgMethod = p.fgMethod == pm::FgMethod::Vfg ? 0 : p.fgMethod == pm::FgMethod::Nvof ? 1 : -1;   // the methods this route has; any other = Auto
+    s.sdrToHdr = p.sdrToHdr == pm::kAuto ? 0 : p.sdrToHdr == pm::kOff ? -1 : 1;
+    s.vsrStyle = p.vsrStyle == pm::VsrStyle::Auto ? -1 : int(p.vsrStyle);
+    s.targetH = p.target == pm::UpscaleTarget::P1440 ? 1440 : p.target == pm::UpscaleTarget::K5 ? 2880 : 2160;   // Screen: the display's size when mpv reports it, else 4K
+    s.targetScreen = p.target == pm::UpscaleTarget::Screen;
+    if (p.displayPeak >= 400 && p.displayPeak <= 2000) { s.hdrPeak = p.displayPeak; s.hdrPeakSet = true; }   // RTX Video HDR's limits
+    s.hudLock = p.hudLock == pm::kAuto ? pushmpc::hud::kAuto : p.hudLock;
+    pm::wire::Resolve(p, s.wire.v);
     return s;
 }
+// get(name) returns the stored text or "", by the registry's names ("Enable", "Smoother", ...)
+template <class Get> Settings LoadSettings(Get&& get) { return FromStored(StoredSettings(get)); }
 // the wire row an argument names (its registry name, any case), else -1
 inline int WireRow(const std::string& key)
 {

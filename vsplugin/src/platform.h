@@ -13,6 +13,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include "../../logic/settings/stored.h"   // the one reader (path-independent: capture and Kodi include this file)
 #ifdef _WIN32
 #include <windows.h>
 #include "../../pushmpc/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
@@ -154,24 +155,37 @@ inline bool ParseBool(const std::string& v, bool def)
     if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
     return def;
 }
-// get(name) returns the stored value or ""; names as the registry's ("Enable", "Smoother", "PortableQuality", "PortableThreads")
-template <class Get> PortableSettings LoadPortableSettings(Get&& get)
+// the stored settings by the one reader (logic/settings/stored.h): settings.ini, or on Windows the registry, which these
+// engines read with the same rules; get(name) returns the stored text or ""
+template <class Get> pm::Settings StoredSettings(Get&& get)
 {
+    return pm::stored::Read([&](const char* name) {
+        const std::string v = get(name);
+        pm::stored::Value w;
+        for (const char c : v) w.text += wchar_t(static_cast<unsigned char>(c));   // byte by byte, and back the same way (Bytes)
+        return w;
+    }, pm::settings::kTable, pm::stored::kIni);
+}
+inline std::string Bytes(const std::wstring& w) { std::string s; for (const wchar_t c : w) s += char(c); return s; }
+// the portable engines' view of them: their own codes, in this one place
+inline PortableSettings FromStored(const pm::Settings& p)
+{
+    constexpr const char* kTarget[] = { "screen", "1440p", "4k", "5k" }, *kMotion[] = { "auto", "blocks", "nvof", "hybrid" };
     PortableSettings s;
-    s.enable = ParseBool(get("Enable"), true);
-    s.smoother = ParseSmoother(get("Smoother"), 0);
-    s.quality = ParseQuality(get("PortableQuality"), -1);
-    s.device = TrimAscii(get("PortableDevice"));
-    if (const std::string u = LowerAscii(TrimAscii(get("Upscaler"))); !u.empty()) s.upscaler = u;
-    if (const std::string t = LowerAscii(TrimAscii(get("UpscaleTarget"))); !t.empty()) s.target = t;
-    s.dedup = ParseTri(get("Dedup"), -1);
-    s.subtitleHold = ParseTri(get("SubtitleHold"), -1);
-    s.hudLock = ParseTri(get("HudLock"), -1);
-    s.holdTransients = ParseTri(get("HoldTransients"), -1);
-    if (const std::string m = LowerAscii(TrimAscii(get("PortableMotion"))); !m.empty()) s.motion = m;
-    const int t = std::atoi(get("PortableThreads").c_str());
-    s.threads = t > 0 && t <= 64 ? t : 0;
+    s.enable = p.enable;
+    s.smoother = p.smoother == pm::kAuto ? 0 : p.smoother == pm::kOff ? 1 : p.smoother;
+    s.quality = p.portableQuality;
+    s.threads = p.portableThreads;
+    s.device = Bytes(p.portableDevice);
+    s.upscaler = p.upscaler == pm::Upscaler::Off ? "off" : p.upscaler == pm::Upscaler::Nis ? "nis" : p.upscaler == pm::Upscaler::Fsr ? "fsr" : "auto";   // the others are no engine of this route
+    s.target = kTarget[int(p.target)];
+    s.dedup = p.dedup;
+    s.subtitleHold = p.subtitleHold;
+    s.holdTransients = p.holdTransients;
+    s.hudLock = p.hudLock;
+    s.motion = kMotion[int(p.portableMotion)];
     return s;
 }
+template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return FromStored(StoredSettings(get)); }
 
 } // namespace pmvs
