@@ -11,7 +11,7 @@
 using pm::MethodOf;
 static constexpr REFERENCE_TIME kLo24p = 417080, kHi24p = 417090, kLo30p = 333660, kHi30p = 333670, kLo60p = 166830, kHi60p = 166840;   // a frame, 100 ns units
 static constexpr int kNum24p = 24000, kNum30p = 30000, kNum60p = 60000, kDenNtsc = 1001;
-static constexpr int kChromaCosited = 3, kH273Bt2020 = 9;   // pushcore's chroma location; H.273's matrix and primaries
+static constexpr int kChromaCosited = 3;   // pushcore's chroma location
 static constexpr int kFastModelLevel = 3;                   // rung 2 as pushcore reports it (fgLevel)
 static constexpr double kCloseWaitMs = 5000.0;
 static constexpr int kReopenWindowMs = 120000;              // device losses are counted over this long
