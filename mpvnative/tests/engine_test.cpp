@@ -722,7 +722,8 @@ static void TestD3D11Quick(const pmeng_api* api)
         CHECK(rfn != nullptr, "quick: the stub has no pushcore_stub_route");
         const char* qg8 = std::getenv("PUSHCORE_STUB_QUICK_GRAPH");
         const bool newCore8 = qg8 && *qg8 == '1';
-        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "3000");   // the quick graph stays the core for these opens
+        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
+        _putenv_s("PUSHCORE_STUB_FULL_HOLD", "1");   // the quick graph stays the core for these opens, however long they take
         auto openFile = [&](Run& r, const char* file, int force) {
             pmeng_stream st{}; st.struct_size = sizeof(st); st.width = W; st.height = H; st.fmt = PMENG_FMT_NV12; st.fps_num = 28; st.fps_den = 1;
             st.range = 1; st.matrix = 1; st.primaries = 1; st.transfer = 1;
@@ -768,7 +769,7 @@ static void TestD3D11Quick(const pmeng_api* api)
             std::remove(side.c_str());
         }
         const int sideLines = haveLog ? Count(ReadFile(logPath), "(the scripts' side file)") - sideLines0 : -1;
-        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
+        _putenv_s("PUSHCORE_STUB_FULL_HOLD", "");
         if (haveSide && haveLog) CHECK(sideLines == 3, "quick: %d engine log lines name the side file (want 3: steps 9-11)", sideLines);
         if (rfn && newCore8 && haveSide) {
             CHECK(c[10][2] == c[9][2], "quick: a seek (the same side-file number) reset the gate");

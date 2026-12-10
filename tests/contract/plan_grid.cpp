@@ -22,11 +22,15 @@ using namespace pm;
 namespace {
 std::string Narrow(const wchar_t* w) { std::string s; for (; *w; ++w) s += *w < 128 ? char(*w) : '?'; return s; }
 
-struct GpuRow { const char* id; uint32_t family; const wchar_t* name; uint32_t more = 0; };   // more: capabilities beyond the family's below
+// the inputs a card runs over (places in kSrcs, kDisps, the content classes, kCeils); a card with fewer is there for the upscaler rule alone (kUpRanks, GivesWay): the smallest product
+// of inputs that still takes every path through it that no other card takes (TESTS-1, 12-10: 60 and 18 of 588 rows each)
+struct Inputs { std::vector<int> srcs{ 0, 1, 2, 3, 4, 5, 6 }, disps{ 0, 1, 2, 3, 4, 5, 6 }, classes{ 0, 1, 3 }, ceils{ 0, 1 }; };
+struct GpuRow { const char* id; uint32_t family; const wchar_t* name; uint32_t more = 0; Inputs in{}; };   // more: capabilities beyond the family's below
 const GpuRow kGpus[] = { { "rtx50", kRtx50, L"RTX 5090" }, { "rtx40", kRtx40, L"RTX 4070" }, { "rtx30", kRtx30, L"RTX 3060" },
     { "rtx20", kRtx20, L"RTX 2080" }, { "gtx16", kGtx, L"GTX 1660 Ti" }, { "rx9070", kRdna4, L"RX 9070 XT" }, { "rx7800", kRdna3, L"RX 7800 XT" },
     { "rx6800", kRdna2, L"RX 6800" }, { "rx5700", kRdna1, L"RX 5700" }, { "arc770", kIntel, L"Intel Arc A770" }, { "irisxe", kIntel, L"Intel Iris Xe" },
-    { "arcb580", kIntel, L"Intel(R) Arc(TM) B580", 1u << kCapXessSr | 1u << kCapIvsr | 1u << kCapAnimeSr }, { "rx6800anime", kRdna2, L"RX 6800", 1u << kCapAnimeSr } };
+    { "arcb580", kIntel, L"Intel(R) Arc(TM) B580", 1u << kCapXessSr | 1u << kCapIvsr | 1u << kCapAnimeSr, { { 0, 1, 2, 4, 5 }, { 1, 3, 6 }, { 0, 1 }, { 0 } } },
+    { "rx6800anime", kRdna2, L"RX 6800", 1u << kCapAnimeSr, { { 4, 5, 6 }, { 1, 3, 6 }, { 1 }, { 0 } } } };
 // the capabilities per family as auto_test's Family() gives them (the cases Decide is already fed)
 Gpu MakeGpu(const GpuRow& r)
 {
@@ -176,8 +180,9 @@ struct Grid {
             const int most = s.preset == AutoPreset::Visuals ? 2 : 99;
             auto reach = [&](const Choice& p) { return std::min(most, p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : p.multiplier >= 2 ? 1 : 0); };
             const int now = reach(r); bool before = r.animeModel < 0;
-            for (Upscaler u : { Upscaler::Rtx, Upscaler::Xess, Upscaler::IntelVsr, Upscaler::Fsr, Upscaler::Nis }) {   // the best picture first; RTX VSR gives way by its levels
-                if (!g.has(UpRowOf(u).cap) || (u == Upscaler::Xess && !FactsOf(g.family).xess)) continue;
+            for (const UpRank& k : kUpRanks) {   // Auto's own list, after the anime upscaler; one that gives way by its levels ends it. Its order and content: the table
+                const Upscaler u = k.v;
+                if (u == Upscaler::Anime || !g.has(UpRowOf(u).cap) || (k.only && !(FactsOf(g.family).*k.only))) continue;
                 Settings m = s; m.upscaler = u; before = before && u != r.srMethod;
                 const Choice o = Decide(m, src, d, c, g); const int other = reach(o); const std::string what = id + " " + std::to_string(now) + " vs " + std::to_string(other) + " with " + Narrow(UpscalerStr(u));
                 const bool isLate = r.predictedMs > r.budgetMs + 1e-6, late = isLate && o.predictedMs > o.budgetMs + 1e-6;
@@ -185,7 +190,7 @@ struct Grid {
                 Expect("up.late", "where neither plan fits the budget, the cheaper upscaler runs", late && now == other, r.predictedMs <= o.predictedMs + 1e-9, what);
                 Expect("up.first", "the upscaler gives way before frame generation (Visuals: to have any; Smoothness: any step)", most > 2 || r.animeModel < 0, now >= other, what);
                 Expect("up.only", "a better upscaler gives way only where that buys frame generation", before && !late, now > other, what);
-                if (u == Upscaler::Rtx) break;
+                if (k.levels) break;
             }
         }
         {   // Auto's NIS reaches the core unsharpened, a pinned sharpness as pinned (the hosts' one translation, the core's own reading of it)
@@ -272,7 +277,8 @@ LOGIC_MODULE(plan) {
     Grid grid;
     for (const auto& gr : kGpus) {
         const Gpu g = MakeGpu(gr);
-        for (const auto& sr : kSrcs) for (const auto& dr : kDisps) for (int p = 0; p < 2; ++p) for (int cls : { 0, 1, 3 }) for (const auto& cr : kCeils) {
+        for (int si : gr.in.srcs) for (int di : gr.in.disps) for (int p = 0; p < 2; ++p) for (int cls : gr.in.classes) for (int ci : gr.in.ceils) {
+            const auto& sr = kSrcs[si]; const auto& dr = kDisps[di]; const auto& cr = kCeils[ci];
             Settings s; s.preset = AutoPreset(p);
             Source src = sr.s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
             grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr.core);
