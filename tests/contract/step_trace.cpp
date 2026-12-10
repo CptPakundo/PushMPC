@@ -196,6 +196,33 @@ LOGIC_MODULE(step_state)
     }
 }
 
+// The moves as data (a05 to a07): a row = the inputs of a hand ladder row of filter/tools/auto_test.cpp (its avail and its chain of
+// LadderCtlDown calls), sent through PlanDown and a store that holds, with that row's own numbers. Hand rows covered so far, for a14:
+// "ladder cost rung (P673 no fast)", "(P673 fast)" (its first two steps), "(P673 pinned)"
+LOGIC_MODULE(step_move)
+{
+    using pm::step::Move;
+    struct Row { const char* id; bool fast; int cost, steps; Move kind; int rung2On; bool halfOn; int cap; bool costPending; int costAsk; };   // rung2On -1: the hand row does not say
+    const Row rows[] = {
+        { "P673 no fast: the first step asks the cheaper per-frame graph", false, 3, 1, Move::CostAsk, 0, false, 0, true, 3 },
+        { "P673 no fast, no code published: the half", false, 0, 1, Move::Rung2, 0, true, 4, false, 0 },
+        { "P673 fast: rung 2 first", true, 3, 1, Move::Rung2, 1, false, 0, false, 0 },
+        { "P673 fast: then the cost ask, rung 2 kept", true, 3, 2, Move::CostAsk, 1, false, 0, true, 3 },
+        { "P673 pinned: rung 2, then the half", true, 0, 2, Move::Rung2, -1, true, 4, false, 0 } };
+    for (const Row& w : rows) {
+        pm::step::Rungs r; pm::step::Evidence e; pm::step::Plan m;
+        for (int i = 0; i < w.steps; ++i) {
+            pm::step::MoveFacts f; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.fast = w.fast; f.halfPub = 4; f.halfFor = f.graphK = 8; f.costNext = w.cost;
+            m = pm::step::PlanDown(e, r, f, false, false); r.ctl = m.ctl;   // the store holds
+        }
+        const pm::LadderCtl& c = r.ctl;
+        const bool ok = m.kind == w.kind && (w.rung2On < 0 || c.pos.rung2On == (w.rung2On != 0)) && c.pos.halfOn == w.halfOn && c.cap == w.cap && c.costPending == w.costPending
+            && c.costAsk == w.costAsk && c.pos.level == 0;
+        if (!ok) std::printf("  step move: %s\n", w.id);
+        CHECK(ok);
+    }
+}
+
 LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals
 {
     if (argc < 1) { std::printf("usage: step_replay <list file>\n"); return 2; }
