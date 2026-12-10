@@ -168,8 +168,9 @@ CASES = [
 def load_check():   # row h: what the runtime's load check counts; one added DLL per waiting runtime (a pass stays installed, a fault rolls back)
     stub, files, lp = lambda n: open(os.path.join(STUBS, n), 'rb').read(), dict(RT), os.path.join(INS, 'logs', 'updater.log')
     for name, data, rc, word in (('driver', stub('needs-pm-driver.dll'), 0, 'driver.dll is not loadable here (absent pm-driver.dll: a graphics driver'), ('part', stub('needs-pm-part.dll'), 1, 'part.dll, fail 126 needs pm-part.dll)'),
-                                 ('damaged', stub('pushcore.dll')[:3000], 1, 'damaged.dll, fail 193)'), ('model', stub('needs-pm-part.dll'), 0, 'runtime load check -> 0'), ('model2', stub('pushcore.dll')[:3000], 1, 'model2.dll, fail 193)')):
-        new, w, before, log0 = {**files, name + '.dll': data}, os.path.join(INS, 'staging', 'runtime-h'), tree(), os.path.getsize(lp)
+                                 ('damaged', stub('pushcore.dll')[:3000], 1, 'damaged.dll, fail 193)'), ('model', stub('needs-pm-part.dll'), 0, 'runtime load check -> 0'), ('model2', stub('pushcore.dll')[:3000], 1, 'model2.dll, fail 193)'),
+                                 ('root', stub('needs-pm-part.dll'), 0, 'runtime load check -> 0'), (r'later\x', stub('needs-pm-part.dll'), 1, r'later\x.dll, fail 126 needs pm-part.dll)')):   # last two: pm-part.dll lies in the root, which serves the root's own DLLs only
+        new, w, before, log0 = {**files, name + '.dll': data, **({'pm-part.dll': stub('pm-part.dll')} if name in ('root', r'later\x') else {})}, os.path.join(INS, 'staging', 'runtime-h'), tree(), os.path.getsize(lp)
         for p, b in {**new, 'manifest.txt': manifest('runtime', f'h-{name}', new, 'vendor=NVIDIA\ndriver-dlls=pm-driver.dll\ndata-only=model.dll|model2.dll\n')}.items(): write(os.path.join(w, p), b)
         json.dump([{'name': 'runtime', 'version': f'h-{name}', 'staging': w, 'release': '2.0.3'}], open(os.path.join(INS, 'pending.json'), 'w'))
         got = upd('--apply', WORK); log = open(lp, 'rb').read()[log0:].decode('utf-8', 'replace')

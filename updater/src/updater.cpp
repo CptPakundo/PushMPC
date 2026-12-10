@@ -570,7 +570,8 @@ int SelfTestCore(const std::wstring& dll, const std::wstring& runtimeRoot = L"")
     return report.find("\"adapter\": \"none") != std::string::npos ? 27 : 26;
 }
 // The runtime's load check (29): every DLL its manifest lists is opened as the engine opens it and freed: loaded with its imports from
-// its own folder, the runtime's root (the filter adds it) and System32 only (no PATH, no ML-runtime folder, no setting read); a file
+// its own folder and System32 only (no PATH, no ML-runtime folder, no setting read). The runtime's root serves the core's own DLLs, which
+// lie there: the engine has it on the search path only while the core loads (LoadApi), not for the DLLs of the other folders; a file
 // of data-only= is mapped as an image, not loaded. One line per file into outFile, flushed as it goes, "done" at the end:
 // "ok|<rel>"; "absent <DLLs>|<rel>" (all it lacks is a graphics driver's, driver-dlls=: not loadable on this PC, no fault of the
 // runtime); "fail <error>[ needs <DLLs>]|<rel>"; "crash|<rel>" (an exception on this thread: the child ends there, the loader's state
@@ -587,8 +588,8 @@ Names ManifestList(const Manifest& m, const char* key) {   // a |-separated mani
     }
     return r;
 }
-// what the import tables of a DLL and of the runtime's DLLs it needs name and neither the two folders nor System32 has (nothing of them runs)
-void MissingImports(const std::wstring& path, const std::wstring& root, Names& seen, Names& missing) {
+// what the import tables of a DLL and of the DLLs beside it that it needs name and neither its folder nor System32 has (nothing of them runs)
+void MissingImports(const std::wstring& path, Names& seen, Names& missing) {
     if (!seen.insert(Lower(path)).second) return;
     HMODULE h = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!h) return;
@@ -596,21 +597,20 @@ void MissingImports(const std::wstring& path, const std::wstring& root, Names& s
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     const DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
     for (auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + rva); rva && d->Name; ++d) {
-        const std::wstring n = Lower(Widen(base + d->Name)), own = JoinPath(ParentDir(path), n), shared = JoinPath(root, n);
-        if (FileExists(own)) MissingImports(own, root, seen, missing);
-        else if (FileExists(shared)) MissingImports(shared, root, seen, missing);
+        const std::wstring n = Lower(Widen(base + d->Name)), own = JoinPath(ParentDir(path), n);
+        if (FileExists(own)) MissingImports(own, seen, missing);
         else if (HMODULE s = LoadLibraryExW(n.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) FreeLibrary(s);
         else missing.insert(n);
     }
     FreeLibrary(h);
 }
-static bool OpenGuarded(const std::wstring& path, const std::wstring& root, bool dataOnly, DWORD* err, Names* seen, Names* missing) {
+static bool OpenGuarded(const std::wstring& path, bool dataOnly, DWORD* err, Names* seen, Names* missing) {
     __try {
         HMODULE h = LoadLibraryExW(path.c_str(), nullptr, dataOnly ? LOAD_LIBRARY_AS_IMAGE_RESOURCE
-                                   : LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32);
+                                   : LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         *err = h ? 0 : GetLastError();
         if (h) FreeLibrary(h);
-        else if (*err == ERROR_MOD_NOT_FOUND) MissingImports(path, root, *seen, *missing);
+        else if (*err == ERROR_MOD_NOT_FOUND) MissingImports(path, *seen, *missing);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -622,14 +622,13 @@ int SelfTestRuntime(const std::wstring& dir, const std::wstring& outFile) {
     FILE* f = nullptr;
     if (!m.valid || _wfopen_s(&f, outFile.c_str(), L"wb") != 0 || !f) return 30;
     const Names dataOnly = ManifestList(m, "data-only"), driver = ManifestList(m, "driver-dlls");
-    AddDllDirectory(dir.c_str());
     int rc = 0;
     for (auto& mf : m.files) {
         if (!IsDll(mf.rel)) continue;
         const std::string rel = Narrow(mf.rel);
         DWORD err = 0;
         Names seen, missing;
-        if (!OpenGuarded(JoinPath(dir, mf.rel), dir, dataOnly.count(Lower(mf.rel)) != 0, &err, &seen, &missing)) {
+        if (!OpenGuarded(JoinPath(dir, mf.rel), dataOnly.count(Lower(mf.rel)) != 0, &err, &seen, &missing)) {
             fprintf(f, "crash|%s\n", rel.c_str()); fflush(f); fclose(f);
             TerminateProcess(GetCurrentProcess(), 29);
         }
