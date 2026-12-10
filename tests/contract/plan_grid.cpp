@@ -244,8 +244,8 @@ LOGIC_MODULE(plan) {
         CHECK(AutoOffDef(Settings{}, wire::Values{}) == -1 && at < wire::kRowCount && AutoOffDef(Settings{}, off) == at);
     }
     {   // DLSS SR counts its own cost, not RTX VSR's; from NIS to a better upscaler is an upgrade, the way back and RTX VSR's own steps are not
-        Costs c; const double own = VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss); c.vsrScale = 3;
-        CHECK(own > 0 && VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss) == own && own != VsrCost(c, 1, false, 1.0, 0, Upscaler::Rtx) / 3);
+        Costs c; const double own = VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss, 0); c.vsrScale = 3;
+        CHECK(own > 0 && VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss, 0) == own && own != VsrCost(c, 1, false, 1.0, 0, Upscaler::Rtx, 0) / 3);
         const uint32_t fsr = CoreSrMethod(Upscaler::Fsr), nis = CoreSrMethod(Upscaler::Nis);
         CHECK(LeavesLastResort(nis, fsr) && !LeavesLastResort(fsr, nis) && !LeavesLastResort(nis, nis) && !LeavesLastResort(0, fsr));
         // a kept upscaler (the filter's holds) takes its own sharpness along: Auto's NIS 0, any other and a picked NIS the engine's, a pinned one everywhere
