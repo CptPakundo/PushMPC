@@ -91,7 +91,7 @@ struct Inv { const char* rule; int rows = 0; std::vector<std::string> bad; };
 // Known violations, each a finding reported to the orchestrator (never a rule bent to fit): the check wants exactly these
 // rows, so a new violation fails and so does a fix (then the row leaves this list). Empty since A2b: the two r7.noStep
 // rows (RTX 40, 59.94 fps drawn content, 4K 240 Hz HDR, Prefer visuals) came from Decide's deband and hold guards testing
-// the FG choice at RTX VSR level 4 while the Visuals VSR / VFG-tier step-down set the final plan; both now test planFg.
+// the FG choice at RTX VSR level 4 while the Visuals VSR / VFG-tier step-down set the final plan; both now test PlanFg.
 const std::map<std::string, std::vector<std::string>> kKnown = {};
 // wire.def: a pin at a shared-bit target's def compares as Auto (core_wire.h Slice), right only while Auto never resolves such a
 // row off its def (rows whose def is a legal pin word: an impl row's def 0 is no pin, so a policy value there is no violation); the first row Decide moved off its def under Auto, else -1. If it fires, Slice needs the hosts' per-row pins.

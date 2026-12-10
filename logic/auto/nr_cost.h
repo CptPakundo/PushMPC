@@ -128,7 +128,7 @@ inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
     }
     return false;
 }
-// NRS6: frame generation beside NR, a margin at every FG fit test (pickFor, fitsAt), waived for the running tier (its in-session
+// NRS6: frame generation beside NR, a margin at every FG fit test (PlanState::fits), waived for the running tier (its in-session
 // learned costs already carry the rise; a margin there would step the running graph down by itself). NRS4 measured, native 4K
 // 59.94p, RTX 5090: with FG beside NR the learned Base4kMs rose 1.55 -> ~3.5 ms and NR 1.034 -> ~1.15 ms per Mpx (+~1.0 ms at
 // 8.29 Mpx), ~3 ms in all, which the plan did not count. 2.5 ms at 4K, scaled by the frame size the base term uses (pixFg) [I:

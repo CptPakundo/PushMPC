@@ -204,12 +204,12 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
         int q = t.base;
         int mult = s.smoother != kAuto ? std::min(s.smoother, MaxMultiplier(m, g)) : PickMultiplier(p, m, q, stop);
         // Prefer visuals: the method's top quality at the highest multiplier that fits. VFG runs at High (the user,
-        // 2026-12-02: "Prefer Visuals goes for VFG at high"); where High cannot reach 2x here, Decide lowers RTX VSR's
-        // level below until it does. Other methods (PushFlow Quality): the top quality where it reaches 2x, else their
+        // 2026-12-02: "Prefer Visuals goes for VFG at high"); where High cannot reach 2x here, StartPick lowers RTX VSR's
+        // level until it does. Other methods (PushFlow Quality): the top quality where it reaches 2x, else their
         // base quality
         bool vfgVisuals = false;
         if (s.preset == AutoPreset::Visuals && m == FgMethod::Vfg && s.fgQuality == FgQuality::Auto) {
-            // a card too weak for VFG High at 2x at any RTX VSR level: VFG Medium, else VFG Low (Decide sets the tier)
+            // a card too weak for VFG High at 2x at any RTX VSR level: VFG Medium, else VFG Low (StartPick sets the tier)
             vfgVisuals = true; q = p.visTier == 2 ? t.fallback : p.visTier == 1 ? t.base : t.upgrade;
             if (s.smoother == kAuto) { stop.clear(); mult = PickMultiplier(p, m, q, stop); }
             // a pinned multiplier stays ("pinned values win"); the quality is Auto's: the highest that fits there, else Low
