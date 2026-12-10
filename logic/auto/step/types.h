@@ -1,49 +1,34 @@
-// pm::step facts: what the live Auto stepper (design: one pure step(state, facts, params, ...) for both Auto loops) is
-// given per event. Plain C++17 data: no OS, clock, I/O or globals; time only as nowMs from the host's clock. -1 = not known.
-// State / Params / Action land with their first user (S6a); PlanFacts' inputs are filled by the Decide move (C2).
+// pm::step::State: the facts of the graph that runs, and the one place that turns them into Decide's Running (plan_types.h). The host
+// reads the facts once per decision; pure: no clock, lock or thread. The rest of the stepper's state joins here (a06 to a12).
 #pragma once
-#include <cstdint>
+#include "../methods.h"      // the method and quality behind pushcore's numbers
+#include "../plan_types.h"   // Running
 
 namespace pm::step {
 
-enum class Ev : uint8_t { Window, PlanTick, Wake };
-enum class Wake : uint8_t { None, RateChange, Flush, Seek, SwapLanded, CostGaveUp, PlanDrop, NrCut, Settings };
+struct State {
+    bool active;                      // a graph delivers frames; without one only the guard's hysteresis stays (the next open's plan)
+    uint32_t fgRun;                   // the method pushcore reports (its own fallback included); none or unknown: no tier
+    const PushCoreSettings& applied;  // what the graph was asked for
+    bool rung2Avail;                  // the running VFG graph has the fast model loaded
+    bool swapLatch;                   // P603: Auto plans the swap behind the live rung: it costs the true tier, without rung 2
+    int costAsk, ladderCap;           // the ladder word: the per-frame-cost code (pending or landed) and the half's k (0 = none)
 
-// the renderer's own counts for one window (the screen evidence)
-enum class ScrUnknown : uint8_t { No, Stuck, Reset, Straddle };
-struct Screen { uint32_t expected = 0, drawn = 0, rdrop = 0; bool known = false; ScrUnknown unknown = ScrUnknown::No; int qpState = -1; };
-
-// one 250 ms admission window: delivery counts and the window's own facts
-struct WindowSample {
-    double nowMs = 0, winMs = -1;
-    int level = 0; uint32_t mult = 0; double srcStepMs = 0, refreshHz = 0;
-    uint64_t pres = 0, late = 0, dropped = 0, lateRaw = 0, heldOnTime = 0;
-    Screen scr;
-    bool holdExcused = false, heldNetOn = false;
+    Running running() const
+    {
+        Running r; r.guardFlowRunning = applied.multiplier >= 2 ? (applied.cutGuard == 3 ? 1 : 0) : -1;
+        if (!active) return r;
+        if (KnownFg(fgRun)) {
+            const FgMethod m = applied.multiplier >= 2 ? MethodOf(applied.fgBackend) : FgMethod::Auto;
+            r.fgRunningMethod = int(m); r.fgRunningQ = CoreFgQuality(m, applied); r.fgRunningMult = int(applied.multiplier); r.rung2Loaded = rung2Avail && !swapLatch;
+        }
+        r.nrRunningSize = applied.nr ? int(applied.nrSize) : -1;   // also without frame generation
+        r.ladderUpCap = costAsk; r.ladderFloor = swapLatch ? ladderCap : 0;
+        return r;
+    }
 };
-// the core's measured costs as the window saw them (today's stats; later the measurement account)
-struct CostFacts {
-    int statsOk = -1, busyRun = 0;
-    double fullRecentMs = -1; int fullRecentN = 0; double reducedRecentMs = -1; int reducedRecentN = 0;
-    double ratio = -1, routeMs = 0, predictedFull = -1, budget = -1, ageMs = -1;
-};
-// the seamless swap / quick start as the window saw it (-1 = no such moment)
-struct SwapFacts {
-    bool open = false, oldAttached = false, quickPhase = false, traceOpen = false, transition = false;
-    double msSinceStart = -1, msSinceHandover = -1, msSinceTeardown = -1;
-    uint32_t landSerial = 0;
-};
-// the PC's load (the load probe, measurement design M3): unknown until it exists
-enum class LoadTag : uint8_t { Unknown, Quiet, Shared, Throttled };
-struct LoadFacts { LoadTag tag = LoadTag::Unknown; bool othersBusy = false; double coreClkMHz = -1, memClkMHz = -1; };
-// Decide's inputs, all explicit (filled by the Decide move; placeholders until then)
-struct Settings; struct Source; struct Display; struct Gpu;
-struct PlanFacts { const Settings* settings = nullptr; const Source* source = nullptr; const Display* display = nullptr;
-                   const Gpu* gpu = nullptr; };   // Gpu carries the loaded core's Caps (logic/auto/caps.h)
-
-struct Facts {
-    Ev ev = Ev::Window; Wake why = Wake::None; double nowMs = 0;
-    WindowSample w; CostFacts cost; SwapFacts swap; LoadFacts load; PlanFacts plan;
-};
+static_assert(int(FgMethod::Auto) == 0);   // Running.fgRunningMethod: 0 = none
+// the plan the ladder's half would lift to: the tier must hold without rung 2 once the ladder lets it go (CAD-23), and nothing holds the multiplier up
+inline Running LiftTrial(Running r) { r.rung2Loaded = false; r.ladderFloor = 0; return r; }
 
 }  // namespace pm::step

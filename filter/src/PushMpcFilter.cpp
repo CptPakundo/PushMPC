@@ -81,6 +81,7 @@
 #include "PushMpcSideTraceWire.h"    // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
 #include "PushMpcNrWire.h"          // Neural Rendering's Auto presets: the dials to pushcore, SameGraph's NR part
 #include "PushMpcPacing.h"          // P71: the Deliver lead from the window's display, the late rule per pair
+#include "../../logic/auto/step/types.h"    // State: the running graph's facts -> Decide's Running
 #include "../../logic/settings/to_core.h"   // the one settings -> pushcore translation (ToCore)
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
@@ -6009,18 +6010,8 @@ pm::Choice CPushMpcFilter::DecideNow(const pm::Settings& s, const pm::Display& d
     { std::lock_guard<std::mutex> lk(m_autoLock); c = m_costs; g = m_gpu; run.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1; }
     return pm::Decide(s, SourceInfo(), d, c, g, run);
 }
-// a frame generation method this filter knows (PUSHCORE_FG_NONE and unknown ids: none)
-static bool KnownFg(uint32_t coreFg) { return coreFg <= PUSHCORE_FG_VPL || coreFg == PUSHCORE_FG_HELIXFG; }
-static pm::FgMethod MethodOf(uint32_t coreFg) { return KnownFg(coreFg) ? pm::FgMethod(int(coreFg) + 1) : pm::FgMethod::Auto; }
-// P583 (E): the running graph's FG tier for Decide's tier hysteresis (pm::TierHoldMs): method, quality as Decide's terms, multiplier
-static void SetRunningTier(pm::Running& c, const PushCoreSettings& a)
-{
-    const pm::FgMethod m = a.multiplier >= 2 ? MethodOf(a.fgBackend) : pm::FgMethod::Auto;
-    c.fgRunningMethod = m == pm::FgMethod::Auto ? 0 : int(m);
-    c.fgRunningQ = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
-    c.fgRunningMult = int(a.multiplier);
-    c.nrRunningSize = a.nr ? int(a.nrSize) : -1;   // NRS7: the NR-size step's raise spare
-}
+using pm::KnownFg;
+using pm::MethodOf;
 // P583 (E): FG quality as an "up is better" rank for the lateral rule (VFG and PushFlow only; other methods: -1 = no lateral)
 static int LateralRank(const PushCoreSettings& a)
 {
@@ -6305,7 +6296,7 @@ void CPushMpcFilter::LearnCosts()
     pm::Costs& c = m_costs;
     if (fg.size() >= pm::kFgFitMinSamples && KnownFg(m_fgRun)) {
         const pm::FgMethod m = MethodOf(m_fgRun);
-        const int q = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
+        const int q = pm::CoreFgQuality(m, a);
         const int key = pm::FgKeyOf(m, q);
         // the renderer's work for the shown frames runs on the same GPU meanwhile and stretches the batch: Decide adds it
         // separately (ShowCost), so it is taken out here (learned model 3), per sample at its pair's k (part A: the label)
@@ -6946,9 +6937,7 @@ void CPushMpcFilter::AutoLoop()
               nrRunning = m_mode == Mode::Active && m_applied.nr != 0;
               { pm::Settings sc = s; sc.autoCap = m_appliedSettings.autoCap;   // autoCap is re-resolved below: a cap change is no NR input
                 nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved); }
-              run.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
-              if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(run, m_applied); run.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; }
-              if (m_mode == Mode::Active) run.nrRunningSize = m_applied.nr ? int(m_applied.nrSize) : -1; }   // NRS7: also with FG off   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
+              run = pm::step::State{ m_mode == Mode::Active, m_fgRun, m_applied, m_rung2Avail.load(), ladSwapLatch, ladTickWord.costAsk, ladTickWord.cap }.running(); }
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
             {
                 // W3c-2: Neural Rendering Auto's switch-off for measured hand-drawn animation waits for the next scene cut
@@ -6973,9 +6962,6 @@ void CPushMpcFilter::AutoLoop()
                                    : std::format("Auto: Neural Rendering {}: the switch-off ended (an input changed, Neural Rendering left the presets or Auto is off): decided again", nrWord));
                 }
             }
-            // P683 (B2b-1): Auto plans under the ladder word's cost ask (pending or landed; 0 with the switch off). The multiplier hold
-            // (autoCap latched at the ask) is B2b-2
-            if (m_mode == Mode::Active && ladTickWord.costAsk > 0) run.ladderUpCap = ladTickWord.costAsk;
             // P707 (B2b-2a part 2): the multiplier hold, latched at the ask; fed ONLY to Decide's settings copies (s.autoCap stays the
             // resolved cap for every settings compare: the P461/P464 keeps, "delivery check", capOnly)
             {
@@ -6992,12 +6978,10 @@ void CPushMpcFilter::AutoLoop()
             // delivery cap only says whether dropping the ladder cap would need a new graph (LadderTrialIsSwap; built multiplier 0 = a swap)
             // CAD-22: the same trial (no ladder cap, the hold kept) also says whether the half's lift fits: a k above the cap on Auto's
             // measured costs within its budget margin (m_ladLiftFits, the half's up gate after a re-trip). One trial, two readers
-            // CAD-23: the trial costs WITHOUT rung 2 (the tier the lifted k must hold once the ladder lets rung 2 go; as the latch costs).
             bool realSwap = false, liftFits = false;
             if (ladTickWord.cap > 0 && m_mode == Mode::Active) {
                 pm::Settings ts = s; ts.autoCap = pm::LadderMultHoldCap(m_autoCap, m_ladMultHold);   // P707: + the hold
-                pm::Running trun = run; trun.rung2Loaded = false;
-                const pm::Choice tc = pm::Decide(ts, src, d, costs, g, trun);
+                const pm::Choice tc = pm::Decide(ts, src, d, costs, g, pm::step::LiftTrial(run));
                 liftFits = pm::GraphMultOf(tc) > ladTickWord.cap;
                 if (ladSwapLatch && !ladAskQpc) {
                     PlanSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
@@ -7005,12 +6989,9 @@ void CPushMpcFilter::AutoLoop()
                 }
             }
             if (m_ladLiftFits.exchange(liftFits) != liftFits && ladTickWord.cap > 0) Log(std::format("FG ladder: the half's lift {} on Auto's measured costs (no ladder cap; cap {}x) [CAD-22]", liftFits ? "fits" : "does not fit", ladTickWord.cap));
-            // While the latch holds with the cap on, the half's k is Auto's multiplier floor (Running.ladderFloor, set AFTER the trial: the trial
-            // stays the no-ladder Decide) AND its cap (CAD-24: the latch keeps the merged cap; its liveCap bounds the GRAPH k): the latched
+            // While the latch holds with the cap on, the half's k is Auto's multiplier floor (Running.ladderFloor; the trial has none) AND its cap (CAD-24: the latch keeps the merged cap; its liveCap bounds the GRAPH k): the latched
             // Decide takes per-frame cost at the half's k; the only re-raise is this trial's fit (m_ladLiftFits -> LadderHalfUpOk)
-            const bool ladFloorOn = m_mode == Mode::Active && ladSwapLatch && ladTickWord.cap > 0;
-            if (ladFloorOn) run.ladderFloor = ladTickWord.cap;
-            if (const int rawWas = ladCapRead.raw; (ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch && !ladFloorOn, ladAskQpc != 0, realSwap)).raw != rawWas) recTag(pm::CapJustTightened(ladCapRead.raw, rawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
+            if (const int rawWas = ladCapRead.raw; (ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch && !run.ladderFloor, ladAskQpc != 0, realSwap)).raw != rawWas) recTag(pm::CapJustTightened(ladCapRead.raw, rawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
             s.autoCap = ladCapRead.resolved;
             { pm::Settings sd = s; sd.autoCap = pm::LadderMultHoldCap(ladCapRead.resolved, m_ladMultHold); c = pm::Decide(sd, src, d, costs, g, run); recTag.In(serial, sd, src, d, m_learnSession, c); }   // P707: the hold, Decide's copy only
             {   // P676 (B1): trial Decide under the next ladder upscaler cap at the running multiplier -> the cost availability
@@ -7041,7 +7022,7 @@ void CPushMpcFilter::AutoLoop()
         std::wstring running = L"not running";
         if (m_mode == Mode::Active) {
             const pm::FgMethod rm = MethodOf(m_fgRun);
-            const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
+            const int rq = pm::CoreFgQuality(rm, applied);
             running = !KnownFg(m_fgRun) || applied.multiplier < 2 ? std::wstring(L"off")
                     : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm, labelGpu), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm, labelGpu.core)),
                                   *pm::QualityName(rm, rq) ? std::wstring(L" ") + pm::QualityName(rm, rq) : std::wstring(), m_cutGuardRun ? (c.guardNote.empty() ? std::wstring(L"on") : L"on, " + c.guardNote) : std::wstring(L"off"));
@@ -7065,7 +7046,7 @@ void CPushMpcFilter::AutoLoop()
                 const pm::FgMethod rm = MethodOf(m_fgRun);
                 st.fg = applied.multiplier >= 2 && KnownFg(m_fgRun);
                 st.fgMethod = rm; st.multiplier = int(applied.multiplier);
-                st.fgQuality = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
+                st.fgQuality = pm::CoreFgQuality(rm, applied);
                 const pm::Upscaler ru = pm::UpscalerOfCore(m_srRun);   // the upscaler that runs (PushCoreStats.srMethod): none and a plain resize show none
                 st.sr = ru != pm::Upscaler::Auto; st.srMethod = ru; st.srLevel = int(applied.srQuality); st.animeModel = m_animeSrModelNow.load();
                 // P871: the conversion that RUNS, not the setting; P873: fed the OUTPUT FORMAT (SetItm's input), not the display's HDR
@@ -7286,7 +7267,7 @@ void CPushMpcFilter::AutoLoop()
             KeepRunningSr();
             // the plan's FG quality was costed for the anime upscaler: it stays as it runs too (no new pairing of the two)
             next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
-            c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(cur.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (cur.fgLite ? pm::kDlssgLiteQ : 0) : int(cur.vfgQuality);
+            c.fgQuality = pm::CoreFgQuality(c.fgMethod, cur);
             recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: the upscaler stays as it runs (no switch to the anime upscaler at {}x for now) [P464]", s.autoCap, cur.multiplier)); }
         }
         if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && next.srMethod == cur.srMethod) {
@@ -7296,7 +7277,7 @@ void CPushMpcFilter::AutoLoop()
             if (cur.fgLite && !next.fgLite) { next.fgLite = cur.fgLite; held = true; }
             if (next.sr && next.srQuality > cur.srQuality) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); held = true; }
             if (held) {
-                c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(next.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (next.fgLite ? pm::kDlssgLiteQ : 0) : int(next.vfgQuality);
+                c.fgQuality = pm::CoreFgQuality(c.fgMethod, next);
                 recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: no FG quality / VSR level raise at {}x for now [P461]", s.autoCap, cur.multiplier)); }
             }
         }
@@ -7312,7 +7293,7 @@ void CPushMpcFilter::AutoLoop()
                                 s.autoCap, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality));
                 next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
                 if (next.sr) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); }
-                c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(cur.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (cur.fgLite ? pm::kDlssgLiteQ : 0) : int(cur.vfgQuality);
+                c.fgQuality = pm::CoreFgQuality(c.fgMethod, cur);
             }
             const uint32_t wantM = next.srMethod, wantA = next.animeSrModel, wantG = next.cutGuard, wantH = next.holdFlags;
             const unsigned kept = pm::CapStepKeepRunning(cur, next);
@@ -7353,7 +7334,7 @@ void CPushMpcFilter::AutoLoop()
         // the frame generation part of a graph's settings as Decide's terms (method, multiplier, quality) for the growth rule
         auto FgOf = [](const PushCoreSettings& p) {
             pm::Choice x; x.multiplier = int(p.multiplier); x.fgMethod = MethodOf(p.fgBackend);
-            x.fgQuality = x.fgMethod == pm::FgMethod::PushFlow ? int(p.fgTier) : x.fgMethod == pm::FgMethod::Dlssg ? (p.fgLite ? pm::kDlssgLiteQ : 0) : int(p.vfgQuality);
+            x.fgQuality = pm::CoreFgQuality(x.fgMethod, p);
             return x;
         };
         pm::RouteSeen::Due routeKind = m_routeSeen.Check(rw);

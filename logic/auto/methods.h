@@ -115,6 +115,10 @@ inline int MaxMultiplier(FgMethod m, const Gpu& g) { const int c = MaxMultiplier
 inline int LiveMax(FgMethod m, const Gpu& g, bool ivsr, int cap) { return std::min(cap >= 2 ? cap : g.core.Max(), ivsr ? 0 : m == FgMethod::Vfg && g.nativeVfg() ? MaxMultiplier(m, g) : m == FgMethod::PushFlow ? std::min(4, MaxMultiplier(m, g)) : 0); }   // the highest k part B may vary live (pushcore liveMultiplierOk: VFG native NVIDIA its ceiling, PushFlow 2..4; Intel VSR, VPL, XeFG, DLSS-G, FSR FG, DirectML VFG rebuild), within Auto's delivery cap
 // pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
 inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
+// ... and back: the method of pushcore's number (PUSHCORE_FG_NONE and unknown ones: none, Auto), and the quality its settings hold for it
+inline bool KnownFg(uint32_t coreFg) { return coreFg <= PUSHCORE_FG_VPL || coreFg == PUSHCORE_FG_HELIXFG; }
+inline FgMethod MethodOf(uint32_t coreFg) { return KnownFg(coreFg) ? FgMethod(int(coreFg) + 1) : FgMethod::Auto; }
+inline int CoreFgQuality(FgMethod m, const PushCoreSettings& a) { return m == FgMethod::PushFlow ? int(a.fgTier) : m == FgMethod::Dlssg ? (a.fgLite ? kDlssgLiteQ : 0) : int(a.vfgQuality); }
 // base quality, upgrade, and the fallback when the base cannot reach 2x (VFG: Medium -> High, Low; PushFlow: Balanced -> Quality, Fast);
 // the user's FG quality fixes it. lite: the GPU has DLSS-G's FG Lite: Auto takes it where it reaches a higher multiplier, quality Low means it
 struct Tiers { int base, upgrade, fallback; };
