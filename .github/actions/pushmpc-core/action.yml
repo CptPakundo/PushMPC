@@ -321,11 +321,10 @@ runs:
         if ('${{ inputs.fresh }}' -eq 'true') { 'SCCACHE_RECACHE=1' | Out-File -Append -Encoding utf8 $env:GITHUB_ENV; Write-Host 'tag build: SCCACHE_RECACHE=1' }
         & $exe --version
 
-    # the key is taken before the build: the filter, updater and plugin builds write into repo/*/bin
     - name: Compiler cache key
       id: sccache-key
       shell: bash
-      run: echo "key=pushmpc-sccache-core-$PUSHFPS_COMMIT-${{ hashFiles('repo/pushmpc/**', 'repo/logic/**', 'repo/platform/**', 'repo/patches/**', 'repo/scripts/engine-pin.json', 'repo/scripts/engine-tree.ps1', 'repo/filter/**', 'repo/updater/**', 'repo/vsplugin/**') }}" >> "$GITHUB_OUTPUT"
+      run: k=$(sh repo/.github/actions/pushmpc-core/key.sh repo any); echo "key=pushmpc-sccache-core-$PUSHFPS_COMMIT-${k##*-}" >> "$GITHUB_OUTPUT"   # the core build's one input list
 
     - name: Restore the compiler cache
       id: sccache-cache
