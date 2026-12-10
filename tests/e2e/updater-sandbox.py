@@ -290,7 +290,7 @@ try:
             dll = os.path.join(INS, 'core', 'pushcore.dll'); r = script('rollback', '-Component', 'core')
             expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
     load_check(); ms_files()
-    expect('all', 'no regsvr32 call', not any('regsvr32' in open(os.path.join(i, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read() for i in INSES))
+    expect('all', 'no regsvr32 call', not any('regsvr32' in open(l, encoding='utf-8', errors='replace').read() for i in INSES for l in glob.glob(os.path.join(i, 'logs', 'updater.log'))))
 finally:
     subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
     if '--keep' not in sys.argv: shutil.rmtree(WORK, ignore_errors=True)
