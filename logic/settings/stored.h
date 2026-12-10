@@ -1,0 +1,102 @@
+// The ONE reader and writer of stored settings, over the generated rows (schema/settings.json -> settings_table.h): what a
+// stored value means, what a value is stored as. Pure: a store (platform/store) hands in get / put / del by value name. Every
+// rule is a column of the row (words, reads, range, pin, maxLen, before, mirror); a row is never named here.
+#pragma once
+#include <cstring>
+#include <cwchar>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include "logic/settings/settings.h"
+
+namespace pm { namespace stored {
+
+using settings::Desc;
+struct Value { std::wstring text; bool number = false; };   // as text, "" = absent or of no readable type; number: stored as a number
+
+inline bool Stored(const Desc& d) { return std::string_view(d.store) != "none"; }
+inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.store) != "read"; }
+inline bool AsNumber(const Desc& d) { return std::string_view(d.store) == "dword"; }
+inline std::wstring Wide(const char* ascii) { return std::wstring(ascii, ascii + std::strlen(ascii)); }
+template <class T> inline constexpr bool kText = requires(T& t) { t.empty(); };
+
+// the stored value into its member; one the row does not take leaves the member as it is
+template <class T> void ReadValue(const Desc& d, const Value& v, T& out)
+{
+    const std::wstring& s = v.text;
+    const std::wstring_view w = s;
+    if constexpr (kText<T>) {   // a narrow member takes a printable ASCII id; the row's words all stand for "none"
+        constexpr bool kNarrow = sizeof(typename T::value_type) == 1;
+        T t;
+        for (const wchar_t c : s)
+            if ((!kNarrow || (c > L' ' && c <= L'~')) && (!d.maxLen || t.size() < size_t(d.maxLen))) t += typename T::value_type(c);
+        if (wire::FindWord(d.words, d.nWords, std::basic_string_view<typename T::value_type>(t))) t.clear();
+        out = t;
+    } else if (v.number && AsNumber(d)) out = T(s != L"0");
+    else if (const settings::Word* k = wire::FindWord(d.words, d.nReads, w)) out = T(int(k->v));
+    else if (int n = 0; d.pin) { if (wire::Parse(d, w, n)) out = T(n); }
+    else if (d.ranged) {   // the number the text starts with
+        wchar_t* end = nullptr;
+        const auto n = [&] { if constexpr (std::is_floating_point_v<T>) return T(std::wcstod(s.c_str(), &end)); else return std::wcstol(s.c_str(), &end, 10); }();
+        if (end != s.c_str() && d.lo <= n && n <= d.hi) out = T(n);
+    }
+}
+// what a member is stored as; a value the row does not know is stored as the default
+template <class T> std::wstring TextOf(const Desc& d, const T& m)
+{
+    if constexpr (kText<T>) return m.empty() ? Wide(d.def) : std::wstring(m.begin(), m.end());
+    else {
+        for (int i = 0; i < d.nWords; ++i) if (!d.words[i].means && d.words[i].v == double(m)) return Wide(d.words[i].word);
+        if (!d.ranged || !(d.lo <= double(m) && double(m) <= d.hi)) return Wide(d.def);
+        if constexpr (std::is_floating_point_v<T>) return DecimalStr(m); else return std::to_wstring(int(m));
+    }
+}
+// the value an older build would have stored for v (Mirror, settings_table.h)
+inline const char* MirrorWord(const settings::Mirror& m, double v)
+{
+    for (int i = 0; i < m.nWrites; ++i) if (m.writes[i].v == v) return m.writes[i].word;
+    return "";
+}
+
+// get(value name) -> Value; every row starts at its own default word
+template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable)
+{
+    Settings s;
+    const long version = std::wcstol(get(settings::kVersionKey).text.c_str(), nullptr, 10);
+    for (int i = 0; i < settings::kCount; ++i) {
+        const Desc& d = table[i];
+        if (Stored(d)) settings::Visit(s, i, [&](auto& m) {
+            using T = std::remove_reference_t<decltype(m)>;
+            ReadValue(d, Value{ Wide(d.def) }, m);
+            const Value v = get(d.key);
+            ReadValue(d, v, m);
+            if constexpr (!kText<T>) {
+                if (d.before && version < d.before->version && double(m) == d.before->v) m = T(int(d.before->means));
+                if (d.mirror) {   // an old word that is not what this value would have left there was written later, by an older build: it wins
+                    const std::wstring old = get(d.mirror->key).text;
+                    const settings::Word* o = wire::FindWord(d.mirror->reads, v.text.empty() ? d.mirror->nAll : d.mirror->nReads, std::wstring_view(old));
+                    if (o && (v.text.empty() || o != wire::FindWord(d.mirror->reads, d.mirror->nReads, std::string_view(MirrorWord(*d.mirror, double(m)))))) m = T(int(o->v));
+                }
+            }
+        });
+    }
+    return s;
+}
+// put(value name, Value), del(value name); a row whose default is no value (an empty word, a pin) is deleted at its default
+template <class Put, class Del> void Write(const Settings& s, Put&& put, Del&& del, const Desc* table = settings::kTable)
+{
+    put(settings::kVersionKey, Value{ Wide(settings::kVersion) });
+    for (int i = 0; i < settings::kCount; ++i) {
+        const Desc& d = table[i];
+        if (Writable(d)) settings::Visit(s, i, [&](const auto& m) {
+            const std::wstring w = TextOf(d, m);
+            if constexpr (!kText<std::remove_cvref_t<decltype(m)>>) {
+                if (AsNumber(d)) { put(d.key, Value{ double(m) != 0 ? L"1" : L"0", true }); return; }
+                if (d.mirror) put(d.mirror->key, Value{ Wide(MirrorWord(*d.mirror, double(m))) });
+            }
+            if (w.empty() || (d.pin && w == Wide(d.def))) del(d.key); else put(d.key, Value{ w });
+        });
+    }
+}
+
+} }  // namespace pm::stored

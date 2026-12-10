@@ -33,6 +33,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_roo
 add_library(pm_pushfps_portable STATIC "${VS}/third_party/pushfps-portable/src/Motion.cpp" "${VS}/third_party/pushfps-portable/src/Interpolate.cpp")
 target_include_directories(pm_pushfps_portable PUBLIC "${VS}/third_party/pushfps-portable/include")
 add_library(pm_engine_portable STATIC "${VS}/engines/portable/portable_engine.cpp" src/engine_portable.cpp src/pm_comb.cpp src/pm_deint.cpp src/pm_ivtc.cpp)
+pm_folder_sources(pm_engine_portable engines/portable/*.cpp routes/vlc/src/*.cpp EXCEPT pm_dmabuf_vk)
 target_include_directories(pm_engine_portable PUBLIC "${VS}/engines/portable" "${VS}/src" src)
 target_include_directories(pm_engine_portable PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../pushmpc/include")   # content_detect.h (pm_comb.cpp: interlacing)
 target_link_libraries(pm_engine_portable PUBLIC pm_pushfps_portable Threads::Threads)
@@ -74,6 +75,7 @@ if(PM_GPU)
   if(EXISTS "${PM_VULKAN_HEADERS_DIR}/include/vulkan/vulkan_core.h" AND EXISTS "${PM_VOLK_DIR}/volk.c")
     add_library(pm_engine_gpu STATIC "${VS}/engines/gpu/vk_context.cpp" "${VS}/engines/gpu/gpu_engine.cpp"
       "${VS}/engines/gpu/subtitle_hold.cpp" "${VS}/third_party/pushfps-portable/src/CrosshairHold.cpp" "${PM_VOLK_DIR}/volk.c")
+    pm_folder_sources(pm_engine_gpu engines/gpu/*.cpp)
     target_include_directories(pm_engine_gpu PUBLIC "${VS}/engines/gpu" "${PM_VULKAN_HEADERS_DIR}/include" "${PM_VOLK_DIR}"
       "${VS}/third_party/nis" PRIVATE "${VS}/engines/gpu/spv")
     target_compile_definitions(pm_engine_gpu PUBLIC PMVS_GPU VK_NO_PROTOTYPES)
@@ -122,6 +124,7 @@ endif()
 message(STATUS "PushMPC VLC: zero copy (VA-API dmabuf -> GPU engine) ${PM_ZEROCOPY}")
 
 add_library(pushmpc_plugin SHARED src/pushmpc_vlc.c src/display_hz.c src/engine_pushcore.c src/pm_snap_boot.c src/pm_hw.c src/pm_content.c)
+pm_folder_sources(pushmpc_plugin routes/vlc/src/*.c EXCEPT pm_cvpx)
 set_target_properties(pushmpc_plugin PROPERTIES PREFIX "lib" OUTPUT_NAME "pushmpc_plugin")
 target_include_directories(pushmpc_plugin PRIVATE "${VLC_PLUGIN_INCLUDE}" src "${CMAKE_CURRENT_SOURCE_DIR}/../pushmpc/content-shim/include")
 target_compile_definitions(pushmpc_plugin PRIVATE __PLUGIN__ MODULE_STRING="pushmpc" _FILE_OFFSET_BITS=64 _REENTRANT _THREAD_SAFE)

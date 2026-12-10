@@ -24,7 +24,7 @@ on:
       veyra_tag: { description: 'upstream: Veyra tag to try (empty = its latest release)', default: '' }
       pushfps_tag: { description: 'upstream: PushFPS tag to try (empty = its latest release)', default: '' }
   push:
-    paths: ['scripts/pushmpc-install.ps1', 'scripts/pm_fetch.ps1', 'scripts/runtime-pins.json', 'scripts/pushmpc-capture.ps1', 'scripts/app-webview-pin.json', 'scripts/vapoursynth-pin.json', 'scripts/pushmpc-plex.ps1', '.github/workflows/pins.yml']
+    paths: ['scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pm_fetch.ps1', 'scripts/runtime-pins.json', 'scripts/pushmpc-capture.ps1', 'scripts/app-webview-pin.json', 'scripts/vapoursynth-pin.json', 'scripts/pushmpc-plex.ps1', '.github/workflows/pins.yml']
 
 permissions:
   contents: read

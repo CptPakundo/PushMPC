@@ -9,7 +9,8 @@
 // run it through filter/tools/sink_host_run.ps1, which exports that key before, applies test settings (-Set Smoother=Off)
 // and afterwards deletes, re-imports and byte-compares it.
 //
-// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>]
+// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>]
+//   --slow: the graph runs on a clock n times slower than real time, so a frame has n times the time before it is late (route-smoke.sh)
 //   --start: seek the graph there (IMediaSeeking::SetPositions, absolute, stop untouched) while stopped, before Run; the
 //   hr and the position read back are printed; a failed seek ends the run with exit 1 (it never plays from 0 silently).
 //   side trace file: set as PUSHMPC_SIDE_TRACE for the filter (before it is loaded); use a fresh file per run. The host
@@ -128,6 +129,15 @@ private:
     ID3D11Device* m_dev = nullptr;
 };
 
+// the graph's clock for --slow=<n>
+class CSlowClock : public CBaseReferenceClock {
+public:
+    CSlowClock(HRESULT* phr, int n) : CBaseReferenceClock(L"PushMPC slow clock", nullptr, phr), m_n(n) {}
+    REFERENCE_TIME GetPrivateTime() override { return CBaseReferenceClock::GetPrivateTime() / m_n; }
+private:
+    const int m_n;
+};
+
 class CSink : public CBaseRenderer {
 public:
     explicit CSink(HRESULT* phr) : CBaseRenderer(kSink, L"PushMPC test sink", nullptr, phr) {}
@@ -233,17 +243,18 @@ std::wstring FilterLog()
 
 int wmain(int argc, wchar_t** argv)
 {
-    // the named switch --start=<seconds> may stand anywhere; it is taken out before the positional arguments are read
-    double startSec = 0;
+    // the named switches may stand anywhere; they are taken out before the positional arguments are read
+    double startSec = 0; int slow = 1;
     {
         int w = 1;
         for (int r = 1; r < argc; ++r) {
             if (std::wcsncmp(argv[r], L"--start=", 8) == 0) { startSec = std::clamp(_wtof(argv[r] + 8), 0.0, 86400.0); continue; }
+            if (std::wcsncmp(argv[r], L"--slow=", 7) == 0) { slow = std::clamp(_wtoi(argv[r] + 7), 1, 100); continue; }
             argv[w++] = argv[r];
         }
         argc = w;
     }
-    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>]\n"); return 1; }
+    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>]\n"); return 1; }
     const std::wstring ax = argv[1], clip = argv[2];
     const int seconds = argc > 3 ? std::clamp(_wtoi(argv[3]), 1, 600) : 15;
     if (argc > 4) SetEnvironmentVariableW(L"PUSHMPC_SIDE_TRACE", argv[4]);   // before the filter (static CRT) is loaded
@@ -304,6 +315,11 @@ int wmain(int argc, wchar_t** argv)
                 std::printf("start: SetPositions %.3f s -> 0x%08lX; position read back %.3f s (0x%08lX)\n", startSec, hr, got / 1e7, gr);
                 ok = step(hr, "SetPositions (start)");
             }
+        }
+        Com<IReferenceClock> clock; Com<IMediaFilter> mf;
+        if (ok && slow > 1) {
+            auto* c = new CSlowClock(&shr, slow); c->AddRef(); clock.p = c;
+            ok = step(shr, "slow clock") && step(graph->QueryInterface(IID_PPV_ARGS(&mf)), "IMediaFilter") && step(mf->SetSyncSource(clock.p), "SetSyncSource");
         }
         Com<IMediaControl> mc; Com<IMediaEvent> me;
         if (ok) ok = step(graph->QueryInterface(IID_PPV_ARGS(&mc)), "IMediaControl") && step(mc->Run(), "Run");

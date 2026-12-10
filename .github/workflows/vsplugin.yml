@@ -60,10 +60,10 @@ name: vsplugin
 
 on:
   push:
-    paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h',
+    paths: ['logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'routes/capture/shaders/**', 'capture/spv/**', 'routes/capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
             'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*', '.github/workflows/vsplugin.yml']
   pull_request:
-    paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h',
+    paths: ['logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
             'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*']
   workflow_dispatch:
     inputs:
@@ -105,12 +105,12 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           scripts/ci-changes.sh \
-          'build|push pr|*|vsplugin/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml' \
+          'build|push pr|*|vsplugin/** routes/vapoursynth/** engines/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml' \
           'build|pr|*|logic/**' \
-          'portable|push pr|*|vsplugin/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
-          'portable|pr|*|logic/** pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
-          'gpu|push|*|vsplugin/** logic/picture/** capture/shaders/** capture/spv/** pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* .github/workflows/vsplugin.yml' \
-          'nvl|push|track/nvidia-linux track/nvidia-linux-2|logic/** vsplugin/** pushmpc/include/pushmpc/hud_lock*.h pushmpc/include/pushmpc/hud_scene.h scripts/nvidia-vfx-* scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml'
+          'portable|push pr|*|vsplugin/** routes/vapoursynth/** engines/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
+          'portable|pr|*|logic/** pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
+          'gpu|push|*|vsplugin/** routes/vapoursynth/** engines/** logic/picture/** capture/shaders/** routes/capture/shaders/** capture/spv/** routes/capture/spv/** pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* .github/workflows/vsplugin.yml' \
+          'nvl|push|track/nvidia-linux track/nvidia-linux-2|logic/** vsplugin/** routes/vapoursynth/** engines/** pushmpc/include/pushmpc/hud_lock*.h engine/include/pushmpc/hud_lock*.h pushmpc/include/pushmpc/hud_scene.h scripts/nvidia-vfx-* scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml'
 
   build:
     needs: changes
@@ -780,7 +780,7 @@ jobs:
           done
           f="$d/glslang.zip"; [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "$(j glslang windows url)"
           echo "$(j glslang windows sha256)  $f" | sha256sum -c -
-          mkdir -p "$d/glslang" && (cd "$d/glslang" && unzip -qo "$f")
+          python -m zipfile -e "$f" "$d/glslang"   # the runner image has no unzip since 2026-12-07
           g=$(find "$d/glslang" -name glslangValidator.exe | head -1); [ -n "$g" ] || g=$(find "$d/glslang" -name glslang.exe | head -1)
           echo "VKH=$(cygpath -m "$d/vulkanHeaders")" >> "$GITHUB_ENV"; echo "VOLK=$(cygpath -m "$d/volk")" >> "$GITHUB_ENV"; echo "GLSLANG=$(cygpath -m "$g")" >> "$GITHUB_ENV"
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit

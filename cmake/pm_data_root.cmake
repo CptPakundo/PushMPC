@@ -1,6 +1,7 @@
 # pm_data_root: the Windows bodies of pushmpc/include/pushmpc/pm_data_root.h (pushmpc/src/pm_data_root.cpp) as one static
 # library each binary links (its module walk resolves the binary that linked it); off Windows the header is inline and
 # this is an empty interface target, so every host writes one unconditional target_link_libraries(<t> PRIVATE pm_data_root).
+include("${CMAKE_CURRENT_LIST_DIR}/pm_folders.cmake")   # the include root and pm_folder_sources, for every target here
 if(NOT TARGET pm_data_root)
   if(WIN32)
     add_library(pm_data_root STATIC "${CMAKE_CURRENT_LIST_DIR}/../pushmpc/src/pm_data_root.cpp")

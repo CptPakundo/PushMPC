@@ -12,6 +12,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # static CRT: one self-contain
 set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_library(pm_pushcore SHARED pm_pushcore.cpp "${ROOT}/vsplugin/src/corehost.cpp")
+pm_folder_sources(pm_pushcore routes/vlc/pushcore_bridge/*.cpp EXCEPT pm_pc_zc_test pm_pc_abi_test pm_pcsr_test)
 target_include_directories(pm_pushcore PRIVATE . "${ROOT}/vsplugin/src" "${ROOT}/filter/src" "${ROOT}/pushmpc/include" "${ROOT}/mpvnative/include")
 target_compile_definitions(pm_pushcore PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_compile_options(pm_pushcore PRIVATE /W3 /EHsc /O2 /utf-8)

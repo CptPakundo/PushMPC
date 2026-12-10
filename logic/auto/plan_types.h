@@ -159,4 +159,6 @@ inline constexpr double kDebandAnimeLowBpp = 0.5;
 // VSR style Auto: Blu-ray class at or above this (1080p H.264 remux 0.5-0.7, UHD HEVC ~0.68): high bitrate
 inline constexpr double kHighBitrateBpp = 0.40;
 
+// CAD-16: a Choice's graph k (the multiplier its graph is built at: part B's built, else the plan's) = the running k the FG ladder holds
+template <class C> inline int GraphMultOf(const C& c) { return std::max(c.multiplier, c.built); }
 } // namespace pm

@@ -1,0 +1,175 @@
+// pm::step, the moves: a step down or up the ladder in two phases. Plan (PlanDown, PlanUp, PlanFlush) decides the move and the
+// ctl to store; the host stores it in the one word; only when that store held, Commit does the step's bookkeeping. A store lost
+// to a new graph leaves what Plan wrote before it (the position sync, the ask-lowering stamp) and nothing else, as before.
+// No clock, lock, log or thread: the host fills MoveFacts, stores, sets the grace (another thread's too) and writes the lines.
+#pragma once
+#include "ladder.h"
+
+namespace pm::step {
+
+// State, the rungs: the ladder controller, the re-trip counts with their stamps (rung 2: the last return; lower: the last ask
+// lowering) and the last change into or out of rung 2. The half's re-trip count stays in the ctl: its age there is summed tick
+// time (msSinceHalfUp), not a stamp
+struct Retrip { int count = 0; int64_t at = 0; };
+struct Rungs { LadderCtl ctl; Retrip rung2, lower; int64_t rung2Change = 0; };
+
+// Facts of one move. level and rung2On are the atomics as read (the copier's writes win); the ctl's own position can differ
+struct MoveFacts {
+    int64_t q = 0; double freq = 1.0;
+    int level = 0; bool rung2On = false;
+    bool fast = false; int halfPub = 0, halfFor = 0, graphK = 0, costNext = 0;   // what the rungs' availability is made from
+    bool anySwapOpen = false;
+    uint32_t landSerial = 0, pubFor = 0; double sinceLandMs = kPostLandHoldMs;     // the last landing and the one Auto republished for
+    bool liftFits = false, fullFits = false, rateChanged = false;
+    uint64_t pres = 0, late = 0;
+    double predictedFull = -1.0, budget = 0.0, reducedPredicted = -1.0, reducedWindowMs = 0.0, routeMs = 0.0;
+};
+inline double SinceMs(const MoveFacts& f, int64_t stamp, double never) { return stamp ? TickMs(f.q - stamp, f.freq) : never; }
+inline RungAvail Avail(const LadderCtl& c, const MoveFacts& f)
+{
+    return LadderAvailLive(c, f.fast, f.halfPub, f.halfFor, f.graphK, LadderCostDeliverCode(kLadderCostLive, f.costNext, f.anySwapOpen));
+}
+
+enum class Move : uint8_t { None, Held, Withdrawn, CostAsk, Rung2, Down, HalfUp, Rung2Up, AskLowered, Up, RateRung2, RateDown, FlushUp, GiveUp, HalfLanded, CostLanded, Rung2Lost };
+inline bool IsDown(Move k) { return k >= Move::Held && k <= Move::Down; }   // what PlanDown returns
+struct Plan {
+    Move kind = Move::None; LadderCtl ctl;        // the ctl to store
+    int level = 0;                                // the level after the move
+    bool postLand = false, costReleased = false;  // Held by a landing Auto has not republished for; a severe window let the step pass a pending cost ask
+    bool r2Was = false;
+    int graceWas = 0;                             // CostLanded: the grace as read (the landing keeps a longer one)
+    uint32_t pres = 0, late = 0; int wins = 0;    // the delivery history the step was taken on
+    int good = 0, need = 0, takenWas = 0;         // clean windows; rung 2's damped need; the cost code before the lowering
+    const char* why = ""; double reduced = -1.0;
+};
+
+inline Plan PlanDown(const Evidence& e, Rungs& r, const MoveFacts& f, bool backstop, bool costRelease)
+{
+    Plan m; m.level = f.level; m.kind = Move::Held;
+    if (LadderPostLandHeld(backstop, f.landSerial, f.pubFor, f.sinceLandMs)) { m.postLand = true; return m; }
+    if (LadderStepHeld(r.ctl, backstop, costRelease)) return m;
+    m.wins = e.histN;
+    for (int i = 0; i < e.histN; ++i) { m.pres += e.hist[i].pres; m.late += e.hist[i].late; }
+    r.ctl.pos.level = f.level; r.ctl.pos.rung2On = f.rung2On;   // the position sync: stays when the store is lost
+    m.r2Was = r.ctl.pos.rung2On;
+    m.ctl = LadderCtlDown(r.ctl, Avail(r.ctl, f), backstop, costRelease);
+    if (!backstop && LadderCostEnded(r.ctl, m.ctl).withdrawn) { m.kind = Move::Withdrawn; return m; }
+    m.costReleased = !backstop && costRelease && m.ctl.costPending;
+    if (!backstop && LadderCostAskedNow(r.ctl, m.ctl)) { m.kind = Move::CostAsk; return m; }
+    m.kind = m.ctl.pos.level == f.level ? Move::Rung2 : Move::Down;
+    m.level = m.ctl.pos.level;
+    return m;
+}
+
+// The ways up in their order: off the half, rung 2 back to the normal model, the cost ask one code lower, a frame-rate level up
+inline Plan PlanUp(const Evidence& e, const Pace& p, Rungs& r, const MoveFacts& f, const Params& P = kParams)
+{
+    Plan m; m.level = f.level; m.good = e.good; m.r2Was = r.ctl.pos.rung2On;
+    const bool held = f.q < p.holdUntil;
+    if (f.level == 0 && r.ctl.pos.halfOn && LadderUpOk(r.ctl) && !held && LadderHalfUpOk(r.ctl, e.good, f.liftFits)) {
+        m.kind = Move::HalfUp; m.ctl = LadderCtlUp(r.ctl, Avail(r.ctl, f));
+        return m;
+    }
+    m.need = Rung2UpCleanWinsFor(r.rung2.count);
+    if (f.level == 0 && !held && !r.ctl.pos.halfOn && LadderUpOk(r.ctl) && LadderRung2Up(f.rung2On, e.good, SinceMs(f, r.rung2Change, 1e9), TickMs(f.q - p.lastProbe, f.freq), m.need)) {
+        m.kind = Move::Rung2Up; m.ctl = r.ctl; m.ctl.pos = { 0, false, false };
+        return m;
+    }
+    if (kLadderCostLive && f.level == 0 && !held && !f.rung2On && !f.anySwapOpen && LadderCostLowerOk(r.ctl) && e.good >= LadderCostLowerWins(r.ctl, r.lower.count)) {
+        m.kind = Move::AskLowered; m.takenWas = r.ctl.costTaken;
+        r.lower.at = f.q;   // before the store: stays when it is lost
+        m.ctl = LadderCostLower(r.ctl);
+        return m;
+    }
+    if (f.level > 0 && e.good >= P.upCleanWins && !held && !r.ctl.costPending) {
+        const bool probe = TickMs(f.q - p.lastProbe, f.freq) >= P.probeUpMs;
+        bool up = false;
+        if (f.level == 1 && f.fullFits) { up = true; m.why = "predicted to fit"; }
+        else if (f.level == 2) { up = f.reducedWindowMs <= 0 || f.reducedWindowMs + f.routeMs <= f.budget || probe; m.why = "probe"; }
+        else if (probe) { up = true; m.why = "probe (30 s)"; }
+        if (up) {
+            r.ctl.pos.level = f.level; r.ctl.pos.rung2On = f.rung2On;   // the position sync
+            m.r2Was = r.ctl.pos.rung2On;
+            m.kind = Move::Up; m.ctl = LadderCtlUp(r.ctl, Avail(r.ctl, f)); m.level = f.level - 1;
+        }
+    }
+    return m;
+}
+
+// A judged window: bad below "no generated frames" steps down (a severe window may pass a pending cost ask), else the ways up
+inline Plan PlanJudged(const Evidence& e, const Pace& p, Rungs& r, const Window& w, const MoveFacts& f, const Params& P = kParams)
+{
+    if (w.bad && f.level < 2) return PlanDown(e, r, f, false, LadderCostHoldReleased(r.ctl.costPending, f.anySwapOpen, w.swapOpenMs, GraceSevere(f.pres, f.late)));
+    return PlanUp(e, p, r, f, P);
+}
+
+// A flush or a playback-rate change: the histories start over; a faster rate whose full groups are clearly over the new budget
+// takes rung 2 or steps down to the cost-sized level at once; a reduced level whose full groups fit goes back up
+inline Plan PlanFlush(Evidence& e, Rungs& r, const MoveFacts& f, const Params& P = kParams)
+{
+    Plan m; m.level = f.level;
+    e.histN = 0; e.good = 0; e.scr.Reset();
+    const bool over = f.rateChanged && f.level == 0 && f.predictedFull > f.budget * P.rateOver;
+    if (over && !r.ctl.pos.halfOn && !r.ctl.pending && RateChangeTakesRung2(f.level, f.rung2On, f.fast)) {
+        m.kind = Move::RateRung2; m.ctl = r.ctl; m.ctl.pos = { 0, true, false };
+        return m;
+    }
+    if (!over && !(f.level > 0 && f.fullFits)) return m;
+    r.ctl.pos.level = f.level; r.ctl.pos.rung2On = f.rung2On;   // the position sync
+    m.r2Was = r.ctl.pos.rung2On;
+    if (over) { m.kind = Move::RateDown; m.reduced = f.reducedPredicted; m.ctl = LadderCtlBackstopTo(r.ctl, f.reducedPredicted <= f.budget ? 1 : 2); m.level = m.ctl.pos.level; }
+    else { m.kind = Move::FlushUp; m.ctl = LadderCtlFlushUp(r.ctl); }
+    return m;
+}
+
+// The fast model is not loaded on this graph any more: rung 2 ends in place (level 0 was already sent)
+inline Plan PlanRung2Lost(const Rungs& r) { Plan m; m.kind = Move::Rung2Lost; m.ctl = r.ctl; m.ctl.pos.rung2On = false; m.r2Was = r.ctl.pos.rung2On; return m; }
+
+// What the host does after Commit: the grace (-1 = leave it) and, for a withdrawn lowering, the landing clock and serial
+struct Done { int grace = -1; bool landBump = false; };
+
+// The bookkeeping of a move whose store held. The tick top stores the pending half's and the cost ask's ends itself and passes
+// the stored ctl with rung 2 as it was: Move::GiveUp, HalfLanded, CostLanded
+inline Done Commit(Evidence& e, Pace& p, Rungs& r, const Plan& m, int64_t q, double freq, const Params& P = kParams)
+{
+    Done d;
+    const double sinceReturn = r.rung2.at ? TickMs(q - r.rung2.at, freq) : -1.0;
+    const auto down = [&](double holdS) { d.grace = P.graceDown; p.lastDown = q; p.holdUntil = q + int64_t(holdS * freq); p.lastProbe = q; ++p.changes; };
+    const auto up = [&] { e.good = 0; e.histN = 0; e.scr.Reset(); d.grace = 0; p.lastUp = q; p.lastProbe = q; ++p.changes; };
+    const auto otherEntry = [&] {   // a move that lands on rung 2 from elsewhere; any change of rung 2 is stamped
+        if (m.ctl.pos.rung2On && !m.r2Was) r.rung2.count = Rung2RetripsAtOtherEntry(r.rung2.count, sinceReturn);
+        if (m.ctl.pos.rung2On != m.r2Was) r.rung2Change = q;
+    };
+    switch (m.kind) {
+    case Move::Withdrawn: d.landBump = true; break;
+    case Move::CostAsk:   // as a step, without the backoff doubling: the rate did not change
+        e.histN = 0; e.good = 0; down(p.backoffS);
+        r.lower.count = Rung2RetripsAfterEntry(r.lower.count, r.lower.at ? TickMs(q - r.lower.at, freq) : -1.0);
+        e.scr.Reset(); break;
+    case Move::Rung2: case Move::Down:
+        if (p.changes && TickMs(q - p.lastUp, freq) < P.doubleWithinMs) p.backoffS = std::min(P.backoffMaxS, std::max(P.backoffMinS, p.backoffS * P.backoffFactor));
+        if (m.ctl.pos.rung2On != m.r2Was) r.rung2Change = q;
+        if (m.kind == Move::Rung2 && m.ctl.pos.rung2On && !m.r2Was && m.level == 0) r.rung2.count = Rung2RetripsAfterEntry(r.rung2.count, sinceReturn);
+        e.histN = 0; e.good = 0; down(p.backoffS); e.scr.Reset(); break;
+    case Move::GiveUp: if (m.ctl.pos.rung2On != m.r2Was) r.rung2Change = q; e.histN = 0; e.good = 0; down(p.backoffS); break;
+    case Move::HalfLanded: case Move::Rung2Lost: if (m.ctl.pos.rung2On != m.r2Was) r.rung2Change = q; break;
+    case Move::CostLanded: {   // the cheaper plan is judged on fresh windows; the window that straddles the landing is left out
+        const LadderAdmReset ar = LadderCostLandAdm(true, e.histN, e.good, m.graceWas);
+        e.histN = ar.histN; e.good = ar.good; d.grace = ar.grace;
+        if (ar.scrReset) e.scr.Reset();
+        break; }
+    case Move::HalfUp: case Move::Up: otherEntry(); up(); break;
+    case Move::Rung2Up:
+        r.rung2Change = q;
+        if (LadderRung2Returned({ 0, m.r2Was, false }, m.ctl.pos)) r.rung2.at = q;
+        up(); break;
+    case Move::AskLowered: up(); break;
+    case Move::RateRung2: r.rung2.count = Rung2RetripsAtOtherEntry(r.rung2.count, sinceReturn); r.rung2Change = q; down(P.rateHoldS); break;
+    case Move::RateDown: if (m.r2Was && !m.ctl.pos.rung2On) r.rung2Change = q; down(P.rateHoldS); break;
+    case Move::FlushUp: p.lastUp = q; ++p.changes; break;
+    default: break;
+    }
+    return d;
+}
+
+}  // namespace pm::step

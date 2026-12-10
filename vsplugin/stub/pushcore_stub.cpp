@@ -8,6 +8,7 @@
 //   PUSHCORE_STUB_FAST_START=1  : pushcore_features() also reports PUSHCORE_FEATURE_FAST_START (read at each call), so the
 //                                 hosts run their quick-start + handover path (tests; with PUSHMPC_TEST_QUICK_ANY_GPU=1)
 //   PUSHCORE_STUB_FULL_OPEN_MS=N: an open with PUSHCORE_FLAG_WARMUP_GPU_ONLY (the hosts' full graph) sleeps N ms
+//   PUSHCORE_STUB_FULL_HOLD=1   : ... such an open ends only after the variable is gone (5 minutes at most): the quick graph stays the core as long as a test needs it; pushcore_stub_held() = how many such opens wait there now
 //   PUSHCORE_STUB_SR=1          : PushCoreSettings.sr is honoured: the output is the source fitted into the srTarget box
 //                                 (nearest pixel), and the features include held frames, the anime upscaler and the
 //                                 anime holds (the settings are logged: "settings sr .. method .. model .. held ..")
@@ -199,11 +200,14 @@ PUSHCORE_API int pushcore_capabilities(uint64_t, const wchar_t*, PushCoreCaps* o
     return PUSHCORE_OK;
 }
 PUSHCORE_API int pushcore_pushFlowBench(uint64_t, const wchar_t*, PushCoreFlowBench*) { return PUSHCORE_ERROR; }
+static std::atomic<uint32_t> g_held{ 0 };
+PUSHCORE_API uint32_t pushcore_stub_held() { return g_held; }
 PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreStreamInfo* si, ID3D11Device* dev, char* eb, uint32_t ebn)
 {
     if (!cfg || cfg->abiVersion != PUSHCORE_ABI_VERSION || !si || !dev) { if (eb && ebn) strcpy_s(eb, ebn, "stub: bad arguments"); return nullptr; }
     if (const int ms = EnvInt("PUSHCORE_STUB_OPEN_MS", 0)) Sleep(DWORD(ms));
     if (cfg->flags & PUSHCORE_FLAG_WARMUP_GPU_ONLY) if (const int ms = EnvInt("PUSHCORE_STUB_FULL_OPEN_MS", 0)) Sleep(DWORD(ms));
+    if (cfg->flags & PUSHCORE_FLAG_WARMUP_GPU_ONLY) { constexpr ULONGLONG kLimitMs = 300000; ++g_held; for (const ULONGLONG t = GetTickCount64(); EnvInt("PUSHCORE_STUB_FULL_HOLD", 0) && GetTickCount64() - t < kLimitMs;) Sleep(10); --g_held; }
     if ((cfg->flags & PUSHCORE_FLAG_WARMUP_GPU_ONLY) && EnvInt("PUSHCORE_STUB_FULL_FAIL", 0)) { if (eb && ebn) strcpy_s(eb, ebn, "stub: the full graph fails (PUSHCORE_STUB_FULL_FAIL)"); return nullptr; }
     if (const int fm = EnvInt("PUSHCORE_STUB_FAIL", 0); fm == 2 || (fm == 1 && cfg->settings && cfg->settings->sr)) {
         StubLog("open fails (PUSHCORE_STUB_FAIL %d)", fm);

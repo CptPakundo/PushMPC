@@ -4,7 +4,7 @@
 // one changed member is exactly one difference.
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
-#include "logic/settings/settings_table.h"
+#include "logic/settings/stored.h"
 
 LOGIC_MODULE(settings_table) {
     namespace st = pm::settings;
@@ -20,4 +20,11 @@ LOGIC_MODULE(settings_table) {
     pm::Settings one{};
     one.osd = pm::OsdMode::Off;
     CHECK_EQ(st::Diffs(one, def), 1);
+    // the stored reader takes its defaults and limits from the table it is given: one changed default and one changed limit are seen
+    st::Desc t[st::kCount];
+    std::copy(std::begin(st::kTable), std::end(st::kTable), t);
+    const auto read = [&](const char* key, const wchar_t* w, const st::Desc* table) { return pm::stored::Read([&](const char* n) { return pm::stored::Value{ std::string_view(n) == key ? w : L"" }; }, table); };
+    CHECK(read("", L"", t) == def && read("Smoother", L"16", t).smoother == 16);
+    t[1].def = "Off"; t[1].hi = 15;
+    CHECK(read("", L"", t).smoother == pm::kOff && read("Smoother", L"16", t).smoother == pm::kOff);
 }

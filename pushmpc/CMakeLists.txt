@@ -82,6 +82,7 @@ ${_dp_pins}}  // namespace pmport
 ")
 add_library(pushcore_dll SHARED src/PushCoreGpu.cpp src/PushCoreDlssgPort.cpp src/PushCoreDlssgPort.h src/PushCoreDeband.h src/PushCoreAnimeSr.h include/pushmpc/pushcore_abi.h ${CMAKE_CURRENT_BINARY_DIR}/pushcore.rc
             src/PushCoreZludaVsr.cpp src/PushCoreZludaVsr.h src/ZludaVsrClient.h include/pushmpc/zluda_vsr.h)
+pm_folder_sources(pushcore_dll engine/src/*.cpp engine/src/stages/*.cpp EXCEPT PushCore pm_data_root PushCoreXefg PushCoreXessSr PushCoreXessStub)
 set_target_properties(pushcore_dll PROPERTIES OUTPUT_NAME pushcore ARCHIVE_OUTPUT_NAME pushcore_import)
 include(shaders/d3d11.cmake)
 pm_d3d11_shaders(pushcore_dll deband held_test hold source_repair grain_merge grain_align grain_seed grain_meter)

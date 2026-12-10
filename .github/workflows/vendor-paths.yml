@@ -13,7 +13,7 @@
 name: vendor-paths
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'filter/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'engine/tools/vsr_gate_probe*', 'pushmpc/include/**', 'engine/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'cmake/**', 'filter/src/**', 'routes/dshow/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'engine/src/**', '.github/workflows/vendor-paths.yml']
   workflow_dispatch:
 
 concurrency:
@@ -37,7 +37,7 @@ jobs:
       - name: auto_test (every Auto row) and logic_test (the build entry's contract component), one loop
         timeout-minutes: 15
         run: |
-          cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX repo\filter\tools\auto_test.cpp repo\pushmpc\src\pm_data_root.cpp /Fe:auto_test.exe /link user32.lib advapi32.lib shell32.lib ole32.lib
+          cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /Irepo repo\filter\tools\auto_test.cpp repo\pushmpc\src\pm_data_root.cpp /Fe:auto_test.exe /link user32.lib advapi32.lib shell32.lib ole32.lib
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\contract"; cmd /c "repo\scripts\build-pushmpc.cmd contract"
           if ($LASTEXITCODE -ne 0) { exit 1 }

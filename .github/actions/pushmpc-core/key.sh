@@ -2,11 +2,13 @@
 # key.sh <repository checkout> <nvof: true|false>: the cache key of the core build's output (core-out): a hash of the
 # git objects of everything the core build compiles or reads. Tests, tools and other workflows are left out on purpose
 # (they do not change core-out). One formula for both places that look the key up (core.yml's core-cache and its
-# single-job mode). A new input of the core build goes into this list.
+# single-job mode). A new input of the core build goes into this list; a path that
+# does not exist yet (line 2: the final folders, filled file by file during the rebuild) adds nothing.
 set -eu
 r=$1
 h=$(git -C "$r" ls-tree -r HEAD -- \
       filter logic platform pushmpc updater patches cmake \
+      routes/dshow routes/vapoursynth/src engine engines app/updater \
       vsplugin/CMakeLists.txt vsplugin/src vsplugin/engines vsplugin/stub vsplugin/third_party \
       integrations/mpv/content-helper \
       pmml/CMakeLists.txt pmml/include pmml/src pmml/third_party pmml/tools pmml/scripts/fetch_runtime.py \

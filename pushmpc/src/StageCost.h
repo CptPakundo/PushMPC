@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <deque>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
@@ -30,15 +31,22 @@ enum Stage : int {
     Repair,                                   // the source repair's span-stream work per repaired frame (D3D12)
     FgNext,                                   // each further generated frame of a group (the graph's Fg2..Fg7 spans; Fg1 holds the hand-off wait)
     Curve,                                    // the HDR output curve pass per curved output (D3D12: its egress list's span / passes)
+    Deband,                                   // the deband pass on the source (D3D11); the stage keeps its own last 64 passes
     Count
 };
-// the names in the log line (the harness parses them: keep them stable)
-inline const char* Name(int s)
-{
-    static const char* const n[Count] = { "color", "sr", "flow", "fgBatch", "fg1", "videoHdr", "unstaged", "heldTest", "flashTest",
-                                          "compose", "composeLine", "composeFlash", "composeMask", "repair", "fgNext", "curve" };
-    return s >= 0 && s < Count ? n[s] : "?";
-}
+// The one stage table: a row per stage, in the order of the log line. name: the log line's (the harness parses it: keep it stable);
+// queue: where the stage's commands run, so which clock its timestamps are on. A stage moved into a unit of its own names its row
+// (engine/src/stages/stage.h kStage).
+enum class Queue : uint8_t { Graph, Host };   // the graph's D3D12 direct queue; the host's D3D11 immediate context
+struct Row { const char* name; Queue queue; };
+inline constexpr Row kStages[] = {
+    { "color", Queue::Graph }, { "sr", Queue::Graph }, { "flow", Queue::Graph }, { "fgBatch", Queue::Graph }, { "fg1", Queue::Graph },
+    { "videoHdr", Queue::Graph }, { "unstaged", Queue::Graph }, { "heldTest", Queue::Host }, { "flashTest", Queue::Host },
+    { "compose", Queue::Host }, { "composeLine", Queue::Host }, { "composeFlash", Queue::Host }, { "composeMask", Queue::Host },
+    { "repair", Queue::Graph }, { "fgNext", Queue::Graph }, { "curve", Queue::Graph }, { "deband", Queue::Host },
+};
+static_assert(std::size(kStages) == Count, "a row per stage");
+inline const char* Name(int s) { return s >= 0 && s < Count ? kStages[s].name : "?"; }
 
 // the q quantile of x (nearest rank: the smallest value with at least q of the samples at or below it); -1 when empty
 inline double Quantile(std::vector<double> x, double q)
@@ -165,9 +173,9 @@ struct Set {
         };
         for (int i = 0; i < Count; ++i) {
             const auto x = w[size_t(i)].values(now);
-            add(Name(i), Quantile(x, 0.5), Quantile(x, 0.95), uint32_t(x.size()));
+            if (i == Deband) add(Name(i), debandP50, debandP95, debandN);
+            else add(Name(i), Quantile(x, 0.5), Quantile(x, 0.95), uint32_t(x.size()));
         }
-        add("deband", debandP50, debandP95, debandN);
         if (!s.empty() && s.back() == ',') s.pop_back();
         return s;
     }

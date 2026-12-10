@@ -17,20 +17,22 @@ const stored = name => (reg('query', hkcu, '/v', name).stdout.match(/REG_SZ\s+(\
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failed = 0;
 const check = (what, ok, got) => { console.log((ok ? 'PASS ' : 'FAIL ') + what + (ok ? '' : '  (got ' + JSON.stringify(got) + ')')); failed += !ok; };
-async function until(what, f, ms = 30000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const v = await Promise.resolve().then(f).catch(() => null); if (v) return v; }
+// every wait ends with the state it waits for; this one limit only ends a run that hangs (on a full PC a start took more than 30 s, 12-10)
+const LIMIT = 180000;
+async function until(what, f, gone = () => false) {
+  for (const end = Date.now() + LIMIT; Date.now() < end && !gone(); await sleep(100)) { const v = await Promise.resolve().then(f).catch(() => null); if (v) return v; }
   throw new Error('timed out: ' + what);
 }
 const start = () => { const p = spawn(exe, [], { env, windowsHide: true, stdio: 'ignore' }); p.done = new Promise(r => p.once('exit', r)); return p; };
 
 // the running app's page: run(js) evaluates in it
-async function page() {
+async function page(app) {
   const portFile = path.join(data, 'EBWebView', 'DevToolsActivePort');
   const url = await until('the page', async () => {
     const port = fs.readFileSync(portFile, 'utf8').split('\n')[0];
     const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(x => x.type === 'page');
     return t && t.webSocketDebuggerUrl;
-  });
+  }, () => app.exitCode !== null);
   const ws = new WebSocket(url), wait = new Map(); let id = 0;
   await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
   ws.onmessage = m => { const r = JSON.parse(m.data); if (wait.has(r.id)) { wait.get(r.id)(r); wait.delete(r.id); } };
@@ -52,7 +54,7 @@ const ask = (name, args) => `Bridge.ask('${name}', ${JSON.stringify(args)}).then
 // the same way a user closes it: WM_CLOSE to this process's window (taskkill without /F)
 async function close(p) {
   spawnSync('taskkill.exe', ['/PID', String(p.pid)], { windowsHide: true });
-  const code = await Promise.race([p.done, sleep(10000).then(() => 'still running')]);
+  const code = await Promise.race([p.done, sleep(LIMIT).then(() => 'still running')]);
   if (code === 'still running') p.kill();
   return code;
 }
@@ -73,7 +75,7 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   fs.mkdirSync(dir, { recursive: true });
   seed('Osd', 'Always');
   seed('HdrPin', 'Off');   // the calibration page then asks Windows nothing about colour (proven below)
-  let app = start(), p = await page(), v;
+  let app = start(), p = await page(app), v;
   check('the page shows the stored value', (v = await p.run(shown)) === 'Always', v);
   await p.run(pickOff);
   check('a pick in the page is stored', await until('the write', () => stored('Osd') === 'Off').catch(() => false), stored('Osd'));
@@ -88,29 +90,28 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
     document.querySelectorAll('details').forEach(d => d.open = true); window.osd = document.getElementById('s-Osd');
     [...document.querySelectorAll('select')].find(s => s.offsetParent).focus(); document.scrollingElement.scrollTop = 40; }`);
   const place = `[document.activeElement.id, document.querySelector('[role=tab][aria-selected=true]').id, document.scrollingElement.scrollTop, document.querySelectorAll('details[open]').length, osd === document.getElementById('s-Osd')].join()`;
-  const at = await p.run(place), shows = want => until(want, async () => await p.run(shown) === want, 5000).catch(() => false);
+  const at = await p.run(place), shows = want => until(want, async () => await p.run(shown) === want).catch(() => false);
   seed('Osd', 'Brief');
   check('live: a value another program stores shows', await shows('Brief'), await p.run(shown));
   check('and the focus, the tab, the scroll place and the folds stay', (v = await p.run(place)) === at && /^s-.*,true$/.test(v), [at, v]);
   reg('add', hkcu + '\\Learned', '/v', 'x', '/d', '1', '/f');   // a player's own record beside the settings
-  await sleep(1000);
-  const reads = await p.run('reads');
+  let reads; await until('the reads to settle', async () => { reads = await p.run('reads'); await sleep(1000); return await p.run('reads') === reads; });
   reg('add', hkcu + '\\Learned', '/v', 'x', '/d', '2', '/f');
   await sleep(1000);
   check('nothing is read again while no setting changes', (v = await p.run('reads')) === reads && reads > 0, [reads, v]);
   const count = await p.run('reads');
-  check('a screen that changes = the page reads again', screenChange(app.pid) === 'True' && await until('the read', async () => await p.run('reads') > count, 5000).catch(() => false), await p.run('reads'));
+  check('a screen that changes = the page reads again', screenChange(app.pid) === 'True' && await until('the read', async () => await p.run('reads') > count).catch(() => false), await p.run('reads'));
   // an open list and a slider pressed where it stands keep their place; let go without a pick, they take what was stored meanwhile
   const thumb = JSON.parse(await p.run(`{ const s = document.getElementById('s-Smoother'); document.getElementById(s.closest('[role=tabpanel]').getAttribute('aria-labelledby')).click(); s.scrollIntoView(); const r = s.getBoundingClientRect(); window.was = s.value; JSON.stringify([r.left + 8, r.top + r.height / 2]); }`));
   await p.mouse('mousePressed', thumb); await p.listOpen('#s-Upscaler', true);
   seed('Smoother', '4'); seed('Upscaler', 'RTX'); seed('Osd', 'Brief');
   check('a pressed slider and an open list keep their place while the rest follows', await shows('Brief') && (v = await p.run(`[document.querySelector('#s-Smoother:active') !== null, document.getElementById('s-Smoother').value === was, document.getElementById('s-Upscaler').value].join()`)) === 'true,true,Auto', v);
   await p.mouse('mouseReleased', thumb); await p.listOpen('#s-Upscaler', false);
-  check('and take the stored value when let go', await until('both', async () => await p.run(`document.getElementById('s-Smoother').getAttribute('aria-valuetext') + document.getElementById('s-Upscaler').value`) === '4xRTX', 5000).catch(() => false) && stored('Smoother') === '4', stored('Smoother'));
+  check('and take the stored value when let go', await until('both', async () => await p.run(`document.getElementById('s-Smoother').getAttribute('aria-valuetext') + document.getElementById('s-Upscaler').value`) === '4xRTX').catch(() => false) && stored('Smoother') === '4', stored('Smoother'));
   reg('delete', hkcu, '/v', 'Smoother', '/f'); await p.run(`document.getElementById('t-picture').click()`);
   // a row another setting leaves without effect is greyed, at once and in place, and nothing else is
   const grey = () => p.run(`[...document.querySelectorAll('[role=tabpanel] :is(select,input)[aria-disabled=true]:not([id^=pin-])')].map(e => e.id.slice(2)).sort().join(' ')`);
-  const greyIs = (want, w = want.split(' ').sort().join(' ')) => until('the grey rows', async () => await grey() === w, 5000).catch(() => false);
+  const greyIs = (want, w = want.split(' ').sort().join(' ')) => until('the grey rows', async () => await grey() === w).catch(() => false);
   const usual = 'AnimeModel CleanUpStrength NrAutoPreset NrHdrProtect NrPriority NrStructure NrTone', parents = ['Smoother', 'Deband', 'GrainRemoval', 'SdrToHdr', 'Osd'];
   const usualOk = await greyIs(usual), usualGot = await grey();
   seed('GrainStrength', '0.8'); seed('DebandStrength', 'High'); for (const k of parents) seed(k, 'Off');
@@ -125,19 +126,19 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
     return [...out, g.getAttribute('aria-valuetext'), d.value, key.defaultPrevented, document.activeElement === d, document.getElementById(d.getAttribute('aria-describedby')).textContent].join('|'); })()`);
   check('a greyed row keeps its value against mouse and keys, takes the focus and says which setting it needs', v === '0.8|0.8|High|true|true|How strongly Deband smooths. Not used in PushMPC Capture. No effect while Deband is Off.' && reg('query', hkcu).stdout === had, v);
   await p.run(`{ const s = document.getElementById('s-Deband'); s.value = 'On'; s.dispatchEvent(new Event('change')); }`);
-  check('a pick in the page gives the row back', await until('the row', async () => !/DebandStrength/.test(await grey()) && await p.run(`document.getElementById('s-DebandStrength').value`) === 'High', 5000).catch(() => false), await grey());
+  check('a pick in the page gives the row back', await until('the row', async () => !/DebandStrength/.test(await grey()) && await p.run(`document.getElementById('s-DebandStrength').value`) === 'High').catch(() => false), await grey());
   for (const k of [...parents, 'DebandStrength', 'GrainStrength']) reg('delete', hkcu, '/v', k, '/f');
   await greyIs(usual); await p.run('window.told = reads');
   const second = start();
-  check('a second start ends by itself', (v = await Promise.race([second.done, sleep(10000).then(() => 'still running')])) === 0, v);
-  check('and the first one is told: its page reads again', await until('the signal', async () => await p.run('reads > told'), 5000).catch(() => false), await p.run('reads'));
+  check('a second start ends by itself', (v = await Promise.race([second.done, sleep(LIMIT).then(() => 'still running')])) === 0, v);
+  check('and the first one is told: its page reads again', await until('the signal', async () => await p.run('reads > told')).catch(() => false), await p.run('reads'));
   await p.run(pickOff);
   await until('the second write', () => stored('Osd') === 'Off');
   check('the calibration block lists the screens, off', (v = await p.run(`Bridge.ask('hdrpin.read').then(m => [m.mode, m.screens.length > 0, document.querySelectorAll('.hp .hp-top').length, m.screens.every(s => !s.profiles.length && !s.windowsProfile)].join())`)) === 'off,true,2,true', v);
   // the block with another model: made-up answers in front of the program's own, then given back
   const model = chosen => p.run(`{ window.real ??= window.pmRequest; window.pmRequest = m => m.name !== 'hdrpin.read' ? real(m) : Promise.resolve({ ok: true, data: { mode: 'player', giveBack: { saved: false, state: 'idle', failedScreens: [] }, error: null,
     screens: [{ id: 'a', name: 'Screen A', edidMaxNits: 1000, profiles: [{ name: 'One', peakNits: 900 }, { name: 'Two', peakNits: 700 }], chosen: '${chosen}', decision: 'pinned', windowsProfile: '', blocked: null }] } }); dispatchEvent(new Event('pm-read')); }`);
-  const pin = want => until('the block', async () => await p.run(`(document.getElementById('pin-a') || {}).value`) === want, 5000).catch(() => false);
+  const pin = want => until('the block', async () => await p.run(`(document.getElementById('pin-a') || {}).value`) === want).catch(() => false);
   await p.run(`document.getElementById('t-hdr').click()`);
   await model('One'); await pin('One');
   await p.run(`window.pinA = document.getElementById('pin-a'); pinA.focus()`);
@@ -159,7 +160,7 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   // the slider's places: Auto, Off, then 2 to 16; moving shows the figure, letting go stores it
   check('a slider shows its figure while it moves', (v = await p.run(`{ const s = document.getElementById('s-Smoother'); s.value = 4; s.dispatchEvent(new Event('input')); } document.getElementById('s-Smoother').getAttribute('aria-valuetext')`)) === '4x' && stored('Smoother') !== '4', [v, stored('Smoother')]);
   await p.run(`document.getElementById('s-Smoother').dispatchEvent(new Event('change'))`);
-  check('and stores it when let go', await until('the number', () => stored('Smoother') === '4', 5000).catch(() => false), stored('Smoother'));
+  check('and stores it when let go', await until('the number', () => stored('Smoother') === '4').catch(() => false), stored('Smoother'));
   check('and the colour library was never loaded', (v = modules(app.pid)).includes('kernel32.dll') && !v.includes('mscms.dll'), v);
   reg('delete', hkcu, '/f');
   check('live: the settings key removed = the default shows', await shows((v = await p.run(`Bridge.ask('settings.read').then(m => m.settings.find(s => s.key === 'Osd').default)`))) && v !== 'Off', await p.run(shown));
@@ -170,9 +171,9 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   check('the browser part runs while the window is open', (v = left()) !== '0' && v !== '', v);
   p.close();
   check('closing the window ends the program', (v = await close(app)) === 0, v);
-  check('and the browser part with it', await until('no process left', () => left() === '0', 15000).catch(() => false), left());
+  check('and the browser part with it', await until('no process left', () => left() === '0').catch(() => false), left());
   fs.rmSync(path.join(data, 'EBWebView', 'DevToolsActivePort'), { force: true });
-  app = start(); p = await page();
+  app = start(); p = await page(app);
   check('a later start reads what the page stored', (v = await p.run(shown)) === 'Off', v);
   check('the browser part keeps its data in the folder of the app only', fs.existsSync(path.join(data, 'EBWebView')) && fs.existsSync(stray) === hadStray && (v = fs.readdirSync(dir)).join() === 'PushMP', v);
   p.close(); await close(app);
