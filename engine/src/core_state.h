@@ -3,14 +3,25 @@
 #pragma once
 #include "engine/src/core_types.h"
 #include "pushmpc/cold_groups.h"            // P71: the first groups after the GPU idled (a seek) are kept out of the costs
+#include "pushmpc/content_detect.h"   // IntervalMeter: the source frame interval from the submitted timestamps
+#include "pushmpc/dlssg_route.h"   // RTX 30: Transfusion or the port, per open, from the stored per-backend record
+#include "pushmpc/unlocks.h"   // T5b: off switches and self-test results of the vendor unlocks
 #include "pushmpc/src/PushCoreAnimeSr.h"    // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "pushmpc/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
 #include "pushmpc/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
+#include "logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
+#include "pushmpc/src/PushCoreTimer11.h"   // the route's D3D11 passes timed (PushCoreStats route block)
 #include <atomic>
+#include <cstdlib>
 #include <deque>
 #include <map>
+#include <optional>
 #include <string>
+#include <unordered_map>
+extern "C" {
+#include <libavutil/frame.h>
+}
 
 namespace pushmpc::core {
 
@@ -85,6 +96,140 @@ struct AdmissionState {
     Clock::time_point lastAdmitLog{};
     struct AdmitContext { bool clock = false; int32_t level = 0; double queuedMs = 0; };
     AdmitContext admitCtx;
+};
+
+// the presentation clock, the measured hand-off lead and the deadline
+struct DeadlineClock {
+    // the caller's stream clock (PushCoreSubmitTiming.streamNow100ns), extrapolated: the deadline rule (HeldFrames.h PastDeadline)
+    bool haveClock = false; double clockStreamMs = 0; Clock::time_point clockWall{};
+    bool anySent = false; double lastSentPtsMs = 0;              // the newest source frame given to the graph
+    // P343 (diagnostic only, P342's late bursts): when each source frame was submitted (by pts), and the generated outputs'
+    // lead on the caller's stream clock when poll hands them out (pts - stream now). The lateness itself is measured by the
+    // host at its deliverer (PushMpcFilter's frames CSV), which this engine cannot see: an output whose lead is more than
+    // kLateDiagDropMs under this graph's running median lead is logged (rate-limited), joinable on its source index
+    std::map<int64_t, Clock::time_point> ingestWallOf;
+    std::deque<double> leadHist;
+    uint64_t lateDiagLines = 0, lateDiagGraphBase = 0, lateDiagSeen = 0; Clock::time_point lateDiagLast{};
+    // P419 (log-only): per-phase times of one poll, one line when a poll took longer than 20 ms (+ its own timeout; at most 4/s);
+    // TEST ONLY: PUSHMPC_TEST_STALL_LOG_MS lowers the threshold (0 = every poll, timeout not added)
+    double p419Compose = 0, p419Resolve = 0, p419Open = 0; Clock::time_point p419Last{};
+    static constexpr double kLateDiagDropMs = 4.0;
+    // P361 (HeldFrames.h DeadlineLeadMs): the measured graph hand-off -> first generated output handed out, per batch, this
+    // graph only (cleared with the graph's cost windows); not cleared at the arm: the measure starts at the hand-off, so
+    // the held queue does not change it, and the arm is where it is needed
+    std::deque<double> handoutHist; double handoutP95 = 0; bool leadLogged = false, leadCapLogged = false;
+    uint64_t planDeadlineGone = 0; Clock::time_point planDeadlineLast{};   // P361: frames that went at the deadline without their plan (per graph)
+    uint64_t deadlineFlushes = 0, deadlineGraphBase = 0; bool inDeadline = false;   // base: the count at this graph's start (round 12's per-graph line)
+};
+
+// GPU ms per stage, and the D3D11 timer they are read with
+struct StageTiming {
+    pushmpc::stagecost::Window costRepair{.cap = 64};
+    // The route's other GPU work (PushCoreStats route block, round 6): the hold compose per composed pair and the
+    // held-frame / flash test per tested frame, D3D11 timestamps (PushCoreTimer11.h), and what the source frames given to
+    // the graph carried (repaired, composed) over the last 3 s, for the shares. Measured only: nothing here is estimated.
+    pushmpc::stagecost::Window costCompose{.cap = 64}, costTest{.cap = 64};
+    pushmpc::GpuTimer11 routeTimer;
+    uint8_t routeTimerKind[pushmpc::GpuTimer11::kSlots]{};   // 1 compose, 2 test
+    // the stage block (PushCoreStats, measured only): GPU ms per stage of this stream; the test span's mid point splits the
+    // held-frame test from the flash test, a compose span's class says what the pair carried (stagecost::kLine / kWhole / kMask)
+    pushmpc::stagecost::Set stage;
+    uint8_t routeTimerClass[pushmpc::GpuTimer11::kSlots]{};
+    bool stageLogOn = [] { const char* e = std::getenv("PUSHMPC_STAGE_TIMING"); return e && std::atoi(e) == 1; }();   // the "stage cost" line every 5 s
+    Clock::time_point stageLogNext{};
+};
+
+// the source frame interval as measured
+struct SourceInterval {
+    // the source frame interval: measured from the submitted timestamps (per segment), the stream's nominal rate only until
+    // 8 steps exist (a "29.97" tag on a 24p body would make the budget 33 ms instead of 42 ms)
+    pushmpc::content::IntervalMeter intervalMeter;   // submit thread
+    std::atomic<double> measuredIntervalMs{0.0};
+};
+
+// the frame description handed to the graph
+struct FrameInput {
+    AVFrame* frame = nullptr;
+    veyra::pipeline::ColorDescription color;
+    bool dvP5Logged = false;
+};
+
+// the finished batches and how they leave
+struct EgressState {
+    // ---- egress ----
+    uint32_t egressMode = PUSHCORE_EGRESS_DIRECT;
+    std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
+    std::deque<Batch> batches;
+    static constexpr int kHandoutFull = 1;
+};
+
+// the frames the host holds
+struct LeaseState {
+    std::map<uint64_t, Lease> leases;
+    uint64_t nextLease = 1;
+};
+
+// counters, the stats block and the error text
+struct StreamCounters {
+    uint64_t sequence = 0, submittedCount = 0;
+    bool haveReal = false, needReset = true;
+
+    PushCoreStats st{};
+    std::deque<PushCoreGpuTiming> timings;
+    std::deque<double> ivsrMs, vplMs;    // Intel VSR blit GPU ms, VPL ms per source frame (wall time of its job)
+    std::string error, description;
+};
+
+// self-tests of the community ports and the DLSS-G route of this graph
+struct CommunityState {
+    // DLSS-G on the community port (RTX 20 / GTX 16: unlock TuringDlssg, the only DLSS-G there; RTX 30: unlock AmpereDlssg,
+    // next to Transfusion): allowed while its self-test is pending or passed; the first DLSS-G graph on the port on a new
+    // adapter + driver is the self-test (portTest)
+    static constexpr uint64_t kPortSelfTestFrames = 240;
+    bool portGraph = false;
+
+    // The community self-tests (the DLSS-G port and DirectML VFG / HelixSR frame generation: 240 valid generated frames;
+    // HLX FSR 4: 240 frames with the FSR upscaler measured), each under the one crash guard (pmu::GuardOpen)
+    struct CommunityTest { pmu::Unlock u; std::wstring key; bool active = false, recorded = false, joined = false; uint64_t count = 0, seen = 0; };
+    CommunityTest portTest{pmu::Unlock::Count}, helixFgTest{pmu::Unlock::HelixFg}, hlxFsrTest{pmu::Unlock::HlxFsr4};
+    bool helixFgGraph = false, hlxGraph = false;
+    // P633: DirectML VFG's self-test (unlock DmlVfg): 240 valid generated frames, the same crash guard
+    CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
+    bool dmlVfgGraph = false;
+
+    // RTX 30: which DLSS-G backend runs (pmu::ChooseDlssgRoute), its per-backend record (runs, fails, crashes, GPU ms per
+    // generated frame at 4K), and the crash guard of the backend whose graph runs. One backend per process (gDlssgLatch).
+    pmu::DlssgRoute routeGraph = pmu::DlssgRoute::None;   // the backend of the current graph (RTX 30 DLSS-G only)
+    pmu::DlssgRoute routeForce = pmu::DlssgRoute::None;   // this build attempt: the other backend after a failed start
+    uint32_t routeTried = 0;                              // bit 1 << route: backends that failed to start in this open
+    bool routeCrashesChecked = false;
+    std::vector<double> routeSamples;                     // fgBatchMs / (M - 1) at 4K, full-batch frames of this graph
+};
+
+// what the running graph was built with, and what failed before it
+struct BuiltGraph {
+    pm::motion::Plan motionPlan;   // the motion rule's answer for the graph being built (buildFromPushMpc)
+    veyra::engine::FailedBackend lastFailed = veyra::engine::FailedBackend::None;
+    pmu::DlssgRoute lastRouteFailed = pmu::DlssgRoute::None;   // RTX 30: the backend whose start just failed
+    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0;
+    bool builtIntelSr = false, settingsProbe = false; uint32_t builtIntelTarget = 0, builtIntelMult = 0;   // Intel VSR / VPL rebuild test; probe = no stage side effects
+};
+
+// the drain at the end of a stream
+struct DrainState {
+    // ---- the drain before a reload (pushcore_drain; HeldFrames.h DrainGate) ----
+    pushmpc::held::DrainGate drainGate;
+    Clock::time_point drainStart{};
+    uint64_t drainFrom = 0;
+};
+
+// the settings the graph runs with
+struct LoadedState {
+    veyra::engine::EnhancementSettings loadedSettings;
+    std::optional<veyra::engine::ChainRuntimeOrder> loadedOrder;
+    uint64_t liveTimingsUpTo = 0;   // graph source frame ids up to here ran before the last live multiplier change
+    std::string descMult;   // the multiplier part of the description (multText at the build, then at each live change)
+    bool gpuOnlyInput = false;   // set during a PUSHCORE_FLAG_WARMUP_GPU_ONLY warm-up
 };
 
 }  // namespace pushmpc::core
