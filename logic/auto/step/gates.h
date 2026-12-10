@@ -5,6 +5,7 @@
 #pragma once
 #include <cstdint>
 #include "../methods.h"                 // MethodOf
+#include "../plan_types.h"              // Display
 #include "../../settings/settings.h"   // NrAutoPick
 
 namespace pm {
@@ -105,5 +106,32 @@ inline NrHoldOut NrHoldTick(NrHoldState& st, const NrHoldFacts& f)
     o.nrCut = st.hold.Step(f.nrAuto, f.nrAuto && !NrAutoPick(f.preset, f.contentClass, f.contentCg).on, f.nrRunning, st.cuts, f.input);
     return o;
 }
+
+// The base input change: the settings, the display or the source's frame rate moved since the applied plan. One rule, two readers in the
+// tick: the NR hold (CapChange::Apart: the delivery cap is re-resolved later in the tick, its change is no input there) and the apply
+// half (CapChange::Counts). fpsMoved: the source's rate left the applied one's band (the host's SourceMoved)
+enum class CapChange { Counts, Apart };
+inline bool InputMoved(const Settings& s, const Settings& applied, const Display& d, const Display& appliedD, bool fpsMoved, CapChange cap)
+{
+    return (cap == CapChange::Counts ? !(s == applied) : !SameExceptCap(s, applied)) || !(d == appliedD) || fpsMoved;
+}
+
+// The route watch counts only a read of the running full graph: the stats answered and carry the route's cost, playback is active, and
+// no reload, pending settings or fault stands (a reload's warm-up reports the route not armed: never taken for a disarm)
+struct RouteReadFacts { bool stats, hasRouteCost, active, reloading, settingsPending, faulted; };
+inline bool RouteReadValid(const RouteReadFacts& f) { return f.stats && f.hasRouteCost && f.active && !f.reloading && !f.settingsPending && !f.faulted; }
+
+// The artifact meter (shadow mode) samples only while a rule it would key is on Auto; W3c-2: and while Neural Rendering is on its Auto
+// (the meter's cut-closed shots are its hold's cut signal at 1x)
+inline bool MeterInPlay(const Settings& s)
+{
+    return s.enable && (s.cleanUp == kAuto || s.cleanUp == kNrAuto || s.deband == kAuto || s.vsrStyle == VsrStyle::Auto || s.hdrBoost == HdrBoost::Auto);
+}
+
+// PushFlow's speed test: with frame generation, when PushFlow is the method or on a weak GPU with PushFlow installed (there the test
+// decides PushFlow against FSR FG, so it also runs on the cold start with FSR FG first)
+inline bool WeakWithPushFlow(const Gpu& g) { return IsWeakGpu(g.family, g.name) && g.has(kCapPushFlow); }
+struct SpeedTestFacts { int multiplier; FgMethod method; bool weakPf; };
+inline bool SpeedTestDue(const SpeedTestFacts& f) { return f.multiplier >= 2 && (f.method == FgMethod::PushFlow || f.weakPf); }
 
 }  // namespace pm::step

@@ -486,6 +486,11 @@ LOGIC_MODULE(step_plan)
     CHECK(!RunPlanRow({ "planted: a wrong value is seen", "pos=r2 mult=4 n=11", "latch=0" }) && !RunPlanRow({ "planted: an unknown field is seen", "pos=r2 mult=4 n=11", "latched=1" }));
 }
 
+// a08: a yes / no rule of the tick on data rows: the rule's answer for the row's facts, and the expected one
+namespace {
+struct YesNoRow { const char* id; bool got, want; };
+bool YesNoOk(const YesNoRow& w) { return w.got == w.want; }
+}  // namespace
 // a08: the delivery check's window step (pm::step::CapTick) on data rows. script: ticks split by ';', a tick is "key=value ..." and runs
 // n times (default 1), dt seconds apart (default 1). Added per tick while they stand: late, gen, old (late by the old stamp), sv / sc
 // (trusted / confirming screen windows). Kept: m (the applied multiplier), ex (held-on-time rule without its net). One tick: settle.
@@ -538,6 +543,15 @@ LOGIC_MODULE(step_cap)
         CHECK(ok);
     }
     CHECK(!RunCapRow({ "planted: a wrong value is seen", "late=5 gen=100 n=11", "cap=4" }) && !RunCapRow({ "planted: an unknown field is seen", "late=5 gen=100 n=11", "caps=3" }));
+    // the window's settle (CapSettling): ms since the last start / rebuild / seek, the running method's core id, the end drain
+    const YesNoRow settles[] = {
+        { "4.999 s after a start: settling", pm::step::CapSettling({ 4999.0, PUSHCORE_FG_NVOF, false }), true },
+        { "5 s: the window counts", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), false },
+        { "a method above optical flow never counts", pm::step::CapSettling({ 60000.0, PUSHCORE_FG_NVOF + 1, false }), true },
+        { "the end drain does not count", pm::step::CapSettling({ 60000.0, 0, true }), true },
+    };
+    for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap, settle: %s\n", w.id); CHECK(w.got == w.want); }
+    CHECK(!YesNoOk({ "planted", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), true }));
 }
 
 // a08: the Auto tick's small gates (logic/auto/step/gates.h), one table per gate
@@ -611,6 +625,44 @@ LOGIC_MODULE(step_gates)
     for (const RouteRow& w : routes) { const bool ok = RunRouteRow(w); if (!ok) std::printf("  step gates, route: %s\n", w.id); CHECK(ok); }
     for (const SettleRow& w : settles) { const bool ok = RunSettleRow(w); if (!ok) std::printf("  step gates, settle: %s\n", w.id); CHECK(ok); }
     for (const NrRow& w : nrs) { const bool ok = RunNrRow(w); if (!ok) std::printf("  step gates, NR: %s\n", w.id); CHECK(ok); }
+    // the tick's yes / no rules: the input change (its two readers differ in one argument: whether the cap's change counts), the route
+    // watch's read, the meter in play, the speed test
+    using pm::step::CapChange; using pm::FgMethod;
+    const auto in = [](int cap, bool enable, double hz, bool fps, CapChange c) { pm::Settings a, s; s.autoCap = cap; s.enable = enable; pm::Display d, ad; d.refreshHz = hz; ad.refreshHz = 60.0; return pm::step::InputMoved(s, a, d, ad, fps, c); };
+    const auto meter = [](bool enable, int nr, int deband, pm::VsrStyle v, pm::HdrBoost b) { pm::Settings s; s.enable = enable; s.cleanUp = nr; s.deband = deband; s.vsrStyle = v; s.hdrBoost = b; return pm::step::MeterInPlay(s); };
+    const auto weak = [](uint32_t family, const wchar_t* name, bool pushFlow) { pm::Gpu g; g.family = family; g.name = name; g.available = pushFlow ? ~0u : ~(1u << pm::kCapPushFlow); return pm::step::WeakWithPushFlow(g); };
+    const pm::VsrStyle vStd = pm::VsrStyle::Standard; const pm::HdrBoost bOff = pm::HdrBoost::Off;
+    const YesNoRow yn[] = {
+        { "input: nothing moved", in(0, true, 60.0, false, CapChange::Counts), false },
+        { "input: the cap alone moved, read where the cap counts (the apply half)", in(3, true, 60.0, false, CapChange::Counts), true },
+        { "input: the cap alone moved, read where it is apart (the NR hold)", in(3, true, 60.0, false, CapChange::Apart), false },
+        { "input: a setting moved beside the cap", in(3, false, 60.0, false, CapChange::Apart), true },
+        { "input: the display moved", in(0, true, 120.0, false, CapChange::Apart), true },
+        { "input: the source's rate moved", in(0, true, 60.0, true, CapChange::Apart), true },
+        { "route read: the running full graph counts", pm::step::RouteReadValid({ true, true, true, false, false, false }), true },
+        { "route read: the stats did not answer", pm::step::RouteReadValid({ false, true, true, false, false, false }), false },
+        { "route read: an older core without the route's cost", pm::step::RouteReadValid({ true, false, true, false, false, false }), false },
+        { "route read: not active", pm::step::RouteReadValid({ true, true, false, false, false, false }), false },
+        { "route read: during a reload", pm::step::RouteReadValid({ true, true, true, true, false, false }), false },
+        { "route read: settings pending", pm::step::RouteReadValid({ true, true, true, false, true, false }), false },
+        { "route read: a fault", pm::step::RouteReadValid({ true, true, true, false, false, true }), false },
+        { "meter: nothing it would key is on Auto", meter(true, pm::kNrCustom, pm::kOff, vStd, bOff), false },
+        { "meter: Neural Rendering on its Auto", meter(true, pm::kNrAuto, pm::kOff, vStd, bOff), true },
+        { "meter: deband on Auto", meter(true, pm::kOff, pm::kAuto, vStd, bOff), true },
+        { "meter: the upscaler's style on Auto", meter(true, pm::kOff, pm::kOff, pm::VsrStyle::Auto, bOff), true },
+        { "meter: the HDR boost on Auto", meter(true, pm::kOff, pm::kOff, vStd, pm::HdrBoost::Auto), true },
+        { "meter: PushMPC off", meter(false, pm::kNrAuto, pm::kAuto, pm::VsrStyle::Auto, pm::HdrBoost::Auto), false },
+        { "speed test: a weak GPU with PushFlow installed", weak(pm::kGtx, L"GTX 1060", true), true },
+        { "speed test: a weak GPU without PushFlow", weak(pm::kGtx, L"GTX 1060", false), false },
+        { "speed test: not a weak GPU", weak(pm::kRtx50, L"RTX 5090", true), false },
+        { "speed test: PushFlow runs with frame generation", pm::step::SpeedTestDue({ 2, FgMethod::PushFlow, false }), true },
+        { "speed test: no frame generation, no test", pm::step::SpeedTestDue({ 1, FgMethod::PushFlow, true }), false },
+        { "speed test: a weak GPU's cold start on FSR FG", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, true }), true },
+        { "speed test: another method on a strong GPU", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, false }), false },
+    };
+    for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
+    CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid({ true, true, true, false, false, true }), true }));
+    CHECK(!YesNoOk({ "planted", meter(true, pm::kNrCustom, pm::kOff, vStd, bOff), true }) && !YesNoOk({ "planted", weak(pm::kGtx, L"GTX 1060", false), true }) && !YesNoOk({ "planted", pm::step::SpeedTestDue({ 1, FgMethod::PushFlow, true }), true }));
     // planted: a wrong expectation is seen in every table
     CHECK(!RunMethodRow({ "planted", { true, true, kFgB, kFgB }, true }) && !RunRouteRow({ "planted", { { 0, false, false }, { 1000, true, false }, { 11000, true, false } }, true }));
     CHECK(!RunSettleRow({ "planted", { 2, 6, 4, true, 5 }, { 0, 0 }, 2, true, false, SettlePicture::None }) && !RunNrRow({ "planted", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 2, 1, true, false, false } }, 2, 5 }));

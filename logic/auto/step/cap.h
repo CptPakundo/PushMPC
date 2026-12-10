@@ -5,6 +5,7 @@
 #pragma once
 #include "window.h"
 #include "../../settings/settings.h"   // kMaxSmoother
+#include "../../../pushmpc/include/pushmpc/pushcore_abi.h"   // PUSHCORE_FG_NVOF
 
 namespace pm {
 
@@ -54,6 +55,11 @@ struct CapState { DeliveryCap cap; int64_t winQ = 0; CapCounts at; };   // the c
 // settle: within 5 s of a start, rebuild or seek, a method above optical flow, or the end drain: the window starts over.
 // applied: the applied multiplier. exemptNoNet: the held-on-time rule is on without its safety net (P376's counterfactual line)
 struct CapFacts { int64_t q; double freq; CapCounts now; bool settle; int applied; bool exemptNoNet; };
+// the settle of CapFacts. sinceMs: since the last start, rebuild or seek; fgRun: the running method's core id (above optical flow =
+// a method whose late frames are not this check's); eos: the end drain after the stream's end (the last frames, not steady delivery)
+inline constexpr double kCapSettleMs = 5000.0;   // the 5 s above
+struct CapSettleFacts { double sinceMs; uint32_t fgRun; bool eos; };
+inline bool CapSettling(const CapSettleFacts& f) { return f.sinceMs < kCapSettleMs || f.fgRun > PUSHCORE_FG_NVOF || f.eos; }
 // closed: a window ended this tick (d = its deltas; the host stores the cap). unconfirmed: late, but the screen was full (no cap).
 // oldWould: the old rule would have capped here (log only). changed: the cap moved (over: set, else lifted from capWas)
 struct CapOut { bool closed = false, unconfirmed = false, oldWould = false, changed = false, over = false; int capWas = 0; CapCounts d; };

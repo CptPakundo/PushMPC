@@ -798,7 +798,7 @@ void CPushMpcFilter::AutoLoop()
         }
         // the artifact meter (shadow mode) samples only while a rule it would key is on Auto
         // W3c-2: and while Neural Rendering is on its Auto (the meter's cut-closed shots are its hold's cut signal at 1x)
-        m_artInPlay = s.enable && (s.cleanUp == pm::kAuto || s.cleanUp == pm::kNrAuto || s.deband == pm::kAuto || s.vsrStyle == pm::VsrStyle::Auto || s.hdrBoost == pm::HdrBoost::Auto);
+        m_artInPlay = pm::step::MeterInPlay(s);
         if (g_benchSerial.load() != benchSeen) { benchSeen = g_benchSerial.load(); m_learnedLoaded = false; LoadLearned(); m_lastCostChangeQpc = 0; }
         m_displays.Ask({ wnd, s.vrr, m_gpu.nvidia() });
         const auto seen = m_displays.Latest(); if (!seen) continue;   // never waits for the driver (platform/display/reader.h); the open has had an answer
@@ -820,7 +820,7 @@ void CPushMpcFilter::AutoLoop()
                 // counts: during a reload (its warm-up reports the route not armed) or before the next settings are in,
                 // nothing changes, so the rebuild for a new multiplier is never taken for a disarm (the gate itself
                 // stays across pushcore_reload).
-                const bool valid = ok && st.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST && m_mode == Mode::Active && !m_reloading && !m_settingsPending && !m_faulted;
+                const bool valid = pm::step::RouteReadValid({ ok, st.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST, m_mode == Mode::Active, m_reloading, m_settingsPending, m_faulted });
                 const pm::RouteCost rc = RouteCostOf(st, ok);
                 pm::RouteWatch::Event ev;
                 bool remembered = false; pm::RouteCost term;
@@ -874,7 +874,7 @@ void CPushMpcFilter::AutoLoop()
             const uint64_t excused = m_lateExcused.load(), lateAll = m_dropGen + m_lateDelivered;
             const uint64_t late = lateAll - std::min(excused, lateAll), gen = m_delGen;
             int64_t gq; PushCoreSettings ap; { std::lock_guard<std::mutex> lk(m_autoLock); gq = m_graphQpc; ap = m_applied; }
-            const bool settle = QpcMs(nq - std::max({ gq, m_flushStartQpc, m_activeQpc })) < 5000.0 || m_fgRun > PUSHCORE_FG_NVOF || m_eosSeen.load();
+            const bool settle = pm::step::CapSettling({ QpcMs(nq - std::max({ gq, m_flushStartQpc, m_activeQpc })), m_fgRun, m_eosSeen });
             // P376: the old count (late by the old stamp) for the counterfactual cap line; the excused frames are taken off
             // it too (they are counted in the rule in use, so the old figure is if anything a little high)
             const uint64_t lateOldAll = m_dropGen + m_lateDeliveredRaw, lateOld = lateOldAll - std::min(excused, lateOldAll);
@@ -949,9 +949,8 @@ void CPushMpcFilter::AutoLoop()
             bool nrRunning = false, nrInput = false;   // W3c-2: the running graph's NR; an input change (as inputsBase below, read before Decide)
             { std::lock_guard<std::mutex> lk(m_autoLock); pr = PlanReadLocked(); m_display = d;
               nrRunning = pr.active && pr.applied.nr != 0;
-              { pm::Settings sc = s; sc.autoCap = m_appliedSettings.autoCap;   // autoCap is re-resolved below: a cap change is no NR input
-                nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved); } }
-            weakPf = pm::IsWeakGpu(pr.g.family, pr.g.name) && pr.g.has(pm::kCapPushFlow);
+              nrInput = pm::step::InputMoved(s, m_appliedSettings, d, m_appliedDisplay, (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved) != 0, pm::step::CapChange::Apart); }   // the cap is re-resolved below: its change is no NR input
+            weakPf = pm::step::WeakWithPushFlow(pr.g);
             std::string nrLine;   // written below, after the latch's lines (the order of the log as it was)
             {
                 // W3c-2: Neural Rendering Auto's switch-off for measured hand-drawn animation waits for the next scene cut
@@ -997,7 +996,7 @@ void CPushMpcFilter::AutoLoop()
         }
         PublishNotes(s, c);
         // the speed test also runs on the cold start of a weak GPU (FSR FG first): its result decides PushFlow vs FSR FG
-        if (c.multiplier >= 2 && (c.fgMethod == pm::FgMethod::PushFlow || weakPf)) MaybeBenchPushFlow(m_oi.width ? m_oi.width : c.outW, m_oi.height ? m_oi.height : c.outH);
+        if (pm::step::SpeedTestDue({ c.multiplier, c.fgMethod, weakPf })) MaybeBenchPushFlow(m_oi.width ? m_oi.width : c.outW, m_oi.height ? m_oi.height : c.outH);
         // the live lines of the page: rate, GPU time, what runs (method, quality, cut guard), VRR, where Auto stopped
         const int64_t q = Qpc();
         const uint64_t del = m_delivered.load();
@@ -1208,7 +1207,7 @@ void CPushMpcFilter::AutoLoop()
             continue;
         }
         const int moved = pm::SourceMoved(src, appliedSrc);   // CAD-7: kFpsMoved is a base input; kSeenMoved (a seen-cadence count change) an input beside the ladder ask (seamless swap)
-        const bool inputsBase = !(s == appliedS) || !(d == appliedD) || (moved & pm::kFpsMoved);
+        const bool inputsBase = pm::step::InputMoved(s, appliedS, d, appliedD, (moved & pm::kFpsMoved) != 0, pm::step::CapChange::Counts);
         // P690 (B2b-2a): a RAISED ladder cost ask is an Auto input (the capped plan applies at once, not after the measured-cost path's
         // 10 s / 20 s gates). P756 replaced "only a raise" with "only a pending move" (below): N -> 0 (a source change clearing the word's ask, a
         // give-up's fall back; P721: a new graph keeps it) follows silently; a pending LOWERED ask (round C1) is an input. The P259 in-place rule, the boost line and the holds reset keep inputsBase
