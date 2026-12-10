@@ -13,6 +13,7 @@
 # Row h: the runtime's load check, each kind of fault planted in a waiting runtime.
 # Row i: Microsoft's files (a stand-in vcruntime999.dll, which no Windows has, in a local package): the download fails in an update, then
 # works (nothing is swapped, the staged folders stay and are completed in place; state.json and pending.json are never written into); what lies at the file's place before; a write that fails; the installed runtime completed after a check with nothing to install.
+# Row j: Setup's own record (state.json) cut, empty or gone, before a first install, a repair and an uninstall, with PotPlayer's list under the sandbox root.
 # The runtime upstream overlay (runtime-pins.json "overlay"): the stub runtimes carry a stand-in for the package's file; a fresh
 # install (e), an update over an installed runtime of the package without it (d) end on the row's file with its pin in the manifest,
 # fetched once per install folder; a re-run (d's prepare-runtime, f) is current. Row a is the automatic path (the updater exe,
@@ -178,6 +179,35 @@ def load_check():   # row h: what the runtime's load check counts; one added DLL
         got = upd('--apply', WORK); log = open(lp, 'rb').read()[log0:].decode('utf-8', 'replace')
         expect('h', f'{name}: apply exit {rc} ({got}), {"rolled back" if rc else "installed"}, log says "{word}"', got == rc and word in log and (tree() == before) == bool(rc))
         if not rc: files = new
+def own_record():   # row j: what uninstall leaves is what was there before, whatever state.json holds
+    global INS
+    pot, fd, exe, lav = ROOT + r'\Pot', stage('2.0.1', None), os.path.join(WORK, 'PotPlayerMini64.exe'), os.path.join(WORK, 'LAVVideo.ax'); write(exe, b'x'); write(lav, b'x')
+    add = lambda n, **v: [subprocess.run(['reg', 'add', f'HKCU\\{pot}\\Override\\{n}', '/v', k, '/t', 'REG_DWORD' if isinstance(d, int) else 'REG_SZ', '/d', str(d), '/f'], capture_output=True) for k, d in v.items()]
+    listed = lambda: sorted((e, *sorted(reg(key=f'{pot}\\Override\\{e}').items())) for e in (f'{n:04}' for n in range(8)) if reg(key=f'{pot}\\Override\\{e}'))
+    flags = [a for a in SETUP if a != '-NoPotPlayer'] + ['-PotRegRoot', 'HKCU:\\' + pot, '-PotPlayerExe', exe, '-PotLavPath', lav]
+    kept = {k: os.environ.get(k) for k in ('LOCALAPPDATA', 'APPDATA')}; os.environ.update({k: os.path.join(WORK, 'user', k) for k in kept})   # uninstall removes the app's data folder: the sandbox's
+    try:
+        for how, own_lav in (('cut', False), ('empty', False), ('gone', True)):   # own_lav: the user's own LAV Video entry; a pmml folder that is not Setup's
+            INS = os.path.join(WORK, f'j-{how}-{own_lav}'); INSES.append(INS); sj = os.path.join(INS, 'state.json'); os.makedirs(os.path.join(INS, 'logs'))
+            def damage():   # cut = inside the last, nested value (a first install: a cut piece of an old file)
+                b = open(sj, 'rb').read() if os.path.exists(sj) else b'\xef\xbb\xbf{\r\n    "choices":  {\r\n        "vendor"'
+                os.path.exists(sj) and os.remove(sj); how != 'gone' and write(sj, (b[:b.find(b'"vendor"') + 5] if b'"vendor"' in b else b) if how == 'cut' else b'')
+            subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)
+            add('0000', Type=1, Disabled=0, Name='LAV Video Decoder' if own_lav else 'A filter of the user', CLSID='{EE30215D-164F-4A92-A4EB-9D4C13390F9F}' if own_lav else '{00000000-1111-2222-3333-444444444444}', Path=lav, FilterType=0, Merit=0x00800003, MeritHi=0, mod0000='{73646976-0000-0010-8000-00AA00389B71}')
+            add('0001', Type=0, Disabled=0, Name='VapourSynth Filter', CLSID='{3AB7506B-FC4A-4144-8EE3-A97FAB4F9CB3}'); add('0002', Type=0xFFFFFFFE); was = listed()
+            rcs = []
+            for a in ('install', 'repair'): damage(); rcs.append(script(*flags, ps1=os.path.join(fd, 'pushmpc-install.ps1')).returncode)
+            mine = [e for e in listed() if 'PushMPC Filter' in str(e)]
+            write(os.path.join(INS, 'vlc', 'pushmpc-vlc.ps1'), b'param($Action, $PluginDir) [IO.File]::WriteAllText("$PluginDir.back", $Action)')   # a stand-in for VLC's own installer
+            write(os.path.join(INS, 'pmml', 'ort', 'x.txt' if own_lav else 'manifest.txt'), b'component=pmml\\ort\n')
+            damage(); r = script(*[a for a in flags if a not in ('install', '-NoVlc')], 'uninstall', ps1=os.path.join(fd, 'pushmpc-install.ps1')); rcs.append(r.returncode)
+            end, svp = listed(), how == 'cut'   # a cut file still names SVP's entry; otherwise nobody knows who switched it off: it stays off, and Setup says so
+            if not svp: was = [tuple(('Disabled', '0x1') if x == ('Disabled', '0x0') and 'VapourSynth' in str(e) else x for x in e) for e in was]
+            left = sorted(os.listdir(INS)); said = [l for l in r.stdout.splitlines() if l.startswith(('@@warn', '@@fail'))]
+            expect('j', f'{how}{", the user has LAV and a pmml folder" if own_lav else ""}: install, repair, uninstall exit 0 ({rcs}), one entry of ours in between ({len(mine)})', rcs == [0, 0, 0] and len(mine) == 1)
+            expect('j', f'{how}: PotPlayer\'s list as before{"" if svp else ", SVP stays off and Setup says so"} {"" if end == was else end} {said}', end == was and svp != any('switched off in PotPlayer' in l for l in said))
+            expect('j', f'{how}: VLC put back, only {"the foreign pmml folder and " if own_lav else ""}logs left ({left})', left == ['logs'] + ['pmml'] * own_lav + ['vlc.back'])
+    finally: os.environ.update(kept)
 def ms_files():   # row i
     global INS
     stub, rel = lambda n: open(os.path.join(STUBS, n), 'rb').read(), OVR.replace('/', '\\')
@@ -302,7 +332,7 @@ try:
         if mode == 'script':   # the script's rollback (an in-use refusal: Setup's, row f)
             dll = os.path.join(INS, 'core', 'pushcore.dll'); r = script('rollback', '-Component', 'core')
             expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
-    load_check(); ms_files()
+    load_check(); ms_files(); own_record()
     expect('all', 'no regsvr32 call', not any('regsvr32' in open(l, encoding='utf-8', errors='replace').read() for i in INSES for l in glob.glob(os.path.join(i, 'logs', 'updater.log'))))
 finally:
     subprocess.run(['reg', 'delete', 'HKCU\\' + ROOT, '/f'], capture_output=True)

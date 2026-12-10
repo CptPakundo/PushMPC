@@ -1730,10 +1730,36 @@ function Get-MpcEntries {
     if (-not (Test-Path $MpcFiltersKey)) { return @() }
     @(Get-ChildItem $MpcFiltersKey | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object { [pscustomobject]@{ Key = $_.PSPath; Name = $_.PSChildName; Props = (Get-ItemProperty $_.PSPath) } })
 }
+# state.json: what this install chose, and what it changed that the PC does not show by itself. A file that is cut, empty or gone never
+# stops Setup: what stands whole in front of the cut is kept, the rest is read off what is installed (an entry or folder of ours is known by
+# its CLSID, its manifest or its script). Only which of SVP's filters Setup switched off, the choices and the empty keys it made are lost then.
 function Read-State {
     $p = Join-Path $InstallDir 'state.json'
-    if (Test-Path $p) { return (Read-Json $p) }
-    return [pscustomobject]@{ mpcEntry = ''; disabledVapourSynth = ''; installed = '' }
+    $there = Test-Path -LiteralPath $p; $text = if ($there) { [IO.File]::ReadAllText($p) } else { '' }
+    try { $s = ConvertFrom-Json $text; if ($s -is [pscustomobject]) { return $s } } catch { }
+    $s = [pscustomobject]@{}; $l = $text -split '\r?\n'
+    for ($n = $l.Count - 1; $n -gt 0; $n--) { try { $s = ConvertFrom-Json (($l[0..($n - 1)] -join "`n").TrimEnd(" `n,") + '}'); break } catch { } }
+    foreach ($f in 'vlcRoute=vlc\pushmpc-vlc.ps1', 'plexNative=plexnative\pushmpc-plex-native.ps1', 'plexSwap=plex\plex.json', 'mpvBuild=mpv-native\mpv.exe', 'capture=capture\capture.json',
+                   'pmmlInstalled=pmml\ort\manifest.txt', 'animeModels=pmml\graphs\anime-sr\manifest.txt') {
+        $name, $file = $f.Split('='); $file = Join-Path $InstallDir $file
+        if (-not (Get-StateValue $s $name) -and (Test-Path -LiteralPath $file)) { Set-StateValue $s $name (Split-Path $file) }
+    }
+    Set-StateValue $s 'fetched' ([string[]]@($PmmlRuntimeDirs + 'pmml\graphs\anime-sr', 'pmml\content-model' | Where-Object { Test-Path -LiteralPath (Join-Path $InstallDir "$_\manifest.txt") }))
+    foreach ($n in 'MlRuntime', 'MlModels') {   # a path into this install: Setup's own
+        $v = "$((Get-ItemProperty $PmKey -Name $n -ErrorAction SilentlyContinue).$n)"
+        if ($v.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase)) { Set-StateValue $s "m$($n.Substring(1))Set" $v }
+    }
+    $lav = Get-PotEntries | Where-Object { Test-PotLavOurs $_ } | Select-Object -First 1
+    if ($lav) { Set-StateValue $s 'potLavEntry' $lav.Name }
+    if ($there -or (Read-Manifest (Join-Path $InstallDir 'filter'))) {
+        Warn "Setup's record of this install (state.json) was damaged or missing: it is made again from what is installed.$(if ($Action -eq 'install' -and -not (Get-StateValue $s 'choices')) { ' What was chosen at the first install is decided again.' })"
+        foreach ($q in @('MPC-HC', 'disabledVapourSynth', @(Get-MpcEntries)), @('MPC-BE', 'mpcBeDisabledVapourSynth', @(Get-MpcBeEntries)), @('PotPlayer', 'potDisabledVapourSynth', @(Get-PotEntries))) {
+            if (-not (Get-StateValue $s $q[1]) -and ($q[2] | Where-Object { $_.Props.CLSID -eq $VapourSynthClsid -and ($_.Props.Enabled -eq 0 -or $_.Props.Disabled -eq 1) })) {
+                Warn "SVP's VapourSynth Filter is switched off in $($q[0]), and it is no longer known whether Setup did that: it stays off. To use SVP there, switch it on in $($q[0])'s filter settings."
+            }
+        }
+    }
+    return $s
 }
 function Write-State($s) { if (-not $DryRun) { Write-Whole (Join-Path $InstallDir 'state.json') "$($s | ConvertTo-Json)`r`n" ([Text.Encoding]::UTF8) } }   # with a BOM: an older Setup reads it with Get-Content
 function Set-MpcHcEntry($state) {
@@ -1769,14 +1795,13 @@ function Set-MpcHcEntry($state) {
         New-ItemProperty $key -Name LoadType -PropertyType DWord -Value 0 -Force | Out-Null      # Prefer
         New-ItemProperty $key -Name Merit -PropertyType DWord -Value 0x00200001 -Force | Out-Null
     }
-    $state.mpcEntry = $name
     # SVP's VapourSynth filter interpolates too: frame generation twice would stack. Disabled here (and noted), and
     # enabled again by uninstall only if this installer disabled it.
     $vs = $entries | Where-Object { $_.Props.CLSID -eq $VapourSynthClsid -and $_.Props.Enabled -eq 1 }
     foreach ($e in $vs) {
         Warn "SVP's VapourSynth Filter (entry $($e.Name)) is disabled: SVP's interpolation and PushMPC's frame generation would stack. Tick it again in MPC-HC Options > External Filters to use SVP."
         # the restore record first, on disk: a failed install must not lose that SVP's filter was disabled (S3)
-        $state.disabledVapourSynth = $e.Name; Write-State $state
+        Set-StateValue $state 'disabledVapourSynth' $e.Name; Write-State $state
         if ($DryRun) { Dry "would set $($e.Key) Enabled=0" } else { Set-ItemProperty $e.Key -Name Enabled -Value 0 }
     }
 }
@@ -1901,7 +1926,6 @@ function Set-MpcBeEntry($state) {
         New-ItemProperty $key -Name Merit -PropertyType DWord -Value 0x00200001 -Force | Out-Null
         for ($i = 0; $i -lt $types.Count; $i++) { New-ItemProperty $key -Name ('MT_{0:D3}' -f $i) -PropertyType String -Value $types[$i] -Force | Out-Null }
     }
-    Set-StateValue $state 'mpcBeEntry' $name
     $vs = $entries | Where-Object { $_.Props.CLSID -eq $VapourSynthClsid -and $_.Props.Enabled -eq 1 }
     foreach ($e in $vs) {
         Warn "SVP's VapourSynth Filter in MPC-BE (entry $($e.Name)) is disabled: SVP's interpolation and PushMPC's frame generation would stack."
@@ -2041,7 +2065,6 @@ function Set-PotPlayerEntry($state) {
         New-ItemProperty $key -Name Merit -PropertyType DWord -Value 0x00200001 -Force | Out-Null
         New-ItemProperty $key -Name MeritHi -PropertyType DWord -Value 0 -Force | Out-Null
     }
-    Set-StateValue $state 'potEntry' $name
     if ($created -and -not (Get-StateValue $state 'potOverrideCreated')) { Set-StateValue $state 'potOverrideCreated' $true }
     $vs = $entries | Where-Object { $_.Clsid -eq $VapourSynthClsid -and $_.Props.PSObject.Properties['Disabled'] -and [int64]$_.Props.Disabled -eq 0 }
     foreach ($e in $vs) {
@@ -2058,6 +2081,15 @@ function Set-PotPlayerEntry($state) {
 # (registered) and the list has no LAV Video entry of the user's; removed again on uninstall. -PotLavPath overrides the
 # registered path (tests).
 $PotLavClsid = '{EE30215D-164F-4A92-A4EB-9D4C13390F9F}'
+$PotLavValues = [ordered]@{ Type = 1; Disabled = 0; Name = 'LAV Video Decoder'; CLSID = $PotLavClsid; FilterType = 0; Merit = 0x00800003; MeritHi = 0 }   # and Path
+foreach ($sub in '34363248', '31435641', '43564548', '31435648', '31305641', '30395056', 'E06D8026-DB46-11CF-B4D1-00805F6CBBEA', '31435657') {   # H264 AVC1 HEVC HVC1 AV01 VP90 MPEG2 WVC1
+    foreach ($guid in '{73646976-0000-0010-8000-00AA00389B71}', $(if ($sub.Length -gt 8) { "{$sub}" } else { "{$sub-0000-0010-8000-00AA00389B71}" })) { $PotLavValues['mod{0:D4}' -f ($PotLavValues.Count - 7)] = $guid }
+}
+# an entry exactly as Setup writes it (a LAV entry PotPlayer's user adds lists every type LAV has)
+function Test-PotLavOurs($e) {
+    $has = @($e.Props.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and $_.Name -ne 'Path' })
+    return $has.Count -eq $PotLavValues.Count -and -not @($has | Where-Object { "$($_.Value)" -ne "$($PotLavValues[$_.Name])" }).Count
+}
 function Find-LavVideo {
     if ($PotLavPath -eq 'none') { return '' }
     if ($PotLavPath) { return $PotLavPath }
@@ -2075,23 +2107,13 @@ function Set-PotPlayerLav($state) {
     $end = $entries | Where-Object End | Select-Object -First 1
     if (-not $end) { return }
     $name = $end.Name; $key = $end.Key; $endName = '{0:D4}' -f ([int]$end.Name + 1)
-    $vids = '{73646976-0000-0010-8000-00AA00389B71}'
-    $subs = @('{34363248-0000-0010-8000-00AA00389B71}', '{31435641-0000-0010-8000-00AA00389B71}', '{43564548-0000-0010-8000-00AA00389B71}', '{31435648-0000-0010-8000-00AA00389B71}',
-              '{31305641-0000-0010-8000-00AA00389B71}', '{30395056-0000-0010-8000-00AA00389B71}', '{E06D8026-DB46-11CF-B4D1-00805F6CBBEA}', '{31435657-0000-0010-8000-00AA00389B71}')   # H264 AVC1 HEVC HVC1 AV01 VP90 MPEG2 WVC1
     if ($DryRun) { Dry "would add LAV Video ($lav) as PotPlayer's decoder (entry $name, Prefer)"; return }
     if (Test-Path (Join-Path $PotOverride $endName)) { Remove-Item (Join-Path $PotOverride $endName) -Recurse -Force }
     Rename-Item -Path $key -NewName $endName
     $key = Join-Path $PotOverride $name
     New-RegKey $key
-    New-ItemProperty $key -Name Type -PropertyType DWord -Value 1 -Force | Out-Null
-    New-ItemProperty $key -Name Disabled -PropertyType DWord -Value 0 -Force | Out-Null
-    New-ItemProperty $key -Name Name -PropertyType String -Value 'LAV Video Decoder' -Force | Out-Null
-    New-ItemProperty $key -Name CLSID -PropertyType String -Value $PotLavClsid -Force | Out-Null
+    foreach ($n in $PotLavValues.Keys) { New-ItemProperty $key -Name $n -PropertyType $(if ($PotLavValues[$n] -is [int]) { 'DWord' } else { 'String' }) -Value $PotLavValues[$n] -Force | Out-Null }
     New-ItemProperty $key -Name Path -PropertyType String -Value $lav -Force | Out-Null
-    $i = 0; foreach ($sub in $subs) { New-ItemProperty $key -Name ('mod{0:D4}' -f $i) -PropertyType String -Value $vids -Force | Out-Null; New-ItemProperty $key -Name ('mod{0:D4}' -f ($i + 1)) -PropertyType String -Value $sub -Force | Out-Null; $i += 2 }
-    New-ItemProperty $key -Name FilterType -PropertyType DWord -Value 0 -Force | Out-Null
-    New-ItemProperty $key -Name Merit -PropertyType DWord -Value 0x00800003 -Force | Out-Null
-    New-ItemProperty $key -Name MeritHi -PropertyType DWord -Value 0 -Force | Out-Null
     Set-StateValue $state 'potLavEntry' $name
     Info "PotPlayer: LAV Video ($lav) set as its decoder (entry $name, Prefer): HDR mastering data reaches PushMPC"
 }
@@ -3303,7 +3325,7 @@ switch ($Action) {
             }
         }
         if (-not $DryRun) { Save-Choices $state }
-        $state.installed = (Get-Date).ToString('s')
+        Set-StateValue $state 'installed' (Get-Date).ToString('s')
         Write-State $state
         Progress 100 'Installed'
         if ($DryRun) { Step 'Dry run: nothing was changed.'; break }
@@ -3415,7 +3437,7 @@ switch ($Action) {
         # The players' NVIDIA driver profiles (G-SYNC; MPC-HC, MPC-BE, PotPlayer, mpv, mpv.net, VLC), if the filter changed
         # them: restored first, by the filter itself (every backup in HKCU\Software\PushMPC\NvBackup, which the restore
         # removes); not tied to -NoMpcHc, since the backup may hold the other players
-        if ((Test-Path $ax) -and (Test-Path 'HKCU:\Software\PushMPC\NvBackup')) {
+        if ((Test-Path $ax) -and (Test-Path "$PmKey\NvBackup")) {
             if ($DryRun) { Dry "would run rundll32 $ax,RestoreNvProfile" }
             else {
                 $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\rundll32.exe') -ArgumentList @("`"$ax`",RestoreNvProfile") -Wait -PassThru
@@ -3663,13 +3685,13 @@ switch ($Action) {
     'potplayer-remove' {
         $state = Read-State
         Remove-PotPlayerEntry $state
-        foreach ($n in @('potEntry', 'potOverrideCreated', 'potDisabledVapourSynth', 'potLavEntry')) { if ($state.PSObject.Properties[$n]) { $state.PSObject.Properties.Remove($n) } }
+        foreach ($n in @('potOverrideCreated', 'potDisabledVapourSynth', 'potLavEntry')) { if ($state.PSObject.Properties[$n]) { $state.PSObject.Properties.Remove($n) } }
         Write-State $state
     }
     'mpcbe-remove' {
         $state = Read-State
         Remove-MpcBeEntry $state
-        foreach ($n in @('mpcBeEntry', 'mpcBeDisabledVapourSynth')) { if ($state.PSObject.Properties[$n]) { $state.PSObject.Properties.Remove($n) } }
+        $state.PSObject.Properties.Remove('mpcBeDisabledVapourSynth')
         Write-State $state
     }
 }
