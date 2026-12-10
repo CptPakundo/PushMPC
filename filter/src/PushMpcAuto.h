@@ -5,6 +5,7 @@
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../logic/auto/decide.h"   // Decide: the plan (with its facts, costs, GPU table, methods and the settings)
 #include "../../logic/auto/step/plan.h"   // the Auto tick's plan step (LadderUpCapNext with it)
+#include "../../logic/auto/step/cap.h"    // the delivery check's window step (DeliveryCap with it)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
 #include "PushMpcPacing.h"   // the deliverer's timing rules (and the one cadence rule, logic/auto/cadence.h)
@@ -311,38 +312,6 @@ inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
 }
 
 // ------------------------------------------------------------------------------------------------ rules
-// The delivery check (the filter, every 10 s of playback): this many generated frames dropped or shown late in the window
-// means the multiplier does not hold here even when the GPU timings fit (the renderer's own per-frame work, for one, is
-// not in them): Auto caps the multiplier one step lower (DeliveryCap below)
-inline bool DeliveryOverloaded(uint64_t lateFrames, uint64_t generatedFrames)
-{
-    return lateFrames >= 10 && lateFrames * 100 >= generatedFrames;
-}
-// The cap the delivery check keeps for one file: a multiplier that came late caps Auto one step below it; after a clean
-// stretch (60 s, doubled for each time that multiplier failed, at most 16 min) the cap opens one step again, so Auto
-// can go back up. Within the cap Auto's usual rules pick (VRR: the largest that fits; a fixed refresh: the shortest hold,
-// a tie going to the even cadence).
-struct DeliveryCap {
-    int cap = 0;                 // 0 = none
-    int fails[kMaxSmoother + 2] = {};
-    double cleanMs = 0;          // clean playback since the last change
-    // one 10-s window at the applied multiplier; true when the cap changed
-    bool Update(bool overloaded, int applied, double windowMs)
-    {
-        if (overloaded && applied > 2) {
-            ++fails[std::min(applied, kMaxSmoother + 1)];
-            cap = applied - 1; cleanMs = 0;
-            return true;
-        }
-        if (overloaded) { cleanMs = 0; return false; }
-        if (!cap) return false;
-        cleanMs += windowMs;
-        const int n = std::max(1, fails[std::min(cap + 1, kMaxSmoother + 1)]);
-        if (cleanMs < std::min(60000.0 * double(1 << std::min(n - 1, 4)), 960000.0)) return false;
-        cap = cap + 1 >= kMaxSmoother ? 0 : cap + 1; cleanMs = 0;
-        return true;
-    }
-};
 // P461: the delivery cap just tightened (none -> a cap, or a lower cap): that step changes the multiplier alone, which
 // pushcore applies live (no swap); the frame generation quality and the VSR level stay as they run for that step, so a cap
 // never turns into a seamless swap (run r11: 8x q0 -> 4x q1). A later decision may still change them on its own

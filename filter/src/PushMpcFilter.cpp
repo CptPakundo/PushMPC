@@ -671,9 +671,9 @@ void CPushMpcFilter::AdmissionTick()
 pm::Choice CPushMpcFilter::DecideNow(const pm::Settings& s, const pm::Display& d)
 {
     if (!m_learnedLoaded) LoadLearned();
-    pm::Costs c; pm::Gpu g; pm::Running run;
-    { std::lock_guard<std::mutex> lk(m_autoLock); c = m_costs; g = m_gpu; run = RunningNow(LadNow()); }
-    return pm::Decide(s, SourceInfo(), d, c, g, run);
+    PlanRead r; pm::LadderWord w; bool latch;
+    { std::lock_guard<std::mutex> lk(m_autoLock); r = PlanReadLocked(); w = LadNow(); latch = m_ladSwapLatch; }
+    return pm::Decide(s, SourceInfo(), d, r.costs, r.g, pm::step::State{ r.active, r.fgRun, r.applied, r.rung2Avail, latch, w.costAsk, w.cap }.running());
 }
 using pm::KnownFg;
 using pm::MethodOf;
@@ -884,38 +884,27 @@ void CPushMpcFilter::AutoLoop()
             const uint64_t lateOldAll = m_dropGen + m_lateDeliveredRaw, lateOld = lateOldAll - std::min(excused, lateOldAll);
             // P460: the screen evidence (delivery thread, cumulative) at this tick
             const uint64_t scrValid = m_capScrValidA.load(), scrConf = m_capScrConfA.load(), scrExp = m_capScrExpA.load(), scrMiss = m_capScrMissA.load();
-            if (!m_capWinQpc || settle) { m_capWinQpc = nq; m_capLate = late; m_capGen = gen; m_capLateOld = lateOld; m_capScrValid0 = scrValid; m_capScrConf0 = scrConf; m_capScrExp0 = scrExp; m_capScrMiss0 = scrMiss; }
-            else if (QpcMs(nq - m_capWinQpc) >= 10000.0) {
-                const uint64_t dl = late - m_capLate, dg = gen - m_capGen;
-                const bool lateNow = pm::DeliveryOverloaded(dl, dg);
-                // P460: late frames cap only when the screen confirms them (P455 threshold over this window); no screen evidence -> today's rule
-                const uint64_t dsv = scrValid - m_capScrValid0, dsc = scrConf - m_capScrConf0, dse = scrExp - m_capScrExp0, dsm = scrMiss - m_capScrMiss0;
-                const bool lateConf = pm::DeliveryCapConfirmed(lateNow, dsv, dsc);
-                if (lateNow && !lateConf && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap)) {
-                    ++m_capUnconfirmed;
-                    if (m_capUnconfGate.Allow(QpcMs(nq), 30000.0))
-                        recTag(pm::kActNoCap), Log(std::format("Auto: {} of {} generated frames came late in 10 s at {}x, but the screen was full ({} of {} shown): no cap [P459/P460: screen windows {}, confirming 0; not confirmed so far {}, lines held back since the last {}]",
-                            dl, dg, ap.multiplier, dse - std::min(dsm, dse), dse, dsv, m_capUnconfirmed, m_capUnconfGate.TakeHeld()));
-                }
-                const bool over = lateConf && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap);
-                const uint64_t dlOld = lateOld >= m_capLateOld ? lateOld - m_capLateOld : 0;
-                if (HoldExempt() && !m_heldNetOn.load() && !lateNow && pm::DeliveryOverloaded(dlOld, dg) && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap)) {
-                    // P376 (P375 critic a): log only, nothing changes: the old rule would have capped Auto here
-                    ++m_oldWouldCap;
-                    if (m_oldCapGate.Allow(QpcMs(nq), 30000.0))
-                        recTag(pm::kActNoCap), Log(std::format("Auto: the old rule would have capped here: {} of {} generated frames late by the old stamp or dropped in 10 s at {}x ({} by the rule in use) -> it would allow at most {}x; no cap (held-on-time rule) [P376: would-be caps {}, lines held back since the last {}]",
-                            dlOld, dg, ap.multiplier, dl, ap.multiplier - 1, m_oldWouldCap, m_oldCapGate.TakeHeld()));
-                }
-                const int was = m_capState.cap;
-                if (lateConf && !over) m_capState.cleanMs = 0;   // late, but nothing to lower: not a clean stretch either
-                else if (m_capState.Update(over, int(ap.multiplier), QpcMs(nq - m_capWinQpc))) {
-                    if (over) recTag(pm::kActCapSet), Log(std::format("Auto: {} of {} generated frames came late or were dropped in 10 s at {}x although the GPU timings fit: at most {}x for now [P370: totals late by the old stamp {}, held on time {}; exemption {}]", dl, dg, ap.multiplier, m_capState.cap,
-                                              m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)"));
-                    else recTag(pm::kActCapLift), Log(std::format("Auto: delivery clean for a while at most {}x: {}", was, m_capState.cap ? std::format("up to {}x again", m_capState.cap) : std::string("no cap")));
-                }
-                m_autoCap = m_capState.cap;
-                m_capWinQpc = nq; m_capLate = late; m_capGen = gen; m_capLateOld = lateOld; m_capScrValid0 = scrValid; m_capScrConf0 = scrConf; m_capScrExp0 = scrExp; m_capScrMiss0 = scrMiss;
+            const pm::step::CapOut co = pm::step::CapTick(m_cap, { nq, QpcFreq(), { late, gen, lateOld, scrValid, scrConf, scrExp, scrMiss }, settle, int(ap.multiplier), HoldExempt() && !m_heldNetOn.load() });
+            const uint64_t dl = co.d.late, dg = co.d.gen;
+            if (co.unconfirmed) {
+                ++m_capUnconfirmed;
+                if (m_capUnconfGate.Allow(QpcMs(nq), 30000.0))
+                    recTag(pm::kActNoCap), Log(std::format("Auto: {} of {} generated frames came late in 10 s at {}x, but the screen was full ({} of {} shown): no cap [P459/P460: screen windows {}, confirming 0; not confirmed so far {}, lines held back since the last {}]",
+                        dl, dg, ap.multiplier, co.d.scrExp - std::min(co.d.scrMiss, co.d.scrExp), co.d.scrExp, co.d.scrValid, m_capUnconfirmed, m_capUnconfGate.TakeHeld()));
             }
+            if (co.oldWould) {
+                // P376 (P375 critic a): log only, nothing changes: the old rule would have capped Auto here
+                ++m_oldWouldCap;
+                if (m_oldCapGate.Allow(QpcMs(nq), 30000.0))
+                    recTag(pm::kActNoCap), Log(std::format("Auto: the old rule would have capped here: {} of {} generated frames late by the old stamp or dropped in 10 s at {}x ({} by the rule in use) -> it would allow at most {}x; no cap (held-on-time rule) [P376: would-be caps {}, lines held back since the last {}]",
+                        co.d.lateOld, dg, ap.multiplier, dl, ap.multiplier - 1, m_oldWouldCap, m_oldCapGate.TakeHeld()));
+            }
+            if (co.changed) {
+                if (co.over) recTag(pm::kActCapSet), Log(std::format("Auto: {} of {} generated frames came late or were dropped in 10 s at {}x although the GPU timings fit: at most {}x for now [P370: totals late by the old stamp {}, held on time {}; exemption {}]", dl, dg, ap.multiplier, m_cap.cap.cap,
+                                          m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)"));
+                else recTag(pm::kActCapLift), Log(std::format("Auto: delivery clean for a while at most {}x: {}", co.capWas, m_cap.cap.cap ? std::format("up to {}x again", m_cap.cap.cap) : std::string("no cap")));
+            }
+            if (co.closed) m_autoCap = m_cap.cap.cap;
         }
         s.autoCap = m_autoCap;
         pm::Source src = SourceInfo();
@@ -965,13 +954,13 @@ void CPushMpcFilter::AutoLoop()
         pm::Choice c;
         bool weakPf = false;   // a weak GPU with PushFlow installed (its speed test decides PushFlow vs FSR FG)
         {
-            pm::Costs costs; pm::Gpu g; PlanSettings curA; bool act = false, r2Avail = false; uint32_t fgRun = 0;   // the graph's facts, read once under the lock
+            PlanRead pr;   // the graph's facts, read once under the lock (the same read DecideNow makes)
             bool nrRunning = false, nrInput = false;   // W3c-2: the running graph's NR; an input change (as inputsBase below, read before Decide)
-            { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d; curA = m_applied; act = m_mode == Mode::Active; fgRun = m_fgRun; r2Avail = m_rung2Avail.load();
-              nrRunning = act && curA.nr != 0;
+            { std::lock_guard<std::mutex> lk(m_autoLock); pr = PlanReadLocked(); m_display = d;
+              nrRunning = pr.active && pr.applied.nr != 0;
               { pm::Settings sc = s; sc.autoCap = m_appliedSettings.autoCap;   // autoCap is re-resolved below: a cap change is no NR input
                 nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved); } }
-            weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
+            weakPf = pm::IsWeakGpu(pr.g.family, pr.g.name) && pr.g.has(pm::kCapPushFlow);
             std::string nrLine;   // written below, after the latch's lines (the order of the log as it was)
             {
                 // W3c-2: Neural Rendering Auto's switch-off for measured hand-drawn animation waits for the next scene cut
@@ -983,7 +972,7 @@ void CPushMpcFilter::AutoLoop()
                 const uint64_t mNow = m_nrMeterCuts.load();
                 nrCuts += mNow - nrMeterSeen; nrMeterSeen = mNow;
                 if (nrCoreRead) { if (nrCoreNow > nrCoreSeen) nrCuts += nrCoreNow - nrCoreSeen; nrCoreSeen = nrCoreNow; }
-                const bool nrAuto = s.cleanUp == pm::kNrAuto && g.has(pm::kCapNr);
+                const bool nrAuto = s.cleanUp == pm::kNrAuto && pr.g.has(pm::kCapNr);
                 const bool pickOff = nrAuto && !pm::NrAutoPick(s.nrPreset, src.contentClass, src.contentCg).on;
                 const int was = nrHold.state;
                 src.nrCut = nrHold.Step(nrAuto, pickOff, nrRunning, nrCuts, nrInput);
@@ -1006,8 +995,8 @@ void CPushMpcFilter::AutoLoop()
             ladSerTick = m_ladWakeSerial.load();   // P749: the landing serial BEFORE the word read (published with the cost code)
             ladTickWord = LadNow();   // P659/P667: ONE read of the word per tick: the live rung (the half counts) and the ladder cap
             const pm::step::PlanFacts pf{ lq, QpcFreq(), ladTickWord.pos, ladTickWord.cap, ladTickWord.costAsk, ladTickWord.costPending, m_lastTeardownQpc.load(), dropped, m_trSwapOpen.load(),
-                                          m_ladMultHoldClear.exchange(false), m_ladHeldAsk, act, fgRun, r2Avail, curA };
-            const pm::step::PlanOut po = pm::step::PlanTick(plan, pf, { s, src, d, costs, g });
+                                          m_ladMultHoldClear.exchange(false), m_ladHeldAsk, pr.active, pr.fgRun, pr.rung2Avail, pr.applied };
+            const pm::step::PlanOut po = pm::step::PlanTick(plan, pf, { s, src, d, pr.costs, pr.g });
             m_ladSwapLatch = plan.latch;
             if (po.latchEv == pm::kLatchYield) { recTag(pm::kActLatchClear), Log("FG ladder: swap latch cleared (the upscaler step is pending and goes first; no latch rebuild was in flight) [P681]"); }
             if (po.latchEv == pm::kLatchSet) { recTag(pm::kActLatchSet), Log(std::format("FG ladder: live rung held {:.0f} s (summed over re-entries) -> Auto costs the running tier without rung 2 (the swap to a cheaper graph runs behind it) [P603/P607]", po.liveOnMs / 1000.0)); }

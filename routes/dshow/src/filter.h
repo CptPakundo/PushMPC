@@ -289,8 +289,10 @@ private:
     void ProbeBitrate();
     pm::Choice DecideNow(const pm::Settings& s, const pm::Display& d);
     // what runs now, for every plan (the Auto loop's tick passes its own read of the word); m_autoLock held
-    pm::Running RunningNow(const pm::LadderWord& w) const { return pm::step::State{ m_mode == Mode::Active, m_fgRun, m_applied, m_rung2Avail.load(), m_ladSwapLatch, w.costAsk, w.cap }.running(); }
     struct PlanSettings : PushCoreSettings { uint32_t plan = 0; };   // CAD-3b7: + part B's plan multiplier (pm::PlanMult), copied with the settings in the same statement + lock (not in the ABI struct)
+    // What a decision reads of the graph and of what was learned, one read under m_autoLock for the Auto tick's plan and for DecideNow
+    struct PlanRead { pm::Costs costs; pm::Gpu g; PlanSettings applied; bool active = false, rung2Avail = false; uint32_t fgRun = 0; };
+    PlanRead PlanReadLocked() const { return { m_costs, m_gpu, m_applied, m_mode == Mode::Active, m_rung2Avail.load(), m_fgRun }; }
     PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
     void PublishNotes(const pm::Settings& s, const pm::Choice& c);
     void LogChoice(const char* why, const pm::Choice& c);
@@ -522,7 +524,7 @@ private:
     int64_t m_openQpc = 0, m_activeQpc = 0, m_flushStartQpc = 0, m_lastSubmitQpc = 0;
     std::atomic<int64_t> m_lastCoreOutQpc = 0;   // the last pushcore frame copied for delivery (output health: lastOut)
     int m_capKeepFor = 0; bool m_capKeepLogged = false;   // P461: the cap whose step kept the quality / VSR level (Auto loop)
-    pm::DeliveryCap m_capState; int m_autoCap = 0; int64_t m_capWinQpc = 0; uint64_t m_capLate = 0, m_capGen = 0;   // the delivery check (Auto loop)
+    pm::step::CapState m_cap; int m_autoCap = 0;   // the delivery check (Auto loop): the window step's state (logic/auto/step/cap.h), the cap Decide gets
     REFERENCE_TIME m_lastSubmitPts = INT64_MIN;
     std::atomic<double> m_ptsStepMs = 0, m_planStepMs = 0;
     double m_uploadMs = 0, m_submitMs = 0;
@@ -581,7 +583,7 @@ private:
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
     pm::HeldShareNet m_heldNet; std::atomic<bool> m_heldNetOn = false; int64_t m_heldNetQpc = 0; uint64_t m_heldNetRawAt = 0, m_heldNetHeldAt = 0;
     // P376 (P375 critic a): the old rule's counterfactual step-down (a shadow history fed with the old count) and Auto cap
-    uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0, m_capLateOld = 0;
+    uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0;
     pm::LogGate m_oldStepGate, m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
     // a05: the admission tick's grace windows (delivery thread only). Other threads post (pm::step::Posted: a new graph, a grace at least n);
@@ -709,7 +711,7 @@ private:
     // P460: the screen evidence for Auto's delivery check (pushed on the delivery thread; the atomics are what the Auto loop reads)
     pm::CapScreen m_capScr;
     std::atomic<uint64_t> m_capScrValidA = 0, m_capScrConfA = 0, m_capScrExpA = 0, m_capScrMissA = 0;
-    uint64_t m_capScrValid0 = 0, m_capScrConf0 = 0, m_capScrExp0 = 0, m_capScrMiss0 = 0, m_capUnconfirmed = 0;   // Auto loop only
+    uint64_t m_capUnconfirmed = 0;   // Auto loop only
     pm::LogGate m_capUnconfGate;
     std::atomic<int64_t> m_lastTeardownQpc = 0;   // a retire, quick handover, idle / parked graph close: no step-down for kScrTeardownMs
     int m_admQpDrawn = -1, m_admQpDropped = -1;   // the renderer's counts at the last admission window (-1 = no baseline)

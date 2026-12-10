@@ -5,6 +5,7 @@
 #include "logic_test.h"
 #include "step_trace.h"
 #include "logic/auto/step/types.h"
+#include "logic/auto/step/cap.h"
 #include "filter/src/PushMpcAdmission.h"
 #include <array>
 #include <chrono>
@@ -482,6 +483,60 @@ LOGIC_MODULE(step_plan)
         CHECK(ok);
     }
     CHECK(!RunPlanRow({ "planted: a wrong value is seen", "pos=r2 mult=4 n=11", "latch=0" }) && !RunPlanRow({ "planted: an unknown field is seen", "pos=r2 mult=4 n=11", "latched=1" }));
+}
+
+// a08: the delivery check's window step (pm::step::CapTick) on data rows. script: ticks split by ';', a tick is "key=value ..." and runs
+// n times (default 1), dt seconds apart (default 1). Added per tick while they stand: late, gen, old (late by the old stamp), sv / sc
+// (trusted / confirming screen windows). Kept: m (the applied multiplier), ex (held-on-time rule without its net). One tick: settle.
+// want: cap, and of the last tick closed, over, unconf, oldw, changed, was. For a14: auto_test's hand rows of DeliveryCap.Update,
+// DeliveryOverloaded and DeliveryCapConfirmed (lines 1141 to 1204 there) are the ones to weigh against these
+namespace {
+struct CapRow { const char* id; const char* script; const char* want; };
+bool RunCapRow(const CapRow& w)
+{
+    using namespace pm::step;
+    CapState st; CapOut o; CapCounts c; int64_t q = 10000000; std::map<std::string, double> v{ { "m", 4.0 } };
+    std::istringstream ticks(w.script);
+    for (std::string t; std::getline(ticks, t, ';');) {
+        std::map<std::string, double> one; std::istringstream ts(t);
+        for (std::string kv; ts >> kv;) { const size_t e = kv.find('='); const std::string k = kv.substr(0, e); (k == "n" || k == "dt" || k == "settle" ? one : v)[k] = std::atof(kv.c_str() + e + 1); }
+        for (int rep = one.count("n") ? int(one["n"]) : 1; rep-- > 0;) {
+            q += int64_t((one.count("dt") ? one["dt"] : 1.0) * 1e7);
+            c.late += uint64_t(v["late"]); c.gen += uint64_t(v["gen"]); c.lateOld += uint64_t(v["old"]); c.scrValid += uint64_t(v["sv"]); c.scrConf += uint64_t(v["sc"]);
+            o = CapTick(st, { q, 1e7, c, one.count("settle") != 0, int(v["m"]), v["ex"] != 0 });
+        }
+    }
+    const std::map<std::string, double> got{ { "cap", st.cap.cap }, { "closed", o.closed }, { "over", o.over }, { "unconf", o.unconfirmed }, { "oldw", o.oldWould }, { "changed", o.changed }, { "was", o.capWas }, { "dlate", double(o.d.late) } };
+    std::istringstream ws(w.want); bool ok = true;
+    for (std::string kv; ws >> kv;) { const size_t e = kv.find('='); const auto i = got.find(kv.substr(0, e)); ok = ok && i != got.end() && i->second == std::atof(kv.c_str() + e + 1); }
+    return ok;
+}
+}  // namespace
+LOGIC_MODULE(step_cap)
+{
+    const CapRow rows[] = {
+        { "the first tick only opens the window", "late=5 gen=100", "cap=0 closed=0" },
+        { "9 s: no window yet", "late=5 gen=100 n=10", "cap=0 closed=0" },
+        { "10 s with 1 % late and 10 frames: one step lower", "late=5 gen=100 n=11", "cap=3 closed=1 over=1 changed=1 was=0 dlate=50" },
+        { "under 10 late frames in the window: no cap", "late=0 gen=100;late=9;late=0 n=9", "cap=0 closed=1 over=0 dlate=9" },
+        { "at 2x there is nothing to lower", "m=2 late=5 gen=100 n=11", "cap=0 closed=1 over=0 changed=0" },
+        { "P460: late, the screen's trusted windows confirm none: no cap", "late=5 gen=100 sv=3 n=11", "cap=0 closed=1 unconf=1 over=0" },
+        { "P460: one confirming window caps", "late=5 gen=100 sv=3 sc=1 n=11", "cap=3 over=1 unconf=0" },
+        { "P460: too few trusted windows: the counts alone", "late=5 gen=100 sv=1 n=11", "cap=3 over=1 unconf=0" },
+        { "a settle tick starts the window over", "late=5 gen=100 n=10;settle=1;n=9", "cap=0 closed=0" },
+        { "a multiplier above the cap is not judged", "late=5 gen=100 n=11;n=10", "cap=3 closed=1 over=0 changed=0" },
+        { "at the cap a late window lowers again", "late=5 gen=100 n=11;m=3 n=10", "cap=2 over=1 changed=1 was=3" },
+        { "60 s clean opens the cap one step", "late=5 gen=100 n=11;m=3 late=0 n=60", "cap=4 changed=1 over=0 was=3" },
+        { "50 s clean does not", "late=5 gen=100 n=11;m=3 late=0 n=50", "cap=3 changed=0" },
+        { "P376: the old stamp alone would cap: a line, no cap", "ex=1 old=5 gen=100 n=11", "cap=0 oldw=1 over=0" },
+        { "P376: not without the held-on-time rule", "old=5 gen=100 n=11", "cap=0 oldw=0" },
+    };
+    for (const CapRow& w : rows) {
+        const bool ok = RunCapRow(w);
+        if (!ok) std::printf("  step cap: %s\n", w.id);
+        CHECK(ok);
+    }
+    CHECK(!RunCapRow({ "planted: a wrong value is seen", "late=5 gen=100 n=11", "cap=4" }) && !RunCapRow({ "planted: an unknown field is seen", "late=5 gen=100 n=11", "caps=3" }));
 }
 
 LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals
