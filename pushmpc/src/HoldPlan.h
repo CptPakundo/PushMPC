@@ -697,6 +697,18 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
     return p;
 }
 
+// What the compose writes into the generated pictures of a planned pair. drawn: the animation gate is open; shed: the
+// budget ladder dropped line art; guard: the cut guard's answer for the pair (EnhanceGraph::cutAnswer).
+struct ComposePick { bool hold = false, line = false; };
+inline ComposePick PickCompose(const HoldPlan& p, uint32_t flags, bool drawn, bool shed, int guard)
+{
+    (void)guard;
+    // a held object needs the animation gate; a flash / impact frame was planned with it already (live action too only
+    // with PUSHCORE_HOLD_LIVE_TRANSIENTS)
+    if (p.whole) return { drawn || (flags & kHoldLiveTransients) != 0, false };
+    return { p.cells > 0 && drawn, (flags & kHoldLineArt) != 0 && drawn && !shed };
+}
+
 // ---- P9 film time: is the drawn layer of this shot on a 24p grid inside 29.97 video (internal cadence report) ----
 // Fed once per pair (n-1, n) with whether the DRAWN layer changed (redrawn / unexplained objects; camera and slid
 // effects excluded), the pair's cut flag and the pair's own interval (from the frames' timestamps). Over the last 30

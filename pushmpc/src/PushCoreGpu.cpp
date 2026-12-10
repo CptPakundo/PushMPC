@@ -1735,7 +1735,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     struct HoldJob {
         bool pending = false;                     // deferred, not composed yet: the batch's outputs wait for it
         std::array<pushmpc::held::HoldPlan, 2> hp;
-        bool hold[2]{}, line[2]{}; uint32_t side[2]{};
+        uint32_t side[2]{}, flags[2]{}; bool drawn = false, shed = false;   // PickCompose's inputs
         ID3D12Resource* realNow = nullptr;        // the batch's own real frame (B)
         int snap = -1;                            // the snapshot slot holding the previous real frame (A)
         uint64_t done11 = 0;                      // fence11 value after the deferred compose (the outputs' ready value)
@@ -4387,27 +4387,20 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         holdBudget();
         const bool shed = holdShed.load(std::memory_order_relaxed);
         if (shed) ++holdShedPairs;
-        struct SidePass { const HoldPlan* plan = nullptr; bool hold = false, line = false; uint32_t side = 0; };
-        SidePass sp[2];
+        HoldJob job;
+        job.drawn = anim; job.shed = shed;
         const int sides = holdSplit ? 2 : 1;
         bool any = holdSplit;   // the split draws its divider on every generated frame
         for (int i = 0; i < sides; ++i) {
             const HoldPlan& p = hp[size_t(i)];
-            sp[i].plan = &p;
-            sp[i].side = uint32_t(swap ? 1 - i : i);
-            // a held object needs the animation gate; a flash / impact frame was planned with it already (live action too
-            // only with PUSHCORE_HOLD_LIVE_TRANSIENTS)
-            const bool liveOk = (holdFlg[i] & kHoldLiveTransients) != 0;
-            sp[i].hold = p.whole ? (anim || liveOk) : (p.cells > 0 && anim);
+            job.side[i] = uint32_t(swap ? 1 - i : i); job.flags[i] = holdFlg[i];
             if (!p.whole && p.cells > 0 && !anim) ++holdGated;
-            sp[i].line = (holdFlg[i] & kHoldLineArt) != 0 && anim && !p.whole && !shed;
-            any = any || sp[i].hold || sp[i].line;
+            const ComposePick want = PickCompose(p, holdFlg[i], anim, shed, 0);   // the guard is asked when the pair is composed
+            any = any || want.hold || want.line;
         }
         if (!any) return PUSHCORE_OK;
         if (!openDirect(realNow) || !openDirect(realPrev)) { ++holdFail; return PUSHCORE_OK; }
-        HoldJob job;
         job.hp = std::move(hp); job.realNow = realNow;
-        for (int i = 0; i < 2; ++i) { job.hold[i] = sp[i].hold; job.line[i] = sp[i].line; job.side[i] = sp[i].side; }
         lastComposed = true;
         if (holdDeferOn() && !xefg && !vplOn) {
             // round 6b (HoldDefer.h): only D3D12 work now (the previous real frame into a snapshot); the compose is issued
@@ -4452,21 +4445,22 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             bool composed = false;
             for (int k = 0; k < sides; ++k) {
                 const HoldPlan& p = j.hp[size_t(k)];
+                const ComposePick pick = PickCompose(p, j.flags[k], j.drawn, j.shed, 0);
                 pushmpc::HoldCompose::Pass pass;
                 pass.t = t; pass.camX = p.camDx * px; pass.camY = p.camDy * px; pass.camScale = p.camScale;
                 if (holdSplit) { pass.split = 0.5f * float(graph->workWidth()); pass.side = j.side[k]; if (k == 0) pass.flags |= pushmpc::HoldCompose::kDivider; }
-                if (j.hold[k]) {
+                if (pick.hold) {
                     pass.flags |= p.whole ? pushmpc::HoldCompose::kWhole : pushmpc::HoldCompose::kMask;
                     if (p.nearest) pass.flags |= pushmpc::HoldCompose::kNearest;
                     pass.tSwitch = p.tSwitch;
                     if (!p.whole && !holdPass.setMask(imm.Get(), p.mask, p.w, p.h, holdCoverW.load(), holdCoverH.load(), 2.0f)) { ++holdFail; continue; }
                     pairHeld = true; pairFlash = pairFlash || p.whole; pairUnexpl = pairUnexpl || (!p.whole && (p.kinds & HoldPlan::Unexplained));
                 }
-                if (j.line[k]) pass.flags |= pushmpc::HoldCompose::kLineArt;
+                if (pick.line) pass.flags |= pushmpc::HoldCompose::kLineArt;
                 if (!pass.flags) continue;
                 if (!holdPass.compose(imm.Get(), G, A, B, pass)) { ++holdFail; continue; }
                 composed = true;
-                if (j.line[k]) ++holdLineFrames;
+                if (pick.line) ++holdLineFrames;
                 if (pass.flags & pushmpc::HoldCompose::kLineArt) cls |= pushmpc::stagecost::kLine;
                 if (pass.flags & pushmpc::HoldCompose::kWhole) cls |= pushmpc::stagecost::kWhole;
                 if (pass.flags & pushmpc::HoldCompose::kMask) cls |= pushmpc::stagecost::kMask;
