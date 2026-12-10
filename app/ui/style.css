@@ -17,7 +17,7 @@
   /* type (>= 12 px) and spacing */
   --fs-s:12px;--fs-m:12.5px;--fs:13px;--fs-h2:13px;--fs-h1:18px;
   --h:30px;--h-sm:26px;--r:5px;--pad:14px;--pad-sm:10px;--gap:10px;--chev-zone:28px;--chev:10px; /* 10 px square turned 45 deg = 14 px chevron */
-  --dis:.42;
+  --dis:.62;
   color-scheme:dark;
 }
 *{box-sizing:border-box}
