@@ -12,7 +12,7 @@
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 # Row h: the runtime's load check, each kind of fault planted in a waiting runtime.
 # Row i: Microsoft's files (a stand-in vcruntime999.dll, which no Windows has, in a local package): the download fails in an update, then
-# works; what lies at the file's place before; a write that fails; the installed runtime completed after a check with nothing to install.
+# works (nothing is swapped, the staged folders stay and are completed in place; state.json and pending.json are never written into); what lies at the file's place before; a write that fails; the installed runtime completed after a check with nothing to install.
 # The runtime upstream overlay (runtime-pins.json "overlay"): the stub runtimes carry a stand-in for the package's file; a fresh
 # install (e), an update over an installed runtime of the package without it (d) end on the row's file with its pin in the manifest,
 # fetched once per install folder; a re-run (d's prepare-runtime, f) is current. Row a is the automatic path (the updater exe,
@@ -210,12 +210,22 @@ def ms_files():   # row i
             if really:
                 st = json.load(open(os.path.join(INS, 'pending.json'), encoding='utf-8-sig'))[0]['staging']; b = stub('pushcore.dll')[:3000]; write(os.path.join(st, 'zz.dll'), b)
                 with open(os.path.join(st, 'manifest.txt'), 'ab') as m: m.write(f'file {sha(b)} {len(b)} zz.dll\n'.encode())
-            got = upd('--apply', fd); st = reg(); msg = st.get('Message', ''); held = set(reg(r'\Failed'))
-            expect('i', f'{"and a broken DLL" if really else "only Microsoft's file missing"}: exit 1 ({got}), the old version back, {"recorded" if really else "not recorded"} ({held}): "{msg}"', got == 1 and tree() == before
-                   and bool(held) == really and (st.get('FailedVersion') == '3.0.0') == really and not os.path.exists(os.path.join(INS, 'pending.json')) and ('self-test' in msg) == really)
+            got = upd('--apply', fd); st = reg(); msg = st.get('Message', ''); held, pj, bad = set(reg(r'\Failed')), os.path.join(INS, 'pending.json'), []
+            good1 = got == 1 and tree() == before and bool(held) == really and (st.get('FailedVersion') == '3.0.0') == really and not os.path.exists(pj) and ('self-test' in msg) == really
+            if not really:   # the next check, still without the file; an open file here = a write that stops before its rename
+                sd, sj = os.path.join(INS, 'staging'), os.path.join(INS, 'state.json'); put(os.path.join(sd, 'core-2.9.0'), 'core', '2.9.0'); write(sj, b'{ "choices": { "pmml": "No" } }'); was, name2 = has(sj), os.path.join(WORK, 'old-state'); os.link(sj, name2)
+                ids = lambda: {q: (os.stat(q).st_ino, os.stat(q).st_mtime_ns) for u in ('core-3.0.0', 'runtime-' + pin['Version']) for q in glob.glob(os.path.join(sd, u, '**'), recursive=True) if os.path.isfile(q)}
+                moved, first = os.path.exists(os.path.join(INS, 'previous')), ids()   # a swap makes previous\, and a rollback leaves it there
+                with open(sj, 'rb'): upd('--download', fd)
+                bad = [n for n, ok in (('swapped', not moved), ('unpacked again', len(first) > 4 and ids() == first), ("an older release's folder stays", not os.path.exists(os.path.join(sd, 'core-2.9.0')))) if not ok]
+                cut, was = [] if has(sj) == was else ['state.json'], has(pj)   # (its second name is looked at after the next write)
+                with open(pj, 'rb'): r = script('apply-pending')
+                cut += [] if r.returncode == 1 and has(pj) == was else ['pending.json']
+            expect('i', f'{"and a broken DLL" if really else "only Microsoft's file missing"}: exit 1 ({got}), the old version {"back" if really else "never moved, the staged one kept for the next check"}, {"recorded" if really else "not recorded"} ({held}) {bad}: "{msg}"', good1 and not bad)
             upd('--check', fd); msg = reg().get('Message', ''); expect('i', f'the next check {"holds it" if really else "offers it again"}: "{msg}"', ('waiting for a newer release' if really else 'is available (runtime') in msg)
         scripts(os.path.join(INS, 'filter'), row, good)
         expect('i', f'the download works: installed, the file is there, nothing of it open', (upd('--download', fd), upd('--apply', fd)) == (0, 0) and has(f) == real and 'unfetched=\n' in open(os.path.join(INS, 'runtime', 'manifest.txt')).read())
+        expect('i', f'state.json and pending.json: a write stopped before its rename leaves the old one whole {cut}, the next one is in place, not written into it (a second name keeps it)', not cut and b'NVIDIA' in has(sj) and has(name2) == b'{ "choices": { "pmml": "No" } }')
         # what lies at the file's place | the package | what must lie there after the script ran
         for name, at, vc, want in (('half of it', {'vcruntime999.dll': real[:len(real) * 3 // 4]}, good, real), ('its first bytes', {'vcruntime999.dll': real[:100]}, good, real), ('a foreign file', {'vcruntime999.dll': RT[rel][:700]}, good, RT[rel][:700]),
                                    ('nothing, the write fails', {}, short, None), ('a stopped run\'s part, no download', {'vcruntime999.dll.vcpart': real[:700]}, none, None)):

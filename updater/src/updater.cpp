@@ -402,7 +402,30 @@ bool Extract(const std::wstring& zip, const std::wstring& to, std::wstring& err)
     return true;
 }
 
+// After a check with nothing to install: a runtime whose manifest still names files Microsoft's server did not deliver (unfetched=)
+// gets another try, in place (files are only added). No offer and no version: the status stays the check's. Costs a manifest read.
+void CompleteInstalled() {
+    const std::wstring script = JoinPath(Dir(L"filter"), L"pushmpc-install.ps1");
+    std::map<std::string, std::string> kv;
+    for (auto& r : kUnits) if (r.kind == cl::Kind::Fetched && !ReadManifest(UnitDir(r)).get("unfetched").empty() && FileExists(script)) RunScript(script, L"prepare-runtime", kv);
+}
+
+// staging\ keeps the units pending.json names: an older release's, left there while Microsoft's server was unreachable, go.
+// <unit>-<version> folders with a manifest only: one without is being filled (Setup), and the script has folders of its own there
+void DropStaged() {
+    const std::vector<Pending> waiting = ReadPending();
+    std::vector<std::wstring> old;
+    std::error_code ec;
+    for (fs::directory_iterator d(Dir(L"staging"), ec), end; !ec && d != end; d.increment(ec)) {
+        const std::wstring dir = d->path().wstring(), name = FileName(dir);
+        if (std::any_of(std::begin(cl::kRows), std::end(cl::kRows), [&](auto& r) { return StartsWithI(name, Widen(r.id) + L"-"); }) && ReadManifest(dir).valid &&
+            std::none_of(waiting.begin(), waiting.end(), [&](auto& p) { return _wcsicmp(FileName(Widen(p.staging)).c_str(), name.c_str()) == 0; })) old.push_back(dir);
+    }
+    for (auto& dir : old) { Log::Write(L"no longer needed: " + dir); RemoveTree(dir); }
+}
+
 bool Download(Plan& plan) {
+    if (plan.upToDate) { CompleteInstalled(); DropStaged(); return true; }
     const std::wstring dl = Dir(L"download"), st = Dir(L"staging");
     EnsureDir(dl); EnsureDir(st);
     std::vector<Pending> pend;
@@ -491,22 +514,14 @@ bool Download(Plan& plan) {
         pend.push_back({ c.name, c.version, Narrow(staged), plan.rel.release });
         Say(L"Staged runtime " + Widen(c.version));
     }
-    if (pend.empty()) { SetStatus(L"UpToDate", L"Nothing to install."); return true; }
+    if (pend.empty()) { DropStaged(); SetStatus(L"UpToDate", L"Nothing to install."); return true; }
     // pending.json in row order (Apply names the installed and restored units in this order)
     std::stable_sort(pend.begin(), pend.end(), [](const Pending& a, const Pending& b) { return update::IndexOf(kUnits, a.name) < update::IndexOf(kUnits, b.name); });
-    WritePending(pend);
+    if (WritePending(pend)) DropStaged();
     std::wstring rv = Widen(plan.rel.release);
     SetStatus(L"Downloaded", PN + L" " + rv + L" is downloaded and installs when MPC-HC (or MPC-BE) is not running.", &rv);
     Prog(88, L"Downloaded");
     return true;
-}
-
-// After a check with nothing to install: a runtime whose manifest still names files Microsoft's server did not deliver (unfetched=)
-// gets another try, in place (files are only added). No offer and no version: the status stays the check's. Costs a manifest read.
-void CompleteInstalled() {
-    const std::wstring script = JoinPath(Dir(L"filter"), L"pushmpc-install.ps1");
-    std::map<std::string, std::string> kv;
-    for (auto& r : kUnits) if (r.kind == cl::Kind::Fetched && !ReadManifest(UnitDir(r)).get("unfetched").empty() && FileExists(script)) RunScript(script, L"prepare-runtime", kv);
 }
 
 // ------------------------------------------------------------------ self-tests (in a child process, so a crash cannot take the updater down)
@@ -747,7 +762,7 @@ struct WinFs : update::Fs {
     void Remove(const fs::path& p) override { RemoveTree(W(p)); }
     std::string Hash(const fs::path& p) override { std::string h; return Sha256File(W(p), h) ? h : std::string(); }
 };
-// the after-swap step each row's check type names; Before runs on the installed unit (its own result is the baseline)
+// the check each row's check type names; Before runs on the installed unit (its own result is the baseline)
 struct WinChecks : update::Checks {
     int baseline = -1;   // the installed core's start-up check: its GPU step (26 or a timeout) then fails the new version only
                          // when the installed one passes it here, so a busy or absent GPU, a driver mid-update or a remote
@@ -767,6 +782,17 @@ struct WinChecks : update::Checks {
             if (rtOld.valid) Log::Writef(L"installed runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(UnitDir(r)) + L" " + QuoteArg(oldList), 120000));
         }
     }
+    // the runtime needs only its own folder and System32: a staged one is judged where it lies, before anything moves
+    std::string Runtime(const std::wstring& dir) {
+        Log::Writef(L"runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(dir) + L" " + QuoteArg(newList), 120000));
+        const std::wstring fail = RuntimeVerdict(rtOld, ReadManifest(dir), oldList, newList, later);
+        DeleteFileW(oldList.c_str()); DeleteFileW(newList.c_str());
+        return Narrow(fail);
+    }
+    std::optional<std::string> Staged(const cl::Row& r, const fs::path& dir) override {
+        if (r.check != cl::Check::RuntimeLoad) return {};
+        return Runtime(W(dir));
+    }
     std::optional<std::string> After(const cl::Row& r) override {
         std::wstring fail;
         if (r.check == cl::Check::FilterRegister) {
@@ -785,11 +811,7 @@ struct WinChecks : update::Checks {
                                     : rc == 24 ? L"does not match this release" : rc == 28 ? L"crashed in its start-up check" : L"failed its start-up check";
                 fail = Format(L"the core %s (self-test %d)", what, rc);
             }
-        } else if (r.check == cl::Check::RuntimeLoad) {
-            Log::Writef(L"runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(UnitDir(r)) + L" " + QuoteArg(newList), 120000));
-            fail = RuntimeVerdict(rtOld, ReadManifest(UnitDir(r)), oldList, newList, later);
-            DeleteFileW(oldList.c_str()); DeleteFileW(newList.c_str());
-        }
+        } else if (r.check == cl::Check::RuntimeLoad) return Runtime(UnitDir(r));
         return Narrow(fail);
     }
 };
@@ -874,7 +896,22 @@ int Apply() {
     std::wstring with;
     for (int j : res.blamed) for (auto& s : staged) if (s.row == j) with += (with.empty() ? L" with the new " : L" and ") + Widen(kUnits[j].id) + L" " + Widen(s.version);
     const std::wstring unit = Widen(res.unit), why = Widen(res.why) + with;
-    if (res.outcome == update::Outcome::Restage) { DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + unit + L" is incomplete (" + why + L"); it will be downloaded again."); return 1; }
+    auto dropPackage = [&](const std::wstring& dir) {   // the downloaded package a unit was made from (Veyra's is ~760 MB NVIDIA, ~960 MB AMD)
+        const std::string pkg = ReadManifest(dir).get("package");
+        if (!pkg.empty()) DeleteFileW(JoinPath(Dir(L"download"), Widen(pkg)).c_str());
+    };
+    if (res.later) Log::Write(why + L": not held against this release (Microsoft's files could not be downloaded)");
+    if (res.outcome == update::Outcome::Restage) {
+        for (auto& s : staged) if (kUnits[s.row].id == res.unit) RemoveTree(W(s.dir));   // else a staged runtime of the right sizes would be taken again
+        DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + unit + L" is incomplete (" + why + L"); it will be downloaded again."); return 1;
+    }
+    if (res.outcome == update::Outcome::Later) {   // nothing moved; the staged folders stay: the next check completes them (Download)
+        for (auto& s : staged) dropPackage(W(s.dir));
+        DeleteFileW(pending.c_str());
+        SetStatus(L"Error", PN + L" " + rv + L" is not installed yet: some files it needs from Microsoft could not be downloaded. Your previous version keeps working. " + PN +
+                  L" tries again at its next update check; if this stays, check your internet connection.", &rv);
+        return 1;
+    }
     if (res.outcome == update::Outcome::Retry) { SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + why + L" " + unit + L"); it is tried again later.", &rv); return 2; }
     // one per-unit step for every staged unit that stays swapped in (all of them on Done, the unblamed ones after a rollback)
     std::wstring kept, restored;
@@ -893,18 +930,10 @@ int Apply() {
             if (CopyFileW(newUpd.c_str(), rootUpd.c_str(), FALSE)) Log::Write(L"updater replaced by the new release's copy");
             else MoveFileExW(old.c_str(), rootUpd.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
-        // a downloaded package no longer needed (Veyra's is ~760 MB NVIDIA, ~960 MB AMD)
-        const std::string pkg = ReadManifest(dir).get("package");
-        if (!pkg.empty()) DeleteFileW(JoinPath(Dir(L"download"), Widen(pkg)).c_str());
+        dropPackage(dir);
     }
     for (int i : res.cleared) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(kUnits[i].id).c_str());   // what passed here is no longer held
     DeleteFileW(pending.c_str());
-    if (res.later) Log::Write(why + L": not held against this release (Microsoft's files could not be downloaded)");
-    if (res.later && res.outcome == update::Outcome::RolledBack) {
-        SetStatus(L"Error", PN + L" " + rv + L" is not installed yet: some files it needs from Microsoft could not be downloaded. Your previous version keeps working. " + PN +
-                  L" tries again at its next update check; if this stays, check your internet connection.", &rv);
-        return 1;
-    }
     if (res.outcome == update::Outcome::RolledBack) {
         SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + why + L". The previous version of " + restored + L" was restored" +
                   (kept.empty() ? L"." : L"; " + kept + L" stayed installed."));
@@ -1091,8 +1120,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.command == L"--check") {
         Plan p; rc = Check(p) ? 0 : 1;
     } else if (g.command == L"--download") {
-        Plan p; rc = (Check(p) && (p.upToDate || Download(p))) ? 0 : 1;
-        if (p.upToDate && rc == 0) CompleteInstalled();
+        Plan p; rc = Check(p) && Download(p) ? 0 : 1;
     } else if (g.command == L"--apply") {
         if (g.fromTask && !enabled) { Log::Write(L"automatic updates are off: the task removes itself"); RegisterTask(true); rc = 0; }
         else rc = Apply();
@@ -1114,9 +1142,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             if (!due) Log::Write(L"last check " + last + L": not due yet");
             else if (!FileExists(Dir(L"pending.json"))) {
                 Plan p;
-                if (!Check(p)) rc = 1;
-                else if (!p.upToDate) rc = Download(p) ? Apply() : 1;
-                else CompleteInstalled();
+                if (!Check(p) || !Download(p)) rc = 1;
+                else if (!p.upToDate) rc = Apply();
             }
         }
     }
