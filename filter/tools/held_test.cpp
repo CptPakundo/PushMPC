@@ -2450,16 +2450,16 @@ static void TestStageCost()
             FrameSpans f; PushCoreStats st{};
             f.clock(sc::Queue::Graph).calibrated(1000, 1000000, 50000);   // QPC = tick * 10 + 40000
             f.arrived(7, 49000); f.given(1, 7);
-            f.add(sc::Deband, { .frame = 7, .begin = 1000, .end = 1100, .hz = 1000000, .issued = 10000 + hostOffset - 300, .seen = 11000 + hostOffset + 500 });
-            f.addGraph(1, sc::Color, 1200, 1300, 1000000); f.graphDone(1);
+            f.add(sc::Deband, { .frame = 7, .begin = 1000, .end = 1100, .hz = 1000000, .issued = 10000 + hostOffset - 300, .seen = 11000 + hostOffset + 5000 });
+            f.addGraph(1, sc::Color, uint64_t(hostOffset - 28500) / 10, uint64_t(hostOffset - 27000) / 10, 1000000); f.graphDone(1);
             f.publish(7); f.write(st); const uint32_t early = st.spanCount;   // something of frame 7 is still to come
             f.publish(8); f.write(st);
             return std::pair(early, st);
         };
         const auto [early, tied] = run(40000); const auto [early2, apart] = run(90000);
         Check(early == 0 && tied.spanFrame == 7 && tied.spanCount == 2 && tied.spanClockTied == 1 && tied.spans[0].stage == sc::Deband && tied.spans[0].begin100ns == 50000 && tied.spans[0].end100ns == 51000
-              && tied.spans[1].begin100ns == 52000 && std::fabs(tied.spanClockErrorMs[1] - 0.05) < 1e-9, "spans: one offset that fits the bounds serves both queues; its error is the farther bound");
-        Check(apart.spanClockTied == 0 && std::fabs(apart.spanClockErrorMs[1] - 0.04) < 1e-9 && apart.spans[1].stage == sc::Deband && apart.spans[1].begin100ns == 100100,
+              && tied.spans[1].begin100ns == 51500 && std::fabs(tied.spanClockErrorMs[1] - 0.05) < 1e-9, "spans: one offset that fits the bounds serves both queues; its error is the farther bound, here the graph's first span behind the host's");
+        Check(apart.spanClockTied == 0 && std::fabs(apart.spanClockErrorMs[1] - 0.04) < 1e-9 && apart.spans[0].stage == sc::Deband && apart.spans[0].begin100ns == 100100,
               "spans: an offset outside the bounds is not taken: the middle of the bounds, and half of their gap as the error");
     }
     {   // the D3D11 timer's mid point on WARP: begin, mid, end; the span's total with or without the mid point

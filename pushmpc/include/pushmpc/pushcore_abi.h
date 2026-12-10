@@ -578,7 +578,8 @@ typedef struct PushCoreStats {
        spanSeen100ns: when the last of its results was read (every span lies between the two). spans: by begin; a span inside another one
        on the same queue is a part of it (fg1 and fgNext in fgBatch). The HDR curve's span covers the outputs of one poll and stands with the
        first one's frame. spanClockErrorMs: per queue, how far its clock's tie to QPC can be off (< 0 = not known): the graph's is
-       calibrated (the largest step between two calibrations), the host's is bounded by the CPU times around its spans; spanClockTied 1 = the
+       calibrated (the largest step between two calibrations), the host's is bounded by the CPU times around its spans and by the fences that
+       order them with the graph's; spanClockTied 1 = the
        graph's offset fits those bounds and is used for both. spanFrames: frames measured since open; spanOutside: their spans that began before the
        CPU issued them or ended after it saw the result by more than that error: 0, or the clocks are wrong. */
     uint64_t spanFrame;

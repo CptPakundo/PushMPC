@@ -17,13 +17,19 @@ namespace pushmpc::core {
 
 // One queue's ticks in QPC time: time = ticks / hz + offset. Two ways to know the offset. A calibration (D3D12) is both clocks at one moment;
 // its error is how far the one before was off by then. Without one (D3D11) each timed span bounds it: a command cannot run before the CPU issued
-// it, nor end after the CPU saw its result; the error is half of what the bounds leave, or, with the other queue's offset, the farther bound.
+// it, nor end after the CPU saw its result; and the fences order it against the other queue's work on the same frame, which is the closer bound
+// (FrameSpans::publish). The error is half of what the bounds leave, or, with the other queue's offset, the farther bound.
 class QueueClock {
 public:
-    void bound(const TickSpan& s) {
+    // s began no earlier than `from` and ended no later than `to` (QPC)
+    // false = it cannot have: there is no such offset
+    bool bound(const TickSpan& s, int64_t from, int64_t to) {
         rate(s.hz);
-        bounds_.push_back({ double(s.issued) - ticks(s.begin), double(s.seen) - ticks(s.end) });
+        const Bound b{ double(from) - ticks(s.begin), double(to) - ticks(s.end) };
+        if (b.low > b.high) return false;
+        bounds_.push_back(b);
         while (bounds_.size() > kBounds || (bounds_.size() > 1 && low() > high())) bounds_.pop_front();   // the clocks drift: the older spans go first
+        return true;
     }
     void calibrated(uint64_t tick, uint64_t hz, int64_t at) {
         rate(hz);
@@ -78,7 +84,7 @@ public:
     void given(uint64_t graphId, uint64_t frame) { graph_[graphId] = { frame, Now100() }; while (graph_.size() > kFrames) graph_.erase(graph_.begin()); }
     QueueClock& clock(stagecost::Queue q) { return clocks_[size_t(q)]; }
     void add(stagecost::Stage stage, const TickSpan& s) {
-        if (stagecost::kStages[stage].queue == stagecost::Queue::Host) clock(stagecost::Queue::Host).bound(s);
+        if (stagecost::kStages[stage].queue == stagecost::Queue::Host) clock(stagecost::Queue::Host).bound(s, s.issued, s.seen);
         if (const auto it = frames_.find(s.frame); it != frames_.end()) it->second.spans.push_back({ stage, s });
     }
     // a stage of the graph's frame graphId, and the end of its stages: the graph numbers its frames itself
@@ -96,8 +102,9 @@ public:
         auto it = frames_.lower_bound(open);
         while (it != frames_.begin() && !std::prev(it)->second.graphIn) --it;
         if (it == frames_.begin()) return;
-        clock(stagecost::Queue::Host).tie(clock(stagecost::Queue::Graph));
         const auto done = std::prev(it);
+        order(done->second);
+        clock(stagecost::Queue::Host).tie(clock(stagecost::Queue::Graph));
         Out o; o.frame = done->first; o.submit = done->second.submit; o.published = out_.published + 1; o.outside = out_.outside;
         for (const auto& [stage, s] : done->second.spans) {
             const auto queue = stagecost::kStages[stage].queue;
@@ -125,6 +132,13 @@ private:
     struct Raw { stagecost::Stage stage; TickSpan span; };
     struct Frame { int64_t submit = 0; bool graphIn = false; std::vector<Raw> spans; };
     struct Given { uint64_t frame = 0; int64_t at = 0; };
+    // the fences order one frame's work: the deband, then the graph, then the hold compose on its pictures (the held-frame tests are not waited for)
+    void order(const Frame& f) {
+        const QueueClock& graph = clock(stagecost::Queue::Graph);
+        int64_t first = INT64_MAX, last = INT64_MIN;
+        if (graph.known()) for (const auto& [stage, s] : f.spans) if (stagecost::kStages[stage].queue == stagecost::Queue::Graph && stage != stagecost::Curve && stage != stagecost::Repair) { first = std::min(first, graph.at(s.begin)); last = std::max(last, graph.at(s.end)); }
+        if (first < last) for (const auto& [stage, s] : f.spans) if (stage == stagecost::Compose || stage == stagecost::Deband) out_.outside += !clock(stagecost::Queue::Host).bound(s, stage == stagecost::Compose ? last : s.issued, stage == stagecost::Compose ? s.seen : first);
+    }
     struct Out { uint64_t frame = 0, published = 0, outside = 0; int64_t submit = 0, seen = 0; std::vector<PushCoreStageSpan> spans; } out_;
     std::array<QueueClock, 2> clocks_;
     std::map<uint64_t, Frame> frames_;
