@@ -68,6 +68,63 @@ function Save-PinnedMembers($row, [string]$dest, [string]$cache) {
     Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
     return ''
 }
+# ---- Microsoft's Visual C++ runtime, beside every DLL that needs it. ONNX Runtime, NVIDIA's and AMD's DLLs and VapourSynth are
+# loaded from their own folders, where Windows looks beside the DLL and in System32, and a clean Windows has no such files.
+# What a program file imports, read from its header (nothing is loaded): { Arch; Needs = its VC++ runtime DLLs }, or nothing
+function Get-VcNeeds([string]$path) {
+    $s = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete'); $r = New-Object IO.BinaryReader($s)
+    function At([int64]$p) { $s.Position = $p; $r.ReadUInt32() }
+    try {
+        if ($s.Length -lt 512 -or ((At 0) -band 0xFFFF) -ne 0x5A4D) { return }
+        $pe = At 60
+        if ((At $pe) -ne 0x4550) { return }
+        $arch = switch ($r.ReadUInt16()) { 0x8664 { 'x64' } 0xAA64 { 'arm64' } default { 'x86' } }
+        $n = $r.ReadUInt16(); $opt = $pe + 24; $sec = $opt + ((At ($pe + 20)) -band 0xFFFF)
+        $dirs = $opt + $(if (((At $opt) -band 0xFFFF) -eq 0x20B) { 112 } else { 96 })
+        $map = @(for ($i = 0; $i -lt $n; $i++) { $va = At ($sec + 40 * $i + 12); $size = $r.ReadUInt32(); , @($va, $size, $r.ReadUInt32()) })
+        function Off([int64]$rva) { foreach ($m in $map) { if ($rva -ge $m[0] -and $rva -lt $m[0] + $m[1]) { return $rva - $m[0] + $m[2] } } }
+        $names = foreach ($t in @(8, 20, 12), @(104, 32, 4)) {   # the import and the delay-import table: directory, entry size, name field
+            $rva = At ($dirs + $t[0]); if (-not $rva) { continue }
+            for ($e = Off $rva; $nm = At ($e + $t[2]); $e += $t[1]) { $s.Position = Off $nm; -join $(while ($c = $r.ReadByte()) { [char]$c }) }
+        }
+        [pscustomobject]@{ Arch = $arch; Needs = @($names | Where-Object { $_ -match '^(msvcp|vcruntime|concrt|vccorlib|vcomp)\d+(_\w+)?\.dll$' } | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique) }
+    } finally { $r.Dispose() }
+}
+# The VC++ runtime DLLs that files under $paths need and do not have beside them, as rows { Folder; Arch; Name; By }. System32 is
+# never asked: this PC may have Microsoft's runtime installed, another may not. VapourSynth loads every DLL of its plugins folder as
+# a plugin, after its own DLLs: there the folder above counts.
+function Get-VcGaps([string[]]$paths) {
+    $files = @(Get-ChildItem -LiteralPath $paths -Recurse -File -Force | Where-Object { $_.Extension -in '.dll', '.exe', '.ax', '.pyd' } | ForEach-Object {
+        $v = Get-VcNeeds $_.FullName
+        if ($v) { [pscustomobject]@{ Path = $_.FullName; Dir = ($_.DirectoryName -replace '(\\vapoursynth)\\plugins$', '$1'); Own = $_.DirectoryName; Name = $_.Name; Arch = $v.Arch; Needs = $v.Needs } } })
+    $have = @{}; foreach ($f in $files) { $have["$($f.Own)|$($f.Arch)|$($f.Name)"] = $true }
+    foreach ($f in $files) { foreach ($n in $f.Needs) {
+        $k = "$($f.Dir)|$($f.Arch)|$n"
+        if (-not $have[$k]) { $have[$k] = $true; [pscustomobject]@{ Folder = $f.Dir; Arch = $f.Arch; Name = $n; By = $f.Name } }
+    } }
+}
+# Fills those gaps under $dir from Microsoft's own redistributable package ($pins: runtime-pins.json VcRuntime, one version for x64
+# and arm64; its archive's SHA-256 is the pin of every file in it). Returns '' or one error line.
+function Add-VcRuntime($pins, [string]$dir, [string]$cache) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    while ($gaps = @(Get-VcGaps $dir)) {   # again after a round: these DLLs need each other
+        foreach ($g in $gaps) {
+            $p = $pins.$($g.Arch); $out = Join-Path $g.Folder $g.Name
+            if (-not $p) { return "$($g.By) needs $($g.Name) for $($g.Arch): no pinned package" }
+            if (Test-Path -LiteralPath $out) { return "$out is there for another processor than $($g.By)" }
+            $zip = Join-Path $cache (Split-Path $p.url -Leaf)
+            $err = Save-PinnedUrl $p.url $p.pin $zip
+            if ($err) { return $err }
+            $z = [IO.Compression.ZipFile]::OpenRead($zip)
+            try {
+                $e = $z.GetEntry($p.folder + $g.Name)
+                if (-not $e) { return "$($g.By) needs $($g.Name), which Microsoft's package $($pins.version) lacks" }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out)
+            } finally { $z.Dispose() }
+        }
+    }
+    return ''
+}
 # A Save-PinnedMembers row from a runtime-pins.json entry (url / pin of an archive if any, signer) and its file sets { <path> = [<source>, pin] }
 function Get-PinnedRow($j, $sets) {
     $row = @{ Url = $j.url; Pin = $j.pin; Signer = $j.signer; Members = @{}; From = @{} }

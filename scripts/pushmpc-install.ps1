@@ -290,7 +290,7 @@ $Packages = @{
         Asset   = 'Veyra-2.2.5-NVIDIA-win64-portable.zip'
         Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.5/Veyra-2.2.5-NVIDIA-win64-portable.zip'
         Sha256  = '33570E6958582FC73304F470EC5E0D1B88C1D7225CB042A5EE521B286ECA5E4E'   # 801,517,967 B
-        Subset  = '4'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow; 4: + runtime\vfg-dml, runtime\rife
+        Subset  = '5'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow; 4: + runtime\vfg-dml, runtime\rife; 5: VC++ runtime from Microsoft, beside each DLL
     }
     AMD = @{
         Version = 'veyra-2.2.5-amd'; Vendor = 'AMD'
@@ -299,7 +299,7 @@ $Packages = @{
         Asset   = 'Veyra-2.2.5-AMD-win64-portable.zip'
         Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.5/Veyra-2.2.5-AMD-win64-portable.zip'
         Sha256  = '64E59F6B8CDDC4E131EF4B3237A3198965FFE9F8728FC97E6F1B4C491B5F1B52'   # 987,337,062 B
-        Subset  = '5'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs); 5: its model DLL required, + runtime\rife
+        Subset  = '6'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs); 5: its model DLL required, + runtime\rife; 6: as NVIDIA's 5
     }
 }
 # The video controllers' vendors (NVIDIA, AMD, Intel, Other), from the PCI vendor id or the name.
@@ -348,7 +348,6 @@ $Runtime = $Packages[$GpuVendor]
 $RuntimeFilesByVendor = @{
     NVIDIA = @(
         'avutil-61.dll', 'swscale-10.dll',                                   # FFmpeg, imported by pushcore.dll
-        'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',            # VC++ runtime for FFmpeg and the NVIDIA Video Effects DLLs (fallback when the system has none)
         'runtime\config\ngx-local.json',                                     # NGX project id (required by the NGX core)
         'runtime\experimental\nvngx_vsr.dll',                                # RTX Video Super Resolution, standard family (NGX)
         'runtime\experimental\nvngx_truehdr.dll',                            # RTX Video HDR (NGX)
@@ -363,7 +362,7 @@ $RuntimeFilesByVendor = @{
         'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll'
     )
     AMD = @(
-        'avutil-61.dll', 'swscale-10.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',
+        'avutil-61.dll', 'swscale-10.dll',
         'runtime\amd-vfg\nvVFXVideoFrameGeneration.dll',                     # DirectML frame generation's model DLL (required: an existing install without it is not reused)
         'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll',      # FSR 4.1 / 3.1 upscaling, FSR 3.1 / FSR 4 ML frame generation
         'runtime_local\amd\fidelityfx\amd_fidelityfx_upscaler_dx12.dll',
@@ -371,8 +370,8 @@ $RuntimeFilesByVendor = @{
     )
 }
 # Runtime DLLs this release drops on purpose (relative paths as in the manifest): written into removed= so the updater does not
-# roll the update back for them. A release that drops a DLL adds it here; empty for 1.0.0.
-$RuntimeRemovedDlls = @()
+# roll the update back for them. A release that drops a DLL adds it here. These two: nothing in the runtime's root needs them (Add-VcFiles).
+$RuntimeRemovedDlls = @('msvcp140.dll', 'vcruntime140_1.dll')
 $RuntimeDirsByVendor = @{
     NVIDIA = @('runtime\experimental\nr-ampere',              # Neural Rendering (NR): the community SF build (RTX 20-50), PushFPS's default slot
                'runtime\experimental\dlssg-lite',             # DLSS-G performance mode (RTX 50)
@@ -930,7 +929,15 @@ function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
     Add-FidelityFxSdk $dest; Add-XessSdk $dest; Add-ZludaVsrFile $dest; Add-DlssgPort $dest; Add-HelixSr $dest
     $pf = Add-PushFlow $dest
     Add-RifeRuntime $dest
+    Add-VcFiles $dest   # last: for whatever the steps above brought
     Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls
+}
+# Microsoft's Visual C++ runtime beside every DLL under $dir that needs it (pm_fetch.ps1 Add-VcRuntime finds them). A failure is a
+# warning: a PC with Microsoft's runtime installed needs none of them, and on another the updater's load check names what is missing.
+function Add-VcFiles([string]$dir) {
+    if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return }
+    $err = Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' })
+    if ($err) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir}: $err" }
 }
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
 # the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
@@ -1123,7 +1130,7 @@ function Get-RuntimeDlls([string]$dir) {
 #             have and that neither marks optional (nor vendor-only when $Prev is another vendor's), plus this release's
 #             deliberate drops ($Dropped = $RuntimeRemovedDlls) that are absent now: dropped on purpose (a required file that is
 #             missing fails the packaging).
-# The DLLs every vendor's runtime has (FFmpeg, the VC++ runtime, FidelityFX).
+# The DLLs every vendor's runtime has (FFmpeg, FidelityFX).
 function Get-CommonRuntimeDlls([hashtable]$ByVendor) {
     $common = $null
     foreach ($list in $ByVendor.Values) {
@@ -2176,6 +2183,7 @@ function Get-VapourSynthRuntime {
         foreach ($pth in @(Get-ChildItem $stage -Filter 'python*._pth')) { Add-Content -LiteralPath $pth.FullName $pin.vapoursynth.wheelTo.Replace('/', '\') }
     }
     if (-not (Get-VsScriptDir $stage)) { Warn 'The VapourSynth runtime has no VSScript.dll after unpacking: not used.'; return '' }
+    Add-VcFiles $stage
     Write-Manifest $stage @{ component = 'vapoursynth'; version = "$($pin.vapoursynth.tag)+python$($pin.python.version)"; 'vapoursynth-sha256' = $pin.vapoursynth.sha256; 'python-sha256' = $pin.python.sha256 }
     if (Test-Path $VsRuntimeDir) { Remove-Item $VsRuntimeDir -Recurse -Force }
     New-Item -ItemType Directory -Force (Split-Path $VsRuntimeDir) | Out-Null
@@ -3205,6 +3213,7 @@ switch ($Action) {
         try { Install-LibmpvSwap $state } catch { Warn "Players with their own libmpv: not changed ($($_.Exception.Message))" }
         Step 'PushFlow runtime for this GPU (pmml)'
         try { Install-PmmlRuntime $state } catch { Warn "PushFlow runtime: not installed ($($_.Exception.Message)); PushFlow runs on DirectML" }
+        Add-VcFiles (Join-Path $InstallDir 'pmml')
         # Auto's engine for this PC (logged; auto-plan.json; PushFlow's pmml.txt from it)
         Step 'Auto: the engine for this PC'
         Progress 96 'Choosing the engine'
@@ -3527,6 +3536,11 @@ switch ($Action) {
             Info ("{0,-8} {1}" -f $n, $line)
             $pv = Join-Path $InstallDir "previous\$n"
             if (Test-Path $pv) { Info ("         previous: {0}" -f (Component-Summary $pv)) }
+        }
+        if ($Verify) {   # every program file in the install folder: does it start on a PC without Microsoft's Visual C++ runtime?
+            $gaps = @(Get-VcGaps @(Get-ChildItem -LiteralPath $InstallDir | Where-Object { $_.Name -notin 'previous', 'backup', 'staging', 'download' } | ForEach-Object FullName))
+            foreach ($g in $gaps) { Warn "Visual C++ runtime: $($g.By) needs $($g.Name) ($($g.Arch)), which is not in $($g.Folder)" }
+            if (-not $gaps.Count) { Info 'Visual C++ runtime: complete' }
         }
         $core = Read-Manifest (Join-Path $InstallDir 'core'); $run = Read-Manifest (Join-Path $InstallDir 'runtime')
         if ($core -and $run -and ($core.kv['requires-runtime'] -split '\|') -notcontains $run.kv['version']) { Warn "The core needs runtime $($core.kv['requires-runtime']) but $($run.kv['version']) is installed." }
