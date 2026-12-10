@@ -39,7 +39,8 @@ template <class T> void ReadValue(const Desc& d, const Value& v, T& out, Store s
         if (wire::FindWord(d.words, d.nWords, std::basic_string_view<typename T::value_type>(t))) t.clear();
         out = t;
     } else if (v.number && AsNumber(d)) out = T(s != L"0");
-    else if (const settings::Word* k = wire::FindWord(d.words, store.typed ? d.nReads : d.nWords, w)) out = T(int(k->v));
+    else if (const settings::Word* k = wire::FindWord(d.words, d.nWords, w)) out = T(int(k->v));
+    else if (const settings::Word* t = wire::FindWord(d.typed, store.typed ? d.nTyped : 0, w)) out = T(int(t->v));
     else if (int n = 0; d.pin) { if (wire::Parse(d, w, n)) out = T(n); }
     else if (d.ranged) {   // the number the text starts with
         wchar_t* end = nullptr;
@@ -53,7 +54,7 @@ inline std::wstring Plain(const Desc& d, std::wstring s)
     constexpr const wchar_t* kSpace = L" \t\r\n\v\f";
     s.erase(0, std::min(s.find_first_not_of(kSpace), s.size()));
     s.erase(s.find_last_not_of(kSpace) + 1);
-    const auto knows = [&](auto w) { return wire::FindWord(d.words, d.nReads, w) != nullptr; };
+    const auto knows = [&](auto w) { return wire::FindWord(d.words, d.nWords, w) || wire::FindWord(d.typed, d.nTyped, w); };
     if (knows(std::wstring_view(s))) return s;
     for (const settings::Spelling& t : settings::kTyped)
         if (const settings::Word one{ t.word, 0, nullptr }; wire::FindWord(&one, 1, std::wstring_view(s)) && knows(std::string_view(t.means))) return Wide(t.means);
