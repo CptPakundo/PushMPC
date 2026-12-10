@@ -45,7 +45,13 @@
 //   source, subframe, kind (0 real, 1 generated) and the RGBA8 pixels); scored by tests/hud-lock-score.py
 // --synth-hdr 1[,PEAK,CLL,FALL]: (optional: the stream's static metadata; OUTPUT META prints the core's output metadata) with synthetic:WxH, a static P010 PQ BT.2020 frame instead: top half a grey ramp (PQ 0.05..10000 nits,
 //   linear in PQ code across x), bottom half BT.2020 R, G, B at 10000 nits and R at 1000 nits (HDR curve proof, HDRC-2d2b2)
-// --drawn K: the synthetic source holds each picture for K frames (drawings on twos, threes). With --check 1, --cut N (a multiple
+// --disc 0: no submit carries the discontinuity flag, not the first one and not the one after a --step-at seek: the resets inside the core
+//   alone must start the stream over
+// --step-out S: a --step-mode 1 seek flushes as soon as source frame S is out, whatever waits behind it; with S the last frame whose
+//   look-ahead is complete at --step-at, every run shows and drops the same frames
+// --prepared 1: every synthetic picture is made before the first submit. Made during the run one costs up to 100 ms of CPU, and after 250 ms
+//   without a submit the core takes the stream for paused: it then plans held frames without their look-ahead, another picture
+// --drawn K: the synthetic source (a --scene too) holds each picture for K frames (drawings on twos, threes). With --check 1, --cut N (a multiple
 //   of K) and PUSHMPC_TEST_OFF=vetoes,budget the source repair lays its span streams' pictures over the held frames right before the
 //   cut: the REPAIR line says whether each is the one whole picture before the cut (PUSHMPC_SPAN_STREAM=flow | fsr | frc picks the stream)
 // --runtime DIR: PushCoreConfig.runtimeDir (PushFlow's files in DIR\pushflow)
@@ -354,8 +360,8 @@ int wmain(int argc, wchar_t** argv) {
     // (--record 1 stores the hardware results; tools/pushcore_selftest is the stand-alone version)
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0, drawn = 1; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false;
-    uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
+    uint64_t cutAt = 0, drawn = 1; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
+    uint64_t stepAt = 0, stepOut = UINT64_MAX, shown = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
     std::vector<std::pair<uint64_t, std::function<void(PushCoreSettings&)>>> live;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live changes (after source N)
     PushCoreSettings ps{};
@@ -521,6 +527,9 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
         else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
         else if (k == L"--disc-at") discAt = uint64_t(_wtoi64(v.c_str()));   // P675g TEST ONLY, see discAt
+        else if (k == L"--step-out") stepOut = uint64_t(_wtoi64(v.c_str()));
+        else if (k == L"--prepared") prepared = _wtoi(v.c_str()) != 0;
+        else if (k == L"--disc") flagged = _wtoi(v.c_str()) != 0;
         else if (k == L"--step-mode") stepMode = unsigned(_wtoi(v.c_str()));   // 1 seek (flush), 2 drain + reload (seamless swap), 3 drain before the close
         else if (k == L"--idle") idleMs = unsigned(_wtoi(v.c_str()));   // keep the open core idle this long before the close (idle cost)
         else if (k == L"--save") {
@@ -697,12 +706,19 @@ int wmain(int argc, wchar_t** argv) {
     }
     bool eof = false;
     double decodeMs = 0; uint64_t decodedCount = 0;
+    auto synRgb = [&](uint64_t i) {   // the synthetic picture of source frame i (the HDR one is static: --synth-hdr)
+        std::vector<uint8_t> rgb;
+        const double drawnAt = double(i / drawn * drawn);
+        if (synHdr) {}
+        else if (hudWanted) hud.rgb(drawnAt / double(fine), rgb);
+        else syn.rgb(drawnAt, cutAt && i >= cutAt ? 1 : 0, rgb);
+        return rgb;
+    };
+    std::vector<std::vector<uint8_t>> pictures;   // --prepared
+    if (synthetic && prepared) for (uint64_t i = 0; i < maxFrames; ++i) pictures.push_back(i % drawn ? pictures.back() : synRgb(i));
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
-            std::vector<uint8_t> rgb;
-            if (synHdr) {}
-            else if (hudWanted) hud.rgb(double(synIndex) / double(fine), rgb);
-            else syn.rgb(double(synIndex / drawn * drawn), cutAt && synIndex >= cutAt ? 1 : 0, rgb);
+            std::vector<uint8_t> rgb = synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex);
             D3D11_MAPPED_SUBRESOURCE m{};
             if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_WRITE, 0, &m))) return false;
             if (synHdr) syn.p010(static_cast<uint8_t*>(m.pData), m.RowPitch); else syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
@@ -951,6 +967,7 @@ int wmain(int argc, wchar_t** argv) {
         if (f.width != oi.width || f.height != oi.height || !f.texture) ++sizeErrors;
         imm4->Wait(f.readyFence, f.readyValue);           // GPU-side wait for the graph's output
         imm->CopyResource(backbuffer.Get(), f.texture);   // the presenter's one pass
+        if (f.kind == PUSHCORE_FRAME_REAL) shown = f.sourceIndex;
         const bool snap = save.count(f.sourceIndex) != 0;
         if (grayWidth && gray) {   // motion analysis: the output's luma, box-downscaled
             imm->CopyResource(staging.Get(), backbuffer.Get());
@@ -1054,20 +1071,21 @@ int wmain(int argc, wchar_t** argv) {
     // P423 TEST ONLY (--step-at/--step-mode): a seek, a seamless swap (drain + reload) or a drain before the close in the run
     uint64_t srcBase = 0, flushAt = 0; bool nextDisc = false, stepDone = false;
     auto drainFn = reinterpret_cast<int (*)(PushCore*, uint32_t)>(GetProcAddress(dll, "pushcore_drain"));
-    auto pumpOut = [&]() -> bool {
-        uint32_t n = 0; if (api->poll(core, got, 32, &n, 2) != PUSHCORE_OK) return false;
+    auto pumpOut = [&](uint32_t most = 32) -> bool {
+        uint32_t n = 0; if (api->poll(core, got, most, &n, 2) != PUSHCORE_OK) return false;
         for (uint32_t i = 0; i < n; ++i) { got[i].sourceIndex += srcBase; if (!present(got[i])) return false; }
         return true;
     };
     auto pending = [&] { PushCoreStats s{}; s.structSize = sizeof(s); api->stats(core, &s); return s.pendingFrames; };
     auto step = [&]() -> bool {
         const auto t0 = Clock::now();
-        if (stepMode == 1) {   // seek: out until only the held frame (if any) is inside, then flush
-            while (pending() > 1 && msBetween(t0, Clock::now()) < 200) if (!pumpOut()) return false;
+        if (stepMode == 1) {   // seek: out until only the held frame (if any) is inside, or up to --step-out's frame, then flush
+            if (stepOut != UINT64_MAX) { while (shown < stepOut) if (!pumpOut(1)) return false; }
+            else while (pending() > 1 && msBetween(t0, Clock::now()) < 200) if (!pumpOut()) return false;
             const uint64_t left = pending();
             if (api->flush(core) != PUSHCORE_OK) return false;
             flushAt = submitted; nextDisc = true;
-            std::cout << std::format("STEP seek after source {}: {} frame(s) inside at the flush ({:.0f} ms)\n", submitted, left, msBetween(t0, Clock::now()));
+            std::cout << std::format("STEP seek after source {}: {} frame(s) inside at the flush, {} shown ({:.0f} ms)\n", submitted, left, shown, msBetween(t0, Clock::now()));
             return true;
         }
         if (!drainFn) { std::cout << "STEP: no pushcore_drain\n"; return false; }
@@ -1090,6 +1108,7 @@ int wmain(int argc, wchar_t** argv) {
         // ingest: one decoded frame at a time, as soon as the graph has a free slot
         if (haveFrame && submitted < maxFrames && api->canSubmit(core)) {
             if (discAt && submitted == discAt && !stepDone) nextDisc = true;   // P675g TEST ONLY (--disc-at): stays set over BUSY resubmits until OK
+            const uint32_t disc = flagged && (submitted == 0 || nextDisc) ? PUSHCORE_SUBMIT_DISCONTINUITY : 0;
             const int64_t pts = synthetic ? (fine > 1 ? int64_t(synIndex) * 10000000 / (30 * int64_t(fine)) : int64_t(synIndex) * 333333) + 10000000 : av_rescale_q(decoded->best_effort_timestamp, st->time_base, AVRational{1, 10000000});
             const auto t = Clock::now();
             int r;
@@ -1103,13 +1122,13 @@ int wmain(int argc, wchar_t** argv) {
                 tm.presentLead100ns = 0; tm.fgLevel = std::max(fgLevelOpt, 0);
                 for (const auto& [at, lv] : fgLevelAt) if (submitted >= at) tm.fgLevel = lv;   // P490: live level schedule
                 for (const auto& [at, pk] : pairKAt) if (submitted >= at) tm.pairMultiplier = uint32_t(pk);   // CAD-4a: per-pair k schedule
-                r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm)
+                r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, disc, &tm)
                               : api->submit2(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
-                                             pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm);
+                                             pts, disc, &tm);
             } else
-            r = synthetic ? api->submit(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0)
+            r = synthetic ? api->submit(core, synTex.Get(), 0, pts, disc)
                                     : api->submit(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
-                                                  pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0);
+                                                  pts, disc);
             { const double d = msBetween(t, Clock::now()); submitMs += d; if (submitted && d > submitMax) { submitMax = d; submitMaxAt = submitted; } }
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
@@ -1214,7 +1233,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (stepMode) std::cout << std::format("STEP summary mode {} at {}: seekDropped {}\n", stepMode, stepAt, seekDropped);
     uint64_t expected = heldOn ? presentedCount : submitted ? 1 - seekDropped : 0;
-    if (!heldOn) for (size_t i = 1; i < perSourceM.size(); ++i) expected += perSourceM[i];   // P423: minus the sources a TEST ONLY seek dropped
+    if (!heldOn) for (size_t i = 1; i < perSourceM.size(); ++i) expected += flushAt && i == flushAt ? 1 : perSourceM[i];   // P423: minus the sources a TEST ONLY seek dropped; after it one picture, as at the start
     if (heldOn) {
         // output steps on the 1/k grid of the source interval: on-grid share, the step histogram
         const double grid = sourcePts.size() > 1 ? double(sourcePts.back() - sourcePts.front()) / double(sourcePts.size() - 1) / m : 1;
