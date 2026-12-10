@@ -415,7 +415,7 @@ LOGIC_MODULE(step_move)
 
 // a08: the Auto tick's plan step (pm::step::PlanTick) on data rows. script: ticks split by ';', a tick is "key=value ..." and runs
 // n times (default 1), one second apart unless dt= (ms). Kept from tick to tick: pos (full r2 half l1 l2), mult (the applied k), cap,
-// ask, pend, swap (a swap is open), held, idle, dcap (the delivery cap), swapv (the host's swap verdict). One tick only: retire=
+// ask, pend, swap (a swap is open), held, idle, dcap (the delivery cap). One tick only: retire=
 // (a teardown that many ms ago), drop, clear (the hold's), apply (the apply half's asked stamp, after the tick). want: fields of the
 // state and of the last tick's actions; ev: 0 kept, 1 set, 2 yield, 3 cleared. Decide runs on default inputs: its plan is not in the
 // rows (the generated old-against-new run of notes-stepper-4 covers it). For a14: these rows drive the step; the hand checks of its
@@ -427,7 +427,7 @@ bool RunPlanRow(const PlanRow& w)
 {
     using namespace pm::step;
     PlanState st; PlanOut o; PushCoreSettings ap{}; std::map<std::string, double> v{ { "mult", 1.0 } };
-    int64_t q = 10000000, td = 0; int verdicts = 0; pm::Source src; pm::Display d; pm::Costs costs; pm::Gpu g;
+    int64_t q = 10000000, td = 0; pm::Source src; pm::Display d; pm::Costs costs; pm::Gpu g;
     std::istringstream ticks(w.script);
     for (std::string t; std::getline(ticks, t, ';');) {
         std::map<std::string, double> one; std::istringstream ts(t);
@@ -442,12 +442,12 @@ bool RunPlanRow(const PlanRow& w)
             if (one.count("retire")) td = q - int64_t(one["retire"] * 10000.0);
             ap.multiplier = uint32_t(v["mult"]); pm::Settings s; s.autoCap = int(v["dcap"]);
             const PlanFacts f{ q, 1e7, p, int(v["cap"]), int(v["ask"]), v["pend"] != 0, td, one.count("drop") != 0, v["swap"] != 0, one.count("clear") != 0, int(v["held"]), v["idle"] == 0, 0u, false, ap };
-            o = PlanTick(st, f, { s, src, d, costs, g }, [&](const pm::Settings&, const pm::Choice&) { ++verdicts; return v["swapv"] != 0; });
+            o = PlanTick(st, f, { s, src, d, costs, g });
             if (one.count("apply") && st.latch && !st.askQ) st.askQ = q;
         }
     }
     const std::map<std::string, double> got{ { "latch", st.latch }, { "ev", o.latchEv }, { "retired", o.retired }, { "onMs", st.acc.onMs }, { "asked", st.askQ != 0 }, { "hold", st.hold.latched },
-        { "holdMoved", o.holdMoved }, { "raw", st.capRead.raw }, { "res", st.capRead.resolved }, { "rawWas", o.capRawWas }, { "runK", o.runK }, { "floor", o.run.ladderFloor }, { "verdicts", verdicts }, { "decideCap", o.asked.autoCap } };
+        { "holdMoved", o.holdMoved }, { "raw", st.capRead.raw }, { "res", st.capRead.resolved }, { "rawWas", o.capRawWas }, { "runK", o.runK }, { "floor", o.run.ladderFloor }, { "decideCap", o.asked.autoCap } };
     std::istringstream ws(w.want); bool ok = true;
     for (std::string kv; ws >> kv;) { const size_t e = kv.find('='); const auto i = got.find(kv.substr(0, e)); ok = ok && i != got.end() && i->second == std::atof(kv.c_str() + e + 1); }
     return ok;
@@ -456,7 +456,7 @@ bool RunPlanRow(const PlanRow& w)
 LOGIC_MODULE(step_plan)
 {
     const PlanRow rows[] = {
-        { "P603 set: the live rung held 10 s", "pos=r2 mult=4 n=11", "latch=1 ev=1 onMs=10000 floor=0 raw=0 res=0 verdicts=0" },
+        { "P603 set: the live rung held 10 s", "pos=r2 mult=4 n=11", "latch=1 ev=1 onMs=10000 floor=0 raw=0 res=0" },
         { "P607: a stalled tick counts 1.5 s at most", "pos=r2 mult=4;dt=9000 n=6", "latch=0 ev=0 onMs=9000" },
         { "P607: a new graph zeroes the sum", "pos=r2 mult=4 n=10;retire=1000", "latch=0 onMs=1000" },
         { "P603: held through the swap, cleared at its retire", "pos=r2 mult=4 n=11;swap=1;pos=full;retire=500 swap=0", "latch=0 ev=3 retired=1" },
@@ -472,9 +472,8 @@ LOGIC_MODULE(step_plan)
         { "P707: and clears after 2.5 s", "mult=4 ask=2 pend=1;ask=0 pend=0 n=3", "hold=0 holdMoved=1 decideCap=0" },
         { "P713: a new source clears the hold at once", "mult=4 ask=2 pend=1;clear=1", "hold=0 holdMoved=1" },
         { "P713: not active, nothing latches", "mult=4 ask=2 pend=1 idle=1", "hold=0 runK=4" },
-        { "P667: the ladder cap merges with the delivery cap", "pos=half mult=5 cap=4 dcap=3", "raw=4 res=3 rawWas=0 runK=5 verdicts=0" },
-        { "CAD-24: latched with the cap on, the half's k is floor and cap", "pos=half mult=5 cap=4 dcap=6 n=11", "latch=1 floor=4 raw=4 res=4 verdicts=1" },
-        { "CAD-24: there the swap verdict does not move the cap", "pos=half mult=5 cap=4 dcap=6 swapv=1 n=11", "latch=1 floor=4 res=4 verdicts=1" },
+        { "P667: the ladder cap merges with the delivery cap", "pos=half mult=5 cap=4 dcap=3", "raw=4 res=3 rawWas=0 runK=5" },
+        { "CAD-24: latched with the cap on, the half's k is floor and cap", "pos=half mult=5 cap=4 dcap=6 n=11", "latch=1 floor=4 raw=4 res=4" },
         { "P640: no graph, latched and asked: the delivery cap alone", "pos=half mult=5 cap=4 dcap=6 n=11;apply=1;idle=1", "latch=1 floor=0 raw=4 res=6" },
     };
     for (const PlanRow& w : rows) {

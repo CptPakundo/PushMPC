@@ -762,7 +762,7 @@ void CPushMpcFilter::AutoLoop()
     m_ladSwapLatch = false;
     pm::step::PlanState plan;   // a08: the plan step's own state across ticks (the latch with its clocks, the apply asked while latched, the multiplier hold, the cap read)
     PlanSettings beforeUpgrade = {};
-    pm::LadderWord ladTickWord; int builtMultNow = 0;   // P667: the tick's one ladder-word read, the built multiplier (the cap Decide got: plan.capRead)
+    pm::LadderWord ladTickWord;   // P667: the tick's one ladder-word read (the cap Decide got: plan.capRead)
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load(), ladSerTick = 0, ladDropSeen = m_planDropSerial.load();
     uint32_t displayWoke = m_displays.Changes(), dropWoke = ladDropSeen;   // displayWoke: another display answer wakes the tick (a plan made from the old one is made again); P773: tickWait's own copy (ladDropSeen moves only in the tick body; comparing it would spin after an early continue)
     // W3c-2: Neural Rendering Auto's cut hold. nrCuts: one monotone scene-cut count from per-source deltas (the meter's
@@ -811,7 +811,6 @@ void CPushMpcFilter::AutoLoop()
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
             nrCoreRead = ok && (g_coreFeatures & PUSHCORE_FEATURE_CUT_COUNT); nrCoreNow = nrCoreRead ? st.cutGuardCuts : 0;   // W3c-2
-            builtMultNow = pm::LadderLiveMultMax(ok, st.structSize, PUSHCORE_STATS_SIZE_LIVE_MULT, st.liveMultiplierMax);   // P667: LadderTrialIsSwap's live ceiling; CAD-19: the core's one owner (heldGraphMultiplier is the running per-span k: part A on a 5x graph read 4, so the live 4 -> 5 raise read as a swap and dropped the ladder cap)
             const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
             {
@@ -998,8 +997,7 @@ void CPushMpcFilter::AutoLoop()
                 }
             }
             // a08: the tick's plan. The facts are read once here; pm::step::PlanTick (logic/auto/step/plan.h) runs the swap latch, the multiplier hold, the lift trial,
-            // the cap read, Decide and the next cost code; the stores another thread reads and the lines follow. The filter's one part in the step is the trial's swap
-            // verdict (ToCore, SameGraph and IsUpgrade live here until a09 moves them)
+            // the cap read, Decide and the next cost code; the stores another thread reads and the lines follow. The step calls nothing of the filter
             const int64_t lq = Qpc();
             // P765: the copier dropped the last plan at its swap start (the ask moved): nothing of it runs or is in flight (no latch
             // rebuild, no upgrade to watch, no apply on this epoch); the step clears the asked stamp before the latch reads it
@@ -1009,8 +1007,7 @@ void CPushMpcFilter::AutoLoop()
             ladTickWord = LadNow();   // P659/P667: ONE read of the word per tick: the live rung (the half counts) and the ladder cap
             const pm::step::PlanFacts pf{ lq, QpcFreq(), ladTickWord.pos, ladTickWord.cap, ladTickWord.costAsk, ladTickWord.costPending, m_lastTeardownQpc.load(), dropped, m_trSwapOpen.load(),
                                           m_ladMultHoldClear.exchange(false), m_ladHeldAsk, act, fgRun, r2Avail, curA };
-            const pm::step::PlanOut po = pm::step::PlanTick(plan, pf, { s, src, d, costs, g }, [&](const pm::Settings& ts, const pm::Choice& tc) {
-                return pm::LadderTrialIsSwap(curA, ToCore(ts, tc, d), builtMultNow, SameGraph<PlanSettings>, IsUpgrade, ladTickWord.pos); });   // S3e: the hold's verdict
+            const pm::step::PlanOut po = pm::step::PlanTick(plan, pf, { s, src, d, costs, g });
             m_ladSwapLatch = plan.latch;
             if (po.latchEv == pm::kLatchYield) { recTag(pm::kActLatchClear), Log("FG ladder: swap latch cleared (the upscaler step is pending and goes first; no latch rebuild was in flight) [P681]"); }
             if (po.latchEv == pm::kLatchSet) { recTag(pm::kActLatchSet), Log(std::format("FG ladder: live rung held {:.0f} s (summed over re-entries) -> Auto costs the running tier without rung 2 (the swap to a cheaper graph runs behind it) [P603/P607]", po.liveOnMs / 1000.0)); }
