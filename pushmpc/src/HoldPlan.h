@@ -610,7 +610,7 @@ inline constexpr int kHoldDilate = 2;   // cells round an object (the feather is
 // measured on the SOURCE, where s repeats d0 (or is a held frame of it): the whole step d0 -> s + 1. The pair's real frame
 // A is the laid-in s, which already sits at phase t, so the real pair moves only (1 - t) of the step: an object held
 // camera-warped by the whole step would run ahead of the picture by t of a step and snap back at B. The plan's camera is
-// scaled to the part of the step left (Camera only's held drawings; PushCoreGpu.cpp composeHolds).
+// scaled to the part of the step left (Camera only's held drawings; engine/src/stages/hold_compose.cpp composeHolds).
 inline void CameraAfterLayIn(HoldPlan& p, float t)
 {
     const float r = std::clamp(1.f - t, 0.f, 1.f);

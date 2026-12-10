@@ -146,11 +146,12 @@ public:
     static constexpr int kGmAFeedRing = 3;
     GmAFeedEnt gmAF[kGmAFeedRing];
     uint64_t gmAFDropped = 0;
-    static constexpr const char* kGmPName[13] = {"seed-input (codes + quarter mean)", "phasecorr seed", "seed copy", "codes + pyramid", "search L3 (coarsest, R 8)", "search L2", "search L1",
+    static constexpr const char* kGmPName[] = {"seed-input (codes + quarter mean)", "phasecorr seed", "seed copy", "codes + pyramid", "search L3 (coarsest, R 8)", "search L2", "search L1",
                                                  "search L0 (full)", "refine (2 iterations)", "pix (flows out)", "flows copy to ring", "warm-up chain (first triplet)", "end"};
     // P548 TEST ONLY: PUSHMPC_TEST_GPU_METER_PROFILE_SPLIT=1 (with _PROFILE=1): a mark before each search kernel (me, ca, warp, block sums, pick, md) per level;
     // group 13 + level * 6 + kernel. Unset: the P545 marks only.
-    static constexpr int kGmPN = 13 + 4 * 6;
+    static constexpr int kGmPMarks = 13, kGmPSteps = 6, kGmPN = kGmPMarks + 4 * kGmPSteps;   // the marks, then 4 levels of steps
+    static_assert(sizeof(kGmPName) / sizeof(*kGmPName) == kGmPMarks);
     bool gm2PSplit = false;   // P561 TEST ONLY: the =2 arm's split profile (PUSHMPC_TEST_GRAIN_MERGE_PROFILE=split) is recording
     GmAFeedEnt* gmProfE = nullptr; uint64_t gmPD = 0, gmPCp = 0, gmPU = 0, gmPG = 0;   // dispatches, copies + clears, cb updates, thread groups
     static constexpr int kGm2PRing = 4;
@@ -223,7 +224,7 @@ public:
     static bool gmProfOn() { static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE")); return on; }
     static int gmProfTiles() { static const int n = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE_TILES"); const int v = e ? std::atoi(e) : 0; return v > 0 ? std::min(v, pushmpc::grainmeter::kTiles) : pushmpc::grainmeter::kTiles; }(); return n; }
     static bool gmProfSplit() { static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE_SPLIT")); return on; }
-    void gmPS(int l, int k) { if (gmProfE && (gmProfSplit() || gm2PSplit)) gmPMark(13 + l * 6 + k); }
+    void gmPS(int l, int k) { if (gmProfE && (gmProfSplit() || gm2PSplit)) gmPMark(kGmPMarks + l * kGmPSteps + k); }
     static std::string gmPNm(int g);
     void gmPMark(int grp);
     void gmAFeed(GmStage& st);

@@ -25,11 +25,12 @@
 // the generated frames over the whole held span; HeldFrames.h).
 #include "engine/src/core_device.h"
 #include "engine/src/core_state.h"
+#include "engine/src/gpu_work.h"
 #include "engine/src/stages/deband.h"
 #include "engine/src/stages/grain.h"
 #include "engine/src/stages/grain_hold_state.h"
 #include "engine/src/stages/held_state.h"
-#include "engine/src/stages/hold_state.h"
+#include "engine/src/stages/hold_compose.h"
 #include "engine/src/stages/intel_state.h"
 #include "engine/src/stages/overlay_state.h"
 #include "engine/src/stages/quick_vsr_state.h"
@@ -38,7 +39,6 @@
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "../../logic/picture/grain.h"   // grain removal: the strength rule (GrainStrength x measured level)
-#include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
@@ -772,11 +772,11 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
 
 // The core's state is its base list (explicit structs, core_types.h); the order is the order it is made in and, backwards, destroyed in.
 struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + their list: PushCoreEgress.h
-                  OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, Device11,
-                  Device12, GraphState, Fences12, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
+                  OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, GpuWork,
+                  GraphState, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
                   GrainHoldState, GrainState, QuickVsrState, HeldRoute, TransientState, DeadlineClock, SpanStreams, RegionState,
-                  MidpointState, PlannerState, HoldState, RepairPassState, StageTiming, RepairFrames, SourceInterval,
-                  FrameInput, EgressState, HoldSnapshots, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
+                  MidpointState, PlannerState, HoldPlanState, HoldState, RepairPassState, StageTiming, RepairFrames, SourceInterval,
+                  FrameInput, EgressState, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
                   DrainState, HeldReads, PumpLedger, LoadedState {
     void setPhase(const char* p) {
         phase.store(p);
@@ -871,18 +871,18 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     bool heldRoute() const { return haveSettings && settings.heldFrames != 0 && !flashOnly(); }
     bool routeArmed() const { return pushmpc::held::RouteArmed(haveSettings, haveSettings ? settings.heldFrames : 0u, routeGate.Armed(), quickGraph); }
     bool retimingOn() const { return heldDetecting() && routeArmed(); }
-    bool holdActive() const { return holdOn && retimingOn(); }   // the planner's hold plans (the armed route)
+    bool holdActive() const { return hold.holdOn && retimingOn(); }   // the planner's hold plans (the armed route)
     // The live flash / impact hold (PushCoreSettings.holdFlags transients + PUSHCORE_HOLD_LIVE_TRANSIENTS, Auto's default):
     // while the route is not armed the frames still pass the queue, with only the whole-frame transient test
     // (HoldPlan.h DetectTransientLite on the held test's numbers) and two frames of look-ahead (HeldFrames.h
     // TransientReady): no planner, no re-timing, no source repair, no block match.
     bool transientsWanted() const {
         using namespace pushmpc::held;
-        return holdOn && !holdSplit && (holdFlg[0] & kHoldTransients) && (holdFlg[0] & kHoldLiveTransients) && holdMode[0] != AnimMode::Off;
+        return hold.holdOn && !hold.holdSplit && (hold.holdFlg[0] & kHoldTransients) && (hold.holdFlg[0] & kHoldLiveTransients) && hold.holdMode[0] != AnimMode::Off;
     }
     bool queueOn() const { return heldDetecting() && (routeArmed() || transientsWanted()); }
     bool transientOnly() const { return queueOn() && !routeArmed(); }
-    bool composeOn() const { return holdOn && queueOn(); }
+    bool composeOn() const { return hold.holdOn && queueOn(); }
     bool markedAt(uint64_t q) const {
         if (auto a = tMarks.find(q); a != tMarks.end() && (a->second.flash || a->second.insert)) return true;
         if (q == 0) return false;
@@ -937,7 +937,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         using namespace pushmpc::held;
         auto mk = [&](uint64_t q) { auto it = tGated.find(q); return it == tGated.end() ? TransientMarks{} : it->second; };
         HoldPlan p;
-        TransientHold(holdMode[0], holdFlg[0], false, seq >= 2 ? mk(seq - 2) : TransientMarks{}, seq >= 1 ? mk(seq - 1) : TransientMarks{}, mk(seq), p);
+        TransientHold(hold.holdMode[0], hold.holdFlg[0], false, seq >= 2 ? mk(seq - 2) : TransientMarks{}, seq >= 1 ? mk(seq - 1) : TransientMarks{}, mk(seq), p);
         return p;
     }
     static double p419Ms(Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); }
@@ -1122,26 +1122,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (seq == 0 || a == ptsOf.end() || b == ptsOf.end() || a->second == INT64_MIN || b->second == INT64_MIN || b->second <= a->second) return sourceIntervalMs();
         return double(b->second - a->second) / 10000.0;
     }
-    void holdBudget() {
-        const double graphP95 = costFull.pct(0.95), interval = sourceIntervalMs();
-        if (graphP95 <= 0) return;
-        const bool shed = holdShed.load(std::memory_order_relaxed);
-        const bool now = pushmpc::held::HoldShed(shed, graphP95, kHoldReserveMs, interval, multiplier);
-        if (now && !shed)
-            veyra::log::info("pushcore", std::format("budget: line-art protection and sign hold off (graph p95 {:.1f} ms + {:.1f} ms over 85 % of {:.1f} ms at {}x, the lowest multiplier)", graphP95, kHoldReserveMs, interval, multiplier));
-        else if (!now && shed)
-            veyra::log::info("pushcore", std::format("budget: line-art protection and sign hold back (graph p95 {:.1f} ms, {}x)", graphP95, multiplier));
-        else if (!now && !holdOverLogged && multiplier > 2 && graphP95 + kHoldReserveMs > 0.85 * interval) {
-            holdOverLogged = true;   // once per graph: the multiplier is the host's to lower (decision 8), the extras stay
-            veyra::log::info("pushcore", std::format("budget: graph p95 {:.1f} ms + {:.1f} ms over 85 % of {:.1f} ms at {}x: line-art protection and sign hold stay on (the multiplier drops first)", graphP95, kHoldReserveMs, interval, multiplier));
-        }
-        holdShed = now;
-    }
-    bool holdRepairWanted() const { return pushmpc::held::HoldRepairWanted(holdOn, holdMode[0], holdMode[1]); }
+    bool holdRepairWanted() const { return pushmpc::held::HoldRepairWanted(hold.holdOn, hold.holdMode[0], hold.holdMode[1]); }
     // P44: Camera only without a running source repair (P51: it runs the repair for whole-frame plans where a span stream
     // exists): the drawn evidence comes from the hold-only path (pushDrawnEvidence)
-    bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(holdOn, holdMode[0], holdMode[1]); }
-    bool holdRetimeWanted() const { return !holdOn || (holdMode[0] == pushmpc::held::AnimMode::Full && holdMode[1] == pushmpc::held::AnimMode::Full); }
+    bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(hold.holdOn, hold.holdMode[0], hold.holdMode[1]); }
+    bool holdRetimeWanted() const { return !hold.holdOn || (hold.holdMode[0] == pushmpc::held::AnimMode::Full && hold.holdMode[1] == pushmpc::held::AnimMode::Full); }
     void stageLog(const char* why) {
         veyra::log::info("pushcore", stage.line(why, deband.pass().pctMs(0.5), deband.pass().pctMs(0.95), deband.pass().samples()));
     }
@@ -1221,65 +1206,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         { std::lock_guard<std::mutex> lk(planMx); ++planEpoch; planJobs.clear(); plans.clear(); anyQueued = anyPlanQueued = anyPlanDone = false; lastQueued = lastPlanQueued = lastPlanDone = firstQueued = 0; }
         slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); spanGuard.forget(); pairA = pairB = UINT64_MAX; lowPairA = lowPairB = UINT64_MAX; for (auto& r : rgbSlots) r.seq = UINT64_MAX;
     }
-    // the test-only switch for the A/B (harness -Step mpchold): PUSHMPC_HOLD_DEFER=0 or HKCU\Software\PushMPC\Test
-    // HoldDefer 0 keeps the old path (a GPU wait on the host's D3D11 context); ships on
-    bool holdDeferOn() {
-        if (holdDeferCached < 0) {
-            int v = 1;
-            if (const char* e = std::getenv("PUSHMPC_HOLD_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
-            else {
-                DWORD d = 1, sz = sizeof(d);
-                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
-            }
-            holdDeferCached = v;
-            veyra::log::info("pushcore", v ? std::string("hold compose: deferred (issued once the GPU has the pair; no GPU wait on the host's D3D11 context)")
-                                           : std::string("hold compose: TEST ONLY (PUSHMPC_HOLD_DEFER 0 / Test HoldDefer 0): the old path, a GPU wait on the host's D3D11 context"));
-        }
-        return holdDeferCached != 0;
-    }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
-    // ------------------------------------------------------------------------------------------
-    int fail(std::string message) {
-        error = std::move(message);
-        if (checkDeviceLost()) error = "device lost: " + error;
-        veyra::log::error("pushcore", error);
-        return deviceLost ? PUSHCORE_DEVICE_LOST : PUSHCORE_ERROR;
-    }
-    // P71 (Veyra 2.2.3 FenceEventWait): pushcore's CPU waits on the shared auto-reset waitEvent (FenceWait.h). A wake is
-    // no proof: an earlier poll wait that timed out leaves its registration armed and sets the event later. The completed
-    // value decides; 25 ms slices notice a removed device at once instead of after 10 s.
-    pushmpc::fence::Wait waitFence(ID3D12Fence* f, uint64_t value, DWORD ms) {
-        return pushmpc::fence::WaitFor(f, waitEvent, value, ms, pushmpc::fence::AliveOf(ctx.initialized() ? ctx.device() : nullptr));
-    }
-    // A command allocator may be reset once the fence value of its last list is reached. false = not reached in 10 s, or
-    // the device is lost: the allocator is NOT reset (the GPU may still execute its lists) and the caller fails the call.
-    bool allocatorFree(uint64_t value, const char* what) {
-        if (!value) return true;
-        const auto w = waitFence(fence12.Get(), value, 10000);
-        if (w == pushmpc::fence::Wait::Done) return true;
-        if (w == pushmpc::fence::Wait::Lost) checkDeviceLost();
-        veyra::log::error("pushcore", std::format("{}: the wait for fence value {} {} (completed {}): its allocator is not reset", what, value,
-                                                  pushmpc::fence::WaitName(w), fence12->GetCompletedValue()));
-        return false;
-    }
-    // TDR or driver reset: either device reports a removed reason.
-    bool checkDeviceLost() {
-        if (deviceLost) return true;
-        HRESULT r12 = S_OK, r11 = S_OK;
-        if (ctx.initialized() && ctx.device()) r12 = ctx.device()->GetDeviceRemovedReason();
-        if (d11) r11 = d11->GetDeviceRemovedReason();
-        if (FAILED(r12) || FAILED(r11)) {
-            deviceLost = true;
-            veyra::log::error("pushcore", std::format("device removed: D3D12 reason 0x{:08X}, D3D11 reason 0x{:08X}", unsigned(r12), unsigned(r11)));
-        }
-        return deviceLost;
-    }
-    bool hrFail(HRESULT hr, const char* what) {
-        if (SUCCEEDED(hr)) return false;
-        fail(std::format("{} failed hr=0x{:08X}", what, unsigned(hr)));
-        return true;
-    }
 
     // PushFPS's simple video page (qml/Veyra/WatchPage.qml) on a fresh install, switch by switch (see
     // measured): the bridge starts from EnhancementSettings{} with nrRuntime Ampere, in
@@ -2268,7 +2196,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         const int er = buildEgress();
         // P44: initHold before initRepair: holdRepairWanted() reads holdOn, which only initHold sets for this graph (before,
         // initRepair read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
-        if (er == PUSHCORE_OK) { resolveHdrHint(); initHoldModes(); initHold(); initRepair(); describeOff("hold compose", holdPass); describeOff("source repair", repairPass); }
+        if (er == PUSHCORE_OK) { resolveHdrHint(); hold.reads(*this, *this); hold.modes(flashOnly()); initHold(); initRepair(); describeOff("hold compose", hold); describeOff("source repair", repairPass); }
         return er;
     }
 
@@ -2470,18 +2398,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return PUSHCORE_OK;
     }
 
-    bool openDirect(ID3D12Resource* r) {
-        if (opened.count(r)) return true;
-        HANDLE h = nullptr;
-        HRESULT hr = ctx.device()->CreateSharedHandle(r, nullptr, GENERIC_ALL, nullptr, &h);
-        if (hrFail(hr, "D3D12 CreateSharedHandle(graph output)")) return false;
-        ComPtr<ID3D11Texture2D> t;
-        hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&t));
-        CloseHandle(h);
-        if (hrFail(hr, "D3D11 OpenSharedResource1(graph output)")) return false;
-        opened.emplace(r, std::move(t));
-        return true;
-    }
 
     // ------------------------------------------------------------------------------------------
     // Re-timing: a source frame is taken while pushcore's own queue (frames waiting for their test result, for the next
@@ -3035,7 +2951,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         const int look = spanVfgOk && cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
         veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
             "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
-            spanVfgOk ? ", source repair" : "", holdOn ? ", hold compose" : "", look + 1) + how
+            spanVfgOk ? ", source repair" : "", hold.holdOn ? ", hold compose" : "", look + 1) + how
             + (routeGate.Locked() ? std::string(" (round 16: a locked cadence, the held / distinct pattern repeats exactly)") : std::string()));
     }
     std::string quickWaitNote() const {
@@ -3265,10 +3181,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             inflight.push_back({startMs + cost, value12 + 1});   // the Signal below
             if (inflight.size() > 16) inflight.pop_front();
         }
-        lastComposed = false;
-        if (composeOn()) { const int hr = composeHolds(b, gap, sourceIndex); if (hr != PUSHCORE_OK) return hr; }
-        else holdPrevReal = nullptr;   // no queue: the next queued pair starts without a stale previous real frame
-        markGraphFrame(sourceIndex, lastComposed);   // the route block's shares
+        hold.lastComposed = false;
+        if (composeOn()) { const int hr = hold.composeHolds(*this, *graph, b, gap, sourceIndex, holdAnimNow.load(), !xefg && !vplOn, { costFull.pct(0.95), sourceIntervalMs(), multiplier }); if (hr != PUSHCORE_OK) return hr; }
+        else hold.holdPrevReal = nullptr;   // no queue: the next queued pair starts without a stale previous real frame
+        markGraphFrame(sourceIndex, hold.lastComposed);   // the route block's shares
         routeTimes();
         anySent = true; lastSentPtsMs = double(pts) / 1e4;
         b.handoff = Clock::now();   // P343 (diagnostic)
@@ -3293,12 +3209,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // the pass's own mapped sample; PushOverlayPass::harvest runs on this thread in update(), so it is read here too)
         // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
         // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
-        const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
+        const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed);
         if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, signPartOn);
         if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
-            const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
+            const bool want = holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed);
             if (want != lineNvofCompose) { graph->setLineCompose(want); lineNvofCompose = want; }
         }
 #endif
@@ -3389,7 +3305,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size() + gmQHeldN(), pushmpc::HeldDetector::kResults);
                 const bool wait = mode == ArmedReadMode::Wait;
                 CellGrid grid;
-                const bool wantGrid = (spanVfgOk || holdOn) && retimingOn();
+                const bool wantGrid = (spanVfgOk || hold.holdOn) && retimingOn();
                 if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)
                 else if (!held.pending(p.seq)) { d = {}; ++armedAbsent; }
                 else {
@@ -3514,8 +3430,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                         veyra::log::info("pushcore", std::format("transient hold (route not armed): the pair ending at source frame {} (pts {:.3f} s) is held whole, not blended (a near-still shot): {}",
                             p.seq, double(p.pts) / 1e7, (tp.kinds & HoldPlan::Flash) && (tp.kinds & HoldPlan::Insert) ? "a flash and an inserted frame" : (tp.kinds & HoldPlan::Flash) ? "a flash" : "an inserted frame"));
                 }
-                holdReady[p.seq] = { tp, tp };
-                while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
+                hold.holdReady[p.seq] = { tp, tp };
+                while (hold.holdReady.size() > 32) hold.holdReady.erase(hold.holdReady.begin());
             }
             holdAnimNow = retimingOn() && animationGate();
             const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
@@ -3541,76 +3457,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         headWhy = why; headSince = now; ++headN[why];
     }
 
-    // ---- anime round 5: the hold compose ----
-    // The verdict split (test only, not in the UI): PUSHMPC_SPLIT=<A>|<B> (or HKCU\Software\PushMPC\Test\Split, a string),
-    // each side "full", "camera" or "off", optionally followed by +t / -t (transient hold), +u / -u (P55: unexplained-object
-    // hold, Pop-in protection), +l / -l (line art), +s / -s
-    // (sign hold: one graph runs it or not, so +s / -s only make sense on both sides alike or as an A/B of whole runs):
-    // e.g. "full|camera", "full-t|full+t", "full|full+l". Left half = A, right half = B, a 2-pixel divider on generated
-    // frames. PUSHMPC_AB_SWAP=<source frame>: the sides swap from that frame on (a side bias shows up).
-    static bool parseSide(std::string v, pushmpc::held::AnimMode& m, uint32_t& f) {
-        using pushmpc::held::AnimMode;
-        for (auto& c : v) c = char(std::tolower(static_cast<unsigned char>(c)));
-        size_t k = v.find_first_of("+-");
-        const std::string name = v.substr(0, k);
-        if (name == "full") m = AnimMode::Full; else if (name == "camera") m = AnimMode::CameraOnly; else if (name == "off") m = AnimMode::Off; else return false;
-        while (k != std::string::npos && k + 1 < v.size()) {
-            const bool on = v[k] == '+'; const char w = v[k + 1];
-            const uint32_t bit = w == 't' ? pushmpc::held::kHoldTransients : w == 'l' ? pushmpc::held::kHoldLineArt : w == 's' ? pushmpc::held::kHoldSigns
-                               : w == 'f' ? pushmpc::held::kHoldFilmTime : w == 'u' ? pushmpc::held::kHoldUnexplained : 0u;
-            if (on) f |= bit; else f &= ~bit;
-            k = v.find_first_of("+-", k + 1);
-        }
-        return true;
-    }
-    void initHoldModes() {
-        using namespace pushmpc::held;
-        holdSplit = false; holdSwapAt = UINT64_MAX;
-        const AnimMode mode = !haveSettings ? AnimMode::Full : settings.animationMode == PUSHCORE_ANIM_CAMERA_ONLY ? AnimMode::CameraOnly : settings.animationMode == PUSHCORE_ANIM_OFF ? AnimMode::Off : AnimMode::Full;
-        const uint32_t flags = haveSettings ? settings.holdFlags : 0u;
-        holdMode[0] = holdMode[1] = mode; holdFlg[0] = holdFlg[1] = flags;
-        if (flashOnly()) {
-            // P40: Animation Off: the flash / impact hold only (whatever else the caller set: no mode, no other hold, no split)
-            holdMode[0] = holdMode[1] = AnimMode::Full;
-            holdFlg[0] = holdFlg[1] = flags & (kHoldTransients | kHoldLiveTransients);
-            return;
-        }
-        std::string split;
-        if (const char* e = std::getenv("PUSHMPC_SPLIT")) split = e;
-        else {
-            wchar_t buf[128]{}; DWORD sz = sizeof(buf);
-            if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"Split", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
-                for (const wchar_t* c = buf; *c; ++c) split.push_back(char(*c & 0x7f));
-        }
-        const size_t bar = split.find('|');
-        if (bar != std::string::npos) {
-            AnimMode m[2] = { mode, mode }; uint32_t f[2] = { flags, flags };
-            if (parseSide(split.substr(0, bar), m[0], f[0]) && parseSide(split.substr(bar + 1), m[1], f[1])) {
-                holdSplit = true;
-                for (int i = 0; i < 2; ++i) { holdMode[i] = m[i]; holdFlg[i] = f[i]; }
-                if (const char* sw = std::getenv("PUSHMPC_AB_SWAP")) holdSwapAt = std::strtoull(sw, nullptr, 10);
-                veyra::log::info("pushcore", std::format("verdict split: left \"{}\", right \"{}\"{}", split.substr(0, bar), split.substr(bar + 1),
-                    holdSwapAt != UINT64_MAX ? std::format(", sides swap at source frame {}", holdSwapAt) : std::string()));
-            } else veyra::log::warn("pushcore", "PUSHMPC_SPLIT not understood (sides: full | camera | off, with +t -t +u -u +l -l): " + split);
-        }
-    }
     void initHold() {
-        using namespace pushmpc::held;
-        holdOn = false;
-        const bool wanted = holdSplit || holdMode[0] != AnimMode::Full || holdFlg[0] != 0;
-        if (!wanted || !heldEligible || !haveSettings || settings.heldFrames == 0 || !fg || multiplier < 2) return;
-        if (!holdPass.ready() && !holdPass.init(d11.Get())) { veyra::log::warn("pushcore", "hold compose unavailable: " + holdPass.why()); return; }
-        holdOn = true;
-        holdPrevReal = nullptr; holdReady.clear();
-        (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
-        showClass.Reset(); animClassNow = 0;
-        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdUnexplPairs = 0; holdAfterLayIn = 0; wholeLaidOf.clear(); holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdGuardHeld = 0; holdGuardUnknown = 0; holdShed = false; holdOverLogged = false;
+        hold.holdOn = false;
+        if (!hold.wanted() || !heldEligible || !haveSettings || settings.heldFrames == 0 || !fg || multiplier < 2 || !hold.open(*this)) return;
+        showClass.Reset(); animClassNow = 0; holdScrollPairs = 0;
         startPlanner();
-        auto modeName = [](AnimMode m) { return m == AnimMode::CameraOnly ? "Camera only" : m == AnimMode::Off ? "Off" : "Full"; };
-        veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, unexplained objects (pop-in) {}, line art {}{}", modeName(holdMode[0]),
-            (holdFlg[0] & kHoldTransients) ? "on" : "off", (holdFlg[0] & kHoldLiveTransients) ? " (flash / impact on every video)" : "",
-            (holdFlg[0] & kHoldUnexplained) ? "on" : "off",
-            (holdFlg[0] & kHoldLineArt) ? "on" : "off", holdSplit ? " (verdict split: see above)" : ""));
     }
     // planner thread: block match + objects of the pair (seq - 1, seq); transient marks of seq - 2; the hold plans of
     // the pair ending at seq - 2 (its marks need two frames after it)
@@ -3618,7 +3469,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         using namespace pushmpc::held;
         const CellGrid& cur = gridOf[seq];
         meanOf[seq] = GridMean(cur);
-        if (cur.cell) { holdCellPx = float(cur.cell); if (stream.width && stream.height) { holdCoverW = float(cur.w * cur.cell) / float(stream.width); holdCoverH = float(cur.h * cur.cell) / float(stream.height); } }
+        if (cur.cell) { hold.holdCellPx = float(cur.cell); if (stream.width && stream.height) { hold.holdCoverW = float(cur.w * cur.cell) / float(stream.width); hold.holdCoverH = float(cur.h * cur.cell) / float(stream.height); } }
         const auto rit = regionOf.find(seq);
         const auto pit = gridOf.find(seq - 1);
         std::vector<ObjectClass> objs;
@@ -3671,8 +3522,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             // may be held as drawn (the flash / impact hold does not depend on it: kHoldLiveTransients)
             const bool drawnNow = drawn;
             if (r0 && gs)
-                for (int side = 0; side < (holdSplit ? 2 : 1); ++side)
-                    plans[size_t(side)] = PlanHolds(holdMode[side], holdFlg[side], drawnNow, *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
+                for (int side = 0; side < (hold.holdSplit ? 2 : 1); ++side)
+                    plans[size_t(side)] = PlanHolds(hold.holdMode[side], hold.holdFlg[side], drawnNow, *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
                                                     cf.first, cf.second, fs);
             if (planStats.trace && (plans[0].kinds & HoldPlan::Unexplained))   // PUSHMPC_REPAIR_TRACE=1 (test only)
                 veyra::log::info("pushcore", std::format("hold trace: pair ending at source frame {}: {} unexplained object(s) held, {} cells{}", s,
@@ -3685,227 +3536,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         while (filmSwitchOf.size() > 8) filmSwitchOf.erase(filmSwitchOf.begin());
         while (marksOf.size() > 16) marksOf.erase(marksOf.begin());
         while (holdOf.size() > 32) holdOf.erase(holdOf.begin());
-    }
-    // the split: a side that runs Off gets no source repair (its half of every part's mask is given back); P51: a Camera only
-    // side keeps the whole-frame plans (the only ones laid in on any side since round 18: LayInPartFor)
-    void clipRepairToSplit(PlanResult& r, uint64_t seq) {
-        using pushmpc::held::AnimMode;
-        const bool swap = seq >= holdSwapAt;
-        const AnimMode mL = holdMode[swap ? 1 : 0], mR = holdMode[swap ? 0 : 1];
-        const bool fullL = mL != AnimMode::Off, fullR = mR != AnimMode::Off;
-        if (fullL && fullR) return;
-        for (auto& g : r.groups) {
-            if (!g.w || g.mask.size() != size_t(g.w) * g.h) continue;
-            for (uint32_t y = 0; y < g.h; ++y)
-                for (uint32_t x = 0; x < g.w; ++x) {
-                    const bool left = x < g.w / 2;
-                    if ((left && !fullL) || (!left && !fullR)) g.mask[size_t(y) * g.w + x] = 0;
-                }
-        }
-    }
-    // submit thread, right after graph->process(s): the generated frames of the pair (s - 1, s) composed in place on the
-    // caller's D3D11 device. The D3D11 work waits for the graph's queue (fence12) and the batch fence waits for it
-    // (fence11), so egress (direct or copy) hands out composed frames only.
-    int composeHolds(Batch& b, uint32_t gap, uint64_t seq) {
-        using namespace pushmpc::held;
-        using veyra::pipeline::FrameKind;
-        ID3D12Resource* realNow = nullptr;
-        for (uint32_t i = 0; i < b.out.batch.count; ++i) { auto& f = b.out.batch.frames[i]; if (f.kind == FrameKind::Real && f.lease) realNow = f.lease->texture.Get(); }
-        ID3D12Resource* realPrev = holdPrevReal;
-        holdPrevReal = realNow;
-        std::array<HoldPlan, 2> hp;
-        bool havePlan = false;
-        if (auto it = holdReady.find(seq); it != holdReady.end()) { hp = std::move(it->second); holdReady.erase(it); havePlan = true; }
-        if (!realNow || !realPrev || gap != 1 || !(b.out.batch.b100ns > b.out.batch.a100ns)) return PUSHCORE_OK;
-        // no objects to plan from (PlanHolds), or no plan in time: nothing is composed
-        if (hp[0].cut || hp[1].cut) { ++holdCutPairs; return PUSHCORE_OK; }
-        if (!havePlan) { ++holdNoPlanPairs; return PUSHCORE_OK; }
-        // P51: the pair right after a whole-frame lay-in that ends here moves only the rest of the step (HoldPlan.h
-        // CameraAfterLayIn); Camera only's held drawings follow that (Full's plans as before)
-        if (auto w = wholeLaidOf.find(seq - 1); w != wholeLaidOf.end()) {
-            if (w->second.second == seq) for (int i = 0; i < 2; ++i) if (holdMode[i] == AnimMode::CameraOnly) { CameraAfterLayIn(hp[size_t(i)], w->second.first); ++holdAfterLayIn; }
-            wholeLaidOf.erase(w);
-        }
-        const bool anim = holdAnimNow.load();
-        const bool swap = seq >= holdSwapAt;
-        holdBudget();
-        const bool shed = holdShed.load(std::memory_order_relaxed);
-        if (shed) ++holdShedPairs;
-        HoldJob job;
-        job.drawn = anim; job.shed = shed;
-        const int sides = holdSplit ? 2 : 1;
-        bool any = holdSplit;   // the split draws its divider on every generated frame
-        for (int i = 0; i < sides; ++i) {
-            const HoldPlan& p = hp[size_t(i)];
-            job.side[i] = uint32_t(swap ? 1 - i : i); job.flags[i] = holdFlg[i];
-            if (!p.whole && p.cells > 0 && !anim) ++holdGated;
-            const ComposePick want = PickCompose(p, holdFlg[i], anim, shed, 0);   // the guard is asked when the pair is composed
-            any = any || want.hold || want.line;
-        }
-        if (!any) return PUSHCORE_OK;
-        if (!openDirect(realNow) || !openDirect(realPrev)) { ++holdFail; return PUSHCORE_OK; }
-        job.hp = std::move(hp); job.realNow = realNow;
-        lastComposed = true;
-        if (holdDeferOn() && !xefg && !vplOn) {
-            // round 6b (HoldDefer.h): only D3D12 work now (the previous real frame into a snapshot); the compose is issued
-            // when the batch is polled and the CPU sees the GPU has it (composeDeferred), with no wait on the D3D11 context
-            if (const int slot = snapshotPrev(realPrev); slot >= 0) {
-                job.snap = slot; job.pending = true; ++holdDeferred;
-                b.hold = std::move(job);
-                return PUSHCORE_OK;
-            }
-            ++holdDeferFallback;   // no snapshot slot free (or it failed): this pair the old way (whole holds only: no guard answer yet)
-        }
-        // the old path (the test-only switch, XeFG / VPL, no free snapshot): the D3D11 context waits for the pair's group.
-        // Inferred from the 9bf476f retest: every D3D11 command queued after this wait (the host's copies of outputs
-        // already handed out) waits for the whole group too (F5: a 10-20 ms renderer Deliver 8-16 ms after each pair held whole)
-        if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(hold)")) return PUSHCORE_ERROR;
-        imm4->Wait(fence12in11.Get(), value12);
-        runCompose(b, job, opened[realPrev].Get(), opened[realNow].Get());
-        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(hold)")) return PUSHCORE_ERROR;
-        imm4->Flush();
-        ring.queue()->Wait(fence11in12.Get(), value11);
-        return PUSHCORE_OK;
-    }
-    // the compose passes of one held pair on the D3D11 context (G of the batch, A the previous real frame, B its own); the
-    // timestamps start after any wait queued before them: the compose's own GPU time
-    void runCompose(Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B) {
-        using namespace pushmpc::held;
-        using veyra::pipeline::FrameKind;
-        const int sides = holdSplit ? 2 : 1;
-        const int ct = routeTimer.begin(imm.Get(), b.sourceIndex);
-        const float out2src = stream.width ? float(graph->workWidth()) / float(stream.width) : 1.f;
-        const float px = holdCellPx.load() * out2src;
-        const double a100 = double(b.out.batch.a100ns), span = double(b.out.batch.b100ns) - a100;
-        bool pairHeld = false, pairFlash = false, pairUnexpl = false;
-        uint8_t cls = 0;   // the stage block: what this pair's compose carried
-        // the cut guard's answer for this pair: there once the GPU has the batch (the deferred path); the old path runs before it
-        const int guard = graph->cutAnswer(b.out.batch.identity.sourceFrameId);
-        holdGuardHeld += guard > 0; holdGuardUnknown += guard < 0;
-        for (uint32_t i = 0; i < b.out.batch.count; ++i) {
-            auto& f = b.out.batch.frames[i];
-            if (f.kind != FrameKind::Generated || !f.lease) continue;
-            const float t = float((double(f.pts100ns) - a100) / span);
-            if (!(t > 0.f && t < 1.f)) continue;   // a forecast (extrapolated) frame: not between the pair
-            if (!openDirect(f.lease->texture.Get())) { ++holdFail; continue; }
-            ID3D11Texture2D* G = opened[f.lease->texture.Get()].Get();
-            bool composed = false;
-            for (int k = 0; k < sides; ++k) {
-                const HoldPlan& p = j.hp[size_t(k)];
-                const ComposePick pick = PickCompose(p, j.flags[k], j.drawn, j.shed, guard);
-                pushmpc::HoldCompose::Pass pass;
-                pass.t = t; pass.camX = p.camDx * px; pass.camY = p.camDy * px; pass.camScale = p.camScale;
-                if (holdSplit) { pass.split = 0.5f * float(graph->workWidth()); pass.side = j.side[k]; if (k == 0) pass.flags |= pushmpc::HoldCompose::kDivider; }
-                if (pick.hold) {
-                    pass.flags |= p.whole ? pushmpc::HoldCompose::kWhole : pushmpc::HoldCompose::kMask;
-                    if (p.nearest) pass.flags |= pushmpc::HoldCompose::kNearest;
-                    pass.tSwitch = p.tSwitch;
-                    if (!p.whole && !holdPass.setMask(imm.Get(), p.mask, p.w, p.h, holdCoverW.load(), holdCoverH.load(), 2.0f)) { ++holdFail; continue; }
-                    pairHeld = true; pairFlash = pairFlash || p.whole; pairUnexpl = pairUnexpl || (!p.whole && (p.kinds & HoldPlan::Unexplained));
-                }
-                if (pick.line) pass.flags |= pushmpc::HoldCompose::kLineArt;
-                if (!pass.flags) continue;
-                if (!holdPass.compose(imm.Get(), G, A, B, pass)) { ++holdFail; continue; }
-                composed = true;
-                if (pick.line) ++holdLineFrames;
-                if (pass.flags & pushmpc::HoldCompose::kLineArt) cls |= pushmpc::stagecost::kLine;
-                if (pass.flags & pushmpc::HoldCompose::kWhole) cls |= pushmpc::stagecost::kWhole;
-                if (pass.flags & pushmpc::HoldCompose::kMask) cls |= pushmpc::stagecost::kMask;
-            }
-            if (composed) ++holdFrames;
-        }
-        holdPairs += pairHeld; holdFlashes += pairFlash; holdUnexplPairs += pairUnexpl;
-        routeTimer.end(imm.Get(), ct, kComposeSpan | cls);
-    }
-    // round 6b: the previous real frame (A) into a snapshot slot, on the D3D12 queue right after the pair's group (nothing
-    // later on the queue has overwritten it yet; the graph may reuse its texture once the host presented it). -1: no slot
-    // free or the copy could not be made (the caller composes the old way)
-    int snapshotPrev(ID3D12Resource* src) {
-        auto it = opened.find(src);
-        if (it == opened.end()) return -1;
-        D3D11_TEXTURE2D_DESC sd{}; it->second->GetDesc(&sd);
-        const int slot = holdSnapRing.Acquire(++holdJobSeq);
-        if (slot < 0) return -1;
-        auto giveBack = [&] { holdSnapRing.Composed(slot, holdSnapRing.ReadDone(slot)); return -1; };
-        auto& s = holdSnaps[size_t(slot)];
-        if (!s.tex || s.w != sd.Width || s.h != sd.Height || s.fmt != sd.Format) {
-            s = {};
-            D3D11_TEXTURE2D_DESC d{};
-            d.Width = sd.Width; d.Height = sd.Height; d.MipLevels = 1; d.ArraySize = 1; d.Format = sd.Format; d.SampleDesc = {1, 0};
-            d.Usage = D3D11_USAGE_DEFAULT;
-            d.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
-            // the bind flags of the repair's shared RGB textures (makeShared: the D3D11 -> D3D12 pattern this code already
-            // runs), fewer only when the format refuses them
-            HRESULT ch = E_FAIL;
-            for (const UINT bf : { UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET),
-                                   UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET), UINT(D3D11_BIND_SHADER_RESOURCE) }) {
-                d.BindFlags = bf;
-                if (SUCCEEDED(ch = d11->CreateTexture2D(&d, nullptr, &s.tex))) break;
-            }
-            ComPtr<IDXGIResource1> dr; HANDLE hd = nullptr;
-            if (FAILED(ch) || FAILED(s.tex.As(&dr)) ||
-                FAILED(dr->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &hd))) {
-                if (holdDeferFallback == 0) veyra::log::warn("pushcore", "hold compose: no snapshot texture (composed the old way)");
-                s = {}; return giveBack();
-            }
-            const HRESULT hr = ctx.device()->OpenSharedHandle(hd, IID_PPV_ARGS(&s.res));
-            CloseHandle(hd);
-            if (FAILED(hr)) { s = {}; return giveBack(); }
-            s.w = sd.Width; s.h = sd.Height; s.fmt = sd.Format;
-        }
-        const uint32_t a = holdCopyNext++ % 4;
-        if (!holdCopyAlloc[a] && FAILED(ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&holdCopyAlloc[a])))) return giveBack();
-        if (!holdCopyList) {
-            // made recording, on this allocator
-            if (FAILED(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, holdCopyAlloc[a].Get(), nullptr, IID_PPV_ARGS(&holdCopyList)))) return giveBack();
-        } else {
-            // the allocator's last list must be done (four in flight: a CPU wait on the submit thread, never on the D3D11 context)
-            if (!allocatorFree(holdCopyAllocValue[a], "hold copy list")) return giveBack();
-            if (FAILED(holdCopyAlloc[a]->Reset()) || FAILED(holdCopyList->Reset(holdCopyAlloc[a].Get(), nullptr))) { holdCopyList.Reset(); return giveBack(); }
-        }
-        barrier(holdCopyList.Get(), src, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        barrier(holdCopyList.Get(), s.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-        holdCopyList->CopyResource(s.res.Get(), src);
-        barrier(holdCopyList.Get(), src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-        barrier(holdCopyList.Get(), s.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        if (FAILED(holdCopyList->Close())) { holdCopyList.Reset(); return giveBack(); }
-        // the compose that read this slot last was issued on the D3D11 context already (Acquire gives only such slots)
-        if (const uint64_t r = holdSnapRing.ReadDone(slot)) ring.queue()->Wait(fence11in12.Get(), r);
-        ID3D12CommandList* lists[] = {holdCopyList.Get()};
-        ring.queue()->ExecuteCommandLists(1, lists);
-        if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(hold snapshot)")) return giveBack();
-        holdCopyAllocValue[a] = value12;
-        return slot;
-    }
-    // round 6b: a batch's deferred compose, from the poll: issued once the D3D12 fence has passed the batch (a check, no
-    // wait), on the D3D11 context, then the batch's outputs may go. ready = false: not yet (ask again at the next poll)
-    int composeDeferred(Batch& b, bool& ready) {
-        ready = true;
-        if (!b.hold.pending) return PUSHCORE_OK;
-        if (!pushmpc::held::HoldBatchReady(true, fence12->GetCompletedValue(), b.readyValue)) { ready = false; return PUSHCORE_OK; }
-        auto& s = holdSnaps[size_t(b.hold.snap)];
-        if (s.tex && openDirect(b.hold.realNow)) runCompose(b, b.hold, s.tex.Get(), opened[b.hold.realNow].Get());
-        else ++holdFail;
-        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(hold, deferred)")) return PUSHCORE_ERROR;
-        imm4->Flush();
-        b.hold.done11 = value11; b.hold.pending = false;
-        composeAfter11 = value11;
-        holdSnapRing.Composed(b.hold.snap, value11);
-        return PUSHCORE_OK;
-    }
-    void holdLogClose() {
-        veyra::log::info("pushcore", std::format("hold compose: {} pairs held ({} flash / impact pairs whole, {} with an unexplained object held), {} generated frames composed, {} with line art; "
-            "{} pairs gated (not animation), {} failures; block match {:.2f} ms a pair (planner thread); class {} (0 unknown, 1 feature, 2 TV limited, 3 mixed CG); "
-            "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs with over half the cells changed, {} with no plan (nothing composed); cut guard: {} pairs held, {} answer not known (whole holds only); {} Camera only plans after a whole-frame lay-in (camera scaled)",
-            holdPairs, holdFlashes, holdUnexplPairs, holdFrames, holdLineFrames, holdGated, holdFail, holdMatchMs.load(), animClassNow.load(), holdScrollPairs.load(), holdShedPairs,
-            signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs, holdGuardHeld, holdGuardUnknown, holdAfterLayIn));
-        // the path the composes took (the -Step mpchold proof: pairs actually deferred, not only the path asked for) and the
-        // route's D3D11 GPU times (timestamps after any queued wait: a compose p50 far below the FG group = the compose only)
-        veyra::log::info("pushcore", std::format("hold compose path: {} pairs deferred (no GPU wait on the host's D3D11 context), {} the old way ({}); "
-            "GPU per composed pair p50 {:.2f} p95 {:.2f} ms ({} timed), held-frame / flash test per frame p50 {:.2f} p95 {:.2f} ms ({} timed)",
-            holdDeferred, holdDeferFallback + (holdDeferCached == 0 ? holdPairs : 0), holdDeferCached == 0 ? "TEST ONLY switch PUSHMPC_HOLD_DEFER 0" : "no snapshot slot free",
-            costCompose.pct(0.5), costCompose.pct(0.95), costCompose.v.size(), costTest.pct(0.5), costTest.pct(0.95), costTest.v.size()));
-        holdPass.forgetViews();
     }
     // ---- source repair: setup ----
     void initRepair() {
@@ -3923,7 +3553,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (!useVfg && !useFlow && !midStreamPossible()) { veyra::log::info("pushcore", "source repair off: the graph is not on VFG, PushFlow's runtime is not installed and no midpoint stream (AMD FRC, FSR 3.1) is available (held frames re-timed whole)"); return; }
         if (repairEnvOff()) { veyra::log::info("pushcore", "source repair off (PUSHMPC_REGION_REPAIR=0)"); return; }
         if (!holdRepairWanted()) { veyra::log::info("pushcore", "source repair off: Animation mode Off (drawings keep their own timing)"); return; }
-        if (holdOn && pushmpc::held::RepairModeOf(holdMode[0], holdMode[1]) == pushmpc::held::AnimMode::CameraOnly)
+        if (hold.holdOn && pushmpc::held::RepairModeOf(hold.holdMode[0], hold.holdMode[1]) == pushmpc::held::AnimMode::CameraOnly)
             veyra::log::info("pushcore", "source repair for Camera only: whole-frame lay-ins only (pulldown repeats and held frames inside camera moves); drawings keep their own timing");
         if (!repairPass.ready()) {
             const auto ti = Clock::now();
@@ -4068,7 +3698,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (out.readyValue11) ring.queue()->Wait(fence11in12.Get(), out.readyValue11);
             const bool ok = spanFsr.generatePair(l, x, y, fsrMotion.Get(), fsrDepth.Get(), out.res.Get(), midLast == xKey, float(sourceIntervalMs()));
 #ifdef PUSHMPC_SPAN_LINE
-            if (ok && spanLineOk && holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed) &&
+            if (ok && spanLineOk && holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed) &&
                 spanLine.composePair(ctx.device(), spanLineStager, l, x, y, nullptr, out.res.Get(), 0.5f)) ++spanLineCalls;
 #endif
             if (!regionSubmit()) return false;
@@ -4097,10 +3727,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(repair)")) return false;
         regionAllocValue[regionCurAlloc] = value12;
         return true;
-    }
-    static void barrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
-        D3D12_RESOURCE_BARRIER x{}; x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
-        l->ResourceBarrier(1, &x);
     }
 
     // ---- source repair: classification (submit thread, as each frame's test result is read) ----
@@ -4188,7 +3814,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = regionOf.find(q); return it == regionOf.end() ? nullptr : &it->second; };
                 auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
                 // P44: also for Camera only's hold compose (no span stream): the drawn evidence needs the exact partial holds (CPU only)
-                if (spanVfgOk || holdOn) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats);
+                if (spanVfgOk || hold.holdOn) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats);
                 { static const bool noVetoes = testOff("vetoes"); if (noVetoes) r.groups = WholeOnOwnPair(j.seq, whollyHeld, gridAt(j.seq)); }   // TEST ONLY
                 { static const bool noLayIn = testOff("layin"); if (noLayIn) r.groups.clear(); }   // TEST ONLY (round 17): planned, nothing laid in
                 if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
@@ -4236,7 +3862,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             cadenceHist.Push(seq, regionOf[seq]);
         }
         gridOf[seq] = std::move(grid);
-        if (holdOn) holdClassify(seq, drawn);
+        if (hold.holdOn) holdClassify(seq, drawn);
         while (gridOf.size() > 16) gridOf.erase(gridOf.begin());     // d0 - 1 (the step signature) .. s + kCascadeLookahead
         while (regionOf.size() > 16) regionOf.erase(regionOf.begin());
     }
@@ -4258,12 +3884,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         auto it = plans.find(seq);
         if (it == plans.end()) return false;
         out = std::move(it->second); plans.erase(it);
-        if (holdOn) {
+        if (hold.holdOn) {
             // P40: where the content is not drawn (the live-action gate closed), a flash / impact hold needs the still gate
             if (transientsWanted() && !animationGate()) { stillFilter(seq, out.hold[0]); stillFilter(seq, out.hold[1]); }
-            holdReady[seq] = { std::move(out.hold[0]), std::move(out.hold[1]) }; while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
+            hold.holdReady[seq] = { std::move(out.hold[0]), std::move(out.hold[1]) }; while (hold.holdReady.size() > 32) hold.holdReady.erase(hold.holdReady.begin());
         }
-        if (holdSplit) clipRepairToSplit(out, seq);
+        if (hold.holdSplit) hold.clipRepairToSplit(out, seq);
         return true;
     }
     // repairs the held parts of p's frame in place (its ingress slot), before the graph takes it. The full cascade
@@ -4372,7 +3998,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (!LayInAllowed(wholly, plan.repeat)) { ++partlyKept; return PUSHCORE_OK; }
         // round 18 (HeldFrames.h LayInPart): of a wholly held frame only the whole-frame plan (repeat, pan) is laid in; P51
         // (HoldPlan.h LayInPartFor): Camera only by its own rule, the whole-frame plan only (no hold compose: Full's rule)
-        { const AnimMode rm = holdOn ? RepairModeOf(holdMode[0], holdMode[1]) : AnimMode::Full;
+        { const AnimMode rm = hold.holdOn ? RepairModeOf(hold.holdMode[0], hold.holdMode[1]) : AnimMode::Full;
           const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [rm](const RepairGroup& g) { return !LayInPartFor(rm, g); }), groups.end());
           partsKept += before - groups.size(); if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; } }
         // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
@@ -4514,7 +4140,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         job.produced = produced;
         if (!produced) { regionEndTiming(); return PUSHCORE_OK; }
         // P51: the phase of a whole-frame lay-in, for the hold plan of the pair after it (composeHolds: CameraAfterLayIn)
-        if (groups[0].whole) { wholeLaidOf[p.seq] = { groups[0].t, groups[0].d1 }; while (wholeLaidOf.size() > 16) wholeLaidOf.erase(wholeLaidOf.begin()); }
+        if (groups[0].whole) { hold.wholeLaidOf[p.seq] = { groups[0].t, groups[0].d1 }; while (hold.wholeLaidOf.size() > 16) hold.wholeLaidOf.erase(hold.wholeLaidOf.begin()); }
         // the D3D11 context waits on the GPU for the span work, and with it for every frame generation group queued before
         // it on the graph's queue (and so does every D3D11 command the host queues after it), but the CPU goes on and the
         // graph's queue stays fed (the only path since round 10: see repJob)
@@ -4584,7 +4210,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             const uint32_t i = b.next;
             if (b.hold.pending) {   // round 6b: the deferred hold compose first (issued only once the GPU has the batch; no wait)
                 bool ok = true;
-                const auto tc = Clock::now(); const int rc = composeDeferred(b, ok); p419Compose += p419Ms(tc);
+                const auto tc = Clock::now(); const int rc = hold.composeDeferred(*this, *graph, b, ok); p419Compose += p419Ms(tc);
                 if (rc != PUSHCORE_OK) return PUSHCORE_ERROR;
                 if (!ok) break;
             }
@@ -4766,7 +4392,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     void dropQueued() {
         vpl.dropJobs();
         batches.clear();
-        holdSnapRing.Release();   // their deferred composes never come (the read values stay for the next copies)
+        hold.holdSnapRing.Release();   // their deferred composes never come (the read values stay for the next copies)
         pendingCopyLeases.clear();
         if (xefg) { xefg->flush(); xlastPts = INT64_MIN; }
         clearHeldQueues();
@@ -4831,7 +4457,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
             veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
         }
-        if (holdOn) holdLogClose();
+        if (hold.holdOn) { hold.logClose(*this, signsOn); hold.close(); }
         routeLogClose();
         if (haveSettings && settings.heldFrames != 0)   // P181 evidence (this instance so far)
             veyra::log::info("pushcore", std::format("route disarms by pump (this instance so far): canSubmit {}, poll {}, submit tail {}, drain {}, other {}; canSubmit's own pump switched the queue off {} time(s), the slot rule refused {} of them ({} the answer before the fix let in); direct-path slot guard BUSY {}",
@@ -5570,9 +5196,9 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.repairActive = core->repairOn() ? 1u : 0u;
     core->st.repairedFrames = core->repairedFrames;
     core->st.repairedParts = core->repairedParts;
-    core->st.holdActive = core->holdOn ? 1u : 0u;
+    core->st.holdActive = core->hold.holdOn ? 1u : 0u;
     core->st.animClass = core->animClassNow.load(std::memory_order_relaxed);
-    core->st.holdPairs = core->holdPairs; core->st.holdFrames = core->holdFrames; core->st.holdFlashes = core->holdFlashes;
+    core->st.holdPairs = core->hold.holdPairs; core->st.holdFrames = core->hold.holdFrames; core->st.holdFlashes = core->hold.holdFlashes;
     core->st.animeSrModel = ~0u; core->st.animeSrMs = -1.f;
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
     if (core->animeSr && !core->animeSrFailed && core->runSr == PUSHCORE_SR_METHOD_PMML) { core->st.animeSrModel = core->animeSr->model(); core->st.animeSrMs = core->animeSr->lastMs(); }

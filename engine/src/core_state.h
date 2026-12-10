@@ -159,7 +159,6 @@ struct FrameInput {
 struct EgressState {
     // ---- egress ----
     uint32_t egressMode = PUSHCORE_EGRESS_DIRECT;
-    std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
     std::deque<Batch> batches;
     static constexpr int kHandoutFull = 1;
 };
@@ -178,7 +177,7 @@ struct StreamCounters {
     PushCoreStats st{};
     std::deque<PushCoreGpuTiming> timings;
     std::deque<double> ivsrMs, vplMs;    // Intel VSR blit GPU ms, VPL ms per source frame (wall time of its job)
-    std::string error, description;
+    std::string description;
 };
 
 // self-tests of the community ports and the DLSS-G route of this graph

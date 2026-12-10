@@ -1,7 +1,11 @@
-// hold_state.h: the state of the hold compose (HoldPlan.h, PushCoreHold.h, HoldDefer.h)
+// hold_compose.h: the hold compose in the form stage.h asks for: the generated frames of a pair composed with its hold plans (HoldPlan.h,
+// PushCoreHold.h, HoldDefer.h) on the host's device, after the graph and before egress. The planner thread makes the plans (hold_plan_state.h).
 #pragma once
-#include "engine/src/core_types.h"
-#include "pushmpc/src/PushCoreHold.h"   // ... and their compose pass
+#include "engine/src/core_state.h"
+#include "engine/src/gpu_work.h"
+#include "engine/src/stages/hold_plan_state.h"
+#include "engine/src/stages/stage.h"
+#include "pushmpc/src/PushCoreHold.h"   // the compose pass
 #include "pushmpc/src/HoldDefer.h"   // round 6b: the hold compose without a GPU wait on the host's D3D11 context
 #include <atomic>
 #include <map>
@@ -9,8 +13,24 @@
 
 namespace pushmpc::core {
 
-// hold plans for generated frames and their compose pass
-struct HoldState {
+class HoldComposeStage {
+public:
+    static constexpr stagecost::Stage kStage = stagecost::Compose;
+    // what the graph costs against the source's interval: the extras (line art, sign hold) are shed from it
+    struct Budget { double graphP95 = 0, intervalMs = 0; uint32_t multiplier = 1; };
+    void reads(const OpenConfig& config, StageTiming& timing) { config_ = &config; timing_ = &timing; }   // both live as long as the stage
+    void modes(bool flashOnly);   // the animation mode and the holds of each side, from the settings
+    bool wanted() const { return holdSplit || holdMode[0] != pushmpc::held::AnimMode::Full || holdFlg[0] != 0; }
+    bool open(Device11& device);   // for one graph: its shaders, its counts from zero; false = not available here (why())
+    void close() { holdPass.forgetViews(); }
+    bool ready() const { return holdPass.ready(); }
+    const std::string& why() const { return holdPass.why(); }
+    // after graph->process(seq): the pair (seq - 1, seq) composed, or its compose put into b.hold for composeDeferred (mayDefer)
+    int composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, uint32_t gap, uint64_t seq, bool drawn, bool mayDefer, const Budget& at);
+    int composeDeferred(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, bool& ready);
+    void clipRepairToSplit(PlanResult& r, uint64_t seq) const;
+    void logClose(const HoldPlanState& plan, bool signsOn);
+
     // ---- anime round 5: the hold compose (HoldPlan.h, PushCoreHold.h) ----
     // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. holdOn: plans are made
     // (planner thread: block match, objects, transients, plans; submit thread: compose after the graph, before egress).
@@ -20,20 +40,6 @@ struct HoldState {
     uint32_t holdFlg[2]{};
     uint64_t holdSwapAt = UINT64_MAX;                            // PUSHMPC_AB_SWAP=<source frame>: the sides swap there
     std::atomic<float> holdCellPx{4.f}, holdCoverW{1.f}, holdCoverH{1.f};
-    std::map<uint64_t, float> meanOf;                           // planner thread: grid means
-    std::map<uint64_t, std::vector<pushmpc::held::ObjectClass>> objOf;
-    std::map<uint64_t, pushmpc::held::TransientMarks> marksOf;
-    std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdOf;
-    std::vector<int16_t> slidX, slidY;
-    pushmpc::held::ShowClassifier showClass;
-    std::atomic<uint32_t> animClassNow{0};
-    std::atomic<bool> holdAnimNow{false};
-    std::atomic<double> holdMatchMs{0.0};                       // planner CPU per pair for the block match (running mean)
-    std::map<uint64_t, std::pair<float, float>> camFixOf;      // planner thread: MatchBlocks' camera correction per pair (compose warp)
-    pushmpc::held::FilmTimeDetector filmTime;                  // P9 (off unless PUSHCORE_HOLD_FILM_TIME): 24p-grid drawings in 29.97
-    std::map<uint64_t, float> filmSwitchOf;                    // per pair: the drawn layer's film-time switch t (-1: none)
-    std::map<uint64_t, int64_t> ptsOf;                         // planner thread: the frames' submitted pts (100 ns)
-    std::atomic<uint64_t> holdScrollPairs{0};                   // pairs with a scrolling layer (credits; ScrollPair), planner thread
     // Budget (research §9), round 16 (the user's decision 8): the multiplier drops first, line-art protection and the sign
     // hold stay: they are shed only at 2x, the lowest multiplier (HeldFrames.h HoldShed). holdShedPairs counts the pairs
     // without them.
@@ -48,10 +54,9 @@ struct HoldState {
     uint64_t holdPairs = 0, holdFrames = 0, holdFlashes = 0, holdLineFrames = 0, holdFail = 0, holdGated = 0;
     uint64_t holdUnexplPairs = 0;   // P55: pairs with an unexplained object (pop-in, smear) held (the close log)
     uint64_t holdAfterLayIn = 0;   // P51: plans whose camera was scaled after a whole-frame lay-in (CameraAfterLayIn)
-};
+    std::map<uint64_t, std::pair<float, uint64_t>> wholeLaidOf;   // P51 (submit thread): source frame -> (t, d1) of its whole-frame lay-in
+    bool lastComposed = false;                               // composeHolds: the pair it was given got a compose pass
 
-// round 6b: snapshots for a hold compose that does not wait
-struct HoldSnapshots {
     // the deferred hold compose (round 6b, HoldDefer.h): the previous-real snapshots and their D3D12 copy lists
     pushmpc::held::SnapshotRing holdSnapRing{4};
     struct HoldSnap { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D12Resource> res; UINT w = 0, h = 0; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; };
@@ -61,6 +66,19 @@ struct HoldSnapshots {
     uint64_t holdJobSeq = 0, holdDeferred = 0, holdDeferFallback = 0;
     uint64_t composeAfter11 = 0;      // copy egress: the D3D12 copies of composed outputs wait for this fence11 value
     int holdDeferCached = -1;
+
+private:
+    void budget(const Budget& at);
+    bool holdDeferOn();
+    void runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B);
+    int snapshotPrev(GpuWork& w, ID3D12Resource* src);
+    const OpenConfig* config_ = nullptr;
+    StageTiming* timing_ = nullptr;
+};
+static_assert(Stage<HoldComposeStage>);
+
+struct HoldState {
+    HoldComposeStage hold;
 };
 
 }  // namespace pushmpc::core

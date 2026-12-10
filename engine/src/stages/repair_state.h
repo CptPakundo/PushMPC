@@ -147,12 +147,10 @@ struct RepairPassState {
 // source repair: the frames, jobs and lay-ins under way
 struct RepairFrames {
     std::set<uint64_t> repairedSeq;                          // repaired source frames not given to the graph yet
-    bool lastComposed = false;                               // composeHolds: the pair it was given got a compose pass
     struct GraphMark { Clock::time_point t; bool repaired, composed; };
     std::deque<GraphMark> graphMarks;                        // per source frame given to the graph (the last 3 s)
     double pendingRepairMs = 0;   // the repair queued for the frame that goes to the graph next (admission's queue prediction)
     std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint8_t> spanDecision;   // (d0, d1, pair start) -> SpanRoute for the whole span (drop, main, Low)
-    std::map<uint64_t, std::pair<float, uint64_t>> wholeLaidOf;   // P51 (submit thread): source frame -> (t, d1) of its whole-frame lay-in
     std::vector<uint8_t> routes;                               // repairWith: the route (SpanRoute) of each kept part
     std::set<uint64_t> repairedAhead;                          // frames repaired as a future end (the cascade), not yet at the graph
     uint64_t cascadeEnds = 0, cascadeMissed = 0;               // future ends repaired first / without a plan in time

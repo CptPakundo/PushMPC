@@ -151,7 +151,7 @@ struct Egress {
         // The D3D11 side must be done with every destination before the copy overwrites it.
         uint64_t release = 0;
         for (const auto& j : copyJobs) release = std::max(release, j.dst->releaseValue);
-        release = std::max(release, c.composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
+        release = std::max(release, c.hold.composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
         if (release) c.ring.queue()->Wait(c.fence11in12.Get(), release);
         ID3D12CommandList* lists[] = {copyList.Get()};
         c.ring.queue()->ExecuteCommandLists(1, lists);
