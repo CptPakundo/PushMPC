@@ -954,15 +954,17 @@ function Complete-Runtime([string]$dest, $pkg, [string]$extraNote) {
     Add-FidelityFxSdk $dest; Add-XessSdk $dest; Add-ZludaVsrFile $dest; Add-DlssgPort $dest; Add-HelixSr $dest
     $pf = Add-PushFlow $dest
     Add-RifeRuntime $dest
-    Add-VcFiles $dest   # last: for whatever the steps above brought
+    [void](Add-VcFiles $dest)   # last: for whatever the steps above brought
     Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls
 }
 # Microsoft's Visual C++ runtime beside every DLL under $dir that needs it (pm_fetch.ps1 Add-VcRuntime finds them). A failure is a
 # warning: a PC with Microsoft's runtime installed needs none of them, and on another the updater's load check names what is missing.
+# Every install and repair comes here for every such folder, so what one run could not get, the next one does. $true: nothing is missing.
 function Add-VcFiles([string]$dir) {
-    if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return }
+    if ($DryRun -or -not (Test-Path -LiteralPath $dir)) { return $true }
     $err = try { Add-VcRuntime $pinsJson.VcRuntime $dir $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) } catch { $_.Exception.Message }
-    if ($err) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir}: $err" }
+    if ($err) { Warn "Microsoft's Visual C++ runtime is not complete in ${dir} (the next Setup tries again): $err" }
+    return -not $err
 }
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
 # the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
@@ -1256,12 +1258,15 @@ function Save-Choices($state) {
 }
 # The runtime for install/update: the installed one when current (returned as is: nothing to do), else the staged copy when
 # current, else into staging\runtime-<version>: a runtime of this package already here (installed, then staged) with the upstream
-# overlays it lacks laid over a copy (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
+# overlays it lacks laid over a copy, Microsoft's Visual C++ files it lacks added (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
 # install's files or the package (cache, own download folder, or Veyra's release), completed by Complete-Runtime.
 function Prepare-Runtime($pkg = $Runtime) {
     $dest = Join-Path $InstallDir "staging\runtime-$($pkg.Version)"
     foreach ($base in @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))) {
         if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
+        $had = @(Get-RuntimeDlls $base); [void](Add-VcFiles $base)   # in place: it only adds files, so nothing is fetched or copied again
+        $new = @(Get-RuntimeDlls $base | Where-Object { $had -notcontains $_ })
+        if ($new.Count) { $kv = (Read-Manifest $base).kv; $kv['optional'] = @(@("$($kv['optional'])" -split '\|') + $new | Where-Object { $_ } | Sort-Object -Unique) -join '|'; Write-Manifest $base $kv; Info "Microsoft's Visual C++ runtime: $($new.Count) missing files added" }
         if (Test-RuntimeCurrent $base $pkg) { Info "Runtime: $base"; return $base }
         Step "Runtime: $base with the upstream overlays"
         if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { return $(if ($DryRun) { $null } else { $base }) }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
@@ -2164,8 +2169,17 @@ function Get-VsSearchPath {
     if (-not (Test-Path -LiteralPath $f)) { return @() }
     return @([IO.File]::ReadAllText($f) -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
+# our VapourSynth, new or from an earlier Setup, with Microsoft's files: 'ours', or '' when it cannot start on this PC. Starting it
+# loads the programs of Python's folder and of the one with VSScript.dll: what these lack must be in Windows' own folder, where the
+# loader looks next. A plugin that lacks a file only stays out itself.
+function Complete-VapourSynth {
+    if (Add-VcFiles $VsRuntimeDir) { return 'ours' }
+    $start = @($VsRuntimeDir, (Get-VsScriptDir $VsRuntimeDir) | Sort-Object -Unique | ForEach-Object { Get-ChildItem -LiteralPath $_ -File } | ForEach-Object FullName)
+    if (@(Get-VcGaps $start | Where-Object { -not (Test-Path -LiteralPath "$env:SystemRoot\System32\$($_.Name)") }).Count) { return '' }
+    return 'ours'
+}
 function Get-VapourSynthRuntime {
-    if (Get-VsScriptDir $VsRuntimeDir) { Info "VapourSynth runtime: $VsRuntimeDir"; return 'ours' }
+    if (Get-VsScriptDir $VsRuntimeDir) { Info "VapourSynth runtime: $VsRuntimeDir"; return (Complete-VapourSynth) }
     foreach ($d in (Get-VsSearchPath)) {
         if (-not (Test-Path -LiteralPath (Join-Path $d 'VSScript.dll'))) { continue }
         if ((Join-Path $d '.').TrimEnd('.\') -ieq $VsRuntimeDir.TrimEnd('\')) { continue }
@@ -2208,13 +2222,12 @@ function Get-VapourSynthRuntime {
         foreach ($pth in @(Get-ChildItem $stage -Filter 'python*._pth')) { Add-Content -LiteralPath $pth.FullName $pin.vapoursynth.wheelTo.Replace('/', '\') }
     }
     if (-not (Get-VsScriptDir $stage)) { Warn 'The VapourSynth runtime has no VSScript.dll after unpacking: not used.'; return '' }
-    Add-VcFiles $stage
     Write-Manifest $stage @{ component = 'vapoursynth'; version = "$($pin.vapoursynth.tag)+python$($pin.python.version)"; 'vapoursynth-sha256' = $pin.vapoursynth.sha256; 'python-sha256' = $pin.python.sha256 }
     if (Test-Path $VsRuntimeDir) { Remove-Item $VsRuntimeDir -Recurse -Force }
     New-Item -ItemType Directory -Force (Split-Path $VsRuntimeDir) | Out-Null
     Move-Item $stage $VsRuntimeDir
     Info "VapourSynth runtime installed: $VsRuntimeDir"
-    return 'ours'
+    return (Complete-VapourSynth)
 }
 function Install-MpvRoute($state) {
     if ($NoMpv) { Info 'mpv route skipped (-NoMpv)'; return }
@@ -2231,7 +2244,11 @@ function Install-MpvRoute($state) {
     elseif ((Invoke-UpdaterApply @([pscustomobject]@{ name = 'vsplugin'; version = $new.kv['version']; staging = $src })) -eq 2) { Warn "$UpdMessage Only the files move then: run Setup again afterwards so mpv and SMPlayer use them."; return }
     else { Info "vsplugin $($new.kv['version']) installed" }
     $rt = Get-VapourSynthRuntime
-    if (-not $rt) { Warn 'mpv route: mpv.conf / smplayer.ini not changed until the VapourSynth runtime is there (mpv would fail to load the filter).'; return }
+    if (-not $rt) {
+        Warn 'PushMPC stays off in mpv and SMPlayer: VapourSynth, which it needs there, cannot start on this PC yet. Run Setup again with an internet connection.'
+        if ((Test-Path $MpvStateFile) -and -not $DryRun) { foreach ($r in (Invoke-MpvIntegration 'Uninstall')) { Info ("{0}: {1} ({2})" -f $r.Player, $r.Result, $r.Config) } }   # an earlier Setup had switched it on
+        return
+    }
     $smRunning = -not $DryRun -and (Get-PlayerProcesses 'smplayer').Count
     if ($smRunning) { Warn 'SMPlayer is running: its smplayer.ini is left alone (SMPlayer rewrites it when it closes); run setup again with SMPlayer closed.' }
     $rows = Invoke-MpvIntegration 'Install' -onPath:($rt -ne 'user') -noSm:$smRunning
@@ -3229,7 +3246,7 @@ switch ($Action) {
         try { Install-LibmpvSwap $state } catch { Warn "Players with their own libmpv: not changed ($($_.Exception.Message))" }
         Step 'PushFlow runtime for this GPU (pmml)'
         try { Install-PmmlRuntime $state } catch { Warn "PushFlow runtime: not installed ($($_.Exception.Message)); PushFlow runs on DirectML" }
-        Add-VcFiles (Join-Path $InstallDir 'pmml')
+        [void](Add-VcFiles (Join-Path $InstallDir 'pmml'))
         # Auto's engine for this PC (logged; auto-plan.json; PushFlow's pmml.txt from it)
         Step 'Auto: the engine for this PC'
         Progress 96 'Choosing the engine'
