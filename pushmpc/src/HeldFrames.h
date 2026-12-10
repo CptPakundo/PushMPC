@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <vector>
 
 namespace pushmpc::held {
@@ -746,6 +747,17 @@ struct RepairGroup {
     bool whole = false;                   // round 18: the whole-frame plan (a phase-locked repeat, or a wholly held frame in a pan)
     std::vector<uint8_t> mask;            // per cell 0 / 255
 };
+// TEST ONLY (PUSHMPC_TEST_OFF=vetoes): a wholly held frame as one whole-frame group on its own pair, none of PlanRepairs' vetoes
+inline std::vector<RepairGroup> WholeOnOwnPair(uint64_t s, const std::map<uint64_t, bool>& wholly, const CellGrid* grid)
+{
+    auto held = [&](uint64_t q) { const auto it = wholly.find(q); return it != wholly.end() && it->second; };
+    if (!held(s) || !grid) return {};
+    RepairGroup g; g.d0 = g.d1 = s; g.whole = true; g.w = grid->w; g.h = grid->h; g.cells = uint32_t(grid->v.size()); g.mask.assign(grid->v.size(), 255);
+    while (held(g.d0)) --g.d0;
+    while (held(g.d1)) ++g.d1;
+    g.pairFrom = g.d0; g.t = float(double(s - g.d0) / double(g.d1 - g.d0));
+    return { g };
+}
 inline constexpr double kMinGroupShare = 0.0008;   // about 100 cells: a small part (a hand) is still a part
 inline constexpr uint32_t kCadenceCap = 4;   // the longest drawing span that still moves over its whole length
 inline constexpr uint32_t kMinSubstitution = 12;  // cells: a redrawn blob (a mouth, an eye) smaller than this stays in the body's span
