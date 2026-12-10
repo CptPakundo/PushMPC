@@ -41,6 +41,7 @@ FetchContent_MakeAvailable(${_parts})
 if(WIN32)
   add_executable(PushMpApp WIN32 main.cpp platform_win.cpp app.manifest)
   target_compile_definitions(PushMpApp PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WEBVIEW_MSWEBVIEW2_BUILTIN_IMPL=0 WEBVIEW_MSWEBVIEW2_EXPLICIT_LINK=0)
+  set_source_files_properties(main.cpp PROPERTIES COMPILE_DEFINITIONS CreateCoreWebView2EnvironmentWithOptions=AppWebEnvironment)   # platform_win.cpp: the data folder
   target_compile_options(PushMpApp PRIVATE /W3 /EHsc /utf-8 /Z7)
   target_include_directories(PushMpApp SYSTEM PRIVATE "${webview2_SOURCE_DIR}/build/native/include")
   target_link_libraries(PushMpApp PRIVATE "${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib" advapi32 ole32 shell32 shlwapi user32 version)

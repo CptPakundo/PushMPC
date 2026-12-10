@@ -8,6 +8,7 @@ const names = require('../app/ui/pm_names.js');
 const exe = path.resolve(process.argv[2]), dir = path.resolve(process.argv[3]);
 const key = names.kRegRoot + '-test-apphost-' + process.pid, hkcu = 'HKCU\\' + key;
 const data = names.kAppDataWin.replace('%LOCALAPPDATA%', () => dir);
+const stray = path.join(process.env.APPDATA, names.kAppExeWin), hadStray = fs.existsSync(stray);   // where the web view library would put the browser part's data
 const env = { ...process.env, LOCALAPPDATA: dir, PUSHMPC_REG_ROOT: key, [names.kEnvNoWindow]: '1',
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0' };
 const reg = (...a) => spawnSync('reg.exe', a, { encoding: 'utf8', windowsHide: true });
@@ -137,6 +138,7 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   fs.rmSync(path.join(data, 'EBWebView', 'DevToolsActivePort'), { force: true });
   app = start(); p = await page();
   check('a later start reads what the page stored', (v = await p.run(shown)) === 'Off', v);
+  check('the browser part keeps its data in the folder of the app only', fs.existsSync(path.join(data, 'EBWebView')) && fs.existsSync(stray) === hadStray && (v = fs.readdirSync(dir)).join() === 'PushMP', v);
   p.close(); await close(app);
 })().catch(e => { console.log('FAIL ' + e.message); ++failed; }).finally(() => {
   reg('delete', hkcu, '/f');
