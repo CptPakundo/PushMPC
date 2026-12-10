@@ -2175,7 +2175,7 @@ function Get-VsSearchPath {
 function Complete-VapourSynth {
     if (Add-VcFiles $VsRuntimeDir) { return 'ours' }
     $start = @($VsRuntimeDir, (Get-VsScriptDir $VsRuntimeDir) | Sort-Object -Unique | ForEach-Object { Get-ChildItem -LiteralPath $_ -File } | ForEach-Object FullName)
-    if (@(Get-VcGaps $start | Where-Object { -not (Test-Path -LiteralPath "$env:SystemRoot\System32\$($_.Name)") }).Count) { return '' }
+    if (@(Get-VcGaps $start | Where-Object { -not $_.Arch -or -not (Test-Path -LiteralPath "$env:SystemRoot\System32\$($_.Name)") }).Count) { return '' }
     return 'ours'
 }
 function Get-VapourSynthRuntime {
@@ -3580,7 +3580,7 @@ switch ($Action) {
         }
         if ($Verify) {   # every program file in the install folder: does it start on a PC without Microsoft's Visual C++ runtime?
             $gaps = @(Get-VcGaps @(Get-ChildItem -LiteralPath $InstallDir | Where-Object { $_.Name -notin 'previous', 'backup', 'staging', 'download' } | ForEach-Object FullName))
-            foreach ($g in $gaps) { Warn "Visual C++ runtime: $($g.By) needs $($g.Name) ($($g.Arch)), which is not in $($g.Folder)" }
+            foreach ($g in $gaps) { Warn "Visual C++ runtime: $($g.Text)" }
             if (-not $gaps.Count) { Info 'Visual C++ runtime: complete' }
         }
         $core = Read-Manifest (Join-Path $InstallDir 'core'); $run = Read-Manifest (Join-Path $InstallDir 'runtime')

@@ -91,17 +91,20 @@ function Get-VcNeeds([string]$path) {
         [pscustomobject]@{ Arch = $arch; Needs = @($names | Where-Object { $_ -match '^(msvcp|vcruntime|concrt|vccorlib|vcomp)\d+(_\w+)?\.dll$' } | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique) }
     } finally { $r.Dispose() }
 }
-# The VC++ runtime DLLs that files under $paths need and do not have beside them, as rows { Folder; Arch; Name; By }. System32 is
+# The VC++ runtime DLLs that files under $paths need and do not have beside them, as rows { Folder; Arch; Name; By; Text }, Text
+# = the row in words. A file that cannot be read (damaged, in use) is a row of its own, without an Arch, and the walk goes on. System32 is
 # never asked: this PC may have Microsoft's runtime installed, another may not. VapourSynth loads every DLL of its plugins folder as
 # a plugin, after its own DLLs: there the folder above counts.
 function Get-VcGaps([string[]]$paths) {
     $files = @(Get-ChildItem -LiteralPath $paths -Recurse -File -Force | Where-Object { $_.Extension -in '.dll', '.exe', '.ax', '.pyd' } | ForEach-Object {
-        $v = Get-VcNeeds $_.FullName
-        if ($v) { [pscustomobject]@{ Path = $_.FullName; Dir = ($_.DirectoryName -replace '(\\vapoursynth)\\plugins$', '$1'); Own = $_.DirectoryName; Name = $_.Name; Arch = $v.Arch; Needs = $v.Needs } } })
+        $bad = ''; $v = try { Get-VcNeeds $_.FullName } catch { $bad = $_.Exception.GetBaseException().Message }
+        if ($v -or $bad) { [pscustomobject]@{ Bad = $bad; Path = $_.FullName; Dir = ($_.DirectoryName -replace '(\\vapoursynth)\\plugins$', '$1'); Own = $_.DirectoryName; Name = $_.Name; Arch = $v.Arch; Needs = $v.Needs } } })
     $have = @{}; foreach ($f in $files) { $have["$($f.Own)|$($f.Arch)|$($f.Name)"] = $true }
-    foreach ($f in $files) { foreach ($n in $f.Needs) {
+    foreach ($f in $files) {
+        if ($f.Bad) { [pscustomobject]@{ Folder = $f.Own; Arch = ''; Name = $f.Name; By = $f.Name; Text = "$($f.Path) cannot be read, it may be damaged ($($f.Bad))" } }
+        foreach ($n in $f.Needs) {
         $k = "$($f.Dir)|$($f.Arch)|$n"
-        if (-not $have[$k]) { $have[$k] = $true; [pscustomobject]@{ Folder = $f.Dir; Arch = $f.Arch; Name = $n; By = $f.Name } }
+        if (-not $have[$k]) { $have[$k] = $true; [pscustomobject]@{ Folder = $f.Dir; Arch = $f.Arch; Name = $n; By = $f.Name; Text = "$($f.Name) needs $n ($($f.Arch)), which is not in $($f.Dir)" } }
     } }
 }
 # Fills those gaps under $dir from Microsoft's own redistributable package ($pins: runtime-pins.json VcRuntime, one version for x64
@@ -111,11 +114,12 @@ function Add-VcRuntime($pins, [string]$dir, [string]$cache) {
     $got = @{}; $err = @{}   # per processor: the package's fetch, '' = there (one try each); per file: why not
     while ($gaps = @(Get-VcGaps $dir | Where-Object { -not $err["$($_.Folder)|$($_.Name)"] })) {   # again after a round: these DLLs need each other
         foreach ($g in $gaps) {
+            if (-not $g.Arch) { $err["$($g.Folder)|$($g.Name)"] = $g.Text; continue }
             $p = $pins.$($g.Arch); $out = Join-Path $g.Folder $g.Name; $why = ''
             if ($p) { $zip = Join-Path $cache (Split-Path $p.url -Leaf) }
             if (-not $got.ContainsKey($g.Arch)) { $got[$g.Arch] = if ($p) { Save-PinnedUrl $p.url $p.pin $zip } else { "no pinned package for $($g.Arch) ($($g.By))" } }
             if ($got[$g.Arch]) { $why = $got[$g.Arch] }
-            elseif (Test-Path -LiteralPath $out) { $why = "$out is there for another processor than $($g.By)" }
+            elseif (Test-Path -LiteralPath $out) { $why = "$out is there, but damaged or for another processor than $($g.By)" }
             else {
                 $z = [IO.Compression.ZipFile]::OpenRead($zip)
                 try {
