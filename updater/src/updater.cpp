@@ -715,12 +715,13 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
     std::wstring waits;
     for (auto& [rel, v] : n) {
         if (v == "ok") continue;
-        const size_t at = v.find(" needs ");
+        const std::string_view lacking = " needs ";   // SelfTestRuntime's word before the missing DLLs
+        const size_t at = v.find(lacking);
         const bool needs = at != std::string::npos;
         const bool before = std::any_of(o.begin(), o.end(), [&, &rel = rel, &v = v](auto& i) { return i.second != "ok" && i.second.rfind("absent", 0) != 0 && (i.first == rel || (needs && i.second == v)); });
         if (before || v.rfind("absent", 0) == 0) { Log::Write(L"runtime load check: " + rel + L" is not loadable here (" + Widen(v) + (before ? L"; the installed runtime has the same fault)" : L": a graphics driver this PC does not have)") + L": not counted"); continue; }
         const std::wstring why = L"a file of the runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
-        std::wistringstream lacks(needs ? Widen(v.substr(at + 7)) : L"");
+        std::wistringstream lacks(needs ? Widen(v.substr(at + lacking.size())) : L"");
         if (!needs || !std::all_of(std::istream_iterator<std::wstring, wchar_t>(lacks), {}, [&](auto& d) { return unfetched.count(d) != 0; })) return why;
         if (waits.empty()) waits = why;
     }
