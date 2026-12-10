@@ -53,9 +53,14 @@ inline std::string Word(const Row& r, int v) {
     return std::to_string(v);
 }
 
-// the pinned value of each row (a user's word), else kUnset (Auto: the engine default; policy values join here, round B1)
+// the pinned value of each row (a user's word), else kUnset (Auto: the engine default, or the plan's own value by Choose)
 template <class S> void Resolve(const S& s, int out[kRowCount]) {
     for (int i = 0; i < kRowCount; ++i) out[i] = Legal(kRows[i], s.*kMembers<S>[i]) ? s.*kMembers<S>[i] : kUnset;
+}
+// one setting's row: the user's pinned value, else Auto's own (kUnset: the engine default); true = Auto's own runs
+template <class S> bool Choose(Values& v, const S& s, int S::* setting, int autoValue) {
+    for (int i = 0; i < kRowCount; ++i) if (kMembers<S>[i] == setting) { const bool pin = Legal(kRows[i], s.*setting); v.v[i] = pin ? s.*setting : autoValue; return !pin && autoValue != kUnset; }
+    return false;
 }
 
 // the run facts a target's gate reads (eabi_settings.h): the host compares under MayOf (uncertain = holding), the core gates on its own

@@ -93,7 +93,8 @@ inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVs
 inline constexpr double kEnlargeFrom = 1.05;   // a picture within 5 % of the output size is not enlarged
 // the cut guard's hysteresis (P324): how far over the budget a running guard with optical flow may stay
 constexpr double kGuardFlowHoldMs = 1.0;
-inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
+// the plan with the best upscaler this GPU has (or the user's)
+inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run)
 {
     Choice r; wire::Resolve(s, r.wire.v);   // the wire rows: the user's pinned words (policy values join here, B1)
     Costs c = costsIn;
@@ -157,22 +158,22 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         const bool animeFirst = !g.has(kCapIvsr) || pushmpc::content::AutoAnimeSrBesideVsr(true, src.h);
         if (animeFirst && g.has(kCapAnimeSr)) {
             Gpu ga = g; ga.available &= ~((1u << kCapXessSr) | (1u << kCapIvsr));   // no recursion back into this branch
-            Choice ca = Decide(s, src, d, costsIn, ga, run);   // costsIn: the inner plan applies the family factors itself
+            Choice ca = PlanWith(s, src, d, costsIn, ga, run);   // costsIn: the inner plan applies the family factors itself
             if (ca.srMethod == Upscaler::Anime) {
                 if (!g.has(kCapIvsr)) return ca;
                 ca.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
                 Gpu gv = g; gv.available &= ~(1u << kCapAnimeSr);   // the same input with Intel VSR (P305: the presets decide)
-                return AnimeSrOrFgStep(s.preset, std::move(ca), Decide(s, src, d, costsIn, gv, run));
+                return AnimeSrOrFgStep(s.preset, std::move(ca), PlanWith(s, src, d, costsIn, gv, run));
             }
         }
         Settings sf = s; sf.upscaler = UpscalerThatRuns(g, Upscaler::Auto);
-        Choice cf = Decide(sf, src, d, costsIn, g, run);
+        Choice cf = PlanWith(sf, src, d, costsIn, g, run);
         std::wstring why;
         for (const Upscaler u : { Upscaler::Xess, Upscaler::IntelVsr }) {
             if (u == Upscaler::Xess ? !xessAuto : !g.has(kCapIvsr)) continue;
             const wchar_t* name = u == Upscaler::Xess ? L"XeSS SR" : L"Intel VSR";
             Settings si = s; si.upscaler = u;
-            Choice ci = Decide(si, src, d, costsIn, g, run);
+            Choice ci = PlanWith(si, src, d, costsIn, g, run);
             if (!ci.sr) return cf;   // nothing to upscale: the same either way
             if (ci.multiplier >= cf.multiplier && (ci.predictedMs <= ci.budgetMs || ci.predictedMs <= cf.predictedMs)) {
                 ci.sharperNote += std::format(L" ({}: no frame generation step lost){}", name, why);
@@ -773,9 +774,27 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // P305: Auto's anime upscaler before the driver's Video Super Resolution: the presets decide a lost frame generation step
     if (s.upscaler == Upscaler::Auto && r.srMethod == Upscaler::Anime && r.animeModel >= 0 && (g.has(kCapRtxVsr) || g.has(kCapIvsr))) {
         Gpu gv = g; gv.available &= ~(1u << kCapAnimeSr);   // no recursion: without the anime upscaler this never comes back here
-        return AnimeSrOrFgStep(s.preset, std::move(r), Decide(s, src, d, costsIn, gv, run));
+        return AnimeSrOrFgStep(s.preset, std::move(r), PlanWith(s, src, d, costsIn, gv, run));
     }
     return r;
+}
+
+// Auto's plan. No RTX VSR: the best upscaler's plan (made without the last resort) gives way to the last resort's where frame generation needs it
+inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
+{
+    const UpRow& last = UpRowOf(Upscaler::Nis);
+    if (s.upscaler != Upscaler::Auto || g.has(kCapRtxVsr)) return PlanWith(s, src, d, costsIn, g, run);
+    auto at = [&](const Settings& sp, const Gpu& gp) {
+        Choice c = PlanWith(sp, src, d, costsIn, gp, run);
+        if (ChooseSharpness(s, c)) c.sharperNote += L", without sharpening";
+        return c;
+    };
+    if (!g.has(kCapFsrSr) || !g.has(last.cap)) return at(s, g);   // only one of the two here
+    Gpu gb = g; gb.available &= ~(1u << last.cap);
+    Choice better = at(s, gb);
+    if (!better.sr || better.srMethod == Upscaler::Anime) return better;
+    Settings sl = s; sl.upscaler = last.v;
+    return UpscalerOrFgStep(s.preset, run, std::move(better), at(sl, g));
 }
 
 } // namespace pm

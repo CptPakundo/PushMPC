@@ -6048,7 +6048,7 @@ template <class S> static bool SameGraph(const S& a, const S& b)   // CAD-3b9: S
 }
 static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
 {
-    return to.multiplier > from.multiplier || (to.sr && (!from.sr || to.srQuality > from.srQuality)) || (to.nr && !from.nr) ||
+    return to.multiplier > from.multiplier || (to.sr && (!from.sr || to.srQuality > from.srQuality || (to.multiplier >= from.multiplier && pm::LeavesLastResort(from.srMethod, to.srMethod)))) || (to.nr && !from.nr) ||
            (to.nr && from.nr && pm::NrSizeRank(int(to.nrSize)) > pm::NrSizeRank(int(from.nrSize))) ||   // NRS7: a larger NR work size
            (to.multiplier == from.multiplier && to.fgBackend == from.fgBackend && (to.vfgQuality > from.vfgQuality || to.fgTier > from.fgTier || (from.fgLite && !to.fgLite)));
 }
@@ -7278,7 +7278,7 @@ void CPushMpcFilter::AutoLoop()
         auto KeepRunningSr = [&] {
             pm::Choice running; { std::lock_guard<std::mutex> lk(m_autoLock); running = m_choice; }
             c.srMethod = running.srMethod; c.animeModel = running.animeModel; c.srFamily = running.srFamily; c.srLevel = int(cur.srQuality);
-            c.sharperNote = running.sharperNote; c.animeSrNote = running.animeSrNote;
+            c.sharperNote = running.sharperNote; c.animeSrNote = running.animeSrNote; pm::ChooseSharpness(s, c); pm::wire::Fill(next, c.wire.v);   // its own sharpness, not the plan's upscaler's
         };
         const PlanSettings preHold = next;   // P795: the plan before Auto's holds (P464 / P461 cap keep, holds-only keep, P583 route keep)
         if (pm::CapKeepCleared(m_capKeepFor, s.autoCap)) { m_capKeepFor = 0; m_capKeepLogged = false; }
