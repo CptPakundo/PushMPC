@@ -1,5 +1,5 @@
 // grain.h: the grain removal stage in the form stage.h asks for: tile capture and meter feed (grain_meter.cpp), the residual-weighted
-// merge with its GPU align, seed and median (grain_merge.cpp). Which frame waits for the merge is the core's (PushCoreGrainStage.inl).
+// merge with its GPU align, seed and median (grain_merge.cpp). Which frame waits for the merge is the core's (grain_hold.inl).
 #pragma once
 #include "engine/src/core_state.h"
 #include "engine/src/stages/grain_knobs.h"

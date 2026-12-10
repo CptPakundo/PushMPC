@@ -1,4 +1,4 @@
-// grain_hold_state.h: the one source frame the core holds back while the grain merge runs (its routing: PushCoreGrainStage.inl)
+// grain_hold_state.h: the one source frame the core holds back while the grain merge runs (its routing: grain_hold.inl)
 #pragma once
 #include "engine/src/core_types.h"
 #include <chrono>

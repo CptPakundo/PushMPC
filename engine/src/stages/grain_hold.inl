@@ -1,4 +1,4 @@
-// PushCoreGrainStage.inl: the core's side of the grain stage (engine/src/stages/grain.h): which source frame waits for the merge and how it goes on,
+// grain_hold.inl: the core's side of the grain stage (engine/src/stages/grain.h): which source frame waits for the merge and how it goes on,
 // into the graph, into the queue of held frames, or away. Included INSIDE struct PushCore: it hands frames on; its state is GrainHoldState.
     void gmHeldDrop(const char* why) {
         if (!gmHeld.on) return;

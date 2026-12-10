@@ -825,7 +825,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         const int i = srcRing.Find(seq);
         return i >= 0 && srcTex[i] ? srcTex[i].Get() : inSlots[slot].tex.Get();
     }
-#include "PushCoreGrainStage.inl"   // the frame held back for the grain merge (its state: GrainHoldState)
+#include "engine/src/stages/grain_hold.inl"   // the frame held back for the grain merge (its state: GrainHoldState)
     // The quick graph asked for Route B: when upscaling is wanted, the source gets larger, this is an NVIDIA adapter and
     // the driver's VSR answers the check, the video processor scales into the ingress ring and the graph runs on the SR
     // target size with its own SR stage off. Otherwise nothing changes (the caller's settings, e.g. NVIDIA Image Scaling).
