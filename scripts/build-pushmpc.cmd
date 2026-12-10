@@ -19,6 +19,8 @@ rem                                       step) in PUSHMPC_INSTALLER_CMAKE_ARGS 
 rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo vlcplugin\pushcore_bridge\): <tree>\pm_pushcore.dll and
 rem                                       its WARP tests | the VapourSynth plugin project (repo vsplugin\), every target as
 rem                                       on CI: <tree>\bin\stub\pushcore.dll (the stub core), bin\pushmpc_vs.dll, the tests
+rem   build-pushmpc.cmd mpvengine         the mpv route's engine module (repo mpvnative\engine\), as on CI: <tree>\out\
+rem                                       pushmpc_engine.dll and its tests; glslang in <deps>\glslang-<pinned version>
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
 rem <base>\build (PUSHMPC_BUILD_DIR) side by side, one <base> per checkout.
 rem A new build tree is configured for pushcore only, as release.yml does (no PushFPS app, Qt or streaming clients), so
@@ -52,6 +54,7 @@ if /i "%~1"=="app" (set _COMP=app& set "_CSRC=app\host"& set "_CCAR=bin\PushMP.e
 if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
 if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
 if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=vsplugin"& set "_CCAR=bin\stub\pushcore.dll")
+if /i "%~1"=="mpvengine" (set _COMP=mpvengine& set "_CSRC=mpvnative\engine"& set "_CCAR=out\pushmpc_engine.dll")
 if %_COMP%==core set _CENG=1
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
 if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
@@ -113,6 +116,9 @@ call set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %%PUSHMPC_%_COMP%_CMAKE_ARGS%%"
 if %_COMP%==contract set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_ENGINE_INCLUDE=%PUSHMPC_PUSHFPS_SRC:\=/%/include""
 if %_COMP%==stub set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMVS_BIN=%PUSHMPC_BUILD_DIR:\=/%/bin""
 if %_COMP%==filter if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
+rem the engine module whole (Vulkan, ONNX Runtime's headers, the pinned glslang), never silently without a part
+if %_COMP%==mpvengine if not exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" (echo build-pushmpc: %PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h missing & exit /b 1)
+if %_COMP%==mpvengine for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content '%REPO%\vsplugin\engines\gpu\gpu-pins.json' -Raw | ConvertFrom-Json).glslang.version"`) do set "PUSHMPC_CFG=%PUSHMPC_CFG% -DPME_FETCH_GPU_DEPS=ON "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" "-DPME_GLSLANG=%DEPS:\=/%/glslang-%%v/bin/glslang.exe""
 rem the filter's MPC Video Renderer source: the same pin step, without an engine tree (scripts\engine-sdks.ps1): the commit
 rem in scripts\engine-pin.json, fetched into <deps>\mpcvr-<commit8> when missing (PUSHMPC_MPCVR_DIR: a checkout of your own),
 rem checked (that commit, no local changes); passed last, so it wins over a -DPUSHMPC_MPCVR_DIR in PUSHMPC_FILTER_CMAKE_ARGS
@@ -124,7 +130,7 @@ set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_MPCVR_DIR=%PIN_MPCVR_ROOT%""
 :configure
 call "%~dp0cmake-configure.cmd" "%_SRC%" "%PUSHMPC_BUILD_DIR%" || exit /b 1
 rem the engine prints these when the DirectML headers are not usable: never let a core drop them silently
-findstr /c:"AMD VFG DirectML is unavailable" /c:"RIFE is unavailable" "%PUSHMPC_BUILD_DIR%\cmake-configure.log" && (echo build-pushmpc: the engine dropped DirectML frame generation or RIFE & exit /b 1)
+findstr /c:"AMD VFG DirectML is unavailable" /c:"RIFE is unavailable" /c:"no Vulkan engine" "%PUSHMPC_BUILD_DIR%\cmake-configure.log" && (echo build-pushmpc: the engine dropped DirectML frame generation, RIFE or Vulkan & exit /b 1)
 rem ccache: paths under the folder that holds the build tree are hashed relative to it, so checkouts laid out alike
 rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
