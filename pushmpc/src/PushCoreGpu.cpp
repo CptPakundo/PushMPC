@@ -58,6 +58,7 @@ namespace sh = pushmpc::shaders::built;
 #include "pushmpc/grain_meter.h"           // P386: the grain meter's maths on a worker thread (front + back end of the CPU reference)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
+#include "PushCoreSpanGuard.h"     // ... and the hold on cuts of its span streams
 #include "pushmpc/unlocks.h"            // T5b: off switches and self-test results of the vendor unlocks
 #include "PushCoreDlssgPort.h"          // DLSS-G on RTX 20 / GTX 16 / RTX 30 through the community port (sdli1995/dlssg_for_sm86)
 #include "pushmpc/dlssg_route.h"        // RTX 30: Transfusion or the port, per open, from the stored per-backend record
@@ -334,7 +335,8 @@ static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_LIVE_MULT, "PushCoreS
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
 // "tolerant" (no effect since round 17: the held test is strict everywhere), "layin" (the repair plans, lays nothing
-// in), "repeat" (no pulldown repeat is taken) and "budget" (the repair admits every span). Unset: no effect.
+// in), "repeat" (no pulldown repeat is taken), "budget" (the repair admits every span) and "vetoes" (every wholly held frame is
+// planned whole on its own pair, also across a cut: the harness's --drawn check of the span streams' hold). Unset: no effect.
 bool testOff(const char* part) {
     const char* e = std::getenv("PUSHMPC_TEST_OFF");
     if (!e || !*e) return false;
@@ -1582,6 +1584,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     std::atomic<float> planThr{pushmpc::held::kCellChangeCodes}, planNoise{0.f};
     ComPtr<ID3D11Texture2D> repairOut;                         // NV12 / P010 with plane UAVs
     uint64_t pairA = UINT64_MAX, pairB = UINT64_MAX; int pairParity = 0;   // what the span stream holds now
+    pushmpc::SpanGuard spanGuard;                              // the hold on cuts, for every span stream
     ComPtr<ID3D12CommandAllocator> regionAlloc[8];
     uint64_t regionAllocValue[8]{};
     ComPtr<ID3D12GraphicsCommandList> regionList;
@@ -1590,6 +1593,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     uint64_t partlyKept = 0;   // round 18: partly held frames the repair left as they are (LayInAllowed), for the close line
     uint64_t partsKept = 0;    // round 18: per-cell parts of wholly held frames left as they are (LayInPart)
     uint64_t repairWhy[10]{};  // spans / frames not repaired: gate (no animation evidence), budget (graph over it), no part, no RGB copy, capture, generate, copy, composite; 8: budget (one new span per frame); 9: redrawn (held as drawn, round 16)
+    enum { kWhyCapture = 4, kWhyGenerate = 5, kWhyCopy = 6 };   // the steps of a span stream among them
     // the repair's GPU time: D3D12 timestamps around its span-stream work, per repaired frame (16 in flight)
     ComPtr<ID3D12QueryHeap> repairQueries; ComPtr<ID3D12Resource> repairQueryBuf; const uint64_t* repairQueryMap = nullptr;
     uint64_t repairQueryValue[16]{}; uint32_t repairQueryNext = 0; int repairQueryCur = -1; double tsPerMs = 0;
@@ -1720,7 +1724,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     }
     void clearRegions() {
         { std::lock_guard<std::mutex> lk(planMx); ++planEpoch; planJobs.clear(); plans.clear(); anyQueued = anyPlanQueued = anyPlanDone = false; lastQueued = lastPlanQueued = lastPlanDone = firstQueued = 0; }
-        slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); pairA = pairB = UINT64_MAX; lowPairA = lowPairB = UINT64_MAX; for (auto& r : rgbSlots) r.seq = UINT64_MAX;
+        slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); spanGuard.forget(); pairA = pairB = UINT64_MAX; lowPairA = lowPairB = UINT64_MAX; for (auto& r : rgbSlots) r.seq = UINT64_MAX;
     }
     AVFrame* frame = nullptr;
     veyra::pipeline::ColorDescription color;
@@ -2874,6 +2878,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
     // 8: the jump into a flash, lightning or a muzzle flash is interpolated like the rest of the shot). With Flash protection
     // On the guard decides exactly as before and the flash hold holds the flash.
     bool cutGuardSameShot() const { return !haveSettings || (settings.holdFlags & PUSHCORE_HOLD_TRANSIENTS) == 0; }
+    // a cut guard of pushcore's own for w x h frames (the XeFG route; the source repair's streams without one), by the graph's rules
+    std::unique_ptr<veyra::pipeline::CutGuard> makeGuard(uint32_t w, uint32_t h, DXGI_FORMAT format, const char* who) {
+        auto g = std::make_unique<veyra::pipeline::CutGuard>();
+        if (!g->initialize(ctx.device(), w, h, format, true, who)) { veyra::log::warn("pushcore", std::format("{}: the cut guard did not start (no hold on cuts)", who)); return nullptr; }
+        g->setSameShot(cutGuardSameShot());
+        if (haveSettings && settings.activeArea[2] > settings.activeArea[0] && settings.activeArea[3] > settings.activeArea[1])
+            g->setActiveArea(settings.activeArea[0], settings.activeArea[1], settings.activeArea[2], settings.activeArea[3]);
+        if (UINT64 f = 0; SUCCEEDED(ring.queue()->GetTimestampFrequency(&f))) g->setTimestampFrequency(f);   // read with PUSHMPC_CUT_TRACE only
+        return g;
+    }
     // G10: pushcore's own cut guard for the XeFG route (the graph's guard does not run in present-sink mode): every real
     // frame handed to XeFG is copied (xreal ring) and tested against the one before; a cut pair's generated frames are then
     // replaced on the GPU by the pair's real frames (predicated copies), as the guard does for every other method.
@@ -2883,11 +2897,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         for (auto& s : xrealSeq) s = 0;
         xguardSeq[0] = xguardSeq[1] = 0;
         if (haveSettings && settings.cutGuard == 0) return true;   // switched off: no guard, nothing to warn about
-        auto g = std::make_unique<veyra::pipeline::CutGuard>();
-        if (!g->initialize(ctx.device(), graph->workWidth(), graph->workHeight(), graph->outputFormat(), true, "xefg")) return false;
-        g->setSameShot(cutGuardSameShot());
-        if (haveSettings && settings.activeArea[2] > settings.activeArea[0] && settings.activeArea[3] > settings.activeArea[1])
-            g->setActiveArea(settings.activeArea[0], settings.activeArea[1], settings.activeArea[2], settings.activeArea[3]);
+        auto g = makeGuard(graph->workWidth(), graph->workHeight(), graph->outputFormat(), "xefg");
+        if (!g) return false;
         for (auto& r : xreal) {
             D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
             D3D12_RESOURCE_DESC td{}; td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; td.Width = graph->workWidth(); td.Height = graph->workHeight();
@@ -4670,6 +4681,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
         repairQueryCur = -1;
         spanVfgOk = true;
         pairA = pairB = UINT64_MAX;
+        spanGuard.set(useVfg || !cutGuardWanted() ? nullptr : makeGuard(w, h, rgbFmt, "source repair"));   // VFG: the stream's own
         startPlanner();
         veyra::log::info("pushcore", std::format("source repair ready in {:.0f} ms: span stream {} at {}x{}, lookahead {}, graph {}x", msSince(t),
             spanMid == 1 ? "AMD FRC (midpoints: twos exact, threes at 0.25 / 0.75)" : spanMid == 2 ? "FSR 3.1 (midpoints: twos exact, threes at 0.25 / 0.75)" : spanIsFlow ? "PushFlow (tier 1)" : "VFG (timestep mode)",
@@ -4865,6 +4877,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
                 // P44: also for Camera only's hold compose (no span stream): the drawn evidence needs the exact partial holds (CPU only)
                 if (spanVfgOk || holdOn) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats);
+                { static const bool noVetoes = testOff("vetoes"); if (noVetoes) r.groups = WholeOnOwnPair(j.seq, whollyHeld, gridAt(j.seq)); }   // TEST ONLY
                 { static const bool noLayIn = testOff("layin"); if (noLayIn) r.groups.clear(); }   // TEST ONLY (round 17): planned, nothing laid in
                 if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
                 const auto wh = whollyHeld.find(j.seq);
@@ -5112,6 +5125,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             // the pair: from d0, or from the substitution frame (a part redrawn inside the span and kept: HeldFrames.h)
             RgbSlot* a = rgbOf(g.pairFrom); RgbSlot* b = rgbOf(g.d1);
             if (!a || !b || a == b) { ++repairWhy[3]; continue; }
+            // every stream ends with its picture in rs (COPY_DEST) and its last list l open; why: what failed (repairWhy)
+            ID3D12GraphicsCommandList* l = nullptr; veyra::pipeline::CutGuard* guard = nullptr; unsigned gp = 1; int why = 0;
             if (spanMid) {
                 // a midpoint stream: phase t by halving (twos exact; threes 0.25 / 0.75 from the cached midpoint M)
                 const MidpointPlan mp = PlanMidpoints(g.t, 2);
@@ -5130,62 +5145,54 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 }
                 if (!ok) { midA = midB = midLast = UINT64_MAX; ++repairWhy[5]; continue; }
                 if (std::fabs(mp.t - g.t) > 1e-3f) { ++midApprox; midErrSum += std::fabs(mp.t - g.t); }
+                l = regionBegin(); if (!l) return PUSHCORE_ERROR;
+                barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
             } else if (spanIsFlow) {
                 // PushFlow: pack the pair at t (only the time plane when the pair is the one it holds), run, resolve
-                auto* l = regionBegin(); if (!l) return PUSHCORE_ERROR;
+                l = regionBegin(); if (!l) return PUSHCORE_ERROR;
                 ring.queue()->Wait(fence11in12.Get(), std::max(a->readyValue11, b->readyValue11));
                 if (rs.readyValue11) ring.queue()->Wait(fence11in12.Get(), rs.readyValue11);
                 const bool same = pairA == g.pairFrom && pairB == g.d1;
-                barrier(l, a->res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                barrier(l, b->res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                 const bool packed = spanFlow.pack(l, a->res.Get(), b->res.Get(), g.t, same, g.pairFrom + 1, g.d1 + 1);
                 if (!regionSubmit()) return PUSHCORE_ERROR;
                 const bool ran = packed && spanFlow.infer();
                 l = regionBegin(); if (!l) return PUSHCORE_ERROR;
                 barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-                const bool copied = ran && spanFlow.resolve(l, a->res.Get(), b->res.Get(), rs.res.Get());
-                barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-                barrier(l, a->res.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-                barrier(l, b->res.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-                if (!regionSubmit()) return PUSHCORE_ERROR;
-                if (!packed) { pairA = pairB = UINT64_MAX; ++repairWhy[4]; continue; }
-                if (!ran) { pairA = pairB = UINT64_MAX; ++repairWhy[5]; continue; }
-                if (!copied) { ++repairWhy[6]; continue; }
-                pairA = g.pairFrom; pairB = g.d1;
+                why = !packed ? kWhyCapture : !ran ? kWhyGenerate : !spanFlow.resolve(l, a->res.Get(), b->res.Get(), rs.res.Get()) ? kWhyCopy : 0;
+                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+                pairA = why ? UINT64_MAX : g.pairFrom; pairB = why ? UINT64_MAX : g.d1;
             } else {
             // the VFG span stream of this span: the main one, or the lazy Low one (each holds its own pair and parity)
             auto& sv = low ? spanLow : spanVfg;
             uint64_t& hA = low ? lowPairA : pairA; uint64_t& hB = low ? lowPairB : pairB; int& par = low ? lowParity : pairParity;
             // the pair into the span stream (parity: A then B), unless it holds it already
             if (hA != g.pairFrom || hB != g.d1) {
-                auto* l = regionBegin(); if (!l) return PUSHCORE_ERROR;
+                l = regionBegin(); if (!l) return PUSHCORE_ERROR;
                 ring.queue()->Wait(fence11in12.Get(), std::max(a->readyValue11, b->readyValue11));
                 const unsigned pa = unsigned(par), pb = unsigned(par ^ 1);
-                barrier(l, a->res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                barrier(l, b->res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 using CaptureMode = veyra::pipeline::VfgBackend::CaptureMode;   // A: no pair test (reset); B: the A/B pair test
                 const bool ok = sv.capture(l, a->res.Get(), pa, CaptureMode::ResetPair) && sv.capture(l, b->res.Get(), pb, CaptureMode::ComparePair);
-                barrier(l, a->res.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-                barrier(l, b->res.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
                 if (!regionSubmit() || !ok) { hA = hB = UINT64_MAX; ++repairWhy[4]; continue; }
                 hA = g.pairFrom; hB = g.d1; par ^= 1;   // B's parity is the generate parity
             }
-            const unsigned gp = unsigned(par);   // after the flip: the parity B went into
+            gp = unsigned(par);   // after the flip: the parity B went into
             if (!sv.generateAt(gp, g.t, 1)) { hA = hB = UINT64_MAX; ++repairWhy[5]; continue; }
-            auto* l = regionBegin(); if (!l) return PUSHCORE_ERROR;
+            l = regionBegin(); if (!l) return PUSHCORE_ERROR;
             if (rs.readyValue11) ring.queue()->Wait(fence11in12.Get(), rs.readyValue11);   // the last repair read it
             barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            const bool copied = sv.copyOutput(l, rs.res.Get(), gp);
-            if (auto* guard = sv.cutGuard()) {
-                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                guard->holdOnCut(l, rs.res.Get(), a->res.Get(), gp, b->res.Get(), g.t > 0.5f);
-                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+            why = sv.copyOutput(l, rs.res.Get(), gp) ? 0 : kWhyCopy;
+            guard = sv.cutGuard();   // it tested the pair at the capture
+            lowParts += low && !why;
             }
-            lowParts += low && copied;
+            // the ONE hold on cuts, the last step of every stream (PushCoreSpanGuard.h); the pair's first frame may be a substituted one
+            spanGuard.hold(l, rs.res.Get(), { a->res.Get(), g.pairFrom }, { b->res.Get(), g.d1 }, g.t > 0.5f, guard, gp);
             barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
             if (!regionSubmit()) return PUSHCORE_ERROR;
-            if (!copied) { ++repairWhy[6]; continue; }
-            }
+            spanGuard.submitted(fence12.Get(), value12);
+            if (why) { ++repairWhy[why]; continue; }
             // this part's span frame is in rs: laid in below, all parts in one pass (camera residual: cells -> pixels)
             job.masks.push_back(g.mask);
             job.shifts[2 * produced] = g.shiftX * cellPx; job.shifts[2 * produced + 1] = g.shiftY * cellPx;
@@ -5541,7 +5548,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
             veyra::log::info("pushcore", std::format("source repair: VFG Low span stream made {} time(s) ({} with the open), released {} time(s) while playing; {} parts repaired on it, {} spans still dropped over the budget",
                 lowMade, lowEager, lowReleased, lowParts, lowPolicy.Dropped()));
         spanLow.shutdown(); spanLowState = 0; lowMade = lowReleased = lowParts = lowEager = 0; lowPolicy = {};
-        spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
+        spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanGuard.set(nullptr); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
         opened.clear(); clearRings();
         setPhase("teardown: Intel VPL / VSR");
         vpl.shutdown(); vplOn = false; ivsr.reset(); ivsrOn = false;

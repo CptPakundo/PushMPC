@@ -17,9 +17,10 @@
 //          every unit a COUNTED passing check covered (its row + what it requires, current ones included); a check that
 //          does not count (After returns nullopt: no GPU) verifies nothing. Nothing staged = check every installed unit
 //          (Setup's repair), After only: Before is the baseline of a swap, and nothing swaps. A staged unit that fails for
-//          a reason of this PC that can pass (Checks::later: a file could not be downloaded) holds everything back while an
-//          installed version of it can stay: Outcome::Later, nothing moves, nothing is recorded, the staged folders stay for
-//          the next check, which offers the same units again. Without an installed version it goes in, unrecorded
+//          a reason of this PC that can pass (Checks::later: a file could not be downloaded) holds everything back while there
+//          is a working version to wait with (Whole, of it and of the staged units that require it): Outcome::Later, nothing
+//          moves, nothing is recorded, the staged folders stay for the next check, which offers the same units again. Without
+//          one everything goes in and stays, unrecorded: an incomplete new version mends what a broken one can not do
 //   Superseded  the waiting units Setup's own carry the same or a newer version of (Setup installs its own); one it does
 //          not carry stays
 //   CompareVersions  the one version order, below
@@ -68,6 +69,7 @@ inline std::vector<bool> Requires(Rows rows, int i) {
 // ------------------------------------------------------------------ Plan
 struct Entry { std::string unit, version, vendor, identity; int experimental = -1; };   // a release.json entry; identity = manifestSha256 (built) or package sha256 (+subset) (fetched); experimental -1 = not given
 struct Installed { bool present = false; std::string version, identity; bool filesOk = true; };
+inline bool Whole(const Installed& in) { return in.present && in.filesOk; }   // a working version: its manifest is there and its files are
 struct Change { int row; Entry entry; bool experimental; };
 struct PlanResult { std::vector<Change> changes; std::vector<int> noVendorEntry, held; };   // noVendorEntry: the release has the unit, not for this vendor; held: a failure record's combination offered again
 struct Record { std::string unit; std::vector<std::pair<std::string, std::string>> versions; };   // a failure: the unit + every blamed unit's version then
@@ -177,7 +179,7 @@ enum class Outcome { Done, Retry, Restage, Later, RolledBack };   // Retry: a mo
 struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed, cleared; bool later = false; };   // later: why's check said so
 using Sink = std::function<void(const Record&)>;
 
-inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed) {
+inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, const std::function<Installed(const Row&)>& installed, Fs& f, Checks& checks, const Sink& failed) {
     ApplyResult res;
     const int n = int(rows.size());
     std::vector<const Staged*> by(n, nullptr);
@@ -207,13 +209,17 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
     };
     std::vector<std::optional<std::string>> early(n);
     std::vector<bool> late(n);
+    auto canWait = [&](int i) {
+        for (int j = i; j < n; j++) if (by[j] && (j == i || Requires(rows, j)[i]) && !Whole(installed(rows[j]))) return false;
+        return true;
+    };
     for (int i = 0; i < n && !all; i++) {
         if (toCheck(i)) checks.Before(rows[i]);
         if (!by[i]) continue;
         checks.later = false;
         early[i] = checks.Staged(rows[i], by[i]->dir);
         late[i] = checks.later;
-        if (late[i] && f.Exists(dst(i))) return { Outcome::Later, rows[i].id, *early[i], {}, {}, {}, true };
+        if (late[i] && canWait(i)) return { Outcome::Later, rows[i].id, *early[i], {}, {}, {}, true };
     }
     std::vector<int> done;
     for (int i = 0; i < n; i++) {
@@ -240,11 +246,12 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         if (!v || v->empty()) { passed[i] = v.has_value(); continue; }
         const std::string why = *v;
         auto q = Requires(rows, i); q[i] = true;
+        for (int j = 0; j < n; j++) checks.later = checks.later || (q[j] && late[j]);   // a unit it requires went in incomplete: not this version's fault either
         std::vector<bool> blamed(n), roll(n);
         for (int j = 0; j < n; j++) blamed[j] = roll[j] = q[j] && changed[j];
         for (int k = 0; k < n; k++) if (changed[k]) { auto d = Requires(rows, k); for (int j = 0; j < n; j++) if (d[j] && blamed[j]) roll[k] = true; }
-        bool restored = false;   // a unit with nothing installed before (first install) has nothing to go back to: it stays
-        for (int k = n - 1; k >= 0; k--) if (roll[k] && hadOld[k]) { back(k); restored = true; }
+        bool restored = false;   // a unit with nothing installed before (first install) has nothing to go back to: it stays; after "later" all do (nothing that works to go back to)
+        for (int k = n - 1; k >= 0; k--) if (roll[k] && hadOld[k] && !checks.later) { back(k); restored = true; }
         Record rec;
         for (int j = 0; j < n; j++) if (blamed[j]) rec.versions.push_back({ rows[j].id, by[j]->version });
         for (int j = 0; j < n; j++) if (blamed[j]) { res.blamed.push_back(j); rec.unit = rows[j].id; if (!checks.later) failed(rec); }

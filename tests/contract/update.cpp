@@ -4,6 +4,7 @@
 #include "logic_test.h"
 #include "../../logic/update/update.h"
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -28,18 +29,18 @@ struct DiskFs : Fs {
     std::string Hash(const fs::path& p) override { return std::to_string(std::hash<std::string>{}(Read(p))); }
 };
 struct FakeChecks : Checks {
-    std::string fail; std::string before, after;   // fail: "b" fails b's check, "B" = b's check does not count; a is judged where it is staged, "a+" = later
+    std::string fail; std::string before, after;   // fail: "b" fails b's check, "B" = b's check does not count; a is judged where it is staged, "a+" = later, "a+b" = and b's check fails
     void Before(const Row& r) override { before += r.id; }
     std::optional<std::string> Staged(const Row& r, const fs::path& dir) override { if (r.check != Check::RuntimeLoad) return {}; return Read(dir / "v") == "2" ? After(r) : "not the staged folder"; }
-    std::optional<std::string> After(const Row& r) override { after += r.id; later = fail == r.id + std::string("+"); if (later || fail == r.id) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
+    std::optional<std::string> After(const Row& r) override { after += r.id; later = fail.find(r.id + std::string("+")) != std::string::npos; if (fail.find(r.id) != std::string::npos) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
 };
-struct Case { const char* label; const char* staged; const char* fail; bool badHash, fresh; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; const char* cleared; };
+struct Case { const char* label; const char* staged; const char* fail; bool badHash, fresh; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; const char* cleared; const char* broken = ""; };
 }  // namespace
 
 LOGIC_MODULE(update)
 {
     const Rows rows(kFake);
-    // label, staged units ("*": none, check every installed unit), failing check (upper case: not counted), hash mismatch, nothing installed before (first install) | outcome, folder versions a b c d, rollback slots a b c d, failure record, checks run before the swap (Before) and after it (After), records cleared
+    // label, staged units ("*": none, check every installed unit), failing check (upper case: not counted), hash mismatch, nothing installed before (first install) | outcome, folder versions a b c d, rollback slots a b c d, failure record, checks run before the swap (Before) and after it (After), records cleared, installed units with files missing (none)
     const Case cases[] = {
         { "all pass: all new, no record, .keep dropped", "abcd", "", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "abcd" },
         { "c alone passes: c and what it requires (a b, current) cleared", "c", "", false, false, Outcome::Done, "1121", "0010", "", "c", "c", "abc" },
@@ -49,6 +50,10 @@ LOGIC_MODULE(update)
         { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc", "" },
         { "a fails for now (a file could not be downloaded): nothing moves, no record, b and c not asked", "acd", "a+", false, false, Outcome::Later, "1111", "0000", "", "a", "a", "" },
         { "first install, a fails for now: nothing to keep, all stay new, no record", "abcd", "a+", false, true, Outcome::Done, "2222", "----", "", "abc", "abc", "d" },
+        { "a fails for now, the installed a is broken: no working version to wait with, all go in and stay, no record", "acd", "a+", false, false, Outcome::Done, "2122", "1011", "", "abc", "abc", "d", "a" },
+        { "the same, and b, which requires a, fails its own check: for now too, all stay, no record", "abcd", "a+b", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "d", "a" },
+        { "the same with a broken c, which requires a: all go in and stay", "acd", "a+", false, false, Outcome::Done, "2122", "1011", "", "abc", "abc", "d", "c" },
+        { "a broken d has nothing to do with a: nothing moves", "acd", "a+", false, false, Outcome::Later, "1111", "0000", "", "a", "a", "", "d" },
         { "nothing staged, check all: abc checked after only, nothing moves, abc cleared", "*", "", false, false, Outcome::Done, "1111", "0000", "", "", "abc", "abc" },
         { "all pass but c's check does not count: c not cleared (a b by b's check, d no check)", "abcd", "C", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "abd" },
         { "staged hash mismatch: nothing moves", "abcd", "", true, false, Outcome::Restage, "1111", "0000", "", "", "", "" },
@@ -67,7 +72,7 @@ LOGIC_MODULE(update)
         DiskFs disk; FakeChecks chk; chk.fail = k.fail;
         std::string record, combo, want;   // each record carries the combination: every blamed unit at the staged version
         for (const char* u = k.record; *u; u++) want += std::string(1, *u) + "2";
-        const ApplyResult r = Apply(rows, tmp, st, disk, chk, [&](const Record& f) { record += f.unit; combo.clear(); for (auto& [u, v] : f.versions) combo += u + v; CHECK_EQ(combo, want); });
+        const ApplyResult r = Apply(rows, tmp, st, [&](const Row& u) { return Installed{ !k.fresh, "1", "", !strchr(k.broken, *u.id) }; }, disk, chk, [&](const Record& f) { record += f.unit; combo.clear(); for (auto& [u, v] : f.versions) combo += u + v; CHECK_EQ(combo, want); });
         std::string got, slots, cleared; bool keepLeft = false;
         for (int i : r.cleared) cleared += kFake[i].id;
         for (auto& row : kFake) { got += Read(tmp / row.folder / "v"); slots += Read(tmp / row.rollback / "v"); keepLeft |= fs::exists(tmp / (std::string(row.rollback) + ".keep")) || fs::exists(tmp / (std::string(row.folder) + ".failed")); }

@@ -1161,7 +1161,7 @@ int main()
             // (8x vs 6x), but once a cap evens the two (4x and 4x) it takes the anime upscaler: a rebuild at the cap without the keep
             Choice wa; wa.multiplier = 6; wa.srMethod = Upscaler::Anime; Choice wv; wv.multiplier = 8; wv.srMethod = Upscaler::Rtx;
             Choice ca = wa, cv = wv; ca.multiplier = 4; cv.multiplier = 4;
-            const bool flips = AnimeSrOrFgStep(AutoPreset::Smoothness, wa, wv).srMethod == Upscaler::Rtx && AnimeSrOrFgStep(AutoPreset::Smoothness, ca, cv).srMethod == Upscaler::Anime;
+            const bool flips = GivesWay(AutoPreset::Smoothness, {}, kUpRanks[0], wa, wv) && !GivesWay(AutoPreset::Smoothness, {}, kUpRanks[0], ca, cv);
             struct P { uint32_t sr = 1, srMethod = 0, animeSrModel = 0, srFamily = 1, srQuality = 4, cutGuard = 1, holdFlags = 72; };
             P cur, want; want.srMethod = 6; want.animeSrModel = 2; want.srFamily = 0; want.srQuality = 2; want.cutGuard = 3; want.holdFlags = 78;
             P next = want; const unsigned kept = CapStepKeepRunning(cur, next);
@@ -2528,11 +2528,11 @@ int main()
             const Choice vRef = Decide(vis, anime, d4kVrr, base, noAnime), sRef = Decide(smo, anime, d4kVrr, base, noAnime);
             const Choice cv = Decide(vis, anime, d4kVrr, base, {}), cs = Decide(smo, anime, d4kVrr, base, {});
             check(cv.srMethod == Upscaler::Anime && cv.animeModel >= 0 && cv.multiplier < vRef.multiplier && vRef.srMethod == Upscaler::Rtx
-                  && cv.animeSrNote.find(std::format(L"frame generation {}x instead of {}x: Prefer visuals keeps the anime upscaler", cv.multiplier, vRef.multiplier)) != std::wstring::npos,
+                  && cv.animeSrNote.find(std::format(L"frame generation {}x instead of {}x: Prefer visuals keeps anime upscaler", cv.multiplier, vRef.multiplier)) != std::wstring::npos,
                   L"anime SR (P305): Prefer visuals: the anime upscaler at one frame generation step lower (said so)",
                   std::format(L"{}x anime vs {}x RTX VSR: {}", cv.multiplier, vRef.multiplier, cv.animeSrNote));
             check(cs.srMethod == Upscaler::Rtx && cs.animeModel < 0 && cs.multiplier == sRef.multiplier && sRef.multiplier > cv.multiplier
-                  && cs.animeSrNote.find(L"candidate ") == 0 && cs.animeSrNote.find(std::format(L"Prefer smoothness keeps {}x with the driver's Video Super Resolution", cs.multiplier)) != std::wstring::npos,
+                  && cs.animeSrNote.find(L"candidate ") == 0 && cs.animeSrNote.find(L"anime upscaler would cost frame generation") != std::wstring::npos && cs.animeSrNote.find(std::format(L"instead of {}x)", cs.multiplier)) != std::wstring::npos,
                   L"anime SR (P305): Prefer smoothness: the same input keeps the higher step with the driver's VSR (the candidate named)",
                   std::format(L"{}x ({}): {}", cs.multiplier, cs.srMethod == Upscaler::Rtx ? L"RTX VSR" : L"other", cs.animeSrNote));
             Source dvdA = anime; dvdA.w = 720; dvdA.h = 480;
@@ -2551,7 +2551,7 @@ int main()
             // Intel VSR follows the same preset rule (the Intel branch's anime trial)
             Gpu iv = Family(kIntel, L"Intel Arc B580"); iv.available |= (1u << kCapAnimeSr) | (1u << kCapIvsr); iv.reason[kCapAnimeSr].clear(); iv.reason[kCapIvsr].clear();
             const Choice ivv = Decide(vis, anime, d4kVrr, base, iv), ivs = Decide(smo, anime, d4kVrr, base, iv);
-            check(ivv.srMethod == Upscaler::Anime && (ivs.srMethod == Upscaler::Anime ? ivs.multiplier >= ivv.multiplier : ivs.multiplier > ivv.multiplier && ivs.animeSrNote.find(L"Prefer smoothness keeps") != std::wstring::npos),
+            check(ivv.srMethod == Upscaler::Anime && (ivs.srMethod == Upscaler::Anime ? ivs.multiplier >= ivv.multiplier : ivs.multiplier > ivv.multiplier && ivs.animeSrNote.find(L"anime upscaler would cost frame generation") != std::wstring::npos),
                   L"anime SR (P305): Intel VSR: Prefer visuals keeps the anime upscaler; Prefer smoothness gives it up only for a higher step",
                   std::format(L"visuals {}x, smoothness {}x ({}): {}", ivv.multiplier, ivs.multiplier, ivs.srMethod == Upscaler::Anime ? L"anime" : L"driver", ivs.animeSrNote));
         }

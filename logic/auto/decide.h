@@ -66,33 +66,13 @@ inline constexpr bool kHoldTransientsAuto = false, kHoldLiveTransientsAuto = tru
 inline constexpr bool kHoldUnexplainedAuto = true;
 // item 4: the sign hold (typeset signs, burned-in lines and credits standing over a pan) on animation
 inline constexpr bool kSignsAuto = true;
-// P305 (the user's decision 12-05): Auto's anime upscaler beside the driver's Video Super Resolution (above DVD size)
-// can cost a frame generation step (1080p drawn on a 4K 240 Hz screen: 10x -> 9x by the cost estimate). The presets
-// decide: Prefer visuals (the default) keeps the anime upscaler at the lower step, Prefer smoothness keeps the higher step
-// with the driver's Video Super Resolution. withAnime: Auto's choice with the anime upscaler; withVsr: the same input
-// without it. A pinned upscaler never comes here (pinned values win).
 // Film-grain removal: Auto is off in both presets until it is proven never worse on clean film and Auto counts its cost (then
 // Auto = pushcore 2: on while the meter has evidence); a pinned On / Off wins in both.
 inline int GrainRemovalValue(const Settings& s, AutoPreset /*preset: both the same*/)
 {
     return s.grainRemoval == kOff || s.grainRemoval == kAuto ? 0 : 1;
 }
-inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVsr)
-{
-    if (withVsr.multiplier <= withAnime.multiplier) return withAnime;   // no frame generation step lost
-    const size_t cut = withAnime.animeSrNote.find(L"; before the driver's");
-    const std::wstring cand = withAnime.animeSrNote.substr(0, cut);
-    if (preset == AutoPreset::Smoothness) {
-        withVsr.animeSrNote = std::format(L"candidate {}; it would lower frame generation to {}x: Prefer smoothness keeps {}x with the driver's Video Super Resolution",
-                                          cand, withAnime.multiplier, withVsr.multiplier);
-        return withVsr;
-    }
-    withAnime.animeSrNote += std::format(L"; frame generation {}x instead of {}x: Prefer visuals keeps the anime upscaler", withAnime.multiplier, withVsr.multiplier);
-    return withAnime;
-}
 inline constexpr double kEnlargeFrom = 1.05;   // a picture within 5 % of the output size is not enlarged
-// the cut guard's hysteresis (P324): how far over the budget a running guard with optical flow may stay
-constexpr double kGuardFlowHoldMs = 1.0;
 struct FgPick { FgMethod m = FgMethod::Vfg; int mult = 1; int q = 1; std::wstring stop; };   // a frame generation plan; stop: why no more
 // NRS7: one work size of NR and its cost. above: larger than the running one, costed with no FG tier hold and no margin waiver (the running
 // graph's learned costs were measured at the smaller size)
@@ -175,12 +155,12 @@ inline int PickMultiplier(const PlanState& p, FgMethod m, int q, std::wstring& s
     stop = pass && p.src.nCad ? L"part A, no whole count for every seen cadence; " + brk : brk;
     return best;
 }
-// the first method of the order that reaches 2x, with its quality. only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
+// the first method of the order that reaches 2x (Running.atLeast), with its quality; where none does, the one with the highest multiplier. only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
 inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
 {
     const Settings& s = p.s; const Gpu& g = p.g;
-    FgPick k;
-    if (s.smoother == kOff) { k.mult = 1; k.stop = L"off"; return k; }
+    const int need = p.run.atLeast; FgPick k;
+    if (s.smoother == kOff) { k.stop = L"off"; return k; }
     std::vector<FgMethod> order = only != FgMethod::Auto ? std::vector<FgMethod>{ only } : FgOrder(g, p.c);
     std::wstring notes;
     // animation: DLSS-G after PushFlow. On a big jump between two drawings (a fast pan on twos, RTX 5090, 2026-11-26)
@@ -219,7 +199,7 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
             }
         } else if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
             std::wstring s2; const int m2 = PickMultiplier(p, m, t.upgrade, s2);
-            if (m2 >= 2) { mult = m2; q = t.upgrade; stop = s2; }
+            if (m2 >= need) { mult = m2; q = t.upgrade; stop = s2; }
         }
         // Prefer smoothness: the lowest quality (VFG Low, PushFlow Fast) where it reaches a higher multiplier
         if (s.smoother == kAuto && s.preset == AutoPreset::Smoothness &&t.fallback >= 0 && t.fallback != kDlssgLiteQ && mult >= 2) {
@@ -235,15 +215,12 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
             std::wstring s2; const int m2 = PickMultiplier(p, m, kDlssgLiteQ, s2);
             if (m2 > mult) { mult = m2; q = kDlssgLiteQ; stop = s2; }
         }
-        if (mult >= 2) {
-            k.m = m; k.mult = mult; k.q = q; k.stop = stop.empty() ? L"fixed" : stop;
-            if (!notes.empty()) k.stop = notes + k.stop;
-            return k;
-        }
-        notes += std::format(L"{} cannot reach 2x ({}); ", FgMethodLabel(m, g), stop);
+        if (mult > k.mult) { k.m = m; k.mult = mult; k.q = q; k.stop = notes + (stop.empty() ? L"fixed" : stop); }
+        if (mult >= need) return k;
+        notes += std::format(L"{} cannot reach {}x ({}); ", FgMethodLabel(m, g), need, stop);
         if (s.fgMethod != FgMethod::Auto && m == s.fgMethod) break;   // a forced method: no other
     }
-    k.mult = 1; k.stop = notes.empty() ? L"no frame generation method on this GPU" : notes;
+    if (k.mult < 2) k.stop = notes.empty() ? L"no frame generation method on this GPU" : notes;
     return k;
 }
 // P837 (item 4, pick b): on an RX 9000 with FSR 4 FG, Auto (method and multiplier Auto) takes FSR 4 FG at 2x whenever it
@@ -282,8 +259,8 @@ inline FgPick StartPick(PlanState& p)
         while (p.level > 1 && !p.fits(FgMethod::Vfg, fg.q, fg.mult)) { --p.level; fg = PickMethod(p); }
     // P832: on RTX 20 DLSS-G comes before DirectML VFG in the order: a DLSS-G pick at 2x+ stays (RTX VSR is not lowered for VFG)
     const bool dlssgAheadOfVfg = g.family == kRtx20 && fg.m == FgMethod::Dlssg && fg.mult >= 2;
-    if (p.vsrFirst && vfgAuto && s.smoother != kOff && !dlssgAheadOfVfg && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
-        auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
+    if (p.vsrFirst && vfgAuto && s.smoother != kOff && !dlssgAheadOfVfg && !(fg.m == FgMethod::Vfg && fg.mult >= p.run.atLeast)) {
+        auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= p.run.atLeast; };
         const FgPick fg4 = fg;
         // the notes name the VFG qualities the loop below tried (visTier 0 / 1 / 2 = TiersOf's upgrade / base / fallback),
         // each once: "VFG High, Medium and Low"; DirectML VFG runs 1..2 only (P657, tiers 2 / 1 / 1), so there "VFG High and Medium"
@@ -372,9 +349,10 @@ inline double FillBudget(PlanState& p, Choice& r)
     return fixedCost;
 }
 
-// the plan with the best upscaler this GPU has (or the user's)
-inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run)
+// the plan with one upscaler (Decide picks it); Anime where no model suits the picture: no plan, srMethod says so
+inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run, const Upscaler want)
 {
+    Upscaler method = want;
     Choice r; wire::Resolve(s, r.wire.v);   // the wire rows: the user's pinned words (policy values join here, B1)
     Costs c = costsIn;
     // the family's priors (logic/auto/caps.h kFamilies, where each is explained) until the running graph has measured them
@@ -425,50 +403,9 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     if (g.vplMs1080 > 0 && !c.vplMeasured) { c.vplFi = g.vplMs1080; c.vplMeasured = true; }
     if (g.xessMs4k > 0 && !c.xessMeasured) { c.xessSr = g.xessMs4k; c.xessMeasured = true; }
     if (g.xefgMs4k > 0 && !c.xefgMeasured) { c.xefgPerFrame = g.xefgMs4k; c.xefgMeasured = true; }
-    // Intel's upscalers (Auto, no RTX VSR): XeSS SR (temporal AI on an Intel GPU's XMX engines) and Intel VSR (the driver's
-    // video processor) are candidates against FSR / NIS by cost, in that order of expected quality: Auto takes the first
-    // that costs no frame generation step against the shader upscaler and fits the budget (the same costs, measured where
-    // known). XeSS SR also on the GPUs without a better upscaler (GTX, RX 5000 and older, other GPUs: DP4a), after its self-test.
-    const bool xessAuto = g.has(kCapXessSr) && fam.xess;
-    if (s.upscaler == Upscaler::Auto && !g.has(kCapRtxVsr) && (xessAuto || g.has(kCapIvsr))) {
-        // no driver Video Super Resolution here (XeSS SR is a shader upscaler): Auto's anime upscaler comes first on
-        // drawn animation, as on every GPU without one (content_detect.h AutoAnimeSrBesideVsr, every player)
-        // P302 (the user's decision 12-05): with Intel VSR too above DVD size (AutoAnimeSrBesideVsr(true, src.h))
-        const bool animeFirst = !g.has(kCapIvsr) || pushmpc::content::AutoAnimeSrBesideVsr(true, src.h);
-        if (animeFirst && g.has(kCapAnimeSr)) {
-            Gpu ga = g; ga.available &= ~((1u << kCapXessSr) | (1u << kCapIvsr));   // no recursion back into this branch
-            Choice ca = PlanWith(s, src, d, costsIn, ga, run);   // costsIn: the inner plan applies the family factors itself
-            if (ca.srMethod == Upscaler::Anime) {
-                if (!g.has(kCapIvsr)) return ca;
-                ca.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
-                Gpu gv = g; gv.available &= ~(1u << kCapAnimeSr);   // the same input with Intel VSR (P305: the presets decide)
-                return AnimeSrOrFgStep(s.preset, std::move(ca), PlanWith(s, src, d, costsIn, gv, run));
-            }
-        }
-        Settings sf = s; sf.upscaler = UpscalerThatRuns(g, Upscaler::Auto);
-        Choice cf = PlanWith(sf, src, d, costsIn, g, run);
-        std::wstring why;
-        for (const Upscaler u : { Upscaler::Xess, Upscaler::IntelVsr }) {
-            if (u == Upscaler::Xess ? !xessAuto : !g.has(kCapIvsr)) continue;
-            const wchar_t* name = u == Upscaler::Xess ? L"XeSS SR" : L"Intel VSR";
-            Settings si = s; si.upscaler = u;
-            Choice ci = PlanWith(si, src, d, costsIn, g, run);
-            if (!ci.sr) return cf;   // nothing to upscale: the same either way
-            if (ci.multiplier >= cf.multiplier && (ci.predictedMs <= ci.budgetMs || ci.predictedMs <= cf.predictedMs)) {
-                ci.sharperNote += std::format(L" ({}: no frame generation step lost){}", name, why);
-                return ci;
-            }
-            why += std::format(L" ({} would cost frame generation: {}x instead of {}x, or {:.1f} of {:.1f} ms)", name, ci.multiplier, cf.multiplier, ci.predictedMs, ci.budgetMs);
-        }
-        cf.sharperNote += why;
-        return cf;
-    }
     // --- the upscaler: the user's choice when this GPU can run it, else the one that runs in its place, with the reason
-    Upscaler method = UpscalerThatRuns(g, s.upscaler);
     const UpRow& picked = UpRowOf(s.upscaler);
     const std::wstring methodNote = s.upscaler == Upscaler::Auto || method == s.upscaler ? L"" : std::format(L" ({}: {})", picked.name, g.reason[picked.cap]);
-    r.srMethod = method;
-    bool rtxSr = method == Upscaler::Rtx;
 
     // --- output size: VSR to the target, or the source size (a source at or above the target: artifact reduction)
     const Extent target = TargetExtent(s.target, d.height);
@@ -498,20 +435,21 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
                                                        asked ? AnimeSrModelIndex(s.animeModel) : -1, asked);
         r.animeSrNote = asked ? L"pinned: " + pick.note : pick.note;
         if (!asked) r.animeSrSkipLearned = AnimeSrSkippedByLearned(pick, src.w, src.h, upW, upH, src.fps, lowBitrate && r.policy.animeUpscalerDs, c.card, c.animeSrLearned);
-        if ((asked || autoWants) && pick.model >= 0) {
-            method = Upscaler::Anime; r.animeModel = pick.model; animeSrMs = pick.ms;
+        if ((asked || autoWants) && method == Upscaler::Anime && pick.model >= 0) {
+            r.animeModel = pick.model; animeSrMs = pick.ms;
             if (!asked && driverVsr) r.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
         }
         else if (!asked && s.upscaler != Upscaler::Auto && pick.model >= 0)   // P324: the pin is the reason, not the size
             r.animeSrNote = L"candidate " + pick.note + L"; Upscaler pinned to " + UpscalerName(s.upscaler);
         else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + std::format(L"; the driver's Video Super Resolution stays first at DVD size and below ({} lines)", src.h);
-        else if (!asked && autoWants && driverVsr) r.animeSrNote = L"none fits beside the rest (" + pick.note + L"); the driver's Video Super Resolution instead";
+        else if (autoWants && driverVsr && pick.model < 0) r.animeSrNote = L"none fits beside the rest (" + pick.note + L"); the driver's Video Super Resolution instead";
     } else if (asked) {
         r.animeSrNote = !g.has(kCapAnimeSr) ? L"pinned, not available" : src.h > kFullHdH ? L"pinned, not used: the source is above 1080 lines" : L"pinned, not used: the picture is not enlarged";
     }
     if (method == Upscaler::Anime && r.animeModel < 0) method = UpscalerThatRuns(g, Upscaler::Auto);
     r.srMethod = method;
-    rtxSr = method == Upscaler::Rtx;
+    if (method != want && s.upscaler == Upscaler::Auto) return r;
+    const bool rtxSr = method == Upscaler::Rtx;
 
     // --- SDR to HDR (display mode first: it is part of the base cost)
     if (s.sdrToHdr == kOff) { r.hdr = false; r.hdrNote = L"off"; }
@@ -771,30 +709,49 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
         r.toneMapNote = r.coreToneMap ? std::format(L"PushMPC, {:.2f} ms per source frame (the renderer: {:.2f} ms for {} shown frames)", core, rend, shown)
                                       : std::format(L"the renderer, {:.2f} ms for {} shown frames (PushMPC: {:.2f} ms)", rend, shown, core);
     }
-    // P305: Auto's anime upscaler before the driver's Video Super Resolution: the presets decide a lost frame generation step
-    if (s.upscaler == Upscaler::Auto && r.srMethod == Upscaler::Anime && r.animeModel >= 0 && (g.has(kCapRtxVsr) || g.has(kCapIvsr))) {
-        Gpu gv = g; gv.available &= ~(1u << kCapAnimeSr);   // no recursion: without the anime upscaler this never comes back here
-        return AnimeSrOrFgStep(s.preset, std::move(r), PlanWith(s, src, d, costsIn, gv, run));
-    }
     return r;
 }
 
-// Auto's plan. No RTX VSR: the best upscaler's plan (made without the last resort) gives way to the last resort's where frame generation needs it
+// Auto's plan with what runs: the upscaler the user picked, or the best one of the ranked list (methods.h kUpRanks) that does not give way to a later one (GivesWay)
+inline Choice PlanBest(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run)
+{
+    auto plan = [&](Upscaler u) { return PlanWith(s, src, d, costsIn, g, run, u); };
+    const Upscaler usual = UpscalerThatRuns(g, s.upscaler);
+    if (s.upscaler != Upscaler::Auto) return plan(usual);
+    Choice best; const UpRank* at = nullptr;
+    std::wstring why, animeWhy; int lost = 0;   // why a better one gave way; the multiplier a kept one costs
+    for (const UpRank& u : kUpRanks) {
+        if (u.v != usual && (!g.has(UpRowOf(u.v).cap) || (u.only && !(FactsOf(g.family).*u.only)))) continue;
+        Choice c = plan(u.v);
+        if (c.srMethod != u.v) continue;
+        if (ChooseSharpness(s, c)) c.sharperNote += L", without sharpening";
+        if (at && !GivesWay(s.preset, run, *at, best, c)) lost = std::max(lost, Reach(run, c));
+        else {
+            if (at) (at->v == Upscaler::Anime ? animeWhy : why) += best.multiplier < c.multiplier
+                ? std::format(L" ({} would cost frame generation: {}x instead of {}x)", UpRowOf(at->v).name, best.multiplier, c.multiplier)
+                : std::format(L" ({} beside {}x would take {:.1f} of {:.1f} ms)", UpRowOf(at->v).name, best.multiplier, best.predictedMs, best.budgetMs);
+            best = std::move(c); at = &u;
+        }
+        if (!best.sr || u.levels) break;
+    }
+    if (!best.sr && at->v != Upscaler::Anime) best.srMethod = usual;   // nothing to enlarge: the same plan with every one; a host that enlarges anyway runs the usual one
+    if (!animeWhy.empty()) best.animeSrNote = L"candidate " + best.animeSrNote + animeWhy;
+    best.sharperNote += why;
+    if (lost > best.multiplier) (at->v == Upscaler::Anime ? best.animeSrNote : best.sharperNote) += std::format(L"; frame generation {}x instead of {}x: Prefer visuals keeps {}", best.multiplier, lost, UpRowOf(at->v).name);
+    return best;
+}
+
+// Auto's plan. What runs (its tier, the ladder's cost code and floor) makes a plan cheaper or steadier, so it never takes a multiplier away: where an earlier
+// method or a better upscaler reaches 2x only thanks to it, the plan must reach what it would reach without it
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
 {
-    const UpRow& last = UpRowOf(Upscaler::Nis);
-    if (s.upscaler != Upscaler::Auto || g.has(kCapRtxVsr)) return PlanWith(s, src, d, costsIn, g, run);
-    auto at = [&](const Settings& sp, const Gpu& gp) {
-        Choice c = PlanWith(sp, src, d, costsIn, gp, run);
-        if (ChooseSharpness(s, c)) c.sharperNote += L", without sharpening";
-        return c;
-    };
-    if (!g.has(kCapFsrSr) || !g.has(last.cap)) return at(s, g);   // only one of the two here
-    Gpu gb = g; gb.available &= ~(1u << last.cap);
-    Choice better = at(s, gb);
-    if (!better.sr || better.srMethod == Upscaler::Anime) return better;
-    Settings sl = s; sl.upscaler = last.v;
-    return UpscalerOrFgStep(s.preset, run, std::move(better), at(sl, g));
+    Choice c = PlanBest(s, src, d, costsIn, g, run);
+    if (s.smoother != kAuto || !(run.fgRunningMethod || run.ladderUpCap || run.ladderFloor)) return c;
+    Running held = run, scratch; scratch.guardFlowRunning = run.guardFlowRunning; scratch.nrRunningSize = run.nrRunningSize;
+    held.atLeast = PlanBest(s, src, d, costsIn, g, scratch).multiplier;
+    if (c.multiplier >= held.atLeast) return c;
+    Choice more = PlanBest(s, src, d, costsIn, g, held);
+    return more.multiplier > c.multiplier ? more : c;
 }
 
 } // namespace pm

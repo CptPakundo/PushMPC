@@ -307,7 +307,7 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     if (!realOut || cfg.deband == 0) s.deband = pm::kOff;
     else if (cfg.deband == 1) s.deband = 1;
     // P416 guard: a caller without pushcore's upscaler (sr 0) never takes the anime upscaler's frame generation step
-    // (Prefer visuals can lower it for the anime upscaler, decide.h AnimeSrOrFgStep): Auto decides as on a GPU
+    // (Prefer visuals can lower it for the anime upscaler, methods.h GivesWay): Auto decides as on a GPU
     // without the anime upscaler, the whole plan (multiplier, method, quality) of that decision
     // P427: the same with sr 1 wherever the anime upscaler will not run (anime_model NONE, as Kodi opens; a core or GPU
     // without it): an anime-lowered step is never applied unless the anime upscaler really runs. Decided up front where the
@@ -877,7 +877,7 @@ extern "C" int pm_pc_decide(const pm_pc_cfg* cfgIn, int* kOut, char* err, size_t
 }
 
 // Auto's anime upscaler against a frame generation step, by the preset (pm_pushcore.h pm_pc_anime_step): the open's
-// inputs with the picture measured as drawn, decided by the shared pm::Decide (it runs AnimeSrOrFgStep itself) under
+// inputs with the picture measured as drawn, decided by the shared pm::Decide (it applies GivesWay itself) under
 // the user's preset and under Prefer visuals. Only a step lost for the anime upscaler under Prefer smoothness says no;
 // a decline for any other reason (no model fits, DVD size, HDR) is left to the caller's own rules, as before.
 extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
@@ -891,8 +891,8 @@ extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
     const pm::Choice smooth = pm::Decide(s, src, pc->real, pc->costs, pc->g);
     const pm::Choice vis = pm::Decide(sv, src, pc->real, pc->costs, pc->g);
     if (vis.srMethod == pm::Upscaler::Anime && smooth.srMethod != pm::Upscaler::Anime && smooth.multiplier > vis.multiplier) {
-        SetErr(err, errsize, std::format("Prefer smoothness keeps {}x with the driver's Video Super Resolution (the anime upscaler would lower frame generation to {}x)",
-                                         smooth.multiplier, vis.multiplier));
+        SetErr(err, errsize, std::format("Prefer smoothness keeps {}x with {} (the anime upscaler would lower frame generation to {}x)",
+                                         smooth.multiplier, Narrow(pm::UpRowOf(smooth.srMethod).full), vis.multiplier));
         return 0;
     }
     return 1;

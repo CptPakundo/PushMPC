@@ -22,14 +22,15 @@ using namespace pm;
 namespace {
 std::string Narrow(const wchar_t* w) { std::string s; for (; *w; ++w) s += *w < 128 ? char(*w) : '?'; return s; }
 
-struct GpuRow { const char* id; uint32_t family; const wchar_t* name; };
+struct GpuRow { const char* id; uint32_t family; const wchar_t* name; uint32_t more = 0; };   // more: capabilities beyond the family's below
 const GpuRow kGpus[] = { { "rtx50", kRtx50, L"RTX 5090" }, { "rtx40", kRtx40, L"RTX 4070" }, { "rtx30", kRtx30, L"RTX 3060" },
     { "rtx20", kRtx20, L"RTX 2080" }, { "gtx16", kGtx, L"GTX 1660 Ti" }, { "rx9070", kRdna4, L"RX 9070 XT" }, { "rx7800", kRdna3, L"RX 7800 XT" },
-    { "rx6800", kRdna2, L"RX 6800" }, { "rx5700", kRdna1, L"RX 5700" }, { "arc770", kIntel, L"Intel Arc A770" }, { "irisxe", kIntel, L"Intel Iris Xe" } };
+    { "rx6800", kRdna2, L"RX 6800" }, { "rx5700", kRdna1, L"RX 5700" }, { "arc770", kIntel, L"Intel Arc A770" }, { "irisxe", kIntel, L"Intel Iris Xe" },
+    { "arcb580", kIntel, L"Intel(R) Arc(TM) B580", 1u << kCapXessSr | 1u << kCapIvsr | 1u << kCapAnimeSr }, { "rx6800anime", kRdna2, L"RX 6800", 1u << kCapAnimeSr } };
 // the capabilities per family as auto_test's Family() gives them (the cases Decide is already fed)
 Gpu MakeGpu(const GpuRow& r)
 {
-    Gpu g; g.family = r.family; g.name = r.name; g.available = 0;
+    Gpu g; g.family = r.family; g.name = r.name; g.available = r.more;
     auto on = [&](uint32_t c) { g.available |= 1u << c; };
     const uint32_t f = r.family;
     const bool rtx = f >= kRtx50 && f <= kRtx20, nv = f >= kRtx50 && f <= kGtx;
@@ -143,6 +144,12 @@ struct Grid {
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r3.vsrLast", "rule 3 (Smoothness): Auto VSR level never lowers M against VSR level 1", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
+        // what runs makes a plan cheaper or steadier: it never takes a multiplier away (RTX VSR's takeover from the anime upscaler, cost code 1, is dearer: not a row)
+        if (autoM) for (const Running& run : { Running{ -1, int(FgMethod::Vfg), 2, 2 }, Running{ -1, int(FgMethod::Vfg), 1, 2, true }, Running{ -1, int(FgMethod::Dlssg), 0, 2 }, Running{ -1, int(FgMethod::PushFlow), 1, 2 }, Running{ -1, 0, -1, 0, false, 0, 2 } })
+            for (double load : { 1.0, 1.3, 1.8 }) {
+                Costs l = c; l.card *= load; const int with = Decide(s, src, d, l, g, run).multiplier, without = Decide(s, src, d, l, g).multiplier;
+                Expect("run.keeps", "what runs never lowers Auto's multiplier", true, with >= without, id + " M " + std::to_string(with) + " vs " + std::to_string(without) + " running " + std::to_string(run.fgRunningMethod) + " q" + std::to_string(run.fgRunningQ) + " load " + std::to_string(load));
+            }
         // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks
         // (ToCore's multiplier and plan by AskMultOf; built too), so a new stream's first sustained cadence is no swap
         { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, core.Max()); AskMultOf(b, o, core.Max());
@@ -163,15 +170,23 @@ struct Grid {
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r7.noStep", "rule 7: Auto deband never lowers M against deband Off", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
-        // no RTX VSR: the last resort (NIS) runs before Prefer visuals loses frame generation or Prefer smoothness a step, and for nothing else
-        if (s.upscaler == Upscaler::Auto && !g.has(kCapRtxVsr) && g.has(kCapFsrSr) && r.sr && r.animeModel < 0) {
-            auto reach = [](const Choice& p) { return p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : 1; };
-            const bool vis = s.preset == AutoPreset::Visuals;
-            Settings m = s; m.upscaler = Upscaler::Nis;
-            Gpu gb = g; gb.available &= ~(1u << kCapNis);
-            const int last = reach(Decide(m, src, d, c, g)), better = reach(Decide(s, src, d, c, gb)), now = reach(r);
-            Expect("up.first", "the upscaler gives way before frame generation (Visuals: to reach 2x; Smoothness: any step)", true, now >= (vis ? std::min(2, last) : last), id + " M " + std::to_string(now) + " vs " + std::to_string(last) + " with NIS");
-            Expect("up.lastOnly", "NIS only where it buys that frame generation", r.srMethod == Upscaler::Nis, vis ? better < 2 && now >= 2 : now > better, id + " M " + std::to_string(now) + " vs " + std::to_string(better) + " without NIS");
+        // upscaler against frame generation, one rule (methods.h GivesWay): a better upscaler gives way only where that buys frame generation (Visuals: to have
+        // any; Smoothness: any step), and then it does; a late plan gives way to one that fits, else to a cheaper one. Reach: the multiplier that fits; 0 = the upscaler alone is too slow. Auto's anime upscaler stays in Visuals
+        if (s.upscaler == Upscaler::Auto && r.sr) {
+            const int most = s.preset == AutoPreset::Visuals ? 2 : 99;
+            auto reach = [&](const Choice& p) { return std::min(most, p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : p.multiplier >= 2 ? 1 : 0); };
+            const int now = reach(r); bool before = r.animeModel < 0;
+            for (Upscaler u : { Upscaler::Rtx, Upscaler::Xess, Upscaler::IntelVsr, Upscaler::Fsr, Upscaler::Nis }) {   // the best picture first; RTX VSR gives way by its levels
+                if (!g.has(UpRowOf(u).cap) || (u == Upscaler::Xess && !FactsOf(g.family).xess)) continue;
+                Settings m = s; m.upscaler = u; before = before && u != r.srMethod;
+                const Choice o = Decide(m, src, d, c, g); const int other = reach(o); const std::string what = id + " " + std::to_string(now) + " vs " + std::to_string(other) + " with " + Narrow(UpscalerStr(u));
+                const bool isLate = r.predictedMs > r.budgetMs + 1e-6, late = isLate && o.predictedMs > o.budgetMs + 1e-6;
+                Expect("up.fits", "an upscaler whose plan is late never runs where another one's fits", isLate, late || o.multiplier < r.multiplier, what);
+                Expect("up.late", "where neither plan fits the budget, the cheaper upscaler runs", late && now == other, r.predictedMs <= o.predictedMs + 1e-9, what);
+                Expect("up.first", "the upscaler gives way before frame generation (Visuals: to have any; Smoothness: any step)", most > 2 || r.animeModel < 0, now >= other, what);
+                Expect("up.only", "a better upscaler gives way only where that buys frame generation", before && !late, now > other, what);
+                if (u == Upscaler::Rtx) break;
+            }
         }
         {   // Auto's NIS reaches the core unsharpened, a pinned sharpness as pinned (the hosts' one translation, the core's own reading of it)
             auto sent = [&](const Settings& q) {
@@ -274,6 +289,10 @@ LOGIC_MODULE(plan) {
     }
     // an upscaler picked on a card without it (DLSS SR: RTX VSR runs on an RTX card, FSR on a GTX): planned as what runs
     for (int gi : { 2, 4 }) { Settings s; s.upscaler = Upscaler::Dlss; grid.Row(std::string(kGpus[gi].id) + "/bd1080/4k240/vis/0/c16/upDlss", s, kSrcs[0].s, kDisps[0].d, MakeGpu(kGpus[gi]), {}); }
+    // Prefer visuals' anime upscaler late where the next upscaler fits: by itself beside NR, and with a pinned 2x (up.fits)
+    const GpuRow lateAnime = { "rx7800anime", kRdna3, L"RX 7800 XT", 1u << kCapAnimeSr }; Source drawn = kSrcs[0].s; drawn.contentClass = 1; drawn.contentConf = 0.9f;
+    { Settings s; s.cleanUp = kNrCustom; grid.Row("rx7800anime/bd1080/1440p144/vis/1/c16/nrCustom", s, drawn, kDisps[3].d, MakeGpu(lateAnime), {}); }
+    { Settings s; s.smoother = 2; grid.Row("rx7800anime/bd1080/4k240/vis/1/c16/smoother2", s, drawn, kDisps[0].d, MakeGpu(lateAnime), {}); }
     // the NR sub-grid (LAD-NR1): NR's own drop-down (Auto at each priority, Custom) on the GPUs with an NR runtime, live action
     // (NR Auto's presets run on it), both general presets, incl. the battery display
     // (LAD-NR2: + NR Auto Performance with a pinned 2x, the multiplier the size rung never moves)

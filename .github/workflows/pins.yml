@@ -127,13 +127,15 @@ jobs:
           if ($RifeModels.Count -lt 2) { throw "RifeModels table too small: $($RifeModels.Count)" }
           $app = Get-Content scripts/app-webview-pin.json -Raw | ConvertFrom-Json
           $rows = $RifeModels + @($app.webview, $app.webview2 | ForEach-Object { @{ Asset = Split-Path $_.url -Leaf; Url = $_.url; Sha256 = $_.sha256 } })
-          $rows += @((Get-Content scripts/runtime-pins.json -Raw | ConvertFrom-Json).VcRuntime | ForEach-Object { $_.x64, $_.arm64 } | ForEach-Object { @{ Asset = Split-Path $_.url -Leaf; Url = $_.url; Sha256 = $_.pin } })
+          $rows += @((Get-Content scripts/runtime-pins.json -Raw | ConvertFrom-Json).VcRuntime | ForEach-Object { $_.x64, $_.arm64 } | ForEach-Object { @{ Asset = Split-Path $_.url -Leaf; Url = $_.url; Sha256 = $_.pin; Folder = $_.folder; Files = $_.files } })
           $tar = "$env:SystemRoot\System32\tar.exe"; "stock $((& $tar --version) -join ' ')"
           $bad = 0
           foreach ($m in $rows) {
             $file, $asset = $m.File, $m.Asset; $arc = Join-Path $env:RUNNER_TEMP $asset
             $err = Save-PinnedUrl $m.Url $m.Sha256 $arc
             if ($err) { "FAIL $err"; $bad++; continue }
+            $z = if ($m.Files) { [IO.Compression.ZipFile]::OpenRead($arc) }   # the Visual C++ files' own pins against the package
+            foreach ($f in $m.Files.PSObject.Properties) { $e = $z.GetEntry($m.Folder + $f.Name); if (-not $e -or "$((Get-FileHash -InputStream $e.Open()).Hash) $($e.Length)" -ne $f.Value) { "FAIL $($f.Name) in $asset"; $bad++ } }
             if (-not $m.Member) { "OK $asset"; continue }
             # '' = the installer's order; tar = stock tar.exe alone (measured: a warning where it lacks LZMA); 7zr = the pinned 7zr.exe alone (must pass)
             foreach ($mode in '', 'tar', '7zr') {

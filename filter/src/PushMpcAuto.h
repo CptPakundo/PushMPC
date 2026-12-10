@@ -19,7 +19,7 @@
 #include <format>
 #include <string>
 #include <vector>
-#include "../../platform/display/vrr_query.h"   // ProbeVrr: the VRR state of the window's display (NVIDIA / AMD)
+#include "../../platform/display/reader.h"   // QueryDisplay: the window's display; DisplayReader: the one that keeps asking
 
 namespace pm {
 
@@ -347,7 +347,7 @@ struct DeliveryCap {
 // never turns into a seamless swap (run r11: 8x q0 -> 4x q1). A later decision may still change them on its own
 inline bool CapJustTightened(int capNow, int capApplied) { return capNow > 0 && (capApplied <= 0 || capNow < capApplied); }
 // P464: a cap step lowers the multiplier alone (pushcore's live path, liveMultiplierOk). At the lower multiplier Decide may
-// also flip fields that path rebuilds for: the upscaler (Prefer smoothness: AnimeSrOrFgStep takes the anime upscaler once
+// also flip fields that path rebuilds for: the upscaler (Prefer smoothness: GivesWay takes the anime upscaler once
 // the cap evens the two multipliers), the cut guard's optical flow (more room at a lower multiplier) and the hold flags
 // (deferred since the last input change; the cap counts as one). They stay as they run for the step. P = PushCoreSettings.
 // Returns what was kept: 1 the upscaler (method, anime model, style, level), 2 the cut guard, 4 the hold flags.
@@ -450,49 +450,6 @@ inline HWND PlayerWindow()
         return TRUE;
     }, reinterpret_cast<LPARAM>(&ctx));
     return ctx.found;
-}
-// vrrMode: the user's override (Auto = detect); nvidia: the GPU is NVIDIA (VRR detection through NVAPI)
-inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvidia = true)
-{
-    Display d;
-    HMONITOR mon = wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFOEXW mi = {}; mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(mon, &mi)) return d;
-    DEVMODEW dm = {}; dm.dmSize = sizeof(dm);
-    if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
-        d.width = dm.dmPelsWidth; d.height = dm.dmPelsHeight;
-        if (dm.dmDisplayFrequency > 1) { d.refreshHz = dm.dmDisplayFrequency; d.refreshRead = true; }
-    }
-    UINT32 np = 0, nm = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np) {
-        std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
-        std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
-        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) == ERROR_SUCCESS) {
-            for (UINT32 i = 0; i < np; ++i) {
-                const auto& p = paths[i];
-                DISPLAYCONFIG_SOURCE_DEVICE_NAME sn = {};
-                sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
-                sn.header.adapterId = p.sourceInfo.adapterId; sn.header.id = p.sourceInfo.id;
-                if (DisplayConfigGetDeviceInfo(&sn.header) != ERROR_SUCCESS || wcscmp(sn.viewGdiDeviceName, mi.szDevice) != 0) continue;
-                if (p.targetInfo.refreshRate.Denominator) { d.refreshHz = double(p.targetInfo.refreshRate.Numerator) / p.targetInfo.refreshRate.Denominator; d.refreshRead = true; }
-                DISPLAYCONFIG_TARGET_DEVICE_NAME tn = {};
-                tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; tn.header.size = sizeof(tn);
-                tn.header.adapterId = p.targetInfo.adapterId; tn.header.id = p.targetInfo.id;
-                if (DisplayConfigGetDeviceInfo(&tn.header) == ERROR_SUCCESS && tn.monitorFriendlyDeviceName[0]) d.name = tn.monitorFriendlyDeviceName;
-                DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO ac = {};
-                ac.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; ac.header.size = sizeof(ac);
-                ac.header.adapterId = p.targetInfo.adapterId; ac.header.id = p.targetInfo.id;
-                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) { d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced; d.bitsPerColor = int(ac.bitsPerColorChannel); d.hdrRead = true; }
-                break;
-            }
-        }
-    }
-    { RECT wr{}; d.fullscreen = wnd && GetWindowRect(wnd, &wr) && wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom; }
-    if (vrrMode == VrrMode::On) { d.vrr = true; d.vrrKnown = true; d.vrrHow = L"assumed (your setting)"; }
-    else if (vrrMode == VrrMode::Off) { d.vrr = false; d.vrrKnown = true; d.vrrHow = L"fixed refresh assumed (your setting)"; }
-    else { const VrrProbe p = ProbeVrr(wnd, mi, nvidia); d.vrr = p.active; d.vrrKnown = p.known; d.vrrHow = p.how; d.vrrCapable = p.possible || p.caps; d.vrrReach = p.known ? p.reach : -1; }
-    SYSTEM_POWER_STATUS ps{}; d.battery = GetSystemPowerStatus(&ps) && ps.ACLineStatus == 0;
-    return d;
 }
 
 } // namespace pm

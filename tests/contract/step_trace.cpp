@@ -1,10 +1,12 @@
-// step: the stepper's trace reader (logic/auto/step/trace.h) and the sufficiency replay of the admission window classifier
+// step: the stepper's trace reader (tests/contract/step_trace.h) and the sufficiency replay of the admission window classifier
 // (the exits of AdmissionTick, filter/src/PushMpcFilter.cpp:5709 at b27e7cc, in order) over recorded filter-adm CSV traces.
 // Module = the self-test on embedded rows (identity, reject, known answer, seeded fault); tool step_replay <list file> =
 // the same classifier over every listed trace: matched / mismatched / undetermined (with the missing input) per folder.
 #include "logic_test.h"
-#include "logic/auto/step/trace.h"
+#include "step_trace.h"
+#include "logic/auto/step/types.h"
 #include "filter/src/PushMpcAdmission.h"
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -160,6 +162,30 @@ LOGIC_MODULE(step)
     CHECK(Classify(g.row, &one).cls == Cls::LeftOut);
     CHECK(Classify(g.row, &one, 1).cls == Cls::Judged);
     CHECK(Classify(pm::step::ParseTraceLine(kRec).row, nullptr).cls == Cls::Judged);   // S2b: the record's entry grace 0 needs no previous row
+}
+
+// State -> Running: one row per fact's rule. Running = guard, method, quality, multiplier, rung 2, cost code, floor, NR size
+LOGIC_MODULE(step_state)
+{
+    using Out = std::array<int, 8>;
+    const uint32_t vfg = PUSHCORE_FG_VFG, pf = PUSHCORE_FG_PUSHFLOW, dg = PUSHCORE_FG_DLSSG, none = PUSHCORE_FG_NONE;
+    struct Row { const char* id; bool active; uint32_t fgRun, backend, mult, cutGuard; bool nr, avail, latch; int ask, cap; Out want; };
+    const Row rows[] = {
+        { "no graph: the guard only", false, vfg, vfg, 4, 3, true, true, true, 5, 3, { 1, 0, -1, 0, 0, 0, 0, -1 } },
+        { "VFG, rung 2, cost code", true, vfg, vfg, 4, 3, true, true, false, 5, 3, { 1, 1, 2, 4, 1, 5, 0, 6 } },
+        { "the latch: no rung 2, the cap is the floor", true, vfg, vfg, 4, 2, false, true, true, 0, 3, { 0, 1, 2, 4, 0, 0, 3, -1 } },
+        { "PushFlow's own tier", true, pf, pf, 2, 0, false, false, false, 0, 0, { 0, 3, 1, 2, 0, 0, 0, -1 } },
+        { "DLSS-G FG Lite", true, dg, dg, 3, 0, false, false, false, 0, 0, { 0, 2, pm::kDlssgLiteQ, 3, 0, 0, 0, -1 } },
+        { "nothing generates: no tier, NR stays", true, none, vfg, 4, 3, true, true, false, 0, 0, { 1, 0, -1, 0, 0, 0, 0, 6 } },
+        { "multiplier 1: no method", true, vfg, vfg, 1, 3, false, false, false, 0, 0, { -1, 0, 2, 1, 0, 0, 0, -1 } } };
+    const auto flat = [](const pm::Running& r) { return Out{ r.guardFlowRunning, r.fgRunningMethod, r.fgRunningQ, r.fgRunningMult, int(r.rung2Loaded), r.ladderUpCap, r.ladderFloor, r.nrRunningSize }; };
+    for (const Row& w : rows) {
+        PushCoreSettings a{}; a.multiplier = w.mult; a.fgBackend = w.backend; a.cutGuard = w.cutGuard; a.vfgQuality = 2; a.fgTier = 1; a.fgLite = 1; a.nr = w.nr; a.nrSize = 6;
+        const pm::Running r = pm::step::State{ w.active, w.fgRun, a, w.avail, w.latch, w.ask, w.cap }.running();
+        Out lift = w.want; lift[4] = lift[6] = 0;   // the half's lift: neither rung 2 nor the floor
+        if (flat(r) != w.want || flat(pm::step::LiftTrial(r)) != lift) std::printf("  step state: %s\n", w.id);
+        CHECK(flat(r) == w.want && flat(pm::step::LiftTrial(r)) == lift);
+    }
 }
 
 LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals
