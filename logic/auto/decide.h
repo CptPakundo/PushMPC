@@ -724,6 +724,7 @@ inline Choice PlanBest(const Settings& s, const Source& src, const Display& d, c
         if (u.v != usual && (!g.has(UpRowOf(u.v).cap) || (u.only && !(FactsOf(g.family).*u.only)))) continue;
         Choice c = plan(u.v);
         if (c.srMethod != u.v) continue;
+        if (u.late && Late(run, c)) if (const Choice o = plan(usual); Late(run, o) && o.predictedMs < c.predictedMs) { why += std::format(L" ({} would take {:.1f} of {:.1f} ms)", UpRowOf(u.v).name, c.predictedMs, c.budgetMs); continue; }
         if (ChooseSharpness(s, c)) c.sharperNote += L", without sharpening";
         if (at && !GivesWay(s.preset, run, *at, best, c)) lost = std::max(lost, Reach(run, c));
         else {
