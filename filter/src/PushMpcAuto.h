@@ -429,11 +429,11 @@ inline constexpr bool kSignsAuto = true;
 // decide: Prefer visuals (the default) keeps the anime upscaler at the lower step, Prefer smoothness keeps the higher step
 // with the driver's Video Super Resolution. withAnime: Auto's choice with the anime upscaler; withVsr: the same input
 // without it. A pinned upscaler never comes here (pinned values win).
-// Film-grain removal: Prefer visuals and Prefer smoothness both leave it to the meter
-// (Auto = pushcore 2: on while the meter has evidence); a pinned On / Off wins in both presets.
+// Film-grain removal: Auto is off in both presets until it is proven never worse on clean film and Auto counts its cost (then
+// Auto = pushcore 2: on while the meter has evidence); a pinned On / Off wins in both.
 inline int GrainRemovalValue(const Settings& s, AutoPreset /*preset: both the same*/)
 {
-    return s.grainRemoval == kOff ? 0 : s.grainRemoval == kAuto ? 2 : 1;
+    return s.grainRemoval == kOff || s.grainRemoval == kAuto ? 0 : 1;
 }
 inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVsr)
 {
@@ -933,7 +933,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // film-grain removal: both presets the same, a pinned value wins
     r.grainRemoval = GrainRemovalValue(s, s.preset);
     r.grainStrength = s.grainStrength;
-    r.grainNote = s.grainRemoval == kOff ? L"off" : s.grainRemoval != kAuto ? L"on (pinned)" : L"Auto: on while the grain meter has evidence";
+    r.grainNote = s.grainRemoval == kOff ? L"off" : s.grainRemoval != kAuto ? L"on (pinned)" : L"Auto: off until its checks on clean film are done";
 
     // line-art protection and the sign hold stay on; the multiplier drops to the highest that fits with them (round 11, the
     // user's "Allow the multiplier to drop", 2026-11-30; before it they gave way to a frame generation step). They go
