@@ -3,7 +3,7 @@
     "repository": "Likely7/Veyra-NRVideo",
     "tag": "v2.2.5",
     "commit": "4be50a12a51dbb874a9f973ce7451ea610d8d710",
-    "tree": "d212a84ec5ee5bf4627fc173896b35620f7babcb",
+    "tree": "a3017c847fc52783af905be64769c56ae767d8a7",
     "patch": "patches/engine/engine.patch",
     "sources": "patches/engine/sources.json"
   },

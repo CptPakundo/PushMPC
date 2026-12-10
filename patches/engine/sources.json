@@ -55,7 +55,7 @@
      "candidates": {
        "veyra": {"files": ["shaders/VfgShotChange.hlsl"]},
        "pushfps": {"files": ["shaders/PushGuard.hlsl", "include/veyra/pushflow/PushFlowGuard.h"]},
-       "pushmpc": {"files": ["include/veyra/pipeline/PushMpcCutGuard.h", "src/pipeline/PushMpcCutGuard.cpp", "shaders/VfgFourierMellin.hlsl", "shaders/VfgShotChange.hlsl"]}},
+       "pushmpc": {"files": ["include/veyra/pipeline/PushMpcCutGuard.h", "src/pipeline/PushMpcCutGuard.cpp", "shaders/PushMpcCutGuard.hlsli", "shaders/VfgFourierMellin.hlsl", "shaders/VfgShotChange.hlsl"]}},
      "measuredOn": {"veyra": "v2.2.3", "pushfps": "v4.5.8"}, "evidence": "D5: our shader is a strict superset in rules; cut-guard trace corpus equal to baseline", "measure": "cutguard.trace", "status": "decided"},
     {"id": "dup.ports", "kind": "patch", "pick": "veyra",
      "candidates": {
