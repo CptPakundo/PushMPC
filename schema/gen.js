@@ -6,7 +6,8 @@
 // pm_components.h; contract: loadComponents(), a release.json against it: checkRelease()); the settings table
 // (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b; its core column -> core_wire_table.h,
 // its routes and the app's layout, schema/layout.json -> the app's pm_settings.js) and the Auto policy data (schema/auto/ ->
-// logic/auto/policy_builtin.h, embedded as exact bytes). `node schema/gen.js` writes what is stale; `--check` only
+// logic/auto/policy_builtin.h, embedded as exact bytes), the tables inside mpv's Lua scripts (settings.json scripts,
+// schema/colour.json: marked blocks, the rest of those files is hand-written). `node schema/gen.js` writes what is stale; `--check` only
 // compares (exit 1 when any output is stale or a table breaks its contract); stale() is the same check for tests.
 // Outputs are LF, byte-exact, so the check is the same on every OS.
 'use strict';
@@ -695,9 +696,28 @@ function genPolicy() {
     return L.join('\n');
 }
 
+// ---- the tables inside a hand-written Lua file: each stands between two marker lines, everything else there is the file's own.
+// scripts (settings.json) = the script options mpv.conf may set, per file; colour.json = mpv's colour names -> H.273 codes
+const luaVal = (v) => (typeof v === 'string' ? `"${cEsc(v)}"` : /^-?\d+$/.test(v.source) ? v.source : fail(`Lua value ${JSON.stringify(v)}`));
+const luaTable = (name, o) => `local ${name} = {\n${Object.entries(o).map(([k, v]) => `    ["${cEsc(k)}"] = ${luaVal(v)},`).join('\n')}\n}`;
+function spliceLua(text, rel, src, tables) {
+    const open = `-- ${head(src, 'the JSON')}`, close = '-- end of the generated tables';
+    const [before, ...rest] = text.split(`${open}\n`), end = (rest[0] || '').indexOf(`${close}\n`);
+    if (rest.length !== 1 || end < 0 || rest[0].slice(0, end).includes('-- GENERATED')) fail(`${rel}: the marker lines of ${src} must stand there once each`);
+    return `${before}${open}\n${Object.entries(tables).map(([n, o]) => luaTable(n, o)).join('\n')}\n${rest[0].slice(end)}`;
+}
+function genLua() {
+    const rd = (rel) => JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? { source: ctx.source } : v));
+    const out = {}, colour = rd('schema/colour.json');
+    const put = (rel, src, tables) => { out[rel] = spliceLua(out[rel] ?? fs.readFileSync(path.join(root, rel), 'utf8'), rel, src, tables); };
+    for (const [rel, opts] of Object.entries(rd('schema/settings.json').scripts)) put(rel, 'schema/settings.json', { opts });
+    for (const rel of colour.files) put(rel, 'schema/colour.json', colour.tables);
+    return out;
+}
+
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
-const all = () => ({ ...generate(load()), 'logic/settings/settings_table.h': genSettings(settingsTable()),
+const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
     'logic/auto/policy_builtin.h': genPolicy() });
