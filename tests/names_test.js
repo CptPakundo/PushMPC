@@ -36,6 +36,9 @@ broken('HdrToSdr stands twice, or its row cannot be offered', (l) => l.tabs[1].c
 broken('in no tab: HdrCurve', (l, row) => { delete row('hdrCurve').noRow; });
 broken('Osd has no label or no tip', (l, row) => { row('osd').tip = ''; });
 broken('animeModel: a text row, and only that, names its list', (l, row) => { delete row('animeModel').list; });
+broken('fgMethod: enabledIf smoother: route vs_ml takes the row without it', (l, row) => { row('fgMethod').enabledIf = { smoother: { not: ['Off'] } }; });
+broken('deband: enabledIf debandStrength: no earlier row of the page', (l, row) => { row('deband').enabledIf = { debandStrength: { not: ['Low'] } }; });
+broken('osdDetail: enabledIf osd: is or not, with words of that row', (l, row) => { row('osdDetail').enabledIf = { osd: { not: ['Never'] } }; });
 broken('block nothere has no page script', (l) => l.tabs[1].cards[1].rows.push({ block: 'nothere', holds: [] }));
 
 // 2

@@ -107,7 +107,27 @@ const modules = pid => spawnSync('powershell.exe', ['-NoProfile', '-Command', `(
   check('a pressed slider and an open list keep their place while the rest follows', await shows('Brief') && (v = await p.run(`[document.querySelector('#s-Smoother:active') !== null, document.getElementById('s-Smoother').value === was, document.getElementById('s-Upscaler').value].join()`)) === 'true,true,Auto', v);
   await p.mouse('mouseReleased', thumb); await p.listOpen('#s-Upscaler', false);
   check('and take the stored value when let go', await until('both', async () => await p.run(`document.getElementById('s-Smoother').getAttribute('aria-valuetext') + document.getElementById('s-Upscaler').value`) === '4xRTX', 5000).catch(() => false) && stored('Smoother') === '4', stored('Smoother'));
-  reg('delete', hkcu, '/v', 'Smoother', '/f'); await p.run(`document.getElementById('t-picture').click()`); await sleep(1000); await p.run('window.told = reads');
+  reg('delete', hkcu, '/v', 'Smoother', '/f'); await p.run(`document.getElementById('t-picture').click()`);
+  // a row another setting leaves without effect is greyed, at once and in place, and nothing else is
+  const grey = () => p.run(`[...document.querySelectorAll('[role=tabpanel] :is(select,input)[aria-disabled=true]:not([id^=pin-])')].map(e => e.id.slice(2)).sort().join(' ')`);
+  const greyIs = (want, w = want.split(' ').sort().join(' ')) => until('the grey rows', async () => await grey() === w, 5000).catch(() => false);
+  const usual = 'AnimeModel CleanUpStrength NrAutoPreset NrHdrProtect NrPriority NrStructure NrTone', parents = ['Smoother', 'Deband', 'GrainRemoval', 'SdrToHdr', 'Osd'];
+  const usualOk = await greyIs(usual), usualGot = await grey();
+  seed('GrainStrength', '0.8'); seed('DebandStrength', 'High'); for (const k of parents) seed(k, 'Off');
+  check('every row another setting rules out is greyed at once, and only those', usualOk && await greyIs(usual + ' AnimationMode DebandStrength FgAntiFlicker FgBorderGuard FgQuality GrainStrength HdrBoost HdrLimit HdrMethod ' +
+    'HoldTransients HoldUnexplained HudProtect ImplHud ImplRife ImplSubtitle LineArt OsdCorner OsdDetail SubtitleHold VfgFlowRes VfgHighFlowRes VfgMixedTiers'), [usualGot, await grey()]);
+  const had = reg('query', hkcu).stdout;
+  const spot = JSON.parse(await p.run(`{ const s = document.getElementById('s-GrainStrength'); s.scrollIntoView(); const r = s.getBoundingClientRect(); JSON.stringify([r.left + 8, r.top + r.height / 2]); }`));
+  await p.mouse('mousePressed', spot); await p.mouse('mouseReleased', spot);
+  v = await p.run(`(() => { const g = document.getElementById('s-GrainStrength'), d = document.getElementById('s-DebandStrength'), out = [g.getAttribute('aria-valuetext')];
+    g.value = 0; g.dispatchEvent(new Event('change')); d.value = 'Low'; d.dispatchEvent(new Event('change')); d.focus();
+    const key = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }); d.dispatchEvent(key);
+    return [...out, g.getAttribute('aria-valuetext'), d.value, key.defaultPrevented, document.activeElement === d, document.getElementById(d.getAttribute('aria-describedby')).textContent].join('|'); })()`);
+  check('a greyed row keeps its value against mouse and keys, takes the focus and says which setting it needs', v === '0.8|0.8|High|true|true|How strongly Deband smooths. Not used in PushMPC Capture. No effect while Deband is Off.' && reg('query', hkcu).stdout === had, v);
+  await p.run(`{ const s = document.getElementById('s-Deband'); s.value = 'On'; s.dispatchEvent(new Event('change')); }`);
+  check('a pick in the page gives the row back', await until('the row', async () => !/DebandStrength/.test(await grey()) && await p.run(`document.getElementById('s-DebandStrength').value`) === 'High', 5000).catch(() => false), await grey());
+  for (const k of [...parents, 'DebandStrength', 'GrainStrength']) reg('delete', hkcu, '/v', k, '/f');
+  await greyIs(usual); await p.run('window.told = reads');
   const second = start();
   check('a second start ends by itself', (v = await Promise.race([second.done, sleep(10000).then(() => 'still running')])) === 0, v);
   check('and the first one is told: its page reads again', await until('the signal', async () => await p.run('reads > told'), 5000).catch(() => false), await p.run('reads'));

@@ -38,7 +38,7 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .dd:is([aria-expanded="true"],.is-open)::before{transform:translateY(-25%) rotate(225deg)}
 .dd.sm{height:var(--h-sm);font-size:var(--fs-m)}
 /* the list of a .dd: a native <select> laid invisibly over the field (keyboard + list for free; value text stays the field's) */
-.dd>select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;font:inherit}.dd[aria-disabled="true"]>select{cursor:default}
+.dd>select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;font:inherit}
 
 /* ONE number control: a native slider (keys for free) with its figure; grey, the ring is the shared one */
 .num{display:inline-flex;align-items:center;gap:var(--gap);width:240px;height:var(--h)}.num>output{flex:none;width:64px}
@@ -76,8 +76,9 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .dd:is(:focus-visible,.is-focus,:has(>select:focus-visible)),.num>input:focus-visible,.btn:is(:focus-visible,.is-focus),.row>.rh:is(:focus-visible,.is-focus),.rng>.kn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
   box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--blue);z-index:1}
 /* disabled: one dim per control (the tick box dims through its label only); aria-disabled keeps focus, so its tooltip can say why */
-:is(.dd,.btn,.seg>button):is(:disabled,[aria-disabled="true"]),.cb:has(>input:disabled){opacity:var(--dis);cursor:default}
-.cb>input:disabled{cursor:default}
+:is(.dd,.num,.btn,.seg>button):is(:disabled,[aria-disabled="true"]),.cb:has(>input:disabled){opacity:var(--dis);cursor:default}
+.cb>input:disabled,:is(.dd,.num)[aria-disabled="true"]>:is(select,input){cursor:default}
+.hp-name:has(+[aria-disabled="true"]){color:var(--dim)}
 .btn.p:is(:disabled,[aria-disabled="true"]){background:var(--ctl);border-color:var(--bd);color:var(--tx)}
 .grab{cursor:grab}.grab:active{cursor:grabbing}
 
