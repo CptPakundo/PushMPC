@@ -334,7 +334,8 @@ static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_LIVE_MULT, "PushCoreS
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
 // "tolerant" (no effect since round 17: the held test is strict everywhere), "layin" (the repair plans, lays nothing
-// in), "repeat" (no pulldown repeat is taken) and "budget" (the repair admits every span). Unset: no effect.
+// in), "repeat" (no pulldown repeat is taken), "budget" (the repair admits every span) and "vetoes" (every wholly held frame is
+// planned whole on its own pair, also across a cut: the harness's --drawn check of the span streams' hold). Unset: no effect.
 bool testOff(const char* part) {
     const char* e = std::getenv("PUSHMPC_TEST_OFF");
     if (!e || !*e) return false;
@@ -4865,6 +4866,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore> {   // the egress rings + th
                 auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
                 // P44: also for Camera only's hold compose (no span stream): the drawn evidence needs the exact partial holds (CPU only)
                 if (spanVfgOk || holdOn) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats);
+                { static const bool noVetoes = testOff("vetoes"); if (noVetoes) r.groups = WholeOnOwnPair(j.seq, whollyHeld, gridAt(j.seq)); }   // TEST ONLY
                 { static const bool noLayIn = testOff("layin"); if (noLayIn) r.groups.clear(); }   // TEST ONLY (round 17): planned, nothing laid in
                 if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
                 const auto wh = whollyHeld.find(j.seq);
