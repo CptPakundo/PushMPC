@@ -273,7 +273,7 @@ int NvLinuxNvofMultiplier(const VSMap* in, const VSAPI* a, int width, int height
 {
     const GpuInfo& g = Probe(in, a);
     if (!g.driver || !g.caps.nvof) return 0;
-    Settings s = LoadSettings([](const char* n) { return ReadSetting(n); });
+    Settings s = LoadSettings();
     if (s.smoother == 1) return 0;
     s.fgMethod = 1;
     Source src; src.w = width; src.h = height; src.fps = fps;
@@ -293,7 +293,7 @@ void NvLinuxCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VS
     Log("backend: " + why);
     const GpuInfo& g = Probe(in, a);
     if (!g.driver || !g.runtime) { a->freeNode(node); return fail(!g.driver ? g.why : g.runtimeWhy); }
-    Settings s = LoadSettings([](const char* n) { return ReadSetting(n); });
+    Settings s = LoadSettings();
     const std::string overrides = ApplyArgs(s, [&](const std::string& k) { return NArg(in, a, k.c_str()); });   // the hosts' one argument list
     if (!s.enable) { Log("nvidia: PushMPC is off (Enable = 0): the clip passes through"); a->mapConsumeNode(out, "clip", node, maReplace); return; }
 

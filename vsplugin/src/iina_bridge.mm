@@ -263,7 +263,7 @@ int DecideK(double srcFps)
     if (srcFps <= 0) srcFps = SourceFps();
     // the Apple route's rule (settings.ini Smoother pinned wins; Auto: the even cadence, 24p at 240 Hz x10, 120 Hz x5;
     // display unknown: x2). The setting is read once per file (the rate check may ask on every frame)
-    if (g_smoother < 0) g_smoother = pmvs::ParseSmoother(pmvs::ReadSetting("Smoother"), 0);
+    if (g_smoother < 0) g_smoother = pmvs::LoadPortableSettings().smoother;
     return std::clamp(apple::DecideAppleK(g_smoother, srcFps, disp).k, 1, kBridgeMaxK);
 }
 

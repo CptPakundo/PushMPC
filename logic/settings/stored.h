@@ -15,7 +15,8 @@ using settings::Desc;
 // What a store is like. versioned: it keeps SettingsVersion, so none means an older build wrote it. typed: a person types it:
 // spaces around a value, "x4" for 4, the spellings of kTyped, the rows' own `reads` words, and the rows only such a store has
 struct Store { bool versioned, typed; };
-inline constexpr Store kRegistry{ true, false }, kIni{ false, true };
+// (kRegistryTyped: the registry as the engines of the other systems read it, which also ask it for the rows only a typed store has)
+inline constexpr Store kRegistry{ true, false }, kIni{ false, true }, kRegistryTyped{ true, true };
 
 struct Value { std::wstring text; bool number = false; };   // as text, "" = absent or of no readable type; number: stored as a number
 

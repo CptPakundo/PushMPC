@@ -2,7 +2,8 @@
 // Windows code in pushmpc_vs.cpp / autopick.h).
 //   Settings  Windows: HKCU\Software\PushMPC (the values MPC-HC's filter writes: Enable, Smoother, ...).
 //             Linux, macOS: $XDG_CONFIG_HOME/pushmpc/settings.ini, else ~/.config/pushmpc/settings.ini; the same names
-//             as keys ("Smoother=4"), any section, case-insensitive, # and ; comments.
+//             as keys ("Smoother=4"), any section, case-insensitive, # and ; comments
+//             (a line of its own, or behind a value after a space; a value in quotes is taken as it stands).
 //   Logs      Windows: %LOCALAPPDATA%\PushMPC\logs (vslog.h). Linux: $XDG_STATE_HOME/pushmpc/logs, else
 //             ~/.local/state/pushmpc/logs. macOS: ~/Library/Logs/PushMPC. PUSHMPC_VS_LOG_DIR overrides it everywhere.
 // The resolvers are pure functions (portable_test checks them on any OS); the readers touch the OS.
@@ -29,7 +30,16 @@ inline std::string TrimAscii(const std::string& s)
     while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
     return s.substr(a, b - a);
 }
-// key=value lines; keys lower-cased; sections, blank lines and # ; comments skipped; the last value wins
+// what stands behind the "=": a value in quotes as it stands, else up to the first ; or # after white space (a comment)
+inline std::string IniValue(const std::string& raw)
+{
+    const std::string v = TrimAscii(raw);
+    if (const size_t q = v.empty() || v[0] != '"' ? std::string::npos : v.find('"', 1); q != std::string::npos) return v.substr(1, q - 1);
+    for (size_t i = 1; i < raw.size(); ++i)
+        if ((raw[i] == ';' || raw[i] == '#') && std::isspace(static_cast<unsigned char>(raw[i - 1]))) return TrimAscii(raw.substr(0, i));
+    return v;
+}
+// key=value lines; keys lower-cased; sections, blank lines and comments skipped; the last value wins
 inline std::map<std::string, std::string> ParseIni(const std::string& text)
 {
     std::map<std::string, std::string> m;
@@ -40,9 +50,7 @@ inline std::map<std::string, std::string> ParseIni(const std::string& text)
         if (t.empty() || t[0] == '#' || t[0] == ';' || t[0] == '[') continue;
         const size_t eq = t.find('=');
         if (eq == std::string::npos) continue;
-        std::string v = TrimAscii(t.substr(eq + 1));
-        if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
-        m[LowerAscii(TrimAscii(t.substr(0, eq)))] = v;
+        m[LowerAscii(TrimAscii(t.substr(0, eq)))] = IniValue(t.substr(eq + 1));
     }
     return m;
 }
@@ -119,6 +127,7 @@ struct PortableSettings {
     int subtitleHold = -1;   // SubtitleHold: -1 Auto (on in the portable engine), 0 off, 1 on
     int holdTransients = -1; // HoldTransients ("Flash protection"): -1 Auto (off, P51), 0 off, 1 on: flashes held instead of interpolated
     int hudLock = -1;        // HudLock (HUD Lock, "steady logos"): -1 Auto (composes only while a still overlay over a moving picture is found), 0 off, 1 on
+    std::string fgMethod;    // FgMethod, as far as the pmml engines go: "" Auto (and the methods they do not have) | PushFlow | VFG-EMA (backend.h IsVfgEmaMethod)
     std::string motion = "auto";     // PortableMotion: auto (hybrid where NVIDIA optical flow is there, else the block matcher) | blocks | nvof | hybrid
 };
 inline int ParseQuality(const std::string& v, int def)
@@ -155,17 +164,23 @@ inline bool ParseBool(const std::string& v, bool def)
     if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
     return def;
 }
-// the stored settings by the one reader (logic/settings/stored.h): settings.ini, or on Windows the registry, which these
-// engines read with the same rules; get(name) returns the stored text or ""
-template <class Get> pm::Settings StoredSettings(Get&& get)
+// the stored settings by the one reader (logic/settings/stored.h); get(name) returns the stored text or ""
+template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni)
 {
     return pm::stored::Read([&](const char* name) {
         const std::string v = get(name);
         pm::stored::Value w;
         for (const char c : v) w.text += wchar_t(static_cast<unsigned char>(c));   // byte by byte, and back the same way (Bytes)
         return w;
-    }, pm::settings::kTable, pm::stored::kIni);
+    }, pm::settings::kTable, store);
 }
+// this system's own store, as ReadSetting reads it: settings.ini, on Windows the registry
+#ifdef _WIN32
+inline constexpr pm::stored::Store kHostStore = pm::stored::kRegistryTyped;
+#else
+inline constexpr pm::stored::Store kHostStore = pm::stored::kIni;
+#endif
+inline pm::Settings StoredSettings() { return StoredSettings(ReadSetting, kHostStore); }
 inline std::string Bytes(const std::wstring& w) { std::string s; for (const wchar_t c : w) s += char(c); return s; }
 // the portable engines' view of them: their own codes, in this one place
 inline PortableSettings FromStored(const pm::Settings& p)
@@ -184,8 +199,10 @@ inline PortableSettings FromStored(const pm::Settings& p)
     s.holdTransients = p.holdTransients;
     s.hudLock = p.hudLock;
     s.motion = kMotion[int(p.portableMotion)];
+    s.fgMethod = p.fgMethod == pm::FgMethod::VfgEma ? "VFG-EMA" : p.fgMethod == pm::FgMethod::PushFlow ? "PushFlow" : "";
     return s;
 }
 template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return FromStored(StoredSettings(get)); }
+inline PortableSettings LoadPortableSettings() { return FromStored(StoredSettings()); }
 
 } // namespace pmvs

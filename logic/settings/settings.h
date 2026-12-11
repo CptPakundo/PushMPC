@@ -35,7 +35,7 @@ enum class FgQuality { Low = 0, Medium = 1, High = 2, Auto = 3 };   // PushFlow:
 // then the upscaler level. A value set by hand wins
 enum class AutoPreset { Visuals = 0, Smoothness = 1 };   // what Auto spends the GPU on first (the page's combo order)
 // Frame generation method (pushcore PUSHCORE_FG_* + 1; Auto = by GPU family and budget)
-enum class FgMethod { Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFrc = 5, Nvof = 6, XeFg = 7, Vpl = 8, HelixFg = 9 };   // index - 1 = PUSHCORE_FG_*
+enum class FgMethod { VfgEma = -1, Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFrc = 5, Nvof = 6, XeFg = 7, Vpl = 8, HelixFg = 9 };   // index - 1 = PUSHCORE_FG_*. VfgEma: only a store typed by hand says it, for the pmml engines
 enum class VrrMode { Auto = 0, On = 1, Off = 2 };   // Auto: detected (NVIDIA G-SYNC state); On / Off: assume VRR / fixed refresh
 // RTX VSR on NVIDIA RTX; XeSS SR or Intel VSR on Intel when they fit; else FSR; Anime = AnimeModel through pmml. Auto: on
 // animation, the best fitting anime upscaler where RTX VSR is not
@@ -230,11 +230,11 @@ inline const wchar_t* HdrBoostStr(HdrBoost b) { switch (b) { case HdrBoost::Off:
 inline const wchar_t* HdrToSdrStr(HdrToSdr m) { return m == HdrToSdr::Player ? L"Player" : m == HdrToSdr::PushMpc ? L"PushMPC" : L"Auto"; }
 inline const wchar_t* DebandStrengthStr(DebandStrength d) { return d == DebandStrength::Low ? L"Low" : d == DebandStrength::High ? L"High" : d == DebandStrength::Anime ? L"Anime" : L"Medium"; }
 
-inline int ParseChoice(const std::wstring& s, int lo, int hi, int def)
+template <size_t N> int ParseChoice(const settings::Word (&list)[N], const std::wstring& s, int lo, int hi, int def)
 {
     if (s.empty()) return def;
     const long n = std::wcstol(s.c_str(), nullptr, 10);
-    return FromWord(settings::kWords_smoother, s, n >= lo && n <= hi ? int(n) : def);   // Auto / Off, else the leading number
+    return FromWord(list, s, n >= lo && n <= hi ? int(n) : def);   // the row's words, else the leading number
 }
 // The one writer of the decimal settings: two decimals when they read back exactly (as a hand-edited value looks),
 // else the fewest significant digits that read back as the same float / double, so Load(Save(v)) == v

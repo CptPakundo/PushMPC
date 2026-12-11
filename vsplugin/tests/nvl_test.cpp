@@ -334,6 +334,7 @@ static void TestSettings()
     CHECK(s.enable && s.smoother == 4 && s.sharper == -1 && s.fgQuality == 2 && s.sdrToHdr == 1 && s.vsrStyle == 2 && s.targetH == 1440 && s.hdrPeak == 800, "settings.ini words");
     ApplyArg(s, "smoother", "off"); ApplyArg(s, "sharper", "3"); ApplyArg(s, "fg_quality", "auto");
     CHECK(s.smoother == 1 && s.sharper == 3 && s.fgQuality == -1, "arguments override");
+    s.smoother = 4; ApplyArg(s, "smoother", "1"); CHECK(s.smoother == 1, "smoother=1 is 1x: off");
     Settings d = LoadSettings([](const char*) { return std::string(); });
     CHECK(d.smoother == 0 && d.sharper == 0 && d.fgQuality == -1 && d.sdrToHdr == 0 && d.targetH == 2160 && d.wire == pm::wire::Values{}, "defaults are Auto");
     CHECK(d.targetScreen && !d.hdrPeakSet && !s.targetScreen && s.hdrPeakSet, "Screen target and the peak: the display decides unless set");

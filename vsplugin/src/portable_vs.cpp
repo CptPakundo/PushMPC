@@ -472,7 +472,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     if (!rateNote.empty()) Log(rateNote);
     const pmvs::StreamMemo cdMemo = pmvs::Recall(cdKey);
     const VSVideoInfo* vi = &viM;
-    PortableSettings s = LoadPortableSettings([](const char* n) { return ReadSetting(n); });
+    PortableSettings s = LoadPortableSettings();
     std::string overrides;
     if (const std::string v = PArg(in, a, "enable"); !v.empty()) { s.enable = ParseBool(v, s.enable); overrides += " enable=" + v; }
     if (const std::string v = PArg(in, a, "smoother"); !v.empty()) { s.smoother = ParseSmoother(v, s.smoother); overrides += " smoother=" + v; }

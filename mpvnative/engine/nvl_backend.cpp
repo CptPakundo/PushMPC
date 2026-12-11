@@ -98,7 +98,7 @@ public:
         if (!g.runtime) { why = g.runtimeWhy; return false; }
         if (!g.caps.vsr && !g.caps.vfg && !g.caps.nvof) { why = g.name + ": no RTX VSR, VFG or optical-flow hardware"; return false; }
         if (m_cuda && !Engine::ContextOnDevice(m_devCtx, g.device, why)) { why = "CUDA frames: " + why; return false; }
-        Settings s = LoadSettings([](const char* n) { return ReadSetting(n); });
+        Settings s = LoadSettings();
         // the hosts' one argument list (mpv lower-cases option keys); "auto" keeps the ini's value, except where Auto is a value of
         // its own: hud_lock (HUD Lock's default) and the wire rows (Auto = the engine default), which then override the ini
         const std::string overrides = ApplyArgs(s, [&](const std::string& k) {

@@ -57,6 +57,7 @@ inline Settings FromStored(const pm::Settings& p)
 }
 // get(name) returns the stored text or "", by the registry's names ("Enable", "Smoother", ...)
 template <class Get> Settings LoadSettings(Get&& get) { return FromStored(StoredSettings(get)); }
+inline Settings LoadSettings() { return FromStored(StoredSettings()); }
 // the wire row an argument names (its registry name, any case), else -1
 inline int WireRow(const std::string& key)
 {
@@ -67,7 +68,7 @@ inline int WireRow(const std::string& key)
 inline bool ApplyArg(Settings& s, const std::string& key, const std::string& v)
 {
     if (key == "enable") { s.enable = ParseBool(v, s.enable); return true; }
-    if (key == "smoother") { const int sm = ParseLevel(v, 2, 16, s.smoother == 1 ? -1 : s.smoother); s.smoother = sm < 0 ? 1 : sm; return true; }
+    if (key == "smoother") { const int sm = ParseLevel(v, 1, 16, s.smoother == 1 ? -1 : s.smoother); s.smoother = sm < 0 ? 1 : sm; return true; }
     if (key == "sharper") { s.sharper = ParseLevel(v, 1, 4, s.sharper); return true; }
     if (key == "fg_method") { s.fgMethod = ParseFgMethod(v); return true; }
     if (key == "auto_preset") { s.preset = ParsePreset(LowerAscii(TrimAscii(v)), s.preset); return true; }
