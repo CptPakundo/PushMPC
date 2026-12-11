@@ -5,6 +5,7 @@
 #include "../../filter/src/PushMpcAuto.h"
 #include "../../filter/src/PushMpcOsdSources.h"   // + PushMpcOsdText.h
 #include "../../filter/src/PushMpcOsdGraph.h"
+#include "logic/settings/stored.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -590,9 +591,9 @@ LOGIC_MODULE(osd)
             }
             // the setting: registry string TopRight / TopLeft, anything else = top-left (the default)
             Settings sd;
-            check(sd.osdCorner == OsdCorner::TopLeft && ParseOsdCorner(L"TopRight") == OsdCorner::TopRight && ParseOsdCorner(L"topright") == OsdCorner::TopRight
-                  && ParseOsdCorner(L"TopLeft") == OsdCorner::TopLeft && ParseOsdCorner(L"") == OsdCorner::TopLeft && ParseOsdCorner(L"Bottom") == OsdCorner::TopLeft
-                  && ParseOsdCorner(OsdCornerStr(OsdCorner::TopRight)) == OsdCorner::TopRight && ParseOsdCorner(OsdCornerStr(OsdCorner::TopLeft)) == OsdCorner::TopLeft,
+            const auto corner = [](const wchar_t* w) { return stored::Read([&](const char* n) { return stored::Value{ std::string(n) == "OsdCorner" ? w : L"" }; }).osdCorner; };
+            check(sd.osdCorner == OsdCorner::TopLeft && corner(L"TopRight") == OsdCorner::TopRight && corner(L"topright") == OsdCorner::TopRight
+                  && corner(L"TopLeft") == OsdCorner::TopLeft && corner(L"") == OsdCorner::TopLeft && corner(L"Bottom") == OsdCorner::TopLeft,
                   L"P873 corner setting: top-left default; TopRight / TopLeft round trip (any case); an unknown value = top-left", L"");
             }
         }

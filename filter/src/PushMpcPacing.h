@@ -8,6 +8,7 @@
 #include <iterator>
 #include <vector>
 #include "../../logic/auto/cadence.h"   // the one cadence rule
+#include "../../logic/auto/plan_types.h"   // GraphMultOf
 
 namespace pm {
 
@@ -21,8 +22,6 @@ template <class C> inline void ChoiceMultOf(C& c, uint32_t graph, uint32_t plan)
 // CAD-6: ToCore's ask from a Choice (moved verbatim from the filter): part B's plan = Choice.multiplier when Choice.built is above it, 0 = part A;
 // the graph is built at max(multiplier, built) within 1..ceiling. ChoiceMultOf is its inverse
 template <class C> inline uint32_t PlanOf(const C& c) { return c.built > c.multiplier && c.multiplier > 0 ? uint32_t(c.multiplier) : 0u; }
-// CAD-16: a Choice's graph k (the multiplier its graph is built at: part B's built, else the plan's) = the running k the FG ladder holds
-template <class C> inline int GraphMultOf(const C& c) { return std::max(c.multiplier, c.built); }
 template <class P, class C> inline void AskMultOf(P& p, const C& c, int ceiling) { p.multiplier = uint32_t(std::clamp(GraphMultOf(c), 1, ceiling)); p.plan = PlanOf(c); }
 // CAD-4d: the ONE re-gate for a rewrite that keeps the running route (same FG backend): part B survives only while that route
 // varies k live (the core's liveMultiplierMax > 0, its one rule liveMultiplierOk; the graph M itself is bounded by Decide's LiveMax

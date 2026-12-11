@@ -780,7 +780,7 @@ jobs:
           done
           f="$d/glslang.zip"; [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "$(j glslang windows url)"
           echo "$(j glslang windows sha256)  $f" | sha256sum -c -
-          mkdir -p "$d/glslang" && (cd "$d/glslang" && unzip -qo "$f")
+          python -m zipfile -e "$f" "$d/glslang"   # the runner image has no unzip since 2026-12-07
           g=$(find "$d/glslang" -name glslangValidator.exe | head -1); [ -n "$g" ] || g=$(find "$d/glslang" -name glslang.exe | head -1)
           echo "VKH=$(cygpath -m "$d/vulkanHeaders")" >> "$GITHUB_ENV"; echo "VOLK=$(cygpath -m "$d/volk")" >> "$GITHUB_ENV"; echo "GLSLANG=$(cygpath -m "$g")" >> "$GITHUB_ENV"
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit

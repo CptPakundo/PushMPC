@@ -10,6 +10,7 @@
 #include "../../filter/src/PushMpcPageRows.h"
 #include <cstdlib>
 #include <map>
+#include <set>
 #include <vector>
 #pragma comment(lib, "advapi32.lib")
 
@@ -42,25 +43,15 @@ void Put(HKEY k, const In& i) {
 }
 
 using Kv = std::map<std::string, std::string>;
+// every row as text: the word it is stored as ("Auto" for no value); a list of rows as their number, as the reference has them
 Kv Fields(const Settings& s) {
-    auto oo = [](int v) { return N(OnOffStr(v)); };
-    Kv m = { { "enable", std::to_string(s.enable) }, { "smoother", N(ChoiceStr(s.smoother)) }, { "sharper", N(ChoiceStr(s.sharper)) },
-             { "cleanUp", N(NrModeStr(s.cleanUp)) }, { "nrTone", G(s.nrTone) }, { "nrStructure", G(s.nrStructure) }, { "sdrToHdr", oo(s.sdrToHdr) },
-             { "hdrBoost", N(HdrBoostStr(s.hdrBoost)) }, { "hdrMethod", N(HdrMethodStr(s.hdrMethod)) }, { "sdrGamma24", std::to_string(s.sdrGamma24) },
-             { "hdrToSdr", N(HdrToSdrStr(s.hdrToSdr)) }, { "hdrLimit", std::to_string(s.hdrLimit) }, { "osd", std::to_string(int(s.osd)) }, { "osdDetail", std::to_string(int(s.osdDetail)) }, { "osdCorner", N(OsdCornerStr(s.osdCorner)) },
-             { "nrPreset", N(NrPresetStr(s.nrPreset)) }, { "nrPriority", N(NrPriorityStr(s.nrPriority)) },
-             { "onBattery", std::to_string(int(s.onBattery)) }, { "displayPeak", std::to_string(s.displayPeak) }, { "hdrPin", std::to_string(s.hdrPin) }, { "fgQuality", N(FgQualityStr(s.fgQuality)) },
-             { "preset", N(AutoPresetStr(s.preset)) }, { "fgMethod", N(FgMethodStr(s.fgMethod)) }, { "vrr", N(VrrStr(s.vrr)) },
-             { "upscaler", N(UpscalerStr(s.upscaler)) }, { "animeModel", Shown(s.animeModel) }, { "target", N(TargetStr(s.target)) },
-             { "strength", N(StrengthStr(s.strength)) }, { "vsrStyle", N(VsrStyleStr(s.vsrStyle)) }, { "deband", oo(s.deband) },
-             { "debandStrength", N(DebandStrengthStr(s.debandStrength)) }, { "grainRemoval", oo(s.grainRemoval) }, { "grainStrength", G(s.grainStrength) },
-             { "subtitleHold", oo(s.subtitleHold) }, { "hudLock", oo(s.hudLock) }, { "animation", oo(s.animation) }, { "animMode", std::to_string(s.animMode) },
-             { "holdTransients", oo(s.holdTransients) }, { "holdUnexplained", oo(s.holdUnexplained) }, { "lineArt", oo(s.lineArt) },
-             { "frameLog", std::to_string(s.frameLog) }, { "hdrCurve", "\"" + s.hdrCurve + "\"" } };
-    for (int i = 0; i < wire::kRowCount; ++i) {   // the wire rows from the table: the stored word, Auto when unset
-        const std::string w = wire::Word(wire::kRows[i], s.*wire::kMembers<Settings>[i]);
-        m[pm::settings::kTable[wire::kRows[i].desc].field] = w.empty() ? "Auto" : w;
-    }
+    static const std::set<std::string> kNumbers = { "enable", "sdrGamma24", "hdrLimit", "osd", "osdDetail", "onBattery", "displayPeak", "hdrPin", "animMode", "frameLog", "nrTone", "nrStructure", "grainStrength" };
+    Kv m;
+    for (int i = 0; i < settings::kCount; ++i) settings::Visit(s, i, [&](const auto& v) {
+        const settings::Desc& d = settings::kTable[i];
+        if constexpr (stored::kText<std::remove_cvref_t<decltype(v)>>) m[d.field] = Shown(std::wstring(v.begin(), v.end()));
+        else if (stored::Stored(d)) { const std::wstring w = stored::TextOf(d, v); m[d.field] = kNumbers.count(d.field) ? G(double(v)) : w.empty() ? "Auto" : N(w); }
+    });
     return m;
 }
 Kv Stored(HKEY root) {
@@ -121,7 +112,7 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"OnBattery", { L"Light", L"Same", L"same" } },
     { L"FrameLog", { L"0", L"1", L"On", L"#7" } },
 };
-// Neural Rendering: the drop-down and its legacy mirror are read together (NrFromStored): their cross product, nullptr = absent
+// Neural Rendering: the drop-down and its legacy mirror are read together (the row's mirror): their cross product, nullptr = absent
 const std::vector<const wchar_t*> kNr = { nullptr, L"Off", L"Auto", L"Custom", L"On", L"1", L"0", L"junk" };
 const std::vector<const wchar_t*> kCleanUp = { nullptr, L"Off", L"On", L"Auto", L"1", L"0", L"Custom", L"junk" };
 // the stored version numbers: absent (before version 2 existed), 1, 2, plus out-of-range ones that _wtoi still reads

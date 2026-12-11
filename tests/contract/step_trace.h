@@ -11,33 +11,9 @@
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include "logic/auto/step/window.h"   // the window facts (WindowSample, CostFacts, SwapFacts)
 
 namespace pm::step {
-
-// the renderer's own counts for one window (the screen evidence)
-enum class ScrUnknown : uint8_t { No, Stuck, Reset, Straddle };
-struct Screen { uint32_t expected = 0, drawn = 0, rdrop = 0; bool known = false; ScrUnknown unknown = ScrUnknown::No; int qpState = -1; };
-
-// one 250 ms admission window: delivery counts and the window's own facts
-struct WindowSample {
-    double nowMs = 0, winMs = -1;
-    int level = 0; uint32_t mult = 0; double srcStepMs = 0, refreshHz = 0;
-    uint64_t pres = 0, late = 0, dropped = 0, lateRaw = 0, heldOnTime = 0;
-    Screen scr;
-    bool holdExcused = false, heldNetOn = false;
-};
-// the core's measured costs as the window saw them (today's stats; later the measurement account)
-struct CostFacts {
-    int statsOk = -1, busyRun = 0;
-    double fullRecentMs = -1; int fullRecentN = 0; double reducedRecentMs = -1; int reducedRecentN = 0;
-    double ratio = -1, routeMs = 0, predictedFull = -1, budget = -1, ageMs = -1;
-};
-// the seamless swap / quick start as the window saw it (-1 = no such moment)
-struct SwapFacts {
-    bool open = false, oldAttached = false, quickPhase = false, traceOpen = false, transition = false;
-    double msSinceStart = -1, msSinceHandover = -1, msSinceTeardown = -1;
-    uint32_t landSerial = 0;
-};
 
 // the state columns: written AFTER the window's decision (grace after its decrement etc.)
 struct TraceState { int grace = 0, histN = 0, probing = 0, goodRun = 0, suspicion = -1; double backoffS = 0, holdUntilLeftMs = 0; };
@@ -49,7 +25,7 @@ struct TraceScr { uint32_t expected = 0, drawn = 0, rdrop = 0; int bits = 0; }; 
 struct TraceRec {
     bool has = false; std::string ev; int flags = 0; double swapAgeMs = -1; int lock = -1, graceIn = -1, histIn = -1, goodIn = -1; uint64_t ladWord = 0; TraceLad lad;
     double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0, scrN = 0; TraceScr scr[8];
-    bool hasDec = false; double dec[17] = {};   // S2a-2 (kTraceDecColumns)
+    bool hasDec = false; int decN = 0; double dec[17] = {};   // S2a-2 (kTraceDecColumns); decN = the values the line had
 };
 struct TraceRow {
     WindowSample w; CostFacts cost; SwapFacts swap; TraceState after;
@@ -99,7 +75,8 @@ inline bool ParseRec(Cursor& c, TraceRec& x)
         && c.d(l.msSinceHalfUp) && c.i(l.liftedCap) && c.b(l.costPending) && c.d(l.costPendingMs) && c.i(l.costAsk) && c.i(l.costTaken) && c.b(l.costDead)
         && c.b(l.lowerDead) && c.i(l.lowerFails) && c.d(l.lowerRetryMs) && c.i(l.deadFails) && c.d(l.deadRetryMs) && c.b(l.costHeld) && c.b(l.costWithdrawn)
         && c.d(x.sinceUpMs) && c.d(x.sinceDownMs) && c.d(x.sinceProbeMs) && c.i(x.changes) && c.i(x.rung2Retrips) && c.i(x.costLowerRetrips) && c.i(x.scrN) && c.str(hist);
-    for (int i = 0; x.has && c.pos <= c.s.size() && i < kTraceDecColumns; ++i) { x.has = c.d(x.dec[i]); x.hasDec = true; }   // S2a-2: all or none
+    for (int i = 0; x.has && c.pos <= c.s.size() && i < kTraceDecColumns; ++i) { x.has = c.d(x.dec[i]); x.hasDec = true; ++x.decN; }   // S2a-2: all or none
+    if (x.has && x.hasDec && x.decN < kTraceDecColumns - 1) return c.fail("decision columns: 16 (before out_graph) or 17");
     if (!x.has) return false;
     if (c.pos <= c.s.size()) return c.fail("too many columns");
     if (x.ev != "win" && x.ev != "plan") return c.fail("ev not win/plan");
