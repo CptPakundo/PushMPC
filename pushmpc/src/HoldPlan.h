@@ -44,7 +44,7 @@ inline constexpr uint32_t kHoldUnexplained = 64u;     // P55: objects no motion 
 // plan whose drawing is redrawn at its end is held as drawn (the host's span verdict, round 16), as in Full. Drawn parts
 // in the generated frames stay with the hold compose (held, camera-warped, until their own next drawing). Before P51
 // (P44/P45) Camera only ran no repair, so its pans kept the pulldown stop.
-// P44: holdOn must be THIS graph's (pushcore runs initHold before initRepair): read before initHold, a cold open saw
+// P44: holdOn must be THIS graph's (pushcore runs initHold before the source repair starts): read before initHold, a cold open saw
 // false and a warm reload the graph before's true.
 inline bool HoldRepairWanted(bool holdOn, AnimMode m0, AnimMode m1) { return !holdOn || m0 != AnimMode::Off || m1 != AnimMode::Off; }
 // P44: the hold-only path pushes the drawn evidence (the content gate's only input) itself where Camera only runs without

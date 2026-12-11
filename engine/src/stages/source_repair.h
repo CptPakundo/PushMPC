@@ -1,7 +1,14 @@
-// repair_state.h: the state of the source repair: its span streams and the frames under way (its plans: planner.h)
+// source_repair.h: the source repair in the form stage.h asks for: the held parts of a source frame get the span stream's picture between their two drawings,
+// in the frame's ingress slot, before the graph takes it (HeldFrames.h PlanRepairs makes the plans: planner.h). Its passes stand in source_repair.cpp, the
+// generators it draws the pictures with in span_streams.cpp. It is given what it reads and one call for a plan, never the core.
 #pragma once
-#include "engine/src/core_types.h"
+#include "engine/src/core_state.h"
 #include "engine/src/gpu_timers.h"
+#include "engine/src/gpu_work.h"
+#include "engine/src/stages/held_state.h"
+#include "engine/src/stages/hold_compose.h"
+#include "engine/src/stages/planner.h"
+#include "engine/src/stages/stage.h"
 #include "pushmpc/src/PushCoreRegion.h"   // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/src/PushCoreSpanGuard.h"   // ... and the hold on cuts of its span streams
 #include "pushmpc/src/RepairSequence.h"   // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
@@ -11,16 +18,91 @@
 #include "veyra/gfx/AmfFrcBackend.h"
 #include "veyra/gfx/FsrFgPresenter.h"   // VEYRA_FSR_PAIR_API: the anime FSR pair hunks of the engine patch named in scripts/engine-pin.json
 #include <atomic>
-#include <deque>
+#include <cstdlib>
+#include <functional>
 #include <map>
 #include <set>
 #include <thread>
 #include <tuple>
+#include <utility>
 
 namespace pushmpc::core {
 
-// source repair: the generators of its span streams
-struct SpanStreams {
+class SourceRepairStage {
+public:
+    static constexpr stagecost::Stage kStage = stagecost::Repair;
+    // what the repair reads; all of it lives as long as the stage
+    struct Reads {
+        const OpenConfig* config = nullptr; const SourceInterval* interval = nullptr; const IngressRing* slots = nullptr;
+        HeldRoute* route = nullptr;                                    // the frames that wait, the drawn evidence (a planned frame adds its own)
+        HoldComposeStage* hold = nullptr; const std::atomic<bool>* drawnNow = nullptr;   // the animation mode; it is told each whole lay-in (wholeLaidOf)
+        const FramePlanner* planner = nullptr; StageTiming* timing = nullptr; pushmpc::stagecost::Window* costFull = nullptr;
+        std::function<bool(uint64_t, PlanResult&)> takePlan;           // a frame's plan through the held route's still gate, asked when its turn comes
+    };
+    // what the graph being opened asks for
+    struct Ask { bool wanted = false, vfgStream = false; uint32_t vfgQuality = 0, graphMultiplier = 1; bool noBudget = false, lineArt = false; };
+    void reads(GpuWork& gpu, Reads on) { gpu_ = &gpu; on_ = std::move(on); }
+    bool open(Device11& device);   // its shaders; false = not available here (why())
+    bool ready() const { return repairPass.ready(); }
+    const std::string& why() const { return repairPass.why(); }
+    bool start(const Ask& ask);    // for one graph, after open: a span stream and its textures; true = it runs (every frame needs a plan)
+    bool runs() const { return spanVfgOk && repairPass.ready(); }
+    void logClose(uint64_t repeats);   // the close line of one graph; repeats: the phase-locked repeats the held test found
+    void close();                  // the span streams of one graph
+    // the full cascade (research P8); PUSHMPC_REPAIR_CASCADE=0 turns it off (the queue then still looks 6 ahead)
+    static bool cascadeOn() { const char* e = std::getenv("PUSHMPC_REPAIR_CASCADE"); return !(e && std::atoi(e) == 0); }
+    static bool repairEnvOff() { const char* e = std::getenv("PUSHMPC_REGION_REPAIR"); return e && std::atoi(e) == 0; }
+    // a midpoint span stream can start: AMD FRC on an AMD GPU with the AMF runtime, else FSR 3.1's pair call
+    static bool midStreamPossible(const Device12& device) {
+        if (device.ctx.adapter().vendorId == 0x1002 && veyra::gfx::AmfFrcBackend::runtimeInstalled()) return true;
+#ifdef VEYRA_FSR_PAIR_API
+        return true;
+#else
+        return false;
+#endif
+    }
+    void lowSpanEager(bool quickGateArmed);   // with the open: see lowEager
+
+    // the frames: every tested frame's slot; a frame taken for the graph while its repair runs
+    void ingested(uint64_t seq, uint32_t slot) { while (slotOf.size() > IngressRing::kIngressSlots) slotOf.erase(slotOf.begin()); slotOf[seq] = slot; }
+    void begin(Pending p, const ReadyGraph& r) { repJob.active = true; repJob.p = std::move(p); repJob.r = r; repairStart(); }
+    int repairAdvance(bool& done);   // runs the steps; done = every step's lay-in issued (the frame may go to the graph; always within this call)
+    bool busy() const { return repJob.active; }
+    const Pending& frame() const { return repJob.p; }
+    std::pair<Pending, ReadyGraph> take() { std::pair<Pending, ReadyGraph> out{ std::move(repJob.p), repJob.r }; repJob = {}; return out; }
+    bool isAhead(uint64_t seq) const { return repairedAhead.count(seq) != 0; }       // repaired already, as a future end
+    bool takeRepaired(uint64_t seq) { return repairedSeq.erase(seq) != 0; }          // once, when the frame goes to the graph
+    double takePendingMs() { return std::exchange(pendingRepairMs, 0.0); }           // the repair queued ahead of the next frame's graph work
+    void drop() { repJob = {}; repSeq.Reset(); layIn = {}; }                         // the queue is emptied: no frame under repair
+    void forget();                                                                   // a seek, a queue that starts over
+    void warmed() { repairedSeq.clear(); pendingRepairMs = 0; }                      // the warm-up's frames are not the stream's
+
+    void collectRepairTimes();
+    uint64_t oldest() const { return repairTimer.oldest(); }
+    uint64_t frames() const { return repairedFrames; }
+    uint64_t parts() const { return repairedParts; }
+
+private:
+    void repairStart();
+    int repairWith(Pending& p, PlanResult& plan, bool own);
+    int issueLayIn();
+    static bool repairDetailOff() { const char* e = std::getenv("PUSHMPC_REPAIR_DETAIL"); return e && std::atoi(e) == 0; }
+    // the span streams (span_streams.cpp)
+    bool lowReady() const { return spanLowState.load(std::memory_order_acquire) == 2 && !spanLowInit.joinable(); }
+    void lowSpanRelease(const char* why);
+    void lowSpanPoll();
+    void layInPathLog();
+    ID3D12GraphicsCommandList* regionBegin();
+    bool regionSubmit();
+    void regionEndTiming();
+    bool midpoint(ID3D12Resource* x, uint64_t xKey, ID3D12Resource* y, uint64_t yKey, RgbSlot& out, uint64_t ready11);
+    void shutdownMid();
+    RgbSlot* rgbOf(uint64_t seq);
+
+    GpuWork* gpu_ = nullptr;
+    Reads on_;
+    bool noBudget = false;   // TEST ONLY (round 17): every span admitted (deterministic arms)
+    // ---- the generators of the span streams
     // ---- per-region re-timing: source repair (HeldFrames.h PlanRepairs, PushCoreRegion.h) ----
     // Before a source frame goes to the graph, each part of it that is held between two of its drawings (d0 < s < d1, both
     // in the queue: the lookahead) is replaced by the span stream's frame of the pair d0 -> d1 at the part's phase, inside
@@ -37,6 +119,7 @@ struct SpanStreams {
     // an effect load) once the budget keeps dropping spans and >= 1 GB of video memory is free; released when idle.
     veyra::pipeline::VfgBackend spanLow;
     std::thread spanLowInit;
+    enum { kLowFailed = 3 };
     std::atomic<int> spanLowState{0};                          // 0 none, 1 being made, 2 ready, 3 failed (not again in this graph)
     std::atomic<double> spanLowLoadMs{0.0};
     pushmpc::held::LowSpanPolicy lowPolicy;
@@ -50,19 +133,9 @@ struct SpanStreams {
     // open runs while the quick graph still plays. Made here on the open's thread (the lazy make's worker is for the
     // submit thread, which must never wait); the lazy make stays for every other case, and the idle release applies.
     uint64_t lowEager = 0;
-};
-
-// source repair: cells, regions and the cadence evidence per frame
-struct RegionState {
+    // ---- RGB copies, the midpoint and the span stream's line pass
     pushmpc::RegionRepair repairPass;
     std::map<uint64_t, uint32_t> slotOf;                       // seq -> ingress slot (while it is alive)
-    static constexpr uint32_t kEvidencePairs = 240;            // the pairs the evidence looks back over
-    pushmpc::held::CadenceEvidence evidence{kEvidencePairs};              // the live-action gate for partly held frames
-    pushmpc::held::CadenceEvidence partialEvidence{kEvidencePairs};       // round 17: exact partial holds only (DrawnEvidence)
-};
-
-// source repair: RGB copies, the midpoint and the span stream's line pass
-struct MidpointState {
     std::vector<RgbSlot> rgbSlots; uint32_t rgbNext = 0;
     RgbSlot repSlots[pushmpc::RegionRepair::kMaxParts];        // the span stream's frames of this source frame's parts
     // Midpoint-only span streams (2x black boxes; HeldFrames.h PlanMidpoints): AMD AMF FRC (AMD driver) or FSR 3.1 frame
@@ -89,10 +162,7 @@ struct MidpointState {
     int64_t midPts = 0;
     uint64_t midCalls = 0, midApprox = 0;                      // midpoint calls; parts at an approximate phase (threes)
     double midErrSum = 0;                                      // their phase error (sum, in spans)
-};
-
-// source repair: thresholds, command lists and timestamp queries
-struct RepairPassState {
+    // ---- thresholds, command lists and timestamp queries
     ComPtr<ID3D11Texture2D> repairOut;                         // NV12 / P010 with plane UAVs
     uint64_t pairA = UINT64_MAX, pairB = UINT64_MAX; int pairParity = 0;   // what the span stream holds now
     pushmpc::SpanGuard spanGuard;                              // the hold on cuts, for every span stream
@@ -104,17 +174,13 @@ struct RepairPassState {
     uint64_t partlyKept = 0;   // round 18: partly held frames the repair left as they are (LayInAllowed), for the close line
     uint64_t partsKept = 0;    // round 18: per-cell parts of wholly held frames left as they are (LayInPart)
     uint64_t repairWhy[10]{};  // spans / frames not repaired: gate (no animation evidence), budget (graph over it), no part, no RGB copy, capture, generate, copy, composite; 8: budget (one new span per frame); 9: redrawn (held as drawn, round 16)
-    enum { kWhyCapture = 4, kWhyGenerate = 5, kWhyCopy = 6 };   // the steps of a span stream among them
+    enum { kWhyCapture = 4, kWhyGenerate = 5, kWhyCopy = 6, kWhyRedrawn = 9 };   // the steps of a span stream among them
     // the repair's GPU time: D3D12 timestamps around its span-stream work, per repaired frame (16 in flight)
     GpuTimer12 repairTimer; uint32_t repairSpanNext = 0; int repairSpan = -1;   // the open span's slot
     uint64_t repairOf = 0;     // the source frame under repair
-};
-
-// source repair: the frames, jobs and lay-ins under way
-struct RepairFrames {
+    uint64_t gateWhy[4] = {};   // round 17: repair gate decisions by reason (RepairGate), for the close line
+    // ---- the frames, jobs and lay-ins under way
     std::set<uint64_t> repairedSeq;                          // repaired source frames not given to the graph yet
-    struct GraphMark { Clock::time_point t; bool repaired, composed; };
-    std::deque<GraphMark> graphMarks;                        // per source frame given to the graph (the last 3 s)
     double pendingRepairMs = 0;   // the repair queued for the frame that goes to the graph next (admission's queue prediction)
     std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint8_t> spanDecision;   // (d0, d1, pair start) -> SpanRoute for the whole span (drop, main, Low)
     std::vector<uint8_t> routes;                               // repairWith: the route (SpanRoute) of each kept part
@@ -147,6 +213,11 @@ struct RepairFrames {
     LayIn layIn;
     uint64_t layIns = 0;   // lay-ins issued (the teardown line)
     bool layInLogged = false;
+};
+static_assert(Stage<SourceRepairStage>);
+
+struct RepairState {
+    SourceRepairStage repair;
 };
 
 }  // namespace pushmpc::core

@@ -11,8 +11,6 @@
 
 namespace pushmpc::core {
 
-constexpr double kBudgetShare = 0.85;   // of the source interval: above it the extras are over the budget (HeldFrames.h HoldShed)
-constexpr double kP95 = 0.95;
 
 // ---- anime round 5: the hold compose ----
 // The verdict split (test only, not in the UI): PUSHMPC_SPLIT=<A>|<B> (or HKCU\Software\PushMPC\Test\Split, a string),

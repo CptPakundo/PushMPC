@@ -45,7 +45,7 @@ using namespace pushmpc::held;
 
 static int g_fail = 0, g_checks = 0;
 // Round 16: what the host lays in. PlanRepairs keeps a redrawn part with its verdict (the host decides once per span, at
-// its first frame: PushCoreGpu.cpp repairWith); a single plan's view: the parts not judged redrawn.
+// its first frame: source_repair.cpp repairWith); a single plan's view: the parts not judged redrawn.
 template <class... A> static std::vector<RepairGroup> PlanLaid(A&&... a)
 {
     auto g = PlanRepairs(std::forward<A>(a)...);

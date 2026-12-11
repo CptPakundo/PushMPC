@@ -1186,7 +1186,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, held ? 1u : 0u });
             // the verdict is kept with the part, not applied here: the parts differ a little from frame to frame (the keys),
             // so a span could be laid in at one held frame and held at the next (a step forward and back); the host decides
-            // once per span, at its first frame (PushCoreGpu.cpp repairWith, spanDecision)
+            // once per span, at its first frame (source_repair.cpp repairWith, spanDecision)
             r.redrawn = held;
             if (held && stats) ++stats->redrawn;
         }
@@ -1462,7 +1462,7 @@ inline bool LayInAllowed(bool wholly, bool repeat) { return wholly || repeat; }
 // 30.064 / 30.230 s) and a doubled arm on another (27.995 s, 1 of 2 reps), each laid in with 86-124 unexplained cells
 // of 1700-1950 judged. Without it these held frames show their source drawing, as with the route off.
 inline bool LayInPart(const RepairGroup& g) { return g.whole; }
-// Round 17: may the source repair start a span of this frame (PushCoreGpu.cpp repairWith)? With the drawn evidence (or
+// Round 17: may the source repair start a span of this frame (source_repair.cpp repairWith)? With the drawn evidence (or
 // Animation On) any part; without it only a phase-locked repeat (RepeatCadence: a copy of the frame before, by
 // measurement) and a wholly held frame inside a locked cadence (CadenceLock: a regular held / distinct pattern, a clean
 // pulldown repeat or a steady frame rate; irregular dropped frames of a game or a recording do not lock).

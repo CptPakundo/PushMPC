@@ -121,6 +121,9 @@ struct DeadlineClock {
     uint64_t deadlineFlushes = 0, deadlineGraphBase = 0; bool inDeadline = false;   // base: the count at this graph's start (round 12's per-graph line)
 };
 
+// the budget of a source frame: the share of the source interval the graph and the stages beside it may take, at this percentile of their cost
+inline constexpr double kBudgetShare = 0.85, kP95 = 0.95;
+
 // GPU ms per stage, and the D3D11 timer they are read with
 struct StageTiming {
     pushmpc::stagecost::Window costRepair{.cap = 64};
@@ -129,6 +132,8 @@ struct StageTiming {
     // the graph carried (repaired, composed) over the last 3 s, for the shares. Measured only: nothing here is estimated.
     pushmpc::stagecost::Window costCompose{.cap = 64}, costTest{.cap = 64};
     GpuTimer11 routeTimer;
+    struct GraphMark { Clock::time_point t; bool repaired, composed; };
+    std::deque<GraphMark> graphMarks;                        // per source frame given to the graph (the last 3 s)
     static constexpr uint32_t kComposeSpan = 0x100;   // a span's tag: a compose | what the pair carried; without it a test
     FrameSpans spans;
     int64_t calibratedAt = 0;   // the graph queue's clock

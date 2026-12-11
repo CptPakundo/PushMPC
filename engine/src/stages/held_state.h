@@ -1,8 +1,10 @@
 // held_state.h: the state of held-frame re-timing: the queue, the route's gate, the marks and the ledgers its log lines are made from
 #pragma once
 #include "engine/src/core_types.h"
+#include "veyra/Log.h"
 #include <atomic>
 #include <deque>
+#include <format>
 #include <map>
 #include <set>
 
@@ -56,6 +58,39 @@ struct HeldRoute {
     std::deque<DetPending> detPending;     // disarmed: tested frames whose result is not read yet (source order)
     bool routeWaitLogged = false;
     bool routeProofLogged = false;         // "first held frame re-timed" once per arming (a live proof; the totals come at teardown)
+    static constexpr uint32_t kEvidencePairs = 240;            // the pairs the evidence looks back over
+    pushmpc::held::CadenceEvidence evidence{kEvidencePairs};              // the live-action gate for partly held frames
+    pushmpc::held::CadenceEvidence partialEvidence{kEvidencePairs};       // round 17: exact partial holds only (DrawnEvidence)
+    // round 17: held frames whose held / distinct pattern is locked (HeldFrames.h CadenceLock: a regular cadence, e.g. a 24p
+    // pan pulled to 29.97 whose repeat the strict test already holds): repaired whole without the drawn evidence, as a
+    // phase-locked repeat is (submit thread)
+    std::set<uint64_t> cadenceLockedSeq;
+    // The live-action gate for PARTLY held frames (a wholly held frame is always repaired): animation repeats its drawings
+    // to the noise floor, live action never does (HeldFrames.h CadenceEvidence). Round 18: Animation On (heldFrames 2) arms
+    // the route but no longer opens this gate (HeldFrames.h ContentGate): the content decides as in Auto.
+    // Round 17 (HeldFrames.h DrawnEvidence): the held drawings must include exact PARTIAL holds (a part held between two
+    // of its own drawing steps while the rest of the picture changes: layers). Wholly held frames alone are no proof of
+    // drawn animation (MEASURED: a game capture with irregular dropped frames gave 289 wholly held frames and 0 exact
+    // partial holds in 518; TV anime 20 of 230 frames; a 24p-in-29.97 anime pan 0 of 480: its repeats keep their own rule;
+    // round 19, a part's cells counted as they are: the game 3 of 515, that anime 52 of 314)
+    bool animationGate(uint32_t heldFrames) { const bool e = evidence.Animation(); return pushmpc::held::ContentGate(heldFrames, e, partialEvidence.Size(), partialEvidence.Ratio()); }
+    // the drawn evidence of one planned frame (the content gate, animationGate): wholly held frames and exact partial holds
+    void pushDrawnEvidence(const PlanResult& plan, uint64_t seq, int64_t pts, bool trace) {
+        using namespace pushmpc::held;
+        bool exact = false;
+        for (const auto& g : plan.groups) exact |= IsExactRepeat(g);
+        // round 16: a phase-locked repeat (a pulldown) is repaired as a wholly held frame, but it says nothing about drawings
+        const DrawnPush d = DrawnEvidencePush(plan.repeat, plan.wholly, exact);
+        evidence.Push(d.evidence);
+        partialEvidence.Push(d.partial);
+        if (trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", seq, double(pts) / 1e7,
+            plan.repeat ? "a repeat (none)" : plan.wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
+    }
+    void routeProof(uint64_t seq, int64_t pts, const char* how) {
+        if (routeProofLogged) return;
+        routeProofLogged = true;
+        veyra::log::info("pushcore", std::format("held-frame route: first held frame re-timed since it armed: source frame {} (pts {:.3f} s), {}", seq, double(pts) / 1e7, how));
+    }
 };
 
 // flash and insert marks, for the round 6 hold without re-timing
@@ -133,12 +168,7 @@ struct PumpLedger {
     bool carriedArmed = false;
     // round 8b, pushcore_routeAdopt: the gate of the instance before (closed already, the same file) from the host's blob
     bool adoptPending = false;
-    // round 17: held frames whose held / distinct pattern is locked (HeldFrames.h CadenceLock: a regular cadence, e.g. a 24p
-    // pan pulled to 29.97 whose repeat the strict test already holds): repaired whole without the drawn evidence, as a
-    // phase-locked repeat is (submit thread)
-    std::set<uint64_t> cadenceLockedSeq;
     int seqFeedSite = 0;   // P675g TEST ONLY: which routeFeed call site (for the per-seq record)
-    uint64_t gateWhy[4] = {};   // round 17: repair gate decisions by reason (RepairGate), for the close line
     // P437 (log only): the drained head waiting for its plan (p437*) and for any reason (p437Head*)
     uint64_t p437Seq = UINT64_MAX; Clock::time_point p437Since{};
     uint64_t p437HeadSeq = UINT64_MAX; int p437HeadWhy = 0; bool p437HeadLogged = false; Clock::time_point p437HeadSince{};
