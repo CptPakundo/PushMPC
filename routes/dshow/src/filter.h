@@ -675,7 +675,7 @@ private:
     pm::step::Evidence m_ev; pm::step::Pace m_pace;   // the stepper's state on the delivery thread (logic/auto/step/window.h)
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
     int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0); }   // S2a
-    // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::kAdmBusyJudgeAfter, delivery thread only)
+    // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::step::TickEntry, delivery thread only)
     int m_admBusyRun = 0;
     bool m_admLastSwapOpen = false, m_admLastOldAttached = false;
     uint32_t m_admLastPlan = 0;   // CAD-5: the running plan at the last locked tick (a busy window keeps it; a change = straddle)

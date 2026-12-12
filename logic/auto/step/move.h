@@ -179,6 +179,19 @@ public:
         }
     }
 };
+// R22: the tick's exits before the step, in the host's order, ONE path (AdmissionTick and the replay of tests/contract/step_trace.cpp run it):
+// not judged (admission off, one multiplier, reloading, not active); the core lock tried; the facts gate (R9, in that hold); the lock busy
+// fewer than kBusyJudgeAfter windows in a row (lost); else judged with the lock, or from the delivery counts (P324). busyRun: the caller's count
+inline constexpr int kBusyJudgeAfter = 3;
+enum class Entry : uint8_t { NotJudged, FactsMoved, Busy, BusyJudged, Locked };
+template <class TryLock, class MovedNow> Entry TickEntry(bool judged, TryLock&& tryLock, MovedNow&& moved, int& busyRun)
+{
+    if (!judged) return Entry::NotJudged;
+    const bool locked = tryLock();
+    if (moved()) return Entry::FactsMoved;
+    if (locked) { busyRun = 0; return Entry::Locked; }
+    return ++busyRun < kBusyJudgeAfter ? Entry::Busy : Entry::BusyJudged;
+}
 struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; uint32_t graph = 0; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started; the epoch of the graph word it belongs to
 // The count rule a new graph carries (R1), one row per site: ladder = the ladder starts over (its reset is raised, the word moves to the next
 // epoch); counts = the window history and the clean count start over; grace = the new graph's grace is set (else kept as it runs). The

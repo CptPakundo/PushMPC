@@ -397,7 +397,7 @@ constexpr const char* kAdmCsvHeader =
 // S2a: the record tail (log-only, nothing in the product reads it), appended after scr_unknown: the inputs the 51 columns lack,
 // so a replay can feed the stepper every fact of both Auto loops (ev win = an admission window, plan = a 1 s Auto tick)
 enum AdmRecFlag : int { kRecAdmOn = 1, kRecReloading = 2, kRecActive = 4, kRecRunning = 8, kRecFlushed = 16, kRecRateChanged = 32,
-                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512 };   // kRecCtl: the whole ctl, else from the word
+                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out
 struct AdmRec {
     const char* ev = "win"; int flags = 0; double swapAgeMs = -1; int lock = -1;   // swap age: the core's m_swapQpc clock; lock -1 not reached, 0 busy, 1 taken
     int graceIn = -1, histIn = -1, goodIn = -1;   // at the tick's entry: a between-window change = the previous row's after vs these
@@ -407,9 +407,6 @@ struct AdmRec {
 };
 // S2a-2: Decide's inputs as the tick's real Decide call saw them (-1 = not reached this tick: an early exit)
 inline constexpr int kDecIn = 17;
-// P324: from this many admission windows in a row with the core lock busy, a window is judged from the delivery counts
-// with the last locked window's swap state (the filter's delivery thread and the replay classifier read this one value)
-inline constexpr int kAdmBusyJudgeAfter = 3;
 constexpr const char* kAdmRecTail =
     "ev,flags,swap_age_ms,lock,grace_in,hist_n_in,good_in,lad_word,lad_level,rung2_on,half_on,cap,pending,pending_ms,half_dead,half_retrips,ms_since_half_up,"
     "lifted_cap,cost_pending,cost_pending_ms,cost_ask,cost_taken,cost_dead,lower_dead,lower_fails,lower_retry_ms,dead_fails,dead_retry_ms,cost_held,"

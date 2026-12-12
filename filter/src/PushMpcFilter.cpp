@@ -276,13 +276,14 @@ void CPushMpcFilter::AdmissionTick()
         m_scrLastLevel = row.level; m_scrLastMult = row.mult;
     }
     const char* admAction = nullptr;   // P455: the CSV line's action (set where the tick steps; else derived from the exit)
+    using Entry = pm::step::Entry; Entry entry = Entry::NotJudged;   // R22: the tick's entry exit (pm::step::TickEntry, below)
     auto admCsv = [&](const char* exitWhy, int feed) {
         if (!m_admCsv) return;
         row.grace = m_admGrace; row.histN = m_ev.histN; row.goodRun = m_ev.good; row.backoffS = m_pace.backoffS;
         row.holdUntilLeftMs = m_pace.holdUntil > q ? QpcMs(m_pace.holdUntil - q) : 0.0; row.heldNetOn = m_heldNetOn.load();
         const char* action = admAction ? admAction : feed < 0 ? "reset" : (feed == 2 && std::strncmp(exitWhy, "history pushed", 14) == 0) ? "keep" : "left out";
         rec.flags = RecFlags() | pm::kRecCtl | (flushed ? pm::kRecFlushed : 0) | (rateChanged ? pm::kRecRateChanged : 0) | (ladTop.reset ? pm::kRecLadReset : 0)
-            | (pm::LadderNewGraphSince(m_ladSeen, m_ladWord.load()) ? pm::kRecNewGraph : 0);   // S2a: a new graph since this tick's view
+            | (pm::LadderNewGraphSince(m_ladSeen, m_ladWord.load()) ? pm::kRecNewGraph : 0) | (entry == Entry::FactsMoved ? pm::kRecFactsMoved : 0);   // S2a: a new graph since this tick's view
         rec.ladWord = m_ladWord.load(); rec.lad = m_rungs.ctl; rec.scr = m_ev.scr; rec.changes = m_pace.changes; rec.rung2Retrips = m_rungs.rung2.count; rec.costLowerRetrips = m_rungs.lower.count;
         rec.sinceUpMs = m_pace.lastUp ? QpcMs(q - m_pace.lastUp) : -1; rec.sinceDownMs = m_pace.lastDown ? QpcMs(q - m_pace.lastDown) : -1; rec.sinceProbeMs = m_pace.lastProbe ? QpcMs(q - m_pace.lastProbe) : -1;
         pm::AdmRecWrite(m_admCsv, row, rec, action, exitWhy);
@@ -341,11 +342,6 @@ void CPushMpcFilter::AdmissionTick()
         Log(pm::SwapTraceLine({ QpcMs(q - trStart), phase, why.c_str(),
             pres, late, dropped, m_fgLevel.load(), m_admGrace, trExcused, built.c_str(), designed.c_str() }));
     };
-    if (!m_cfg.admission || m_facts->mult < 2 || m_facts->reloading || m_facts->mode != Mode::Active) {
-        pm::step::NotJudged(m_ev);
-        trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1);
-        return;
-    }
     int level = m_fgLevel;
     PushCoreStats st = { sizeof(st) };
     bool statsOk = true;
@@ -353,13 +349,16 @@ void CPushMpcFilter::AdmissionTick()
     bool oldAttached = false;                    // P289: an old graph still attached after a handover (m_facts->old, under m_coreLock)
     bool busyJudged = false; pm::BusySwapPath busyPath = pm::BusySwapPath::NoLiveSwap;   // P351: the busy-lock fallback's swap-excuse path
     {
-        // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
-        std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock); rec.lock = lk.owns_lock();
-        // R9 (pm::step::kTickFactsRead): the multiplier, reloading and active above were read later than the word; the swap and the old graph
-        // below are read in this hold. A writer's scope open at the tick top or begun since makes them another view than this tick's: the window is lost
-        if (m_facts.Moved(m_factsSeen)) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
-        if (lk.owns_lock()) {
-            m_admBusyRun = 0; m_admBusyPathLogged = -1;
+        // R22: the exits before the step are one path, pm::step::TickEntry (the replay runs it too). The try-lock: the delivery thread never waits for
+        // pushcore. R9 (pm::step::kTickFactsRead): the multiplier, reloading and active were read later than the word; the swap and the old graph
+        // below are read in the lock's hold. A writer's scope open at the tick top or begun since makes them another view than this tick's: lost
+        std::unique_lock<std::mutex> lk(m_coreLock, std::defer_lock);
+        entry = pm::step::TickEntry(m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active,
+            [&] { rec.lock = lk.try_lock(); return rec.lock != 0; }, [&] { return m_facts.Moved(m_factsSeen); }, m_admBusyRun);
+        if (entry == Entry::NotJudged) { pm::step::NotJudged(m_ev); trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1); return; }
+        if (entry == Entry::FactsMoved) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
+        if (entry == Entry::Locked) {
+            m_admBusyPathLogged = -1;
             swapOpen = m_facts->swap; swapMs = m_facts->swap ? QpcMs(q - m_swapQpc) : -1; rec.swapAgeMs = swapMs;
             oldAttached = m_facts->old != nullptr;
             m_admLastSwapOpen = swapOpen; m_admLastOldAttached = oldAttached; m_admLastSwapQpc = m_facts->swap ? m_swapQpc : 0;
@@ -373,16 +372,16 @@ void CPushMpcFilter::AdmissionTick()
             m_halfStatsOk = statsOk; m_halfHandover = oldAttached; m_halfStatsEpoch = pm::LadderUnpack(m_ladSeen).epoch;
             m_halfLiveMax = pm::LadderLiveMultMax(statsOk, st.structSize, PUSHCORE_STATS_SIZE_LIVE_MULT, st.liveMultiplierMax);
             m_halfGraphK = int(m_runSettings.multiplier); m_halfPlanK = int(m_runSettings.plan);   // CAD-18: the running graph k + its plan (the rung's source)
-        } else if (++m_admBusyRun < pm::kAdmBusyJudgeAfter) {
+        } else if (entry == Entry::Busy) {
             trace("skipped: the core lock was busy (this window is lost)", 1); return;
         } else {
-            // P324: the lock stayed busy for pm::kAdmBusyJudgeAfter windows in a row (a graph thread blocked in a stage):
+            // P324: the lock stayed busy for pm::step::kBusyJudgeAfter windows in a row (a graph thread blocked in a stage):
             // judged from this thread's own counts (late, dropped) without pushcore's costs, with the swap state from
             // the last window that had the lock, so a step-down is never lost for whole seconds while frames are late
             swapOpen = m_admLastSwapOpen; swapMs = swapOpen && m_admLastSwapQpc ? QpcMs(q - m_admLastSwapQpc) : -1;
             oldAttached = m_admLastOldAttached;
             st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false;
-            if (m_admBusyRun == pm::kAdmBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", m_admBusyRun));
+            if (m_admBusyRun == pm::step::kBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", m_admBusyRun));
             // P351 (orchestrator decision; PushMpcAdmission.h BusyLockSwapExcuse): the swap excuse may apply only when the
             // swap's live flags (trace atomics, set without the lock) say a swap is open now, before its handover, with the
             // last locked cost figures at most 1 s old; otherwise unchanged (no excuse: real lateness keeps counting). Only

@@ -43,15 +43,19 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     for (int i = 0; i < t.scrN; ++i) { const pm::step::TraceScr& w = t.scr[i]; g.h[i] = { w.expected, w.drawn, w.rdrop, (w.bits & 1) != 0, (w.bits & 2) != 0, (w.bits & 4) != 0, (w.bits & 8) != 0, pm::ScrUnknown(w.bits >> 4) }; }
     g.n = t.scrN; return g;
 }
-// a row with the record (flags kRecCtl) goes through the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the
-// core's swap age, the entry grace and the screen gate come from the record; this side keeps only the exits the loop takes before the step (multiplier,
-// mode, busy skip, flush). graceAbove = the seeded fault's knob (0 = the code's "grace > 0"); busyRun = the record's busy-lock windows in a row up to
-// this one (lock 0 rows since the last lock 1; -1 unknown)
-Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int busyRun)
+// a row with the record (flags kRecCtl) goes through the tick's own path: its entry exits (pm::step::TickEntry, R22: the facts gate included)
+// and the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the gate's flag, the core's swap age, the entry
+// grace and the screen gate come from the record; this side keeps only the flush exit. graceAbove = the seeded fault's knob (0 = the code's
+// "grace > 0"); busyRun = the busy-lock windows in a row, carried from row to row as the host carries it (-1 unknown: chain start)
+Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int& busyRun)
 {
-    const pm::step::TraceRec& x = r.rec;
-    if (!(x.flags & pm::kRecAdmOn) || (x.flags & pm::kRecReloading) || !(x.flags & pm::kRecActive)) return { Cls::NotJudged };
-    if (x.lock == 0 && busyRun < pm::kAdmBusyJudgeAfter) return busyRun < 0 ? Verdict{ Cls::Undetermined, "busy run (chain start)" } : Verdict{ Cls::LeftOut };
+    const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry;
+    const Entry en = pm::step::TickEntry((x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive),
+        [&] { return x.lock != 0; }, [&] { return (x.flags & pm::kRecFactsMoved) != 0; }, busyRun);
+    if (en == Entry::NotJudged) return { Cls::NotJudged };
+    if (en == Entry::FactsMoved) return { Cls::LeftOut };
+    if (en != Entry::Locked && busyWas < 0) { busyRun = -1; return { Cls::Undetermined, "busy run (chain start)" }; }
+    if (en == Entry::Busy) return { Cls::LeftOut };
     if ((x.flags & pm::kRecFlushed) || !(x.flags & pm::kRecRunning)) return { Cls::NotJudged };
     pm::step::Evidence e; pm::step::Pace p; pm::step::WindowFacts f;
     e.scr = Gate(x);   // recorded after this window's push: taken back (the step pushes it again), or the row before where a step reset it at the exit
@@ -71,10 +75,10 @@ Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int
     return { Cls::Judged };
 }
 // an old line without the record: the facts it lacks are inferred, undetermined where blind (mode flags, the lock, the core's swap age, the gate)
-Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0, int busyRun = -1)
+Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0, int* busyRun = nullptr)
 {
     if (r.w.mult < 2) return { Cls::NotJudged };
-    if (r.rec.has && (r.rec.flags & pm::kRecCtl)) return ClassifyRec(r, prev, graceAbove, busyRun);
+    if (int none = -1; r.rec.has && (r.rec.flags & pm::kRecCtl)) return ClassifyRec(r, prev, graceAbove, busyRun ? *busyRun : none);
     if (Recorded(r) == Cls::NotJudged) return { Cls::Undetermined, "mode flags / flush / running / new-graph event" };
     if (r.why.rfind("skipped: the core lock was busy", 0) == 0) return { Cls::Undetermined, "core lock state" };
     const uint64_t pres = r.w.pres, late = r.w.late;
@@ -118,7 +122,7 @@ std::string Rewrite(const TraceRow& r)
 }
 struct Tally;
 int ReplayRc(const Tally& all, const Tally& fault);
-struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0; std::map<std::string, int> missing, mism; };
+struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0; std::map<std::string, int> missing, mism; };
 // one trace's lines through the reader + classifier (the chain restarts at a header line)
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
 {
@@ -133,8 +137,8 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
             std::printf("identity: read  %s\n          wrote %s", raw.c_str(), w.c_str());
         if (p.row.rec.has && p.row.rec.ev == "plan") { ++t.plans; continue; }   // S2b: a 1 s Auto tick is no window: not `prev`, the chain goes on
         ++t.rows;
-        if (p.row.rec.has && p.row.rec.lock >= 0) busy = p.row.rec.lock ? 0 : busy < 0 ? -1 : busy + 1;
-        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, busy);
+        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy);
+        t.leftRec += Recorded(p.row) == Cls::LeftOut; t.leftRep += v.cls == Cls::LeftOut;
         if (v.cls == Cls::Undetermined) { ++t.undetermined; ++t.missing[v.missing]; }
         else if (v.cls == Recorded(p.row)) ++t.matched;
         else { ++t.mismatched; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
@@ -195,6 +199,10 @@ LOGIC_MODULE(step)
     CHECK(Classify(g.row, &one).cls == Cls::LeftOut);
     CHECK(Classify(g.row, &one, 1).cls == Cls::Judged);
     CHECK(Classify(pm::step::ParseTraceLine(kRec).row, nullptr).cls == Cls::Judged);   // S2b: the record's entry grace 0 needs no previous row
+    // R22: the replay runs the tick's one entry path, the facts gate included: the same record with the gate's flag (1024) is left out
+    std::string moved = kRec; moved.replace(moved.find(",win,269,"), 9, ",win,1293,");
+    moved.replace(moved.find("keep,\"history pushed, keep\""), 27, "left out,\"skipped: the graph's facts moved since this tick's top (this window is lost)\"");
+    CHECK(Classify(pm::step::ParseTraceLine(moved).row, nullptr).cls == Cls::LeftOut);
 }
 
 // State -> Running: one row per fact's rule. Running = guard, method, quality, multiplier, rung 2, cost code, floor, NR size
@@ -949,6 +957,7 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
     std::printf("folder | run date (file time) | rows | matched | mismatched | undetermined | rejected | identity fails\n");
     for (auto& [k, t] : per) std::printf("%s | %s | %d | %d | %d | %d | %d | %d\n", k.c_str(), dates[k].c_str(), t.rows, t.matched, t.mismatched, t.undetermined, t.rejected, t.identityFail);
     std::printf("TOTAL rows %d plan_rows %d matched %d mismatched %d undetermined %d rejected %d identity_fails %d\n", all.rows, all.plans, all.matched, all.mismatched, all.undetermined, all.rejected, all.identityFail);
+    std::printf("LEFT OUT windows: recorded %d, replayed through the tick's path %d\n", all.leftRec, all.leftRep);
     std::printf("SEEDED FAULT (one grace window fewer): matched %d (was %d)\n", fault.matched, all.matched);
     std::printf("undetermined by missing input:\n");
     for (auto& [k, n] : all.missing) std::printf("  %d  %s\n", n, k.c_str());
