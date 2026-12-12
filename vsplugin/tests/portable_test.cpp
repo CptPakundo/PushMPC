@@ -261,7 +261,7 @@ static void TestPlatform()
     const auto reg = [&](const char* key, const char* w) { return one(key, w, pm::stored::kRegistry); };
     CHECK(reg("Enable", " no ").enable && reg("Smoother", "x4").smoother == pm::kAuto && reg("FgQuality", "Medium").fgQuality == pm::FgQuality::Auto && reg("Upscaler", "off").upscaler == pm::Upscaler::Auto
           && reg("PortableMotion", "nvof") == pm::Settings{}, "the registry's rules stay its own");
-    auto opt = [](const char* k, const char* w, pm::Settings p = {}) { return FromStored(WithOptions(p, [&](const char* n) { return std::string(std::string(n) == k ? w : ""); })); };   // an option over the settings
+    auto opt = [](const char* k, const char* w, pm::Settings p = {}) { return ToPortable(WithOptions(p, [&](const char* n) { return std::string(std::string(n) == k ? w : ""); })); };   // an option over the settings
     pm::Settings five, seven; five.smoother = 5; seven.smoother = 7;
     CHECK(opt("smoother", "Auto", five).smoother == 0 && opt("smoother", "Off").smoother == 1 && opt("smoother", "x4").smoother == 4 && opt("smoother", "9").smoother == 9 && opt("smoother", "x16").smoother == 16 && opt("smoother", "17").smoother == 0 && opt("smoother", "", seven).smoother == 7
           && opt("smoother", "1x", five).smoother == 1 && opt("smoother", "junk", five).smoother == 5, "smoother words");
@@ -548,7 +548,7 @@ static void TestCadence()
     u = DecideUpscale("off", "4k", 0, 0, 1280, 720); CHECK(u.kind == GpuUpscaler::None, "off");
     u = DecideUpscale("fsr", "screen", 1920, 1080, 1920, 1080); CHECK(u.kind == GpuUpscaler::None, "same size: none");
     {
-        auto opt = [](const char* k, const char* w, pm::Settings p = {}) { return FromStored(WithOptions(p, [&](const char* n) { return std::string(std::string(n) == k ? w : ""); })); };
+        auto opt = [](const char* k, const char* w, pm::Settings p = {}) { return ToPortable(WithOptions(p, [&](const char* n) { return std::string(std::string(n) == k ? w : ""); })); };
         pm::Settings b; b.portableQuality = 1; b.hudLock = 0;
         CHECK(opt("portable_quality", "high").quality == 2 && opt("portable_quality", "Auto", b).quality == -1 && opt("hud_lock", "on").hudLock == 1 && opt("hud_lock", "x", b).hudLock == 0, "words");
     }

@@ -109,8 +109,8 @@ template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTab
     return s;
 }
 // a player's options or a plugin's arguments over the settings: get(the row's option name) -> the text given ("" = not given), read
-// as a store typed by hand; a word the row does not take leaves the value below it, and so does "auto" where the route says so of the row
-// (autoKeeps). given(row, text) per option that was given
+// as a store typed by hand; a word the row does not take leaves the value below it, and so does the word the route keeps for the row
+// (keeps). given(row, text) per option that was given
 template <class Get, class Given> void Over(Settings& s, Get&& get, Given&& given, const Desc* table = settings::kTable, RouteId route = kRouteCount)
 {
     for (int i = 0; i < settings::kCount; ++i) {
@@ -118,7 +118,7 @@ template <class Get, class Given> void Over(Settings& s, Get&& get, Given&& give
         if (!*d.option) continue;
         const std::string v = get(d.option);
         bool given_ = !v.empty();
-        for (const RouteRow& r : kRouteRows) if (constexpr settings::Word a{ "auto", 0, nullptr }; r.route == route && r.row == i && r.autoKeeps && wire::FindWord(&a, 1, std::string_view(v))) given_ = false;
+        for (const RouteRow& r : kRouteRows) if (const settings::Word k{ r.keeps, 0, nullptr }; r.route == route && r.row == i && r.keeps && wire::FindWord(&k, 1, std::string_view(v))) given_ = false;
         if (!given_) continue;
         std::wstring w;
         for (const char c : v) w += wchar_t(static_cast<unsigned char>(c));
