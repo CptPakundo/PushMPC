@@ -75,7 +75,7 @@ public:
     bool takeRepaired(uint64_t seq) { return repairedSeq.erase(seq) != 0; }          // once, when the frame goes to the graph
     double takePendingMs() { return std::exchange(pendingRepairMs, 0.0); }           // the repair queued ahead of the next frame's graph work
     void drop() { repJob = {}; repSeq.Reset(); layIn = {}; }                         // the queue is emptied: no frame under repair
-    void forget();                                                                   // a seek, a queue that starts over
+    SpanKeys& seekKeys() { return keys; }                                            // a seek, a queue that starts over: the core calls their forget()
     void warmed() { repairedSeq.clear(); pendingRepairMs = 0; }                      // the warm-up's frames are not the stream's
 
     void collectRepairTimes();

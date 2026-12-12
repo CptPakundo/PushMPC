@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace pushmpc::core {
@@ -56,12 +57,14 @@ private:
 };
 
 // the source repair's frame keys: the ingress slot of every tested frame, the frame each RGB copy holds (one key per RGB slot), the pair
-// each span stream holds, the span decisions and the future ends repaired ahead (the cascade)
+// each span stream holds, the pair the cut guard tested last (PushCoreSpanGuard.h), the span decisions and the future ends repaired ahead
+// (the cascade). The core's seek calls forget() here: the stage has no seek call of its own.
 struct SpanKeys {
     static constexpr uint64_t kNone = UINT64_MAX;
     std::map<uint64_t, uint32_t> slotOf;
     std::vector<uint64_t> rgb; uint32_t rgbNext = 0;
     uint64_t pairA = kNone, pairB = kNone, lowPairA = kNone, lowPairB = kNone;
+    std::pair<uint64_t, uint64_t> guardPair{ kNone, kNone };
     std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint8_t> spanDecision;   // (d0, d1, pair start) -> SpanRoute for the whole span
     std::set<uint64_t> repairedAhead;
 
@@ -71,6 +74,7 @@ struct SpanKeys {
     void stale(uint64_t seq) { for (auto& r : rgb) if (r == seq) r = kNone; }   // the frame was repaired: its RGB copy is not its picture now
     void forget() {
         slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); pairA = pairB = lowPairA = lowPairB = kNone; std::fill(rgb.begin(), rgb.end(), kNone);
+        guardPair = { kNone, kNone };
     }
 };
 

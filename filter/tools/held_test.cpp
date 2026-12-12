@@ -1570,10 +1570,11 @@ static void TestSeekForget()
     for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
     k.stale(11);
     Check(k.rgbFind(11) < 0 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2, "span keys: a repaired frame's RGB copy is not served again, the others are");
-    k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12);
+    k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12); k.guardPair = { 10, 12 };
     k.forget();
     Check(k.slotOf.empty() && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
-          k.spanDecision.empty() && k.repairedAhead.empty(), "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the span decisions and the future ends");
+          k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
+          "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
 }
 
 static void TestSourceRing()

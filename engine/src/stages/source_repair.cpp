@@ -13,9 +13,6 @@ constexpr float kMaskEdgePx = 8.0f, kMaskEdgeWidth = 3840.0f;   // the feather a
 constexpr double kRepairMsFirst = 3.0;       // the GPU time of a repair before one was measured
 constexpr uint32_t kLayInLines = 40;         // lay-ins logged per instance (repairLines)
 
-void SourceRepairStage::forget() {
-    keys.forget(); spanGuard.forget();
-}
 // repairs the held parts of p's frame in place (its ingress slot), before the graph takes it. The full cascade
 // (research P8, HeldFrames.h CascadeEnds): the frames its parts' pairs end at are repaired first, from their own
 // plans, so a part's pair has repaired frames at both ends (d0 is behind p and was repaired when it went to the graph)
@@ -237,10 +234,10 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
         lowParts += low && !why;
         }
         // the ONE hold on cuts, the last step of every stream (PushCoreSpanGuard.h); the pair's first frame may be a substituted one
-        spanGuard.hold(l, rs.res.Get(), { a->res.Get(), g.pairFrom }, { b->res.Get(), g.d1 }, g.t > 0.5f, guard, gp);
+        spanGuard.hold(l, rs.res.Get(), { a->res.Get(), g.pairFrom }, { b->res.Get(), g.d1 }, g.t > 0.5f, guard, gp, keys.guardPair);
         gpu_->barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         if (!regionSubmit()) return PUSHCORE_ERROR;
-        spanGuard.submitted(gpu_->fence12.Get(), gpu_->value12);
+        spanGuard.submitted(gpu_->fence12.Get(), gpu_->value12, keys.guardPair.second);
         if (why) { ++repairWhy[why]; continue; }
         // this part's span frame is in rs: laid in below, all parts in one pass (camera residual: cells -> pixels)
         job.masks.push_back(g.mask);

@@ -1030,7 +1030,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     double sourceIntervalMs() const { return SourceIntervalMs(*this, *this); }
     void clearRegions() {
         planner.forget();
-        repair.forget();
+        repair.seekKeys().forget();
     }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 

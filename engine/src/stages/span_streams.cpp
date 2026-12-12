@@ -108,7 +108,7 @@ bool SourceRepairStage::start(const Ask& ask) {
     if (!repairTimer.ready() && !repairTimer.init(gpu_->ctx.device(), gpu_->ring.queue(), 16)) veyra::log::warn("pushcore", "source repair: no GPU timestamps (its cost is not measured)");
     repairTimer.reset(); repairSpan = -1;
     spanVfgOk = true;
-    keys.pairA = keys.pairB = UINT64_MAX;
+    keys.pairA = keys.pairB = UINT64_MAX; keys.guardPair = { SpanKeys::kNone, SpanKeys::kNone };
     spanGuard.set(useVfg || !CutGuardWanted(*on_.config) ? nullptr : MakeGuard(*gpu_, *on_.config, w, h, rgbFmt, "source repair"));   // VFG: the stream's own
     veyra::log::info("pushcore", std::format("source repair ready in {:.0f} ms: span stream {} at {}x{}, lookahead {}, graph {}x", msSince(t),
         spanMid == 1 ? "AMD FRC (midpoints: twos exact, threes at 0.25 / 0.75)" : spanMid == 2 ? "FSR 3.1 (midpoints: twos exact, threes at 0.25 / 0.75)" : spanIsFlow ? "PushFlow (tier 1)" : "VFG (timestep mode)",
