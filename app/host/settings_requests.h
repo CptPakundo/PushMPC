@@ -22,8 +22,7 @@ inline constexpr const char* kBadValue = "badValue";       // no word of the row
 inline constexpr const char* kBusy = "busy";               // another writer holds the store
 inline constexpr const char* kNotSaved = "notSaved";       // the store refused the write, or did not keep the value
 
-using settings::Desc; using stored::Writable;
-inline bool Offered(const Desc& d) { return stored::Stored(d) && d.page; }   // the rows the app gets: stored, and on its page (the page column)
+using settings::Desc; using stored::Stored; using stored::Writable;
 
 // the member as the table's word (a number in a range as a number; a text row holds its own text, empty = the default word)
 template <class T> std::string WordOf(const Desc& d, const T& m)
@@ -53,7 +52,7 @@ inline std::vector<Listed> ListOf(const Desc& d)
     std::vector<Listed> l;
     switch (d.list) {
     case settings::List::AnimeModel: for (int i = 0; i < kAnimeSrModels; ++i) l.push_back({ ascii(AnimeSrModel(i).id), ascii(AnimeSrModel(i).label) }); break;
-    case settings::List::HdrCurve:   // not offered (its page column)
+    case settings::List::HdrCurve:   // not on the page (its page column)
     case settings::List::None: break;
     }
     return l;
@@ -65,7 +64,7 @@ template <class Store> Reply SettingsRead(const JValue&)
     std::string o = "{\"settings\":[";
     for (int i = 0; i < settings::kCount; ++i) {
         const Desc& d = settings::kTable[i];
-        if (!Offered(d)) continue;
+        if (!Stored(d) || !d.page) continue;   // the page's rows (the page column)
         std::string words, texts;
         for (int w = 0; w < d.nWords; ++w) if (!d.words[w].means) words += (words.empty() ? "" : ",") + Text(d.words[w].word);
         for (const Listed& l : ListOf(d)) { words += "," + Text(l.id); texts += (texts.empty() ? "" : ",") + Text(l.id) + ":" + Text(l.text); }
@@ -84,7 +83,7 @@ template <class Store> Reply SettingsWrite(const JValue& args)
     const JValue *key = args.get("key"), *value = args.get("value");
     if (!key || key->type != JValue::String || !value || value->type != JValue::String) return { {}, kBadArgs };
     int row = 0;
-    while (row < settings::kCount && !(Offered(settings::kTable[row]) && key->s == settings::kTable[row].key)) ++row;
+    while (row < settings::kCount && !(Stored(settings::kTable[row]) && key->s == settings::kTable[row].key)) ++row;
     if (row == settings::kCount) return { {}, kUnknownSetting };
     const Desc& d = settings::kTable[row];
     if (!Writable(d)) return { {}, kReadOnly };
