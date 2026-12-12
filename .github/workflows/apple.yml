@@ -579,6 +579,11 @@ jobs:
         run: |
           set -euo pipefail
           brew --version
+          # the image's python.org Python links its own commands into Homebrew's bin (Intel: /usr/local/bin/python3.15 and
+          # four more): brew then leaves its python@3.15 unlinked, and its pip, reached only through that link, is missing for
+          # every formula that installs Python parts (apple run 48954246838: gobject-introspection, sphinx-doc, vapoursynth,
+          # and through them mpv and ffmpeg@4, @6, @7). Those links go first; Homebrew's own links stay.
+          for f in "$(brew --prefix)"/bin/*; do case "$(readlink "$f" || true)" in */Library/Frameworks/Python.framework/*) rm -f "$f"; echo "removed the image's $f";; esac; done
           brew install ${{ steps.formulae.outputs.set }}
           brew deps mpv | grep -x vapoursynth
           brew info --json=v2 vapoursynth | python3 -c "import json,sys; f=json.load(sys.stdin)['formulae'][0]; print('vapoursynth', f['versions']['stable'], 'deps', f['dependencies'])"
