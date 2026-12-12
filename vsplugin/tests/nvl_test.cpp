@@ -256,7 +256,7 @@ static void TestAuto()
         auto load = [](const char* w) { return LoadSettings([w](const char* n) { return std::string(std::string(n) == "AutoPreset" ? w : ""); }).preset; };
         Settings dflt = LoadSettings([](const char*) { return std::string(); });
         pm::Settings sm; sm.preset = pm::AutoPreset::Smoothness;
-        auto opt = [](const char* w, pm::Settings p = {}) { ApplyArgs(p, [&](const std::string& k) { return std::string(k == "auto_preset" ? w : ""); }); return ToNvl(p); };
+        auto opt = [](const char* w, pm::Settings p = {}) { pm::stored::Over(p, [&](const std::string& k) { return std::string(k == "auto_preset" ? w : ""); }); return ToNvl(p); };
         const Settings a1 = opt("performance"), a2 = opt("smoothness"), a3 = opt("balanced", sm), a4 = opt("nonsense", sm);
         printf("  preset parse: Visuals %d Balanced %d Smoothness %d Performance %d PreferPerformance %d empty %d | option performance %d smoothness %d balanced %d nonsense %d\n",
                load("Visuals"), load("Balanced"), load("Smoothness"), load("Performance"), load("PreferPerformance"), dflt.preset, a1.preset, a2.preset, a3.preset, a4.preset);
@@ -332,7 +332,7 @@ static void TestSettings()
     };
     pm::Settings p = pmvs::StoredSettings(get);
     Settings s = ToNvl(p);
-    auto arg = [&](const char* k, const char* w) { ApplyArgs(p, [&](const std::string& n) { return std::string(n == k ? w : ""); }); s = ToNvl(p); };
+    auto arg = [&](const char* k, const char* w) { pm::stored::Over(p, [&](const std::string& n) { return std::string(n == k ? w : ""); }); s = ToNvl(p); };
     CHECK(s.enable && s.smoother == 4 && s.sharper == -1 && s.fgQuality == 2 && s.sdrToHdr == 1 && s.vsrStyle == 2 && s.targetH == 1440 && s.hdrPeak == 800, "settings.ini words");
     arg("smoother", "off"); arg("sharper", "3"); arg("fg_quality", "auto");
     CHECK(s.smoother == 1 && s.sharper == 3 && s.fgQuality == -1, "arguments override");
@@ -341,7 +341,7 @@ static void TestSettings()
     CHECK(d.smoother == 0 && d.sharper == 0 && d.fgQuality == -1 && d.sdrToHdr == 0 && d.targetH == 2160 && d.wire == pm::wire::Values{}, "defaults are Auto");
     CHECK(d.targetScreen && !d.hdrPeakSet && !s.targetScreen && s.hdrPeakSet, "Screen target and the peak: the display decides unless set");
     // the wire rows, one table: every row's every word lands what wire::Parse gives through settings.ini (the registry name)
-    // and the hosts' argument list (ApplyArgs: the row's option name; mpv's engines lower-case it in their own lambdas)
+    // and the hosts' argument list (stored.h Over: the row's option name; mpv's engines lower-case it in their own lambdas)
     bool all = true;
     for (int i = 0; i < pm::wire::kRowCount; ++i) {
         const pm::settings::Desc& dd = pm::settings::kTable[pm::wire::kRows[i].desc];
@@ -358,7 +358,7 @@ static void TestSettings()
             for (const int c : legal) if (c != d.wire.v[i] && c != int(dd.words[j].v)) { planted = c; break; }
             pm::Settings pa;
             pm::settings::Visit(pa, pm::wire::kRows[i].desc, [&](auto& m) { if constexpr (!pm::stored::kText<std::remove_reference_t<decltype(m)>>) m = std::remove_reference_t<decltype(m)>(planted); });
-            ApplyArgs(pa, [&](const std::string& k) { return std::string(k == name ? w : ""); });
+            pm::stored::Over(pa, [&](const std::string& k) { return std::string(k == name ? w : ""); });
             all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want) && planted != d.wire.v[i] && planted != want
                   && ini.wire.v[i] == want && ToNvl(pa).wire.v[i] == (w.empty() ? planted : want);
         }
@@ -573,7 +573,7 @@ static void TestHudLock()
     CHECK(LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "-1" : ""); }).hudLock == hd::kAuto && LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "1" : ""); }).hudLock == hd::kOn,
           "the registry's -1 / 1");
     pm::Settings ps = pmvs::StoredSettings(get);
-    auto arg = [&](const char* w) { ApplyArgs(ps, [&](const std::string& n) { return std::string(n == "hud_lock" ? w : ""); }); s = ToNvl(ps); };
+    auto arg = [&](const char* w) { pm::stored::Over(ps, [&](const std::string& n) { return std::string(n == "hud_lock" ? w : ""); }); s = ToNvl(ps); };
     arg("on"); const int on = s.hudLock;
     arg("AUTO"); const int au = s.hudLock;
     arg("bogus");

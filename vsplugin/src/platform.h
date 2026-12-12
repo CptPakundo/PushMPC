@@ -135,13 +135,8 @@ inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return
 #else
 inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, pm::stored::kIni, route); }
 #endif
-// a player's options or a plugin's arguments over them, by the rows' option names (stored.h Over): opt(name) = the text given or "".
-// given: " name=text" per option given
-template <class Opt> pm::Settings WithOptions(pm::Settings s, Opt&& opt, std::string* given = nullptr)
-{
-    pm::stored::Over(s, opt, [&](const pm::settings::Desc& d, const std::string& v) { if (given) *given += std::string(" ") + d.option + "=" + v; });
-    return s;
-}
+// this store, then a player's options or a plugin's arguments over it (stored.h WithOptions): opt(name) = the text given or ""
+template <class Opt> pm::Settings SettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return pm::stored::WithOptions([](pm::RouteId r) { return StoredSettings(r); }, opt, route, given); }
 // the portable engines' view of them: their own codes, in this one place
 inline PortableSettings ToPortable(const pm::Settings& p)
 {
@@ -168,6 +163,6 @@ inline PortableSettings ToPortable(const pm::Settings& p)
 }
 template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return ToPortable(StoredSettings(get)); }
 inline PortableSettings LoadPortableSettings() { return ToPortable(StoredSettings()); }
-template <class Opt> PortableSettings PortableSettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return ToPortable(WithOptions(StoredSettings(route), opt, given)); }
+template <class Opt> PortableSettings PortableSettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return ToPortable(SettingsWith(opt, route, given)); }
 
 } // namespace pmvs

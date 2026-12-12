@@ -47,7 +47,7 @@ LOGIC_MODULE(settings_table) {
         if (!*d.option && !pm::stored::Stored(d) && !pm::stored::Typed(d)) continue;
         const auto give = [&](const pm::Settings& base, std::string t) {
             pm::Settings s = base;
-            if (*d.option) pm::stored::Over(s, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }, [](const st::Desc&, const std::string&) {});
+            if (*d.option) pm::stored::Over(s, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); });
             else s = pm::stored::Read([&](const char* n) { return pm::stored::Value{ std::string_view(n) == d.key ? std::wstring(t.begin(), t.end()) : L"" }; }, st::kTable, pm::stored::kIni);
             return shown(s, i);
         };
@@ -65,7 +65,7 @@ LOGIC_MODULE(settings_table) {
             if (pm::wire::FindWord(d.words, d.nWords, std::string_view(t.means))) { line += std::string(" | ") + t.word + ">" + give(def, t.word); CHECK_EQ(give(def, t.word), give(def, t.means)); }
         for (int k = 0; k < d.nTyped; ++k) line += std::string(" | ") + d.typed[k].word + ">" + give(def, d.typed[k].word);   // the row's own
         pm::Settings base = def;
-        if (*d.option && !last.empty()) { const std::string t = last; pm::stored::Over(base, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }, [](const st::Desc&, const std::string&) {}); }
+        if (*d.option && !last.empty()) { const std::string t = last; pm::stored::Over(base, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }); }
         const std::string kept = shown(base, i);
         std::vector<std::string> junk = { "~junk~" };
         if (d.ranged && !d.pin) for (const double x : { d.lo - 1, d.hi + 1, 2 * d.hi + 1 }) { char b[32]; std::snprintf(b, sizeof b, "%g", x); junk.push_back(b); }
