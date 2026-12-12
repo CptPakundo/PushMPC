@@ -115,6 +115,9 @@ inline bool InputMoved(const Settings& s, const Settings& applied, const Display
 {
     return (cap == CapChange::Counts ? !(s == applied) : !SameExceptCap(s, applied)) || !(d == appliedD) || fpsMoved;
 }
+// The cap alone moved: an input where the cap counts, none where it is apart (the source's rate is the callers' term). Two readers in the
+// apply half: no new try of the hold flags' swap (P464); with no ask and no source move, held like no input while the ladder is off full (P756)
+inline bool CapAlone(const Settings& s, const Settings& applied, const Display& d, const Display& appliedD) { return InputMoved(s, applied, d, appliedD, false, CapChange::Counts) && !InputMoved(s, applied, d, appliedD, false, CapChange::Apart); }
 
 // The route watch counts only a read of the running full graph: the stats answered and carry the route's cost, playback is active, and
 // no reload, pending settings or fault stands (a reload's warm-up reports the route not armed: never taken for a disarm)

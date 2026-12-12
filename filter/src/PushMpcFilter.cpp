@@ -1226,8 +1226,7 @@ void CPushMpcFilter::AutoLoop()
         const bool askInput = pm::LadderAskInput(ladTickWord.costAsk, m_ladAskActed, ladTickWord.costPending);
         if (!askInput) m_ladAskActed = ladTickWord.costAsk;
         const bool inputs = inputsBase || askInput || (moved & pm::kSeenMoved);
-        // P756: the only input is the delivery cap's change (a ladder cap lift): held like no input while the ladder is off full
-        const bool capOnlyInput = !askInput && s.autoCap != appliedS.autoCap && pm::SameExceptCap(s, appliedS) && d == appliedD && !moved;
+        const bool capAlone = pm::step::CapAlone(s, appliedS, d, appliedD), capOnlyInput = !askInput && capAlone && !moved;   // P756: the cap's change is the only input (a ladder cap lift)
         const uint32_t rateSerial = m_rateSerial.load();
         // P820: the ladder's why names its step (pm::LadderStepName; a lowering is one code, so a lowered ask k undoes step k + 1); held here, as routeWhy
         std::string ladWhy, nrWhy;   // W4e: nrWhy holds the Neural Rendering switch-off why (the menu word)
@@ -1476,9 +1475,7 @@ void CPushMpcFilter::AutoLoop()
         m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
         m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(std::hash<std::wstring>{}(GraphKey(next)), true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(plan.capRead.raw, plan.capRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
-        // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
-        const bool capOnly = s.autoCap != appliedS.autoCap && pm::SameExceptCap(s, appliedS) && d == appliedD;
-        if (inputsBase && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
+        if (inputsBase && !capAlone) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }   // P464: the cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         if (!(d == appliedD)) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
         m_holdsOnlyPending = holdsViaSwap;
         m_settingsPending = true;
