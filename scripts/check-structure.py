@@ -1,7 +1,8 @@
 """check-structure.py: the structure guards beside check-size.ps1 (which calls it). The rules are data in structure.json,
 the counts of today's exceptions in structure-baseline.json; every count only goes down.
   map     each source file belongs to one part (a module of the target structure, with the folders that hold it today). An
-          include of another part needs that edge in "allow"; system headers named in "system" count as parts of their own.
+          include of another part needs that edge in "allow"; system headers named in "system" count as parts of their own,
+          and a header that is neither ours nor the language's ("standard") is the part "other".
           An edge outside the map is refused unless the baseline lists it, and then at most that often. Changing "parts",
           "allow" or "system" is a commit of its own: only the two data files may change in it.
   owners  each job has one owning place; a line outside it that matches the job's marker (comments and strings blanked)
@@ -45,6 +46,7 @@ def check_map(cfg, src, text, hits):
             to = {part_of(t, parts) for t in ([('/'.join(seg))] if '/'.join(seg) in text and m[1] == '"' else by_tail.get(tail, ()))}
             if re.search(cfg['outside'], inc): to = set()   # a file of the host's tree (ffmpeg, VLC), not ours
             if not to: to = {k for k, r in system.items() if r.search(inc)}
+            if not to and not re.search(cfg.get('standard', ''), inc): to = {'other'}   # nothing is left unplaced: not ours, not the language's
             elif len(to) > 1 and me in to: to = {me}
             elif len(to) > 1: n['ambiguous'] += 1; hits.append(f'{f}:{line(text[f], m)} : {inc} is in {sorted(map(str, to))}'); continue
             for t in to - {me, None}:
