@@ -22,31 +22,19 @@ void FramePlanner::queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, boo
     if (!planner.joinable()) return;
     {
         std::lock_guard<std::mutex> lk(planMx);
-        PlanJob j; j.seq = seq; j.epoch = planEpoch; j.wholly = wholly; j.repeat = repeat; j.drawn = drawn; j.pts = pts; j.grid = std::move(grid);
-        planJobs.push_back(std::move(j));
-        if (!anyQueued) firstQueued = seq;
-        lastQueued = seq; anyQueued = true;
-        if (seq >= uint64_t(pushmpc::held::kLookahead)) {
-            const uint64_t q = seq - uint64_t(pushmpc::held::kLookahead);
-            // every frame up to q gets its plan, also frames that had no grid of their own (a discontinuity)
-            for (uint64_t f = anyPlanQueued ? lastPlanQueued + 1 : q; f <= q; ++f) { PlanJob pj; pj.seq = f; pj.epoch = planEpoch; pj.plan = true; planJobs.push_back(std::move(pj)); }
-            if (!anyPlanQueued || q > lastPlanQueued) { lastPlanQueued = q; anyPlanQueued = true; }
-        }
+        PlanJob j; j.seq = seq; j.wholly = wholly; j.repeat = repeat; j.drawn = drawn; j.pts = pts; j.grid = std::move(grid);
+        book.queue(std::move(j), uint64_t(pushmpc::held::kLookahead));
     }
     planCv.notify_all();
 }
 bool FramePlanner::planReady(uint64_t seq, const Ask& ask) {
     std::lock_guard<std::mutex> lk(planMx);
-    if (ask.final && anyQueued && seq <= lastQueued && (!anyPlanQueued || lastPlanQueued < lastQueued)) {
-        for (uint64_t q = anyPlanQueued ? lastPlanQueued + 1 : firstQueued; q <= lastQueued; ++q) { PlanJob pj; pj.seq = q; pj.epoch = planEpoch; pj.plan = true; planJobs.push_back(std::move(pj)); }
-        lastPlanQueued = lastQueued; anyPlanQueued = true;
-        planCv.notify_all();
-    }
+    if (ask.final && book.queueRest(seq)) planCv.notify_all();
     pushmpc::held::PlanView v;
-    v.havePlan = plans.count(seq) != 0;
+    v.havePlan = book.plans.count(seq) != 0;
     v.repairedAhead = ask.repairedAhead;
-    v.anyQueued = anyQueued; v.lastQueued = lastQueued;
-    v.anyDone = anyPlanDone; v.lastDone = lastPlanDone;
+    v.anyQueued = book.anyQueued; v.lastQueued = book.lastQueued;
+    v.anyDone = book.anyPlanDone; v.lastDone = book.lastPlanDone;
     const bool ok = pushmpc::held::PlanReady(seq, ask.final, ask.cascade, v, ask.deadline);
     if (ok && ask.deadline && !v.havePlan && !v.repairedAhead && v.anyQueued && seq <= v.lastQueued && !(v.anyDone && v.lastDone >= seq)) {
         ++planDeadlineGone;   // P361 (per graph)
@@ -60,17 +48,14 @@ bool FramePlanner::planReady(uint64_t seq, const Ask& ask) {
 }
 bool FramePlanner::takePlan(uint64_t seq, PlanResult& out) {
     std::lock_guard<std::mutex> lk(planMx);
-    auto it = plans.find(seq);
-    if (it == plans.end()) return false;
-    out = std::move(it->second); plans.erase(it);
-    return true;
+    return book.take(seq, out);
 }
 void FramePlanner::start(const HoldSides& holds, bool repairs, TestOff off) {
     repairs_ = repairs;
     if (planner.joinable()) return;   // the holds started it, the source repair joins
     holds_ = holds; off_ = off;
     if (holds.on) { showClass.Reset(); animClassNow = 0; holdScrollPairs = 0; }
-    { std::lock_guard<std::mutex> lk(planMx); planStop = false; planJobs.clear(); plans.clear(); anyPlanDone = false; lastPlanDone = 0; }
+    { std::lock_guard<std::mutex> lk(planMx); planStop = false; book.restart(); }
     planner = std::thread([this] { plannerLoop(); });
 }
 void FramePlanner::stop() {
@@ -81,11 +66,11 @@ void FramePlanner::stop() {
 }
 void FramePlanner::forget() {
     std::lock_guard<std::mutex> lk(planMx);
-    ++planEpoch; planJobs.clear(); plans.clear(); anyQueued = anyPlanQueued = anyPlanDone = false; lastQueued = lastPlanQueued = lastPlanDone = firstQueued = 0;
+    book.forget();
 }
 FramePlanner::Backlog FramePlanner::backlog() {
     std::lock_guard<std::mutex> lk(planMx);
-    return { planJobs.size(), lastQueued, lastPlanDone, anyQueued, anyPlanDone };
+    return { book.jobs.size(), book.lastQueued, book.lastPlanDone, book.anyQueued, book.anyPlanDone };
 }
 void FramePlanner::plannerLoop() {
     using namespace pushmpc::held;
@@ -95,10 +80,10 @@ void FramePlanner::plannerLoop() {
         PlanJob j;
         {
             std::unique_lock<std::mutex> lk(planMx);
-            planCv.wait(lk, [&] { return planStop || !planJobs.empty(); });
+            planCv.wait(lk, [&] { return planStop || !book.jobs.empty(); });
             if (planStop) return;
-            plBacklogMax = std::max(plBacklogMax, planJobs.size());
-            j = std::move(planJobs.front()); planJobs.pop_front();
+            plBacklogMax = std::max(plBacklogMax, book.jobs.size());
+            j = std::move(book.jobs.front()); book.jobs.pop_front();
         }
         const auto jobT = Clock::now();
         if (j.epoch != epoch) { epoch = j.epoch; gridOf.clear(); regionOf.clear(); whollyHeld.clear(); repeatSeq.clear(); cadenceHist.Reset(); meanOf.clear(); objOf.clear(); marksOf.clear(); holdOf.clear(); camFixOf.clear(); filmSwitchOf.clear(); ptsOf.clear(); filmTime.Reset(); slidX.clear(); slidY.clear(); }
@@ -130,11 +115,7 @@ void FramePlanner::plannerLoop() {
         { const double ms = msSince(jobT); ++plPlanN; plPlanMs += ms; plPlanMax = std::max(plPlanMax, ms); }
         {
             std::lock_guard<std::mutex> lk(planMx);
-            if (j.epoch == planEpoch) {
-                plans[j.seq] = std::move(r);
-                lastPlanDone = anyPlanDone ? std::max(lastPlanDone, j.seq) : j.seq; anyPlanDone = true;
-            }
-            while (plans.size() > kPlansKept) plans.erase(plans.begin());
+            book.done(j, std::move(r), kPlansKept);
         }
         planCv.notify_all();
     }

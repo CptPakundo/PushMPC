@@ -38,6 +38,7 @@
 #include "RepairSequence.h"
 #include "StageCost.h"
 #include "engine/src/frame_spans.h"
+#include "engine/src/stages/frame_keys.h"
 #include "VfgFastModel.h"
 
 using Microsoft::WRL::ComPtr;
@@ -1551,6 +1552,30 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
 // While the deband applies, frame s's held test reads the sources of s and s - 1, the flash test those of s and s - 2.
 // A frame that was not debanded (the deband just switched on or off) is read from its own slot, never from another
 // frame's copy that happens to sit at the same ring index.
+// frame_keys.h: what a seek forgets (FramePlanner::forget, SourceRepairStage::forget) and the RGB copy of a repaired frame
+static void TestSeekForget()
+{
+    struct Job { uint64_t seq = 0, epoch = 0; bool plan = false; };
+    pushmpc::core::PlanBook<Job, int> b;
+    for (uint64_t s = 0; s < 8; ++s) b.queue(Job{ s }, 3);
+    Job made; made.seq = 2; made.epoch = b.epoch; b.done(made, 7, 32);
+    int out = 0; const uint64_t epoch = b.epoch; Job late; late.seq = 3; late.epoch = epoch;
+    b.forget(); b.done(late, 9, 32);   // a plan the thread finishes after the seek
+    Check(b.jobs.empty() && b.plans.empty() && !b.anyQueued && !b.anyPlanQueued && !b.anyPlanDone && b.epoch == epoch + 1 && !b.take(2, out) && !b.take(3, out),
+          "plan book: a seek drops the queued jobs and the plans, and a plan made for the epoch before it is not kept");
+    b.queue(Job{ 100 }, 3);
+    Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
+
+    pushmpc::core::SpanKeys k; k.rgb.assign(3, k.kNone);
+    for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
+    k.stale(11);
+    Check(k.rgbFind(11) < 0 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2, "span keys: a repaired frame's RGB copy is not served again, the others are");
+    k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12);
+    k.forget();
+    Check(k.slotOf.empty() && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
+          k.spanDecision.empty() && k.repairedAhead.empty(), "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the span decisions and the future ends");
+}
+
 static void TestSourceRing()
 {
     SourceRing r;
@@ -2720,6 +2745,7 @@ int main()
     TestRouteGate();
     TestRepeatCadence();
     TestSourceRing();
+    TestSeekForget();
     TestSchedulerDup();
     TestHoldShed();
     TestQuickGraph();
