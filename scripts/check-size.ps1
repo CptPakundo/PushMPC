@@ -7,8 +7,8 @@
   of the two sides and an entry only they have is taken; -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0),
   and when new entries (not in that ref's baseline) hold more lines than their files had in that ref and the entries dropped
   with their files since then can cover: a rename or a move keeps its old entry's room, nothing more.
-  Every source file (.h .hpp .inl .c .cc .cpp .mm .m) without an entry may have at most -Cap lines (default 1500), wherever it
-  stands, so a big file is always an entry (generated data such as .inc tables and spv/ is not capped, nor is third_party/).
+  Every source file (.h .hpp .inl .c .cc .cpp .mm .m, shaders .hlsl .glsl .comp, CUDA .cu .cuh) without an entry may have at
+  most -Cap lines (default 1500), wherever it stands, so a big file is always an entry (not capped: data such as .inc tables, spv/, third_party/).
   The working tree is measured (staged and unstaged edits count).
   A CMakeLists.txt that includes cmake/build-stamp.cmake may not use a bare file(READ) (pm_read instead).
   It also runs check-numbers.py (the bare-number ratchet, numbers-baseline.json) and check-structure.py (who may include whom,
@@ -65,7 +65,7 @@ if ($Base) {   # the ratchet: no entry higher than on the release line, none dro
 }
 $listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- ':!*third_party/*' ':!*/spv/*'
 foreach ($g in ($listed -join '') -split "`0") {
-    if (-not $g -or $g -notmatch '\.(h|hpp|inl|c|cc|cpp|mm|m)$' -or $files.ContainsKey($g)) { continue }
+    if (-not $g -or $g -notmatch '\.(h|hpp|inl|c|cc|cpp|mm|m|hlsl|glsl|comp|cu|cuh)$' -or $files.ContainsKey($g)) { continue }
     $p = Join-Path $Root ($g.Replace('/', '\'))
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
     $n = Get-Lines $p
