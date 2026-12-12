@@ -414,16 +414,18 @@ LOGIC_MODULE(step_move)
     }
     CHECK(!runPosts({ "planted: a floor before a new graph must not survive it", "f8 n2", 0, 0, 0, 8 }) && !runPosts({ "planted: a new graph is no swap's start", "n2", 0, 0, 0, 2, true }));
     // F1: a new graph is one event. Rows: a writer order (P post, R raise the ladder reset, W move the word) and a tick-top order (w read
-    // the word, r consume the reset, p take the posts); every interleaving of the three and three (20), then one tick at rest. The old
+    // the word, r consume the reset, p take the posts); every interleaving of the three and three (20), then two ticks at rest. The old
     // graph leaves histN 3, good 5, grace 0. A row holds when the first tick that reads the new word has the ladder reset, both counts
-    // at 0 and a grace above 0 in every interleaving; strict = that grace is the posted 2 (counted, not asked: a tick on the old word
-    // may take the post early). The pieces are the host's own: PostFold, TakePosted, LadderTickTopReset, LadderWordNewGraph
+    // at 0 and a grace above 0, and no later tick resets the ladder again, in every interleaving; strict = that grace is the posted 2
+    // (counted, not asked: a tick on the old word may take the post early). Not in the rows: a severe grace window on such a tick.
+    // The pieces are the host's own: PostFold, TakePosted, LadderTickTopReset, LadderWordNewGraph
     struct OrderRow { const char* name; const char* writer; const char* tick; bool holds; };
     const OrderRow orders[] = {
         { "the order in use", kNewGraphWrite, kTickTopRead, true },
         { "the order before: reset, word, post against posts, word, reset", "RWP", "pwr", false },
         { "the writer's new order alone (the tick still takes the posts first)", kNewGraphWrite, "pwr", false },
         { "the tick's new order alone (the post still comes after the word)", "RWP", kTickTopRead, false },
+        { "the word before the reset: the new graph's next tick is reset a second time", "PWR", kTickTopRead, false },
     };
     const auto runOrder = [](const OrderRow& w, int& failed, int& notStrict) {
         failed = notStrict = 0;
@@ -433,14 +435,15 @@ LOGIC_MODULE(step_move)
             std::atomic<uint64_t> word = pm::LadderPack({}); std::atomic<uint32_t> post = 0; bool raised = false;
             const uint32_t epochWas = pm::LadderUnpack(word.load()).epoch;
             Evidence e; e.histN = 3; e.good = 5; int grace = 0; uint64_t seen = word.load();
-            uint64_t wNow = seen; bool gotReset = false; Posted got; bool judged = false, ok = true, strict = true;
+            uint64_t wNow = seen; bool gotReset = false; Posted got; bool judged = false, ok = true, strict = true, again = false;
             const auto tickAct = [&](char a) {
                 if (a == 'w') wNow = word.load(); else if (a == 'r') { gotReset = raised; raised = false; } else got = PostedUnpack(post.exchange(0));
             };
             const auto tickEnd = [&] {   // the rest of the tick: the ladder top's verdict, the take, one window (a grace window is left out, another one counts)
                 const bool reset = pm::LadderTickTopReset(gotReset, seen, wNow, 0); seen = wNow;
                 grace = TakePosted(e, grace, got);
-                if (!judged && pm::LadderUnpack(wNow).epoch != epochWas) { judged = true; ok = reset && e.histN == 0 && e.good == 0 && grace > 0; strict = grace == 2; }
+                if (judged) again = again || reset;
+                else if (pm::LadderUnpack(wNow).epoch != epochWas) { judged = true; ok = reset && e.histN == 0 && e.good == 0 && grace > 0; strict = grace == 2; }
                 if (grace > 0) { --grace; e.histN = 0; } else { ++e.histN; ++e.good; }
             };
             int wi = 0, ti = 0;
@@ -450,9 +453,8 @@ LOGIC_MODULE(step_move)
                     if (a == 'P') post = PostedPack(PostFold(PostedUnpack(post.load()), PostNewGraph(2))); else if (a == 'R') raised = true; else pm::LadderWordNewGraph(word, 0);
                 } else { tickAct(w.tick[ti++]); if (ti == 3) tickEnd(); }
             }
-            for (int i = 0; i < 3; ++i) tickAct(w.tick[i]);
-            tickEnd();
-            if (!judged || !ok) ++failed; else if (!strict) ++notStrict;
+            for (int rest = 0; rest < 2; ++rest) { for (int i = 0; i < 3; ++i) tickAct(w.tick[i]); tickEnd(); }
+            if (!judged || !ok || again) ++failed; else if (!strict) ++notStrict;
         }
     };
     for (const OrderRow& w : orders) {
