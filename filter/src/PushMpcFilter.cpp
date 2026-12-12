@@ -1109,13 +1109,13 @@ void CPushMpcFilter::AutoLoop()
                 std::vector<pm::OsdNowItem> now;
                 if (const int lv = m_fgLevel.load(); lv >= 2) now.push_back({ pm::OsdNow::FgLevel2 }); else if (lv == 1) now.push_back({ pm::OsdNow::FgLevel1 });
                 if (m_autoCap > 0) now.push_back({ pm::OsdNow::DeliveryCap, double(m_autoCap) });
-                if (m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < 10000.0) now.push_back({ pm::OsdNow::UpgradeCheck, double(applied.multiplier) });
+                if (m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < pm::step::kParams.upgradeWatchMs) now.push_back({ pm::OsdNow::UpgradeCheck, double(applied.multiplier) });
                 if (!m_ilDecided && m_ilSeen > 0) now.push_back({ pm::OsdNow::InterlaceCheck });
                 if (osdPicture.kind != pm::OsdNow::None) now.push_back(osdPicture);
                 if (m_gpuMsNow <= 0) now.push_back({ pm::OsdNow::GpuMeasure });
                 if (g_benchRunning.load()) now.push_back({ pm::OsdNow::SpeedTest });
                 double blockedMs = 0;
-                for (const auto& [k, t] : m_failedUpgrades) { const double left = 300000.0 - QpcMs(q - t); if (left > 0) blockedMs = std::max(blockedMs, left); }
+                for (const auto& [k, t] : m_failedUpgrades) { const double left = pm::step::kParams.failedUpgradeBarMs - QpcMs(q - t); if (left > 0) blockedMs = std::max(blockedMs, left); }
                 if (blockedMs > 0) now.push_back({ pm::OsdNow::UpgradeBlocked, std::ceil(blockedMs / 60000.0) });
                 const std::vector<std::wstring> phrases = pm::OsdNowPhrases(now);
                 in.autoNow = pm::OsdAutoNowRow(phrases);
@@ -1163,7 +1163,7 @@ void CPushMpcFilter::AutoLoop()
             if (first && QpcMs(Qpc()) < m_osdUntilMs.load()) OsdBrief();
         }
         // the updater (PushMpcUpdater.exe --auto): once per 24 h, 20 s into stable playback, never during start-up
-        if (m_mode == Mode::Active && !m_updateTried && m_activeQpc && QpcMs(Qpc() - m_activeQpc) > 20000.0 && m_fgLevel == 0) {
+        if (m_mode == Mode::Active && !m_updateTried && m_activeQpc && QpcMs(Qpc() - m_activeQpc) > pm::step::kParams.updaterAfterMs && m_fgLevel == 0) {
             m_updateTried = true;
             if (pm::MaybeAutoUpdate()) Log("updater started (--auto, low priority)");
         }
@@ -1193,7 +1193,7 @@ void CPushMpcFilter::AutoLoop()
         if (const int64_t ad = m_lateAdoptQpc.load(); m_lastUpgradeQpc && ad > m_lastUpgradeQpc && GraphKey(cur) == m_lastUpgradeKey) m_lastUpgradeQpc = ad;
         // an upgrade the GPU could not hold: back, and blocked for 5 minutes
         // P498 (e): rung 2 taken (the fast model absorbed the step) counts as a step down too: the upgrade did not hold either
-        if (const pm::LadderWord lw = LadNow(); m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < 10000.0 && QpcMs(q - m_lastUpgradeQpc) > 2500.0 && (lw.pos.level > 0 || lw.pos.rung2On || lw.pos.halfOn)) {   // P648: a fall to the half too; P659: one read
+        if (const pm::LadderWord lw = LadNow(); m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < pm::step::kParams.upgradeWatchMs && QpcMs(q - m_lastUpgradeQpc) > pm::step::kParams.upgradeWatchFromMs && (lw.pos.level > 0 || lw.pos.rung2On || lw.pos.halfOn)) {   // P648: a fall to the half too; P659: one read
             const int lvl = lw.pos.level;
             m_failedUpgrades[m_lastUpgradeKey] = q;
             const bool inPlace = pm::StepBackInPlace(lvl);
@@ -1429,7 +1429,7 @@ void CPushMpcFilter::AutoLoop()
         if (!inputs && routeDue) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
-            if (it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) {
+            if (it != m_failedUpgrades.end() && QpcMs(q - it->second) < pm::step::kParams.failedUpgradeBarMs) {
                 recTag(pm::kActUpgradeFailed), Log(std::format("Auto ({}): the upgrade to {} did not hold within the last 5 minutes: the choice stays ({})", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
                 m_routeSeen.Take(rw);
                 continue;
@@ -1449,10 +1449,10 @@ void CPushMpcFilter::AutoLoop()
             // CAD-13: a due swap retry is not paced either)
             int64_t graphQpc;
             { std::lock_guard<std::mutex> lk(m_autoLock); graphQpc = m_graphQpc; }
-            if (QpcMs(q - graphQpc) < 10000.0 || (m_lastCostChangeQpc && QpcMs(q - m_lastCostChangeQpc) < 20000.0)) continue;
+            if (QpcMs(q - graphQpc) < pm::step::kParams.graphWaitMs || (m_lastCostChangeQpc && QpcMs(q - m_lastCostChangeQpc) < pm::step::kParams.costChangeWaitMs)) continue;
             if (up) {
-                if (c.predictedMs > c.budgetMs * 0.95) continue;
-                if (auto it = m_failedUpgrades.find(GraphKey(next)); it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) continue;
+                if (c.predictedMs > c.budgetMs * pm::step::kParams.upgradeBudgetFrac) continue;
+                if (auto it = m_failedUpgrades.find(GraphKey(next)); it != m_failedUpgrades.end() && QpcMs(q - it->second) < pm::step::kParams.failedUpgradeBarMs) continue;
             }
             m_lastCostChangeQpc = q;
         }

@@ -26,6 +26,12 @@ struct Params {
     double doubleWithinMs, backoffMinS, backoffMaxS, backoffFactor;   // a step down this soon after a step up multiplies the backoff, inside these bounds
     double rateOver, rateHoldS;           // a faster playback rate: full groups over the new budget by this factor step at once; the hold after it
     int graceDown;                        // grace windows after a step down
+    // Auto's better-plan path (the host's tick)
+    double upgradeWatchFromMs, upgradeWatchMs;   // an upgrade that leaves full groups this long after it (from, until) did not hold
+    double graphWaitMs, costChangeWaitMs;        // no cost-driven change this soon after a new graph; after the last cost change
+    double upgradeBudgetFrac;                    // an upgrade must be predicted inside this share of the budget
+    double failedUpgradeBarMs;                   // a graph whose upgrade did not hold is not tried again this long
+    double updaterAfterMs;                       // the updater starts this long into Active playback at full groups
     int graceStart, graceRun, graceSeek;  // grace windows at least: after activation or an old graph's retire (the first GPU batches run cold); after Run; after a seek (P71: armed at the first submit after the flush)
 };
 // By name: a field added in the middle moves no value (the compiler refuses a wrong order)
@@ -34,7 +40,9 @@ inline constexpr Params kParams = {
     .lateFrac = 0.25, .lateFrac4 = 0.12, .minFrames4 = 8, .graceSevereLate = 6, .scrSevereMiss = 0.30, .scrMiss = 0.10,
     .scrMissWins = 6, .scrMissNeed = 4, .scrCostWins = 3, .swapExcuseMs = 3500.0, .oldRuleLogMs = 5000.0,
     .budgetFrac = 0.92, .upCleanWins = 4, .probeUpMs = 30000.0, .doubleWithinMs = 3000.0, .backoffMinS = 2.0, .backoffMaxS = 30.0,
-    .backoffFactor = 2.0, .rateOver = 1.15, .rateHoldS = 1.0, .graceDown = 2, .graceStart = 8, .graceRun = 2, .graceSeek = 2,
+    .backoffFactor = 2.0, .rateOver = 1.15, .rateHoldS = 1.0, .graceDown = 2,
+    .upgradeWatchFromMs = 2500.0, .upgradeWatchMs = 10000.0, .graphWaitMs = 10000.0, .costChangeWaitMs = 20000.0, .upgradeBudgetFrac = 0.95,
+    .failedUpgradeBarMs = 300000.0, .updaterAfterMs = 20000.0, .graceStart = 8, .graceRun = 2, .graceSeek = 2,
 };
 }  // namespace pm::step
 
