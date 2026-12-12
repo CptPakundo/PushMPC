@@ -1,7 +1,8 @@
 // step: the stepper's trace reader (tests/contract/step_trace.h) and the sufficiency replay of the admission window classifier
 // (the exits of AdmissionTick, filter/src/PushMpcFilter.cpp:5709 at b27e7cc, in order) over recorded filter-adm CSV traces.
-// Module = the self-test on embedded rows (identity, reject, known answer, seeded fault); tool step_replay <list file> =
-// the same classifier over every listed trace: matched / mismatched / undetermined (with the missing input) per folder.
+// Module = the self-test on embedded rows (identity, reject, known answer, seeded fault). One judge per question (R41): tool step_replay
+// <list file> judges the live apply only (the same classifier over every listed trace: matched / mismatched / undetermined with the missing
+// input, per folder, and the missing multiplier write); tool step_modes <list file> judges the reload and the late take-over (how each process ends).
 #include "logic_test.h"
 #include "step_trace.h"
 #include "logic/auto/step/types.h"
@@ -959,24 +960,31 @@ LOGIC_MODULE(step_gates)
     CHECK(!RunSettleRow({ "planted", { 2, 6, 4, true, 5 }, { 0, 0 }, 2, true, false, SettlePicture::None }) && !RunNrRow({ "planted", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 2, 1, true, false, false } }, 2, 5 }));
 }
 
-LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals
+// each trace of a list file (one path per line) as its lines; false = a listed trace is unreadable (said)
+template <class F> bool ForEachTrace(const char* list, F fn)
 {
-    if (argc < 1) { std::printf("usage: step_replay <list file>\n"); return 2; }
-    std::ifstream list(argv[0]);
-    std::map<std::string, Tally> per; std::map<std::string, std::string> dates; Tally all, fault; fault.quiet = true;
-    for (std::string path; std::getline(list, path);) {
+    std::ifstream in(list);
+    for (std::string path; std::getline(in, path);) {
         if (!path.empty() && path.back() == '\r') path.pop_back();
         if (path.empty()) continue;
         std::ifstream f(path, std::ios::binary);
-        if (!f) { std::printf("cannot read %s\n", path.c_str()); return 2; }
+        if (!f) { std::printf("cannot read %s\n", path.c_str()); return false; }
         std::vector<std::string> lines;
         for (std::string l; std::getline(f, l);) lines.push_back(l);
-        const std::filesystem::path fp(path);
+        fn(std::filesystem::path(path), lines);
+    }
+    return true;
+}
+LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals
+{
+    if (argc < 1) { std::printf("usage: step_replay <list file>\n"); return 2; }
+    std::map<std::string, Tally> per; std::map<std::string, std::string> dates; Tally all, fault; fault.quiet = true;
+    if (!ForEachTrace(argv[0], [&](const std::filesystem::path& fp, const std::vector<std::string>& lines) {
         const std::string folder = fp.parent_path().string();
         std::error_code ec; const auto wt = std::filesystem::last_write_time(fp, ec);
         if (!ec) dates[folder] = std::format("{:%Y-%m-%d}", std::chrono::clock_cast<std::chrono::system_clock>(wt));
         per[folder].quiet = true; Replay(lines, per[folder]); Replay(lines, all); Replay(lines, fault, 1);
-    }
+    })) return 2;
     std::printf("folder | run date (file time) | rows | matched | mismatched | undetermined | rejected | identity fails\n");
     for (auto& [k, t] : per) std::printf("%s | %s | %d | %d | %d | %d | %d | %d\n", k.c_str(), dates[k].c_str(), t.rows, t.matched, t.mismatched, t.undetermined, t.rejected, t.identityFail);
     std::printf("TOTAL rows %d plan_rows %d matched %d mismatched %d undetermined %d rejected %d identity_fails %d\n", all.rows, all.plans, all.matched, all.mismatched, all.undetermined, all.rejected, all.identityFail);
@@ -987,4 +995,32 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
     std::printf("mismatches by recorded action / why:\n");
     for (auto& [k, n] : all.mism) std::printf("  %d  %s\n", n, k.c_str());
     return ReplayRc(all, fault);
+}
+// step_modes <list file> (R41): the reload and the late take-over, judged by how each process (a header starts one) ends: on its last window row
+// with the record the reload is over and the mode active again (R36's reds never end: their reloading / not-active rows run to the trace's end).
+// Per process: window rows, the episodes seen (reloading rows; not-active rows after the first active one), the end; rc 1 = a process ends stuck
+LOGIC_TOOL(step_modes)
+{
+    if (argc < 1) { std::printf("usage: step_modes <list file>\n"); return 2; }
+    int stuck = 0;
+    const bool read = ForEachTrace(argv[0], [&](const std::filesystem::path& fp, const std::vector<std::string>& lines) {
+        int win = 0, rel = 0, idle = 0, last = 0; bool open = false, on = false;
+        const auto end = [&] {
+            const char* how = !win ? "not judged (no window row with the record)" : (last & pm::kRecReloading) ? "STUCK: ends reloading"
+                : !(last & pm::kRecActive) ? "STUCK: ends not active" : rel || idle ? "episode ended" : "no episode";
+            stuck += how[0] == 'S';
+            std::printf("%s: windows %d, reloading rows %d, not-active rows after activation %d: %s\n", fp.string().c_str(), win, rel, idle, how);
+            win = rel = idle = last = 0; on = false;
+        };
+        for (const std::string& line : lines) {
+            const pm::step::TraceParse p = pm::step::ParseTraceLine(line);
+            if (p.kind == pm::step::TraceLine::Header) { if (open) end(); open = true; continue; }
+            const pm::step::TraceRec& x = p.row.rec;
+            if (p.kind != pm::step::TraceLine::Row || !x.has || x.ev != "win") continue;
+            const bool act = x.flags & pm::kRecActive;
+            open = true; ++win; rel += (x.flags & pm::kRecReloading) != 0; idle += on && !act; on |= act; last = x.flags;
+        }
+        if (open) end();
+    });
+    return !read ? 2 : stuck ? 1 : 0;
 }
