@@ -58,7 +58,7 @@ public:
         }
         m_w = int(st.width); m_h = int(st.height);
         m_bits = Is10(m_fmt) ? 10 : 8;
-        PortableSettings s = LoadPortableSettings([](const char* n) { return ReadSetting(n); });
+        PortableSettings s = LoadPortableSettings();
         if (!Opt(o, "smoother").empty()) s.smoother = ParseSmoother(Opt(o, "smoother"), s.smoother);
         if (!Opt(o, "portable_quality").empty()) s.quality = Opt(o, "portable_quality") == "fast" ? 0 : 1;
         s.quality = s.quality < 0 ? 1 : std::min(s.quality, 1);   // Auto: balanced (16 px vectors), as the VapourSynth route; the CPU engine has no high
@@ -68,12 +68,12 @@ public:
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
 
         const portable::Calibration cal = CalibrateCached(m_w, m_h, m_bits, s.threads, s.quality);
-        const PortableK pk = s.enable ? DecidePortableK(s.smoother, srcFps, displayHz, m_h, portable::PairMs(cal, hudlock::Parse(Opt(o, "hud_lock", ReadSetting("HudLock"))) != pushmpc::hud::kOff), cal.genMs, false, -1, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // vrr_probe.h
+        const PortableK pk = s.enable ? DecidePortableK(s.smoother, srcFps, displayHz, m_h, portable::PairMs(cal, hudlock::Parse(Opt(o, "hud_lock", std::to_string(s.hudLock))) != pushmpc::hud::kOff), cal.genMs, false, -1, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // vrr_probe.h
                                       : PortableK{ 1, 0, 0, "PushMPC is off (Enable = 0)" };
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
-        m_dedup = m_k > 1 && ParseBool(Opt(o, "dedup", ReadSetting("Dedup")), true);
+        m_dedup = m_k > 1 && ParseBool(Opt(o, "dedup", std::to_string(s.dedup)), true);
         portable::Config c; c.width = m_w; c.height = m_h; c.bits = m_bits; c.threads = s.threads; c.quality = s.quality;
-        c.hudLock = hudlock::Parse(Opt(o, "hud_lock", ReadSetting("HudLock")));
+        c.hudLock = hudlock::Parse(Opt(o, "hud_lock", std::to_string(s.hudLock)));
         c.fullRange = st.range == 2;   // AVCOL_RANGE_JPEG
         if (!m_eng.Configure(c, why)) return false;
         Log(std::string("HUD Lock: ") + hudlock::ModeName(c.hudLock));

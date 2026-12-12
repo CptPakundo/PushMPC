@@ -742,7 +742,7 @@ int main()
             Gpu oldCore; oldCore.core = CapsOf(0);   // a core without PUSHCORE_FEATURE_VFG16 / PUSHFLOW16
             const int pfOld = Decide(pf16, clipA, w240, {}, oldCore).multiplier;
             check(pfOld == 4, L"PushFlow16: a core without it: Smoother 16x with PushFlow stops at 4x", std::format(L"{}x", pfOld));
-            check(ParseChoice(L"16", 2, kMaxSmoother, kAuto) == 16 && ParseChoice(L"17", 2, kMaxSmoother, kAuto) == kAuto, L"VFG16: the Smoother setting reads 2..16");
+            check(ParseChoice(pm::settings::kWords_smoother, L"16", 2, kMaxSmoother, kAuto) == 16 && ParseChoice(pm::settings::kWords_smoother, L"17", 2, kMaxSmoother, kAuto) == kAuto, L"VFG16: the Smoother setting reads 2..16");
             const Costs c0{};
             check(FgPrior(c0, FgMethod::Vfg, 1, 16, 1.0) > FgPrior(c0, FgMethod::Vfg, 1, 10, 1.0) && FgPrior(c0, FgMethod::Vfg, 1, 10, 1.0) > FgPrior(c0, FgMethod::Vfg, 1, 8, 1.0),
                   L"VFG16: the cost grows with the multiplier above 8x");

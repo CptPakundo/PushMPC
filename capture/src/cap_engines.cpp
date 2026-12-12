@@ -31,13 +31,12 @@ namespace {
 // HUD Lock's mode for an engine: --hud-lock, else the setting HudLock (default Auto)
 int HudMode(const EngineRequest& r)
 {
-    return r.hudLock >= 0 ? r.hudLock : pmvs::hudlock::Parse(pmvs::ReadSetting("HudLock"));
+    return r.hudLock >= 0 ? r.hudLock : pmvs::hudlock::FromTri(pmvs::LoadPortableSettings().hudLock);
 }
 
 int Quality()
 {
-    const int q = pmvs::ParseQuality(pmvs::ReadSetting("PortableQuality"), -1);
-    return q == 0 ? 0 : 1;
+    return pmvs::LoadPortableSettings().quality == 0 ? 0 : 1;
 }
 
 // ------------------------------------------------------------------------------------------------ cpu
@@ -292,7 +291,7 @@ public:
         const GpuInfo& g = ProbeGated(-1, pmvs::ReadSetting("NvidiaVfxRuntime"), NvlLog);
         if (!g.driver) { why = g.why; return false; }
         if (!g.runtime) { why = g.runtimeWhy; return false; }
-        Settings s = LoadSettings([](const char* n) { return pmvs::ReadSetting(n); });
+        Settings s = LoadSettings();
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
         if (r.smoother >= 0) s.smoother = r.smoother;
         if (r.hudLock >= 0) pmvs::hudlock::SetHudLock(s, r.hudLock);   // HUD Lock: --hud-lock over the setting (nvl_settings.h)

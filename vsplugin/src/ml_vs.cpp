@@ -596,7 +596,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     // fg_method (argument, else the FgMethod setting): DmlVfg / VFG-EMA / VfgPort pins VFG-EMA (its measured, gate-passed
     // candidates only), PushFlow keeps it out
     std::string method = MArg(in, a, "fg_method");
-    if (method.empty()) method = ReadSetting("FgMethod");
+    if (method.empty()) method = LoadPortableSettings().fgMethod;
     const bool vfgOff = MlVfgSwitchedOff();
     bool vfgPinned = IsVfgEmaMethod(method) && reqBackend.empty();
     const bool pushflowPinned = IsPushFlowMethod(method);
@@ -743,7 +743,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
     d->be.bits = bits;
     d->be.flowOnce = flowOnce;
     // HUD Lock: the setting (HudLock), then the argument
-    int hudTri = ParseTri(ReadSetting("HudLock"), -1);
+    int hudTri = LoadPortableSettings().hudLock;
     if (const std::string v = MArg(in, a, "hud_lock"); !v.empty()) hudTri = ParseTri(v, hudTri);
     d->be.hudLock = hudlock::FromTri(hudTri);
     d->be.fullRange = range != 0;
