@@ -87,6 +87,16 @@ struct HeldRoute {
         if (trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", seq, double(pts) / 1e7,
             plan.repeat ? "a repeat (none)" : plan.wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
     }
+    // the route's gates, asked with what they read of the core: Animation (heldFrames; 0 without settings), FG running at 2x or more, the
+    // hold stage's sides on and its live transient test wanting the queue (HoldComposeStage::transientsWanted)
+    struct Reads { bool haveSettings = false; uint32_t heldFrames = 0; bool fgRunning = false, holdOn = false, transientsWanted = false; };
+    bool heldDetecting(const Reads& r) const { return heldEligible && r.haveSettings && r.heldFrames != 0 && r.fgRunning && !warming; }
+    bool routeArmed(const Reads& r) const { return pushmpc::held::RouteArmed(r.haveSettings, r.heldFrames, routeGate.Armed(), quickGraph); }
+    bool retimingOn(const Reads& r) const { return heldDetecting(r) && routeArmed(r); }
+    bool holdActive(const Reads& r) const { return r.holdOn && retimingOn(r); }   // the planner's hold plans (the armed route)
+    bool queueOn(const Reads& r) const { return heldDetecting(r) && (routeArmed(r) || r.transientsWanted); }   // the armed route or the live flash / impact hold
+    bool transientOnly(const Reads& r) const { return queueOn(r) && !routeArmed(r); }
+    bool composeOn(const Reads& r) const { return r.holdOn && queueOn(r); }
     void routeProof(uint64_t seq, int64_t pts, const char* how) {
         if (routeProofLogged) return;
         routeProofLogged = true;
