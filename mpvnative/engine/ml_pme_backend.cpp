@@ -35,7 +35,7 @@ using pmvs::ml::Planes16;
 bool Is10(uint32_t f) { return f == PMENG_FMT_YUV420P10 || f == PMENG_FMT_P010; }
 bool IsSemi(uint32_t f) { return f == PMENG_FMT_NV12 || f == PMENG_FMT_P010; }
 
-bool FileThere(const std::string& p) { if (FILE* f = std::fopen(p.c_str(), "rb")) { std::fclose(f); return true; } return false; }
+bool FileThere(const std::string& p) { if (FILE* f = pm::stored::Open(p, "rb")) { std::fclose(f); return true; } return false; }
 bool RuntimePresent(const std::string& d) { return !d.empty() && FileThere(d + "/graphs/synth-yuv.onnx"); }
 
 // the ml_runtime option, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs; stored = the MlRuntime row)
@@ -122,11 +122,11 @@ public:
         const std::string reqBackend = Opt(o, "ml_backend"), reqTier = Opt(o, "ml_tier");
         std::string measuredAt;
         auto results = Measured(rt + "/pmml-autobench.json", m_w, m_h, measuredAt);
-        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules: backend.h ApplyVfgMethod): its off switch (VfgEmaSwitchedOff:
+        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules: backend.h ApplyVfgMethod): its off switch (the unlock DmlVfg,
         // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out; fg_method (option,
         // else the FgMethod setting) DmlVfg / VFG-EMA / VfgEma / VfgPort pins it (its measured, gate-passed candidates only)
         const std::string method = s.fgMethod;
-        const bool vfgOff = pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg"));
+        const bool vfgOff = pmvs::ReadUnlockSetting(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off;
         // ml_backend + a VFG word (both yours, backend.h VfgPinOnBackend): its rows come from the measurement before the
         // Auto policy's filter (the policy-off drop does not apply to a pin)
         const bool vfgBackendPin = pmvs::VfgPinOnBackend(method, reqBackend, reqTier, vfgOff);

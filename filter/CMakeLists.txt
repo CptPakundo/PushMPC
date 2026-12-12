@@ -148,11 +148,12 @@ target_link_libraries(fence_wait_test PRIVATE d3d12 dxgi)
 
 # The settings reload (src/PushMpcReload.h, CPushMpcFilter::DoReload) against a stub pushcore API whose reload / close
 # are slow, blocked or hang beside each other (F-T1): frames keep flowing, Stop returns in bound (CPU only)
-add_executable(reload_test tools/reload_test.cpp)
+add_executable(reload_test tools/reload_test.cpp "${PM_REPO_ROOT}/routes/dshow/src/config.cpp")   # config.cpp: the settings read (UserSettings)
 set_target_properties(reload_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 target_include_directories(reload_test PRIVATE "${PUSHMPC_CORE_INCLUDE}" "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(reload_test PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(reload_test PRIVATE /W3 /EHsc /O2 /utf-8)
+target_link_libraries(reload_test PRIVATE pm_data_root)   # config.cpp reads the registry
 
 # The log rotation (src/PushMpcLogs.h): per-process engine logs kept with their sessions, count / size bounds (CPU only)
 add_executable(logs_test tools/logs_test.cpp)

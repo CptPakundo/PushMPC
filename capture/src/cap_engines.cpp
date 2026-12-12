@@ -55,13 +55,13 @@ public:
         const double budget = 1000.0 / fps * pmvs::kCpuShare;
         const double anyT = cal.meMs + std::max(0.0, std::ceil(perSource) - 1) * cal.genMs;
         char b[320];
-        if (r.smoother == 0 && anyT <= budget) {
+        if (r.smoother == PM_SMOOTHER_AUTO && anyT <= budget) {
             m_steps = 0;
             std::snprintf(b, sizeof(b), "PushFPS portable engine on the CPU (%d threads), every screen refresh its own frame (%.1f of %.1f ms per source frame)",
                           m_e.Threads(), anyT, budget);
         } else {
             const auto pk = pmvs::DecidePortableK(r.smoother, fps, hz, r.h, cal.meMs, cal.genMs, false);
-            m_steps = r.smoother == 0 ? pk.k : 0;
+            m_steps = r.smoother == PM_SMOOTHER_AUTO ? pk.k : 0;
             std::snprintf(b, sizeof(b), "PushFPS portable engine on the CPU (%d threads): %s", m_e.Threads(), pk.why.c_str());
         }
         m_desc = std::string(b) + "; HUD Lock " + pmvs::hudlock::ModeName(c.hudLock);
@@ -98,7 +98,7 @@ private:
 
 // ------------------------------------------------------------------------------------------------ ml (pmml)
 #ifdef PMC_HAVE_PMML
-std::string MlDir() { return pm::MlRuntimeDirA(pm::GraphMarks(), pmvs::ReadSetting("MlRuntime")); }   // the one order
+std::string MlDir() { return pm::MlRuntimeDirA(pm::GraphMarks(), pmvs::LoadPortableSettings().runtime); }   // the one order
 
 class MlEngine : public HostEngine {
 public:

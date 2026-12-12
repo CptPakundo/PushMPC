@@ -18,6 +18,7 @@
 #include "../../../logic/auto/cadence.h"         // the cadence rule, the hold, the budget share: the same as the Windows plan
 #include "../../../logic/auto/costs.h"           // the cost priors: the same rows as the Windows plan
 #include "../../../logic/auto/sizes.h"           // Pix, Even, the upscale targets
+#include "../../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO / _OFF
 #include "../../../logic/settings/core_wire.h"   // pm::wire::Values (path-independent, like hud_lock.h)
 
 namespace pmvs::nvl {
@@ -114,7 +115,7 @@ struct Settings {
     bool enable = true;
     int preset = 0;         // Auto preset (PushMpcSettings.h AutoPreset): 0 Prefer visuals (the default), 2 Prefer smoothness (1, the
                             // former Balanced, is not used: the parsers read it as 0)
-    int smoother = 0;       // 0 Auto, 1 off, 2..16 (VFG; the optical-flow tier stops at 8)
+    int smoother = PM_SMOOTHER_AUTO;   // Auto, Off or 2..16 (VFG; the optical-flow tier stops at 8)
     int sharper = 0;        // 0 Auto, 1..4 fixed VSR level, -1 off
     int fgQuality = -1;     // -1 Auto, 0 Low, 1 Medium, 2 High
     int fgMethod = -1;      // -1 Auto (VFG where it runs, else optical flow), 0 VFG, 1 optical flow (NVOF + warp)
@@ -190,7 +191,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     const bool useNvof = caps.nvof && (s.fgMethod == 1 || (!caps.vfg && s.fgMethod != 0));
     const double srcPix1080 = double(src.w) * double(src.h) / (1920.0 * 1080.0);
     auto fgCost = [&](int quality, int m) { return useNvof ? NvofCost(c, m, srcPix1080, pixOut) : pm::costs::vfgMs(c, quality, m, pixOut); };
-    if (s.smoother == 1) stop = "Smoother off";
+    if (s.smoother == PM_SMOOTHER_OFF) stop = "Smoother off";
     else if (!caps.vfg && !useNvof) { r.interpElsewhere = true; stop = "no VFG on this GPU (" + caps.vfgWhy + ") and no optical-flow hardware: interpolation by ml / rife / portable, this backend upscales"; }
     else if (s.smoother >= 2) { k = std::min(s.smoother, useNvof ? 8 : kVfgMaxK); stop = "your setting"; }
     else {

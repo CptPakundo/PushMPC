@@ -30,9 +30,7 @@ typedef struct pm_engine_cfg {
 #define PM_ENGINE_AUTO 0
 #define PM_ENGINE_CPU 1
 #define PM_ENGINE_GPU 2
-#define PM_HUD_LOCK_AUTO 0
-#define PM_HUD_LOCK_ON 1
-#define PM_HUD_LOCK_OFF 2
+#include "../../logic/settings/settings_abi.h"   /* PM_HUD_LOCK_AUTO / _ON / _OFF, PM_SMOOTHER_AUTO / _OFF (the schema's abi column) */
 
 typedef struct pm_yuv {      /* read-only source planes */
     const uint8_t *data[3];

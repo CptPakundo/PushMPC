@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 #include "../../../logic/auto/cadence.h"   // the best multiplier on this screen, the share of the frame interval a plan may use
+#include "../../../logic/settings/settings_abi.h"   // PM_SMOOTHER_OFF
 
 namespace pmvs::apple {
 
@@ -252,7 +253,7 @@ inline AppleK DecideAppleK(int smoother, double srcFps, double displayHz)
     AppleK r;
     char b[200];
     if (srcFps <= 0) srcFps = 23.976;
-    if (smoother == 1) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
+    if (smoother == PM_SMOOTHER_OFF) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
     if (smoother >= 2) { r.k = std::min(smoother, kAppleMaxK); snprintf(b, sizeof(b), "x%d (your setting)", r.k); r.why = b; return r; }
     if (displayHz <= 0) { r.k = 2; r.why = "Auto: display rate unknown: x2"; return r; }
     const int maxK = std::clamp(int(std::floor(displayHz / srcFps + 0.02)), 1, kAppleMaxK);

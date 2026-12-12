@@ -22,13 +22,13 @@ constexpr int kGraceFrames = 3;   // source frames after pushcore's lag before a
 bool PcPrepare(InputSys* in, const AVStream* st, int bits, double hz, std::string& engWhy)
 {
     const AVCodecParameters* p = st->codecpar;
-    const int e = Config(in).engine, up = Config(in).upscale;
-    if (!(e == 0 || e == kEnginePushcore) || ToneMap(in) || up >= 2) return false;
+    const int e = Config(in)[ks::kKodi_kodiEngine], up = Config(in)[ks::kKodi_kodiUpscale];
+    if (!(e == Value(ks::kKodi_kodiEngine, "Auto") || e == Value(ks::kKodi_kodiEngine, "Core")) || ToneMap(in) || (up != Value(ks::kKodi_kodiUpscale, "Auto") && up != Value(ks::kKodi_kodiUpscale, "Kodi"))) return false;
     // Auto's anime upscaler for this source (pmml's runtime, a model that fits, a picture that is enlarged)
     pmk::WinAnimeIn wi;
-    wi.srcW = p->width; wi.srcH = p->height; wi.screenW = ScreenW(in); wi.screenH = ScreenH(in); wi.upscale = up;
+    wi.srcW = p->width; wi.srcH = p->height; wi.screenW = ScreenW(in); wi.screenH = ScreenH(in); wi.upscaleSet = up != Value(ks::kKodi_kodiUpscale, "Auto");
     wi.dar = DisplayAspect(st);
-    if (up == 0 && ScreenW(in) > 0 && p->height <= kAnimeMaxLines && Enlarged(p, ScreenW(in), ScreenH(in)) && !PmmlRuntime().empty()) {
+    if (up == Value(ks::kKodi_kodiUpscale, "Auto") && ScreenW(in) > 0 && p->height <= kAnimeMaxLines && Enlarged(p, ScreenW(in), ScreenH(in)) && !PmmlRuntime().empty()) {
         const auto pick = pm::PickAnimeSr(unsigned(p->width), unsigned(p->height), unsigned(std::max(ScreenW(in), p->width)), unsigned(std::max(ScreenH(in), p->height)),
                                           PlanFpsOrFilm(in), false, 1.0, nullptr, -1);
         if (pick.model >= 0) wi.autoModel = AnimeModelId(pick.model);
@@ -36,7 +36,7 @@ bool PcPrepare(InputSys* in, const AVStream* st, int bits, double hz, std::strin
     wi.pushcore = true; wi.pushcoreSr = pmk::PushcoreRoute::BridgeHasAbi3();
     const pmk::WinAnimePlan plan = pmk::PlanWindowsAnime(wi);
     const bool sr = plan.route == pmk::WinUpscale::PushcoreSr;
-    if (!pmk::PushcoreWorth(Config(in).smoother, plan)) return false;   // Smoother off and nothing for pushcore to upscale
+    if (!pmk::PushcoreWorth(Config(in)[ks::kKodi_smoother] == Value(ks::kKodi_smoother, "Off"), plan)) return false;   // Smoother off and nothing for pushcore to upscale
     if (void* hc = kodi::gui::GetHWContext()) Log(ADDON_LOG_INFO, "Kodi renders on: %s", pmk::AdapterOfContext(hc).c_str());
     pmk::PcConfig c;
     c.width = p->width; c.height = p->height; c.bits = bits > 8 ? 10 : 8;
@@ -48,8 +48,8 @@ bool PcPrepare(InputSys* in, const AVStream* st, int bits, double hz, std::strin
     c.transfer = CodePoint(Transfer(in));
     c.primaries = WidePrimaries(in, c.matrix) ? kBt2020 : kBt709;
     c.range = p->color_range == AVCOL_RANGE_JPEG ? 2 : 1;
-    c.smoother = Config(in).smoother;   // 0 Auto (PushMPC's Smoother setting), 1 off, 2..16: pushcore clamps it and reports its k
-    c.hudLock = Config(in).hudLock;     // Steady logos: 0 Auto (PushMPC's HudLock setting), 1 on, 2 off
+    c.smoother = Config(in)[ks::kKodi_smoother];   // Auto (PushMPC's Smoother setting), Off, 2..16: pushcore clamps it and reports its k
+    c.hudLock = Config(in)[ks::kKodi_hudLock];     // Steady logos: Auto (PushMPC's HudLock setting), On, Off
     c.displayHz = hz;
     c.warp = std::getenv("PUSHMPC_KODI_WARP") != nullptr;
     c.sr = sr; c.outW = plan.outW; c.outH = plan.outH;
@@ -72,7 +72,7 @@ bool PcPrepare(InputSys* in, const AVStream* st, int bits, double hz, std::strin
         // for it (Smoother off): Kodi's own renderer runs the same Video Super Resolution, so pushcore is not needed
         upNote = "; the anime upscaler " + plan.autoModel + " is a candidate: Video Super Resolution stays first at DVD size and below (" +
                  std::to_string(p->height) + " lines)";
-        if (Config(in).smoother == 1 || pc->K() <= 1) {   // no frame generation either (also Auto at x1)
+        if (Config(in)[ks::kKodi_smoother] == Value(ks::kKodi_smoother, "Off") || pc->K() <= 1) {   // no frame generation either (also Auto at x1)
             engWhy = "pushcore: only its upscaler was wanted" + upNote;
             Log(ADDON_LOG_INFO, "pushcore not used:%s", upNote.c_str() + 1);
             return false;
@@ -84,7 +84,7 @@ bool PcPrepare(InputSys* in, const AVStream* st, int bits, double hz, std::strin
         // higher frame generation step with the driver's Video Super Resolution; Prefer visuals (the default) arms
         // the anime model as before. Only Auto's own model comes here (Kodi's upscaler pins return above)
         upNote = "; the anime upscaler " + plan.autoModel + " is a candidate: " + stepWhy;
-        if (Config(in).smoother == 1 || pc->K() <= 1) {   // cannot be (a step was lost), kept for the same shape
+        if (Config(in)[ks::kKodi_smoother] == Value(ks::kKodi_smoother, "Off") || pc->K() <= 1) {   // cannot be (a step was lost), kept for the same shape
             engWhy = "pushcore: only its upscaler was wanted" + upNote;
             Log(ADDON_LOG_INFO, "pushcore not used:%s", upNote.c_str() + 1);
             return false;
@@ -95,7 +95,7 @@ bool PcPrepare(InputSys* in, const AVStream* st, int bits, double hz, std::strin
     in->pc.animeModel = sr && upNote.empty() ? plan.autoModel : std::string();
     LogVideo(in, p, hz);
     Log(ADDON_LOG_INFO, "engine: pushcore: %s", in->pc.route->Describe().c_str());
-    const std::string upWhy = up == 1 ? std::string("upscaling: Kodi's video scaler (your setting)") : plan.why + upNote;
+    const std::string upWhy = up == Value(ks::kKodi_kodiUpscale, "Kodi") ? std::string("upscaling: Kodi's video scaler (your setting)") : plan.why + upNote;
     Log(ADDON_LOG_INFO, "%s; output %dx%d", upWhy.c_str(), PlanOutW(in), PlanOutH(in));
     Log(ADDON_LOG_INFO, "multiplier: x%d (pushcore, PushMPC's Auto and settings)%s", PlanK(in),
         in->pc.route->Held() ? "; held drawings re-timed by pushcore (its pictures come up to 14 frames later)" : "");

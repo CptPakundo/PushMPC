@@ -15,6 +15,8 @@
 #include <sstream>
 #include <string>
 #include "../../logic/settings/stored.h"   // the one reader (path-independent: capture and Kodi include this file)
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO
+#include "../../logic/settings/unlocks.h"   // the unlocks' names and switch rules (every OS)
 #ifdef _WIN32
 #include <windows.h>
 #include "../../pushmpc/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
@@ -74,12 +76,10 @@ inline std::string EnvA(const char* name) { const char* v = std::getenv(name); r
 inline std::string ReadSetting(const char* name)
 {
 #ifdef _WIN32
-    HKEY k = nullptr;   // the one reader at the value's own size, in the code page the narrow file calls take
+    HKEY k = nullptr;   // the one reader at the value's own size; the text as UTF-8 (stored.h Bytes, D17)
     if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::Root().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    const std::wstring w = pm::RegReadStr(k, pm::stored::Wide(name).c_str());
+    const std::string v = pm::stored::Bytes(pm::RegReadStr(k, pm::stored::Wide(name).c_str()));
     RegCloseKey(k);
-    std::string v(WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr), '\0');
-    WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), v.data(), int(v.size()), nullptr, nullptr);
     return v;
 #else
     static const std::map<std::string, std::string> ini = [] {
@@ -93,26 +93,21 @@ inline std::string ReadSetting(const char* name)
 #endif
 }
 
-// one unlock's switch ("" = Auto): on Windows the unlock module's (ReadUnlockMode: its environment off switch, then the Unlocks
-// DWORD; "0" = off, "1" = forced on), elsewhere settings.ini (whose sections are not told apart: the same flat name)
-inline std::string ReadUnlockSetting(const char* name)
+// one unlock's switch: on Windows the unlock module's (ReadUnlockMode: its environment off switch, then the Unlocks DWORD),
+// elsewhere the same environment switch, then settings.ini (whose sections are not told apart: the same flat name)
+inline pmu::UnlockMode ReadUnlockSetting(pmu::Unlock u)
 {
 #ifdef _WIN32
-    for (int i = 0; i < int(pmu::Unlock::Count); ++i)
-        if (pm::stored::Wide(name) == pmu::UnlockName(pmu::Unlock(i))) {
-            const pmu::UnlockMode m = pmu::ReadUnlockMode(pmu::Unlock(i));
-            return m == pmu::UnlockMode::Off ? "0" : m == pmu::UnlockMode::On ? "1" : "";
-        }
-    return {};
+    return pmu::ReadUnlockMode(u);
 #else
-    return ReadSetting(name);
+    return pmu::ModeOf(pmu::EnvOn(pm::stored::Wide(EnvA(pm::stored::Bytes(pmu::EnvName(u)).c_str()))), ReadSetting(pm::stored::Bytes(pmu::UnlockName(u)).c_str()));
 #endif
 }
 
 // the portable backend's settings: the registry / ini values, then the plugin arguments
 struct PortableSettings {
     bool enable = true;
-    int smoother = 0;     // 0 Auto, 1 off, 2..8
+    int smoother = PM_SMOOTHER_AUTO;   // Auto, Off or 2..8
     int quality = -1;     // -1 Auto (balanced on both engines), 0 fast, 1 balanced, 2 high (8 px vectors at full size)
     int threads = 0;      // 0 = all hardware threads (at most 16)
     std::string device;   // PortableDevice: "" / auto (the best Vulkan GPU), cpu (the CPU engine), a number or a part of a name
@@ -132,40 +127,28 @@ struct PortableSettings {
 // the stored settings by the one reader (logic/settings/stored.h); get(name) returns the stored text or ""
 template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni, pm::RouteId route = pm::kRouteCount)
 {
-    return pm::stored::Read([&](const char* name) {
-        const std::string v = get(name);
-        pm::stored::Value w;
-        for (const char c : v) w.text += wchar_t(static_cast<unsigned char>(c));   // byte by byte, and back the same way (Bytes)
-        return w;
-    }, pm::settings::kTable, store, route);
+    return pm::stored::Read([&](const char* name) { return pm::stored::Value{ pm::stored::Wide(get(name)) }; }, pm::settings::kTable, store, route);
 }
-// this system's own store, as ReadSetting reads it: settings.ini, on Windows the registry
+// this system's own store: on Windows the registry by its one reader (typed values, D18), elsewhere settings.ini. route: the player
+// route, for what it says of a row itself (settings.json routes[].defaults, routes[].byOption)
 #ifdef _WIN32
-inline constexpr pm::stored::Store kHostStore = pm::stored::kRegistryTyped;
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return pm::LoadSettings(pm::stored::kRegistryTyped, route); }
 #else
-inline constexpr pm::stored::Store kHostStore = pm::stored::kIni;
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, pm::stored::kIni, route); }
 #endif
-// route: the player route, for what it says of a row itself (settings.json routes[].defaults, routes[].byOption)
-inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, kHostStore, route); }
-// a player's options or a plugin's arguments over them, by the rows' option names (stored.h Over): opt(name) = the text given or "".
-// given: " name=text" per option given
-template <class Opt> pm::Settings WithOptions(pm::Settings s, Opt&& opt, std::string* given = nullptr)
-{
-    pm::stored::Over(s, opt, [&](const pm::settings::Desc& d, const std::string& v) { if (given) *given += std::string(" ") + d.option + "=" + v; });
-    return s;
-}
-inline std::string Bytes(const std::wstring& w) { std::string s; for (const wchar_t c : w) s += char(c); return s; }
+// this store, then a player's options or a plugin's arguments over it (stored.h WithOptions): opt(name) = the text given or ""
+template <class Opt> pm::Settings SettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return pm::stored::WithOptions([](pm::RouteId r) { return StoredSettings(r); }, opt, route, given); }
 // the portable engines' view of them: their own codes, in this one place
 inline PortableSettings ToPortable(const pm::Settings& p)
 {
     constexpr const char* kTarget[] = { "screen", "1440p", "4k", "5k" }, *kMotion[] = { "auto", "blocks", "nvof", "hybrid" };
     PortableSettings s;
     s.enable = p.enable;
-    s.smoother = p.smoother == pm::kAuto ? 0 : p.smoother == pm::kOff ? 1 : p.smoother;
+    s.smoother = pm::wire::ToAbi(pm::settings::kAbi_smoother, p.smoother);
     s.quality = p.portableQuality;
     s.threads = p.portableThreads;
-    s.device = Bytes(p.portableDevice);
-    s.runtime = Bytes(p.mlRuntime); s.models = Bytes(p.mlModels);
+    s.device = pm::stored::Bytes(p.portableDevice);
+    s.runtime = pm::stored::Bytes(p.mlRuntime); s.models = pm::stored::Bytes(p.mlModels);
     s.upscaler = p.upscaler == pm::Upscaler::Off ? "off" : p.upscaler == pm::Upscaler::Nis ? "nis" : p.upscaler == pm::Upscaler::Fsr ? "fsr" : "auto";   // the others are no engine of this route
     s.target = kTarget[int(p.target)];
     s.dedup = p.dedup;
@@ -181,6 +164,6 @@ inline PortableSettings ToPortable(const pm::Settings& p)
 }
 template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return ToPortable(StoredSettings(get)); }
 inline PortableSettings LoadPortableSettings() { return ToPortable(StoredSettings()); }
-template <class Opt> PortableSettings PortableSettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return ToPortable(WithOptions(StoredSettings(route), opt, given)); }
+template <class Opt> PortableSettings PortableSettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return ToPortable(SettingsWith(opt, route, given)); }
 
 } // namespace pmvs

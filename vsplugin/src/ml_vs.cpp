@@ -167,8 +167,7 @@ void MKeepUp(MInst* d, int64_t s, int srcW, int srcH)
     const double fps = d->inVi.fpsNum > 0 && d->inVi.fpsDen > 0 ? double(d->inVi.fpsNum) / double(d->inVi.fpsDen) : 23.976, frameMs = 1000.0 / fps;
     const pm::AnimeKeepUp::Trip trip = d->upGuard.FeedMs(d->upMs, frameMs, double(s) / fps, MNowS());
     if (trip == pm::AnimeKeepUp::Trip::None) return;
-    const std::wstring wasW = pm::AnimeSrModel(d->upModel).id;
-    const std::string was(wasW.begin(), wasW.end());
+    const std::string was = pm::stored::Bytes(pm::AnimeSrModel(d->upModel).id);
     const std::string counts = std::format("{} of the last {} frames ({:.1f} s) over a source frame (median of those {:.1f} ms of {:.1f})", d->upGuard.LastLate(), d->upGuard.LastSeen(),
                                            d->upGuard.LastWindowS(), d->upGuard.LastMedianMs(), frameMs);
     const std::string kind = std::format("trip {}, {}", d->upGuard.Trips(), trip == pm::AnimeKeepUp::Trip::Real ? "the long wait" : "transient");
@@ -405,8 +404,6 @@ void VS_CC MFree(void* inst, VSCore*, const VSAPI* a)
     delete d;
 }
 
-std::string Env(const char* n) { const char* v = std::getenv(n); return v ? v : ""; }
-
 // the measurements of this size in the autobench cache (any card entry; `pmml_cli auto` writes one per card + driver)
 std::vector<pmml::ProbeResult> CachedResults(const std::string& file, int w, int h)
 {
@@ -438,8 +435,8 @@ static void KeepVfg(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) != 0; }), r->end());
 }
 
-// VFG-EMA's off switch (backend.h VfgEmaSwitchedOff): environment PUSHMPC_DISABLE_DMLVFG=1 or Unlocks DmlVfg = 0
-bool MlVfgSwitchedOff() { return VfgEmaSwitchedOff(Env("PUSHMPC_DISABLE_DMLVFG"), ReadUnlockSetting("DmlVfg")); }
+// VFG-EMA's off switch: the unlock DmlVfg Off (environment PUSHMPC_DISABLE_DMLVFG=1 or Unlocks DmlVfg = 0)
+bool MlVfgSwitchedOff() { return ReadUnlockSetting(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off; }
 // ... drops its candidates from Auto's measurements
 static void DropVfg(std::vector<pmml::ProbeResult>* r)
 {
@@ -517,7 +514,7 @@ bool MlRuntimePresent(const std::string& dir)
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a)
 {
     const std::string d = in ? MArg(in, a, "ml_runtime") : std::string();
-    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), ReadSetting("MlRuntime")) : d;
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), LoadPortableSettings().runtime) : d;
 }
 
 // false only with vfgOnly when VFG-EMA cannot run this clip (no measurement of it at this size, none that fits at the

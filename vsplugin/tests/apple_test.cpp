@@ -380,8 +380,6 @@ static void TestSelection()
         nv.mlVfgPinned = true;
         CHECK(PickInterp(nv, &w) == "ml" && w.find("x1 at this rate") != std::string::npos && w.find("no measured fit") == std::string::npos, "pinned, mlK 1: x1 at this rate: %s", w.c_str());
     }
-    CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
-    CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
     // P734: one VFG-EMA row rule for MlMeasuredMultiplier and MlCreate from the same fg_method (VfgRowsFor), the create-fail
     // retry (VfgRetryWithoutIt) and ml_backend + a VFG word (VfgPinOnBackend)
     CHECK(VfgRowsFor("PushFlow", false, true) == VfgRows::None && VfgRowsFor(" pushflow ", false, true) == VfgRows::None, "PushFlow argument: no VFG-EMA rows in the multiplier");

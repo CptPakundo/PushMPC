@@ -10,6 +10,7 @@
 // the background (once per size) so the next open has the full measurement. The output keeps the stream's format;
 // real frames pass unchanged; a hard cut shows the nearer real frame (RIFE has no cut awareness).
 #include "../../vsplugin/engines/portable/hud_planes.h"   // HUD Lock (first path to the rule: it sets how it compiles)
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_OFF
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -50,13 +51,12 @@ bool Present(const std::string& dir)
     struct stat sb{};
     return stat((dir + "/graphs/synth-yuv.onnx").c_str(), &sb) == 0;
 }
-std::string Env(const char* n) { const char* v = std::getenv(n); return v ? v : ""; }
 
 // where pmml lives: the ml_runtime option, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs)
 std::string RuntimeDir(const Options& o)
 {
     const std::string d = Opt(o, "ml_runtime");
-    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), ReadSetting("MlRuntime")) : d;
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), LoadPortableSettings().runtime) : d;
 }
 
 std::string ModuleDir()
@@ -90,7 +90,7 @@ std::vector<pmml::ProbeResult> CachedResults(const std::string& file, int w, int
 // pmml_cli auto for this size, detached, once (a marker per size; PUSHMPC_NO_AUTOBENCH=1 never)
 void StartAutobench(const std::string& rt, int w, int h, double fps, int wantK)
 {
-    if (Env("PUSHMPC_NO_AUTOBENCH") == "1") return;
+    if (pmvs::EnvA("PUSHMPC_NO_AUTOBENCH") == "1") return;
     std::string cli;
     for (const std::string& c : { rt + "/pmml_cli", ModuleDir() + "pmml_cli" })
         if (access(c.c_str(), X_OK) == 0) { cli = c; break; }
@@ -146,7 +146,7 @@ public:
         if (!Present(rt)) { why = "the pmml runtime is not installed (setup.sh installs it; graphs/synth-yuv.onnx in '" + rt + "')"; return false; }
         const PortableSettings ps = PortableSettingsWith([&](const char* n) { return Opt(o, n); });
         if (!ps.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
-        if (ps.smoother == 1) { why = "Smoother off"; return false; }
+        if (ps.smoother == PM_SMOOTHER_OFF) { why = "Smoother off"; return false; }
         const double fps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
         const int fixedK = ps.smoother >= 2 ? std::min(ps.smoother, kPortableMaxK) : 0;
@@ -164,11 +164,11 @@ public:
         std::string decision;
         const std::string reqBackend = Opt(o, "ml_backend"), reqTier = Opt(o, "ml_tier");
         auto cached = CachedResults(rt + "/pmml-autobench.json", m_w, m_h);
-        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules: backend.h ApplyVfgMethod): its off switch (VfgEmaSwitchedOff:
+        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules: backend.h ApplyVfgMethod): its off switch (the unlock DmlVfg,
         // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out; fg_method (option,
         // else the FgMethod setting) DmlVfg / VFG-EMA / VfgEma / VfgPort pins it (its measured, gate-passed candidates only)
         const std::string method = ps.fgMethod;
-        const bool vfgOff = pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg"));
+        const bool vfgOff = pmvs::ReadUnlockSetting(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off;
         // ml_backend + a VFG word (both yours, backend.h VfgPinOnBackend): its rows come from the measurement before the
         // Auto policy's filter (the policy-off drop does not apply to a pin). As ml_pme_backend.cpp (P739)
         const bool vfgBackendPin = pmvs::VfgPinOnBackend(method, reqBackend, reqTier, vfgOff);

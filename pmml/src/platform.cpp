@@ -18,24 +18,13 @@
 namespace pmml {
 namespace detail {
 
-#ifdef _WIN32
-static std::wstring widen(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
-    std::wstring w(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), w.data(), n);
-    for (auto& ch : w) if (ch == L'/') ch = L'\\';
-    return w;
-}
-#endif
-
 Library::~Library() {
     // Never unloaded: ONNX Runtime and its EPs keep threads and static state alive until the process ends.
 }
 
 bool Library::open(const std::string& path, std::string* err) {
 #ifdef _WIN32
-    HMODULE h = LoadLibraryExW(widen(path).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE h = LoadLibraryExW(pm::stored::Path(path).make_preferred().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!h) { if (err) *err = "cannot load " + path + " (error " + std::to_string(GetLastError()) + ")"; return false; }
     handle_ = h;
 #else

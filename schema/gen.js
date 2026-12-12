@@ -479,6 +479,8 @@ function rows(t) {
         const option = r.option || (core.length ? r.key : '');   // a core row's option is its value name
         if (!/^[A-Za-z_]*$/.test(option) || (option && seenO.has(option.toLowerCase()))) fail(`${f}: option ${option}`);
         if (option) seenO.add(option.toLowerCase());
+        const abi = r.abi || [];   // [word, code]: a word of the row, a code outside its range, each code once
+        if (abi.some(([w, c]) => !val.has(w) || !/^-?\d+$/.test(c) || (rng && Number(rng[0]) <= Number(c) && Number(c) <= Number(rng[1]))) || new Set(abi.map(([, c]) => c)).size !== abi.length) fail(`${f}: abi`);
         return { ...r, words, aliases, val, dv, rng, real, core, reads, option,
             mirror: m && { key: m.key, writes: m.writes.map(([w, o]) => [o, val.get(w)]), reads: pairs(m.reads, 'mirror'), alone: pairs(m.alone, 'mirror') },
             before: b && [b.version, val.get(b.word), val.get(b.means)] };
@@ -603,7 +605,19 @@ function genSettings(t) {
             + `${x.before ? '&kBefore_' + x.field : 'nullptr'}, ${x.mirror ? '&kMirror_' + x.field : 'nullptr'}, "${c(x.default)}", `
             + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}, ${!x.page}},`);
     }
-    L.push('};', `inline constexpr int kCount = ${R.length};`, '');
+    L.push('};', `inline constexpr int kCount = ${R.length};`, '',
+        '// each field\'s row in kTable (kRow_<field>): the one handle from a field to its row, for single-row callers and the Kodi table',
+        ...R.reduce((l, x, i) => (i % 8 ? l[l.length - 1].push(`kRow_${x.field}`) : l.push([`kRow_${x.field}`]), l), []).map((g, i, all) => `${i ? '    ' : 'enum : int { '}${g.join(', ')}${i < all.length - 1 ? ',' : ', kRowEnd };'}`),
+        'static_assert(kRowEnd == kCount);', '');
+    const K = R.filter((x) => x.kodi).map((x) => ({ x, ...kodiOf(x) }));
+    L.push("// the Kodi add-on's own settings (the kodi column, as settings.xml): its id, the row, the integer Kodi saves for its default, and each",
+        "// option's saved integer with the row's word it stands for; the engines' C interface integers of a row (the abi column, kAbi_<field>)", 'struct Code { int saved; const char* word; };',
+        'struct KodiRow { const char* id; int row; int def; const Code* codes; int nCodes; };', 'struct Abi { int row; const Code* codes; int nCodes; };',
+        ...K.filter((k) => k.codes.length).map(({ x, codes }) => `inline constexpr Code kKodiCodes_${x.field}[] = { ${codes.map(([s, w]) => `{${s}, "${c(w)}"}`).join(', ')} };`),
+        ...R.filter((x) => x.abi).flatMap((x) => [`inline constexpr Code kAbiCodes_${x.field}[] = { ${x.abi.map(([w, s]) => `{${s}, "${c(w)}"}`).join(', ')} };`,
+            `inline constexpr Abi kAbi_${x.field} = { kRow_${x.field}, kAbiCodes_${x.field}, ${x.abi.length} };`]),
+        ...K.map(({ x, def, codes }) => `inline constexpr KodiRow kKodi_${x.field} = { "${x.kodi.id}", kRow_${x.field}, ${def}, ${codes.length ? 'kKodiCodes_' + x.field : 'nullptr'}, ${codes.length} };`),
+        `inline constexpr const KodiRow* kKodi[] = { ${K.map(({ x }) => '&kKodi_' + x.field).join(', ')} };`, '');
 
     const val = (x, poison) => {
         const f = x.field, v = x.dv;
@@ -731,12 +745,56 @@ function genLua() {
     return out;
 }
 
+// ---- Kodi's settings page (settings.json kodi: its groups of rows; each row's kodi column: id, level, caption and help string ids, options).
+// kodiOf: the integers Kodi saves for a row (its default, each option's): the one source of settings.xml and of the add-on's reader (kKodi_<field>).
+// An option's integer is the row's abi code of its word where the row has one (the engines' integer), else the word's value.
+function kodiOf(r) {
+    const c = r.kodi, def = c.default ?? r.default, num = (w) => r.rng && Number(r.rng[0]) <= Number(w) && Number(w) <= Number(r.rng[1]);
+    const abi = new Map(r.abi || []), code = ([, w]) => abi.get(w) ?? (r.val.has(w) ? r.val.get(w) : num(w) ? w : fail(`kodi ${c.id}: ${w} is no word of ${r.field}`));
+    const d = !c.options || c.options.find(([, w]) => w === def) || fail(`kodi ${c.id}: the default ${def} is not offered`);
+    return { def: c.options ? code(d) : r.ctype === 'bool' ? (r.val.get(def) === '1' ? '1' : '0') : r.val.get(def) ?? def, codes: (c.options || []).map((o) => [code(o), o[1]]) };
+}
+function genKodiXml(t, R = rows(t)) {
+    const k = t.kodi, by = new Map(R.map((x) => [x.field, x])), ids = new Set(), I = (n) => ' '.repeat(n);
+    const L = ['<?xml version="1.0" encoding="utf-8" standalone="yes"?>', '<settings version="1">', `${I(2)}<section id="${k.section}">`, `${I(4)}<category id="${k.category[0]}" label="${k.category[1]}">`];
+    const placed = k.groups.flatMap(([, , l]) => l);
+    for (const r of R) if (!r.kodi !== !placed.includes(r.field) || placed.indexOf(r.field) !== placed.lastIndexOf(r.field)) fail(`kodi: ${r.field} has a kodi column exactly when it stands in one group, once`);
+    for (const [gid, glabel, fields] of k.groups) {
+        L.push(`${I(6)}<group id="${gid}"${glabel === null ? '' : ` label="${glabel}"`}>`);
+        for (const r of fields.map((f) => by.get(f) || fail(`kodi: row ${f} unknown`))) {
+            const c = r.kodi, { def, codes } = kodiOf(r);
+            if (!/^[a-z0-9]+$/.test(c.id) || ids.has(c.id)) fail(`kodi: id ${c.id}`);
+            ids.add(c.id);
+            const type = r.ctype === 'bool' ? 'boolean' : 'integer', S = [];
+            if (c.options) S.push(`${I(10)}<default>${def}</default>`, `${I(10)}<constraints>`, `${I(12)}<options>`,
+                ...c.options.map((o, i) => `${I(14)}<option label="${o[0]}">${codes[i][0]}</option>`), `${I(12)}</options>`, `${I(10)}</constraints>`, `${I(10)}<control type="list" format="string"/>`);
+            else if (type === 'boolean') S.push(`${I(10)}<default>${def === '1'}</default>`, `${I(10)}<control type="toggle"/>`);
+            else if (r.rng) S.push(`${I(10)}<default>${def}</default>`, `${I(10)}<constraints>`, `${I(12)}<minimum>${Math.min(Number(r.rng[0]), ...r.words.map(([, v]) => Number(v)))}</minimum>`,
+                `${I(12)}<step>1</step>`, `${I(12)}<maximum>${r.rng[1]}</maximum>`, `${I(10)}</constraints>`, `${I(10)}<control type="edit" format="integer"/>`);
+            else fail(`kodi ${c.id}: a number row without a range or options`);
+            L.push(`${I(8)}<setting id="${c.id}" type="${type}" label="${c.label}" help="${c.help}">`, `${I(10)}<level>${c.level}</level>`, ...S, `${I(8)}</setting>`);
+        }
+        L.push(`${I(6)}</group>`);
+    }
+    L.push(`${I(4)}</category>`, `${I(2)}</section>`, '</settings>', '');
+    return L.join('\n');
+}
+
+// the abi column for C and for the engines' compares (pm_engine.h, pushmpc_vlc.c, the backends): PM_<OPTION>_<WORD>, the codes of kAbi_<field>
+function genSettingsAbi(t) {
+    const R = rows(t).filter((x) => x.abi);
+    if (R.some((x) => !x.option)) fail('abi: a row without an option');
+    return [`/* ${head('schema/settings.json (abi column)', 'the JSON')} */`, '#ifndef PM_SETTINGS_ABI_H', '#define PM_SETTINGS_ABI_H',
+        "/* the integer the engines' C interfaces carry for a row's word; C++ maps them both ways with core_wire.h FromAbi / ToAbi */",
+        ...R.flatMap((x) => x.abi.map(([w, s]) => `#define PM_${x.option.toUpperCase()}_${w.toUpperCase()} ${s}`)), '#endif', ''].join('\n');
+}
+
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
-const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()),
+const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()), 'logic/settings/settings_abi.h': genSettingsAbi(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
-    'logic/auto/policy_builtin.h': genPolicy() });
+    'logic/auto/policy_builtin.h': genPolicy(), [settingsTable().kodi.file]: genKodiXml(settingsTable()) });
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });
 

@@ -6,17 +6,11 @@ namespace pmkodi {
 Settings Settings::Read()
 {
     Settings s;
-    s.readable = kodi::addon::CheckSettingBoolean("enabled", s.enabled);
-    s.enabled = s.enabled && s.readable;   // an unreadable switch is never taken as on
-    s.smoother = kodi::addon::GetSettingInt("smoother", 0);
-    s.quality = kodi::addon::GetSettingInt("quality", 1);
-    s.hdr = kodi::addon::GetSettingBoolean("hdr", true);
-    s.upscale = kodi::addon::GetSettingInt("upscale", 0);
-    s.displayHz = kodi::addon::GetSettingInt("displayhz", 0);
-    s.threads = kodi::addon::GetSettingInt("threads", 0);
-    s.engine = kodi::addon::GetSettingInt("engine", 0);
-    s.hdr21Sdr = kodi::addon::GetSettingBoolean("hdr21sdr", false);
-    s.hudLock = kodi::addon::GetSettingInt("hudlock", 0);
+    for (const ks::KodiRow* k : ks::kKodi) if (k != &ks::kKodi_enable)
+        s.saved[k->row] = pm::wire::FromKodi(*k, std::string_view(ks::kTable[k->row].ctype) == "bool" ? kodi::addon::GetSettingBoolean(k->id, k->def != 0) : kodi::addon::GetSettingInt(k->id, k->def));
+    bool on = ks::kKodi_enable.def != 0;
+    s.readable = kodi::addon::CheckSettingBoolean(ks::kKodi_enable.id, on);
+    s.saved[ks::kKodi_enable.row] = on && s.readable;   // an unreadable switch is never taken as on
     return s;
 }
 void OptionsRead(InputSys* in) { in->settings = Settings::Read(); }
