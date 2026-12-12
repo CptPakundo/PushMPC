@@ -443,6 +443,13 @@ void TestStub(const std::wstring& stub)
         const auto t2 = std::chrono::steady_clock::now(); const bool ended3 = c.Close(); const double ms3 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t2).count();
         Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", nullptr); const bool next3 = c.Open(g.dev.Get(), cfg) && frame(c, pics[0], nullptr); c.Close();
         Check(ok && !ended3 && ms3 < 4 * hc.frameTimeoutMs && next3, std::format("a hung worker not yet lost: Close returns in {:.0f} ms (three waits of {} ms) and says not ended; the next open runs", ms3, hc.frameTimeoutMs));
+        // A12-F1: the rows above judge Close against a worker that never ends; this one against a worker the end seam ends half a bound late
+        static DWORD late; late = hc.frameTimeoutMs / 2;   // (a captureless seam reads it): Close's end wait must last until then and say ended
+        hc.end = [](HANDLE h, UINT code) -> BOOL { HANDLE d = nullptr; if (!DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &d, 0, FALSE, DUPLICATE_SAME_ACCESS)) return FALSE;
+                                                   std::thread([d, code] { Sleep(late); TerminateProcess(d, code); CloseHandle(d); }).detach(); return TRUE; };
+        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", L"1"); ok = c.Open(g.dev.Get(), hc); while (ok && frame(c, pics[1], nullptr)) {}
+        const bool endedLate = c.Close(); Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", nullptr);
+        Check(ok && endedLate, std::format("a worker the end seam ends {} ms after the kill (bound {} ms): Close waits for its end and says ended", late, hc.frameTimeoutMs));
     }
     {
         pmz::WorkerClient::Config bad = cfg; bad.worker = (tmp / "missing.exe").wstring();
