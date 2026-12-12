@@ -255,9 +255,9 @@ static void TestAuto()
         // smoothness, performance and preferperformance (its old name) as smoothness; unknown words keep the setting
         auto load = [](const char* w) { return LoadSettings([w](const char* n) { return std::string(std::string(n) == "AutoPreset" ? w : ""); }).preset; };
         Settings dflt = LoadSettings([](const char*) { return std::string(); });
-        Settings a1 = dflt, a2 = dflt, a3 = dflt, a4 = dflt;
-        ApplyArg(a1, "auto_preset", "performance"); ApplyArg(a2, "auto_preset", "smoothness");
-        a3.preset = 2; ApplyArg(a3, "auto_preset", "balanced"); a4.preset = 2; ApplyArg(a4, "auto_preset", "nonsense");
+        pm::Settings sm; sm.preset = pm::AutoPreset::Smoothness;
+        auto opt = [](const char* w, pm::Settings p = {}) { ApplyArgs(p, [&](const std::string& k) { return std::string(k == "auto_preset" ? w : ""); }); return FromStored(p); };
+        const Settings a1 = opt("performance"), a2 = opt("smoothness"), a3 = opt("balanced", sm), a4 = opt("nonsense", sm);
         printf("  preset parse: Visuals %d Balanced %d Smoothness %d Performance %d PreferPerformance %d empty %d | option performance %d smoothness %d balanced %d nonsense %d\n",
                load("Visuals"), load("Balanced"), load("Smoothness"), load("Performance"), load("PreferPerformance"), dflt.preset, a1.preset, a2.preset, a3.preset, a4.preset);
         CHECK(Settings{}.preset == 0 && dflt.preset == 0 && load("Visuals") == 0 && load("Balanced") == 0 && load("Smoothness") == 2 && load("Performance") == 2 &&
@@ -330,11 +330,13 @@ static void TestSettings()
         const std::string k = n;
         return k == "Smoother" ? "4" : k == "Sharper" ? "Off" : k == "FgQuality" ? "High" : k == "SdrToHdr" ? "On" : k == "VsrStyle" ? "Streaming" : k == "UpscaleTarget" ? "1440p" : k == "DisplayPeak" ? "800" : "";
     };
-    Settings s = LoadSettings(get);
+    pm::Settings p = pmvs::StoredSettings(get);
+    Settings s = FromStored(p);
+    auto arg = [&](const char* k, const char* w) { ApplyArgs(p, [&](const std::string& n) { return std::string(n == k ? w : ""); }); s = FromStored(p); };
     CHECK(s.enable && s.smoother == 4 && s.sharper == -1 && s.fgQuality == 2 && s.sdrToHdr == 1 && s.vsrStyle == 2 && s.targetH == 1440 && s.hdrPeak == 800, "settings.ini words");
-    ApplyArg(s, "smoother", "off"); ApplyArg(s, "sharper", "3"); ApplyArg(s, "fg_quality", "auto");
+    arg("smoother", "off"); arg("sharper", "3"); arg("fg_quality", "auto");
     CHECK(s.smoother == 1 && s.sharper == 3 && s.fgQuality == -1, "arguments override");
-    s.smoother = 4; ApplyArg(s, "smoother", "1"); CHECK(s.smoother == 1, "smoother=1 is 1x: off");
+    p.smoother = 4; arg("smoother", "1"); CHECK(s.smoother == 1, "smoother=1 is 1x: off");
     Settings d = LoadSettings([](const char*) { return std::string(); });
     CHECK(d.smoother == 0 && d.sharper == 0 && d.fgQuality == -1 && d.sdrToHdr == 0 && d.targetH == 2160 && d.wire == pm::wire::Values{}, "defaults are Auto");
     CHECK(d.targetScreen && !d.hdrPeakSet && !s.targetScreen && s.hdrPeakSet, "Screen target and the peak: the display decides unless set");
@@ -347,10 +349,11 @@ static void TestSettings()
         for (int j = 0; j < dd.nWords; ++j) {
             const std::string w = dd.words[j].word; int want = 0;
             const Settings ini = LoadSettings([&](const char* n) { return std::string(name == n ? w : ""); });
-            Settings args = d, low = d; args.wire.v[i] = low.wire.v[i] = 99;
-            ApplyArgs(args, [&](const std::string& k) { return std::string(k == name ? w : ""); });
-            all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want) && ApplyArg(low, pmvs::LowerAscii(name), w)
-                  && ini.wire.v[i] == want && args.wire.v[i] == (w.empty() ? 99 : want) && low.wire.v[i] == want;   // an empty argument = not given
+            pm::Settings pa, pl;
+            ApplyArgs(pa, [&](const std::string& k) { return std::string(k == name ? w : ""); });
+            ApplyArgs(pl, [&](const std::string& k) { return std::string(pmvs::LowerAscii(k) == pmvs::LowerAscii(name) ? w : ""); });   // as mpv's engines ask
+            all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want)
+                  && ini.wire.v[i] == want && FromStored(pa).wire.v[i] == (w.empty() ? d.wire.v[i] : want) && FromStored(pl).wire.v[i] == FromStored(pa).wire.v[i];   // an empty argument = not given
         }
     }
     CHECK(all, "every wire row: settings.ini, the argument list and a lower-cased key land wire::Parse");
@@ -562,9 +565,11 @@ static void TestHudLock()
     CHECK(LoadSettings([](const char*) { return std::string(); }).hudLock == hd::kAuto, "HUD Lock defaults to Auto");
     CHECK(LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "-1" : ""); }).hudLock == hd::kAuto && LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "1" : ""); }).hudLock == hd::kOn,
           "the registry's -1 / 1");
-    ApplyArg(s, "hud_lock", "on"); const int on = s.hudLock;
-    ApplyArg(s, "hud_lock", "AUTO"); const int au = s.hudLock;
-    ApplyArg(s, "hud_lock", "bogus");
+    pm::Settings p = pmvs::StoredSettings(get);
+    auto arg = [&](const char* w) { ApplyArgs(p, [&](const std::string& n) { return std::string(n == "hud_lock" ? w : ""); }); s = FromStored(p); };
+    arg("on"); const int on = s.hudLock;
+    arg("AUTO"); const int au = s.hudLock;
+    arg("bogus");
     CHECK(on == hd::kOn && au == hd::kAuto && s.hudLock == hd::kAuto, "hud_lock argument: on %d, auto %d, a bad word keeps %d", on, au, s.hudLock);
     Caps c; c.gpu = GpuClass::Rtx50; c.vsr = c.hdr = c.vfg = true;
     Source src; src.w = 1920; src.h = 1080; src.fps = 24000.0 / 1001;

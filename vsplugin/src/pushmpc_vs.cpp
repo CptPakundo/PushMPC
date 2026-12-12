@@ -654,10 +654,7 @@ std::string DataArg(const VSMap* in, const VSAPI* a, const char* key)
 int DeinterlacedSmoother(const VSMap* in, const VSAPI* a, int* k = nullptr)
 {
     if (pmvs::IlArgInt(in, a, "deinterlaced", 0) != 1) return 0;
-    int e = 0;
-    const char* sv = a->mapGetData(in, "smoother", 0, &e);
-    int kk = pmvs::ParseSmoother(e || !sv ? std::string() : std::string(sv), 0);
-    if (kk == 0) kk = pmvs::LoadPortableSettings().smoother;
+    const int kk = pmvs::PortableSettingsWith([&](const char* n) { return DataArg(in, a, n); }).smoother;
     if (k) *k = kk;
     return kk >= 2 ? std::max(2, (kk + 1) / 2) : 0;
 }
@@ -703,7 +700,7 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
     if (lreq == "auto" || lreq == "ml" || (p.nvidiaNoFg && forScript)) p.mlAvailable = MlRuntimePresent(MlRuntimeDir(forScript ? nullptr : in, a));
     p.mlVfgOff = MlVfgSwitchedOff();
     // fg_method: the argument (Enhance's, or SelectBackend's from pushmpc.vpy), else the setting, as MlCreate
-    const std::string vfgMethod = !DataArg(in, a, "fg_method").empty() ? DataArg(in, a, "fg_method") : LoadPortableSettings().fgMethod;
+    const std::string vfgMethod = PortableSettingsWith([&](const char* n) { return DataArg(in, a, n); }).fgMethod;
     p.mlVfgPinned = IsVfgEmaMethod(vfgMethod) && !p.mlVfgOff;   // the user's VFG-EMA pin (backend.h PickInterp, the Mac text)
     (void)vfgMethod;
     // P770 / P783: the smoother argument as MlCreate reads it (atoi), so the printed xK is the one it runs. Enhance's map is

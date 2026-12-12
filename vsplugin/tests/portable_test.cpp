@@ -261,7 +261,10 @@ static void TestPlatform()
     const auto reg = [&](const char* key, const char* w) { return one(key, w, pm::stored::kRegistry); };
     CHECK(reg("Enable", " no ").enable && reg("Smoother", "x4").smoother == pm::kAuto && reg("FgQuality", "Medium").fgQuality == pm::FgQuality::Auto && reg("Upscaler", "off").upscaler == pm::Upscaler::Auto
           && reg("PortableMotion", "nvof") == pm::Settings{}, "the registry's rules stay its own");
-    CHECK(ParseSmoother("Auto", 5) == 0 && ParseSmoother("Off", 0) == 1 && ParseSmoother("x4", 0) == 4 && ParseSmoother("9", 0) == 9 && ParseSmoother("x16", 0) == 16 && ParseSmoother("17", 0) == 0 && ParseSmoother("", 7) == 7, "smoother words");
+    auto opt = [](const char* k, const char* w, pm::Settings p = {}) { return FromStored(WithOptions(p, [&](const char* n) { return std::string(std::string(n) == k ? w : ""); })); };   // an option over the settings
+    pm::Settings five, seven; five.smoother = 5; seven.smoother = 7;
+    CHECK(opt("smoother", "Auto", five).smoother == 0 && opt("smoother", "Off").smoother == 1 && opt("smoother", "x4").smoother == 4 && opt("smoother", "9").smoother == 9 && opt("smoother", "x16").smoother == 16 && opt("smoother", "17").smoother == 0 && opt("smoother", "", seven).smoother == 7
+          && opt("smoother", "1x", five).smoother == 1 && opt("smoother", "junk", five).smoother == 5, "smoother words");
     CHECK(ResolveSettingsIni("", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "ini home");
     CHECK(ResolveSettingsIni("/x/cfg", "/home/u") == "/x/cfg/pushmpc/settings.ini", "ini xdg");
     CHECK(ResolveSettingsIni("relative", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "relative XDG ignored (spec)");
@@ -544,7 +547,11 @@ static void TestCadence()
     u = DecideUpscale("auto", "4k", 0, 0, 1920, 800); CHECK(u.w == 3840 && u.h == 1600, "scope 4K keeps the aspect: %dx%d", u.w, u.h);
     u = DecideUpscale("off", "4k", 0, 0, 1280, 720); CHECK(u.kind == GpuUpscaler::None, "off");
     u = DecideUpscale("fsr", "screen", 1920, 1080, 1920, 1080); CHECK(u.kind == GpuUpscaler::None, "same size: none");
-    CHECK(ParseQuality("high", -1) == 2 && ParseQuality("Auto", 1) == -1 && ParseTri("on", -1) == 1 && ParseTri("x", 0) == 0, "words");
+    {
+        auto opt = [](const char* k, const char* w, pm::Settings p = {}) { return FromStored(WithOptions(p, [&](const char* n) { return std::string(std::string(n) == k ? w : ""); })); };
+        pm::Settings b; b.portableQuality = 1; b.hudLock = 0;
+        CHECK(opt("portable_quality", "high").quality == 2 && opt("portable_quality", "Auto", b).quality == -1 && opt("hud_lock", "on").hudLock == 1 && opt("hud_lock", "x", b).hudLock == 0, "words");
+    }
 }
 
 // transitions.h: a dissolve is a linear ramp, motion is not; a flash is a bright frame between two matching ones

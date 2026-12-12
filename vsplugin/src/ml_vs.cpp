@@ -544,8 +544,8 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     // encode may pass display_fps for its frame rate)
     int errPlayback = 0;
     const bool realtime = a->mapGetInt(in, "playback", 0, &errPlayback) != 0 && !errPlayback;
-    const std::string smoother = MArg(in, a, "smoother");
-    const int fixedK = smoother.empty() ? 0 : std::atoi(smoother.c_str());
+    const PortableSettings ps = PortableSettingsWith([&](const char* n) { return MArg(in, a, n); });   // the settings, then the arguments
+    const int fixedK = MArg(in, a, "smoother").empty() ? 0 : ps.smoother;   // the argument alone
     const int wantK = MlWantK(fixedK, srcFps, err ? 0.0 : displayHz);
     // the anime upscaler (upscaler=anime [anime_model=<id>], or upscaler=auto with animation=on): enlarged pictures only
     const std::string upArg = MArg(in, a, "upscaler"), modelArg = MArg(in, a, "anime_model"), animArg = MArg(in, a, "animation");
@@ -595,8 +595,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     const std::string reqBackend = MArg(in, a, "ml_backend"), reqTier = MArg(in, a, "ml_tier");
     // fg_method (argument, else the FgMethod setting): DmlVfg / VFG-EMA / VfgPort pins VFG-EMA (its measured, gate-passed
     // candidates only), PushFlow keeps it out
-    std::string method = MArg(in, a, "fg_method");
-    if (method.empty()) method = LoadPortableSettings().fgMethod;
+    const std::string method = ps.fgMethod;
     const bool vfgOff = MlVfgSwitchedOff();
     bool vfgPinned = IsVfgEmaMethod(method) && reqBackend.empty();
     const bool pushflowPinned = IsPushFlowMethod(method);
@@ -743,9 +742,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
     d->be.bits = bits;
     d->be.flowOnce = flowOnce;
     // HUD Lock: the setting (HudLock), then the argument
-    int hudTri = LoadPortableSettings().hudLock;
-    if (const std::string v = MArg(in, a, "hud_lock"); !v.empty()) hudTri = ParseTri(v, hudTri);
-    d->be.hudLock = hudlock::FromTri(hudTri);
+    d->be.hudLock = hudlock::FromTri(ps.hudLock);
     d->be.fullRange = range != 0;
     d->pipe.Init(k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
     // the held-drawing repair (HeldRepair.h; PUSHMPC_REGION_REPAIR=0 off): outputs 3 source frames late; off for VFG-EMA

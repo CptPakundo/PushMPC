@@ -130,33 +130,7 @@ struct PortableSettings {
     std::string fgMethod;    // FgMethod, as far as the pmml engines go: "" Auto (and the methods they do not have) | PushFlow | VFG-EMA (backend.h IsVfgEmaMethod)
     std::string motion = "auto";     // PortableMotion: auto (hybrid where NVIDIA optical flow is there, else the block matcher) | blocks | nvof | hybrid
 };
-inline int ParseQuality(const std::string& v, int def)
-{
-    const std::string q = LowerAscii(TrimAscii(v));
-    if (q == "fast" || q == "0") return 0;
-    if (q == "balanced" || q == "1") return 1;
-    if (q == "high" || q == "2") return 2;
-    if (q == "auto") return -1;
-    return def;
-}
-inline int ParseTri(const std::string& v, int def)
-{
-    const std::string s = LowerAscii(TrimAscii(v));
-    if (s == "auto") return -1;
-    if (s == "on" || s == "1" || s == "true" || s == "yes") return 1;
-    if (s == "off" || s == "0" || s == "false" || s == "no") return 0;
-    return def;
-}
-inline int ParseSmoother(const std::string& v, int def)
-{
-    const std::string s = LowerAscii(TrimAscii(v));
-    if (s.empty()) return def;
-    if (s == "auto") return 0;
-    if (s == "off" || s == "0" || s == "1" || s == "false") return 1;
-    const std::string n = s[0] == 'x' ? s.substr(1) : s;
-    const int k = std::atoi(n.c_str());
-    return k >= 2 && k <= 16 ? k : def;   // 16: kPortableMaxK (backend.h) = PUSHCORE_MAX_MULTIPLIER
-}
+// a switch that is no setting (an engine option of its own): 0 / off / false / no, 1 / on / true / yes; else def
 inline bool ParseBool(const std::string& v, bool def)
 {
     const std::string s = LowerAscii(TrimAscii(v));
@@ -165,14 +139,14 @@ inline bool ParseBool(const std::string& v, bool def)
     return def;
 }
 // the stored settings by the one reader (logic/settings/stored.h); get(name) returns the stored text or ""
-template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni)
+template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni, int route = -1)
 {
     return pm::stored::Read([&](const char* name) {
         const std::string v = get(name);
         pm::stored::Value w;
         for (const char c : v) w.text += wchar_t(static_cast<unsigned char>(c));   // byte by byte, and back the same way (Bytes)
         return w;
-    }, pm::settings::kTable, store);
+    }, pm::settings::kTable, store, route);
 }
 // this system's own store, as ReadSetting reads it: settings.ini, on Windows the registry
 #ifdef _WIN32
@@ -180,7 +154,15 @@ inline constexpr pm::stored::Store kHostStore = pm::stored::kRegistryTyped;
 #else
 inline constexpr pm::stored::Store kHostStore = pm::stored::kIni;
 #endif
-inline pm::Settings StoredSettings() { return StoredSettings(ReadSetting, kHostStore); }
+// route: the player route whose own defaults stand where nothing is stored (settings.json routes[].defaults)
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, kHostStore, route); }
+// a player's options or a plugin's arguments over them, by the rows' option names (stored.h Over): opt(name) = the text given or "".
+// given: " name=text" per option given
+template <class Opt> pm::Settings WithOptions(pm::Settings s, Opt&& opt, std::string* given = nullptr)
+{
+    pm::stored::Over(s, opt, [&](const pm::settings::Desc& d, const std::string& v) { if (given) *given += std::string(" ") + d.option + "=" + v; });
+    return s;
+}
 inline std::string Bytes(const std::wstring& w) { std::string s; for (const wchar_t c : w) s += char(c); return s; }
 // the portable engines' view of them: their own codes, in this one place
 inline PortableSettings FromStored(const pm::Settings& p)
@@ -204,5 +186,6 @@ inline PortableSettings FromStored(const pm::Settings& p)
 }
 template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return FromStored(StoredSettings(get)); }
 inline PortableSettings LoadPortableSettings() { return FromStored(StoredSettings()); }
+template <class Opt> PortableSettings PortableSettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return FromStored(WithOptions(StoredSettings(route), opt, given)); }
 
 } // namespace pmvs

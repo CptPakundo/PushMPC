@@ -78,8 +78,8 @@ inline const char* MirrorWord(const settings::Mirror& m, double v)
     return "";
 }
 
-// get(value name) -> Value; every row starts at its own default word
-template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable, Store store = kRegistry)
+// get(value name) -> Value; every row starts at its own default word, on a route that has one for it (kRouteDefaults) at that
+template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable, Store store = kRegistry, int route = -1)
 {
     Settings s;
     const long version = std::wcstol(get(settings::kVersionKey).text.c_str(), nullptr, 10);
@@ -88,6 +88,7 @@ template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTab
         if (Stored(d) || (store.typed && Typed(d))) settings::Visit(s, i, [&](auto& m) {
             using T = std::remove_reference_t<decltype(m)>;
             ReadValue(d, Value{ Wide(d.def) }, m);
+            for (const RouteDefault& r : kRouteDefaults) if (r.route == route && r.row == i) ReadValue(d, Value{ Wide(r.word) }, m, kIni);
             Value v = get(d.key);
             if (store.typed) v.text = Plain(d, v.text);
             ReadValue(d, v, m, store);
@@ -102,6 +103,21 @@ template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTab
         });
     }
     return s;
+}
+// a player's options or a plugin's arguments over the settings: get(the row's option name) -> the text given ("" = not given), read
+// as a store typed by hand; a word the row does not take leaves the value below it. given(row, text) per option that was given
+template <class Get, class Given> void Over(Settings& s, Get&& get, Given&& given, const Desc* table = settings::kTable)
+{
+    for (int i = 0; i < settings::kCount; ++i) {
+        const Desc& d = table[i];
+        if (!*d.option) continue;
+        const std::string v = get(d.option);
+        if (v.empty()) continue;
+        std::wstring w;
+        for (const char c : v) w += wchar_t(static_cast<unsigned char>(c));
+        settings::Visit(s, i, [&](auto& m) { ReadValue(d, Value{ Plain(d, w) }, m, kIni); });
+        given(d, v);
+    }
 }
 // put(value name, Value), del(value name); a row whose default is no value (an empty word, a pin) is deleted at its default
 template <class Put, class Del> void Write(const Settings& s, Put&& put, Del&& del, const Desc* table = settings::kTable)

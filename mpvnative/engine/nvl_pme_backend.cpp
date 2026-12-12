@@ -92,8 +92,9 @@ public:
         if (!g.caps.vsr && !g.caps.vfg && !g.caps.nvof) { why = std::string(GpuClassName(g.cls)) + ": nothing of the Video Effects runtime runs on " + g.name; return false; }
         m_w = int(st.width); m_h = int(st.height); m_bits = Ten(m_fmt) ? 10 : 8;
 
-        Settings s = LoadSettings();
-        ApplyArgs(s, [&](const std::string& k) { return Opt(o, LowerAscii(k).c_str()); });   // the hosts' one argument list (mpv lower-cases keys)
+        pm::Settings stored = StoredSettings();
+        ApplyArgs(stored, [&](const std::string& k) { return Opt(o, LowerAscii(k).c_str()); });   // the hosts' one option list (mpv lower-cases keys)
+        Settings s = FromStored(stored);
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
         if (m_bits == 8) s.sdrToHdr = -1;   // an HDR output needs 10 bits, and the filter keeps the CPU format
 

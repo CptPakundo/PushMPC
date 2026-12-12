@@ -428,7 +428,7 @@ function coreTargets(r, val, words) {   // the core column: names are checked by
     });
 }
 function rows(t) {
-    const kinds = t.kinds, seenF = new Set(), seenK = new Set(), slices = new Map();
+    const kinds = t.kinds, seenF = new Set(), seenK = new Set(), seenO = new Set(), slices = new Map();
     return t.settings.map((r) => {
         if (r.impl) {   // words = Auto + the switch's providers (value 1 + index = the E-ABI pick); never typed by hand
             if (r.words || r.kind) fail(`${r.field}: an impl row takes its words from the switch`);
@@ -475,7 +475,10 @@ function rows(t) {
         if (m) seenK.add(m.key.toLowerCase());
         if (b && !(val.has(b.word) && val.has(b.means) && Number(b.version) <= Number(t.version.value))) fail(`${f}: before`);
         if (r.maxLen && r.ctype !== 'string') fail(`${f}: maxLen is for text`);
-        return { ...r, words, aliases, val, dv, rng, real, core, reads,
+        const option = r.option || (core.length ? r.key : '');   // a core row's option is its value name
+        if (!/^[A-Za-z_]*$/.test(option) || (option && seenO.has(option.toLowerCase()))) fail(`${f}: option ${option}`);
+        if (option) seenO.add(option.toLowerCase());
+        return { ...r, words, aliases, val, dv, rng, real, core, reads, option,
             mirror: m && { key: m.key, writes: m.writes.map(([w, o]) => [o, val.get(w)]), reads: pairs(m.reads, 'mirror'), alone: pairs(m.alone, 'mirror') },
             before: b && [b.version, val.get(b.word), val.get(b.means)] };
     });
@@ -489,16 +492,17 @@ function routes(t, R = rows(t)) {
     const byField = new Map(R.map((x) => [x.field, x])), stages = Object.keys(t.stages), seen = new Set();
     const stageOf = new Map(Object.entries(t.stages).flatMap(([st, l]) => l.map((f) => [f, st])));
     return t.routes.map((r) => {
-        const { forces = {}, caller = [], holds = [] } = r, has = (st) => r.stages.includes(st);
+        const { forces = {}, caller = [], holds = [], defaults = {} } = r, has = (st) => r.stages.includes(st);
         if (!/^[a-z_]+$/.test(r.id) || seen.has(r.id) || !/^[a-z_]+$/.test(r.engine) || !('stages' in r) === !('rows' in r)) fail(`route ${r.id}: id twice, engine, or not one of stages / rows`);
         seen.add(r.id);
         for (const f of [...stageOf.keys(), ...caller, ...(r.rows || []), ...Object.keys(forces)]) if (!byField.has(f)) fail(`route ${r.id}: row ${f} unknown`);
         for (const [f, w] of Object.entries(forces)) if (!byField.get(f).val.has(w)) fail(`route ${r.id}: ${f} has no word ${w}`);
+        for (const [f, w] of Object.entries(defaults)) if (!byField.has(f) || ![...byField.get(f).val.keys(), ...byField.get(f).reads.map(([x]) => x)].includes(w)) fail(`route ${r.id}: default ${f} = ${w}`);
         for (const x of [...holds.filter((h) => !t.holds.includes(h)), ...(r.stages || []).filter((st) => st === 'none' || !stages.includes(st))]) fail(`route ${r.id}: ${x} unknown`);
         const used = (x) => (r.rows ? r.rows.includes(x.field)
             : x.core.length ? has('core') && x.core.some((g) => !stages.includes(g.gate) || has(g.gate)) : !stageOf.has(x.field) || has(stageOf.get(x.field)));
         const state = (x) => (x.field in forces ? forces[x.field] : caller.includes(x.field) ? 'caller' : used(x) ? '' : 'unused');
-        return { ...r, stages: r.stages || [], forces, caller, holds, state, name: 'kRoute' + camel(r.id) };
+        return { ...r, stages: r.stages || [], forces, caller, holds, defaults, state, name: 'kRoute' + camel(r.id) };
     });
 }
 // the app's tabs (schema/layout.json): every setting the app can offer stands in one place exactly once (a tab or a block);
@@ -562,6 +566,7 @@ function genSettings(t) {
         '// the last nAll - nReads of them only where the row itself has no value', 'struct Mirror { const char* key; const Word* writes; int nWrites; const Word* reads; int nReads, nAll; };',
         'struct Before { int version; double v, means; };   // a value stored under an older SettingsVersion stands for another one',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
+        '    const char* option; // the name a player option or plugin argument gives it by ("": none), read over the stored value (stored.h Over)',
         '    const Word* words; int nWords; bool ranged; double lo, hi;', '    const Word* typed; int nTyped;   // the words only a store typed by hand takes: a list of their own, so no option or page finds them',
         '    bool pin;           // a core row: its default is kept as no value, and any legal number is read (core_wire.h Parse)',
         '    int maxLen;         // text: the most characters (0: no limit)', '    const Before* before; const Mirror* mirror;',
@@ -589,7 +594,7 @@ function genSettings(t) {
     for (const x of R) {
         const n = x.words.length + x.aliases.length, [lo, hi] = x.rng || ['0', '0'];
         const takes = P.map((r) => !r.state(x)), on = engines.filter((e) => P.some((r, i) => takes[i] && r.engine === e));
-        L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
+        L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", "${c(x.option)}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
             + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, ${x.reads.length ? 'kTyped_' + x.field : 'nullptr'}, ${x.reads.length}, ${x.core.length > 0}, ${x.maxLen || 0}, `
             + `${x.before ? '&kBefore_' + x.field : 'nullptr'}, ${x.mirror ? '&kMirror_' + x.field : 'nullptr'}, "${c(x.default)}", `
             + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}},`);
@@ -624,7 +629,10 @@ function genSettings(t) {
         ...P.map((r) => `    {"${c(r.id)}", "${c(r.label)}", "${r.engine}", ${mask('settings::kStage', r.stages)}, ${mask('settings::kHold', r.holds)}, ${r.caller.includes('target')}, ${Object.keys(r.forces).length}},`), '};',
         '// the route\'s settings: its fixed words over the user\'s (an in-memory copy; the store is never written)', 'template <class S> S ForRoute(S s, RouteId r)', '{', '    switch (r) {',
         ...P.filter((r) => Object.keys(r.forces).length).map((r) => `    case ${r.name}: ${R.filter((x) => x.field in r.forces).map((x) => `s.${x.field} = decltype(s.${x.field})(${x.val.get(r.forces[x.field])});`).join(' ')} break;`),
-        '    default: break;', '    }', '    return s;', '}', '', '}  // namespace pm', '');
+        '    default: break;', '    }', '    return s;', '}',
+        '// a route\'s own default for a row, where nothing is stored (routes[].defaults): the word, as a store typed by hand takes it',
+        'struct RouteDefault { RouteId route; int row; const char* word; };', 'inline constexpr RouteDefault kRouteDefaults[] = {',
+        ...P.flatMap((r) => Object.entries(r.defaults).map(([f, w]) => `    {${r.name}, ${R.findIndex((x) => x.field === f)}, "${c(w)}"},`)), '};', '', '}  // namespace pm', '');
     return L.join('\n');
 }
 

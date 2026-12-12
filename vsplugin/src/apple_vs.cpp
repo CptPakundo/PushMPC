@@ -257,14 +257,12 @@ bool AppleAvailable(std::string& why)
 void AppleCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why)
 {
     const VSVideoInfo* vi = a->getVideoInfo(node);
-    PortableSettings s = LoadPortableSettings();
-    std::string sr = ReadSetting("AppleSuperResolution"), fi = ReadSetting("AppleInterpolation"), overrides;
+    std::string overrides;
+    const PortableSettings s = PortableSettingsWith([&](const char* n) { return AArg(in, a, n); }, pm::kRouteCount, &overrides);
+    std::string sr = ReadSetting("AppleSuperResolution"), fi = ReadSetting("AppleInterpolation");
     std::string cleanup = ReadSetting("CleanUp"), cleanupStrength = ReadSetting("CleanUpStrength");   // the temporal noise filter (Auto = off)
-    if (const std::string v = AArg(in, a, "enable"); !v.empty()) { s.enable = ParseBool(v, s.enable); overrides += " enable=" + v; }
-    if (const std::string v = AArg(in, a, "smoother"); !v.empty()) { s.smoother = ParseSmoother(v, s.smoother); overrides += " smoother=" + v; }
     if (const std::string v = AArg(in, a, "apple_sr"); !v.empty()) { sr = v; overrides += " apple_sr=" + v; }
     if (const std::string v = AArg(in, a, "apple_fi"); !v.empty()) { fi = v; overrides += " apple_fi=" + v; }
-    if (const std::string v = AArg(in, a, "hud_lock"); !v.empty()) { s.hudLock = ParseTri(v, s.hudLock); overrides += " hud_lock=" + v; }
     if (const std::string v = AArg(in, a, "cleanup"); !v.empty()) { cleanup = v; overrides += " cleanup=" + v; }
     if (const std::string v = AArg(in, a, "cleanup_strength"); !v.empty()) { cleanupStrength = v; overrides += " cleanup_strength=" + v; }
     if (sr.empty()) sr = "auto";
