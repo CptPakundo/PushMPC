@@ -18,11 +18,11 @@ constexpr uint64_t kDeadlineLinesFirst = 6;      // log lines before the rate li
 constexpr double kDeadlineLineMs = 250.0;
 constexpr double k100nsPerMs = 10000.0;
 
-void FramePlanner::queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts, bool repeat, bool drawn) {
+void FramePlanner::queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts, bool repeat) {
     if (!planner.joinable()) return;
     {
         std::lock_guard<std::mutex> lk(book.mx);
-        PlanJob j; j.seq = seq; j.wholly = wholly; j.repeat = repeat; j.drawn = drawn; j.pts = pts; j.grid = std::move(grid);
+        PlanJob j; j.seq = seq; j.wholly = wholly; j.repeat = repeat; j.pts = pts; j.grid = std::move(grid);
         book.queue(std::move(j), uint64_t(pushmpc::held::kLookahead));
     }
     planCv.notify_all();
@@ -84,7 +84,7 @@ void FramePlanner::plannerLoop() {
         const auto jobT = Clock::now();
         if (j.epoch != epoch) { epoch = j.epoch; gridOf.clear(); regionOf.clear(); whollyHeld.clear(); repeatSeq.clear(); cadenceHist.Reset(); meanOf.clear(); objOf.clear(); marksOf.clear(); holdOf.clear(); camFixOf.clear(); filmSwitchOf.clear(); ptsOf.clear(); filmTime.Reset(); slidX.clear(); slidY.clear(); }
         if (!j.plan) {
-            ptsOf[j.seq] = j.pts; while (ptsOf.size() > kPairsKept) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly, j.repeat, j.drawn);
+            ptsOf[j.seq] = j.pts; while (ptsOf.size() > kPairsKept) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly, j.repeat);
             const double ms = msSince(jobT); ++plClassN; plClassMs += ms; plClassMax = std::max(plClassMax, ms);
             continue;
         }
@@ -117,7 +117,7 @@ void FramePlanner::plannerLoop() {
     }
 }
 // planner thread
-void FramePlanner::classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, bool repeat, bool drawn) {
+void FramePlanner::classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, bool repeat) {
     if (!grid.ok()) return;
     auto prev = gridOf.find(seq - 1);
     whollyHeld[seq] = wholly;
@@ -137,7 +137,7 @@ void FramePlanner::classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bo
         cadenceHist.Push(seq, regionOf[seq]);
     }
     gridOf[seq] = std::move(grid);
-    if (holds_.on) holdClassify(seq, drawn);
+    if (holds_.on) holdClassify(seq);
     while (gridOf.size() > kFramesKept) gridOf.erase(gridOf.begin());     // d0 - 1 (the step signature) .. s + kCascadeLookahead
     while (regionOf.size() > kFramesKept) regionOf.erase(regionOf.begin());
 }
@@ -150,7 +150,7 @@ double FramePlanner::pairIntervalMs(uint64_t seq) const {
 }
 // planner thread: block match + objects of the pair (seq - 1, seq); transient marks of seq - 2; the hold plans of
 // the pair ending at seq - 2 (its marks need two frames after it)
-void FramePlanner::holdClassify(uint64_t seq, bool drawn) {
+void FramePlanner::holdClassify(uint64_t seq) {
     using namespace pushmpc::held;
     const CellGrid& cur = gridOf[seq];
     meanOf[seq] = GridMean(cur);
@@ -177,7 +177,7 @@ void FramePlanner::holdClassify(uint64_t seq, bool drawn) {
     if (rit != regionOf.end() && rit->second.valid) {
         const RegionFrame& r = rit->second;
         const float cad = r.changedShare() > kChangedShareMin ? cadenceHist.Median(seq, r.changed.size(), [&](size_t i) { return r.changed[i] != 0; }, kCadenceStep) : 0.f;
-        showClass.Push(cad, drawn);
+        showClass.Push(cad);
         animClassNow = uint32_t(showClass.Provisional()) | (showClass.Class() != ShowClass::Unknown ? kClassFinal : 0u);   // 16: final
     }
     if (seq >= kMarksBehind + 1) {
@@ -202,16 +202,12 @@ void FramePlanner::holdClassify(uint64_t seq, bool drawn) {
         float fs = -1.f;
         if (auto c = filmSwitchOf.find(s); c != filmSwitchOf.end()) fs = c->second;
         std::array<HoldPlan, 2> plans;
-        // round 16: the drawn-animation evidence (holdAnimNow: the live-action gate or the share of held drawings), not
-        // "the route is armed": a pulldown repeat arms the route on pulled-down live action too, and there no object
-        // may be held as drawn (the flash / impact hold does not depend on it: kHoldLiveTransients)
-        const bool drawnNow = drawn;
         if (r0 && gs)
             for (int side = 0; side < (holds_.split ? 2 : 1); ++side)
-                plans[size_t(side)] = PlanHolds(holds_.mode[side], holds_.flags[side], drawnNow, *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
+                plans[size_t(side)] = PlanHolds(holds_.mode[side], holds_.flags[side], *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
                                                 cf.first, cf.second, fs);
         if (planStats.trace && (plans[0].kinds & HoldPlan::Unexplained))   // PUSHMPC_REPAIR_TRACE=1 (test only)
-            veyra::log::info("pushcore", std::format("hold trace: pair ending at source frame {}: {} unexplained object(s) held, {} cells{}", s,
+            veyra::log::info("pushcore", std::format("hold trace: pair ending at source frame {}: {} unexplained object(s) planned, {} cells{}", s,
                 plans[0].unexplained, plans[0].cells, plans[0].whole ? " (whole)" : ""));
         holdOf[s] = std::move(plans);
     }
