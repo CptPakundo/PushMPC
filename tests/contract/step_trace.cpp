@@ -404,18 +404,32 @@ template <class Gate> void FactsEvery(const FactsCase& c, long& mixed, long& jud
     }
 }
 // R11: two real threads on the same model: one replays the row n times (pass k = 1..n), one ticks until the writer ends; fixed seed, seeded
-// yields between the steps of both and between two passes (so some tick starts with no scope open)
+// yields between the steps of both. R47: what the ticks see is made by ORDER, not by the scheduler: a pause = two whole ticks end while the
+// writer waits (the second starts and ends inside it). Every pass ends in a pause (a judged tick per pass on a row that holds); an odd pass
+// also pauses at one of its steps (k / 2 cycles through them: a tick inside every point of the scope); an even pass runs whole while the
+// ticker is parked after one of its letters (k / 2 cycles through them). The second thread (R16) runs the mode row once at each pause's start
 template <class Gate> void FactsThreads(const FactsCase& c, int n, uint32_t seed, long& mixed, long& judged)
 {
-    FactsModel<Gate> m(c); std::atomic<bool> done{ false };
+    FactsModel<Gate> m(c); std::atomic<bool> done{ false }; std::atomic<long> ticks{ 0 }, modeAsk{ 0 }, modeRan{ 0 }; std::atomic<int> park{ 0 }, parkAt{ 0 };   // park: 1 asked, 2 parked, 3 let go
     const auto rnd = [](uint32_t& x) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
+    const auto until = [](auto&& ok) { while (!ok()) std::this_thread::yield(); };
+    const auto pause = [&] { const long a = c.mode == 2 ? ++modeAsk : 0; until([&] { return modeRan >= a; }); const long t = ticks + 2; until([&] { return ticks >= t; }); };
     std::thread writer([&] {
-        uint32_t x = seed;
-        for (int k = 1; k <= n; ++k) { m.Pass(uint32_t(k), [&] { if (!(rnd(x) & 3)) std::this_thread::yield(); }); for (int i = rnd(x) & 31; i > 0; --i) std::this_thread::yield(); }
+        uint32_t x = seed; const int tl = int(c.tick.size()) - 1;
+        for (int k = 1; k <= n; ++k) {
+            if (k % 2 == 0) { parkAt = 1 + k / 2 % tl; park = 1; until([&] { return park == 2; }); }
+            int b = 0; m.Pass(uint32_t(k), [&] { if (k % 2 && b++ == k / 2 % m.steps) pause(); else if (!(rnd(x) & 3)) std::this_thread::yield(); });
+            if (k % 2 == 0) park = 3;
+            pause(); for (int i = rnd(x) & 31; i > 0; --i) std::this_thread::yield();
+        }
         done = true;
     });
-    std::thread second([&] { uint32_t x = seed + 7; for (uint32_t k = 1; c.mode == 2 && !done; ++k) { m.Mode(k); if (!(rnd(x) & 3)) std::this_thread::yield(); } });   // R16
-    for (uint32_t x = seed * 2654435761u + 1; !done;) for (char a : c.tick) { m.Tick(a); if (!(rnd(x) & 3)) std::this_thread::yield(); }
+    std::thread second([&] { for (uint32_t k = 1; c.mode == 2 && !done;) if (modeRan < modeAsk) { m.Mode(k++); ++modeRan; } else std::this_thread::yield(); });   // R16
+    for (uint32_t x = seed * 2654435761u + 1; !done; ++ticks)
+        for (int i = 0, at = park == 1 ? parkAt.load() : -1; i < int(c.tick.size()); ++i) {
+            if (i == at) { park = 2; until([&] { return park == 3; }); }
+            m.Tick(c.tick[i]); if (!(rnd(x) & 3)) std::this_thread::yield();
+        }
     writer.join(); second.join();
     mixed = m.mixed; judged = m.judged;
 }
