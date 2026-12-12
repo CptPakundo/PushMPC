@@ -492,17 +492,18 @@ function routes(t, R = rows(t)) {
     const byField = new Map(R.map((x) => [x.field, x])), stages = Object.keys(t.stages), seen = new Set();
     const stageOf = new Map(Object.entries(t.stages).flatMap(([st, l]) => l.map((f) => [f, st])));
     return t.routes.map((r) => {
-        const { forces = {}, caller = [], holds = [], defaults = {} } = r, has = (st) => r.stages.includes(st);
+        const { forces = {}, caller = [], holds = [], defaults = {}, byOption = [] } = r, has = (st) => r.stages.includes(st);
         if (!/^[a-z_]+$/.test(r.id) || seen.has(r.id) || !/^[a-z_]+$/.test(r.engine) || !('stages' in r) === !('rows' in r)) fail(`route ${r.id}: id twice, engine, or not one of stages / rows`);
         seen.add(r.id);
         for (const f of [...stageOf.keys(), ...caller, ...(r.rows || []), ...Object.keys(forces)]) if (!byField.has(f)) fail(`route ${r.id}: row ${f} unknown`);
         for (const [f, w] of Object.entries(forces)) if (!byField.get(f).val.has(w)) fail(`route ${r.id}: ${f} has no word ${w}`);
         for (const [f, w] of Object.entries(defaults)) if (!byField.has(f) || ![...byField.get(f).val.keys(), ...byField.get(f).reads.map(([x]) => x)].includes(w)) fail(`route ${r.id}: default ${f} = ${w}`);
+        for (const f of byOption) if (!byField.has(f) || !byField.get(f).option || !r.rows || r.rows.includes(f)) fail(`route ${r.id}: byOption ${f} needs an option and may not stand in rows`);
         for (const x of [...holds.filter((h) => !t.holds.includes(h)), ...(r.stages || []).filter((st) => st === 'none' || !stages.includes(st))]) fail(`route ${r.id}: ${x} unknown`);
         const used = (x) => (r.rows ? r.rows.includes(x.field)
             : x.core.length ? has('core') && x.core.some((g) => !stages.includes(g.gate) || has(g.gate)) : !stageOf.has(x.field) || has(stageOf.get(x.field)));
         const state = (x) => (x.field in forces ? forces[x.field] : caller.includes(x.field) ? 'caller' : used(x) ? '' : 'unused');
-        return { ...r, stages: r.stages || [], forces, caller, holds, defaults, state, name: 'kRoute' + camel(r.id) };
+        return { ...r, stages: r.stages || [], forces, caller, holds, defaults, byOption, state, name: 'kRoute' + camel(r.id) };
     });
 }
 // the app's tabs (schema/layout.json): every setting the app can offer stands in one place exactly once (a tab or a block);
@@ -630,9 +631,10 @@ function genSettings(t) {
         '// the route\'s settings: its fixed words over the user\'s (an in-memory copy; the store is never written)', 'template <class S> S ForRoute(S s, RouteId r)', '{', '    switch (r) {',
         ...P.filter((r) => Object.keys(r.forces).length).map((r) => `    case ${r.name}: ${R.filter((x) => x.field in r.forces).map((x) => `s.${x.field} = decltype(s.${x.field})(${x.val.get(r.forces[x.field])});`).join(' ')} break;`),
         '    default: break;', '    }', '    return s;', '}',
-        '// a route\'s own default for a row, where nothing is stored (routes[].defaults): the word, as a store typed by hand takes it',
-        'struct RouteDefault { RouteId route; int row; const char* word; };', 'inline constexpr RouteDefault kRouteDefaults[] = {',
-        ...P.flatMap((r) => Object.entries(r.defaults).map(([f, w]) => `    {${r.name}, ${R.findIndex((x) => x.field === f)}, "${c(w)}"},`)), '};', '', '}  // namespace pm', '');
+        '// what a route itself says of a row (routes[].defaults, routes[].byOption). word: its own default where nothing is stored, as a store',
+        '// typed by hand takes it (nullptr: the row\'s). byOption: the route takes the row from its option alone, the stored value is not its own',
+        'struct RouteRow { RouteId route; int row; const char* word; bool byOption; };', 'inline constexpr RouteRow kRouteRows[] = {',
+        ...P.flatMap((r) => [...new Set([...Object.keys(r.defaults), ...r.byOption])].map((f) => `    {${r.name}, ${R.findIndex((x) => x.field === f)}, ${f in r.defaults ? `"${c(r.defaults[f])}"` : 'nullptr'}, ${r.byOption.includes(f)}},`)), '};', '', '}  // namespace pm', '');
     return L.join('\n');
 }
 

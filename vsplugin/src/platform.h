@@ -140,7 +140,7 @@ inline bool ParseBool(const std::string& v, bool def)
     return def;
 }
 // the stored settings by the one reader (logic/settings/stored.h); get(name) returns the stored text or ""
-template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni, int route = -1)
+template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni, pm::RouteId route = pm::kRouteCount)
 {
     return pm::stored::Read([&](const char* name) {
         const std::string v = get(name);
@@ -155,7 +155,7 @@ inline constexpr pm::stored::Store kHostStore = pm::stored::kRegistryTyped;
 #else
 inline constexpr pm::stored::Store kHostStore = pm::stored::kIni;
 #endif
-// route: the player route whose own defaults stand where nothing is stored (settings.json routes[].defaults)
+// route: the player route, for what it says of a row itself (settings.json routes[].defaults, routes[].byOption)
 inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, kHostStore, route); }
 // a player's options or a plugin's arguments over them, by the rows' option names (stored.h Over): opt(name) = the text given or "".
 // given: " name=text" per option given

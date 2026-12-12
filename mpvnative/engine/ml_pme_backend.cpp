@@ -93,11 +93,11 @@ public:
         const std::string rt = RuntimeDir(o);
         if (!RuntimePresent(rt)) { why = "no pmml runtime (graphs\\synth-yuv.onnx) in '" + rt + "'"; return false; }
 
-        const pmvs::PortableSettings s = pmvs::PortableSettingsWith([&](const char* n) { return Opt(o, n); });
-        if (!Opt(o, "enable").empty() && !s.enable) { why = "PushMPC is off (enable=0)"; return false; }   // the option alone: the stored Enable is the filter's
+        const pmvs::PortableSettings s = pmvs::PortableSettingsWith([&](const char* n) { return Opt(o, n); }, pm::kRouteMpvMlWin);   // enable, smoother: the options alone (the stored ones are the filter's)
+        if (!s.enable) { why = "PushMPC is off (enable=0)"; return false; }
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
-        const int fixedK = Opt(o, "smoother").empty() ? 0 : s.smoother;   // the option alone
+        const int fixedK = s.smoother;
         const int wantK = pmvs::MlWantK(fixedK, srcFps, displayHz);
         if (wantK <= 1) { why = "x1 at this display rate: nothing to generate"; return false; }
 

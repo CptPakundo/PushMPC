@@ -544,8 +544,8 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     // encode may pass display_fps for its frame rate)
     int errPlayback = 0;
     const bool realtime = a->mapGetInt(in, "playback", 0, &errPlayback) != 0 && !errPlayback;
-    const PortableSettings ps = PortableSettingsWith([&](const char* n) { return MArg(in, a, n); });   // the settings, then the arguments
-    const int fixedK = MArg(in, a, "smoother").empty() ? 0 : ps.smoother;   // the argument alone
+    const PortableSettings ps = PortableSettingsWith([&](const char* n) { return MArg(in, a, n); }, pm::kRouteVsMl);   // the settings, then the arguments (smoother: the argument alone)
+    const int fixedK = ps.smoother;
     const int wantK = MlWantK(fixedK, srcFps, err ? 0.0 : displayHz);
     // the anime upscaler (upscaler=anime [anime_model=<id>], or upscaler=auto with animation=on): enlarged pictures only
     const std::string upArg = MArg(in, a, "upscaler"), modelArg = MArg(in, a, "anime_model"), animArg = MArg(in, a, "animation");

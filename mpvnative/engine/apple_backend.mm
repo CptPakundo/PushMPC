@@ -46,11 +46,10 @@ public:
         const apple::Caps& caps = apple::Probe();
         if (!caps.AnyInterpolation()) { why = "no VideoToolbox interpolator on this Mac: " + caps.detail; return false; }
         m_w = int(st.width); m_h = int(st.height); m_bits = Ten(m_fmt) ? 10 : 8;
-        const PortableSettings s = PortableSettingsWith([&](const char* n) { return O(o, n); });
-        const int smoother = O(o, "smoother").empty() ? 0 : s.smoother;   // the option alone
+        const PortableSettings s = PortableSettingsWith([&](const char* n) { return O(o, n); }, pm::kRouteMpvApple);
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
         const double displayHz = std::atof(O(o, "display_fps", "0").c_str());
-        const apple::AppleK ak = apple::DecideAppleK(smoother, srcFps, displayHz);
+        const apple::AppleK ak = apple::DecideAppleK(s.smoother, srcFps, displayHz);
         if (ak.k <= 1) { why = "x1: nothing for the apple engine to do"; return false; }
         apple::Config c;
         c.width = m_w; c.height = m_h; c.bits = m_bits; c.k = ak.k; c.srcFps = srcFps;

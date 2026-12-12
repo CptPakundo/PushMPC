@@ -78,8 +78,9 @@ inline const char* MirrorWord(const settings::Mirror& m, double v)
     return "";
 }
 
-// get(value name) -> Value; every row starts at its own default word, on a route that has one for it (kRouteDefaults) at that
-template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable, Store store = kRegistry, int route = -1)
+// get(value name) -> Value; every row starts at its own default word, on a route that has one for it (kRouteRows) at that; a row the
+// route takes from its option alone (byOption) is not read from the store at all, so only Over gives it a value
+template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable, Store store = kRegistry, RouteId route = kRouteCount)
 {
     Settings s;
     const long version = std::wcstol(get(settings::kVersionKey).text.c_str(), nullptr, 10);
@@ -88,7 +89,9 @@ template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTab
         if (Stored(d) || (store.typed && Typed(d))) settings::Visit(s, i, [&](auto& m) {
             using T = std::remove_reference_t<decltype(m)>;
             ReadValue(d, Value{ Wide(d.def) }, m);
-            for (const RouteDefault& r : kRouteDefaults) if (r.route == route && r.row == i) ReadValue(d, Value{ Wide(r.word) }, m, kIni);
+            bool own = true;
+            for (const RouteRow& r : kRouteRows) if (r.route == route && r.row == i) { if (r.word) ReadValue(d, Value{ Wide(r.word) }, m, kIni); own = !r.byOption; }
+            if (!own) return;
             Value v = get(d.key);
             if (store.typed) v.text = Plain(d, v.text);
             ReadValue(d, v, m, store);
