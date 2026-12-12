@@ -235,14 +235,19 @@ enum : int { kRow_enable, kRow_smoother, kRow_autoCap, kRow_sharper, kRow_cleanU
 static_assert(kRowEnd == kCount);
 
 // the Kodi add-on's own settings (the kodi column, as settings.xml): its id, the row, the integer Kodi saves for its default, and each
-// option's saved integer with the row's word it stands for
-struct KodiCode { int saved; const char* word; };
-struct KodiRow { const char* id; int row; int def; const KodiCode* codes; int nCodes; };
-inline constexpr KodiCode kKodiCodes_smoother[] = { {0, "Auto"}, {1, "Off"}, {2, "2"}, {3, "3"}, {4, "4"}, {5, "5"}, {6, "6"}, {8, "8"}, {10, "10"}, {12, "12"}, {16, "16"} };
-inline constexpr KodiCode kKodiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "Off"} };
-inline constexpr KodiCode kKodiCodes_portableQuality[] = { {0, "Fast"}, {1, "Balanced"} };
-inline constexpr KodiCode kKodiCodes_kodiUpscale[] = { {0, "Auto"}, {1, "Kodi"}, {3, "NIS"}, {4, "FSR"}, {5, "Anime"}, {2, "X2"} };
-inline constexpr KodiCode kKodiCodes_kodiEngine[] = { {0, "Auto"}, {1, "CPU"}, {2, "GPU"}, {3, "Core"} };
+// option's saved integer with the row's word it stands for; the engines' C interface integers of a row (the abi column, kAbi_<field>)
+struct Code { int saved; const char* word; };
+struct KodiRow { const char* id; int row; int def; const Code* codes; int nCodes; };
+struct Abi { int row; const Code* codes; int nCodes; };
+inline constexpr Code kKodiCodes_smoother[] = { {0, "Auto"}, {1, "Off"}, {2, "2"}, {3, "3"}, {4, "4"}, {5, "5"}, {6, "6"}, {8, "8"}, {10, "10"}, {12, "12"}, {16, "16"} };
+inline constexpr Code kKodiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "Off"} };
+inline constexpr Code kKodiCodes_portableQuality[] = { {0, "Fast"}, {1, "Balanced"} };
+inline constexpr Code kKodiCodes_kodiUpscale[] = { {0, "Auto"}, {1, "Kodi"}, {3, "NIS"}, {4, "FSR"}, {5, "Anime"}, {2, "X2"} };
+inline constexpr Code kKodiCodes_kodiEngine[] = { {0, "Auto"}, {1, "CPU"}, {2, "GPU"}, {3, "Core"} };
+inline constexpr Code kAbiCodes_smoother[] = { {0, "Auto"}, {1, "Off"} };
+inline constexpr Abi kAbi_smoother = { kRow_smoother, kAbiCodes_smoother, 2 };
+inline constexpr Code kAbiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "Off"} };
+inline constexpr Abi kAbi_hudLock = { kRow_hudLock, kAbiCodes_hudLock, 3 };
 inline constexpr KodiRow kKodi_enable = { "enabled", kRow_enable, 1, nullptr, 0 };
 inline constexpr KodiRow kKodi_smoother = { "smoother", kRow_smoother, 0, kKodiCodes_smoother, 11 };
 inline constexpr KodiRow kKodi_hudLock = { "hudlock", kRow_hudLock, 0, kKodiCodes_hudLock, 3 };

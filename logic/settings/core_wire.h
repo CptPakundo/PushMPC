@@ -40,17 +40,35 @@ template <class C> constexpr bool Parse(const settings::Desc& d, std::basic_stri
     for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
     return Legal(d, v) ? (out = v, true) : false;
 }
-// a Kodi row's saved integer as the row's value (its code's word, Parse): the one way Kodi's add-on codes enter; a row without
-// codes keeps the integer; one outside the list: kept when the row holds it (a ranged number), else the Kodi row's default
+// a listed code (Kodi's saved integers, an engine interface's) as its word's row value: true and v; else false
+inline constexpr bool Decode(const settings::Code* c, int n, int row, int code, int& v) {
+    for (int i = 0; i < n; ++i) if (c[i].saved == code) { v = kUnset; Parse(settings::kTable[row], std::string_view(c[i].word), v); return true; }
+    return false;
+}
+// a Kodi row's saved integer as the row's value: the one way Kodi's add-on codes enter; a row without codes keeps the integer;
+// one outside the list: kept when the row holds it (a ranged number), else the Kodi row's default
 inline constexpr int FromKodi(const settings::KodiRow& k, int saved) {
     if (!k.codes) return saved;
-    for (int i = 0; i < k.nCodes; ++i) if (k.codes[i].saved == saved) { int v = kUnset; Parse(settings::kTable[k.row], std::string_view(k.codes[i].word), v); return v; }
+    if (int v = kUnset; Decode(k.codes, k.nCodes, k.row, saved, v)) return v;
     return Legal(settings::kTable[k.row], saved) ? saved : saved == k.def ? kUnset : FromKodi(k, k.def);
 }
-// the engines' Smoother unit (pm_pc_cfg.smoother, pm_engine_decide_k, DecidePortableK, the portable and NVIDIA settings: 0 Auto,
-// 1 off, 2..16) of the row's value; pm_pc_cfg.hud_lock's (0 the PushMPC setting, 1 on, 2 off; read back at pm_pushcore.cpp) of HudLock's
-inline constexpr int EngineSmoother(int row) { return row == kUnset ? 0 : row == 0 ? 1 : row; }
-inline constexpr int BridgeHud(int row) { return row == kUnset ? 0 : row ? 1 : 2; }
+// the engines' C interface integer of a row (the abi column, kAbi_<field>: pm_pc_cfg, pm_engine_cfg, the portable and NVIDIA
+// Smoother) both ways: a listed word's code, a number the row holds as itself; a value the row does not hold goes as Auto's code,
+// an integer no code or value names comes back as kUnset
+inline constexpr int FromAbi(const settings::Abi& a, int code) { int v = kUnset; return Decode(a.codes, a.nCodes, a.row, code, v) ? v : Legal(settings::kTable[a.row], code) ? code : kUnset; }
+inline constexpr int ToAbi(const settings::Abi& a, int v) {
+    if (v != kUnset && !Legal(settings::kTable[a.row], v)) v = kUnset;
+    for (int i = 0; i < a.nCodes; ++i) if (FromAbi(a, a.codes[i].saved) == v) return a.codes[i].saved;
+    return v;
+}
+// a receiver's setting under an interface integer: the value it names, else (Auto, an unknown integer) the stored setting stays
+inline constexpr int Over(const settings::Abi& a, int code, int stored) { const int v = FromAbi(a, code); return v == kUnset ? stored : v; }
+// the row's value of an option word of a Kodi row (kKodiCodes_<field>); a word the Kodi row does not offer does not compile
+consteval int Value(const settings::KodiRow& k, const char* w) {
+    int i = 0;
+    for (; i < k.nCodes; ++i) { const char *a = k.codes[i].word, *b = w; while (*a && *a == *b) ++a, ++b; if (*a == *b) break; }
+    return FromKodi(k, k.codes[i].saved);
+}
 template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) { return Parse(settings::kTable[r.desc], w, out); }
 // the row's registry value name / plugin option (the settings table's key, ASCII; Name narrow, Key wide)
 inline const char* Name(const Row& r) { return settings::kTable[r.desc].key; }

@@ -479,6 +479,8 @@ function rows(t) {
         const option = r.option || (core.length ? r.key : '');   // a core row's option is its value name
         if (!/^[A-Za-z_]*$/.test(option) || (option && seenO.has(option.toLowerCase()))) fail(`${f}: option ${option}`);
         if (option) seenO.add(option.toLowerCase());
+        const abi = r.abi || [];   // [word, code]: a word of the row, a code outside its range, each code once
+        if (abi.some(([w, c]) => !val.has(w) || !/^-?\d+$/.test(c) || (rng && Number(rng[0]) <= Number(c) && Number(c) <= Number(rng[1]))) || new Set(abi.map(([, c]) => c)).size !== abi.length) fail(`${f}: abi`);
         return { ...r, words, aliases, val, dv, rng, real, core, reads, option,
             mirror: m && { key: m.key, writes: m.writes.map(([w, o]) => [o, val.get(w)]), reads: pairs(m.reads, 'mirror'), alone: pairs(m.alone, 'mirror') },
             before: b && [b.version, val.get(b.word), val.get(b.means)] };
@@ -609,8 +611,11 @@ function genSettings(t) {
         'static_assert(kRowEnd == kCount);', '');
     const K = R.filter((x) => x.kodi).map((x) => ({ x, ...kodiOf(x) }));
     L.push("// the Kodi add-on's own settings (the kodi column, as settings.xml): its id, the row, the integer Kodi saves for its default, and each",
-        "// option's saved integer with the row's word it stands for", 'struct KodiCode { int saved; const char* word; };', 'struct KodiRow { const char* id; int row; int def; const KodiCode* codes; int nCodes; };',
-        ...K.filter((k) => k.codes.length).map(({ x, codes }) => `inline constexpr KodiCode kKodiCodes_${x.field}[] = { ${codes.map(([s, w]) => `{${s}, "${c(w)}"}`).join(', ')} };`),
+        "// option's saved integer with the row's word it stands for; the engines' C interface integers of a row (the abi column, kAbi_<field>)", 'struct Code { int saved; const char* word; };',
+        'struct KodiRow { const char* id; int row; int def; const Code* codes; int nCodes; };', 'struct Abi { int row; const Code* codes; int nCodes; };',
+        ...K.filter((k) => k.codes.length).map(({ x, codes }) => `inline constexpr Code kKodiCodes_${x.field}[] = { ${codes.map(([s, w]) => `{${s}, "${c(w)}"}`).join(', ')} };`),
+        ...R.filter((x) => x.abi).flatMap((x) => [`inline constexpr Code kAbiCodes_${x.field}[] = { ${x.abi.map(([w, s]) => `{${s}, "${c(w)}"}`).join(', ')} };`,
+            `inline constexpr Abi kAbi_${x.field} = { kRow_${x.field}, kAbiCodes_${x.field}, ${x.abi.length} };`]),
         ...K.map(({ x, def, codes }) => `inline constexpr KodiRow kKodi_${x.field} = { "${x.kodi.id}", kRow_${x.field}, ${def}, ${codes.length ? 'kKodiCodes_' + x.field : 'nullptr'}, ${codes.length} };`),
         `inline constexpr const KodiRow* kKodi[] = { ${K.map(({ x }) => '&kKodi_' + x.field).join(', ')} };`, '');
 
@@ -742,10 +747,10 @@ function genLua() {
 
 // ---- Kodi's settings page (settings.json kodi: its groups of rows; each row's kodi column: id, level, caption and help string ids, options).
 // kodiOf: the integers Kodi saves for a row (its default, each option's): the one source of settings.xml and of the add-on's reader (kKodi_<field>).
-// An option's integer is the row's value of its word, unless the column keeps the integer saved add-on settings already hold (its third entry).
+// An option's integer is the row's abi code of its word where the row has one (the engines' integer), else the word's value.
 function kodiOf(r) {
     const c = r.kodi, def = c.default ?? r.default, num = (w) => r.rng && Number(r.rng[0]) <= Number(w) && Number(w) <= Number(r.rng[1]);
-    const code = ([, w, saved]) => saved ?? (r.val.has(w) ? r.val.get(w) : num(w) ? w : fail(`kodi ${c.id}: ${w} is no word of ${r.field}`));
+    const abi = new Map(r.abi || []), code = ([, w]) => abi.get(w) ?? (r.val.has(w) ? r.val.get(w) : num(w) ? w : fail(`kodi ${c.id}: ${w} is no word of ${r.field}`));
     const d = !c.options || c.options.find(([, w]) => w === def) || fail(`kodi ${c.id}: the default ${def} is not offered`);
     return { def: c.options ? code(d) : r.ctype === 'bool' ? (r.val.get(def) === '1' ? '1' : '0') : r.val.get(def) ?? def, codes: (c.options || []).map((o) => [code(o), o[1]]) };
 }

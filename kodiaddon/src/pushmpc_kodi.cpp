@@ -110,13 +110,7 @@ std::string FfErr(int e)
 // the row's value of each of the add-on's settings (pm::settings::kKodi_<field>: Kodi id, row, saved default, codes), read once from
 // the integer Kodi saved through pm::wire::FromKodi: no Kodi code goes past this reader
 namespace ks = pm::settings;
-// the row's value of an option word of a Kodi row (kKodiCodes_<field>); a word the Kodi row does not offer does not compile
-consteval int Value(const ks::KodiRow& k, const char* w)
-{
-    int i = 0;
-    for (; i < k.nCodes; ++i) { const char *a = k.codes[i].word, *b = w; while (*a && *a == *b) ++a, ++b; if (*a == *b) break; }
-    return pm::wire::FromKodi(k, k.codes[i].saved);
-}
+using pm::wire::Value;   // the row's value of an option word of a Kodi row; a word the Kodi row does not offer does not compile
 struct Settings {
     int saved[ks::kCount] = {};
     bool readable = false;   // Kodi answered the read of "enabled"

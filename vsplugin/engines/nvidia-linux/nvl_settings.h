@@ -17,7 +17,7 @@ inline Settings ToNvl(const pm::Settings& p)
 {
     Settings s;
     s.enable = p.enable;
-    s.smoother = pm::wire::EngineSmoother(p.smoother);   // Settings: 0 Auto, 1 off, 2..16
+    s.smoother = pm::wire::ToAbi(pm::settings::kAbi_smoother, p.smoother);   // Settings: 0 Auto, 1 off, 2..16
     s.sharper = p.sharper == pm::kAuto ? 0 : p.sharper == pm::kOff ? -1 : p.sharper;
     s.preset = p.preset == pm::AutoPreset::Smoothness ? 2 : 0;
     s.fgQuality = p.fgQuality == pm::FgQuality::Auto ? -1 : int(p.fgQuality);
