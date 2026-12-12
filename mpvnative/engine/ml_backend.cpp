@@ -56,7 +56,7 @@ std::string Env(const char* n) { const char* v = std::getenv(n); return v ? v : 
 std::string RuntimeDir(const Options& o)
 {
     const std::string d = Opt(o, "ml_runtime");
-    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), ReadSetting("MlRuntime")) : d;
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), LoadPortableSettings().runtime) : d;
 }
 
 std::string ModuleDir()

@@ -517,7 +517,7 @@ bool MlRuntimePresent(const std::string& dir)
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a)
 {
     const std::string d = in ? MArg(in, a, "ml_runtime") : std::string();
-    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), ReadSetting("MlRuntime")) : d;
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), LoadPortableSettings().runtime) : d;
 }
 
 // false only with vfgOnly when VFG-EMA cannot run this clip (no measurement of it at this size, none that fits at the

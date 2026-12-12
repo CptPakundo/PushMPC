@@ -98,7 +98,7 @@ private:
 
 // ------------------------------------------------------------------------------------------------ ml (pmml)
 #ifdef PMC_HAVE_PMML
-std::string MlDir() { return pm::MlRuntimeDirA(pm::GraphMarks(), pmvs::ReadSetting("MlRuntime")); }   // the one order
+std::string MlDir() { return pm::MlRuntimeDirA(pm::GraphMarks(), pmvs::LoadPortableSettings().runtime); }   // the one order
 
 class MlEngine : public HostEngine {
 public:
