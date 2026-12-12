@@ -48,6 +48,7 @@ void PicsAlloc(CodecSys* sys)
     if (sys->pics.swsOut) { sws_freeContext(sys->pics.swsOut); sys->pics.swsOut = nullptr; }
     for (auto& p : sys->pics.pic) p.Alloc(WorkW(sys), WorkH(sys), WorkBps(sys));
     sys->pics.gen.Alloc(WorkW(sys), WorkH(sys), WorkBps(sys));
+    if (sys->pics.toneMap) sys->pics.hdrTmp.Alloc(WorkW(sys), WorkH(sys), 2);   // HDR to SDR's 16-bit planes: re-made with the size
 }
 int PicsBits(const CodecSys* sys, const AVFrame* f)
 {
@@ -75,7 +76,6 @@ void ToneMapPlanes(CodecSys* sys, const AVFrame* f, Planes& out)
         if (AVPixelFormat(f->format) == AV_PIX_FMT_YUV420P12LE) bits = kBits12;
         for (int i = 0; i < kPlanes; ++i) { sp[i] = reinterpret_cast<const uint16_t*>(f->data[i]); ss[i] = f->linesize[i]; }
     } else {
-        if (sys->pics.hdrTmp.buf.empty()) sys->pics.hdrTmp.Alloc(WorkW(sys), WorkH(sys), 2);
         sys->pics.swsHdr = sws_getCachedContext(sys->pics.swsHdr, WorkW(sys), WorkH(sys), AVPixelFormat(f->format), WorkW(sys), WorkH(sys), want, SWS_POINT, nullptr, nullptr, nullptr);
         if (!sys->pics.swsHdr) return;
         int ls[4] = {int(sys->pics.hdrTmp.stride[0]), int(sys->pics.hdrTmp.stride[1]), int(sys->pics.hdrTmp.stride[2]), 0};
