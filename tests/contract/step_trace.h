@@ -86,7 +86,7 @@ inline bool ParseRec(Cursor& c, TraceRec& x)
     if (x.has && x.hasDec && x.decN < kTraceDecColumns - 1) return c.fail("decision columns: 16 (before out_graph) or 17");
     if (!x.has) return false;
     if (c.pos <= c.s.size()) return c.fail("too many columns");
-    if (x.ev != "win" && x.ev != "plan") return c.fail("ev not win/plan");
+    if (x.ev != "win" && x.ev != "plan" && x.ev != "end") return c.fail("ev not win/plan/end");
     if (x.scrN < 0 || x.scrN > 8) return c.fail("scr_n out of 0..8");
     std::string_view h = hist; int n = 0;   // "e/d/r/bits;..." newest first, scr_n entries
     while (!h.empty() && n < 8) {

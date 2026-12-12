@@ -675,6 +675,8 @@ private:
     pm::step::Evidence m_ev; pm::step::Pace m_pace;   // the stepper's state on the delivery thread (logic/auto/step/window.h)
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
     int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0); }   // S2a
+    void RecRow(const char* ev, int flags, const double* dec, const char* action, const char* why) {   // a record row that is no window: the Auto tick's plan row, Stop's end mark (R45)
+        pm::AdmCsvRow r; pm::AdmRec x; x.ev = ev; x.flags = RecFlags() | flags; x.ladWord = m_ladWord.load(); r.qpcMs = QpcMs(Qpc()); r.level = m_fgLevel.load(); r.mult = m_facts->mult.load(); r.refreshHz = m_leadHz.load(); x.dec = dec; pm::AdmRecWrite(m_admCsv, r, x, action, why); }
     // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::step::TickEntry, delivery thread only)
     int m_admBusyRun = 0;
     bool m_admLastSwapOpen = false, m_admLastOldAttached = false;

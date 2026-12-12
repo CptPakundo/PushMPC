@@ -146,10 +146,10 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
         if (const std::string w = Rewrite(p.row); w != raw + "\n" && ++t.identityFail <= 2 && !t.quiet)
             std::printf("identity: read  %s\n          wrote %s", raw.c_str(), w.c_str());
         if (want && p.row.w.mult == want) want = 0;
-        if (const pm::step::TraceRec& x = p.row.rec; x.has && x.ev == "plan") {
-            if (x.hasDec && x.decN > 15 && p.row.action.find("apply") != std::string::npos) want = x.dec[15] >= 1 && uint32_t(x.dec[15]) != p.row.w.mult ? uint32_t(x.dec[15]) : 0;
-            ++t.plans; continue;
-        }   // S2b: a 1 s Auto tick is no window: not `prev`, the chain goes on
+        if (const pm::step::TraceRec& x = p.row.rec; x.has && x.ev != "win") {
+            if (x.ev == "plan" && x.hasDec && x.decN > 15 && p.row.action.find("apply") != std::string::npos) want = x.dec[15] >= 1 && uint32_t(x.dec[15]) != p.row.w.mult ? uint32_t(x.dec[15]) : 0;
+            t.plans += x.ev == "plan"; continue;
+        }   // S2b: a 1 s Auto tick (R45: and Stop's end mark) is no window: not `prev`, the chain goes on
         ++t.rows;
         const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy);
         t.leftRec += Recorded(p.row) == Cls::LeftOut; t.leftRep += v.cls == Cls::LeftOut; t.gateRows += p.row.rec.hasGate;
@@ -1002,29 +1002,32 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
 // step_modes <list file> (R41): the reload and the late take-over, judged by how each process (a header starts one) ends: on its last window row
 // with the record the reload is over and the mode active again (R36's reds never end: their reloading / not-active rows run to the trace's end).
 // Per process: window rows, the episodes seen (reloading rows; not-active rows after the first active one), the end; rc 1 = a process ends stuck,
-// 3 = no episode ended anywhere (the door did not run: rc 0 says one did)
+// 3 = no episode ended anywhere (the door did not run: rc 0 says one did). R45: a last window row inside an episode followed by Stop's end mark
+// with it over (reload over, mode active: the green state, seen at Stop) is "in flight at Stop", rc 4 (never green, never red); no mark = as before
 LOGIC_TOOL(step_modes)
 {
     if (argc < 1) { std::printf("usage: step_modes <list file>\n"); return 2; }
-    int stuck = 0, ended = 0;
+    int stuck = 0, ended = 0, flight = 0; constexpr int kEp = pm::kRecReloading | pm::kRecActive;   // (flags & kEp) == active: no episode
     const bool read = ForEachTrace(argv[0], [&](const std::filesystem::path& fp, const std::vector<std::string>& lines) {
-        int win = 0, rel = 0, idle = 0, last = 0; bool open = false, on = false;
+        int win = 0, rel = 0, idle = 0, last = 0, mark = -1; bool open = false, on = false;   // mark: the end row's flags; -1 = none (all bits: never "over")
         const auto end = [&] {
-            const char* how = !win ? "not judged (no window row with the record)" : (last & pm::kRecReloading) ? "STUCK: ends reloading"
+            const char* how = !win ? "not judged (no window row with the record)" : (last & kEp) != pm::kRecActive && (mark & kEp) == pm::kRecActive
+                ? "in flight at Stop: the end mark has it over and the mode active" : (last & pm::kRecReloading) ? "STUCK: ends reloading"
                 : !(last & pm::kRecActive) ? "STUCK: ends not active" : rel || idle ? "episode ended" : "no episode";
-            stuck += how[0] == 'S'; ended += how[0] == 'e';
+            stuck += how[0] == 'S'; ended += how[0] == 'e'; flight += how[0] == 'i';
             std::printf("%s: windows %d, reloading rows %d, not-active rows after activation %d: %s\n", fp.string().c_str(), win, rel, idle, how);
-            win = rel = idle = last = 0; on = false;
+            win = rel = idle = last = 0; mark = -1; on = false;
         };
         for (const std::string& line : lines) {
             const pm::step::TraceParse p = pm::step::ParseTraceLine(line);
             if (p.kind == pm::step::TraceLine::Header) { if (open) end(); open = true; continue; }
             const pm::step::TraceRec& x = p.row.rec;
-            if (p.kind != pm::step::TraceLine::Row || !x.has || x.ev != "win") continue;
+            if (p.kind != pm::step::TraceLine::Row || !x.has || x.ev == "plan") continue;
+            if (x.ev == "end") { mark = x.flags; continue; }   // a window row after it (Stop, then run again) drops it
             const bool act = x.flags & pm::kRecActive;
-            open = true; ++win; rel += (x.flags & pm::kRecReloading) != 0; idle += on && !act; on |= act; last = x.flags;
+            open = true; ++win; rel += (x.flags & pm::kRecReloading) != 0; idle += on && !act; on |= act; last = x.flags; mark = -1;
         }
         if (open) end();
     });
-    return !read ? 2 : stuck ? 1 : ended ? 0 : 3;
+    return !read ? 2 : stuck ? 1 : flight ? 4 : ended ? 0 : 3;
 }

@@ -794,7 +794,7 @@ void CPushMpcFilter::AutoLoop()
     while (tickWait()) {
         ++tick;
         pm::AutoTag recTag;   // S2a: the tick's record row (log-only), written at every exit of the tick; S2a-2: the actions + Decide's inputs
-        pm::AtExit recRow{ [&] { pm::AdmCsvRow r; pm::AdmRec x; x.ev = "plan"; x.flags = RecFlags() | (m_quickPhase ? pm::kRecQuick : 0); x.ladWord = m_ladWord.load(); r.qpcMs = QpcMs(Qpc()); r.level = m_fgLevel.load(); r.mult = m_facts->mult.load(); r.refreshHz = m_leadHz.load(); x.dec = recTag.dec; pm::AdmRecWrite(m_admCsv, r, x, recTag.Action().c_str(), recTag.why.c_str()); } };
+        pm::AtExit recRow{ [&] { RecRow("plan", m_quickPhase ? pm::kRecQuick : 0, recTag.dec, recTag.Action().c_str(), recTag.why.c_str()); } };
         if (m_quickPhase) continue;   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
         pm::Settings s;

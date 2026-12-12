@@ -43,6 +43,7 @@ STDMETHODIMP CPushMpcFilter::Stop()
     Log("Stop requested");
     m_stopReq = true; m_stepMode = false; WakeAll(); m_displays.Cancel();
     HRESULT hr = CTransformFilter::Stop();
+    RecRow("end", 0, nullptr, "end", "Stop done: the end mark (a reload running at Stop has ended or been abandoned)");   // R45: logs only
     Log(std::format("Stop done in {:.1f} ms -> 0x{:08X}", QpcMs(Qpc() - q0), uint32_t(hr)));
     return hr;
 }
