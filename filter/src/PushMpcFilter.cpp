@@ -105,7 +105,7 @@ STDMETHODIMP CPushMpcFilter::GetPages(CAUUID* pPages)
 }
 void CPushMpcFilter::NewGraph(FactsChange& ch, pm::step::Graph site, int level, int grace)
 {
-    ch.At('N');
+    ch.At('N'); ch.Open();
     const pm::step::GraphRule& rule = pm::step::RuleOf(site);   // R1: the count rule is the site's row
     AdmPost(pm::step::PostOf(rule, grace), rule.ladder);   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
     if (!rule.ladder) return;   // P667: the ladder's own half-step and the late take-over keep the ladder
@@ -120,7 +120,7 @@ void CPushMpcFilter::NewGraph(FactsChange& ch, pm::step::Graph site, int level, 
 }
 void CPushMpcFilter::LadderEpochOnly(FactsChange& ch)
 {
-    ch.At('E');
+    ch.At('E'); ch.Open();
     m_ladderCostNext = 0; m_ladLiftFits = false;   // CAD-23: the lift fit is republished for the new graph with the cost code
     pm::LadderWordEpochOnly(m_ladWord, m_ladEpochOnlyTo);
     m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial

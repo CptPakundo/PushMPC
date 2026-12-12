@@ -324,8 +324,8 @@ template <class Gate> struct FactsModel {
         switch (a) {
         case '[': if (row.held) while (hold.exchange(true)) std::this_thread::yield(); ch.emplace(f, c.w); break;
         case ']': ch.reset(); if (row.held) hold = false; break;
-        case 'P': ch->At('N'); post = k; break;
-        case 'E': ch->At('E'); [[fallthrough]];
+        case 'P': ch->At('N'); ch->Open(); post = k; break;
+        case 'E': ch->At('E'); ch->Open(); [[fallthrough]];
         case 'W': word = k; break;
         case 'S': ch->swap(k & 1); break;
         case 'O': ch->old(k); break;
@@ -579,6 +579,11 @@ LOGIC_MODULE(step_move)
         FactsCase{ "planted: the multiplier in a scope of its own before the word (the reload before): ", Writer::Reload, kTickFactsRead, 2, false },
         FactsCase{ "planted: the tick reads the word before the gate: ", Writer::LateTakeOver, "wgpfv", 0, false } }) facts.push_back(p);
     { pm::step::Facts<uint32_t, uint32_t> f; { pm::step::Facts<uint32_t, uint32_t>::Change ch(f, Writer::Mode); ch.mode(1); CHECK(!f.TakeStray()); ch.mult(2); } const char* st = f.TakeStray(); CHECK(st && std::string_view(st) == "mode" && !f.TakeStray()); }   // R10: a write the row does not have is a stray, told once
+    {   // R15: a scope whose writes change nothing never moves the gate; the first value that differs opens it, the scope's end closes it
+        pm::step::Facts<uint32_t, uint32_t> f; const uint32_t g0 = f.Seen(); uint32_t same = 0, open = 0;
+        { pm::step::Facts<uint32_t, uint32_t>::Change ch(f, Writer::LateTakeOver); ch.mult(4); same = f.Seen(); ch.mode(1); open = f.Seen(); }
+        CHECK(same == g0 && open == g0 + 257 && f.Seen() == g0 + 256 && f.Moved(g0));
+    }
     for (const FactsCase& w : facts) {
         long mixed = 0, judged = 0, ran = 0;
         if (w.plant == 1) FactsEvery<StillGate>(w, mixed, judged, ran); else FactsEvery<std::atomic<uint32_t>>(w, mixed, judged, ran);

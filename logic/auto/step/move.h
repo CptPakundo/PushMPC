@@ -162,17 +162,19 @@ public:
     bool Moved(uint32_t seen) const { return FactsMoved(seen, gate_.load()); }
     const char* TakeStray() { return stray_.exchange(nullptr); }   // the row of a write that left its row, once
     class Change {
-        Facts& f_; const WriterRow& row_; const char* at_;
+        Facts& f_; const WriterRow& row_; const char* at_; bool open_ = false;
+        template <class T, class V> void Put(char a, T& field, V v) { At(a); if (field != v) { Open(); field = v; } }   // R15: a value that is there already opens nothing
     public:
-        Change(Facts& f, Writer w) : f_(f), row_(kWriters[size_t(w)]), at_(row_.seq) { f_.gate_.fetch_add(257); }
+        Change(Facts& f, Writer w) : f_(f), row_(kWriters[size_t(w)]), at_(row_.seq) {}
+        void Open() { if (!open_) { f_.gate_.fetch_add(257); open_ = true; } }   // at the first write that changes a fact; a graph move opens it itself, before its word
         void At(char a) { while (*at_ && *at_ != a) ++at_; if (*at_) ++at_; else f_.stray_ = row_.where; }   // the next write is the row's a
-        ~Change() { f_.gate_.fetch_sub(1); }
+        ~Change() { if (open_) f_.gate_.fetch_sub(1); }
         Change(const Change&) = delete; Change& operator=(const Change&) = delete;
-        void mult(uint32_t v) { At('F'); f_.v_.mult = v; }
-        void mode(Mode v) { At('M'); f_.v_.mode = v; }
-        void reloading(bool v) { At('L'); f_.v_.reloading = v; }
-        void swap(bool v) { At('S'); f_.v_.swap = v; }
-        void old(Core v) { At('O'); f_.v_.old = v; }
+        void mult(uint32_t v) { Put('F', f_.v_.mult, v); }
+        void mode(Mode v) { Put('M', f_.v_.mode, v); }
+        void reloading(bool v) { Put('L', f_.v_.reloading, v); }
+        void swap(bool v) { Put('S', f_.v_.swap, v); }
+        void old(Core v) { Put('O', f_.v_.old, v); }
     };
 };
 struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; uint32_t graph = 0; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started; the epoch of the graph word it belongs to
