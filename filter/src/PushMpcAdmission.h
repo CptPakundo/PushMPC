@@ -136,25 +136,6 @@ inline int LadderSentConsistent(const AtomicBool& rung2On, const AtomicInt& leve
         if (rung2On.load() == r1) return LadderLevelSent(LadderWanted(l, r1), rung2Avail.load());
     }
 }
-// P659 (review p653 finding 1): the ladder's published state is ONE atomic word {graph epoch, cap, level, half, rung 2}, so a
-// step judged on an old graph's windows can never land on a new graph (the copier's new graph bumps the epoch, the tick's store
-// compare-exchanges the whole word it read) and rung 2 / the level / the half / the cap are never published apart
-// P681 (B2a): + the per-frame-cost rung's ask (costAsk, 0..7 in bits 2-4; codes <= kLadderUpCapMax) and whether it is pending (bit 5);
-// those bits were free, so a word with no cost packs to the same value as before
-struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; int costAsk = 0; bool costPending = false; };
-inline uint64_t LadderPack(const LadderWord& w)
-{
-    return (uint64_t(w.epoch) << 32) | (uint64_t(uint16_t(w.cap)) << 16) | (uint64_t(uint8_t(w.pos.level)) << 8) | (w.costPending ? 0x20u : 0u)
-         | (uint64_t(w.costAsk & 7) << 2) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
-}
-inline LadderWord LadderUnpack(uint64_t v)
-{
-    LadderWord w; w.epoch = uint32_t(v >> 32); w.cap = int(uint16_t(v >> 16)); w.pos.level = int(uint8_t(v >> 8));
-    w.costAsk = int((v >> 2) & 7u); w.costPending = (v & 0x20u) != 0;
-    w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
-}
-// a new graph since the word a tick read (the record's flag; the tick's check of its later facts, pm::step::kTickFactsRead)
-inline bool LadderNewGraphSince(uint64_t seen, uint64_t now) { return LadderUnpack(now).epoch != LadderUnpack(seen).epoch; }
 // the tick's store: succeeds only if the word is still exactly the one the tick read (same epoch, same values); seen is advanced
 // on success so a later store in the same tick chains from it; false = a new graph came in between: nothing is published
 template <class AtomicU64>
@@ -164,21 +145,6 @@ inline bool LadderWordStore(AtomicU64& word, uint64_t& seen, const LadderPos& po
     uint64_t expect = seen; const uint64_t next = LadderPack(w);
     if (!word.compare_exchange_strong(expect, next)) return false;
     seen = next; return true;
-}
-// the copier's new graph: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps the current one); one atomic step.
-// Returns the word it replaced
-// P721: keepCost carries the cost ask + pending into the new graph (the landing swap keeps the cap: Auto never reads ask 0 between the
-// swap's retire and the next admission tick's re-seed); false (a source change pending) clears them as before
-template <class AtomicU64>
-inline uint64_t LadderWordNewGraph(AtomicU64& word, int level, bool keepCost = false)
-{
-    uint64_t cur = word.load();
-    for (;;) {
-        const LadderWord o = LadderUnpack(cur); LadderWord n;
-        n.epoch = o.epoch + 1; n.pos.level = level < 0 ? o.pos.level : level;
-        if (keepCost) { n.costAsk = o.costAsk; n.costPending = o.costPending; }
-        if (word.compare_exchange_weak(cur, LadderPack(n))) return cur;
-    }
 }
 // P699 (orchestrator 12-06): the live landing of the per-frame-cost step keeps the FG graph (a live VSR-level / upscaler apply does not
 // change it): the EPOCH ONLY moves (the ask can land), every other field stays (rung 2, the half, the cap, the cost ask). The marker
