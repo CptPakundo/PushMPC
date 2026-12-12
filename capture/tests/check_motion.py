@@ -122,13 +122,11 @@ def main(argv):
     want = speed / hz
     src_step = speed / fps
     c_on = centres(args[0])
-    on_ix = steps(c_on)
+    on_ix = settled(steps(c_on), hz)
     on = [d for _, d in on_ix]
     if len(on) < 30:
         print(f"FAIL: only {len(on)} usable steps in {args[0]}")
         return 1
-    on_ix = settled(on_ix, hz)
-    on = [d for _, d in on_ix]
     sd_on = statistics.pstdev(on)
     mean_on = statistics.mean(on)
     back = min(on)
