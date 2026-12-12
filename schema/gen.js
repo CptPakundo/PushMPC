@@ -574,7 +574,8 @@ function genSettings(t) {
         '    bool pin;           // a core row: its default is kept as no value, and any legal number is read (core_wire.h Parse)',
         '    int maxLen;         // text: the most characters (0: no limit)', '    const Before* before; const Mirror* mirror;',
         '    const char* def; unsigned reach; const char* label; const char* tip;',
-        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;', '};',
+        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;',
+        '    bool page;          // on the app\'s page (the row\'s page column: absent = yes)', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
         `inline constexpr const char* kVersion = "${c(t.version.value)}";`,
         '// other spellings a store typed by hand takes: word stands for means, on every row that has that word and not the spelling',
@@ -600,7 +601,7 @@ function genSettings(t) {
         L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", "${c(x.option)}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
             + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, ${x.reads.length ? 'kTyped_' + x.field : 'nullptr'}, ${x.reads.length}, ${x.core.length > 0}, ${x.maxLen || 0}, `
             + `${x.before ? '&kBefore_' + x.field : 'nullptr'}, ${x.mirror ? '&kMirror_' + x.field : 'nullptr'}, "${c(x.default)}", `
-            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}},`);
+            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}, ${!x.page}},`);
     }
     L.push('};', `inline constexpr int kCount = ${R.length};`, '');
 
