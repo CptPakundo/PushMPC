@@ -20,7 +20,6 @@ struct HeldRoute {
     bool swapOpen = false;                 // P290: opened by a seamless swap (pushcore_swap_next_open), next to a playing graph
     bool warmReduced = false;              // P290 (a2): the swap's warm-up frame-generation groups run midpoint only
     bool fastAsked = false;                // P477: this graph asked the engine for the VFG fast model (it may still decline it)
-    pushmpc::held::Retimer retimer;
     static constexpr uint32_t kRatioPairs = 240;   // the pairs the held ratio looks back over
     pushmpc::held::HeldRatio heldRatio{kRatioPairs};
     // round 16 (HeldFrames.h RepeatCadence): a repeat the strict test misses (a 24p-in-29.97 pulldown repeat coded with
@@ -29,11 +28,7 @@ struct HeldRoute {
     pushmpc::HeldDetector held2;           // s against s - 2 (whole-frame numbers only)
     bool held2Ok = false;
     int prevIngestSlot2 = -1;              // the slot of the frame two before (-1: a discontinuity between)
-    std::deque<Pending> pendingIn;         // ingested, the test result not read yet
     Pending gmQPending;                    // P686g TEST ONLY (route Q): the q held frame's queue entry, built at its own ingest
-    std::map<uint64_t, Pending> waiting;   // tested: waiting for the next distinct frame, or for the graph
-    std::deque<ReadyGraph> readyGraph;     // to the graph, in order, when it has a slot
-    static constexpr size_t kMaxQueued = pushmpc::held::kLookahead + pushmpc::held::kCascadeLookahead + 3;   // waiting held frames + the repair's lookahead (the cascade: 6) + tested + new (12; 9 before)
     int prevIngestSlot = -1;              // the ingress slot of the source frame before (the test's reference)
     int pumpError = PUSHCORE_OK;           // a graph failure while canSubmit fed the graph: the next submit returns it
     uint64_t ingestSeq = 0;

@@ -1,12 +1,13 @@
 // frame_keys.h: what the planner and the source repair remember per source frame, in one place each, so that a seek (forget) drops all of
 // it and nothing else does. CPU only (held_test checks it). PlanBook: the planner's queued jobs, its finished plans and the marks of the
 // queue (planner.h, under its lock). SpanKeys: which source frame each picture of the source repair stands for (source_repair.h).
-// StartOver: the one place the held queue starts over and both forget.
+// LockedBook: the planner's book as its thread shares it (held_queue.h forgets it at a start-over).
 #pragma once
 #include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <set>
 #include <tuple>
 #include <utility>
@@ -56,11 +57,17 @@ struct PlanBook {
 private:
     void planJob(uint64_t f) { Job pj; pj.seq = f; pj.epoch = epoch; pj.plan = true; jobs.push_back(std::move(pj)); }
 };
+// a book and the lock its thread takes: a seek forgets it under the lock, while the thread may be planning
+template <class Book>
+struct LockedBook {
+    std::mutex& mx; Book& book;
+    void forget() { std::lock_guard<std::mutex> lk(mx); book.forget(); }
+};
 
 // the source repair's frame keys: the ingress slot and version of every tested frame, the frame and version each RGB copy holds (one key per
 // RGB slot; a version is the frame's wait value: a repair of the frame gives it a new one, so its old copy misses), the pair
 // each span stream holds, the pair the cut guard tested last (PushCoreSpanGuard.h), the span decisions and the future ends repaired ahead
-// (the cascade). StartOver forgets them: the stage has no seek call of its own.
+// (the cascade). The held queue's start-over forgets them: the stage has no seek call of its own.
 struct SpanKeys {
     static constexpr uint64_t kNone = UINT64_MAX;
     struct Version { uint64_t seq = kNone, value = kNone; bool operator==(const Version&) const = default; };
@@ -83,14 +90,5 @@ struct SpanKeys {
         guardPair = { kNone, kNone };
     }
 };
-
-// the held queue starts over (a seek; the route arming with nothing queued): its frames and the re-timer go, and with them what the planner
-// (its PlanBook) and the source repair (SpanKeys) remember of them. The core's only way to forget either
-template <class Queue, class Planner>
-void StartOver(Queue& q, Planner& planner, SpanKeys& keys) {
-    q.pendingIn.clear(); q.waiting.clear(); q.readyGraph.clear(); q.retimer.Reset();
-    planner.forget();
-    keys.forget();
-}
 
 }  // namespace pushmpc::core

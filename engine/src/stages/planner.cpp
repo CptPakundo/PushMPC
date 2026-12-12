@@ -64,10 +64,6 @@ void FramePlanner::stop() {
     planCv.notify_all();
     planner.join();
 }
-void FramePlanner::forget() {
-    std::lock_guard<std::mutex> lk(planMx);
-    book.forget();
-}
 FramePlanner::Backlog FramePlanner::backlog() {
     std::lock_guard<std::mutex> lk(planMx);
     return { book.jobs.size(), book.lastQueued, book.lastPlanDone, book.anyQueued, book.anyPlanDone };

@@ -29,7 +29,7 @@ public:
     void reads(const OpenConfig& config, const SourceInterval& interval) { config_ = &config; interval_ = &interval; }   // both live as long as the planner
     void start(const HoldSides& holds, bool repairs, TestOff off);   // for one graph; running already: the source repair joins the holds
     void stop();
-    void forget();   // a seek, a queue that starts over: nothing queued, no plans
+    auto seekBook() { return LockedBook<decltype(book)>{ planMx, book }; }   // a seek, a queue that starts over (held_queue.h): nothing queued, no plans
     // submit thread: a frame's cell grid to the planner, and the plan of the frame kLookahead before it (its parts' next
     // drawings are classified by then)
     void queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts, bool repeat, bool drawn);

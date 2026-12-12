@@ -38,8 +38,8 @@ int SourceRepairStage::repairAdvance(bool& done) {
         switch (repSeq.Next(e)) {
         case Act::RepairEnd: {
             if (keys.repairedAhead.count(e)) break;
-            auto w = on_.route->waiting.find(e);
-            if (w == on_.route->waiting.end()) break;
+            auto w = on_.queue->waiting.find(e);
+            if (w == on_.queue->waiting.end()) break;
             PlanResult pe;
             if (!on_.takePlan(e, pe)) { ++cascadeMissed; break; }
             const int rc = repairWith(w->second, pe, false);
@@ -66,7 +66,7 @@ int SourceRepairStage::issueLayIn() {
     const LayIn& j = layIn;
     Pending* target = nullptr;
     if (j.own) target = &repJob.p;
-    else if (auto w = on_.route->waiting.find(j.seq); w != on_.route->waiting.end()) target = &w->second;
+    else if (auto w = on_.queue->waiting.find(j.seq); w != on_.queue->waiting.end()) target = &w->second;
     ++layIns;
     if (!target) return PUSHCORE_OK;   // the cascade end left the queue (not expected: it is behind the frame)
     const uint32_t w = (on_.config->stream.width + 1) & ~1u, h = (on_.config->stream.height + 1) & ~1u;

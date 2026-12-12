@@ -775,7 +775,7 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
 struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + their list: PushCoreEgress.h
                   OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, GpuWork,
                   GraphState, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
-                  GrainHoldState, GrainState, QuickVsrState, HeldRoute, TransientState, DeadlineClock, RepairState,
+                  GrainHoldState, GrainState, QuickVsrState, HeldRoute, HeldQueue, TransientState, DeadlineClock, RepairState,
                   PlannerState, HoldState, StageTiming, SourceInterval,
                   FrameInput, EgressState, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
                   DrainState, HeldReads, PumpLedger, LoadedState {
@@ -967,7 +967,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repair.busy() ? 1u : 0u); }
     bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repair.busy(), repair.frame().slot); }
     void clearHeldQueues() { if (gmHeld.on && gmHeld.q) gmHeldDrop("queues cleared");   // P686g: the q held frame's slot/seq context dies with the queue
-        srcRing.Reset(); detPending.clear(); gmSkipPts = INT64_MIN; prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repair.drop(); StartOver(*this, planner, repair.seekKeys()); }
+        srcRing.Reset(); detPending.clear(); gmSkipPts = INT64_MIN; prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repair.drop(); startOver(planner.seekBook(), repair.seekKeys()); }
     // P44: Camera only without a running source repair (P51: it runs the repair for whole-frame plans where a span stream
     // exists): the drawn evidence comes from the hold-only path (pushDrawnEvidence)
     bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(hold.sides().on, hold.sides().mode[0], hold.sides().mode[1]); }
@@ -2001,7 +2001,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // P44: initHold before the source repair: its start reads the hold's sides().on, which only initHold sets for this graph (before,
         // it read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
         if (er == PUSHCORE_OK) { resolveHdrHint(); planner.reads(*this, *this); hold.reads(*this, *this, planner.cells()); hold.modes(flashOnly()); initHold();
-            repair.reads(*this, { this, this, this, this, &hold, &holdAnimNow, &planner, this, &costFull, [this](uint64_t seq, PlanResult& out) { return hold.takePlan(planner, *this, *this, settings.heldFrames, seq, out); } });
+            repair.reads(*this, { this, this, this, this, this, &hold, &holdAnimNow, &planner, this, &costFull, [this](uint64_t seq, PlanResult& out) { return hold.takePlan(planner, *this, *this, settings.heldFrames, seq, out); } });
             if (repair.start({ heldRoute() && fg && multiplier >= 2 && heldEligible, vfgSpanStream(), gd.vfgQuality, graphMultiplier, testOff("budget"), lineNvofOn })) startPlanner(true);
             describeOff("hold compose", hold); describeOff("source repair", repair); }
         return er;
@@ -2725,10 +2725,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             detPending.pop_front();
         }
     }
-    // the queue starts with the next source frame: a fresh planner history, no re-timer state from before (when it arms
-    // again while a disarm still drains the queue, the frames in it simply take the route again)
+    // the route arms: the queue starts over when nothing is queued (HeldQueue::armStart)
     void routeStartArmed() {
-        if (!queuedFrames()) StartOver(*this, planner, repair.seekKeys());
+        armStart(repair.busy(), planner.seekBook(), repair.seekKeys());
         routeProofLogged = false;
     }
     void routeLogArmed(uint64_t seq, int64_t pts, const char* how) {
