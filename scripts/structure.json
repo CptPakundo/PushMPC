@@ -75,9 +75,11 @@
   "owners": {
     "registry access": {"owner": ["platform/"], "marker": "\\bReg(QueryValueEx|GetValue|OpenKeyEx|CreateKeyEx|SetValueEx|DeleteValue)[AW]?\\b", "plan": "b02, b08"},
     "display mode query": {"owner": ["platform/display/"], "marker": "\\b(EnumDisplaySettings(Ex)?[AW]?|QueryDisplayConfig|GetDisplayModeList1?|CGDisplayModeGetRefreshRate|XRRGet\\w+|drmModeGet\\w+)\\b", "plan": "e06"},
-    "option parsing by hand": {"owner": ["logic/settings/", "platform/store/"], "marker": "\\b(getopt(_long)?|strtok(_r|_s)?|sscanf(_s)?)\\s*\\(", "plan": "b03-b06"},
+    "option parsing by hand": {"owner": ["logic/settings/", "platform/store/"], "marker": "\\b(getopt(_long)?|strtok(_r|_s)?|sscanf(_s)?)\\s*\\(|\\b(bool|int|long|float|double|unsigned)\\s+(Parse\\w*|ApplyArgs?)\\s*\\([^)]*\\b(w?string|string_view|w?char|wchar_t)\\b|\\b\\w+\\s+Decide\\w*\\s*\\(\\s*(const\\s+)?(std::)?w?string\\b", "plan": "b03-b06"},
     "frame pacing timer": {"owner": ["platform/"], "marker": "\\b(timeBeginPeriod|CreateWaitableTimer(Ex)?W?|clock_nanosleep|DwmFlush)\\b", "plan": "m04"},
-    "second Auto": {"owner": ["logic/auto/"], "marker": "\\bDecidePortableK\\b|\\bpmml::choose\\b|\\bnvl::Plan\\b", "plan": "f03, f04, f07"}
+    "second Auto": {"owner": ["logic/auto/"], "marker": "\\bDecidePortableK\\b|\\bpmml::choose\\b|\\bnvl::Plan\\b|\\b(int|bool)\\s+Ml(Want|Auto|Pin)K\\s*\\(", "plan": "f03, f04, f07"},
+    "reading a stored setting by name": {"owner": ["logic/settings/", "platform/store/"], "marker": "\\b(ReadSetting|RegFilterStr|RegFilterDword)\\s*\\(", "plan": "b03-b06"},
+    "finding and loading the installed core": {"owner": ["platform/"], "marker": "\\bgetApi\\s*\\(\\s*PUSHCORE_ABI_VERSION\\b", "plan": "the core loader row (stage e, after d03, before b07; ruling G7 12-12)"}
   },
   "copies": {"tokens": 100, "skip": "^$", "report": 40}
 }
