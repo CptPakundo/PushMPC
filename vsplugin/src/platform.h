@@ -143,7 +143,7 @@ inline PortableSettings ToPortable(const pm::Settings& p)
     constexpr const char* kTarget[] = { "screen", "1440p", "4k", "5k" }, *kMotion[] = { "auto", "blocks", "nvof", "hybrid" };
     PortableSettings s;
     s.enable = p.enable;
-    s.smoother = p.smoother == pm::kAuto ? 0 : p.smoother == pm::kOff ? 1 : p.smoother;
+    s.smoother = pm::wire::EngineSmoother(p.smoother);
     s.quality = p.portableQuality;
     s.threads = p.portableThreads;
     s.device = pm::stored::Bytes(p.portableDevice);

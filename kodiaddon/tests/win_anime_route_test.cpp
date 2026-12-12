@@ -267,7 +267,7 @@ static void Windows()
     in.pushcore = in.pushcoreSr = true;
     pmk::WinAnimeIn x = in; x.autoModel.clear();
     CHECK(pmk::PlanWindowsAnime(x).route == pmk::WinUpscale::KodiScaler);
-    x = in; x.upscale = 1;
+    x = in; x.upscaleSet = true;
     CHECK(pmk::PlanWindowsAnime(x).route == pmk::WinUpscale::KodiScaler);
     x = in; x.screenW = 1920; x.screenH = 1080;
     CHECK(pmk::PlanWindowsAnime(x).route == pmk::WinUpscale::KodiScaler);
@@ -296,7 +296,7 @@ static void PushcoreUpdates()
 {
     pmk::WinAnimePlan up; up.route = pmk::WinUpscale::PushcoreSr;
     pmk::WinAnimePlan keep;
-    CHECK(pmk::PushcoreWorth(0, keep) && pmk::PushcoreWorth(2, keep) && !pmk::PushcoreWorth(1, keep));   // Smoother off: only to upscale
+    CHECK(pmk::PushcoreWorth(false, keep) && !pmk::PushcoreWorth(true, keep));   // Smoother off: only to upscale
     CHECK(pmk::PushcoreWorth(1, up));                                                                     // x1 with pushcore's upscaler
 
     pmk::AnimeAutoSwitch sw;

@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include "pm_engine.h"
+#include "../../../logic/settings/core_wire.h"   // the rows' values (kUnset = Auto) and the engines' units of them
 
 namespace pmk {
 
@@ -25,10 +26,10 @@ struct EngineCfg {
     bool external = false;             // frames arrive on the GPU (PushExternal: Android hardware buffers), not as planes
     // for engines that plan the multiplier when they open (nvl: NVIDIA VFG has a fixed FrameMultiplier)
     double srcFps = 0, displayHz = 0;
-    int smoother = 0;                  // 0 Auto, 1 off, 2..
+    int smoother = pm::wire::kUnset;   // the Smoother row's value: Auto, 0 off, 2..16
     int matrix = 1;                    // H.273
     bool fullRange = false, hdr = false;
-    int hudLock = 2;                   // HUD Lock (steady logos): pushmpc::hud::Mode 0 off, 1 on, 2 Auto (setting "hudlock")
+    int hudLock = pm::wire::kUnset;    // the HudLock row's value (steady logos): Auto, 0 off, 1 on (setting "hudlock")
     int fullscreen = -1;               // Kodi's window covers its screen: 1 / 0 / -1 unknown (Auto: the window composition per shown frame)
     std::string animeModel;            // the anime upscaler before the engine (pmml model id; "" none; builds with pmml only)
     std::string animeAutoModel;        // Auto: the anime model (plain) to switch to once the picture is MEASURED as drawn animation
@@ -98,7 +99,7 @@ public:
     virtual int FixedK() const { return 0; }
     // the highest multiplier this engine produces; a fixed setting above it is clamped to it
     virtual int MaxK() const { return FixedK() > 0 ? FixedK() : 8; }
-    // Auto's multiplier for this engine (display refresh / source fps within the measured budget)
+    // Auto's multiplier for this engine (display refresh / source fps within the measured budget); smoother: the row's value
     virtual int DecideK(int smoother, double srcFps, double displayHz, std::string& why) = 0;
 };
 

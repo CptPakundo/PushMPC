@@ -20,26 +20,37 @@ inline constexpr size_t kMaxDigits = 9;      // the most decimal digits that alw
 struct Values { int v[kRowCount]; constexpr Values() : v{} { for (int& x : v) x = kUnset; } bool operator==(const Values&) const = default; };
 
 // a value the row's words or range allow (Auto excluded)
-inline bool Legal(const settings::Desc& d, int v) {
+inline constexpr bool Legal(const settings::Desc& d, int v) {
     if (v == kUnset) return false;
     for (int i = 0; i < d.nWords; ++i) if (!d.words[i].means && d.words[i].v == v) return true;
     return d.ranged && d.lo <= v && v <= d.hi;
 }
-inline bool Legal(const Row& r, int v) { return Legal(settings::kTable[r.desc], v); }
+inline constexpr bool Legal(const Row& r, int v) { return Legal(settings::kTable[r.desc], v); }
 
 // the word of a generated list (its words and aliases, any case), or null: one lookup for the registry, the plugin options and the harness
-template <class C> const settings::Word* FindWord(const settings::Word* words, int n, std::basic_string_view<C> w) {
+template <class C> constexpr const settings::Word* FindWord(const settings::Word* words, int n, std::basic_string_view<C> w) {
     auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > kAsciiMax || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
     for (int i = 0; i < n; ++i) if (same(words[i].word)) return words + i;
     return nullptr;
 }
 // a stored / typed word of the row (Auto = kUnset) or an in-range number: true and the value; an unknown word = false (the caller keeps its value)
-template <class C> bool Parse(const settings::Desc& d, std::basic_string_view<C> w, int& out) {
+template <class C> constexpr bool Parse(const settings::Desc& d, std::basic_string_view<C> w, int& out) {
     if (const settings::Word* k = FindWord(d.words, d.nWords, w)) { out = k->v < 0 ? kUnset : int(k->v); return true; }
     int v = 0; if (w.empty() || w.size() > kMaxDigits) return false;
     for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
     return Legal(d, v) ? (out = v, true) : false;
 }
+// a Kodi row's saved integer as the row's value (its code's word, Parse): the one way Kodi's add-on codes enter; a row without
+// codes keeps the integer; one outside the list: kept when the row holds it (a ranged number), else the Kodi row's default
+inline constexpr int FromKodi(const settings::KodiRow& k, int saved) {
+    if (!k.codes) return saved;
+    for (int i = 0; i < k.nCodes; ++i) if (k.codes[i].saved == saved) { int v = kUnset; Parse(settings::kTable[k.row], std::string_view(k.codes[i].word), v); return v; }
+    return Legal(settings::kTable[k.row], saved) ? saved : saved == k.def ? kUnset : FromKodi(k, k.def);
+}
+// the engines' Smoother unit (pm_pc_cfg.smoother, pm_engine_decide_k, DecidePortableK, the portable and NVIDIA settings: 0 Auto,
+// 1 off, 2..16) of the row's value; pm_pc_cfg.hud_lock's (0 the PushMPC setting, 1 on, 2 off; read back at pm_pushcore.cpp) of HudLock's
+inline constexpr int EngineSmoother(int row) { return row == kUnset ? 0 : row == 0 ? 1 : row; }
+inline constexpr int BridgeHud(int row) { return row == kUnset ? 0 : row ? 1 : 2; }
 template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) { return Parse(settings::kTable[r.desc], w, out); }
 // the row's registry value name / plugin option (the settings table's key, ASCII; Name narrow, Key wide)
 inline const char* Name(const Row& r) { return settings::kTable[r.desc].key; }

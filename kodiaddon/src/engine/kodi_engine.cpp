@@ -1,5 +1,6 @@
 // kodi_engine: see kodi_engine.h.
 #include "kodi_engine.h"
+#include "hud_planes.h"   // hudlock::FromTri: the HudLock row's value as pushmpc::hud::Mode (first: hud_lock.h's fp rule)
 #include "backend.h"   // pmvs::DecidePortableK: Auto's rule, shared with the mpv route
 #include <algorithm>
 #include <cstdlib>
@@ -59,7 +60,7 @@ public:
     int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override
     {
         char b[512] = {};
-        const int k = pm_engine_decide_k(smoother, srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality, b, sizeof(b));
+        const int k = pm_engine_decide_k(pm::wire::EngineSmoother(smoother), srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality, b, sizeof(b));
         why = b;
         return k;
     }
@@ -89,7 +90,7 @@ public:
         c.sourceSlots = 6; c.outSlots = 4;
         c.semiPlanarOut = m_cfg.semiPlanar; c.msbOut = m_cfg.semiPlanar;
         c.importable = m_cfg.external;
-        c.hudLock = m_cfg.hudLock; c.hudFullRange = m_cfg.fullRange;   // HUD Lock inside the engine (every generated frame)
+        c.hudLock = pmvs::hudlock::FromTri(m_cfg.hudLock); c.hudFullRange = m_cfg.fullRange;   // HUD Lock inside the engine (every generated frame)
         return m_e.Configure(c, req, why);
     }
     std::string Describe() const override
@@ -204,12 +205,13 @@ public:
         return m_e.RealInto(slot, id, ticket, err) && m_e.Wait(ticket, err);
     }
     int MaxK() const override { return kPortableEngineMaxK; }
-    int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override
+    int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override   // smoother: the row's value
     {
         static std::mutex mu;
         static std::map<std::tuple<int, int, int, int, int, int>, pmvs::gpu::GpuCalibration> cache;
         pmvs::gpu::GpuCalibration cal;
-        if (smoother != 1) {
+        const int k1 = pm::wire::EngineSmoother(smoother);   // the engines' unit: 1 = off
+        if (k1 != 1) {
             std::lock_guard<std::mutex> lk(mu);
             const auto key = std::make_tuple(m_cfg.width, m_cfg.height, m_cfg.bits, OutWidth(), OutHeight(), m_cfg.quality);
             auto it = cache.find(key);
@@ -217,7 +219,7 @@ public:
             cal = it->second;
             m_stats.genMs = cal.genMs;
         }
-        const pmvs::PortableK k = pmvs::DecidePortableK(smoother, srcFps, displayHz, m_cfg.height, cal.meMs, cal.genMs, true,
+        const pmvs::PortableK k = pmvs::DecidePortableK(k1, srcFps, displayHz, m_cfg.height, cal.meMs, cal.genMs, true,
                                                         m_cfg.fullscreen == 1 ? 0.0 : -1.0, pmvs::VrrActive(m_cfg.fullscreen));
         why = k.why;
         return k.k;
