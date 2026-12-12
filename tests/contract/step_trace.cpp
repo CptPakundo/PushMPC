@@ -51,7 +51,7 @@ Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int
 {
     const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry;
     const Entry en = pm::step::TickEntry((x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive),
-        [&] { return x.lock != 0; }, [&] { return x.hasGate && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow)); }, busyRun);   // R26: the gate's compare on its recorded words
+        [&] { return x.lock != 0; }, [&] { return x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow)); }, busyRun);   // R26: the gate's compare on its recorded words (-1: not reached)
     if ((en == Entry::FactsMoved) != ((x.flags & pm::kRecFactsMoved) != 0)) return { Cls::Contradicts };   // the flag: a cross-check only
     if (en == Entry::NotJudged) return { Cls::NotJudged };
     if (en == Entry::FactsMoved) return { Cls::LeftOut };
@@ -211,6 +211,7 @@ LOGIC_MODULE(step)
     CHECK(Classify(pm::step::ParseTraceLine(moved).row, nullptr).cls == Cls::LeftOut && Rewrite(pm::step::ParseTraceLine(moved).row) == moved + "\n");
     // R26: the flag is a cross-check only: words that say moved without the flag, or the flag on words that say not moved, contradict
     CHECK(Classify(pm::step::ParseTraceLine(kRec + ",257/257").row, nullptr).cls == Cls::Contradicts);
+    CHECK(Classify(pm::step::ParseTraceLine(kRec + ",-1/-1").row, nullptr).cls == Cls::Judged);   // words of a tick that wrote before its gate: not moved
     CHECK(Classify(pm::step::ParseTraceLine(moved.substr(0, moved.rfind(',')) + ",256/256").row, nullptr).cls == Cls::Contradicts);
 }
 
