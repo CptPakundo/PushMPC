@@ -4,8 +4,8 @@
            prints the id, writes it to <dir>\build_stamp.h (only when it differs: the carriers' resources include it) and
            the stamp to <dir>\build-stamp.pending.json (-Out: the json there, nothing in the tree). The build entry runs it
            before ninja (predict) and after (seal), builds again only when the id moved, then renames the json.
-    -Check -Build <dir or stamp file> [-Tree <repo>] [-Output <file under dir>]   exit 0 + prints the id when the inputs the
-           tree's OWN build record names still digest to the sealed id, every carrier carries that id and -Output (if given)
+    -Check -Build <dir or stamp file> [-Tree <repo>] [-Output <files under dir>]  exit 0 + prints the id when the inputs the
+           tree's OWN build record names still digest to the sealed id, every carrier carries that id and every -Output
            is an output of the sealed targets; 1 = mismatch (printed; an old-format stamp: "rebuild once"), 2 = no stamp.
     -Read <file>    prints the file's own BuildStamp ('' when empty or absent).
   Inputs of a tree = (a) ninja -t inputs <targets> + (b) the compiler/RC-recorded headers of those objects (ninja -t deps)
@@ -17,8 +17,8 @@
   worktree.
 #>
 param([switch]$Id, [switch]$Check, [string]$Build = '', [string]$Read = '', [string]$Tree = '', [string[]]$Targets = @('all'),
-      [string[]]$Carrier = @(), [string]$Output = '', [string]$Out = '')
-$ErrorActionPreference = 'Stop'; $Targets = @($Targets -split '[, ]+' -ne '')   # -File passes 'a,b' as one string
+      [string[]]$Carrier = @(), [string[]]$Output = @(), [string]$Out = '')
+$ErrorActionPreference = 'Stop'; $Targets, $Output = @($Targets -split '[, ]+' -ne ''), @($Output -split '[, ]+' -ne '')   # -File passes 'a,b' as one string
 
 function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     $Bld = [IO.Path]::GetFullPath($Bld).TrimEnd('\')
@@ -134,7 +134,7 @@ foreach ($l in & $ninja -C $dir -t targets all) {
     $new = @(& $ninja -C $dir -t inputs $n | ForEach-Object { $i = [IO.Path]::GetFullPath([IO.Path]::Combine($dir, $_)); $i; $now.deps[$i] } | Where-Object { $_ -and (& $age $_) -gt $t } | Select-Object -First 1)
     if ($new) { $bad += "$n is older than its input $($new[0]): stale, rebuild it" }
 }
-if ($Output -and -not $now.outputs.Contains([IO.Path]::GetFullPath([IO.Path]::Combine($dir, $Output)))) { $bad += "$Output is not an output of the sealed targets ($($s.targets -join ' ')): rebuild with that target" }
+foreach ($o in $Output) { if (-not $now.outputs.Contains([IO.Path]::GetFullPath([IO.Path]::Combine($dir, $o)))) { $bad += "$o is not an output of the sealed targets ($($s.targets -join ' ')): rebuild with that target" } }
 if (-not $s.carriers) { $bad += 'no carrier named' }
 foreach ($c in @($s.carriers)) {
     $p = Join-Path $dir $c
