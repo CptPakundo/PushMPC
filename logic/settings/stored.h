@@ -26,6 +26,7 @@ inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.sto
 inline bool AsNumber(const Desc& d) { return std::string_view(d.store) == "dword"; }
 inline std::wstring Wide(const char* ascii) { return std::wstring(ascii, ascii + std::strlen(ascii)); }
 template <class T> inline constexpr bool kText = requires(T& t) { t.empty(); };
+template <class T> T Of(double word) { if constexpr (std::is_floating_point_v<T>) return T(word); else return T(int(word)); }   // a word's value in the member's kind
 
 // the stored value into its member; one the row does not take leaves the member as it is
 template <class T> void ReadValue(const Desc& d, const Value& v, T& out, Store store = kRegistry)
@@ -40,8 +41,8 @@ template <class T> void ReadValue(const Desc& d, const Value& v, T& out, Store s
         if (wire::FindWord(d.words, d.nWords, std::basic_string_view<typename T::value_type>(t))) t.clear();
         out = t;
     } else if (v.number && AsNumber(d)) out = T(s != L"0");
-    else if (const settings::Word* k = wire::FindWord(d.words, d.nWords, w)) out = T(int(k->v));
-    else if (const settings::Word* t = wire::FindWord(d.typed, store.typed ? d.nTyped : 0, w)) out = T(int(t->v));
+    else if (const settings::Word* k = wire::FindWord(d.words, d.nWords, w)) out = Of<T>(k->v);
+    else if (const settings::Word* t = wire::FindWord(d.typed, store.typed ? d.nTyped : 0, w)) out = Of<T>(t->v);
     else if (int n = 0; d.pin) { if (wire::Parse(d, w, n)) out = T(n); }
     else if (d.ranged) {   // the number the text starts with
         wchar_t* end = nullptr;
@@ -78,8 +79,9 @@ inline const char* MirrorWord(const settings::Mirror& m, double v)
     return "";
 }
 
-// get(value name) -> Value; every row starts at its own default word
-template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable, Store store = kRegistry)
+// get(value name) -> Value; every row starts at its own default word, on a route that has one for it (kRouteRows) at that; a row the
+// route takes from its option alone (byOption) is not read from the store at all, so only Over gives it a value
+template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable, Store store = kRegistry, RouteId route = kRouteCount)
 {
     Settings s;
     const long version = std::wcstol(get(settings::kVersionKey).text.c_str(), nullptr, 10);
@@ -88,6 +90,9 @@ template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTab
         if (Stored(d) || (store.typed && Typed(d))) settings::Visit(s, i, [&](auto& m) {
             using T = std::remove_reference_t<decltype(m)>;
             ReadValue(d, Value{ Wide(d.def) }, m);
+            bool own = true;
+            for (const RouteRow& r : kRouteRows) if (r.route == route && r.row == i) { if (r.word) ReadValue(d, Value{ Wide(r.word) }, m, kIni); own = !r.byOption; }
+            if (!own) return;
             Value v = get(d.key);
             if (store.typed) v.text = Plain(d, v.text);
             ReadValue(d, v, m, store);
@@ -102,6 +107,24 @@ template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTab
         });
     }
     return s;
+}
+// a player's options or a plugin's arguments over the settings: get(the row's option name) -> the text given ("" = not given), read
+// as a store typed by hand; a word the row does not take leaves the value below it, and so does "auto" where the route says so of the row
+// (autoKeeps). given(row, text) per option that was given
+template <class Get, class Given> void Over(Settings& s, Get&& get, Given&& given, const Desc* table = settings::kTable, RouteId route = kRouteCount)
+{
+    for (int i = 0; i < settings::kCount; ++i) {
+        const Desc& d = table[i];
+        if (!*d.option) continue;
+        const std::string v = get(d.option);
+        bool given_ = !v.empty();
+        for (const RouteRow& r : kRouteRows) if (constexpr settings::Word a{ "auto", 0, nullptr }; r.route == route && r.row == i && r.autoKeeps && wire::FindWord(&a, 1, std::string_view(v))) given_ = false;
+        if (!given_) continue;
+        std::wstring w;
+        for (const char c : v) w += wchar_t(static_cast<unsigned char>(c));
+        settings::Visit(s, i, [&](auto& m) { ReadValue(d, Value{ Plain(d, w) }, m, kIni); });
+        given(d, v);
+    }
 }
 // put(value name, Value), del(value name); a row whose default is no value (an empty word, a pin) is deleted at its default
 template <class Put, class Del> void Write(const Settings& s, Put&& put, Del&& del, const Desc* table = settings::kTable)

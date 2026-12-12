@@ -654,10 +654,7 @@ std::string DataArg(const VSMap* in, const VSAPI* a, const char* key)
 int DeinterlacedSmoother(const VSMap* in, const VSAPI* a, int* k = nullptr)
 {
     if (pmvs::IlArgInt(in, a, "deinterlaced", 0) != 1) return 0;
-    int e = 0;
-    const char* sv = a->mapGetData(in, "smoother", 0, &e);
-    int kk = pmvs::ParseSmoother(e || !sv ? std::string() : std::string(sv), 0);
-    if (kk == 0) kk = pmvs::LoadPortableSettings().smoother;
+    const int kk = pmvs::PortableSettingsWith([&](const char* n) { return DataArg(in, a, n); }).smoother;
     if (k) *k = kk;
     return kk >= 2 ? std::max(2, (kk + 1) / 2) : 0;
 }
@@ -703,14 +700,14 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
     if (lreq == "auto" || lreq == "ml" || (p.nvidiaNoFg && forScript)) p.mlAvailable = MlRuntimePresent(MlRuntimeDir(forScript ? nullptr : in, a));
     p.mlVfgOff = MlVfgSwitchedOff();
     // fg_method: the argument (Enhance's, or SelectBackend's from pushmpc.vpy), else the setting, as MlCreate
-    const std::string vfgMethod = !DataArg(in, a, "fg_method").empty() ? DataArg(in, a, "fg_method") : LoadPortableSettings().fgMethod;
+    const std::string vfgMethod = PortableSettingsWith([&](const char* n) { return DataArg(in, a, n); }).fgMethod;
     p.mlVfgPinned = IsVfgEmaMethod(vfgMethod) && !p.mlVfgOff;   // the user's VFG-EMA pin (backend.h PickInterp, the Mac text)
     (void)vfgMethod;
-    // P770 / P783: the smoother argument as MlCreate reads it (atoi), so the printed xK is the one it runs. Enhance's map is
+    // P770 / P783: the smoother argument as MlCreate reads it (the row, the argument alone), so the printed xK is the one it runs. Enhance's map is
     // already halved on deinterlaced input (EnhanceCreate); SelectBackend gets smoother / deinterlaced from pushmpc.vpy
     // (when given) and halves the same way here
     const int halfK = forScript ? DeinterlacedSmoother(in, a) : 0;
-    [[maybe_unused]] const int fixedK = halfK ? halfK : std::atoi(DataArg(in, a, "smoother").c_str());
+    [[maybe_unused]] const int fixedK = halfK ? halfK : PortableSettingsWith([&](const char* n) { return DataArg(in, a, n); }, pm::kRouteVsMl).smoother;
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
     // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
@@ -936,7 +933,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         ("clip:vnode;" + DataOpts(false) + "chroma:data:opt;adapter:data:opt;core_dir:data:opt;runtime_dir:data:opt;display_fps:float:opt;display_hdr:int:opt;"
         "matrix:int:opt;transfer:int:opt;primaries:int:opt;range:int:opt;wait_ms:int:opt;"
         "backend:data:opt;portable_quality:data:opt;portable_threads:data:opt;portable_device:data:opt;dedup:data:opt;motion:data:opt;sharpness:float:opt;"
-        "display_w:int:opt;display_h:int:opt;display_fs:int:opt;apple_sr:data:opt;apple_fi:data:opt;cuda_device:int:opt;hdr_peak:data:opt;display_peak:float:opt;"
+        "display_w:int:opt;display_h:int:opt;display_fs:int:opt;apple_sr:data:opt;apple_fi:data:opt;noise_filter:data:opt;noise_filter_strength:data:opt;cuda_device:int:opt;hdr_peak:data:opt;display_peak:float:opt;"
         "ml_runtime:data:opt;ml_models:data:opt;ml_backend:data:opt;ml_tier:data:opt;ml_flow_once:data:opt;ml_line_art:data:opt;ml_vfg_weights:data:opt;anime_model:data:opt;animation:data:opt;playback:int:opt;"
         "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;reloads_left:int:opt;" + DataOpts(true)).c_str(),
         "clip:vnode;", EnhanceCreate, nullptr, plugin);

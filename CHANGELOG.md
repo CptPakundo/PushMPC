@@ -128,7 +128,7 @@ of HUD Lock (steady logos) and NIS sharpening.
   example with vspipe), interlaced video and film in a TV signal pass through unchanged.
 - In mpv, deinterlacing or restoring film starts a few seconds into the file, once the picture is measured, and not
   when saving a video with mpv (`--o`).
-- Mac noise reduction (`CleanUp=On`, macOS 26) is Experimental: it hasn't run on a real Mac yet. It is off by default
+- Mac noise reduction (`NoiseFilter=On`, macOS 26) is Experimental: it hasn't run on a real Mac yet. It is off by default
   and not used in VLC.
 - Experimental, not yet confirmed on the hardware it is for: DLSS frame generation on RTX 20 (community build), the
   VFG High model (community port), and on RTX 40 the faster Low model a late frame can use at High.

@@ -403,30 +403,16 @@ inline bool FitsRealTime(double srMs, double fiMs, double flowMs, int k, double 
 }
 
 // ------------------------------------------------------------------------------------------------ denoise
-// VideoToolbox's temporal noise filter (VTTemporalNoiseFilter, macOS 26) from the shared settings CleanUp = Auto | Off |
-// On and CleanUpStrength = Subtle | Balanced | Strong (or a number 0..1). Auto is off: a measured noise level cannot tell
-// film grain (picture, kept by the fidelity rule) from sensor or codec noise, and no rule has been checked against a
-// ground truth yet. The strength names map onto Apple's 0..1 scale (0.25 / 0.5 / 0.75; not measured); absent = Balanced.
+// VideoToolbox's temporal noise filter (VTTemporalNoiseFilter, macOS 26) from the settings NoiseFilter and NoiseFilterStrength
+// (rows of the settings file: Off unless asked, as a measured noise level cannot tell film grain, which is picture, from
+// sensor or codec noise; the strength names on Apple's 0..1 scale are not measured). Strength 0 is off.
 struct DenoisePick { bool on = false; float strength = 0.5f; std::string why; };
-inline DenoisePick DecideDenoise(std::string mode, std::string strength)
+inline DenoisePick DecideDenoise(bool on, float strength)
 {
-    auto lower = [](std::string s) { for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c))); return s; };
-    mode = lower(mode); strength = lower(strength);
-    DenoisePick r;
-    if (strength == "subtle" || strength == "low") r.strength = 0.25f;
-    else if (strength == "strong" || strength == "high") r.strength = 0.75f;
-    else if (strength == "balanced" || strength == "medium" || strength.empty()) r.strength = 0.5f;
-    else {
-        char* end = nullptr;
-        const double v = std::strtod(strength.c_str(), &end);
-        if (end && end != strength.c_str() && *end == 0 && std::isfinite(v)) r.strength = float(std::clamp(v, 0.0, 1.0));
-    }
+    DenoisePick r{ on && strength > 0.0f, strength, {} };
     char b[96];
-    if (mode == "on" || mode == "1" || mode == "yes" || mode == "true") {
-        r.on = r.strength > 0.0f;
-        snprintf(b, sizeof(b), r.on ? "on, strength %.2f (your setting)" : "off (strength 0)", double(r.strength));
-        r.why = b;
-    } else r.why = mode == "off" || mode == "0" || mode == "no" || mode == "false" ? "off (your setting)" : "off (Auto: grain counts as picture; turn it on with CleanUp = On)";
+    snprintf(b, sizeof(b), r.on ? "on, strength %.2f (your setting)" : on ? "off (strength 0)" : "off (grain counts as picture; turn it on with NoiseFilter = On)", double(strength));
+    r.why = b;
     return r;
 }
 
