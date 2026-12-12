@@ -17,8 +17,8 @@ void DebandStage::close() {
     eligible_ = false;
 }
 
-bool DebandStage::run(Device11& device, const OpenConfig& c, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, int64_t pts) {
-    return pass_.run(device.imm.Get(), src, subresource, width, height, c.settings.debandStrength, pts);
+bool DebandStage::run(Device11& device, const OpenConfig& c, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, uint64_t frame, int64_t pts) {
+    return pass_.run(device.imm.Get(), src, subresource, width, height, c.settings.debandStrength, frame, pts);
 }
 
 void DebandStage::note(const OpenConfig& c, bool runs, bool applied, UINT width, UINT height) {

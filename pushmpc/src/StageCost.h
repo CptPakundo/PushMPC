@@ -32,18 +32,22 @@ enum Stage : int {
     FgNext,                                   // each further generated frame of a group (the graph's Fg2..Fg7 spans; Fg1 holds the hand-off wait)
     Curve,                                    // the HDR output curve pass per curved output (D3D12: its egress list's span / passes)
     Deband,                                   // the deband pass on the source (D3D11); the stage keeps its own last 64 passes
+    Nr,                                       // Neural Rendering, all layers (the graph's); its cost is the hosts' (PushCoreGpuTiming.nrMs)
+    Grain,                                    // grain removal on the source (D3D11): no timer of its own yet, so no span
     Count
 };
 // The one stage table: a row per stage, in the order of the log line. name: the log line's (the harness parses it: keep it stable);
 // queue: where the stage's commands run, so which clock its timestamps are on. A stage moved into a unit of its own names its row
-// (engine/src/stages/stage.h kStage).
+// (engine/src/stages/stage.h kStage). parent: the stage whose span holds this one's (-1 = none). inLine: the log line names it. Hosts get
+// the row numbers (PushCoreStageSpan.stage): a new row goes to the end, none is taken out.
 enum class Queue : uint8_t { Graph, Host };   // the graph's D3D12 direct queue; the host's D3D11 immediate context
-struct Row { const char* name; Queue queue; };
+struct Row { const char* name; Queue queue; int parent = -1; bool inLine = true; };
 inline constexpr Row kStages[] = {
-    { "color", Queue::Graph }, { "sr", Queue::Graph }, { "flow", Queue::Graph }, { "fgBatch", Queue::Graph }, { "fg1", Queue::Graph },
+    { "color", Queue::Graph }, { "sr", Queue::Graph }, { "flow", Queue::Graph }, { "fgBatch", Queue::Graph }, { "fg1", Queue::Graph, FgBatch },
     { "videoHdr", Queue::Graph }, { "unstaged", Queue::Graph }, { "heldTest", Queue::Host }, { "flashTest", Queue::Host },
     { "compose", Queue::Host }, { "composeLine", Queue::Host }, { "composeFlash", Queue::Host }, { "composeMask", Queue::Host },
-    { "repair", Queue::Graph }, { "fgNext", Queue::Graph }, { "curve", Queue::Graph }, { "deband", Queue::Host },
+    { "repair", Queue::Graph }, { "fgNext", Queue::Graph, FgBatch }, { "curve", Queue::Graph }, { "deband", Queue::Host },
+    { "nr", Queue::Graph, -1, false }, { "grain", Queue::Host, -1, false },
 };
 static_assert(std::size(kStages) == Count, "a row per stage");
 inline const char* Name(int s) { return s >= 0 && s < Count ? kStages[s].name : "?"; }
@@ -172,6 +176,7 @@ struct Set {
             s += b;
         };
         for (int i = 0; i < Count; ++i) {
+            if (!kStages[i].inLine) continue;
             const auto x = w[size_t(i)].values(now);
             if (i == Deband) add(Name(i), debandP50, debandP95, debandN);
             else add(Name(i), Quantile(x, 0.5), Quantile(x, 0.95), uint32_t(x.size()));

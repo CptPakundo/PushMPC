@@ -25,19 +25,22 @@
 // the generated frames over the whole held span; HeldFrames.h).
 #include "engine/src/core_device.h"
 #include "engine/src/core_state.h"
+#include "engine/src/gpu_work.h"
+#include "engine/src/stages/cut_guard.h"
 #include "engine/src/stages/deband.h"
-#include "engine/src/stages/grain_state.h"
+#include "engine/src/stages/grain.h"
+#include "engine/src/stages/grain_hold_state.h"
 #include "engine/src/stages/held_state.h"
-#include "engine/src/stages/hold_state.h"
+#include "engine/src/stages/hold_compose.h"
 #include "engine/src/stages/intel_state.h"
 #include "engine/src/stages/overlay_state.h"
+#include "engine/src/stages/planner.h"
 #include "engine/src/stages/quick_vsr_state.h"
-#include "engine/src/stages/repair_state.h"
+#include "engine/src/stages/source_repair.h"
 #include "engine/src/stages/xefg_state.h"
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "../../logic/picture/grain.h"   // grain removal: the strength rule (GrainStrength x measured level)
-#include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
@@ -89,7 +92,6 @@ using namespace pushmpc::core;
 namespace {
 thread_local bool tSwapNextOpen = false;   // P290: pushcore_swap_next_open (the filter's swap thread, around its open)
 veyra::pipeline::SrTarget srTargetOf(unsigned t) { return t == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd : t == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K; }   // PushCoreSettings.srTarget -> the engine's SR target
-double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 std::string narrow(const std::wstring& s) {
     const int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
     std::string r(size_t(n), '\0');
@@ -273,7 +275,7 @@ static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZ
 static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
 static_assert(offsetof(PushCoreStats, vfgFastLoaded) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCoreStats stage block layout");
 static_assert(offsetof(PushCoreStats, liveMultiplierMax) == PUSHCORE_STATS_SIZE_VFG_FAST, "PushCoreStats live multiplier block offset (P663)");
-static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_LIVE_MULT, "PushCoreStats live multiplier block layout (P663)");
+static_assert(offsetof(PushCoreStats, spanFrame) == PUSHCORE_STATS_SIZE_LIVE_MULT && sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_SPANS, "PushCoreStats span block layout");
 // TEST ONLY (round 17: which part of the held-frame route changes a frame; no host sets it and it is no user setting):
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
@@ -287,17 +289,6 @@ bool testOff(const char* part) {
     const std::string list = std::string(",") + e + ",";
     return list.find(std::string(",") + part + ",") != std::string::npos;
 }
-// TEST ONLY (P151, the P147 repro step 2; no host sets it and it is no user setting): PUSHMPC_TEST_ARMED_READ_DEFER set
-// (not "0") stops submit's own tail pump from reading held-frame test results, so the reads (and a route disarm) land
-// in canSubmit's or poll's pump. Read once per process. Unset: no effect.
-bool envIs(const char* name, const char* word) { const char* e = std::getenv(name); return e && std::strcmp(e, word) == 0; }
-// TEST ONLY override (P384): PUSHMPC_TEST_GRAIN_METER=1 runs the grain meter with the setting off and logs every triplet. Read once per process.
-bool grainMeterKnob() {
-    static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
-    return on;
-}
-// TEST ONLY (P712g, R7a): PUSHMPC_TEST_GRAIN_METER_C=1 = meter (c)'s block table on the GPU (FULL merge arm). Off: nothing created or run.
-bool grainMeterCTest() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_METER_C", "1"); return on; }
 // P591: pin EnhancementSettings::vfgPerfOptimized = false on NVIDIA where the engine has the field (Veyra 2.2.4+); a no-op
 // on older engines. Compile-proven only on g6eng (no field there).
 template <class S> inline void PinVfgPerfOptimized(S& s, bool nvidia)
@@ -312,54 +303,8 @@ const char* vfgFastKnob() {
     static const char* const v = [] { const char* e = std::getenv("PUSHMPC_TEST_VFG_FAST"); return e ? _strdup(e) : static_cast<char*>(nullptr); }();
     return v;
 }
-// TEST ONLY (P515): PUSHMPC_TEST_GPU_METER_ALIGN=1: the meter's align on the GPU (double kernels; step 3b). Read once per process; off: nothing created.
-bool gpuMeterAlignTest() {
-    static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_ALIGN"));
-    return on;
-}
-// TEST ONLY (P520, step 3c): PUSHMPC_TEST_GPU_METER_FLOWS=1 (with PUSHMPC_TEST_GPU_METER_ALIGN=1): the meter worker takes the align flows of all
-// 16 tiles from the GPU chain (GPU seed + null-seed chain, read back on the submit thread) instead of its CPU phasecorr + align. Off: unchanged.
-bool gpuMeterFlowsFeed() {
-    static const bool on = gpuMeterAlignTest() && pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_FLOWS"));
-    return on;
-}
-// TEST ONLY (P790g): PUSHMPC_TEST_GRAIN_METER_C_TILES=1 (with PUSHMPC_TEST_GRAIN_METER_C=1 and the GPU meter feed, ALIGN=1 + FLOWS=1): meter (c)
-// on meter (a)'s tiles, seeds and feed flows, each 512 tile warped on its own (clamp at the tile edge) in a 2048x2048 atlas; the frame-wide (c)
-// on the remover's flows is not dispatched. Off: unchanged.
-bool mcTiles() {
-    static const bool on = grainMeterCTest() && gpuMeterFlowsFeed() && pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER_C_TILES"));
-    return on;
-}
-// TEST ONLY override (P410, P452): PUSHMPC_TEST_GRAIN_MERGE=1 the R7a path (wsin), 2 the chain (seed -> GPU align -> GPU warp -> merge); else 0 = the
-// setting decides (PushCoreGrainStage.inl grainMergeMode). Read once per process.
-int grainMergeKnob() {
-    static const int m = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE"); return pushmpc::grainmerge::KnobOn(e) ? 1 : (e && std::strcmp(e, "2") == 0 ? 2 : 0); }();
-    return m;
-}
 // P675g TEST ONLY: PUSHMPC_TEST_SEQ_LOG=1: one log line per routeFeed call (the per-seq detection record, gate G3). Read once per process; unset: nothing.
 bool seqLogTest() { static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_SEQ_LOG"); return e && std::strcmp(e, "1") == 0; }(); return on; }
-// P619g (R3a): the PRODUCT path = =2 WITHOUT the TILE=1 test knob: the aligned FULL chain with the EXACT median (was: =2 alone ran as =1).
-// The test arms keep their old spelling and meaning, reachable only with TILE=1: crop arm (TILE=1), FULL stand-in (+ FULL=1), FULL exact (+ MEDIAN=exact).
-bool grainMergeTileKnob() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_TILE", "1"); return on; }
-// P560 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_FULL=1 (with =2 and TILE=1): the =2 chain on the FULL frame (seed from the tile, median = strided stand-in)
-bool grainMergeFullKnob() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_FULL", "1"); return on; }
-// P588g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDIAN=exact (with FULL=1): the exact median of the whole previous-level field instead of the strided stand-in
-bool grainMergeMedKnob() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_MEDIAN", "exact"); return on; }
-// P620g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_CUT=raw = the cut statistic on the RAW neighbours everywhere (HEAD 676ad7a, reproducible); unset = the FULL
-// chain's statistic on the WARPED neighbours (after the warp; epoch, host read-back and the GmV2 gate all use it). =g is reserved (F2, not built yet).
-bool grainMergeCutRaw() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_CUT", "raw"); return on; }
-// P632g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_CUT=g (F2): on ring-stage centres that do not defer to the FULL chain, GmCut reads each neighbour at
-// pixel + that neighbour's GPU phasecorr seed of this centre (computed on the ring stage, no read-back). Unset = as before.
-bool grainMergeCutG() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_CUT", "g"); return on; }
-// P637g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_NOHOLD=<k> = the first k non-warm-up submits run without the hold (the merge runs with the shown frame unused,
-// as under frame generation); later submits hold as usual. Unset = 0 = unchanged. A harness driver for the no-hold path on clips where FG does not open.
-int grainMergeNoHold() {
-    static const int k = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_NOHOLD"); return e ? std::max(0, std::atoi(e)) : 0; }();
-    return k;
-}
-// P594g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDSYN=1 (with FULL=1): before each FULL median dispatch of the first 40 chain runs, Fm is overwritten
-// with a synthetic field of distinct shuffled values (the median known-answer arm; the output after it is garbage by design)
-bool grainMergeMedSyn() { static const bool on = envIs("PUSHMPC_TEST_GRAIN_MERGE_MEDSYN", "1"); return on; }
 bool armedReadDefer() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_ARMED_READ_DEFER"); return e && *e && std::string(e) != "0"; }();
     return on;
@@ -378,7 +323,7 @@ bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     // HDR curve: an old host (or the bit clear) = off; the id is a host buffer, terminated here before any lookup
     if (!(s.extMask & PUSHCORE_EXT_HDR_CURVE)) { std::memset(s.hdrCurve, 0, sizeof(s.hdrCurve)); s.hdrCurvePeakNits = 0; }
     s.hdrCurve[sizeof(s.hdrCurve) - 1] = 0;
-    // grain removal (PushCoreGrainStage.inl grainOn): clamp to 0..2 and a sane factor
+    // grain removal (engine/src/stages/grain.h grainOn): clamp to 0..2 and a sane factor
     if (s.grainRemoval < 0 || s.grainRemoval > 2) s.grainRemoval = 0;
     s.grainStrength = float(pm::grain::StrengthOf(s.grainStrength));   // the one strength rule (logic/picture/grain.h)
     if (testOff("lineart")) s.holdFlags &= ~PUSHCORE_HOLD_LINE_ART;
@@ -828,11 +773,11 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
 
 // The core's state is its base list (explicit structs, core_types.h); the order is the order it is made in and, backwards, destroyed in.
 struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + their list: PushCoreEgress.h
-                  OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, Device11,
-                  Device12, GraphState, Fences12, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
-                  GrainState, QuickVsrState, HeldRoute, TransientState, DeadlineClock, SpanStreams, RegionState,
-                  MidpointState, PlannerState, HoldState, RepairPassState, StageTiming, RepairFrames, SourceInterval,
-                  FrameInput, EgressState, HoldSnapshots, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
+                  OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, GpuWork,
+                  GraphState, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
+                  GrainHoldState, GrainState, QuickVsrState, HeldRoute, TransientState, DeadlineClock, RepairState,
+                  PlannerState, HoldState, StageTiming, SourceInterval,
+                  FrameInput, EgressState, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
                   DrainState, HeldReads, PumpLedger, LoadedState {
     void setPhase(const char* p) {
         phase.store(p);
@@ -881,7 +826,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         const int i = srcRing.Find(seq);
         return i >= 0 && srcTex[i] ? srcTex[i].Get() : inSlots[slot].tex.Get();
     }
-#include "PushCoreGrainStage.inl"   // the grain removal stage's passes (its state: GrainState)
+#include "engine/src/stages/grain_hold.inl"   // the frame held back for the grain merge (its state: GrainHoldState)
     // The quick graph asked for Route B: when upscaling is wanted, the source gets larger, this is an NVIDIA adapter and
     // the driver's VSR answers the check, the video processor scales into the ingress ring and the graph runs on the SR
     // target size with its own SR stage off. Otherwise nothing changes (the caller's settings, e.g. NVIDIA Image Scaling).
@@ -915,11 +860,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return r;
     }
     void gateMirror() { gateArmedNow.store(routeGate.Armed(), std::memory_order_relaxed); }
-    void routeProof(uint64_t seq, int64_t pts, const char* how) {
-        if (routeProofLogged) return;
-        routeProofLogged = true;
-        veyra::log::info("pushcore", std::format("held-frame route: first held frame re-timed since it armed: source frame {} (pts {:.3f} s), {}", seq, double(pts) / 1e7, how));
-    }
     bool heldDetecting() const { return heldEligible && haveSettings && settings.heldFrames != 0 && fg && multiplier >= 2 && !warming; }
     // P40: Animation Off's flash / impact test only (PUSHCORE_HELD_FLASH_ONLY): the held test and the transient queue run,
     // nothing of the route does (no arming, planner work, re-timing, source repair, sign hold, line art, held-share stats)
@@ -927,18 +867,18 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     bool heldRoute() const { return haveSettings && settings.heldFrames != 0 && !flashOnly(); }
     bool routeArmed() const { return pushmpc::held::RouteArmed(haveSettings, haveSettings ? settings.heldFrames : 0u, routeGate.Armed(), quickGraph); }
     bool retimingOn() const { return heldDetecting() && routeArmed(); }
-    bool holdActive() const { return holdOn && retimingOn(); }   // the planner's hold plans (the armed route)
+    bool holdActive() const { return hold.holdOn && retimingOn(); }   // the planner's hold plans (the armed route)
     // The live flash / impact hold (PushCoreSettings.holdFlags transients + PUSHCORE_HOLD_LIVE_TRANSIENTS, Auto's default):
     // while the route is not armed the frames still pass the queue, with only the whole-frame transient test
     // (HoldPlan.h DetectTransientLite on the held test's numbers) and two frames of look-ahead (HeldFrames.h
     // TransientReady): no planner, no re-timing, no source repair, no block match.
     bool transientsWanted() const {
         using namespace pushmpc::held;
-        return holdOn && !holdSplit && (holdFlg[0] & kHoldTransients) && (holdFlg[0] & kHoldLiveTransients) && holdMode[0] != AnimMode::Off;
+        return hold.holdOn && !hold.holdSplit && (hold.holdFlg[0] & kHoldTransients) && (hold.holdFlg[0] & kHoldLiveTransients) && hold.holdMode[0] != AnimMode::Off;
     }
     bool queueOn() const { return heldDetecting() && (routeArmed() || transientsWanted()); }
     bool transientOnly() const { return queueOn() && !routeArmed(); }
-    bool composeOn() const { return holdOn && queueOn(); }
+    bool composeOn() const { return hold.holdOn && queueOn(); }
     bool markedAt(uint64_t q) const {
         if (auto a = tMarks.find(q); a != tMarks.end() && (a->second.flash || a->second.insert)) return true;
         if (q == 0) return false;
@@ -993,7 +933,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         using namespace pushmpc::held;
         auto mk = [&](uint64_t q) { auto it = tGated.find(q); return it == tGated.end() ? TransientMarks{} : it->second; };
         HoldPlan p;
-        TransientHold(holdMode[0], holdFlg[0], false, seq >= 2 ? mk(seq - 2) : TransientMarks{}, seq >= 1 ? mk(seq - 1) : TransientMarks{}, mk(seq), p);
+        TransientHold(hold.holdMode[0], hold.holdFlg[0], false, seq >= 2 ? mk(seq - 2) : TransientMarks{}, seq >= 1 ? mk(seq - 1) : TransientMarks{}, mk(seq), p);
         return p;
     }
     static double p419Ms(Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); }
@@ -1035,7 +975,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     }
     void clearHandout() { handoutHist.clear(); handoutP95 = 0; leadLogged = leadCapLogged = false; }
     double deadlineLeadMs() {
-        const double g = costFull.pct(0.95), si = sourceIntervalMs();
+        const double g = costFull.pct(kP95), si = sourceIntervalMs();
         bool capped = false;
         const double lead = pushmpc::held::DeadlineLeadMs(g, handoutP95, handoutHist.size(), si > 0 ? 2.0 * si : 100.0, &capped);
         if (handoutHist.size() >= pushmpc::held::kLeadMinSamples && (!leadLogged || (capped && !leadCapLogged))) {
@@ -1051,7 +991,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         double head = std::numeric_limits<double>::max();
         for (const auto& p : pendingIn) head = std::min(head, double(p.pts) / 1e4);
         for (const auto& kv : waiting) head = std::min(head, double(kv.second.pts) / 1e4);
-        if (repJob.active) head = std::min(head, double(repJob.p.pts) / 1e4);   // round 7: the frame whose repair is under way
+        if (repair.busy()) head = std::min(head, double(repair.frame().pts) / 1e4);   // round 7: the frame whose repair is under way
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         const double cost = deadlineLeadMs();   // P361: graph p95 or the measured hand-off p95, the larger
         return pushmpc::held::PastDeadline(now, (cost > 0 ? cost : 0.0) + std::max(0.0, aheadMs), anySent, lastSentPtsMs, head, releaseMarginMs());
@@ -1062,7 +1002,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (d && !inDeadline) {
             if (deadlineFlushes++ < 3)
                 veyra::log::info("pushcore", std::format("queue: the presentation deadline reached with {} source frames waiting (stream clock + deadline lead {:.1f} ms (graph p95 {:.1f}) + release margin {:.2f} ms at the last frame given to the graph): they go as they are",
-                    queuedFrames(), deadlineLeadMs(), costFull.pct(0.95), releaseMarginMs()));
+                    queuedFrames(), deadlineLeadMs(), costFull.pct(kP95), releaseMarginMs()));
             if (retimingOn() && deadlineFlushes - deadlineGraphBase <= 6) deadlineSnapshot();
         }
         inDeadline = d;
@@ -1078,138 +1018,46 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         auto consider = [&](uint64_t s, int64_t pts) { if (!have || double(pts) / 1e4 < headPts) { headSeq = s; headPts = double(pts) / 1e4; have = true; } };
         for (const auto& p : pendingIn) consider(p.seq, p.pts);
         for (const auto& kv : waiting) consider(kv.second.seq, kv.second.pts);
-        if (repJob.active) consider(repJob.p.seq, repJob.p.pts);
+        if (repair.busy()) consider(repair.frame().seq, repair.frame().pts);
         bool inPending = false; for (const auto& p : pendingIn) inPending |= p.seq == headSeq;
         if (!have) why = "no frame";
-        else if (repJob.active && repJob.p.seq == headSeq) why = "its source repair (span work under way)";
+        else if (repair.busy() && repair.frame().seq == headSeq) why = "its source repair (span work under way)";
         else if (inPending) why = held.pending(headSeq) ? "its test read (the GPU result not in yet)" : "its test read (no result)";
         else if (readyGraph.empty() || readyGraph.front().seq != headSeq) why = "the re-timer (its look-ahead frames)";
         else if ((repairMode() || holdActive()) && !planReady(headSeq, false)) why = "its plan (or a plan of a future end)";
         else if (graph && !graph->nextFrameSlotAvailable()) why = "a graph slot";
-        size_t jobs = 0; uint64_t lq = 0, ld = 0; bool aq = false, ad = false;
-        { std::lock_guard<std::mutex> lk(planMx); jobs = planJobs.size(); lq = lastQueued; ld = lastPlanDone; aq = anyQueued; ad = anyPlanDone; }
+        const auto backlog = planner.backlog();
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         veyra::log::info("pushcore", std::format("queue at the presentation deadline (this graph's {}): head source frame {} (pts {:.3f} s, stream clock {:.3f} s) waits for {}; "
             "{} not read yet, {} waiting, {} to the graph, repair under way {}; planner: {} job(s) queued, classified up to {}, planned up to {}; graph p95 {:.1f} ms, deadline lead {:.1f} ms",
-            deadlineFlushes - deadlineGraphBase, headSeq, headPts / 1e3, now / 1e3, why, pendingIn.size(), waiting.size(), readyGraph.size(), repJob.active ? "yes" : "no",
-            jobs, aq ? std::to_string(lq) : std::string("none"), ad ? std::to_string(ld) : std::string("none"), costFull.pct(0.95), deadlineLeadMs()));
+            deadlineFlushes - deadlineGraphBase, headSeq, headPts / 1e3, now / 1e3, why, pendingIn.size(), waiting.size(), readyGraph.size(), repair.busy() ? "yes" : "no",
+            backlog.jobs, backlog.anyQueued ? std::to_string(backlog.lastQueued) : std::string("none"), backlog.anyPlanned ? std::to_string(backlog.lastPlanned) : std::string("none"), costFull.pct(kP95), deadlineLeadMs()));
     }
     // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
-    size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repJob.active ? 1u : 0u); }
-    bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repJob.active, repJob.p.slot); }
+    size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repair.busy() ? 1u : 0u); }
+    bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repair.busy(), repair.frame().slot); }
     void clearHeldQueues() { if (gmHeld.on && gmHeld.q) gmHeldDrop("queues cleared");   // P686g: the q held frame's slot/seq context dies with the queue
-        srcRing.Reset(); pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); gmSkipPts = INT64_MIN; retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repJob = {}; repSeq.Reset(); layIn = {}; clearRegions(); }
-    uint64_t freeVideoMemory() const { uint64_t b = 0, u = 0; return ctx.videoMemoryInfo(b, u) && b > u ? b - u : 0; }
-    bool lowReady() const { return spanLowState.load(std::memory_order_acquire) == 2 && !spanLowInit.joinable(); }
-    void lowSpanRelease(const char* why) {
-        if (spanLowInit.joinable()) spanLowInit.join();
-        if (spanLowState.load() == 2) { spanLow.shutdown(); ++lowReleased; veyra::log::info("pushcore", std::format("source repair: VFG Low span stream released ({}; {} Low parts so far)", why, lowParts)); }
-        if (spanLowState.load() != 3) spanLowState = 0;
-        lowPairA = lowPairB = UINT64_MAX; lowParity = 0;
-    }
-    // once per source frame on the submit thread: finish a load, make or release the Low stream
-    void lowSpanPoll() {
-        using namespace pushmpc::held;
-        if (!spanVfgOk || spanIsFlow || spanMid) return;
-        lowPolicy.Frame();
-        const int st = spanLowState.load(std::memory_order_acquire);
-        if ((st == 2 || st == 3) && spanLowInit.joinable()) {
-            spanLowInit.join();
-            if (st == 2) { ++lowMade; lowPolicy.Created(); }
-            veyra::log::info("pushcore", st == 2 ? std::format("source repair: VFG Low span stream made in {:.0f} ms (the budget dropped {} spans in the last {} frames)", spanLowLoadMs.load(), lowPolicy.RecentDrops(), kLowWindow)
-                                                 : std::string("source repair: the VFG Low span stream did not start (spans over the budget stay dropped)"));
-            return;
-        }
-        if (st == 2) { if (lowPolicy.WantRelease(true)) lowSpanRelease("no Low part for a while"); return; }
-        if (st != 0 || spanQuality == 0 || lowPolicy.RecentDrops() < kLowWantDrops) return;
-        const uint64_t freeB = freeVideoMemory();
-        if (!lowPolicy.WantCreate(spanQuality > 0, false, false, freeB)) {
-            if (!lowMemLogged) { lowMemLogged = true; veyra::log::info("pushcore", std::format("source repair: no VFG Low span stream ({} MB of video memory free, needs {} MB)", freeB >> 20, kLowMinFreeBytes >> 20)); }
-            return;
-        }
-        // Round 17: not while playing. Two offline captures stopped for good (no output, no log line, until killed 10 min
-        // later), each right after this worker's VFG Low initialise had logged its start while the submit thread kept
-        // issuing span work on the main stream (MEASURED twice on TV anime, x6, at the same scene; the cause inside the
-        // VFG / CUDA calls is INFERRED, not isolated). The Low stream is made only in the open (lowSpanEager); spans over
-        // the budget stay dropped (the frame as it is). PUSHMPC_LOW_LAZY=1 (TEST ONLY) brings the lazy make back.
-        static const bool lazyOk = [] { const char* e = std::getenv("PUSHMPC_LOW_LAZY"); return e && std::atoi(e) == 1; }();
-        if (!lazyOk) {
-            if (!lowLazyLogged) { lowLazyLogged = true; veyra::log::info("pushcore", "source repair: spans over the budget are dropped; no VFG Low span stream is made while playing (round 17: only in the open)"); }
-            return;
-        }
-        spanLowState = 1;
-        spanLowInit = std::thread([this] {
-            const auto t = Clock::now();
-            const bool ok = spanLow.initialize(ctx, runtimeDir, spanW, spanH, spanFmt, veyra::pipeline::FrameBatch::Capacity, 0u, false, false);
-            if (ok) guardRules(spanLow.cutGuard()); else spanLow.shutdown();
-            spanLowLoadMs = msSince(t);
-            spanLowState.store(ok ? 2 : 3, std::memory_order_release);
-        });
-    }
-    void lowSpanEager(bool quickGateArmed) {
-        using namespace pushmpc::held;
-        if (!spanVfgOk || spanIsFlow || spanMid) return;   // as the lazy make: a VFG span stream only
-        const bool exists = spanLowState.load(std::memory_order_acquire) != 0 || spanLowInit.joinable();
-        const bool want = EagerLowWanted(haveSettings, haveSettings ? settings.heldFrames : 0u, quickGateArmed, quickGraph, spanQuality > 0, exists, kLowMinFreeBytes);
-        if (!want) return;   // live action, no quick graph's evidence, Low already, or the main stream at Low itself
-        const uint64_t freeB = freeVideoMemory();
-        if (!EagerLowWanted(haveSettings, settings.heldFrames, quickGateArmed, quickGraph, spanQuality > 0, exists, freeB)) {
-            veyra::log::info("pushcore", std::format("source repair: no VFG Low span stream with the open ({} MB of video memory free, needs {} MB): it is made later if the budget drops spans",
-                freeB >> 20, kLowMinFreeBytes >> 20));
-            return;
-        }
-        const auto t = Clock::now();
-        if (!spanLow.initialize(ctx, runtimeDir, spanW, spanH, spanFmt, veyra::pipeline::FrameBatch::Capacity, 0u, false, false)) {
-            spanLow.shutdown();
-            veyra::log::info("pushcore", "source repair: the VFG Low span stream did not start with the open (it is tried again if the budget drops spans)");
-            return;
-        }
-        guardRules(spanLow.cutGuard());
-        spanLowLoadMs = msSince(t);
-        spanLowState.store(2, std::memory_order_release);
-        ++lowMade; ++lowEager; lowPolicy.Created();
-        veyra::log::info("pushcore", std::format("source repair: VFG Low span stream made in {:.0f} ms (with the full graph's open: the quick graph's gate found held drawings, so this graph arms from its first frame)",
-            spanLowLoadMs.load()));
-    }
-    // the pair (seq - 1, seq)'s own interval from the submitted timestamps (a VFR file tagged 29.97 has 1/24 s frames in
-    // its 23.976 body); the stream's rate when a timestamp is missing or not increasing
-    double pairIntervalMs(uint64_t seq) const {
-        const auto a = ptsOf.find(seq - 1), b = ptsOf.find(seq);
-        if (seq == 0 || a == ptsOf.end() || b == ptsOf.end() || a->second == INT64_MIN || b->second == INT64_MIN || b->second <= a->second) return sourceIntervalMs();
-        return double(b->second - a->second) / 10000.0;
-    }
-    void holdBudget() {
-        const double graphP95 = costFull.pct(0.95), interval = sourceIntervalMs();
-        if (graphP95 <= 0) return;
-        const bool shed = holdShed.load(std::memory_order_relaxed);
-        const bool now = pushmpc::held::HoldShed(shed, graphP95, kHoldReserveMs, interval, multiplier);
-        if (now && !shed)
-            veyra::log::info("pushcore", std::format("budget: line-art protection and sign hold off (graph p95 {:.1f} ms + {:.1f} ms over 85 % of {:.1f} ms at {}x, the lowest multiplier)", graphP95, kHoldReserveMs, interval, multiplier));
-        else if (!now && shed)
-            veyra::log::info("pushcore", std::format("budget: line-art protection and sign hold back (graph p95 {:.1f} ms, {}x)", graphP95, multiplier));
-        else if (!now && !holdOverLogged && multiplier > 2 && graphP95 + kHoldReserveMs > 0.85 * interval) {
-            holdOverLogged = true;   // once per graph: the multiplier is the host's to lower (decision 8), the extras stay
-            veyra::log::info("pushcore", std::format("budget: graph p95 {:.1f} ms + {:.1f} ms over 85 % of {:.1f} ms at {}x: line-art protection and sign hold stay on (the multiplier drops first)", graphP95, kHoldReserveMs, interval, multiplier));
-        }
-        holdShed = now;
-    }
-    bool holdRepairWanted() const { return pushmpc::held::HoldRepairWanted(holdOn, holdMode[0], holdMode[1]); }
+        srcRing.Reset(); pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); gmSkipPts = INT64_MIN; retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repair.drop(); clearRegions(); }
     // P44: Camera only without a running source repair (P51: it runs the repair for whole-frame plans where a span stream
     // exists): the drawn evidence comes from the hold-only path (pushDrawnEvidence)
-    bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(holdOn, holdMode[0], holdMode[1]); }
-    bool holdRetimeWanted() const { return !holdOn || (holdMode[0] == pushmpc::held::AnimMode::Full && holdMode[1] == pushmpc::held::AnimMode::Full); }
+    bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(hold.holdOn, hold.holdMode[0], hold.holdMode[1]); }
+    bool holdRetimeWanted() const { return !hold.holdOn || (hold.holdMode[0] == pushmpc::held::AnimMode::Full && hold.holdMode[1] == pushmpc::held::AnimMode::Full); }
     void stageLog(const char* why) {
         veyra::log::info("pushcore", stage.line(why, deband.pass().pctMs(0.5), deband.pass().pctMs(0.95), deband.pass().samples()));
     }
     void routeTimes() {
-        routeTimer.collectMid(imm.Get(), [&](int i, double ms, double midMs) {
-            (routeTimerKind[i] == 1 ? costCompose : costTest).push(ms);
-            if (routeTimerKind[i] == 1) stage.pushCompose(ms, routeTimerClass[i]); else stage.pushTest(ms, midMs);
+        namespace sc = pushmpc::stagecost;
+        routeTimer.collect(imm.Get(), [&](const TickSpan& s) {
+            if (s.tag & kComposeSpan) { costCompose.push(s.ms()); stage.pushCompose(s.ms(), uint8_t(s.tag)); spans.add(sc::Compose, s); return; }
+            costTest.push(s.ms()); stage.pushTest(s.ms(), s.firstMs());
+            TickSpan test = s, flash = s;   // the mid point ends the held-frame test, the flash test follows
+            if (s.mid) { test.end = flash.begin = s.mid; spans.add(sc::FlashTest, flash); }
+            spans.add(sc::HeldTest, test);
         });
     }
     void markGraphFrame(uint64_t seq, bool composed) {
         const auto now = Clock::now();
-        graphMarks.push_back({now, repairedSeq.erase(seq) != 0, composed});
+        graphMarks.push_back({now, repair.takeRepaired(seq), composed});
         const auto cut = now - std::chrono::seconds(3);
         while (!graphMarks.empty() && (graphMarks.front().t < cut || graphMarks.size() > 4096)) graphMarks.pop_front();
     }
@@ -1219,119 +1067,30 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         for (const auto& m : graphMarks) if (m.t >= cut) { ++n; r += m.repaired; c += m.composed; }
         return n ? std::pair<float, float>{float(r) / float(n), float(c) / float(n)} : std::pair<float, float>{0.f, 0.f};
     }
-    // which path the lay-in takes, once per instance (the harness reads it; one path since round 10)
-    void layInPathLog() {
-        if (layInLogged) return;
-        layInLogged = true;
-        veyra::log::info("pushcore", "source repair lay-in: the GPU wait (the D3D11 context waits on the GPU for the span work; shipped)");
-    }
-    // the full cascade (research P8); PUSHMPC_REPAIR_CASCADE=0 turns it off (the queue then still looks 6 ahead)
-    bool cascadeOn() const { const char* e = std::getenv("PUSHMPC_REPAIR_CASCADE"); return !(e && std::atoi(e) == 0); }
     // Repair mode (VFG, the span stream running): held frames are repaired in place and every source frame goes to the
     // graph with k outputs; nothing is dropped and no pair spans more than one source frame.
-    bool repairMode() const { return retimingOn() && spanVfgOk && repairPass.ready(); }
+    bool repairMode() const { return retimingOn() && repair.runs(); }
     bool repairOn() const { return repairMode(); }
-    // The live-action gate for PARTLY held frames (a wholly held frame is always repaired): animation repeats its drawings
-    // to the noise floor, live action never does (HeldFrames.h CadenceEvidence). Round 18: Animation On (heldFrames 2) arms
-    // the route but no longer opens this gate (HeldFrames.h ContentGate): the content decides as in Auto.
-    // Round 17 (HeldFrames.h DrawnEvidence): the held drawings must include exact PARTIAL holds (a part held between two
-    // of its own drawing steps while the rest of the picture changes: layers). Wholly held frames alone are no proof of
-    // drawn animation (MEASURED: a game capture with irregular dropped frames gave 289 wholly held frames and 0 exact
-    // partial holds in 518; TV anime 20 of 230 frames; a 24p-in-29.97 anime pan 0 of 480: its repeats keep their own rule;
-    // round 19, a part's cells counted as they are: the game 3 of 515, that anime 52 of 314)
-    bool animationGate() { const bool e = evidence.Animation(); return pushmpc::held::ContentGate(settings.heldFrames, e, partialEvidence.Size(), partialEvidence.Ratio()); }
-    bool repairDetailOff() const { const char* e = std::getenv("PUSHMPC_REPAIR_DETAIL"); return e && std::atoi(e) == 0; }
-    bool repairEnvOff() const { const char* e = std::getenv("PUSHMPC_REGION_REPAIR"); return e && std::atoi(e) == 0; }
     // Round 17: the held test is strict everywhere. Its tolerant form (small parts may change: a mouth, a blink) let the
     // re-timer drop such a frame where no span stream runs, so its new drawing was never shown at its own slot (MEASURED:
     // every real-slot change of that path was such a drop). A frame with a real change now goes to the graph as it is.
     bool heldTolerant() const { return false; }
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
-        if (!heldRoute() || !heldEligible || repairEnvOff()) return false;
-        return vfgSpanStream() || veyra::pushflow::runtimeInstalled(runtimeDir) || midStreamPossible();
+        if (!heldRoute() || !heldEligible || repair.repairEnvOff()) return false;
+        return vfgSpanStream() || veyra::pushflow::runtimeInstalled(runtimeDir) || repair.midStreamPossible(*this);
     }
     // the span stream is NVIDIA VFG's when this graph runs native VFG (tryFg = the running method of the fallback chain; the
     // repair needs FG on: at FG off tryFg is none and neither the repair nor its stream runs); P832: RTX 20 / GTX run
     // DirectML VFG, no NvVFX span stream there
     bool vfgSpanStream() const { return tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family); }
-    // a midpoint span stream can start: AMD FRC on an AMD GPU with the AMF runtime, else FSR 3.1's pair call
-    bool midStreamPossible() const {
-        if (ctx.adapter().vendorId == 0x1002 && veyra::gfx::AmfFrcBackend::runtimeInstalled()) return true;
-#ifdef VEYRA_FSR_PAIR_API
-        return true;
-#else
-        return false;
-#endif
-    }
-    double sourceIntervalMs() const {
-        const double m = measuredIntervalMs.load(std::memory_order_relaxed);
-        if (m > 1.0) return m;
-        return stream.fpsNum > 0 && stream.fpsDen > 0 ? 1000.0 * double(stream.fpsDen) / double(stream.fpsNum) : 1000.0 / 23.976;
-    }
+    double sourceIntervalMs() const { return SourceIntervalMs(*this, *this); }
     void clearRegions() {
-        { std::lock_guard<std::mutex> lk(planMx); ++planEpoch; planJobs.clear(); plans.clear(); anyQueued = anyPlanQueued = anyPlanDone = false; lastQueued = lastPlanQueued = lastPlanDone = firstQueued = 0; }
-        slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); spanGuard.forget(); pairA = pairB = UINT64_MAX; lowPairA = lowPairB = UINT64_MAX; for (auto& r : rgbSlots) r.seq = UINT64_MAX;
-    }
-    // the test-only switch for the A/B (harness -Step mpchold): PUSHMPC_HOLD_DEFER=0 or HKCU\Software\PushMPC\Test
-    // HoldDefer 0 keeps the old path (a GPU wait on the host's D3D11 context); ships on
-    bool holdDeferOn() {
-        if (holdDeferCached < 0) {
-            int v = 1;
-            if (const char* e = std::getenv("PUSHMPC_HOLD_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
-            else {
-                DWORD d = 1, sz = sizeof(d);
-                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
-            }
-            holdDeferCached = v;
-            veyra::log::info("pushcore", v ? std::string("hold compose: deferred (issued once the GPU has the pair; no GPU wait on the host's D3D11 context)")
-                                           : std::string("hold compose: TEST ONLY (PUSHMPC_HOLD_DEFER 0 / Test HoldDefer 0): the old path, a GPU wait on the host's D3D11 context"));
-        }
-        return holdDeferCached != 0;
+        planner.forget();
+        repair.forget();
     }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
-    // ------------------------------------------------------------------------------------------
-    int fail(std::string message) {
-        error = std::move(message);
-        if (checkDeviceLost()) error = "device lost: " + error;
-        veyra::log::error("pushcore", error);
-        return deviceLost ? PUSHCORE_DEVICE_LOST : PUSHCORE_ERROR;
-    }
-    // P71 (Veyra 2.2.3 FenceEventWait): pushcore's CPU waits on the shared auto-reset waitEvent (FenceWait.h). A wake is
-    // no proof: an earlier poll wait that timed out leaves its registration armed and sets the event later. The completed
-    // value decides; 25 ms slices notice a removed device at once instead of after 10 s.
-    pushmpc::fence::Wait waitFence(ID3D12Fence* f, uint64_t value, DWORD ms) {
-        return pushmpc::fence::WaitFor(f, waitEvent, value, ms, pushmpc::fence::AliveOf(ctx.initialized() ? ctx.device() : nullptr));
-    }
-    // A command allocator may be reset once the fence value of its last list is reached. false = not reached in 10 s, or
-    // the device is lost: the allocator is NOT reset (the GPU may still execute its lists) and the caller fails the call.
-    bool allocatorFree(uint64_t value, const char* what) {
-        if (!value) return true;
-        const auto w = waitFence(fence12.Get(), value, 10000);
-        if (w == pushmpc::fence::Wait::Done) return true;
-        if (w == pushmpc::fence::Wait::Lost) checkDeviceLost();
-        veyra::log::error("pushcore", std::format("{}: the wait for fence value {} {} (completed {}): its allocator is not reset", what, value,
-                                                  pushmpc::fence::WaitName(w), fence12->GetCompletedValue()));
-        return false;
-    }
-    // TDR or driver reset: either device reports a removed reason.
-    bool checkDeviceLost() {
-        if (deviceLost) return true;
-        HRESULT r12 = S_OK, r11 = S_OK;
-        if (ctx.initialized() && ctx.device()) r12 = ctx.device()->GetDeviceRemovedReason();
-        if (d11) r11 = d11->GetDeviceRemovedReason();
-        if (FAILED(r12) || FAILED(r11)) {
-            deviceLost = true;
-            veyra::log::error("pushcore", std::format("device removed: D3D12 reason 0x{:08X}, D3D11 reason 0x{:08X}", unsigned(r12), unsigned(r11)));
-        }
-        return deviceLost;
-    }
-    bool hrFail(HRESULT hr, const char* what) {
-        if (SUCCEEDED(hr)) return false;
-        fail(std::format("{} failed hr=0x{:08X}", what, unsigned(hr)));
-        return true;
-    }
 
     // PushFPS's simple video page (qml/Veyra/WatchPage.qml) on a fresh install, switch by switch (see
     // measured): the bridge starts from EnhancementSettings{} with nrRuntime Ampere, in
@@ -1715,7 +1474,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // Deband: prepared for every 8-bit SDR stream (its shaders are created here, so switching it on later is immediate);
         // 10-bit and HDR sources rarely band and are left untouched.
         if (stream.format == PUSHCORE_INPUT_NV12 && !hdrSource()) (void)deband.open(*this);
-        if (grainMergeOn()) (void)grainShaders(stream.format == PUSHCORE_INPUT_NV12);   // a failure: grainWhy, in the description below
+        grain.reads(*this, quickGraph, cutsSeen, *this);
+        (void)grain.open(*this);   // a failure: why(), in the description below
         // Held-frame test: prepared for every stream (8-bit and 10-bit); it runs only while re-timing is asked for
         heldEligible = held.init(d11.Get());
         if (heldEligible) { (void)readFenceOn(); (void)readAheadOn(); }   // log how a test read waits (the -Step mpcread / mpcstart switch proofs)
@@ -1860,15 +1620,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         routeGraph = pmu::DlssgRoute::None;
     }
 
-    // the scene-cut guard (every backend); TEST ONLY (the cost study's guard-off arm): PUSHMPC_CUT_GUARD=0, never set by a host
-    bool cutGuardWanted() const {
-        if (const char* e = std::getenv("PUSHMPC_CUT_GUARD"); e && *e == '0' && std::atoi(e) == 0) return false;
-        return !haveSettings || settings.cutGuard != 0;
-    }
     // the guard's flow: 0 none, 1 NVIDIA's (cutGuard 3; the motion rule's input), 2 FidelityFX's on any GPU (TEST ONLY
     // calibration, applied after the rule); PUSHMPC_CUT_FLOW=0/1/2 overrides
     int guardFlowMode() const {
-        if (!cutGuardWanted()) return 0;
+        if (!CutGuardWanted(*this)) return 0;
         int m = (!haveSettings || (settings.cutGuard & 2) != 0) ? 1 : 0;
         if (const char* e = std::getenv("PUSHMPC_CUT_FLOW")) m = std::atoi(e);
         return m;
@@ -2142,7 +1897,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (gd.hdrOutput && gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife) gd.frameGenerationBackend = engine::FrameGenerationBackend::PushFlow;   // RifeDml: SDR only (a host's saved settings; PushMPC's pick decides it in buildFromPushMpc)
         gd.nrAutoPoolLayer.reset();
         gd.shareableOutputs = (flags & PUSHCORE_FLAG_EGRESS_COPY) == 0 && !xefgRoute;   // XeFG: XefgStage's outputs are what D3D11 sees
-        gd.pushMpcCutGuard = cutGuardWanted();   // the scene-cut guard for every backend
+        gd.pushMpcCutGuard = CutGuardWanted(*this);   // the scene-cut guard for every backend
         if (!gd.pushMpcCutGuard && (!haveSettings || settings.cutGuard != 0))
             veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
         // HUD lock / subtitle hold (graph FG only, not XeFG / VPL) and what each E-ABI EXT_IMPL_PICK slot runs: eabi::PicksRun (a Veyra pick
@@ -2272,9 +2027,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (!xefg->init(xc, why)) { xefg.reset(); lastFailed = engine::FailedBackend::Fg; return fail("XeFG did not start: " + why); }
             if (!initXefgGuard()) veyra::log::warn("pushcore", "XeFG: the cut guard did not start (no hold on cuts; XeFG's own scene-change detection stays)");
         }
-        guardRules([&](bool on) { graph->setCutGuardSameShot(on); }, [&](auto... a) { graph->setCutGuardActiveArea(a...); });
+        GuardRules(*this, [&](bool on) { graph->setCutGuardSameShot(on); }, [&](auto... a) { graph->setCutGuardActiveArea(a...); });
         if (fg && graph->cutGuardActive())
-            veyra::log::info("pushcore", cutGuardSameShot() ? "cut guard: a brightness step inside the same shot (flash, lightning) is interpolated, not cut (Flash protection off)"
+            veyra::log::info("pushcore", CutGuardSameShot(*this) ? "cut guard: a brightness step inside the same shot (flash, lightning) is interpolated, not cut (Flash protection off)"
                                                            : "cut guard: brightness steps decided by the cut rules alone (Flash protection On)");
         cutGuardOn = fg && graph->cutGuardActive();
         // Intel VPL frame interpolation after the graph (its frames at the graph's output size and format); not starting
@@ -2284,7 +2039,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             std::string why;
             const double fps = stream.fpsNum > 0 && stream.fpsDen > 0 ? double(stream.fpsNum) / stream.fpsDen : 24.0;
             if (pmu::ReadUnlockMode(pmu::Unlock::VplFi) == pmu::UnlockMode::Off) why = "switched off (PUSHMPC_DISABLE_VPLFI / Unlocks VplFi = 0)";
-            else if (vpl.setCutGuardSameShot(cutGuardSameShot()), ensureBridge(why) && vpl.init(bridge, ctx.device(), ring.queue(), d11_1.Get(), fence11.Get(), fence12.Get(), graph->workWidth(), graph->workHeight(),
+            else if (vpl.setCutGuardSameShot(CutGuardSameShot(*this)), ensureBridge(why) && vpl.init(bridge, ctx.device(), ring.queue(), d11_1.Get(), fence11.Get(), fence12.Get(), graph->workWidth(), graph->workHeight(),
                                                    graph->outputFormat(), vplWant, fps, !haveSettings || settings.cutGuard != 0, why)) {
                 vplOn = true;
                 multiplier = vpl.multiplier();
@@ -2304,7 +2059,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             engine::frameGenerationBackendName(options.settings.frameGenerationBackend), descMult, gd.vfgQuality,
             gd.vfgAsyncSubmission ? 1 : 0, fg ? (cutGuardOn ? "on" : "off") : "-", graph->nrEnabled() ? "on" : "off",
             gd.shareableOutputs ? "direct (shared graph pool)" : "copy ring", family);
-        if (grainMergeOn() && gmm.broken) description += "; grain removal off: " + grainWhy;
+        if (grain.grainMergeOn() && grain.gmm.broken) description += "; grain removal off: " + grain.grainWhy;
         describeOff("deband", deband); describeOff("held-frame test", held);
         if (ivsrOn) description += "; " + ivsrNote;
         if (vplOn) description += "; " + vpl.describe();
@@ -2317,35 +2072,15 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
 #endif
         veyra::log::info("pushcore", std::format("graph ready in {:.0f} ms: {}", msSince(t), description));
         const int er = buildEgress();
-        // P44: initHold before initRepair: holdRepairWanted() reads holdOn, which only initHold sets for this graph (before,
-        // initRepair read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
-        if (er == PUSHCORE_OK) { resolveHdrHint(); initHoldModes(); initHold(); initRepair(); describeOff("hold compose", holdPass); describeOff("source repair", repairPass); }
+        // P44: initHold before the source repair: its start reads holdOn, which only initHold sets for this graph (before,
+        // it read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
+        if (er == PUSHCORE_OK) { resolveHdrHint(); planner.reads(*this, *this); hold.reads(*this, *this, planner.cells()); hold.modes(flashOnly()); initHold();
+            repair.reads(*this, { this, this, this, this, &hold, &holdAnimNow, &planner, this, &costFull, [this](uint64_t seq, PlanResult& out) { return takePlan(seq, out); } });
+            if (repair.start({ heldRoute() && fg && multiplier >= 2 && heldEligible, vfgSpanStream(), gd.vfgQuality, graphMultiplier, testOff("budget"), lineNvofOn })) startPlanner(true);
+            describeOff("hold compose", hold); describeOff("source repair", repair); }
         return er;
     }
 
-    // P55 (the user's decision 2026-12-03, "interpolate onsets too"): while Flash protection is not On (holdFlags without
-    // PUSHCORE_HOLD_TRANSIENTS), the cut guard does not cut a brightness step inside the same shot (VfgShotChange.hlsl rule
-    // 8: the jump into a flash, lightning or a muzzle flash is interpolated like the rest of the shot). With Flash protection
-    // On the guard decides exactly as before and the flash hold holds the flash.
-    bool cutGuardSameShot() const { return !haveSettings || (settings.holdFlags & PUSHCORE_HOLD_TRANSIENTS) == 0; }
-    // The one set-up of a cut guard, for every guard a picture goes through (the graph's, a span stream's own, makeGuard's): the
-    // same-shot rule follows Flash protection, the picture area is the caller's
-    template <class SameShot, class Area>
-    void guardRules(SameShot sameShot, Area area) const {
-        sameShot(cutGuardSameShot());
-        if (const float* a = settings.activeArea; haveSettings && a[2] > a[0] && a[3] > a[1]) area(a[0], a[1], a[2], a[3]);
-    }
-    void guardRules(veyra::pipeline::CutGuard* g) const {
-        if (g) guardRules([&](bool on) { g->setSameShot(on); }, [&](auto... a) { g->setActiveArea(a...); });
-    }
-    // a cut guard of pushcore's own for w x h frames (the XeFG route; the source repair's streams without one), by the graph's rules
-    std::unique_ptr<veyra::pipeline::CutGuard> makeGuard(uint32_t w, uint32_t h, DXGI_FORMAT format, const char* who) {
-        auto g = std::make_unique<veyra::pipeline::CutGuard>();
-        if (!g->initialize(ctx.device(), w, h, format, true, who)) { veyra::log::warn("pushcore", std::format("{}: the cut guard did not start (no hold on cuts)", who)); return nullptr; }
-        guardRules(g.get());
-        if (UINT64 f = 0; SUCCEEDED(ring.queue()->GetTimestampFrequency(&f))) g->setTimestampFrequency(f);   // read with PUSHMPC_CUT_TRACE only
-        return g;
-    }
     // G10: pushcore's own cut guard for the XeFG route (the graph's guard does not run in present-sink mode): every real
     // frame handed to XeFG is copied (xreal ring) and tested against the one before; a cut pair's generated frames are then
     // replaced on the GPU by the pair's real frames (predicated copies), as the guard does for every other method.
@@ -2355,7 +2090,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         for (auto& s : xrealSeq) s = 0;
         xguardSeq[0] = xguardSeq[1] = 0;
         if (haveSettings && settings.cutGuard == 0) return true;   // switched off: no guard, nothing to warn about
-        auto g = makeGuard(graph->workWidth(), graph->workHeight(), graph->outputFormat(), "xefg");
+        auto g = MakeGuard(*this, *this, graph->workWidth(), graph->workHeight(), graph->outputFormat(), "xefg");
         if (!g) return false;
         for (auto& r : xreal) {
             D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -2521,18 +2256,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return PUSHCORE_OK;
     }
 
-    bool openDirect(ID3D12Resource* r) {
-        if (opened.count(r)) return true;
-        HANDLE h = nullptr;
-        HRESULT hr = ctx.device()->CreateSharedHandle(r, nullptr, GENERIC_ALL, nullptr, &h);
-        if (hrFail(hr, "D3D12 CreateSharedHandle(graph output)")) return false;
-        ComPtr<ID3D11Texture2D> t;
-        hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&t));
-        CloseHandle(h);
-        if (hrFail(hr, "D3D11 OpenSharedResource1(graph output)")) return false;
-        opened.emplace(r, std::move(t));
-        return true;
-    }
 
     // ------------------------------------------------------------------------------------------
     // Re-timing: a source frame is taken while pushcore's own queue (frames waiting for their test result, for the next
@@ -2666,6 +2389,17 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return D::Skip;
     }
 
+    // the newest source frame with nothing left to come becomes the span block's: no timer holds a span of it and its outputs are out
+    void collectSpans() {
+        repair.collectRepairTimes(); collectCurveTimes();
+        if (const int64_t now = Now100(); now - calibratedAt >= 10000000) {   // each second; what the clocks drift in one is measured (spanClockErrorMs)
+            uint64_t tick = 0, hz = 0; int64_t at = 0;
+            if (QueueNow(ring.queue(), tick, hz, at)) spans.clock(pushmpc::stagecost::Queue::Graph).calibrated(tick, hz, at);
+            calibratedAt = now;
+        }
+        spans.publish(std::min({ routeTimer.oldest(), deband.pass().oldest(), repair.oldest(), curveTimer.oldest(),
+                                 copyJobs.empty() ? kNoFrame : copyJobs.front().frame, batches.empty() ? kNoFrame : batches.front().sourceIndex }));
+    }
     void collectTimings() {
         if (!graph) return;
         cutsSeen.store(cutBase + graph->cutGuardCuts() + (vplOn ? vpl.cuts() : 0), std::memory_order_relaxed);
@@ -2686,6 +2420,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         cutsSeen.store(cutBase + graph->cutGuardCuts() + (vplOn ? vpl.cuts() : 0), std::memory_order_relaxed);   // P525: keeps the VPL route's cuts (the store above)
         for (const auto& t : graph->takeGpuTimings()) {
             using veyra::diagnostics::GpuStage;
+            AddGraphSpans(spans, t);
             // round 15a: a pair given to the graph before a live multiplier change was made at the old multiplier: its
             // timing is not this multiplier's (the cost windows, the stage block and the hosts' learned costs)
             if (auto o = decisionOf.find(t.identity.sourceFrameId); t.identity.sourceFrameId <= liveTimingsUpTo || (o != decisionOf.end() && o->second == 6)) { decisionOf.erase(t.identity.sourceFrameId); gapOf.erase(t.identity.sourceFrameId); continue; }
@@ -2751,6 +2486,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (timings.size() >= 16384) timings.pop_front();
             timings.push_back(p);
         }
+        collectSpans();
         if (stageLogOn) {   // PUSHMPC_STAGE_TIMING=1 (the cost study): the stage block as a log line every 5 s
             const auto now = Clock::now();
             if (now >= stageLogNext) { if (stageLogNext != Clock::time_point{}) stageLog("every 5 s"); stageLogNext = now + std::chrono::seconds(5); }
@@ -2761,7 +2497,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // for the graph slot, 4 hold-off at the route switch, 5 other hold-off); knob off: ++st.busy and BUSY, as before
     int busyAt(int site, int64_t pts) {
         ++st.busy;
-        if (grainMergeOn()) ++gmBusySite[site];
+        if (grain.grainMergeOn()) ++gmBusySite[site];
         if (grainMergeKnob()) {
             const auto now = Clock::now(); if (pts != gmBusyPts) { gmBusyPts = pts; gmBusyT0 = now; }
             veyra::log::info("pushcore", std::format("TEST ONLY busy: site {} pts {} (submitted {}), queueOn {}, held {} (pts {}), slot free {}, queued {}, {:.3f} ms since the first BUSY of this pts",
@@ -2770,17 +2506,17 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return PUSHCORE_BUSY;
     }
     int submit(ID3D11Texture2D* src, uint32_t slice, int64_t pts, uint32_t submitFlags, const PushCoreSubmitTiming* timing = nullptr) {
-        if (!gmTsWatch) return submitImpl(src, slice, pts, submitFlags, timing);   // P537 TEST ONLY wrapper: only armed by a GPU meter feed record
-        const auto e0 = Clock::now(); gmTsCap0 = gmTsCap1 = gmTsPf0 = Clock::time_point{}; const uint64_t s0 = gmSubmits;
+        if (!grain.gmTsWatch) return submitImpl(src, slice, pts, submitFlags, timing);   // P537 TEST ONLY wrapper: only armed by a GPU meter feed record
+        const auto e0 = Clock::now(); grain.gmTsCap0 = grain.gmTsCap1 = grain.gmTsPf0 = Clock::time_point{}; const uint64_t s0 = grain.gmSubmits;
         const int rc = submitImpl(src, slice, pts, submitFlags, timing);
-        const auto e1 = Clock::now(); ++gmTsCall;
+        const auto e1 = Clock::now(); ++grain.gmTsCall;
         auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-        const bool cap = gmTsCap0 != Clock::time_point{} && gmTsCap1 != Clock::time_point{}, pf = gmTsPf0 != Clock::time_point{};
+        const bool cap = grain.gmTsCap0 != Clock::time_point{} && grain.gmTsCap1 != Clock::time_point{}, pf = grain.gmTsPf0 != Clock::time_point{};
         veyra::log::info("pushcore", std::format("TEST ONLY submit split: call {} gm submit {} ({} after the feed record at {}): rc {}, in-call {:.3f} ms = before capture {:.3f} + capture {:.3f} + capture->processFrame {:.3f} + processFrame..return {:.3f}; outside pushcore since the previous return {:.3f} ms",
-            gmTsCall, gmSubmits, gmSubmits - gmTsRec, gmTsRec, rc, ms(e0, e1), cap ? ms(e0, gmTsCap0) : -1.0, cap ? ms(gmTsCap0, gmTsCap1) : -1.0, (cap && pf) ? ms(gmTsCap1, gmTsPf0) : -1.0, pf ? ms(gmTsPf0, e1) : -1.0,
-            gmTsRet != Clock::time_point{} ? ms(gmTsRet, e0) : -1.0));
-        gmTsRet = e1;
-        if (gmSubmits != s0 && --gmTsWatch <= 0) { gmTsWatch = 0; gmTsRet = Clock::time_point{}; }
+            grain.gmTsCall, grain.gmSubmits, grain.gmSubmits - grain.gmTsRec, grain.gmTsRec, rc, ms(e0, e1), cap ? ms(e0, grain.gmTsCap0) : -1.0, cap ? ms(grain.gmTsCap0, grain.gmTsCap1) : -1.0, (cap && pf) ? ms(grain.gmTsCap1, grain.gmTsPf0) : -1.0, pf ? ms(grain.gmTsPf0, e1) : -1.0,
+            grain.gmTsRet != Clock::time_point{} ? ms(grain.gmTsRet, e0) : -1.0));
+        grain.gmTsRet = e1;
+        if (grain.gmSubmits != s0 && --grain.gmTsWatch <= 0) { grain.gmTsWatch = 0; grain.gmTsRet = Clock::time_point{}; }
         return rc;
     }
     int submitImpl(ID3D11Texture2D* src, uint32_t slice, int64_t pts, uint32_t submitFlags, const PushCoreSubmitTiming* timing) {
@@ -2806,8 +2542,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // P566 (N11): NV12 too. P567 (N12): with the deband wanted, merge first, then the deband: the frame goes into its slot raw, and the deband
         // runs once on the held frame (the merged centre, or the raw frame when it was not merged) with its pts before it goes out (gmDebandHeld)
         const bool gmNv12Ok = sd.Format == DXGI_FORMAT_NV12;
-        const bool gmHold = grainMergeOn() && !gmm.broken && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active()   // P686g (route Q): the queue path holds too
-            && !(grainMergeOn() && !warming && grainMergeNoHold() > 0 && gmNoHoldSeen++ < grainMergeNoHold());   // P637g TEST ONLY driver
+        const bool gmHold = grain.grainMergeOn() && !grain.gmm.broken && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active()   // P686g (route Q): the queue path holds too
+            && !(grain.grainMergeOn() && !warming && grainMergeNoHold() > 0 && gmNoHoldSeen++ < grainMergeNoHold());   // P637g TEST ONLY driver
         if (gmHeld.on && (!gmHold || gmHeld.q != queueOn())) {   // the conditions went off or the route switched: the held frame goes out now
             if (gmHeld.q) {   // P686g (route Q): the queue-entered held frame goes into the queue, never straight to the graph
                 const bool disarm = !queueOn(), disc = (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0;
@@ -2849,7 +2585,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (const int r = gmHeldOut(false, gmHeld.copyValue, t0); r != PUSHCORE_OK) return r;
             return busyAt(gmSwitchDisc ? 4 : 5, pts);
         }
-        if (!grainMergeOn() && (gmm.csEp || gmm.broken)) grainReset();   // switched off live (the held frame left above): no stale ring, clock or memory stays
+        if (!grain.grainMergeOn() && (grain.gmm.csEp || grain.gmm.broken)) grain.grainReset();   // switched off live (the held frame left above): no stale ring, clock or memory stays
         bool gmSlotMerged = false, gmDebandAfterHeld = false;   // P567 (N12)
         const uint32_t slotIndex = uint32_t(inIndex % kIngressSlots);
         auto& slot = inSlots[slotIndex];
@@ -2860,14 +2596,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         ID3D11Texture2D* copySrc = src;
         const UINT srcSub = D3D11CalcSubresource(0, slice, sd.MipLevels);
         UINT copySub = srcSub;
-        if (gmSkipPts != INT64_MIN && gmSkipPts == pts && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) { gmSkipPts = INT64_MIN; gmm.merged = false; }   // P664g: merged in the hold-off branch already
-        else if (grainMergeOn() && !warming) { gmSkipPts = INT64_MIN; grainMergeRun(src, srcSub, sd, pts, submitFlags, gmHold); }   // before the deband; off: this test only
+        if (gmSkipPts != INT64_MIN && gmSkipPts == pts && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) { gmSkipPts = INT64_MIN; grain.gmm.merged = false; }   // P664g: merged in the hold-off branch already
+        else if (grain.grainMergeOn() && !warming) { gmSkipPts = INT64_MIN; grain.grainMergeRun(src, srcSub, sd, pts, submitFlags, gmHold); }   // before the deband; off: this test only
+        spans.arrived(ingestSeq, At100(t0));
+        deband.collect(*this, [&](const TickSpan& s) { spans.add(DebandStage::kStage, s); });
         const bool debandNow = deband.runs(*this);
         const bool gmDebandAfter = gmHold && debandNow && sd.Format == DXGI_FORMAT_NV12;   // P567 (N12): this frame's deband runs when it is the held frame
         gmDebandAfterHeld = gmDebandAfter;
         if (gmDebandAfter && !gmNv12DebandLogged) { gmNv12DebandLogged = true; veyra::log::info("pushcore", "grain merge: NV12 with the deband on: merge first, then the deband on the held frame"); }
         bool debanded = false;
-        if (debandNow && !gmDebandAfter && deband.run(*this, *this, src, copySub, sd.Width, sd.Height, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
+        if (debandNow && !gmDebandAfter && deband.run(*this, *this, src, copySub, sd.Width, sd.Height, ingestSeq, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
         // round 19 (HeldFrames.h SourceRing): the tests read the source, not the deband's output (with the driver's quick VSR
         // in the slot, a test-only A/B path, the slot's own picture as before)
         if ((debanded || (gmHold && heldDetecting())) && !qvsr.active() && heldEligible) keepSource(src, srcSub, ingestSeq);   // P664g: route E's hold merges the slot, the test reads the raw frame
@@ -2879,17 +2617,17 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         } else {
             imm->CopySubresourceRegion(slot.tex.Get(), 0, 0, 0, 0, copySrc, copySub, nullptr);
         }
-        if (gmHold && gmHeld.on && gmm.merged) {   // P418: the merged centre (= the held frame t) into t's slot, not handed out yet
+        if (gmHold && gmHeld.on && grain.gmm.merged) {   // P418: the merged centre (= the held frame t) into t's slot, not handed out yet
             const D3D11_BOX box = gmShownToSlot();
             gmSlotMerged = true;
-            if (gmm.slotState == 0 && !gmm.dump.empty() && gmm.stageState >= 1 && gmm.centrePts == gmHeld.pts && box.right >= gmm.dx + 512 && box.bottom >= gmm.dy + 512) {   // P423: the shown slot's tile (P556: at gmm.dx/dy)
-                const D3D11_BOX tb{gmm.dx, gmm.dy, 0, gmm.dx + 512, gmm.dy + 512, 1};
-                imm->CopySubresourceRegion(gmm.slotStage.Get(), 0, 0, 0, 0, inSlots[gmHeld.slot].tex.Get(), 0, &tb);
-                imm->CopySubresourceRegion(gmm.origStage.Get(), 0, 0, 0, 0, gmm.ring[(gmm.frames - 2) % 3].Get(), 0, &tb);
-                gmm.slotState = 1; gmm.slotPts = gmHeld.pts;
+            if (grain.gmm.slotState == 0 && !grain.gmm.dump.empty() && grain.gmm.stageState >= 1 && grain.gmm.centrePts == gmHeld.pts && box.right >= grain.gmm.dx + 512 && box.bottom >= grain.gmm.dy + 512) {   // P423: the shown slot's tile (P556: at gmm.dx/dy)
+                const D3D11_BOX tb{grain.gmm.dx, grain.gmm.dy, 0, grain.gmm.dx + 512, grain.gmm.dy + 512, 1};
+                imm->CopySubresourceRegion(grain.gmm.slotStage.Get(), 0, 0, 0, 0, inSlots[gmHeld.slot].tex.Get(), 0, &tb);
+                imm->CopySubresourceRegion(grain.gmm.origStage.Get(), 0, 0, 0, 0, grain.gmm.ring[(grain.gmm.frames - 2) % 3].Get(), 0, &tb);
+                grain.gmm.slotState = 1; grain.gmm.slotPts = gmHeld.pts;
             }
         } else if (gmHold && gmHeld.on) gmDebandHeld();   // P567 (N12): not merged: the deband on the raw held frame
-        if (grainMeterOn() && !gmBroken && !gmm.broken && !warming) { if (gmTsWatch) gmTsCap0 = Clock::now(); grainMeterCapture(src, srcSub, sd, submitFlags); if (gmTsWatch) gmTsCap1 = Clock::now(); }   // off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1).
+        if (grain.grainMeterOn() && !grain.gmBroken && !grain.gmm.broken && !warming) { if (grain.gmTsWatch) grain.gmTsCap0 = Clock::now(); grain.grainMeterCapture(src, srcSub, sd, submitFlags); if (grain.gmTsWatch) grain.gmTsCap1 = Clock::now(); }   // off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1).
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
         }   // gpuOnlyInput (PUSHCORE_FLAG_WARMUP_GPU_ONLY warm-up): the slot as it is, no D3D11 work, no new fence value
         const uint64_t copyValue = value11;
@@ -2908,20 +2646,20 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         const bool discIn = (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0;
         if (queueOn()) {
-            if (grainMergeOn() && !detPending.empty()) detectorRead();   // P664g: no result of a frame that left through the grain-merge hold stays behind
+            if (grain.grainMergeOn() && !detPending.empty()) detectorRead();   // P664g: no result of a frame that left through the grain-merge hold stays behind
             // the held-frame test against the source frame before (same size, no discontinuity); the frame waits in
             // the queue until its result is read. With the live transient test also against the frame two before.
             Pending p;
             p.slot = slotIndex; p.seq = seq; p.pts = pts; p.flags = submitFlags; p.copyValue = copyValue;
             if (timing) { p.haveTiming = true; std::memcpy(&p.timing, timing, std::min<size_t>(sizeof(p.timing), timing->structSize)); }
-            const int tt = !discIn && prevIngestSlot >= 0 ? routeTimer.begin(imm.Get()) : -1;   // the test's GPU time (both compares)
+            const int tt = !discIn && prevIngestSlot >= 0 ? routeTimer.begin(imm.Get(), seq) : -1;   // the test's GPU time (both compares)
             if (prevIngestSlot >= 0 && !discIn)
                 p.compared = held.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 1, prevIngestSlot), stream.width, stream.height, seq);
             if (held2Ok && transientsWanted() && prevIngestSlot2 >= 0 && !discIn) {
                 routeTimer.mid(imm.Get(), tt);   // the stage block: the held-frame test ends here, the flash test follows
                 p.compared2 = held2.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 2, prevIngestSlot2), stream.width, stream.height, seq);
             }
-            if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
+            routeTimer.end(imm.Get(), tt);
             if ((p.compared || p.compared2) && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) p.test11 = ++value11;   // round 7: testRead waits on the CPU for this
             imm4->Flush();
             prevIngestSlot2 = discIn ? -1 : prevIngestSlot;
@@ -2961,9 +2699,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (detect) {
             bool compared = false;
             if (prevIngestSlot >= 0 && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) {
-                const int tt = routeTimer.begin(imm.Get());
+                const int tt = routeTimer.begin(imm.Get(), seq);
                 compared = held.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 1, prevIngestSlot), stream.width, stream.height, seq);
-                if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
+                routeTimer.end(imm.Get(), tt);
             }
             uint64_t test11 = 0;
             if (compared && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) test11 = ++value11;   // round 7: testRead waits on the CPU for this
@@ -2988,7 +2726,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (timing) std::memcpy(&gmHeld.timing, timing, std::min<size_t>(sizeof(gmHeld.timing), timing->structSize));
             return rc;
         }
-        if (gmTsWatch) gmTsPf0 = Clock::now();
+        if (grain.gmTsWatch) grain.gmTsPf0 = Clock::now();
         const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, multiplier, seq, t0);
         if (detect && rc == PUSHCORE_OK) detectorRead();
         return rc;
@@ -3068,10 +2806,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         routeProofLogged = false;
     }
     void routeLogArmed(uint64_t seq, int64_t pts, const char* how) {
-        const int look = spanVfgOk && cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
+        const int look = repair.runs() && repair.cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
         veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
             "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
-            spanVfgOk ? ", source repair" : "", holdOn ? ", hold compose" : "", look + 1) + how
+            repair.runs() ? ", source repair" : "", hold.holdOn ? ", hold compose" : "", look + 1) + how
             + (routeGate.Locked() ? std::string(" (round 16: a locked cadence, the held / distinct pattern repeats exactly)") : std::string()));
     }
     std::string quickWaitNote() const {
@@ -3241,6 +2979,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         int decision = 2;
         const uint64_t frameId = ++sequence;
+        spans.given(frameId, sourceIndex);
         const auto admitFn = [&](const veyra::pipeline::FrameBatch& fb, bool warming) {
             veyra::pipeline::EnhanceGraph::FgDecision d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate;
             try { d = admit(fb, warming); } catch (...) { d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate; pushmpc::WarnCaughtOnce("FG admission", "this pair runs full FG (Evaluate), the value it had before admission"); }
@@ -3295,15 +3034,15 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             // model shows up as full-price spans there); before any sample, the full cost (conservative)
             double cost = decision == 0 ? costFull.pct(0.5) : decision == 1 ? costReduced.pct(0.5) : decision == 5 ? (costFast.count() ? costFast.pct(0.5) : costFull.pct(0.5)) : -1;
             if (cost <= 0) cost = decision == 2 ? 3.0 : (costFull.pct(0.5) > 0 ? costFull.pct(0.5) : 25.0);
-            cost += pendingRepairMs; pendingRepairMs = 0;   // the source repair queued ahead of this frame's graph work
+            cost += repair.takePendingMs();   // the source repair queued ahead of this frame's graph work
             const double startMs = inflight.empty() ? nowMs : std::max(nowMs, inflight.back().finishMs);
             inflight.push_back({startMs + cost, value12 + 1});   // the Signal below
             if (inflight.size() > 16) inflight.pop_front();
         }
-        lastComposed = false;
-        if (composeOn()) { const int hr = composeHolds(b, gap, sourceIndex); if (hr != PUSHCORE_OK) return hr; }
-        else holdPrevReal = nullptr;   // no queue: the next queued pair starts without a stale previous real frame
-        markGraphFrame(sourceIndex, lastComposed);   // the route block's shares
+        hold.lastComposed = false;
+        if (composeOn()) { const int hr = hold.composeHolds(*this, *graph, b, gap, sourceIndex, holdAnimNow.load(), !xefg && !vplOn, { costFull.pct(kP95), sourceIntervalMs(), multiplier }); if (hr != PUSHCORE_OK) return hr; }
+        else hold.holdPrevReal = nullptr;   // no queue: the next queued pair starts without a stale previous real frame
+        markGraphFrame(sourceIndex, hold.lastComposed);   // the route block's shares
         routeTimes();
         anySent = true; lastSentPtsMs = double(pts) / 1e4;
         b.handoff = Clock::now();   // P343 (diagnostic)
@@ -3328,12 +3067,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // the pass's own mapped sample; PushOverlayPass::harvest runs on this thread in update(), so it is read here too)
         // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
         // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
-        const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
+        const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed);
         if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, signPartOn);
         if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
-            const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
+            const bool want = holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed);
             if (want != lineNvofCompose) { graph->setLineCompose(want); lineNvofCompose = want; }
         }
 #endif
@@ -3420,11 +3159,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 // would not bring it; the read that waited answered the same)
                 // P351 (HeldFrames.h ArmedReadModeOf): in the deadline state (deadlineOnly) no read waits: a result not in
                 // yet keeps the frame at the head while older frames are queued, else the frame goes as not comparable
-                const bool oldestQueued = waiting.empty() && !repJob.active;
+                const bool oldestQueued = waiting.empty() && !repair.busy();
                 const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size() + gmQHeldN(), pushmpc::HeldDetector::kResults);
                 const bool wait = mode == ArmedReadMode::Wait;
                 CellGrid grid;
-                const bool wantGrid = (spanVfgOk || holdOn) && retimingOn();
+                const bool wantGrid = (repair.runs() || hold.holdOn) && retimingOn();
                 if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)
                 else if (!held.pending(p.seq)) { d = {}; ++armedAbsent; }
                 else {
@@ -3442,7 +3181,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 // a partly changed frame stays with the graph (where the source repair runs its held parts are repaired)
                 isHeld = IsHeld(d, heldTolerant());
                 repeat = repeatOf(d.valid, d);
-                if (wantGrid) queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat);
+                if (wantGrid) { planner.queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat, holdAnimNow.load(std::memory_order_relaxed)); }
                 heldRatio.Push(isHeld);   // a repeat is no drawing hold (round 16: no anime-only processing from it)
                 isHeld = isHeld || repeat;
                 if (isHeld) ++st.heldFrames;
@@ -3458,7 +3197,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             seqFeedSite = 2; routeFeed(p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
             const uint64_t seq = p.seq;
             const bool disc = (p.flags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0 || !p.compared;
-            slotOf[seq] = p.slot;
+            repair.ingested(seq, p.slot);
             waiting.emplace(seq, p);
             pendingIn.pop_front();
             acts.clear();
@@ -3468,13 +3207,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             // repeat or a held frame inside a locked cadence. MEASURED: on a game capture with irregular dropped frames this
             // path dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held).
             // Round 18: Animation On no longer opens it (ContentGate), as for the lay-ins
-            const bool dropOk = RepairGate(haveSettings && animationGate(), true, repeat, cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
+            const bool dropOk = RepairGate(haveSettings && animationGate(settings.heldFrames), true, repeat, cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
             retimer.Push(seq, isHeld && retimingOn() && !repairMode() && holdRetimeWanted() && dropOk, disc, acts);
             for (const auto& a : acts) {
                 if (a.kind == Action::Drop) {
                     if (auto wd = waiting.find(a.frame); wd != waiting.end()) {
                         routeProof(a.frame, wd->second.pts, "a wholly held frame, its span re-timed whole");
-                        if (planStats.trace) veyra::log::info("pushcore", std::format("repair trace: re-timer drop of source frame {} (pts {:.3f} s)", a.frame, double(wd->second.pts) / 1e7));
+                        if (planner.trace()) veyra::log::info("pushcore", std::format("repair trace: re-timer drop of source frame {} (pts {:.3f} s)", a.frame, double(wd->second.pts) / 1e7));
                     }
                     waiting.erase(a.frame); ++st.heldDropped;
                 }
@@ -3490,15 +3229,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         int heldBy = 0;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
         for (;;) {
             if (!(graph && graph->nextFrameSlotAvailable())) { heldBy = 1; break; }
-            if (repJob.active) {
+            if (repair.busy()) {
                 // round 7 (RepairSequence.h): the frame taken for the graph while its repair runs; its steps all run here
                 // (each lay-in right after the D3D11 context's GPU wait for its span work), then it goes to the graph
                 bool done = false;
-                if (const int rr = repairAdvance(done); rr != PUSHCORE_OK) return rr;
+                if (const int rr = repair.repairAdvance(done); rr != PUSHCORE_OK) return rr;
                 if (!done) { heldBy = 2; break; }
-                Pending p = std::move(repJob.p); const ReadyGraph r = repJob.r;
-                repJob = {};
-                holdAnimNow = retimingOn() && animationGate();   // round 17: no whole-frame share alone (DrawnEvidence)
+                auto [p, r] = repair.take();
+                holdAnimNow = retimingOn() && animationGate(settings.heldFrames);   // round 17: no whole-frame share alone (DrawnEvidence)
                 const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
                 if (rc != PUSHCORE_OK) return rc;
                 continue;
@@ -3511,7 +3249,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (repairMode() || holdActive()) {
                 const bool draining = drainGate.On();
                 const bool planDeadline = PlanGateDeadline(final, deadlineOnly, draining, draining && pastDeadline());
-                const uint64_t goneBefore = planDeadlineGone;
+                const uint64_t goneBefore = planner.deadlineGone();
                 if (!planReady(r.seq, final, planDeadline)) {
                     heldBy = 5;
                     if (draining && p437Seq != r.seq) { p437Seq = r.seq; p437Since = Clock::now(); }
@@ -3519,7 +3257,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 }
                 if (draining && p437Seq == r.seq && msSince(p437Since) > 20.0)
                     veyra::log::info("pushcore", std::format("P437 drain: source frame {} waited {:.1f} ms for its plan ({}; {} frame(s) still queued)",
-                        r.seq, msSince(p437Since), planDeadlineGone != goneBefore ? "released at its deadline without it" : "its plan came", queuedFrames()));
+                        r.seq, msSince(p437Since), planner.deadlineGone() != goneBefore ? "released at its deadline without it" : "its plan came", queuedFrames()));
                 p437Seq = UINT64_MAX;
             }
             else if (transientOnly() && !TransientReady(r.seq, final, tAnyStat, tLastStat)) break;   // the live flash test's look-ahead
@@ -3530,15 +3268,15 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             waiting.erase(it);
             // every frame in repair mode (a01e74f repaired only frames whose pair spanned one source frame and only after
             // a 96-frame gate on wholly held frames: 3 of 300 frames on TV anime, where an offline replay finds 400 of 900).
-            // Round 7: the repair runs as a sequence (repairStart, then repairAdvance at the top of this loop); the frame
+            // Round 7: the repair runs as a sequence (SourceRepairStage::begin, then repairAdvance at the top of this loop); the frame
             // goes to the graph once every step's lay-in was issued (on the old path in the same pass)
-            if (repairMode() && r.gap == 1) { repJob.active = true; repJob.p = std::move(p); repJob.r = r; repairStart(); continue; }
+            if (repairMode() && r.gap == 1) { repair.begin(std::move(p), r); continue; }
             else if (holdActive()) {   // the hold plans only (no repair)
                 PlanResult hp;
                 // P44: Camera only runs no source repair, so the drawn evidence (the only input of the content gate, holdAnimNow
                 // below) is pushed here, once per frame with a plan as repairWith does. Scoped to Camera only: a Full graph
                 // without the repair (no span stream) keeps its behaviour
-                if (takePlan(p.seq, hp) && !repairMode() && cameraOnlyEvidence()) pushDrawnEvidence(hp, p.seq, p.pts);
+                if (takePlan(p.seq, hp) && !repairMode() && cameraOnlyEvidence()) pushDrawnEvidence(hp, p.seq, p.pts, planner.trace());
             }
             else if (transientOnly()) {
                 const HoldPlan tp = transientPlan(p.seq);
@@ -3549,17 +3287,17 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                         veyra::log::info("pushcore", std::format("transient hold (route not armed): the pair ending at source frame {} (pts {:.3f} s) is held whole, not blended (a near-still shot): {}",
                             p.seq, double(p.pts) / 1e7, (tp.kinds & HoldPlan::Flash) && (tp.kinds & HoldPlan::Insert) ? "a flash and an inserted frame" : (tp.kinds & HoldPlan::Flash) ? "a flash" : "an inserted frame"));
                 }
-                holdReady[p.seq] = { tp, tp };
-                while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
+                hold.holdReady[p.seq] = { tp, tp };
+                while (hold.holdReady.size() > 32) hold.holdReady.erase(hold.holdReady.begin());
             }
-            holdAnimNow = retimingOn() && animationGate();
+            holdAnimNow = retimingOn() && animationGate(settings.heldFrames);
             const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
             if (rc != PUSHCORE_OK) return rc;
         }
         headHeldAccount(queuedFrames() ? heldBy : 0);
         // P437 (log only): in a drain, the head held > 20 ms for any reason, once per frame (plan vs graph slot told apart)
         if (drainGate.On() && heldBy > 0 && queuedFrames()) {
-            const uint64_t hs = !readyGraph.empty() ? readyGraph.front().seq : repJob.active ? repJob.p.seq : !pendingIn.empty() ? pendingIn.front().seq : UINT64_MAX;
+            const uint64_t hs = !readyGraph.empty() ? readyGraph.front().seq : repair.busy() ? repair.frame().seq : !pendingIn.empty() ? pendingIn.front().seq : UINT64_MAX;
             if (hs != p437HeadSeq || heldBy != p437HeadWhy) { p437HeadSeq = hs; p437HeadWhy = heldBy; p437HeadSince = Clock::now(); p437HeadLogged = false; }
             else if (!p437HeadLogged && msSince(p437HeadSince) > 20.0) {
                 p437HeadLogged = true;
@@ -3576,1010 +3314,28 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         headWhy = why; headSince = now; ++headN[why];
     }
 
-    // ---- anime round 5: the hold compose ----
-    // The verdict split (test only, not in the UI): PUSHMPC_SPLIT=<A>|<B> (or HKCU\Software\PushMPC\Test\Split, a string),
-    // each side "full", "camera" or "off", optionally followed by +t / -t (transient hold), +u / -u (P55: unexplained-object
-    // hold, Pop-in protection), +l / -l (line art), +s / -s
-    // (sign hold: one graph runs it or not, so +s / -s only make sense on both sides alike or as an A/B of whole runs):
-    // e.g. "full|camera", "full-t|full+t", "full|full+l". Left half = A, right half = B, a 2-pixel divider on generated
-    // frames. PUSHMPC_AB_SWAP=<source frame>: the sides swap from that frame on (a side bias shows up).
-    static bool parseSide(std::string v, pushmpc::held::AnimMode& m, uint32_t& f) {
-        using pushmpc::held::AnimMode;
-        for (auto& c : v) c = char(std::tolower(static_cast<unsigned char>(c)));
-        size_t k = v.find_first_of("+-");
-        const std::string name = v.substr(0, k);
-        if (name == "full") m = AnimMode::Full; else if (name == "camera") m = AnimMode::CameraOnly; else if (name == "off") m = AnimMode::Off; else return false;
-        while (k != std::string::npos && k + 1 < v.size()) {
-            const bool on = v[k] == '+'; const char w = v[k + 1];
-            const uint32_t bit = w == 't' ? pushmpc::held::kHoldTransients : w == 'l' ? pushmpc::held::kHoldLineArt : w == 's' ? pushmpc::held::kHoldSigns
-                               : w == 'f' ? pushmpc::held::kHoldFilmTime : w == 'u' ? pushmpc::held::kHoldUnexplained : 0u;
-            if (on) f |= bit; else f &= ~bit;
-            k = v.find_first_of("+-", k + 1);
-        }
-        return true;
-    }
-    void initHoldModes() {
-        using namespace pushmpc::held;
-        holdSplit = false; holdSwapAt = UINT64_MAX;
-        const AnimMode mode = !haveSettings ? AnimMode::Full : settings.animationMode == PUSHCORE_ANIM_CAMERA_ONLY ? AnimMode::CameraOnly : settings.animationMode == PUSHCORE_ANIM_OFF ? AnimMode::Off : AnimMode::Full;
-        const uint32_t flags = haveSettings ? settings.holdFlags : 0u;
-        holdMode[0] = holdMode[1] = mode; holdFlg[0] = holdFlg[1] = flags;
-        if (flashOnly()) {
-            // P40: Animation Off: the flash / impact hold only (whatever else the caller set: no mode, no other hold, no split)
-            holdMode[0] = holdMode[1] = AnimMode::Full;
-            holdFlg[0] = holdFlg[1] = flags & (kHoldTransients | kHoldLiveTransients);
-            return;
-        }
-        std::string split;
-        if (const char* e = std::getenv("PUSHMPC_SPLIT")) split = e;
-        else {
-            wchar_t buf[128]{}; DWORD sz = sizeof(buf);
-            if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"Split", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
-                for (const wchar_t* c = buf; *c; ++c) split.push_back(char(*c & 0x7f));
-        }
-        const size_t bar = split.find('|');
-        if (bar != std::string::npos) {
-            AnimMode m[2] = { mode, mode }; uint32_t f[2] = { flags, flags };
-            if (parseSide(split.substr(0, bar), m[0], f[0]) && parseSide(split.substr(bar + 1), m[1], f[1])) {
-                holdSplit = true;
-                for (int i = 0; i < 2; ++i) { holdMode[i] = m[i]; holdFlg[i] = f[i]; }
-                if (const char* sw = std::getenv("PUSHMPC_AB_SWAP")) holdSwapAt = std::strtoull(sw, nullptr, 10);
-                veyra::log::info("pushcore", std::format("verdict split: left \"{}\", right \"{}\"{}", split.substr(0, bar), split.substr(bar + 1),
-                    holdSwapAt != UINT64_MAX ? std::format(", sides swap at source frame {}", holdSwapAt) : std::string()));
-            } else veyra::log::warn("pushcore", "PUSHMPC_SPLIT not understood (sides: full | camera | off, with +t -t +u -u +l -l): " + split);
-        }
-    }
     void initHold() {
-        using namespace pushmpc::held;
-        holdOn = false;
-        const bool wanted = holdSplit || holdMode[0] != AnimMode::Full || holdFlg[0] != 0;
-        if (!wanted || !heldEligible || !haveSettings || settings.heldFrames == 0 || !fg || multiplier < 2) return;
-        if (!holdPass.ready() && !holdPass.init(d11.Get())) { veyra::log::warn("pushcore", "hold compose unavailable: " + holdPass.why()); return; }
-        holdOn = true;
-        holdPrevReal = nullptr; holdReady.clear();
-        (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
-        showClass.Reset(); animClassNow = 0;
-        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdUnexplPairs = 0; holdAfterLayIn = 0; wholeLaidOf.clear(); holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdGuardHeld = 0; holdGuardUnknown = 0; holdShed = false; holdOverLogged = false;
-        startPlanner();
-        auto modeName = [](AnimMode m) { return m == AnimMode::CameraOnly ? "Camera only" : m == AnimMode::Off ? "Off" : "Full"; };
-        veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, unexplained objects (pop-in) {}, line art {}{}", modeName(holdMode[0]),
-            (holdFlg[0] & kHoldTransients) ? "on" : "off", (holdFlg[0] & kHoldLiveTransients) ? " (flash / impact on every video)" : "",
-            (holdFlg[0] & kHoldUnexplained) ? "on" : "off",
-            (holdFlg[0] & kHoldLineArt) ? "on" : "off", holdSplit ? " (verdict split: see above)" : ""));
-    }
-    // planner thread: block match + objects of the pair (seq - 1, seq); transient marks of seq - 2; the hold plans of
-    // the pair ending at seq - 2 (its marks need two frames after it)
-    void holdClassify(uint64_t seq, bool drawn) {
-        using namespace pushmpc::held;
-        const CellGrid& cur = gridOf[seq];
-        meanOf[seq] = GridMean(cur);
-        if (cur.cell) { holdCellPx = float(cur.cell); if (stream.width && stream.height) { holdCoverW = float(cur.w * cur.cell) / float(stream.width); holdCoverH = float(cur.h * cur.cell) / float(stream.height); } }
-        const auto rit = regionOf.find(seq);
-        const auto pit = gridOf.find(seq - 1);
-        std::vector<ObjectClass> objs;
-        if (rit != regionOf.end() && rit->second.valid && !rit->second.cut && pit != gridOf.end()) {
-            const auto t0 = Clock::now();
-            const BlockMotion bm = MatchBlocks(pit->second, cur, rit->second, noiseFloor.Threshold());
-            std::vector<int16_t> nx, ny;
-            objs = ClassifyObjects(rit->second, bm, slidX, slidY, &nx, &ny);
-            slidX.swap(nx); slidY.swap(ny);
-            if (ScrollPair(rit->second, bm, objs)) holdScrollPairs.fetch_add(1, std::memory_order_relaxed);
-            camFixOf[seq] = { bm.camFixX, bm.camFixY };
-            // P9 film time: the drawn layer (redrawn / unexplained objects; slid camera and effects excluded) of this pair
-            bool drawn = false;
-            for (const auto& o : objs) drawn = drawn || (o.kind != ObjectClass::Slid && o.cells >= kMinObjectCells);
-            filmTime.Push(seq, drawn, false, pairIntervalMs(seq));
-            filmSwitchOf[seq] = drawn && filmTime.Engaged() ? filmTime.SwitchT(seq) : -1.f;
-            holdMatchMs = holdMatchMs.load() * 0.98 + msSince(t0) * 0.02;
-        } else { slidX.clear(); slidY.clear(); filmTime.Reset(); }
-        objOf[seq] = std::move(objs);
-        if (rit != regionOf.end() && rit->second.valid) {
-            const RegionFrame& r = rit->second;
-            const float cad = r.changedShare() > 0.002 ? cadenceHist.Median(seq, r.changed.size(), [&](size_t i) { return r.changed[i] != 0; }, 7) : 0.f;
-            showClass.Push(cad, drawn);
-            animClassNow = uint32_t(showClass.Provisional()) | (showClass.Class() != ShowClass::Unknown ? 16u : 0u);   // 16: final
-        }
-        if (seq >= 3) {
-            const uint64_t s = seq - 2;
-            static const RegionFrame none{};
-            auto rf = [&](uint64_t q) -> RegionFrame* { auto it = regionOf.find(q); return it == regionOf.end() ? nullptr : &it->second; };
-            auto gr = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
-            float m[4];
-            for (int k = 0; k < 4; ++k) { auto it = meanOf.find(s - 1 + uint64_t(k)); m[k] = it == meanOf.end() ? std::nanf("") : it->second; }
-            const RegionFrame* r0 = rf(s); const RegionFrame* r1 = rf(s + 1); const RegionFrame* r2 = rf(s + 2);
-            const TransientMarks tm = DetectTransient(m, r0 ? *r0 : none, r1 ? *r1 : none, r2 ? *r2 : none, gr(s - 1), gr(s), gr(s + 1));
-            marksOf[s] = tm;
-            // the source repair spans no flash / impact frame (PlanRepairs' gate)
-            if (tm.flash || tm.insert || tm.flash2) { if (RegionFrame* x = rf(s)) x->transient = true; }
-            if (tm.flash2) { if (RegionFrame* x = rf(s + 1)) x->transient = true; }
-            auto mk = [&](uint64_t q) { auto it = marksOf.find(q); return it == marksOf.end() ? TransientMarks{} : it->second; };
-            const auto oit = objOf.find(s);
-            static const std::vector<ObjectClass> noObjs;
-            const CellGrid* gs = gr(s);
-            std::pair<float, float> cf{ 0.f, 0.f };
-            if (auto c = camFixOf.find(s); c != camFixOf.end()) cf = c->second;
-            float fs = -1.f;
-            if (auto c = filmSwitchOf.find(s); c != filmSwitchOf.end()) fs = c->second;
-            std::array<HoldPlan, 2> plans;
-            // round 16: the drawn-animation evidence (holdAnimNow: the live-action gate or the share of held drawings), not
-            // "the route is armed": a pulldown repeat arms the route on pulled-down live action too, and there no object
-            // may be held as drawn (the flash / impact hold does not depend on it: kHoldLiveTransients)
-            const bool drawnNow = drawn;
-            if (r0 && gs)
-                for (int side = 0; side < (holdSplit ? 2 : 1); ++side)
-                    plans[size_t(side)] = PlanHolds(holdMode[side], holdFlg[side], drawnNow, *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
-                                                    cf.first, cf.second, fs);
-            if (planStats.trace && (plans[0].kinds & HoldPlan::Unexplained))   // PUSHMPC_REPAIR_TRACE=1 (test only)
-                veyra::log::info("pushcore", std::format("hold trace: pair ending at source frame {}: {} unexplained object(s) held, {} cells{}", s,
-                    plans[0].unexplained, plans[0].cells, plans[0].whole ? " (whole)" : ""));
-            holdOf[s] = std::move(plans);
-        }
-        while (meanOf.size() > 16) meanOf.erase(meanOf.begin());
-        while (objOf.size() > 8) objOf.erase(objOf.begin());
-        while (camFixOf.size() > 8) camFixOf.erase(camFixOf.begin());
-        while (filmSwitchOf.size() > 8) filmSwitchOf.erase(filmSwitchOf.begin());
-        while (marksOf.size() > 16) marksOf.erase(marksOf.begin());
-        while (holdOf.size() > 32) holdOf.erase(holdOf.begin());
-    }
-    // the split: a side that runs Off gets no source repair (its half of every part's mask is given back); P51: a Camera only
-    // side keeps the whole-frame plans (the only ones laid in on any side since round 18: LayInPartFor)
-    void clipRepairToSplit(PlanResult& r, uint64_t seq) {
-        using pushmpc::held::AnimMode;
-        const bool swap = seq >= holdSwapAt;
-        const AnimMode mL = holdMode[swap ? 1 : 0], mR = holdMode[swap ? 0 : 1];
-        const bool fullL = mL != AnimMode::Off, fullR = mR != AnimMode::Off;
-        if (fullL && fullR) return;
-        for (auto& g : r.groups) {
-            if (!g.w || g.mask.size() != size_t(g.w) * g.h) continue;
-            for (uint32_t y = 0; y < g.h; ++y)
-                for (uint32_t x = 0; x < g.w; ++x) {
-                    const bool left = x < g.w / 2;
-                    if ((left && !fullL) || (!left && !fullR)) g.mask[size_t(y) * g.w + x] = 0;
-                }
-        }
-    }
-    // submit thread, right after graph->process(s): the generated frames of the pair (s - 1, s) composed in place on the
-    // caller's D3D11 device. The D3D11 work waits for the graph's queue (fence12) and the batch fence waits for it
-    // (fence11), so egress (direct or copy) hands out composed frames only.
-    int composeHolds(Batch& b, uint32_t gap, uint64_t seq) {
-        using namespace pushmpc::held;
-        using veyra::pipeline::FrameKind;
-        ID3D12Resource* realNow = nullptr;
-        for (uint32_t i = 0; i < b.out.batch.count; ++i) { auto& f = b.out.batch.frames[i]; if (f.kind == FrameKind::Real && f.lease) realNow = f.lease->texture.Get(); }
-        ID3D12Resource* realPrev = holdPrevReal;
-        holdPrevReal = realNow;
-        std::array<HoldPlan, 2> hp;
-        bool havePlan = false;
-        if (auto it = holdReady.find(seq); it != holdReady.end()) { hp = std::move(it->second); holdReady.erase(it); havePlan = true; }
-        if (!realNow || !realPrev || gap != 1 || !(b.out.batch.b100ns > b.out.batch.a100ns)) return PUSHCORE_OK;
-        // no objects to plan from (PlanHolds), or no plan in time: nothing is composed
-        if (hp[0].cut || hp[1].cut) { ++holdCutPairs; return PUSHCORE_OK; }
-        if (!havePlan) { ++holdNoPlanPairs; return PUSHCORE_OK; }
-        // P51: the pair right after a whole-frame lay-in that ends here moves only the rest of the step (HoldPlan.h
-        // CameraAfterLayIn); Camera only's held drawings follow that (Full's plans as before)
-        if (auto w = wholeLaidOf.find(seq - 1); w != wholeLaidOf.end()) {
-            if (w->second.second == seq) for (int i = 0; i < 2; ++i) if (holdMode[i] == AnimMode::CameraOnly) { CameraAfterLayIn(hp[size_t(i)], w->second.first); ++holdAfterLayIn; }
-            wholeLaidOf.erase(w);
-        }
-        const bool anim = holdAnimNow.load();
-        const bool swap = seq >= holdSwapAt;
-        holdBudget();
-        const bool shed = holdShed.load(std::memory_order_relaxed);
-        if (shed) ++holdShedPairs;
-        HoldJob job;
-        job.drawn = anim; job.shed = shed;
-        const int sides = holdSplit ? 2 : 1;
-        bool any = holdSplit;   // the split draws its divider on every generated frame
-        for (int i = 0; i < sides; ++i) {
-            const HoldPlan& p = hp[size_t(i)];
-            job.side[i] = uint32_t(swap ? 1 - i : i); job.flags[i] = holdFlg[i];
-            if (!p.whole && p.cells > 0 && !anim) ++holdGated;
-            const ComposePick want = PickCompose(p, holdFlg[i], anim, shed, 0);   // the guard is asked when the pair is composed
-            any = any || want.hold || want.line;
-        }
-        if (!any) return PUSHCORE_OK;
-        if (!openDirect(realNow) || !openDirect(realPrev)) { ++holdFail; return PUSHCORE_OK; }
-        job.hp = std::move(hp); job.realNow = realNow;
-        lastComposed = true;
-        if (holdDeferOn() && !xefg && !vplOn) {
-            // round 6b (HoldDefer.h): only D3D12 work now (the previous real frame into a snapshot); the compose is issued
-            // when the batch is polled and the CPU sees the GPU has it (composeDeferred), with no wait on the D3D11 context
-            if (const int slot = snapshotPrev(realPrev); slot >= 0) {
-                job.snap = slot; job.pending = true; ++holdDeferred;
-                b.hold = std::move(job);
-                return PUSHCORE_OK;
-            }
-            ++holdDeferFallback;   // no snapshot slot free (or it failed): this pair the old way (whole holds only: no guard answer yet)
-        }
-        // the old path (the test-only switch, XeFG / VPL, no free snapshot): the D3D11 context waits for the pair's group.
-        // Inferred from the 9bf476f retest: every D3D11 command queued after this wait (the host's copies of outputs
-        // already handed out) waits for the whole group too (F5: a 10-20 ms renderer Deliver 8-16 ms after each pair held whole)
-        if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(hold)")) return PUSHCORE_ERROR;
-        imm4->Wait(fence12in11.Get(), value12);
-        runCompose(b, job, opened[realPrev].Get(), opened[realNow].Get());
-        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(hold)")) return PUSHCORE_ERROR;
-        imm4->Flush();
-        ring.queue()->Wait(fence11in12.Get(), value11);
-        return PUSHCORE_OK;
-    }
-    // the compose passes of one held pair on the D3D11 context (G of the batch, A the previous real frame, B its own); the
-    // timestamps start after any wait queued before them: the compose's own GPU time
-    void runCompose(Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B) {
-        using namespace pushmpc::held;
-        using veyra::pipeline::FrameKind;
-        const int sides = holdSplit ? 2 : 1;
-        const int ct = routeTimer.begin(imm.Get());
-        const float out2src = stream.width ? float(graph->workWidth()) / float(stream.width) : 1.f;
-        const float px = holdCellPx.load() * out2src;
-        const double a100 = double(b.out.batch.a100ns), span = double(b.out.batch.b100ns) - a100;
-        bool pairHeld = false, pairFlash = false, pairUnexpl = false;
-        uint8_t cls = 0;   // the stage block: what this pair's compose carried
-        // the cut guard's answer for this pair: there once the GPU has the batch (the deferred path); the old path runs before it
-        const int guard = graph->cutAnswer(b.out.batch.identity.sourceFrameId);
-        holdGuardHeld += guard > 0; holdGuardUnknown += guard < 0;
-        for (uint32_t i = 0; i < b.out.batch.count; ++i) {
-            auto& f = b.out.batch.frames[i];
-            if (f.kind != FrameKind::Generated || !f.lease) continue;
-            const float t = float((double(f.pts100ns) - a100) / span);
-            if (!(t > 0.f && t < 1.f)) continue;   // a forecast (extrapolated) frame: not between the pair
-            if (!openDirect(f.lease->texture.Get())) { ++holdFail; continue; }
-            ID3D11Texture2D* G = opened[f.lease->texture.Get()].Get();
-            bool composed = false;
-            for (int k = 0; k < sides; ++k) {
-                const HoldPlan& p = j.hp[size_t(k)];
-                const ComposePick pick = PickCompose(p, j.flags[k], j.drawn, j.shed, guard);
-                pushmpc::HoldCompose::Pass pass;
-                pass.t = t; pass.camX = p.camDx * px; pass.camY = p.camDy * px; pass.camScale = p.camScale;
-                if (holdSplit) { pass.split = 0.5f * float(graph->workWidth()); pass.side = j.side[k]; if (k == 0) pass.flags |= pushmpc::HoldCompose::kDivider; }
-                if (pick.hold) {
-                    pass.flags |= p.whole ? pushmpc::HoldCompose::kWhole : pushmpc::HoldCompose::kMask;
-                    if (p.nearest) pass.flags |= pushmpc::HoldCompose::kNearest;
-                    pass.tSwitch = p.tSwitch;
-                    if (!p.whole && !holdPass.setMask(imm.Get(), p.mask, p.w, p.h, holdCoverW.load(), holdCoverH.load(), 2.0f)) { ++holdFail; continue; }
-                    pairHeld = true; pairFlash = pairFlash || p.whole; pairUnexpl = pairUnexpl || (!p.whole && (p.kinds & HoldPlan::Unexplained));
-                }
-                if (pick.line) pass.flags |= pushmpc::HoldCompose::kLineArt;
-                if (!pass.flags) continue;
-                if (!holdPass.compose(imm.Get(), G, A, B, pass)) { ++holdFail; continue; }
-                composed = true;
-                if (pick.line) ++holdLineFrames;
-                if (pass.flags & pushmpc::HoldCompose::kLineArt) cls |= pushmpc::stagecost::kLine;
-                if (pass.flags & pushmpc::HoldCompose::kWhole) cls |= pushmpc::stagecost::kWhole;
-                if (pass.flags & pushmpc::HoldCompose::kMask) cls |= pushmpc::stagecost::kMask;
-            }
-            if (composed) ++holdFrames;
-        }
-        holdPairs += pairHeld; holdFlashes += pairFlash; holdUnexplPairs += pairUnexpl;
-        if (ct >= 0) { routeTimerKind[ct] = 1; routeTimerClass[ct] = cls; routeTimer.end(imm.Get(), ct); }
-    }
-    // round 6b: the previous real frame (A) into a snapshot slot, on the D3D12 queue right after the pair's group (nothing
-    // later on the queue has overwritten it yet; the graph may reuse its texture once the host presented it). -1: no slot
-    // free or the copy could not be made (the caller composes the old way)
-    int snapshotPrev(ID3D12Resource* src) {
-        auto it = opened.find(src);
-        if (it == opened.end()) return -1;
-        D3D11_TEXTURE2D_DESC sd{}; it->second->GetDesc(&sd);
-        const int slot = holdSnapRing.Acquire(++holdJobSeq);
-        if (slot < 0) return -1;
-        auto giveBack = [&] { holdSnapRing.Composed(slot, holdSnapRing.ReadDone(slot)); return -1; };
-        auto& s = holdSnaps[size_t(slot)];
-        if (!s.tex || s.w != sd.Width || s.h != sd.Height || s.fmt != sd.Format) {
-            s = {};
-            D3D11_TEXTURE2D_DESC d{};
-            d.Width = sd.Width; d.Height = sd.Height; d.MipLevels = 1; d.ArraySize = 1; d.Format = sd.Format; d.SampleDesc = {1, 0};
-            d.Usage = D3D11_USAGE_DEFAULT;
-            d.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
-            // the bind flags of the repair's shared RGB textures (makeShared: the D3D11 -> D3D12 pattern this code already
-            // runs), fewer only when the format refuses them
-            HRESULT ch = E_FAIL;
-            for (const UINT bf : { UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET),
-                                   UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET), UINT(D3D11_BIND_SHADER_RESOURCE) }) {
-                d.BindFlags = bf;
-                if (SUCCEEDED(ch = d11->CreateTexture2D(&d, nullptr, &s.tex))) break;
-            }
-            ComPtr<IDXGIResource1> dr; HANDLE hd = nullptr;
-            if (FAILED(ch) || FAILED(s.tex.As(&dr)) ||
-                FAILED(dr->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &hd))) {
-                if (holdDeferFallback == 0) veyra::log::warn("pushcore", "hold compose: no snapshot texture (composed the old way)");
-                s = {}; return giveBack();
-            }
-            const HRESULT hr = ctx.device()->OpenSharedHandle(hd, IID_PPV_ARGS(&s.res));
-            CloseHandle(hd);
-            if (FAILED(hr)) { s = {}; return giveBack(); }
-            s.w = sd.Width; s.h = sd.Height; s.fmt = sd.Format;
-        }
-        const uint32_t a = holdCopyNext++ % 4;
-        if (!holdCopyAlloc[a] && FAILED(ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&holdCopyAlloc[a])))) return giveBack();
-        if (!holdCopyList) {
-            // made recording, on this allocator
-            if (FAILED(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, holdCopyAlloc[a].Get(), nullptr, IID_PPV_ARGS(&holdCopyList)))) return giveBack();
-        } else {
-            // the allocator's last list must be done (four in flight: a CPU wait on the submit thread, never on the D3D11 context)
-            if (!allocatorFree(holdCopyAllocValue[a], "hold copy list")) return giveBack();
-            if (FAILED(holdCopyAlloc[a]->Reset()) || FAILED(holdCopyList->Reset(holdCopyAlloc[a].Get(), nullptr))) { holdCopyList.Reset(); return giveBack(); }
-        }
-        barrier(holdCopyList.Get(), src, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        barrier(holdCopyList.Get(), s.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-        holdCopyList->CopyResource(s.res.Get(), src);
-        barrier(holdCopyList.Get(), src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-        barrier(holdCopyList.Get(), s.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        if (FAILED(holdCopyList->Close())) { holdCopyList.Reset(); return giveBack(); }
-        // the compose that read this slot last was issued on the D3D11 context already (Acquire gives only such slots)
-        if (const uint64_t r = holdSnapRing.ReadDone(slot)) ring.queue()->Wait(fence11in12.Get(), r);
-        ID3D12CommandList* lists[] = {holdCopyList.Get()};
-        ring.queue()->ExecuteCommandLists(1, lists);
-        if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(hold snapshot)")) return giveBack();
-        holdCopyAllocValue[a] = value12;
-        return slot;
-    }
-    // round 6b: a batch's deferred compose, from the poll: issued once the D3D12 fence has passed the batch (a check, no
-    // wait), on the D3D11 context, then the batch's outputs may go. ready = false: not yet (ask again at the next poll)
-    int composeDeferred(Batch& b, bool& ready) {
-        ready = true;
-        if (!b.hold.pending) return PUSHCORE_OK;
-        if (!pushmpc::held::HoldBatchReady(true, fence12->GetCompletedValue(), b.readyValue)) { ready = false; return PUSHCORE_OK; }
-        auto& s = holdSnaps[size_t(b.hold.snap)];
-        if (s.tex && openDirect(b.hold.realNow)) runCompose(b, b.hold, s.tex.Get(), opened[b.hold.realNow].Get());
-        else ++holdFail;
-        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(hold, deferred)")) return PUSHCORE_ERROR;
-        imm4->Flush();
-        b.hold.done11 = value11; b.hold.pending = false;
-        composeAfter11 = value11;
-        holdSnapRing.Composed(b.hold.snap, value11);
-        return PUSHCORE_OK;
-    }
-    void holdLogClose() {
-        veyra::log::info("pushcore", std::format("hold compose: {} pairs held ({} flash / impact pairs whole, {} with an unexplained object held), {} generated frames composed, {} with line art; "
-            "{} pairs gated (not animation), {} failures; block match {:.2f} ms a pair (planner thread); class {} (0 unknown, 1 feature, 2 TV limited, 3 mixed CG); "
-            "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs with over half the cells changed, {} with no plan (nothing composed); cut guard: {} pairs held, {} answer not known (whole holds only); {} Camera only plans after a whole-frame lay-in (camera scaled)",
-            holdPairs, holdFlashes, holdUnexplPairs, holdFrames, holdLineFrames, holdGated, holdFail, holdMatchMs.load(), animClassNow.load(), holdScrollPairs.load(), holdShedPairs,
-            signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs, holdGuardHeld, holdGuardUnknown, holdAfterLayIn));
-        // the path the composes took (the -Step mpchold proof: pairs actually deferred, not only the path asked for) and the
-        // route's D3D11 GPU times (timestamps after any queued wait: a compose p50 far below the FG group = the compose only)
-        veyra::log::info("pushcore", std::format("hold compose path: {} pairs deferred (no GPU wait on the host's D3D11 context), {} the old way ({}); "
-            "GPU per composed pair p50 {:.2f} p95 {:.2f} ms ({} timed), held-frame / flash test per frame p50 {:.2f} p95 {:.2f} ms ({} timed)",
-            holdDeferred, holdDeferFallback + (holdDeferCached == 0 ? holdPairs : 0), holdDeferCached == 0 ? "TEST ONLY switch PUSHMPC_HOLD_DEFER 0" : "no snapshot slot free",
-            costCompose.pct(0.5), costCompose.pct(0.95), costCompose.v.size(), costTest.pct(0.5), costTest.pct(0.95), costTest.v.size()));
-        holdPass.forgetViews();
-    }
-    // ---- source repair: setup ----
-    void initRepair() {
-        spanVfgOk = false;
-        if (!heldRoute() || !fg || multiplier < 2 || !heldEligible) return;
-        // round 8: the quick-start graph never arms the route (HeldFrames.h RouteArmed), so it never repairs: no span stream
-        // (a second VFG effect at the source size, at 4K behind the driver's VSR) in its open, its build or its memory
-        if (quickGraph) { veyra::log::info("pushcore", "source repair off on the quick-start graph (the held-frame route never arms here; the full graph has it)"); return; }
-        bool useVfg = vfgSpanStream();   // else PushFlow's stream, or a midpoint stream (RTX 20 / GTX as on AMD)
-        // PUSHMPC_SPAN_STREAM=fsr | frc (tests: a midpoint stream on any GPU) or flow (PushFlow where VFG would run)
-        const char* force = std::getenv("PUSHMPC_SPAN_STREAM");
-        const std::string forced = force ? force : "";
-        if (forced == "fsr" || forced == "frc" || forced == "flow") useVfg = false;
-        const bool useFlow = !useVfg && forced != "fsr" && forced != "frc" && veyra::pushflow::runtimeInstalled(runtimeDir);
-        if (!useVfg && !useFlow && !midStreamPossible()) { veyra::log::info("pushcore", "source repair off: the graph is not on VFG, PushFlow's runtime is not installed and no midpoint stream (AMD FRC, FSR 3.1) is available (held frames re-timed whole)"); return; }
-        if (repairEnvOff()) { veyra::log::info("pushcore", "source repair off (PUSHMPC_REGION_REPAIR=0)"); return; }
-        if (!holdRepairWanted()) { veyra::log::info("pushcore", "source repair off: Animation mode Off (drawings keep their own timing)"); return; }
-        if (holdOn && pushmpc::held::RepairModeOf(holdMode[0], holdMode[1]) == pushmpc::held::AnimMode::CameraOnly)
-            veyra::log::info("pushcore", "source repair for Camera only: whole-frame lay-ins only (pulldown repeats and held frames inside camera moves); drawings keep their own timing");
-        if (!repairPass.ready()) {
-            const auto ti = Clock::now();
-            if (!repairPass.init(d11.Get())) { veyra::log::warn("pushcore", "source repair unavailable (held frames re-timed whole, graph at k): " + repairPass.why()); return; }
-            veyra::log::info("pushcore", std::format("source repair shaders in {:.1f} ms", std::chrono::duration<double, std::milli>(Clock::now() - ti).count()));
-        }
-        const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
-        const bool p010 = stream.format == PUSHCORE_INPUT_P010;
-        const DXGI_FORMAT rgbFmt = p010 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
-        const auto t = Clock::now();
-        spanIsFlow = useFlow;
-        spanMid = 0;
-        if (!useVfg && !useFlow) {
-            if ((ctx.adapter().vendorId == 0x1002 || forced == "frc") && forced != "fsr" && veyra::gfx::AmfFrcBackend::runtimeInstalled() && spanFrc.initialize(ctx.device(), ring.queue(), w, h, rgbFmt, false)) spanMid = 1;
-#ifdef VEYRA_FSR_PAIR_API
-            if (!spanMid && spanFsr.initializeIndependent(ctx.device(), w, h, rgbFmt, false)) {
-                auto zeroTex = [&](DXGI_FORMAT f, ComPtr<ID3D12Resource>& r) {   // committed resources start zeroed
-                    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-                    D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1;
-                    d.Format = f; d.SampleDesc.Count = 1;
-                    return SUCCEEDED(ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r)));
-                };
-                if (zeroTex(DXGI_FORMAT_R16G16_FLOAT, fsrMotion) && zeroTex(DXGI_FORMAT_R32_FLOAT, fsrDepth)) spanMid = 2; else spanFsr.shutdown();
-#ifdef PUSHMPC_SPAN_LINE
-                spanLineOk = spanMid == 2 && lineNvofOn && spanLineStager.initialize(ctx.device(), 64) && spanLine.initialize(ctx.device(), w, h, rgbFmt, 0u, false);
-                spanLineCalls = 0;
-#endif
-            }
-#endif
-            if (!spanMid) { veyra::log::warn("pushcore", "source repair off: no midpoint span stream (AMD FRC, FSR 3.1) started"); return; }
-        } else if (useVfg) {
-            spanQuality = std::min<uint32_t>(gd.vfgQuality, 2u);
-            if (!spanVfg.initialize(ctx, runtimeDir, w, h, rgbFmt, veyra::pipeline::FrameBatch::Capacity, spanQuality, false, false)) {
-                veyra::log::warn("pushcore", "source repair off: the span stream (a second VFG effect) did not start");
-                return;
-            }
-            guardRules(spanVfg.cutGuard());
-            spanW = w; spanH = h; spanFmt = rgbFmt;   // the lazy Low stream (lowSpanPoll) is made at the same size
-            lowPolicy.Reset(); lowMemLogged = false; lowPairA = lowPairB = UINT64_MAX; lowParity = 0;
-        } else if (!spanFlow.initialize(ctx.device(), ring.queue(), runtimeDir, w, h, rgbFmt, veyra::pushflow::Encoding::Encoded, 1)) {
-            // tier 1 (the fast one): one frame per repaired part, at the source size
-            veyra::log::warn("pushcore", "source repair off: the span stream (PushFlow) did not start");
-            return;
-        }
-        auto spanShutdown = [&] { spanFlow.shutdown(); spanVfg.shutdown(); shutdownMid(); };
-        // made in D3D11 (UAV for the conversion, shared NT handle) and opened in D3D12, as the ingress ring is
-        auto makeShared = [&](RgbSlot& slot) {
-            D3D11_TEXTURE2D_DESC d{};
-            d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = rgbFmt; d.SampleDesc = {1, 0};
-            d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
-            d.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
-            if (FAILED(d11->CreateTexture2D(&d, nullptr, &slot.tex))) return false;
-            ComPtr<IDXGIResource1> dr; HANDLE hd = nullptr;
-            if (FAILED(slot.tex.As(&dr)) || FAILED(dr->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &hd))) return false;
-            const HRESULT hr = ctx.device()->OpenSharedHandle(hd, IID_PPV_ARGS(&slot.res));
-            CloseHandle(hd);
-            return SUCCEEDED(hr);
-        };
-        rgbSlots.assign(6, {});
-        for (auto& sl : rgbSlots) if (!makeShared(sl)) { veyra::log::warn("pushcore", "source repair off: RGB textures"); spanShutdown(); return; }
-        for (auto& rs : repSlots) if (!makeShared(rs)) { veyra::log::warn("pushcore", "source repair off: span texture"); spanShutdown(); return; }
-        if (spanMid && !makeShared(midSlot)) { veyra::log::warn("pushcore", "source repair off: midpoint texture"); spanShutdown(); return; }
-        midA = midB = midLast = UINT64_MAX;
-        {
-            D3D11_TEXTURE2D_DESC d{};
-            d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = p010 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12; d.SampleDesc = {1, 0};
-            d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-            if (FAILED(d11->CreateTexture2D(&d, nullptr, &repairOut))) { veyra::log::warn("pushcore", "source repair off: no NV12 / P010 UAV texture on this device"); spanShutdown(); return; }
-        }
-        if (!regionList) {
-            for (auto& a : regionAlloc) if (FAILED(ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)))) { spanShutdown(); return; }
-            if (FAILED(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, regionAlloc[0].Get(), nullptr, IID_PPV_ARGS(&regionList)))) { spanShutdown(); return; }
-            regionList->Close();
-        }
-        if (!repairQueries) {
-            D3D12_QUERY_HEAP_DESC qh{}; qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qh.Count = 32;
-            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
-            D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 32 * 8; bd.Height = 1; bd.DepthOrArraySize = 1;
-            bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            uint64_t freq = 0;
-            void* map = nullptr;
-            if (SUCCEEDED(ctx.device()->CreateQueryHeap(&qh, IID_PPV_ARGS(&repairQueries))) &&
-                SUCCEEDED(ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&repairQueryBuf))) &&
-                SUCCEEDED(ring.queue()->GetTimestampFrequency(&freq)) && freq > 0 && SUCCEEDED(repairQueryBuf->Map(0, nullptr, &map))) {
-                repairQueryMap = static_cast<const uint64_t*>(map); tsPerMs = double(freq) / 1000.0;
-            } else { repairQueries.Reset(); repairQueryBuf.Reset(); veyra::log::warn("pushcore", "source repair: no GPU timestamps (its cost is not measured)"); }
-        }
-        for (auto& v : repairQueryValue) v = 0;
-        repairQueryCur = -1;
-        spanVfgOk = true;
-        pairA = pairB = UINT64_MAX;
-        spanGuard.set(useVfg || !cutGuardWanted() ? nullptr : makeGuard(w, h, rgbFmt, "source repair"));   // VFG: the stream's own
-        startPlanner();
-        veyra::log::info("pushcore", std::format("source repair ready in {:.0f} ms: span stream {} at {}x{}, lookahead {}, graph {}x", msSince(t),
-            spanMid == 1 ? "AMD FRC (midpoints: twos exact, threes at 0.25 / 0.75)" : spanMid == 2 ? "FSR 3.1 (midpoints: twos exact, threes at 0.25 / 0.75)" : spanIsFlow ? "PushFlow (tier 1)" : "VFG (timestep mode)",
-            w, h, cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead, graphMultiplier));
-        layInPathLog();   // logs which path the lay-in takes (the harness reads it)
-    }
-    ID3D12GraphicsCommandList* regionBegin() {
-        const uint32_t a = regionListNext++ % 8;
-        if (!allocatorFree(regionAllocValue[a], "region list")) return nullptr;
-        if (FAILED(regionAlloc[a]->Reset()) || FAILED(regionList->Reset(regionAlloc[a].Get(), nullptr))) return nullptr;
-        regionCurAlloc = a;
-        if (repairQueries && repairQueryCur < 0) {   // the first list of a repaired frame: its start time
-            repairQueryCur = int(repairQueryNext++ % 16);
-            repairQueryValue[repairQueryCur] = 0;
-            regionList->EndQuery(repairQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(2 * repairQueryCur));
-        }
-        return regionList.Get();
-    }
-    // the end time of the repaired frame's span-stream work, resolved for collectRepairTimes
-    void regionEndTiming() {
-        if (repairQueryCur < 0) return;
-        const int q = repairQueryCur;
-        if (auto* l = regionBegin()) {
-            l->EndQuery(repairQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(2 * q + 1));
-            l->ResolveQueryData(repairQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(2 * q), 2, repairQueryBuf.Get(), uint64_t(16 * q));
-            if (regionSubmit()) repairQueryValue[q] = value12;
-        }
-        repairQueryCur = -1;
-    }
-    void collectRepairTimes() {
-        if (!repairQueryMap) return;
-        const uint64_t done = fence12->GetCompletedValue();
-        for (int q = 0; q < 16; ++q) {
-            if (!repairQueryValue[q] || repairQueryValue[q] > done) continue;
-            const uint64_t a = repairQueryMap[2 * q], b = repairQueryMap[2 * q + 1];
-            if (b > a) { costRepair.push(double(b - a) / tsPerMs); stage.push(pushmpc::stagecost::Repair, double(b - a) / tsPerMs); }
-            repairQueryValue[q] = 0;
-        }
-    }
-    // one midpoint call: out = mid(x, y) on the midpoint stream (keys say what x and y are, so a pair that starts where
-    // the last one ended feeds only its new end)
-    bool midpoint(ID3D12Resource* x, uint64_t xKey, ID3D12Resource* y, uint64_t yKey, RgbSlot& out, uint64_t ready11) {
-        ++midCalls;
-        const int64_t step = int64_t(sourceIntervalMs() * 10000.0);
-        if (spanMid == 1) {
-            auto feed = [&](ID3D12Resource* r, bool reset) {
-                auto* l = regionBegin(); if (!l) return false;
-                ring.queue()->Wait(fence11in12.Get(), ready11);
-                barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                const bool ok = spanFrc.capture(l, r);
-                barrier(l, r, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-                if (!regionSubmit() || !ok) return false;
-                return spanFrc.generate(midPts += step, reset);
-            };
-            // after a reset AMF needs its warm-up repeat (PushFPS feeds its first frame twice): x twice, then y
-            if (midLast != xKey && !(feed(x, true) && feed(x, false))) { midLast = UINT64_MAX; return false; }
-            if (!feed(y, false)) { midLast = UINT64_MAX; return false; }
-            midLast = yKey;
-            auto* l = regionBegin(); if (!l) return false;
-            if (out.readyValue11) ring.queue()->Wait(fence11in12.Get(), out.readyValue11);
-            barrier(l, out.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            const bool copied = spanFrc.copyOutput(l, out.res.Get());
-            barrier(l, out.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-            if (!regionSubmit()) return false;
-            spanFrc.submitted();
-            return copied;
-        }
-#ifdef VEYRA_FSR_PAIR_API
-        if (spanMid == 2) {
-            auto* l = regionBegin(); if (!l) return false;
-            ring.queue()->Wait(fence11in12.Get(), ready11);
-            if (out.readyValue11) ring.queue()->Wait(fence11in12.Get(), out.readyValue11);
-            const bool ok = spanFsr.generatePair(l, x, y, fsrMotion.Get(), fsrDepth.Get(), out.res.Get(), midLast == xKey, float(sourceIntervalMs()));
-#ifdef PUSHMPC_SPAN_LINE
-            if (ok && spanLineOk && holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed) &&
-                spanLine.composePair(ctx.device(), spanLineStager, l, x, y, nullptr, out.res.Get(), 0.5f)) ++spanLineCalls;
-#endif
-            if (!regionSubmit()) return false;
-            midLast = ok ? yKey : UINT64_MAX;
-            return ok;
-        }
-#endif
-        (void)x; (void)y; (void)xKey; (void)yKey; (void)out; (void)ready11; (void)step;
-        return false;
-    }
-    void shutdownMid() {
-        spanFrc.shutdown();
-#ifdef VEYRA_FSR_PAIR_API
-        spanFsr.shutdown();
-#endif
-#ifdef PUSHMPC_SPAN_LINE
-        if (spanLineCalls) veyra::log::info("pushcore", std::format("source repair: doubled-line fallback on {} FSR midpoints", spanLineCalls));
-        spanLine = veyra::pipeline::PushMpcLinePass{}; spanLineStager = veyra::pipeline::DescriptorStager{}; spanLineOk = false; spanLineCalls = 0;
-#endif
-        fsrMotion.Reset(); fsrDepth.Reset(); midSlot = {}; spanMid = 0; midA = midB = midLast = UINT64_MAX;
-    }
-    bool regionSubmit() {
-        if (FAILED(regionList->Close())) return false;
-        ID3D12CommandList* lists[] = {regionList.Get()};
-        ring.queue()->ExecuteCommandLists(1, lists);
-        if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(repair)")) return false;
-        regionAllocValue[regionCurAlloc] = value12;
-        return true;
-    }
-    static void barrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
-        D3D12_RESOURCE_BARRIER x{}; x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
-        l->ResourceBarrier(1, &x);
+        hold.holdOn = false;
+        if (!hold.wanted() || !heldEligible || !haveSettings || settings.heldFrames == 0 || !fg || multiplier < 2 || !hold.open(*this)) return;
+        startPlanner(false);
     }
 
-    // ---- source repair: classification (submit thread, as each frame's test result is read) ----
-    // submit thread: a frame's cell grid to the planner, and the plan of the frame kLookahead before it (its parts' next
-    // drawings are classified by then)
-    void queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts, bool repeat = false) {
-        if (!planner.joinable()) return;
-        {
-            std::lock_guard<std::mutex> lk(planMx);
-            PlanJob j; j.seq = seq; j.epoch = planEpoch; j.wholly = wholly; j.repeat = repeat; j.drawn = holdAnimNow.load(std::memory_order_relaxed); j.pts = pts; j.grid = std::move(grid);
-            planJobs.push_back(std::move(j));
-            if (!anyQueued) firstQueued = seq;
-            lastQueued = seq; anyQueued = true;
-            if (seq >= uint64_t(pushmpc::held::kLookahead)) {
-                const uint64_t q = seq - uint64_t(pushmpc::held::kLookahead);
-                // every frame up to q gets its plan, also frames that had no grid of their own (a discontinuity)
-                for (uint64_t f = anyPlanQueued ? lastPlanQueued + 1 : q; f <= q; ++f) { PlanJob pj; pj.seq = f; pj.epoch = planEpoch; pj.plan = true; planJobs.push_back(std::move(pj)); }
-                if (!anyPlanQueued || q > lastPlanQueued) { lastPlanQueued = q; anyPlanQueued = true; }
-            }
-        }
-        planCv.notify_all();
-        while (slotOf.size() > kIngressSlots) slotOf.erase(slotOf.begin());
-    }
-    // submit thread: may seq go to the graph (HeldFrames.h PlanReady)? Never waits: a frame stays in the queue while a
-    // plan it needs is being made, and the next pump (a submit, the caller's poll) asks again. final (end of stream, pause,
-    // the route going off): the plans not asked for yet are asked for now (their frames + kLookahead will not come).
-    // The cascade's rule (s's parts' future ends, <= s + kLookahead, repaired first from their own plans) applies in
-    // repair mode only: without the source repair there is no cascade to wait for.
     bool planReady(uint64_t seq, bool final, bool deadline = false) {
-        std::lock_guard<std::mutex> lk(planMx);
-        if (final && anyQueued && seq <= lastQueued && (!anyPlanQueued || lastPlanQueued < lastQueued)) {
-            for (uint64_t q = anyPlanQueued ? lastPlanQueued + 1 : firstQueued; q <= lastQueued; ++q) { PlanJob pj; pj.seq = q; pj.epoch = planEpoch; pj.plan = true; planJobs.push_back(std::move(pj)); }
-            lastPlanQueued = lastQueued; anyPlanQueued = true;
-            planCv.notify_all();
-        }
-        pushmpc::held::PlanView v;
-        v.havePlan = plans.count(seq) != 0;
-        v.repairedAhead = repairedAhead.count(seq) != 0;
-        v.anyQueued = anyQueued; v.lastQueued = lastQueued;
-        v.anyDone = anyPlanDone; v.lastDone = lastPlanDone;
-        const bool ok = pushmpc::held::PlanReady(seq, final, repairMode() && cascadeOn(), v, deadline);
-        if (ok && deadline && !v.havePlan && !v.repairedAhead && v.anyQueued && seq <= v.lastQueued && !(v.anyDone && v.lastDone >= seq)) {
-            ++planDeadlineGone;   // P361 (per graph)
-            if (planDeadlineGone <= 6 || std::chrono::duration<double, std::milli>(Clock::now() - planDeadlineLast).count() >= 250.0) {
-                planDeadlineLast = Clock::now();
-                veyra::log::info("pushcore", std::format("queue: source frame {} went at the presentation deadline without its plan (planned up to {}){}: no repair or hold compose for it ({} such frame(s) this graph)",
-                    seq, v.anyDone ? std::to_string(v.lastDone) : std::string("none"), drainGate.On() ? " (drain)" : "", planDeadlineGone));
-            }
-        }
-        return ok;
+        return planner.planReady(seq, { final, deadline, repairMode() && repair.cascadeOn(), repair.isAhead(seq), drainGate.On() });
     }
-    void startPlanner() {
-        if (planner.joinable()) return;
-        { std::lock_guard<std::mutex> lk(planMx); planStop = false; planJobs.clear(); plans.clear(); anyPlanDone = false; lastPlanDone = 0; }
-        planner = std::thread([this] { plannerLoop(); });
+    void startPlanner(bool repairs) {
+        planner.start({ hold.holdOn, hold.holdSplit, { hold.holdMode[0], hold.holdMode[1] }, { hold.holdFlg[0], hold.holdFlg[1] } }, repairs, { testOff("vetoes"), testOff("layin") });
     }
-    void stopPlanner() {
-        if (!planner.joinable()) return;
-        { std::lock_guard<std::mutex> lk(planMx); planStop = true; }
-        planCv.notify_all();
-        planner.join();
-    }
-    void plannerLoop() {
-        using namespace pushmpc::held;
-        uint64_t epoch = UINT64_MAX;
-        noiseFloor.Reset();   // the thread runs per graph: a new clip or a rebuilt graph learns its noise again
-        for (;;) {
-            PlanJob j;
-            {
-                std::unique_lock<std::mutex> lk(planMx);
-                planCv.wait(lk, [&] { return planStop || !planJobs.empty(); });
-                if (planStop) return;
-                plBacklogMax = std::max(plBacklogMax, planJobs.size());
-                j = std::move(planJobs.front()); planJobs.pop_front();
-            }
-            const auto jobT = Clock::now();
-            if (j.epoch != epoch) { epoch = j.epoch; gridOf.clear(); regionOf.clear(); whollyHeld.clear(); repeatSeq.clear(); cadenceHist.Reset(); meanOf.clear(); objOf.clear(); marksOf.clear(); holdOf.clear(); camFixOf.clear(); filmSwitchOf.clear(); ptsOf.clear(); filmTime.Reset(); slidX.clear(); slidY.clear(); }
-            if (!j.plan) {
-                ptsOf[j.seq] = j.pts; while (ptsOf.size() > 8) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly, j.repeat, j.drawn);
-                const double ms = msSince(jobT); ++plClassN; plClassMs += ms; plClassMax = std::max(plClassMax, ms);
-                continue;
-            }
-            PlanResult r;
-            try {
-                auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = regionOf.find(q); return it == regionOf.end() ? nullptr : &it->second; };
-                auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
-                // P44: also for Camera only's hold compose (no span stream): the drawn evidence needs the exact partial holds (CPU only)
-                if (spanVfgOk || holdOn) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats);
-                { static const bool noVetoes = testOff("vetoes"); if (noVetoes) r.groups = WholeOnOwnPair(j.seq, whollyHeld, gridAt(j.seq)); }   // TEST ONLY
-                { static const bool noLayIn = testOff("layin"); if (noLayIn) r.groups.clear(); }   // TEST ONLY (round 17): planned, nothing laid in
-                if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
-                const auto wh = whollyHeld.find(j.seq);
-                r.wholly = wh != whollyHeld.end() && wh->second;
-                r.repeat = repeatSeq.count(j.seq) != 0;
-                if (const auto g = gridOf.find(j.seq); g != gridOf.end() && g->second.cell) r.cellPx = float(g->second.cell);
-            } catch (...) { r.groups.clear(); }
-            planThr = noiseFloor.Threshold(); planNoise = noiseFloor.Value();
-            if (planStats.trace) {   // PUSHMPC_REPAIR_TRACE=1 (test only): every judged part of the plan (round 16)
-                for (const auto& q : planStats.parts)
-                    veyra::log::info("pushcore", std::format("repair trace: source frame {} part {} -> {}: {} cells, {} interior, {} redrawn at d1: {}", q[0], q[1], q[2], q[3], q[4], q[5], q[6] ? "held as drawn" : "laid in"));
-                planStats.parts.clear();
-            }
-            { const double ms = msSince(jobT); ++plPlanN; plPlanMs += ms; plPlanMax = std::max(plPlanMax, ms); }
-            {
-                std::lock_guard<std::mutex> lk(planMx);
-                if (j.epoch == planEpoch) {
-                    plans[j.seq] = std::move(r);
-                    lastPlanDone = anyPlanDone ? std::max(lastPlanDone, j.seq) : j.seq; anyPlanDone = true;
-                }
-                while (plans.size() > 32) plans.erase(plans.begin());
-            }
-            planCv.notify_all();
-        }
-    }
-    // planner thread
-    void classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, bool repeat = false, bool drawn = false) {
-        if (!grid.ok()) return;
-        auto prev = gridOf.find(seq - 1);
-        whollyHeld[seq] = wholly;
-        while (whollyHeld.size() > 16) whollyHeld.erase(whollyHeld.begin());
-        if (repeat) repeatSeq.insert(seq); else repeatSeq.erase(seq);
-        while (repeatSeq.size() > 16) repeatSeq.erase(repeatSeq.begin());
-        if (prev != gridOf.end() && seq > 0) {
-            // a repeat's coding noise is not the clip's noise floor (it is louder than a drawing's hold)
-            if (wholly && !repeat) noiseFloor.Push(pushmpc::held::CellChangeP99(prev->second, grid));
-            regionOf[seq] = pushmpc::held::CompareRegions(prev->second, grid, noiseFloor.Threshold());
-            // round 16: a phase-locked repeat shows the frame before it: nothing changed (its coding noise is no part); one
-            // with a mover of its own is not a pure repeat (planned as it is, not wholly held)
-            if (repeat && pushmpc::held::RepeatHasMover(regionOf[seq], uint32_t(pushmpc::held::kMinGroupShare * double(regionOf[seq].cells)) + 1)) {
-                repeat = false; whollyHeld[seq] = false; repeatSeq.erase(seq); ++repeatMovers;
-            }
-            if (repeat) pushmpc::held::MarkRepeat(regionOf[seq]);
-            cadenceHist.Push(seq, regionOf[seq]);
-        }
-        gridOf[seq] = std::move(grid);
-        if (holdOn) holdClassify(seq, drawn);
-        while (gridOf.size() > 16) gridOf.erase(gridOf.begin());     // d0 - 1 (the step signature) .. s + kCascadeLookahead
-        while (regionOf.size() > 16) regionOf.erase(regionOf.begin());
-    }
-    // the RGB copy of a source frame (converted once, cached in a small ring)
-    RgbSlot* rgbOf(uint64_t seq) {
-        for (auto& r : rgbSlots) if (r.seq == seq) return &r;
-        auto it = slotOf.find(seq);
-        if (it == slotOf.end()) return nullptr;
-        auto& r = rgbSlots[rgbNext++ % rgbSlots.size()];
-        if (!repairPass.toRgb(imm.Get(), inSlots[it->second].tex.Get(), r.tex.Get(), (stream.width + 1) & ~1u, (stream.height + 1) & ~1u)) return nullptr;
-        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(rgb)")) return nullptr;
-        r.seq = seq; r.readyValue11 = value11;
-        return &r;
-    }
-    // the plan of seq off the planner, if it is there (never waits: planReady let the frame go only once its plan and its
-    // future ends' plans were made; at the end of a stream a missing one is skipped)
+    // the plan of seq as the graph and the repair take it: its holds through the still gate, the split's side without a repair
     bool takePlan(uint64_t seq, PlanResult& out) {
-        std::lock_guard<std::mutex> lk(planMx);
-        auto it = plans.find(seq);
-        if (it == plans.end()) return false;
-        out = std::move(it->second); plans.erase(it);
-        if (holdOn) {
+        if (!planner.takePlan(seq, out)) return false;
+        if (hold.holdOn) {
             // P40: where the content is not drawn (the live-action gate closed), a flash / impact hold needs the still gate
-            if (transientsWanted() && !animationGate()) { stillFilter(seq, out.hold[0]); stillFilter(seq, out.hold[1]); }
-            holdReady[seq] = { std::move(out.hold[0]), std::move(out.hold[1]) }; while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
+            if (transientsWanted() && !animationGate(settings.heldFrames)) { stillFilter(seq, out.hold[0]); stillFilter(seq, out.hold[1]); }
+            hold.holdReady[seq] = { std::move(out.hold[0]), std::move(out.hold[1]) }; while (hold.holdReady.size() > 32) hold.holdReady.erase(hold.holdReady.begin());
         }
-        if (holdSplit) clipRepairToSplit(out, seq);
+        if (hold.holdSplit) hold.clipRepairToSplit(out, seq);
         return true;
-    }
-    // repairs the held parts of p's frame in place (its ingress slot), before the graph takes it. The full cascade
-    // (research P8, HeldFrames.h CascadeEnds): the frames its parts' pairs end at are repaired first, from their own
-    // plans, so a part's pair has repaired frames at both ends (d0 is behind p and was repaired when it went to the graph)
-    // Round 7 (RepairSequence.h): the repair of repJob.p as a sequence of steps, the same steps in the same order as before
-    // (the cascade's future ends, then the frame itself); each step's lay-in follows its span work at once (the GPU wait).
-    void repairStart() {
-        using namespace pushmpc::held;
-        lowSpanPoll();
-        Pending& p = repJob.p;
-        repJob.own = false;
-        if (repairedAhead.erase(p.seq)) { repSeq.Start({}, false); return; }   // repaired already, as a future end of a frame before it
-        collectRepairTimes();
-        if (!takePlan(p.seq, repJob.plan)) { ++repairWhy[2]; repSeq.Start({}, false); return; }
-        repJob.own = true;
-        repSeq.Start(cascadeOn() ? CascadeEnds(repJob.plan.groups, p.seq) : std::vector<uint64_t>{}, true);
-    }
-    // runs the steps; done = every step's lay-in issued (the frame may go to the graph; always within this call)
-    int repairAdvance(bool& done) {
-        using Act = pushmpc::held::RepairSequence::Act;
-        done = false;
-        for (;;) {
-            uint64_t e = 0;
-            switch (repSeq.Next(e)) {
-            case Act::RepairEnd: {
-                if (repairedAhead.count(e)) break;
-                auto w = waiting.find(e);
-                if (w == waiting.end()) break;
-                PlanResult pe;
-                if (!takePlan(e, pe)) { ++cascadeMissed; break; }
-                const int rc = repairWith(w->second, pe, false);
-                if (rc != PUSHCORE_OK) return rc;
-                repairedAhead.insert(e); ++cascadeEnds;
-                break;
-            }
-            case Act::RepairOwn: {
-                while (repairedAhead.size() > 16) repairedAhead.erase(repairedAhead.begin());
-                const int rc = repairWith(repJob.p, repJob.plan, true);
-                if (rc != PUSHCORE_OK) return rc;
-                break;
-            }
-            case Act::Done:
-                done = true;
-                return PUSHCORE_OK;
-            }
-        }
-    }
-    // the lay-in of layIn on the D3D11 context: one pass lays every part into the frame's ingress slot (via the scratch: it
-    // reads the slot and writes the scratch), the masks disjoint (AssignOwners), with detail matching (research P6). The
-    // caller queued the D3D11 context's GPU wait for the span work before it
-    int issueLayIn() {
-        const LayIn& j = layIn;
-        Pending* target = nullptr;
-        if (j.own) target = &repJob.p;
-        else if (auto w = waiting.find(j.seq); w != waiting.end()) target = &w->second;
-        ++layIns;
-        if (!target) return PUSHCORE_OK;   // the cascade end left the queue (not expected: it is behind the frame)
-        const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
-        std::vector<const std::vector<uint8_t>*> partMasks;
-        ID3D11Texture2D* partTex[pushmpc::RegionRepair::kMaxParts] = {};
-        for (uint32_t i = 0; i < j.produced; ++i) { partMasks.push_back(&j.masks[i]); partTex[i] = repSlots[i].tex.Get(); }
-        bool any = false;
-        if (!repairPass.setMasks(imm.Get(), partMasks, j.mw, j.mh, std::max(0.5f, 8.0f * float(stream.width) / 3840.0f / j.cellPx)) ||
-            !repairPass.repair(imm.Get(), inSlots[j.slot].tex.Get(), partTex, j.produced, repairOut.Get(), w, h, j.shifts, !repairDetailOff())) ++repairWhy[7];
-        else {
-            imm->CopySubresourceRegion(inSlots[j.slot].tex.Get(), 0, 0, 0, 0, repairOut.Get(), 0, nullptr);
-            if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(repair)")) return PUSHCORE_ERROR;
-            for (uint32_t i = 0; i < j.produced; ++i) repSlots[i].readyValue11 = value11;
-            // the RGB copy of this frame (if any) is stale now
-            for (auto& r : rgbSlots) if (r.seq == j.seq) r.seq = UINT64_MAX;
-            any = true; repairedParts += j.produced;
-        }
-        if (any) {
-            imm4->Flush();
-            target->copyValue = value11;   // the graph waits for the repaired slot
-            ++repairedFrames; repairedWholly += j.wholly;
-            repairedSeq.insert(j.seq);   // the route block's repaired share, counted when it goes to the graph
-            while (repairedSeq.size() > 64) repairedSeq.erase(repairedSeq.begin());
-            routeProof(j.seq, j.pts, j.wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
-            pendingRepairMs = costRepair.pct(0.5) > 0 ? costRepair.pct(0.5) : 3.0;
-            if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", j.seq, j.groups, j.firstFrom, j.firstTo, j.firstT, planThr.load())); }
-            if (repairLines < 40 || planStats.trace) { ++repairLines; veyra::log::info("pushcore", std::format("source repair: lay-in for source frame {} (pts {:.3f} s), {} part(s), {}", j.seq, double(j.pts) / 1e7, j.produced, j.wholly ? "wholly held" : "partly held")); }
-        }
-        return PUSHCORE_OK;
-    }
-    // the drawn evidence of one planned frame (the content gate, animationGate): wholly held frames and exact partial holds
-    void pushDrawnEvidence(const PlanResult& plan, uint64_t seq, int64_t pts) {
-        using namespace pushmpc::held;
-        bool exact = false;
-        for (const auto& g : plan.groups) exact |= IsExactRepeat(g);
-        // round 16: a phase-locked repeat (a pulldown) is repaired as a wholly held frame, but it says nothing about drawings
-        const DrawnPush d = DrawnEvidencePush(plan.repeat, plan.wholly, exact);
-        evidence.Push(d.evidence);
-        partialEvidence.Push(d.partial);
-        if (planStats.trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", seq, double(pts) / 1e7,
-            plan.repeat ? "a repeat (none)" : plan.wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
-    }
-    int repairWith(Pending& p, PlanResult& plan, bool own) {
-        using namespace pushmpc::held;
-        auto& groups = plan.groups;
-        const bool wholly = plan.wholly;
-        pushDrawnEvidence(plan, p.seq, p.pts);
-        if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
-        // round 18 (HeldFrames.h LayInAllowed): a partly held frame steps aside (its held parts keep their source drawing)
-        if (!LayInAllowed(wholly, plan.repeat)) { ++partlyKept; return PUSHCORE_OK; }
-        // round 18 (HeldFrames.h LayInPart): of a wholly held frame only the whole-frame plan (repeat, pan) is laid in; P51
-        // (HoldPlan.h LayInPartFor): Camera only by its own rule, the whole-frame plan only (no hold compose: Full's rule)
-        { const AnimMode rm = holdOn ? RepairModeOf(holdMode[0], holdMode[1]) : AnimMode::Full;
-          const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [rm](const RepairGroup& g) { return !LayInPartFor(rm, g); }), groups.end());
-          partsKept += before - groups.size(); if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; } }
-        // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
-        // not at s + 1 would step forward and back): the live-action gate (a wholly held frame always passes) and the
-        // budget, 85 % of a source frame at p95 for the graph and the repair together. Over it, at most one new span per
-        // frame, the largest part first; when the graph alone is over it, no new partial span.
-        {
-            for (auto it = spanDecision.begin(); it != spanDecision.end();) { if (std::get<1>(it->first) <= p.seq) it = spanDecision.erase(it); else ++it; }
-            const double budget = 0.85 * sourceIntervalMs(), graphP95 = costFull.pct(0.95), repP95 = costRepair.pct(0.95);
-            static const bool noBudget = testOff("budget");   // TEST ONLY (round 17): every span admitted (deterministic arms)
-            const bool graphOver = !noBudget && graphP95 > 0 && graphP95 >= budget;
-            const bool over = !noBudget && (graphOver || (graphP95 > 0 && repP95 > 0 && graphP95 + repP95 > budget));
-            std::sort(groups.begin(), groups.end(), [](const RepairGroup& x, const RepairGroup& y) { return x.cells > y.cells; });
-            // round 17: a wholly held frame needs the drawn evidence too (a dropped frame of a game or a camera recording is
-            // wholly held); a phase-locked repeat (a pulldown: a copy of the frame before by measurement) does not, nor a
-            // wholly held frame inside a locked cadence (irregular dropped frames never lock)
-            const RepairGateWhy gw = RepairGate(animationGate(), wholly, plan.repeat, cadenceLockedSeq.count(p.seq) != 0);
-            const bool gate = gw != RepairGateWhy::Closed;
-            ++gateWhy[size_t(gw)];
-            if (planStats.trace && !groups.empty()) veyra::log::info("pushcore", std::format("repair trace: gate at source frame {} (pts {:.3f} s): {}", p.seq, double(p.pts) / 1e7,
-                gw == RepairGateWhy::Drawn ? "drawn evidence" : gw == RepairGateWhy::Repeat ? "a phase-locked repeat" : gw == RepairGateWhy::LockedCadence ? "a wholly held frame in a locked cadence" : "closed"));
-            // over the budget, a span that would be dropped goes to the lazy VFG Low stream when it runs and fits
-            const bool lowRoute = !spanIsFlow && !spanMid && spanQuality > 0;
-            const bool lowOk = lowRoute && lowReady();
-            bool admittedNew = false, lowNew = false;
-            std::vector<RepairGroup> keep;
-            routes.clear();
-            for (auto& g : groups) {
-                const auto key = std::make_tuple(g.d0, g.d1, g.pairFrom);
-                auto it = spanDecision.find(key);
-                if (it == spanDecision.end()) {
-                    int why = -1;
-                    SpanRoute route = SpanRoute::Main;
-                    if (!gate) why = 0;
-                    else if (g.redrawn) why = 9;   // round 16: redrawn at the span's first frame: held as drawn for the whole span
-                    else if (!wholly && graphOver) why = 1;
-                    else if (over && admittedNew) {
-                        route = lowRoute ? lowPolicy.RouteOverBudget(lowOk, graphP95, repP95, 0.0, budget, lowNew) : SpanRoute::Drop;
-                        if (route == SpanRoute::Low) lowNew = true; else why = 8;
-                    }
-                    if (why >= 0) route = SpanRoute::Drop;
-                    it = spanDecision.emplace(key, uint8_t(route)).first;
-                    if (why >= 0) ++repairWhy[why]; else if (route == SpanRoute::Main) admittedNew = true;
-                }
-                if (it->second != uint8_t(SpanRoute::Drop)) { keep.push_back(std::move(g)); routes.push_back(it->second); }
-            }
-            groups.swap(keep);
-            if (groups.empty()) return PUSHCORE_OK;
-        }
-        const float cellPx = plan.cellPx;
-        uint32_t produced = 0;
-        // round 7: what the lay-in needs, kept until it is issued (the parts' masks copied; their span frames in repSlots)
-        LayIn job;
-        job.seq = p.seq; job.own = own; job.slot = p.slot; job.wholly = wholly; job.pts = p.pts; job.cellPx = cellPx;
-        job.groups = uint32_t(groups.size()); job.firstFrom = groups[0].pairFrom; job.firstTo = groups[0].d1; job.firstT = groups[0].t;
-        for (size_t gi = 0; gi < groups.size(); ++gi) {
-            const auto& g = groups[gi];
-            if (produced >= pushmpc::RegionRepair::kMaxParts) break;
-            RgbSlot& rs = repSlots[produced];
-            const bool low = gi < routes.size() && routes[gi] == uint8_t(SpanRoute::Low);
-            if (low && !lowReady()) { ++repairWhy[5]; continue; }   // released under a running span (not expected: 600 idle frames)
-            // the pair: from d0, or from the substitution frame (a part redrawn inside the span and kept: HeldFrames.h)
-            RgbSlot* a = rgbOf(g.pairFrom); RgbSlot* b = rgbOf(g.d1);
-            if (!a || !b || a == b) { ++repairWhy[3]; continue; }
-            // every stream ends with its picture in rs (COPY_DEST) and its last list l open; why: what failed (repairWhy)
-            ID3D12GraphicsCommandList* l = nullptr; veyra::pipeline::CutGuard* guard = nullptr; unsigned gp = 1; int why = 0;
-            if (spanMid) {
-                // a midpoint stream: phase t by halving (twos exact; threes 0.25 / 0.75 from the cached midpoint M)
-                const MidpointPlan mp = PlanMidpoints(g.t, 2);
-                const uint64_t ready = std::max(a->readyValue11, b->readyValue11);
-                bool ok = true;
-                if (mp.calls == 1) ok = midpoint(a->res.Get(), g.pairFrom, b->res.Get(), g.d1, rs, ready);
-                else {
-                    if (midA != g.pairFrom || midB != g.d1) {
-                        midA = midB = UINT64_MAX;
-                        ok = midpoint(a->res.Get(), g.pairFrom, b->res.Get(), g.d1, midSlot, ready);
-                        if (ok) { midA = g.pairFrom; midB = g.d1; }
-                    }
-                    const uint64_t mKey = (1ull << 63) | (g.pairFrom << 20) | g.d1;   // M's key as an input of the stream
-                    if (ok) ok = mp.side[1] == 0 ? midpoint(a->res.Get(), g.pairFrom, midSlot.res.Get(), mKey, rs, ready)
-                                                 : midpoint(midSlot.res.Get(), mKey, b->res.Get(), g.d1, rs, ready);
-                }
-                if (!ok) { midA = midB = midLast = UINT64_MAX; ++repairWhy[5]; continue; }
-                if (std::fabs(mp.t - g.t) > 1e-3f) { ++midApprox; midErrSum += std::fabs(mp.t - g.t); }
-                l = regionBegin(); if (!l) return PUSHCORE_ERROR;
-                barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            } else if (spanIsFlow) {
-                // PushFlow: pack the pair at t (only the time plane when the pair is the one it holds), run, resolve
-                l = regionBegin(); if (!l) return PUSHCORE_ERROR;
-                ring.queue()->Wait(fence11in12.Get(), std::max(a->readyValue11, b->readyValue11));
-                if (rs.readyValue11) ring.queue()->Wait(fence11in12.Get(), rs.readyValue11);
-                const bool same = pairA == g.pairFrom && pairB == g.d1;
-                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                const bool packed = spanFlow.pack(l, a->res.Get(), b->res.Get(), g.t, same, g.pairFrom + 1, g.d1 + 1);
-                if (!regionSubmit()) return PUSHCORE_ERROR;
-                const bool ran = packed && spanFlow.infer();
-                l = regionBegin(); if (!l) return PUSHCORE_ERROR;
-                barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-                why = !packed ? kWhyCapture : !ran ? kWhyGenerate : !spanFlow.resolve(l, a->res.Get(), b->res.Get(), rs.res.Get()) ? kWhyCopy : 0;
-                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-                pairA = why ? UINT64_MAX : g.pairFrom; pairB = why ? UINT64_MAX : g.d1;
-            } else {
-            // the VFG span stream of this span: the main one, or the lazy Low one (each holds its own pair and parity)
-            auto& sv = low ? spanLow : spanVfg;
-            uint64_t& hA = low ? lowPairA : pairA; uint64_t& hB = low ? lowPairB : pairB; int& par = low ? lowParity : pairParity;
-            // the pair into the span stream (parity: A then B), unless it holds it already
-            if (hA != g.pairFrom || hB != g.d1) {
-                l = regionBegin(); if (!l) return PUSHCORE_ERROR;
-                ring.queue()->Wait(fence11in12.Get(), std::max(a->readyValue11, b->readyValue11));
-                const unsigned pa = unsigned(par), pb = unsigned(par ^ 1);
-                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                using CaptureMode = veyra::pipeline::VfgBackend::CaptureMode;   // A: no pair test (reset); B: the A/B pair test
-                const bool ok = sv.capture(l, a->res.Get(), pa, CaptureMode::ResetPair) && sv.capture(l, b->res.Get(), pb, CaptureMode::ComparePair);
-                for (auto* r : { a->res.Get(), b->res.Get() }) barrier(l, r, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-                if (!regionSubmit() || !ok) { hA = hB = UINT64_MAX; ++repairWhy[4]; continue; }
-                hA = g.pairFrom; hB = g.d1; par ^= 1;   // B's parity is the generate parity
-            }
-            gp = unsigned(par);   // after the flip: the parity B went into
-            if (!sv.generateAt(gp, g.t, 1)) { hA = hB = UINT64_MAX; ++repairWhy[5]; continue; }
-            l = regionBegin(); if (!l) return PUSHCORE_ERROR;
-            if (rs.readyValue11) ring.queue()->Wait(fence11in12.Get(), rs.readyValue11);   // the last repair read it
-            barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            why = sv.copyOutput(l, rs.res.Get(), gp) ? 0 : kWhyCopy;
-            guard = sv.cutGuard();   // it tested the pair at the capture
-            lowParts += low && !why;
-            }
-            // the ONE hold on cuts, the last step of every stream (PushCoreSpanGuard.h); the pair's first frame may be a substituted one
-            spanGuard.hold(l, rs.res.Get(), { a->res.Get(), g.pairFrom }, { b->res.Get(), g.d1 }, g.t > 0.5f, guard, gp);
-            barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-            if (!regionSubmit()) return PUSHCORE_ERROR;
-            spanGuard.submitted(fence12.Get(), value12);
-            if (why) { ++repairWhy[why]; continue; }
-            // this part's span frame is in rs: laid in below, all parts in one pass (camera residual: cells -> pixels)
-            job.masks.push_back(g.mask);
-            job.shifts[2 * produced] = g.shiftX * cellPx; job.shifts[2 * produced + 1] = g.shiftY * cellPx;
-            job.mw = g.w; job.mh = g.h; ++produced;
-            repairSubstitutions += g.pairFrom != g.d0; repairShifted += g.shiftX != 0.f || g.shiftY != 0.f; repairCarved += g.carved;
-        }
-        job.produced = produced;
-        if (!produced) { regionEndTiming(); return PUSHCORE_OK; }
-        // P51: the phase of a whole-frame lay-in, for the hold plan of the pair after it (composeHolds: CameraAfterLayIn)
-        if (groups[0].whole) { wholeLaidOf[p.seq] = { groups[0].t, groups[0].d1 }; while (wholeLaidOf.size() > 16) wholeLaidOf.erase(wholeLaidOf.begin()); }
-        // the D3D11 context waits on the GPU for the span work, and with it for every frame generation group queued before
-        // it on the graph's queue (and so does every D3D11 command the host queues after it), but the CPU goes on and the
-        // graph's queue stays fed (the only path since round 10: see repJob)
-        imm4->Wait(fence12in11.Get(), value12);
-        layIn = std::move(job);
-        const int rc = issueLayIn();
-        regionEndTiming();
-        return rc;
     }
     // The ONE handout (HDRC-2d): every output producer (the graph's DIRECT and COPY egress, Intel VPL, XeFG) hands a
     // finished frame to the host here. o = the frame as its producer made it (ready fence + value, kind, pts, source,
@@ -4607,7 +3363,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             slot.held = true;
             o.texture = slot.tex.Get();
             o.readyFence = fence12in11.Get();   // the flush's signal (a DIRECT hold compose is waited there: composeAfter11)
-            copyJobs.push_back({src, &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}});
+            copyJobs.push_back({src, &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}, o.sourceIndex});
             copyWaiting.push_back(count);
             if (graphLease) pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
         } else if (graphLease) {
@@ -4641,7 +3397,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             const uint32_t i = b.next;
             if (b.hold.pending) {   // round 6b: the deferred hold compose first (issued only once the GPU has the batch; no wait)
                 bool ok = true;
-                const auto tc = Clock::now(); const int rc = composeDeferred(b, ok); p419Compose += p419Ms(tc);
+                const auto tc = Clock::now(); const int rc = hold.composeDeferred(*this, *graph, b, ok); p419Compose += p419Ms(tc);
                 if (rc != PUSHCORE_OK) return PUSHCORE_ERROR;
                 if (!ok) break;
             }
@@ -4823,7 +3579,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     void dropQueued() {
         vpl.dropJobs();
         batches.clear();
-        holdSnapRing.Release();   // their deferred composes never come (the read values stay for the next copies)
+        hold.holdSnapRing.Release();   // their deferred composes never come (the read values stay for the next copies)
         pendingCopyLeases.clear();
         if (xefg) { xefg->flush(); xlastPts = INT64_MIN; }
         clearHeldQueues();
@@ -4865,30 +3621,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (ring.initialized()) ring.drainQueue();
         }
         setPhase("teardown: source repair planner");
-        stopPlanner();
+        planner.stop();
         if (headN[1] + headN[2] + headN[3] + headN[4] + headN[5])   // round 14 (log only)
             veyra::log::info("pushcore", std::format("queue head held (this graph, armed): by a graph slot {:.0f} ms, by its repair under way {:.0f} ms, by the re-timer's look-ahead {:.0f} ms, by its test read {:.0f} ms, by its plan {:.0f} ms; free {:.0f} ms ({} pumps)",
                 headMs[1], headMs[2], headMs[3], headMs[4], headMs[5], headMs[0], headN[0] + headN[1] + headN[2] + headN[3] + headN[4] + headN[5]));
         for (auto& v : headMs) v = 0; for (auto& v : headN) v = 0; headWhy = -1; p437Seq = p437HeadSeq = UINT64_MAX;   // P437
-        if (plClassN || plPlanN)   // round 14 (log only): the planner thread's own time (the CPU it spends per source frame)
-            veyra::log::info("pushcore", std::format("planner (this graph): {} frame(s) classified, mean {:.2f} ms, longest {:.2f} ms; {} plan(s), mean {:.2f} ms, longest {:.2f} ms; longest backlog {} job(s)",
-                plClassN, plClassN ? plClassMs / double(plClassN) : 0.0, plClassMax, plPlanN, plPlanN ? plPlanMs / double(plPlanN) : 0.0, plPlanMax, plBacklogMax));
-        plClassN = plPlanN = 0; plClassMs = plClassMax = plPlanMs = plPlanMax = 0; plBacklogMax = 0;
-        if (spanVfgOk) {
-            collectRepairTimes();
-            veyra::log::info("pushcore", std::format("source repair: {} frames ({} wholly held), {} parts ({} substitution pairs, {} camera-residual shifts, {} cells carved); "
-                "not repaired: spans gated {}, spans over budget {}, frames with no part {}, no RGB copy {}, capture {}, generate {}, copy {}, composite {}; spans held back (one new span per frame over budget) {}; "
-                "GPU per repaired frame p50 {:.2f} p95 {:.2f} ms; cell threshold {:.1f} codes (noise p99 {:.2f}); animation evidence {:.1f} %; cascade: {} future ends repaired first, {} without a plan in time; midpoint stream: {} calls, {} parts at an approximate phase (mean error {:.3f} of a span)",
-                repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
-                repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
-                costRepair.pct(0.5), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
-                + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found ({} of them with a mover of their own: planned per cell)", repairWhy[9], planStats.redrawn, repeatCad.Repeats(), repeatMovers)
-                + std::format("; round 17 gate: {} frames closed, {} by the drawn evidence, {} phase-locked repeats, {} wholly held in a locked cadence", gateWhy[0], gateWhy[1], gateWhy[2], gateWhy[3])
-                + std::format("; round 18: {} partly held frames left as they are, {} per-cell parts of wholly held frames held as drawn", partlyKept, partsKept));
-            // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
-            veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
-        }
-        if (holdOn) holdLogClose();
+        planner.logClose();
+        repair.logClose(repeatCad.Repeats());
+        if (hold.holdOn) { hold.logClose(planner, signsOn); hold.close(); }
         routeLogClose();
         if (haveSettings && settings.heldFrames != 0)   // P181 evidence (this instance so far)
             veyra::log::info("pushcore", std::format("route disarms by pump (this instance so far): canSubmit {}, poll {}, submit tail {}, drain {}, other {}; canSubmit's own pump switched the queue off {} time(s), the slot rule refused {} of them ({} the answer before the fix let in); direct-path slot guard BUSY {}",
@@ -4899,12 +3639,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 gmSwitchMerged, gmSwitchCut, gmBusySite[1], gmBusySite[2], gmBusySite[3], gmBusySite[4], gmBusySite[5], gmBusySite[1] + gmBusySite[2] + gmBusySite[3] + gmBusySite[4] + gmBusySite[5], uint64_t(st.busy), gmQHeldRefused));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {}; parkedCosts.clear();
-        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase || planDeadlineGone)   // round 12: this graph's armed reads
+        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase || planner.deadlineGone())   // round 12: this graph's armed reads
             veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); deadline state, not waited for: {} deferred at the head, {} released without their result; presentation deadline reached {} time(s); {} frame(s) went at the deadline without their plan",
-                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase, planDeadlineGone));
+                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase, planner.deadlineGone()));
         armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = armedDeadlineSkips = armedDeadlineDeferred = 0; deadlineSkipLinesBase = deadlineSkipLines; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
         lateDiagGraphBase = lateDiagLines; lateDiagSeen = 0; leadHist.clear(); ingestWallOf.clear();   // P343: per graph
-        clearHandout(); planDeadlineGone = 0;   // P361: per graph
+        clearHandout(); planner.clearCounts();   // P361: per graph
         if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
             veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
                 readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));
@@ -4912,12 +3652,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             veyra::log::info("pushcore", std::format("test reads ahead of the deadline: {} frame(s) waited only for the rule one source interval before it ({})", readAheadWaits,
                 readAheadCached == 0 ? "TEST ONLY switch PUSHMPC_TRANSIENT_READ_AHEAD 0: the rule is off" : "shipped"));
         setPhase("teardown: span streams (VFG Low / flow / midpoint)");
-        if (spanLowInit.joinable()) spanLowInit.join();
-        if (lowMade || lowPolicy.Dropped())
-            veyra::log::info("pushcore", std::format("source repair: VFG Low span stream made {} time(s) ({} with the open), released {} time(s) while playing; {} parts repaired on it, {} spans still dropped over the budget",
-                lowMade, lowEager, lowReleased, lowParts, lowPolicy.Dropped()));
-        spanLow.shutdown(); spanLowState = 0; lowMade = lowReleased = lowParts = lowEager = 0; lowPolicy = {};
-        spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanGuard.set(nullptr); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
+        repair.close();
         opened.clear(); clearRings();
         setPhase("teardown: Intel VPL / VSR");
         vpl.shutdown(); vplOn = false; ivsr.reset(); ivsrOn = false;
@@ -5134,9 +3869,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (ring.initialized()) ring.drainQueue();
         dropQueued();
         haveReal = false; needReset = true;
-        st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
-        stage.clear(); stageLogNext = {}; parkedCosts.clear();
-        costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
+        st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); repair.warmed();
+        stage.clear(); stageLogNext = {}; parkedCosts.clear(); spans.clear(); calibratedAt = 0;
+        costCompose.clear(); costTest.clear(); graphMarks.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
         if (graph) (void)graph->takeGpuTimings();
         veyra::log::info("pushcore", std::format("warm-up {}: {} frames in, {} out, {:.0f} ms", ok ? "done" : "incomplete", frames, outputs, msSince(t)));
@@ -5168,28 +3903,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         setPhase("close: buffers, command ring, D3D11-on-12 bridge, D3D12 context");
         for (auto& s : inSlots) s = {};
         deband.close();
-        if (grainMeterCTest() && mc.ok && !deviceLost) {   // P728g TEST ONLY: meter (c) close drain: blocking maps of the ring (at most 4 slots, close only), then its worker
-            const auto t0 = Clock::now(); const int n = mcPoll(mc, true);
-            const bool done = !mc.wk || mc.wk->DrainFor(std::chrono::milliseconds(3000));
-            veyra::log::info("pushcore", std::format("TEST ONLY meter (c) close drain (P728g): {} table(s) read back at close, worker drain {} after {} ms; delivered {} fed {} dropped {} refused {} misses {}",
-                n, done ? "done" : "timed out (the open shot is dropped)", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count(), mc.got, mc.fed, mc.dropped, mc.refused, mc.miss));
-        }
-        if (mcTiles() && mcT.ok && !deviceLost) {   // P790g TEST ONLY: the same close drain for the tile-local (c) instance
-            const auto t0 = Clock::now(); const int n = mcPoll(mcT, true);
-            const bool done = !mcT.wk || mcT.wk->DrainFor(std::chrono::milliseconds(3000));
-            veyra::log::info("pushcore", std::format("TEST ONLY meter (c) tile-local close drain (P790g): {} table(s) read back at close, worker drain {} after {} ms; delivered {} fed {} dropped {} refused {} misses {}",
-                n, done ? "done" : "timed out (the open shot is dropped)", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count(), mcT.got, mcT.fed, mcT.dropped, mcT.refused, mcT.miss));
-        }
-        if (grainMeterCTest()) mc = McState{};   // P728g: the (c) worker goes with the stream (the shot clock restarts at shot 1)
-        if (mcTiles()) mcT = McState{};   // P790g
-        if (grainMeterKnob() && gmWorker) {   // TEST ONLY (P412; the product never waits at close): close waits up to 3 s for the worker to finish the shot in hand and log its table
-            const auto t0 = Clock::now();
-            const bool done = gmWorker->DrainFor(std::chrono::milliseconds(3000));
-            veyra::log::info("pushcore", std::format("grain meter: close drain {} after {} ms", done ? "done" : "timed out (the open shot is dropped)",
-                                                     std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()));
-        }
-        gmHeldDrop("close"); grainReset();   // an open shot the drain did not finish is dropped (logged by the worker)
-        if (gpuMeterAlignTest()) { gmA = Gm2State{}; gmF = Gm2State{}; gmADone = 0; gmFK0 = 0; }   // TEST ONLY (P515): the meter align set is rebuilt on the next capture
+        grain.drain(deviceLost);
+        gmHeldDrop("close"); grain.close();   // an open shot the drain did not finish is dropped (logged by the worker)
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
@@ -5421,7 +4136,7 @@ int pushcore_prewarm2(const PushCoreConfig* config, const PushCoreSettings* sett
 static std::atomic<int> gOpenInstances{0};   // host process GPU priority goes back to Normal with the last one
 
 // Round 12b: the live quick-start graphs (opened with PUSHCORE_FLAG_QUICK_GRAPH, until their handover or close), so a full
-// graph's open can see the gate the handover will carry (PushCore::lowSpanEager; HeldFrames.h QuickGateArmedFor)
+// graph's open can see the gate the handover will carry (SourceRepairStage::lowSpanEager; HeldFrames.h QuickGateArmedFor)
 static std::mutex gQuickLock;
 static std::vector<PushCore*> gQuickLive;
 static void quickRegister(PushCore* c) { std::lock_guard<std::mutex> lk(gQuickLock); gQuickLive.push_back(c); }
@@ -5492,7 +4207,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
         if (grainMeterKnob()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_METER=1: the grain meter's tile capture and read-back, its maths on a worker thread (per-band table once per shot)");
-        core->gmClock.Reset(); core->gmDedupe.Reset();
+        core->grain.gmClock.Reset(); core->grain.gmDedupe.Reset();
         if (grainMergeKnob()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_MERGE: the grain merge whatever the setting says");
         if (armedReadDefer()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_ARMED_READ_DEFER: submit's tail pump reads no held-frame test results");
         {
@@ -5518,10 +4233,10 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
             return nullptr;
         }
         // round 12b: the VFG Low span stream with this full graph's open when the live quick graph's gate (what the
-        // handover will carry) found held drawings (PushCore::lowSpanEager; never for live action, never on a quick graph)
-        if (!core->quickGraph && core->spanVfgOk) {
+        // handover will carry) found held drawings (SourceRepairStage::lowSpanEager; never for live action, never on a quick graph)
+        if (!core->quickGraph && core->repair.runs()) {
             const bool quickArmed = quickGateArmedFor(*core);
-            if (quickArmed) { core->setPhase("open: VFG Low span stream (the quick graph's gate found held drawings)"); core->lowSpanEager(true); core->setPhase("open: warm-up"); }
+            if (quickArmed) { core->setPhase("open: VFG Low span stream (the quick graph's gate found held drawings)"); core->repair.lowSpanEager(true); core->setPhase("open: warm-up"); }
         }
         if (!(core->flags & PUSHCORE_FLAG_NO_WARMUP)) core->warmUp();
         core->setPhase("idle");
@@ -5645,11 +4360,11 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.heldRatioPermille = core->flashOnly() ? 0u : uint32_t(core->heldRatio.Ratio() * 1000.0 + 0.5);
     core->st.heldGraphMultiplier = core->graphMultiplier;
     core->st.repairActive = core->repairOn() ? 1u : 0u;
-    core->st.repairedFrames = core->repairedFrames;
-    core->st.repairedParts = core->repairedParts;
-    core->st.holdActive = core->holdOn ? 1u : 0u;
-    core->st.animClass = core->animClassNow.load(std::memory_order_relaxed);
-    core->st.holdPairs = core->holdPairs; core->st.holdFrames = core->holdFrames; core->st.holdFlashes = core->holdFlashes;
+    core->st.repairedFrames = core->repair.frames();
+    core->st.repairedParts = core->repair.parts();
+    core->st.holdActive = core->hold.holdOn ? 1u : 0u;
+    core->st.animClass = core->planner.animClass();
+    core->st.holdPairs = core->hold.holdPairs; core->st.holdFrames = core->hold.holdFrames; core->st.holdFlashes = core->hold.holdFlashes;
     core->st.animeSrModel = ~0u; core->st.animeSrMs = -1.f;
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
     if (core->animeSr && !core->animeSrFailed && core->runSr == PUSHCORE_SR_METHOD_PMML) { core->st.animeSrModel = core->animeSr->model(); core->st.animeSrMs = core->animeSr->lastMs(); }
@@ -5685,6 +4400,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
         q(sc::ComposeMask, t.composeMaskMsP50, t.composeMaskMsP95);
         t.stageSamples = S.graphFrames(now);
     }
+    if (s->structSize >= PUSHCORE_STATS_SIZE_SPANS) core->spans.write(core->st);
     core->st.fgBackend = core->runFg;
     core->st.fgFallback = core->fgFellBack ? 1u : 0u;
     // route C: the plain-resize tier is reported as such, not as the RTX VSR that was asked for

@@ -15,8 +15,9 @@ public:
     bool ready() const { return pass_.ready(); }
     const std::string& why() const { return pass_.why(); }
     bool runs(const OpenConfig& c) const { return eligible_ && c.haveSettings && c.settings.deband != 0 && ready(); }
-    // src[subresource] debanded into out(), which is valid until the next call
-    bool run(Device11& device, const OpenConfig& c, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, int64_t pts);
+    // src[subresource] of source frame `frame` debanded into out(), which is valid until the next call
+    bool run(Device11& device, const OpenConfig& c, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, uint64_t frame, int64_t pts);
+    template <class Sink> void collect(Device11& device, Sink&& sink) { pass_.collect(device.imm.Get(), sink); }   // its finished spans, once per submit
     ID3D11Texture2D* out() const { return pass_.out(); }
     // what happened to this frame (runs = runs(c); applied = it was or will be debanded): a change is logged and starts the timings again
     void note(const OpenConfig& c, bool runs, bool applied, UINT width, UINT height);

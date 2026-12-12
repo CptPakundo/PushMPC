@@ -1,0 +1,76 @@
+// gpu_work.h: the two devices with their fences, and what a stage that works on the graph's queue asks of them: was the call right (a lost device is
+// noticed there), is a command list's allocator free again, a texture of the graph on the host's device. A stage is given this, never the core.
+#pragma once
+#include "engine/src/core_device.h"
+#include "pushmpc/src/FenceWait.h"   // P71: CPU fence waits decide by the completed value, not by the shared event
+#include "veyra/Log.h"
+#include <format>
+#include <string>
+#include <unordered_map>
+
+namespace pushmpc::core {
+
+struct GpuWork : Device11, Device12, Fences12 {
+    std::string error;   // the last failure (pushcore_lastError)
+    std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
+
+    int fail(std::string message) {
+        error = std::move(message);
+        if (checkDeviceLost()) error = "device lost: " + error;
+        veyra::log::error("pushcore", error);
+        return deviceLost ? PUSHCORE_DEVICE_LOST : PUSHCORE_ERROR;
+    }
+    // P71 (Veyra 2.2.3 FenceEventWait): pushcore's CPU waits on the shared auto-reset waitEvent (FenceWait.h). A wake is
+    // no proof: an earlier poll wait that timed out leaves its registration armed and sets the event later. The completed
+    // value decides; 25 ms slices notice a removed device at once instead of after 10 s.
+    pushmpc::fence::Wait waitFence(ID3D12Fence* f, uint64_t value, DWORD ms) {
+        return pushmpc::fence::WaitFor(f, waitEvent, value, ms, pushmpc::fence::AliveOf(ctx.initialized() ? ctx.device() : nullptr));
+    }
+    // A command allocator may be reset once the fence value of its last list is reached. false = not reached in 10 s, or
+    // the device is lost: the allocator is NOT reset (the GPU may still execute its lists) and the caller fails the call.
+    bool allocatorFree(uint64_t value, const char* what) {
+        if (!value) return true;
+        const auto w = waitFence(fence12.Get(), value, 10000);
+        if (w == pushmpc::fence::Wait::Done) return true;
+        if (w == pushmpc::fence::Wait::Lost) checkDeviceLost();
+        veyra::log::error("pushcore", std::format("{}: the wait for fence value {} {} (completed {}): its allocator is not reset", what, value,
+                                                  pushmpc::fence::WaitName(w), fence12->GetCompletedValue()));
+        return false;
+    }
+    // TDR or driver reset: either device reports a removed reason.
+    bool checkDeviceLost() {
+        if (deviceLost) return true;
+        HRESULT r12 = S_OK, r11 = S_OK;
+        if (ctx.initialized() && ctx.device()) r12 = ctx.device()->GetDeviceRemovedReason();
+        if (d11) r11 = d11->GetDeviceRemovedReason();
+        if (FAILED(r12) || FAILED(r11)) {
+            deviceLost = true;
+            veyra::log::error("pushcore", std::format("device removed: D3D12 reason 0x{:08X}, D3D11 reason 0x{:08X}", unsigned(r12), unsigned(r11)));
+        }
+        return deviceLost;
+    }
+    bool hrFail(HRESULT hr, const char* what) {
+        if (SUCCEEDED(hr)) return false;
+        fail(std::format("{} failed hr=0x{:08X}", what, unsigned(hr)));
+        return true;
+    }
+    bool openDirect(ID3D12Resource* r) {
+        if (opened.count(r)) return true;
+        HANDLE h = nullptr;
+        HRESULT hr = ctx.device()->CreateSharedHandle(r, nullptr, GENERIC_ALL, nullptr, &h);
+        if (hrFail(hr, "D3D12 CreateSharedHandle(graph output)")) return false;
+        ComPtr<ID3D11Texture2D> t;
+        hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&t));
+        CloseHandle(h);
+        if (hrFail(hr, "D3D11 OpenSharedResource1(graph output)")) return false;
+        opened.emplace(r, std::move(t));
+        return true;
+    }
+    uint64_t freeVideoMemory() const { uint64_t b = 0, u = 0; return ctx.videoMemoryInfo(b, u) && b > u ? b - u : 0; }
+    static void barrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+        D3D12_RESOURCE_BARRIER x{}; x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
+        l->ResourceBarrier(1, &x);
+    }
+};
+
+}  // namespace pushmpc::core

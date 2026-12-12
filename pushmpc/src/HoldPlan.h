@@ -44,7 +44,7 @@ inline constexpr uint32_t kHoldUnexplained = 64u;     // P55: objects no motion 
 // plan whose drawing is redrawn at its end is held as drawn (the host's span verdict, round 16), as in Full. Drawn parts
 // in the generated frames stay with the hold compose (held, camera-warped, until their own next drawing). Before P51
 // (P44/P45) Camera only ran no repair, so its pans kept the pulldown stop.
-// P44: holdOn must be THIS graph's (pushcore runs initHold before initRepair): read before initHold, a cold open saw
+// P44: holdOn must be THIS graph's (pushcore runs initHold before the source repair starts): read before initHold, a cold open saw
 // false and a warm reload the graph before's true.
 inline bool HoldRepairWanted(bool holdOn, AnimMode m0, AnimMode m1) { return !holdOn || m0 != AnimMode::Off || m1 != AnimMode::Off; }
 // P44: the hold-only path pushes the drawn evidence (the content gate's only input) itself where Camera only runs without
@@ -610,7 +610,7 @@ inline constexpr int kHoldDilate = 2;   // cells round an object (the feather is
 // measured on the SOURCE, where s repeats d0 (or is a held frame of it): the whole step d0 -> s + 1. The pair's real frame
 // A is the laid-in s, which already sits at phase t, so the real pair moves only (1 - t) of the step: an object held
 // camera-warped by the whole step would run ahead of the picture by t of a step and snap back at B. The plan's camera is
-// scaled to the part of the step left (Camera only's held drawings; PushCoreGpu.cpp composeHolds).
+// scaled to the part of the step left (Camera only's held drawings; engine/src/stages/hold_compose.cpp composeHolds).
 inline void CameraAfterLayIn(HoldPlan& p, float t)
 {
     const float r = std::clamp(1.f - t, 0.f, 1.f);

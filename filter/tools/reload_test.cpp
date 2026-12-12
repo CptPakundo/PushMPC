@@ -548,7 +548,8 @@ int main()
     {
         // round 6b: PushCoreStats grew 480 -> 552 (the route block). pushcore_stats copies with pushmpc::CopyStatsPrefix
         // (the cores since M2c copy the same way): a caller gets its own part at most and sees the size it got.
-        static_assert(PUSHCORE_STATS_SIZE_LIVE_MULT == sizeof(PushCoreStats), "the live multiplier block ends PushCoreStats (P663)");
+        static_assert(PUSHCORE_STATS_SIZE_SPANS == sizeof(PushCoreStats), "the span block ends PushCoreStats");
+        static_assert(offsetof(PushCoreStats, spanFrame) == PUSHCORE_STATS_SIZE_LIVE_MULT, "the span block follows the live multiplier block");
         static_assert(offsetof(PushCoreStats, liveMultiplierMax) == PUSHCORE_STATS_SIZE_VFG_FAST, "the live multiplier block follows the VFG fast block (P663)");
         static_assert(offsetof(PushCoreStats, vfgFastLoaded) == PUSHCORE_STATS_SIZE_STAGE_COST, "the VFG fast block follows the stage block (P492)");
         static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "the stage block follows the route block");
@@ -654,7 +655,7 @@ int main()
         PushCoreStats core{}; core.fgBackend = PUSHCORE_FG_VFG; core.vfgFastLoaded = 1; core.fgFast = 59;
         PushCoreStats a{}; a.structSize = sizeof(PushCoreStats);
         const uint32_t n = pushmpc::CopyStatsPrefix(&a, core, uint32_t(sizeof(PushCoreStats)));
-        Check(n == PUSHCORE_STATS_SIZE_LIVE_MULT && pm::Rung2Available(a, true) && a.fgFast == 59, "rung 2 reader: VFG with the fast model loaded (new core): available");
+        Check(n == PUSHCORE_STATS_SIZE_SPANS && pm::Rung2Available(a, true) && a.fgFast == 59, "rung 2 reader: VFG with the fast model loaded (new core): available");
         Check(!pm::Rung2Available(a, false), "rung 2 reader: a failed stats call: not available");
         PushCoreStats noFast = a; noFast.vfgFastLoaded = 0;
         Check(!pm::Rung2Available(noFast, true), "rung 2 reader: VFG without the fast model (VFG Low, declined, test switch off): not available");

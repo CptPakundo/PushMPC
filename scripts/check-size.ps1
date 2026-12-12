@@ -30,14 +30,14 @@ foreach ($e in $bl.files.PSObject.Properties) {
     if ($n -gt [int]$e.Value + [int]$bl.allow) { Write-Host "$($e.Name) : $n lines, baseline $($e.Value) + allow $($bl.allow)"; $over++ }
     elseif ($n -lt [int]$e.Value) { $lower[$e.Name] = $n }
 }
-if ($Base) {   # the ratchet: no entry may be higher than on the release line, and none may be dropped
+if ($Base) {   # the ratchet: no entry may be higher than on the release line, and none may be dropped while its file exists
     $ErrorActionPreference = 'Continue'   # a git error is an exit code here, not a thrown error
     $old = & git -C $Root show "${Base}:scripts/size-baseline.json" 2>$null
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -eq 0 -and $old) {
         foreach ($e in (($old -join "`n") | ConvertFrom-Json).files.PSObject.Properties) {
             $now = $bl.files.PSObject.Properties[$e.Name]
-            if (-not $now) { Write-Host "$($e.Name) : entry dropped from the baseline (in $Base)"; $over++ }
+            if (-not $now) { if (-not (Test-Path -LiteralPath (Join-Path $Root $e.Name) -PathType Leaf)) { continue }; Write-Host "$($e.Name) : entry dropped from the baseline (in $Base)"; $over++ }
             elseif ([int]$now.Value -gt [int]$e.Value) { Write-Host "$($e.Name) : baseline raised $($e.Value) -> $($now.Value) (vs $Base)"; $over++ }
         }
         $oa = (($old -join "`n") | ConvertFrom-Json).allow
