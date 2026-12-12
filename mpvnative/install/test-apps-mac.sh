@@ -116,11 +116,11 @@ $I uninstall --json >/dev/null 2>&1
 # one bridge per FFmpeg major: the app's bundled libavutil.<N>.dylib picks pushmpc-iina-av<N>.so (Stremio 5.1.26 bundles
 # FFmpeg 7 = libavutil 59, Homebrew has 61: players run 45964178745); no build for its major: not active, unchanged
 mkdir -p "$T/br"; : > "$T/br/pushmpc-iina.so"
-for n in 58 59 60 61; do : > "$T/br/pushmpc-iina-av$n.so"; done   # the majors the formula builds (ffmpeg@6, @7, @8, ffmpeg)
+majors="58 59 60 61"; for n in $majors; do : > "$T/br/pushmpc-iina-av$n.so"; done   # the majors the formula builds (ffmpeg@6, @7, @8, ffmpeg)
 rm -f "$A/Stremio.app/Contents/MacOS/libmpv.2.dylib"
 mkdir -p "$A/Stremio.app/Contents/Frameworks"
 printf 'libmpv %s mpv_create\n' "$BANNER" > "$A/Stremio.app/Contents/Frameworks/libmpv.2.dylib"
-for n in 56 58 59 60 61; do
+for n in $majors; do
     rm -f "$A/Stremio.app/Contents/Frameworks"/libavutil.*.dylib; printf 'avutil\n' > "$A/Stremio.app/Contents/Frameworks/libavutil.$n.dylib"
     b5=$(sums)
     out=$($I install --target stremio --from "$T/from" --bridge "$T/br/pushmpc-iina.so" --json 2>/dev/null)
