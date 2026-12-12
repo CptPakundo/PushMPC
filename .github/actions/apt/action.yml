@@ -1,9 +1,8 @@
-# The one package step of the Linux runner jobs: apt-get install of a package list from the distro's own sources only, so a
-# third-party source on the runner image (12-12: packages.microsoft.com answered 403, apt-get update exit 100) cannot fail
-# a job that takes nothing from it. Sources read: sources.list and the sources.list.d files that point at ubuntu.com or
-# debian.org; every other source stays as it was for later steps.
+# The one package step of the Linux runner jobs: apt-get install of a package list. A source that fails apt-get update
+# (12-12: the runner image's packages.microsoft.com answered 403, exit 100) only warns: the lists that did load are kept,
+# and a package the job needs from a broken source still fails, at the install.
 name: apt packages
-description: Installs Ubuntu packages from the distro's sources
+description: Installs Ubuntu packages; a failing source the job does not use is a warning
 inputs:
   packages: { description: 'package names, space-separated', required: true }
   recommends: { description: "'true' installs the recommended packages too", default: 'false' }
@@ -13,6 +12,6 @@ runs:
     - shell: bash
       env: { PKGS: '${{ inputs.packages }}', REC: '${{ inputs.recommends }}' }
       run: |
-        d=$RUNNER_TEMP/apt-distro; mkdir -p "$d"; grep -lsE '(ubuntu\.com|debian\.org)/' /etc/apt/sources.list.d/* | xargs -r cp -t "$d"
-        o=(-qq -o "Dir::Etc::sourceparts=$d" -o APT::Get::List-Cleanup=0); [ "$REC" = true ] || o+=(--no-install-recommends)
-        sudo rm -f /var/lib/man-db/auto-update; sudo apt-get "${o[@]}" update && sudo apt-get "${o[@]}" install -y $PKGS > /dev/null
+        o=(-qq); [ "$REC" = true ] || o+=(--no-install-recommends); sudo rm -f /var/lib/man-db/auto-update
+        sudo apt-get -qq update || echo "::warning::apt-get update failed for a source (listed above); installing from the lists that loaded"
+        sudo apt-get "${o[@]}" install -y $PKGS > /dev/null
