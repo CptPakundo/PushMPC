@@ -973,7 +973,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repair.busy() ? 1u : 0u); }
     bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repair.busy(), repair.frame().slot); }
     void clearHeldQueues() { if (gmHeld.on && gmHeld.q) gmHeldDrop("queues cleared");   // P686g: the q held frame's slot/seq context dies with the queue
-        srcRing.Reset(); pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); gmSkipPts = INT64_MIN; retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repair.drop(); clearRegions(); }
+        srcRing.Reset(); detPending.clear(); gmSkipPts = INT64_MIN; prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repair.drop(); StartOver(*this, planner, repair.seekKeys()); }
     // P44: Camera only without a running source repair (P51: it runs the repair for whole-frame plans where a span stream
     // exists): the drawn evidence comes from the hold-only path (pushDrawnEvidence)
     bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(hold.sides().on, hold.sides().mode[0], hold.sides().mode[1]); }
@@ -1021,10 +1021,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // DirectML VFG, no NvVFX span stream there
     bool vfgSpanStream() const { return tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family); }
     double sourceIntervalMs() const { return SourceIntervalMs(*this, *this); }
-    void clearRegions() {
-        planner.forget();
-        repair.seekKeys().forget();
-    }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
 
@@ -2738,7 +2734,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // the queue starts with the next source frame: a fresh planner history, no re-timer state from before (when it arms
     // again while a disarm still drains the queue, the frames in it simply take the route again)
     void routeStartArmed() {
-        if (!queuedFrames()) { retimer.Reset(); readyGraph.clear(); clearRegions(); }
+        if (!queuedFrames()) StartOver(*this, planner, repair.seekKeys());
         routeProofLogged = false;
     }
     void routeLogArmed(uint64_t seq, int64_t pts, const char* how) {
