@@ -43,13 +43,11 @@ template <class P> inline bool CapHoldUpscaler(const P& cur, P& next, uint32_t a
 // from the freed cost comes later through the paced measured-cost path
 inline uint32_t NrDueRouteMultiplier(bool nrDue, uint32_t running, uint32_t planned) { return nrDue && planned > running ? running : planned; }
 
-// R3: ONE keep step. A keep = the plan gives way to what runs, so that the tick's one reason changes one thing on screen. The kind is data:
+// R3: ONE keep step. A keep = the plan gives way to what runs, so that the tick's one reason changes one thing on screen. The kinds:
 // CapHeld  while the cap whose step kept something stays: no switch to the anime upscaler, no FG quality / VSR level raise at the same
 //          multiplier (P464 / P461: that would be the swap the cap step avoided; lowering for cost stays free). A cap that moved ends it.
 // CapStep  the cap just tightened: the multiplier alone changes (live); quality, VSR level, upscaler, cut guard and holds stay (P461 / P464)
-// Route    a route switch re-decides the multiplier only: the running graph with the picked multiplier and its plan (P583; no raise rides
-//          a due Neural Rendering switch-off, which rides along)
-// NrOff    a released Neural Rendering switch-off alone: the running graph minus NR (W3c-2 / W3c-3: deferred holds do not ride it)
+// Route    a route switch (P583) and NrOff, a released NR switch-off alone (W3c-2 / W3c-3: deferred holds do not ride it): GraphKeep's two rows
 // The host gives the facts (the running choice read once per site, `due` = the kind's event of this tick), stores capKeepFor and writes the lines
 enum class KeepKind : uint8_t { CapHeld, CapStep, Route, NrOff };
 enum : unsigned { kKeptUpscaler = 1u, kKeptGuard = 2u, kKeptHolds = 4u, kKeptQuality = 8u, kKeptRaise = 16u, kKeptGraph = 32u };   // 1, 2, 4: CapStepKeepRunning's
@@ -67,6 +65,27 @@ template <class P> inline void KeepUpscaler(const KeepFacts<P>& f, P& next, Choi
 {
     c.srMethod = f.running.srMethod; c.animeModel = f.running.animeModel; c.srFamily = f.running.srFamily; c.srLevel = int(f.cur.srQuality);
     c.sharperNote = f.running.sharperNote; c.animeSrNote = f.running.animeSrNote; ChooseSharpness(f.s, c); wire::Fill(next, c.wire.v);
+}
+// The graph keeps as rows: the plan becomes the running graph (with its plan), the choice follows it; neither row sets the choice's cut guard
+// mult      the plan's multiplier is re-decided and may ride (FG on both sides, one backend; W3c-3: no raise rides a due NR switch-off; CAD-3b8:
+//           picked on the plans, the picked graph with its plan); the choice follows only when that leaves another graph than the plan's
+// choiceSr  the choice's upscaler switch and FG method follow the running graph too;  nrOff  NR goes off with the keep (else only when due, W3c-2)
+struct GraphKeep { bool mult, choiceSr, nrOff; };
+inline constexpr GraphKeep kRouteKeep{ true, false, false }, kNrOffKeep{ false, true, true };
+template <class P> inline void KeepGraph(const GraphKeep& r, const KeepFacts<P>& f, P& next, Choice& c, KeepOut<P>& o)
+{
+    const P& cur = f.cur;
+    if (!f.due || (r.mult && (next.multiplier < 2 || cur.multiplier < 2 || next.fgBackend != cur.fgBackend))) return;
+    P kept = cur;
+    if (const uint32_t pn = PlanMult(next.multiplier, next.plan); r.mult && NrDueRouteMultiplier(f.nrDue, PlanMult(cur.multiplier, cur.plan), pn) == pn) { kept.multiplier = next.multiplier; kept.plan = next.plan; }
+    if (!r.mult || !SameGraph(kept, next)) {
+        o.kept = kKeptGraph; o.wanted = next; o.mult = kept.multiplier;
+        KeepUpscaler(f, next, c);   // before c.sr below (its sharpness reads the plan's); what it fills in the plan goes with the plan, as before
+        if (r.choiceSr) { c.sr = cur.sr != 0; c.fgMethod = MethodOf(cur.fgBackend); }
+        c.fgQuality = CoreFgQuality(MethodOf(cur.fgBackend), cur); c.holdFlags = cur.holdFlags; LivePlanOf(kept, c, f.liveMax);   // CAD-3b8 / CAD-4d: the plan carried with the kept graph
+    }
+    if (r.nrOff || f.nrDue) { kept.nr = 0; c.nr = false; }
+    next = kept;
 }
 template <class P> inline KeepOut<P> Keep(KeepKind kind, const KeepFacts<P>& f, P& next, Choice& c)
 {
@@ -109,25 +128,8 @@ template <class P> inline KeepOut<P> Keep(KeepKind kind, const KeepFacts<P>& f, 
         o.kept |= kept;
         if (o.kept) o.capKeepFor = f.cap;
         break; }
-    case KeepKind::Route: {
-        if (!f.due || next.multiplier < 2 || cur.multiplier < 2 || next.fgBackend != cur.fgBackend) break;
-        P kept = cur; const uint32_t pc = PlanMult(cur.multiplier, cur.plan), pn = PlanMult(next.multiplier, next.plan);
-        const P& pk = NrDueRouteMultiplier(f.nrDue, pc, pn) == pn ? next : cur; kept.multiplier = pk.multiplier; kept.plan = pk.plan;   // W3c-3; CAD-3b8: picked on the plans, the picked graph with its plan
-        if (!SameGraph(kept, next)) {
-            o.kept = kKeptGraph; o.wanted = next; o.mult = kept.multiplier;
-            KeepUpscaler(f, next, c);   // the choice's part; what it fills in the plan goes with the plan below, as before
-            c.fgQuality = CoreFgQuality(MethodOf(cur.fgBackend), cur); c.holdFlags = cur.holdFlags; LivePlanOf(kept, c, f.liveMax);   // CAD-3b8: the plan carried with the kept graph (CAD-4d)
-        }
-        if (f.nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
-        next = kept;
-        break; }
-    case KeepKind::NrOff: {
-        if (!f.due) break;
-        P kept = cur; kept.nr = 0;   // the running graph with its plan
-        KeepUpscaler(f, next, c);    // before c.sr below (its sharpness reads the plan's); the plan's fill goes with the plan, as before
-        c.sr = cur.sr != 0; c.fgMethod = MethodOf(cur.fgBackend); c.fgQuality = CoreFgQuality(c.fgMethod, cur); LivePlanOf(kept, c, f.liveMax); c.holdFlags = cur.holdFlags; c.nr = false;
-        next = kept; o.kept = kKeptGraph;
-        break; }
+    case KeepKind::Route: KeepGraph(kRouteKeep, f, next, c, o); break;
+    case KeepKind::NrOff: KeepGraph(kNrOffKeep, f, next, c, o); break;
     }
     return o;
 }
