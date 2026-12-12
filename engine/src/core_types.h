@@ -10,6 +10,7 @@
 #include "pushmpc/src/PushCoreHeld.h"       // held-frame re-timing (HeldFrames.h): animation on twos / threes
 #include "pushmpc/src/HoldPlan.h"           // hold plans for generated frames (motion classes, transients)
 #include "pushmpc/src/PushCoreIntel.h"      // Intel VSR (before the graph) and Intel VPL frame interpolation (after it)
+#include "engine/src/stages/held_queue.h"   // the held queue: its source frames (Pending), the pairs to the graph, its start-over
 #include "veyra/pipeline/EnhanceGraph.h"
 #include "veyra/pipeline/FrameBatch.h"
 #include <windows.h>
@@ -29,17 +30,6 @@ using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 inline double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
-// a source frame that waits for its turn
-struct Pending {
-    uint32_t slot = 0; uint64_t seq = 0; int64_t pts = 0; uint32_t flags = 0; uint64_t copyValue = 0;
-    bool compared = false, haveTiming = false;
-    bool compared2 = false;            // also tested against the frame two before (held2: the live inserted-frame test)
-    uint64_t test11 = 0;               // round 7: fence11 after this frame's compares (testRead's CPU wait; 0: none)
-    pushmpc::held::TransientRead tread;   // the route not armed: the first compare's result, kept while the second is not in (HeldFrames.h)
-    PushCoreSubmitTiming timing{};
-};
-// a pair given to the graph
-struct ReadyGraph { uint64_t seq; uint32_t multiplier, gap, k; };   // CAD-4a: k = the running multiplier multiplier was asked at
 // a source frame as the graph's RGB, kept for the source repair
 struct RgbSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t readyValue11 = 0; };
 // what the planner decided for a frame

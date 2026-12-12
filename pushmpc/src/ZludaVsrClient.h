@@ -81,7 +81,7 @@ public:
         job_ = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim{}; lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (!job_ || !SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &lim, sizeof(lim)) || !AssignProcessToJobObject(job_, process_)) {
-            TerminateProcess(process_, 126); Drop(pi.hThread); return Fail("the worker could not be put in its job");
+            Drop(pi.hThread); return Fail("the worker could not be put in its job");
         }
         Init init = MakeInit();
         const LUID l = device->GetAdapterLuid();
@@ -94,7 +94,7 @@ public:
             const HRESULT hr = device->CreateSharedHandle(objs[i], nullptr, GENERIC_ALL, nullptr, &local);
             const bool ok = SUCCEEDED(hr) && DuplicateHandle(GetCurrentProcess(), local, process_, &remote, 0, FALSE, DUPLICATE_SAME_ACCESS);
             Drop(local);
-            if (!ok) { TerminateProcess(process_, 126); Drop(pi.hThread); return Fail(std::format("shared handle {} could not be passed (hr 0x{:08X})", i, unsigned(hr))); }
+            if (!ok) { Drop(pi.hThread); return Fail(std::format("shared handle {} could not be passed (hr 0x{:08X})", i, unsigned(hr))); }
             init.handles[i] = uintptr_t(remote);
         }
         ResumeThread(pi.hThread); Drop(pi.hThread);
@@ -155,7 +155,9 @@ public:
     double LastMs() const { return lastMs_; }
     uint64_t Frames() const { return replied_; }
     DWORD Pid() const { return pid_; }
-    void Close()
+    // each wait at most a frame's timeout (the client's measure of a hang); false: a killed worker still in its driver, its handles go (its job ends it)
+    static constexpr const char* kNotEnded = "the stopped worker had not ended within a frame's timeout: its handles are released";
+    bool Close()
     {
         if (open_ && !lost_ && process_) {
             // drain the last frame, then a clean stop
@@ -166,21 +168,21 @@ public:
             quit_ = true;   // the reader sees the pipe close as the end, not as a lost worker
             const Header stop = MakeStop(sent_ + 1);
             WriteAll(&stop, sizeof(stop));
-            if (WaitForSingleObject(process_, 3000) != WAIT_OBJECT_0) TerminateProcess(process_, 125);
-        } else if (process_) {
-            TerminateProcess(process_, 125);
+            WaitForSingleObject(process_, cfg_.frameTimeoutMs);   // its clean exit; past it the worker is stopped below
         }
         quit_ = true;
         cv_.notify_all();
         Drop(toWorker_);
-        if (process_) WaitForSingleObject(process_, 3000);
-        Drop(fromWorker_);   // ends the reader's ReadFile
+        // the one end of the worker's life (a failed open, a lost or a stopped worker): stopped if it runs, waited for in bound
+        const bool ended = !process_ || (TerminateProcess(process_, 125), WaitForSingleObject(process_, cfg_.frameTimeoutMs) == WAIT_OBJECT_0);
+        CancelIoEx(fromWorker_, nullptr); Drop(fromWorker_);   // ends the reader's ReadFile, also while a live worker holds the pipe
         if (reader_.joinable()) reader_.join();
         if (watchdog_.joinable()) watchdog_.join();
         UnblockQueue();
         Drop(process_); Drop(job_);
         in_.Reset(); out_.Reset(); producer_.Reset(); done_.Reset();
         open_ = false; quit_ = false;
+        return ended;
     }
 
 private:
@@ -191,7 +193,7 @@ private:
         br.Transition.StateBefore = a; br.Transition.StateAfter = b; br.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         l->ResourceBarrier(1, &br);
     }
-    bool Fail(const std::string& e) { { std::lock_guard lk(m_); error_ = e; } Close(); open_ = false; return false; }
+    bool Fail(const std::string& e) { const bool ended = Close(); { std::lock_guard lk(m_); error_ = ended ? e : e + " (" + kNotEnded + ")"; } open_ = false; return false; }
     std::string ExitNote() const
     {
         DWORD code = STILL_ACTIVE;

@@ -1,11 +1,13 @@
 // frame_keys.h: what the planner and the source repair remember per source frame, in one place each, so that a seek (forget) drops all of
 // it and nothing else does. CPU only (held_test checks it). PlanBook: the planner's queued jobs, its finished plans and the marks of the
-// queue (planner.h, under its lock). SpanKeys: which source frame each picture of the source repair stands for (source_repair.h).
+// queue, and the lock its thread shares them under (planner.h). SpanKeys: which source frame each picture of the source repair stands
+// for (source_repair.h).
 #pragma once
 #include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <set>
 #include <tuple>
 #include <utility>
@@ -13,13 +15,15 @@
 
 namespace pushmpc::core {
 
-// Job: { seq, epoch, plan } at least; Plan: what a planned frame gets. A plan made for an epoch a seek ended is not kept.
+// Job: { seq, epoch, plan } at least; Plan: what a planned frame gets. A plan made for an epoch a seek ended is not kept. The planner
+// calls every member under mx; forget() (a seek, from the held queue: outside the planner) takes it itself.
 template <class Job, class Plan>
 struct PlanBook {
     std::deque<Job> jobs;
     std::map<uint64_t, Plan> plans;
     uint64_t epoch = 0, firstQueued = 0, lastQueued = 0, lastPlanQueued = 0, lastPlanDone = 0;
     bool anyQueued = false, anyPlanQueued = false, anyPlanDone = false;
+    std::mutex mx;
 
     // a frame to classify; with it, the plans of every frame up to seq - lookahead (also frames without a grid: a discontinuity)
     void queue(Job j, uint64_t lookahead) {
@@ -50,18 +54,18 @@ struct PlanBook {
         return true;
     }
     void restart() { jobs.clear(); plans.clear(); anyPlanDone = false; lastPlanDone = 0; }   // a new graph's thread
-    void forget() { ++epoch; restart(); anyQueued = anyPlanQueued = false; lastQueued = lastPlanQueued = firstQueued = 0; }   // a seek
+    void forget() { std::lock_guard<std::mutex> lk(mx); ++epoch; restart(); anyQueued = anyPlanQueued = false; lastQueued = lastPlanQueued = firstQueued = 0; }   // a seek
 
 private:
     void planJob(uint64_t f) { Job pj; pj.seq = f; pj.epoch = epoch; pj.plan = true; jobs.push_back(std::move(pj)); }
 };
-
-// the source repair's frame keys: the ingress slot of every tested frame, the frame each RGB copy holds (one key per RGB slot), the pair
-// each span stream holds, the pair the cut guard tested last (PushCoreSpanGuard.h), the span decisions and the future ends repaired ahead
-// (the cascade). The core's seek calls forget() here: the stage has no seek call of its own.
+// the source repair's frame keys: the ingress slot of every tested frame, the frame each RGB copy holds (one key per RGB slot; a frame is laid
+// in only whole (HoldPlan.h LayInPartFor), so its copy is not renewed), the pair each span stream holds, the pair the cut guard tested last
+// (PushCoreSpanGuard.h), the span decisions and the future ends repaired ahead (the cascade). The held queue's start-over forgets them (the
+// frame numbers start again after it): the stage has no seek call of its own.
 struct SpanKeys {
     static constexpr uint64_t kNone = UINT64_MAX;
-    std::map<uint64_t, uint32_t> slotOf;
+    std::map<uint64_t, uint32_t> slotOf;   // frame -> its ingress slot
     std::vector<uint64_t> rgb; uint32_t rgbNext = 0;
     uint64_t pairA = kNone, pairB = kNone, lowPairA = kNone, lowPairB = kNone;
     std::pair<uint64_t, uint64_t> guardPair{ kNone, kNone };
@@ -69,11 +73,10 @@ struct SpanKeys {
     std::set<uint64_t> repairedAhead;
 
     void ingested(uint64_t seq, uint32_t slot, size_t slots) { while (slotOf.size() > slots) slotOf.erase(slotOf.begin()); slotOf[seq] = slot; }
-    int rgbFind(uint64_t seq) const { auto it = std::find(rgb.begin(), rgb.end(), seq); return it == rgb.end() ? -1 : int(it - rgb.begin()); }
+    int rgbFind(uint64_t seq) const { auto it = std::find(rgb.begin(), rgb.end(), seq); return !slotOf.count(seq) || it == rgb.end() ? -1 : int(it - rgb.begin()); }
     uint32_t rgbTurn() { return uint32_t(rgbNext++ % rgb.size()); }   // the RGB slot a new copy goes to (the oldest)
-    void stale(uint64_t seq) { for (auto& r : rgb) if (r == seq) r = kNone; }   // the frame was repaired: its RGB copy is not its picture now
     void forget() {
-        slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); pairA = pairB = lowPairA = lowPairB = kNone; std::fill(rgb.begin(), rgb.end(), kNone);
+        slotOf.clear(); std::fill(rgb.begin(), rgb.end(), kNone); spanDecision.clear(); repairedAhead.clear(); pairA = pairB = lowPairA = lowPairB = kNone;
         guardPair = { kNone, kNone };
     }
 };

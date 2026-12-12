@@ -38,8 +38,8 @@ int SourceRepairStage::repairAdvance(bool& done) {
         switch (repSeq.Next(e)) {
         case Act::RepairEnd: {
             if (keys.repairedAhead.count(e)) break;
-            auto w = on_.route->waiting.find(e);
-            if (w == on_.route->waiting.end()) break;
+            auto w = on_.queue->waiting.find(e);
+            if (w == on_.queue->waiting.end()) break;
             PlanResult pe;
             if (!on_.takePlan(e, pe)) { ++cascadeMissed; break; }
             const int rc = repairWith(w->second, pe, false);
@@ -66,7 +66,7 @@ int SourceRepairStage::issueLayIn() {
     const LayIn& j = layIn;
     Pending* target = nullptr;
     if (j.own) target = &repJob.p;
-    else if (auto w = on_.route->waiting.find(j.seq); w != on_.route->waiting.end()) target = &w->second;
+    else if (auto w = on_.queue->waiting.find(j.seq); w != on_.queue->waiting.end()) target = &w->second;
     ++layIns;
     if (!target) return PUSHCORE_OK;   // the cascade end left the queue (not expected: it is behind the frame)
     const uint32_t w = (on_.config->stream.width + 1) & ~1u, h = (on_.config->stream.height + 1) & ~1u;
@@ -80,8 +80,6 @@ int SourceRepairStage::issueLayIn() {
         gpu_->imm->CopySubresourceRegion(on_.slots->inSlots[j.slot].tex.Get(), 0, 0, 0, 0, repairOut.Get(), 0, nullptr);
         if (gpu_->hrFail(gpu_->imm4->Signal(gpu_->fence11.Get(), ++gpu_->value11), "D3D11 Signal(repair)")) return PUSHCORE_ERROR;
         for (uint32_t i = 0; i < j.produced; ++i) repSlots[i].readyValue11 = gpu_->value11;
-        // the RGB copy of this frame (if any) is stale now
-        keys.stale(j.seq);
         any = true; repairedParts += j.produced;
     }
     if (any) {
@@ -107,7 +105,7 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
     if (!LayInAllowed(wholly, plan.repeat)) { ++partlyKept; return PUSHCORE_OK; }
     // round 18 (HeldFrames.h LayInPart): of a wholly held frame only the whole-frame plan (repeat, pan) is laid in; P51
     // (HoldPlan.h LayInPartFor): Camera only by its own rule, the whole-frame plan only (no hold compose: Full's rule)
-    { const AnimMode rm = on_.hold->holdOn ? RepairModeOf(on_.hold->holdMode[0], on_.hold->holdMode[1]) : AnimMode::Full;
+    { const AnimMode rm = on_.hold->sides().on ? RepairModeOf(on_.hold->sides().mode[0], on_.hold->sides().mode[1]) : AnimMode::Full;
       const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [rm](const RepairGroup& g) { return !LayInPartFor(rm, g); }), groups.end());
       partsKept += before - groups.size(); if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; } }
     // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
@@ -248,7 +246,7 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
     job.produced = produced;
     if (!produced) { regionEndTiming(); return PUSHCORE_OK; }
     // P51: the phase of a whole-frame lay-in, for the hold plan of the pair after it (composeHolds: CameraAfterLayIn)
-    if (groups[0].whole) { on_.hold->wholeLaidOf[p.seq] = { groups[0].t, groups[0].d1 }; while (on_.hold->wholeLaidOf.size() > 16) on_.hold->wholeLaidOf.erase(on_.hold->wholeLaidOf.begin()); }
+    if (groups[0].whole) { on_.hold->laidWhole(p.seq, groups[0].t, groups[0].d1); }
     // the D3D11 context waits on the GPU for the span work, and with it for every frame generation group queued before
     // it on the graph's queue (and so does every D3D11 command the host queues after it), but the CPU goes on and the
     // graph's queue stays fed (the only path since round 10: see repJob)
