@@ -315,7 +315,7 @@ private:
     Runtime m_rt;
     // R9: the facts the admission tick reads have one owner (pm::step::Facts); read as m_facts->x, a writer runs its row (m_facts.Run)
     using TickFacts = pm::step::Facts<Mode, PushCore*>; using FactsChange = TickFacts::Change; using FactsBy = pm::step::Writer;   // R14: a site runs its row of pm::step::kWriters
-    TickFacts m_facts; uint32_t m_factsSeen = 0;   // the tick's view of the gate (delivery thread only)
+    TickFacts m_facts; uint32_t m_factsSeen = 0, m_factsLogged = 0;   // the tick's view of the gate; the writer rows logged as run (delivery thread only)
     std::wstring m_passWhy, m_lastRefusal;
     std::vector<OutFmt> m_offered;   // processed formats offered at connect time, in order
     ComPtr<IBaseFilter> m_down;      // the renderer (processed mode): its state is checked before each Deliver

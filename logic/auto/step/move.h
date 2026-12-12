@@ -155,11 +155,12 @@ inline constexpr WriterRow kWriters[] = {
     { "reloading", "L", false }, { "reload", "FNL", false }, { "late reload take-over", "NFM", false }, { "live apply", "ENF", true },
 };
 template <class Mode, class Core, class Gate = std::atomic<uint32_t>> class Facts {
-    Gate gate_{ 0 };
+    Gate gate_{ 0 }; std::atomic<uint32_t> ran_{ 0 };   // ran_: the rows run so far, one bit per Writer (R23: the host logs each first run)
     struct { std::atomic<uint32_t> mult{ 4 }; std::atomic<Mode> mode{ Mode{} }; std::atomic<bool> reloading{ false }; bool swap = false; Core old{}; } v_;   // the field table: the plan's multiplier, the mode, reloading; the host's core lock guards swap (the handover in progress is a swap, not the quick start) and old
 public:
     const auto* operator->() const { return &v_; }   // every reader: facts->mult
     uint32_t Seen() const { return gate_.load(); }
+    uint32_t Ran() const { return ran_.load(); }
     bool Moved(uint32_t seen) const { return FactsMoved(seen, gate_.load()); }
     struct Vals { std::optional<uint32_t> mult; std::optional<Mode> mode; std::optional<bool> reloading, swap; std::optional<Core> old; };   // named or kept (R18)
     class Change : public Vals {   // one run of a row: the values its steps name, and the gate, opened at the first write that changes a fact (R15)
@@ -171,7 +172,7 @@ public:
     };
     template <class Step> void Run(Writer w, Step&& step)
     {
-        Change c(*this);
+        Change c(*this); ran_.fetch_or(1u << unsigned(w));
         const auto at = [&](char a, auto& field, auto& v) { v.reset(); step(a, c); if (v && *v != field) { c.Open(); field = *v; } };   // R18: compared at the store, not with the value before a step that waited; a value that is there already opens nothing
         for (const char* a = kWriters[size_t(w)].seq; *a; ++a) switch (*a) {
             case 'F': at(*a, v_.mult, c.mult); break; case 'M': at(*a, v_.mode, c.mode); break; case 'L': at(*a, v_.reloading, c.reloading); break;

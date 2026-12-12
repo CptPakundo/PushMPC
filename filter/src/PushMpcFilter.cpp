@@ -153,6 +153,10 @@ void CPushMpcFilter::AdmissionTick()
     if (!flushed && QpcMs(q - m_admQpc) < pm::step::kParams.windowMs) return;
     const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
+    if (const uint32_t ran = m_facts.Ran(); ran != m_factsLogged) {   // R23: each writer row's first run, one line (which rows a run executed)
+        for (size_t i = 0; i < std::size(pm::step::kWriters); ++i) if ((ran & ~m_factsLogged) >> i & 1) Log(std::format("tick facts: writer row '{}' ran", pm::step::kWriters[i].where));
+        m_factsLogged = ran;
+    }
     // P645: a new graph's ladder reset (raised off this thread by NewGraph), then the pending half's tick and the cap sweep;
     // stored only on a change (half off: pending never set, cap 0 -> no store, as before)
     // P648: republish zeros on the consume; the tick's view of level + rung 2 is re-read EVERY tick (the copier's writes win)

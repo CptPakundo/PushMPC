@@ -9,7 +9,9 @@
 // run it through filter/tools/sink_host_run.ps1, which exports that key before, applies test settings (-Set Smoother=Off)
 // and afterwards deletes, re-imports and byte-compares it.
 //
-// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>]
+// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>] [--late=<from>:<to>:<ms>]
+//   --late: from <from> to <to> s of stream time the sink holds each sample <ms> ms before it returns, so the filter's deliveries come
+//   back late on purpose (a lateness that does not depend on the PC's load: the admission steps down, the upscaler step is asked)
 //   --slow: the graph runs on a clock n times slower than real time, so a frame has n times the time before it is late (route-smoke.sh)
 //   --start: seek the graph there (IMediaSeeking::SetPositions, absolute, stop untouched) while stopped, before Run; the
 //   hr and the position read back are printed; a failed seek ends the run with exit 1 (it never plays from 0 silently).
@@ -192,6 +194,7 @@ public:
             sd->Release();
         }
         { std::lock_guard<std::mutex> l(m_ptsLock); pts.push_back(d); }
+        if (d.t >= lateFrom && d.t < lateTo) Sleep(lateMs);   // --late
         ++rendered;
         return S_OK;
     }
@@ -200,6 +203,7 @@ public:
     std::vector<Delivered> pts;
     std::mutex m_ptsLock;
     long typeChecks = 0, refused = 0;
+    REFERENCE_TIME lateFrom = 0, lateTo = 0; DWORD lateMs = 0;
     GUID lastSubtype = GUID_NULL;
     CSinkPin* pin = nullptr;
 };
@@ -244,17 +248,18 @@ std::wstring FilterLog()
 int wmain(int argc, wchar_t** argv)
 {
     // the named switches may stand anywhere; they are taken out before the positional arguments are read
-    double startSec = 0; int slow = 1;
+    double startSec = 0, late[3] = {}; int slow = 1;
     {
         int w = 1;
         for (int r = 1; r < argc; ++r) {
             if (std::wcsncmp(argv[r], L"--start=", 8) == 0) { startSec = std::clamp(_wtof(argv[r] + 8), 0.0, 86400.0); continue; }
+            if (std::wcsncmp(argv[r], L"--late=", 7) == 0) { swscanf_s(argv[r] + 7, L"%lf:%lf:%lf", &late[0], &late[1], &late[2]); continue; }
             if (std::wcsncmp(argv[r], L"--slow=", 7) == 0) { slow = std::clamp(_wtoi(argv[r] + 7), 1, 100); continue; }
             argv[w++] = argv[r];
         }
         argc = w;
     }
-    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>]\n"); return 1; }
+    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>] [--late=<from>:<to>:<ms>]\n"); return 1; }
     const std::wstring ax = argv[1], clip = argv[2];
     const int seconds = argc > 3 ? std::clamp(_wtoi(argv[3]), 1, 600) : 15;
     if (argc > 4) SetEnvironmentVariableW(L"PUSHMPC_SIDE_TRACE", argv[4]);   // before the filter (static CRT) is loaded
@@ -271,6 +276,7 @@ int wmain(int argc, wchar_t** argv)
         HRESULT shr = S_OK;
         CSink* sink = new CSink(&shr);
         sink->AddRef();
+        sink->lateFrom = REFERENCE_TIME(late[0] * 1e7); sink->lateTo = REFERENCE_TIME(late[1] * 1e7); sink->lateMs = DWORD(std::clamp(late[2], 0.0, 1000.0));
         const wchar_t* tapCsv = _wgetenv(L"PUSHMPC_TEST_SPLIT_TAP");
         const long poison = _wgetenv(L"PUSHMPC_TEST_PTS_POISON") ? _wtol(_wgetenv(L"PUSHMPC_TEST_PTS_POISON")) : 0;
         CTap* tap = (tapCsv || poison > 0) ? new CTap(&shr, poison) : nullptr;
