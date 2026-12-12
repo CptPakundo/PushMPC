@@ -1,15 +1,22 @@
 // sink_host: an OFFSCREEN DirectShow host for test runs of the build's filter on real files. It loads PushMpcFilter.ax from
-// the given path (LoadLibrary + DllGetClassObject, no registration), builds clip -> (the system's splitter and decoder) ->
+// the given path (LoadLibrary + DllGetClassObject, no registration), builds clip -> (the system's splitter) -> LAV Video Decoder ->
 // that filter -> a sink renderer of its own, and plays at the graph's clock for N seconds. The sink draws nothing and
 // opens no window: its input pin offers what the filter's processed output needs from MPC Video Renderer
 // (ID3D11DecoderConfiguration: the filter's own D3D11 device is accepted; the filter's own D3D11 sample allocator is
 // used) and accepts the processed output formats only (Y416, Y410, ARGB32), so the filter cannot fall back to its
-// pass-through without the run saying so. Other source pins (audio, subtitles) are left unconnected: nothing is heard.
-// The host itself writes no registry value, but the filter does (HKCU\Software\PushMPC: Learned costs, Shows, Session):
+// pass-through without the run saying so. The decoder is LAV Video by rule (the players' own decoder), linked pin to pin, never the PC's merit
+// order: Intelligent Connect put the Microsoft DTV-DVD decoder on H.264 here (STEPPER-20 R37); no LAV = the run does not play. Other source pins (audio, subtitles) are left unconnected: nothing is heard.
+// The host writes the user setting Smoother only for --smoother (through the filter's own settings writer, into the run's root
+// PUSHMPC_REG_ROOT only: refused without it); the filter writes its own values (HKCU\Software\PushMPC: Learned costs, Shows, Session):
 // run it through filter/tools/sink_host_run.ps1, which exports that key before, applies test settings (-Set Smoother=Off)
 // and afterwards deletes, re-imports and byte-compares it.
 //
-// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>]
+// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>] [--late=<from>:<to>:<ms>]
+//        [--smoother=<s>:<k>] [--stop-on=<text>]
+//   --late: from <from> to <to> s of stream time the sink holds each sample <ms> ms before it returns, so the filter's deliveries come
+//   back late on purpose (a lateness that does not depend on the PC's load: the admission steps down, the upscaler step is asked)
+//   --smoother=<s>:<k>: at <s> s of the run the Smoother setting becomes <k> (a live apply or a rebuild mid-run, as a user's change)
+//   --stop-on=<text>: the run stops as soon as this process's filter log holds <text> (a graph torn down at that moment)
 //   --slow: the graph runs on a clock n times slower than real time, so a frame has n times the time before it is late (route-smoke.sh)
 //   --start: seek the graph there (IMediaSeeking::SetPositions, absolute, stop untouched) while stopped, before Run; the
 //   hr and the position read back are printed; a failed seek ends the run with exit 1 (it never plays from 0 silently).
@@ -45,6 +52,7 @@
 #include <IMediaSideData.h>         // MPC Video Renderer's Include folder
 #include "../../logic/hdr/side_trace.h"
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::DataPath, PM_kFilterName (names table)
+#include "../src/PushMpcSettings.h"   // pm::UpdateSettings: --smoother writes through the filter's own settings writer
 
 // BaseClasses' DLL entry code expects a factory table; this exe has none
 CFactoryTemplate g_Templates[1] = {};
@@ -55,6 +63,7 @@ namespace {
 const CLSID kPushMpc = { 0x798D4EC3, 0xE59C, 0x4A4E, { 0xA2, 0xEE, 0xC8, 0x04, 0xAE, 0xAE, 0x04, 0xCC } };
 // {6E7C1D3A-2B8F-4C55-9D61-3A0F5B2E7C11}: this sink's class id (not registered anywhere)
 const CLSID kSink = { 0x6E7C1D3A, 0x2B8F, 0x4C55, { 0x9D, 0x61, 0x3A, 0x0F, 0x5B, 0x2E, 0x7C, 0x11 } };
+const CLSID kLavVideo = { 0xEE30215D, 0x164F, 0x4A92, { 0xA4, 0xEB, 0x9D, 0x4C, 0x13, 0x39, 0x0F, 0x9F } };   // LAV Video Decoder
 const GUID kY410 = { 0x30313459, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
 const GUID kY416 = { 0x36313459, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
 
@@ -192,6 +201,7 @@ public:
             sd->Release();
         }
         { std::lock_guard<std::mutex> l(m_ptsLock); pts.push_back(d); }
+        if (d.t >= lateFrom && d.t < lateTo) Sleep(lateMs);   // --late
         ++rendered;
         return S_OK;
     }
@@ -200,6 +210,7 @@ public:
     std::vector<Delivered> pts;
     std::mutex m_ptsLock;
     long typeChecks = 0, refused = 0;
+    REFERENCE_TIME lateFrom = 0, lateTo = 0; DWORD lateMs = 0;
     GUID lastSubtype = GUID_NULL;
     CSinkPin* pin = nullptr;
 };
@@ -244,17 +255,21 @@ std::wstring FilterLog()
 int wmain(int argc, wchar_t** argv)
 {
     // the named switches may stand anywhere; they are taken out before the positional arguments are read
-    double startSec = 0; int slow = 1;
+    double startSec = 0, late[3] = {}, smoothAt = 0; int slow = 1, smoothK = 0; std::string stopOn;
     {
         int w = 1;
         for (int r = 1; r < argc; ++r) {
             if (std::wcsncmp(argv[r], L"--start=", 8) == 0) { startSec = std::clamp(_wtof(argv[r] + 8), 0.0, 86400.0); continue; }
+            if (std::wcsncmp(argv[r], L"--late=", 7) == 0) { swscanf_s(argv[r] + 7, L"%lf:%lf:%lf", &late[0], &late[1], &late[2]); continue; }
             if (std::wcsncmp(argv[r], L"--slow=", 7) == 0) { slow = std::clamp(_wtoi(argv[r] + 7), 1, 100); continue; }
+            if (std::wcsncmp(argv[r], L"--smoother=", 11) == 0) { wchar_t* e = nullptr; smoothAt = std::wcstod(argv[r] + 11, &e); smoothK = *e == L':' ? _wtoi(e + 1) : 0; continue; }
+            if (std::wcsncmp(argv[r], L"--stop-on=", 10) == 0) { for (const wchar_t* c = argv[r] + 10; *c; ++c) stopOn += char(*c); continue; }
             argv[w++] = argv[r];
         }
         argc = w;
     }
-    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>]\n"); return 1; }
+    if (smoothK && !std::getenv(PM_REG_ROOT_ENV)) { std::printf("result played=0 state=--smoother without " PM_REG_ROOT_ENV " (it never writes the user's key)\n"); return 1; }
+    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>] [--late=<from>:<to>:<ms>]\n"); return 1; }
     const std::wstring ax = argv[1], clip = argv[2];
     const int seconds = argc > 3 ? std::clamp(_wtoi(argv[3]), 1, 600) : 15;
     if (argc > 4) SetEnvironmentVariableW(L"PUSHMPC_SIDE_TRACE", argv[4]);   // before the filter (static CRT) is loaded
@@ -271,11 +286,12 @@ int wmain(int argc, wchar_t** argv)
         HRESULT shr = S_OK;
         CSink* sink = new CSink(&shr);
         sink->AddRef();
+        sink->lateFrom = REFERENCE_TIME(late[0] * 1e7); sink->lateTo = REFERENCE_TIME(late[1] * 1e7); sink->lateMs = DWORD(std::clamp(late[2], 0.0, 1000.0));
         const wchar_t* tapCsv = _wgetenv(L"PUSHMPC_TEST_SPLIT_TAP");
         const long poison = _wgetenv(L"PUSHMPC_TEST_PTS_POISON") ? _wtol(_wgetenv(L"PUSHMPC_TEST_PTS_POISON")) : 0;
         CTap* tap = (tapCsv || poison > 0) ? new CTap(&shr, poison) : nullptr;
         if (tap) tap->AddRef();
-        Com<IGraphBuilder> graph; Com<IBaseFilter> source, pm; Com<IClassFactory> cf;
+        Com<IGraphBuilder> graph; Com<IBaseFilter> source, pm, dec; Com<IClassFactory> cf;
         auto step = [&](HRESULT hr, const char* what) { if (FAILED(hr)) { char b[160]; std::snprintf(b, sizeof(b), "%s failed 0x%08lX", what, hr); state = b; } return SUCCEEDED(hr); };
         bool ok = step(shr, "sink")
                && step(CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph)), "FilterGraph")
@@ -284,9 +300,11 @@ int wmain(int argc, wchar_t** argv)
                && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance " PM_kFilterName)
                && step(graph->AddFilter(pm.p, PM_kFilterName_W),"AddFilter PushMPC")
                && step(graph->AddFilter(sink, L"PushMPC test sink"), "AddFilter sink")
+               && step(CoCreateInstance(kLavVideo, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dec)), "LAV Video Decoder")
+               && step(graph->AddFilter(dec.p, L"LAV Video Decoder"), "AddFilter LAV Video Decoder")
                && (!tap || step(graph->AddFilter(tap, L"PushMPC test tap"), "AddFilter tap"));
-        Com<IPin> pmIn, pmOut;
-        if (ok) { pmIn.p = FindPin(pm.p, PINDIR_INPUT); ok = pmIn.p != nullptr; if (!ok) state = "no filter input pin"; }
+        Com<IPin> pmIn, pmOut, decIn, decOut;
+        if (ok) { pmIn.p = FindPin(pm.p, PINDIR_INPUT); decIn.p = FindPin(dec.p, PINDIR_INPUT); decOut.p = FindPin(dec.p, PINDIR_OUTPUT); ok = pmIn.p && decIn.p && decOut.p; if (!ok) state = "no filter or decoder pin"; }
         if (ok) {
             bool linked = false;
             Com<IEnumPins> e;
@@ -294,12 +312,13 @@ int wmain(int argc, wchar_t** argv)
                 IPin* pin = nullptr;
                 while (e->Next(1, &pin, nullptr) == S_OK) {
                     PIN_DIRECTION d; pin->QueryDirection(&d);
-                    if (d == PINDIR_OUTPUT && !linked && SUCCEEDED(graph->Connect(pin, tap ? tap->GetPin(0) : pmIn.p))) linked = true;
+                    if (d == PINDIR_OUTPUT && !linked && SUCCEEDED(graph->ConnectDirect(pin, tap ? tap->GetPin(0) : decIn.p, nullptr))) linked = true;
                     pin->Release();   // other pins stay unconnected (no audio)
                 }
             }
-            ok = linked && (!tap || SUCCEEDED(graph->Connect(tap->GetPin(1), pmIn.p)));   // the decoder goes after the tap
-            if (!ok) state = linked ? "the tap does not connect to the filter" : "no source pin connects to the filter";
+            ok = linked && (!tap || SUCCEEDED(graph->ConnectDirect(tap->GetPin(1), decIn.p, nullptr)));   // the decoder goes after the tap
+            if (!ok) state = linked ? "the tap does not connect to the decoder" : "no source pin connects to the decoder";
+            else ok = step(graph->ConnectDirect(decOut.p, pmIn.p, nullptr), "LAV Video Decoder -> filter");
         }
         if (ok) {
             pmOut.p = FindPin(pm.p, PINDIR_OUTPUT);
@@ -326,8 +345,16 @@ int wmain(int argc, wchar_t** argv)
         if (ok) {
             graph->QueryInterface(IID_PPV_ARGS(&me));
             played = true; state = "played";
-            const ULONGLONG end = GetTickCount64() + ULONGLONG(seconds) * 1000;
+            const ULONGLONG t0 = GetTickCount64(), end = t0 + ULONGLONG(seconds) * 1000;
             while (GetTickCount64() < end) {
+                if (smoothK && GetTickCount64() - t0 >= ULONGLONG(smoothAt * 1000)) {   // --smoother: once, as a user's change
+                    const pm::StoreSave sv = pm::UpdateSettings([&](pm::Settings& s) { s.smoother = smoothK; });
+                    std::printf("smoother: %d at %.1f s (saved %d)\n", smoothK, (GetTickCount64() - t0) / 1000.0, int(sv)); smoothK = 0;
+                }
+                if (!stopOn.empty()) {   // --stop-on: the filter log holds the text: stop now
+                    std::ifstream f(FilterLog()); const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    if (all.find(stopOn) != std::string::npos) { std::printf("stop-on: \"%s\" at %.1f s\n", stopOn.c_str(), (GetTickCount64() - t0) / 1000.0); break; }
+                }
                 MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
                 if (me) { long ev = 0; LONG_PTR a = 0, b = 0; while (me->GetEvent(&ev, &a, &b, 0) == S_OK) { me->FreeEventParams(ev, a, b); if (ev == EC_ERRORABORT) state = "error abort"; else if (ev == EC_COMPLETE) state = "played to the end"; } }
                 Sleep(20);

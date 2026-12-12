@@ -9,31 +9,10 @@
 #include <vector>
 #include "../../logic/auto/cadence.h"   // the one cadence rule
 #include "../../logic/auto/plan_types.h"   // GraphMultOf
+#include "../../logic/settings/same_graph.h"   // SamePlan
 
 namespace pm {
 
-// The deliverer's multiplier (m_mult) from the plan carried with the settings Auto applied, never the core's live per-pair k:
-// plan = part B's plan multiplier (Choice.multiplier when Choice.built > it), 0 = part A -> the graph's own (its cap, VPL and
-// FG fallbacks included, as before part B); a graph that fell back to no FG (1) paces at 1 either way.
-inline uint32_t PlanMult(uint32_t graph, uint32_t plan) { const uint32_t g = graph ? graph : 1; return plan && g > 1 ? plan : g; }
-// CAD-3b8: the inverse of ToCore / PlanOf for a Choice rewrite that keeps a graph (the graph that then runs carries its plan):
-// plan below the graph (part B) -> multiplier = the plan, built = the graph; else (part A) -> the graph's multiplier, built 0
-template <class C> inline void ChoiceMultOf(C& c, uint32_t graph, uint32_t plan) { const bool b = plan && graph > plan; c.multiplier = int(b ? plan : graph); c.built = b ? int(graph) : 0; }
-// CAD-6: ToCore's ask from a Choice (moved verbatim from the filter): part B's plan = Choice.multiplier when Choice.built is above it, 0 = part A;
-// the graph is built at max(multiplier, built) within 1..ceiling. ChoiceMultOf is its inverse
-template <class C> inline uint32_t PlanOf(const C& c) { return c.built > c.multiplier && c.multiplier > 0 ? uint32_t(c.multiplier) : 0u; }
-template <class P, class C> inline void AskMultOf(P& p, const C& c, int ceiling) { p.multiplier = uint32_t(std::clamp(GraphMultOf(c), 1, ceiling)); p.plan = PlanOf(c); }
-// CAD-4d: the ONE re-gate for a rewrite that keeps the running route (same FG backend): part B survives only while that route
-// varies k live (the core's liveMultiplierMax > 0, its one rule liveMultiplierOk; the graph M itself is bounded by Decide's LiveMax
-// or is the running one); else part A at the plan's k (the rate the plan wanted), settings and choice together. Plan 0 = ChoiceMultOf.
-template <class P, class C> inline void LivePlanOf(P& p, C& c, int liveMax)
-{
-    if (p.plan && p.multiplier > p.plan && liveMax <= 0) {
-        p.multiplier = p.plan;
-        p.plan = 0;
-    }
-    ChoiceMultOf(c, p.multiplier, p.plan);
-}
 // CAD-3b10: the submit path's per-pair k = BuiltMult for the one cadence playing now (CAD-4b: stepMs = the pair's own span snapped to a
 // seen cadence, StepTracker::Seen, at the playback rate; 0 = none -> 0) at the plan's on-screen rate R = plan x 1000 / planStepMs, bounded by the running graph
 // (its built multiplier; a higher k needs a rebuild). plan 0 (part A) -> R 0 -> 0 = no live call
@@ -84,7 +63,6 @@ template <class S> inline bool SameAsk(const S& a, const S& b) { return std::mem
 // CAD-3b10: the seen-copy reader (SourceInfo, switch 1): the count first, then the elements (the writer stores them before the count; a new
 // stream's refill may mix old and new for one Auto tick, accepted); fps at the playback rate; returns how many it copied
 template <class A, class N> inline size_t SeenFps(const A* ms, const N& n, double rate, double* out, size_t cap) { size_t m = 0; for (size_t i = 0, c = std::min<size_t>(n, cap); i < c; ++i) if (const double v = ms[i]; v > 1.0) out[m++] = 1000.0 / v * (rate > 0 ? rate : 1.0); return m; }
-template <class S> inline bool SamePlan(const S& a, const S& b) { return PlanMult(a.multiplier, a.plan) == PlanMult(b.multiplier, b.plan); }   // CAD-3b9: two settings run the same plan (SameGraph)
 
 // The Deliver lead. Stock MPC-VR's "adjust present time" sleeps until (the frame's time - half a refresh period, whole ms)
 // before Present: delivering a little later than that makes it present at once, at the time the deliverer chose. hz = the

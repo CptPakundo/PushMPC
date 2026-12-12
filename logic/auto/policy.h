@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -421,10 +422,12 @@ inline JValue A() { JValue v; v.type = JValue::Array; return v; }
 inline JValue O() { JValue v; v.type = JValue::Object; return v; }
 inline void add(JValue& o, const char* k, JValue v) { o.o.emplace_back(k, std::move(v)); }
 inline JValue strs(const std::vector<std::string>& l) { JValue a = A(); for (auto& s : l) a.a.push_back(S(s)); return a; }
+// whole numbers below this print through %lld, exactly (far under 2^53, where a double still holds every whole number)
+constexpr double kJsonWholeMax = 1e15;
 inline std::string num(double n) {   // shortest text that reads back to the same double
     char b[40];
-    if (n == std::floor(n) && std::fabs(n) < 1e15) { std::snprintf(b, sizeof b, "%lld", (long long)n); return b; }
-    for (int p = 1; p <= 17; ++p) { std::snprintf(b, sizeof b, "%.*g", p, n); if (std::strtod(b, nullptr) == n) break; }
+    if (n == std::floor(n) && std::fabs(n) < kJsonWholeMax) { std::snprintf(b, sizeof b, "%lld", (long long)n); return b; }
+    for (int p = 1; p <= std::numeric_limits<double>::max_digits10; ++p) { std::snprintf(b, sizeof b, "%.*g", p, n); if (std::strtod(b, nullptr) == n) break; }
     return b;
 }
 inline void compact(const JValue& v, std::string& o) {

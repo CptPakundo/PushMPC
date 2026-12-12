@@ -135,10 +135,6 @@ inline bool RouteGrowthApplies(uint32_t runningMultiplier, uint32_t newMultiplie
 // (state 2) and the running graph still has NR on; derived every tick, so an early continue never loses it, and it ends by
 // itself when the applied graph has NR off, on an input change or a new file (state 0)
 inline bool NrCutDue(int holdState, bool runningNr) { return holdState == 2 && runningNr; }
-// W3c-3: the user notices every on-screen frame-rate change, so the release at the cut changes only Neural Rendering: on a
-// route switch (P583, multiplier only) while the switch-off is due, no raise rides it (a step-down still applies); a raise
-// from the freed cost comes later through the paced measured-cost path
-inline uint32_t NrDueRouteMultiplier(bool nrDue, uint32_t running, uint32_t planned) { return nrDue && planned > running ? running : planned; }
 // W3c-3: the graph a "did not hold" revert goes back to never has NR on once the hold released (state 2: Decide plans it off)
 inline bool NrRevertNr(int holdState, bool beforeNr) { return holdState == 2 ? false : beforeNr; }
 // W4g: the hold for a host whose only cut signal is pushcore's cumulative cut guard count (mpv native: d3d11_backend.cpp,
@@ -188,6 +184,7 @@ inline int NrMemoStart(int memoState, int64_t memoFile, int64_t file, bool nrAut
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
 // held share, kept for the log only.
 inline constexpr double kAnimationHeldShare = 0.20;
+inline constexpr uint32_t kHeldShareMinTested = 96;   // log only: the held share is read from this many tested frames on (~4 s at 24 fps)
 // P264: mid-play, a content class the running plan was not made with changes the plan only once SETTLED. P258's check
 // (the latest 0.5 s window's probability) was ~0.9-1.0 right after any flip, since a flip needs several confident
 // windows (P262: pk-a's wrong "not drawn" passed at 92 % and turned back 12 s later). Settledness is now a running

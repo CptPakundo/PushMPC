@@ -8,23 +8,42 @@
 namespace pm::step {
 // Every number of the window step, verbatim, in one place (the values: kParams)
 struct Params {
+    double windowMs;                      // one admission window
     int histWins;                         // windows in each delivery history
     double probeMs;                       // a step up this fresh is taken back after one bad window
     double backoffResetMs, backoffStartS; // this long after the last step up the backoff starts over, at this many seconds
     int minFrames;                        // a window with fewer generated frames is no evidence
     double lateFrac, lateFrac4;           // late share: two windows in a row (one while probing); the last four at full groups
+    int minFrames4;                       // the last four together are no evidence with fewer generated frames
     int graceSevereLate;                  // a grace window counts from this many late frames (and more than half)
     double scrSevereMiss, scrMiss;        // missing on screen: in all of the last 2 s; in scrMissWins windows / the probing window
-    int scrMissWins, scrCostWins;         // the windows looked at for scrMiss; cost over budget in this many of the last four known
+    int scrMissWins, scrMissNeed, scrCostWins;   // the windows looked at for scrMiss, this many of them missing; cost over budget in this many of the last four known
+    double swapExcuseMs;                  // a swap excuses or holds its windows this long at most (measured swaps 1563-2864 ms start -> retire)
+    double oldRuleLogMs;                  // log only: the old rule's would-be step is written this often at most
     // the moves (move.h)
     double budgetFrac;                    // the share of the output interval a full group may cost
     int upCleanWins; double probeUpMs;    // clean windows before a frame-rate level goes up; a level that cannot be predicted is tried after this long
     double doubleWithinMs, backoffMinS, backoffMaxS, backoffFactor;   // a step down this soon after a step up multiplies the backoff, inside these bounds
     double rateOver, rateHoldS;           // a faster playback rate: full groups over the new budget by this factor step at once; the hold after it
     int graceDown;                        // grace windows after a step down
-    int graceStart, graceRun;             // grace windows at least: after activation or an old graph's retire (the first GPU batches run cold); after Run
+    // Auto's better-plan path (the host's tick)
+    double upgradeWatchFromMs, upgradeWatchMs;   // an upgrade that leaves full groups this long after it (from, until) did not hold
+    double graphWaitMs, costChangeWaitMs;        // no cost-driven change this soon after a new graph; after the last cost change
+    double upgradeBudgetFrac;                    // an upgrade must be predicted inside this share of the budget
+    double failedUpgradeBarMs;                   // a graph whose upgrade did not hold is not tried again this long
+    double updaterAfterMs;                       // the updater starts this long into Active playback at full groups
+    int graceStart, graceRun, graceSeek;  // grace windows at least: after activation or an old graph's retire (the first GPU batches run cold); after Run; after a seek (P71: armed at the first submit after the flush)
 };
-inline constexpr Params kParams = { 4, 1500.0, 15000.0, 1.0, 3, 0.25, 0.12, 6, 0.30, 0.10, 6, 3, 0.92, 4, 30000.0, 3000.0, 2.0, 30.0, 2.0, 1.15, 1.0, 2, 8, 2 };
+// By name: a field added in the middle moves no value (the compiler refuses a wrong order)
+inline constexpr Params kParams = {
+    .windowMs = 250.0, .histWins = 4, .probeMs = 1500.0, .backoffResetMs = 15000.0, .backoffStartS = 1.0, .minFrames = 3,
+    .lateFrac = 0.25, .lateFrac4 = 0.12, .minFrames4 = 8, .graceSevereLate = 6, .scrSevereMiss = 0.30, .scrMiss = 0.10,
+    .scrMissWins = 6, .scrMissNeed = 4, .scrCostWins = 3, .swapExcuseMs = 3500.0, .oldRuleLogMs = 5000.0,
+    .budgetFrac = 0.92, .upCleanWins = 4, .probeUpMs = 30000.0, .doubleWithinMs = 3000.0, .backoffMinS = 2.0, .backoffMaxS = 30.0,
+    .backoffFactor = 2.0, .rateOver = 1.15, .rateHoldS = 1.0, .graceDown = 2,
+    .upgradeWatchFromMs = 2500.0, .upgradeWatchMs = 10000.0, .graphWaitMs = 10000.0, .costChangeWaitMs = 20000.0, .upgradeBudgetFrac = 0.95,
+    .failedUpgradeBarMs = 300000.0, .updaterAfterMs = 20000.0, .graceStart = 8, .graceRun = 2, .graceSeek = 2,
+};
 }  // namespace pm::step
 
 namespace pm {
@@ -51,7 +70,7 @@ inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
     if (!bad && n >= 4 && level == 0) {
         uint32_t p = 0, l = 0;
         for (int i = 0; i < 4; ++i) { p += hist[i].pres; l += hist[i].late; }
-        bad = p + l >= 8 && double(l) > step::kParams.lateFrac4 * double(p + l);
+        bad = p + l >= uint32_t(step::kParams.minFrames4) && double(l) > step::kParams.lateFrac4 * double(p + l);
     }
     return bad;
 }
@@ -76,7 +95,7 @@ inline bool SwapExcused(bool swapOpen, double msSinceSwapStart, bool costFits, u
 // being created beside the playing one), at most kSwapExcuseBeforeHandoverMs (measured swaps 1563-2864 ms start ->
 // retire); still only while the cost fits and the window is not severe. After the handover the window is left out
 // anyway (AdmissionOverlapLeftOut).
-constexpr double kSwapExcuseBeforeHandoverMs = 3500.0;
+constexpr double kSwapExcuseBeforeHandoverMs = step::kParams.swapExcuseMs;
 inline bool SwapExcusedBeforeHandover(bool swapOpen, bool handedOver, double msSinceSwapStart, bool costFits, uint64_t pres, uint64_t late)
 {
     return !handedOver && SwapExcused(swapOpen, msSinceSwapStart, costFits, pres, late, kSwapExcuseBeforeHandoverMs);
@@ -134,7 +153,7 @@ inline const char* AdmissionOverlapLeftOut(bool oldGraphAttached, bool swap, dou
 // asserted in auto_test): past it, or with no known age, the windows take the pre-P726 path again (P289: severe and past-3.5 s windows count;
 // P302: an old graph attached past the overlap cap is judged normally). This also bounds the no-screen-gate case (no backstop) and the
 // handover-to-retire span, which no timer ends. The quick start counts as a swap, capped the same way (its age from the quick handover)
-inline constexpr double kSwapHoldMaxMs = 3500.0;
+inline constexpr double kSwapHoldMaxMs = step::kParams.swapExcuseMs;
 enum class LadderWinPath { Judge, Backstop, SwapHold };
 // the open swap's age: the larger known age of the traced span (m_trSwapOpen from m_trSwapQpc: swap start, or the quick handover for the
 // quick start) and the core's overlap (m_swap from m_swapQpc); -1 if none is open or no age is known
@@ -210,7 +229,7 @@ struct ScreenGate {
         // last 4 windows that had cost figures
         int known = 0, over = 0;
         for (int i = 0; i < (n < 4 ? n : 4); ++i) if (h[i].costKnown) { ++known; over += h[i].costOver; }
-        if (Missing(step::kParams.scrMissWins, step::kParams.scrMiss, false) >= 4 && known >= step::kParams.scrCostWins && over >= step::kParams.scrCostWins) return ScrWhy::CostAndScreen;
+        if (Missing(step::kParams.scrMissWins, step::kParams.scrMiss, false) >= step::kParams.scrMissNeed && known >= step::kParams.scrCostWins && over >= step::kParams.scrCostWins) return ScrWhy::CostAndScreen;
         return ScrWhy::NoScreenMiss;
     }
     static bool Steps(ScrWhy w) { return w == ScrWhy::CostAndScreen || w == ScrWhy::SevereScreen || w == ScrWhy::Catastrophic; }
@@ -230,7 +249,7 @@ struct CapScreen {
         g.Push(w); ++valid; expected += w.expected;
         const double m = double(w.expected) - double(w.drawn) + double(w.rdrop);
         if (m > 0) missing += uint64_t(m);
-        if (g.Missing(step::kParams.scrMissWins, step::kParams.scrMiss, false) >= 4) ++confirmed;
+        if (g.Missing(step::kParams.scrMissWins, step::kParams.scrMiss, false) >= step::kParams.scrMissNeed) ++confirmed;
     }
 };
 // the delivery check with the screen's word (deltas over one Auto window): late frames cap only when the screen confirms

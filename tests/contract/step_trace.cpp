@@ -1,24 +1,30 @@
 // step: the stepper's trace reader (tests/contract/step_trace.h) and the sufficiency replay of the admission window classifier
 // (the exits of AdmissionTick, filter/src/PushMpcFilter.cpp:5709 at b27e7cc, in order) over recorded filter-adm CSV traces.
-// Module = the self-test on embedded rows (identity, reject, known answer, seeded fault); tool step_replay <list file> =
-// the same classifier over every listed trace: matched / mismatched / undetermined (with the missing input) per folder.
+// Module = the self-test on embedded rows (identity, reject, known answer, seeded fault). One judge per question (R41): tool step_replay
+// <list file> judges the live apply only (the same classifier over every listed trace: matched / mismatched / undetermined with the missing
+// input, per folder, and the missing multiplier write); tool step_modes <list file> judges the reload and the late take-over (how each process ends).
 #include "logic_test.h"
 #include "step_trace.h"
 #include "logic/auto/step/types.h"
 #include "logic/auto/step/cap.h"
 #include "logic/auto/step/gates.h"
+#include "logic/auto/step/keeps.h"
 #include "filter/src/PushMpcAdmission.h"
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace {
 using pm::step::TraceRow;
-enum class Cls { NotJudged, LeftOut, Judged, Undetermined };
+enum class Cls { NotJudged, LeftOut, Judged, Undetermined, Contradicts };   // Contradicts (R26): the record's gate flag differs from its words (never a recorded class)
 struct Verdict { Cls cls; const char* missing = ""; };
 
 Cls Recorded(const TraceRow& r)
@@ -38,15 +44,20 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     for (int i = 0; i < t.scrN; ++i) { const pm::step::TraceScr& w = t.scr[i]; g.h[i] = { w.expected, w.drawn, w.rdrop, (w.bits & 1) != 0, (w.bits & 2) != 0, (w.bits & 4) != 0, (w.bits & 8) != 0, pm::ScrUnknown(w.bits >> 4) }; }
     g.n = t.scrN; return g;
 }
-// a row with the record (flags kRecCtl) goes through the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the
-// core's swap age, the entry grace and the screen gate come from the record; this side keeps only the exits the loop takes before the step (multiplier,
-// mode, busy skip, flush). graceAbove = the seeded fault's knob (0 = the code's "grace > 0"); busyRun = the record's busy-lock windows in a row up to
-// this one (lock 0 rows since the last lock 1; -1 unknown)
-Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int busyRun)
+// a row with the record (flags kRecCtl) goes through the tick's own path: its entry exits (pm::step::TickEntry, R22: the facts gate included)
+// and the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the gate's two words (R26; its flag only cross-checks), the core's swap age, the entry
+// grace and the screen gate come from the record; this side keeps only the flush exit. graceAbove = the seeded fault's knob (0 = the code's
+// "grace > 0"); busyRun = the busy-lock windows in a row, carried from row to row as the host carries it (-1 unknown: chain start)
+Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int& busyRun)
 {
-    const pm::step::TraceRec& x = r.rec;
-    if (!(x.flags & pm::kRecAdmOn) || (x.flags & pm::kRecReloading) || !(x.flags & pm::kRecActive)) return { Cls::NotJudged };
-    if (x.lock == 0 && busyRun < pm::kAdmBusyJudgeAfter) return busyRun < 0 ? Verdict{ Cls::Undetermined, "busy run (chain start)" } : Verdict{ Cls::LeftOut };
+    const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry;
+    const Entry en = pm::step::TickEntry((x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive),
+        [&] { return x.lock != 0; }, [&] { return x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow)); }, busyRun);   // R26: the gate's compare on its recorded words (-1: not reached)
+    if ((en == Entry::FactsMoved) != ((x.flags & pm::kRecFactsMoved) != 0)) return { Cls::Contradicts };   // the flag: a cross-check only
+    if (en == Entry::NotJudged) return { Cls::NotJudged };
+    if (en == Entry::FactsMoved) return { Cls::LeftOut };
+    if (en != Entry::Locked && busyWas < 0) { busyRun = -1; return { Cls::Undetermined, "busy run (chain start)" }; }
+    if (en == Entry::Busy) return { Cls::LeftOut };
     if ((x.flags & pm::kRecFlushed) || !(x.flags & pm::kRecRunning)) return { Cls::NotJudged };
     pm::step::Evidence e; pm::step::Pace p; pm::step::WindowFacts f;
     e.scr = Gate(x);   // recorded after this window's push: taken back (the step pushes it again), or the row before where a step reset it at the exit
@@ -66,10 +77,10 @@ Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int
     return { Cls::Judged };
 }
 // an old line without the record: the facts it lacks are inferred, undetermined where blind (mode flags, the lock, the core's swap age, the gate)
-Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0, int busyRun = -1)
+Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0, int* busyRun = nullptr)
 {
     if (r.w.mult < 2) return { Cls::NotJudged };
-    if (r.rec.has && (r.rec.flags & pm::kRecCtl)) return ClassifyRec(r, prev, graceAbove, busyRun);
+    if (int none = -1; r.rec.has && (r.rec.flags & pm::kRecCtl)) return ClassifyRec(r, prev, graceAbove, busyRun ? *busyRun : none);
     if (Recorded(r) == Cls::NotJudged) return { Cls::Undetermined, "mode flags / flush / running / new-graph event" };
     if (r.why.rfind("skipped: the core lock was busy", 0) == 0) return { Cls::Undetermined, "core lock state" };
     const uint64_t pres = r.w.pres, late = r.w.late;
@@ -104,37 +115,50 @@ std::string Rewrite(const TraceRow& r)
     x.lad = { { l.level, l.rung2On, l.halfOn }, l.cap, l.pending, l.pendingMs, l.halfDead, l.halfRetrips, l.msSinceHalfUp, l.liftedCap, l.costPending, l.costPendingMs,
               l.costAsk, l.costTaken, l.costDead, l.lowerDead, l.lowerFails, l.lowerRetryMs, l.deadFails, l.deadRetryMs, l.costHeld, l.costWithdrawn };
     x.sinceUpMs = t.sinceUpMs; x.sinceDownMs = t.sinceDownMs; x.sinceProbeMs = t.sinceProbeMs; x.changes = t.changes; x.rung2Retrips = t.rung2Retrips; x.costLowerRetrips = t.costLowerRetrips;
-    x.scr = Gate(t); x.dec = t.hasDec ? t.dec : nullptr;   // S2a-2
+    x.scr = Gate(t); x.dec = t.hasDec ? t.dec : nullptr; x.factsSeen = t.factsSeen; x.factsNow = t.factsNow;   // S2a-2, R26
     char buf[2048];
     const int n = pm::AdmCsvLine(buf, sizeof buf, o, r.action.c_str(), r.why.c_str(), t.has ? &x : nullptr);
     std::string s = n > 0 ? std::string(buf, size_t(n) < sizeof buf ? size_t(n) : sizeof buf - 1) : std::string();
+    if (t.has && !t.hasGate && !s.empty()) {   // a line from before R26: no facts_gate (written after scr_hist, before Decide's inputs)
+        size_t k = s.size() - 1; for (int i = (t.hasDec ? pm::kDecIn : 0) + 1; i > 0; --i) k = s.rfind(',', k - 1);
+        const size_t e = s.find(',', k + 1); s.erase(k, (e == std::string::npos ? s.size() - 1 : e) - k);
+    }
     for (int cut = t.hasDec && !s.empty() ? pm::kDecIn - t.decN : 0; cut > 0; --cut) { const size_t k = s.rfind(','); s.erase(k, s.size() - 1 - k); }   // a line from before out_graph: as read
     return s;
 }
 struct Tally;
 int ReplayRc(const Tally& all, const Tally& fault);
-struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0; std::map<std::string, int> missing, mism; };
+struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0, gateRows = 0; std::map<std::string, int> missing, mism; };
 // one trace's lines through the reader + classifier (the chain restarts at a header line)
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
 {
     TraceRow prev; bool havePrev = false; int busy = 0;   // a header starts a process: no busy run yet
+    // R35: a plan row that applies Decide's multiplier (out_mult, dec[15]) other than the facts' one asks a write of the facts' multiplier; a later row
+    // whose mult column is that value carries it, a later apply replaces it; one still open at a header or the trace's end = a write the record lacks
+    uint32_t want = 0;
+    const auto lacks = [&] { if (want) { ++t.mismatched; ++t.mism["a write the record lacks: an applied multiplier the facts never took"]; want = 0; } };
     for (const std::string& line : lines) {
         if (line.empty()) continue;
         const pm::step::TraceParse p = pm::step::ParseTraceLine(line);
-        if (p.kind == pm::step::TraceLine::Header) { havePrev = false; busy = 0; continue; }
+        if (p.kind == pm::step::TraceLine::Header) { lacks(); havePrev = false; busy = 0; continue; }
         if (p.kind == pm::step::TraceLine::Reject) { ++t.rejected; ++t.missing["row rejected: " + p.reject]; havePrev = false; busy = -1; continue; }
         const std::string raw = !line.empty() && line.back() == '\r' ? line.substr(0, line.size() - 1) : line;   // text-mode CRLF
         if (const std::string w = Rewrite(p.row); w != raw + "\n" && ++t.identityFail <= 2 && !t.quiet)
             std::printf("identity: read  %s\n          wrote %s", raw.c_str(), w.c_str());
-        if (p.row.rec.has && p.row.rec.ev == "plan") { ++t.plans; continue; }   // S2b: a 1 s Auto tick is no window: not `prev`, the chain goes on
+        if (want && p.row.w.mult == want) want = 0;
+        if (const pm::step::TraceRec& x = p.row.rec; x.has && x.ev != "win") {
+            if (x.ev == "plan" && x.hasDec && x.decN > 15 && p.row.action.find("apply") != std::string::npos) want = x.dec[15] >= 1 && uint32_t(x.dec[15]) != p.row.w.mult ? uint32_t(x.dec[15]) : 0;
+            t.plans += x.ev == "plan"; continue;
+        }   // S2b: a 1 s Auto tick (R45: and Stop's end mark) is no window: not `prev`, the chain goes on
         ++t.rows;
-        if (p.row.rec.has && p.row.rec.lock >= 0) busy = p.row.rec.lock ? 0 : busy < 0 ? -1 : busy + 1;
-        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, busy);
+        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy);
+        t.leftRec += Recorded(p.row) == Cls::LeftOut; t.leftRep += v.cls == Cls::LeftOut; t.gateRows += p.row.rec.hasGate;
         if (v.cls == Cls::Undetermined) { ++t.undetermined; ++t.missing[v.missing]; }
         else if (v.cls == Recorded(p.row)) ++t.matched;
         else { ++t.mismatched; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
         prev = p.row; havePrev = true;
     }
+    lacks();
 }
 // green = every row read, written back as read and matched, and the seeded fault seen
 int ReplayRc(const Tally& all, const Tally& fault) { return all.identityFail || all.mismatched || all.rejected || fault.matched >= all.matched ? 1 : 0; }
@@ -183,13 +207,26 @@ LOGIC_MODULE(step)
     Replay({ kHeader, kReset, plan16, kGrace }, t16); Replay({ kHeader, kReset, kept }, tm); Replay({ kHeader, kReset, plan15, kGrace }, tr);
     CHECK_EQ(t16.identityFail, 0); CHECK_EQ(t16.plans, 1); CHECK_EQ(ReplayRc(t, seen), 0); CHECK_EQ(ReplayRc(t, t), 1);
     CHECK_EQ(tm.mismatched, 1); CHECK_EQ(ReplayRc(tm, seen), 1); CHECK_EQ(tr.rejected, 1); CHECK_EQ(ReplayRc(tr, seen), 1);
+    // R35: an apply to 2 whose multiplier the facts never take (the writer's call missing) is mismatched; a row at 2 after it carries the write
+    tag.dec[15] = 2; pm::AdmCsvRow r4, r2; r4.mult = 4; r2.mult = 2;
+    const auto rec = [&](const pm::AdmCsvRow& r, const char* a) { char b[2048]; return std::string(b, size_t(pm::AdmCsvLine(b, sizeof b, r, a, "", &pr)) - 1); };
+    Tally lack, took; Replay({ kHeader, rec(r4, "apply"), kReset }, lack); Replay({ kHeader, rec(r4, "apply"), rec(r2, "hold") }, took);
+    CHECK_EQ(lack.mismatched, 1); CHECK_EQ(took.mismatched, 0); CHECK_EQ(took.identityFail, 0);
     // seeded fault: one grace window fewer (entry grace 7 still leaves it out, so seed on a row entered with grace 1)
     const auto g = pm::step::ParseTraceLine(kGrace), k = pm::step::ParseTraceLine(kKeep);
     CHECK(Classify(k.row, &k.row).cls == Cls::Judged);   // entry grace 0 (the keep row's own state before it)
     TraceRow one = k.row; one.after.grace = 1;
     CHECK(Classify(g.row, &one).cls == Cls::LeftOut);
     CHECK(Classify(g.row, &one, 1).cls == Cls::Judged);
-    CHECK(Classify(pm::step::ParseTraceLine(kRec).row, nullptr).cls == Cls::Judged);   // S2b: the record's entry grace 0 needs no previous row
+    // R22: the replay runs the tick's one entry path, the facts gate included: the same record with the gate's flag (1024) is left out
+    std::string moved = kRec; moved.replace(moved.find(",win,269,"), 9, ",win,1293,");
+    moved.replace(moved.find("keep,\"history pushed, keep\""), 27, "left out,\"skipped: the graph's facts moved since this tick's top (this window is lost)\"");
+    moved += ",257/257";   // R26: the gate's words (a scope open at the tick top): the replay's own compare leaves it out; written back in place
+    CHECK(Classify(pm::step::ParseTraceLine(moved).row, nullptr).cls == Cls::LeftOut && Rewrite(pm::step::ParseTraceLine(moved).row) == moved + "\n");
+    // R26: the flag is a cross-check only: words that say moved without the flag, or the flag on words that say not moved, contradict
+    CHECK(Classify(pm::step::ParseTraceLine(kRec + ",257/257").row, nullptr).cls == Cls::Contradicts);
+    CHECK(Classify(pm::step::ParseTraceLine(kRec).row, nullptr).cls == Cls::Judged && Classify(pm::step::ParseTraceLine(kRec + ",-1/-1").row, nullptr).cls == Cls::Judged);   // S2b: entry grace 0 needs no previous row; no gate words or -1/-1 (not reached): not moved
+    CHECK(Classify(pm::step::ParseTraceLine(moved.substr(0, moved.rfind(',')) + ",256/256").row, nullptr).cls == Cls::Contradicts);
 }
 
 // State -> Running: one row per fact's rule. Running = guard, method, quality, multiplier, rung 2, cost code, floor, NR size
@@ -295,6 +332,107 @@ bool RunMoveRow(const MoveRow& w)
     fields(want, false);
     return ok;
 }
+// R9: the model of the tick's facts. The product's owner (pm::step::Facts) with model types, a word and a post beside it. The writer stamps
+// its pass k into everything its row writes ([ ] its scope, N the new graph = P post + W word, E the word alone, S swap, O old graph, F
+// multiplier, M mode, L reloading; held = the whole row in the core lock's hold); the tick reads in the order of its string (g gate, w word,
+// p post, f the facts before the lock, v try lock + check + the hold's facts). A tick whose check passed on values that disagree on k judged a
+// mixed view. Planted: Still = a gate that never moves; split = the first write in a scope of its own (the word's scope is not the facts')
+struct StillGate { StillGate(uint32_t) {} uint32_t load() const { return 0; } void fetch_add(uint32_t) {} void fetch_sub(uint32_t) {} };
+struct FlagGate { std::atomic<uint32_t> v; FlagGate(uint32_t x) : v(x) {} uint32_t load() const { return v.load(); } void fetch_add(uint32_t n) { v.fetch_add(n); } void fetch_sub(uint32_t) { v.fetch_and(~255u); } };   // planted: the first closer clears it
+struct FactsCase { const char* name; pm::step::Writer w; std::string_view tick; int plant; bool holds; int mode = 0; };   // the host's row (R10); plant: 1 Still, 2 split, 3 Flag; mode (R16): 1 a mode run nested in the row, 2 a second thread running the mode row
+template <class Gate> struct FactsModel {
+    using F = pm::step::Facts<uint32_t, uint32_t, Gate>;
+    F f; std::atomic<uint32_t> word{ 0 }, post{ 0 }; std::atomic<bool> hold{ false };
+    const FactsCase& c; const pm::step::WriterRow& row; std::string_view seq; int steps = 0;   // steps: the writer's of one pass (a letter each, N two: post, word; then the pass's end)
+    uint32_t seen = 0, tw = 0, tp = 0, tf = 0, tm = 0; bool tl = false; long judged = 0, mixed = 0;
+    explicit FactsModel(const FactsCase& c) : c(c), row(pm::step::kWriters[size_t(c.w)]), seq(row.seq) { Pass(0, [&] { ++steps; }); }   // pass 0: every fact of the row starts on one stamp (the owner's multiplier starts at 4)
+    // R14: one pass of the writer is the product's runner over the host's row, stamping k; between() runs before each step and at the pass's end
+    template <class Fn> void Pass(uint32_t k, Fn&& between)
+    {
+        const auto run = [&](size_t from, size_t to) {
+            if (row.held) while (hold.exchange(true)) std::this_thread::yield();
+            size_t i = 0;
+            f.Run(c.w, [&](char a, typename F::Change& ch) {
+                if (const size_t at = i++; at < from || at >= to) return; else if (at == 1 && c.mode == 1) Mode(k);   // nested: inside the row's scope, after its first write
+                between();
+                switch (a) {
+                case 'N': ch.Open(); post = k; between(); word = k; break;
+                case 'E': ch.Open(); word = k; break;
+                case 'S': ch.swap = k & 1; break;
+                case 'O': ch.old = k; break;
+                case 'F': ch.mult = k; break;
+                case 'M': ch.mode = k; break;
+                default: ch.reloading = k & 1;
+                }
+            });
+            if (row.held) hold = false;
+        };
+        if (c.plant == 2) run(0, 1);   // split: the first letter in a run of its own
+        run(c.plant == 2, seq.size()); between();
+    }
+    void Mode(uint32_t k) { f.Run(pm::step::Writer::Mode, [&](char, typename F::Change& ch) { ch.mode = k; }); }
+    void Tick(char a)
+    {
+        if (a == 'g') seen = f.Seen(); else if (a == 'w') tw = word; else if (a == 'p') tp = post;
+        else if (a == 'f') { tf = f->mult; tm = f->mode; tl = f->reloading; }
+        else {
+            const bool locked = !hold.exchange(true);
+            if (!pm::step::FactsMoved(seen, f.Seen())) {
+                ++judged;
+                uint32_t k = 0; int have = 0, par = -1; bool ok = true;
+                const auto same = [&](uint32_t v) { if (!have++) k = v; else ok = ok && v == k; };
+                const auto parity = [&](bool b) { if (have) ok = ok && b == bool(k & 1); else if (par < 0) par = b; else ok = ok && int(b) == par; };
+                for (char l : seq) { if (l == 'N') { same(tw); same(tp); } else if (l == 'E') same(tw); else if (l == 'F') same(tf); else if (l == 'M') same(tm); else if (l == 'O' && locked) same(f->old); }
+                for (char l : seq) { if (l == 'L') parity(tl); else if (l == 'S' && locked) parity(f->swap); }
+                if (!ok) ++mixed;
+            }
+            if (locked) hold = false;
+        }
+    }
+};
+// every interleaving of one pass of the writer and one tick
+template <class Gate> void FactsEvery(const FactsCase& c, long& mixed, long& judged, long& ran)
+{
+    const int nw = FactsModel<Gate>(c).steps, n = nw + int(c.tick.size());
+    for (int mask = 0; mask < 1 << n; ++mask) {   // bit i set: slot i is the writer's next step, else the tick's
+        int bits = 0; for (int i = 0; i < n; ++i) bits += mask >> i & 1;
+        if (bits != nw) continue;
+        FactsModel<Gate> m(c); int slot = 0; size_t ti = 0;
+        const auto ticks = [&] { for (; slot < n && !(mask >> slot & 1); ++slot) m.Tick(c.tick[ti++]); ++slot; };   // the tick's slots up to the writer's next one
+        m.Pass(1, ticks); ticks();
+        ++ran; mixed += m.mixed; judged += m.judged;
+    }
+}
+// R11: two real threads on the same model: one replays the row n times (pass k = 1..n), one ticks until the writer ends; fixed seed, seeded
+// yields between the steps of both. R47: what the ticks see is made by ORDER, not by the scheduler: a pause = two whole ticks end while the
+// writer waits (the second starts and ends inside it). Every pass ends in a pause (a judged tick per pass on a row that holds); an odd pass
+// also pauses at one of its steps (k / 2 cycles through them: a tick inside every point of the scope); an even pass runs whole while the
+// ticker is parked after one of its letters (k / 2 cycles through them). The second thread (R16) runs the mode row once at each pause's start
+template <class Gate> void FactsThreads(const FactsCase& c, int n, uint32_t seed, long& mixed, long& judged)
+{
+    FactsModel<Gate> m(c); std::atomic<bool> done{ false }; std::atomic<long> ticks{ 0 }, modeAsk{ 0 }, modeRan{ 0 }; std::atomic<int> park{ 0 }, parkAt{ 0 };   // park: 1 asked, 2 parked, 3 let go
+    const auto rnd = [](uint32_t& x) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
+    const auto until = [](auto&& ok) { while (!ok()) std::this_thread::yield(); };
+    const auto pause = [&] { const long a = c.mode == 2 ? ++modeAsk : 0; until([&] { return modeRan >= a; }); const long t = ticks + 2; until([&] { return ticks >= t; }); };
+    std::thread writer([&] {
+        uint32_t x = seed; const int tl = int(c.tick.size()) - 1;
+        for (int k = 1; k <= n; ++k) {
+            if (k % 2 == 0) { parkAt = 1 + k / 2 % tl; park = 1; until([&] { return park == 2; }); }
+            int b = 0; m.Pass(uint32_t(k), [&] { if (k % 2 && b++ == k / 2 % m.steps) pause(); else if (!(rnd(x) & 3)) std::this_thread::yield(); });
+            if (k % 2 == 0) park = 3;
+            pause(); for (int i = rnd(x) & 31; i > 0; --i) std::this_thread::yield();
+        }
+        done = true;
+    });
+    std::thread second([&] { for (uint32_t k = 1; c.mode == 2 && !done;) if (modeRan < modeAsk) { m.Mode(k++); ++modeRan; } else std::this_thread::yield(); });   // R16
+    for (uint32_t x = seed * 2654435761u + 1; !done; ++ticks)
+        for (int i = 0, at = park == 1 ? parkAt.load() : -1; i < int(c.tick.size()); ++i) {
+            if (i == at) { park = 2; until([&] { return park == 3; }); }
+            m.Tick(c.tick[i]); if (!(rnd(x) & 3)) std::this_thread::yield();
+        }
+    writer.join(); second.join();
+    mixed = m.mixed; judged = m.judged;
+}
 }  // namespace
 LOGIC_MODULE(step_move)
 {
@@ -397,10 +535,10 @@ LOGIC_MODULE(step_move)
         { "counts only keep the grace", "c", 4, 0, 0, 4 }, { "a swap's start touches nothing of the state and is kept through the fold", "s n2 f8", 3, 0, 0, 8, true }, { "two new graphs are one", "n2 f8 n2", 3, 0, 0, 2 },
     };
     const auto runPosts = [](const PostRow& w) {
-        uint32_t word = 0; std::istringstream ps(w.posts);
+        uint64_t word = 0; std::istringstream ps(w.posts);
         for (std::string p; ps >> p;) {
             const int n = std::atoi(p.c_str() + 1);
-            word = PostedPack(PostFold(PostedUnpack(word), p[0] == 'f' ? PostGrace(n) : p[0] == 'n' ? PostNewGraph(n) : p[0] == 's' ? PostSwapStart() : PostCounts()));
+            word = PostedPack(PostFold(PostedUnpack(word), p[0] == 'f' ? PostGrace(n) : p[0] == 'n' ? PostOf(RuleOf(Graph::Reload), n) : p[0] == 's' ? PostSwapStart() : PostOf(RuleOf(Graph::QuickRetire), n)));
         }
         Evidence e; e.histN = 3; e.good = 5;
         const int g = TakePosted(e, w.grace, PostedUnpack(word));
@@ -412,6 +550,115 @@ LOGIC_MODULE(step_move)
         CHECK(ok);
     }
     CHECK(!runPosts({ "planted: a floor before a new graph must not survive it", "f8 n2", 0, 0, 0, 8 }) && !runPosts({ "planted: a new graph is no swap's start", "n2", 0, 0, 0, 2, true }));
+    // R1: the count rule a new graph carries, one row per site, written from the table of the ruling (not from kGraphRules): does the ladder
+    // start over, and what the take leaves of histN 3, good 5 and grace 5 when the new graph's grace is 2
+    struct SiteRow { const char* name; Graph g; bool ladder; int histN, good, grace; };
+    const SiteRow sites[] = {
+        { "swap retire", Graph::SwapRetire, true, 0, 0, 2 }, { "reload", Graph::Reload, true, 0, 0, 2 }, { "live multiplier change", Graph::LiveMult, true, 0, 0, 2 },
+        { "quick retire: the activation's grace stays", Graph::QuickRetire, true, 0, 0, 5 }, { "quick retire, admission off: all stays", Graph::QuickRetireOff, true, 3, 5, 5 },
+        { "handover: history and grace kept to the retire", Graph::Handover, true, 3, 5, 5 }, { "live FG change under the upscaler step", Graph::LiveFgUnderStep, true, 3, 5, 5 },
+        { "the ladder's own half-step keeps the ladder", Graph::HalfStep, false, 0, 0, 2 }, { "late reload take-over keeps the ladder", Graph::LateTakeOver, false, 0, 0, 2 },
+    };
+    CHECK(std::size(sites) == std::size(kGraphRules));
+    for (const SiteRow& w : sites) {
+        Evidence e; e.histN = 3; e.good = 5;
+        const int g = TakePosted(e, 5, PostOf(RuleOf(w.g), 2));
+        const bool ok = RuleOf(w.g).ladder == w.ladder && e.histN == w.histN && e.good == w.good && g == w.grace;
+        if (!ok) std::printf("  step site: %s\n", w.name);
+        CHECK(ok);
+    }
+    // F1: a new graph is one event. Rows: a writer order (P post, R raise the ladder reset, W move the word) and a tick-top order (w read
+    // the word, r consume the reset, p take the posts); every interleaving of the three and three (20), then two ticks at rest. The old
+    // graph leaves histN 3, good 5, grace 0. A row holds when the first tick that reads the new word has the ladder reset, both counts
+    // at 0 and a grace above 0, and no later tick resets the ladder again, in every interleaving; strict = that grace is the posted 2
+    // (R2, asked of a row that holds: a post is keyed by its graph word, a tick that read the old word leaves it).
+    // The pieces are the host's own: PostFold, TakePosted, LadderTickTopReset, LadderWordNewGraph
+    struct OrderRow { const char* name; const char* writer; const char* tick; bool holds; };
+    const OrderRow orders[] = {
+        { "the order in use", kNewGraphWrite, kTickTopRead, true },
+        { "the order before: reset, word, post against posts, word, reset", "RWP", "pwr", false },
+        { "the writer's new order alone (the tick still takes the posts first)", kNewGraphWrite, "pwr", false },
+        { "the tick's new order alone (the post still comes after the word)", "RWP", kTickTopRead, false },
+        { "the word before the reset: the new graph's next tick is reset a second time", "PWR", kTickTopRead, false },
+    };
+    const auto runOrder = [](const OrderRow& w, int& failed, int& notStrict) {
+        failed = notStrict = 0;
+        for (int mask = 0; mask < 64; ++mask) {   // bit i set: slot i is the writer's next action, else the tick's
+            int bits = 0; for (int i = 0; i < 6; ++i) bits += mask >> i & 1;
+            if (bits != 3) continue;
+            std::atomic<uint64_t> word = pm::LadderPack({}); std::atomic<uint64_t> post = 0; bool raised = false;
+            const uint32_t epochWas = pm::LadderUnpack(word.load()).epoch;
+            Evidence e; e.histN = 3; e.good = 5; int grace = 0; uint64_t seen = word.load();
+            uint64_t wNow = seen; bool gotReset = false; Posted got; bool judged = false, ok = true, strict = true, again = false;
+            const auto tickAct = [&](char a) {
+                if (a == 'w') wNow = word.load(); else if (a == 'r') { gotReset = raised; raised = false; } else got = PostTake(post, pm::LadderUnpack(wNow).epoch);
+            };
+            const auto tickEnd = [&] {   // the rest of the tick: the ladder top's verdict, the take, one window (a grace window is left out, another one counts)
+                const bool reset = pm::LadderTickTopReset(gotReset, seen, wNow, 0); seen = wNow;
+                grace = TakePosted(e, grace, got);
+                if (judged) again = again || reset;
+                else if (pm::LadderUnpack(wNow).epoch != epochWas) { judged = true; ok = reset && e.histN == 0 && e.good == 0 && grace > 0; strict = grace == 2; }
+                if (grace > 0) { --grace; e.histN = 0; } else { ++e.histN; ++e.good; }
+            };
+            int wi = 0, ti = 0;
+            for (int i = 0; i < 6; ++i) {
+                if (mask >> i & 1) {
+                    const char a = w.writer[wi++];
+                    if (a == 'P') PostAdd(post, PostOf(RuleOf(Graph::Reload), 2), epochWas + 1); else if (a == 'R') raised = true; else pm::LadderWordNewGraph(word, 0);
+                } else { tickAct(w.tick[ti++]); if (ti == 3) tickEnd(); }
+            }
+            for (int rest = 0; rest < 2; ++rest) { for (int i = 0; i < 3; ++i) tickAct(w.tick[i]); tickEnd(); }
+            if (!judged || !ok || again) ++failed; else if (!strict) ++notStrict;
+        }
+    };
+    for (const OrderRow& w : orders) {
+        int failed = 0, notStrict = 0; runOrder(w, failed, notStrict);
+        std::printf("  step order: %s: %d of 20 fail, %d more with the grace one window short\n", w.name, failed, notStrict);
+        CHECK((failed == 0) == w.holds && !(w.holds && notStrict));
+    }
+    // R9: every host writer of a tick fact against the tick, every interleaving: no judged tick has a mixed view, and some tick judges.
+    // Below the line the plants: each must show a mixed view
+    using pm::step::kTickFactsRead;
+    using pm::step::Writer;
+    std::vector<FactsCase> facts;
+    for (size_t i = 0; i < std::size(pm::step::kWriters); ++i) facts.push_back({ "", Writer(i), kTickFactsRead, 0, true });   // R10: the host's own rows
+    for (const FactsCase& p : {
+        FactsCase{ "planted: the gate never moves: ", Writer::LateTakeOver, kTickFactsRead, 1, false },
+        FactsCase{ "planted: the gate never moves, in a hold: ", Writer::Retire, kTickFactsRead, 1, false },
+        FactsCase{ "planted: the word in a scope of its own, then the facts (the one bump of before: new view, old multiplier): ", Writer::LateTakeOver, kTickFactsRead, 2, false },
+        FactsCase{ "planted: the multiplier in a scope of its own before the word (the reload before): ", Writer::Reload, kTickFactsRead, 2, false },
+        FactsCase{ "planted: the tick reads the word before the gate: ", Writer::LateTakeOver, "wgpfv", 0, false },
+        FactsCase{ "a mode run nested in: ", Writer::Reload, kTickFactsRead, 0, true, 1 }, FactsCase{ "a second thread writes the mode against: ", Writer::Reload, kTickFactsRead, 0, true, 2 },   // R16
+        FactsCase{ "planted: a gate the first closer clears, a mode run nested in: ", Writer::Reload, kTickFactsRead, 3, false, 1 },
+        FactsCase{ "planted: a gate the first closer clears, a second thread writes the mode against: ", Writer::Reload, kTickFactsRead, 3, false, 2 } }) facts.push_back(p);
+    {   // R15: a scope whose writes change nothing never moves the gate; the first value that differs opens it, the scope's end closes it
+        pm::step::Facts<uint32_t, uint32_t> f; const uint32_t g0 = f.Seen(); uint32_t same = 0, open = 0;
+        f.Run(Writer::Retire, [&](char a, auto& ch) { if (a == 'O') ch.old = 0; else if (a == 'S') { same = f.Seen(); ch.swap = true; } else if (a == 'N') open = f.Seen(); });
+        CHECK(same == g0 && open == g0 + 257 && f.Seen() == g0 + 256 && pm::step::FactsMoved(g0, f.Seen()) && f->swap && f->mult == 4);
+    }
+    {   // R18: two writers on ONE field. The reload's F step waits (a second thread stores the activation's 2 meanwhile), then names the 4 it found: the 4 is stored, the gate moved
+        pm::step::Facts<uint32_t, uint32_t> f; const uint32_t g0 = f.Seen();
+        f.Run(Writer::Reload, [&](char a, auto& ch) { if (a == 'F') { std::thread([&] { f.Run(Writer::Activate, [](char, auto& c) { c.mult = 2; }); }).join(); ch.mult = 4; } });
+        std::printf("  step facts: two writers on the multiplier: stored %u, gate %u -> %u\n", uint32_t(f->mult), g0, f.Seen());
+        CHECK(f->mult == 4 && f.Seen() == g0 + 512);
+    }
+    for (const FactsCase& w : facts) {
+        long mixed = 0, judged = 0, ran = 0, tMixed = 0, tJudged = 0;
+        const auto both = [&]<class Gate>(std::type_identity<Gate>) { FactsEvery<Gate>(w, mixed, judged, ran); FactsThreads<Gate>(w, 2000, 13, tMixed, tJudged); };   // R11: the same row on real threads, 2000 passes, seed 13
+        if (w.plant == 1) both(std::type_identity<StillGate>{}); else if (w.plant == 3) both(std::type_identity<FlagGate>{}); else both(std::type_identity<std::atomic<uint32_t>>{});
+        std::printf("  step facts: %s%s: %ld of %ld interleavings judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, judged, ran, mixed);
+        CHECK(ran > 0 && judged > 0 && ((mixed == 0) == w.holds || w.mode == 2));   // a second thread's row has one writer in the interleavings: only its threads judge it
+        std::printf("  step threads: %s%s: %ld ticks judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, tJudged, tMixed);
+        CHECK(tJudged > 0 && (tMixed == 0) == w.holds);
+    }
+    {   // R2: the key. A post of graph word 5 stays for a tick that read word 4, with the floors folded into it; the tick on word 5 takes all; an older key is taken
+        std::atomic<uint64_t> w = 0;
+        PostAdd(w, PostGrace(8), 4); PostAdd(w, PostOf(RuleOf(Graph::Reload), 2), 5); PostAdd(w, PostGrace(3), 4);
+        const Posted early = PostTake(w, 4); const bool left = !early.reset && early.graceFloor == 0 && w.load() != 0;
+        const Posted t = PostTake(w, 5); const bool took = t.reset && t.graceSet == 2 && t.graceFloor == 3 && w.load() == 0;
+        PostAdd(w, PostGrace(2), 3); const bool older = PostTake(w, 7).graceFloor == 2 && w.load() == 0;
+        CHECK(left && took && older);
+    }
     CHECK(!RunMoveRow({ "planted: a wrong number is seen", "", "D 0 4 3", "costAsk=2" }) && !RunMoveRow({ "planted: an unknown field is seen", "", "D 0 4 3", "costAsks=3" }));
 }
 
@@ -552,6 +799,65 @@ LOGIC_MODULE(step_cap)
     };
     for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap, settle: %s\n", w.id); CHECK(w.got == w.want); }
     CHECK(!YesNoOk({ "planted", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), true }));
+    // R3: the one keep step (pm::Keep) on the facts of one tick: the row, the running graph, the plan, the cap now / applied / the keep is armed
+    // for, the kind's event, a due NR switch-off; want: the kept bits, the plan after, the cap the keep is armed for. rtx = RTX VSR (method 0,
+    // level 4, cut guard 1, holds 72), anime = the anime upscaler (method 6, model 2, level 2, cut guard 3, holds 78); the last number is the
+    // FG quality. For a14: these rows replace auto_test's hand checks of CapJustTightened and the two cap keeps (the rows kCapStep and kCapHeld of keeps.h)
+    {
+        struct PS : PushCoreSettings { uint32_t plan = 0; };
+        const auto mk = [](uint32_t mult, bool anime, uint32_t q) {
+            PS p{}; p.multiplier = mult; p.sr = 1; p.srMethod = anime ? 6u : 0u; p.animeSrModel = anime ? 2u : 0u; p.srFamily = anime ? 0u : 1u; p.srQuality = anime ? 2u : 4u;
+            p.vfgQuality = q; p.cutGuard = anime ? 3u : 1u; p.holdFlags = anime ? 78u : 72u; return p;
+        };
+        const auto srOff = [](PS p) { p.sr = 0; return p; };
+        const auto nrOn = [](PS p) { p.nr = 1; return p; };
+        const auto asRtx = [](PS p) { p.srMethod = 0; p.animeSrModel = 0; p.srFamily = 1; p.srQuality = 4; return p; };
+        const auto asKept = [](PS p) { p.cutGuard = 1; p.holdFlags = 72; return p; };
+        const auto eq = [](const PS& a, const PS& b) {
+            return a.multiplier == b.multiplier && a.srMethod == b.srMethod && a.animeSrModel == b.animeSrModel && a.srFamily == b.srFamily && a.srQuality == b.srQuality && a.vfgQuality == b.vfgQuality && a.cutGuard == b.cutGuard && a.holdFlags == b.holdFlags && a.nr == b.nr;
+        };
+        const pm::Settings s{}; const pm::Choice running{};
+        struct Kind { const pm::CapKeep* cap; const pm::GraphKeep* graph; };   // the row of one of the two tables
+        struct KeepRow { const char* name; Kind kind; PS cur, next; int cap, capApplied, keepFor; bool due, nrDue; unsigned kept; PS want; int keepForWant; };
+        const Kind CapHeld{ &pm::kCapHeld, nullptr }, CapStep{ &pm::kCapStep, nullptr }, Route{ nullptr, &pm::kRouteKeep }, NrOff{ nullptr, &pm::kNrOffKeep };
+        const KeepRow keeps[] = {
+            { "cap step 8x -> 4x: quality, upscaler, cut guard and holds stay as they run", CapStep, mk(8, false, 1), mk(4, true, 2), 4, 0, 0, false, false, 15u, mk(4, false, 1), 4 },
+            { "a lower cap is a step too", CapStep, mk(8, false, 1), mk(4, true, 2), 4, 7, 7, false, false, 15u, mk(4, false, 1), 4 },
+            { "the same cap: the plan is free", CapStep, mk(8, false, 1), mk(4, true, 2), 4, 4, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "a wider cap: free", CapStep, mk(8, false, 1), mk(4, true, 2), 8, 7, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "the cap gone: free", CapStep, mk(8, false, 1), mk(4, true, 2), 0, 7, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "never a cap: free", CapStep, mk(8, false, 1), mk(4, true, 2), 0, 0, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "cap step, nothing differs: nothing kept, the keep is not armed", CapStep, mk(8, false, 1), mk(4, false, 1), 4, 0, 0, false, false, 0u, mk(4, false, 1), 0 },
+            { "cap step without an upscaler: cut guard and holds only", CapStep, srOff(mk(8, false, 1)), srOff(mk(4, true, 1)), 4, 0, 0, false, false, 6u, asKept(srOff(mk(4, true, 1))), 4 },
+            { "while the cap stays: no switch to the anime upscaler, the FG quality stays with it", CapHeld, mk(4, false, 1), mk(4, true, 2), 4, 4, 4, false, false, 1u, asRtx(mk(4, true, 1)), 4 },
+            { "while the cap stays: away from the anime upscaler (lighter) is free", CapHeld, mk(4, true, 1), mk(4, false, 1), 4, 4, 4, false, false, 0u, mk(4, false, 1), 4 },
+            { "while the cap stays: the same anime model is free", CapHeld, mk(4, true, 1), mk(4, true, 1), 4, 4, 4, false, false, 0u, mk(4, true, 1), 4 },
+            { "while the cap stays: an FG quality raise waits", CapHeld, mk(4, false, 1), mk(4, false, 2), 4, 4, 4, false, false, 16u, mk(4, false, 1), 4 },
+            { "while the cap stays: lowering stays free", CapHeld, mk(4, false, 1), mk(4, false, 0), 4, 4, 4, false, false, 0u, mk(4, false, 0), 4 },
+            { "no keep armed: the raise is free", CapHeld, mk(4, false, 1), mk(4, false, 2), 4, 4, 0, false, false, 0u, mk(4, false, 2), 0 },
+            { "a moved cap ends the keep", CapHeld, mk(4, false, 1), mk(4, false, 2), 0, 4, 4, false, false, 0u, mk(4, false, 2), 0 },
+            { "route switch: the running graph, the multiplier alone re-decided", Route, mk(8, false, 1), mk(6, true, 2), 0, 0, 0, true, false, 32u, mk(6, false, 1), 0 },
+            { "route switch under a due NR switch-off: no raise rides it, NR goes off", Route, nrOn(mk(4, false, 1)), nrOn(mk(6, true, 2)), 0, 0, 0, true, true, 32u, mk(4, false, 1), 0 },
+            { "no route switch this tick: the plan stays", Route, mk(8, false, 1), mk(6, true, 2), 0, 0, 0, false, false, 0u, mk(6, true, 2), 0 },
+            { "NR switch-off alone: the running graph minus NR", NrOff, nrOn(mk(8, false, 1)), nrOn(mk(4, true, 2)), 0, 0, 0, true, true, 32u, mk(8, false, 1), 0 },
+            { "no NR switch-off due: the plan stays", NrOff, nrOn(mk(8, false, 1)), nrOn(mk(4, true, 2)), 0, 0, 0, false, false, 0u, nrOn(mk(4, true, 2)), 0 },
+        };
+        const auto runKeep = [&](const KeepRow& w, pm::Choice& c) {
+            PS next = w.next;
+            pm::KeepFacts<PS> f{ w.cur, running, s }; f.cap = w.cap; f.capApplied = w.capApplied; f.capKeepFor = w.keepFor; f.animeMethod = 6u; f.due = w.due; f.nrDue = w.nrDue;
+            const pm::KeepOut<PS> o = w.kind.cap ? pm::Keep(*w.kind.cap, f, next, c) : pm::Keep(*w.kind.graph, f, next, c);
+            return o.kept == w.kept && o.capKeepFor == w.keepForWant && o.cleared == (w.keepFor && !w.keepForWant) && eq(next, w.want);
+        };
+        for (const KeepRow& w : keeps) {
+            pm::Choice c; const bool ok = runKeep(w, c);
+            if (!ok) std::printf("  step keep: %s\n", w.name);
+            CHECK(ok);
+        }
+        pm::Choice c0, c1; c1.holdFlags = 78; c1.guardFlow = true; c1.nr = true;
+        CHECK(runKeep(keeps[0], c1) && c1.holdFlags == 72 && !c1.guardFlow && c1.srLevel == 4 && c1.fgQuality == 1);   // the choice follows the kept plan
+        KeepRow planted = keeps[0]; planted.kept = 7u;
+        CHECK(!runKeep(planted, c0));
+    }
 }
 
 // a08: the Auto tick's small gates (logic/auto/step/gates.h), one table per gate
@@ -629,9 +935,13 @@ LOGIC_MODULE(step_gates)
     // watch's read, the meter in play, the speed test
     using pm::step::CapChange; using pm::FgMethod;
     const auto in = [](int cap, bool enable, double hz, bool fps, CapChange c) { pm::Settings a, s; s.autoCap = cap; s.enable = enable; pm::Display d, ad; d.refreshHz = hz; ad.refreshHz = 60.0; return pm::step::InputMoved(s, a, d, ad, fps, c); };
+    const auto alone = [](int cap, bool enable) { pm::Settings a, s; s.autoCap = cap; s.enable = enable; pm::Display d; return pm::step::CapAlone(s, a, d, d); };
     const auto meter = [](bool enable, int nr, int deband, pm::VsrStyle v, pm::HdrBoost b) { pm::Settings s; s.enable = enable; s.cleanUp = nr; s.deband = deband; s.vsrStyle = v; s.hdrBoost = b; return pm::step::MeterInPlay(s); };
     const auto weak = [](uint32_t family, const wchar_t* name, bool pushFlow) { pm::Gpu g; g.family = family; g.name = name; g.available = pushFlow ? ~0u : ~(1u << pm::kCapPushFlow); return pm::step::WeakWithPushFlow(g); };
     const pm::VsrStyle vStd = pm::VsrStyle::Standard; const pm::HdrBoost bOff = pm::HdrBoost::Off;
+    const auto held = [](bool armed, double ms, pm::LadderPos p) { return pm::UpgradeDidNotHold(armed, ms, p); };
+    const auto late = [](int64_t up, int64_t ad, bool same) { return pm::UpgradeWatchStart(up, ad, same) == ad; };
+    const double mid = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2;
     const YesNoRow yn[] = {
         { "input: nothing moved", in(0, true, 60.0, false, CapChange::Counts), false },
         { "input: the cap alone moved, read where the cap counts (the apply half)", in(3, true, 60.0, false, CapChange::Counts), true },
@@ -639,13 +949,15 @@ LOGIC_MODULE(step_gates)
         { "input: a setting moved beside the cap", in(3, false, 60.0, false, CapChange::Apart), true },
         { "input: the display moved", in(0, true, 120.0, false, CapChange::Apart), true },
         { "input: the source's rate moved", in(0, true, 60.0, true, CapChange::Apart), true },
-        { "route read: the running full graph counts", pm::step::RouteReadValid({ true, true, true, false, false, false }), true },
-        { "route read: the stats did not answer", pm::step::RouteReadValid({ false, true, true, false, false, false }), false },
-        { "route read: an older core without the route's cost", pm::step::RouteReadValid({ true, false, true, false, false, false }), false },
-        { "route read: not active", pm::step::RouteReadValid({ true, true, false, false, false, false }), false },
-        { "route read: during a reload", pm::step::RouteReadValid({ true, true, true, true, false, false }), false },
-        { "route read: settings pending", pm::step::RouteReadValid({ true, true, true, false, true, false }), false },
-        { "route read: a fault", pm::step::RouteReadValid({ true, true, true, false, false, true }), false },
+        { "cap alone: only the cap moved", alone(3, true), true },
+        { "cap alone: a setting moved beside the cap", alone(3, false), false },
+        { "route read: the running full graph counts", pm::step::RouteReadValid(true, true, { true, false, false, false }), true },
+        { "route read: the stats did not answer", pm::step::RouteReadValid(false, true, { true, false, false, false }), false },
+        { "route read: an older core without the route's cost", pm::step::RouteReadValid(true, false, { true, false, false, false }), false },
+        { "route read: not active", pm::step::RouteReadValid(true, true, { false, false, false, false }), false },
+        { "route read: during a reload", pm::step::RouteReadValid(true, true, { true, true, false, false }), false },
+        { "route read: settings pending", pm::step::RouteReadValid(true, true, { true, false, true, false }), false },
+        { "route read: a fault", pm::step::RouteReadValid(true, true, { true, false, false, true }), false },
         { "meter: nothing it would key is on Auto", meter(true, pm::kNrCustom, pm::kOff, vStd, bOff), false },
         { "meter: Neural Rendering on its Auto", meter(true, pm::kNrAuto, pm::kOff, vStd, bOff), true },
         { "meter: deband on Auto", meter(true, pm::kOff, pm::kAuto, vStd, bOff), true },
@@ -659,40 +971,92 @@ LOGIC_MODULE(step_gates)
         { "speed test: no frame generation, no test", pm::step::SpeedTestDue({ 1, FgMethod::PushFlow, true }), false },
         { "speed test: a weak GPU's cold start on FSR FG", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, true }), true },
         { "speed test: another method on a strong GPU", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, false }), false },
+        { "upgrade watch: off full on a level inside the window", held(true, mid, { 1, false, false }), true },
+        { "upgrade watch: rung 2 inside the window", held(true, mid, { 0, true, false }), true },
+        { "upgrade watch: the half inside the window", held(true, mid, { 0, false, true }), true },
+        { "upgrade watch: at full groups", held(true, mid, { 0, false, false }), false },
+        { "upgrade watch: at the window's start", held(true, pm::step::kParams.upgradeWatchFromMs, { 1, false, false }), false },
+        { "upgrade watch: at the window's end", held(true, pm::step::kParams.upgradeWatchMs, { 1, false, false }), false },
+        { "upgrade watch: no upgrade watched", held(false, mid, { 1, false, false }), false },
+        { "upgrade watch: a late take-over of the same graph restarts it", late(100, 200, true), true },
+        { "upgrade watch: a late take-over of another graph does not", late(100, 200, false), false },
+        { "upgrade watch: a take-over before the upgrade does not", late(200, 100, true), false },
+        { "upgrade watch: no upgrade, nothing to restart", late(0, 200, true), false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
-    CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid({ true, true, true, false, false, true }), true }));
+    CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid(true, true, { true, false, false, true }), true }));
     CHECK(!YesNoOk({ "planted", meter(true, pm::kNrCustom, pm::kOff, vStd, bOff), true }) && !YesNoOk({ "planted", weak(pm::kGtx, L"GTX 1060", false), true }) && !YesNoOk({ "planted", pm::step::SpeedTestDue({ 1, FgMethod::PushFlow, true }), true }));
     // planted: a wrong expectation is seen in every table
     CHECK(!RunMethodRow({ "planted", { true, true, kFgB, kFgB }, true }) && !RunRouteRow({ "planted", { { 0, false, false }, { 1000, true, false }, { 11000, true, false } }, true }));
     CHECK(!RunSettleRow({ "planted", { 2, 6, 4, true, 5 }, { 0, 0 }, 2, true, false, SettlePicture::None }) && !RunNrRow({ "planted", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 2, 1, true, false, false } }, 2, 5 }));
 }
 
-LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals
+// each trace of a list file (one path per line) as its lines; false = a listed trace is unreadable (said)
+template <class F> bool ForEachTrace(const char* list, F fn)
 {
-    if (argc < 1) { std::printf("usage: step_replay <list file>\n"); return 2; }
-    std::ifstream list(argv[0]);
-    std::map<std::string, Tally> per; std::map<std::string, std::string> dates; Tally all, fault; fault.quiet = true;
-    for (std::string path; std::getline(list, path);) {
+    std::ifstream in(list);
+    for (std::string path; std::getline(in, path);) {
         if (!path.empty() && path.back() == '\r') path.pop_back();
         if (path.empty()) continue;
         std::ifstream f(path, std::ios::binary);
-        if (!f) { std::printf("cannot read %s\n", path.c_str()); return 2; }
+        if (!f) { std::printf("cannot read %s\n", path.c_str()); return false; }
         std::vector<std::string> lines;
         for (std::string l; std::getline(f, l);) lines.push_back(l);
-        const std::filesystem::path fp(path);
+        fn(std::filesystem::path(path), lines);
+    }
+    return true;
+}
+LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals
+{
+    if (argc < 1) { std::printf("usage: step_replay <list file>\n"); return 2; }
+    std::map<std::string, Tally> per; std::map<std::string, std::string> dates; Tally all, fault; fault.quiet = true;
+    if (!ForEachTrace(argv[0], [&](const std::filesystem::path& fp, const std::vector<std::string>& lines) {
         const std::string folder = fp.parent_path().string();
         std::error_code ec; const auto wt = std::filesystem::last_write_time(fp, ec);
         if (!ec) dates[folder] = std::format("{:%Y-%m-%d}", std::chrono::clock_cast<std::chrono::system_clock>(wt));
         per[folder].quiet = true; Replay(lines, per[folder]); Replay(lines, all); Replay(lines, fault, 1);
-    }
+    })) return 2;
     std::printf("folder | run date (file time) | rows | matched | mismatched | undetermined | rejected | identity fails\n");
     for (auto& [k, t] : per) std::printf("%s | %s | %d | %d | %d | %d | %d | %d\n", k.c_str(), dates[k].c_str(), t.rows, t.matched, t.mismatched, t.undetermined, t.rejected, t.identityFail);
     std::printf("TOTAL rows %d plan_rows %d matched %d mismatched %d undetermined %d rejected %d identity_fails %d\n", all.rows, all.plans, all.matched, all.mismatched, all.undetermined, all.rejected, all.identityFail);
+    std::printf("LEFT OUT windows: recorded %d, replayed through the tick's path %d; rows with the facts gate's words %d\n", all.leftRec, all.leftRep, all.gateRows);
     std::printf("SEEDED FAULT (one grace window fewer): matched %d (was %d)\n", fault.matched, all.matched);
     std::printf("undetermined by missing input:\n");
     for (auto& [k, n] : all.missing) std::printf("  %d  %s\n", n, k.c_str());
     std::printf("mismatches by recorded action / why:\n");
     for (auto& [k, n] : all.mism) std::printf("  %d  %s\n", n, k.c_str());
     return ReplayRc(all, fault);
+}
+// step_modes <list file> (R41): the reload and the late take-over, judged by how each process (a header starts one) ends: on its last window row
+// with the record the reload is over and the mode active again (R36's reds never end: their reloading / not-active rows run to the trace's end).
+// Per process: window rows, the episodes seen (reloading rows; not-active rows after the first active one), the end; rc 1 = a process ends stuck,
+// 3 = no episode ended anywhere (the door did not run: rc 0 says one did). R45: a last window row inside an episode followed by Stop's end mark
+// with it over (reload over, mode active: the green state, seen at Stop) is "in flight at Stop", rc 4 (never green, never red); no mark = as before.
+// R49: a reload is one from its drain on (kRecDraining); an end mark with the drain bit = Stop cut it there: "abandoned at Stop", rc 4 too
+LOGIC_TOOL(step_modes)
+{
+    if (argc < 1) { std::printf("usage: step_modes <list file>\n"); return 2; }
+    int stuck = 0, ended = 0, flight = 0; constexpr int kRel = pm::kRecReloading | pm::kRecDraining, kEp = kRel | pm::kRecActive;   // (flags & kEp) == active: no episode
+    const bool read = ForEachTrace(argv[0], [&](const std::filesystem::path& fp, const std::vector<std::string>& lines) {
+        int win = 0, rel = 0, idle = 0, last = 0, mark = -1; bool open = false, on = false;   // mark: the end row's flags; -1 = none (all bits: never "over")
+        const auto end = [&] {
+            const char* how = !win ? "not judged (no window row with the record)" : mark >= 0 && (mark & pm::kRecDraining) ? "abandoned at Stop: the end mark has a drain Stop cut"
+                : (last & kEp) != pm::kRecActive && (mark & kEp) == pm::kRecActive ? "in flight at Stop: the end mark has it over and the mode active" : (last & kRel) ? "STUCK: ends reloading"
+                : !(last & pm::kRecActive) ? "STUCK: ends not active" : rel || idle ? "episode ended" : "no episode";
+            stuck += how[0] == 'S'; ended += how[0] == 'e'; flight += how[0] == 'i' || how[0] == 'a';
+            std::printf("%s: windows %d, reloading rows %d, not-active rows after activation %d: %s\n", fp.string().c_str(), win, rel, idle, how);
+            win = rel = idle = last = 0; mark = -1; on = false;
+        };
+        for (const std::string& line : lines) {
+            const pm::step::TraceParse p = pm::step::ParseTraceLine(line);
+            if (p.kind == pm::step::TraceLine::Header) { if (open) end(); open = true; continue; }
+            const pm::step::TraceRec& x = p.row.rec;
+            if (p.kind != pm::step::TraceLine::Row || !x.has || x.ev == "plan") continue;
+            if (x.ev == "end") { mark = x.flags; continue; }   // a window row after it (Stop, then run again) drops it
+            const bool act = x.flags & pm::kRecActive;
+            open = true; ++win; rel += (x.flags & kRel) != 0; idle += on && !act; on |= act; last = x.flags; mark = -1;
+        }
+        if (open) end();
+    });
+    return !read ? 2 : stuck ? 1 : flight ? 4 : ended ? 0 : 3;
 }

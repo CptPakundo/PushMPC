@@ -81,7 +81,7 @@ REFERENCE_TIME CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool timed, bool dis
 // again for it (no rebuild right after activation); once active, the Auto thread re-decides once (its 3 % rule)
 void CPushMpcFilter::OnSourceRateMeasured()
 {
-    if (m_mode != Mode::Warmup || !m_openStarted || LegacyMode() || m_openFps <= 0) return;
+    if (m_facts->mode != Mode::Warmup || !m_openStarted || LegacyMode() || m_openFps <= 0) return;
     const double fps = SourceInfo().fps;
     if (std::fabs(fps - m_openFps) / m_openFps <= pm::kFpsMovedFrac) return;
     const pm::Choice c = DecideNow(m_cfg.user, m_display);
@@ -90,7 +90,7 @@ void CPushMpcFilter::OnSourceRateMeasured()
     { std::lock_guard<std::mutex> lk(m_autoLock); opened = m_applied; }
     // HDRC-2d6: the graph's shape only (pm::GraphPart): a live-only difference (Veyra's HDR curve, its peak once the display's
     // reading lands, deband) stays as m_applied's difference and reaches pushcore live at the next decide tick (setSettings)
-    if (SameGraph(pm::GraphPart(next), pm::GraphPart(opened))) {
+    if (pm::SameGraph(pm::GraphPart(next), pm::GraphPart(opened))) {
         { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSrc.fps = fps; m_choice = c; }
         Log(std::format("the timestamps say {:.3f} fps (the open used {:.3f}): the same choice, the open goes on", fps, m_openFps));
         m_openFps = fps;
@@ -189,8 +189,8 @@ void CPushMpcFilter::CheckInterlace(IMediaSample* pIn)
         LogW(L"telecine: " + why + L": no frame generation from its combed pictures");
         m_veto.Bump();
         const bool reopen = !file.empty() && pm::HostCanReopen(pm::HostPlayer());
-        const bool converting = m_mode == Mode::Warmup || m_mode == Mode::Active || m_mode == Mode::PassD3D;   // not the plain pass-through
-        if (m_mode == Mode::Warmup || m_mode == Mode::Active) {
+        const bool converting = m_facts->mode == Mode::Warmup || m_facts->mode == Mode::Active || m_facts->mode == Mode::PassD3D;   // not the plain pass-through
+        if (m_facts->mode == Mode::Warmup || m_facts->mode == Mode::Active) {
             CloseCore();
             Fallback(why + (reopen ? std::wstring(L"; ") + pm::HostName() + L" reopens the file and shows it as it does without PushMPC" : std::wstring()));
         }
@@ -204,16 +204,16 @@ void CPushMpcFilter::CheckInterlace(IMediaSample* pIn)
 #if PM_HAVE_LAV
     if (m_lav) {   // combed even with LAV's deinterlacer on: no second reopen, the source frames go on
         m_veto.Bump();
-        if (m_mode == Mode::Warmup || m_mode == Mode::Active) { CloseCore(); Fallback(why + L" (LAV Video's deinterlacer was on)"); }
+        if (m_facts->mode == Mode::Warmup || m_facts->mode == Mode::Active) { CloseCore(); Fallback(why + L" (LAV Video's deinterlacer was on)"); }
         return;
     }
 #endif
     m_veto.Bump();   // never taken over again by a late reload, whatever the mode now
-    if (m_mode == Mode::Warmup || m_mode == Mode::Active) {
+    if (m_facts->mode == Mode::Warmup || m_facts->mode == Mode::Active) {
         CloseCore();
         Fallback(why + (file.empty() || !pm::HostCanReopen(pm::HostPlayer()) ? std::wstring() : std::wstring(L"; ") + pm::HostName() + L" reopens the file so that MPC Video Renderer deinterlaces it"));
         if (!file.empty() && !RequestReopen()) SetStatus(L"no PushFPS (source frames converted by the filter, not deinterlaced): " + why);
-    } else if (m_mode == Mode::PassD3D) {
+    } else if (m_facts->mode == Mode::PassD3D) {
         // already on the source frames (a fallback, a reload past its bound): the reopen still lets the renderer deinterlace
         if (!file.empty() && !RequestReopen()) SetStatus(L"no PushFPS (source frames converted by the filter, not deinterlaced): " + why);
     }
