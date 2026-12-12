@@ -4,8 +4,8 @@
 // Debug and test values stay in HKCU\Software\PushMPC\Filter (ReadConfig, routes/dshow/src/config.cpp).
 #pragma once
 #include <windows.h>
-#include "logic/settings/stored.h"
-#include "platform/os/writer_lock.h"
+#include "../../logic/settings/stored.h"   // path-independent, as stored.h: hosts without the root on their include path read here too
+#include "../os/writer_lock.h"
 
 namespace pm {
 

@@ -8,6 +8,7 @@
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
 #include "../../filter/src/PushMpcPageRows.h"
+#include "../../vsplugin/src/platform.h"   // ReadSetting: the hosts' reader by name
 #include <cstdlib>
 #include <format>
 #include <map>
@@ -238,6 +239,8 @@ LOGIC_MODULE(settings) {
         }
         CHECK(bad == 0 && n > wire::kRowCount);
         CHECK_EQ(pageLost, std::string());
+        { HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr); Put(k, { L"MlRuntime", L"~" }); RegCloseKey(k); }
+        CHECK_EQ(pmvs::ReadSetting("MlRuntime"), N(kLong));   // the hosts' reader by name takes a value at its own size, as the one reader does
         // the page shows the defaults, every stored value changes behind it, the user changes one row: only that row is applied
         const Settings shown; Settings stored; settings::Poison(stored); Settings want = stored; want.deband = kOff;
         PageMap page{ false }; PageRows(PageShow<PageMap>{ page }, shown, false);

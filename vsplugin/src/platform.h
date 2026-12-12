@@ -19,6 +19,7 @@
 #include <windows.h>
 #include "../../pushmpc/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
 #include "../../pushmpc/include/pushmpc/unlocks.h"   // ReadUnlockMode: the one reader of the Unlocks group
+#include "../../platform/store/registry.h"         // RegRead: the one reader of a stored value
 #endif
 
 namespace pmvs {
@@ -73,15 +74,12 @@ inline std::string EnvA(const char* name) { const char* v = std::getenv(name); r
 inline std::string ReadSetting(const char* name)
 {
 #ifdef _WIN32
-    HKEY k = nullptr;
+    HKEY k = nullptr;   // the one reader at the value's own size, in the code page the narrow file calls take
     if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::Root().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    char buf[512] = {}; DWORD type = 0, size = sizeof(buf) - 1;
-    std::string v;
-    if (RegQueryValueExA(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size) == ERROR_SUCCESS) {
-        if (type == REG_SZ) v.assign(buf);
-        else if (type == REG_DWORD && size == 4) v = std::to_string(*reinterpret_cast<DWORD*>(buf));
-    }
+    const std::wstring w = pm::RegReadStr(k, pm::stored::Wide(name).c_str());
     RegCloseKey(k);
+    std::string v(WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr), '\0');
+    WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), v.data(), int(v.size()), nullptr, nullptr);
     return v;
 #else
     static const std::map<std::string, std::string> ini = [] {
