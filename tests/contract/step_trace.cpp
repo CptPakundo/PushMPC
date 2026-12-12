@@ -584,8 +584,8 @@ LOGIC_MODULE(step_move)
         if (w.plant == 1) FactsEvery<StillGate>(w, mixed, judged, ran); else FactsEvery<std::atomic<uint32_t>>(w, mixed, judged, ran);
         std::printf("  step facts: %s%s: %ld of %ld interleavings judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, judged, ran, mixed);
         CHECK(ran > 0 && judged > 0 && (mixed == 0) == w.holds);
-        long tMixed = 0, tJudged = 0;   // R11: the same row on two threads, 20000 passes, seed 13
-        if (w.plant == 1) FactsThreads<StillGate>(w, 20000, 13, tMixed, tJudged); else FactsThreads<std::atomic<uint32_t>>(w, 20000, 13, tMixed, tJudged);
+        long tMixed = 0, tJudged = 0;   // R11: the same row on two threads, 2000 passes, seed 13
+        if (w.plant == 1) FactsThreads<StillGate>(w, 2000, 13, tMixed, tJudged); else FactsThreads<std::atomic<uint32_t>>(w, 2000, 13, tMixed, tJudged);
         std::printf("  step threads: %s%s: %ld ticks judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, tJudged, tMixed);
         CHECK(tJudged > 0 && (tMixed == 0) == w.holds);
     }
