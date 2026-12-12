@@ -7,7 +7,7 @@
     "hdr": ["sdrToHdr", "hdrBoost", "hdrMethod"],
     "present": ["sdrGamma24", "hdrLimit", "osd", "osdDetail", "osdCorner", "frameLog"],
     "core": [],
-    "none": ["autoCap", "hdrPin", "dedup", "portableQuality", "portableDevice", "portableMotion", "portableThreads", "transitionRules", "noiseFilter", "noiseStrength", "mlFlowOnce", "mlLineArt", "mlVfgOnly"]
+    "none": ["autoCap", "hdrPin", "dedup", "portableQuality", "portableDevice", "portableMotion", "portableThreads", "transitionRules", "noiseFilter", "noiseStrength", "mlFlowOnce", "mlLineArt", "mlVfgOnly", "mlModels"]
   },
   "holds": ["liteFg", "builtMult"],
   "gates": { "fg": { "smoother": { "not": ["Off"] } }, "vfg": { "smoother": { "not": ["Off"] } }, "nr": { "cleanUp": { "not": ["Off"] } } },
