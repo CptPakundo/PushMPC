@@ -24,7 +24,9 @@ inline bool Typed(const Desc& d) { return std::string_view(d.store) == "ini"; }
 inline bool Stored(const Desc& d) { return std::string_view(d.store) != "none" && !Typed(d); }
 inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.store) != "read"; }
 inline bool AsNumber(const Desc& d) { return std::string_view(d.store) == "dword"; }
-inline std::wstring Wide(const char* ascii) { return std::wstring(ascii, ascii + std::strlen(ascii)); }
+// a stored text and its wide form, byte by byte both ways (D5: a path row's bytes come back as they went in): the one conversion
+inline std::wstring Wide(std::string_view bytes) { std::wstring w; for (const unsigned char c : bytes) w += wchar_t(c); return w; }
+inline std::string Bytes(std::wstring_view w) { std::string s; for (const wchar_t c : w) s += char(c); return s; }
 template <class T> inline constexpr bool kText = requires(T& t) { t.empty(); };
 template <class T> T Of(double word) { if constexpr (std::is_floating_point_v<T>) return T(word); else return T(int(word)); }   // a word's value in the member's kind
 

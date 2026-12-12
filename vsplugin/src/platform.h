@@ -132,12 +132,7 @@ struct PortableSettings {
 // the stored settings by the one reader (logic/settings/stored.h); get(name) returns the stored text or ""
 template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni, pm::RouteId route = pm::kRouteCount)
 {
-    return pm::stored::Read([&](const char* name) {
-        const std::string v = get(name);
-        pm::stored::Value w;
-        for (const char c : v) w.text += wchar_t(static_cast<unsigned char>(c));   // byte by byte, and back the same way (Bytes)
-        return w;
-    }, pm::settings::kTable, store, route);
+    return pm::stored::Read([&](const char* name) { return pm::stored::Value{ pm::stored::Wide(get(name)) }; }, pm::settings::kTable, store, route);
 }
 // this system's own store, as ReadSetting reads it: settings.ini, on Windows the registry
 #ifdef _WIN32
@@ -154,7 +149,6 @@ template <class Opt> pm::Settings WithOptions(pm::Settings s, Opt&& opt, std::st
     pm::stored::Over(s, opt, [&](const pm::settings::Desc& d, const std::string& v) { if (given) *given += std::string(" ") + d.option + "=" + v; });
     return s;
 }
-inline std::string Bytes(const std::wstring& w) { std::string s; for (const wchar_t c : w) s += char(c); return s; }
 // the portable engines' view of them: their own codes, in this one place
 inline PortableSettings ToPortable(const pm::Settings& p)
 {
@@ -164,8 +158,8 @@ inline PortableSettings ToPortable(const pm::Settings& p)
     s.smoother = p.smoother == pm::kAuto ? 0 : p.smoother == pm::kOff ? 1 : p.smoother;
     s.quality = p.portableQuality;
     s.threads = p.portableThreads;
-    s.device = Bytes(p.portableDevice);
-    s.runtime = Bytes(p.mlRuntime); s.models = Bytes(p.mlModels);
+    s.device = pm::stored::Bytes(p.portableDevice);
+    s.runtime = pm::stored::Bytes(p.mlRuntime); s.models = pm::stored::Bytes(p.mlModels);
     s.upscaler = p.upscaler == pm::Upscaler::Off ? "off" : p.upscaler == pm::Upscaler::Nis ? "nis" : p.upscaler == pm::Upscaler::Fsr ? "fsr" : "auto";   // the others are no engine of this route
     s.target = kTarget[int(p.target)];
     s.dedup = p.dedup;
