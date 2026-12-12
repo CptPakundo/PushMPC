@@ -7,7 +7,7 @@
 #            ncnn on Mesa lavapipe (Vulkan on the CPU) against the reference; the plugin EPs (TensorRT-RTX,
 #            OpenVINO) and the MIGraphX flavor fetched by their pins and loaded (structure: no GPU here).
 #            HUD Lock on PushFlow: vsplugin's MlBackend (the held-drawing repair path, as the VapourSynth route runs it) on
-#            the CPU EP through the fidelity run (tests/hud-lock-run-engine.sh, the synthetic scenes of intel-video's
+#            the CPU EP through the fidelity run (tests/hud-lock-run-engine.sh, the synthetic scenes of vendor.yml's
 #            "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost against the network's.
 #   arm      ubuntu-24.04-arm: build, unit tests, CPU EP against the reference.
 #   windows  MSVC on windows-2022: unit tests; CPU EP and DirectML on WARP against the reference; the plugin EPs

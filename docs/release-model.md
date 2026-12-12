@@ -142,8 +142,8 @@ In this order:
    test is skipped: no CI job then tests a graphics card's features. Note the run id: the next step tests this build.
 3. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
    hand), and `release.yml` builds the VLC, mpv and Kodi parts without their tests. So dispatch every test workflow on
-   `main` (`gh workflow run <file> --ref main`): `core`, `vendor-paths`, `integrations`, `mpv`,
-   `vlc-plugin`, `kodi-addon`, `vsplugin`, `pmml`, `capture`, `pins` (`verify`, then `resolve`), `intel-video`, and
+   `main` (`gh workflow run <file> --ref main`): `core`, `checks`, `integrations`, `mpv`,
+   `vlc-plugin`, `kodi-addon`, `vsplugin`, `pmml`, `capture`, `pins` (`verify`, then `resolve`), `vendor`, and
    `apple` (its job metal too when the self-hosted Mac runner is there). Start
    `integrations` with `jobs` = `all` and the dry run's id as `release_run`: without it, its jobs would test another
    build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own

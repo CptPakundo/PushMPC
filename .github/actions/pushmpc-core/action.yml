@@ -353,7 +353,7 @@ runs:
         $env:PUSHMPC_COMPILER_CACHE = $env:SCCACHE_EXE; $env:PUSHMPC_NVOF_SDK = $env:NVOF_SDK_ROOT
         if (-not (Test-Path "$env:DEPS\libdovi\bin\dolby_vision.dll")) { Write-Host '::warning::libdovi was not built: no Dolby Vision RPU parsing in this build' }
         if (-not (Test-Path "$env:DEPS\vpl\lib\vpl.lib")) { Write-Host '::warning::no libvpl: Intel VPL frame interpolation not in this build' }
-        cmd /c "repo\scripts\build-pushmpc.cmd core pushcore_selftest hud_lock_pass_test veyra_hud_lock_gpu_tests"   # + intel-video.yml's WARP checks: the vendor self-tests, HUD Lock's passes (PushFPS's, Veyra's)
+        cmd /c "repo\scripts\build-pushmpc.cmd core pushcore_selftest hud_lock_pass_test veyra_hud_lock_gpu_tests"   # + vendor.yml's WARP checks: the vendor self-tests, HUD Lock's passes (PushFPS's, Veyra's)
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Write-Host "$((Get-ChildItem "$env:BUILD\shaders" -Recurse -Filter *.dxil).Count) .dxil files"
         Get-Item "$env:BUILD\pushmpc\pushcore.dll" | Format-List Name, Length, VersionInfo

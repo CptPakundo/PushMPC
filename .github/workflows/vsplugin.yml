@@ -19,7 +19,7 @@
 #     cut, a seek), the calibration; artifact_meter_test (pushmpc/artifact_meter.h on synthetic frames);
 #   - HUD Lock (every OS): hud_lock_test (the rule's golden hash on this compiler, the CPU engine against the rule bit
 #     for bit, Auto, the release order); Linux: the CPU engine's fidelity run (tests/hud-lock-run-engine.sh: the
-#     synthetic scenes of intel-video's "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost
+#     synthetic scenes of vendor.yml's "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost
 #     against the engine's own at 448x256 and 1920x1080 (Battery Light's numbers; this runner's CPU);
 #   - Linux and macOS: the mpv.conf integration's fake-HOME tests (POSIX sh and dash);
 #   - Linux and macOS: pushmpc_vs.so / .dylib built with the headers of the pinned VapourSynth wheel, then the portable
@@ -600,7 +600,7 @@ jobs:
 
       # HUD Lock in the GPU engine (Config::hudLock; the rule: pushmpc/include/pushmpc/hud_lock.h). gpu_test above checks
       # the passes against the rule exactly (state, weights, count, composed planes; the golden hash); here the scenes of
-      # pushmpc/hud_scene.h go through the engine by the run plan of intel-video.yml's "Live HUD Lock on WARP"
+      # pushmpc/hud_scene.h go through the engine by the run plan of vendor.yml's "Live HUD Lock on WARP"
       # (tests/hud-lock-run-engine.sh), scored by tests/hud-lock-score.py: fidelity only, never speed (lavapipe).
       # The HUD shaders come from this build's glslang: until build/spv/hud*.h are checked in (the spv artifact), the
       # builds without glslang (Kodi, VLC, mpv's engine) report HUD Lock as not running.
