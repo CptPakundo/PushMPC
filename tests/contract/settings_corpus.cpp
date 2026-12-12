@@ -239,8 +239,19 @@ LOGIC_MODULE(settings) {
         }
         CHECK(bad == 0 && n > wire::kRowCount);
         CHECK_EQ(pageLost, std::string());
-        { HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr); Put(k, { L"MlRuntime", L"~" }); RegCloseKey(k); }
-        CHECK_EQ(pmvs::ReadSetting("MlRuntime"), N(kLong));   // the hosts' reader by name takes a value at its own size, as the one reader does
+        {   // the hosts' reader by name gives what the code page's own reader gives at any size (RegQueryValueExA, sized): short, empty,
+            // several scripts (the code page and what a character outside it becomes are printed), the old 512-byte buffer's edge, long
+            HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &k, nullptr);
+            const auto shown = [](const std::string& s) { std::wstring w; for (const unsigned char c : s) w += wchar_t(c); return Shown(w); };
+            for (const std::wstring& v : { std::wstring(L"x"), std::wstring(), std::wstring(L"café Ω 中 \U0001F600"), std::wstring(510, L'A'), std::wstring(511, L'A'), std::wstring(512, L'A'), kLong }) {
+                Put(k, { L"MlRuntime", v });
+                DWORD sz = 0; RegQueryValueExA(k, "MlRuntime", nullptr, nullptr, nullptr, &sz);
+                std::string a(sz, '\0'); RegQueryValueExA(k, "MlRuntime", nullptr, nullptr, (BYTE*)a.data(), &sz); a.resize(std::strlen(a.c_str()));
+                CHECK_EQ(std::to_string(v.size()) + ": " + shown(pmvs::ReadSetting("MlRuntime")), std::to_string(v.size()) + ": " + shown(a));
+                if (v.find(L'\u4e2d') != v.npos) std::printf("  ReadSetting: code page %u: \"%s\" (as bytes read as Latin-1, from \"%s\")\n", GetACP(), shown(a).c_str(), N(v).c_str());
+            }
+            RegCloseKey(k);
+        }
         // the page shows the defaults, every stored value changes behind it, the user changes one row: only that row is applied
         const Settings shown; Settings stored; settings::Poison(stored); Settings want = stored; want.deband = kOff;
         PageMap page{ false }; PageRows(PageShow<PageMap>{ page }, shown, false);
