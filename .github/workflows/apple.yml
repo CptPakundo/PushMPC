@@ -602,15 +602,17 @@ jobs:
           set -euo pipefail
           K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); N="$RUNNER_TEMP/kegs-names.txt"; mkdir -p "$K"; echo "cache: ${{ steps.kegs.outputs.cache-matched-key || 'none' }}"
           # every cached keg by the cache's own tar names, also those built after the install step (the formula's, the
-          # Plex scripts'); a name brew no longer knows is left out
+          # Plex scripts'); a name brew no longer knows is left out; a keg that fails to come back is dropped: what its tar wrote
+          # goes, brew builds it again, and its name (kegs-dropped.txt) changes the saved key, so the bad tar is not restored again
           for t in "$K"/*.tar; do [ -f "$t" ] || continue; f=${t##*/}; echo "${f%%--*}"; done | sort -u | comm -12 - <(brew formulae | sort) > "$N"
           [ -s "$N" ] || exit 0
           brew info --json=v2 --formula $(cat "$N") | python3 -c "$BREW_RESOLVE" > "$N.v"
           while read -r n v ko; do
             [ -f "$K/$n--$v.tar" ] || { echo "$n: cached at another version than $v (built again)"; continue; }
             if [ -d "$P/Cellar/$n/$v" ]; then echo "$n $v: in the image already"; continue; fi
-            tar -xf "$K/$n--$v.tar" -C "$P"; [ "$ko" = true ] || brew link --overwrite "$n" > /dev/null < /dev/null
-            echo "$n $v: put back"
+            if tar -xf "$K/$n--$v.tar" -C "$P" && { [ "$ko" = true ] || brew link --overwrite "$n" > /dev/null < /dev/null; }; then echo "$n $v: put back"
+            else echo "::warning::$n $v: put-back failed, dropped (built again)"; [ "$(readlink "$P/opt/$n")" != "../Cellar/$n/$v" ] || rm -f "$P/opt/$n"
+              rm -rf "$P/Cellar/$n/$v" "$K/$n--$v.tar"; echo "$n $v" >> "$RUNNER_TEMP/kegs-dropped.txt"; fi
           done < "$N.v"
 
       - name: Homebrew mpv (bottles) and its VapourSynth
@@ -1013,7 +1015,7 @@ jobs:
           DONE: ${{ steps.install.outcome == 'success' && 'done' || 'part' }}
         run: |
           set -euo pipefail
-          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); B="$RUNNER_TEMP/kegs-built.txt"; mkdir -p "$K"
+          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); B="$RUNNER_TEMP/kegs-built.txt"; D="$RUNNER_TEMP/kegs-dropped.txt"; mkdir -p "$K"; touch "$D"
           python3 -c 'import glob, json, os, sys
           for r in sorted(glob.glob(os.path.join(sys.argv[1], "*", "*", "INSTALL_RECEIPT.json"))):
               t, d = json.load(open(r)), os.path.dirname(r)
@@ -1021,7 +1023,7 @@ jobs:
                   print(os.path.basename(os.path.dirname(d)), os.path.basename(d))' "$P/Cellar" > "$B"
           for t in "$K"/*.tar; do [ -f "$t" ] || continue; f=${t##*/}; f=${f%.tar}; grep -qx "${f%%--*} ${f#*--}" "$B" || { rm -f "$t"; echo "dropped $f"; }; done
           while read -r n v; do [ -f "$K/$n--$v.tar" ] || { tar -cf "$K/$n--$v.tar" -C "$P" "Cellar/$n/$v" "opt/$n"; echo "packed $n $v (built here)"; }; done < "$B"
-          echo "key=${{ steps.kegkey.outputs.key }}-$DONE-$(shasum -a 256 "$B" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "key=${{ steps.kegkey.outputs.key }}-$DONE-$(cat "$B" "$D" | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: Homebrew kegs, saved when they changed
         if: always() && steps.kegpack.outcome == 'success' && steps.kegpack.outputs.key != steps.kegs.outputs.cache-matched-key
         uses: actions/cache/save@v4
