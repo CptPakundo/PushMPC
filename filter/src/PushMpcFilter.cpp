@@ -103,15 +103,17 @@ STDMETHODIMP CPushMpcFilter::GetPages(CAUUID* pPages)
     pPages->pElems[1] = CLSID_PushMpcAboutPage;
     return S_OK;
 }
-void CPushMpcFilter::Rung2NewGraph(const char* where, int level, const pm::step::Posted& post)
+void CPushMpcFilter::NewGraph(pm::step::Graph site, int level, int grace)
 {
-    AdmPost(post);   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
+    const pm::step::GraphRule& rule = pm::step::RuleOf(site);   // R1: the count rule is the site's row
+    AdmPost(pm::step::PostOf(rule, grace));   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
+    if (!rule.ladder) return;   // P667: the ladder's own half-step and the late take-over keep the ladder
     m_rung2Avail = false;
     m_ladderReset = true;   // P645: m_rungs.ctl at the next admission tick top (raised before the word, so the tick re-reads)
     m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0; m_ladLiftFits = false;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
     // P721: the new graph keeps the cost ask + pending unless a source change is pending (closes the one-tick gap where Auto read ask 0
     // between the landing swap's retire and the next admission tick's re-seed; the re-seed brought the same bits back)
-    if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level, !m_ladCostClear.load())).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
+    if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level, !m_ladCostClear.load())).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", rule.where));
     m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial (the delivery side reads them the other way round)
     m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
 }
@@ -149,7 +151,7 @@ void CPushMpcFilter::AdmissionTick()
     if (!flushed && QpcMs(q - m_admQpc) < pm::step::kParams.windowMs) return;
     const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
-    // P645: a new graph's ladder reset (raised off this thread by Rung2NewGraph), then the pending half's tick and the cap sweep;
+    // P645: a new graph's ladder reset (raised off this thread by NewGraph), then the pending half's tick and the cap sweep;
     // stored only on a change (half off: pending never set, cap 0 -> no store, as before)
     // P648: republish zeros on the consume; the tick's view of level + rung 2 is re-read EVERY tick (the copier's writes win)
     // P659: the word is read FIRST, then the reset consumed (the copier raises the reset before its word): a new graph after this
@@ -217,7 +219,7 @@ void CPushMpcFilter::AdmissionTick()
         if (costEnd.withdrawn)
             Log(std::format("FG ladder: the held {} ask lowering was withdrawn (off full; cap code {} keeps running, no failure) [P795]", pm::LadderStepName(nc.costTaken), nc.costTaken));
         if (pm::LadderCostEndHolds(costEnd)) {   // P773: as a landing: Auto republishes at once (P745) and no rung until it did or 1 s (P749)
-            m_ladLandQpc = Qpc();   // the clock first, then the serial (as Rung2NewGraph)
+            m_ladLandQpc = Qpc();   // the clock first, then the serial (as NewGraph)
             m_ladWakeSerial++;
         }
         }
@@ -477,7 +479,7 @@ void CPushMpcFilter::AdmissionTick()
         if (!LadderStore(mv.ctl)) { if (dropped) trace(dropped, -1); return false; }
         const pm::step::Done d = pm::step::Commit(m_ev, m_pace, m_rungs, mv, q, QpcFreq());
         if (d.grace >= 0) m_admGrace = d.grace;
-        if (d.landBump) { m_ladLandQpc = Qpc(); m_ladWakeSerial++; }   // P795: the clock first, then the serial (as Rung2NewGraph): Auto republishes for the taken ask, no rung until then or 1 s
+        if (d.landBump) { m_ladLandQpc = Qpc(); m_ladWakeSerial++; }   // P795: the clock first, then the serial (as NewGraph): Auto republishes for the taken ask, no rung until then or 1 s
         level = mv.level;
         return true;
     };

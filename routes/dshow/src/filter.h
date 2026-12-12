@@ -592,7 +592,7 @@ private:
     std::atomic<uint32_t> m_admPosted = 0;
     void AdmPost(const pm::step::Posted& p) { uint32_t was = m_admPosted.load(); while (!m_admPosted.compare_exchange_weak(was, pm::step::PostedPack(pm::step::PostFold(pm::step::PostedUnpack(was), p)))) {} }
     // P659: the ladder's published state is ONE word (pm::LadderWord: graph epoch, cap, level, half, rung 2). Writers: the
-    // admission tick (LadderStore: compare-exchange against the word it read) and the copier's new graph (Rung2NewGraph: epoch + 1).
+    // admission tick (LadderStore: compare-exchange against the word it read) and the copier's new graph (NewGraph: epoch + 1).
     // The read-only views below keep the old names for the readers (a write through them does not compile)
     std::atomic<uint64_t> m_ladWord = 0;
     uint64_t m_ladSeen = 0;   // the admission tick's view of m_ladWord (delivery thread only)
@@ -613,7 +613,7 @@ private:
     // P498 (c): a new graph (swap retire, quick retire, handover, live multiplier, reload) starts on the normal model at full
     // groups like every other admission state; rung 2 availability is re-read from the new graph's next locked window
     // P659: one atomic step: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps it: handover without a change)
-    void Rung2NewGraph(const char* where, int level, const pm::step::Posted& post = {});   // post: what the admission tick takes with this graph (made before the word moves)
+    void NewGraph(pm::step::Graph site, int level, int grace = -1);   // R1: the site's row (pm::step::kGraphRules) says what starts over; grace: the new graph's, where the row sets it
     // P699 (orchestrator 12-06): the per-frame-cost step's live landing keeps the FG graph: the epoch only (no ladder reset, rung 2
     // availability, the half-dead flag, the carried cap and the half's evenness kept); Auto republishes its next cost code
     std::atomic<uint32_t> m_ladEpochOnlyTo = 0;
@@ -625,7 +625,7 @@ private:
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
     // P497: the last change into or out of rung 2; P508: the last return from rung 2 and the re-trips since; P756: the last cost-ask lowering and the re-asks soon after one
     pm::step::Rungs m_rungs;
-    std::atomic<bool> m_ladderReset = false;     // P645: Rung2NewGraph's request, consumed at the admission tick top
+    std::atomic<bool> m_ladderReset = false;     // P645: NewGraph's request, consumed at the admission tick top
     // P663: the half-step's sources (pm::LadderHalfSrc; k = the running GRAPH k, m_halfGraphK). Auto publishes what only it knows (written every Auto tick after the
     // display and source are read); the delivery tick caches its last locked stats (its stats call runs only with the lock)
     std::atomic<bool> m_autoOwnsMult = false;    // Auto: s.smoother == pm::kAuto (a pinned multiplier never half-steps)
@@ -651,7 +651,7 @@ private:
     void LadCostRemember() { m_ladCostMem = pm::LadderCostMemOf(m_rungs.ctl, m_ladCostMem, pm::LadderUnpack(m_ladSeen).epoch); }
     std::atomic<int> m_halfLiveMax = 0, m_halfGraphK = 0; int m_halfPlanK = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
     int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
-    std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; Rung2NewGraph zeroes)
+    std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; NewGraph zeroes)
     int m_pendingLadCap = 0; uint32_t m_pendingLadEpoch = 0;   // P667 (m_autoLock, with m_pending): the ladder cap that apply carried + the word's epoch
     int m_pendingLadAsk = 0; bool m_pendingLadPend = false;   // P765 (m_autoLock, with m_pending): the word's cost ask + pending bit the plan was made under
     std::atomic<uint32_t> m_planDropSerial = 0;   // P765: bumped when the copier drops a plan at the swap start (Auto's next tick clears its apply state)

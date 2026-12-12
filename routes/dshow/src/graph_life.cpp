@@ -483,7 +483,7 @@ void CPushMpcFilter::RetireOld(const char* why)
         m_mult = m_swapMult ? m_swapMult : 1;
         const int was = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
-        Rung2NewGraph("swap retire", ng.level, pm::step::PostNewGraph(ng.grace));   // P498 (c)
+        NewGraph(pm::step::Graph::SwapRetire, ng.level, ng.grace);   // P498 (c)
         ++m_reloads;
         Log(std::format("settings reloaded seamlessly ({}): the old graph retired {:.0f} ms after the swap started; {}; output {}x{} x{}{}", why, QpcMs(Qpc() - m_swapQpc),
             m_oi.description, m_oi.width, m_oi.height, m_oi.multiplier,
@@ -512,7 +512,7 @@ void CPushMpcFilter::RetireOld(const char* why)
     // P289 (PushMpcAdmission.h AdmissionAtQuickRetire): the full graph starts at full groups, as after a swap's retire
     // (the quick start's grace of 8 windows above stays); one line when the level changes
     const pm::AdmQuickRetire qr = pm::AdmissionAtQuickRetire(m_cfg.admission, m_fgLevel.load());
-    Rung2NewGraph("quick start retire", qr.level, qr.reset ? pm::step::PostCounts() : pm::step::Posted{});   // P498 (c)
+    NewGraph(qr.reset ? pm::step::Graph::QuickRetire : pm::step::Graph::QuickRetireOff, qr.level);   // P498 (c)
     if (qr.changed) Log(qr.line);
     SwapTraceEnd();   // P289: the quick start's trace span ends 2 s from here
 }
@@ -712,9 +712,9 @@ void CPushMpcFilter::TrySwapHandover(REFERENCE_TIME pts, const PushCoreSubmitTim
     if (tt.fgLevel == kFastModelLevel) tt.fgLevel = 0;   // P498 (c): the new graph starts on the normal model (rung 2 cleared below)
     const int r = m_api->submit2(next, m_upload.Get(), 0, pts, PUSHCORE_SUBMIT_DISCONTINUITY, &tt);
     if (r != PUSHCORE_OK) { fail(std::format("the new graph refused its first frame: {} {}", r, m_api->lastError(next))); return; }
-    Rung2NewGraph("handover", ho.submitLevel);   // P659: the level the handover decided, in the same atomic step (-1 = admission off: kept)
+    NewGraph(pm::step::Graph::Handover, ho.submitLevel);   // P659: the level the handover decided, in the same atomic step (-1 = admission off: kept)
     if (ho.changed) {
-        // P659: the level was stored by Rung2NewGraph above
+        // P659: the level was stored by NewGraph above
         Log(ho.line);
     }
     m_trHandoverQpc = Qpc();   // P282: trace only (the trace's phase)

@@ -27,14 +27,14 @@
 namespace pm {
 
 // TryApplyLive: what a landed live multiplier change resets. A ladder step (LadderMultStep on the caps the applied settings carried)
-// keeps the position, re-trips and the ladder state (no Rung2NewGraph / AdmissionNewGraph) but still clears the window history and
+// keeps the position, re-trips and the ladder state (no NewGraph / AdmissionNewGraph) but still clears the window history and
 // grace (the old multiplier's windows) and keeps the route hold
 struct LiveApplyReset { bool newGraph = false, clearHist = false, routeHold = false, epochOnly = false; };
 // P694: no multiplier change with the ladder's cost ask pending: the capped plan applied live (e.g. a VSR level) moves the epoch so the
 // ask can land; window history and route hold stay. P699 (orchestrator 12-06): the EPOCH ONLY (LadderWordEpochOnly), not a new graph:
 // the FG graph keeps its model, so rung 2 and the half-dead flag stay true
 // P707 (orchestrator 12-06): the epoch-only bump only when FG method, FG quality and multiplier are unchanged (fgSame); any other live
-// apply under the ask (e.g. an FG quality change) is a real new graph (the P694 route: Rung2NewGraph, window history kept)
+// apply under the ask (e.g. an FG quality change) is a real new graph (the P694 route: NewGraph, window history kept)
 inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep, bool costPending = false, bool fgSame = true)
 {
     if (!multChanged) return { costPending && !fgSame, false, false, costPending && fgSame };

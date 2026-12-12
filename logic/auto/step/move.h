@@ -131,11 +131,23 @@ inline Plan PlanRung2Lost(const Rungs& r) { Plan m; m.kind = Move::Rung2Lost; m.
 // A new graph is ONE event for the tick (F1): its writer posts (P), raises the ladder reset (R), then moves the word (W); the tick top reads
 // the word (w), consumes the reset (r), then takes the posts (p). So a tick that reads a new graph's word has its reset and its post; a
 // tick in flight on the old word may take the post early (its own window is then the first grace window). The host's two sequences
-// (Rung2NewGraph, the top of AdmissionTick) are written in these orders; the rows of tests/contract/step_trace.cpp run every interleaving.
+// (NewGraph, the top of AdmissionTick) are written in these orders; the rows of tests/contract/step_trace.cpp run every interleaving.
 inline constexpr char kNewGraphWrite[] = "PRW", kTickTopRead[] = "wrp";
 struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started
-inline Posted PostNewGraph(int grace) { return { true, grace, 0 }; }
-inline Posted PostCounts() { return { true, -1, 0 }; }
+// The count rule a new graph carries (R1), one row per site: ladder = the ladder starts over (its reset is raised, the word moves to the next
+// epoch); counts = the window history and the clean count start over; grace = the new graph's grace is set (else kept as it runs). The
+// handover and the live FG change under the upscaler step keep both to the retire (P659, P707); the ladder's own half-step and the late
+// reload's take-over keep the ladder (P667); the quick retire keeps the activation's grace, and the counts too with admission off
+enum class Graph : uint8_t { SwapRetire, Reload, LiveMult, QuickRetire, QuickRetireOff, Handover, LiveFgUnderStep, HalfStep, LateTakeOver };
+struct GraphRule { const char* where; bool ladder, counts, grace; };
+inline constexpr GraphRule kGraphRules[] = {
+    { "swap retire", true, true, true }, { "reload", true, true, true }, { "live multiplier change", true, true, true },
+    { "quick start retire", true, true, false }, { "quick start retire", true, false, false },
+    { "handover", true, false, false }, { "live FG change under the upscaler step", true, false, false },
+    { "the ladder's own half-step", false, true, true }, { "late reload take-over", false, true, true },
+};
+inline const GraphRule& RuleOf(Graph g) { return kGraphRules[size_t(g)]; }
+inline Posted PostOf(const GraphRule& r, int grace) { return { r.counts, r.grace ? grace : -1, 0 }; }   // grace: the new graph's
 inline Posted PostGrace(int atLeast) { return { false, -1, atLeast }; }
 inline Posted PostSwapStart() { return { false, -1, 0, true }; }
 inline uint32_t PostedPack(const Posted& p) { return (p.swapStart ? 1u << 17 : 0u) | (p.reset ? 1u << 16 : 0u) | uint32_t(p.graceSet + 1) << 8 | uint32_t(p.graceFloor); }

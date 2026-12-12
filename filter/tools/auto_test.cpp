@@ -5589,7 +5589,7 @@ int main()
             // W4: the swap retire (any new graph) clears the cap, the half and the pending state
             LadderCtl h; h = LadderCtlDown(h, RungAvail{ false, 4 }, false); h = LadderCtlTick(h, 4, 250.0);
             const LadderCtl r = LadderCtlNewGraph();
-            LadderCtl old = h; old.pos.rung2On = false; old.pos.level = AdmissionNewGraph(h.pos.level).level;   // the old Rung2NewGraph: rung 2 off only
+            LadderCtl old = h; old.pos.rung2On = false; old.pos.level = AdmissionNewGraph(h.pos.level).level;   // the old NewGraph: rung 2 off only
             check(h.cap == 4 && h.pos.halfOn && !h.pending && r.cap == 0 && !r.pos.halfOn && !r.pending && !r.halfDead && LadderCapOk(r.pos, r.cap),
                   L"P624 W4 the swap retire clears the ladder cap, the half and the pending state (the new graph runs its own k)", std::format(L"before cap {} half {}; after cap {} half {}", h.cap, h.pos.halfOn, r.cap, r.pos.halfOn));
             check(old.cap != 0, L"P624 W4 sensitivity: the old new-graph reset (rung 2 off only) keeps the cap on the new graph (row FAILS)", std::format(L"cap {}", old.cap));

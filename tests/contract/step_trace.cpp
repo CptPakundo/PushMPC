@@ -401,7 +401,7 @@ LOGIC_MODULE(step_move)
         uint32_t word = 0; std::istringstream ps(w.posts);
         for (std::string p; ps >> p;) {
             const int n = std::atoi(p.c_str() + 1);
-            word = PostedPack(PostFold(PostedUnpack(word), p[0] == 'f' ? PostGrace(n) : p[0] == 'n' ? PostNewGraph(n) : p[0] == 's' ? PostSwapStart() : PostCounts()));
+            word = PostedPack(PostFold(PostedUnpack(word), p[0] == 'f' ? PostGrace(n) : p[0] == 'n' ? PostOf(RuleOf(Graph::Reload), n) : p[0] == 's' ? PostSwapStart() : PostOf(RuleOf(Graph::QuickRetire), n)));
         }
         Evidence e; e.histN = 3; e.good = 5;
         const int g = TakePosted(e, w.grace, PostedUnpack(word));
@@ -413,6 +413,23 @@ LOGIC_MODULE(step_move)
         CHECK(ok);
     }
     CHECK(!runPosts({ "planted: a floor before a new graph must not survive it", "f8 n2", 0, 0, 0, 8 }) && !runPosts({ "planted: a new graph is no swap's start", "n2", 0, 0, 0, 2, true }));
+    // R1: the count rule a new graph carries, one row per site, written from the table of the ruling (not from kGraphRules): does the ladder
+    // start over, and what the take leaves of histN 3, good 5 and grace 5 when the new graph's grace is 2
+    struct SiteRow { const char* name; Graph g; bool ladder; int histN, good, grace; };
+    const SiteRow sites[] = {
+        { "swap retire", Graph::SwapRetire, true, 0, 0, 2 }, { "reload", Graph::Reload, true, 0, 0, 2 }, { "live multiplier change", Graph::LiveMult, true, 0, 0, 2 },
+        { "quick retire: the activation's grace stays", Graph::QuickRetire, true, 0, 0, 5 }, { "quick retire, admission off: all stays", Graph::QuickRetireOff, true, 3, 5, 5 },
+        { "handover: history and grace kept to the retire", Graph::Handover, true, 3, 5, 5 }, { "live FG change under the upscaler step", Graph::LiveFgUnderStep, true, 3, 5, 5 },
+        { "the ladder's own half-step keeps the ladder", Graph::HalfStep, false, 0, 0, 2 }, { "late reload take-over keeps the ladder", Graph::LateTakeOver, false, 0, 0, 2 },
+    };
+    CHECK(std::size(sites) == std::size(kGraphRules));
+    for (const SiteRow& w : sites) {
+        Evidence e; e.histN = 3; e.good = 5;
+        const int g = TakePosted(e, 5, PostOf(RuleOf(w.g), 2));
+        const bool ok = RuleOf(w.g).ladder == w.ladder && e.histN == w.histN && e.good == w.good && g == w.grace;
+        if (!ok) std::printf("  step site: %s\n", w.name);
+        CHECK(ok);
+    }
     // F1: a new graph is one event. Rows: a writer order (P post, R raise the ladder reset, W move the word) and a tick-top order (w read
     // the word, r consume the reset, p take the posts); every interleaving of the three and three (20), then two ticks at rest. The old
     // graph leaves histN 3, good 5, grace 0. A row holds when the first tick that reads the new word has the ladder reset, both counts
@@ -450,7 +467,7 @@ LOGIC_MODULE(step_move)
             for (int i = 0; i < 6; ++i) {
                 if (mask >> i & 1) {
                     const char a = w.writer[wi++];
-                    if (a == 'P') post = PostedPack(PostFold(PostedUnpack(post.load()), PostNewGraph(2))); else if (a == 'R') raised = true; else pm::LadderWordNewGraph(word, 0);
+                    if (a == 'P') post = PostedPack(PostFold(PostedUnpack(post.load()), PostOf(RuleOf(Graph::Reload), 2))); else if (a == 'R') raised = true; else pm::LadderWordNewGraph(word, 0);
                 } else { tickAct(w.tick[ti++]); if (ti == 3) tickEnd(); }
             }
             for (int rest = 0; rest < 2; ++rest) { for (int i = 0; i < 3; ++i) tickAct(w.tick[i]); tickEnd(); }

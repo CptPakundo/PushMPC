@@ -173,7 +173,7 @@ inline int LadderCapMerged(int deliveryCap, int ladderCap)
 // ladder half-step clears, so the swap behind it is not clamped (VSR L1 -> L4 can land); a delivery cap still in force keeps it
 inline bool CapKeepCleared(int capKeepFor, int mergedCapNow) { return capKeepFor > 0 && mergedCapNow != capKeepFor; }
 // a live multiplier change that the ladder itself asked for (TryApplyLive keeps the ladder position and the P508 re-trip count
-// for it: no Rung2NewGraph / AdmissionNewGraph reset): down = the ladder cap went on and the multiplier landed on it; up = the
+// for it: no NewGraph / AdmissionNewGraph reset): down = the ladder cap went on and the multiplier landed on it; up = the
 // ladder cap came off and the multiplier went back above the cap it had
 inline bool LadderMultStep(int was, int now, int ladderCapBefore, int ladderCapNow)
 {
@@ -445,7 +445,7 @@ inline LadderCtl LadderCostLower(LadderCtl c)
     c.costAsk = c.costTaken - 1; c.costPending = true; c.costPendingMs = 0.0;
     return c;
 }
-// a new graph (swap retire, quick start, handover, reload, a non-ladder live change: Rung2NewGraph): everything clears
+// a new graph (swap retire, quick start, handover, reload, a non-ladder live change: NewGraph): everything clears
 inline LadderCtl LadderCtlNewGraph() { return {}; }
 // P683 (B2b-1): the per-frame-cost rung's memory beyond a new graph (the landing swap is itself one: LadderCtlNewGraph wipes the ctl;
 // since P721 LadderWordNewGraph keeps the word's ask unless a source change is pending). A filter member on the delivery thread; cleared on a source change. askEpoch = the word's epoch at
