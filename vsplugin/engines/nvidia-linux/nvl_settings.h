@@ -34,19 +34,13 @@ inline Settings FromStored(const pm::Settings& p)
 // get(name) returns the stored text or "", by the registry's names ("Enable", "Smoother", ...)
 template <class Get> Settings LoadSettings(Get&& get) { return FromStored(StoredSettings(get)); }
 inline Settings LoadSettings() { return FromStored(StoredSettings()); }
-// the wire row an argument names (its registry name, any case), else -1
-inline int WireRow(const std::string& key)
-{
-    for (int i = 0; i < pm::wire::kRowCount; ++i) if (LowerAscii(key) == LowerAscii(pm::wire::Name(pm::wire::kRows[i]))) return i;
-    return -1;
-}
 // the options every host of this engine gives (VapourSynth's arguments, mpv's engine options) over the stored settings, by the
 // rows' option names (stored.h Over; a wire row's is its registry name). get(name) = the text ("" = not given; mpv's options have
-// lower-case keys). Returns " name=text" per option given; a wire row's is marked, as nothing of this engine reads it yet
-template <class Get> std::string ApplyArgs(pm::Settings& p, Get&& get)
+// lower-case keys); route: the player route, for the rows whose "auto" it reads as not given. Returns " name=text" per option given; a wire row's is marked, as nothing of this engine reads it yet
+template <class Get> std::string ApplyArgs(pm::Settings& p, Get&& get, pm::RouteId route = pm::kRouteCount)
 {
     std::string applied;
-    pm::stored::Over(p, get, [&](const pm::settings::Desc& d, const std::string& v) { applied += std::string(" ") + d.option + "=" + v + (d.pin ? " (not used by this engine)" : ""); });
+    pm::stored::Over(p, get, [&](const pm::settings::Desc& d, const std::string& v) { applied += std::string(" ") + d.option + "=" + v + (d.pin ? " (not used by this engine)" : ""); }, pm::settings::kTable, route);
     return applied;
 }
 

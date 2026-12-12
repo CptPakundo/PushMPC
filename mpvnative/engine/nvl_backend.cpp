@@ -99,12 +99,8 @@ public:
         if (!g.caps.vsr && !g.caps.vfg && !g.caps.nvof) { why = g.name + ": no RTX VSR, VFG or optical-flow hardware"; return false; }
         if (m_cuda && !Engine::ContextOnDevice(m_devCtx, g.device, why)) { why = "CUDA frames: " + why; return false; }
         pm::Settings stored = StoredSettings();
-        // the hosts' one argument list (mpv lower-cases option keys); "auto" keeps the ini's value, except where Auto is a value of
-        // its own: hud_lock (HUD Lock's default) and the wire rows (Auto = the engine default), which then override the ini
-        const std::string overrides = ApplyArgs(stored, [&](const std::string& k) {
-            const std::string v = Opt(o, LowerAscii(k).c_str());
-            return LowerAscii(v) == "auto" && k != "hud_lock" && WireRow(k) < 0 ? std::string() : v;
-        });
+        // the hosts' one argument list (mpv lower-cases option keys); "auto" keeps the stored value on the rows the route names (autoKeeps)
+        const std::string overrides = ApplyArgs(stored, [&](const std::string& k) { return Opt(o, LowerAscii(k).c_str()); }, pm::kRouteMpvNvl);
         Settings s = FromStored(stored);
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
 

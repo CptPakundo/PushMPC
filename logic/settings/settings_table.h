@@ -128,10 +128,10 @@ inline constexpr Word kWords_mlVfgOnly[] = { {"Off", 0, nullptr}, {"On", 1, null
 template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
 
 inline constexpr Desc kTable[] = {
-    {"enable", "Enable", "bool", "dword", "enable", kWords_enable, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "On", kHost_dshow, "Enable PushMPC", "Off: players show their own picture.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0xeffu, List::None},
-    {"smoother", "Smoother", "int", "sz", "smoother", kWords_smoother, 4, true, 2, 16, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Smoother", "Adds frames between the video's own. Auto picks the most this card and screen can keep up with. 4x: four frames for each one in the video.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x8effu, List::None},
+    {"enable", "Enable", "bool", "dword", "enable", kWords_enable, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "On", kHost_dshow, "Enable PushMPC", "Off: players show their own picture.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x1dffu, List::None},
+    {"smoother", "Smoother", "int", "sz", "smoother", kWords_smoother, 4, true, 2, 16, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Smoother", "Adds frames between the video's own. Auto picks the most this card and screen can keep up with. 4x: four frames for each one in the video.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x11dffu, List::None},
     {"autoCap", "", "int", "none", "", nullptr, 0, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "0", 0u, "", "", 0u, 0x0u, List::None},
-    {"sharper", "Sharper", "int", "sz", "sharper", kWords_sharper, 2, true, 1, 4, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Sharper", "How much work RTX Video Super Resolution does; 4 is the best and the heaviest. Auto picks what the card can keep up with.", kEngine_pushcore | kEngine_nvidia_vfx, 0x3bu, List::None},
+    {"sharper", "Sharper", "int", "sz", "sharper", kWords_sharper, 2, true, 1, 4, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Sharper", "How much work RTX Video Super Resolution does; 4 is the best and the heaviest. Auto picks what the card can keep up with.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7bu, List::None},
     {"cleanUp", "NeuralRendering", "int", "sz", "", kWords_cleanUp, 6, false, 0, 0, nullptr, 0, false, 0, nullptr, &kMirror_cleanUp, "Off", kHost_dshow, "Neural Rendering", "Redraws light and detail with NVIDIA's model; the heaviest setting here. Custom uses your strength, Auto uses the look you pick below.", kEngine_pushcore, 0x3u, List::None},
     {"nrTone", "NrTone", "float", "sz", "", kWords_nrTone, 1, true, 0, 1, nullptr, 0, false, 0, nullptr, nullptr, "", kHost_dshow, "Tone", "Neural Rendering on Custom: the exact tone, 0 to 1. Auto takes it from the strength.", kEngine_pushcore, 0x3u, List::None},
     {"nrStructure", "NrStructure", "float", "sz", "", kWords_nrStructure, 1, true, 0, 1, nullptr, 0, false, 0, nullptr, nullptr, "", kHost_dshow, "Structure", "Neural Rendering on Custom: the exact structure, 0 to 1. Auto takes it from the strength.", kEngine_pushcore, 0x3u, List::None},
@@ -139,7 +139,7 @@ inline constexpr Desc kTable[] = {
     {"nrPriority", "NrPriority", "enum", "sz", "", kWords_nrPriority, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Visuals", kHost_dshow, "Priority", "Visuals: Neural Rendering keeps its full size and other Auto settings give way first. Performance: its size drops before the frame rate does.", kEngine_pushcore, 0x3u, List::None},
     {"nrHdrProtect", "NrHdrProtect", "int", "sz", "NrHdrProtect", kWords_nrHdrProtect, 6, false, 0, 0, nullptr, 0, true, 0, nullptr, nullptr, "", kHost_dshow, "Keep HDR highlights", "Neural Rendering on HDR video. On: the brightest areas stay as the video has them. Off: it works on the whole picture. Auto: the default, which is Off.", kEngine_pushcore, 0x3u, List::None},
     {"hdrCurve", "HdrCurve", "string", "sz", "", kWords_hdrCurve, 2, false, 0, 0, nullptr, 0, false, 15, nullptr, nullptr, "", kHost_dshow, "", "", kEngine_pushcore, 0x1fu, List::HdrCurve},
-    {"sdrToHdr", "SdrToHdr", "int", "sz", "sdr_to_hdr", kWords_sdrToHdr, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "SDR to HDR", "Shows ordinary video in HDR on an HDR screen. Auto: on while Windows HDR is on.", kEngine_pushcore | kEngine_nvidia_vfx, 0x23u, List::None},
+    {"sdrToHdr", "SdrToHdr", "int", "sz", "sdr_to_hdr", kWords_sdrToHdr, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "SDR to HDR", "Shows ordinary video in HDR on an HDR screen. Auto: on while Windows HDR is on.", kEngine_pushcore | kEngine_nvidia_vfx, 0x63u, List::None},
     {"hdrBoost", "HdrBoost", "enum", "sz", "", kWords_hdrBoost, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "HDR boost", "SDR to HDR: how bright the highlights get. Off keeps ordinary brightness.", kEngine_pushcore, 0x3u, List::None},
     {"hdrMethod", "HdrMethod", "enum", "sz", "", kWords_hdrMethod, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "HDR method", "SDR to HDR: Auto uses our own curve on every card. RTX uses RTX Video HDR and needs an NVIDIA RTX card.", kEngine_pushcore, 0x3u, List::None},
     {"sdrGamma24", "SdrGamma", "bool", "read", "", kWords_sdrGamma24, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "2.2", kHost_dshow, "", "", kEngine_pushcore, 0x1u, List::None},
@@ -150,25 +150,25 @@ inline constexpr Desc kTable[] = {
     {"osdCorner", "OsdCorner", "enum", "sz", "", kWords_osdCorner, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "TopLeft", kHost_dshow, "Status corner", "Where the status sits.", kEngine_pushcore, 0x1u, List::None},
     {"onBattery", "OnBattery", "enum", "sz", "", kWords_onBattery, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Light", kHost_dshow, "On battery", "Light: at most 2x frames, lighter upscaling, no Neural Rendering or deband on battery. Same: as when plugged in.", kEngine_pushcore, 0x1fu, List::None},
     {"hdrPin", "HdrPin", "int", "sz", "", kWords_hdrPin, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Everywhere", kHost_dshow, "", "", 0u, 0x0u, List::None},
-    {"displayPeak", "DisplayPeak", "int", "sz", "hdr_peak", kWords_displayPeak, 1, true, 100, 10000, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Display peak", "The brightest your screen gets, in nits. Auto asks Windows. Set it by hand when the screen reports the wrong figure.", kEngine_pushcore | kEngine_nvidia_vfx, 0x3fu, List::None},
-    {"fgQuality", "FgQuality", "enum", "sz", "fg_quality", kWords_fgQuality, 4, false, 0, 0, nullptr, 0, false, 0, &kBefore_fgQuality, nullptr, "Auto", kHost_dshow, "FG quality", "How carefully the added frames are drawn; High costs the most. Auto picks what the card can keep up with.", kEngine_pushcore | kEngine_nvidia_vfx, 0x3fu, List::None},
-    {"preset", "AutoPreset", "enum", "sz", "auto_preset", kWords_preset, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Visuals", kHost_dshow, "Auto aims for", "What Auto spends the card on first. Visuals: picture quality, then more frames. Smoothness: more frames, then quality.", kEngine_pushcore | kEngine_nvidia_vfx, 0x3fu, List::None},
-    {"fgMethod", "FgMethod", "enum", "sz", "fg_method", kWords_fgMethod, 13, false, 0, 0, kTyped_fgMethod, 4, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "FG method", "The engine that draws the added frames. Auto picks by card. One your card cannot run is not used.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x193fu, List::None},
+    {"displayPeak", "DisplayPeak", "int", "sz", "hdr_peak", kWords_displayPeak, 1, true, 100, 10000, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Display peak", "The brightest your screen gets, in nits. Auto asks Windows. Set it by hand when the screen reports the wrong figure.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None},
+    {"fgQuality", "FgQuality", "enum", "sz", "fg_quality", kWords_fgQuality, 4, false, 0, 0, nullptr, 0, false, 0, &kBefore_fgQuality, nullptr, "Auto", kHost_dshow, "FG quality", "How carefully the added frames are drawn; High costs the most. Auto picks what the card can keep up with.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None},
+    {"preset", "AutoPreset", "enum", "sz", "auto_preset", kWords_preset, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Visuals", kHost_dshow, "Auto aims for", "What Auto spends the card on first. Visuals: picture quality, then more frames. Smoothness: more frames, then quality.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None},
+    {"fgMethod", "FgMethod", "enum", "sz", "fg_method", kWords_fgMethod, 13, false, 0, 0, kTyped_fgMethod, 4, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "FG method", "The engine that draws the added frames. Auto picks by card. One your card cannot run is not used.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x327fu, List::None},
     {"vrr", "Vrr", "enum", "sz", "", kWords_vrr, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Refresh (VRR)", "G-SYNC, FreeSync or another variable refresh rate. Auto asks the screen; On and Off tell Auto what to assume.", kEngine_pushcore, 0x1fu, List::None},
-    {"upscaler", "Upscaler", "enum", "sz", "upscaler", kWords_upscaler, 9, false, 0, 0, kTyped_upscaler, 3, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Upscaler", "The engine that enlarges the picture. Auto picks by card and by content. One your card cannot run is not used.", kEngine_pushcore | kEngine_portable, 0x825bu, List::None},
+    {"upscaler", "Upscaler", "enum", "sz", "upscaler", kWords_upscaler, 9, false, 0, 0, kTyped_upscaler, 3, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Upscaler", "The engine that enlarges the picture. Auto picks by card and by content. One your card cannot run is not used.", kEngine_pushcore | kEngine_portable, 0x1049bu, List::None},
     {"animeModel", "AnimeModel", "string", "sz", "", kWords_animeModel, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Anime model", "Which anime upscaler runs when the anime upscaler is in use. Auto: the best one that fits the video and the card.", kEngine_pushcore, 0x3u, List::AnimeModel},
-    {"target", "UpscaleTarget", "enum", "sz", "target", kWords_target, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Screen", kHost_dshow, "Upscale to", "The size the picture is enlarged to. Screen: the size your screen shows.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x263u, List::None},
+    {"target", "UpscaleTarget", "enum", "sz", "target", kWords_target, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Screen", kHost_dshow, "Upscale to", "The size the picture is enlarged to. Screen: the size your screen shows.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x4e3u, List::None},
     {"strength", "CleanUpStrength", "enum", "sz", "", kWords_strength, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Strong", kHost_dshow, "Neural Rendering strength", "Neural Rendering on Custom: how strongly it works on the picture.", kEngine_pushcore, 0x3u, List::None},
-    {"vsrStyle", "VsrStyle", "enum", "sz", "vsr_style", kWords_vsrStyle, 5, false, 0, 0, nullptr, 0, false, 0, &kBefore_vsrStyle, nullptr, "Auto", kHost_dshow, "Upscale style", "RTX VSR only. High bitrate keeps clean detail, as on Blu-ray; Streaming cleans up web video the most. Auto goes by the bitrate.", kEngine_pushcore | kEngine_nvidia_vfx, 0x3bu, List::None},
+    {"vsrStyle", "VsrStyle", "enum", "sz", "vsr_style", kWords_vsrStyle, 5, false, 0, 0, nullptr, 0, false, 0, &kBefore_vsrStyle, nullptr, "Auto", kHost_dshow, "Upscale style", "RTX VSR only. High bitrate keeps clean detail, as on Blu-ray; Streaming cleans up web video the most. Auto goes by the bitrate.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7bu, List::None},
     {"deband", "Deband", "int", "sz", "", kWords_deband, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Deband", "Smooths the visible steps in skies and dark gradients.", kEngine_pushcore, 0x1fu, List::None},
     {"debandStrength", "DebandStrength", "enum", "sz", "", kWords_debandStrength, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Medium", kHost_dshow, "Deband strength", "How strongly Deband smooths.", kEngine_pushcore, 0x1fu, List::None},
     {"grainRemoval", "GrainRemoval", "int", "sz", "", kWords_grainRemoval, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow | kHost_mpv | kHost_vapoursynth | kHost_vlc | kHost_kodi, "Grain removal", "Takes film grain out. Auto leaves it off for now; choose On to use it.", kEngine_pushcore, 0x1fu, List::None},
     {"grainStrength", "GrainStrength", "double", "sz", "", nullptr, 0, true, 0.05, 2.0, nullptr, 0, false, 0, nullptr, nullptr, "0.5", kHost_dshow | kHost_mpv | kHost_vapoursynth | kHost_vlc | kHost_kodi, "Grain strength", "How much of the measured grain is taken out: higher takes out more.", kEngine_pushcore, 0x1fu, List::None},
-    {"subtitleHold", "SubtitleHold", "int", "sz", "subtitle_hold", kWords_subtitleHold, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Subtitle hold", "Keeps subtitles that are part of the picture steady in added frames. Auto: only while some are found.", kEngine_pushcore | kEngine_portable, 0x5fu, List::None},
-    {"hudLock", "HudLock", "int", "sz", "hud_lock", kWords_hudLock, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Steady logos", "Keeps channel logos, scores and other fixed graphics steady in added frames.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0xbfffu, List::None},
+    {"subtitleHold", "SubtitleHold", "int", "sz", "subtitle_hold", kWords_subtitleHold, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Subtitle hold", "Keeps subtitles that are part of the picture steady in added frames. Auto: only while some are found.", kEngine_pushcore | kEngine_portable, 0x9fu, List::None},
+    {"hudLock", "HudLock", "int", "sz", "hud_lock", kWords_hudLock, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Steady logos", "Keeps channel logos, scores and other fixed graphics steady in added frames.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x17fffu, List::None},
     {"animation", "Animation", "int", "sz", "", kWords_animation, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Animation", "Tuning for cartoons and anime: signs and credits stay steady while the camera moves. Auto: when the picture is found to be animation.", kEngine_pushcore, 0x1fu, List::None},
     {"animMode", "AnimationMode", "int", "sz", "", kWords_animMode, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Drawn motion", "Full: everything moves smoothly. Camera only: camera moves are smooth, drawings change as drawn. Auto goes by the show.", kEngine_pushcore, 0x1fu, List::None},
-    {"holdTransients", "HoldTransients", "int", "sz", "flash_protection", kWords_holdTransients, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Flash protection", "On: camera flashes and anime impact frames are shown as they are, not smoothed. Auto leaves it off.", kEngine_pushcore | kEngine_portable, 0x25fu, List::None},
+    {"holdTransients", "HoldTransients", "int", "sz", "flash_protection", kWords_holdTransients, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Flash protection", "On: camera flashes and anime impact frames are shown as they are, not smoothed. Auto leaves it off.", kEngine_pushcore | kEngine_portable, 0x49fu, List::None},
     {"holdUnexplained", "HoldUnexplained", "int", "sz", "", kWords_holdUnexplained, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Pop-in protection", "Anime: smears and things that pop into view appear as drawn, not blended. Auto leaves it on.", kEngine_pushcore, 0x1fu, List::None},
     {"lineArt", "LineArt", "int", "sz", "", kWords_lineArt, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Line contrast", "Anime: keeps lines in added frames as dark as in the drawing. Auto leaves it off.", kEngine_pushcore, 0x1fu, List::None},
     {"frameLog", "FrameLog", "bool", "dword", "", kWords_frameLog, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", kHost_dshow, "Frame log", "For finding faults: writes the timing of every frame to a file, about 150 kB a minute.", kEngine_pushcore, 0x1u, List::None},
@@ -191,14 +191,14 @@ inline constexpr Desc kTable[] = {
     {"implSubtitle", "ImplSubtitle", "int", "sz", "ImplSubtitle", kWords_implSubtitle, 3, false, 0, 0, nullptr, 0, true, 0, nullptr, nullptr, "Auto", kHost_dshow, "Subtitle hold by", "Which engine keeps subtitles steady. Auto picks.", kEngine_pushcore, 0x1fu, List::None},
     {"implRife", "ImplRife", "int", "sz", "ImplRife", kWords_implRife, 3, false, 0, 0, nullptr, 0, true, 0, nullptr, nullptr, "Auto", kHost_dshow, "PushFlow runs on", "Which version of the PushFlow method draws the frames. Auto picks.", kEngine_pushcore, 0x1fu, List::None},
     {"implNis", "ImplNis", "int", "sz", "ImplNis", kWords_implNis, 3, false, 0, 0, nullptr, 0, true, 0, nullptr, nullptr, "Auto", kHost_dshow, "NIS version", "Which version of the NIS upscaler runs. Auto picks.", kEngine_pushcore, 0x1bu, List::None},
-    {"dedup", "Dedup", "int", "ini", "dedup", kWords_dedup, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x40u, List::None},
-    {"portableQuality", "PortableQuality", "int", "ini", "portable_quality", kWords_portableQuality, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x40u, List::None},
-    {"portableDevice", "PortableDevice", "string", "ini", "portable_device", kWords_portableDevice, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_portable, 0x40u, List::None},
-    {"portableMotion", "PortableMotion", "enum", "ini", "motion", kWords_portableMotion, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x40u, List::None},
-    {"portableThreads", "PortableThreads", "int", "ini", "portable_threads", kWords_portableThreads, 1, true, 1, 64, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x40u, List::None},
-    {"transitionRules", "TransitionRules", "int", "ini", "transitions", kWords_transitionRules, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x200u, List::None},
-    {"noiseFilter", "NoiseFilter", "bool", "ini", "noise_filter", kWords_noiseFilter, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", kEngine_portable, 0x2080u, List::None},
-    {"noiseStrength", "NoiseFilterStrength", "float", "ini", "noise_filter_strength", kWords_noiseStrength, 6, true, 0, 1, nullptr, 0, false, 0, nullptr, nullptr, "Balanced", 0u, "", "", kEngine_portable, 0x2080u, List::None},
+    {"dedup", "Dedup", "int", "ini", "dedup", kWords_dedup, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None},
+    {"portableQuality", "PortableQuality", "int", "ini", "portable_quality", kWords_portableQuality, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None},
+    {"portableDevice", "PortableDevice", "string", "ini", "portable_device", kWords_portableDevice, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_portable, 0x80u, List::None},
+    {"portableMotion", "PortableMotion", "enum", "ini", "motion", kWords_portableMotion, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None},
+    {"portableThreads", "PortableThreads", "int", "ini", "portable_threads", kWords_portableThreads, 1, true, 1, 64, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None},
+    {"transitionRules", "TransitionRules", "int", "ini", "transitions", kWords_transitionRules, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x400u, List::None},
+    {"noiseFilter", "NoiseFilter", "bool", "ini", "noise_filter", kWords_noiseFilter, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", kEngine_portable, 0x4100u, List::None},
+    {"noiseStrength", "NoiseFilterStrength", "float", "ini", "noise_filter_strength", kWords_noiseStrength, 6, true, 0, 1, nullptr, 0, false, 0, nullptr, nullptr, "Balanced", 0u, "", "", kEngine_portable, 0x4100u, List::None},
     {"mlFlowOnce", "", "int", "none", "ml_flow_once", kWords_mlFlowOnce, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", 0u, 0x0u, List::None},
     {"mlLineArt", "", "bool", "none", "ml_line_art", kWords_mlLineArt, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", 0u, 0x0u, List::None},
     {"mlVfgOnly", "", "bool", "none", "ml_vfg_only", kWords_mlVfgOnly, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", 0u, 0x0u, List::None},
@@ -531,7 +531,7 @@ template <class S> void BindAll(S& s)
 }  // namespace settings
 
 // ---- the player routes (schema/settings.json routes): host x engine
-enum RouteId { kRouteDshow, kRoutePcHost, kRoutePcBridgeFg, kRoutePcBridgeSr, kRoutePcKodi, kRouteNvl, kRouteVsPortable, kRouteVsApple, kRouteVsMl, kRouteMpvVulkan, kRouteMpvCpu, kRouteMpvMl, kRouteMpvMlModule, kRouteMpvApple, kRouteVlcPortable, kRouteCapture, kRouteCount };
+enum RouteId { kRouteDshow, kRoutePcHost, kRoutePcBridgeFg, kRoutePcBridgeSr, kRoutePcKodi, kRouteNvl, kRouteMpvNvl, kRouteVsPortable, kRouteVsApple, kRouteVsMl, kRouteMpvVulkan, kRouteMpvCpu, kRouteMpvMl, kRouteMpvMlModule, kRouteMpvApple, kRouteVlcPortable, kRouteCapture, kRouteCount };
 struct Route {
     const char* id; const char* label; const char* engine;
     unsigned stages;      // settings::kStage_*: what a pushcore route runs (0: another engine)
@@ -546,6 +546,7 @@ inline constexpr Route kRoutes[kRouteCount] = {
     {"pc_bridge_sr", "VLC on Windows, upscaler", "pushcore", settings::kStage_sr | settings::kStage_core, settings::kHold_liteFg | settings::kHold_builtMult, true, 3},
     {"pc_kodi", "Kodi on Windows", "pushcore", settings::kStage_sr | settings::kStage_core, settings::kHold_liteFg | settings::kHold_builtMult, true, 3},
     {"nvl", "NVIDIA Video Effects (Linux, Windows on Arm)", "nvidia_vfx", 0u, 0u, false, 0},
+    {"mpv_nvl", "mpv on Linux, NVIDIA Video Effects", "nvidia_vfx", 0u, 0u, false, 0},
     {"vs_portable", "VapourSynth, Vulkan or CPU", "portable", 0u, 0u, false, 0},
     {"vs_apple", "VapourSynth on a Mac", "portable", 0u, 0u, false, 0},
     {"vs_ml", "VapourSynth, machine-learning frame generation", "portable", 0u, 0u, false, 0},
@@ -569,20 +570,31 @@ template <class S> S ForRoute(S s, RouteId r)
     }
     return s;
 }
-// what a route itself says of a row (routes[].defaults, routes[].byOption). word: its own default where nothing is stored, as a store
+// what a route itself says of a row (routes[].defaults, routes[].byOption, routes[].autoKeeps). word: its own default where nothing is stored, as a store
 // typed by hand takes it (nullptr: the row's). byOption: the route takes the row from its option alone, the stored value is not its own
-struct RouteRow { RouteId route; int row; const char* word; bool byOption; };
+// autoKeeps: the option text "auto" means not given there
+struct RouteRow { RouteId route; int row; const char* word; bool byOption, autoKeeps; };
 inline constexpr RouteRow kRouteRows[] = {
-    {kRouteVsMl, 1, nullptr, true},
-    {kRouteVsMl, 71, nullptr, true},
-    {kRouteVsMl, 72, nullptr, true},
-    {kRouteMpvVulkan, 27, "Off", false},
-    {kRouteMpvMl, 71, nullptr, true},
-    {kRouteMpvMlModule, 0, nullptr, true},
-    {kRouteMpvMlModule, 1, nullptr, true},
-    {kRouteMpvMlModule, 71, nullptr, true},
-    {kRouteMpvMlModule, 73, nullptr, true},
-    {kRouteMpvApple, 1, nullptr, true},
+    {kRouteMpvNvl, 0, nullptr, false, true},
+    {kRouteMpvNvl, 1, nullptr, false, true},
+    {kRouteMpvNvl, 3, nullptr, false, true},
+    {kRouteMpvNvl, 11, nullptr, false, true},
+    {kRouteMpvNvl, 22, nullptr, false, true},
+    {kRouteMpvNvl, 23, nullptr, false, true},
+    {kRouteMpvNvl, 24, nullptr, false, true},
+    {kRouteMpvNvl, 25, nullptr, false, true},
+    {kRouteMpvNvl, 29, nullptr, false, true},
+    {kRouteMpvNvl, 31, nullptr, false, true},
+    {kRouteVsMl, 1, nullptr, true, false},
+    {kRouteVsMl, 71, nullptr, true, false},
+    {kRouteVsMl, 72, nullptr, true, false},
+    {kRouteMpvVulkan, 27, "Off", false, false},
+    {kRouteMpvMl, 71, nullptr, true, false},
+    {kRouteMpvMlModule, 0, nullptr, true, false},
+    {kRouteMpvMlModule, 1, nullptr, true, false},
+    {kRouteMpvMlModule, 71, nullptr, true, false},
+    {kRouteMpvMlModule, 73, nullptr, true, false},
+    {kRouteMpvApple, 1, nullptr, true, false},
 };
 
 }  // namespace pm
