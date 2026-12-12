@@ -731,12 +731,43 @@ function genLua() {
     return out;
 }
 
+// ---- Kodi's settings page (settings.json kodi: its groups of rows; each row's kodi column: id, level, caption and help string ids, options).
+// An option's integer is the row's value of its word, unless the column keeps the integer saved add-on settings already hold (its third entry).
+function genKodiXml(t, R = rows(t)) {
+    const k = t.kodi, by = new Map(R.map((x) => [x.field, x])), ids = new Set(), I = (n) => ' '.repeat(n);
+    const L = ['<?xml version="1.0" encoding="utf-8" standalone="yes"?>', '<settings version="1">', `${I(2)}<section id="${k.section}">`, `${I(4)}<category id="${k.category[0]}" label="${k.category[1]}">`];
+    const placed = k.groups.flatMap(([, , l]) => l);
+    for (const r of R) if (!r.kodi !== !placed.includes(r.field) || placed.indexOf(r.field) !== placed.lastIndexOf(r.field)) fail(`kodi: ${r.field} has a kodi column exactly when it stands in one group, once`);
+    for (const [gid, glabel, fields] of k.groups) {
+        L.push(`${I(6)}<group id="${gid}"${glabel === null ? '' : ` label="${glabel}"`}>`);
+        for (const r of fields.map((f) => by.get(f) || fail(`kodi: row ${f} unknown`))) {
+            const c = r.kodi, def = c.default ?? r.default, num = (w) => r.rng && Number(r.rng[0]) <= Number(w) && Number(w) <= Number(r.rng[1]);
+            if (!/^[a-z0-9]+$/.test(c.id) || ids.has(c.id)) fail(`kodi: id ${c.id}`);
+            ids.add(c.id);
+            const code = ([, w, saved]) => saved ?? (r.val.has(w) ? r.val.get(w) : num(w) ? w : fail(`kodi ${c.id}: ${w} is no word of ${r.field}`));
+            const type = r.ctype === 'bool' ? 'boolean' : 'integer', S = [];
+            if (c.options) {
+                const d = c.options.find(([, w]) => w === def) || fail(`kodi ${c.id}: the default ${def} is not offered`);
+                S.push(`${I(10)}<default>${code(d)}</default>`, `${I(10)}<constraints>`, `${I(12)}<options>`,
+                    ...c.options.map((o) => `${I(14)}<option label="${o[0]}">${code(o)}</option>`), `${I(12)}</options>`, `${I(10)}</constraints>`, `${I(10)}<control type="list" format="string"/>`);
+            } else if (type === 'boolean') S.push(`${I(10)}<default>${r.val.get(def) === '1'}</default>`, `${I(10)}<control type="toggle"/>`);
+            else if (r.rng) S.push(`${I(10)}<default>${r.val.get(def) ?? def}</default>`, `${I(10)}<constraints>`, `${I(12)}<minimum>${Math.min(Number(r.rng[0]), ...r.words.map(([, v]) => Number(v)))}</minimum>`,
+                `${I(12)}<step>1</step>`, `${I(12)}<maximum>${r.rng[1]}</maximum>`, `${I(10)}</constraints>`, `${I(10)}<control type="edit" format="integer"/>`);
+            else fail(`kodi ${c.id}: a number row without a range or options`);
+            L.push(`${I(8)}<setting id="${c.id}" type="${type}" label="${c.label}" help="${c.help}">`, `${I(10)}<level>${c.level}</level>`, ...S, `${I(8)}</setting>`);
+        }
+        L.push(`${I(6)}</group>`);
+    }
+    L.push(`${I(4)}</category>`, `${I(2)}</section>`, '</settings>', '');
+    return L.join('\n');
+}
+
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
 const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
-    'logic/auto/policy_builtin.h': genPolicy() });
+    'logic/auto/policy_builtin.h': genPolicy(), [settingsTable().kodi.file]: genKodiXml(settingsTable()) });
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });
 

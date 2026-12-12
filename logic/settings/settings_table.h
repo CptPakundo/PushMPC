@@ -126,13 +126,18 @@ inline constexpr Word kWords_mlLineArt[] = { {"Off", 0, nullptr}, {"On", 1, null
 inline constexpr Word kWords_mlVfgOnly[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_mlRuntime[] = { {"", 0, nullptr} };
 inline constexpr Word kWords_mlModels[] = { {"", 0, nullptr} };
+inline constexpr Word kWords_kodiHdr[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_kodiHdr21Sdr[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_kodiUpscale[] = { {"Auto", 0, nullptr}, {"Kodi", 1, nullptr}, {"X2", 2, nullptr}, {"NIS", 3, nullptr}, {"FSR", 4, nullptr}, {"Anime", 5, nullptr} };
+inline constexpr Word kWords_kodiEngine[] = { {"Auto", 0, nullptr}, {"CPU", 1, nullptr}, {"GPU", 2, nullptr}, {"Core", 3, nullptr} };
+inline constexpr Word kWords_kodiDisplayHz[] = { {"Auto", 0, nullptr} };
 
 // a string member value from a narrow literal, for std::string and std::wstring alike (ASCII ids)
 template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
 
 inline constexpr Desc kTable[] = {
-    {"enable", "Enable", "bool", "dword", "enable", kWords_enable, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "On", kHost_dshow, "Enable PushMPC", "Off: players show their own picture.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x1dffu, List::None, true},
-    {"smoother", "Smoother", "int", "sz", "smoother", kWords_smoother, 4, true, 2, 16, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Smoother", "Adds frames between the video's own. Auto picks the most this card and screen can keep up with. 4x: four frames for each one in the video.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x11dffu, List::None, true},
+    {"enable", "Enable", "bool", "dword", "enable", kWords_enable, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "On", kHost_dshow, "Enable PushMPC", "Off: players show their own picture.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x21dffu, List::None, true},
+    {"smoother", "Smoother", "int", "sz", "smoother", kWords_smoother, 4, true, 2, 16, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Smoother", "Adds frames between the video's own. Auto picks the most this card and screen can keep up with. 4x: four frames for each one in the video.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x31dffu, List::None, true},
     {"autoCap", "", "int", "none", "", nullptr, 0, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "0", 0u, "", "", 0u, 0x0u, List::None, true},
     {"sharper", "Sharper", "int", "sz", "sharper", kWords_sharper, 2, true, 1, 4, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Sharper", "How much work RTX Video Super Resolution does; 4 is the best and the heaviest. Auto picks what the card can keep up with.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7bu, List::None, true},
     {"cleanUp", "NeuralRendering", "int", "sz", "", kWords_cleanUp, 6, false, 0, 0, nullptr, 0, false, 0, nullptr, &kMirror_cleanUp, "Off", kHost_dshow, "Neural Rendering", "Redraws light and detail with NVIDIA's model; the heaviest setting here. Custom uses your strength, Auto uses the look you pick below.", kEngine_pushcore, 0x3u, List::None, true},
@@ -168,7 +173,7 @@ inline constexpr Desc kTable[] = {
     {"grainRemoval", "GrainRemoval", "int", "sz", "", kWords_grainRemoval, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow | kHost_mpv | kHost_vapoursynth | kHost_vlc | kHost_kodi, "Grain removal", "Takes film grain out. Auto leaves it off for now; choose On to use it.", kEngine_pushcore, 0x1fu, List::None, true},
     {"grainStrength", "GrainStrength", "double", "sz", "", nullptr, 0, true, 0.05, 2.0, nullptr, 0, false, 0, nullptr, nullptr, "0.5", kHost_dshow | kHost_mpv | kHost_vapoursynth | kHost_vlc | kHost_kodi, "Grain strength", "How much of the measured grain is taken out: higher takes out more.", kEngine_pushcore, 0x1fu, List::None, true},
     {"subtitleHold", "SubtitleHold", "int", "sz", "subtitle_hold", kWords_subtitleHold, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Subtitle hold", "Keeps subtitles that are part of the picture steady in added frames. Auto: only while some are found.", kEngine_pushcore | kEngine_portable, 0x9fu, List::None, true},
-    {"hudLock", "HudLock", "int", "sz", "hud_lock", kWords_hudLock, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Steady logos", "Keeps channel logos, scores and other fixed graphics steady in added frames.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x17fffu, List::None, true},
+    {"hudLock", "HudLock", "int", "sz", "hud_lock", kWords_hudLock, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Steady logos", "Keeps channel logos, scores and other fixed graphics steady in added frames.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x37fffu, List::None, true},
     {"animation", "Animation", "int", "sz", "", kWords_animation, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Animation", "Tuning for cartoons and anime: signs and credits stay steady while the camera moves. Auto: when the picture is found to be animation.", kEngine_pushcore, 0x1fu, List::None, true},
     {"animMode", "AnimationMode", "int", "sz", "", kWords_animMode, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Drawn motion", "Full: everything moves smoothly. Camera only: camera moves are smooth, drawings change as drawn. Auto goes by the show.", kEngine_pushcore, 0x1fu, List::None, true},
     {"holdTransients", "HoldTransients", "int", "sz", "flash_protection", kWords_holdTransients, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Flash protection", "On: camera flashes and anime impact frames are shown as they are, not smoothed. Auto leaves it off.", kEngine_pushcore | kEngine_portable, 0x49fu, List::None, true},
@@ -195,10 +200,10 @@ inline constexpr Desc kTable[] = {
     {"implRife", "ImplRife", "int", "sz", "ImplRife", kWords_implRife, 3, false, 0, 0, nullptr, 0, true, 0, nullptr, nullptr, "Auto", kHost_dshow, "PushFlow runs on", "Which version of the PushFlow method draws the frames. Auto picks.", kEngine_pushcore, 0x1fu, List::None, true},
     {"implNis", "ImplNis", "int", "sz", "ImplNis", kWords_implNis, 3, false, 0, 0, nullptr, 0, true, 0, nullptr, nullptr, "Auto", kHost_dshow, "NIS version", "Which version of the NIS upscaler runs. Auto picks.", kEngine_pushcore, 0x1bu, List::None, true},
     {"dedup", "Dedup", "int", "ini", "dedup", kWords_dedup, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None, true},
-    {"portableQuality", "PortableQuality", "int", "ini", "portable_quality", kWords_portableQuality, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None, true},
+    {"portableQuality", "PortableQuality", "int", "ini", "portable_quality", kWords_portableQuality, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20080u, List::None, true},
     {"portableDevice", "PortableDevice", "string", "ini", "portable_device", kWords_portableDevice, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_portable, 0x80u, List::None, true},
     {"portableMotion", "PortableMotion", "enum", "ini", "motion", kWords_portableMotion, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None, true},
-    {"portableThreads", "PortableThreads", "int", "ini", "portable_threads", kWords_portableThreads, 1, true, 1, 64, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None, true},
+    {"portableThreads", "PortableThreads", "int", "ini", "portable_threads", kWords_portableThreads, 1, true, 1, 64, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20080u, List::None, true},
     {"transitionRules", "TransitionRules", "int", "ini", "transitions", kWords_transitionRules, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x400u, List::None, true},
     {"noiseFilter", "NoiseFilter", "bool", "ini", "noise_filter", kWords_noiseFilter, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", kEngine_portable, 0x4100u, List::None, true},
     {"noiseStrength", "NoiseFilterStrength", "float", "ini", "noise_filter_strength", kWords_noiseStrength, 6, true, 0, 1, nullptr, 0, false, 0, nullptr, nullptr, "Balanced", 0u, "", "", kEngine_portable, 0x4100u, List::None, true},
@@ -207,8 +212,13 @@ inline constexpr Desc kTable[] = {
     {"mlVfgOnly", "", "bool", "none", "ml_vfg_only", kWords_mlVfgOnly, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", 0u, 0x0u, List::None, true},
     {"mlRuntime", "MlRuntime", "string", "read", "", kWords_mlRuntime, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_pushcore | kEngine_portable, 0x1321fu, List::None, false},
     {"mlModels", "MlModels", "string", "read", "", kWords_mlModels, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_portable, 0x2000u, List::None, false},
+    {"kodiHdr", "", "bool", "none", "", kWords_kodiHdr, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "On", 0u, "", "", kEngine_portable, 0x20000u, List::None, true},
+    {"kodiHdr21Sdr", "", "bool", "none", "", kWords_kodiHdr21Sdr, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", kEngine_portable, 0x20000u, List::None, true},
+    {"kodiUpscale", "", "int", "none", "", kWords_kodiUpscale, 6, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20000u, List::None, true},
+    {"kodiEngine", "", "int", "none", "", kWords_kodiEngine, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20000u, List::None, true},
+    {"kodiDisplayHz", "", "int", "none", "", kWords_kodiDisplayHz, 1, true, 1, 500, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20000u, List::None, true},
 };
-inline constexpr int kCount = 76;
+inline constexpr int kCount = 81;
 
 // sets every member to its default
 template <class S> void ApplyDefaults(S& s)
@@ -289,6 +299,11 @@ template <class S> void ApplyDefaults(S& s)
     s.mlVfgOnly = decltype(s.mlVfgOnly)(0);
     s.mlRuntime = Text<decltype(s.mlRuntime)>("");
     s.mlModels = Text<decltype(s.mlModels)>("");
+    s.kodiHdr = decltype(s.kodiHdr)(1);
+    s.kodiHdr21Sdr = decltype(s.kodiHdr21Sdr)(0);
+    s.kodiUpscale = decltype(s.kodiUpscale)(0);
+    s.kodiEngine = decltype(s.kodiEngine)(0);
+    s.kodiDisplayHz = decltype(s.kodiDisplayHz)(0);
 }
 // sets every member to a value no default has (the contract's start): each default moved by kPoison
 inline constexpr int kPoison = 1000;
@@ -372,6 +387,11 @@ template <class S> void Poison(S& s)
     s.mlVfgOnly = !s.mlVfgOnly;
     s.mlRuntime = Text<decltype(s.mlRuntime)>("\x01poison");
     s.mlModels = Text<decltype(s.mlModels)>("\x01poison");
+    s.kodiHdr = !s.kodiHdr;
+    s.kodiHdr21Sdr = !s.kodiHdr21Sdr;
+    s.kodiUpscale = decltype(s.kodiUpscale)(int(s.kodiUpscale) + kPoison);
+    s.kodiEngine = decltype(s.kodiEngine)(int(s.kodiEngine) + kPoison);
+    s.kodiDisplayHz = decltype(s.kodiDisplayHz)(int(s.kodiDisplayHz) + kPoison);
 }
 // f(the member of row i [, the same member of each of o]): the one way from a row to its member
 template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)
@@ -453,6 +473,11 @@ template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)
     row(s.mlVfgOnly, o.mlVfgOnly...);
     row(s.mlRuntime, o.mlRuntime...);
     row(s.mlModels, o.mlModels...);
+    row(s.kodiHdr, o.kodiHdr...);
+    row(s.kodiHdr21Sdr, o.kodiHdr21Sdr...);
+    row(s.kodiUpscale, o.kodiUpscale...);
+    row(s.kodiEngine, o.kodiEngine...);
+    row(s.kodiDisplayHz, o.kodiDisplayHz...);
 }
 // how many members differ between a and b
 template <class S> int Diffs(const S& a, const S& b)
@@ -533,18 +558,23 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.mlLineArt == b.mlLineArt))
         + int(!(a.mlVfgOnly == b.mlVfgOnly))
         + int(!(a.mlRuntime == b.mlRuntime))
-        + int(!(a.mlModels == b.mlModels));
+        + int(!(a.mlModels == b.mlModels))
+        + int(!(a.kodiHdr == b.kodiHdr))
+        + int(!(a.kodiHdr21Sdr == b.kodiHdr21Sdr))
+        + int(!(a.kodiUpscale == b.kodiUpscale))
+        + int(!(a.kodiEngine == b.kodiEngine))
+        + int(!(a.kodiDisplayHz == b.kodiDisplayHz));
 }
 // compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)
 template <class S> void BindAll(S& s)
 {
-    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58, m59, m60, m61, m62, m63, m64, m65, m66, m67, m68, m69, m70, m71, m72, m73, m74, m75] = s;
+    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58, m59, m60, m61, m62, m63, m64, m65, m66, m67, m68, m69, m70, m71, m72, m73, m74, m75, m76, m77, m78, m79, m80] = s;
 }
 
 }  // namespace settings
 
 // ---- the player routes (schema/settings.json routes): host x engine
-enum RouteId { kRouteDshow, kRoutePcHost, kRoutePcBridgeFg, kRoutePcBridgeSr, kRoutePcKodi, kRouteNvl, kRouteMpvNvl, kRouteVsPortable, kRouteVsApple, kRouteVsMl, kRouteMpvVulkan, kRouteMpvCpu, kRouteMpvMl, kRouteMpvMlModule, kRouteMpvApple, kRouteVlcPortable, kRouteCapture, kRouteCount };
+enum RouteId { kRouteDshow, kRoutePcHost, kRoutePcBridgeFg, kRoutePcBridgeSr, kRoutePcKodi, kRouteNvl, kRouteMpvNvl, kRouteVsPortable, kRouteVsApple, kRouteVsMl, kRouteMpvVulkan, kRouteMpvCpu, kRouteMpvMl, kRouteMpvMlModule, kRouteMpvApple, kRouteVlcPortable, kRouteCapture, kRouteKodiPortable, kRouteCount };
 struct Route {
     const char* id; const char* label; const char* engine;
     unsigned stages;      // settings::kStage_*: what a pushcore route runs (0: another engine)
@@ -570,6 +600,7 @@ inline constexpr Route kRoutes[kRouteCount] = {
     {"mpv_apple", "mpv on a Mac", "portable", 0u, 0u, false, 0},
     {"vlc_portable", "VLC, Vulkan or CPU", "portable", 0u, 0u, false, 0},
     {"capture", "PushMPC Capture", "portable", 0u, 0u, false, 0},
+    {"kodi_portable", "Kodi add-on, Vulkan or CPU", "portable", 0u, 0u, false, 0},
 };
 // the route's settings: its fixed words over the user's (an in-memory copy; the store is never written)
 template <class S> S ForRoute(S s, RouteId r)
