@@ -3,7 +3,7 @@ the counts of today's exceptions in structure-baseline.json; every count only go
   map     each source file belongs to one part (a module of the target structure, with the folders that hold it today). An
           include of another part needs that edge in "allow"; system headers named in "system" count as parts of their own.
           An edge outside the map is refused unless the baseline lists it, and then at most that often. Changing "parts",
-          "allow" or "system" is a commit of its own: nothing else may be changed with it.
+          "allow" or "system" is a commit of its own: only the two data files may change in it.
   owners  each job has one owning place; a line outside it that matches the job's marker (comments and strings blanked)
           is a second implementation. Refused beyond the baseline count.
   copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
@@ -138,9 +138,9 @@ def main(a):
     h = git('show', 'HEAD:scripts/structure.json')   # the map's edges change alone
     if h.returncode == 0 and git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode:
         was, edges = json.loads(h.stdout.decode('utf-8')), ('parts', 'allow', 'system')
-        other = [l[3:] for l in git('status', '--porcelain').stdout.decode('utf-8').splitlines() if l[3:].strip('"') != 'scripts/structure.json']
+        other = [l[3:] for l in git('status', '--porcelain').stdout.decode('utf-8').splitlines() if l[3:].strip('"') not in ('scripts/structure.json', 'scripts/structure-baseline.json')]
         if any(was.get(k) != cfg.get(k) for k in edges) and other:
-            print(f'the map changes (parts, allow or system): commit scripts/structure.json alone, not with {other[0]}'); bad += 1
+            print(f'the map changes (parts, allow or system): commit the structure data alone, not with {other[0]}'); bad += 1
     if bad:
         print(f'check-structure: {bad} over'); return 1
     lower = sorted(k for k, v in old.items() if now.get(k, 0) < v)
