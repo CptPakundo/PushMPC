@@ -421,10 +421,9 @@ void TestStub(const std::wstring& stub)
         // loaded PC: at most 612 ms past n bounds); what ended, what was said and what opens next carry the rest
         auto within = [&](double ms, int waits) { return ms < (waits + 1) * double(hc.frameTimeoutMs); };
         pmz::WorkerClient c;
-        bool ok = c.Open(g.dev.Get(), hc);
+        bool ok = c.Open(g.dev.Get(), hc) && frame(c, pics[1], nullptr);   // the frame the stub answers; timed from the hung one's send
         const auto t0 = std::chrono::steady_clock::now();
-        int done = 0;
-        for (int i = 0; ok && i < 4; ++i) { if (!frame(c, pics[1], nullptr)) break; ++done; }
+        for (int i = 0; ok && i < 3 && frame(c, pics[1], nullptr); ++i) {}
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         Check(ok && c.Lost() && c.Error().starts_with("frame 2 took longer") && within(s * 1000, 1), std::format("a worker that hangs: stopped by the watchdog after {:.1f} s ({})", s, c.Error()));
         Check(g.Flush(5000), "the queue does not hang on the hung frame");
