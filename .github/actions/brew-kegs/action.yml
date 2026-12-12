@@ -1,0 +1,90 @@
+# The Homebrew keg cache of a runner without bottles for every formula (apple.yml, matrix.kegs): the kegs brew builds from
+# source are cached as tar files, keyed by the versions brew resolves (name, version, keg-only of the install set's closure,
+# build dependencies included); a cached keg goes back only at the version brew resolves now, so only changed formulae
+# build again. Saved keys: <key>-done-<content> after a green install, <key>-part-<content> after a failed or timed-out
+# one; the newest save of the key comes back (the primary key matches no save, so it cannot prefer an older done one; a
+# save holds what its run restored, less the kegs it dropped, plus what it built); <content> hashes the built kegs and every
+# keg ever dropped (kegs-dropped-ever.txt, in the cache), so no save after a drop reuses the bad save's key; only a "done"
+# hit counts as warm for the install's limit (output warm).
+# stage restore: before the install (outputs key, matched, warm). stage save: after every step, also a failed or timed-out
+# one, so a later run resumes where this one stopped (inputs key and matched from the restore stage, install = its outcome).
+name: Homebrew kegs
+description: Restores the cached source-built Homebrew kegs at the versions brew resolves, and saves the ones built here
+inputs:
+  stage: { description: 'restore | save', required: true }
+  formulae: { description: 'restore: the install set, space-separated', default: '' }
+  key: { description: "save: the restore stage's key output", default: '' }
+  matched: { description: "save: the restore stage's matched output", default: '' }
+  install: { description: "save: the install step's outcome", default: '' }
+outputs:
+  key: { description: 'the key of the versions brew resolves', value: '${{ steps.kegkey.outputs.key }}' }
+  matched: { description: 'the saved key that came back (empty: none)', value: '${{ steps.kegs.outputs.cache-matched-key }}' }
+  warm: { description: "'true' when a done save came back and no keg was dropped", value: "${{ startsWith(steps.kegs.outputs.cache-matched-key, format('{0}-done-', steps.kegkey.outputs.key)) && !steps.putback.outputs.dropped }}" }
+runs:
+  using: composite
+  steps:
+    - name: Homebrew kegs, the versions brew resolves
+      id: kegkey
+      if: inputs.stage == 'restore'
+      shell: bash
+      run: |
+        set -euo pipefail
+        { brew deps --union --include-build ${{ inputs.formulae }}; printf '%s\n' ${{ inputs.formulae }}; } | sort -u > "$RUNNER_TEMP/brew-closure.txt"
+        brew info --json=v2 --formula $(cat "$RUNNER_TEMP/brew-closure.txt") | python3 "$GITHUB_ACTION_PATH/resolve.py" > "$RUNNER_TEMP/brew-versions.txt"
+        echo "key=brew-kegs-${{ runner.os }}-${{ runner.arch }}-$(shasum -a 256 "$RUNNER_TEMP/brew-versions.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        wc -l < "$RUNNER_TEMP/brew-versions.txt" | sed 's/^ */formulae in the closure: /'
+    - name: Homebrew kegs, restored
+      id: kegs
+      if: inputs.stage == 'restore'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/kegs
+        key: ${{ steps.kegkey.outputs.key }}-restore
+        restore-keys: |
+          ${{ steps.kegkey.outputs.key }}-
+          brew-kegs-${{ runner.os }}-${{ runner.arch }}-
+    - name: Homebrew kegs, put back at the versions brew resolves
+      id: putback
+      if: inputs.stage == 'restore'
+      shell: bash
+      run: |
+        set -euo pipefail
+        K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); N="$RUNNER_TEMP/kegs-names.txt"; mkdir -p "$K"; echo "cache: ${{ steps.kegs.outputs.cache-matched-key || 'none' }}"
+        # every cached keg by the cache's own tar names, also those built after the install step (the formula's, the
+        # Plex scripts'); a name brew no longer knows is left out; a keg that fails to come back is dropped: what its tar wrote
+        # goes, brew builds it again, and its name (kegs-dropped-ever.txt) changes every later saved key
+        for t in "$K"/*.tar; do [ -f "$t" ] || continue; f=${t##*/}; echo "${f%%--*}"; done | sort -u | comm -12 - <(brew formulae | sort) > "$N"
+        [ -s "$N" ] || exit 0
+        brew info --json=v2 --formula $(cat "$N") | python3 "$GITHUB_ACTION_PATH/resolve.py" > "$N.v"
+        while read -r n v ko; do
+          [ -f "$K/$n--$v.tar" ] || { echo "$n: cached at another version than $v (built again)"; continue; }
+          if [ -d "$P/Cellar/$n/$v" ]; then echo "$n $v: in the image already"; continue; fi
+          if tar -xf "$K/$n--$v.tar" -C "$P" && { [ "$ko" = true ] || brew link --overwrite "$n" > /dev/null < /dev/null; }; then echo "$n $v: put back"
+          else echo "::warning::$n $v: put-back failed, dropped (built again)"; [ "$(readlink "$P/opt/$n")" != "../Cellar/$n/$v" ] || rm -f "$P/opt/$n"
+            rm -rf "$P/Cellar/$n/$v" "$K/$n--$v.tar"; echo "$n $v" | tee -a "$K/kegs-dropped-ever.txt" >> "$RUNNER_TEMP/kegs-dropped.txt"; fi
+        done < "$N.v"
+        [ ! -s "$RUNNER_TEMP/kegs-dropped.txt" ] || echo "dropped=1" >> "$GITHUB_OUTPUT"   # the install then gets the cold limit
+    # the kegs brew built here (homebrew/core formulae not poured from a bottle: the image's own kegs were poured)
+    - name: Homebrew kegs, packed
+      id: kegpack
+      if: always() && inputs.stage == 'save'   # whatever failed before, as the step did in apple.yml
+      shell: bash
+      env:
+        DONE: ${{ inputs.install == 'success' && 'done' || 'part' }}
+      run: |
+        set -euo pipefail
+        K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); B="$RUNNER_TEMP/kegs-built.txt"; D="$K/kegs-dropped-ever.txt"; mkdir -p "$K"; touch "$D"
+        python3 -c 'import glob, json, os, sys
+        for r in sorted(glob.glob(os.path.join(sys.argv[1], "*", "*", "INSTALL_RECEIPT.json"))):
+            t, d = json.load(open(r)), os.path.dirname(r)
+            if not t.get("poured_from_bottle") and (t.get("source") or {}).get("tap") == "homebrew/core":
+                print(os.path.basename(os.path.dirname(d)), os.path.basename(d))' "$P/Cellar" > "$B"
+        for t in "$K"/*.tar; do [ -f "$t" ] || continue; f=${t##*/}; f=${f%.tar}; grep -qx "${f%%--*} ${f#*--}" "$B" || { rm -f "$t"; echo "dropped $f"; }; done
+        while read -r n v; do [ -f "$K/$n--$v.tar" ] || { tar -cf "$K/$n--$v.tar" -C "$P" "Cellar/$n/$v" "opt/$n"; echo "packed $n $v (built here)"; }; done < "$B"
+        echo "key=${{ inputs.key }}-$DONE-$(cat "$B" "$D" | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - name: Homebrew kegs, saved when they changed
+      if: always() && steps.kegpack.outcome == 'success' && steps.kegpack.outputs.key != inputs.matched
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/kegs
+        key: ${{ steps.kegpack.outputs.key }}
