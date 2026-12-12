@@ -194,6 +194,7 @@ bool CPushMpcFilter::DrainBeforeReload()
         // P260: Auto's hold flags alone and no swap: they stay as they run (fix 1: no tear-down rebuild for them alone)
         if (m_settingsPending && m_holdsOnlyPending.exchange(false) && !m_reloadWanted && HoldsSwapRefused()) { m_liveApplied = true; return true; }
         m_drainQpc = q;   // R49: the drain starts; the trace rows carry it (kRecDraining) until the reload starts or Stop cuts it
+        RecRow("drain", 0, nullptr, "drain", "a reload's drain starts: the trace has the request whatever the window timing (R49)");
     }
     int r = PUSHCORE_ERROR;
     std::string drainErr;
