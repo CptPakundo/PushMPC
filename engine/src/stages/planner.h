@@ -3,6 +3,7 @@
 // plans; it is given what it reads, never the core.
 #pragma once
 #include "engine/src/core_state.h"
+#include "engine/src/stages/frame_keys.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -69,7 +70,7 @@ private:
     CellCover cells_;
     // ---- the planner thread: classification (CompareRegions) and PlanRepairs off the submit thread (3-4 + 2-9 ms per
     // source frame, measured offline). It owns gridOf, regionOf, whollyHeld, noiseFloor and cadenceHist; the submit thread
-    // queues jobs and takes finished plans. A seek bumps planEpoch: the thread then starts over.
+    // queues jobs and takes finished plans. A seek bumps the book's epoch: the thread then starts over.
     // repeat (round 16): a phase-locked repeat (HeldFrames.h RepeatCadence): wholly held for the plan, no evidence of drawings
     // drawn (round 19): the submit thread's drawn-animation evidence (holdAnimNow) when it queued the frame: the planner reads
     // it from the job, not from the live flag (which the submit thread has moved on by then, by a number of frames that
@@ -78,11 +79,8 @@ private:
     std::thread planner;
     std::mutex planMx;
     std::condition_variable planCv;
-    std::deque<PlanJob> planJobs;
-    std::map<uint64_t, PlanResult> plans;
-    uint64_t planEpoch = 0, lastQueued = 0, lastPlanQueued = 0; bool anyQueued = false, anyPlanQueued = false, planStop = false;
-    uint64_t firstQueued = 0;                  // the first frame classified in this epoch
-    uint64_t lastPlanDone = 0; bool anyPlanDone = false;   // the newest plan the planner finished in this epoch (planMx)
+    PlanBook<PlanJob, PlanResult> book;   // the jobs, the plans and the queue's marks (planMx)
+    bool planStop = false;
     // round 14 (log only): the planner thread's own time per job and its longest backlog, this graph (read after stop)
     uint64_t plClassN = 0, plPlanN = 0; double plClassMs = 0, plClassMax = 0, plPlanMs = 0, plPlanMax = 0; size_t plBacklogMax = 0;
     pushmpc::held::CellCadence cadenceHist;

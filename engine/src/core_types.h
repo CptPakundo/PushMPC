@@ -41,7 +41,7 @@ struct Pending {
 // a pair given to the graph
 struct ReadyGraph { uint64_t seq; uint32_t multiplier, gap, k; };   // CAD-4a: k = the running multiplier multiplier was asked at
 // a source frame as the graph's RGB, kept for the source repair
-struct RgbSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t seq = UINT64_MAX; uint64_t readyValue11 = 0; };
+struct RgbSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t readyValue11 = 0; };
 // what the planner decided for a frame
 struct PlanResult { std::vector<pushmpc::held::RepairGroup> groups; bool wholly = false, repeat = false; float cellPx = 1.f; pushmpc::held::HoldPlan hold[2]; };
 // a hold compose decided when the pair went to the graph (composeHolds); deferred: issued when the batch is polled and

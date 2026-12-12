@@ -5,6 +5,7 @@
 #include "engine/src/core_state.h"
 #include "engine/src/gpu_timers.h"
 #include "engine/src/gpu_work.h"
+#include "engine/src/stages/frame_keys.h"
 #include "engine/src/stages/held_state.h"
 #include "engine/src/stages/hold_compose.h"
 #include "engine/src/stages/planner.h"
@@ -64,17 +65,17 @@ public:
     void lowSpanEager(bool quickGateArmed);   // with the open: see lowEager
 
     // the frames: every tested frame's slot; a frame taken for the graph while its repair runs
-    void ingested(uint64_t seq, uint32_t slot) { while (slotOf.size() > IngressRing::kIngressSlots) slotOf.erase(slotOf.begin()); slotOf[seq] = slot; }
+    void ingested(uint64_t seq, uint32_t slot) { keys.ingested(seq, slot, IngressRing::kIngressSlots); }
     void begin(Pending p, const ReadyGraph& r) { repJob.active = true; repJob.p = std::move(p); repJob.r = r; repairStart(); }
     int repairAdvance(bool& done);   // runs the steps; done = every step's lay-in issued (the frame may go to the graph; always within this call)
     bool busy() const { return repJob.active; }
     const Pending& frame() const { return repJob.p; }
     std::pair<Pending, ReadyGraph> take() { std::pair<Pending, ReadyGraph> out{ std::move(repJob.p), repJob.r }; repJob = {}; return out; }
-    bool isAhead(uint64_t seq) const { return repairedAhead.count(seq) != 0; }       // repaired already, as a future end
+    bool isAhead(uint64_t seq) const { return keys.repairedAhead.count(seq) != 0; }       // repaired already, as a future end
     bool takeRepaired(uint64_t seq) { return repairedSeq.erase(seq) != 0; }          // once, when the frame goes to the graph
     double takePendingMs() { return std::exchange(pendingRepairMs, 0.0); }           // the repair queued ahead of the next frame's graph work
     void drop() { repJob = {}; repSeq.Reset(); layIn = {}; }                         // the queue is emptied: no frame under repair
-    void forget();                                                                   // a seek, a queue that starts over
+    SpanKeys& seekKeys() { return keys; }                                            // a seek, a queue that starts over: the core calls their forget()
     void warmed() { repairedSeq.clear(); pendingRepairMs = 0; }                      // the warm-up's frames are not the stream's
 
     void collectRepairTimes();
@@ -124,7 +125,7 @@ private:
     std::atomic<double> spanLowLoadMs{0.0};
     pushmpc::held::LowSpanPolicy lowPolicy;
     uint32_t spanQuality = 0, spanW = 0, spanH = 0; DXGI_FORMAT spanFmt = DXGI_FORMAT_UNKNOWN;
-    uint64_t lowPairA = UINT64_MAX, lowPairB = UINT64_MAX; int lowParity = 0;
+    int lowParity = 0;
     uint64_t lowMade = 0, lowReleased = 0, lowParts = 0; bool lowMemLogged = false, lowLazyLogged = false;
     // Round 12b (HeldFrames.h LowSpanPolicy::WantEager, EagerLowWanted): the Low stream made in the full graph's open,
     // right after its main span stream and before its first frame, when the quick-start graph's gate (the evidence the
@@ -135,8 +136,8 @@ private:
     uint64_t lowEager = 0;
     // ---- RGB copies, the midpoint and the span stream's line pass
     pushmpc::RegionRepair repairPass;
-    std::map<uint64_t, uint32_t> slotOf;                       // seq -> ingress slot (while it is alive)
-    std::vector<RgbSlot> rgbSlots; uint32_t rgbNext = 0;
+    std::vector<RgbSlot> rgbSlots;                             // the RGB copies (which frame each holds: keys.rgb)
+    SpanKeys keys;                                             // every frame key above and below: a seek forgets them
     RgbSlot repSlots[pushmpc::RegionRepair::kMaxParts];        // the span stream's frames of this source frame's parts
     // Midpoint-only span streams (2x black boxes; HeldFrames.h PlanMidpoints): AMD AMF FRC (AMD driver) or FSR 3.1 frame
     // generation (any D3D12 GPU, the pair call of the combined patch's anime FSR hunks), where neither VFG nor PushFlow's runtime runs.
@@ -164,7 +165,7 @@ private:
     double midErrSum = 0;                                      // their phase error (sum, in spans)
     // ---- thresholds, command lists and timestamp queries
     ComPtr<ID3D11Texture2D> repairOut;                         // NV12 / P010 with plane UAVs
-    uint64_t pairA = UINT64_MAX, pairB = UINT64_MAX; int pairParity = 0;   // what the span stream holds now
+    int pairParity = 0;   // with keys.pairA, keys.pairB: what the span stream holds now
     pushmpc::SpanGuard spanGuard;                              // the hold on cuts, for every span stream
     ComPtr<ID3D12CommandAllocator> regionAlloc[8];
     uint64_t regionAllocValue[8]{};
@@ -182,9 +183,7 @@ private:
     // ---- the frames, jobs and lay-ins under way
     std::set<uint64_t> repairedSeq;                          // repaired source frames not given to the graph yet
     double pendingRepairMs = 0;   // the repair queued for the frame that goes to the graph next (admission's queue prediction)
-    std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint8_t> spanDecision;   // (d0, d1, pair start) -> SpanRoute for the whole span (drop, main, Low)
     std::vector<uint8_t> routes;                               // repairWith: the route (SpanRoute) of each kept part
-    std::set<uint64_t> repairedAhead;                          // frames repaired as a future end (the cascade), not yet at the graph
     uint64_t cascadeEnds = 0, cascadeMissed = 0;               // future ends repaired first / without a plan in time
     // The repair of the frame taken for the graph (round 7's structure, RepairSequence.h): the frame (repJob: out of the
     // waiting map, its ingress slot still in use), the sequence of its steps (repSeq: the cascade's future ends, then

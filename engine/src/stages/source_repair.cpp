@@ -13,9 +13,6 @@ constexpr float kMaskEdgePx = 8.0f, kMaskEdgeWidth = 3840.0f;   // the feather a
 constexpr double kRepairMsFirst = 3.0;       // the GPU time of a repair before one was measured
 constexpr uint32_t kLayInLines = 40;         // lay-ins logged per instance (repairLines)
 
-void SourceRepairStage::forget() {
-    slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); spanGuard.forget(); pairA = pairB = UINT64_MAX; lowPairA = lowPairB = UINT64_MAX; for (auto& r : rgbSlots) r.seq = UINT64_MAX;
-}
 // repairs the held parts of p's frame in place (its ingress slot), before the graph takes it. The full cascade
 // (research P8, HeldFrames.h CascadeEnds): the frames its parts' pairs end at are repaired first, from their own
 // plans, so a part's pair has repaired frames at both ends (d0 is behind p and was repaired when it went to the graph)
@@ -26,7 +23,7 @@ void SourceRepairStage::repairStart() {
     lowSpanPoll();
     Pending& p = repJob.p;
     repJob.own = false;
-    if (repairedAhead.erase(p.seq)) { repSeq.Start({}, false); return; }   // repaired already, as a future end of a frame before it
+    if (keys.repairedAhead.erase(p.seq)) { repSeq.Start({}, false); return; }   // repaired already, as a future end of a frame before it
     collectRepairTimes();
     if (!on_.takePlan(p.seq, repJob.plan)) { ++repairWhy[2]; repSeq.Start({}, false); return; }
     repJob.own = true;
@@ -40,18 +37,18 @@ int SourceRepairStage::repairAdvance(bool& done) {
         uint64_t e = 0;
         switch (repSeq.Next(e)) {
         case Act::RepairEnd: {
-            if (repairedAhead.count(e)) break;
+            if (keys.repairedAhead.count(e)) break;
             auto w = on_.route->waiting.find(e);
             if (w == on_.route->waiting.end()) break;
             PlanResult pe;
             if (!on_.takePlan(e, pe)) { ++cascadeMissed; break; }
             const int rc = repairWith(w->second, pe, false);
             if (rc != PUSHCORE_OK) return rc;
-            repairedAhead.insert(e); ++cascadeEnds;
+            keys.repairedAhead.insert(e); ++cascadeEnds;
             break;
         }
         case Act::RepairOwn: {
-            while (repairedAhead.size() > 16) repairedAhead.erase(repairedAhead.begin());
+            while (keys.repairedAhead.size() > 16) keys.repairedAhead.erase(keys.repairedAhead.begin());
             const int rc = repairWith(repJob.p, repJob.plan, true);
             if (rc != PUSHCORE_OK) return rc;
             break;
@@ -84,7 +81,7 @@ int SourceRepairStage::issueLayIn() {
         if (gpu_->hrFail(gpu_->imm4->Signal(gpu_->fence11.Get(), ++gpu_->value11), "D3D11 Signal(repair)")) return PUSHCORE_ERROR;
         for (uint32_t i = 0; i < j.produced; ++i) repSlots[i].readyValue11 = gpu_->value11;
         // the RGB copy of this frame (if any) is stale now
-        for (auto& r : rgbSlots) if (r.seq == j.seq) r.seq = UINT64_MAX;
+        keys.stale(j.seq);
         any = true; repairedParts += j.produced;
     }
     if (any) {
@@ -118,7 +115,7 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
     // budget, 85 % of a source frame at p95 for the graph and the repair together. Over it, at most one new span per
     // frame, the largest part first; when the graph alone is over it, no new partial span.
     {
-        for (auto it = spanDecision.begin(); it != spanDecision.end();) { if (std::get<1>(it->first) <= p.seq) it = spanDecision.erase(it); else ++it; }
+        for (auto it = keys.spanDecision.begin(); it != keys.spanDecision.end();) { if (std::get<1>(it->first) <= p.seq) it = keys.spanDecision.erase(it); else ++it; }
         const double budget = kBudgetShare * SourceIntervalMs(*on_.config, *on_.interval), graphP95 = on_.costFull->pct(kP95), repP95 = on_.timing->costRepair.pct(kP95);
         const bool graphOver = !noBudget && graphP95 > 0 && graphP95 >= budget;
         const bool over = !noBudget && (graphOver || (graphP95 > 0 && repP95 > 0 && graphP95 + repP95 > budget));
@@ -139,8 +136,8 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
         routes.clear();
         for (auto& g : groups) {
             const auto key = std::make_tuple(g.d0, g.d1, g.pairFrom);
-            auto it = spanDecision.find(key);
-            if (it == spanDecision.end()) {
+            auto it = keys.spanDecision.find(key);
+            if (it == keys.spanDecision.end()) {
                 int why = -1;
                 SpanRoute route = SpanRoute::Main;
                 if (!gate) why = 0;
@@ -151,7 +148,7 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
                     if (route == SpanRoute::Low) lowNew = true; else why = 8;
                 }
                 if (why >= 0) route = SpanRoute::Drop;
-                it = spanDecision.emplace(key, uint8_t(route)).first;
+                it = keys.spanDecision.emplace(key, uint8_t(route)).first;
                 if (why >= 0) ++repairWhy[why]; else if (route == SpanRoute::Main) admittedNew = true;
             }
             if (it->second != uint8_t(SpanRoute::Drop)) { keep.push_back(std::move(g)); routes.push_back(it->second); }
@@ -201,7 +198,7 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
             l = regionBegin(); if (!l) return PUSHCORE_ERROR;
             gpu_->ring.queue()->Wait(gpu_->fence11in12.Get(), std::max(a->readyValue11, b->readyValue11));
             if (rs.readyValue11) gpu_->ring.queue()->Wait(gpu_->fence11in12.Get(), rs.readyValue11);
-            const bool same = pairA == g.pairFrom && pairB == g.d1;
+            const bool same = keys.pairA == g.pairFrom && keys.pairB == g.d1;
             for (auto* r : { a->res.Get(), b->res.Get() }) gpu_->barrier(l, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             const bool packed = spanFlow.pack(l, a->res.Get(), b->res.Get(), g.t, same, g.pairFrom + 1, g.d1 + 1);
             if (!regionSubmit()) return PUSHCORE_ERROR;
@@ -210,11 +207,11 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
             gpu_->barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
             why = !packed ? kWhyCapture : !ran ? kWhyGenerate : !spanFlow.resolve(l, a->res.Get(), b->res.Get(), rs.res.Get()) ? kWhyCopy : 0;
             for (auto* r : { a->res.Get(), b->res.Get() }) gpu_->barrier(l, r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-            pairA = why ? UINT64_MAX : g.pairFrom; pairB = why ? UINT64_MAX : g.d1;
+            keys.pairA = why ? UINT64_MAX : g.pairFrom; keys.pairB = why ? UINT64_MAX : g.d1;
         } else {
         // the VFG span stream of this span: the main one, or the lazy Low one (each holds its own pair and parity)
         auto& sv = low ? spanLow : spanVfg;
-        uint64_t& hA = low ? lowPairA : pairA; uint64_t& hB = low ? lowPairB : pairB; int& par = low ? lowParity : pairParity;
+        uint64_t& hA = low ? keys.lowPairA : keys.pairA; uint64_t& hB = low ? keys.lowPairB : keys.pairB; int& par = low ? lowParity : pairParity;
         // the pair into the span stream (parity: A then B), unless it holds it already
         if (hA != g.pairFrom || hB != g.d1) {
             l = regionBegin(); if (!l) return PUSHCORE_ERROR;
@@ -237,10 +234,10 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
         lowParts += low && !why;
         }
         // the ONE hold on cuts, the last step of every stream (PushCoreSpanGuard.h); the pair's first frame may be a substituted one
-        spanGuard.hold(l, rs.res.Get(), { a->res.Get(), g.pairFrom }, { b->res.Get(), g.d1 }, g.t > 0.5f, guard, gp);
+        spanGuard.hold(l, rs.res.Get(), { a->res.Get(), g.pairFrom }, { b->res.Get(), g.d1 }, g.t > 0.5f, guard, gp, keys.guardPair);
         gpu_->barrier(l, rs.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         if (!regionSubmit()) return PUSHCORE_ERROR;
-        spanGuard.submitted(gpu_->fence12.Get(), gpu_->value12);
+        spanGuard.submitted(gpu_->fence12.Get(), gpu_->value12, keys.guardPair.second);
         if (why) { ++repairWhy[why]; continue; }
         // this part's span frame is in rs: laid in below, all parts in one pass (camera residual: cells -> pixels)
         job.masks.push_back(g.mask);

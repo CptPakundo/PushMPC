@@ -69,7 +69,7 @@ bool SourceRepairStage::start(const Ask& ask) {
         }
         GuardRules(*on_.config, spanVfg.cutGuard());
         spanW = w; spanH = h; spanFmt = rgbFmt;   // the lazy Low stream (lowSpanPoll) is made at the same size
-        lowPolicy.Reset(); lowMemLogged = false; lowPairA = lowPairB = UINT64_MAX; lowParity = 0;
+        lowPolicy.Reset(); lowMemLogged = false; keys.lowPairA = keys.lowPairB = UINT64_MAX; lowParity = 0;
     } else if (!spanFlow.initialize(gpu_->ctx.device(), gpu_->ring.queue(), on_.config->runtimeDir, w, h, rgbFmt, veyra::pushflow::Encoding::Encoded, 1)) {
         // tier 1 (the fast one): one frame per repaired part, at the source size
         veyra::log::warn("pushcore", "source repair off: the span stream (PushFlow) did not start");
@@ -89,7 +89,7 @@ bool SourceRepairStage::start(const Ask& ask) {
         CloseHandle(hd);
         return SUCCEEDED(hr);
     };
-    rgbSlots.assign(kRgbSlots, {});
+    rgbSlots.assign(kRgbSlots, {}); keys.rgb.assign(kRgbSlots, SpanKeys::kNone);
     for (auto& sl : rgbSlots) if (!makeShared(sl)) { veyra::log::warn("pushcore", "source repair off: RGB textures"); spanShutdown(); return false; }
     for (auto& rs : repSlots) if (!makeShared(rs)) { veyra::log::warn("pushcore", "source repair off: span texture"); spanShutdown(); return false; }
     if (spanMid && !makeShared(midSlot)) { veyra::log::warn("pushcore", "source repair off: midpoint texture"); spanShutdown(); return false; }
@@ -108,7 +108,7 @@ bool SourceRepairStage::start(const Ask& ask) {
     if (!repairTimer.ready() && !repairTimer.init(gpu_->ctx.device(), gpu_->ring.queue(), 16)) veyra::log::warn("pushcore", "source repair: no GPU timestamps (its cost is not measured)");
     repairTimer.reset(); repairSpan = -1;
     spanVfgOk = true;
-    pairA = pairB = UINT64_MAX;
+    keys.pairA = keys.pairB = UINT64_MAX; keys.guardPair = { SpanKeys::kNone, SpanKeys::kNone };
     spanGuard.set(useVfg || !CutGuardWanted(*on_.config) ? nullptr : MakeGuard(*gpu_, *on_.config, w, h, rgbFmt, "source repair"));   // VFG: the stream's own
     veyra::log::info("pushcore", std::format("source repair ready in {:.0f} ms: span stream {} at {}x{}, lookahead {}, graph {}x", msSince(t),
         spanMid == 1 ? "AMD FRC (midpoints: twos exact, threes at 0.25 / 0.75)" : spanMid == 2 ? "FSR 3.1 (midpoints: twos exact, threes at 0.25 / 0.75)" : spanIsFlow ? "PushFlow (tier 1)" : "VFG (timestep mode)",
@@ -122,13 +122,13 @@ void SourceRepairStage::close() {
         veyra::log::info("pushcore", std::format("source repair: VFG Low span stream made {} time(s) ({} with the open), released {} time(s) while playing; {} parts repaired on it, {} spans still dropped over the budget",
             lowMade, lowEager, lowReleased, lowParts, lowPolicy.Dropped()));
     spanLow.shutdown(); spanLowState = 0; lowMade = lowReleased = lowParts = lowEager = 0; lowPolicy = {};
-    spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanGuard.set(nullptr); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
+    spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanGuard.set(nullptr); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); keys.rgb.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
 }
 void SourceRepairStage::lowSpanRelease(const char* why) {
     if (spanLowInit.joinable()) spanLowInit.join();
     if (spanLowState.load() == 2) { spanLow.shutdown(); ++lowReleased; veyra::log::info("pushcore", std::format("source repair: VFG Low span stream released ({}; {} Low parts so far)", why, lowParts)); }
     if (spanLowState.load() != kLowFailed) spanLowState = 0;
-    lowPairA = lowPairB = UINT64_MAX; lowParity = 0;
+    keys.lowPairA = keys.lowPairB = UINT64_MAX; lowParity = 0;
 }
 // once per source frame on the submit thread: finish a load, make or release the Low stream
 void SourceRepairStage::lowSpanPoll() {
@@ -291,13 +291,13 @@ void SourceRepairStage::shutdownMid() {
 }
 // the RGB copy of a source frame (converted once, cached in a small ring)
 RgbSlot* SourceRepairStage::rgbOf(uint64_t seq) {
-    for (auto& r : rgbSlots) if (r.seq == seq) return &r;
-    auto it = slotOf.find(seq);
-    if (it == slotOf.end()) return nullptr;
-    auto& r = rgbSlots[rgbNext++ % rgbSlots.size()];
+    if (const int i = keys.rgbFind(seq); i >= 0) return &rgbSlots[i];
+    auto it = keys.slotOf.find(seq);
+    if (it == keys.slotOf.end()) return nullptr;
+    const uint32_t i = keys.rgbTurn(); auto& r = rgbSlots[i];
     if (!repairPass.toRgb(gpu_->imm.Get(), on_.slots->inSlots[it->second].tex.Get(), r.tex.Get(), (on_.config->stream.width + 1) & ~1u, (on_.config->stream.height + 1) & ~1u)) return nullptr;
     if (gpu_->hrFail(gpu_->imm4->Signal(gpu_->fence11.Get(), ++gpu_->value11), "D3D11 Signal(rgb)")) return nullptr;
-    r.seq = seq; r.readyValue11 = gpu_->value11;
+    keys.rgb[i] = seq; r.readyValue11 = gpu_->value11;
     return &r;
 }
 
