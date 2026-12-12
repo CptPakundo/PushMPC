@@ -739,7 +739,7 @@ LOGIC_MODULE(step_cap)
     // R3: the one keep step (pm::Keep) on the facts of one tick: the row, the running graph, the plan, the cap now / applied / the keep is armed
     // for, the kind's event, a due NR switch-off; want: the kept bits, the plan after, the cap the keep is armed for. rtx = RTX VSR (method 0,
     // level 4, cut guard 1, holds 72), anime = the anime upscaler (method 6, model 2, level 2, cut guard 3, holds 78); the last number is the
-    // FG quality. For a14: these rows replace auto_test's hand checks of CapJustTightened, CapStepKeepRunning and CapHoldUpscaler
+    // FG quality. For a14: these rows replace auto_test's hand checks of CapJustTightened and the two cap keeps (the rows kCapStep and kCapHeld of keeps.h)
     {
         struct PS : PushCoreSettings { uint32_t plan = 0; };
         const auto mk = [](uint32_t mult, bool anime, uint32_t q) {
