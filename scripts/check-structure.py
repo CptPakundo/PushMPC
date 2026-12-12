@@ -1,0 +1,159 @@
+"""check-structure.py: the structure guards beside check-size.ps1 (which calls it). The rules are data in structure.json,
+the counts of today's exceptions in structure-baseline.json; every count only goes down.
+  map     each source file belongs to one part (a module of the target structure, with the folders that hold it today). An
+          include of another part needs that edge in "allow"; system headers named in "system" count as parts of their own.
+          An edge outside the map is refused unless the baseline lists it, and then at most that often. Changing "parts",
+          "allow" or "system" is a commit of its own: nothing else may be changed with it.
+  owners  each job has one owning place; a line outside it that matches the job's marker (comments and strings blanked)
+          is a second implementation. Refused beyond the baseline count.
+  copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
+          fall (code may move between parts); the lexer is check-numbers.py's.
+A base without structure-baseline.json is older than the guard: the stored counts alone judge. Exit 0 ok, 1 over, 3 unreadable.
+    py -3 -I -B check-structure.py [--root R] [--base REF] [--update] [--report]   (--report: every exception line, top copies)"""
+import importlib.util, json, re, subprocess, sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location('check_numbers', HERE / 'check-numbers.py')
+numbers = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(numbers)
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.M)
+
+def blank(text):   # comments, strings and char literals as blanks, line numbers kept
+    return numbers.LEX.sub(lambda m: re.sub(r'[^\n]', ' ', m[0]) if m.group('skip') else m[0], text)
+
+def part_of(f, parts):   # the part with the longest folder that holds f
+    best = max(((len(d), p) for p, ds in parts.items() for d in ds if f.startswith(d)), default=(0, None))
+    return best[1]
+
+def check_map(cfg, src, text, hits):
+    parts, allow, n = cfg['parts'], cfg['allow'], Counter()
+    system = {k: re.compile(v) for k, v in cfg['system'].items()}
+    by_tail = defaultdict(set)   # "a/b.h" -> files ending in it
+    for f in src:
+        seg = f.split('/')
+        for i in range(len(seg)): by_tail['/'.join(seg[i:])].add(f)
+    for f in src:
+        me = part_of(f, parts)
+        if me is None: n['no part: ' + f.split('/')[0]] += 1; hits.append(f'{f} : in no part of the map'); continue
+        for m in INCLUDE.finditer(blank_includes(text[f])):
+            inc = m[2].strip().replace('\\', '/'); seg = []
+            for s in (f.rsplit('/', 1)[0] + '/' + inc).split('/'):   # beside the includer first
+                if s == '..' and seg: seg.pop()
+                elif s not in ('.', '..'): seg.append(s)
+            tail = re.sub(r'^(\.\./|\./)+', '', inc)
+            to = {part_of(t, parts) for t in ([('/'.join(seg))] if '/'.join(seg) in text and m[1] == '"' else by_tail.get(tail, ()))}
+            if re.search(cfg['outside'], inc): to = set()   # a file of the host's tree (ffmpeg, VLC), not ours
+            if not to: to = {k for k, r in system.items() if r.search(inc)}
+            elif len(to) > 1 and me in to: to = {me}
+            elif len(to) > 1: n['ambiguous'] += 1; hits.append(f'{f}:{line(text[f], m)} : {inc} is in {sorted(map(str, to))}'); continue
+            for t in to - {me, None}:
+                if t not in allow.get(me, ()) and '*' not in allow.get(me, ()):
+                    n[f'{me} > {t}'] += 1; hits.append(f'{f}:{line(text[f], m)} : {me} > {t} ({inc})')
+    return n
+
+def blank_includes(t):   # block comments out, so a commented-out include does not count
+    return re.sub(r'/\*.*?\*/', lambda m: re.sub(r'[^\n]', ' ', m[0]), t, flags=re.S)
+
+def line(t, m):
+    return t.count('\n', 0, m.start()) + 1
+
+def check_owners(cfg, src, text, hits):
+    n = Counter()
+    for job, o in cfg['owners'].items():
+        mark, n[job] = re.compile(o['marker']), 0
+        for f in src:
+            if f.startswith(tuple(o['owner'])) or re.search(cfg['owners_skip'], f): continue
+            for m in mark.finditer(blank(text[f])):
+                n[job] += 1; hits.append(f'{f}:{line(text[f], m)} : {job} ({m[0][:60]}) belongs in {o["owner"][0]}')
+    return n
+
+def check_copies(cfg, src, text, hits):
+    N, ids, seqs, MOD = cfg['copies']['tokens'], {}, {}, (1 << 61) - 1
+    skip, top = re.compile(cfg['copies']['skip']), pow(257, cfg['copies']['tokens'], (1 << 61) - 1)
+    for f in src:
+        if skip.search(f): continue
+        toks, s = numbers.tokens(text[f])
+        seqs[f] = ([ids.setdefault(t, len(ids) + 1) for _, t, _ in toks], [p for _, _, p in toks], s)
+    def windows(seq):   # a rolling hash of every run of N tokens
+        h = 0
+        for i, t in enumerate(seq):
+            h = (h * 257 + t) % MOD
+            if i >= N: h = (h - seq[i - N] * top) % MOD
+            if i >= N - 1: yield i - N + 1, h
+    seen = {}   # hash -> its one file, or None once a second file has it
+    for f, (seq, _, _) in seqs.items():
+        for _, h in windows(seq):
+            if seen.setdefault(h, f) != f: seen[h] = None
+    n, where, pairs = Counter(), defaultdict(list), Counter()
+    for f, (seq, pos, s) in seqs.items():
+        end = 0
+        for i, h in windows(seq):
+            if seen[h] is None:
+                n[part_of(f, cfg['parts']) or '-'] += i + N - max(end, i); end = i + N
+                where[h].append((f, s.count('\n', 0, pos[i]) + 1))
+    for fs in where.values():   # a pair of files, heaviest first, with where the shared text starts
+        for a in range(len(fs)):
+            for b in range(a + 1, min(len(fs), a + 4)):
+                if fs[a][0] != fs[b][0]: pairs[(fs[a][0], fs[b][0])] += 1; hits.setdefault((fs[a][0], fs[b][0]), (fs[a][1], fs[b][1]))
+    return n, pairs
+
+def main(a):
+    root = Path(a[a.index('--root') + 1] if '--root' in a else HERE.parent)
+    cfg_path, bl_path = root / 'scripts' / 'structure.json', root / 'scripts' / 'structure-baseline.json'
+    try:
+        cfg, bl = json.loads(cfg_path.read_text('utf-8')), json.loads(bl_path.read_text('utf-8'))
+    except (OSError, ValueError) as e:
+        print(f'check-structure: cannot read the data ({e})'); return 3
+    git = lambda *c: subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', *c], capture_output=True)
+    files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').stdout.decode('utf-8').split('\0')
+    ex = re.compile(cfg['exclude'])
+    src = [f for f in sorted(files) if f.endswith(tuple(cfg['extensions'])) and not ex.search(f) and (root / f).is_file()]
+    text = {f: (root / f).read_text('utf-8', 'replace').replace('\r\n', '\n') for f in src}
+    hm, ho, hc = [], [], {}
+    now = {f'map: {k}': v for k, v in check_map(cfg, src, text, hm).items()}
+    now.update({f'owner: {k}': v for k, v in check_owners(cfg, src, text, ho).items()})
+    copies, pairs = check_copies(cfg, src, text, hc)
+    now.update({f'copies: {k}': v for k, v in copies.items()})
+    if '--report' in a:
+        print('\n'.join(hm + ho))
+        for (x, y), c in pairs.most_common(cfg['copies']['report']):
+            print(f'copy: {x}:{hc[(x, y)][0]} = {y}:{hc[(x, y)][1]} : {c + cfg["copies"]["tokens"] - 1}+ tokens')
+    old, bad, total = bl['counts'], 0, lambda d: sum(v for k, v in d.items() if k.startswith('copies: '))
+    for k, v in sorted(now.items()):
+        if k.startswith('copies: '): continue
+        if v > old.get(k, 0):
+            print(f'{k} : {v}, baseline {old.get(k, 0)}' + ''.join('\n    ' + h for h in (hm + ho) if k.split(': ', 1)[1] in h)[:1500]); bad += 1
+    for k in sorted(k for k in now if k.startswith('map: ') and k not in cfg['exceptions']):
+        print(f'{k} : no line under exceptions in structure.json (the plan row that ends it)'); bad += 1
+    if total(now) > total(old):
+        print(f'copies : {total(now)} copied tokens, baseline {total(old)} (--report lists the pairs)'); bad += 1
+    r = git('show', (a[a.index('--base') + 1] if '--base' in a else 'HEAD') + ':scripts/structure-baseline.json')
+    if r.returncode == 0:   # the committed counts only go down
+        then = json.loads(r.stdout.decode('utf-8'))['counts']
+        for k, v in sorted(old.items()):
+            if not k.startswith('copies: ') and v > then.get(k, 0) and not (k.startswith('owner: ') and k not in then):   # a new owned job starts at today's count
+                print(f'{k} : baseline raised {then.get(k, 0)} -> {v}'); bad += 1
+        if total(old) > total(then): print(f'copies : baseline total raised {total(then)} -> {total(old)}'); bad += 1
+    h = git('show', 'HEAD:scripts/structure.json')   # the map's edges change alone
+    if h.returncode == 0 and git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode:
+        was, edges = json.loads(h.stdout.decode('utf-8')), ('parts', 'allow', 'system')
+        other = [l[3:] for l in git('status', '--porcelain').stdout.decode('utf-8').splitlines() if l[3:].strip('"') != 'scripts/structure.json']
+        if any(was.get(k) != cfg.get(k) for k in edges) and other:
+            print(f'the map changes (parts, allow or system): commit scripts/structure.json alone, not with {other[0]}'); bad += 1
+    if bad:
+        print(f'check-structure: {bad} over'); return 1
+    lower = sorted(k for k, v in old.items() if now.get(k, 0) < v)
+    if '--update' in a:
+        for k in now:
+            if now[k] > old.get(k, 0): print(f'{k} : entry {old.get(k, 0)} -> {now[k]}')   # copies moved between parts
+        bl['counts'] = {k: now[k] for k in sorted(now) if now[k]}
+        bl_path.write_bytes((json.dumps(bl, indent=2) + '\n').encode('utf-8'))
+        print(f'check-structure: baseline updated ({len(lower)} lowered)'); return 0
+    print(f'check-structure: ok ({len(src)} files; edges outside the map {sum(v for k, v in now.items() if k.startswith("map: "))}, '
+          f'second owners {sum(v for k, v in now.items() if k.startswith("owner: "))}, copied tokens {total(now)}'
+          + (f'; {len(lower)} went down: run check-size -Update to lower the baseline)' if lower else ')'))
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
