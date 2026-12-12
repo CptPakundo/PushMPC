@@ -22,6 +22,7 @@
 #include "PushMpcRouteCost.h"
 #include "PushMpcAdmission.h"   // P492: pm::LadderLevelSent
 #include "pushmpc/stats_copy.h"
+#include "routes/dshow/src/config.h"   // UserSettings, ReadConfig: the filter's settings read
 
 using namespace std::chrono_literals;
 namespace rl = pm::reload;
@@ -266,6 +267,13 @@ int main()
     TestDrainVerdict();
     TestSwapVerdict();
     TestHealth();
+    {   // the test-only PUSHMPC_FILTER_Enable: UserSettings applies it, for the start-up read (ReadConfig) and the reload alike
+        const bool stored = pm::LoadSettings().enable;
+        SetEnvironmentVariableW(L"PUSHMPC_FILTER_Enable", stored ? L"0" : L"1");
+        const bool set = UserSettings().enable == !stored && ReadConfig().user.enable == !stored;
+        SetEnvironmentVariableW(L"PUSHMPC_FILTER_Enable", nullptr);
+        Check(set && UserSettings().enable == stored, "settings read: PUSHMPC_FILTER_Enable wins over the stored Enable (start-up read and reload); without it, the stored value");
+    }
 
     {   // 1. a fast reload: the same instance back in the slot, quickly, as before
         Reset();
