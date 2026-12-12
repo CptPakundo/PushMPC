@@ -5,7 +5,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/pm_folders.cmake")   # the include root and p
 if(NOT TARGET pm_data_root)
   if(WIN32)
     add_library(pm_data_root STATIC "${CMAKE_CURRENT_LIST_DIR}/../pushmpc/src/pm_data_root.cpp")
-    target_compile_features(pm_data_root PRIVATE cxx_std_17)
+    target_compile_features(pm_data_root PRIVATE cxx_std_20)   # the settings reader (logic/settings/stored.h) is C++20
     target_compile_definitions(pm_data_root PRIVATE UNICODE _UNICODE)
     target_link_libraries(pm_data_root PUBLIC shell32 ole32 advapi32 uuid)
   else()

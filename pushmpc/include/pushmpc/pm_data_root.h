@@ -75,7 +75,7 @@ inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& env, c
     return {};
 }
 
-// the stored MlRuntime setting: HKCU <root> MlRuntime on Windows; elsewhere none here (a host passes its settings file's value)
+// the stored MlRuntime row (Windows: LoadSettings, the one reader of HKCU <root>); elsewhere none here (a host passes its settings file's value)
 // The live pick, the same order on every OS and host: PMML_RUNTIME, the stored setting (default StoredMlRuntime(); a host
 // passes its own ReadSetting("MlRuntime")), the calling module (<install>\core\pushcore.dll -> <install>\pmml; Windows: the
 // binary that linked pm_data_root.cpp, whose StoredMlRuntime is the anchor), the data roots; usable = holds one of marks

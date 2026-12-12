@@ -153,6 +153,7 @@ struct Settings {
     // the ML engines' own switches, options only (store none): one pass of the flow network for all timesteps (kAuto = the engine's choice),
     // line-art protection, VFG-EMA's measured rows alone
     int mlFlowOnce = kAuto; bool mlLineArt = false, mlVfgOnly = false;
+    std::wstring mlRuntime;      // the stored pmml runtime folder (Setup writes it; read only, not on the page): every character, "" = none
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)

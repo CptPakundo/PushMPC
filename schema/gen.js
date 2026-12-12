@@ -445,7 +445,8 @@ function rows(t) {
         const k = 'kind' in r ? kinds[r.kind] : {};
         const words = r.words || k.words || [], aliases = r.aliases || k.aliases || [];
         const val = new Map(words);
-        if ((r.ctype === 'string' && r.store !== 'ini') !== /^[a-z][A-Za-z]*$/.test(r.list || '')) fail(`${f}: a text row, and only that, names its list`);
+        if (r.page !== undefined && !/^no: \S/.test(r.page)) fail(`${f}: page is absent (on the app's page) or "no: <why>"`);
+        if (r.list ? !(r.ctype === 'string' && r.store !== 'ini' && /^[a-z][A-Za-z]*$/.test(r.list)) : r.ctype === 'string' && r.store !== 'ini' && !r.page) fail(`${f}: a text row, and only that, names its list`);   // a text row on the app's page
         for (const w of Object.keys(r.say || {})) if (!val.has(w)) fail(`${f}: say names ${w}, no word of the row`);
         if (r.range && /float|double/.test(r.ctype) && !(Number(r.step) > 0)) fail(`${f}: a fraction has a step`);
         for (const [a, to] of aliases) if (!val.has(to) || val.has(a)) fail(`${f}: alias ${a} -> ${to}`);
@@ -508,11 +509,11 @@ function routes(t, R = rows(t)) {
     });
 }
 // the app's tabs (schema/layout.json): every setting the app can offer stands in one place exactly once (a tab or a block);
-// the row itself says when it cannot: the store only reads it, or noRow with the reason
+// the row itself says when it cannot: its page column, "no: <why>"
 const layoutJson = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/layout.json'), 'utf8'));
-function layout(l, R) {
-    const left = new Set(R.filter((x) => !['read', 'ini'].includes(x.store) && !x.noRow).map((x) => x.key)), ids = new Set();
-    const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${R.some((x) => x.key === k) ? 'stands twice, or its row cannot be offered' : 'is no stored setting'}`); };
+function layout(l, R, all) {
+    const left = new Set(R.map((x) => x.key)), ids = new Set();
+    const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${all.some((x) => x.key === k) ? 'stands twice, or its row cannot be offered' : 'is no stored setting'}`); };
     for (const t of l.tabs) {
         if (!/^[a-z]+$/.test(t.id) || ids.has(t.id) || !t.label || !t.cards.some((x) => x.rows.length)) fail(`layout: tab ${t.id}: id twice, no label or nothing in it`);
         ids.add(t.id);
@@ -542,7 +543,7 @@ function needs(x, t, R, P, tabs) {
     });
 }
 function genSettingsJs(t, l = layoutJson()) {
-    const R = rows(t).filter((x) => x.key && x.store !== 'ini'), P = routes(t), tabs = layout(l, R);
+    const all = rows(t).filter((x) => x.key && x.store !== 'ini'), R = all.filter((x) => !x.page), P = routes(t), tabs = layout(l, R, all);
     for (const x of hostsOfRoutes(t)) if (!t.hosts[x]) fail(`host ${x} has no name`);
     const of = (x) => { const n = needs(x, t, R, P, tabs); return { notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
         ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}), ...(n.length ? { needs: n } : {}) }; };
