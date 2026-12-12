@@ -136,8 +136,10 @@ rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
 rem a component's default targets (none: all); the core's are the ONE list, CI and local: pushmpc_release (pushmpc\CMakeLists.txt) and the checks' exes
 if %_COMP%==core set "_DEFT=pushmpc_release pushflow_pmml_check zluda_vsr_test deband_test"
+rem a named group, built only when its word is given: gputests = the engine's GPU test programs (the join runs them; CI runners have no GPU)
+if %_COMP%==core set "_GPUT=veyra_vfg_gpu_tests veyra_amd_nr_graph_tests"
 set TARGETS=
-for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% %_DEFT%") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t") else if defined _DEFT call set "TARGETS=%%TARGETS%% %_DEFT%"
+for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% %_DEFT%") else if /i "%%~t"=="gputests" (call set "TARGETS=%%TARGETS%% %_GPUT%") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t") else if defined _DEFT call set "TARGETS=%%TARGETS%% %_DEFT%"
 if defined TARGETS (set "_TGT=%TARGETS%"& set "TARGETS=--target%TARGETS%") else set _TGT=all
 rem the build stamp (scripts\build-stamp.ps1: the id of the inputs these targets' build record names) in <build>\build_stamp.h,
 rem which the carriers' version resources include: predicted before the build, sealed after it, built again (RC + link

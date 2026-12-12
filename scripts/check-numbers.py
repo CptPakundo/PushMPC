@@ -1,6 +1,6 @@
 """check-numbers.py: the bare-number ratchet beside check-size.ps1 (which calls it). Counts, per product source file, the
-numeric literals no name explains. Scope, excluded paths and the benign values are data in numbers-baseline.json, with the
-per-file counts. The total may only fall (numbers may move between existing files); a new file (not in the --base tree, renames excepted) must have none; a base
+numeric literals no name explains. Scope: the file types of structure.json "extensions" (the one list, also check-size's and
+check-structure's); excluded paths, the benign values and the per-file counts are data in numbers-baseline.json. The total may only fall (numbers may move between existing files); a new file (not in the --base tree, renames excepted) must have none; a base
 older than the guard (no numbers-baseline.json there) is judged by the stored total only; a base whose scope lacks a file type
 counted here is judged by its stored total plus its own count of those files. Not counted: comments (blanked before the preprocessor pass), strings and char literals (format widths, version strings),
 preprocessor lines except a function-like #define's body, named definitions (a const/constexpr declaration's
@@ -87,8 +87,8 @@ def count(text, ok, hits=None):
             if hits is not None: hits.append(f'{src.count(chr(10), 0, pos) + 1}: {t}')
     return n
 
-def scan(root, cfg):
-    ok, exts = benign_values(cfg), tuple(cfg['extensions'])
+def scan(root, cfg, exts):
+    ok = benign_values(cfg)
     ex = [re.compile(p) for p in cfg['exclude']]
     files = subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', 'ls-files', '-z', '--cached', '--others',
                             '--exclude-standard'], capture_output=True, check=True).stdout.decode('utf-8').split('\0')
@@ -103,13 +103,13 @@ def main(a):
     root = Path(a[a.index('--root') + 1] if '--root' in a else Path(__file__).resolve().parents[1])
     bl_path = root / 'scripts' / 'numbers-baseline.json'
     try:
-        bl = json.loads(bl_path.read_text('utf-8'))
+        bl, exts = json.loads(bl_path.read_text('utf-8')), tuple(json.loads((root / 'scripts' / 'structure.json').read_text('utf-8'))['extensions'])
     except (OSError, ValueError) as e:
-        print(f'check-numbers: cannot read {bl_path} ({e})'); return 3
+        print(f'check-numbers: cannot read the data ({e})'); return 3
     if '--list' in a:   # where a file's bare numbers are (line: literal)
         hits = []; count((root / a[a.index('--list') + 1]).read_text('utf-8', 'replace'), benign_values(bl), hits)
         print('\n'.join(hits)); return 0
-    now, files, bad = scan(root, bl), bl['files'], 0
+    now, files, bad = scan(root, bl, exts), bl['files'], 0
     ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'   # new = not in the base (HEAD) tree
     git = lambda *c: subprocess.run(['git', '-C', str(root), *c], capture_output=True)
     if git('rev-parse', '--verify', '-q', ref + '^{commit}').returncode:
@@ -123,8 +123,9 @@ def main(a):
     if sum(now.values()) > sum(files.values()):
         print(f'total {sum(now.values())} > baseline total {sum(files.values())}'); bad += 1
     then = json.loads(r.stdout.decode('utf-8')) if r.returncode == 0 else bl
-    wider = tuple(set(bl['extensions']) - set(then['extensions']))   # counted here, unseen at the base: its files there join its total
-    unseen = [f for f in git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)) if wider and f.endswith(wider)]
+    s = git('show', ref + ':scripts/structure.json')   # the base's list (before the one list: its numbers-baseline.json's)
+    wider = tuple(set(exts) - set((json.loads(s.stdout) if s.returncode == 0 else then).get('extensions', exts)))   # counted here, unseen at the base: its files there join its total
+    unseen = [f for f in git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)) if wider and f.endswith(wider) and not any(re.search(x, f) for x in bl['exclude'])]
     was = sum(then['files'].values()) + sum(count(git('show', f'{ref}:{f}').stdout.decode('utf-8', 'replace'), benign_values(bl)) for f in unseen)
     if r.returncode == 0 and sum(files.values()) > was:
         print('baseline total raised against ' + ref); bad += 1   # the committed total only goes down

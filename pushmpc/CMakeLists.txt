@@ -114,7 +114,7 @@ endif()
 add_executable(pushcore_gpu_harness tools/pushcore_gpu_harness.cpp)
 target_compile_features(pushcore_gpu_harness PRIVATE cxx_std_20)
 target_compile_options(pushcore_gpu_harness PRIVATE /utf-8)
-target_include_directories(pushcore_gpu_harness PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${FFMPEG_INCLUDE_DIRS})
+target_include_directories(pushcore_gpu_harness PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/.. ${FFMPEG_INCLUDE_DIRS})
 target_link_libraries(pushcore_gpu_harness PRIVATE ${FFMPEG_LIBRARIES} d3d11 dxgi windowscodecs ole32 delayimp)
 target_link_options(pushcore_gpu_harness PRIVATE /DELAYLOAD:avformat-63.dll /DELAYLOAD:avcodec-63.dll
   /DELAYLOAD:avutil-61.dll /DELAYLOAD:avfilter-12.dll /DELAYLOAD:swscale-10.dll /DELAYLOAD:swresample-7.dll)

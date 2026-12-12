@@ -81,7 +81,7 @@ void CPushMpcFilter::AdoptLate()
     { std::lock_guard<std::mutex> l2(m_srvLock); m_srvs.clear(); }
     { OutFmt cur; { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; } RequestOutFmt({ cur.fmt, oi.width, oi.height }, "a late settings reload (size only)"); }
     ++m_reloads;
-    m_ev.histN = 0; m_admGrace = 2;
+    AdmPost(pm::step::PostNewGraph(pm::AdmissionNewGraph(m_fgLevel.load()).grace));   // a05: a new graph as every other (the clean count starts over too)
     m_activeQpc = Qpc();
     { std::lock_guard<std::mutex> al(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
     if (LegacyMode()) { std::lock_guard<std::mutex> lk(m_sigLock); m_settingsSig = SettingsSignature(m_rt.dataDir); }
@@ -133,7 +133,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(lvl);
         if (rs.newGraph) Rung2NewGraph("live multiplier change", ng.level);   // P498 (c)
         m_capAtLastLiveApply = ladderStep ? carried : 0;   // P667: after Rung2NewGraph (which zeroes it)
-        m_admGrace = ng.grace; m_ev.histN = ng.histN; m_ev.good = ng.good;
+        AdmPost(pm::step::PostNewGraph(ng.grace));
         if (ladderStep) Log(std::format("FG ladder: half-step {}x -> {}x landed live (the ladder keeps its rung; history and grace cleared) [P667]", graphWas, run.multiplier));
         if (rs.newGraph && lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
@@ -276,7 +276,7 @@ void CPushMpcFilter::DoReload()
             const int was = m_fgLevel.load();
             const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
             Rung2NewGraph("reload", ng.level);   // P498 (c)
-            m_admGrace = ng.grace; m_ev.histN = ng.histN; m_ev.good = ng.good;
+            AdmPost(pm::step::PostNewGraph(ng.grace));
             if (was != ng.level && m_cfg.admission)
                 Log(std::format("FG admission: the reload's new graph starts at {} (the old graph ran {}): its own windows decide", ng.level == 0 ? "full groups" : "2X midpoints", was == 1 ? "2X midpoints" : "no generated frames"));
         }

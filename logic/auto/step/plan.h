@@ -1,7 +1,7 @@
 // pm::step, the Auto tick's plan (a08): what Decide is asked this tick and what the delivery side is told. Facts in (PlanFacts: the
 // one read of the ladder word, the clock, the graph that runs; PlanIn: Decide's inputs), one pure step (PlanTick: the swap latch,
 // the multiplier hold, the lift trial, the cap read, Decide, the next cost code), actions out (PlanOut: the choice, the settings copy
-// Decide saw, what to log and publish). No clock, lock, log or thread: the host reads the facts once, stores what another thread
+// Decide saw, what to log and publish). No clock, lock, log, thread or host call: the host reads the facts once, stores what another thread
 // reads and writes the lines. The helpers below came word for word from the filter's admission and Auto headers.
 #pragma once
 #include "move.h"
@@ -14,7 +14,7 @@ namespace pm {
 // dropped-cap Decide a real swap (the filter's own live-able predicate says it needs a new graph): the delivery cap alone. Latched
 // but not a real swap: the merged cap (a same-graph k/2 -> k live raise under load would reset the ladder). The P461 keep then
 // clears through CapKeepCleared(keepFor, this): a non-swap trial keeps it armed.
-inline int LadderCapResolved(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap)
+inline int LadderCapResolved(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap = false)
 {
     if (latched && (swapAsked || realSwap)) return deliveryCap > 0 ? deliveryCap : 0;
     return LadderCapMerged(deliveryCap, ladderCap);
@@ -22,7 +22,7 @@ inline int LadderCapResolved(int deliveryCap, int ladderCap, bool latched, bool 
 // P629 L: the Auto tick reads the ladder cap ONCE and keeps both values: raw (the lift reads it) and resolved (Decide reads it).
 // LadderLiftApply takes this pair, never a bare int: a resolved 0 (latched + swap asked) must not read as "lift owed" at k/2
 struct LadderCapRead { int raw = 0, resolved = 0; };
-inline LadderCapRead LadderCapReadOnce(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap)
+inline LadderCapRead LadderCapReadOnce(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap = false)
 {
     return { ladderCap > 0 ? ladderCap : 0, LadderCapResolved(deliveryCap, ladderCap, latched, swapAsked, realSwap) };
 }
@@ -141,10 +141,7 @@ struct PlanOut {
     bool holdMoved = false, liftFits = false; int capRawWas = 0;
 };
 
-// isSwap(trial settings, trial choice): would the plan without the ladder cap need a new graph (LadderTrialIsSwap with the host's
-// translation to core settings); asked at most once, only while latched with no swap asked
-template <class IsSwap>
-inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in, IsSwap&& isSwap)
+inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in)
 {
     PlanOut o;
     if (f.dropped) st.askQ = 0;
@@ -165,18 +162,16 @@ inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in, IsS
     const int hw = st.hold.latched;
     st.hold = LadderMultHoldTick(st.hold, f.costAsk, f.costPending, o.runK, TickMs(f.q, f.freq), f.holdClear, f.active);
     o.holdMoved = st.hold.latched != hw;
-    // P667 / CAD-22: one trial with the delivery cap and the hold but no ladder cap, two readers: does dropping the ladder cap need a
-    // new graph (latched, no swap asked), and does the half's lift fit (a k above the cap on Auto's measured costs)
-    bool realSwap = false;
+    // CAD-22: one trial with the delivery cap and the hold but no ladder cap: does the half's lift fit (a k above the cap on Auto's
+    // measured costs). The trial's swap verdict (P640 4) is gone: since CAD-24 it could not move the cap while a graph plays (counted)
     if (f.cap > 0 && f.active) {
         Settings ts = in.s; ts.autoCap = LadderMultHoldCap(in.s.autoCap, st.hold);
         const Choice tc = Decide(ts, in.src, in.d, in.costs, in.g, LiftTrial(o.run));
         o.liftFits = GraphMultOf(tc) > f.cap;
-        if (st.latch && !st.askQ) realSwap = isSwap(ts, tc);
     }
     // CAD-24: while the latch holds with the cap on, the half's k is Auto's floor (Running.ladderFloor) and its cap: the latch keeps the merged cap
     o.capRawWas = st.capRead.raw;
-    st.capRead = LadderCapReadOnce(in.s.autoCap, f.cap, st.latch && !o.run.ladderFloor, st.askQ != 0, realSwap);
+    st.capRead = LadderCapReadOnce(in.s.autoCap, f.cap, st.latch && !o.run.ladderFloor, st.askQ != 0);
     o.asked = in.s; o.asked.autoCap = LadderMultHoldCap(st.capRead.resolved, st.hold);
     o.choice = Decide(o.asked, in.src, in.d, in.costs, in.g, o.run);
     // P676 (B1): trial Decide under the next ladder upscaler cap at the running multiplier -> the cost availability. P681/P721: no cost

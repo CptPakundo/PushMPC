@@ -14,26 +14,25 @@ namespace pushmpc {
 class SpanGuard {
 public:
     using Guard = veyra::pipeline::CutGuard;
-    void set(std::unique_ptr<Guard> own) { own_ = std::move(own); forget(); }   // null: the setting is off, or it did not start
-    void forget() { a_ = b_ = UINT64_MAX; }                                       // a seek: the pair's frame numbers start over
+    void set(std::unique_ptr<Guard> own) { own_ = std::move(own); }   // null: the setting is off, or it did not start
     struct Frame { ID3D12Resource* res; uint64_t seq; };
     // out (COPY_DEST): the stream's picture between the real frames a and b (COMMON, and again after it); late: past their middle.
-    // stream: the stream's own guard with b's parity, else null
-    void hold(ID3D12GraphicsCommandList* l, ID3D12Resource* out, Frame a, Frame b, bool late, Guard* stream, unsigned parity)
+    // stream: the stream's own guard with b's parity, else null. tested: the pair this guard tested last (a frame key: SpanKeys::guardPair)
+    void hold(ID3D12GraphicsCommandList* l, ID3D12Resource* out, Frame a, Frame b, bool late, Guard* stream, unsigned parity, std::pair<uint64_t, uint64_t>& tested)
     {
         Guard* g = stream ? stream : own_.get();
         if (!g) return;
         move(l, a.res, b.res, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        if (!stream && (a_ != a.seq || b_ != b.seq)) {
+        if (!stream && tested != std::pair{ a.seq, b.seq }) {
             g->captureAndTest(l, a.res, parity ^ 1u, false);   // no pair test: a starts the pair
             g->captureAndTest(l, b.res, parity, true);
-            a_ = a.seq; b_ = b.seq; fed_ = true;
+            tested = { a.seq, b.seq }; fed_ = true;
         }
         g->holdOnCut(l, out, a.res, parity, b.res, late);
         move(l, a.res, b.res, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     }
     // after the list went to the queue: the test's own trace line (PUSHMPC_CUT_TRACE)
-    void submitted(ID3D12Fence* fence, uint64_t value) { if (fed_) own_->submitted(fence, value, b_); fed_ = false; }
+    void submitted(ID3D12Fence* fence, uint64_t value, uint64_t b) { if (fed_) own_->submitted(fence, value, b); fed_ = false; }
 
 private:
     static void move(ID3D12GraphicsCommandList* l, ID3D12Resource* a, ID3D12Resource* b, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
@@ -44,7 +43,6 @@ private:
         l->ResourceBarrier(2, x);
     }
     std::unique_ptr<Guard> own_;
-    uint64_t a_ = UINT64_MAX, b_ = UINT64_MAX;   // the pair the last test was for
     bool fed_ = false;
 };
 }

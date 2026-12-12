@@ -441,6 +441,14 @@ typedef struct PushCoreFrame {
     uint32_t width, height;
 } PushCoreFrame;
 
+/* One stage of one source frame on the GPU. stage: its row in pushcore's stage table (StageCost.h kStages; rows are only ever added at the
+   end); queue: 0 the graph's D3D12 queue, 1 the host's D3D11 context; times: QPC in 100 ns. */
+typedef struct PushCoreStageSpan {
+    uint32_t stage, queue;
+    int64_t begin100ns, end100ns;
+} PushCoreStageSpan;
+#define PUSHCORE_STAGE_SPANS 32u
+
 typedef struct PushCoreStats {
     uint32_t structSize;       /* sizeof(PushCoreStats) */
     uint64_t submitted, outputs, real, generated;
@@ -564,13 +572,31 @@ typedef struct PushCoreStats {
        exactly when 2 <= k <= liveMultiplierMax (the core's own rule, liveMultiplierOk, is the one owner). */
     uint32_t liveMultiplierMax;
     uint32_t liveMultiplierReserved;
+    /* Appended (the span block; present when the returned structSize >= PUSHCORE_STATS_SIZE_SPANS; an older core returns a smaller structSize
+       and leaves it as the caller set it): when each stage of the newest finished source frame ran, in one time for both queues. Measured
+       only, nothing decides from it. spanFrame: the source frame (0-based, PushCoreFrame.sourceIndex); spanSubmit100ns: when it was submitted;
+       spanSeen100ns: when the last of its results was read (every span lies between the two). spans: by begin; a span inside another one
+       on the same queue is a part of it (fg1 and fgNext in fgBatch). The HDR curve's span covers the outputs of one poll and stands with the
+       first one's frame. spanClockErrorMs: per queue, how far its clock's tie to QPC can be off (< 0 = not known): the graph's is
+       calibrated (the largest step between two calibrations), the host's is bounded by the CPU times around its spans and by the fences that
+       order them with the graph's; spanClockTied 1 = the
+       graph's offset fits those bounds and is used for both. spanFrames: frames measured since open; spanOutside: their spans that began before the
+       CPU issued them or ended after it saw the result by more than that error: 0, or the clocks are wrong. */
+    uint64_t spanFrame;
+    int64_t spanSubmit100ns, spanSeen100ns;
+    double spanClockErrorMs[2];
+    uint64_t spanFrames, spanOutside;
+    uint32_t spanClockTied;
+    uint32_t spanCount;
+    PushCoreStageSpan spans[PUSHCORE_STAGE_SPANS];
 } PushCoreStats;
 #define PUSHCORE_STATS_SIZE_M2C 144u        /* sizeof(PushCoreStats) before the deband fields (x64) */
 #define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to implRun (x64): before the route block */
 #define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) up to routeCostReserved (x64): before the stage block */
 #define PUSHCORE_STATS_SIZE_STAGE_COST 752u /* sizeof(PushCoreStats) up to stageReserved (x64): before the VFG fast block */
 #define PUSHCORE_STATS_SIZE_VFG_FAST 768u   /* sizeof(PushCoreStats) up to fgFast (x64, P492): before the live multiplier block */
-#define PUSHCORE_STATS_SIZE_LIVE_MULT 776u  /* sizeof(PushCoreStats) with the live multiplier block (x64, P663) */
+#define PUSHCORE_STATS_SIZE_LIVE_MULT 776u  /* sizeof(PushCoreStats) up to liveMultiplierReserved (x64, P663): before the span block */
+#define PUSHCORE_STATS_SIZE_SPANS 1608u     /* sizeof(PushCoreStats) with the span block (x64) */
 
 /* Per-source-frame GPU timestamp sample (D3D12 queue timestamps; ms, < 0 = not measured). */
 typedef struct PushCoreGpuTiming {

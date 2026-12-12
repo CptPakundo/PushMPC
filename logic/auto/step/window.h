@@ -22,8 +22,9 @@ struct Params {
     double doubleWithinMs, backoffMinS, backoffMaxS, backoffFactor;   // a step down this soon after a step up multiplies the backoff, inside these bounds
     double rateOver, rateHoldS;           // a faster playback rate: full groups over the new budget by this factor step at once; the hold after it
     int graceDown;                        // grace windows after a step down
+    int graceStart, graceRun;             // grace windows at least: after activation or an old graph's retire (the first GPU batches run cold); after Run
 };
-inline constexpr Params kParams = { 4, 1500.0, 15000.0, 1.0, 3, 0.25, 0.12, 6, 0.30, 0.10, 6, 3, 0.92, 4, 30000.0, 3000.0, 2.0, 30.0, 2.0, 1.15, 1.0, 2 };
+inline constexpr Params kParams = { 4, 1500.0, 15000.0, 1.0, 3, 0.25, 0.12, 6, 0.30, 0.10, 6, 3, 0.92, 4, 30000.0, 3000.0, 2.0, 30.0, 2.0, 1.15, 1.0, 2, 8, 2 };
 }  // namespace pm::step
 
 namespace pm {

@@ -474,7 +474,7 @@ void CPushMpcFilter::RetireOld(const char* why)
     m_retiredSwapOld = m_swap;   // P302: a swap's old graph (the swap is still open here), or the quick graph
     m_quickPhase = false;
     { std::lock_guard<std::mutex> al(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
-    m_admGrace = 8;
+    AdmPost(pm::step::PostGrace(pm::step::kParams.graceStart));
     if (m_swap) {
         // P259: the old graph sent its last frame: the new graph's multiplier paces from here (its frames come only now:
         // the copier polls the old graph until it retires), and the FG admission starts as after a reload
@@ -484,7 +484,7 @@ void CPushMpcFilter::RetireOld(const char* why)
         const int was = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
         Rung2NewGraph("swap retire", ng.level);   // P498 (c)
-        m_admGrace = ng.grace; m_ev.histN = ng.histN; m_ev.good = ng.good;
+        AdmPost(pm::step::PostNewGraph(ng.grace));
         ++m_reloads;
         Log(std::format("settings reloaded seamlessly ({}): the old graph retired {:.0f} ms after the swap started; {}; output {}x{} x{}{}", why, QpcMs(Qpc() - m_swapQpc),
             m_oi.description, m_oi.width, m_oi.height, m_oi.multiplier,
@@ -512,9 +512,9 @@ void CPushMpcFilter::RetireOld(const char* why)
     Log(std::format("quick start: the quick graph retired ({}), {:.0f} ms after it took over", why, QpcMs(Qpc() - m_quickQpc)));
     // P289 (PushMpcAdmission.h AdmissionAtQuickRetire): the full graph starts at full groups, as after a swap's retire
     // (the quick start's grace of 8 windows above stays); one line when the level changes
-    const pm::AdmQuickRetire qr = pm::AdmissionAtQuickRetire(m_cfg.admission, m_fgLevel.load(), m_ev.histN, int(m_ev.good));
+    const pm::AdmQuickRetire qr = pm::AdmissionAtQuickRetire(m_cfg.admission, m_fgLevel.load());
     Rung2NewGraph("quick start retire", qr.level);   // P498 (c)
-    m_ev.histN = qr.histN; m_ev.good = qr.good;
+    if (qr.reset) AdmPost(pm::step::PostCounts());
     if (qr.changed) Log(qr.line);
     SwapTraceEnd();   // P289: the quick start's trace span ends 2 s from here
 }
@@ -613,7 +613,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         parked = m_parkedQuick.Has();
         AskCore(m_runSettings);   // the running graph plays on as it was built
         m_swapJob = job; m_swap = true; m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
-        m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0;   // P278: the swap's excuse counts start again
+        AdmPost(pm::step::PostSwapStart());   // P278: the swap's excuse counts start again (the tick's own, taken at its top)
         m_trQuick = false; m_trSwapQpc = m_swapQpc; m_trHandoverQpc = 0; m_trEndQpc = 0; ++m_trSwapId; m_trSwapOpen = true;   // P282: trace only
         m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
     }

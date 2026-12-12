@@ -1,0 +1,572 @@
+/*
+ * pushcore_path.c: PushMPC's core through pm_pushcore.dll (Windows): opening it, its jobs, the measured class to its Auto,
+ * and its lag mode.
+ *
+ * Licence: GPL-3.0-or-later.
+ */
+#include "adapter.h"
+
+#define PC_ABI_UPDATE 3          /* the bridge's ABI with pm_pc_update and the measured class */
+#define PC_POLL_MS 5             /* one wait for pushcore */
+#define PC_WAIT_MIN 40000        /* us: the wait for the oldest picture of the lag mode, 2.5 source frames within these */
+#define PC_WAIT_MAX 250000
+#define PC_WAIT_HALVES 5          /* half source frames */
+/* H.273 code points */
+#define CP_BT2020 9
+#define CP_BT601 6
+#define CP_HLG 18
+#define SD_HEIGHT 600            /* below 1024 x this an untagged picture counts as BT.601 */
+
+bool PcOn(const struct filter_sys_t *sys) { return sys->pc.pc != NULL; }
+bool PcZeroCopy(const struct filter_sys_t *sys) { return sys->pc.zc; }
+bool PcMeasures(const struct filter_sys_t *sys) { return sys->pc.zc && sys->pc.cfg.measure && pmx_abi() >= PC_ABI_UPDATE; }
+bool PcLagging(const struct filter_sys_t *sys) { return sys->pc.lag; }
+int PcWaiting(const struct filter_sys_t *sys) { return sys->pc.pcn; }
+void PcFlush(struct filter_sys_t *sys) { if (sys->pc.pc) pmx_flush(sys->pc.pc); }
+
+/* pushcore hands out generated frames by pts: route each into the job's picture with that time, in display order */
+typedef struct { struct filter_sys_t *sys; pm_job *j; bool filled[16]; pm_pc_out dst; pm_pc_tex tex; } pc_route;
+static int RouteIndex(pc_route *r, int64_t pts100ns)
+{
+    pm_job *j = r->j;
+    for (int i = 0; i < j->n; i++) {
+        const int64_t want = (int64_t)j->outs[i]->date * 10;
+        const int64_t tol = j->n > 0 ? ((int64_t)(j->outs[0]->date - j->real->date) * 10) / 2 : 0;
+        if (!r->filled[i] && (want - pts100ns <= tol && pts100ns - want <= tol)) return i;
+    }
+    return -1;
+}
+static const pm_pc_out *RouteDest(void *user, int64_t pts100ns)
+{
+    pc_route *r = user;
+    const int i = RouteIndex(r, pts100ns);
+    if (i < 0) {
+        if (!r->sys->pc.unrouted++) { r->sys->pc.miss_pts = pts100ns; r->sys->pc.miss_want = r->j->n ? (int64_t)r->j->outs[0]->date * 10 : 0; }
+        return NULL;
+    }
+    r->sys->pc.routed++;
+    pm_yuv_out o;
+    PlanesOut(JobDst(r->j, i), WorkFormat(r->sys), WorkBps(r->sys), &o);
+    for (int p = 0; p < PM_PLANES; p++) { r->dst.data[p] = o.data[p]; r->dst.stride[p] = o.stride[p]; }
+    return &r->dst;
+}
+static void RouteDone(void *user, int64_t pts100ns)
+{
+    pc_route *r = user;
+    const int i = RouteIndex(r, pts100ns);
+    if (i < 0) return;
+    r->filled[i] = true;
+    JobUpload(r->sys, r->j, i);
+    int run = 0;
+    while (run < r->j->n && r->filled[run]) run++;
+    JobDone(r->j, run);
+}
+
+#ifdef _WIN32
+/* zero copy: generated frames go straight into the job's pictures (textures of VLC's D3D11 pool) */
+static const pm_pc_tex *RouteDestTex(void *user, int64_t pts100ns)
+{
+    pc_route *r = user;
+    const int i = RouteIndex(r, pts100ns);
+    if (i < 0) {
+        if (!r->sys->pc.unrouted++) { r->sys->pc.miss_pts = pts100ns; r->sys->pc.miss_want = r->j->n ? (int64_t)r->j->outs[0]->date * 10 : 0; }
+        return NULL;
+    }
+    pm_d3d11_picsys *ps = PicSys(r->j->outs[i]);
+    if (!ps || !ps->texture[0]) return NULL;
+    r->sys->pc.routed++;
+    r->tex.texture = ps->texture[0];
+    r->tex.slice = ps->slice_index;
+    return &r->tex;
+}
+
+static void RunJobZc(struct filter_sys_t *sys, pm_job *j)
+{
+    char err[200];
+    pm_d3d11_picsys *in = PicSys(j->src);
+    if (!in || !in->texture[0]) {
+        if (!sys->pc.errors++) snprintf(sys->pc.err, sizeof(sys->pc.err), "a picture without a D3D11 texture");
+        return;
+    }
+    if (pmx_push_d3d11(sys->pc.pc, in->texture[0], in->slice_index, (int64_t)j->src->date * 10, !j->contiguous, err, sizeof(err)) != 0) {
+        if (!sys->pc.errors++) snprintf(sys->pc.err, sizeof(sys->pc.err), "push: %s", err);
+        return;
+    }
+    pc_route r = { .sys = sys, .j = j };
+    /* inline: the pictures go out when this returns, so wait at most until the last one is due */
+    const mtime_t deadline = j->n > 0 ? j->outs[j->n - 1]->date : 0;
+    while (j->n > 0) {
+        if (JobStopped(j, true) || mdate() > deadline) break;
+        if (pmx_poll_d3d11(sys->pc.pc, PC_POLL_MS, RouteDestTex, RouteDone, &r, err, sizeof(err)) < 0) {
+            if (!sys->pc.errors++) snprintf(sys->pc.err, sizeof(sys->pc.err), "poll: %s", err);
+            break;
+        }
+    }
+    for (int guard = 0; guard < 64; guard++)
+        if (pmx_poll_d3d11(sys->pc.pc, 0, RouteDestTex, RouteDone, &r, err, sizeof(err)) <= 0) break;
+    /* what pushcore did not deliver in time shows the real frame (copied on the GPU), never a stale pool texture */
+    pm_d3d11_picsys *real = j->real ? PicSys(j->real) : NULL;
+    for (int i = 0; i < j->n; i++) {
+        if (r.filled[i]) continue;
+        pm_d3d11_picsys *o = PicSys(j->outs[i]);
+        if (real && real->texture[0] && o && o->texture[0])
+            pmx_copy_d3d11(sys->pc.pc, real->texture[0], real->slice_index, o->texture[0], o->slice_index);
+        sys->pc.zc_fallback++;
+    }
+    JobDone(j, j->n);
+}
+#endif
+
+static void RunJobPlanes(struct filter_sys_t *sys, pm_job *j)
+{
+    pm_yuv src;
+    char err[200];
+    PlanesIn(j->src, WorkFormat(sys), WorkBps(sys), &src);
+    pm_pc_planes pl;
+    for (int p = 0; p < PM_PLANES; p++) { pl.data[p] = src.data[p]; pl.stride[p] = src.stride[p]; }
+    if (pmx_push(sys->pc.pc, &pl, (int64_t)j->src->date * 10, !j->contiguous, err, sizeof(err)) != 0) {
+        if (!sys->pc.errors++) snprintf(sys->pc.err, sizeof(sys->pc.err), "push: %s", err);
+    } else {
+        /* collect until every picture is filled or the last one's display time has passed, then take whatever else
+         * pushcore has finished (its real frames above all: they hold its queue until they are returned) */
+        pc_route r = { .sys = sys, .j = j };
+        const mtime_t deadline = j->n > 0 ? j->outs[j->n - 1]->date : 0;
+        while (j->n > 0) {
+            if (JobStopped(j, true) || mdate() > deadline) break;
+            if (pmx_poll(sys->pc.pc, PC_POLL_MS, RouteDest, RouteDone, &r, err, sizeof(err)) < 0) {
+                if (!sys->pc.errors++) snprintf(sys->pc.err, sizeof(sys->pc.err), "poll: %s", err);
+                break;
+            }
+        }
+        for (int guard = 0; guard < 64; guard++)
+            if (pmx_poll(sys->pc.pc, 0, RouteDest, RouteDone, &r, err, sizeof(err)) <= 0) break;
+    }
+}
+void PcRunJob(struct filter_sys_t *sys, pm_job *j)
+{
+#ifdef _WIN32
+    if (sys->pc.zc) { RunJobZc(sys, j); return; }
+#endif
+    RunJobPlanes(sys, j);
+}
+
+/* the measured class on the pushcore route (see the header): Auto decides again with it, warm (pm_pc_update), at most
+ * once per 10 s, with no job in flight; true when pushcore was reloaded (its pair starts over: the next frame has none) */
+static const char *ClassName(int cls)
+{
+    static const char *const n[] = { "measuring", "drawn animation", "3D CG animation", "not drawn", "game footage" };
+    return n[cls >= 0 && cls <= 4 ? cls : 0];
+}
+static picture_t *LagCopy(filter_t *f, struct filter_sys_t *sys, picture_t *src);
+bool PcContent(filter_t *f, struct filter_sys_t *sys)
+{
+    if (!sys->pc.pc || pmx_abi() < PC_ABI_UPDATE) return false;
+    int cls, cg;
+    ContentClass(sys, &cls, &cg);
+    const int cls0 = cls, cg0 = cg;
+    if (sys->pc.zc) {
+        pm_pc_info i;
+        memset(&i, 0, sizeof(i));
+        i.struct_size = sizeof(i);
+        if (pmx_output(sys->pc.pc, &i) != 0) return false;
+        cls = i.measured_class; cg = i.measured_cg;
+        if (cls && (cls != cls0 || (cg != 0) != (cg0 != 0))) {   /* the log, as ContentMeasure */
+            msg_Info(f, "PushMPC: content %s%s, measured on the GPU", ClassName(cls), cls == 1 ? (cg ? ", rendered 3D CG" : ", hand-drawn") : "");
+            ContentSet(sys, cls, cg);
+        }
+    }
+    /* PUSHMPC_VLC_DRAWN: unset follows the measured class, 0 off, anything else on (tests; also before anything is
+     * measured, e.g. without the content library, which the test runner does not install next to the module) */
+    const char *ov = getenv("PUSHMPC_VLC_DRAWN");
+    const bool forced = ov && *ov && ov[0] != '0';
+    if (cls == 0 && !forced) return false;
+    const mtime_t now = mdate();
+    /* held frames follow the measured class (DrawnPolicy holdRepair: drawn, hand-drawn or CG), at most once per 30 s,
+     * where the output pictures can wait (the zero-copy ring, or heap pictures with pushmpc_out) */
+    const bool can_lag = OptInt(VLC_OBJECT(f), CFG "hold-repair", 1) != 0 && PicsCanWait(f, sys, sys->pc.zc);
+    const bool want = can_lag && (ov && *ov ? forced : cls == 1);
+    const bool held_change = want != sys->pc.held && (!sys->pc.held_at || now - sys->pc.held_at >= 30 * CLOCK_FREQ);
+    if (!held_change) {
+        if (cls == sys->pc.cls && cg == sys->pc.cg) return false;
+        if (sys->pc.class_at && now - sys->pc.class_at < 10 * CLOCK_FREQ) return false;
+    }
+    const bool held = held_change ? want : sys->pc.held;
+    sys->pc.class_at = now;
+    sys->pc.cls = cls; sys->pc.cg = cg;
+    pm_pc_cfg c = sys->pc.cfg;
+    c.content_class = cls; c.content_cg = cg;
+    c.real_out = sys->pc.lag || held ? 1 : 0;
+    c.held_frames = held ? PM_PC_AUTO : 0; c.held_wait = held ? 1 : 0; c.deband = held ? PM_PC_AUTO : 0;
+    char err[200] = "";
+    const int r = pmx_update(sys->pc.pc, &c, err, sizeof(err));
+    if (held_change) sys->pc.held_at = now;
+    if (r >= 0) {
+        pm_pc_info i;
+        memset(&i, 0, sizeof(i));
+        i.struct_size = sizeof(i);
+        sys->pc.cfg = c;
+        if (c.real_out && !sys->pc.lag) {   /* lag mode from the next picture on */
+            sys->pc.lag = true;
+            WorkerIdle(sys, false);
+            PicsGrow(sys, (PM_PC_LAG + 2) * (PaceK(sys) + 1) + 8);
+            picture_t *waiting = PrevTake(sys);
+            if (waiting) {   /* the frame still waiting: lag mode's first stand-in (pushcore dropped its pair in the reload) */
+                sys->pc.fb = LagCopy(f, sys, waiting);
+                sys->pc.prev_date = waiting->date;
+                sys->pc.have_prev = sys->pc.fb != NULL;
+                picture_Release(waiting);
+            }
+        }
+        const bool was = sys->pc.held;
+        sys->pc.held = held && pmx_output(sys->pc.pc, &i) == 0 && i.held_frames > 0;
+        if (was != sys->pc.held) {
+            sys->pc.held_switches++;
+            msg_Info(f, "PushMPC: content %s: pushcore %s", ClassName(cls),
+                     sys->pc.held ? "re-times held frames from here (every picture is pushcore's, up to 14 source frames later)" : "no longer re-times held frames");
+        }
+    }
+    if (r == 0) {
+        sys->pc.updates++;
+        msg_Info(f, "PushMPC: content %s%s: pushcore's Auto decided again: %s", ClassName(cls), cg ? " (rendered 3D CG)" : "", pmx_describe(sys->pc.pc));
+        return true;
+    }
+    if (r == 1) msg_Dbg(f, "PushMPC: content %s%s: pushcore's settings stay", ClassName(cls), cg ? " (rendered 3D CG)" : "");
+    else msg_Warn(f, "PushMPC: content %s: pushcore's settings not changed (%s)", ClassName(cls), err);
+    return false;
+}
+
+/* ---- pushcore's lag mode (see the header): every picture from pushcore, routed by its time into an output picture,
+ * given out in order once it is in, or as the stand-in copy once pushcore cannot deliver it any more */
+typedef struct { filter_t *f; struct filter_sys_t *sys; pm_pc_out dst; pm_pc_tex tex; int idx; } pc_lag_route;
+static int LagIndex(struct filter_sys_t *sys, int64_t pts100ns)
+{
+    const int64_t tol = PaceTolerance(sys);
+    int best = -1; int64_t bd = INT64_MAX;
+    for (int i = 0; i < sys->pc.pcn; i++) {
+        if (sys->pc.pcq[i].pic || sys->pc.pcq[i].routing) continue;
+        const int64_t d = llabs((int64_t)sys->pc.pcq[i].date * 10 - pts100ns);
+        if (d <= tol && d < bd) { best = i; bd = d; }
+    }
+    return best;
+}
+static picture_t *LagRouteNew(pc_lag_route *r, int64_t pts100ns)
+{
+    const int i = LagIndex(r->sys, pts100ns);
+    if (i < 0) { r->sys->pc.unrouted++; return NULL; }
+    picture_t *o = NewOut(r->f, r->sys);
+    if (!o) return NULL;
+    r->sys->pc.pcq[i].routing = o;
+    r->idx = i;
+    r->sys->pc.routed++;
+    return o;
+}
+static const pm_pc_out *LagDest(void *user, int64_t pts100ns)
+{
+    pc_lag_route *r = user;
+    picture_t *o = LagRouteNew(r, pts100ns);
+    if (!o) return NULL;
+    pm_yuv_out y;
+    PlanesOut(o, WorkFormat(r->sys), WorkBps(r->sys), &y);
+    for (int p = 0; p < PM_PLANES; p++) { r->dst.data[p] = y.data[p]; r->dst.stride[p] = y.stride[p]; }
+    return &r->dst;
+}
+#ifdef _WIN32
+static const pm_pc_tex *LagDestTex(void *user, int64_t pts100ns)
+{
+    pc_lag_route *r = user;
+    picture_t *o = LagRouteNew(r, pts100ns);
+    if (!o) return NULL;
+    pm_d3d11_picsys *ps = PicSys(o);
+    if (!ps || !ps->texture[0]) { r->sys->pc.pcq[r->idx].routing = NULL; picture_Release(o); return NULL; }
+    r->tex.texture = ps->texture[0];
+    r->tex.slice = ps->slice_index;
+    return &r->tex;
+}
+#endif
+static void LagDone(void *user, int64_t pts100ns)
+{
+    pc_lag_route *r = user;
+    struct filter_sys_t *sys = r->sys;
+    for (int i = 0; i < sys->pc.pcn; i++)
+        if (sys->pc.pcq[i].routing) {
+            const int64_t d = llabs((int64_t)sys->pc.pcq[i].date * 10 - pts100ns);
+            if (d <= PaceTolerance(sys)) { sys->pc.pcq[i].pic = sys->pc.pcq[i].routing; sys->pc.pcq[i].routing = NULL; return; }
+        }
+}
+/* a copy of src into an output picture (the stand-in); NULL when there is no picture or no copy */
+static picture_t *LagCopy(filter_t *f, struct filter_sys_t *sys, picture_t *src)
+{
+    if (!src) return NULL;
+    picture_t *o = NewOut(f, sys);
+    if (!o) return NULL;
+#ifdef _WIN32
+    if (sys->pc.zc) {
+        pm_d3d11_picsys *a = PicSys(src), *b = PicSys(o);
+        if (!a || !b || !a->texture[0] || !b->texture[0] ||
+            pmx_copy_d3d11(sys->pc.pc, a->texture[0], a->slice_index, b->texture[0], b->slice_index) != 0) { picture_Release(o); return NULL; }
+    } else
+#endif
+    picture_Copy(o, src);
+    picture_CopyProperties(o, src);
+    o->date = src->date;
+    o->p_next = NULL;
+    return o;
+}
+void PcLagDrop(struct filter_sys_t *sys)
+{
+    for (int i = 0; i < sys->pc.pcn; i++) {
+        if (sys->pc.pcq[i].pic) picture_Release(sys->pc.pcq[i].pic);
+        if (sys->pc.pcq[i].routing) picture_Release(sys->pc.pcq[i].routing);
+        if (sys->pc.pcq[i].fb) picture_Release(sys->pc.pcq[i].fb);
+    }
+    sys->pc.pcn = 0;
+    if (sys->pc.fb) { picture_Release(sys->pc.fb); sys->pc.fb = NULL; }
+    sys->pc.have_prev = false;
+}
+picture_t *PcLagFilter(filter_t *f, struct filter_sys_t *sys, picture_t *cur, picture_t *work, bool reloaded)
+{
+    char err[200] = "";
+    const mtime_t dt = sys->pc.have_prev ? cur->date - sys->pc.prev_date : 0;
+    const bool contiguous = !reloaded && sys->pc.have_prev && PaceFollows(sys, dt);
+    picture_t *fb = LagCopy(f, sys, work);     /* before the push: what this frame's interval shows where pushcore misses */
+    if (fb) { picture_CopyProperties(fb, cur); fb->date = cur->date; }
+    int pushed = -1;
+#ifdef _WIN32
+    if (sys->pc.zc) {
+        pm_d3d11_picsys *in = PicSys(cur);
+        if (in && in->texture[0]) pushed = pmx_push_d3d11(sys->pc.pc, in->texture[0], in->slice_index, (int64_t)cur->date * 10, !contiguous, err, sizeof(err));
+    } else
+#endif
+    {
+        pm_yuv src;
+        PlanesIn(work, WorkFormat(sys), WorkBps(sys), &src);
+        pm_pc_planes pl;
+        for (int p = 0; p < PM_PLANES; p++) { pl.data[p] = src.data[p]; pl.stride[p] = src.stride[p]; }
+        pushed = pmx_push(sys->pc.pc, &pl, (int64_t)cur->date * 10, !contiguous, err, sizeof(err));
+    }
+    if (pushed != 0 && !sys->pc.errors++) snprintf(sys->pc.err, sizeof(sys->pc.err), "push: %s", err);
+    if (work != cur) picture_Release(work);
+    picture_Release(cur);                       /* the bridge copied it: no decoder surface is kept */
+    if (sys->pc.have_prev) {                    /* the interval that ended: its real picture and k - 1 generated ones */
+        if (!contiguous) FramesRestart(sys);
+        const int n = contiguous ? PaceK(sys) : 1;
+        for (int j = 0; j < n && sys->pc.pcn < PM_PCQ; j++) {
+            sys->pc.pcq[sys->pc.pcn].date = sys->pc.prev_date + (contiguous ? dt * j / PaceK(sys) : 0);
+            sys->pc.pcq[sys->pc.pcn].pic = sys->pc.pcq[sys->pc.pcn].routing = NULL;
+            sys->pc.pcq[sys->pc.pcn].fb = sys->pc.fb ? picture_Hold(sys->pc.fb) : NULL;
+            sys->pc.pcq[sys->pc.pcn].age = 0;
+            sys->pc.pcq[sys->pc.pcn].real = j == 0;
+            sys->pc.pcn++;
+        }
+    }
+    if (sys->pc.fb) picture_Release(sys->pc.fb);
+    sys->pc.fb = fb;
+    sys->pc.prev_date = cur->date;
+    sys->pc.have_prev = true;
+    /* route what pushcore has finished; wait (2.5 source frames at most) only when the oldest picture is due */
+    const int lag = sys->pc.held ? PM_PC_LAG : 1;
+    pc_lag_route r = { .f = f, .sys = sys };
+    bool wait = sys->pc.pcn > 0 && !sys->pc.pcq[0].pic && sys->pc.pcq[0].age >= lag;
+    mtime_t full = PaceInterval(sys) * PC_WAIT_HALVES / 2;
+    full = full < PC_WAIT_MIN ? PC_WAIT_MIN : full > PC_WAIT_MAX ? PC_WAIT_MAX : full;
+    const mtime_t deadline = mdate() + full;
+    for (int guard = 0; guard < 256; guard++) {
+        int got;
+#ifdef _WIN32
+        if (sys->pc.zc) got = pmx_poll_d3d11(sys->pc.pc, wait ? PC_POLL_MS : 0, LagDestTex, LagDone, &r, err, sizeof(err));
+        else
+#endif
+        got = pmx_poll(sys->pc.pc, wait ? PC_POLL_MS : 0, LagDest, LagDone, &r, err, sizeof(err));
+        if (got < 0) { if (!sys->pc.errors++) snprintf(sys->pc.err, sizeof(sys->pc.err), "poll: %s", err); break; }
+        if (wait && (sys->pc.pcq[0].pic || mdate() > deadline)) wait = false;
+        if (!wait && got == 0) break;
+    }
+    for (int i = 0; i < sys->pc.pcn; i++)          /* routed but never completed: not delivered */
+        if (sys->pc.pcq[i].routing) { picture_Release(sys->pc.pcq[i].routing); sys->pc.pcq[i].routing = NULL; }
+    for (int i = 0; i < sys->pc.pcn; i++) sys->pc.pcq[i].age++;
+    /* give out in order: what is in; a missing one once it is too old or a later one is in (pushcore keeps order) */
+    picture_t *head = NULL, *tail = NULL;
+    while (sys->pc.pcn > 0) {
+        bool later = false;
+        for (int i = 1; i < sys->pc.pcn && !later; i++) later = sys->pc.pcq[i].pic != NULL;
+        if (!sys->pc.pcq[0].pic && sys->pc.pcq[0].age <= lag && !later) break;
+        picture_t *o = sys->pc.pcq[0].pic;
+        if (o) { if (sys->pc.pcq[0].fb) picture_CopyProperties(o, sys->pc.pcq[0].fb); if (!sys->pc.pcq[0].real) FramesGenerated(sys); }
+        else { o = LagCopy(f, sys, sys->pc.pcq[0].fb); sys->pc.lag_missed++; }
+        if (o) {
+            o->date = sys->pc.pcq[0].date;
+            o->b_force = false;
+            o->p_next = NULL;
+            if (tail) tail->p_next = o; else head = o;
+            tail = o;
+            FramesOut(sys, 1); sys->pc.lag_out++;
+        }
+        if (sys->pc.pcq[0].fb) picture_Release(sys->pc.pcq[0].fb);
+        memmove(&sys->pc.pcq[0], &sys->pc.pcq[1], (size_t)(--sys->pc.pcn) * sizeof(sys->pc.pcq[0]));
+    }
+    return head;
+}
+
+static void FillPcc(pm_pc_cfg *pcc, const video_format_t *v, int bits, int smoother, double hz, int warp)
+{
+    const int w = (int)v->i_visible_width, h = (int)v->i_visible_height;
+    memset(pcc, 0, sizeof(*pcc));
+    pcc->abi = PM_PC_ABI;
+    pcc->width = (uint32_t)w; pcc->height = (uint32_t)h; pcc->bits = bits;
+    pcc->fps_num = (int)v->i_frame_rate; pcc->fps_den = (int)v->i_frame_rate_base;
+    const bool uhd = w >= 3200 || h >= 1800;
+    pcc->matrix = v->space == COLOR_SPACE_BT2020 ? CP_BT2020 : v->space == COLOR_SPACE_BT601 ? CP_BT601 :
+                  v->space == COLOR_SPACE_BT709 ? 1 : (w >= 1024 || h >= SD_HEIGHT ? (uhd && bits > 8 ? CP_BT2020 : 1) : CP_BT601);
+    pcc->transfer = v->transfer == TRANSFER_FUNC_SMPTE_ST2084 ? 16 : v->transfer == TRANSFER_FUNC_HLG ? CP_HLG : 1;
+    pcc->primaries = v->primaries == COLOR_PRIMARIES_BT2020 ? CP_BT2020 : pcc->matrix == CP_BT2020 ? CP_BT2020 : 1;
+    pcc->range = v->b_color_range_full ? 2 : 1;
+    PM_PC_CFG_STATIC_META(pcc, v);   /* HDR10 static metadata (0 = absent) */
+    pcc->smoother = smoother;
+    pcc->display_hz = hz;
+    pcc->warp = warp;
+    /* ABI 3: the source size, VLC's own real frames (the module's header says why), Auto told the measured class later */
+    pcc->struct_size = sizeof(*pcc);
+    pcc->sr = 0;
+    pcc->anime_model = PM_PC_ANIME_NONE;
+    pcc->held_frames = 0;
+    pcc->deband = 0;
+    pcc->real_out = 0;
+    pcc->held_wait = 0;
+}
+
+#ifdef _WIN32
+/* zero copy: pushcore on the D3D11 device of VLC's own pictures (a picture of the vout's pool tells which), with VLC's
+ * context lock */
+static pm_pc *ZcOpen(filter_t *f, const pm_pc_cfg *pcc, int *k, pm_ring **ring, char *err, size_t n)
+{
+    *ring = NULL;
+    picture_t *p = filter_NewPicture(f);
+    pm_d3d11_picsys *ps = p ? PicSys(p) : NULL;
+    if (!ps || !ps->context || !ps->texture[0]) {
+        snprintf(err, n, "no D3D11 picture from VLC's pool");
+        if (p) picture_Release(p);
+        return NULL;
+    }
+    const DXGI_FORMAT want = pcc->bits > 8 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
+    D3D11_TEXTURE2D_DESC td;
+    ID3D11Texture2D_GetDesc(ps->texture[0], &td);
+    if (td.Format != want) {
+        snprintf(err, n, "VLC's pictures are DXGI format %d, not %s", (int)td.Format, pcc->bits > 8 ? "P010" : "NV12");
+        picture_Release(p);
+        return NULL;
+    }
+    ID3D11Device *dev = NULL;
+    ID3D11DeviceContext_GetDevice(ps->context, &dev);
+    HANDLE mutex = NULL;
+    UINT size = sizeof(mutex);
+    if (FAILED(ID3D11DeviceContext_GetPrivateData(ps->context, &PM_GUID_CONTEXT_MUTEX, &size, &mutex)) || size != sizeof(mutex))
+        mutex = NULL;
+    if (!dev) { picture_Release(p); snprintf(err, n, "no D3D11 device"); return NULL; }
+    pm_pc *pc = pmx_open_d3d11(pcc, dev, mutex, k, err, n);
+    ID3D11Device_Release(dev);   /* pushcore holds its own reference */
+    /* our own output pictures, so the multiplier is not capped by VLC's 4-picture pool (pushmpc-zerocopy-ring=0: the
+     * pool only) */
+    if (pc && *k > 1 && OptInt(VLC_OBJECT(f), CFG "zerocopy-ring", 1))
+        *ring = RingNew(ps->texture[0], ps->context, PM_POOL_FRAMES * *k + 4);
+    picture_Release(p);
+    return pc;
+}
+#endif
+
+/* what the player says beside the format: the logos, full screen */
+static void FillHost(filter_t *f, pm_pc_cfg *pcc)
+{
+    pcc->hud_lock = HudLockMode(VLC_OBJECT(f));   /* Steady logos: VLC's auto keeps the PushMPC setting */
+    pcc->fullscreen = var_InheritBool(f, "fullscreen") ? 1 : 0;   /* Auto: the renderer's share per shown frame, G-SYNC fullscreen-only */
+}
+#ifdef _WIN32
+/* hardware-decoded D3D11 pictures with pushcore: no copies at all (pushmpc-zerocopy=0 = the copy path) */
+int PcOpenZeroCopy(filter_t *f, struct filter_sys_t *sys, int *bits, char *why, size_t nwhy)
+{
+    const video_format_t *v = &f->fmt_in.video;
+    const int engine = (int)OptInt(VLC_OBJECT(f), CFG "engine", 0), smoother = (int)OptInt(VLC_OBJECT(f), CFG "smoother", 0);
+    if (!((v->i_chroma == VLC_CODEC_D3D11_OPAQUE || v->i_chroma == VLC_CODEC_D3D11_OPAQUE_10B) &&
+        (engine == 0 || engine == 2) && smoother != 1 && OptInt(VLC_OBJECT(f), CFG "zerocopy", 1) && pmx_has_d3d11())) return 0;
+    double zhz = OptFloat(VLC_OBJECT(f), CFG "display-hz", 0.0);
+    if (zhz <= 0) zhz = pm_display_hz();
+    pm_pc_cfg pcc;
+    FillPcc(&pcc, v, v->i_chroma == VLC_CODEC_D3D11_OPAQUE_10B ? 10 : 8, smoother, zhz, OptInt(VLC_OBJECT(f), CFG "warp", 0) ? 1 : 0);
+    FillHost(f, &pcc);
+    pcc.measure = OptInt(VLC_OBJECT(f), CFG "content", 1) ? 1 : 0;   /* ContentDetect on VLC's textures, on the GPU (in the bridge) */
+    int pk = 1;
+    pm_ring *ring = NULL;
+    char err[300] = "";
+    /* Auto at x1 here: pushcore is not opened at all (the Direct3D 11 output's upscaler may hold it: one pushcore
+     * per player, and an open takes it over); an older bridge cannot say: open and see, as before */
+    int dk = 1;
+    if (pmx_decide(&pcc, &dk, err, sizeof(err)) > 0 && dk <= 1)
+        snprintf(err, sizeof(err), "pushcore's Auto runs x1 here (decided without opening it)");
+    else
+        sys->pc.pc = ZcOpen(f, &pcc, &pk, &ring, err, sizeof(err));
+    if (sys->pc.pc && pk > 1) {
+        sys->pc.zc = true;
+        sys->pc.cfg = pcc;
+        PicsSetRing(sys, ring);
+        *bits = pcc.bits;
+        snprintf(why, nwhy, "pushcore: %s", pmx_describe(sys->pc.pc));
+        return pk > 16 ? 16 : pk;
+    } else {
+        if (sys->pc.pc) { pmx_close(sys->pc.pc); sys->pc.pc = NULL; snprintf(err, sizeof(err), "pushcore runs x1 here"); }
+        msg_Dbg(f, "PushMPC: zero copy not used (%s): the copy path", err);
+    }
+    return 0;
+}
+#endif
+/* pushcore on CPU planes (Windows, PushMPC's core installed) */
+int PcOpen(filter_t *f, struct filter_sys_t *sys, int engine, int smoother, int bits, double hz, char *why, size_t nwhy)
+{
+    const video_format_t *v = &f->fmt_in.video;
+    int k = 0;
+    pm_pc_cfg pcc;
+    FillPcc(&pcc, v, bits, smoother, hz, OptInt(VLC_OBJECT(f), CFG "warp", 0) ? 1 : 0);
+    FillHost(f, &pcc);
+    int pk = 1;
+    char err[300] = "";
+    int dk = 1;
+    const int dr = pmx_decide(&pcc, &dk, err, sizeof(err));   /* x1: not opened (see the zero-copy path above) */
+    if (dr > 0 && dk <= 1) {
+        k = 1;
+        snprintf(why, nwhy, "pushcore: %s; x1, not opened", err);
+    } else
+        sys->pc.pc = pmx_open(&pcc, &pk, err, sizeof(err));
+    if (sys->pc.pc) {
+        sys->pc.cfg = pcc;
+        k = pk < 1 ? 1 : pk > 16 ? 16 : pk;
+        snprintf(why, nwhy, "pushcore: %s", pmx_describe(sys->pc.pc));
+        if (k <= 1) { pmx_close(sys->pc.pc); sys->pc.pc = NULL; }
+    } else if (dr > 0 && dk <= 1) {
+        msg_Dbg(f, "PushMPC: %s", why);
+    } else if (engine == 2) {
+        msg_Warn(f, "PushMPC: pushcore unavailable (%s)", err);
+    } else {
+        msg_Dbg(f, "PushMPC: pushcore not used (%s): portable engine", err);
+    }
+    return k;
+}
+
+void PcCloseLag(filter_t *f, struct filter_sys_t *sys)
+{
+    if (sys->pc.lag)
+        msg_Info(f, "PushMPC: pushcore's lag mode: %" PRIu64 " pictures, %" PRIu64 " not delivered (the decoded frame stood in), held frames switched %" PRIu64 " times",
+                 sys->pc.lag_out, sys->pc.lag_missed, sys->pc.held_switches);
+}
+void PcClose(filter_t *f, struct filter_sys_t *sys)
+{
+    if (!sys->pc.pc) return;
+    msg_Info(f, "PushMPC: pushcore routed %" PRIu64 " generated frames, %" PRIu64 " not matched (first at %" PRId64
+             " for %" PRId64 "), %" PRIu64 " errors%s%s", sys->pc.routed, sys->pc.unrouted, sys->pc.miss_pts, sys->pc.miss_want,
+             sys->pc.errors, sys->pc.errors ? ", first: " : "", sys->pc.err);
+    if (sys->pc.updates) msg_Info(f, "PushMPC: pushcore's Auto decided again %" PRIu64 " times with the measured content", sys->pc.updates);
+    if (sys->pc.zc)
+        msg_Info(f, "PushMPC: zero copy on VLC's D3D11 device; %" PRIu64 " generated pictures not delivered in time "
+                 "(the real frame shown); %" PRIu64 " from our own texture ring", sys->pc.zc_fallback, PicsCounts(sys).ring);
+    pmx_close(sys->pc.pc);
+#ifdef _WIN32
+    PicsDropRing(sys);
+#endif
+}

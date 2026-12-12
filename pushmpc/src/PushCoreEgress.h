@@ -5,6 +5,7 @@
 #pragma once
 #include "PushCoreHdrCurve.h"
 #include "StageCost.h"
+#include "engine/src/gpu_timers.h"
 #include "veyra/pipeline/FrameBatch.h"   // FrameLease
 #include "pushmpc/pushcore_abi.h"
 #include <d3d11_4.h>
@@ -34,12 +35,13 @@ struct Egress {
     uint32_t copyNext = 0;
     std::atomic<bool> curveFailed{false}; // HDRC-2d3 (atomic: the resolve reads it via curveMode on any thread): the curve ring or pass was not made: the curve stays off until the next egress build
     // HDRC-9: the curve pass's GPU time (StageCost Curve): a timestamp pair per copy list (span of a list of only curve passes / its
-    // passes), read when that list's allocator is next reused (its fence passed: allocatorFree). No heap = not measured
-    Microsoft::WRL::ComPtr<ID3D12QueryHeap> curveQ;
-    Microsoft::WRL::ComPtr<ID3D12Resource> curveQBuf;
-    const uint64_t* curveQMap = nullptr;
-    double curveTsPerMs = 0;
-    uint32_t curveQPasses[kCopyLists]{};
+    // passes). Not ready = not measured
+    pushmpc::core::GpuTimer12 curveTimer;
+    void collectCurveTimes() {
+        Core& c = core();
+        if (!curveTimer.ready()) return;
+        curveTimer.collect(c.fence12->GetCompletedValue(), [&](const pushmpc::core::TickSpan& s) { c.stage.push(pushmpc::stagecost::Curve, s.ms() / s.tag); c.spans.add(pushmpc::stagecost::Curve, s); });
+    }
     void clearRings() {
         outSlots.clear();
         outNext = 0;
@@ -47,7 +49,7 @@ struct Egress {
         curveNext = 0;
         curvePass = {};
         curveFailed = false;
-        for (auto& n : curveQPasses) n = 0;
+        curveTimer.reset();
     }
     // The curve ring + pass, made on first use. false = not made (logged once): the caller hands the frame out without the curve
     bool curveReady(uint32_t count) {
@@ -56,7 +58,7 @@ struct Egress {
         const char* t = std::getenv("PUSHMPC_TEST_CURVE_FAIL");   // TEST ONLY: =1 forces this failure
         if (!(t && *t == '1') && makeRing(curveSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS |
                 D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) && curvePass.make(core().ctx.device(), count * kCopyLists)) {
-            if (!curveQ) makeCurveTimer();
+            if (!curveTimer.ready() && !curveTimer.init(core().ctx.device(), core().ring.queue(), kCopyLists)) veyra::log::warn("pushcore", "HDR curve: no GPU timestamps (its cost is not measured)");
             return true;
         }
         curveSlots.clear();
@@ -65,19 +67,6 @@ struct Egress {
         core().resolveHdrHint();   // the output info now says not rewritten + the source's values (hosts re-read it)
         veyra::log::error("pushcore", "HDR curve: ring or pass not made: the curve is off until the next egress build");
         return false;
-    }
-    void makeCurveTimer() {
-        Core& c = core();
-        D3D12_QUERY_HEAP_DESC qh{}; qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qh.Count = 2 * kCopyLists;
-        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
-        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 16 * kCopyLists; bd.Height = 1; bd.DepthOrArraySize = 1;
-        bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        uint64_t freq = 0; void* map = nullptr;
-        if (SUCCEEDED(c.ctx.device()->CreateQueryHeap(&qh, IID_PPV_ARGS(&curveQ))) &&
-            SUCCEEDED(c.ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&curveQBuf))) &&
-            SUCCEEDED(c.ring.queue()->GetTimestampFrequency(&freq)) && freq > 0 && SUCCEEDED(curveQBuf->Map(0, nullptr, &map))) {
-            curveQMap = static_cast<const uint64_t*>(map); curveTsPerMs = double(freq) / 1000.0;
-        } else { curveQ.Reset(); curveQBuf.Reset(); curveQMap = nullptr; veyra::log::warn("pushcore", "HDR curve: no GPU timestamps (its cost is not measured)"); }
     }
     // The ring the next graph frame (mode = curveMode, as handOut's) goes into is held by the host: the curve ring for a curved
     // frame, else the copy ring in COPY mode (a ring not made yet is not full). Nothing changes until frames return
@@ -128,7 +117,7 @@ struct Egress {
     }
 
     // The egress list for the frames handed out in this poll (copy or curve pass into a ring slot); readyValue = its signal.
-    struct CopyJob { ID3D12Resource* src; OutSlot* dst; int mode; pushmpc::hdrcurve::Constants k; };
+    struct CopyJob { ID3D12Resource* src; OutSlot* dst; int mode; pushmpc::hdrcurve::Constants k; uint64_t frame; };   // frame: the output's source frame
     std::vector<CopyJob> copyJobs;
     std::vector<uint32_t> copyWaiting;   // indices into the poll's frames[] awaiting the copy's fence value
     std::vector<std::shared_ptr<veyra::pipeline::FrameLease>> pendingCopyLeases;
@@ -139,10 +128,9 @@ struct Egress {
         if (!c.allocatorFree(copyAllocValue[a], "copy egress list")) return c.fail("copy egress: the copy list's last copies did not finish");
         if (c.hrFail(copyAlloc[a]->Reset(), "copy allocator reset")) return PUSHCORE_ERROR;
         if (c.hrFail(copyList->Reset(copyAlloc[a].Get(), nullptr), "copy list reset")) return PUSHCORE_ERROR;
-        if (const uint32_t n = std::exchange(curveQPasses[a], 0); n && curveQMap && curveQMap[2 * a + 1] > curveQMap[2 * a])   // list a's last use
-            c.stage.push(pushmpc::stagecost::Curve, double(curveQMap[2 * a + 1] - curveQMap[2 * a]) / curveTsPerMs / n);
-        const bool timed = curveQ && std::all_of(copyJobs.begin(), copyJobs.end(), [](const CopyJob& j) { return j.mode >= 0; });
-        if (timed) copyList->EndQuery(curveQ.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * a);
+        collectCurveTimes();   // list a's last use among them
+        const bool timed = curveTimer.ready() && std::all_of(copyJobs.begin(), copyJobs.end(), [](const CopyJob& j) { return j.mode >= 0; });
+        if (timed) curveTimer.begin(copyList.Get(), a, copyJobs.front().frame);
         for (const auto& j : copyJobs) {
             auto* dst = j.dst->res.Get();
             const bool pass = j.mode >= 0;
@@ -158,21 +146,18 @@ struct Egress {
             std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
             copyList->ResourceBarrier(2, b);
         }
-        if (timed) {
-            copyList->EndQuery(curveQ.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * a + 1);
-            copyList->ResolveQueryData(curveQ.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * a, 2, curveQBuf.Get(), 16ull * a);
-            curveQPasses[a] = uint32_t(copyJobs.size());
-        }
+        if (timed) curveTimer.end(copyList.Get(), a, uint32_t(copyJobs.size()));
         if (c.hrFail(copyList->Close(), "copy list close")) return PUSHCORE_ERROR;
         // The D3D11 side must be done with every destination before the copy overwrites it.
         uint64_t release = 0;
         for (const auto& j : copyJobs) release = std::max(release, j.dst->releaseValue);
-        release = std::max(release, c.composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
+        release = std::max(release, c.hold.composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
         if (release) c.ring.queue()->Wait(c.fence11in12.Get(), release);
         ID3D12CommandList* lists[] = {copyList.Get()};
         c.ring.queue()->ExecuteCommandLists(1, lists);
         if (c.hrFail(c.ring.queue()->Signal(c.fence12.Get(), ++c.value12), "D3D12 Signal(copy)")) return PUSHCORE_ERROR;
         copyAllocValue[a] = c.value12;
+        if (timed) curveTimer.submitted(a, c.value12);
         for (auto k : copyWaiting) frames[k].readyValue = c.value12;
         copyJobs.clear();
         copyWaiting.clear();

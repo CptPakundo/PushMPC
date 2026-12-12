@@ -5,6 +5,9 @@
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../logic/auto/decide.h"   // Decide: the plan (with its facts, costs, GPU table, methods and the settings)
 #include "../../logic/auto/step/plan.h"   // the Auto tick's plan step (LadderUpCapNext with it)
+#include "../../logic/auto/step/cap.h"    // the delivery check's window step (DeliveryCap with it)
+#include "../../logic/auto/step/gates.h"  // the Auto tick's small gates (RouteDwell and NrCutHold with them)
+#include "../../logic/auto/step/keeps.h"  // what a delivery-cap step keeps as it runs
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
 #include "PushMpcPacing.h"   // the deliverer's timing rules (and the one cadence rule, logic/auto/cadence.h)
@@ -128,34 +131,6 @@ inline bool RouteGrowthApplies(uint32_t runningMultiplier, uint32_t newMultiplie
 {
     return newMultiplier < runningMultiplier;
 }
-// W3c: Neural Rendering Auto's switch-off for measured hand-drawn animation lands at the next scene cut, not mid-shot. One
-// Step per Auto tick, with the class Decide sees (after the settle gate). cuts: a scene-cut counter (the host's: the
-// artifact meter's cut-closed shots + pushcore's cut guard count, which counts only with frame generation); the baseline is
-// the count when the hold starts, and a counter that went down (a new core) re-bases. Without any cut signal (NR at 1x and no
-// meter cut) the hold lasts until the next input change (settings / display / rate: a rebuild comes anyway) or a new file.
-// W3c-2: the filter's Auto tick feeds it (PushMpcFilter.cpp AutoLoop: the cut count, the Step call, the apply-now clamp).
-struct NrCutHold {
-    int state = 0;            // Source::nrCut
-    uint64_t baseCuts = 0;
-    bool released = false;    // this Step released the hold at a cut (the host applies the plan at once)
-    void NewFile() { *this = {}; }
-    // nrAuto: the drop-down is Auto with an NR runtime; pickOff: NrAutoPick says off for the class Decide sees; nrRunning: the
-    // running graph has NR on; inputChange: an input changed this tick (its rebuild carries the switch-off)
-    int Step(bool nrAuto, bool pickOff, bool nrRunning, uint64_t cuts, bool inputChange) {
-        released = false;
-        if (!nrAuto || inputChange) { state = 0; return 0; }
-        if (state == 2) return 2;
-        if (state == 1) {
-            if (!nrRunning) { state = 0; return 0; }        // W3c-3: NR stopped without an input change (e.g. a fallback): no hold
-            if (!pickOff) { state = 0; return 0; }          // the class left hand-drawn before the cut: NR stays on, no flip
-            if (cuts < baseCuts) baseCuts = cuts;            // the counter started again (a new core)
-            if (cuts > baseCuts) { state = 2; released = true; }
-            return state;
-        }
-        if (pickOff && nrRunning) { state = 1; baseCuts = cuts; }
-        return state;
-    }
-};
 // W3c-2: the switch-off is due (applied at once, past the measured-cost path's 10 s / 20 s waits) while the hold is released
 // (state 2) and the running graph still has NR on; derived every tick, so an early continue never loses it, and it ends by
 // itself when the applied graph has NR off, on an input change or a new file (state 0)
@@ -281,17 +256,6 @@ inline bool LateralTrade(int fromQ, int toQ, int fromL, int toL)
     return (toQ > fromQ && toL < fromL) || (toQ < fromQ && toL > fromL);
 }
 inline bool LateralApplies(bool inputs, bool contentSettle, bool overBudget) { return inputs || contentSettle || overBudget; }
-// P583 (E): the held-frame route's arm / disarm counts for Auto only once that state held kRouteDwellMs (the 12-06 logs: the
-// gate flapped every 2-7 s and every arm re-ran the stateless Decide). Until then the measured-cost path's pacing applies.
-constexpr double kRouteDwellMs = 10000.0;
-struct RouteDwell {
-    bool state = false; double sinceMs = -1;
-    bool Settled(bool counted, double nowMs)
-    {
-        if (sinceMs < 0 || counted != state) { state = counted; sinceMs = nowMs; }
-        return nowMs - sinceMs >= kRouteDwellMs;
-    }
-};
 
 // Round 12b (orchestrator, 2026-11-30): a grown route term also applies at once when frame generation keeps its
 // multiplier and method but steps its quality down (VFG High -> Medium -> Low, PushFlow Quality -> Balanced -> Fast,
@@ -311,65 +275,6 @@ inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
 }
 
 // ------------------------------------------------------------------------------------------------ rules
-// The delivery check (the filter, every 10 s of playback): this many generated frames dropped or shown late in the window
-// means the multiplier does not hold here even when the GPU timings fit (the renderer's own per-frame work, for one, is
-// not in them): Auto caps the multiplier one step lower (DeliveryCap below)
-inline bool DeliveryOverloaded(uint64_t lateFrames, uint64_t generatedFrames)
-{
-    return lateFrames >= 10 && lateFrames * 100 >= generatedFrames;
-}
-// The cap the delivery check keeps for one file: a multiplier that came late caps Auto one step below it; after a clean
-// stretch (60 s, doubled for each time that multiplier failed, at most 16 min) the cap opens one step again, so Auto
-// can go back up. Within the cap Auto's usual rules pick (VRR: the largest that fits; a fixed refresh: the shortest hold,
-// a tie going to the even cadence).
-struct DeliveryCap {
-    int cap = 0;                 // 0 = none
-    int fails[kMaxSmoother + 2] = {};
-    double cleanMs = 0;          // clean playback since the last change
-    // one 10-s window at the applied multiplier; true when the cap changed
-    bool Update(bool overloaded, int applied, double windowMs)
-    {
-        if (overloaded && applied > 2) {
-            ++fails[std::min(applied, kMaxSmoother + 1)];
-            cap = applied - 1; cleanMs = 0;
-            return true;
-        }
-        if (overloaded) { cleanMs = 0; return false; }
-        if (!cap) return false;
-        cleanMs += windowMs;
-        const int n = std::max(1, fails[std::min(cap + 1, kMaxSmoother + 1)]);
-        if (cleanMs < std::min(60000.0 * double(1 << std::min(n - 1, 4)), 960000.0)) return false;
-        cap = cap + 1 >= kMaxSmoother ? 0 : cap + 1; cleanMs = 0;
-        return true;
-    }
-};
-// P461: the delivery cap just tightened (none -> a cap, or a lower cap): that step changes the multiplier alone, which
-// pushcore applies live (no swap); the frame generation quality and the VSR level stay as they run for that step, so a cap
-// never turns into a seamless swap (run r11: 8x q0 -> 4x q1). A later decision may still change them on its own
-inline bool CapJustTightened(int capNow, int capApplied) { return capNow > 0 && (capApplied <= 0 || capNow < capApplied); }
-// P464: a cap step lowers the multiplier alone (pushcore's live path, liveMultiplierOk). At the lower multiplier Decide may
-// also flip fields that path rebuilds for: the upscaler (Prefer smoothness: GivesWay takes the anime upscaler once
-// the cap evens the two multipliers), the cut guard's optical flow (more room at a lower multiplier) and the hold flags
-// (deferred since the last input change; the cap counts as one). They stay as they run for the step. P = PushCoreSettings.
-// Returns what was kept: 1 the upscaler (method, anime model, style, level), 2 the cut guard, 4 the hold flags.
-template <class P> inline unsigned CapStepKeepRunning(const P& cur, P& next)
-{
-    unsigned kept = 0;
-    if (next.sr && cur.sr && (next.srMethod != cur.srMethod || next.animeSrModel != cur.animeSrModel || next.srFamily != cur.srFamily)) {
-        next.srMethod = cur.srMethod; next.animeSrModel = cur.animeSrModel; next.srFamily = cur.srFamily; next.srQuality = cur.srQuality; kept |= 1u;
-    }
-    if (next.cutGuard != cur.cutGuard) { next.cutGuard = cur.cutGuard; kept |= 2u; }
-    if (next.holdFlags != cur.holdFlags) { next.holdFlags = cur.holdFlags; kept |= 4u; }
-    return kept;
-}
-// P464: while the cap whose step kept the running choice stays, a later decision at the same multiplier does not switch the
-// upscaler to an anime model (animeMethod = PUSHCORE_SR_METHOD_PMML): heavier, and a rebuild; a lighter switch stays free
-template <class P> inline bool CapHoldUpscaler(const P& cur, P& next, uint32_t animeMethod)
-{
-    if (!next.sr || !cur.sr || next.srMethod != animeMethod || (cur.srMethod == animeMethod && next.animeSrModel == cur.animeSrModel)) return false;
-    next.srMethod = cur.srMethod; next.animeSrModel = cur.animeSrModel; next.srFamily = cur.srFamily; next.srQuality = cur.srQuality;
-    return true;
-}
 // ------------------------------------------------------------------------------------------------ bitrate
 inline double CodecEfficiency(DWORD fourcc)
 {

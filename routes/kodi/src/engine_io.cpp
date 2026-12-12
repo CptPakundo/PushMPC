@@ -1,0 +1,79 @@
+// engine_io.cpp: the engine, and the size and depth it works in
+#include "adapter.h"
+
+namespace pmkodi {
+
+namespace {
+// the output: the engine's size when it upscales, twice that on the test path
+void IoOutput(CodecSys* sys)
+{
+    Io& io = sys->io;
+    io.upscaled = io.eng && (io.eng->OutWidth() != io.w || io.eng->OutHeight() != io.h);
+    io.outW = (io.upscaled ? io.eng->OutWidth() : io.w) * (io.test2x ? 2 : 1);
+    io.outH = (io.upscaled ? io.eng->OutHeight() : io.h) * (io.test2x ? 2 : 1);
+}
+} // namespace
+
+void IoOpen(CodecSys* sys)
+{
+    sys->io.cfg = EngineConfig(sys->in);
+    sys->io.eng = TakeEngine(sys->in);
+    sys->io.test2x = Config(sys->in).upscale == kUpTest2x;
+}
+void IoClose(CodecSys* sys) { sys->io.eng.reset(); }
+pmk::IEngine* Eng(const CodecSys* sys) { return sys->io.eng.get(); }
+const pmk::EngineCfg& EngCfg(const CodecSys* sys) { return sys->io.cfg; }
+int WorkW(const CodecSys* sys) { return sys->io.w; }
+int WorkH(const CodecSys* sys) { return sys->io.h; }
+int WorkBits(const CodecSys* sys) { return sys->io.bits; }
+int WorkBps(const CodecSys* sys) { return sys->io.bits > 8 ? 2 : 1; }
+AVPixelFormat WorkFormat(const CodecSys* sys) { return sys->io.bits > 8 ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P; }
+int OutW(const CodecSys* sys) { return sys->io.outW; }
+int OutH(const CodecSys* sys) { return sys->io.outH; }
+bool Upscaled(const CodecSys* sys) { return sys->io.upscaled; }
+bool Test2x(const CodecSys* sys) { return sys->io.test2x; }
+bool SameOutput(const CodecSys* sys, const pmk::IEngine& e) { return e.OutWidth() == sys->io.eng->OutWidth() && e.OutHeight() == sys->io.eng->OutHeight(); }
+
+// a new engine at the same output size (the anime model on / off / cheaper): the output size and the multiplier as
+// that engine can run them, no pair across the swap, the anime model's warm-up again
+void SwapEngine(CodecSys* sys, std::unique_ptr<pmk::IEngine> e, const pmk::EngineCfg& c2)
+{
+    sys->io.eng = std::move(e); sys->io.cfg = c2;
+    PaceClamp(sys, sys->io.eng->MaxK());   // from the open's k: a swap back restores it
+    sys->io.eng->SetDedup(DedupWanted(sys));                              // held-frame repair on the new engine too
+    IoOutput(sys);
+    PrevDrop(sys);
+    AnimeRestart(sys);
+}
+
+void IoSetup(CodecSys* sys, int w, int h, int bits)
+{
+    sys->io.w = w; sys->io.h = h; sys->io.bits = bits;
+    PicsAlloc(sys);
+    ReleaseImports(sys);
+#if defined(_WIN32)
+    if (PcOn(sys)) {   // pushcore's output: the source size, or its upscaler's fixed size
+        sys->io.upscaled = PcRoute(sys)->Upscales(); sys->io.outW = PcRoute(sys)->OutWidth(); sys->io.outH = PcRoute(sys)->OutHeight();
+        PrevDrop(sys);
+        PcDropWaiting(sys);
+        return;
+    }
+#endif
+    if (!sys->io.eng || w != sys->io.cfg.width || h != sys->io.cfg.height || bits != sys->io.cfg.bits) {
+        // the stream changed size or depth mid-way (rare): a new engine for the new pictures
+        sys->io.cfg.width = w; sys->io.cfg.height = h; sys->io.cfg.bits = bits;
+        sys->io.eng.reset();
+        std::string why;
+        sys->io.eng = pmk::OpenEngine(sys->io.cfg, why);
+        if (!sys->io.eng) { Log(ADDON_LOG_ERROR, "engine: %s", why.c_str()); PaceSet(sys, 1); }
+    }
+    IoOutput(sys);
+    PrevDrop(sys);
+}
+
+void IoFit(CodecSys* sys, int w, int h, int bits)
+{
+    if (!PicsReady(sys) || w != sys->io.w || h != sys->io.h || bits != sys->io.bits) IoSetup(sys, w, h, bits);
+}
+
+} // namespace pmkodi

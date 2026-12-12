@@ -5,6 +5,7 @@
 #define NOMINMAX
 #include "../src/PushCoreDeband.h"
 #include <cstdio>
+#include <iterator>
 
 using Microsoft::WRL::ComPtr;
 static constexpr UINT W = 256, H = 128;
@@ -47,11 +48,12 @@ int main()
     auto play = [&](bool warm, std::vector<uint8_t>& last, std::vector<uint8_t>& all) -> bool {
         pushmpc::Deband db;
         if (!db.init(dev.Get())) { std::printf("FAIL init: %s\n", db.why().c_str()); return false; }
-        if (warm) { auto s = makeSource(dev.Get(), 5, 3); if (!s || !db.run(ctx.Get(), s.Get(), 0, W, H, 3, 7)) return false; }
+        if (warm) { auto s = makeSource(dev.Get(), 5, 3); if (!s || !db.run(ctx.Get(), s.Get(), 0, W, H, 3, 0, 7)) return false; }
         all.clear();
-        for (auto& f : seq) {
+        for (uint64_t i = 0; i < std::size(seq); ++i) {
+            const auto& f = seq[i];
             auto s = makeSource(dev.Get(), f.shift, 0);
-            if (!s || !db.run(ctx.Get(), s.Get(), 0, W, H, 3, f.pts) || !readBack(dev.Get(), ctx.Get(), db.out(), last)) return false;
+            if (!s || !db.run(ctx.Get(), s.Get(), 0, W, H, 3, i + warm, f.pts) || !readBack(dev.Get(), ctx.Get(), db.out(), last)) return false;
             all.insert(all.end(), last.begin(), last.end());
         }
         return true;

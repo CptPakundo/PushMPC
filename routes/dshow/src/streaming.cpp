@@ -113,7 +113,7 @@ STDMETHODIMP CPushMpcFilter::Run(REFERENCE_TIME t)
     m_resumedQpc = Qpc();
     m_osdResumeQpc.store(m_resumedQpc);   // P903: before the bump: the deliverer skips frames handed over before the resume
     m_osdRunSerial.fetch_add(1);   // P903: the deliverer restarts graph A (no single huge pause interval plotted)
-    m_admGrace = std::max(m_admGrace.load(), 2);
+    AdmPost(pm::step::PostGrace(pm::step::kParams.graceRun));
     WakeAll();
     Log(std::format("Run (tStart {})", t));
     return hr;
@@ -427,7 +427,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
     } else if (m_mode == Mode::Warmup && OpenFinished()) {
         if (TryActivate(rtStart)) {
             m_mode = Mode::Active;
-            m_admGrace = 8; // 2 s: the first GPU batches after activation run cold (one measured 47 ms against a 38 ms budget)
+            AdmPost(pm::step::PostGrace(pm::step::kParams.graceStart)); // 2 s: the first GPU batches after activation run cold (one measured 47 ms against a 38 ms budget)
             OutFmt cur;
             { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; }
             RequestOutFmt({ cur.fmt, m_oi.width, m_oi.height }, "pushcore output size"); // the size only, never the format
@@ -504,7 +504,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 // P71: a seek while playing gets no Run (its two grace windows): the first groups after the flush run cold
                 // (pushcore keeps their timings out of the costs, cold_groups.h); their late frames are no evidence for a
                 // step down. Armed here, not at EndFlush: the 250 ms windows would run out before the first delivery.
-                m_admGrace = std::max(m_admGrace.load(), pm::kSeekGraceWindows);
+                AdmPost(pm::step::PostGrace(pm::kSeekGraceWindows));
                 Log(std::format("first submit after flush: pts {:.3f} s, {:.1f} ms after BeginFlush", rtStart / 1e7, QpcMs(Qpc() - m_flushStartQpc)));
             }
             m_coreDisc = false; m_firstAfterFlush = false;

@@ -1,0 +1,102 @@
+/*
+ * cvpx_path.c: VideoToolbox pictures through the apple engine with no copy (macOS).
+ *
+ * Licence: GPL-3.0-or-later.
+ */
+#include "adapter.h"
+
+#ifdef __APPLE__
+bool CvpxOn(const struct filter_sys_t *sys) { return sys->cvpx.eng != NULL; }
+void CvpxFlush(struct filter_sys_t *sys) { if (sys->cvpx.eng) pm_cvpx_eng_forget(sys->cvpx.eng); }
+/* VideoToolbox pictures through the apple engine with no copy: the real frame is VLC's own picture, the generated ones
+ * are CVPX pictures that own the engine's CVPixelBuffers. A picture that fails the checks turns this off for good:
+ * the frames then pass through unchanged (playback never breaks). */
+picture_t *FilterCvpx(filter_t *f, struct filter_sys_t *sys, picture_t *cur)
+{
+    void *pb = NULL;
+    if (!sys->cvpx.off) {
+        const char *why = "";
+        pb = pm_cvpx_in(cur, &f->fmt_in.video, &why);
+        if (!pb) { sys->cvpx.off = true; msg_Warn(f, "PushMPC: CVPX zero copy stopped (%s): pass-through", why); }
+    }
+    if (sys->cvpx.off) {
+        picture_t *p = PrevTake(sys);
+        cur->p_next = NULL;
+        if (p) { p->p_next = cur; FramesOut(sys, 2); return p; }
+        FramesOut(sys, 1);
+        return cur;
+    }
+    void *comb = IlMeter(f, sys, cur);
+    if (comb) IlDecide(f, sys, pm_cvpx_comb_push(pb, comb));   /* interlaced input: the buffer's luma */
+    if (IlSteppedAside(sys)) return IlAside(f, sys, cur, NULL);
+    picture_t *prev = PrevSwap(sys, cur);
+    const mtime_t dt = prev ? cur->date - prev->date : 0;
+    const bool contiguous = prev && PaceFollows(sys, dt);
+    void *gen[PM_K_MAX];   /* up to x16: 15 generated pictures per pair */
+    int ngen = 0;
+    bool pair = false;
+    char err[200] = "";
+    if (pm_cvpx_eng_process(sys->cvpx.eng, pb, (int64_t)cur->date * 10, contiguous, gen, PM_K_MAX - 1, &ngen, &pair, err, sizeof(err)) != 0) {
+        if (sys->cvpx.err++ == 0) msg_Warn(f, "PushMPC: apple engine: %s (this pair shows the real frames)", err);
+        pm_cvpx_eng_forget(sys->cvpx.eng);
+        ngen = 0;
+    }
+    if (!prev) { for (int i = 0; i < ngen; i++) pm_cvpx_release(gen[i]); return NULL; }
+    picture_t *head = prev, *tail = prev;
+    prev->p_next = NULL;
+    FramesOut(sys, 1);
+    if (!contiguous) FramesRestart(sys);
+    for (int i = 0; i < ngen; i++) {
+        if (!contiguous || !pair) { pm_cvpx_release(gen[i]); continue; }
+        picture_t *o = pm_cvpx_out(&f->fmt_out.video, gen[i]);   /* owns gen[i] from here */
+        if (!o) { PicsMissed(sys); continue; }
+        picture_CopyProperties(o, prev);
+        o->date = prev->date + dt * (i + 1) / PaceK(sys);
+        o->b_force = false;
+        o->p_next = NULL;
+        tail->p_next = o;
+        tail = o;
+        FramesOut(sys, 1);
+        FramesGenerated(sys);
+        sys->cvpx.gen++;
+    }
+    return head;
+}
+
+/* VideoToolbox pictures with Apple's interpolation: zero copy when this VLC's CVPX layout is the tested one and
+ * the apple engine runs here; else VLC's converter in front of the engine (one copy) */
+int CvpxOpen(filter_t *f, struct filter_sys_t *sys, int *bits, char *swhy, size_t nwhy)
+{
+    const video_format_t *v = &f->fmt_in.video;
+    int k = 0;
+    const int cbits = pm_cvpx_bits(v->i_chroma);
+    const int engine = (int)OptInt(VLC_OBJECT(f), CFG "engine", 0), smoother = (int)OptInt(VLC_OBJECT(f), CFG "smoother", 0);
+    if (cbits && engine == 0 && smoother != 1 && OptInt(VLC_OBJECT(f), CFG "zerocopy", 1) && !getenv("PUSHMPC_VLC_NO_APPLE")) {
+        char why[300] = "";
+        if (pm_cvpx_vlc_ok(why, sizeof(why))) {
+            double zhz = OptFloat(VLC_OBJECT(f), CFG "display-hz", 0.0);
+            if (zhz <= 0) zhz = pm_display_hz();
+            const double zfps = (v->i_frame_rate && v->i_frame_rate_base) ? (double)v->i_frame_rate / v->i_frame_rate_base : 0.0;
+            int pk = 1;
+            sys->cvpx.eng = pm_cvpx_eng_open(v, cbits, smoother, zfps, zhz, &pk, why, sizeof(why));
+            if (sys->cvpx.eng && pk > 1) {
+                k = pk > 16 ? 16 : pk;   /* the apple engine's ceiling (apple_convert.h kAppleMaxK) */
+                *bits = cbits;
+                snprintf(swhy, nwhy, "apple engine (VideoToolbox), zero copy on CVPX: %s", pm_cvpx_eng_describe(sys->cvpx.eng));
+            } else if (sys->cvpx.eng) {
+                pm_cvpx_eng_close(sys->cvpx.eng); sys->cvpx.eng = NULL; snprintf(why, sizeof(why), "x1 here");
+            }
+        }
+        if (!sys->cvpx.eng) msg_Info(f, "PushMPC: CVPX zero copy not used (%s): the one-copy path", why);
+    }
+    return k;
+}
+void CvpxClose(filter_t *f, struct filter_sys_t *sys)
+{
+    if (sys->cvpx.eng) {
+        msg_Info(f, "PushMPC: CVPX zero copy %s: %" PRIu64 " generated CVPX pictures, %" PRIu64 " engine errors",
+                 sys->cvpx.off ? "stopped (pass-through)" : "used", sys->cvpx.gen, sys->cvpx.err);
+        pm_cvpx_eng_close(sys->cvpx.eng);
+    }
+}
+#endif
