@@ -45,12 +45,30 @@ using Microsoft::WRL::ComPtr;
 using namespace pushmpc::held;
 
 static int g_fail = 0, g_checks = 0;
-// Round 16: what the host lays in. PlanRepairs keeps a redrawn part with its verdict (the host decides once per span, at
-// its first frame: source_repair.cpp repairWith); a single plan's view: the parts not judged redrawn.
-template <class... A> static std::vector<RepairGroup> PlanLaid(A&&... a)
+// A clip as the planner reads it: each frame's cell grid and its regions against the frame before. Round 16: what the
+// host lays in: PlanRepairs keeps a redrawn part with its verdict (the host decides once per span, at its first frame:
+// source_repair.cpp repairWith); laid() is a single plan's view: the parts not judged redrawn.
+struct PlanClip {
+    std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+    void add(int f, CellGrid g) { grids[uint64_t(f)] = std::move(g); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
+    template <class... A> std::vector<RepairGroup> plan(uint64_t s, A&&... a) const
+    {
+        auto frameAt = [this](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+        auto gridAt = [this](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+        return PlanRepairs(s, frameAt, gridAt, kLookahead, std::forward<A>(a)...);
+    }
+    template <class... A> std::vector<RepairGroup> laid(uint64_t s, A&&... a) const
+    {
+        auto g = plan(s, std::forward<A>(a)...);
+        g.erase(std::remove_if(g.begin(), g.end(), [](const RepairGroup& x) { return x.redrawn; }), g.end());
+        return g;
+    }
+};
+// a W x H grid of 4-pixel cells painted cell by cell: at(x, y) is the cell's mean
+template <class At> static CellGrid Painted(uint32_t W, uint32_t H, At&& at)
 {
-    auto g = PlanRepairs(std::forward<A>(a)...);
-    g.erase(std::remove_if(g.begin(), g.end(), [](const RepairGroup& x) { return x.redrawn; }), g.end());
+    CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+    for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) g.v[size_t(y) * W + x] = at(x, y);
     return g;
 }
 
@@ -452,7 +470,7 @@ static void TestLayered()
     if (!det.init(dev.Get())) { Check(false, "held pass (layered): " + det.why()); return; }
     Layered clip;
     const int N = 30, cutAt = 24;
-    std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+    PlanClip pc;
     ComPtr<ID3D11Texture2D> ring[2];
     for (int f = 0; f < N; ++f) {
         auto src = Upload(dev.Get(), clip.Frame(f, f == cutAt), clip.w, clip.h);
@@ -470,25 +488,21 @@ static void TestLayered()
             char bx[160]; std::snprintf(bx, sizeof(bx), "the pass reads back sub-cell changes and chroma means (Cb min %.2f, Cr max %.2f, truth 128)", cbMin, cbMax);
             Check(g.hasSub() && g.hasChroma() && std::fabs(cbMin - 128.f) < 1.f && std::fabs(cbMax - 128.f) < 1.f, bx);
         }
-        if (f > 0) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], g);
-        grids[uint64_t(f)] = std::move(g);
+        pc.add(f, std::move(g));
     }
-    const auto& g0 = grids[0];
-    const RegionFrame& f3 = frames[3];
+    const auto& g0 = pc.grids[0];
+    const RegionFrame& f3 = pc.frames[3];
     char b0[200]; std::snprintf(b0, sizeof(b0), "camera shift found on the panning background: %.2f, %.2f cells (truth %.2f, 0)", f3.dx, f3.dy, -3.0 / g0.cell);
     Check(std::fabs(f3.dx + 3.0 / g0.cell) < 0.25 && std::fabs(f3.dy) < 0.25, b0);
-    Check(frames[uint64_t(cutAt)].cut && !frames[3].cut, "the cut frame is a cut, a pan frame is not");
+    Check(pc.frames[uint64_t(cutAt)].cut && !pc.frames[3].cut, "the cut frame is a cut, a pan frame is not");
     // repairs per frame, and the positions they give
-    auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-    auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
     std::vector<double> shownA(N), shownB(N);
     int repA = 0, repB = 0, bgRepaired = 0, acrossCut = 0;
     const uint32_t W = g0.w, cell = g0.cell;
     for (int f = 0; f < N; ++f) {
         shownA[f] = Layered::posA(f); shownB[f] = Layered::posB(f);
         if (f < 3 || f + 3 >= N) continue;
-        const auto groups = PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead);
-        if (getenv("HELD_DEBUG")) for (const auto& g : groups) std::printf("     frame %d: group %llu..%llu t %.2f cells %u v %.1f,%.1f\n", f, (unsigned long long)g.d0, (unsigned long long)g.d1, g.t, g.cells, g.vx, g.vy);
+        const auto groups = pc.laid(uint64_t(f));
         for (const auto& g : groups) {
             auto covers = [&](double x, double y) { const uint32_t cx = uint32_t(x / cell), cy = uint32_t(y / cell); return cx < W && g.mask[size_t(cy) * W + cx] != 0; };
             if (g.d0 < uint64_t(cutAt) && g.d1 >= uint64_t(cutAt)) ++acrossCut;
@@ -499,7 +513,6 @@ static void TestLayered()
             if (covers(900, 60) || covers(40, 500)) ++bgRepaired;
         }
     }
-    if (getenv("HELD_DEBUG")) for (int f = 0; f < N; ++f) std::printf("     f %d: A %.1f B %.1f\n", f, shownA[f], shownB[f]);
     auto stall = [&](const std::vector<double>& p, int from, int to) {
         double mn = 1e9, mx = 0;
         for (int f = from + 1; f <= to; ++f) { const double s = std::fabs(p[f] - p[f - 1]); mn = std::min(mn, s); mx = std::max(mx, s); }
@@ -518,7 +531,7 @@ static void TestLayered()
     // redrawn frame (substitution), so the new mouth moves with the body instead of being cut out of it
     int subst = 0;
     for (int f = 3; f + 3 < N; ++f)
-        for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) subst += g.pairFrom != g.d0;
+        for (const auto& g : pc.laid(uint64_t(f))) subst += g.pairFrom != g.d0;
     Check(subst > 0, "a mouth redrawn inside the body's span: substitution pairs (" + std::to_string(subst) + ")");
 }
 
@@ -534,8 +547,7 @@ static void TestRegionRules()
     auto limbDy = [](int f) { return ((f / 3) % 2) ? 6.0 : 0.0; };
     auto otherX = [](int f) { return 130.0 - 6.0 * ((f + 1) / 2); };
     auto grid = [&](int f, float gain) {
-        CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
-        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+        return Painted(W, H, [&](uint32_t x, uint32_t y) {
             const double bx = x + 1.0 * f;   // the background pans 1 cell per frame (on ones)
             float v = float(70 + 25 * std::sin(bx * 0.37) * std::cos(y * 0.29) + 20 * std::sin(bx * 0.113 + y * 0.07) + 15 * std::cos(bx * 0.051 - y * 0.19));   // not periodic
             const double b = bodyX(f);
@@ -543,22 +555,16 @@ static void TestRegionRules()
             if (x >= 50 && x < 54 && y >= 34 + limbDy(f) && y < 44 + limbDy(f)) v = 220;                         // the limb on threes
             const double o = otherX(f);
             if (x >= o && x < o + 10 && y >= 50 && y < 80) v = float(140 + 25 * std::cos(y * 0.8));          // the other character
-            g.v[size_t(y) * W + x] = v + gain;
-        }
-        return g;
+            return v + gain;
+        });
     };
     for (int fade = 0; fade < 2; ++fade) {
         const int N = 24;
-        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
-        for (int f = 0; f < N; ++f) {
-            grids[uint64_t(f)] = grid(f, fade ? 2.0f * f : 0.f);   // fade: +2 codes per frame
-            if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
-        }
-        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+        PlanClip pc;
+        for (int f = 0; f < N; ++f) pc.add(f, grid(f, fade ? 2.0f * f : 0.f));   // fade: +2 codes per frame
         int body = 0, other = 0, limbSpan3 = 0, bg = 0, total = 0;
         for (int f = 4; f + 4 < N; ++f)
-            for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) {
+            for (const auto& g : pc.laid(uint64_t(f))) {
                 ++total;
                 auto on = [&](double x, double y) { return g.mask[size_t(y) * W + size_t(x)] != 0; };
                 if (on(bodyX(f) + 7, 45)) ++body;
@@ -576,30 +582,22 @@ static void TestRegionRules()
     // camera and a drawing that moves on twos it is held (the camera does not explain the span); a cut in the span: nothing
     {
         auto pic = [&](double cam, double drawX) {
-            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
-            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+            return Painted(W, H, [&](uint32_t x, uint32_t y) {
                 const double bx = x + cam;
                 float v = float(70 + 25 * std::sin(bx * 0.37) * std::cos(y * 0.29) + 20 * std::sin(bx * 0.113 + y * 0.07) + 15 * std::cos(bx * 0.051 - y * 0.19));
                 if (x >= drawX && x < drawX + 20 && y >= 30 && y < 60) v = float(180 + 20 * std::sin(x * 0.9 - drawX * 0.9));
-                g.v[size_t(y) * W + x] = v;
-            }
-            return g;
+                return v;
+            });
         };
         // slot s shows film frame floor(0.8 s); a pan (2 cells per film frame) or a drawing on twos (4 cells per drawing)
         for (int kind = 0; kind < 3; ++kind) {
-            std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+            PlanClip pc;
             for (int f = 0; f < 20; ++f) {
                 const int film = int(std::floor(0.8 * f));
-                grids[uint64_t(f)] = kind == 1 ? pic(0.0, 60 + 4.0 * (film / 2)) : pic(2.0 * film, 60);
-                if (kind == 2 && f >= 12) grids[uint64_t(f)] = pic(200.0 + 2.0 * film, 20);   // a cut at 12
-                if (f) {
-                    frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
-                    if (film == int(std::floor(0.8 * (f - 1)))) MarkRepeat(frames[uint64_t(f)]);
-                }
+                pc.add(f, kind == 2 && f >= 12 ? pic(200.0 + 2.0 * film, 20) : kind == 1 ? pic(0.0, 60 + 4.0 * (film / 2)) : pic(2.0 * film, 60));   // a cut at 12
+                if (f && film == int(std::floor(0.8 * (f - 1)))) MarkRepeat(pc.frames[uint64_t(f)]);
             }
-            auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-            auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
-            const auto gs = PlanLaid(11, frameAt, gridAt, kLookahead);   // 11: film 8 again (the repeat of 10)
+            const auto gs = pc.laid(11);   // 11: film 8 again (the repeat of 10)
             const bool whole = gs.size() == 1 && gs[0].cells == W * H && gs[0].shiftX == 0.f && gs[0].carved == 0 && LayInPart(gs[0]);   // round 18: the host lays it in
             if (kind == 0) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 12 && std::fabs(gs[0].t - 0.5f) < 1e-3f, "pulldown repeat in a 24p pan: laid in whole, pair 10 -> 12 at t 0.5, no residual (" + std::to_string(gs.size()) + " part(s))");
             // round 18: the drawing moves, the camera does not: the camera's move does not explain the span, so its in-between
@@ -611,23 +609,17 @@ static void TestRegionRules()
         // a camera panning on twos (every other frame wholly held, an exact repeat the strict test catches): laid in whole
         // at t 0.5 (the per-cell keys are blind to slid content); with the drawing on it redrawn at the step: held as drawn
         for (int redraw = 0; redraw < 2; ++redraw) {
-            std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+            PlanClip pc;
             for (int f = 0; f < 16; ++f) {
                 CellGrid g = pic(4.0 * (f / 2), 60);
                 if (redraw && (f / 2) % 2) for (uint32_t y = 30; y < 60; ++y) for (uint32_t x = 60; x < 80; ++x) g.v[size_t(y) * W + x] = float(40 + 60 * ((x / 3 + y / 5) % 2));
-                grids[uint64_t(f)] = g;
-                if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
+                pc.add(f, std::move(g));
             }
-            auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-            auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
             int whole = 0, held = 0;
             for (int f = 5; f <= 11; f += 2) {
-                PlanStats pst; pst.trace = true;
-                const auto gs = PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, &pst);
-                if (std::getenv("HELD_DEBUG")) for (const auto& q : pst.parts) std::printf("   PANTRACE f %d interior %llu redrawn %llu\n", f, (unsigned long long)q[4], (unsigned long long)q[5]);
+                const auto gs = pc.plan(uint64_t(f), PhaseShape::Linear, kCellChangeCodes);
                 const bool w = gs.size() == 1 && gs[0].cells == W * H && gs[0].d0 == uint64_t(f - 1) && gs[0].d1 == uint64_t(f + 1) && std::fabs(gs[0].t - 0.5f) < 1e-3f && LayInPart(gs[0]);
                 whole += w && !gs[0].redrawn; held += w && gs[0].redrawn;
-                if (std::getenv("HELD_DEBUG")) { const RegionFrame& fa = frames[uint64_t(f - 1)]; const RegionFrame& fb = frames[uint64_t(f)]; std::printf("   PAN f %d groups %zu first d0 %llu d1 %llu cells %u t %.2f redrawn %d | step dx %.2f slid %u changed %u | s dx %.2f changed %u\n", f, gs.size(), gs.empty() ? 0ull : (unsigned long long)gs[0].d0, gs.empty() ? 0ull : (unsigned long long)gs[0].d1, gs.empty() ? 0u : gs[0].cells, gs.empty() ? 0.f : gs[0].t, gs.empty() ? 0 : int(gs[0].redrawn), fa.dx, fa.slidCells, fa.changedCells, fb.dx, fb.changedCells); }
             }
             if (!redraw) Check(whole == 4, "a camera panning on twos: each wholly held frame laid in whole at t 0.5 (" + std::to_string(whole) + " of 4)");
             else Check(whole == 0 && held >= 2, "a camera panning on twos with the drawing redrawn at each step: never laid in (" + std::to_string(held) + " of 4 held as drawn, the rest not planned)");
@@ -636,28 +628,25 @@ static void TestRegionRules()
         // part: the planner sees a still frame and plans it WHOLE), so only the host's strict whole-frame test (IsHeld on the
         // frame against the one before) knows the frame changed: it is not wholly held, and the lay-in would erase the blink
         {
-            std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+            PlanClip pc;
             std::map<uint64_t, DiffStats> host;
             for (int f = 0; f < 16; ++f) {
                 CellGrid g = pic(4.0 * (f / 2), 60);
                 if (f % 2) for (uint32_t y = 12; y < 15; ++y) for (uint32_t x = 100; x < 103; ++x) g.v[size_t(y) * W + x] += 60.f;
-                grids[uint64_t(f)] = g;
+                pc.add(f, g);
                 if (!f) continue;
-                frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
                 DiffStats d; d.valid = true; d.cells = W * H;   // the GPU test's numbers: unshifted cell means against the frame before
                 for (size_t i = 0; i < g.v.size(); ++i) {
-                    const double c = std::fabs(double(g.v[i]) - double(grids[uint64_t(f - 1)].v[i]));
+                    const double c = std::fabs(double(g.v[i]) - double(pc.grids[uint64_t(f - 1)].v[i]));
                     const uint32_t q = uint32_t(c * 16.0 + 0.5);
                     d.sumQ += q; d.maxQ = std::max(d.maxQ, q);
                     for (int k = 0; k < 4; ++k) d.over[k] += c > double(kOverCodes[k]) ? 1u : 0u;
                 }
                 host[uint64_t(f)] = d;
             }
-            auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-            auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
             int planned = 0, laid = 0;
             for (int f = 5; f <= 11; f += 2) {
-                const auto gs = PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes);
+                const auto gs = pc.plan(uint64_t(f), PhaseShape::Linear, kCellChangeCodes);
                 const bool w = gs.size() == 1 && LayInPart(gs[0]) && !gs[0].redrawn;
                 planned += w;
                 laid += w && LayInAllowed(IsHeld(host[uint64_t(f)]), false);
@@ -673,9 +662,8 @@ static void TestRegionRules()
         auto texAt = [](double x, double y, double seed) { return float(70 + 25 * std::sin(x * 0.37 + seed) * std::cos(y * 0.29) + 20 * std::sin(x * 0.113 + y * 0.07 + seed)); };
         for (int kind = 0; kind < 3; ++kind) {
             auto grid = [&](int f) {
-                CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
                 const int dr = f / 2;   // the drawing (on twos)
-                for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                return Painted(W, H, [&](uint32_t x, uint32_t y) {
                     float v = texAt(x, y, 0.0);   // a still background
                     if (kind == 0) {             // a face (still) with a mouth redrawn at every drawing
                         if (x >= 60 && x < 100 && y >= 20 && y < 70) v = float(150 + 10 * std::sin(x * 0.5) * std::cos(y * 0.4));
@@ -690,25 +678,21 @@ static void TestRegionRules()
                             if (y >= 45) v = (kind == 1 && dr % 2) ? float(60 + 40 * std::sin(lx * 1.7 + y * 0.3)) : float(210 - 30 * std::cos(lx * 0.6 + y * 1.1));
                         }
                     }
-                    g.v[size_t(y) * W + x] = v;
-                }
-                return g;
+                    return v;
+                });
             };
-            std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
-            for (int f = 0; f < 20; ++f) { grids[uint64_t(f)] = grid(f); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
-            auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-            auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
-            int heldFrames = 0, laid = 0; PlanStats st; st.trace = std::getenv("HELD_DEBUG") != nullptr;
+            PlanClip pc;
+            for (int f = 0; f < 20; ++f) pc.add(f, grid(f));
+            int heldFrames = 0, laid = 0; PlanStats st;
             for (int f = 5; f <= 13; f += 2) {   // held frames (odd)
                 ++heldFrames;
                 bool on = false;
-                for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, &st)) {
+                for (const auto& g : pc.laid(uint64_t(f), PhaseShape::Linear, kCellChangeCodes, nullptr, &st)) {
                     const int cx = kind == 0 ? 80 : 30 + 4 * (f / 2) + 12, cy = kind == 0 ? 57 : 58;
                     on = on || g.mask[size_t(cy) * W + size_t(cx)] != 0;
                 }
                 laid += on;
             }
-            for (const auto& q : st.parts) std::printf("   TRACE kind %d s %llu %llu->%llu cells %llu interior %llu redrawn %llu held %llu\n", kind, (unsigned long long)q[0], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4], (unsigned long long)q[5], (unsigned long long)q[6]);
             // the open mouth before its closed drawing (the case measured on TV anime: the closed mouth shown ~4 frames early)
             // keeps its drawing; the closed mouth before the open one is not caught (its thin line matches the oval's edge
             // under a spurious block-match move: open item in the notes)
@@ -759,8 +743,7 @@ static void TestRealFrameKept()
     auto bodyX = [](int f) { return 20 + 8 * (f / 2); };
     const int spX = 75, spY = 40;   // the sparkle (4 x 4 cells): at s = 7 on the body's way (44 -> 52), past its footprint at t = 0.5
     auto grid = [&](int f, int kind) {
-        CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
-        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+        return Painted(W, H, [&](uint32_t x, uint32_t y) {
             float v = texAt(x, y);
             const int bx = bodyX(f);
             if (int(x) >= bx && int(x) < bx + 24 && y >= 30 && y < 60) v = float(170 + 25 * std::sin((int(x) - bx) * 0.8) * std::cos(y * 0.5));
@@ -778,24 +761,19 @@ static void TestRealFrameKept()
                 const bool bar = ((f / 2) % 2) ? (y == 74 && x >= 121 && x < 125) : (x == 122 && y >= 73 && y < 76);
                 if (bar) v = 210.f;
             }
-            g.v[size_t(y) * W + x] = v;
-        }
-        return g;
+            return v;
+        });
     };
     for (int kind = 0; kind < 4; ++kind) {
-        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
-        for (int f = 0; f < 20; ++f) { grids[uint64_t(f)] = grid(f, kind); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
-        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+        PlanClip pc;
+        for (int f = 0; f < 20; ++f) pc.add(f, grid(f, kind));
         int heldFrames = 0, bodyLaid = 0, otherLaid = 0, changedLaid = 0;
         for (int f = 7; f <= 13; f += 2) {   // held frames of the body (odd); the sparkle changes at every frame
             ++heldFrames;
             bool body = false, other = false;
-            const RegionFrame& fs = frames[uint64_t(f)];
-            for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) {
+            const RegionFrame& fs = pc.frames[uint64_t(f)];
+            for (const auto& g : pc.laid(uint64_t(f))) {
                 if (!LayInPart(g)) continue;   // round 18/19: what the host lays in
-                if (std::getenv("HELD_DEBUG")) { int mx0 = 999, mx1 = -1, my0 = 999, my1 = -1; for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) if (g.mask[size_t(y) * W + x]) { mx0 = std::min(mx0, int(x)); mx1 = std::max(mx1, int(x)); my0 = std::min(my0, int(y)); my1 = std::max(my1, int(y)); }
-                    std::printf("   KEPT kind %d f %d part %llu->%llu from %llu cells %u v %.0f %.0f t %.2f shift %.2f %.2f mask x %d..%d y %d..%d body %d\n", kind, f, (unsigned long long)g.d0, (unsigned long long)g.d1, (unsigned long long)g.pairFrom, g.cells, g.vx, g.vy, g.t, g.shiftX, g.shiftY, mx0, mx1, my0, my1, bodyX(f)); }
                 body = body || g.mask[size_t(45) * W + size_t(bodyX(f) + 12)] != 0;
                 if (kind == 0 && f == 7) for (int y = spY; y < spY + 4; ++y) for (int x = spX; x < spX + 4; ++x) other = other || g.mask[size_t(y) * W + size_t(x)] != 0;
                 if (kind == 1) other = other || g.mask[size_t(76) * W + 130] != 0;
@@ -835,24 +813,20 @@ static void TestLeavingPicture()
     auto texAt = [](double x, double y) { return float(70 + 25 * std::sin(x * 0.37) * std::cos(y * 0.29) + 20 * std::sin(x * 0.113 + y * 0.07)); };
     auto bodyX = [](int f) { return 44 - 8 * (f / 2); };   // drawings at 44, 36, 28, 20, 12, 4, -4, -12
     auto grid = [&](int f) {
-        CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
-        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+        return Painted(W, H, [&](uint32_t x, uint32_t y) {
             float v = texAt(x, y);
             const int bx = bodyX(f), lx = int(x) - bx;
             if (lx >= 0 && lx < 24 && y >= 30 && y < 60) v = float(170 + 25 * std::sin(lx * 0.8) * std::cos(y * 0.5));
-            g.v[size_t(y) * W + x] = v;
-        }
-        return g;
+            return v;
+        });
     };
-    std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
-    for (int f = 0; f < 18; ++f) { grids[uint64_t(f)] = grid(f); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
-    auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-    auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+    PlanClip pc;
+    for (int f = 0; f < 18; ++f) pc.add(f, grid(f));
     // round 18: the host lays in only the whole-frame plan: the body's per-cell part (still camera) steps aside, inside the
     // picture and while it leaves it (round 19: the plan-level rule for a part leaving the picture is gone with the other
     // rules that shaped only per-cell parts)
     bool anyLaid = false;
-    for (int f = 1; f < 16; f += 2) for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) anyLaid = anyLaid || LayInPart(g);
+    for (int f = 1; f < 16; f += 2) for (const auto& g : pc.laid(uint64_t(f))) anyLaid = anyLaid || LayInPart(g);
     Check(!anyLaid, "lay-in parts: a body on twos over a still background (per-cell plan) is never laid in by the host");
 }
 
@@ -870,11 +844,9 @@ static void TestMovingFlat()
     const uint32_t W = 200, H = 110;
     auto bgAt = [](double bx, double y) { return float(70 + 25 * std::sin(bx * 0.37) * std::cos(y * 0.29) + 20 * std::sin(bx * 0.113 + y * 0.07) + 15 * std::cos(bx * 0.051 - y * 0.19)); };
     auto plan = [&](auto&& gridOf, int N, auto&& visit) {
-        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
-        for (int f = 0; f < N; ++f) { grids[uint64_t(f)] = gridOf(f); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
-        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
-        for (int f = 4; f + 4 < N; ++f) visit(f, PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead));
+        PlanClip pc;
+        for (int f = 0; f < N; ++f) pc.add(f, gridOf(f));
+        for (int f = 4; f + 4 < N; ++f) visit(f, pc.laid(uint64_t(f)));
     };
     // A
     {
@@ -882,17 +854,15 @@ static void TestMovingFlat()
         auto cardY = [](int f) { return 30 + 2 * (f / 2); };
         auto inCard = [&](int f, int x, int y) { return x >= cardX(f) && x < cardX(f) + 64 && y >= cardY(f) && y < cardY(f) + 40; };
         auto grid = [&](int f) {
-            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
             const float band[4] = { 60.f, 200.f, 120.f, 170.f };
-            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+            return Painted(W, H, [&](uint32_t x, uint32_t y) {
                 float v = bgAt(x, y);
                 if (inCard(f, int(x), int(y))) {
                     const int lx = int(x) - cardX(f), ly = int(y) - cardY(f);
                     v = (lx == 0 || ly == 0 || lx == 63 || ly == 39) ? 20.f : band[(lx / 16) % 4];
                 }
-                g.v[size_t(y) * W + x] = v;
-            }
-            return g;
+                return v;
+            });
         };
         int intoDrawing = 0, drawings = 0, heldWhole = 0, heldFrames = 0, heldSplit = 0;
         plan(grid, 28, [&](int f, const std::vector<RepairGroup>& groups) {
@@ -925,8 +895,7 @@ static void TestMovingFlat()
         auto flatX = [](int f) { return 120 - 4 * (f / 4); };  // the flat body, on fours
         auto flatY = [](int f) { return 40 + 3 * (f % 16); };  // the part against its side, sliding down
         auto grid = [&](int f) {
-            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
-            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+            return Painted(W, H, [&](uint32_t x, uint32_t y) {
                 const int ix = int(x), iy = int(y);
                 float v = bgAt(x, y);
                 const int bx = bodyX(f);
@@ -938,9 +907,8 @@ static void TestMovingFlat()
                 const int fx = flatX(f);
                 if (ix >= fx && ix < fx + 30 && iy >= 55 && iy < 95) v = (ix == fx || iy == 55 || ix == fx + 29 || iy == 94) ? 25.f : 160.f;
                 if (ix >= fx + 30 && ix < fx + 36 && iy >= flatY(f) && iy < flatY(f) + 8) v = 230.f;   // the part against it
-                g.v[size_t(y) * W + x] = v;
-            }
-            return g;
+                return v;
+            });
         };
         int heldFrames = 0, banded = 0, flat = 0, bandedPartial = 0, flatPartial = 0;
         plan(grid, 28, [&](int f, const std::vector<RepairGroup>& groups) {
@@ -968,15 +936,13 @@ static void TestMovingFlat()
         auto bodyX = [](int f) { return 20 + 6 * (f / 2); };
         auto limbDy = [](int f) { return ((f / 3) % 2) ? 6 : 0; };
         auto grid = [&](int f) {
-            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
-            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+            return Painted(W, H, [&](uint32_t x, uint32_t y) {
                 const int ix = int(x), iy = int(y), b = bodyX(f);
                 float v = bgAt(x + 1.0 * f, y);   // the background pans on ones
                 if (ix >= b && ix < b + 14 && iy >= 30 && iy < 60) v = float(180 + 20 * std::sin((ix - b) * 0.9));
                 if (ix >= b + 14 && ix < b + 18 && iy >= 34 + limbDy(f) && iy < 44 + limbDy(f)) v = 220.f;
-                g.v[size_t(y) * W + x] = v;
-            }
-            return g;
+                return v;
+            });
         };
         int posed = 0, kept = 0;
         plan(grid, 28, [&](int f, const std::vector<RepairGroup>& groups) {
@@ -2275,6 +2241,7 @@ static void TestRepairSequence()
 // the hold plans must be those of the pump that waits on every read.
 static void TestTransientReads()
 {
+    struct Res { bool ready = false; int v = -1; };   // a result ring slot of the two pump sims below
     const int N = 60;
     std::vector<float> mean(N);
     for (int i = 0; i < N; ++i) mean[i] = 100.f + 0.5f * std::sin(0.7f * float(i));
@@ -2375,22 +2342,17 @@ static void TestTransientReads()
     // round 12: the armed queue's reads; before, a second queued frame made the head's read wait (on the host's submit
     // thread, under the host's lock round pushcore: its output polls waited too). Now only the release or the ring: a
     // subset of the old waits (a lone frame near its deadline does not wait either; that rule stays the flash test's)
-    Check(!ArmedReadMustWait(false, 2, 8) && !ArmedReadMustWait(false, 4, 8),
-          "armed reads: a second (or fourth) queued frame alone does not make the head's read wait");
-    Check(ArmedReadMustWait(true, 1, 8) && ArmedReadMustWait(false, 5, 8) && !ArmedReadMustWait(false, 1, 8),
-          "armed reads: a read waits at the release (final) or with more than half the result ring unread, never otherwise");
     {
-        // a subset of the old rule (final || unread >= 2) for every case: no new wait anywhere
-        bool subset = true;
-        for (int f = 0; f < 2; ++f)
-            for (size_t u = 0; u <= 12; ++u)
-                if (ArmedReadMustWait(f != 0, u, 8) && !(f != 0 || u >= 2)) subset = false;
-        Check(subset, "armed reads: every wait of the new rule was a wait of the old one (release, or 2+ unread)");
+        // every case of a ring of 8 (unread 0..12, not final / final): a second (or fourth) queued frame alone does not make
+        // the head's read wait; each wait is one of the old rule (final, or 2+ unread): no new wait anywhere
+        const char* want[2] = { "0000011111111", "1111111111111" };
+        bool rule = true;
+        for (int f = 0; f < 2; ++f) for (size_t u = 0; u <= 12; ++u) rule = rule && ArmedReadMustWait(f != 0, u, 8) == (want[f][u] == '1');
+        Check(rule, "armed reads: a read waits at the release (final) or with more than half the result ring unread, never otherwise");
     }
     {
         // the armed pump without waits: results land late (the GPU behind, as at a handover) and the pump retries each
         // tick; the frames leave in source order, each with its own result, as with a read that always waits
-        struct Res { bool ready = false; int v = -1; };
         std::vector<Res> ring(8);
         std::deque<int> pending;
         std::vector<int> got;
@@ -2425,7 +2387,6 @@ static void TestTransientReads()
         // the pump in the deadline state with the GPU behind: queued frames whose results are not in. Each tick the
         // deadline holds, the graph takes the frames ahead; the head waits for none: a result already in is used, one
         // that is not goes as not comparable only once nothing older is queued; no read ever waits
-        struct Res { bool ready = false; int v = -1; };
         std::vector<Res> ring(8);
         std::deque<int> pending, ahead;   // ahead: frames already read, queued for the graph (waiting)
         std::vector<int> got; int notKnown = 0, waits = 0;
@@ -2602,32 +2563,25 @@ static void TestCameraOnlyPulldown()
     using M = AnimMode;
     const uint32_t W = 160, H = 90;
     auto pic = [&](double cam, double drawX, bool redraw) {
-        CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
-        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+        return Painted(W, H, [&](uint32_t x, uint32_t y) {
             const double bx = x + cam;
             float v = float(70 + 25 * std::sin(bx * 0.37) * std::cos(y * 0.29) + 20 * std::sin(bx * 0.113 + y * 0.07) + 15 * std::cos(bx * 0.051 - y * 0.19));
             if (x >= drawX && x < drawX + 20 && y >= 30 && y < 60) v = redraw ? float(40 + 60 * ((x / 3 + y / 5) % 2)) : float(180 + 20 * std::sin(x * 0.9 - drawX * 0.9));
-            g.v[size_t(y) * W + x] = v;
-        }
-        return g;
+            return v;
+        });
     };
     // kind 0: a 24p pan (2 cells per film frame), slot s shows film floor(0.8 s); kind 1: the same with the drawing on the
     // camera redrawn on every other film frame; kind 2: a still camera, a drawing on twos (per-cell parts)
     std::string got;
     for (int kind = 0; kind < 3; ++kind) {
-        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+        PlanClip pc;
         for (int f = 0; f < 20; ++f) {
             const int film = int(std::floor(0.8 * f));
-            grids[uint64_t(f)] = kind == 2 ? pic(0.0, 60 + 4.0 * (f / 2), false) : pic(2.0 * film, 60, kind == 1 && film % 2);
-            if (f) {
-                frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
-                if (kind != 2 && film == int(std::floor(0.8 * (f - 1)))) MarkRepeat(frames[uint64_t(f)]);
-            }
+            pc.add(f, kind == 2 ? pic(0.0, 60 + 4.0 * (f / 2), false) : pic(2.0 * film, 60, kind == 1 && film % 2));
+            if (f && kind != 2 && film == int(std::floor(0.8 * (f - 1)))) MarkRepeat(pc.frames[uint64_t(f)]);
         }
-        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
         if (kind < 2) {
-            const auto gs = PlanRepairs(11, frameAt, gridAt, kLookahead);   // 11: the repeat of 10
+            const auto gs = pc.plan(11);   // 11: the repeat of 10
             const bool whole = gs.size() == 1 && gs[0].whole && gs[0].d0 == 10 && gs[0].d1 == 12 && std::fabs(gs[0].t - 0.5f) < 1e-3f;
             const bool cam = whole && LayInPartFor(M::CameraOnly, gs[0]), full = whole && LayInPartFor(M::Full, gs[0]), off = whole && LayInPartFor(M::Off, gs[0]);
             if (kind == 0) Check(cam && full && !off && !gs[0].redrawn, "P51 Camera only, a pulldown repeat in a 24p pan: the whole-frame plan 10 -> 12 at t 0.5 is laid in, as in Full (Off: none)");
@@ -2635,7 +2589,7 @@ static void TestCameraOnlyPulldown()
         } else {
             int parts = 0, camKept = 0, fullKept = 0;
             for (int f = 5; f <= 13; ++f)
-                for (const auto& g : PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead)) { ++parts; camKept += LayInPartFor(M::CameraOnly, g); fullKept += LayInPartFor(M::Full, g) != LayInPart(g); }
+                for (const auto& g : pc.plan(uint64_t(f))) { ++parts; camKept += LayInPartFor(M::CameraOnly, g); fullKept += LayInPartFor(M::Full, g) != LayInPart(g); }
             Check(parts > 0 && camKept == 0 && fullKept == 0, "P51 Camera only, a drawing on twos under a still camera: " + std::to_string(parts) + " per-cell parts planned, none laid in by Camera only; Full keeps LayInPart");
         }
     }
