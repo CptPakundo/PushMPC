@@ -94,7 +94,7 @@ public:
 
         pm::Settings stored = StoredSettings();
         ApplyArgs(stored, [&](const std::string& k) { return Opt(o, LowerAscii(k).c_str()); });   // the hosts' one option list (mpv lower-cases keys)
-        Settings s = FromStored(stored);
+        Settings s = ToNvl(stored);
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
         if (m_bits == 8) s.sdrToHdr = -1;   // an HDR output needs 10 bits, and the filter keeps the CPU format
 

@@ -295,7 +295,7 @@ void NvLinuxCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VS
     if (!g.driver || !g.runtime) { a->freeNode(node); return fail(!g.driver ? g.why : g.runtimeWhy); }
     pm::Settings stored = StoredSettings();
     const std::string overrides = ApplyArgs(stored, [&](const std::string& k) { return NArg(in, a, k.c_str()); });   // the hosts' one option list
-    Settings s = FromStored(stored);
+    Settings s = ToNvl(stored);
     if (!s.enable) { Log("nvidia: PushMPC is off (Enable = 0): the clip passes through"); a->mapConsumeNode(out, "clip", node, maReplace); return; }
 
     // the colour to start from: the arguments, else a guess from the format (each frame's properties then win)

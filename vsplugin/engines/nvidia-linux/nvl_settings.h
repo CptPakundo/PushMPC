@@ -13,7 +13,7 @@
 namespace pmvs::nvl {
 
 // this engine's view of the stored settings (platform.h StoredSettings): its own codes, in this one place
-inline Settings FromStored(const pm::Settings& p)
+inline Settings ToNvl(const pm::Settings& p)
 {
     Settings s;
     s.enable = p.enable;
@@ -32,8 +32,8 @@ inline Settings FromStored(const pm::Settings& p)
     return s;
 }
 // get(name) returns the stored text or "", by the registry's names ("Enable", "Smoother", ...)
-template <class Get> Settings LoadSettings(Get&& get) { return FromStored(StoredSettings(get)); }
-inline Settings LoadSettings() { return FromStored(StoredSettings()); }
+template <class Get> Settings LoadSettings(Get&& get) { return ToNvl(StoredSettings(get)); }
+inline Settings LoadSettings() { return ToNvl(StoredSettings()); }
 // the options every host of this engine gives (VapourSynth's arguments, mpv's engine options) over the stored settings, by the
 // rows' option names (stored.h Over; a wire row's is its registry name). get(name) = the text ("" = not given; mpv's options have
 // lower-case keys); route: the player route, for the rows whose "auto" it reads as not given. Returns " name=text" per option given; a wire row's is marked, as nothing of this engine reads it yet

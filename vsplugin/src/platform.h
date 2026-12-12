@@ -160,7 +160,7 @@ template <class Opt> pm::Settings WithOptions(pm::Settings s, Opt&& opt, std::st
 }
 inline std::string Bytes(const std::wstring& w) { std::string s; for (const wchar_t c : w) s += char(c); return s; }
 // the portable engines' view of them: their own codes, in this one place
-inline PortableSettings FromStored(const pm::Settings& p)
+inline PortableSettings ToPortable(const pm::Settings& p)
 {
     constexpr const char* kTarget[] = { "screen", "1440p", "4k", "5k" }, *kMotion[] = { "auto", "blocks", "nvof", "hybrid" };
     PortableSettings s;
@@ -182,8 +182,8 @@ inline PortableSettings FromStored(const pm::Settings& p)
     s.fgMethod = p.fgMethod == pm::FgMethod::VfgEma ? "VFG-EMA" : p.fgMethod == pm::FgMethod::PushFlow ? "PushFlow" : "";
     return s;
 }
-template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return FromStored(StoredSettings(get)); }
-inline PortableSettings LoadPortableSettings() { return FromStored(StoredSettings()); }
-template <class Opt> PortableSettings PortableSettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return FromStored(WithOptions(StoredSettings(route), opt, given)); }
+template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return ToPortable(StoredSettings(get)); }
+inline PortableSettings LoadPortableSettings() { return ToPortable(StoredSettings()); }
+template <class Opt> PortableSettings PortableSettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return ToPortable(WithOptions(StoredSettings(route), opt, given)); }
 
 } // namespace pmvs

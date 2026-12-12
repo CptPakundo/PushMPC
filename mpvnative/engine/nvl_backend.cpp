@@ -101,7 +101,7 @@ public:
         pm::Settings stored = StoredSettings();
         // the hosts' one argument list (mpv lower-cases option keys); "auto" keeps the stored value on the rows the route keeps it for (keeps)
         const std::string overrides = ApplyArgs(stored, [&](const std::string& k) { return Opt(o, LowerAscii(k).c_str()); }, pm::kRouteMpvNvl);
-        Settings s = FromStored(stored);
+        Settings s = ToNvl(stored);
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
 
         // colour: FFmpeg's enums are H.273's codes (range: 1 limited, 2 full)
