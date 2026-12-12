@@ -563,7 +563,7 @@ inline LadderWord LadderUnpack(uint64_t v)
     w.costAsk = int((v >> 2) & 7u); w.costPending = (v & 0x20u) != 0;
     w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
 }
-// a new graph since the word a tick read (the record's flag; the tick's check of its later facts, pm::step::kTickFactsRead)
+// a new graph since the word a tick read (the record's flag)
 inline bool LadderNewGraphSince(uint64_t seen, uint64_t now) { return LadderUnpack(now).epoch != LadderUnpack(seen).epoch; }
 // the copier's new graph: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps the current one); one atomic step.
 // Returns the word it replaced

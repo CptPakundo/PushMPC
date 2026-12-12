@@ -480,31 +480,40 @@ LOGIC_MODULE(step_move)
         std::printf("  step order: %s: %d of 20 fail, %d more with the grace one window short\n", w.name, failed, notStrict);
         CHECK((failed == 0) == w.holds && !(w.holds && notStrict));
     }
-    // F1's class: the tick's facts are read (f) later than its word (w), then checked (v: the word has not moved, else the window is left out).
-    // Writer: S the fact changes, W the word moves; locked = both in one hold of the lock the tick reads f and checks v under. Every
-    // interleaving; a row holds when no tick judges the old word with the new fact
-    struct FactsRow { const char* name; const char* writer; bool locked; std::string_view tick; bool holds; };
+    // R6: the tick's facts against every writer of one (kTickFactsRead: g the generation, w the word, p the posts, f the facts read before
+    // the lock, v the check with the facts read in its hold). Writer: P the post, W the word moves, G the generation moves, S a fact the tick
+    // reads in its hold, F one it reads before the lock; locked = the writer's whole sequence in one hold of that lock (a tick that finds it busy checks all the same). Every interleaving; a
+    // row holds when no tick judges a new fact on a view from before the writer (its word, else its post, else its start)
+    struct FactsRow { const char* name; std::string_view writer; bool locked; std::string_view tick; bool holds; };
     const FactsRow facts[] = {
-        { "the order in use against the retire (fact, then word, one lock hold)", "SW", true, kTickFactsRead, true },
-        { "the order in use against the reload (word, then flag, no lock)", "WS", false, kTickFactsRead, true },
-        { "before: no check", "SW", true, "wf", false },
-        { "the check before the facts", "WS", false, "wvf", false },
-        { "a writer that changes the fact first and holds no lock", "SW", false, kTickFactsRead, false },
+        { "the retire (the swap ends, post, word, generation, multiplier; one hold)", "SPWGF", true, kTickFactsRead, true },
+        { "the reload (post, word, generation, then the flag; no lock)", "PWGF", false, kTickFactsRead, true },
+        { "the half-step's live apply (post, generation, multiplier; one hold)", "PGF", true, kTickFactsRead, true },
+        { "the late take-over (post, generation, multiplier, active; no lock)", "PGF", false, kTickFactsRead, true },
+        { "a swap that ends without a new graph (one hold)", "SG", true, kTickFactsRead, true },
+        { "before: no check", "SPWGF", true, "gwpf", false },
+        { "the check before the facts", "PWGF", false, "gwpvf", false },
+        { "the multiplier before the generation: the hold does not cover it (the live apply and the late take-over before)", "FPG", true, kTickFactsRead, false },
+        { "the generation before the word", "PGWF", false, kTickFactsRead, false },
+        { "the tick reads the word before the generation", "PWGF", false, "wgpfv", false },
+        { "a swap that ends without moving the generation", "S", true, kTickFactsRead, false },
     };
     for (const FactsRow& w : facts) {
-        int failed = 0, ran = 0; const int n = int(w.tick.size()) + 2;
+        int failed = 0, ran = 0; const int nw = int(w.writer.size()), n = nw + int(w.tick.size());
         for (int mask = 0; mask < 1 << n; ++mask) {   // bit i set: slot i is the writer's next action, else the tick's
             int bits = 0, first = -1, last = -1; for (int i = 0; i < n; ++i) if (mask >> i & 1) { ++bits; if (first < 0) first = i; last = i; }
-            if (bits != 2) continue;
-            std::atomic<uint64_t> word = pm::LadderPack({}); bool fact = false, read = false, moved = false, held = false; uint64_t wNow = 0; int wi = 0, ti = 0;
+            if (bits != nw) continue;
+            std::atomic<uint64_t> word = pm::LadderPack({}); std::atomic<uint32_t> gen = 0; bool inHold = false, before = false, post = false;
+            uint64_t wNow = 0; uint32_t gSeen = 0; bool postSeen = false, early = false, read = false, moved = false; int wi = 0, ti = 0;
             for (int i = 0; i < n; ++i) {
-                if (mask >> i & 1) { if (w.writer[wi++] == 'S') fact = true; else pm::LadderWordNewGraph(word, 0); continue; }
+                if (mask >> i & 1) { const char a = w.writer[wi++]; if (a == 'P') post = true; else if (a == 'W') pm::LadderWordNewGraph(word, 0); else if (a == 'G') FactsBump(gen); else (a == 'S' ? inHold : before) = true; continue; }
                 const char a = w.tick[ti++];
-                if (a == 'w') wNow = word.load(); else { held = held || (w.locked && first < i && i < last); if (a == 'f') read = fact; else moved = pm::LadderNewGraphSince(wNow, word.load()); }
+                if (a == 'g') { gSeen = gen.load(); early = wi == 0; } else if (a == 'w') wNow = word.load(); else if (a == 'p') postSeen = post; else if (a == 'f') read = read || before;
+                else { if (!(w.locked && first < i && i < last)) read = read || inHold; moved = FactsMoved(gSeen, gen.load()); }   // a busy lock: the check still runs, the hold's facts are not read
             }
-            if (held) continue;   // the lock keeps the tick's f and v out of the writer's hold
             ++ran;
-            if (!moved && read && !pm::LadderNewGraphSince(wNow, pm::LadderPack({}))) ++failed;   // judged, on the old word, with the new fact
+            const bool oldView = w.writer.find('W') != w.writer.npos ? wNow == pm::LadderPack({}) : w.writer.find('P') != w.writer.npos ? !postSeen : early;
+            if (!moved && read && oldView) ++failed;   // judged, on a view from before the writer, with its new fact
         }
         std::printf("  step facts: %s: %d of %d fail\n", w.name, failed, ran);
         CHECK(ran > 0 && (failed == 0) == w.holds);

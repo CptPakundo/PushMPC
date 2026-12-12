@@ -76,12 +76,12 @@ void CPushMpcFilter::AdoptLate()
         m_coreDisc = true; m_lastSubmitPts = INT64_MIN; m_discardUpTo = m_shownUpTo = INT64_MIN;
     }
     { std::lock_guard<std::mutex> sl(m_sideLock); m_sideByPts.clear(); }
+    NewGraph(pm::step::Graph::LateTakeOver, -1, pm::AdmissionNewGraph(m_fgLevel.load()).grace);   // a05: a new graph as every other (the clean count starts over too); R6: before the multiplier
     m_oi = oi;
     m_mult = PlanMult(oi, run);
     { std::lock_guard<std::mutex> l2(m_srvLock); m_srvs.clear(); }
     { OutFmt cur; { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; } RequestOutFmt({ cur.fmt, oi.width, oi.height }, "a late settings reload (size only)"); }
     ++m_reloads;
-    NewGraph(pm::step::Graph::LateTakeOver, -1, pm::AdmissionNewGraph(m_fgLevel.load()).grace);   // a05: a new graph as every other (the clean count starts over too)
     m_activeQpc = Qpc();
     { std::lock_guard<std::mutex> al(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
     if (LegacyMode()) { std::lock_guard<std::mutex> lk(m_sigLock); m_settingsSig = SettingsSignature(m_rt.dataDir); }

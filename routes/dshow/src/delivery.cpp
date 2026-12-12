@@ -172,7 +172,7 @@ void CPushMpcFilter::CopierLoop()
             hv = v.out;
             if (v.open == pm::reload::OpenStep::Abandon) AbandonSwap("the new graph did not open within the bound", true);
             if (m_health.exchange(uint8_t(hv)) != uint8_t(hv)) Log(std::format("output health: {}{}", pm::reload::OutName(hv), simulatedStop ? " (SimulateNoOutput)" : ""));
-            if (hv == OutStep::Rebuild) { if (m_oldCore) RetireOld("no output"); AbandonSwap("no output", false); m_swap = false; SwapTraceEnd(); m_quickPhase = false; }
+            if (hv == OutStep::Rebuild) { if (m_oldCore) RetireOld("no output"); AbandonSwap("no output", false); SwapEnd(); m_quickPhase = false; }
         }
         if (hv == OutStep::Rebuild) { DoReload(); health.lastExcl = QpcMs(Qpc()); continue; }
         if (hv == OutStep::GiveUp) {
@@ -183,7 +183,7 @@ void CPushMpcFilter::CopierLoop()
                 std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
                 if (m_oldCore) { CloseAsync(m_api, m_oldCore, "the quick graph (no output)"); m_oldCore = nullptr; }
                 if (m_core) { CloseAsync(m_api, m_core, "pushcore (no output)"); m_core = nullptr; }
-                AbandonSwap("no output", false); m_swap = false; SwapTraceEnd();
+                AbandonSwap("no output", false); SwapEnd();
                 m_quickPhase = false;
             }
             SetEvent(m_hLease);

@@ -596,6 +596,7 @@ private:
     // The read-only views below keep the old names for the readers (a write through them does not compile)
     std::atomic<uint64_t> m_ladWord = 0;
     uint64_t m_ladSeen = 0;   // the admission tick's view of m_ladWord (delivery thread only)
+    std::atomic<uint32_t> m_factsGen = 0; uint32_t m_factsSeen = 0;   // R6: every writer of a fact the admission tick reads moves it (NewGraph, LadderEpochOnly, SwapEnd); the tick's view (delivery thread only)
     struct LadView {
         const std::atomic<uint64_t>* w; int (*get)(uint64_t);
         int load() const { return get(w->load()); }
@@ -707,6 +708,7 @@ private:
     bool m_trRetired = false;
     pm::AdmShadow m_trBuilt, m_trDesigned;
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
+    void SwapEnd() { m_swap = false; SwapTraceEnd(); pm::step::FactsBump(m_factsGen); }   // under m_coreLock: no swap is open any more (retired, abandoned, closed)
     // P455: the screen-confirmed step-down gate (PushMpcAdmission.h ScreenGate; delivery thread only, except the teardown stamp)
     // P460: the screen evidence for Auto's delivery check (pushed on the delivery thread; the atomics are what the Auto loop reads)
     pm::CapScreen m_capScr;

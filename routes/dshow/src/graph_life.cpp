@@ -478,12 +478,12 @@ void CPushMpcFilter::RetireOld(const char* why)
     if (m_swap) {
         // P259: the old graph sent its last frame: the new graph's multiplier paces from here (its frames come only now:
         // the copier polls the old graph until it retires), and the FG admission starts as after a reload
-        m_swap = false; SwapTraceEnd();
+        SwapEnd();
         m_holdsOnlyPending = false;   // P260: a holds-only change is in (the new graph runs them)
-        m_mult = m_swapMult ? m_swapMult : 1;
         const int was = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
         NewGraph(pm::step::Graph::SwapRetire, ng.level, ng.grace);   // P498 (c)
+        m_mult = m_swapMult ? m_swapMult : 1;   // R6: after the facts generation (the tick reads it outside the lock)
         ++m_reloads;
         Log(std::format("settings reloaded seamlessly ({}): the old graph retired {:.0f} ms after the swap started; {}; output {}x{} x{}{}", why, QpcMs(Qpc() - m_swapQpc),
             m_oi.description, m_oi.width, m_oi.height, m_oi.multiplier,
@@ -745,7 +745,7 @@ void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
         TestStuckOpen() = 0;   // the test knob holds the first settings swap only
     }
     m_swapJob.reset();
-    if (!m_oldCore) { m_swap = false; SwapTraceEnd(); m_quickPhase = false; }
+    if (!m_oldCore) { SwapEnd(); m_quickPhase = false; }
     // P291: no retire follows: the parked quick graph goes back to the retired slot (closed at the next quiet moment, or
     // first on a rebuild's thread, DoReload); should that slot be taken, it is closed on its own thread
     { const bool back = m_parkedQuick.core && !m_retired; const bool so = m_parkedSwapOld;   // P302: one graph per Unpark
@@ -825,7 +825,7 @@ void CPushMpcFilter::CloseCore()
         // too, below: its close would wait for that build); one that opened but never took over closes here
         bool swapPending = false;
         if (m_swapJob) { { std::lock_guard<std::mutex> jl(m_swapJob->lock); swapPending = !m_swapJob->done; } AbandonSwap("the file closes", false); }
-        m_swap = false; SwapTraceEnd();
+        SwapEnd();
         if (m_oldCore) { PushCore* o = m_oldCore; m_oldCore = nullptr; CloseAsync(m_api, o, "the quick graph"); }
         CloseRetired("the file closes");
         m_quickPhase = false; m_discardUpTo = INT64_MIN;
@@ -927,7 +927,7 @@ void CPushMpcFilter::DeviceLost(int where, const std::string& what)
         if (m_retired) { SehClose(m_api, m_retired); m_retired = nullptr; }
         while (PushCore* q = m_parkedQuick.Take()) SehClose(m_api, q);   // P291 (P302: each parked one)
         m_retiredSwapOld = false;
-        AbandonSwap("device lost", false); m_swap = false; SwapTraceEnd();
+        AbandonSwap("device lost", false); SwapEnd();
         m_quickPhase = false;
         if (m_core) { SehClose(m_api, m_core); m_core = nullptr; }
     }

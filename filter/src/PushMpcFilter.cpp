@@ -107,20 +107,23 @@ void CPushMpcFilter::NewGraph(pm::step::Graph site, int level, int grace)
 {
     const pm::step::GraphRule& rule = pm::step::RuleOf(site);   // R1: the count rule is the site's row
     AdmPost(pm::step::PostOf(rule, grace), rule.ladder);   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
-    if (!rule.ladder) return;   // P667: the ladder's own half-step and the late take-over keep the ladder
-    m_rung2Avail = false;
-    m_ladderReset = true;   // P645: m_rungs.ctl at the next admission tick top (raised before the word, so the tick re-reads)
-    m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0; m_ladLiftFits = false;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
-    // P721: the new graph keeps the cost ask + pending unless a source change is pending (closes the one-tick gap where Auto read ask 0
-    // between the landing swap's retire and the next admission tick's re-seed; the re-seed brought the same bits back)
-    if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level, !m_ladCostClear.load())).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", rule.where));
-    m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial (the delivery side reads them the other way round)
-    m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
+    if (rule.ladder) {   // P667: the ladder's own half-step and the late take-over keep the ladder
+        m_rung2Avail = false;
+        m_ladderReset = true;   // P645: m_rungs.ctl at the next admission tick top (raised before the word, so the tick re-reads)
+        m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0; m_ladLiftFits = false;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
+        // P721: the new graph keeps the cost ask + pending unless a source change is pending (closes the one-tick gap where Auto read ask 0
+        // between the landing swap's retire and the next admission tick's re-seed; the re-seed brought the same bits back)
+        if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level, !m_ladCostClear.load())).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", rule.where));
+        m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial (the delivery side reads them the other way round)
+        m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
+    }
+    pm::step::FactsBump(m_factsGen);   // R6: after the word, before any fact this site writes outside the core lock (pm::step::kTickFactsRead)
 }
 void CPushMpcFilter::LadderEpochOnly()
 {
     m_ladderCostNext = 0; m_ladLiftFits = false;   // CAD-23: the lift fit is republished for the new graph with the cost code
     pm::LadderWordEpochOnly(m_ladWord, m_ladEpochOnlyTo);
+    pm::step::FactsBump(m_factsGen);
     m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial
     m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
 }
@@ -159,6 +162,7 @@ void CPushMpcFilter::AdmissionTick()
     // P659 (critic): an epoch moved since the last tick's view also resets m_rungs.ctl (a reset consumed against the old word)
     pm::LadderTickTopOut ladTop;
     {
+        m_factsSeen = m_factsGen.load();   // R6: before the word (pm::step::kTickFactsRead)
         const uint64_t wNow = m_ladWord.load();
         const uint32_t epochOnlyTo = m_ladEpochOnlyTo.load();   // P699: after the word (the bump stores the marker first)
         const bool resetRaised = m_ladderReset.exchange(false);
@@ -352,9 +356,9 @@ void CPushMpcFilter::AdmissionTick()
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock); rec.lock = lk.owns_lock();
-        // F1's class (pm::step::kTickFactsRead): reloading / active above were read later than the word; the swap, the old graph and the plan
-        // below are read in this hold. A word that moved since makes them a newer graph's than this tick's ladder view: the window is lost
-        if (pm::LadderNewGraphSince(m_ladSeen, m_ladWord.load())) { if (lk.owns_lock()) lk.unlock(); trace("skipped: a new graph since this tick's ladder word (this window is lost)", 1); return; }
+        // R6 (pm::step::kTickFactsRead): the multiplier, reloading and active above were read later than the word; the swap, the old graph and the
+        // plan below are read in this hold. A facts generation that moved since the tick top makes them newer than this tick's view: the window is lost
+        if (pm::step::FactsMoved(m_factsSeen, m_factsGen.load())) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
         if (lk.owns_lock()) {
             m_admBusyRun = 0; m_admBusyPathLogged = -1;
             swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1; rec.swapAgeMs = swapMs;
