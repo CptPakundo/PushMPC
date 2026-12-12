@@ -142,6 +142,26 @@ struct StageTiming {
     pushmpc::stagecost::Set stage;
     bool stageLogOn = [] { const char* e = std::getenv("PUSHMPC_STAGE_TIMING"); return e && std::atoi(e) == 1; }();   // the "stage cost" line every 5 s
     Clock::time_point stageLogNext{};
+    // a source frame given to the graph: its mark for the shares (the last 3 s), then the route's GPU spans read back
+    void routeFrame(ID3D11DeviceContext* ctx, bool repaired, bool composed) {
+        const auto now = Clock::now(), cut = now - std::chrono::seconds(3);
+        graphMarks.push_back({now, repaired, composed});
+        while (!graphMarks.empty() && (graphMarks.front().t < cut || graphMarks.size() > 4096)) graphMarks.pop_front();
+        namespace sc = pushmpc::stagecost;
+        routeTimer.collect(ctx, [&](const TickSpan& s) {
+            if (s.tag & kComposeSpan) { costCompose.push(s.ms()); stage.pushCompose(s.ms(), uint8_t(s.tag)); spans.add(sc::Compose, s); return; }
+            costTest.push(s.ms()); stage.pushTest(s.ms(), s.firstMs());
+            TickSpan test = s, flash = s;   // the mid point ends the held-frame test, the flash test follows
+            if (s.mid) { test.end = flash.begin = s.mid; spans.add(sc::FlashTest, flash); }
+            spans.add(sc::HeldTest, test);
+        });
+    }
+    std::pair<float, float> routeShares() const {   // repaired, composed: share of the source frames given to the graph in the last 3 s
+        const auto cut = Clock::now() - std::chrono::seconds(3);
+        uint32_t n = 0, r = 0, c = 0;
+        for (const auto& m : graphMarks) if (m.t >= cut) { ++n; r += m.repaired; c += m.composed; }
+        return n ? std::pair<float, float>{float(r) / float(n), float(c) / float(n)} : std::pair<float, float>{0.f, 0.f};
+    }
 };
 
 // the source frame interval as measured

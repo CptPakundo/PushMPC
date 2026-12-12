@@ -975,28 +975,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     void stageLog(const char* why) {
         veyra::log::info("pushcore", stage.line(why, deband.pass().pctMs(0.5), deband.pass().pctMs(0.95), deband.pass().samples()));
     }
-    void routeTimes() {
-        namespace sc = pushmpc::stagecost;
-        routeTimer.collect(imm.Get(), [&](const TickSpan& s) {
-            if (s.tag & kComposeSpan) { costCompose.push(s.ms()); stage.pushCompose(s.ms(), uint8_t(s.tag)); spans.add(sc::Compose, s); return; }
-            costTest.push(s.ms()); stage.pushTest(s.ms(), s.firstMs());
-            TickSpan test = s, flash = s;   // the mid point ends the held-frame test, the flash test follows
-            if (s.mid) { test.end = flash.begin = s.mid; spans.add(sc::FlashTest, flash); }
-            spans.add(sc::HeldTest, test);
-        });
-    }
-    void markGraphFrame(uint64_t seq, bool composed) {
-        const auto now = Clock::now();
-        graphMarks.push_back({now, repair.takeRepaired(seq), composed});
-        const auto cut = now - std::chrono::seconds(3);
-        while (!graphMarks.empty() && (graphMarks.front().t < cut || graphMarks.size() > 4096)) graphMarks.pop_front();
-    }
-    std::pair<float, float> routeShares() const {   // repaired, composed: share of the source frames given to the graph in the last 3 s
-        const auto cut = Clock::now() - std::chrono::seconds(3);
-        uint32_t n = 0, r = 0, c = 0;
-        for (const auto& m : graphMarks) if (m.t >= cut) { ++n; r += m.repaired; c += m.composed; }
-        return n ? std::pair<float, float>{float(r) / float(n), float(c) / float(n)} : std::pair<float, float>{0.f, 0.f};
-    }
     // Repair mode (VFG, the span stream running): held frames are repaired in place and every source frame goes to the
     // graph with k outputs; nothing is dropped and no pair spans more than one source frame.
     bool repairMode() const { return retimingOn(routeReads()) && repair.runs(); }
@@ -2967,8 +2945,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         hold.lastComposed = false;
         if (composeOn(routeReads())) { const int hr = hold.composeHolds(*this, *graph, b, gap, sourceIndex, holdAnimNow.load(), !xefg && !vplOn, { costFull.pct(kP95), sourceIntervalMs(), multiplier }); if (hr != PUSHCORE_OK) return hr; }
         else hold.holdPrevReal = nullptr;   // no queue: the next queued pair starts without a stale previous real frame
-        markGraphFrame(sourceIndex, hold.lastComposed);   // the route block's shares
-        routeTimes();
+        routeFrame(imm.Get(), repair.takeRepaired(sourceIndex), hold.lastComposed);   // the route block's shares and GPU times
         anySent = true; lastSentPtsMs = double(pts) / 1e4;
         b.handoff = Clock::now();   // P343 (diagnostic)
         if (auto iw = ingestWallOf.find(pts); iw != ingestWallOf.end()) b.toGraphMs = std::chrono::duration<double, std::milli>(b.handoff - iw->second).count();
