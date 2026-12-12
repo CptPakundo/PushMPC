@@ -43,6 +43,7 @@ extern "C" {
 #endif
 #include "win_anime_route.h"   // Auto's anime upscaler: the measured class through its DrawnPolicy; the Windows plan
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // the data root from the names table; pm::MlRuntimeDirA
+#include "../../logic/settings/settings_table.h"   // the add-on's setting ids and saved defaults (kKodi_<field>, the rows' kodi column)
 #if defined(_WIN32)
 #include <kodi/gui/General.h>   // GetHWContext: Kodi's own D3D11 device (logged next to pushcore's)
 #include "pushcore_route.h"
@@ -105,34 +106,38 @@ std::string FfErr(int e)
 }
 
 // ------------------------------------------------------------------------------------------- settings (add-on UI)
+// each setting by its row's Kodi id, the saved integer of the row's Kodi default where Kodi has none (pm::settings::kKodi_<field>)
+namespace ks = pm::settings;
+int SavedInt(const ks::KodiRow& k) { return kodi::addon::GetSettingInt(k.id, k.def); }
+bool SavedOn(const ks::KodiRow& k) { return kodi::addon::GetSettingBoolean(k.id, k.def != 0); }
 struct Settings {
-    bool enabled = true;
+    bool enabled = ks::kKodi_enable.def != 0;
     bool readable = false;   // Kodi answered the read of "enabled"
-    int smoother = 0;   // 0 Auto, 1 off, 2..16 fixed (clamped to what the engine reports: IEngine::MaxK, pushcore's own k)
-    int quality = 1;
-    bool hdr = true;
-    int upscale = 0;    // 0 Kodi's scaler, 2 = x2 in the add-on (test)
-    int displayHz = 0;
-    int threads = 0;
-    int engine = 0;     // 0 Auto (GPU, else CPU), 1 CPU, 2 GPU
-    bool hdr21Sdr = false;   // Kodi 21: frame generation for HDR files, tone-mapped to SDR (off: Kodi plays them as HDR)
-    int hudLock = 0;    // HUD Lock (steady logos), setting "hudlock": 0 Auto, 1 on, 2 off
+    int smoother = ks::kKodi_smoother.def;   // 0 Auto, 1 off, 2..16 fixed (clamped to what the engine reports: IEngine::MaxK, pushcore's own k)
+    int quality = ks::kKodi_portableQuality.def;
+    bool hdr = ks::kKodi_kodiHdr.def != 0;
+    int upscale = ks::kKodi_kodiUpscale.def;    // 0 Kodi's scaler, 2 = x2 in the add-on (test)
+    int displayHz = ks::kKodi_kodiDisplayHz.def;
+    int threads = ks::kKodi_portableThreads.def;
+    int engine = ks::kKodi_kodiEngine.def;     // 0 Auto (GPU, else CPU), 1 CPU, 2 GPU
+    bool hdr21Sdr = ks::kKodi_kodiHdr21Sdr.def != 0;   // Kodi 21: frame generation for HDR files, tone-mapped to SDR (off: Kodi plays them as HDR)
+    int hudLock = ks::kKodi_hudLock.def;    // HUD Lock (steady logos): 0 Auto, 1 on, 2 off
     int HudMode() const { return hudLock == 1 ? 1 : hudLock == 2 ? 0 : 2; }   // pushmpc::hud::Mode (0 off, 1 on, 2 Auto)
     const char* HudName() const { return hudLock == 1 ? "on" : hudLock == 2 ? "off" : "auto"; }
     static Settings Read()
     {
         Settings s;
-        s.readable = kodi::addon::CheckSettingBoolean("enabled", s.enabled);
+        s.readable = kodi::addon::CheckSettingBoolean(ks::kKodi_enable.id, s.enabled);
         s.enabled = s.enabled && s.readable;   // an unreadable switch is never taken as on
-        s.smoother = kodi::addon::GetSettingInt("smoother", 0);
-        s.quality = kodi::addon::GetSettingInt("quality", 1);
-        s.hdr = kodi::addon::GetSettingBoolean("hdr", true);
-        s.upscale = kodi::addon::GetSettingInt("upscale", 0);
-        s.displayHz = kodi::addon::GetSettingInt("displayhz", 0);
-        s.threads = kodi::addon::GetSettingInt("threads", 0);
-        s.engine = kodi::addon::GetSettingInt("engine", 0);
-        s.hdr21Sdr = kodi::addon::GetSettingBoolean("hdr21sdr", false);
-        s.hudLock = kodi::addon::GetSettingInt("hudlock", 0);
+        s.smoother = SavedInt(ks::kKodi_smoother);
+        s.quality = SavedInt(ks::kKodi_portableQuality);
+        s.hdr = SavedOn(ks::kKodi_kodiHdr);
+        s.upscale = SavedInt(ks::kKodi_kodiUpscale);
+        s.displayHz = SavedInt(ks::kKodi_kodiDisplayHz);
+        s.threads = SavedInt(ks::kKodi_portableThreads);
+        s.engine = SavedInt(ks::kKodi_kodiEngine);
+        s.hdr21Sdr = SavedOn(ks::kKodi_kodiHdr21Sdr);
+        s.hudLock = SavedInt(ks::kKodi_hudLock);
         return s;
     }
 };

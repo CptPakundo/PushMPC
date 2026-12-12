@@ -220,6 +220,27 @@ inline constexpr Desc kTable[] = {
 };
 inline constexpr int kCount = 81;
 
+// the Kodi add-on's own settings (the kodi column, as settings.xml): its id, the row, the integer Kodi saves for its default, and each
+// option's saved integer with the row's word it stands for
+struct KodiCode { int saved; const char* word; };
+struct KodiRow { const char* id; int row; int def; const KodiCode* codes; int nCodes; };
+inline constexpr KodiCode kKodiCodes_smoother[] = { {0, "Auto"}, {1, "Off"}, {2, "2"}, {3, "3"}, {4, "4"}, {5, "5"}, {6, "6"}, {8, "8"}, {10, "10"}, {12, "12"}, {16, "16"} };
+inline constexpr KodiCode kKodiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "Off"} };
+inline constexpr KodiCode kKodiCodes_portableQuality[] = { {0, "Fast"}, {1, "Balanced"} };
+inline constexpr KodiCode kKodiCodes_kodiUpscale[] = { {0, "Auto"}, {1, "Kodi"}, {3, "NIS"}, {4, "FSR"}, {5, "Anime"}, {2, "X2"} };
+inline constexpr KodiCode kKodiCodes_kodiEngine[] = { {0, "Auto"}, {1, "CPU"}, {2, "GPU"}, {3, "Core"} };
+inline constexpr KodiRow kKodi_enable = { "enabled", 0, 1, nullptr, 0 };
+inline constexpr KodiRow kKodi_smoother = { "smoother", 1, 0, kKodiCodes_smoother, 11 };
+inline constexpr KodiRow kKodi_hudLock = { "hudlock", 37, 0, kKodiCodes_hudLock, 3 };
+inline constexpr KodiRow kKodi_portableQuality = { "quality", 64, 1, kKodiCodes_portableQuality, 2 };
+inline constexpr KodiRow kKodi_portableThreads = { "threads", 67, 0, nullptr, 0 };
+inline constexpr KodiRow kKodi_kodiHdr = { "hdr", 76, 1, nullptr, 0 };
+inline constexpr KodiRow kKodi_kodiHdr21Sdr = { "hdr21sdr", 77, 0, nullptr, 0 };
+inline constexpr KodiRow kKodi_kodiUpscale = { "upscale", 78, 0, kKodiCodes_kodiUpscale, 6 };
+inline constexpr KodiRow kKodi_kodiEngine = { "engine", 79, 0, kKodiCodes_kodiEngine, 4 };
+inline constexpr KodiRow kKodi_kodiDisplayHz = { "displayhz", 80, 0, nullptr, 0 };
+inline constexpr const KodiRow* kKodi[] = { &kKodi_enable, &kKodi_smoother, &kKodi_hudLock, &kKodi_portableQuality, &kKodi_portableThreads, &kKodi_kodiHdr, &kKodi_kodiHdr21Sdr, &kKodi_kodiUpscale, &kKodi_kodiEngine, &kKodi_kodiDisplayHz };
+
 // sets every member to its default
 template <class S> void ApplyDefaults(S& s)
 {
