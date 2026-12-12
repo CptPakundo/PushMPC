@@ -34,9 +34,9 @@ static bool parseSide(std::string v, pushmpc::held::AnimMode& m, uint32_t& f) {
     }
     return true;
 }
-void HoldComposeStage::modes(bool flashOnly) {
+void HoldComposeStage::modes(bool flashOnly, bool noBudget) {
     using namespace pushmpc::held;
-    sides_.split = false; holdSwapAt = UINT64_MAX;
+    sides_.split = false; holdSwapAt = UINT64_MAX; this->noBudget = noBudget;
     const AnimMode mode = !config_->haveSettings ? AnimMode::Full : config_->settings.animationMode == PUSHCORE_ANIM_CAMERA_ONLY ? AnimMode::CameraOnly : config_->settings.animationMode == PUSHCORE_ANIM_OFF ? AnimMode::Off : AnimMode::Full;
     const uint32_t flags = config_->haveSettings ? config_->settings.holdFlags : 0u;
     sides_.mode[0] = sides_.mode[1] = mode; sides_.flags[0] = sides_.flags[1] = flags;
@@ -81,7 +81,7 @@ bool HoldComposeStage::open(Device11& device) {
 }
 void HoldComposeStage::budget(const Budget& at) {
     const double graphP95 = at.graphP95, interval = at.intervalMs; const uint32_t multiplier = at.multiplier;
-    if (graphP95 <= 0) return;
+    if (noBudget || graphP95 <= 0) return;
     const bool shed = holdShed.load(std::memory_order_relaxed);
     const bool now = pushmpc::held::HoldShed(shed, graphP95, kHoldReserveMs, interval, multiplier);
     if (now && !shed)

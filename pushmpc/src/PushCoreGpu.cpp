@@ -280,7 +280,7 @@ static_assert(offsetof(PushCoreStats, spanFrame) == PUSHCORE_STATS_SIZE_LIVE_MUL
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
 // "tolerant" (no effect since round 17: the held test is strict everywhere), "layin" (the repair plans, lays nothing
-// in), "repeat" (no pulldown repeat is taken), "budget" (the repair admits every span), "idle" (a
+// in), "repeat" (no pulldown repeat is taken), "budget" (the repair admits every span, the hold compose sheds no extra), "idle" (a
 // gap of 250 ms between two submits is no pause: a loaded PC changes no plan; the caller ends the stream with pushcore_drain) and "vetoes" (every wholly held frame is
 // planned whole on its own pair, also across a cut: the harness's --drawn check of the span streams' hold). Unset: no effect.
 bool testOff(const char* part) {
@@ -1973,7 +1973,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         const int er = buildEgress();
         // P44: initHold before the source repair: its start reads the hold's sides().on, which only initHold sets for this graph (before,
         // it read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
-        if (er == PUSHCORE_OK) { resolveHdrHint(); planner.reads(*this, *this); hold.reads(*this, *this, planner.cells()); hold.modes(flashOnly()); initHold();
+        if (er == PUSHCORE_OK) { resolveHdrHint(); planner.reads(*this, *this); hold.reads(*this, *this, planner.cells()); hold.modes(flashOnly(), testOff("budget")); initHold();
             repair.reads(*this, { this, this, this, this, this, &hold, &holdAnimNow, &planner, this, &costFull, [this](uint64_t seq, PlanResult& out) { return hold.takePlan(planner, *this, *this, settings.heldFrames, seq, out); } });
             if (repair.start({ heldRoute() && fg && multiplier >= 2 && heldEligible, vfgSpanStream(), gd.vfgQuality, graphMultiplier, testOff("budget"), lineNvofOn })) startPlanner(true);
             describeOff("hold compose", hold); describeOff("source repair", repair); }
