@@ -203,7 +203,6 @@ LOGIC_MODULE(step)
     TraceRow one = k.row; one.after.grace = 1;
     CHECK(Classify(g.row, &one).cls == Cls::LeftOut);
     CHECK(Classify(g.row, &one, 1).cls == Cls::Judged);
-    CHECK(Classify(pm::step::ParseTraceLine(kRec).row, nullptr).cls == Cls::Judged);   // S2b: the record's entry grace 0 needs no previous row
     // R22: the replay runs the tick's one entry path, the facts gate included: the same record with the gate's flag (1024) is left out
     std::string moved = kRec; moved.replace(moved.find(",win,269,"), 9, ",win,1293,");
     moved.replace(moved.find("keep,\"history pushed, keep\""), 27, "left out,\"skipped: the graph's facts moved since this tick's top (this window is lost)\"");
@@ -211,7 +210,7 @@ LOGIC_MODULE(step)
     CHECK(Classify(pm::step::ParseTraceLine(moved).row, nullptr).cls == Cls::LeftOut && Rewrite(pm::step::ParseTraceLine(moved).row) == moved + "\n");
     // R26: the flag is a cross-check only: words that say moved without the flag, or the flag on words that say not moved, contradict
     CHECK(Classify(pm::step::ParseTraceLine(kRec + ",257/257").row, nullptr).cls == Cls::Contradicts);
-    CHECK(Classify(pm::step::ParseTraceLine(kRec + ",-1/-1").row, nullptr).cls == Cls::Judged);   // words of a tick that wrote before its gate: not moved
+    CHECK(Classify(pm::step::ParseTraceLine(kRec).row, nullptr).cls == Cls::Judged && Classify(pm::step::ParseTraceLine(kRec + ",-1/-1").row, nullptr).cls == Cls::Judged);   // S2b: entry grace 0 needs no previous row; no gate words or -1/-1 (not reached): not moved
     CHECK(Classify(pm::step::ParseTraceLine(moved.substr(0, moved.rfind(',')) + ",256/256").row, nullptr).cls == Cls::Contradicts);
 }
 
