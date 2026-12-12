@@ -502,11 +502,12 @@ jobs:
         # limits in minutes per runner: brew_min = the first install with bottles only (or all kegs back from the cache),
         # job_min = the job. Intel Macs are Homebrew Tier 3 since Sept 2026 (docs.brew.sh/Support-Tiers: no new bottles),
         # so what has no bottle there builds from source: kegs = the cache of those builds (the steps "Homebrew kegs"),
-        # brew_cold_min = that install without a complete cache. MEASURE: brew_cold_min and Intel's job_min are
-        # placeholders (60, and 100 + 50 of cold room) until the first cold Intel run's step time is measured.
+        # brew_cold_min = that install without a complete cache. Run 48945807189 (12-12) hit the old 60 after 20 of mpv's 83
+        # dependencies (llvm, rust among the rest), so a cold build must fit in one run: 240 / 270 are provisional (ruling
+        # 12-12) until the first run at this limit measures the cold step; then measured x 1.25, rounded up to 10.
         include:
           - { runner: macos-15, brew_min: 10, job_min: 100 }
-          - { runner: macos-15-intel, brew_min: 10, job_min: 150, kegs: true, brew_cold_min: 60 }
+          - { runner: macos-15-intel, brew_min: 10, job_min: 270, kegs: true, brew_cold_min: 240 }
     name: homebrew (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.job_min }}
