@@ -36,6 +36,7 @@
 #include "engine/src/stages/xefg_state.h"
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
+#include "../../logic/settings/utf8.h"   // the one UTF-8 conversion (D20)
 #include "../../logic/picture/grain.h"   // grain removal: the strength rule (GrainStrength x measured level)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
@@ -90,12 +91,6 @@ namespace {
 thread_local bool tSwapNextOpen = false;   // P290: pushcore_swap_next_open (the filter's swap thread, around its open)
 veyra::pipeline::SrTarget srTargetOf(unsigned t) { return t == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd : t == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K; }   // PushCoreSettings.srTarget -> the engine's SR target
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
-std::string narrow(const std::wstring& s) {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
-    std::string r(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), r.data(), n, nullptr, nullptr);
-    return r;
-}
 std::filesystem::path moduleDirectory() {
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -248,7 +243,7 @@ veyra::pipeline::ColorDescription describeColor(const PushCoreStreamInfo& s) {
             else if (!wcscmp(v, L"left")) cd.chromaLocation = ChromaLocation::Left;
             else if (!wcscmp(v, L"center")) cd.chromaLocation = ChromaLocation::Center;
             else if (!wcscmp(v, L"topleft")) cd.chromaLocation = ChromaLocation::TopLeft;
-            veyra::log::info("pushcore", std::format("PUSHMPC_TEST_CHROMA={} (test switch)", narrow(v)));
+            veyra::log::info("pushcore", std::format("PUSHMPC_TEST_CHROMA={} (test switch)", pm::stored::Bytes(v)));
         }
     }
     veyra::log::info("pushcore", std::format("4:2:0 chroma: {} (stream chroma location {})", !cd.reconstructChroma ? "nearest (no reconstruction)" :
@@ -503,7 +498,7 @@ pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
 }
 pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
     const pmu::SelfTest t = pmu::ReadSelfTest(u, key);
-    if (t.retest) veyra::log::info("pushcore", std::format("self-test {}: an earlier \"did not finish\" failure was cleared (before 12-08 two graphs of one player read as a crash): it runs again", narrow(pmu::UnlockName(u))));
+    if (t.retest) veyra::log::info("pushcore", std::format("self-test {}: an earlier \"did not finish\" failure was cleared (before 12-08 two graphs of one player read as a crash): it runs again", pm::stored::Bytes(pmu::UnlockName(u))));
     return t;
 }
 // DLSS-G through the community port (unlock TuringDlssg / AmpereDlssg): NVIDIA's DLSS-G runtime 310.9.16 with the port's
@@ -608,7 +603,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
     c.vendorId = v; c.deviceId = d.DeviceId; c.family = fam;
     c.adapterLuid = (uint64_t(uint32_t(d.AdapterLuid.HighPart)) << 32) | d.AdapterLuid.LowPart;
     c.dedicatedVideoMemory = d.DedicatedVideoMemory;
-    { const std::string n = narrow(name); std::snprintf(c.adapter, sizeof(c.adapter), "%s", n.c_str()); }
+    { const std::string n = pm::stored::Bytes(name); std::snprintf(c.adapter, sizeof(c.adapter), "%s", n.c_str()); }
     const std::filesystem::path data = veyra::runtime::localDataDirectory(), fsr = data / L"amd" / L"fidelityfx";
     const bool fsrLoader = fileExists(fsr / L"amd_fidelityfx_loader_dx12.dll");
     const bool nvidia = v == 0x10DE, rtx = rtxFamily(fam), amd = v == 0x1002;
@@ -652,7 +647,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         // open runs it; a failure falls back to the next method and turns it off for this adapter + driver) or passed
         const bool files = pmport::PortFilesPresent(runtimeDir);
         const pmu::UnlockDecision u = portDlssgDecision(pmu::Unlock::TuringDlssg, v, d.DeviceId, d.AdapterLuid, files);
-        const std::string why = narrow(u.why);
+        const std::string why = pm::stored::Bytes(u.why);
         veyra::log::info("pushcore", std::format("unlock {}", why));
         const bool off = pmu::ReadUnlockMode(pmu::Unlock::TuringDlssg) == pmu::UnlockMode::Off;
         set(PUSHCORE_CAP_DLSSG, !off, files && (u.on || u.runSelfTest), why.c_str(),
@@ -669,7 +664,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         // passed on this card + driver (Auto's FG Lite tier then runs on the port, pmu::ChooseDlssgRoute)
         const bool files = pmport::PortFilesPresent(runtimeDir);
         const pmu::UnlockDecision u = portDlssgDecision(pmu::Unlock::AmpereDlssg, v, d.DeviceId, d.AdapterLuid, files);
-        const std::string why = narrow(u.why);
+        const std::string why = pm::stored::Bytes(u.why);
         veyra::log::info("pushcore", std::format("unlock {}", why));
         set(PUSHCORE_CAP_DLSSG_LITE, pmu::ReadUnlockMode(pmu::Unlock::AmpereDlssg) != pmu::UnlockMode::Off, files && u.on, why.c_str(),
             files ? "RTX 30: FG Lite runs on the community DLSS-G port once its self-test passed (the first DLSS-G videos run it)"
@@ -682,12 +677,12 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         const bool fgHw = helixFgGpu(v, fam);
         const bool fgFiles = pmhelix::FgPresent(veyra::runtime::localDataDirectory());
         const pmu::UnlockDecision uf = communityDecision(pmu::Unlock::HelixFg, v, d.DeviceId, d.AdapterLuid, fgFiles, L"HelixSR is not installed (Setup fetches it)");
-        const std::string wf = narrow(uf.why);
+        const std::string wf = pm::stored::Bytes(uf.why);
         set(PUSHCORE_CAP_HELIX_FG, fgHw, fgFiles && (uf.on || uf.runSelfTest), "RTX cards run DLSS-G / VFG instead", fgFiles ? wf.c_str() : "HelixSR is not installed (Setup fetches it)");
         const int hk = hlxFsr4Kind(v, fam);
         const bool srFiles = hlxFsr4Files(hk);
         const pmu::UnlockDecision us = communityDecision(pmu::Unlock::HlxFsr4, v, d.DeviceId, d.AdapterLuid, srFiles, L"HLX FSR 4 is not installed (Setup fetches it)");
-        const std::string ws = narrow(us.why);
+        const std::string ws = pm::stored::Bytes(us.why);
         set(PUSHCORE_CAP_HLX_FSR4, hk != 0, srFiles && (us.on || us.runSelfTest), "only for RX 5000 and GTX cards (others have AMD's FSR 4 or RTX VSR)",
             srFiles ? ws.c_str() : "HLX FSR 4 is not installed (Setup fetches it)");
         if (fgHw || hk) veyra::log::info("pushcore", std::format("unlock {}; unlock {}", wf, ws));
@@ -706,7 +701,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
     if (gtx16) {
         // hardware: the card can run it through the unlock (unless switched off); available: files + the unlock is on
         const pmu::UnlockDecision u = gtx16VsrDecision(d, vsrFiles);
-        const std::string why = narrow(u.why);
+        const std::string why = pm::stored::Bytes(u.why);
         veyra::log::info("pushcore", std::format("unlock {}", why));
         const bool off = pmu::ReadUnlockMode(pmu::Unlock::Gtx16Vsr) == pmu::UnlockMode::Off;
         set(PUSHCORE_CAP_RTX_VSR, !off, vsrFiles && u.on, why.c_str(), vsrFiles ? why.c_str() : "nvngx_vsr.dll is not installed");
@@ -716,7 +711,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         // bit follows it, so the filter's "RTX VSR" choice and Auto pick it like on NVIDIA (pushcore runs it through
         // ZLUDA, PUSHCORE_SR_METHOD_ZLUDA_VSR); PUSHCORE_CAP_ZLUDA_VSR says which route it is.
         const auto z = pushmpc::zludaVsrState(d, fam, driverVersionOf(d.AdapterLuid), runtimeDir, moduleDirectory());
-        const std::string why = narrow(z.decision.why);
+        const std::string why = pm::stored::Bytes(z.decision.why);
         veyra::log::info("pushcore", std::format("unlock {}", why));
         const bool off = z.mode == pmu::UnlockMode::Off;
         const char* filesWhy = !z.elig.files ? z.elig.why.c_str() : why.c_str();
@@ -857,7 +852,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (bridge.ready()) return true;
         if (!bridge.init(ctx.device(), ctx.adapter().luid, why)) return false;
         if (!bridge.importFence11(fence11.Get(), fence11inBridge, why) || !bridge.importFence12(fence12.Get(), fence12inBridge, why)) { bridge.reset(); return false; }
-        veyra::log::info("pushcore", "D3D11 bridge device ready on " + narrow(bridge.adapterName()));
+        veyra::log::info("pushcore", "D3D11 bridge device ready on " + pm::stored::Bytes(bridge.adapterName()));
         return true;
     }
     // keeps `src` (the decoder's slice, before the deband) as frame seq's test input
@@ -1614,7 +1609,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (dataDir.empty()) return true;
         auto session = veyra::engine::ChainSession::initial(s);
         veyra::engine::ChainSessionStore store(std::filesystem::path(dataDir) / L"chain-session.v1");
-        if (!store.load(session)) { fail("chain session not loaded: " + narrow(store.error())); return false; }
+        if (!store.load(session)) { fail("chain session not loaded: " + pm::stored::Bytes(store.error())); return false; }
         const auto& configuration = session.configurations[size_t(session.active)];
         configuration.apply(s);
         PinVfgPerfOptimized(s, ctx.adapter().vendorId == 0x10DE);   // P591: the chain-session path too
@@ -1637,14 +1632,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         family = familyOf(ad.VendorId, ad.Description);
         nvidiaFlow = nvidiaFlowFact(ad.VendorId, ad.DeviceId, family, ad.Description).usable();
         veyra::log::info("pushcore", std::format("adapter vendor 0x{:04X} device 0x{:04X} family {} ({}), NVIDIA optical flow {}", ad.VendorId, ad.DeviceId, family,
-                                                 narrow(ad.Description), nvidiaFlow ? "usable" : "not usable"));
+                                                 pm::stored::Bytes(ad.Description), nvidiaFlow ? "usable" : "not usable"));
         // G11: RTX VSR through ZLUDA (RX 7000 / 9000): the unlock's decision, and its self-test in the background when this
         // adapter + driver has no result yet (only while a player has PushMPC open; FSR until it has passed)
         if (ad.VendorId == 0x1002 && pmu::ZludaEligibleFamily(family)) {
             DXGI_ADAPTER_DESC1 d1{};
             if (findAdapter(luid, d1)) {
                 zvsr = pushmpc::zludaVsrState(d1, family, driverVersionOf(d1.AdapterLuid), std::filesystem::path(runtimeDir), moduleDirectory());
-                veyra::log::info("pushcore", "unlock " + narrow(zvsr->decision.why) + (zvsr->elig.why.empty() ? std::string() : " [" + zvsr->elig.why + "]"));
+                veyra::log::info("pushcore", "unlock " + pm::stored::Bytes(zvsr->decision.why) + (zvsr->elig.why.empty() ? std::string() : " [" + zvsr->elig.why + "]"));
                 if (zvsr->decision.runSelfTest) {
                     std::string why;
                     const uint32_t scale = std::clamp<uint32_t>(stream.height ? (2160u + stream.height - 1) / stream.height : 2u, 1u, 4u);
@@ -1658,7 +1653,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 veyra::log::warn("pushcore", "CUDA_CACHE_DISABLE is set (the user's own value, kept): RTX 30 VFG recompiles its kernels every session");
             if (GetModuleHandleW(L"nvcuda.dll")) veyra::log::info("pushcore", "nvcuda.dll was loaded before pushcore: CUDA_CACHE_MAXSIZE applies only if CUDA was not initialised yet");
             GetEnvironmentVariableW(L"CUDA_CACHE_MAXSIZE", v, 64);
-            veyra::log::info("pushcore", "CUDA_CACHE_MAXSIZE=" + narrow(v));
+            veyra::log::info("pushcore", "CUDA_CACHE_MAXSIZE=" + pm::stored::Bytes(v));
         }
 
         veyra::Status status = veyra::Status::Ok;
@@ -1711,7 +1706,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         frame->data[0] = &gDummy;
         color = describeColor(stream);
         veyra::log::info("pushcore", std::format("devices ready adapter={} luid={:016X} (D3D11 and D3D12 on the same adapter)",
-                                                 narrow(ctx.adapter().description), luid));
+                                                 pm::stored::Bytes(ctx.adapter().description), luid));
         // Deband: prepared for every 8-bit SDR stream (its shaders are created here, so switching it on later is immediate);
         // 10-bit and HDR sources rarely band and are left untouched.
         if (stream.format == PUSHCORE_INPUT_NV12 && !hdrSource()) (void)deband.open(*this);
@@ -1756,20 +1751,20 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         t.key = key;
         uint32_t other = 0;
         const pmu::GuardOpened g = pmu::GuardOpen(t.u, key, &other);
-        const std::string n = narrow(pmu::UnlockName(t.u));
+        const std::string n = pm::stored::Bytes(pmu::UnlockName(t.u));
         t.joined = g == pmu::GuardOpened::Owner || g == pmu::GuardOpened::Joined || g == pmu::GuardOpened::Waits;
         if (g == pmu::GuardOpened::Joined) veyra::log::info("pushcore", std::format("self-test {}: this player runs it already; this graph joins it", n));
         if (g == pmu::GuardOpened::Waits) veyra::log::info("pushcore", std::format("self-test {}: player process {} runs it now; this one uses its result", n, other));
         if (g != pmu::GuardOpened::Crashed) return true;
         t.recorded = true;
-        veyra::log::info("pushcore", std::format("self-test {}: FAIL ({})", n, narrow(pm::unlock::kCrashReason)));
+        veyra::log::info("pushcore", std::format("self-test {}: FAIL ({})", n, pm::stored::Bytes(pm::unlock::kCrashReason)));
         return false;
     }
     void testRecord(CommunityTest& t, bool pass, const std::string& why) {
         if (t.recorded) return;
         t.recorded = true;
         if (pmu::GuardRecord(t.u, t.key, pass, std::wstring(why.begin(), why.end())))
-            veyra::log::info("pushcore", std::format("self-test {}: {} ({})", narrow(pmu::UnlockName(t.u)), pass ? "pass" : "FAIL", why));
+            veyra::log::info("pushcore", std::format("self-test {}: {} ({})", pm::stored::Bytes(pmu::UnlockName(t.u)), pass ? "pass" : "FAIL", why));
     }
     void testEnd(CommunityTest& t) {   // clean close before a result: not a failure (pmu::GuardClose)
         if (t.joined) pmu::GuardClose(t.u, t.key);
@@ -1788,7 +1783,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 std::wstring running;
                 pmu::DlssgRouteRecord rec = pmu::ReadDlssgRoute(r, key, &running);
                 if (running.empty() || gDlssgLatch.load() != int(pmu::DlssgRoute::None)) continue;
-                if (running == key) { ++rec.crashes; pmu::WriteDlssgRoute(r, key, rec); veyra::log::warn("pushcore", std::format("DLSS-G backend {}: the last player process ended while it ran (crash {})", narrow(pmu::DlssgRouteName(r)), rec.crashes)); }
+                if (running == key) { ++rec.crashes; pmu::WriteDlssgRoute(r, key, rec); veyra::log::warn("pushcore", std::format("DLSS-G backend {}: the last player process ended while it ran (crash {})", pm::stored::Bytes(pmu::DlssgRouteName(r)), rec.crashes)); }
                 pmu::SetDlssgRouteRunning(r, {});
             }
         }
@@ -1806,10 +1801,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         in.port = pmu::ReadDlssgRoute(pmu::DlssgRoute::Port, pkey, nullptr, &portStored);
         static std::atomic<bool> portDropLogged{false};   // the dropped older record: one line per process
         if (const std::wstring drop = pmu::PortRouteDropWhy(portStored, pkey, adapterKey(), portVersionW()); !drop.empty() && !portDropLogged.exchange(true))
-            veyra::log::info("pushcore", "RTX 30 DLSS-G backend: " + narrow(drop));
+            veyra::log::info("pushcore", "RTX 30 DLSS-G backend: " + pm::stored::Bytes(drop));
         pmu::DlssgRouteChoice c = pmu::ChooseDlssgRoute(in);
         if (routeForce != pmu::DlssgRoute::None) { c.route = routeForce; c.lite = wantLite && routeForce == pmu::DlssgRoute::Port; c.why = L"the other backend after a failed start"; }
-        veyra::log::info("pushcore", std::format("RTX 30 DLSS-G backend: {}{} ({})", narrow(pmu::DlssgRouteName(c.route)), c.lite ? " FG Lite" : "", narrow(c.why)));
+        veyra::log::info("pushcore", std::format("RTX 30 DLSS-G backend: {}{} ({})", pm::stored::Bytes(pmu::DlssgRouteName(c.route)), c.lite ? " FG Lite" : "", pm::stored::Bytes(c.why)));
         return c;
     }
     // the other backend may still start in this process after `failed` did not start
@@ -1832,7 +1827,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         pmu::WriteDlssgRoute(routeGraph, key, rec);
         pmu::SetDlssgRouteRunning(routeGraph, {});
         routeTried |= 1u << int(routeGraph);
-        veyra::log::warn("pushcore", std::format("DLSS-G backend {} did not start ({}; fails {})", narrow(pmu::DlssgRouteName(routeGraph)), why, rec.fails));
+        veyra::log::warn("pushcore", std::format("DLSS-G backend {} did not start ({}; fails {})", pm::stored::Bytes(pmu::DlssgRouteName(routeGraph)), why, rec.fails));
         routeGraph = pmu::DlssgRoute::None;
     }
     // a DLSS-G graph on the port or an RTX 30 backend failed: the port's self-test result and the backend's record
@@ -1854,7 +1849,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             ++rec.runs;
             pmu::WriteDlssgRoute(routeGraph, key, rec);
             veyra::log::info("pushcore", std::format("DLSS-G backend {}: {:.3f} ms per generated frame at 4K over {} frames (run {}, average {:.3f})",
-                                                     narrow(pmu::DlssgRouteName(routeGraph)), med, v.size(), rec.runs, rec.msPerGen));
+                                                     pm::stored::Bytes(pmu::DlssgRouteName(routeGraph)), med, v.size(), rec.runs, rec.msPerGen));
         }
         routeSamples.clear();
         routeGraph = pmu::DlssgRoute::None;
@@ -1936,7 +1931,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 const pmu::DlssgRoute other = otherRouteAfterFailure(lastRouteFailed);
                 lastRouteFailed = pmu::DlssgRoute::None;
                 if (other != pmu::DlssgRoute::None) {
-                    veyra::log::warn("pushcore", std::format("DLSS-G did not start on {}: trying {}", narrow(pmu::DlssgRouteName(other == pmu::DlssgRoute::Port ? pmu::DlssgRoute::Transfusion : pmu::DlssgRoute::Port)), narrow(pmu::DlssgRouteName(other))));
+                    veyra::log::warn("pushcore", std::format("DLSS-G did not start on {}: trying {}", pm::stored::Bytes(pmu::DlssgRouteName(other == pmu::DlssgRoute::Port ? pmu::DlssgRoute::Transfusion : pmu::DlssgRoute::Port)), pm::stored::Bytes(pmu::DlssgRouteName(other))));
                     teardownGraph();
                     error.clear();
                     routeForce = other;
@@ -2037,7 +2032,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             bool usePort = pu == pmu::Unlock::TuringDlssg, lite = false;
             if (pu == pmu::Unlock::AmpereDlssg) {
                 const pmu::DlssgRouteChoice rc = chooseRoute(haveSettings && settings.fgLite != 0);
-                if (rc.route == pmu::DlssgRoute::None) { lastFailed = engine::FailedBackend::Fg; return fail("RTX 30 DLSS-G: " + narrow(rc.why)); }
+                if (rc.route == pmu::DlssgRoute::None) { lastFailed = engine::FailedBackend::Fg; return fail("RTX 30 DLSS-G: " + pm::stored::Bytes(rc.why)); }
                 usePort = rc.route == pmu::DlssgRoute::Port;
                 lite = rc.lite;
                 routeGraph = rc.route;
@@ -2482,7 +2477,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (loaded) GetModuleFileNameW(loaded, path, MAX_PATH);
         const std::filesystem::path sys = system32() / L"d3dcompiler_47.dll";
         if (loaded && _wcsicmp(path, sys.c_str()) != 0)
-            veyra::log::warn("amd-frc", "d3dcompiler_47.dll already loaded from " + narrow(path) + ": loading System32's too; AMF may use the first one");
+            veyra::log::warn("amd-frc", "d3dcompiler_47.dll already loaded from " + pm::stored::Bytes(path) + ": loading System32's too; AMF may use the first one");
         if (!LoadLibraryExW(sys.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
             veyra::log::warn("amd-frc", std::format("System32 d3dcompiler_47.dll did not load (error {})", GetLastError()));
         else veyra::log::info("amd-frc", "d3dcompiler_47.dll from System32 loaded before AMF");
@@ -5333,7 +5328,7 @@ void run(uint64_t luid, NgxJob job) {
     {   // logged by the next open (the log file is opened there)
         std::lock_guard<std::mutex> lk(lock);
         note = std::format("fast start: D3D12 device {} in {:.0f} ms, CUDA primary context {} ({:.0f} ms), adapter {}",
-            d3d ? "ready" : "failed", d3dMs, cuDevice >= 0 ? "retained" : "not used", cudaMs, d3d ? narrow(ctx.adapter().description) : std::string("-"));
+            d3d ? "ready" : "failed", d3dMs, cuDevice >= 0 ? "retained" : "not used", cudaMs, d3d ? pm::stored::Bytes(ctx.adapter().description) : std::string("-"));
     }
     if (d3d && job.want && ctx.adapter().vendorId == 0x10DE) {
         const std::string n = ngxPrewarm(ctx, job);
@@ -5502,8 +5497,8 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
             if (std::filesystem::exists(preflight)) veyra::pipeline::amdhip::setPreflightExecutable(preflight.wstring());
         }
         { std::lock_guard<std::mutex> lk(prewarm::lock); if (!prewarm::note.empty()) { veyra::log::info("prewarm", prewarm::note); prewarm::note.clear(); } }
-        veyra::log::info("pushcore", std::format("open root={} shaders={} runtime={} data={}", narrow(root.wstring()),
-                                                 narrow(veyra::runtime::shaderDirectory().wstring()), narrow(core->runtimeDir), narrow(core->dataDir)));
+        veyra::log::info("pushcore", std::format("open root={} shaders={} runtime={} data={}", pm::stored::Bytes(root.wstring()),
+                                                 pm::stored::Bytes(veyra::runtime::shaderDirectory().wstring()), pm::stored::Bytes(core->runtimeDir), pm::stored::Bytes(core->dataDir)));
         int built = core->openDevices(device);
         if (built == PUSHCORE_OK) core->setupQuickVsr();
         if (built == PUSHCORE_OK) {
@@ -5741,7 +5736,7 @@ int pushcore_importChainSession(const wchar_t* dataDir, PushCoreSettings* out, c
         EnhancementSettings s;
         auto session = ChainSession::initial(s);
         ChainSessionStore store(file);
-        if (!store.load(session)) return report("chain session not loaded: " + narrow(store.error()));
+        if (!store.load(session)) return report("chain session not loaded: " + pm::stored::Bytes(store.error()));
         session.configurations[size_t(session.active)].apply(s);
         PushCoreSettings r{};
         r.structSize = sizeof(r);
@@ -5808,10 +5803,10 @@ int pushcore_pushFlowBench(uint64_t adapterLuid, const wchar_t* rootDir, PushCor
         veyra::runtime::setApplicationRootOverride(root);
         const std::wstring runtimeDir = veyra::runtime::localRuntimeDirectory().wstring();
         std::wstring why;
-        if (!veyra::pushflow::runtimeInstalled(runtimeDir, &why)) { note = "PushFlow is not installed: " + narrow(why); return finish(PUSHCORE_ERROR); }
+        if (!veyra::pushflow::runtimeInstalled(runtimeDir, &why)) { note = "PushFlow is not installed: " + pm::stored::Bytes(why); return finish(PUSHCORE_ERROR); }
         DXGI_ADAPTER_DESC1 d{};
         if (!findAdapter(adapterLuid, d)) { note = "no adapter"; return finish(PUSHCORE_ERROR); }
-        std::snprintf(io->adapter, sizeof(io->adapter), "%s", narrow(d.Description).c_str());
+        std::snprintf(io->adapter, sizeof(io->adapter), "%s", pm::stored::Bytes(d.Description).c_str());
         ComPtr<IDXGIFactory6> factory; ComPtr<IDXGIAdapter1> adapter; ComPtr<ID3D12Device> device;
         if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(d.AdapterLuid, IID_PPV_ARGS(&adapter))) ||
             FAILED(veyra::gfx::createDeviceWithDred(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device), "pushcore PushFlow bench"))) { note = "no D3D12 device"; return finish(PUSHCORE_ERROR); }

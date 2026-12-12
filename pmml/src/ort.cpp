@@ -48,31 +48,7 @@ namespace pmml::detail {
 
 namespace {
 
-std::basic_string<ORTCHAR_T> ortPath(const std::string& s) {
-#ifdef _WIN32
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
-    std::wstring w(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), w.data(), n);
-    for (auto& c : w) if (c == L'/') c = L'\\';
-    return w;
-#else
-    return s;
-#endif
-}
-// a filesystem path as UTF-8 (the same on C++17 and C++20)
-std::string pathUtf8(const std::filesystem::path& p) {
-#ifdef _WIN32
-    const std::wstring w = p.wstring();
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-#else
-    return p.string();
-#endif
-}
+std::basic_string<ORTCHAR_T> ortPath(const std::string& s) { return pm::stored::Path(s).make_preferred().native(); }
 
 std::string envStr(const char* name) { const char* v = std::getenv(name); return v ? v : ""; }
 
@@ -99,13 +75,13 @@ Ort* loadOrt(const std::string& runtimeDir, const std::string& flavor, std::stri
     auto o = std::make_unique<Ort>();
     o->lib.adopt(rt.ort);
     o->flavor = flavor;
-    o->dmlPath = pathUtf8(rt.pair.dml);
+    o->dmlPath = pm::stored::Text(rt.pair.dml);
     // plugin EP libraries (absolute paths) from the pmml folder the runtime came from (<pmml>/ort/<flavor>/), never mixed
     const auto ortDir = rt.pair.ort.parent_path().parent_path();
-    o->runtimeDir = pathUtf8(ortDir.filename() == "ort" ? ortDir.parent_path() : roots.pmml);
+    o->runtimeDir = pm::stored::Text(ortDir.filename() == "ort" ? ortDir.parent_path() : roots.pmml);
     using GetApiBase = const OrtApiBase* (ORT_API_CALL*)();
     auto base = reinterpret_cast<GetApiBase>(o->lib.symbol("OrtGetApiBase"));
-    if (!base) { if (err) *err = pathUtf8(rt.pair.ort) + " has no OrtGetApiBase"; return nullptr; }
+    if (!base) { if (err) *err = pm::stored::Text(rt.pair.ort) + " has no OrtGetApiBase"; return nullptr; }
     const OrtApiBase* b = base();
     // the newest table both sides know: the runtime refuses versions above its own
     for (uint32_t v = ORT_API_VERSION; v >= 14 && !o->api; --v) {
@@ -257,17 +233,11 @@ std::vector<IDXGIAdapter1*> dxgiAdapters(bool warp) {
     return v;
 }
 
-std::string narrowW(const wchar_t* w) {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(std::max(n, 1)) - 1, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
-    return s;
-}
 
 void describeAdapter(IDXGIAdapter1* a, std::string* name, uint32_t* ven, uint32_t* dev, std::string* driver) {
     DXGI_ADAPTER_DESC1 d{};
     a->GetDesc1(&d);
-    *name = narrowW(d.Description);
+    *name = pm::stored::Bytes(d.Description);
     *ven = d.VendorId; *dev = d.DeviceId;
     LARGE_INTEGER umd{};
     if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
@@ -452,7 +422,7 @@ bool appendEp(Ort* ort, OrtSessionOptions* so, const Options& o, EpChoice* choic
             std::error_code ec;
             std::vector<std::string> trtLibs;
             for (fs::directory_iterator i(lib.parent_path(), ec), end; !ec && i != end; i.increment(ec)) {   // error_code form: never throws
-                const std::string n = pathUtf8(i->path().filename());
+                const std::string n = pm::stored::Text(i->path().filename());
                 if (n.find("tensorrt") != std::string::npos) trtLibs.push_back(n + " " + stamp(i->path()));
             }
             std::sort(trtLibs.begin(), trtLibs.end());
@@ -833,7 +803,7 @@ private:
         uint64_t key = fnv64(bytes.data(), bytes.size());
         const std::string ident = identity + "|ort " + ort->versionString + "|api " + std::to_string(ort->version) + "|" + shape;
         key = fnv64(ident.data(), ident.size(), key);
-        std::string stem = pathUtf8(fs::path(ortPath(path)).stem());
+        std::string stem = pm::stored::Text(fs::path(ortPath(path)).stem());
         const std::string prefix = stem + "-" + sessionEp_ + "-" + hex64(fnv64(shape.data(), shape.size())).substr(0, 8) + "-";
         const fs::path dir = fs::path(ortPath(joinPath(o_.cacheDir, "ep-context")));
         const fs::path file = dir / fs::path(ortPath(prefix + hex64(key) + ".onnx"));
@@ -850,12 +820,12 @@ private:
         }
         fs::create_directories(dir, ec);
         for (const auto& e : fs::directory_iterator(dir, ec)) {   // the same model / EP / shape under an older key
-            const std::string n = pathUtf8(e.path().filename());
+            const std::string n = pm::stored::Text(e.path().filename());
             if (n.rfind(prefix, 0) == 0 && e.path() != file) fs::remove(e.path(), ec);
         }
         const fs::path part = dir / fs::path(ortPath(prefix + hex64(key) + ".part.onnx"));
         fs::remove(part, ec);
-        const std::string partUtf8 = pathUtf8(part);
+        const std::string partUtf8 = pm::stored::Text(part);
         PMML_TRY(ort->api->AddSessionConfigEntry(so, "ep.context_enable", "1"));
         PMML_TRY(ort->api->AddSessionConfigEntry(so, "ep.context_embed_mode", "1"));
         PMML_TRY(ort->api->AddSessionConfigEntry(so, "ep.context_file_path", partUtf8.c_str()));
@@ -1084,7 +1054,7 @@ private:
         uint64_t key = fnv64(bytes.data(), bytes.size());
         const std::string ident = identity + "|ort " + ort->versionString + "|api " + std::to_string(ort->version) + "|" + shape;
         key = fnv64(ident.data(), ident.size(), key);
-        const std::string stem = pathUtf8(fs::path(ortPath(model_)).stem());
+        const std::string stem = pm::stored::Text(fs::path(ortPath(model_)).stem());
         const std::string prefix = stem + "-trt-rtx-raw-" + hex64(fnv64(shape.data(), shape.size())).substr(0, 8) + "-";
         const fs::path dir = fs::path(ortPath(joinPath(o_.cacheDir, "ep-context")));
         const std::string keyed = prefix + hex64(key);
@@ -1123,7 +1093,7 @@ private:
         // it is younger than 10 minutes, older ones are left over from a crash). error_code form: never throws
         const auto now = fs::file_time_type::clock::now();
         for (fs::directory_iterator i(dir, ec), end; !ec && i != end; i.increment(ec)) {
-            const std::string n = pathUtf8(i->path().filename());
+            const std::string n = pm::stored::Text(i->path().filename());
             if (n.rfind(prefix, 0) != 0 || n.rfind(keyed + ".", 0) == 0) continue;
             if (n.find(".part.") != std::string::npos) {
                 std::error_code tec;
@@ -1140,7 +1110,7 @@ private:
 #endif
         const fs::path part = dir / fs::path(ortPath(keyed + "." + hex64(unique).substr(0, 8) + ".part.onnx"));
         fs::remove(part, ec);
-        const std::string partUtf8 = pathUtf8(part);
+        const std::string partUtf8 = pm::stored::Text(part);
         OrtSessionOptions* so = nullptr;
         EpChoice c;
         if (!newOptions(&so, &c, &why)) { addNote(notes, "EP context: " + why.substr(0, 120)); return false; }
@@ -1182,7 +1152,7 @@ private:
         namespace fs = std::filesystem;
         std::error_code ec;
         const fs::path cacheDir = fs::path(ortPath(c.runtimeCache));
-        const std::string stem = pathUtf8(fs::path(ortPath(model_)).stem());
+        const std::string stem = pm::stored::Text(fs::path(ortPath(model_)).stem());
         const std::string modelStamp = std::to_string(fs::file_size(fs::path(ortPath(model_)), ec));
         auto markerFor = [&](bool fromContext) {
             const std::string what = c.rawContextIdentity + "|ort " + ort->versionString + "|" + shapeText() + "|" + modelStamp + "|" +
@@ -1208,7 +1178,7 @@ private:
             std::vector<std::pair<std::string, std::string>> files;
             std::error_code lec;
             for (fs::directory_iterator i(cacheDir, lec), end; !lec && i != end; i.increment(lec)) {
-                const std::string n = pathUtf8(i->path().filename());
+                const std::string n = pm::stored::Text(i->path().filename());
                 if (n.rfind("pmml-primed-", 0) == 0) continue;
                 std::error_code fec;
                 const auto size = fs::file_size(i->path(), fec);
