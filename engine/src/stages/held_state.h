@@ -1,8 +1,9 @@
-// held_state.h: the state of held-frame re-timing: the queue, the route's gate, the marks and the ledgers its log lines are made from
+// held_state.h: the state of held-frame re-timing: the queue, the route's gate, the marks and their still gate, the ledgers its log lines are made from
 #pragma once
 #include "engine/src/core_types.h"
 #include "veyra/Log.h"
 #include <atomic>
+#include <cmath>
 #include <deque>
 #include <format>
 #include <map>
@@ -93,7 +94,7 @@ struct HeldRoute {
     }
 };
 
-// flash and insert marks, for the round 6 hold without re-timing
+// flash and insert marks and their still gate, for the round 6 hold without re-timing and the armed route where the content is not drawn
 struct TransientState {
     std::map<uint64_t, pushmpc::held::FrameStat> tStat;          // per frame: the whole-frame numbers (pumpHeld, source order)
     std::map<uint64_t, pushmpc::held::TransientMarks> tMarks;    // per frame: its transient marks (needs s+1, s+2)
@@ -105,6 +106,63 @@ struct TransientState {
     uint64_t tLastStat = 0; bool tAnyStat = false;
     uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0;
     uint64_t tMarked = 0, tReleased = 0, tArmedReleased = 0;   // P40: marked frames, of them released by the still gate; armed route pairs released
+    bool markedAt(uint64_t q) const {
+        if (auto a = tMarks.find(q); a != tMarks.end() && (a->second.flash || a->second.insert)) return true;
+        if (q == 0) return false;
+        auto b = tMarks.find(q - 1);
+        return b != tMarks.end() && b->second.flash2;
+    }
+    void transientPush(uint64_t seq, const pushmpc::held::FrameStat& f) {
+        using namespace pushmpc::held;
+        tStat[seq] = f; tLastStat = seq; tAnyStat = true;
+        if (seq >= 3) {   // the marks of seq - 2 (needs seq - 3 .. seq)
+            FrameStat w[4];
+            for (int k = 0; k < 4; ++k) { auto it = tStat.find(seq - 3 + uint64_t(k)); if (it != tStat.end()) w[k] = it->second; }
+            const uint64_t s = seq - 2;
+            const TransientMarks m = DetectTransientLite(w);
+            tMarks[s] = m;
+            // P40: the still gate on the shot before s (frames s-1, s-2, ... newest first; the one past the last for its mean)
+            FrameStat back[kStillLookback + 1]; bool marked[kStillLookback + 1]; int n = 0;
+            for (uint64_t q = s; q > 0 && n <= kStillLookback; ) {
+                --q;
+                auto it = tStat.find(q);
+                if (it == tStat.end()) break;
+                back[n] = it->second; marked[n] = markedAt(q); ++n;
+            }
+            const StillVerdict v = StillBefore(back, marked, n);
+            tStill[s] = v.still;
+            tGated[s] = v.still ? m : TransientMarks{};
+            if (m.flash || m.flash2 || m.insert) {
+                ++tMarked;
+                if (!v.still && ++tReleased <= 10)
+                    veyra::log::info("pushcore", std::format("transient released at source frame {} ({}): the shot before it was not near-still ({} clean pairs, median change {:.1f} codes, moved blocks {:.0f} %{}): interpolated, not held",
+                        s, m.flash ? "a flash" : m.flash2 ? "a two-frame flash" : "an inserted frame", v.pairs, std::isnan(v.codes) ? 0.0 : double(v.codes),
+                        std::isnan(v.blocks) ? 0.0 : 100.0 * v.blocks, v.pairs < kStillMinHistory ? ", too few since the last cut" : v.age > kStillStale ? ", too long since the last clean pair" : ""));
+            }
+        }
+        while (tStat.size() > kTransientKeep) tStat.erase(tStat.begin());
+        while (tMarks.size() > kTransientKeep) tMarks.erase(tMarks.begin());
+        while (tGated.size() > 8) tGated.erase(tGated.begin());
+        while (tStill.size() > 16) tStill.erase(tStill.begin());
+    }
+    // P40: the armed route, content not drawn (pulled-down live action): a whole-picture hold only where the still gate let
+    // the pair's frames through (its plans come from the planner's own transient test; the gate's verdict is this one)
+    void stillFilter(uint64_t seq, pushmpc::held::HoldPlan& p) {
+        using namespace pushmpc::held;
+        if (!p.whole || !(p.kinds & (HoldPlan::Flash | HoldPlan::Insert))) return;
+        auto at = [&](uint64_t q) { auto it = tStill.find(q); return it != tStill.end() && it->second; };
+        if ((seq >= 1 && at(seq - 1)) || at(seq)) return;
+        p.whole = false; p.nearest = false; p.kinds = uint8_t(p.kinds & ~(HoldPlan::Flash | HoldPlan::Insert));
+        ++tArmedReleased;
+    }
+    // the hold plan of the pair ending at seq (side 0's mode and flags), from the marks of seq - 2 .. seq (missing = none), as the still gate let them
+    pushmpc::held::HoldPlan transientPlan(uint64_t seq, pushmpc::held::AnimMode mode, uint32_t flags) const {
+        using namespace pushmpc::held;
+        auto mk = [&](uint64_t q) { auto it = tGated.find(q); return it == tGated.end() ? TransientMarks{} : it->second; };
+        HoldPlan p;
+        TransientHold(mode, flags, false, seq >= 2 ? mk(seq - 2) : TransientMarks{}, seq >= 1 ? mk(seq - 1) : TransientMarks{}, mk(seq), p);
+        return p;
+    }
 };
 
 // the test reads: rules, waits and what they cost
