@@ -17,6 +17,7 @@ on:
       - 'filter/**'
       - 'routes/dshow/**'
       - 'logic/**'
+      - 'base/**'
       - 'platform/**'
       - 'pushmpc/**'
       - 'engine/**'
