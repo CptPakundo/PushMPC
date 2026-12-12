@@ -269,7 +269,7 @@ if BASE:
     rates = {}
     for name, args in judged:
         if name in (BASE[0][0], BASE[0][0] + "_last"):
-            rc, rates[name] = analyze(args)
+            rc, rates[name] = analyze(args + ["--host"])
             if rc:
                 failed.append(name)
     first, last = rates.get(BASE[0][0], 0.0), rates.get(BASE[0][0] + "_last", 0.0)
