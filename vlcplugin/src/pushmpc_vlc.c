@@ -337,7 +337,7 @@ static bool RegTake(picture_t *p, pm_job **job, int *idx)
 }
 static int OutStages(void) { vlc_mutex_lock(&reg_lock); int n = out_stages; vlc_mutex_unlock(&reg_lock); return n; }
 
-static const int smoother_values[] = { 0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 16 };
+static const int smoother_values[] = { PM_SMOOTHER_AUTO, PM_SMOOTHER_OFF, 2, 3, 4, 5, 6, 8, 10, 12, 16 };
 static const char *const smoother_texts[] = { "Auto (display refresh, CPU budget)", "Off", "x2", "x3", "x4", "x5", "x6", "x8", "x10", "x12", "x16" };
 static const int quality_values[] = { 0, 1 };
 static const char *const quality_texts[] = { "Fast", "Balanced" };
@@ -355,7 +355,7 @@ vlc_module_begin()
     set_description("PushMPC frame generation (smoother motion in VLC)")
     set_category(CAT_VIDEO)
     set_subcategory(SUBCAT_VIDEO_VFILTER)
-    add_integer(CFG "smoother", 0, "Smoother (frame generation)",
+    add_integer(CFG "smoother", PM_SMOOTHER_AUTO, "Smoother (frame generation)",
                 "Auto picks the multiplier from the display refresh rate and what this computer can generate in time; "
                 "Off passes frames through; x2..x16 force a multiplier.", false)
         change_integer_list(smoother_values, smoother_texts)
@@ -2490,9 +2490,9 @@ static int Open(vlc_object_t *obj)
     f->fmt_out.i_codec = f->fmt_in.i_codec;
 #ifdef _WIN32
     {   /* hardware-decoded D3D11 pictures with pushcore: no copies at all (pushmpc-zerocopy=0 = the copy path) */
-        const int engine = (int)OptInt(f, CFG "engine", 0), smoother = (int)OptInt(f, CFG "smoother", 0);
+        const int engine = (int)OptInt(f, CFG "engine", 0), smoother = (int)OptInt(f, CFG "smoother", PM_SMOOTHER_AUTO);
         if ((v->i_chroma == VLC_CODEC_D3D11_OPAQUE || v->i_chroma == VLC_CODEC_D3D11_OPAQUE_10B) &&
-            (engine == 0 || engine == 2) && smoother != 1 && OptInt(f, CFG "zerocopy", 1) && pmx_has_d3d11()) {
+            (engine == 0 || engine == 2) && smoother != PM_SMOOTHER_OFF && OptInt(f, CFG "zerocopy", 1) && pmx_has_d3d11()) {
             double zhz = OptFloat(f, CFG "display-hz", 0.0);
             if (zhz <= 0) zhz = pm_display_hz();
             pm_pc_cfg pcc;
@@ -2526,8 +2526,8 @@ static int Open(vlc_object_t *obj)
     {   /* VideoToolbox pictures with Apple's interpolation: zero copy when this VLC's CVPX layout is the tested one and
          * the apple engine runs here; else VLC's converter in front of the engine (one copy) */
         const int cbits = pm_cvpx_bits(v->i_chroma);
-        const int engine = (int)OptInt(f, CFG "engine", 0), smoother = (int)OptInt(f, CFG "smoother", 0);
-        if (cbits && engine == 0 && smoother != 1 && OptInt(f, CFG "zerocopy", 1) && !getenv("PUSHMPC_VLC_NO_APPLE")) {
+        const int engine = (int)OptInt(f, CFG "engine", 0), smoother = (int)OptInt(f, CFG "smoother", PM_SMOOTHER_AUTO);
+        if (cbits && engine == 0 && smoother != PM_SMOOTHER_OFF && OptInt(f, CFG "zerocopy", 1) && !getenv("PUSHMPC_VLC_NO_APPLE")) {
             char why[300] = "";
             if (pm_cvpx_vlc_ok(why, sizeof(why))) {
                 double zhz = OptFloat(f, CFG "display-hz", 0.0);
@@ -2568,7 +2568,7 @@ static int Open(vlc_object_t *obj)
     sys->bps = bits > 8 ? 2 : 1;
     sys->alloc = (int)OptInt(f, CFG "alloc", 0);
     sys->dedup = OptInt(f, CFG "dedup", 1) != 0;   /* held frames (portable engines; set on the engine at the first frame) */
-    const int smoother = (int)OptInt(f, CFG "smoother", 0);
+    const int smoother = (int)OptInt(f, CFG "smoother", PM_SMOOTHER_AUTO);
     const int quality = (int)OptInt(f, CFG "quality", 1);
     const int threads = (int)OptInt(f, CFG "threads", 0);
     double hz = OptFloat(f, CFG "display-hz", 0.0);
@@ -2607,7 +2607,7 @@ static int Open(vlc_object_t *obj)
             msg_Dbg(f, "PushMPC: pushcore not used (%s): portable engine", err);
         }
     }
-    if (!sys->pc && !PM_CVPX_ON(sys) && smoother != 1) {
+    if (!sys->pc && !PM_CVPX_ON(sys) && smoother != PM_SMOOTHER_OFF) {
         /* the portable engines: the GPU one (Vulkan) when a device answers, else the CPU one; Auto then measures the
          * engine that runs */
         pm_engine_cfg c = { w, h, bits, threads, quality, engine == 1 ? PM_ENGINE_CPU : engine == 3 ? PM_ENGINE_GPU : PM_ENGINE_AUTO,

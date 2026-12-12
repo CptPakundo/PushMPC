@@ -10,6 +10,7 @@
 // the background (once per size) so the next open has the full measurement. The output keeps the stream's format;
 // real frames pass unchanged; a hard cut shows the nearer real frame (RIFE has no cut awareness).
 #include "../../vsplugin/engines/portable/hud_planes.h"   // HUD Lock (first path to the rule: it sets how it compiles)
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_OFF
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -145,7 +146,7 @@ public:
         if (!Present(rt)) { why = "the pmml runtime is not installed (setup.sh installs it; graphs/synth-yuv.onnx in '" + rt + "')"; return false; }
         const PortableSettings ps = PortableSettingsWith([&](const char* n) { return Opt(o, n); });
         if (!ps.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
-        if (ps.smoother == 1) { why = "Smoother off"; return false; }
+        if (ps.smoother == PM_SMOOTHER_OFF) { why = "Smoother off"; return false; }
         const double fps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
         const int fixedK = ps.smoother >= 2 ? std::min(ps.smoother, kPortableMaxK) : 0;

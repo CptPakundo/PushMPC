@@ -15,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include "../../logic/settings/stored.h"   // the one reader (path-independent: capture and Kodi include this file)
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO
 #include "../../logic/settings/unlocks.h"   // the unlocks' names and switch rules (every OS)
 #ifdef _WIN32
 #include <windows.h>
@@ -106,7 +107,7 @@ inline pmu::UnlockMode ReadUnlockSetting(pmu::Unlock u)
 // the portable backend's settings: the registry / ini values, then the plugin arguments
 struct PortableSettings {
     bool enable = true;
-    int smoother = 0;     // 0 Auto, 1 off, 2..8
+    int smoother = PM_SMOOTHER_AUTO;   // Auto, Off or 2..8
     int quality = -1;     // -1 Auto (balanced on both engines), 0 fast, 1 balanced, 2 high (8 px vectors at full size)
     int threads = 0;      // 0 = all hardware threads (at most 16)
     std::string device;   // PortableDevice: "" / auto (the best Vulkan GPU), cpu (the CPU engine), a number or a part of a name

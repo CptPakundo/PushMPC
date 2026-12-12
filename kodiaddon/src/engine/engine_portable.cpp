@@ -91,7 +91,7 @@ extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_h
     static std::mutex mu;
     static std::map<std::tuple<int, int, int, int, int>, pmvs::portable::Calibration> cache;
     pmvs::portable::Calibration cal;
-    if (smoother != 1) {
+    if (smoother != PM_SMOOTHER_OFF) {
         std::lock_guard<std::mutex> lock(mu);
         auto key = std::make_tuple(width, height, bits, threads, quality);
         auto it = cache.find(key);

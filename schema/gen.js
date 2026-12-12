@@ -780,9 +780,18 @@ function genKodiXml(t, R = rows(t)) {
     return L.join('\n');
 }
 
+// the abi column for C and for the engines' compares (pm_engine.h, pushmpc_vlc.c, the backends): PM_<OPTION>_<WORD>, the codes of kAbi_<field>
+function genSettingsAbi(t) {
+    const R = rows(t).filter((x) => x.abi);
+    if (R.some((x) => !x.option)) fail('abi: a row without an option');
+    return [`/* ${head('schema/settings.json (abi column)', 'the JSON')} */`, '#ifndef PM_SETTINGS_ABI_H', '#define PM_SETTINGS_ABI_H',
+        "/* the integer the engines' C interfaces carry for a row's word; C++ maps them both ways with core_wire.h FromAbi / ToAbi */",
+        ...R.flatMap((x) => x.abi.map(([w, s]) => `#define PM_${x.option.toUpperCase()}_${w.toUpperCase()} ${s}`)), '#endif', ''].join('\n');
+}
+
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
-const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()),
+const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()), 'logic/settings/settings_abi.h': genSettingsAbi(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
     'logic/auto/policy_builtin.h': genPolicy(), [settingsTable().kodi.file]: genKodiXml(settingsTable()) });

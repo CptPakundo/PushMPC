@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 #include "../../logic/auto/cadence.h"   // the cadence rule, the best multiplier on this screen
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO / _OFF
 #include "vrr_probe.h"   // LinuxVrrActive: VRR for Auto's cadence (DecidePortableK callers)
 
 namespace pmvs {
@@ -461,7 +462,7 @@ inline PortableK DecidePortableK(int smoother, double srcFps, double displayHz, 
     const bool anyRate = vrr == 1 || displayHz <= 0;   // no fixed refresh to keep to
     auto spare = [&](int k) { return pm::EveryRefresh(displayHz, anyRate, srcFps * k) ? pm::kFixedRefreshSpareMs : 0.0; };
     char b[256];
-    if (smoother == 1) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
+    if (smoother == PM_SMOOTHER_OFF) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
     if (smoother >= 2) {
         r.k = std::min(smoother, kPortableMaxK); r.costMs = cost(r.k);
         snprintf(b, sizeof(b), "x%d (your setting); measured %.1f ms per source frame of %.1f ms%s", r.k, r.costMs, r.budgetMs,
