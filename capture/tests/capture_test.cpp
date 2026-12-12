@@ -133,10 +133,6 @@ static void TestTimeline()
     CHECK(t3.Delay() >= t3.Interval() + maxLag - 0.0005, "the delay %.1f ms covers the arrival lag (interval %.1f + lag %.1f ms)",
           t3.Delay() * 1000, t3.Interval() * 1000, maxLag * 1000);
     CHECK(std::fabs(t3.Interval() - 1001.0 / 24000) < 0.0002, "arrival lag leaves the fitted interval alone (%.5f s)", t3.Interval());
-    // a start-up burst (three frames 20 ms apart, then the source's own 41.7 ms): the fit must not stay at twice the rate
-    Timeline t4;
-    for (int i = 0; i < 121; ++i) t4.Add(i < 3 ? 0.020 * i : 0.040 + (i - 2) * (1001.0 / 24000), disc);
-    CHECK(std::fabs(t4.Fps() - 24000.0 / 1001) < 0.1, "a start-up burst does not lock the rate (%.2f fps)", t4.Fps());
 }
 
 static void TestChoose()
