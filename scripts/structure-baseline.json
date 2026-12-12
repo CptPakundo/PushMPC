@@ -40,6 +40,7 @@
     "map: routes/vlc > routes/vapoursynth": 5,
     "map: routes/vlc > tests": 1,
     "owner: display mode query": 13,
+    "owner: frame pacing timer": 5,
     "owner: option parsing by hand": 10,
     "owner: registry access": 90,
     "owner: second Auto": 31
