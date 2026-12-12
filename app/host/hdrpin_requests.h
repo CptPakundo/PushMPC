@@ -78,10 +78,10 @@ template <class Store, class Pins> Reply HdrPinChange(const JValue& args)
     const auto text = [&](const char* k) { const JValue* v = args.get(k); return v && v->type == JValue::String ? &v->s : nullptr; };
     const auto yes = [&](const char* k) { const JValue* v = args.get(k); return v && v->type == JValue::Bool && v->b; };
     const auto setMode = [](hdr::PinMode m) {
-        const auto row = std::find_if(std::begin(settings::kTable), std::end(settings::kTable), [](const Desc& d) { return std::string_view(d.key) == "HdrPin"; });
+        const auto row = std::find_if(std::begin(settings::kTable), std::end(settings::kTable), [](const Desc& d) { return std::string_view(d.field) == "hdrPin"; });
         const auto str = [](const char* s) { JValue v; v.type = JValue::String; v.s = s; return v; };
         JValue a;
-        a.type = JValue::Object; a.o = { { "key", str("HdrPin") }, { "value", str(row->words[int(m)].word) } };
+        a.type = JValue::Object; a.o = { { "key", str(row->key) }, { "value", str(row->words[int(m)].word) } };
         return SettingsWrite<Store>(a).error == nullptr;
     };
     if (const std::string* mode = text("mode")) {
