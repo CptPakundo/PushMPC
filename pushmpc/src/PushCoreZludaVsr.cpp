@@ -134,7 +134,7 @@ void ZludaVsrSr::shutdown()
 {
     if (!impl_) return;
     if (impl_->client.IsOpen() && impl_->client.Lost()) veyra::log::warn("zluda-vsr", "the worker stopped: " + impl_->client.Error());
-    if (!impl_->client.Close()) veyra::log::warn("zluda-vsr", "the stopped worker had not ended within a frame's timeout: its handles are released");
+    if (!impl_->client.Close()) veyra::log::warn("zluda-vsr", pmz::WorkerClient::kNotEnded);
 }
 std::string ZludaVsrSr::error() const { return impl_->client.Error(); }
 double ZludaVsrSr::lastMs() const { return impl_->client.LastMs(); }

@@ -156,6 +156,7 @@ public:
     uint64_t Frames() const { return replied_; }
     DWORD Pid() const { return pid_; }
     // each wait at most a frame's timeout (the client's measure of a hang); false: a killed worker still in its driver, its handles go (its job ends it)
+    static constexpr const char* kNotEnded = "the stopped worker had not ended within a frame's timeout: its handles are released";
     bool Close()
     {
         if (open_ && !lost_ && process_) {
@@ -192,7 +193,7 @@ private:
         br.Transition.StateBefore = a; br.Transition.StateAfter = b; br.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         l->ResourceBarrier(1, &br);
     }
-    bool Fail(const std::string& e) { { std::lock_guard lk(m_); error_ = e; } Close(); open_ = false; return false; }
+    bool Fail(const std::string& e) { const bool ended = Close(); { std::lock_guard lk(m_); error_ = ended ? e : e + " (" + kNotEnded + ")"; } open_ = false; return false; }
     std::string ExitNote() const
     {
         DWORD code = STILL_ACTIVE;

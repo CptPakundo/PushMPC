@@ -403,7 +403,8 @@ void TestStub(const std::wstring& stub)
         const bool zo = c.Open(g.dev.Get(), z); const auto t0 = std::chrono::steady_clock::now(); const bool ended = c.Close();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         const bool again = c.Open(g.dev.Get(), cfg) && frame(c, pics[0], nullptr); c.Close();
-        Check(zo && !ended && ms < cfg.frameTimeoutMs && again, std::format("a worker not ended within the bound: Close returns in {:.0f} ms; the client opens and runs again", ms));
+        Env(L"PUSHMPC_ZLUDA_STUB_REFUSE", L"test"); const bool told = !c.Open(g.dev.Get(), z) && c.Error().find(pmz::WorkerClient::kNotEnded) != std::string::npos; Env(L"PUSHMPC_ZLUDA_STUB_REFUSE", nullptr);
+        Check(zo && !ended && ms < cfg.frameTimeoutMs && again && told, std::format("a worker not ended within the bound: Close returns in {:.0f} ms; the client opens and runs again; a failed open says so ({})", ms, c.Error()));
     }
     {
         Env(L"PUSHMPC_ZLUDA_STUB_EXIT_AFTER", L"2");
