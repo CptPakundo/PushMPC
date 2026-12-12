@@ -29,6 +29,10 @@ public:
     int composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, uint32_t gap, uint64_t seq, bool drawn, bool mayDefer, const Budget& at);
     int composeDeferred(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, bool& ready);
     void clipRepairToSplit(PlanResult& r, uint64_t seq) const;
+    // submit thread: the hold plans of the pair ending at seq, taken with its frame (per side); composeHolds uses them once
+    void taken(uint64_t seq, pushmpc::held::HoldPlan a, pushmpc::held::HoldPlan b) {
+        holdReady[seq] = { std::move(a), std::move(b) }; while (holdReady.size() > kReadyKept) holdReady.erase(holdReady.begin());
+    }
     void logClose(const FramePlanner& plan, bool signsOn);
 
     // ---- anime round 5: the hold compose (HoldPlan.h, PushCoreHold.h) ----
@@ -48,7 +52,6 @@ public:
     uint64_t holdCutPairs = 0, holdNoPlanPairs = 0;   // round 17: pairs with over half the cells changed / with no plan (nothing composed)
     uint64_t holdGuardHeld = 0, holdGuardUnknown = 0;   // compose pairs the cut guard held / whose answer was not known (whole holds only)
     bool holdOverLogged = false;
-    std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdReady;   // submit thread: plans taken with their frame
     ID3D12Resource* holdPrevReal = nullptr;
     uint64_t holdPairs = 0, holdFrames = 0, holdFlashes = 0, holdLineFrames = 0, holdFail = 0, holdGated = 0;
     uint64_t holdUnexplPairs = 0;   // P55: pairs with an unexplained object (pop-in, smear) held (the close log)
@@ -67,6 +70,8 @@ public:
     int holdDeferCached = -1;
 
 private:
+    static constexpr size_t kReadyKept = 32;   // taken plans kept: the value of the two copies the core had, unchanged
+    std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdReady;   // submit thread: plans taken with their frame (taken)
     void budget(const Budget& at);
     bool holdDeferOn();
     void runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B);

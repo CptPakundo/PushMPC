@@ -3230,8 +3230,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                         veyra::log::info("pushcore", std::format("transient hold (route not armed): the pair ending at source frame {} (pts {:.3f} s) is held whole, not blended (a near-still shot): {}",
                             p.seq, double(p.pts) / 1e7, (tp.kinds & HoldPlan::Flash) && (tp.kinds & HoldPlan::Insert) ? "a flash and an inserted frame" : (tp.kinds & HoldPlan::Flash) ? "a flash" : "an inserted frame"));
                 }
-                hold.holdReady[p.seq] = { tp, tp };
-                while (hold.holdReady.size() > 32) hold.holdReady.erase(hold.holdReady.begin());
+                hold.taken(p.seq, tp, tp);
             }
             holdAnimNow = retimingOn() && animationGate(settings.heldFrames);
             const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
@@ -3275,7 +3274,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (hold.holdOn) {
             // P40: where the content is not drawn (the live-action gate closed), a flash / impact hold needs the still gate
             if (transientsWanted() && !animationGate(settings.heldFrames)) { stillFilter(seq, out.hold[0]); stillFilter(seq, out.hold[1]); }
-            hold.holdReady[seq] = { std::move(out.hold[0]), std::move(out.hold[1]) }; while (hold.holdReady.size() > 32) hold.holdReady.erase(hold.holdReady.begin());
+            hold.taken(seq, std::move(out.hold[0]), std::move(out.hold[1]));
         }
         if (hold.holdSplit) hold.clipRepairToSplit(out, seq);
         return true;
