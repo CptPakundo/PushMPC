@@ -38,11 +38,11 @@ bool IsSemi(uint32_t f) { return f == PMENG_FMT_NV12 || f == PMENG_FMT_P010; }
 bool FileThere(const std::string& p) { if (FILE* f = std::fopen(p.c_str(), "rb")) { std::fclose(f); return true; } return false; }
 bool RuntimePresent(const std::string& d) { return !d.empty() && FileThere(d + "/graphs/synth-yuv.onnx"); }
 
-// the ml_runtime option, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs)
-std::string RuntimeDir(const Options& o)
+// the ml_runtime option, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs; stored = the MlRuntime row)
+std::string RuntimeDir(const Options& o, const std::string& stored)
 {
     const std::string d = Opt(o, "ml_runtime");
-    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), pmvs::ReadSetting("MlRuntime")) : d;
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), stored) : d;
 }
 
 // pmml's measured candidates for this size (the autobench cache; any device entry of this size)
@@ -90,10 +90,10 @@ public:
         m_w = int(st.width); m_h = int(st.height);
         if ((m_w & 1) || (m_h & 1)) { why = "the ml engine needs an even size"; return false; }
         m_bits = Is10(m_fmt) ? 10 : 8;
-        const std::string rt = RuntimeDir(o);
+        const pmvs::PortableSettings s = pmvs::PortableSettingsWith([&](const char* n) { return Opt(o, n); }, pm::kRouteMpvMlModule);   // enable, smoother: the options alone (the stored ones are the filter's)
+        const std::string rt = RuntimeDir(o, s.runtime);
         if (!RuntimePresent(rt)) { why = "no pmml runtime (graphs\\synth-yuv.onnx) in '" + rt + "'"; return false; }
 
-        const pmvs::PortableSettings s = pmvs::PortableSettingsWith([&](const char* n) { return Opt(o, n); }, pm::kRouteMpvMlModule);   // enable, smoother: the options alone (the stored ones are the filter's)
         if (!s.enable) { why = "PushMPC is off (enable=0)"; return false; }
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
@@ -107,7 +107,7 @@ public:
         // the installed runtime's PushFlow models, runtime\runtime\experimental\pushflow\models, instead of a second copy)
         po.modelsDir = Opt(o, "ml_models");
         if (po.modelsDir.empty()) po.modelsDir = rt + "/models";
-        if (Opt(o, "ml_models").empty() && !FileThere(po.modelsDir + "/pushflow-fast.onnx") && !pmvs::ReadSetting("MlModels").empty()) po.modelsDir = pmvs::ReadSetting("MlModels");
+        if (Opt(o, "ml_models").empty() && !FileThere(po.modelsDir + "/pushflow-fast.onnx") && !s.models.empty()) po.modelsDir = s.models;
         po.graphsDir = rt + "/graphs";
         po.ncnnModelsDir = rt + "/ncnn-models";
         po.cacheDir = rt;

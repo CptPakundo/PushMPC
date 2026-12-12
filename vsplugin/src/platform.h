@@ -129,6 +129,7 @@ struct PortableSettings {
     std::string motion = "auto";     // PortableMotion: auto (hybrid where NVIDIA optical flow is there, else the block matcher) | blocks | nvof | hybrid
     bool noiseFilter = false; float noiseStrength = 0.5f;   // NoiseFilter, NoiseFilterStrength: the Mac's temporal noise filter and its strength 0..1
     int flowOnce = -1; bool lineArt = false, vfgOnly = false;   // the options ml_flow_once (-1 = the engine's choice), ml_line_art, ml_vfg_only
+    std::string runtime, models;   // MlRuntime, MlModels: the stored pmml runtime and PushFlow models folders ("" = none)
 };
 // the stored settings by the one reader (logic/settings/stored.h); get(name) returns the stored text or ""
 template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni, pm::RouteId route = pm::kRouteCount)
@@ -166,6 +167,7 @@ inline PortableSettings ToPortable(const pm::Settings& p)
     s.quality = p.portableQuality;
     s.threads = p.portableThreads;
     s.device = Bytes(p.portableDevice);
+    s.runtime = Bytes(p.mlRuntime); s.models = Bytes(p.mlModels);
     s.upscaler = p.upscaler == pm::Upscaler::Off ? "off" : p.upscaler == pm::Upscaler::Nis ? "nis" : p.upscaler == pm::Upscaler::Fsr ? "fsr" : "auto";   // the others are no engine of this route
     s.target = kTarget[int(p.target)];
     s.dedup = p.dedup;

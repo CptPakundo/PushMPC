@@ -116,6 +116,7 @@
     { "field": "mlFlowOnce", "key": "", "option": "ml_flow_once", "ctype": "int", "store": "none", "kind": "onoff", "default": "Auto", "reach": [], "label": "", "tip": "" },
     { "field": "mlLineArt", "key": "", "option": "ml_line_art", "ctype": "bool", "store": "none", "kind": "dwordbool", "default": "Off", "reach": [], "label": "", "tip": "" },
     { "field": "mlVfgOnly", "key": "", "option": "ml_vfg_only", "ctype": "bool", "store": "none", "kind": "dwordbool", "default": "Off", "reach": [], "label": "", "tip": "" },
-    { "field": "mlRuntime", "key": "MlRuntime", "ctype": "string", "store": "read", "page": "no: the runtime folder Setup writes", "words": [["", ""]], "default": "", "reach": [], "label": "", "tip": "" }
+    { "field": "mlRuntime", "key": "MlRuntime", "ctype": "string", "store": "read", "page": "no: the runtime folder Setup writes", "words": [["", ""]], "default": "", "reach": [], "label": "", "tip": "" },
+    { "field": "mlModels", "key": "MlModels", "ctype": "string", "store": "read", "page": "no: the PushFlow models folder Setup writes", "words": [["", ""]], "default": "", "reach": [], "label": "", "tip": "" }
   ]
 }
