@@ -18,6 +18,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include "../../pushmpc/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
+#include "../../pushmpc/include/pushmpc/unlocks.h"   // ReadUnlockMode: the one reader of the Unlocks group
 #endif
 
 namespace pmvs {
@@ -94,21 +95,17 @@ inline std::string ReadSetting(const char* name)
 #endif
 }
 
-// one value of the Unlocks group ("" when absent): Windows HKCU\Software\PushMPC\Unlocks (DWORD or string), elsewhere
-// settings.ini (whose sections are not told apart: the same flat name)
+// one unlock's switch ("" = Auto): on Windows the unlock module's (ReadUnlockMode: its environment off switch, then the Unlocks
+// DWORD; "0" = off, "1" = forced on), elsewhere settings.ini (whose sections are not told apart: the same flat name)
 inline std::string ReadUnlockSetting(const char* name)
 {
 #ifdef _WIN32
-    HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubUnlocks).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    char buf[64] = {}; DWORD type = 0, size = sizeof(buf) - 1;
-    std::string v;
-    if (RegQueryValueExA(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size) == ERROR_SUCCESS) {
-        if (type == REG_SZ) v.assign(buf);
-        else if (type == REG_DWORD && size == 4) v = std::to_string(*reinterpret_cast<DWORD*>(buf));
-    }
-    RegCloseKey(k);
-    return v;
+    for (int i = 0; i < int(pmu::Unlock::Count); ++i)
+        if (pm::stored::Wide(name) == pmu::UnlockName(pmu::Unlock(i))) {
+            const pmu::UnlockMode m = pmu::ReadUnlockMode(pmu::Unlock(i));
+            return m == pmu::UnlockMode::Off ? "0" : m == pmu::UnlockMode::On ? "1" : "";
+        }
+    return {};
 #else
     return ReadSetting(name);
 #endif
