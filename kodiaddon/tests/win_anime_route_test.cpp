@@ -297,7 +297,7 @@ static void PushcoreUpdates()
     pmk::WinAnimePlan up; up.route = pmk::WinUpscale::PushcoreSr;
     pmk::WinAnimePlan keep;
     CHECK(pmk::PushcoreWorth(false, keep) && !pmk::PushcoreWorth(true, keep));   // Smoother off: only to upscale
-    CHECK(pmk::PushcoreWorth(1, up));                                                                     // x1 with pushcore's upscaler
+    CHECK(pmk::PushcoreWorth(true, up));                                                                     // x1 with pushcore's upscaler
 
     pmk::AnimeAutoSwitch sw;
     sw.Arm("artcnn-c4f16");
