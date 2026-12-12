@@ -12,17 +12,17 @@ namespace pm {
 // the settings key is the root itself (pm::Root(), names table kRegRoot)
 inline std::wstring SettingsKey() { return Root(); }
 
-// a value as text: REG_SZ / REG_EXPAND_SZ as it is (longer than the buffer = none), REG_DWORD in decimal, any other type = none
+// a value as text, read at its own size (how long a row's text may be is the row's maxLen, stored.h): REG_SZ / REG_EXPAND_SZ as
+// it is, REG_DWORD in decimal, any other type = none
 inline stored::Value RegRead(HKEY k, const wchar_t* name)
 {
-    wchar_t buf[256] = {};
-    DWORD sz = sizeof(buf) - 2, type = 0, d = 0;
-    if (!k) return {};
-    if (RegQueryValueExW(k, name, nullptr, &type, (BYTE*)buf, &sz) == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ)) return { buf };
-    if (type != REG_DWORD) return {};
-    sz = sizeof(d);
-    if (RegQueryValueExW(k, name, nullptr, &type, (BYTE*)&d, &sz) != ERROR_SUCCESS) return {};
-    return { std::to_wstring(d), true };
+    DWORD sz = 0, type = 0;
+    if (!k || RegQueryValueExW(k, name, nullptr, &type, nullptr, &sz) != ERROR_SUCCESS) return {};
+    std::wstring s(sz / sizeof(wchar_t) + 2, L'\0');   // + a DWORD's tail and the text's end
+    sz = DWORD(s.size() * sizeof(wchar_t));
+    if (RegQueryValueExW(k, name, nullptr, &type, (BYTE*)s.data(), &sz) != ERROR_SUCCESS) return {};
+    if (type == REG_DWORD) return { std::to_wstring(*(const DWORD*)s.data()), true };
+    return type == REG_SZ || type == REG_EXPAND_SZ ? stored::Value{ s.c_str() } : stored::Value{};
 }
 inline std::wstring RegReadStr(HKEY k, const wchar_t* name) { return RegRead(k, name).text; }
 inline Settings LoadSettings()
