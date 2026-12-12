@@ -161,7 +161,6 @@ public:
     const auto* operator->() const { return &v_; }   // every reader: facts->mult
     uint32_t Seen() const { return gate_.load(); }
     uint32_t Ran() const { return ran_.load(); }
-    bool Moved(uint32_t seen) const { return FactsMoved(seen, gate_.load()); }
     struct Vals { std::optional<uint32_t> mult; std::optional<Mode> mode; std::optional<bool> reloading, swap; std::optional<Core> old; };   // named or kept (R18)
     class Change : public Vals {   // one run of a row: the values its steps name, and the gate, opened at the first write that changes a fact (R15)
         friend Facts; Facts& f_; bool open_ = false;

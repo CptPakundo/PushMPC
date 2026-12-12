@@ -23,7 +23,7 @@
 
 namespace {
 using pm::step::TraceRow;
-enum class Cls { NotJudged, LeftOut, Judged, Undetermined };
+enum class Cls { NotJudged, LeftOut, Judged, Undetermined, Contradicts };   // Contradicts (R26): the record's gate flag differs from its words (never a recorded class)
 struct Verdict { Cls cls; const char* missing = ""; };
 
 Cls Recorded(const TraceRow& r)
@@ -44,14 +44,15 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     g.n = t.scrN; return g;
 }
 // a row with the record (flags kRecCtl) goes through the tick's own path: its entry exits (pm::step::TickEntry, R22: the facts gate included)
-// and the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the gate's flag, the core's swap age, the entry
+// and the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the gate's two words (R26; its flag only cross-checks), the core's swap age, the entry
 // grace and the screen gate come from the record; this side keeps only the flush exit. graceAbove = the seeded fault's knob (0 = the code's
 // "grace > 0"); busyRun = the busy-lock windows in a row, carried from row to row as the host carries it (-1 unknown: chain start)
 Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int& busyRun)
 {
     const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry;
     const Entry en = pm::step::TickEntry((x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive),
-        [&] { return x.lock != 0; }, [&] { return (x.flags & pm::kRecFactsMoved) != 0; }, busyRun);
+        [&] { return x.lock != 0; }, [&] { return x.hasGate && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow)); }, busyRun);   // R26: the gate's compare on its recorded words
+    if ((en == Entry::FactsMoved) != ((x.flags & pm::kRecFactsMoved) != 0)) return { Cls::Contradicts };   // the flag: a cross-check only
     if (en == Entry::NotJudged) return { Cls::NotJudged };
     if (en == Entry::FactsMoved) return { Cls::LeftOut };
     if (en != Entry::Locked && busyWas < 0) { busyRun = -1; return { Cls::Undetermined, "busy run (chain start)" }; }
@@ -113,16 +114,20 @@ std::string Rewrite(const TraceRow& r)
     x.lad = { { l.level, l.rung2On, l.halfOn }, l.cap, l.pending, l.pendingMs, l.halfDead, l.halfRetrips, l.msSinceHalfUp, l.liftedCap, l.costPending, l.costPendingMs,
               l.costAsk, l.costTaken, l.costDead, l.lowerDead, l.lowerFails, l.lowerRetryMs, l.deadFails, l.deadRetryMs, l.costHeld, l.costWithdrawn };
     x.sinceUpMs = t.sinceUpMs; x.sinceDownMs = t.sinceDownMs; x.sinceProbeMs = t.sinceProbeMs; x.changes = t.changes; x.rung2Retrips = t.rung2Retrips; x.costLowerRetrips = t.costLowerRetrips;
-    x.scr = Gate(t); x.dec = t.hasDec ? t.dec : nullptr;   // S2a-2
+    x.scr = Gate(t); x.dec = t.hasDec ? t.dec : nullptr; x.factsSeen = t.factsSeen; x.factsNow = t.factsNow;   // S2a-2, R26
     char buf[2048];
     const int n = pm::AdmCsvLine(buf, sizeof buf, o, r.action.c_str(), r.why.c_str(), t.has ? &x : nullptr);
     std::string s = n > 0 ? std::string(buf, size_t(n) < sizeof buf ? size_t(n) : sizeof buf - 1) : std::string();
+    if (t.has && !t.hasGate && !s.empty()) {   // a line from before R26: no facts_gate (written after scr_hist, before Decide's inputs)
+        size_t k = s.size() - 1; for (int i = (t.hasDec ? pm::kDecIn : 0) + 1; i > 0; --i) k = s.rfind(',', k - 1);
+        const size_t e = s.find(',', k + 1); s.erase(k, (e == std::string::npos ? s.size() - 1 : e) - k);
+    }
     for (int cut = t.hasDec && !s.empty() ? pm::kDecIn - t.decN : 0; cut > 0; --cut) { const size_t k = s.rfind(','); s.erase(k, s.size() - 1 - k); }   // a line from before out_graph: as read
     return s;
 }
 struct Tally;
 int ReplayRc(const Tally& all, const Tally& fault);
-struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0; std::map<std::string, int> missing, mism; };
+struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0, gateRows = 0; std::map<std::string, int> missing, mism; };
 // one trace's lines through the reader + classifier (the chain restarts at a header line)
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
 {
@@ -138,7 +143,7 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
         if (p.row.rec.has && p.row.rec.ev == "plan") { ++t.plans; continue; }   // S2b: a 1 s Auto tick is no window: not `prev`, the chain goes on
         ++t.rows;
         const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy);
-        t.leftRec += Recorded(p.row) == Cls::LeftOut; t.leftRep += v.cls == Cls::LeftOut;
+        t.leftRec += Recorded(p.row) == Cls::LeftOut; t.leftRep += v.cls == Cls::LeftOut; t.gateRows += p.row.rec.hasGate;
         if (v.cls == Cls::Undetermined) { ++t.undetermined; ++t.missing[v.missing]; }
         else if (v.cls == Recorded(p.row)) ++t.matched;
         else { ++t.mismatched; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
@@ -202,7 +207,11 @@ LOGIC_MODULE(step)
     // R22: the replay runs the tick's one entry path, the facts gate included: the same record with the gate's flag (1024) is left out
     std::string moved = kRec; moved.replace(moved.find(",win,269,"), 9, ",win,1293,");
     moved.replace(moved.find("keep,\"history pushed, keep\""), 27, "left out,\"skipped: the graph's facts moved since this tick's top (this window is lost)\"");
-    CHECK(Classify(pm::step::ParseTraceLine(moved).row, nullptr).cls == Cls::LeftOut);
+    moved += ",257/257";   // R26: the gate's words (a scope open at the tick top): the replay's own compare leaves it out; written back in place
+    CHECK(Classify(pm::step::ParseTraceLine(moved).row, nullptr).cls == Cls::LeftOut && Rewrite(pm::step::ParseTraceLine(moved).row) == moved + "\n");
+    // R26: the flag is a cross-check only: words that say moved without the flag, or the flag on words that say not moved, contradict
+    CHECK(Classify(pm::step::ParseTraceLine(kRec + ",257/257").row, nullptr).cls == Cls::Contradicts);
+    CHECK(Classify(pm::step::ParseTraceLine(moved.substr(0, moved.rfind(',')) + ",256/256").row, nullptr).cls == Cls::Contradicts);
 }
 
 // State -> Running: one row per fact's rule. Running = guard, method, quality, multiplier, rung 2, cost code, floor, NR size
@@ -353,7 +362,7 @@ template <class Gate> struct FactsModel {
         else if (a == 'f') { tf = f->mult; tm = f->mode; tl = f->reloading; }
         else {
             const bool locked = !hold.exchange(true);
-            if (!f.Moved(seen)) {
+            if (!pm::step::FactsMoved(seen, f.Seen())) {
                 ++judged;
                 uint32_t k = 0; int have = 0, par = -1; bool ok = true;
                 const auto same = [&](uint32_t v) { if (!have++) k = v; else ok = ok && v == k; };
@@ -596,7 +605,7 @@ LOGIC_MODULE(step_move)
     {   // R15: a scope whose writes change nothing never moves the gate; the first value that differs opens it, the scope's end closes it
         pm::step::Facts<uint32_t, uint32_t> f; const uint32_t g0 = f.Seen(); uint32_t same = 0, open = 0;
         f.Run(Writer::Retire, [&](char a, auto& ch) { if (a == 'O') ch.old = 0; else if (a == 'S') { same = f.Seen(); ch.swap = true; } else if (a == 'N') open = f.Seen(); });
-        CHECK(same == g0 && open == g0 + 257 && f.Seen() == g0 + 256 && f.Moved(g0) && f->swap && f->mult == 4);
+        CHECK(same == g0 && open == g0 + 257 && f.Seen() == g0 + 256 && pm::step::FactsMoved(g0, f.Seen()) && f->swap && f->mult == 4);
     }
     {   // R18: two writers on ONE field. The reload's F step waits (a second thread stores the activation's 2 meanwhile), then names the 4 it found: the 4 is stored, the gate moved
         pm::step::Facts<uint32_t, uint32_t> f; const uint32_t g0 = f.Seen();
@@ -957,7 +966,7 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
     std::printf("folder | run date (file time) | rows | matched | mismatched | undetermined | rejected | identity fails\n");
     for (auto& [k, t] : per) std::printf("%s | %s | %d | %d | %d | %d | %d | %d\n", k.c_str(), dates[k].c_str(), t.rows, t.matched, t.mismatched, t.undetermined, t.rejected, t.identityFail);
     std::printf("TOTAL rows %d plan_rows %d matched %d mismatched %d undetermined %d rejected %d identity_fails %d\n", all.rows, all.plans, all.matched, all.mismatched, all.undetermined, all.rejected, all.identityFail);
-    std::printf("LEFT OUT windows: recorded %d, replayed through the tick's path %d\n", all.leftRec, all.leftRep);
+    std::printf("LEFT OUT windows: recorded %d, replayed through the tick's path %d; rows with the facts gate's words %d\n", all.leftRec, all.leftRep, all.gateRows);
     std::printf("SEEDED FAULT (one grace window fewer): matched %d (was %d)\n", fault.matched, all.matched);
     std::printf("undetermined by missing input:\n");
     for (auto& [k, n] : all.missing) std::printf("  %d  %s\n", n, k.c_str());

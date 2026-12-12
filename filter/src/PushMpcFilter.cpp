@@ -354,7 +354,7 @@ void CPushMpcFilter::AdmissionTick()
         // R22: the exits before the step, pm::step::TickEntry (order and R9's facts gate there); a try-lock: the delivery thread never waits for pushcore
         std::unique_lock<std::mutex> lk(m_coreLock, std::defer_lock);
         entry = pm::step::TickEntry(m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active,
-            [&] { rec.lock = lk.try_lock(); return rec.lock != 0; }, [&] { return m_facts.Moved(m_factsSeen); }, m_admBusyRun);
+            [&] { rec.lock = lk.try_lock(); return rec.lock != 0; }, [&] { rec.factsSeen = m_factsSeen; rec.factsNow = m_facts.Seen(); return pm::step::FactsMoved(m_factsSeen, uint32_t(rec.factsNow)); }, m_admBusyRun);
         if (entry == Entry::NotJudged) { pm::step::NotJudged(m_ev); trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1); return; }
         if (entry == Entry::FactsMoved) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
         if (entry == Entry::Locked) {

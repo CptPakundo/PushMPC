@@ -400,6 +400,7 @@ enum AdmRecFlag : int { kRecAdmOn = 1, kRecReloading = 2, kRecActive = 4, kRecRu
                         kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out
 struct AdmRec {
     const char* ev = "win"; int flags = 0; double swapAgeMs = -1; int lock = -1;   // swap age: the core's m_swapQpc clock; lock -1 not reached, 0 busy, 1 taken
+    long long factsSeen = -1, factsNow = -1;   // R26: the facts gate's two words as its check compared them (the tick top's view, the gate then); -1 not reached
     int graceIn = -1, histIn = -1, goodIn = -1;   // at the tick's entry: a between-window change = the previous row's after vs these
     uint64_t ladWord = 0; LadderCtl lad; double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0;
     ScreenGate scr;
@@ -410,7 +411,7 @@ inline constexpr int kDecIn = 17;
 constexpr const char* kAdmRecTail =
     "ev,flags,swap_age_ms,lock,grace_in,hist_n_in,good_in,lad_word,lad_level,rung2_on,half_on,cap,pending,pending_ms,half_dead,half_retrips,ms_since_half_up,"
     "lifted_cap,cost_pending,cost_pending_ms,cost_ask,cost_taken,cost_dead,lower_dead,lower_fails,lower_retry_ms,dead_fails,dead_retry_ms,cost_held,"
-    "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist,"
+    "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist,facts_gate,"
     "set_serial,cap,src_w,src_h,src_fps,src_hdr,src_class,disp_hz,disp_w,disp_h,disp_hdr,disp_vrr,learn_session,cost_ms,budget_ms,out_mult,out_graph";
 inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
 {
@@ -426,6 +427,7 @@ inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
         n += std::snprintf(buf + n, cap - size_t(n), "%s%u/%u/%u/%d", i ? ";" : "", w.expected, w.drawn, w.rdrop,
                            int(w.qpOk) | int(w.costKnown) << 1 | int(w.costOver) << 2 | int(w.transition) << 3 | int(w.unknown) << 4);
     }
+    if (n > 0 && size_t(n) < cap) n += std::snprintf(buf + n, cap - size_t(n), ",%lld/%lld", r.factsSeen, r.factsNow);   // R26: facts_gate (seen/now)
     for (int i = 0; r.dec && i < kDecIn && n > 0 && size_t(n) < cap; ++i) n += std::snprintf(buf + n, cap - size_t(n), ",%.3f", r.dec[i]);
     return n > 0 && size_t(n) + 1 < cap ? n + std::snprintf(buf + n, cap - size_t(n), "\n") : -1;
 }

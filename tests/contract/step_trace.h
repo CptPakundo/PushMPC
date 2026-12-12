@@ -1,7 +1,8 @@
 // pm::step trace reader: one line of the admission's per-window CSV (filter-adm-<pid>.csv, 51 columns, header
 // pm::kAdmCsvHeader in the filter) -> the facts it holds, the state the window left behind, and the recorded action.
 // S2a: a record line carries the tail pm::kAdmRecTail after scr_unknown (TraceRec; ev win | plan); old lines read as before.
-// S2a-2: a plan row may add Decide's inputs after scr_hist (the last 17 names of pm::kAdmRecTail, kTraceDecColumns values; TraceRec::dec).
+// R26: then facts_gate, the facts gate's two words "seen/now" (a line from before R26 has none: known by its '/'; TraceRec::hasGate).
+// S2a-2: a plan row may add Decide's inputs after that (the last 17 names of pm::kAdmRecTail, kTraceDecColumns values; TraceRec::dec).
 // Strict: a malformed field rejects the whole row with a reason; the header line (repeated when runs append) is no row.
 // Plain C++17, no I/O: the caller reads the file.
 #pragma once
@@ -26,6 +27,7 @@ struct TraceRec {
     bool has = false; std::string ev; int flags = 0; double swapAgeMs = -1; int lock = -1, graceIn = -1, histIn = -1, goodIn = -1; uint64_t ladWord = 0; TraceLad lad;
     double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0, scrN = 0; TraceScr scr[8];
     bool hasDec = false; int decN = 0; double dec[17] = {};   // S2a-2 (kTraceDecColumns); decN = the values the line had
+    bool hasGate = false; long long factsSeen = -1, factsNow = -1;   // R26: facts_gate, when the line has it (-1/-1: the gate not reached)
 };
 struct TraceRow {
     WindowSample w; CostFacts cost; SwapFacts swap; TraceState after;
@@ -75,6 +77,11 @@ inline bool ParseRec(Cursor& c, TraceRec& x)
         && c.d(l.msSinceHalfUp) && c.i(l.liftedCap) && c.b(l.costPending) && c.d(l.costPendingMs) && c.i(l.costAsk) && c.i(l.costTaken) && c.b(l.costDead)
         && c.b(l.lowerDead) && c.i(l.lowerFails) && c.d(l.lowerRetryMs) && c.i(l.deadFails) && c.d(l.deadRetryMs) && c.b(l.costHeld) && c.b(l.costWithdrawn)
         && c.d(x.sinceUpMs) && c.d(x.sinceDownMs) && c.d(x.sinceProbeMs) && c.i(x.changes) && c.i(x.rung2Retrips) && c.i(x.costLowerRetrips) && c.i(x.scrN) && c.str(hist);
+    if (const std::string_view rest = x.has && c.pos <= c.s.size() ? c.s.substr(c.pos) : std::string_view(); rest.substr(0, rest.find(',')).find('/') != std::string_view::npos) {
+        std::string w; int used = 0;   // R26: facts_gate "seen/now"
+        if (!c.str(w) || std::sscanf(w.c_str(), "%lld/%lld%n", &x.factsSeen, &x.factsNow, &used) != 2 || used != int(w.size())) return x.has = false, c.fail("facts_gate: not seen/now");
+        x.hasGate = true;
+    }
     for (int i = 0; x.has && c.pos <= c.s.size() && i < kTraceDecColumns; ++i) { x.has = c.d(x.dec[i]); x.hasDec = true; ++x.decN; }   // S2a-2: all or none
     if (x.has && x.hasDec && x.decN < kTraceDecColumns - 1) return c.fail("decision columns: 16 (before out_graph) or 17");
     if (!x.has) return false;
