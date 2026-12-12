@@ -522,6 +522,11 @@ jobs:
       # a public 10 s 720p H.264 clip (Big Buck Bunny, CC BY 3.0, Blender Foundation)
       CLIP_URL: https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4
       CLIP_SHA256: 18b99ec25f32f6bd2223aa54e4b5632533328bf5cc81c283eba7604c42649f75
+      # brew info --json=v2 on stdin -> "name version[_revision] keg-only" per formula: the one resolver of the "Homebrew kegs" steps
+      BREW_RESOLVE: |
+        import json, sys
+        for f in json.load(sys.stdin)["formulae"]:
+            print(f["name"], f["versions"]["stable"] + ("_%d" % f["revision"] if f["revision"] else ""), str(f["keg_only"]).lower())
     steps:
       - uses: actions/checkout@v4
       # macOS runs these with its own /bin/sh and /bin/bash (bash 3.2): a syntax error must fail here in seconds, not after
@@ -575,9 +580,7 @@ jobs:
         run: |
           set -euo pipefail
           { brew deps --union --include-build $BREW_SET; printf '%s\n' $BREW_SET; } | sort -u > "$RUNNER_TEMP/brew-closure.txt"
-          brew info --json=v2 --formula $(cat "$RUNNER_TEMP/brew-closure.txt") | python3 -c 'import json, sys
-          for f in json.load(sys.stdin)["formulae"]:
-              print(f["name"], f["versions"]["stable"] + ("_%d" % f["revision"] if f["revision"] else ""), str(f["keg_only"]).lower())' > "$RUNNER_TEMP/brew-versions.txt"
+          brew info --json=v2 --formula $(cat "$RUNNER_TEMP/brew-closure.txt") | python3 -c "$BREW_RESOLVE" > "$RUNNER_TEMP/brew-versions.txt"
           echo "key=brew-kegs-${{ runner.os }}-${{ runner.arch }}-$(shasum -a 256 "$RUNNER_TEMP/brew-versions.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
           wc -l < "$RUNNER_TEMP/brew-versions.txt" | sed 's/^ */formulae in the closure: /'
       - name: Homebrew kegs, restored
@@ -596,14 +599,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); mkdir -p "$K"; echo "cache: ${{ steps.kegs.outputs.cache-matched-key || 'none' }}"
+          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); N="$RUNNER_TEMP/kegs-names.txt"; mkdir -p "$K"; echo "cache: ${{ steps.kegs.outputs.cache-matched-key || 'none' }}"
+          # every cached keg by the cache's own tar names, also those built after the install step (the formula's, the
+          # Plex scripts'); a name brew no longer knows is left out
+          for t in "$K"/*.tar; do [ -f "$t" ] || continue; f=${t##*/}; echo "${f%%--*}"; done | sort -u | comm -12 - <(brew formulae | sort) > "$N"
+          [ -s "$N" ] || exit 0
+          brew info --json=v2 --formula $(cat "$N") | python3 -c "$BREW_RESOLVE" > "$N.v"
           while read -r n v ko; do
-            [ -f "$K/$n--$v.tar" ] || continue
+            [ -f "$K/$n--$v.tar" ] || { echo "$n: cached at another version than $v (built again)"; continue; }
             if [ -d "$P/Cellar/$n/$v" ]; then echo "$n $v: in the image already"; continue; fi
-            tar -xf "$K/$n--$v.tar" -C "$P"; [ "$ko" = true ] || brew link --overwrite "$n" > /dev/null
+            tar -xf "$K/$n--$v.tar" -C "$P"; [ "$ko" = true ] || brew link --overwrite "$n" > /dev/null < /dev/null
             echo "$n $v: put back"
-          done < "$RUNNER_TEMP/brew-versions.txt"
-          while read -r n v ko; do [ ! -d "$P/Cellar/$n/$v" ] || echo; done < "$RUNNER_TEMP/brew-versions.txt" | wc -l | sed 's/^ */installed of the closure now: /'
+          done < "$N.v"
 
       - name: Homebrew mpv (bottles) and its VapourSynth
         id: install
