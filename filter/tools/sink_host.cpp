@@ -5,13 +5,17 @@
 // (ID3D11DecoderConfiguration: the filter's own D3D11 device is accepted; the filter's own D3D11 sample allocator is
 // used) and accepts the processed output formats only (Y416, Y410, ARGB32), so the filter cannot fall back to its
 // pass-through without the run saying so. Other source pins (audio, subtitles) are left unconnected: nothing is heard.
-// The host itself writes no registry value, but the filter does (HKCU\Software\PushMPC: Learned costs, Shows, Session):
+// The host writes the user setting Smoother only for --smoother (through the filter's own settings writer, into the run's root
+// PUSHMPC_REG_ROOT only: refused without it); the filter writes its own values (HKCU\Software\PushMPC: Learned costs, Shows, Session):
 // run it through filter/tools/sink_host_run.ps1, which exports that key before, applies test settings (-Set Smoother=Off)
 // and afterwards deletes, re-imports and byte-compares it.
 //
 // Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>] [--late=<from>:<to>:<ms>]
+//        [--smoother=<s>:<k>] [--stop-on=<text>]
 //   --late: from <from> to <to> s of stream time the sink holds each sample <ms> ms before it returns, so the filter's deliveries come
 //   back late on purpose (a lateness that does not depend on the PC's load: the admission steps down, the upscaler step is asked)
+//   --smoother=<s>:<k>: at <s> s of the run the Smoother setting becomes <k> (a live apply or a rebuild mid-run, as a user's change)
+//   --stop-on=<text>: the run stops as soon as this process's filter log holds <text> (a graph torn down at that moment)
 //   --slow: the graph runs on a clock n times slower than real time, so a frame has n times the time before it is late (route-smoke.sh)
 //   --start: seek the graph there (IMediaSeeking::SetPositions, absolute, stop untouched) while stopped, before Run; the
 //   hr and the position read back are printed; a failed seek ends the run with exit 1 (it never plays from 0 silently).
@@ -47,6 +51,7 @@
 #include <IMediaSideData.h>         // MPC Video Renderer's Include folder
 #include "../../logic/hdr/side_trace.h"
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::DataPath, PM_kFilterName (names table)
+#include "../src/PushMpcSettings.h"   // pm::UpdateSettings: --smoother writes through the filter's own settings writer
 
 // BaseClasses' DLL entry code expects a factory table; this exe has none
 CFactoryTemplate g_Templates[1] = {};
@@ -248,17 +253,20 @@ std::wstring FilterLog()
 int wmain(int argc, wchar_t** argv)
 {
     // the named switches may stand anywhere; they are taken out before the positional arguments are read
-    double startSec = 0, late[3] = {}; int slow = 1;
+    double startSec = 0, late[3] = {}, smoothAt = 0; int slow = 1, smoothK = 0; std::string stopOn;
     {
         int w = 1;
         for (int r = 1; r < argc; ++r) {
             if (std::wcsncmp(argv[r], L"--start=", 8) == 0) { startSec = std::clamp(_wtof(argv[r] + 8), 0.0, 86400.0); continue; }
             if (std::wcsncmp(argv[r], L"--late=", 7) == 0) { swscanf_s(argv[r] + 7, L"%lf:%lf:%lf", &late[0], &late[1], &late[2]); continue; }
             if (std::wcsncmp(argv[r], L"--slow=", 7) == 0) { slow = std::clamp(_wtoi(argv[r] + 7), 1, 100); continue; }
+            if (std::wcsncmp(argv[r], L"--smoother=", 11) == 0) { wchar_t* e = nullptr; smoothAt = std::wcstod(argv[r] + 11, &e); smoothK = *e == L':' ? _wtoi(e + 1) : 0; continue; }
+            if (std::wcsncmp(argv[r], L"--stop-on=", 10) == 0) { for (const wchar_t* c = argv[r] + 10; *c; ++c) stopOn += char(*c); continue; }
             argv[w++] = argv[r];
         }
         argc = w;
     }
+    if (smoothK && !std::getenv(PM_REG_ROOT_ENV)) { std::printf("result played=0 state=--smoother without " PM_REG_ROOT_ENV " (it never writes the user's key)\n"); return 1; }
     if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>] [--slow=<n>] [--late=<from>:<to>:<ms>]\n"); return 1; }
     const std::wstring ax = argv[1], clip = argv[2];
     const int seconds = argc > 3 ? std::clamp(_wtoi(argv[3]), 1, 600) : 15;
@@ -332,8 +340,16 @@ int wmain(int argc, wchar_t** argv)
         if (ok) {
             graph->QueryInterface(IID_PPV_ARGS(&me));
             played = true; state = "played";
-            const ULONGLONG end = GetTickCount64() + ULONGLONG(seconds) * 1000;
+            const ULONGLONG t0 = GetTickCount64(), end = t0 + ULONGLONG(seconds) * 1000;
             while (GetTickCount64() < end) {
+                if (smoothK && GetTickCount64() - t0 >= ULONGLONG(smoothAt * 1000)) {   // --smoother: once, as a user's change
+                    const pm::StoreSave sv = pm::UpdateSettings([&](pm::Settings& s) { s.smoother = smoothK; });
+                    std::printf("smoother: %d at %.1f s (saved %d)\n", smoothK, (GetTickCount64() - t0) / 1000.0, int(sv)); smoothK = 0;
+                }
+                if (!stopOn.empty()) {   // --stop-on: the filter log holds the text: stop now
+                    std::ifstream f(FilterLog()); const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    if (all.find(stopOn) != std::string::npos) { std::printf("stop-on: \"%s\" at %.1f s\n", stopOn.c_str(), (GetTickCount64() - t0) / 1000.0); break; }
+                }
                 MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
                 if (me) { long ev = 0; LONG_PTR a = 0, b = 0; while (me->GetEvent(&ev, &a, &b, 0) == S_OK) { me->FreeEventParams(ev, a, b); if (ev == EC_ERRORABORT) state = "error abort"; else if (ev == EC_COMPLETE) state = "played to the end"; } }
                 Sleep(20);
