@@ -2,6 +2,10 @@
 // would rebuild for stay as they run. The three rules came word for word from the filter's Auto header. P = the core's settings.
 #pragma once
 #include <cstdint>
+#include "../methods.h"                   // ChooseSharpness, CoreFgQuality, MethodOf
+#include "../plan_types.h"                // Choice, LivePlanOf, PlanMult
+#include "../../settings/core_wire.h"     // wire::Fill
+#include "ladder.h"                       // CapKeepCleared
 
 namespace pm {
 
@@ -31,6 +35,101 @@ template <class P> inline bool CapHoldUpscaler(const P& cur, P& next, uint32_t a
     if (!next.sr || !cur.sr || next.srMethod != animeMethod || (cur.srMethod == animeMethod && next.animeSrModel == cur.animeSrModel)) return false;
     next.srMethod = cur.srMethod; next.animeSrModel = cur.animeSrModel; next.srFamily = cur.srFamily; next.srQuality = cur.srQuality;
     return true;
+}
+
+// W3c-3: the user notices every on-screen frame-rate change, so the release at the cut changes only Neural Rendering: on a
+// route switch (P583, multiplier only) while the switch-off is due, no raise rides it (a step-down still applies); a raise
+// from the freed cost comes later through the paced measured-cost path
+inline uint32_t NrDueRouteMultiplier(bool nrDue, uint32_t running, uint32_t planned) { return nrDue && planned > running ? running : planned; }
+
+// R3: ONE keep step. A keep = the plan gives way to what runs, so that the tick's one reason changes one thing on screen. The kind is data:
+// CapHeld  while the cap whose step kept something stays: no switch to the anime upscaler, no FG quality / VSR level raise at the same
+//          multiplier (P464 / P461: that would be the swap the cap step avoided; lowering for cost stays free). A cap that moved ends it.
+// CapStep  the cap just tightened: the multiplier alone changes (live); quality, VSR level, upscaler, cut guard and holds stay (P461 / P464)
+// Route    a route switch re-decides the multiplier only: the running graph with the picked multiplier and its plan (P583; no raise rides
+//          a due Neural Rendering switch-off, which rides along)
+// NrOff    a released Neural Rendering switch-off alone: the running graph minus NR (W3c-2 / W3c-3: deferred holds do not ride it)
+// The host gives the facts (the running choice read once per site, `due` = the kind's event of this tick), stores capKeepFor and writes the lines
+enum class KeepKind : uint8_t { CapHeld, CapStep, Route, NrOff };
+enum : unsigned { kKeptUpscaler = 1u, kKeptGuard = 2u, kKeptHolds = 4u, kKeptQuality = 8u, kKeptRaise = 16u, kKeptGraph = 32u };   // 1, 2, 4: CapStepKeepRunning's
+template <class P> struct KeepFacts {
+    const P& cur; const Choice& running; const Settings& s;   // the running graph, the running choice, the settings
+    int cap = 0, capApplied = 0, capKeepFor = 0, liveMax = 0; uint32_t animeMethod = 0;
+    bool due = false, nrDue = false;
+    bool (*same)(const P&, const P&) = nullptr;   // Route: the host's graph compare (the route's SameGraph, not in logic yet)
+};
+template <class P> struct KeepOut {
+    unsigned kept = 0; int capKeepFor = 0; bool cleared = false;   // what was kept (kKept bits); the cap the keep is armed for; a moved cap ended it
+    P wanted{}; uint32_t mult = 0;                                 // for the lines: the plan before the keep; Route: the picked multiplier
+};
+// the running choice's upscaler part (method, anime model, style, level, notes) with its own sharpness, not the plan's upscaler's
+template <class P> inline void KeepUpscaler(const KeepFacts<P>& f, P& next, Choice& c)
+{
+    c.srMethod = f.running.srMethod; c.animeModel = f.running.animeModel; c.srFamily = f.running.srFamily; c.srLevel = int(f.cur.srQuality);
+    c.sharperNote = f.running.sharperNote; c.animeSrNote = f.running.animeSrNote; ChooseSharpness(f.s, c); wire::Fill(next, c.wire.v);
+}
+template <class P> inline KeepOut<P> Keep(KeepKind kind, const KeepFacts<P>& f, P& next, Choice& c)
+{
+    const P& cur = f.cur;
+    KeepOut<P> o; o.capKeepFor = f.capKeepFor;
+    switch (kind) {
+    case KeepKind::CapHeld: {
+        if (CapKeepCleared(f.capKeepFor, f.cap)) { o.capKeepFor = 0; o.cleared = true; break; }
+        const auto same = [&] { return f.capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr; };
+        if (same() && CapHoldUpscaler(cur, next, f.animeMethod)) {
+            KeepUpscaler(f, next, c);
+            // the plan's FG quality was costed for the anime upscaler: it stays as it runs too (no new pairing of the two)
+            next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
+            c.fgQuality = CoreFgQuality(c.fgMethod, cur);
+            o.kept |= kKeptUpscaler;
+        }
+        if (same() && next.srMethod == cur.srMethod) {
+            bool held = false;
+            if (next.vfgQuality > cur.vfgQuality) { next.vfgQuality = cur.vfgQuality; held = true; }
+            if (next.fgTier > cur.fgTier) { next.fgTier = cur.fgTier; held = true; }
+            if (cur.fgLite && !next.fgLite) { next.fgLite = cur.fgLite; held = true; }
+            if (next.sr && next.srQuality > cur.srQuality) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); held = true; }
+            if (held) { c.fgQuality = CoreFgQuality(c.fgMethod, next); o.kept |= kKeptRaise; }
+        }
+        break; }
+    case KeepKind::CapStep: {
+        if (!(CapJustTightened(f.cap, f.capApplied) && next.multiplier > 1 && next.multiplier < cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr)) break;
+        LivePlanOf(next, c, f.liveMax);   // CAD-4d: the stepped graph keeps part B only while the running route varies k live
+        o.wanted = next;
+        if (next.vfgQuality != cur.vfgQuality || next.fgTier != cur.fgTier || next.fgLite != cur.fgLite || (next.sr && next.srQuality != cur.srQuality)) {
+            next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
+            if (next.sr) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); }
+            c.fgQuality = CoreFgQuality(c.fgMethod, cur);
+            o.kept |= kKeptQuality;
+        }
+        const unsigned kept = CapStepKeepRunning(cur, next);
+        if (kept & kKeptUpscaler) KeepUpscaler(f, next, c);
+        if (kept & kKeptGuard) c.guardFlow = (cur.cutGuard & 2u) != 0;
+        if (kept & kKeptHolds) c.holdFlags = cur.holdFlags;
+        o.kept |= kept;
+        if (o.kept) o.capKeepFor = f.cap;
+        break; }
+    case KeepKind::Route: {
+        if (!f.due || next.multiplier < 2 || cur.multiplier < 2 || next.fgBackend != cur.fgBackend) break;
+        P kept = cur; const uint32_t pc = PlanMult(cur.multiplier, cur.plan), pn = PlanMult(next.multiplier, next.plan);
+        const P& pk = NrDueRouteMultiplier(f.nrDue, pc, pn) == pn ? next : cur; kept.multiplier = pk.multiplier; kept.plan = pk.plan;   // W3c-3; CAD-3b8: picked on the plans, the picked graph with its plan
+        if (!f.same(kept, next)) {
+            o.kept = kKeptGraph; o.wanted = next; o.mult = kept.multiplier;
+            KeepUpscaler(f, next, c);   // the choice's part; what it fills in the plan goes with the plan below, as before
+            c.fgQuality = CoreFgQuality(MethodOf(cur.fgBackend), cur); c.holdFlags = cur.holdFlags; LivePlanOf(kept, c, f.liveMax);   // CAD-3b8: the plan carried with the kept graph (CAD-4d)
+        }
+        if (f.nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
+        next = kept;
+        break; }
+    case KeepKind::NrOff: {
+        if (!f.due) break;
+        P kept = cur; kept.nr = 0;   // the running graph with its plan
+        KeepUpscaler(f, next, c);    // before c.sr below (its sharpness reads the plan's); the plan's fill goes with the plan, as before
+        c.sr = cur.sr != 0; c.fgMethod = MethodOf(cur.fgBackend); c.fgQuality = CoreFgQuality(c.fgMethod, cur); LivePlanOf(kept, c, f.liveMax); c.holdFlags = cur.holdFlags; c.nr = false;
+        next = kept; o.kept = kKeptGraph;
+        break; }
+    }
+    return o;
 }
 
 }  // namespace pm

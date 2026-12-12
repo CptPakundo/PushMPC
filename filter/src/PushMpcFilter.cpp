@@ -1245,58 +1245,25 @@ void CPushMpcFilter::AutoLoop()
                 whyIn.rateRecalled = true;
             }
         }
-        // P461: while the cap that kept the quality stays as it is, a later decision does not raise the FG quality or the VSR
-        // level at the same multiplier either (that raise would be the swap the cap step avoided); lowering for cost stays free
-        // P464: the running choice's upscaler part (method, anime model, style, level, notes) for a kept upscaler below
-        auto KeepRunningSr = [&] {
-            pm::Choice running; { std::lock_guard<std::mutex> lk(m_autoLock); running = m_choice; }
-            c.srMethod = running.srMethod; c.animeModel = running.animeModel; c.srFamily = running.srFamily; c.srLevel = int(cur.srQuality);
-            c.sharperNote = running.sharperNote; c.animeSrNote = running.animeSrNote; pm::ChooseSharpness(s, c); pm::wire::Fill(next, c.wire.v);   // its own sharpness, not the plan's upscaler's
-        };
         const PlanSettings preHold = next;   // P795: the plan before Auto's holds (P464 / P461 cap keep, holds-only keep, P583 route keep)
-        if (pm::CapKeepCleared(m_capKeepFor, s.autoCap)) { m_capKeepFor = 0; m_capKeepLogged = false; }
-        else if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && pm::CapHoldUpscaler(cur, next, PUSHCORE_SR_METHOD_PMML)) {
-            KeepRunningSr();
-            // the plan's FG quality was costed for the anime upscaler: it stays as it runs too (no new pairing of the two)
-            next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
-            c.fgQuality = pm::CoreFgQuality(c.fgMethod, cur);
-            recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: the upscaler stays as it runs (no switch to the anime upscaler at {}x for now) [P464]", s.autoCap, cur.multiplier)); }
-        }
-        if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && next.srMethod == cur.srMethod) {
-            bool held = false;
-            if (next.vfgQuality > cur.vfgQuality) { next.vfgQuality = cur.vfgQuality; held = true; }
-            if (next.fgTier > cur.fgTier) { next.fgTier = cur.fgTier; held = true; }
-            if (cur.fgLite && !next.fgLite) { next.fgLite = cur.fgLite; held = true; }
-            if (next.sr && next.srQuality > cur.srQuality) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); held = true; }
-            if (held) {
-                c.fgQuality = pm::CoreFgQuality(c.fgMethod, next);
-                recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: no FG quality / VSR level raise at {}x for now [P461]", s.autoCap, cur.multiplier)); }
-            }
-        }
-        // P461: a cap that just tightened lowers the multiplier alone (live, liveMultiplierOk): same method and upscaler,
-        // a lower multiplier -> the applied FG quality and VSR level stay for this step (Decide is stateless and may pick others)
-        // P464: also the upscaler (method, anime model, style), the cut guard's optical flow and the hold flags (CapStepKeepRunning)
-        if (pm::CapJustTightened(s.autoCap, appliedS.autoCap) && next.multiplier > 1 && next.multiplier < cur.multiplier && next.fgBackend == cur.fgBackend &&
-            next.sr == cur.sr) {
-            pm::LivePlanOf(next, c, m_halfLiveMax);   // CAD-4d: the stepped graph keeps part B only while the running route varies k live
-            const bool qual = next.vfgQuality != cur.vfgQuality || next.fgTier != cur.fgTier || next.fgLite != cur.fgLite || (next.sr && next.srQuality != cur.srQuality);
-            if (qual) {
-                recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x: the multiplier alone changes ({}x -> {}x); quality q{} t{} lite{} and VSR level {} kept as they run (the plan wanted q{} t{} lite{} level {}) [P461]",
-                                s.autoCap, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality));
-                next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
-                if (next.sr) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); }
-                c.fgQuality = pm::CoreFgQuality(c.fgMethod, cur);
-            }
-            const uint32_t wantM = next.srMethod, wantA = next.animeSrModel, wantG = next.cutGuard, wantH = next.holdFlags;
-            const unsigned kept = pm::CapStepKeepRunning(cur, next);
-            if (kept & 1u) KeepRunningSr();
-            if (kept & 2u) c.guardFlow = (cur.cutGuard & 2u) != 0;
-            if (kept & 4u) c.holdFlags = cur.holdFlags;
-            if (kept) recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x: {}x -> {}x; kept as they run:{}{}{} [P464]", s.autoCap, cur.multiplier, next.multiplier,
-                                      (kept & 1u) ? std::format(" upscaler m{} asr{} (the plan wanted m{} asr{})", cur.srMethod, cur.animeSrModel, wantM, wantA) : std::string(),
-                                      (kept & 2u) ? std::format(" cut guard {} (wanted {})", cur.cutGuard, wantG) : std::string(),
-                                      (kept & 4u) ? std::format(" holds {} (wanted {})", cur.holdFlags, wantH) : std::string()));
-            if (qual || kept) { m_capKeepFor = s.autoCap; m_capKeepLogged = false; }
+        // R3: the keeps are ONE step (pm::Keep, logic/auto/step/keeps.h: the cap keeps here, the route keep and the NR keep below); the host reads
+        // the running choice once per site, stores the cap the keep is armed for and writes the lines
+        pm::Choice runChoice; { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
+        pm::KeepFacts<PlanSettings> kf{ cur, runChoice, s }; kf.cap = s.autoCap; kf.capApplied = appliedS.autoCap; kf.capKeepFor = m_capKeepFor; kf.liveMax = m_halfLiveMax; kf.animeMethod = PUSHCORE_SR_METHOD_PMML;
+        kf.same = [](const PlanSettings& a, const PlanSettings& b) { return SameGraph(a, b); };
+        {
+            const pm::KeepOut<PlanSettings> held = pm::Keep(pm::KeepKind::CapHeld, kf, next, c);
+            m_capKeepFor = kf.capKeepFor = held.capKeepFor; if (held.cleared) m_capKeepLogged = false;
+            if (held.kept & pm::kKeptUpscaler) { recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: the upscaler stays as it runs (no switch to the anime upscaler at {}x for now) [P464]", s.autoCap, cur.multiplier)); } }
+            if (held.kept & pm::kKeptRaise) { recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: no FG quality / VSR level raise at {}x for now [P461]", s.autoCap, cur.multiplier)); } }
+            const pm::KeepOut<PlanSettings> st = pm::Keep(pm::KeepKind::CapStep, kf, next, c);
+            if (st.kept & pm::kKeptQuality) recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x: the multiplier alone changes ({}x -> {}x); quality q{} t{} lite{} and VSR level {} kept as they run (the plan wanted q{} t{} lite{} level {}) [P461]",
+                            s.autoCap, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, st.wanted.vfgQuality, st.wanted.fgTier, st.wanted.fgLite, st.wanted.srQuality));
+            if (st.kept & 7u) recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x: {}x -> {}x; kept as they run:{}{}{} [P464]", s.autoCap, cur.multiplier, next.multiplier,
+                                      (st.kept & 1u) ? std::format(" upscaler m{} asr{} (the plan wanted m{} asr{})", cur.srMethod, cur.animeSrModel, st.wanted.srMethod, st.wanted.animeSrModel) : std::string(),
+                                      (st.kept & 2u) ? std::format(" cut guard {} (wanted {})", cur.cutGuard, st.wanted.cutGuard) : std::string(),
+                                      (st.kept & 4u) ? std::format(" holds {} (wanted {})", cur.holdFlags, st.wanted.holdFlags) : std::string()));
+            if (st.kept) { m_capKeepFor = st.capKeepFor; m_capKeepLogged = false; }
         }
         if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedSrc = { src.fps, src.nCad }; rateSeen = rateSerial; }
         if (inputs) m_ladAskActed = ladTickWord.costAsk;   // P690: the raised ask is taken as an input once (as the inputs above)
@@ -1384,17 +1351,13 @@ void CPushMpcFilter::AutoLoop()
         }
         // P583 (E): a route switch re-decides the multiplier only: FG quality, upscaler and holds stay as they run (unless an input
         // changed at the same tick); the measured-cost path may change them later, paced
-        if (routeDue && !inputs && next.multiplier >= 2 && cur.multiplier >= 2 && next.fgBackend == cur.fgBackend) {
-            PlanSettings kept = cur; const uint32_t pc = pm::PlanMult(cur.multiplier, cur.plan), pn = pm::PlanMult(next.multiplier, next.plan); const PlanSettings& pk = pm::NrDueRouteMultiplier(nrDue, pc, pn) == pn ? next : cur; kept.multiplier = pk.multiplier; kept.plan = pk.plan;   // W3c-3: no raise rides a due NR switch-off; CAD-3b8: picked on the plans, the picked graph with its plan
-            if (!SameGraph(kept, next)) {
-                recTag(pm::kActKept), Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x{}); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
-                                routeWhy, cur.multiplier, kept.multiplier, kept.multiplier != next.multiplier ? std::format("; the plan's {}x waits: Neural Rendering's switch-off at the scene cut changes nothing else", next.multiplier) : std::string(),
-                                cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
-                KeepRunningSr();
-                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; pm::LivePlanOf(kept, c, m_halfLiveMax);   // CAD-3b8: the plan carried with the kept graph (CAD-4d: re-gated on the running route's live truth)
-            }
-            if (nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
-            next = kept;
+        kf.liveMax = m_halfLiveMax; kf.nrDue = nrDue;
+        if (routeDue && !inputs) {
+            { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
+            kf.due = true; const pm::KeepOut<PlanSettings> rk = pm::Keep(pm::KeepKind::Route, kf, next, c);
+            if (rk.kept) recTag(pm::kActKept), Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x{}); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
+                            routeWhy, cur.multiplier, rk.mult, rk.mult != rk.wanted.multiplier ? std::format("; the plan's {}x waits: Neural Rendering's switch-off at the scene cut changes nothing else", rk.wanted.multiplier) : std::string(),
+                            cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, rk.wanted.vfgQuality, rk.wanted.fgTier, rk.wanted.fgLite, rk.wanted.srQuality, rk.wanted.holdFlags));
         }
         // W3c-2: a released NR switch-off with no input change, route switch or growth this tick: the running graph minus NR
         // only (P583 style), so it is no upgrade (IsUpgrade: nr on -> off, rest equal) and no lateral trade (equal ranks):
@@ -1402,11 +1365,8 @@ void CPushMpcFilter::AutoLoop()
         // W3c-3: hold flags deferred by P258 do NOT ride this rebuild (kept = cur keeps the running ones): the release at the cut
         // changes only Neural Rendering (every on-screen change is noticed); they come with the next input change or new file
         if (nrDue && !inputs && !routeDue && !growStep) {
-            PlanSettings kept = cur; kept.nr = 0;   // the running graph with its plan
-            const pm::Choice f = FgOf(cur);
-            KeepRunningSr();
-            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; pm::LivePlanOf(kept, c, m_halfLiveMax); c.holdFlags = cur.holdFlags; c.nr = false;
-            next = kept;
+            { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
+            kf.due = true; pm::Keep(pm::KeepKind::NrOff, kf, next, c);
         }
         const bool planSame = SameGraph(next, cur);
         if (planSame) {

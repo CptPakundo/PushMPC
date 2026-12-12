@@ -7,6 +7,7 @@
 #include "logic/auto/step/types.h"
 #include "logic/auto/step/cap.h"
 #include "logic/auto/step/gates.h"
+#include "logic/auto/step/keeps.h"
 #include "filter/src/PushMpcAdmission.h"
 #include <array>
 #include <atomic>
@@ -627,6 +628,65 @@ LOGIC_MODULE(step_cap)
     };
     for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap, settle: %s\n", w.id); CHECK(w.got == w.want); }
     CHECK(!YesNoOk({ "planted", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), true }));
+    // R3: the one keep step (pm::Keep) on the facts of one tick: kind, the running graph, the plan, the cap now / applied / the keep is armed
+    // for, the kind's event, a due NR switch-off; want: the kept bits, the plan after, the cap the keep is armed for. rtx = RTX VSR (method 0,
+    // level 4, cut guard 1, holds 72), anime = the anime upscaler (method 6, model 2, level 2, cut guard 3, holds 78); the last number is the
+    // FG quality. For a14: these rows replace auto_test's hand checks of CapJustTightened, CapStepKeepRunning and CapHoldUpscaler
+    {
+        struct PS : PushCoreSettings { uint32_t plan = 0; };
+        const auto mk = [](uint32_t mult, bool anime, uint32_t q) {
+            PS p{}; p.multiplier = mult; p.sr = 1; p.srMethod = anime ? 6u : 0u; p.animeSrModel = anime ? 2u : 0u; p.srFamily = anime ? 0u : 1u; p.srQuality = anime ? 2u : 4u;
+            p.vfgQuality = q; p.cutGuard = anime ? 3u : 1u; p.holdFlags = anime ? 78u : 72u; return p;
+        };
+        const auto srOff = [](PS p) { p.sr = 0; return p; };
+        const auto nrOn = [](PS p) { p.nr = 1; return p; };
+        const auto asRtx = [](PS p) { p.srMethod = 0; p.animeSrModel = 0; p.srFamily = 1; p.srQuality = 4; return p; };
+        const auto asKept = [](PS p) { p.cutGuard = 1; p.holdFlags = 72; return p; };
+        const auto eq = [](const PS& a, const PS& b) {
+            return a.multiplier == b.multiplier && a.srMethod == b.srMethod && a.animeSrModel == b.animeSrModel && a.srFamily == b.srFamily && a.srQuality == b.srQuality && a.vfgQuality == b.vfgQuality && a.cutGuard == b.cutGuard && a.holdFlags == b.holdFlags && a.nr == b.nr;
+        };
+        const pm::Settings s{}; const pm::Choice running{};
+        struct KeepRow { const char* name; pm::KeepKind kind; PS cur, next; int cap, capApplied, keepFor; bool due, nrDue; unsigned kept; PS want; int keepForWant; };
+        using K = pm::KeepKind;
+        const KeepRow keeps[] = {
+            { "cap step 8x -> 4x: quality, upscaler, cut guard and holds stay as they run", K::CapStep, mk(8, false, 1), mk(4, true, 2), 4, 0, 0, false, false, 15u, mk(4, false, 1), 4 },
+            { "a lower cap is a step too", K::CapStep, mk(8, false, 1), mk(4, true, 2), 4, 7, 7, false, false, 15u, mk(4, false, 1), 4 },
+            { "the same cap: the plan is free", K::CapStep, mk(8, false, 1), mk(4, true, 2), 4, 4, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "a wider cap: free", K::CapStep, mk(8, false, 1), mk(4, true, 2), 8, 7, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "the cap gone: free", K::CapStep, mk(8, false, 1), mk(4, true, 2), 0, 7, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "never a cap: free", K::CapStep, mk(8, false, 1), mk(4, true, 2), 0, 0, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "cap step, nothing differs: nothing kept, the keep is not armed", K::CapStep, mk(8, false, 1), mk(4, false, 1), 4, 0, 0, false, false, 0u, mk(4, false, 1), 0 },
+            { "cap step without an upscaler: cut guard and holds only", K::CapStep, srOff(mk(8, false, 1)), srOff(mk(4, true, 1)), 4, 0, 0, false, false, 6u, asKept(srOff(mk(4, true, 1))), 4 },
+            { "while the cap stays: no switch to the anime upscaler, the FG quality stays with it", K::CapHeld, mk(4, false, 1), mk(4, true, 2), 4, 4, 4, false, false, 1u, asRtx(mk(4, true, 1)), 4 },
+            { "while the cap stays: away from the anime upscaler (lighter) is free", K::CapHeld, mk(4, true, 1), mk(4, false, 1), 4, 4, 4, false, false, 0u, mk(4, false, 1), 4 },
+            { "while the cap stays: the same anime model is free", K::CapHeld, mk(4, true, 1), mk(4, true, 1), 4, 4, 4, false, false, 0u, mk(4, true, 1), 4 },
+            { "while the cap stays: an FG quality raise waits", K::CapHeld, mk(4, false, 1), mk(4, false, 2), 4, 4, 4, false, false, 16u, mk(4, false, 1), 4 },
+            { "while the cap stays: lowering stays free", K::CapHeld, mk(4, false, 1), mk(4, false, 0), 4, 4, 4, false, false, 0u, mk(4, false, 0), 4 },
+            { "no keep armed: the raise is free", K::CapHeld, mk(4, false, 1), mk(4, false, 2), 4, 4, 0, false, false, 0u, mk(4, false, 2), 0 },
+            { "a moved cap ends the keep", K::CapHeld, mk(4, false, 1), mk(4, false, 2), 0, 4, 4, false, false, 0u, mk(4, false, 2), 0 },
+            { "route switch: the running graph, the multiplier alone re-decided", K::Route, mk(8, false, 1), mk(6, true, 2), 0, 0, 0, true, false, 32u, mk(6, false, 1), 0 },
+            { "route switch under a due NR switch-off: no raise rides it, NR goes off", K::Route, nrOn(mk(4, false, 1)), nrOn(mk(6, true, 2)), 0, 0, 0, true, true, 32u, mk(4, false, 1), 0 },
+            { "no route switch this tick: the plan stays", K::Route, mk(8, false, 1), mk(6, true, 2), 0, 0, 0, false, false, 0u, mk(6, true, 2), 0 },
+            { "NR switch-off alone: the running graph minus NR", K::NrOff, nrOn(mk(8, false, 1)), nrOn(mk(4, true, 2)), 0, 0, 0, true, true, 32u, mk(8, false, 1), 0 },
+            { "no NR switch-off due: the plan stays", K::NrOff, nrOn(mk(8, false, 1)), nrOn(mk(4, true, 2)), 0, 0, 0, false, false, 0u, nrOn(mk(4, true, 2)), 0 },
+        };
+        const auto runKeep = [&](const KeepRow& w, pm::Choice& c) {
+            PS next = w.next;
+            pm::KeepFacts<PS> f{ w.cur, running, s }; f.cap = w.cap; f.capApplied = w.capApplied; f.capKeepFor = w.keepFor; f.animeMethod = 6u; f.due = w.due; f.nrDue = w.nrDue;
+            f.same = [](const PS& a, const PS& b) { return a.multiplier == b.multiplier && a.srMethod == b.srMethod && a.vfgQuality == b.vfgQuality; };
+            const pm::KeepOut<PS> o = pm::Keep(w.kind, f, next, c);
+            return o.kept == w.kept && o.capKeepFor == w.keepForWant && o.cleared == (w.keepFor && !w.keepForWant) && eq(next, w.want);
+        };
+        for (const KeepRow& w : keeps) {
+            pm::Choice c; const bool ok = runKeep(w, c);
+            if (!ok) std::printf("  step keep: %s\n", w.name);
+            CHECK(ok);
+        }
+        pm::Choice c0, c1; c1.holdFlags = 78; c1.guardFlow = true; c1.nr = true;
+        CHECK(runKeep(keeps[0], c1) && c1.holdFlags == 72 && !c1.guardFlow && c1.srLevel == 4 && c1.fgQuality == 1);   // the choice follows the kept plan
+        KeepRow planted = keeps[0]; planted.kept = 7u;
+        CHECK(!runKeep(planted, c0));
+    }
 }
 
 // a08: the Auto tick's small gates (logic/auto/step/gates.h), one table per gate

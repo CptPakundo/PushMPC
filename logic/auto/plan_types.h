@@ -179,4 +179,8 @@ template <class P, class C> inline void LivePlanOf(P& p, C& c, int liveMax)
     }
     ChoiceMultOf(c, p.multiplier, p.plan);
 }
+// The deliverer's multiplier (m_mult) from the plan carried with the settings Auto applied, never the core's live per-pair k:
+// plan = part B's plan multiplier (Choice.multiplier when Choice.built > it), 0 = part A -> the graph's own (its cap, VPL and
+// FG fallbacks included, as before part B); a graph that fell back to no FG (1) paces at 1 either way.
+inline uint32_t PlanMult(uint32_t graph, uint32_t plan) { const uint32_t g = graph ? graph : 1; return plan && g > 1 ? plan : g; }
 } // namespace pm
