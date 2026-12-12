@@ -125,7 +125,7 @@ def main(a):
     then = json.loads(r.stdout.decode('utf-8')) if r.returncode == 0 else bl
     s = git('show', ref + ':scripts/structure.json')   # the base's list (before the one list: its numbers-baseline.json's)
     wider = tuple(set(exts) - set((json.loads(s.stdout) if s.returncode == 0 else then).get('extensions', exts)))   # counted here, unseen at the base: its files there join its total
-    unseen = [f for f in git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)) if wider and f.endswith(wider)]
+    unseen = [f for f in git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)) if wider and f.endswith(wider) and not any(re.search(x, f) for x in bl['exclude'])]
     was = sum(then['files'].values()) + sum(count(git('show', f'{ref}:{f}').stdout.decode('utf-8', 'replace'), benign_values(bl)) for f in unseen)
     if r.returncode == 0 and sum(files.values()) > was:
         print('baseline total raised against ' + ref); bad += 1   # the committed total only goes down
