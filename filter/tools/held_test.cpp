@@ -1518,22 +1518,20 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
 // While the deband applies, frame s's held test reads the sources of s and s - 1, the flash test those of s and s - 2.
 // A frame that was not debanded (the deband just switched on or off) is read from its own slot, never from another
 // frame's copy that happens to sit at the same ring index.
-// held_queue.h / frame_keys.h: what the held queue's start-over forgets (the book under its lock), when the route's arming starts it over, and the RGB copy of a repaired frame
+// held_queue.h / frame_keys.h: what the held queue's start-over forgets (the book under its lock) and when the route's arming starts it over
 static void TestSeekForget()
 {
     struct Job { uint64_t seq = 0, epoch = 0; bool plan = false; };
     pushmpc::core::PlanBook<Job, int> b;
     for (uint64_t s = 0; s < 8; ++s) b.queue(Job{ s }, 3);
     Job made; made.seq = 2; made.epoch = b.epoch; b.done(made, 7, 32);
-    pushmpc::core::SpanKeys k; k.rgb.assign(3, {});
-    for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), s * 2, 17); k.rgb[k.rgbTurn()] = k.version(s); }
-    Check(k.laidIn(11, 99) == 99 && k.rgbFind(11) < 0 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2 && k.slotOf[11].value == 99,
-          "span keys: a repaired frame's RGB copy is not served again (its wait value is the lay-in's), the others are");
+    pushmpc::core::SpanKeys k; k.rgb.assign(3, k.kNone);
+    for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
     k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12); k.guardPair = { 10, 12 };
     pushmpc::core::HeldQueue q; q.pendingIn.resize(1); q.readyGraph.push_back({ 2, 2, 1, 2 }); q.waiting[3] = {};
     int out = 0; const uint64_t epoch = b.epoch; Job late; late.seq = 3; late.epoch = epoch;
     q.armStart(false, b, k);   // the route arms while frames are queued: nothing is forgotten
-    bool kept = q.pendingIn.size() == 1 && q.waiting.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3;
+    bool kept = q.pendingIn.size() == 1 && q.waiting.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2;
     q.pendingIn.clear(); q.waiting.clear(); q.armStart(true, b, k);   // nothing queued, a frame's repair under way
     Check(kept && q.readyGraph.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3, "held queue: the route arming with frames queued or a repair under way keeps them, the plans and the keys");
     q.pendingIn.resize(1); q.waiting[3] = {};
@@ -1543,10 +1541,11 @@ static void TestSeekForget()
     b.queue(Job{ 100 }, 3);
     Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
 
-    Check(k.slotOf.empty() && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
+    k.ingested(10, 0, 17);   // the frame numbers start again after a start-over: frame 10's old copy is not served
+    Check(k.slotOf.size() == 1 && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
           k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
           "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
-    q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 1, 17); q.armStart(false, b, k);
+    q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); q.armStart(false, b, k);
     Check(q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2 && b.jobs.empty(), "held queue: the route arming with nothing queued starts it over: the plans and the keys are forgotten");
 }
 // held_queue.h: the queue's own steps of the core's pump (the core reads the tests and feeds the graph): a tested frame waits and the

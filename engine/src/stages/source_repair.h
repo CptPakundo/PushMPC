@@ -65,7 +65,7 @@ public:
     void lowSpanEager(bool quickGateArmed);   // with the open: see lowEager
 
     // the frames: every tested frame's slot; a frame taken for the graph while its repair runs
-    void ingested(uint64_t seq, uint32_t slot, uint64_t value) { keys.ingested(seq, slot, value, IngressRing::kIngressSlots); }
+    void ingested(uint64_t seq, uint32_t slot) { keys.ingested(seq, slot, IngressRing::kIngressSlots); }
     void begin(Pending p, const ReadyGraph& r) { repJob.active = true; repJob.p = std::move(p); repJob.r = r; repairStart(); }
     int repairAdvance(bool& done);   // runs the steps; done = every step's lay-in issued (the frame may go to the graph; always within this call)
     bool busy() const { return repJob.active; }

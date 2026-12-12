@@ -89,7 +89,7 @@ bool SourceRepairStage::start(const Ask& ask) {
         CloseHandle(hd);
         return SUCCEEDED(hr);
     };
-    rgbSlots.assign(kRgbSlots, {}); keys.rgb.assign(kRgbSlots, {});
+    rgbSlots.assign(kRgbSlots, {}); keys.rgb.assign(kRgbSlots, keys.kNone);
     for (auto& sl : rgbSlots) if (!makeShared(sl)) { veyra::log::warn("pushcore", "source repair off: RGB textures"); spanShutdown(); return false; }
     for (auto& rs : repSlots) if (!makeShared(rs)) { veyra::log::warn("pushcore", "source repair off: span texture"); spanShutdown(); return false; }
     if (spanMid && !makeShared(midSlot)) { veyra::log::warn("pushcore", "source repair off: midpoint texture"); spanShutdown(); return false; }
@@ -295,9 +295,9 @@ RgbSlot* SourceRepairStage::rgbOf(uint64_t seq) {
     auto it = keys.slotOf.find(seq);
     if (it == keys.slotOf.end()) return nullptr;
     const uint32_t i = keys.rgbTurn(); auto& r = rgbSlots[i];
-    if (!repairPass.toRgb(gpu_->imm.Get(), on_.slots->inSlots[it->second.slot].tex.Get(), r.tex.Get(), (on_.config->stream.width + 1) & ~1u, (on_.config->stream.height + 1) & ~1u)) return nullptr;
+    if (!repairPass.toRgb(gpu_->imm.Get(), on_.slots->inSlots[it->second].tex.Get(), r.tex.Get(), (on_.config->stream.width + 1) & ~1u, (on_.config->stream.height + 1) & ~1u)) return nullptr;
     if (gpu_->hrFail(gpu_->imm4->Signal(gpu_->fence11.Get(), ++gpu_->value11), "D3D11 Signal(rgb)")) return nullptr;
-    keys.rgb[i] = keys.version(seq); r.readyValue11 = gpu_->value11;
+    keys.rgb[i] = seq; r.readyValue11 = gpu_->value11;
     return &r;
 }
 

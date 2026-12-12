@@ -84,7 +84,7 @@ int SourceRepairStage::issueLayIn() {
     }
     if (any) {
         gpu_->imm4->Flush();
-        target->copyValue = keys.laidIn(j.seq, gpu_->value11);   // the graph waits for the repaired slot; the frame's RGB copy misses from now
+        target->copyValue = gpu_->value11;   // the graph waits for the repaired slot
         ++repairedFrames; repairedWholly += j.wholly;
         repairedSeq.insert(j.seq);   // the route block's repaired share, counted when it goes to the graph
         while (repairedSeq.size() > 64) repairedSeq.erase(repairedSeq.begin());

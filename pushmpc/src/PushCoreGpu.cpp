@@ -3091,7 +3091,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             }
             seqFeedSite = 2; routeFeed(p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
             const uint64_t seq = p.seq;
-            repair.ingested(seq, p.slot, p.copyValue);
+            repair.ingested(seq, p.slot);
             // repair mode: a held frame is repaired, not dropped (its parts get their in-betweens at the source rate)
             // round 17: without a span stream the re-timer drops a held frame (its slot then shows the span's generated
             // frame) only where the repair gate would let a whole-frame lay-in through: the drawn evidence, a phase-locked
