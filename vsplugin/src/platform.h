@@ -74,12 +74,10 @@ inline std::string EnvA(const char* name) { const char* v = std::getenv(name); r
 inline std::string ReadSetting(const char* name)
 {
 #ifdef _WIN32
-    HKEY k = nullptr;   // the one reader at the value's own size, in the code page the narrow file calls take
+    HKEY k = nullptr;   // the one reader at the value's own size; the text as UTF-8 (stored.h Bytes, D17)
     if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::Root().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    const std::wstring w = pm::RegReadStr(k, pm::stored::Wide(name).c_str());
+    const std::string v = pm::stored::Bytes(pm::RegReadStr(k, pm::stored::Wide(name).c_str()));
     RegCloseKey(k);
-    std::string v(WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr), '\0');
-    WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), v.data(), int(v.size()), nullptr, nullptr);
     return v;
 #else
     static const std::map<std::string, std::string> ini = [] {

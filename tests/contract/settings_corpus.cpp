@@ -239,18 +239,19 @@ LOGIC_MODULE(settings) {
         }
         CHECK(bad == 0 && n > wire::kRowCount);
         CHECK_EQ(pageLost, std::string());
-        {   // the hosts' reader by name gives what the code page's own reader gives at any size (RegQueryValueExA, sized): short, empty,
-            // several scripts (the code page and what a character outside it becomes are printed), the old 512-byte buffer's edge, long
-            HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &k, nullptr);
-            for (const std::wstring& v : { std::wstring(L"x"), std::wstring(), std::wstring(L"café Ω 中 \U0001F600"), std::wstring(510, L'A'), std::wstring(511, L'A'), std::wstring(512, L'A'), kLong }) {
+        {   // the hosts' reader by name hands back the stored text as UTF-8, without loss, at any size (D17): short, empty, several
+            // scripts, the old 512-byte buffer's edge, long; the stored text's one conversion keeps bytes that are not UTF-8 (D5)
+            HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
+            const std::wstring u = L"café Ω 中 \U0001F600";
+            for (const std::wstring& v : { std::wstring(L"x"), std::wstring(), u, std::wstring(510, L'A'), std::wstring(511, L'A'), std::wstring(512, L'A'), kLong }) {
                 Put(k, { L"MlRuntime", v });
-                DWORD sz = 0; RegQueryValueExA(k, "MlRuntime", nullptr, nullptr, nullptr, &sz);
-                std::string a(sz, '\0'); RegQueryValueExA(k, "MlRuntime", nullptr, nullptr, (BYTE*)a.data(), &sz); a.resize(std::strlen(a.c_str()));
-                CHECK_EQ(std::to_string(v.size()) + ": " + Shown(stored::Wide(pmvs::ReadSetting("MlRuntime"))), std::to_string(v.size()) + ": " + Shown(stored::Wide(a)));
-                if (v.find(L'\u4e2d') != v.npos) std::printf("  ReadSetting: code page %u: \"%s\" (as bytes read as Latin-1, from \"%s\")\n", GetACP(), N(stored::Wide(a)).c_str(), N(v).c_str());
-                CHECK_EQ(pmvs::LoadPortableSettings().runtime, pmvs::ReadSetting("MlRuntime"));   // a path row's bytes come back as they went in (D5)
+                const std::string want = v == u ? "caf\xC3\xA9 \xCE\xA9 \xE4\xB8\xAD \xF0\x9F\x98\x80" : std::string(v.begin(), v.end());
+                CHECK_EQ(std::to_string(v.size()) + ": " + Shown(stored::Wide(pmvs::ReadSetting("MlRuntime"))), std::to_string(v.size()) + ": " + Shown(stored::Wide(want)));
+                CHECK_EQ(pmvs::LoadPortableSettings().runtime, want);   // a path row's text comes back as it went in (D5)
             }
             RegCloseKey(k);
+            const std::string raw = "\xFF\xC0\xAF\xED\xB2\x80 caf\xC3\xA9 \xF0\x9F\x98\x80";   // not UTF-8 (a stray byte, an overlong, a surrogate), then UTF-8
+            CHECK(stored::Bytes(stored::Wide(raw)) == raw && stored::Wide("caf\xC3\xA9 \xF0\x9F\x98\x80") == L"café \U0001F600");
         }
         // the page shows the defaults, every stored value changes behind it, the user changes one row: only that row is applied
         const Settings shown; Settings stored; settings::Poison(stored); Settings want = stored; want.deband = kOff;
