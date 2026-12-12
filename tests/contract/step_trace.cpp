@@ -590,6 +590,12 @@ LOGIC_MODULE(step_move)
         f.Run(Writer::Retire, [&](char a, auto& ch) { if (a == 'O') ch.old = 0; else if (a == 'S') { same = f.Seen(); ch.swap = true; } else if (a == 'N') open = f.Seen(); });
         CHECK(same == g0 && open == g0 + 257 && f.Seen() == g0 + 256 && f.Moved(g0) && f->swap && f->mult == 4);
     }
+    {   // R18: two writers on ONE field. The reload's F step waits (a second thread stores the activation's 2 meanwhile), then names the 4 it found: the 4 is stored, the gate moved
+        pm::step::Facts<uint32_t, uint32_t> f; const uint32_t g0 = f.Seen();
+        f.Run(Writer::Reload, [&](char a, auto& ch) { if (a == 'F') { std::thread([&] { f.Run(Writer::Activate, [](char, auto& c) { c.mult = 2; }); }).join(); ch.mult = 4; } });
+        std::printf("  step facts: two writers on the multiplier: stored %u, gate %u -> %u\n", uint32_t(f->mult), g0, f.Seen());
+        CHECK(f->mult == 4 && f.Seen() == g0 + 512);
+    }
     for (const FactsCase& w : facts) {
         long mixed = 0, judged = 0, ran = 0, tMixed = 0, tJudged = 0;
         const auto both = [&]<class Gate>(std::type_identity<Gate>) { FactsEvery<Gate>(w, mixed, judged, ran); FactsThreads<Gate>(w, 2000, 13, tMixed, tJudged); };   // R11: the same row on real threads, 2000 passes, seed 13

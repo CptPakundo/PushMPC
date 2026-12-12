@@ -5,6 +5,7 @@
 #pragma once
 #include "ladder.h"
 #include <atomic>
+#include <optional>
 
 namespace pm::step {
 
@@ -160,7 +161,7 @@ public:
     const auto* operator->() const { return &v_; }   // every reader: facts->mult
     uint32_t Seen() const { return gate_.load(); }
     bool Moved(uint32_t seen) const { return FactsMoved(seen, gate_.load()); }
-    struct Vals { uint32_t mult; Mode mode; bool reloading, swap; Core old; };
+    struct Vals { std::optional<uint32_t> mult; std::optional<Mode> mode; std::optional<bool> reloading, swap; std::optional<Core> old; };   // named or kept (R18)
     class Change : public Vals {   // one run of a row: the values its steps name, and the gate, opened at the first write that changes a fact (R15)
         friend Facts; Facts& f_; bool open_ = false;
         explicit Change(Facts& f) : Vals{}, f_(f) {}
@@ -171,7 +172,7 @@ public:
     template <class Step> void Run(Writer w, Step&& step)
     {
         Change c(*this);
-        const auto at = [&](char a, auto& field, auto& v) { const auto was = v = field; step(a, c); if (v != was) { c.Open(); field = v; } };   // a value that is there already opens nothing
+        const auto at = [&](char a, auto& field, auto& v) { v.reset(); step(a, c); if (v && *v != field) { c.Open(); field = *v; } };   // R18: compared at the store, not with the value before a step that waited; a value that is there already opens nothing
         for (const char* a = kWriters[size_t(w)].seq; *a; ++a) switch (*a) {
             case 'F': at(*a, v_.mult, c.mult); break; case 'M': at(*a, v_.mode, c.mode); break; case 'L': at(*a, v_.reloading, c.reloading); break;
             case 'S': at(*a, v_.swap, c.swap); break; case 'O': at(*a, v_.old, c.old); break; default: step(*a, c);
