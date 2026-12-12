@@ -313,8 +313,8 @@ private:
 
     Config m_cfg;
     Runtime m_rt;
-    // R9: the facts the admission tick reads have one owner (pm::step::Facts); read as m_facts->x, a write goes through a FactsChange scope
-    using TickFacts = pm::step::Facts<Mode, PushCore*>; using FactsChange = TickFacts::Change; using FactsBy = pm::step::Writer;   // R10: a scope names its row of pm::step::kWriters
+    // R9: the facts the admission tick reads have one owner (pm::step::Facts); read as m_facts->x, a writer runs its row (m_facts.Run)
+    using TickFacts = pm::step::Facts<Mode, PushCore*>; using FactsChange = TickFacts::Change; using FactsBy = pm::step::Writer;   // R14: a site runs its row of pm::step::kWriters
     TickFacts m_facts; uint32_t m_factsSeen = 0;   // the tick's view of the gate (delivery thread only)
     std::wstring m_passWhy, m_lastRefusal;
     std::vector<OutFmt> m_offered;   // processed formats offered at connect time, in order
@@ -706,11 +706,11 @@ private:
     bool m_trRetired = false;
     pm::AdmShadow m_trBuilt, m_trDesigned;
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
-    void SwapEnd(FactsChange& ch) { ch.swap(false); SwapTraceEnd(); }   // under m_coreLock: no swap is open any more (retired, abandoned, closed)
-    void SwapEnd() { FactsChange ch(m_facts, FactsBy::SwapEnd); SwapEnd(ch); }
-    PushCore* TakeOld() { FactsChange ch(m_facts, FactsBy::OldGone); PushCore* o = m_facts->old; ch.old(nullptr); return o; }   // under m_coreLock: the old graph is the caller's to close
-    void SetMode(Mode m) { FactsChange ch(m_facts, FactsBy::Mode); ch.mode(m); }
-    void SetReloading(bool on) { FactsChange ch(m_facts, FactsBy::Reloading); ch.reloading(on); }
+    void SwapEnd(FactsChange& ch) { ch.swap = false; SwapTraceEnd(); }   // under m_coreLock: no swap is open any more (retired, abandoned, closed)
+    void SwapEnd() { m_facts.Run(FactsBy::SwapEnd, [&](char, FactsChange& ch) { SwapEnd(ch); }); }
+    PushCore* TakeOld() { PushCore* o = m_facts->old; m_facts.Run(FactsBy::OldGone, [](char, FactsChange& ch) { ch.old = nullptr; }); return o; }   // under m_coreLock: the old graph is the caller's to close
+    void SetMode(Mode m) { m_facts.Run(FactsBy::Mode, [&](char, FactsChange& ch) { ch.mode = m; }); }
+    void SetReloading(bool on) { m_facts.Run(FactsBy::Reloading, [&](char, FactsChange& ch) { ch.reloading = on; }); }
     // P455: the screen-confirmed step-down gate (PushMpcAdmission.h ScreenGate; delivery thread only, except the teardown stamp)
     // P460: the screen evidence for Auto's delivery check (pushed on the delivery thread; the atomics are what the Auto loop reads)
     pm::CapScreen m_capScr;

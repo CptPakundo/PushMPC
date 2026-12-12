@@ -135,47 +135,48 @@ inline Plan PlanRung2Lost(const Rungs& r) { Plan m; m.kind = Move::Rung2Lost; m.
 // (NewGraph, the top of AdmissionTick) are written in these orders; the rows of tests/contract/step_trace.cpp run every interleaving.
 inline constexpr char kNewGraphWrite[] = "PRW", kTickTopRead[] = "wrp";
 // R9: the facts the admission tick reads besides its own ladder state (the multiplier, the mode, reloading, the swap, the old graph) have ONE
-// owner. They are private: written only through a Change scope, read through const getters. The graph word's two moves (the host's NewGraph and
+// owner. They are private: written only by Facts::Run, read through facts->x. The graph word's two moves (the host's NewGraph and
 // LadderEpochOnly) take the scope as a parameter, so a word and the facts of its graph change inside one scope. The gate is one word: low byte =
 // scopes open, above = scopes begun (a count: nested scopes and writers on two threads need no lock). The tick reads the gate first (g), then
 // the word (w), the posts (p) and the facts it reads before the lock (f); its one check (v) runs after the try lock, in the hold the swap and the
 // old graph are read in. Its view holds only if no scope was open at g and the gate did not move up to v; else the window is left out
 inline constexpr char kTickFactsRead[] = "gwpfv";
 inline bool FactsMoved(uint32_t seen, uint32_t now) { return (seen & 255) != 0 || seen != now; }
-// R10: one row per host writer of a tick fact: what it writes inside its scope, in the host's order (N a new graph: its post, its reset, its
-// word; E the word alone; S the swap; O the old graph; F the multiplier; M the mode; L reloading), and whether the host's core lock holds the
-// whole row. The host names its row when it opens the scope, and the scope walks the row as the writes pass (a letter may be skipped; a write
-// the row does not have next is a stray, which the tick logs). The rows of tests/contract/step_trace.cpp replay these rows through the same owner
+// R10: one row per host writer of a tick fact: what it writes, in the host's order (N a new graph: its post, its reset, its word; E the word
+// alone; S the swap; O the old graph; F the multiplier; M the mode; L reloading), and whether the host's core lock holds the whole row.
+// R14: the row RUNS the site: Facts::Run walks it, calls the site's step for each letter and stores that letter's fact from the value the step
+// named (unnamed = kept), so a site cannot write a fact its row does not have. The rows of tests/contract/step_trace.cpp run the same runner
 enum class Writer : uint8_t { QuickHandover, Retire, SwapStart, SwapHandover, SwapEnd, OldGone, Activate, Mode, Reloading, Reload, LateTakeOver, LiveApply };
 struct WriterRow { const char* where; const char* seq; bool held; };
 inline constexpr WriterRow kWriters[] = {
     { "quick start handover", "OF", true }, { "retire", "OSNF", true }, { "swap start", "S", true }, { "swap handover", "NO", true },
     { "a swap ends", "S", true }, { "the old graph goes", "O", true }, { "activation", "F", true }, { "mode", "M", false },
-    { "reloading", "L", false }, { "reload", "FNL", false }, { "late reload take-over", "NFM", false }, { "live apply", "NENF", true },
+    { "reloading", "L", false }, { "reload", "FNL", false }, { "late reload take-over", "NFM", false }, { "live apply", "ENF", true },
 };
 template <class Mode, class Core, class Gate = std::atomic<uint32_t>> class Facts {
-    Gate gate_{ 0 }; std::atomic<const char*> stray_{ nullptr };
+    Gate gate_{ 0 };
     struct { std::atomic<uint32_t> mult{ 4 }; std::atomic<Mode> mode{ Mode{} }; std::atomic<bool> reloading{ false }; bool swap = false; Core old{}; } v_;   // the field table: the plan's multiplier, the mode, reloading; the host's core lock guards swap (the handover in progress is a swap, not the quick start) and old
 public:
     const auto* operator->() const { return &v_; }   // every reader: facts->mult
     uint32_t Seen() const { return gate_.load(); }
     bool Moved(uint32_t seen) const { return FactsMoved(seen, gate_.load()); }
-    const char* TakeStray() { return stray_.exchange(nullptr); }   // the row of a write that left its row, once
-    class Change {
-        Facts& f_; const WriterRow& row_; const char* at_; bool open_ = false;
-        template <class T, class V> void Put(char a, T& field, V v) { At(a); if (field != v) { Open(); field = v; } }   // R15: a value that is there already opens nothing
-    public:
-        Change(Facts& f, Writer w) : f_(f), row_(kWriters[size_t(w)]), at_(row_.seq) {}
-        void Open() { if (!open_) { f_.gate_.fetch_add(257); open_ = true; } }   // at the first write that changes a fact; a graph move opens it itself, before its word
-        void At(char a) { while (*at_ && *at_ != a) ++at_; if (*at_) ++at_; else f_.stray_ = row_.where; }   // the next write is the row's a
+    struct Vals { uint32_t mult; Mode mode; bool reloading, swap; Core old; };
+    class Change : public Vals {   // one run of a row: the values its steps name, and the gate, opened at the first write that changes a fact (R15)
+        friend Facts; Facts& f_; bool open_ = false;
+        explicit Change(Facts& f) : Vals{}, f_(f) {}
         ~Change() { if (open_) f_.gate_.fetch_sub(1); }
-        Change(const Change&) = delete; Change& operator=(const Change&) = delete;
-        void mult(uint32_t v) { Put('F', f_.v_.mult, v); }
-        void mode(Mode v) { Put('M', f_.v_.mode, v); }
-        void reloading(bool v) { Put('L', f_.v_.reloading, v); }
-        void swap(bool v) { Put('S', f_.v_.swap, v); }
-        void old(Core v) { Put('O', f_.v_.old, v); }
+    public:
+        void Open() { if (!open_) { f_.gate_.fetch_add(257); open_ = true; } }   // a graph move (N, E) opens it itself, before its word
     };
+    template <class Step> void Run(Writer w, Step&& step)
+    {
+        Change c(*this);
+        const auto at = [&](char a, auto& field, auto& v) { const auto was = v = field; step(a, c); if (v != was) { c.Open(); field = v; } };   // a value that is there already opens nothing
+        for (const char* a = kWriters[size_t(w)].seq; *a; ++a) switch (*a) {
+            case 'F': at(*a, v_.mult, c.mult); break; case 'M': at(*a, v_.mode, c.mode); break; case 'L': at(*a, v_.reloading, c.reloading); break;
+            case 'S': at(*a, v_.swap, c.swap); break; case 'O': at(*a, v_.old, c.old); break; default: step(*a, c);
+        }
+    }
 };
 struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; uint32_t graph = 0; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started; the epoch of the graph word it belongs to
 // The count rule a new graph carries (R1), one row per site: ladder = the ladder starts over (its reset is raised, the word moves to the next

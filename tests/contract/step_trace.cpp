@@ -309,30 +309,33 @@ struct StillGate { StillGate(uint32_t) {} uint32_t load() const { return 0; } vo
 struct FactsCase { const char* name; pm::step::Writer w; std::string_view tick; int plant; bool holds; };   // the host's row (R10); plant: 1 Still, 2 split
 template <class Gate> struct FactsModel {
     using F = pm::step::Facts<uint32_t, uint32_t, Gate>;
-    F f; std::atomic<uint32_t> word{ 0 }, post{ 0 }; std::atomic<bool> hold{ false }; std::optional<typename F::Change> ch;
-    const FactsCase& c; const pm::step::WriterRow& row; std::string_view seq; std::string prims;
+    F f; std::atomic<uint32_t> word{ 0 }, post{ 0 }; std::atomic<bool> hold{ false };
+    const FactsCase& c; const pm::step::WriterRow& row; std::string_view seq; int steps = 0;   // steps: the writer's of one pass (a letter each, N two: post, word; then the pass's end)
     uint32_t seen = 0, tw = 0, tp = 0, tf = 0, tm = 0; bool tl = false; long judged = 0, mixed = 0;
-    explicit FactsModel(const FactsCase& c) : c(c), row(pm::step::kWriters[size_t(c.w)]), seq(row.seq)
+    explicit FactsModel(const FactsCase& c) : c(c), row(pm::step::kWriters[size_t(c.w)]), seq(row.seq) { Pass(0, [&] { ++steps; }); }   // pass 0: every fact of the row starts on one stamp (the owner's multiplier starts at 4)
+    // R14: one pass of the writer is the product's runner over the host's row, stamping k; between() runs before each step and at the pass's end
+    template <class Fn> void Pass(uint32_t k, Fn&& between)
     {
-        prims = "[";
-        for (size_t i = 0; i < seq.size(); ++i) { if (seq[i] == 'N') prims += "PW"; else prims += seq[i]; if (c.plant == 2 && i == 0) prims += "]["; }
-        prims += "]";
-        for (char a : prims) Write(a, 0);   // pass 0: every fact of the row starts on one stamp (the owner's multiplier starts at 4)
-    }
-    void Write(char a, uint32_t k)
-    {
-        switch (a) {
-        case '[': if (row.held) while (hold.exchange(true)) std::this_thread::yield(); ch.emplace(f, c.w); break;
-        case ']': ch.reset(); if (row.held) hold = false; break;
-        case 'P': ch->At('N'); ch->Open(); post = k; break;
-        case 'E': ch->At('E'); ch->Open(); [[fallthrough]];
-        case 'W': word = k; break;
-        case 'S': ch->swap(k & 1); break;
-        case 'O': ch->old(k); break;
-        case 'F': ch->mult(k); break;
-        case 'M': ch->mode(k); break;
-        default: ch->reloading(k & 1);
-        }
+        const auto run = [&](size_t from, size_t to) {
+            if (row.held) while (hold.exchange(true)) std::this_thread::yield();
+            size_t i = 0;
+            f.Run(c.w, [&](char a, typename F::Change& ch) {
+                if (const size_t at = i++; at < from || at >= to) return;
+                between();
+                switch (a) {
+                case 'N': ch.Open(); post = k; between(); word = k; break;
+                case 'E': ch.Open(); word = k; break;
+                case 'S': ch.swap = k & 1; break;
+                case 'O': ch.old = k; break;
+                case 'F': ch.mult = k; break;
+                case 'M': ch.mode = k; break;
+                default: ch.reloading = k & 1;
+                }
+            });
+            if (row.held) hold = false;
+        };
+        if (c.plant == 2) run(0, 1);   // split: the first letter in a run of its own
+        run(c.plant == 2, seq.size()); between();
     }
     void Tick(char a)
     {
@@ -356,13 +359,14 @@ template <class Gate> struct FactsModel {
 // every interleaving of one pass of the writer and one tick
 template <class Gate> void FactsEvery(const FactsCase& c, long& mixed, long& judged, long& ran)
 {
-    const int nw = int(FactsModel<Gate>(c).prims.size()), n = nw + int(c.tick.size());
+    const int nw = FactsModel<Gate>(c).steps, n = nw + int(c.tick.size());
     for (int mask = 0; mask < 1 << n; ++mask) {   // bit i set: slot i is the writer's next step, else the tick's
         int bits = 0; for (int i = 0; i < n; ++i) bits += mask >> i & 1;
         if (bits != nw) continue;
-        FactsModel<Gate> m(c); int wi = 0, ti = 0;
-        for (int i = 0; i < n; ++i) { if (mask >> i & 1) m.Write(m.prims[wi++], 1); else m.Tick(c.tick[ti++]); }
-        ++ran; mixed += m.mixed + (m.f.TakeStray() != nullptr); judged += m.judged;   // R10: a write outside the row counts as mixed
+        FactsModel<Gate> m(c); int slot = 0; size_t ti = 0;
+        const auto ticks = [&] { for (; slot < n && !(mask >> slot & 1); ++slot) m.Tick(c.tick[ti++]); ++slot; };   // the tick's slots up to the writer's next one
+        m.Pass(1, ticks); ticks();
+        ++ran; mixed += m.mixed; judged += m.judged;
     }
 }
 // R11: two real threads on the same model: one replays the row n times (pass k = 1..n), one ticks until the writer ends; fixed seed, seeded
@@ -373,15 +377,12 @@ template <class Gate> void FactsThreads(const FactsCase& c, int n, uint32_t seed
     const auto rnd = [](uint32_t& x) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
     std::thread writer([&] {
         uint32_t x = seed;
-        for (int k = 1; k <= n; ++k) {
-            for (char a : m.prims) { m.Write(a, uint32_t(k)); if (!(rnd(x) & 3)) std::this_thread::yield(); }
-            for (int i = rnd(x) & 31; i > 0; --i) std::this_thread::yield();
-        }
+        for (int k = 1; k <= n; ++k) { m.Pass(uint32_t(k), [&] { if (!(rnd(x) & 3)) std::this_thread::yield(); }); for (int i = rnd(x) & 31; i > 0; --i) std::this_thread::yield(); }
         done = true;
     });
     for (uint32_t x = seed * 2654435761u + 1; !done;) for (char a : c.tick) { m.Tick(a); if (!(rnd(x) & 3)) std::this_thread::yield(); }
     writer.join();
-    mixed = m.mixed + (m.f.TakeStray() != nullptr); judged = m.judged;
+    mixed = m.mixed; judged = m.judged;
 }
 }  // namespace
 LOGIC_MODULE(step_move)
@@ -578,11 +579,10 @@ LOGIC_MODULE(step_move)
         FactsCase{ "planted: the word in a scope of its own, then the facts (the one bump of before: new view, old multiplier): ", Writer::LateTakeOver, kTickFactsRead, 2, false },
         FactsCase{ "planted: the multiplier in a scope of its own before the word (the reload before): ", Writer::Reload, kTickFactsRead, 2, false },
         FactsCase{ "planted: the tick reads the word before the gate: ", Writer::LateTakeOver, "wgpfv", 0, false } }) facts.push_back(p);
-    { pm::step::Facts<uint32_t, uint32_t> f; { pm::step::Facts<uint32_t, uint32_t>::Change ch(f, Writer::Mode); ch.mode(1); CHECK(!f.TakeStray()); ch.mult(2); } const char* st = f.TakeStray(); CHECK(st && std::string_view(st) == "mode" && !f.TakeStray()); }   // R10: a write the row does not have is a stray, told once
     {   // R15: a scope whose writes change nothing never moves the gate; the first value that differs opens it, the scope's end closes it
         pm::step::Facts<uint32_t, uint32_t> f; const uint32_t g0 = f.Seen(); uint32_t same = 0, open = 0;
-        { pm::step::Facts<uint32_t, uint32_t>::Change ch(f, Writer::LateTakeOver); ch.mult(4); same = f.Seen(); ch.mode(1); open = f.Seen(); }
-        CHECK(same == g0 && open == g0 + 257 && f.Seen() == g0 + 256 && f.Moved(g0));
+        f.Run(Writer::Retire, [&](char a, auto& ch) { if (a == 'O') ch.old = 0; else if (a == 'S') { same = f.Seen(); ch.swap = true; } else if (a == 'N') open = f.Seen(); });
+        CHECK(same == g0 && open == g0 + 257 && f.Seen() == g0 + 256 && f.Moved(g0) && f->swap && f->mult == 4);
     }
     for (const FactsCase& w : facts) {
         long mixed = 0, judged = 0, ran = 0;

@@ -76,10 +76,9 @@ void CPushMpcFilter::AdoptLate()
         m_coreDisc = true; m_lastSubmitPts = INT64_MIN; m_discardUpTo = m_shownUpTo = INT64_MIN;
     }
     { std::lock_guard<std::mutex> sl(m_sideLock); m_sideByPts.clear(); }
-    FactsChange ch(m_facts, FactsBy::LateTakeOver);   // R9: the word, the multiplier and the mode change in one scope
-    NewGraph(ch, pm::step::Graph::LateTakeOver, -1, pm::AdmissionNewGraph(m_fgLevel.load()).grace);   // a05: a new graph as every other (the clean count starts over too)
-    m_oi = oi;
-    ch.mult(PlanMult(oi, run));
+    m_facts.Run(FactsBy::LateTakeOver, [&](char a, FactsChange& ch) {   // R14: the row (N, F, M) runs the site; R9: the word, the multiplier and the mode change in one scope
+    if (a == 'N') { NewGraph(ch, pm::step::Graph::LateTakeOver, -1, pm::AdmissionNewGraph(m_fgLevel.load()).grace); return; }   // a05: a new graph as every other (the clean count starts over too)
+    if (a == 'F') { m_oi = oi; ch.mult = PlanMult(oi, run); return; }
     { std::lock_guard<std::mutex> l2(m_srvLock); m_srvs.clear(); }
     { OutFmt cur; { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; } RequestOutFmt({ cur.fmt, oi.width, oi.height }, "a late settings reload (size only)"); }
     ++m_reloads;
@@ -88,7 +87,7 @@ void CPushMpcFilter::AdoptLate()
     if (LegacyMode()) { std::lock_guard<std::mutex> lk(m_sigLock); m_settingsSig = SettingsSignature(m_rt.dataDir); }
     m_lateAdoptQpc = Qpc();   // Auto re-arms its "upgrade did not hold" window from here (its own thread)
     m_faulted = false;
-    ch.mode(Mode::Active);
+    ch.mode = Mode::Active; });
     Log(std::format("settings reload: the late reload ({:.0f} ms) is taken over: {}; output {}x{} x{}", ms, oi.description, oi.width, oi.height, oi.multiplier));
     SetStatus(L"active: " + Widen(oi.description) + std::format(L" (settings reloaded {}x, late)", m_reloads));
 }
@@ -121,17 +120,17 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(graphWas, int(run.multiplier), m_capAtLastLiveApply.load(), carried);   // CAD-18: on the graph k (the rung's k)
         // P707 (orchestrator 12-06): the epoch-only bump only when the FG method, quality and multiplier stay (the graph's old settings are
         // m_runSettings until the copier stamps the new ones after this; run is what setSettings got)
-        FactsChange ch(m_facts, FactsBy::LiveApply);
         rs = pm::LadderLiveApplyReset(multChanged, ladderStep, lwA.costPending, m_haveRunSettings && pm::LadderFgSame(m_runSettings, run));   // P694: + a live apply under the cost ask
-        if (multChanged) {
+        m_facts.Run(FactsBy::LiveApply, [&](char a, FactsChange& ch) {   // R14: the row (E, N, F) runs the site; R15: an apply that changes no fact opens no scope
+        if (a == 'N' && multChanged) {
             lvl = m_fgLevel.load();
             ng = pm::AdmissionNewGraph(lvl);
             NewGraph(ch, rs.newGraph ? pm::step::Graph::LiveMult : pm::step::Graph::HalfStep, ng.level, ng.grace);   // P498 (c); P667: the ladder's own half-step keeps the ladder, the counts and the grace start over
             m_capAtLastLiveApply = ladderStep ? carried : 0;   // P667: after NewGraph (which zeroes it)
         }
-        if (!multChanged && rs.epochOnly) LadderEpochOnly(ch);
-        if (!multChanged && rs.newGraph) NewGraph(ch, pm::step::Graph::LiveFgUnderStep, -1);
-        if (haveOi) ch.mult(PlanMult(m_oi, run));
+        if (a == 'E' && !multChanged && rs.epochOnly) LadderEpochOnly(ch);
+        if (a == 'N' && !multChanged && rs.newGraph) NewGraph(ch, pm::step::Graph::LiveFgUnderStep, -1);
+        if (a == 'F' && haveOi) ch.mult = PlanMult(m_oi, run); });
     }
     const PushCoreOutputInfo& oi = m_oi;
     if (multChanged) {
@@ -269,8 +268,9 @@ void CPushMpcFilter::DoReload()
     if (r == PUSHCORE_OK && !rr.reinstalled) r = PUSHCORE_ERROR;   // stopped or faulted meanwhile: the instance was closed
     if (r == PUSHCORE_OK) {
         m_oi = oi;
-        FactsChange ch(m_facts, FactsBy::Reload);   // R9: the multiplier, the new graph's word and the end of reloading change in one scope
-        { PlanSettings run; { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); run = m_asked; } ch.mult(PlanMult(oi, run)); }   // what the reload was asked for (CAD-3b9: the asked copy, not a re-read)
+        m_facts.Run(FactsBy::Reload, [&](char a, FactsChange& ch) {   // R14: the row (F, N, L) runs the site; R9: the multiplier, the new graph's word and the end of reloading change in one scope
+        if (a == 'F') { PlanSettings run; { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); run = m_asked; } ch.mult = PlanMult(oi, run); return; }   // what the reload was asked for (CAD-3b9: the asked copy, not a re-read)
+        if (a == 'L') { ch.reloading = false; return; }
         { std::lock_guard<std::mutex> l2(m_srvLock); m_srvs.clear(); }
         { OutFmt cur; { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; } RequestOutFmt({ cur.fmt, oi.width, oi.height }, "settings reload (size only)"); }
         ++m_reloads;
@@ -283,8 +283,7 @@ void CPushMpcFilter::DoReload()
         }
         Log(std::format("settings reloaded in {:.0f} ms: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.description, oi.width, oi.height, oi.multiplier));
         SetStatus(L"active: " + Widen(oi.description) + std::format(L" (settings reloaded {}x)", m_reloads));
-        if (LegacyMode()) { std::lock_guard<std::mutex> lk(m_sigLock); m_settingsSig = SettingsSignature(m_rt.dataDir); }
-        ch.reloading(false);
+        if (LegacyMode()) { std::lock_guard<std::mutex> lk(m_sigLock); m_settingsSig = SettingsSignature(m_rt.dataDir); } });
     } else if (r == PUSHCORE_DEVICE_LOST && rr.reinstalled) {
         SetReloading(false);
         DeviceLost(1, "pushcore_reload");
