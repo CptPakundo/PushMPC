@@ -112,7 +112,7 @@ typedef struct pmeng_image {
 
 /* The one fill of those fields (minor 6 + 8) from an FFmpeg frame, for every host that has one (vf_pushmpc, the IINA bridge):
    defined only where the host already includes libavutil's frame.h, mastering_display_metadata.h and dovi_meta.h, so
-   pmeng.h stays FFmpeg-free. */
+   pmeng.h stays FFmpeg-free. Needs libavutil 57 (FFmpeg 5.0), the oldest any host builds on. */
 #if defined(AVUTIL_FRAME_H) && defined(AVUTIL_MASTERING_DISPLAY_METADATA_H) && defined(AVUTIL_DOVI_META_H)
 static inline void pmeng_image_hdr_meta(pmeng_image* im, const AVFrame* f)
 {
@@ -123,7 +123,6 @@ static inline void pmeng_image_hdr_meta(pmeng_image* im, const AVFrame* f)
     im->mastering_peak_nits = md && md->has_luminance && md->max_luminance.den ? (float)av_q2d(md->max_luminance) : 0.0f;
     im->max_cll_nits = cl ? (float)cl->MaxCLL : 0.0f;
     im->max_fall_nits = cl ? (float)cl->MaxFALL : 0.0f;
-#if LIBAVUTIL_VERSION_MAJOR >= 57
     {
         const AVFrameSideData* d = av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_METADATA);
         const AVDOVIRpuDataHeader* h = d ? av_dovi_get_header((const AVDOVIMetadata*)d->data) : NULL;
@@ -131,9 +130,6 @@ static inline void pmeng_image_hdr_meta(pmeng_image* im, const AVFrame* f)
         im->dovi_rpu_profile = h ? h->vdr_rpu_profile : 0u;
         im->dovi_bl_full_range = h ? h->bl_video_full_range_flag : 0u;
     }
-#else   /* libavutil 56 (FFmpeg 4: the IINA bridge's av56 build) puts no Dolby Vision RPU on frames: none to carry */
-    im->dovi = im->dovi_rpu_profile = im->dovi_bl_full_range = 0u;
-#endif
 }
 #endif
 
