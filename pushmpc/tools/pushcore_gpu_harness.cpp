@@ -361,7 +361,6 @@ int wmain(int argc, wchar_t** argv) {
     unsigned twoGraphMode = 0;   // P301 --two-graph-mode: 1 donor released before the main graph opens; 2 donor kept open, main closes first;
                                  // 3 donor kept open, both close together (two threads); 4 = 3 without the upgrade (parked session never taken)
     unsigned twoGraphAt = 0;   // --two-graph N: a donor graph opens first; the main graph opens as the swap's; handover after N frames
-    unsigned quickAt = 0;      // --quick N: a quick graph plays N frames first and hands its route gate to the main graph (see quick below)
     double start = 1752;
     bool paced = false, copy = false;
     std::set<uint64_t> save{0, 1, 2, 60};
@@ -565,7 +564,6 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
-        else if (k == L"--quick") quickAt = unsigned(_wtoi(v.c_str()));   // TEST ONLY (C26), see quickAt
         else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
         else if (k == L"--disc-at") discAt = uint64_t(_wtoi64(v.c_str()));   // P675g TEST ONLY, see discAt
         else if (k == L"--step-out") stepOut = uint64_t(_wtoi64(v.c_str()));
@@ -763,18 +761,15 @@ int wmain(int argc, wchar_t** argv) {
     };
     std::vector<std::vector<uint8_t>> pictures;   // --prepared
     if (synthetic && prepared) for (uint64_t i = 0; i < maxFrames; ++i) pictures.push_back(drawingOf(i) != i ? pictures.back() : synRgb(i));
-    auto upload = [&](uint64_t i, std::vector<uint8_t> rgb) -> bool {   // synthetic source frame i (its picture rgb) into synTex
-        if (flashAt && i >= flashAt && i - flashAt < flashLen) for (uint8_t& c : rgb) c = uint8_t(std::min(255, c + 60));
-        D3D11_MAPPED_SUBRESOURCE m{};
-        if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_WRITE, 0, &m))) return false;
-        if (synHdr) syn.p010(static_cast<uint8_t*>(m.pData), m.RowPitch); else syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
-        imm->Unmap(synStaging.Get(), 0);
-        imm->CopyResource(synTex.Get(), synStaging.Get());
-        return true;
-    };
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
-            if (!upload(synIndex, synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex))) return false;
+            std::vector<uint8_t> rgb = synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex);
+            if (flashAt && synIndex >= flashAt && synIndex - flashAt < flashLen) for (uint8_t& c : rgb) c = uint8_t(std::min(255, c + 60));
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_WRITE, 0, &m))) return false;
+            if (synHdr) syn.p010(static_cast<uint8_t*>(m.pData), m.RowPitch); else syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
+            imm->Unmap(synStaging.Get(), 0);
+            imm->CopyResource(synTex.Get(), synStaging.Get());
             ++decodedCount;
             return true;
         }
@@ -862,36 +857,31 @@ int wmain(int argc, wchar_t** argv) {
     PushCore* donor = nullptr;
     PushCore* quick = nullptr;
     std::thread quickClose;
-    // A quick graph (PUSHCORE_FLAG_QUICK_GRAPH | NO_WARM_CACHE, as the hosts open it) plays the run's first frames and is parked before
-    // the main graph opens. P312 mode 5 (the P298 freeze): NIS + VFG, 8 frames; the donor plays with RTX VSR (--srq 19 equivalent); the
-    // main graph opens with the anime upscaler (--anime); at the handover the donor is released (kept open) and the parked quick graph
-    // closes on another thread while the main graph keeps being fed. --quick N (TEST ONLY, C26): the run's settings, N frames; the main
-    // graph takes the quick graph's route gate before its first frame (pushcore_routeHandover, as the hosts do) and the quick graph closes
+    // P312 mode 5 (the P298 freeze): a quick graph (NIS + VFG, PUSHCORE_FLAG_QUICK_GRAPH | NO_WARM_CACHE, as the filter opens
+    // it) plays a few frames and is parked; the donor plays with RTX VSR (--srq 19 equivalent); the main graph opens with the
+    // anime upscaler (--anime); at the handover the donor is released (kept open) and the parked quick graph closes on
+    // another thread while the main graph keeps being fed
     PushCoreSettings psQuick = ps, psDonor = ps;
     if (twoGraphMode == 5) {
         if (!useSettings) { std::cout << "two-graph mode 5 needs the settings route (--anime N)\n"; return 1; }
         wdStart(outDir, dll);
         psQuick.sr = 1; psQuick.srMethod = PUSHCORE_SR_METHOD_NIS; psQuick.animeSrModel = 0;
         psDonor.sr = 1; psDonor.srMethod = PUSHCORE_SR_METHOD_RTX; psDonor.srQuality = 19; psDonor.animeSrModel = 0;
-    }
-    if (twoGraphMode == 5 || quickAt) {
-        const uint32_t qn = twoGraphMode == 5 ? 8u : quickAt;
-        PushCoreConfig qc = cfg; if (cfg.settings) qc.settings = &psQuick; qc.flags |= PUSHCORE_FLAG_QUICK_GRAPH | PUSHCORE_FLAG_NO_WARM_CACHE;
+        PushCoreConfig qc = cfg; qc.settings = &psQuick; qc.flags |= PUSHCORE_FLAG_QUICK_GRAPH | PUSHCORE_FLAG_NO_WARM_CACHE;
         quick = api->open(&qc, &si, device.Get(), err, sizeof(err));
-        if (!quick) { std::cout << "quick graph: OPEN FAILED: " << err << "\n"; return 1; }
+        if (!quick) { std::cout << "two-graph mode 5: QUICK OPEN FAILED: " << err << "\n"; return 1; }
         PushCoreOutputInfo qo{}; api->outputInfo(quick, &qo);
-        std::cout << "quick graph open: " << qo.description << std::endl;
+        std::cout << "two-graph mode 5: quick graph open: " << qo.description << std::endl;
         uint32_t fed = 0, outs = 0; PushCoreFrame qf[32];
-        for (int spin = 0; spin < 2000 && (fed < qn || outs < qn * qo.multiplier - (qo.multiplier - 1)); ++spin) {
-            if (fed < qn && api->canSubmit(quick) && (!synthetic || upload(fed, fed < pictures.size() ? pictures[fed] : synRgb(fed)))
-                && api->submit(quick, synTex.Get(), 0, int64_t(fed) * 333333 + 10000000, fed == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0) == PUSHCORE_OK) ++fed;
+        for (int spin = 0; spin < 2000 && (fed < 8 || outs < 8u * qo.multiplier - (qo.multiplier - 1)); ++spin) {
+            if (fed < 8 && api->canSubmit(quick) && api->submit(quick, synTex.Get(), 0, int64_t(fed) * 333333 + 10000000, fed == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0) == PUSHCORE_OK) ++fed;
             uint32_t n = 0;
             if (api->poll(quick, qf, 32, &n, 5) != PUSHCORE_OK) break;
             for (uint32_t i = 0; i < n; ++i) { imm4->Wait(qf[i].readyFence, qf[i].readyValue); api->presented(quick, qf[i].lease, imm.Get()); ++outs; }
             imm->Flush();
         }
-        std::cout << "quick graph played " << fed << " sources, " << outs << " outputs; parked" << std::endl;
-        if (twoGraphMode == 5) cfg.settings = &psDonor;
+        std::cout << "two-graph mode 5: quick graph played " << fed << " sources, " << outs << " outputs; parked" << std::endl;
+        cfg.settings = &psDonor;
     }
     if (twoGraphAt) {
         if (!shareNext || !releaseSr || !upgradeSr) { std::cout << "two-graph: share/release/upgrade exports missing\n"; return 1; }
@@ -908,11 +898,6 @@ int wmain(int argc, wchar_t** argv) {
     if (twoGraphAt) shareNext(0);
     const double openMs = msBetween(openStart, Clock::now());
     if (!core) { std::cout << "OPEN FAILED: " << err << "\n"; return 1; }
-    if (quickAt) {
-        const auto handover = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(dll, "pushcore_routeHandover"));
-        std::cout << std::format("quick graph: route handover to the main graph after {} sources: {}\n", quickAt, handover ? handover(quick, core) : -99);
-        api->close(quick); quick = nullptr;
-    }
     PushCoreOutputInfo oi{};
     api->outputInfo(core, &oi);
     std::cout << "pushcore: " << oi.description << std::format("\nopen {:.0f} ms, egress {}, output format {}\n", openMs,
