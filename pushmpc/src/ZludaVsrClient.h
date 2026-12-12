@@ -81,7 +81,7 @@ public:
         job_ = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim{}; lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (!job_ || !SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &lim, sizeof(lim)) || !AssignProcessToJobObject(job_, process_)) {
-            TerminateProcess(process_, 126); Drop(pi.hThread); return Fail("the worker could not be put in its job");
+            Drop(pi.hThread); return Fail("the worker could not be put in its job");
         }
         Init init = MakeInit();
         const LUID l = device->GetAdapterLuid();
@@ -94,7 +94,7 @@ public:
             const HRESULT hr = device->CreateSharedHandle(objs[i], nullptr, GENERIC_ALL, nullptr, &local);
             const bool ok = SUCCEEDED(hr) && DuplicateHandle(GetCurrentProcess(), local, process_, &remote, 0, FALSE, DUPLICATE_SAME_ACCESS);
             Drop(local);
-            if (!ok) { TerminateProcess(process_, 126); Drop(pi.hThread); return Fail(std::format("shared handle {} could not be passed (hr 0x{:08X})", i, unsigned(hr))); }
+            if (!ok) { Drop(pi.hThread); return Fail(std::format("shared handle {} could not be passed (hr 0x{:08X})", i, unsigned(hr))); }
             init.handles[i] = uintptr_t(remote);
         }
         ResumeThread(pi.hThread); Drop(pi.hThread);
@@ -166,14 +166,13 @@ public:
             quit_ = true;   // the reader sees the pipe close as the end, not as a lost worker
             const Header stop = MakeStop(sent_ + 1);
             WriteAll(&stop, sizeof(stop));
-            if (WaitForSingleObject(process_, 3000) != WAIT_OBJECT_0) TerminateProcess(process_, 125);
-        } else if (process_) {
-            TerminateProcess(process_, 125);
+            WaitForSingleObject(process_, 3000);   // its clean exit; past it the worker is stopped below
         }
         quit_ = true;
         cv_.notify_all();
         Drop(toWorker_);
-        if (process_) WaitForSingleObject(process_, 3000);
+        // the one end of the worker's life (a failed open, a lost or a stopped worker): stopped if it runs, waited for (no Open overlaps it)
+        if (process_) { TerminateProcess(process_, 125); WaitForSingleObject(process_, INFINITE); }
         Drop(fromWorker_);   // ends the reader's ReadFile
         if (reader_.joinable()) reader_.join();
         if (watchdog_.joinable()) watchdog_.join();

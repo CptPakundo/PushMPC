@@ -426,14 +426,12 @@ void TestStub(const std::wstring& stub)
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         Check(ok && c.Lost() && s < 10, std::format("a worker that hangs: stopped by the watchdog after {:.1f} s ({})", s, c.Error()));
         Check(g.Flush(5000), "the queue does not hang on the hung frame");
+        HANDLE killed = OpenProcess(SYNCHRONIZE, FALSE, c.Pid());
         c.Close();
-        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", nullptr);
-    }
-    {
-        Env(L"PUSHMPC_ZLUDA_STUB_REFUSE", L"test");
-        pmz::WorkerClient c;
-        const bool ok = c.Open(g.dev.Get(), cfg);
-        Check(!ok && c.Error().find("refused") != std::string::npos, "a worker that refuses at open: the open fails with its reason (" + c.Error() + ")");
+        const bool gone = killed && WaitForSingleObject(killed, 0) == WAIT_OBJECT_0; if (killed) CloseHandle(killed);
+        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", nullptr); Env(L"PUSHMPC_ZLUDA_STUB_REFUSE", L"test");
+        const bool again = c.Open(g.dev.Get(), cfg);   // at once, on the same client: a worker that refuses at open
+        Check(gone && !again && c.Error().find("refused") != std::string::npos, std::format("the killed worker has ended when Close returns ({}); the open at once fails with its reason ({})", gone, c.Error()));
         Env(L"PUSHMPC_ZLUDA_STUB_REFUSE", nullptr);
     }
     {
