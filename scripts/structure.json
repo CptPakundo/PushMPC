@@ -83,5 +83,6 @@
     "reading a stored setting by name": {"owner": ["logic/settings/", "platform/store/"], "marker": "\\b(ReadSetting|RegFilterStr|RegFilterDword)\\s*\\(", "plan": "b03-b06"},
     "finding and loading the installed core": {"owner": ["platform/"], "marker": "\\bgetApi\\s*\\(\\s*PUSHCORE_ABI_VERSION\\b", "plan": "the core loader row (stage e, after d03, before b07; ruling G7 12-12)"}
   },
-  "copies": {"tokens": 100, "skip": "^$", "report": 40}
+  "copies": {"tokens": 100, "skip": "^$", "report": 40},
+  "watch": {"logic/": ["base/"]}
 }
