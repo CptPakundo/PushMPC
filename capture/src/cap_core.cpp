@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <numeric>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -195,7 +196,14 @@ uint64_t Timeline::Add(double t, bool& discontinuity, double arrival)
         pts_.clear(); arrivals_.clear();
     } else {
         const double gap = t - lastTime_;
-        if (gap > std::max(pauseSeconds, pauseIntervals * d_)) {
+        // a full window whose index steps share a factor g > 1 counts frames that never came: a start-up burst fitted a
+        // fraction of the interval and every later step rounded to g (cloud capture runs read 48 fps from a 24 fps source,
+        // 5 of 29: GUARD-8 g19); the interval becomes g times longer and the line starts again
+        long g = 0;
+        if (int(pts_.size()) == window)
+            for (size_t i = 1; i < pts_.size(); ++i) g = std::gcd(g, long(pts_[i].first - pts_[i - 1].first));
+        if (g > 1) d_ *= double(g);
+        if (g > 1 || gap > std::max(pauseSeconds, pauseIntervals * d_)) {
             // a pause or a seek: the line starts again at this frame (the interval is kept)
             idx = lastIdx_ + 1;
             pts_.clear(); arrivals_.clear();
