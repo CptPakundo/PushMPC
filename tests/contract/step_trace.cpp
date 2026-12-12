@@ -480,6 +480,35 @@ LOGIC_MODULE(step_move)
         std::printf("  step order: %s: %d of 20 fail, %d more with the grace one window short\n", w.name, failed, notStrict);
         CHECK((failed == 0) == w.holds && !(w.holds && notStrict));
     }
+    // F1's class: the tick's facts are read (f) later than its word (w), then checked (v: the word has not moved, else the window is left out).
+    // Writer: S the fact changes, W the word moves; locked = both in one hold of the lock the tick reads f and checks v under. Every
+    // interleaving; a row holds when no tick judges the old word with the new fact
+    struct FactsRow { const char* name; const char* writer; bool locked; std::string_view tick; bool holds; };
+    const FactsRow facts[] = {
+        { "the order in use against the retire (fact, then word, one lock hold)", "SW", true, kTickFactsRead, true },
+        { "the order in use against the reload (word, then flag, no lock)", "WS", false, kTickFactsRead, true },
+        { "before: no check", "SW", true, "wf", false },
+        { "the check before the facts", "WS", false, "wvf", false },
+        { "a writer that changes the fact first and holds no lock", "SW", false, kTickFactsRead, false },
+    };
+    for (const FactsRow& w : facts) {
+        int failed = 0, ran = 0; const int n = int(w.tick.size()) + 2;
+        for (int mask = 0; mask < 1 << n; ++mask) {   // bit i set: slot i is the writer's next action, else the tick's
+            int bits = 0, first = -1, last = -1; for (int i = 0; i < n; ++i) if (mask >> i & 1) { ++bits; if (first < 0) first = i; last = i; }
+            if (bits != 2) continue;
+            std::atomic<uint64_t> word = pm::LadderPack({}); bool fact = false, read = false, moved = false, held = false; uint64_t wNow = 0; int wi = 0, ti = 0;
+            for (int i = 0; i < n; ++i) {
+                if (mask >> i & 1) { if (w.writer[wi++] == 'S') fact = true; else pm::LadderWordNewGraph(word, 0); continue; }
+                const char a = w.tick[ti++];
+                if (a == 'w') wNow = word.load(); else { held = held || (w.locked && first < i && i < last); if (a == 'f') read = fact; else moved = pm::LadderNewGraphSince(wNow, word.load()); }
+            }
+            if (held) continue;   // the lock keeps the tick's f and v out of the writer's hold
+            ++ran;
+            if (!moved && read && !pm::LadderNewGraphSince(wNow, pm::LadderPack({}))) ++failed;   // judged, on the old word, with the new fact
+        }
+        std::printf("  step facts: %s: %d of %d fail\n", w.name, failed, ran);
+        CHECK(ran > 0 && (failed == 0) == w.holds);
+    }
     {   // R2: the key. A post of graph word 5 stays for a tick that read word 4, with the floors folded into it; the tick on word 5 takes all; an older key is taken
         std::atomic<uint64_t> w = 0;
         PostAdd(w, PostGrace(8), 4); PostAdd(w, PostOf(RuleOf(Graph::Reload), 2), 5); PostAdd(w, PostGrace(3), 4);

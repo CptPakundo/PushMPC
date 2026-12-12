@@ -279,7 +279,7 @@ void CPushMpcFilter::AdmissionTick()
         row.holdUntilLeftMs = m_pace.holdUntil > q ? QpcMs(m_pace.holdUntil - q) : 0.0; row.heldNetOn = m_heldNetOn.load();
         const char* action = admAction ? admAction : feed < 0 ? "reset" : (feed == 2 && std::strncmp(exitWhy, "history pushed", 14) == 0) ? "keep" : "left out";
         rec.flags = RecFlags() | pm::kRecCtl | (flushed ? pm::kRecFlushed : 0) | (rateChanged ? pm::kRecRateChanged : 0) | (ladTop.reset ? pm::kRecLadReset : 0)
-            | (pm::LadderUnpack(m_ladWord.load()).epoch != pm::LadderUnpack(m_ladSeen).epoch ? pm::kRecNewGraph : 0);   // S2a: a new graph since this tick's view
+            | (pm::LadderNewGraphSince(m_ladSeen, m_ladWord.load()) ? pm::kRecNewGraph : 0);   // S2a: a new graph since this tick's view
         rec.ladWord = m_ladWord.load(); rec.lad = m_rungs.ctl; rec.scr = m_ev.scr; rec.changes = m_pace.changes; rec.rung2Retrips = m_rungs.rung2.count; rec.costLowerRetrips = m_rungs.lower.count;
         rec.sinceUpMs = m_pace.lastUp ? QpcMs(q - m_pace.lastUp) : -1; rec.sinceDownMs = m_pace.lastDown ? QpcMs(q - m_pace.lastDown) : -1; rec.sinceProbeMs = m_pace.lastProbe ? QpcMs(q - m_pace.lastProbe) : -1;
         pm::AdmRecWrite(m_admCsv, row, rec, action, exitWhy);
@@ -352,6 +352,9 @@ void CPushMpcFilter::AdmissionTick()
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock); rec.lock = lk.owns_lock();
+        // F1's class (pm::step::kTickFactsRead): reloading / active above were read later than the word; the swap, the old graph and the plan
+        // below are read in this hold. A word that moved since makes them a newer graph's than this tick's ladder view: the window is lost
+        if (pm::LadderNewGraphSince(m_ladSeen, m_ladWord.load())) { if (lk.owns_lock()) lk.unlock(); trace("skipped: a new graph since this tick's ladder word (this window is lost)", 1); return; }
         if (lk.owns_lock()) {
             m_admBusyRun = 0; m_admBusyPathLogged = -1;
             swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1; rec.swapAgeMs = swapMs;

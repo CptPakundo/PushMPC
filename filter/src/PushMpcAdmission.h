@@ -153,6 +153,8 @@ inline LadderWord LadderUnpack(uint64_t v)
     w.costAsk = int((v >> 2) & 7u); w.costPending = (v & 0x20u) != 0;
     w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
 }
+// a new graph since the word a tick read (the record's flag; the tick's check of its later facts, pm::step::kTickFactsRead)
+inline bool LadderNewGraphSince(uint64_t seen, uint64_t now) { return LadderUnpack(now).epoch != LadderUnpack(seen).epoch; }
 // the tick's store: succeeds only if the word is still exactly the one the tick read (same epoch, same values); seen is advanced
 // on success so a later store in the same tick chains from it; false = a new graph came in between: nothing is published
 template <class AtomicU64>
