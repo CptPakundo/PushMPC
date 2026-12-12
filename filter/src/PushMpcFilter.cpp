@@ -103,8 +103,9 @@ STDMETHODIMP CPushMpcFilter::GetPages(CAUUID* pPages)
     pPages->pElems[1] = CLSID_PushMpcAboutPage;
     return S_OK;
 }
-void CPushMpcFilter::Rung2NewGraph(const char* where, int level)
+void CPushMpcFilter::Rung2NewGraph(const char* where, int level, const pm::step::Posted& post)
 {
+    AdmPost(post);   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
     m_rung2Avail = false;
     m_ladderReset = true;   // P645: m_rungs.ctl at the next admission tick top (raised before the word, so the tick re-reads)
     m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0; m_ladLiftFits = false;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
@@ -148,10 +149,6 @@ void CPushMpcFilter::AdmissionTick()
     if (!flushed && QpcMs(q - m_admQpc) < 250.0) return;
     const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
-    const pm::step::Posted posted = pm::step::PostedUnpack(m_admPosted.exchange(0));   // a05: what other threads posted since the last tick
-    m_admGrace = pm::step::TakePosted(m_ev, m_admGrace, posted);
-    if (posted.swapStart) { m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0; }   // P278: the swap's excuse counts start again
-    pm::AdmRec rec; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2a: the record (log-only): state at entry
     // P645: a new graph's ladder reset (raised off this thread by Rung2NewGraph), then the pending half's tick and the cap sweep;
     // stored only on a change (half off: pending never set, cap 0 -> no store, as before)
     // P648: republish zeros on the consume; the tick's view of level + rung 2 is re-read EVERY tick (the copier's writes win)
@@ -175,6 +172,11 @@ void CPushMpcFilter::AdmissionTick()
         m_ladCostMem = ladTop.mem;
         m_rungs.ctl = ladTop.was;
     }
+    // F1: the posts are taken AFTER the word read and the reset consume (pm::step::kTickTopRead): a tick that sees a new graph's word sees its post
+    const pm::step::Posted posted = pm::step::PostedUnpack(m_admPosted.exchange(0));   // a05: what other threads posted since the last tick
+    m_admGrace = pm::step::TakePosted(m_ev, m_admGrace, posted);
+    if (posted.swapStart) { m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0; }   // P278: the swap's excuse counts start again
+    pm::AdmRec rec; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2a: the record (log-only): state at entry
     {
         pm::LadderCtl nc = ladTop.nc;
         // P683: the cost terms compare against the word just read (P721: a new graph keeps its ask, a source change clears it; a re-seeded ask

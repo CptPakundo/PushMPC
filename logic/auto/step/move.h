@@ -127,7 +127,12 @@ inline Plan PlanRung2Lost(const Rungs& r) { Plan m; m.kind = Move::Rung2Lost; m.
 
 // What another thread wants of the admission state (a new graph's counts and grace; a grace after a start, Run or a seek; a swap's
 // start, where its excuse counts of the log begin again) is posted:
-// one word, folded where it is posted, taken at the next tick top. The tick in flight neither sees nor touches a post.
+// one word, folded where it is posted, taken at the tick top.
+// A new graph is ONE event for the tick (F1): its writer posts (P), raises the ladder reset (R), then moves the word (W); the tick top reads
+// the word (w), consumes the reset (r), then takes the posts (p). So a tick that reads a new graph's word has its reset and its post; a
+// tick in flight on the old word may take the post early (its own window is then the first grace window). The host's two sequences
+// (Rung2NewGraph, the top of AdmissionTick) are written in these orders; the rows of tests/contract/step_trace.cpp run every interleaving.
+inline constexpr char kNewGraphWrite[] = "PRW", kTickTopRead[] = "wrp";
 struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started
 inline Posted PostNewGraph(int grace) { return { true, grace, 0 }; }
 inline Posted PostCounts() { return { true, -1, 0 }; }

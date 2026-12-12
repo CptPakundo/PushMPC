@@ -483,8 +483,7 @@ void CPushMpcFilter::RetireOld(const char* why)
         m_mult = m_swapMult ? m_swapMult : 1;
         const int was = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
-        Rung2NewGraph("swap retire", ng.level);   // P498 (c)
-        AdmPost(pm::step::PostNewGraph(ng.grace));
+        Rung2NewGraph("swap retire", ng.level, pm::step::PostNewGraph(ng.grace));   // P498 (c)
         ++m_reloads;
         Log(std::format("settings reloaded seamlessly ({}): the old graph retired {:.0f} ms after the swap started; {}; output {}x{} x{}{}", why, QpcMs(Qpc() - m_swapQpc),
             m_oi.description, m_oi.width, m_oi.height, m_oi.multiplier,
@@ -513,8 +512,7 @@ void CPushMpcFilter::RetireOld(const char* why)
     // P289 (PushMpcAdmission.h AdmissionAtQuickRetire): the full graph starts at full groups, as after a swap's retire
     // (the quick start's grace of 8 windows above stays); one line when the level changes
     const pm::AdmQuickRetire qr = pm::AdmissionAtQuickRetire(m_cfg.admission, m_fgLevel.load());
-    Rung2NewGraph("quick start retire", qr.level);   // P498 (c)
-    if (qr.reset) AdmPost(pm::step::PostCounts());
+    Rung2NewGraph("quick start retire", qr.level, qr.reset ? pm::step::PostCounts() : pm::step::Posted{});   // P498 (c)
     if (qr.changed) Log(qr.line);
     SwapTraceEnd();   // P289: the quick start's trace span ends 2 s from here
 }

@@ -131,9 +131,9 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     if (multChanged) {
         const int lvl = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(lvl);
-        if (rs.newGraph) Rung2NewGraph("live multiplier change", ng.level);   // P498 (c)
+        if (rs.newGraph) Rung2NewGraph("live multiplier change", ng.level, pm::step::PostNewGraph(ng.grace));   // P498 (c)
+        else AdmPost(pm::step::PostNewGraph(ng.grace));   // P667: the ladder's own half-step keeps the ladder, the counts and the grace start over
         m_capAtLastLiveApply = ladderStep ? carried : 0;   // P667: after Rung2NewGraph (which zeroes it)
-        AdmPost(pm::step::PostNewGraph(ng.grace));
         if (ladderStep) Log(std::format("FG ladder: half-step {}x -> {}x landed live (the ladder keeps its rung; history and grace cleared) [P667]", graphWas, run.multiplier));
         if (rs.newGraph && lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
@@ -275,8 +275,7 @@ void CPushMpcFilter::DoReload()
         {   // round 14 (PushMpcAdmission.h AdmissionNewGraph): the new graph starts at full groups; its own windows decide
             const int was = m_fgLevel.load();
             const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
-            Rung2NewGraph("reload", ng.level);   // P498 (c)
-            AdmPost(pm::step::PostNewGraph(ng.grace));
+            Rung2NewGraph("reload", ng.level, pm::step::PostNewGraph(ng.grace));   // P498 (c)
             if (was != ng.level && m_cfg.admission)
                 Log(std::format("FG admission: the reload's new graph starts at {} (the old graph ran {}): its own windows decide", ng.level == 0 ? "full groups" : "2X midpoints", was == 1 ? "2X midpoints" : "no generated frames"));
         }

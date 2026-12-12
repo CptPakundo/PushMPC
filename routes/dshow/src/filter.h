@@ -613,7 +613,7 @@ private:
     // P498 (c): a new graph (swap retire, quick retire, handover, live multiplier, reload) starts on the normal model at full
     // groups like every other admission state; rung 2 availability is re-read from the new graph's next locked window
     // P659: one atomic step: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps it: handover without a change)
-    void Rung2NewGraph(const char* where, int level);
+    void Rung2NewGraph(const char* where, int level, const pm::step::Posted& post = {});   // post: what the admission tick takes with this graph (made before the word moves)
     // P699 (orchestrator 12-06): the per-frame-cost step's live landing keeps the FG graph: the epoch only (no ladder reset, rung 2
     // availability, the half-dead flag, the carried cap and the half's evenness kept); Auto republishes its next cost code
     std::atomic<uint32_t> m_ladEpochOnlyTo = 0;
