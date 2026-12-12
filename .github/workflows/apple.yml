@@ -597,6 +597,7 @@ jobs:
             ${{ steps.kegkey.outputs.key }}-part-
             brew-kegs-${{ runner.os }}-${{ runner.arch }}-
       - name: Homebrew kegs, put back at the versions brew resolves
+        id: putback
         if: matrix.kegs
         shell: bash
         run: |
@@ -615,10 +616,11 @@ jobs:
             else echo "::warning::$n $v: put-back failed, dropped (built again)"; [ "$(readlink "$P/opt/$n")" != "../Cellar/$n/$v" ] || rm -f "$P/opt/$n"
               rm -rf "$P/Cellar/$n/$v" "$K/$n--$v.tar"; echo "$n $v" >> "$RUNNER_TEMP/kegs-dropped.txt"; fi
           done < "$N.v"
+          [ ! -s "$RUNNER_TEMP/kegs-dropped.txt" ] || echo "dropped=1" >> "$GITHUB_OUTPUT"   # the install then gets the cold limit
 
       - name: Homebrew mpv (bottles) and its VapourSynth
         id: install
-        timeout-minutes: ${{ (!matrix.kegs || startsWith(steps.kegs.outputs.cache-matched-key, format('{0}-done-', steps.kegkey.outputs.key))) && matrix.brew_min || matrix.brew_cold_min }}
+        timeout-minutes: ${{ (!matrix.kegs || startsWith(steps.kegs.outputs.cache-matched-key, format('{0}-done-', steps.kegkey.outputs.key)) && !steps.putback.outputs.dropped) && matrix.brew_min || matrix.brew_cold_min }}
         shell: bash
         run: |
           set -euo pipefail
