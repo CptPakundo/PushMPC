@@ -364,6 +364,24 @@ template <class Gate> void FactsEvery(const FactsCase& c, long& mixed, long& jud
         ++ran; mixed += m.mixed + (m.f.TakeStray() != nullptr); judged += m.judged;   // R10: a write outside the row counts as mixed
     }
 }
+// R11: two real threads on the same model: one replays the row n times (pass k = 1..n), one ticks until the writer ends; fixed seed, seeded
+// yields between the steps of both and between two passes (so some tick starts with no scope open)
+template <class Gate> void FactsThreads(const FactsCase& c, int n, uint32_t seed, long& mixed, long& judged)
+{
+    FactsModel<Gate> m(c); std::atomic<bool> done{ false };
+    const auto rnd = [](uint32_t& x) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
+    std::thread writer([&] {
+        uint32_t x = seed;
+        for (int k = 1; k <= n; ++k) {
+            for (char a : m.prims) { m.Write(a, uint32_t(k)); if (!(rnd(x) & 3)) std::this_thread::yield(); }
+            for (int i = rnd(x) & 7; i > 0; --i) std::this_thread::yield();
+        }
+        done = true;
+    });
+    for (uint32_t x = seed * 2654435761u + 1; !done;) for (char a : c.tick) { m.Tick(a); if (!(rnd(x) & 3)) std::this_thread::yield(); }
+    writer.join();
+    mixed = m.mixed + (m.f.TakeStray() != nullptr); judged = m.judged;
+}
 }  // namespace
 LOGIC_MODULE(step_move)
 {
@@ -565,6 +583,10 @@ LOGIC_MODULE(step_move)
         if (w.plant == 1) FactsEvery<StillGate>(w, mixed, judged, ran); else FactsEvery<std::atomic<uint32_t>>(w, mixed, judged, ran);
         std::printf("  step facts: %s%s: %ld of %ld interleavings judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, judged, ran, mixed);
         CHECK(ran > 0 && judged > 0 && (mixed == 0) == w.holds);
+        long tMixed = 0, tJudged = 0;   // R11: the same row on two threads, 20000 passes, seed 13
+        if (w.plant == 1) FactsThreads<StillGate>(w, 20000, 13, tMixed, tJudged); else FactsThreads<std::atomic<uint32_t>>(w, 20000, 13, tMixed, tJudged);
+        std::printf("  step threads: %s%s: %ld ticks judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, tJudged, tMixed);
+        CHECK(tJudged > 0 && (tMixed == 0) == w.holds);
     }
     {   // R2: the key. A post of graph word 5 stays for a tick that read word 4, with the floors folded into it; the tick on word 5 takes all; an older key is taken
         std::atomic<uint64_t> w = 0;
