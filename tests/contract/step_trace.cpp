@@ -5,6 +5,8 @@
 #include "logic_test.h"
 #include "step_trace.h"
 #include "logic/auto/step/types.h"
+#include "logic/auto/step/cap.h"
+#include "logic/auto/step/gates.h"
 #include "filter/src/PushMpcAdmission.h"
 #include <array>
 #include <chrono>
@@ -379,12 +381,43 @@ LOGIC_MODULE(step_move)
         if (!ok) std::printf("  step move: %s\n", w.id);
         CHECK(ok);
     }
+    // a05: what other threads post to the tick (f<n> a grace at least n, n<n> a new graph with grace n, c the counts only, s a swap's start), folded in
+    // their order and taken at the tick top from histN 3, good 5 and the grace given. For a14: these rows carry the new graph's reset
+    // (auto_test's AdmissionNewGraph / AdmShadow::NewGraph rows) and Run's, the seek's and the activation's grace
+    using namespace pm::step;
+    struct PostRow { const char* name; const char* posts; int grace; int histN, good, graceWant; bool swap = false; };
+    const PostRow posts[] = {
+        { "nothing posted: the state stays", "", 1, 3, 5, 1 },
+        { "Run: at least 2", "f2", 0, 3, 5, 2 }, { "Run keeps a longer grace", "f2", 6, 3, 5, 6 },
+        { "activation: 8", "f8", 2, 3, 5, 8 }, { "a seek after the activation keeps 8", "f8 f2", 0, 3, 5, 8 },
+        { "new graph: counts start over, grace 2", "n2", 0, 0, 0, 2 }, { "new graph: a longer grace ends", "n2", 7, 0, 0, 2 },
+        { "swap retire: the retire's 8, then the new graph's 2", "f8 n2", 5, 0, 0, 2 },
+        { "quick retire: 8 and the counts", "f8 c", 1, 0, 0, 8 }, { "quick retire, admission off: 8 only", "f8", 1, 3, 5, 8 },
+        { "a seek on a new graph", "n2 f2", 0, 0, 0, 2 }, { "activation after a reload", "n2 f8", 0, 0, 0, 8 },
+        { "counts only keep the grace", "c", 4, 0, 0, 4 }, { "a swap's start touches nothing of the state and is kept through the fold", "s n2 f8", 3, 0, 0, 8, true }, { "two new graphs are one", "n2 f8 n2", 3, 0, 0, 2 },
+    };
+    const auto runPosts = [](const PostRow& w) {
+        uint32_t word = 0; std::istringstream ps(w.posts);
+        for (std::string p; ps >> p;) {
+            const int n = std::atoi(p.c_str() + 1);
+            word = PostedPack(PostFold(PostedUnpack(word), p[0] == 'f' ? PostGrace(n) : p[0] == 'n' ? PostNewGraph(n) : p[0] == 's' ? PostSwapStart() : PostCounts()));
+        }
+        Evidence e; e.histN = 3; e.good = 5;
+        const int g = TakePosted(e, w.grace, PostedUnpack(word));
+        return e.histN == w.histN && e.good == w.good && g == w.graceWant && PostedUnpack(word).swapStart == w.swap;
+    };
+    for (const PostRow& w : posts) {
+        const bool ok = runPosts(w);
+        if (!ok) std::printf("  step post: %s\n", w.name);
+        CHECK(ok);
+    }
+    CHECK(!runPosts({ "planted: a floor before a new graph must not survive it", "f8 n2", 0, 0, 0, 8 }) && !runPosts({ "planted: a new graph is no swap's start", "n2", 0, 0, 0, 2, true }));
     CHECK(!RunMoveRow({ "planted: a wrong number is seen", "", "D 0 4 3", "costAsk=2" }) && !RunMoveRow({ "planted: an unknown field is seen", "", "D 0 4 3", "costAsks=3" }));
 }
 
 // a08: the Auto tick's plan step (pm::step::PlanTick) on data rows. script: ticks split by ';', a tick is "key=value ..." and runs
 // n times (default 1), one second apart unless dt= (ms). Kept from tick to tick: pos (full r2 half l1 l2), mult (the applied k), cap,
-// ask, pend, swap (a swap is open), held, idle, dcap (the delivery cap), swapv (the host's swap verdict). One tick only: retire=
+// ask, pend, swap (a swap is open), held, idle, dcap (the delivery cap). One tick only: retire=
 // (a teardown that many ms ago), drop, clear (the hold's), apply (the apply half's asked stamp, after the tick). want: fields of the
 // state and of the last tick's actions; ev: 0 kept, 1 set, 2 yield, 3 cleared. Decide runs on default inputs: its plan is not in the
 // rows (the generated old-against-new run of notes-stepper-4 covers it). For a14: these rows drive the step; the hand checks of its
@@ -396,7 +429,7 @@ bool RunPlanRow(const PlanRow& w)
 {
     using namespace pm::step;
     PlanState st; PlanOut o; PushCoreSettings ap{}; std::map<std::string, double> v{ { "mult", 1.0 } };
-    int64_t q = 10000000, td = 0; int verdicts = 0; pm::Source src; pm::Display d; pm::Costs costs; pm::Gpu g;
+    int64_t q = 10000000, td = 0; pm::Source src; pm::Display d; pm::Costs costs; pm::Gpu g;
     std::istringstream ticks(w.script);
     for (std::string t; std::getline(ticks, t, ';');) {
         std::map<std::string, double> one; std::istringstream ts(t);
@@ -411,12 +444,12 @@ bool RunPlanRow(const PlanRow& w)
             if (one.count("retire")) td = q - int64_t(one["retire"] * 10000.0);
             ap.multiplier = uint32_t(v["mult"]); pm::Settings s; s.autoCap = int(v["dcap"]);
             const PlanFacts f{ q, 1e7, p, int(v["cap"]), int(v["ask"]), v["pend"] != 0, td, one.count("drop") != 0, v["swap"] != 0, one.count("clear") != 0, int(v["held"]), v["idle"] == 0, 0u, false, ap };
-            o = PlanTick(st, f, { s, src, d, costs, g }, [&](const pm::Settings&, const pm::Choice&) { ++verdicts; return v["swapv"] != 0; });
+            o = PlanTick(st, f, { s, src, d, costs, g });
             if (one.count("apply") && st.latch && !st.askQ) st.askQ = q;
         }
     }
     const std::map<std::string, double> got{ { "latch", st.latch }, { "ev", o.latchEv }, { "retired", o.retired }, { "onMs", st.acc.onMs }, { "asked", st.askQ != 0 }, { "hold", st.hold.latched },
-        { "holdMoved", o.holdMoved }, { "raw", st.capRead.raw }, { "res", st.capRead.resolved }, { "rawWas", o.capRawWas }, { "runK", o.runK }, { "floor", o.run.ladderFloor }, { "verdicts", verdicts }, { "decideCap", o.asked.autoCap } };
+        { "holdMoved", o.holdMoved }, { "raw", st.capRead.raw }, { "res", st.capRead.resolved }, { "rawWas", o.capRawWas }, { "runK", o.runK }, { "floor", o.run.ladderFloor }, { "decideCap", o.asked.autoCap } };
     std::istringstream ws(w.want); bool ok = true;
     for (std::string kv; ws >> kv;) { const size_t e = kv.find('='); const auto i = got.find(kv.substr(0, e)); ok = ok && i != got.end() && i->second == std::atof(kv.c_str() + e + 1); }
     return ok;
@@ -425,7 +458,7 @@ bool RunPlanRow(const PlanRow& w)
 LOGIC_MODULE(step_plan)
 {
     const PlanRow rows[] = {
-        { "P603 set: the live rung held 10 s", "pos=r2 mult=4 n=11", "latch=1 ev=1 onMs=10000 floor=0 raw=0 res=0 verdicts=0" },
+        { "P603 set: the live rung held 10 s", "pos=r2 mult=4 n=11", "latch=1 ev=1 onMs=10000 floor=0 raw=0 res=0" },
         { "P607: a stalled tick counts 1.5 s at most", "pos=r2 mult=4;dt=9000 n=6", "latch=0 ev=0 onMs=9000" },
         { "P607: a new graph zeroes the sum", "pos=r2 mult=4 n=10;retire=1000", "latch=0 onMs=1000" },
         { "P603: held through the swap, cleared at its retire", "pos=r2 mult=4 n=11;swap=1;pos=full;retire=500 swap=0", "latch=0 ev=3 retired=1" },
@@ -441,9 +474,8 @@ LOGIC_MODULE(step_plan)
         { "P707: and clears after 2.5 s", "mult=4 ask=2 pend=1;ask=0 pend=0 n=3", "hold=0 holdMoved=1 decideCap=0" },
         { "P713: a new source clears the hold at once", "mult=4 ask=2 pend=1;clear=1", "hold=0 holdMoved=1" },
         { "P713: not active, nothing latches", "mult=4 ask=2 pend=1 idle=1", "hold=0 runK=4" },
-        { "P667: the ladder cap merges with the delivery cap", "pos=half mult=5 cap=4 dcap=3", "raw=4 res=3 rawWas=0 runK=5 verdicts=0" },
-        { "CAD-24: latched with the cap on, the half's k is floor and cap", "pos=half mult=5 cap=4 dcap=6 n=11", "latch=1 floor=4 raw=4 res=4 verdicts=1" },
-        { "CAD-24: there the swap verdict does not move the cap", "pos=half mult=5 cap=4 dcap=6 swapv=1 n=11", "latch=1 floor=4 res=4 verdicts=1" },
+        { "P667: the ladder cap merges with the delivery cap", "pos=half mult=5 cap=4 dcap=3", "raw=4 res=3 rawWas=0 runK=5" },
+        { "CAD-24: latched with the cap on, the half's k is floor and cap", "pos=half mult=5 cap=4 dcap=6 n=11", "latch=1 floor=4 raw=4 res=4" },
         { "P640: no graph, latched and asked: the delivery cap alone", "pos=half mult=5 cap=4 dcap=6 n=11;apply=1;idle=1", "latch=1 floor=0 raw=4 res=6" },
     };
     for (const PlanRow& w : rows) {
@@ -452,6 +484,188 @@ LOGIC_MODULE(step_plan)
         CHECK(ok);
     }
     CHECK(!RunPlanRow({ "planted: a wrong value is seen", "pos=r2 mult=4 n=11", "latch=0" }) && !RunPlanRow({ "planted: an unknown field is seen", "pos=r2 mult=4 n=11", "latched=1" }));
+}
+
+// a08: a yes / no rule of the tick on data rows: the rule's answer for the row's facts, and the expected one
+namespace {
+struct YesNoRow { const char* id; bool got, want; };
+bool YesNoOk(const YesNoRow& w) { return w.got == w.want; }
+}  // namespace
+// a08: the delivery check's window step (pm::step::CapTick) on data rows. script: ticks split by ';', a tick is "key=value ..." and runs
+// n times (default 1), dt seconds apart (default 1). Added per tick while they stand: late, gen, old (late by the old stamp), sv / sc
+// (trusted / confirming screen windows). Kept: m (the applied multiplier), ex (held-on-time rule without its net). One tick: settle.
+// want: cap, and of the last tick closed, over, unconf, oldw, changed, was. For a14: auto_test's hand rows of DeliveryCap.Update,
+// DeliveryOverloaded and DeliveryCapConfirmed (lines 1141 to 1204 there) are the ones to weigh against these
+namespace {
+struct CapRow { const char* id; const char* script; const char* want; };
+bool RunCapRow(const CapRow& w)
+{
+    using namespace pm::step;
+    CapState st; CapOut o; CapCounts c; int64_t q = 10000000; std::map<std::string, double> v{ { "m", 4.0 } };
+    std::istringstream ticks(w.script);
+    for (std::string t; std::getline(ticks, t, ';');) {
+        std::map<std::string, double> one; std::istringstream ts(t);
+        for (std::string kv; ts >> kv;) { const size_t e = kv.find('='); const std::string k = kv.substr(0, e); (k == "n" || k == "dt" || k == "settle" ? one : v)[k] = std::atof(kv.c_str() + e + 1); }
+        for (int rep = one.count("n") ? int(one["n"]) : 1; rep-- > 0;) {
+            q += int64_t((one.count("dt") ? one["dt"] : 1.0) * 1e7);
+            c.late += uint64_t(v["late"]); c.gen += uint64_t(v["gen"]); c.lateOld += uint64_t(v["old"]); c.scrValid += uint64_t(v["sv"]); c.scrConf += uint64_t(v["sc"]);
+            o = CapTick(st, { q, 1e7, c, one.count("settle") != 0, int(v["m"]), v["ex"] != 0 });
+        }
+    }
+    const std::map<std::string, double> got{ { "cap", st.cap.cap }, { "closed", o.closed }, { "over", o.over }, { "unconf", o.unconfirmed }, { "oldw", o.oldWould }, { "changed", o.changed }, { "was", o.capWas }, { "dlate", double(o.d.late) } };
+    std::istringstream ws(w.want); bool ok = true;
+    for (std::string kv; ws >> kv;) { const size_t e = kv.find('='); const auto i = got.find(kv.substr(0, e)); ok = ok && i != got.end() && i->second == std::atof(kv.c_str() + e + 1); }
+    return ok;
+}
+}  // namespace
+LOGIC_MODULE(step_cap)
+{
+    const CapRow rows[] = {
+        { "the first tick only opens the window", "late=5 gen=100", "cap=0 closed=0" },
+        { "9 s: no window yet", "late=5 gen=100 n=10", "cap=0 closed=0" },
+        { "10 s with 1 % late and 10 frames: one step lower", "late=5 gen=100 n=11", "cap=3 closed=1 over=1 changed=1 was=0 dlate=50" },
+        { "under 10 late frames in the window: no cap", "late=0 gen=100;late=9;late=0 n=9", "cap=0 closed=1 over=0 dlate=9" },
+        { "at 2x there is nothing to lower", "m=2 late=5 gen=100 n=11", "cap=0 closed=1 over=0 changed=0" },
+        { "P460: late, the screen's trusted windows confirm none: no cap", "late=5 gen=100 sv=3 n=11", "cap=0 closed=1 unconf=1 over=0" },
+        { "P460: one confirming window caps", "late=5 gen=100 sv=3 sc=1 n=11", "cap=3 over=1 unconf=0" },
+        { "P460: too few trusted windows: the counts alone", "late=5 gen=100 sv=1 n=11", "cap=3 over=1 unconf=0" },
+        { "a settle tick starts the window over", "late=5 gen=100 n=10;settle=1;n=9", "cap=0 closed=0" },
+        { "a multiplier above the cap is not judged", "late=5 gen=100 n=11;n=10", "cap=3 closed=1 over=0 changed=0" },
+        { "at the cap a late window lowers again", "late=5 gen=100 n=11;m=3 n=10", "cap=2 over=1 changed=1 was=3" },
+        { "60 s clean opens the cap one step", "late=5 gen=100 n=11;m=3 late=0 n=60", "cap=4 changed=1 over=0 was=3" },
+        { "50 s clean does not", "late=5 gen=100 n=11;m=3 late=0 n=50", "cap=3 changed=0" },
+        { "P376: the old stamp alone would cap: a line, no cap", "ex=1 old=5 gen=100 n=11", "cap=0 oldw=1 over=0" },
+        { "P376: not without the held-on-time rule", "old=5 gen=100 n=11", "cap=0 oldw=0" },
+    };
+    for (const CapRow& w : rows) {
+        const bool ok = RunCapRow(w);
+        if (!ok) std::printf("  step cap: %s\n", w.id);
+        CHECK(ok);
+    }
+    CHECK(!RunCapRow({ "planted: a wrong value is seen", "late=5 gen=100 n=11", "cap=4" }) && !RunCapRow({ "planted: an unknown field is seen", "late=5 gen=100 n=11", "caps=3" }));
+    // the window's settle (CapSettling): ms since the last start / rebuild / seek, the running method's core id, the end drain
+    const YesNoRow settles[] = {
+        { "4.999 s after a start: settling", pm::step::CapSettling({ 4999.0, PUSHCORE_FG_NVOF, false }), true },
+        { "5 s: the window counts", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), false },
+        { "a method above optical flow never counts", pm::step::CapSettling({ 60000.0, PUSHCORE_FG_NVOF + 1, false }), true },
+        { "the end drain does not count", pm::step::CapSettling({ 60000.0, 0, true }), true },
+    };
+    for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap, settle: %s\n", w.id); CHECK(w.got == w.want); }
+    CHECK(!YesNoOk({ "planted", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), true }));
+}
+
+// a08: the Auto tick's small gates (logic/auto/step/gates.h), one table per gate
+namespace {
+constexpr uint32_t kFgA = 1, kFgB = 2, kFgNone = ~0u;   // two core method ids and one no method has
+struct MethodRow { const char* id; pm::step::MethodFacts f; bool struck; };
+bool RunMethodRow(const MethodRow& w) { return pm::step::MethodStruck(w.f) == (w.struck ? pm::MethodOf(w.f.asked) : pm::FgMethod::Auto); }
+struct RouteTick { double ms; bool counted, seen; };
+struct RouteRow { const char* id; std::vector<RouteTick> ticks; bool held; };
+bool RunRouteRow(const RouteRow& w)
+{
+    pm::RouteDwell d; bool held = false;
+    for (const RouteTick& t : w.ticks) held = pm::step::RouteTermHeld(d, { t.counted, t.seen, t.ms });
+    return held == w.held;
+}
+struct SettleRow { const char* id; pm::step::SettleFacts f; uint64_t logged[2]; int seeKey; bool change, line; pm::step::SettlePicture picture; };
+bool RunSettleRow(const SettleRow& w)
+{
+    uint64_t logged[2] = { w.logged[0], w.logged[1] };
+    const pm::step::SettleOut o = pm::step::SettleTick(logged, w.f);
+    return o.seeKey == w.seeKey && o.change == w.change && o.line == w.line && o.picture == w.picture && (!o.line || logged[w.f.settled ? 1 : 0] == w.f.stamp);
+}
+struct NrTick { uint64_t meter; bool coreRead; uint64_t core; int cls; bool running, input, newFile; };
+struct NrRow { const char* id; pm::NrPreset preset; std::vector<NrTick> ticks; int nrCut; uint64_t cuts; };
+bool RunNrRow(const NrRow& w)
+{
+    pm::step::NrHoldState st; pm::step::NrHoldOut o;
+    for (const NrTick& t : w.ticks) o = pm::step::NrHoldTick(st, { t.newFile, t.meter, t.coreRead, t.core, true, w.preset, t.cls, false, t.running, t.input });
+    return o.nrCut == w.nrCut && st.cuts == w.cuts;
+}
+}  // namespace
+LOGIC_MODULE(step_gates)
+{
+    using pm::step::SettlePicture;
+    const pm::NrPreset bal = pm::NrPreset::Balanced;
+    const MethodRow methods[] = {
+        { "another method runs after a fallback: struck for this session", { true, true, kFgA, kFgB }, true },
+        { "the running method did not move", { false, true, kFgA, kFgB }, false },
+        { "moved, but no fallback", { true, false, kFgA, kFgB }, false },
+        { "the asked method is the one that runs", { true, true, kFgB, kFgB }, false },
+        { "the ask names no method", { true, true, kFgNone, kFgB }, false },
+    };
+    const RouteRow routes[] = {
+        { "an arm 3 s old the choice did not count: Decide sees the settled term", { { 0, false, false }, { 1000, true, false }, { 4000, true, false } }, true },
+        { "10 s in that state: the live term", { { 0, false, false }, { 1000, true, false }, { 11000, true, false } }, false },
+        { "the choice counted it already: the live term", { { 0, false, false }, { 1000, true, true } }, false },
+        { "a flap back starts the 10 s again", { { 0, true, false }, { 9000, false, false }, { 10000, true, false }, { 19000, true, false } }, true },
+        { "a disarm 3 s old against a choice that counted the route", { { 0, true, true }, { 11000, true, true }, { 14000, false, true } }, true },
+    };
+    const SettleRow settles[] = {
+        { "the plan's class: nothing", { 2, 2, 2, true, 5 }, { 0, 0 }, 2, false, false, SettlePicture::None },
+        { "still measuring: the measuring item", { 0, 0, 0, false, 1 }, { 0, 0 }, 0, false, false, SettlePicture::Measure },
+        { "a change not settled: Decide sees the plan's class, the check item, one line", { 2, 6, 2, false, 5 }, { 0, 0 }, 6, false, true, SettlePicture::Check },
+        { "the same verdict again: no second line", { 2, 6, 2, false, 5 }, { 5, 0 }, 6, false, false, SettlePicture::Check },
+        { "settled: the change passes, its own line", { 2, 6, 2, true, 5 }, { 5, 0 }, 2, true, true, SettlePicture::None },
+        { "the gate judges another class: the plan's class, no line", { 2, 6, 4, true, 5 }, { 0, 0 }, 6, false, false, SettlePicture::None },
+        { "back to measuring: the measuring item, never the check", { 0, 6, 0, false, 7 }, { 0, 0 }, 6, false, true, SettlePicture::Measure },
+    };
+    const NrRow nrs[] = {
+        { "hand-drawn measured while NR runs: held on", bal, { { 0, false, 0, 1, true, false, false } }, 1, 0 },
+        { "the meter's cut releases", bal, { { 0, false, 0, 1, true, false, false }, { 1, false, 0, 1, true, false, false } }, 2, 1 },
+        { "the core's cut count releases", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 6, 1, true, false, false } }, 2, 6 },
+        { "a new core's lower count is no cut", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 2, 1, true, false, false } }, 1, 5 },
+        { "a count not read is no cut", bal, { { 0, true, 5, 1, true, false, false }, { 0, false, 9, 1, true, false, false } }, 1, 5 },
+        { "an input change ends the hold", bal, { { 0, false, 0, 1, true, false, false }, { 0, false, 0, 1, true, true, false } }, 0, 0 },
+        { "the class left hand-drawn before the cut", bal, { { 0, false, 0, 1, true, false, false }, { 0, false, 0, 3, true, false, false } }, 0, 0 },
+        { "Maximum runs on hand-drawn: no hold", pm::NrPreset::Maximum, { { 0, false, 0, 1, true, false, false } }, 0, 0 },
+        { "a new file starts over (the count stays)", bal, { { 0, false, 0, 1, true, false, false }, { 1, false, 0, 1, true, false, false }, { 1, false, 0, 1, true, false, true } }, 1, 1 },
+    };
+    for (const MethodRow& w : methods) { const bool ok = RunMethodRow(w); if (!ok) std::printf("  step gates, method: %s\n", w.id); CHECK(ok); }
+    for (const RouteRow& w : routes) { const bool ok = RunRouteRow(w); if (!ok) std::printf("  step gates, route: %s\n", w.id); CHECK(ok); }
+    for (const SettleRow& w : settles) { const bool ok = RunSettleRow(w); if (!ok) std::printf("  step gates, settle: %s\n", w.id); CHECK(ok); }
+    for (const NrRow& w : nrs) { const bool ok = RunNrRow(w); if (!ok) std::printf("  step gates, NR: %s\n", w.id); CHECK(ok); }
+    // the tick's yes / no rules: the input change (its two readers differ in one argument: whether the cap's change counts), the route
+    // watch's read, the meter in play, the speed test
+    using pm::step::CapChange; using pm::FgMethod;
+    const auto in = [](int cap, bool enable, double hz, bool fps, CapChange c) { pm::Settings a, s; s.autoCap = cap; s.enable = enable; pm::Display d, ad; d.refreshHz = hz; ad.refreshHz = 60.0; return pm::step::InputMoved(s, a, d, ad, fps, c); };
+    const auto meter = [](bool enable, int nr, int deband, pm::VsrStyle v, pm::HdrBoost b) { pm::Settings s; s.enable = enable; s.cleanUp = nr; s.deband = deband; s.vsrStyle = v; s.hdrBoost = b; return pm::step::MeterInPlay(s); };
+    const auto weak = [](uint32_t family, const wchar_t* name, bool pushFlow) { pm::Gpu g; g.family = family; g.name = name; g.available = pushFlow ? ~0u : ~(1u << pm::kCapPushFlow); return pm::step::WeakWithPushFlow(g); };
+    const pm::VsrStyle vStd = pm::VsrStyle::Standard; const pm::HdrBoost bOff = pm::HdrBoost::Off;
+    const YesNoRow yn[] = {
+        { "input: nothing moved", in(0, true, 60.0, false, CapChange::Counts), false },
+        { "input: the cap alone moved, read where the cap counts (the apply half)", in(3, true, 60.0, false, CapChange::Counts), true },
+        { "input: the cap alone moved, read where it is apart (the NR hold)", in(3, true, 60.0, false, CapChange::Apart), false },
+        { "input: a setting moved beside the cap", in(3, false, 60.0, false, CapChange::Apart), true },
+        { "input: the display moved", in(0, true, 120.0, false, CapChange::Apart), true },
+        { "input: the source's rate moved", in(0, true, 60.0, true, CapChange::Apart), true },
+        { "route read: the running full graph counts", pm::step::RouteReadValid({ true, true, true, false, false, false }), true },
+        { "route read: the stats did not answer", pm::step::RouteReadValid({ false, true, true, false, false, false }), false },
+        { "route read: an older core without the route's cost", pm::step::RouteReadValid({ true, false, true, false, false, false }), false },
+        { "route read: not active", pm::step::RouteReadValid({ true, true, false, false, false, false }), false },
+        { "route read: during a reload", pm::step::RouteReadValid({ true, true, true, true, false, false }), false },
+        { "route read: settings pending", pm::step::RouteReadValid({ true, true, true, false, true, false }), false },
+        { "route read: a fault", pm::step::RouteReadValid({ true, true, true, false, false, true }), false },
+        { "meter: nothing it would key is on Auto", meter(true, pm::kNrCustom, pm::kOff, vStd, bOff), false },
+        { "meter: Neural Rendering on its Auto", meter(true, pm::kNrAuto, pm::kOff, vStd, bOff), true },
+        { "meter: deband on Auto", meter(true, pm::kOff, pm::kAuto, vStd, bOff), true },
+        { "meter: the upscaler's style on Auto", meter(true, pm::kOff, pm::kOff, pm::VsrStyle::Auto, bOff), true },
+        { "meter: the HDR boost on Auto", meter(true, pm::kOff, pm::kOff, vStd, pm::HdrBoost::Auto), true },
+        { "meter: PushMPC off", meter(false, pm::kNrAuto, pm::kAuto, pm::VsrStyle::Auto, pm::HdrBoost::Auto), false },
+        { "speed test: a weak GPU with PushFlow installed", weak(pm::kGtx, L"GTX 1060", true), true },
+        { "speed test: a weak GPU without PushFlow", weak(pm::kGtx, L"GTX 1060", false), false },
+        { "speed test: not a weak GPU", weak(pm::kRtx50, L"RTX 5090", true), false },
+        { "speed test: PushFlow runs with frame generation", pm::step::SpeedTestDue({ 2, FgMethod::PushFlow, false }), true },
+        { "speed test: no frame generation, no test", pm::step::SpeedTestDue({ 1, FgMethod::PushFlow, true }), false },
+        { "speed test: a weak GPU's cold start on FSR FG", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, true }), true },
+        { "speed test: another method on a strong GPU", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, false }), false },
+    };
+    for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
+    CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid({ true, true, true, false, false, true }), true }));
+    CHECK(!YesNoOk({ "planted", meter(true, pm::kNrCustom, pm::kOff, vStd, bOff), true }) && !YesNoOk({ "planted", weak(pm::kGtx, L"GTX 1060", false), true }) && !YesNoOk({ "planted", pm::step::SpeedTestDue({ 1, FgMethod::PushFlow, true }), true }));
+    // planted: a wrong expectation is seen in every table
+    CHECK(!RunMethodRow({ "planted", { true, true, kFgB, kFgB }, true }) && !RunRouteRow({ "planted", { { 0, false, false }, { 1000, true, false }, { 11000, true, false } }, true }));
+    CHECK(!RunSettleRow({ "planted", { 2, 6, 4, true, 5 }, { 0, 0 }, 2, true, false, SettlePicture::None }) && !RunNrRow({ "planted", bal, { { 0, true, 5, 1, true, false, false }, { 0, true, 2, 1, true, false, false } }, 2, 5 }));
 }
 
 LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>: coverage per folder + totals

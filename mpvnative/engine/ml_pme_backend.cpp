@@ -20,7 +20,7 @@
 #include <vector>
 #include "engine.h"
 #include "ml_backend.h"        // Planes16, SmallPictureCut
-#include "platform.h"          // ReadSetting, EnvA, ParseSmoother
+#include "platform.h"          // the stored settings, EnvA, ParseSmoother
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA, pm::DataRoots
 #include "backend.h"           // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
 #include "pmml/autobench.h"
@@ -94,6 +94,7 @@ public:
         if (!RuntimePresent(rt)) { why = "no pmml runtime (graphs\\synth-yuv.onnx) in '" + rt + "'"; return false; }
         if (!pmvs::ParseBool(Opt(o, "enable", "1"), true)) { why = "PushMPC is off (enable=0)"; return false; }
 
+        const pmvs::PortableSettings s = pmvs::LoadPortableSettings();
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
         const int fixedK = Opt(o, "smoother").empty() ? 0 : pmvs::ParseSmoother(Opt(o, "smoother"), 0);
@@ -124,7 +125,7 @@ public:
         // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules: backend.h ApplyVfgMethod): its off switch (VfgEmaSwitchedOff:
         // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out; fg_method (option,
         // else the FgMethod setting) DmlVfg / VFG-EMA / VfgEma / VfgPort pins it (its measured, gate-passed candidates only)
-        const std::string method = Opt(o, "fg_method", pmvs::ReadSetting("FgMethod"));
+        const std::string method = Opt(o, "fg_method", s.fgMethod);
         const bool vfgOff = pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg"));
         // ml_backend + a VFG word (both yours, backend.h VfgPinOnBackend): its rows come from the measurement before the
         // Auto policy's filter (the policy-off drop does not apply to a pin)
@@ -243,7 +244,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
         Log(std::string("ml: ") + out.description);
         Log("ml: held-pair bypass: <= " + std::to_string(pmvs::kHeldPairMaxCodes) + " code on every sample (the nearer real frame, no generator)");
         // HUD Lock (hud_lock=auto|on|off, the setting HudLock; default Auto) on the 16-bit planes pmml takes and gives
-        m_hudMode = pmvs::hudlock::Parse(Opt(o, "hud_lock", pmvs::ReadSetting("HudLock")));
+        m_hudMode = pmvs::hudlock::Parse(Opt(o, "hud_lock", std::to_string(s.hudLock)));
         m_hud.Configure(m_hudMode, unsigned(m_bits), st.range != 2);   // AVCOL_RANGE_JPEG = full
         Log(std::string("HUD Lock: ") + pmvs::hudlock::ModeName(m_hudMode));
         return true;

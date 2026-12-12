@@ -11,7 +11,7 @@
 #include "pushmpc/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
 #include "pushmpc/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
-#include "pushmpc/src/PushCoreTimer11.h"   // the route's D3D11 passes timed (PushCoreStats route block)
+#include "engine/src/graph_spans.h"   // when each stage of a source frame ran (PushCoreStats span block), and the timers
 #include <atomic>
 #include <cstdlib>
 #include <deque>
@@ -118,23 +118,28 @@ struct DeadlineClock {
     // graph only (cleared with the graph's cost windows); not cleared at the arm: the measure starts at the hand-off, so
     // the held queue does not change it, and the arm is where it is needed
     std::deque<double> handoutHist; double handoutP95 = 0; bool leadLogged = false, leadCapLogged = false;
-    uint64_t planDeadlineGone = 0; Clock::time_point planDeadlineLast{};   // P361: frames that went at the deadline without their plan (per graph)
     uint64_t deadlineFlushes = 0, deadlineGraphBase = 0; bool inDeadline = false;   // base: the count at this graph's start (round 12's per-graph line)
 };
+
+// the budget of a source frame: the share of the source interval the graph and the stages beside it may take, at this percentile of their cost
+inline constexpr double kBudgetShare = 0.85, kP95 = 0.95;
 
 // GPU ms per stage, and the D3D11 timer they are read with
 struct StageTiming {
     pushmpc::stagecost::Window costRepair{.cap = 64};
     // The route's other GPU work (PushCoreStats route block, round 6): the hold compose per composed pair and the
-    // held-frame / flash test per tested frame, D3D11 timestamps (PushCoreTimer11.h), and what the source frames given to
+    // held-frame / flash test per tested frame, D3D11 timestamps (gpu_timers.h), and what the source frames given to
     // the graph carried (repaired, composed) over the last 3 s, for the shares. Measured only: nothing here is estimated.
     pushmpc::stagecost::Window costCompose{.cap = 64}, costTest{.cap = 64};
-    pushmpc::GpuTimer11 routeTimer;
-    uint8_t routeTimerKind[pushmpc::GpuTimer11::kSlots]{};   // 1 compose, 2 test
+    GpuTimer11 routeTimer;
+    struct GraphMark { Clock::time_point t; bool repaired, composed; };
+    std::deque<GraphMark> graphMarks;                        // per source frame given to the graph (the last 3 s)
+    static constexpr uint32_t kComposeSpan = 0x100;   // a span's tag: a compose | what the pair carried; without it a test
+    FrameSpans spans;
+    int64_t calibratedAt = 0;   // the graph queue's clock
     // the stage block (PushCoreStats, measured only): GPU ms per stage of this stream; the test span's mid point splits the
     // held-frame test from the flash test, a compose span's class says what the pair carried (stagecost::kLine / kWhole / kMask)
     pushmpc::stagecost::Set stage;
-    uint8_t routeTimerClass[pushmpc::GpuTimer11::kSlots]{};
     bool stageLogOn = [] { const char* e = std::getenv("PUSHMPC_STAGE_TIMING"); return e && std::atoi(e) == 1; }();   // the "stage cost" line every 5 s
     Clock::time_point stageLogNext{};
 };
@@ -146,6 +151,13 @@ struct SourceInterval {
     pushmpc::content::IntervalMeter intervalMeter;   // submit thread
     std::atomic<double> measuredIntervalMs{0.0};
 };
+inline double SourceIntervalMs(const OpenConfig& config, const SourceInterval& interval) {
+    constexpr double kMsPerSecond = 1000.0, kFilmFps = 23.976;   // a stream without a rate counts as film
+    const double m = interval.measuredIntervalMs.load(std::memory_order_relaxed);
+    if (m > 1.0) return m;
+    const auto& stream = config.stream;
+    return stream.fpsNum > 0 && stream.fpsDen > 0 ? kMsPerSecond * double(stream.fpsDen) / double(stream.fpsNum) : kMsPerSecond / kFilmFps;
+}
 
 // the frame description handed to the graph
 struct FrameInput {
@@ -158,7 +170,6 @@ struct FrameInput {
 struct EgressState {
     // ---- egress ----
     uint32_t egressMode = PUSHCORE_EGRESS_DIRECT;
-    std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
     std::deque<Batch> batches;
     static constexpr int kHandoutFull = 1;
 };
@@ -177,7 +188,7 @@ struct StreamCounters {
     PushCoreStats st{};
     std::deque<PushCoreGpuTiming> timings;
     std::deque<double> ivsrMs, vplMs;    // Intel VSR blit GPU ms, VPL ms per source frame (wall time of its job)
-    std::string error, description;
+    std::string description;
 };
 
 // self-tests of the community ports and the DLSS-G route of this graph

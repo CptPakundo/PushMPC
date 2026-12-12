@@ -1,0 +1,90 @@
+// hold_compose.h: the hold compose in the form stage.h asks for: the generated frames of a pair composed with its hold plans (HoldPlan.h,
+// PushCoreHold.h, HoldDefer.h) on the host's device, after the graph and before egress. The planner thread makes the plans (planner.h).
+#pragma once
+#include "engine/src/core_state.h"
+#include "engine/src/gpu_work.h"
+#include "engine/src/stages/planner.h"
+#include "engine/src/stages/stage.h"
+#include "pushmpc/src/PushCoreHold.h"   // the compose pass
+#include "pushmpc/src/HoldDefer.h"   // round 6b: the hold compose without a GPU wait on the host's D3D11 context
+#include <atomic>
+#include <map>
+#include <utility>
+
+namespace pushmpc::core {
+
+class HoldComposeStage {
+public:
+    static constexpr stagecost::Stage kStage = stagecost::Compose;
+    // what the graph costs against the source's interval: the extras (line art, sign hold) are shed from it
+    struct Budget { double graphP95 = 0, intervalMs = 0; uint32_t multiplier = 1; };
+    void reads(const OpenConfig& config, StageTiming& timing, const CellCover& cells) { config_ = &config; timing_ = &timing; cells_ = &cells; }   // all live as long as the stage
+    void modes(bool flashOnly);   // the animation mode and the holds of each side, from the settings
+    bool wanted() const { return holdSplit || holdMode[0] != pushmpc::held::AnimMode::Full || holdFlg[0] != 0; }
+    bool open(Device11& device);   // for one graph: its shaders, its counts from zero; false = not available here (why())
+    void close() { holdPass.forgetViews(); }
+    bool ready() const { return holdPass.ready(); }
+    const std::string& why() const { return holdPass.why(); }
+    // after graph->process(seq): the pair (seq - 1, seq) composed, or its compose put into b.hold for composeDeferred (mayDefer)
+    int composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, uint32_t gap, uint64_t seq, bool drawn, bool mayDefer, const Budget& at);
+    int composeDeferred(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, bool& ready);
+    void clipRepairToSplit(PlanResult& r, uint64_t seq) const;
+    // submit thread: the hold plans of the pair ending at seq, taken with its frame (per side); composeHolds uses them once
+    void taken(uint64_t seq, pushmpc::held::HoldPlan a, pushmpc::held::HoldPlan b) {
+        holdReady[seq] = { std::move(a), std::move(b) }; while (holdReady.size() > kReadyKept) holdReady.erase(holdReady.begin());
+    }
+    void logClose(const FramePlanner& plan, bool signsOn);
+
+    // ---- anime round 5: the hold compose (HoldPlan.h, PushCoreHold.h) ----
+    // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. holdOn: plans are made
+    // (planner thread: block match, objects, transients, plans; submit thread: compose after the graph, before egress).
+    pushmpc::HoldCompose holdPass;
+    bool holdOn = false, holdSplit = false;
+    pushmpc::held::AnimMode holdMode[2]{};
+    uint32_t holdFlg[2]{};
+    uint64_t holdSwapAt = UINT64_MAX;                            // PUSHMPC_AB_SWAP=<source frame>: the sides swap there
+    // Budget (research §9), round 16 (the user's decision 8): the multiplier drops first, line-art protection and the sign
+    // hold stay: they are shed only at 2x, the lowest multiplier (HeldFrames.h HoldShed). holdShedPairs counts the pairs
+    // without them.
+    static constexpr double kHoldReserveMs = 1.5;                // line-art compose at 8x 4K (1-2 ms) + sign FIND (0.3-0.6 ms), priors
+    std::atomic<bool> holdShed{false};
+    uint64_t holdShedPairs = 0;
+    uint64_t holdCutPairs = 0, holdNoPlanPairs = 0;   // round 17: pairs with over half the cells changed / with no plan (nothing composed)
+    uint64_t holdGuardHeld = 0, holdGuardUnknown = 0;   // compose pairs the cut guard held / whose answer was not known (whole holds only)
+    bool holdOverLogged = false;
+    ID3D12Resource* holdPrevReal = nullptr;
+    uint64_t holdPairs = 0, holdFrames = 0, holdFlashes = 0, holdLineFrames = 0, holdFail = 0, holdGated = 0;
+    uint64_t holdUnexplPairs = 0;   // P55: pairs with an unexplained object (pop-in, smear) held (the close log)
+    uint64_t holdAfterLayIn = 0;   // P51: plans whose camera was scaled after a whole-frame lay-in (CameraAfterLayIn)
+    std::map<uint64_t, std::pair<float, uint64_t>> wholeLaidOf;   // P51 (submit thread): source frame -> (t, d1) of its whole-frame lay-in
+    bool lastComposed = false;                               // composeHolds: the pair it was given got a compose pass
+
+    // the deferred hold compose (round 6b, HoldDefer.h): the previous-real snapshots and their D3D12 copy lists
+    pushmpc::held::SnapshotRing holdSnapRing{4};
+    struct HoldSnap { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D12Resource> res; UINT w = 0, h = 0; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; };
+    std::array<HoldSnap, 4> holdSnaps;
+    ComPtr<ID3D12CommandAllocator> holdCopyAlloc[4]; ComPtr<ID3D12GraphicsCommandList> holdCopyList;
+    uint64_t holdCopyAllocValue[4]{}; uint32_t holdCopyNext = 0;
+    uint64_t holdJobSeq = 0, holdDeferred = 0, holdDeferFallback = 0;
+    uint64_t composeAfter11 = 0;      // copy egress: the D3D12 copies of composed outputs wait for this fence11 value
+    int holdDeferCached = -1;
+
+private:
+    static constexpr size_t kReadyKept = 32;   // taken plans kept: the value of the two copies the core had, unchanged
+    std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdReady;   // submit thread: plans taken with their frame (taken)
+    void budget(const Budget& at);
+    bool holdDeferOn();
+    void runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B);
+    int snapshotPrev(GpuWork& w, ID3D12Resource* src);
+    const OpenConfig* config_ = nullptr;
+    StageTiming* timing_ = nullptr;
+    const CellCover* cells_ = nullptr;
+};
+static_assert(Stage<HoldComposeStage>);
+
+struct HoldState {
+    HoldComposeStage hold;
+    std::atomic<bool> holdAnimNow{false};   // submit thread: the drawn evidence is there (line art, sign hold, held objects)
+};
+
+}  // namespace pushmpc::core

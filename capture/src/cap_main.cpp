@@ -31,7 +31,7 @@
 #include "cap_gpu.h"
 #include "cap_platform.h"
 #include "cap_vk.h"
-#include "platform.h"   // ReadSetting, ParseSmoother, the log folder (vsplugin/src)
+#include "platform.h"   // the stored settings, the log folder (vsplugin/src)
 
 namespace pmc {
 
@@ -243,7 +243,7 @@ int Run(const Options& o)
     if (o.list) return List();
     if (o.selftest) return SelfTest(o);
 
-    const int smootherSetting = pmvs::ParseSmoother(pmvs::ReadSetting("Smoother"), 0);
+    const int smootherSetting = pmvs::LoadPortableSettings().smoother;
     int smoother = o.smoother >= 0 ? o.smoother : smootherSetting;
 
     // ---- the source

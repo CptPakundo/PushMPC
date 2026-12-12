@@ -7,7 +7,7 @@ v- | Enable=SZ:"0" | load enable=0 | save Enable=DWORD:0 | reload same
 v- | Enable=SZ:"1" | load - | save - | reload same
 v- | Enable=SZ:"On" | load - | save - | reload same
 v- | Enable=SZ:"off" | load enable=0 | save Enable=DWORD:0 | reload same
-v- | Enable=SZ:"Auto" | load enable=0 | save Enable=DWORD:0 | reload same
+v- | Enable=SZ:"Auto" | load - | save - | reload same
 v- | Enable=DWORD:7 | load - | save - | reload same
 v- | Enable=SZ:"" | load - | save - | reload same
 v- | Enable=SZ:"junk" | load - | save - | reload same
@@ -20,7 +20,7 @@ v- | Smoother=SZ:"Auto" | load - | save - | reload same
 v- | Smoother=SZ:"auto" | load - | save - | reload same
 v- | Smoother=SZ:"OFF" | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v- | Smoother=SZ:"0" | load - | save - | reload same
-v- | Smoother=SZ:"1" | load - | save - | reload same
+v- | Smoother=SZ:"1" | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v- | Smoother=SZ:"2" | load smoother=2 | save Smoother=SZ:"2" | reload same
 v- | Smoother=SZ:"4" | load smoother=4 | save Smoother=SZ:"4" | reload same
 v- | Smoother=SZ:"16" | load smoother=16 | save Smoother=SZ:"16" | reload same
@@ -34,7 +34,7 @@ v- | Smoother=DWORD:17 | load - | save - | reload same
 v- | Smoother=SZ:"" | load - | save - | reload same
 v- | Smoother=SZ:"junk" | load - | save - | reload same
 v- | Smoother=DWORD:0 | load - | save - | reload same
-v- | Smoother=DWORD:1 | load - | save - | reload same
+v- | Smoother=DWORD:1 | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v- | Smoother=EXPAND:"On" | load - | save - | reload same
 v- | Smoother=BINARY:"On" | load - | save - | reload same
 v- | Smoother=SZ:"AAAA..."(300) | load - | save - | reload same
@@ -664,7 +664,7 @@ v=1 | SettingsVersion=SZ:"1" Enable=SZ:"0" | load enable=0 | save Enable=DWORD:0
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"1" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"off" | load enable=0 | save Enable=DWORD:0 | reload same
-v=1 | SettingsVersion=SZ:"1" Enable=SZ:"Auto" | load enable=0 | save Enable=DWORD:0 | reload same
+v=1 | SettingsVersion=SZ:"1" Enable=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=DWORD:7 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=SZ:"junk" | load - | save - | reload same
@@ -677,7 +677,7 @@ v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"OFF" | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"0" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"1" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"1" | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"2" | load smoother=2 | save Smoother=SZ:"2" | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"4" | load smoother=4 | save Smoother=SZ:"4" | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"16" | load smoother=16 | save Smoother=SZ:"16" | reload same
@@ -691,7 +691,7 @@ v=1 | SettingsVersion=SZ:"1" Smoother=DWORD:17 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=DWORD:0 | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Smoother=DWORD:1 | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Smoother=DWORD:1 | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=BINARY:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"AAAA..."(300) | load - | save - | reload same
@@ -1321,7 +1321,7 @@ v=2 | SettingsVersion=SZ:"2" Enable=SZ:"0" | load enable=0 | save Enable=DWORD:0
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"1" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"off" | load enable=0 | save Enable=DWORD:0 | reload same
-v=2 | SettingsVersion=SZ:"2" Enable=SZ:"Auto" | load enable=0 | save Enable=DWORD:0 | reload same
+v=2 | SettingsVersion=SZ:"2" Enable=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=DWORD:7 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=SZ:"junk" | load - | save - | reload same
@@ -1334,7 +1334,7 @@ v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"OFF" | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"0" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"1" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"1" | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"2" | load smoother=2 | save Smoother=SZ:"2" | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"4" | load smoother=4 | save Smoother=SZ:"4" | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"16" | load smoother=16 | save Smoother=SZ:"16" | reload same
@@ -1348,7 +1348,7 @@ v=2 | SettingsVersion=SZ:"2" Smoother=DWORD:17 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=DWORD:0 | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Smoother=DWORD:1 | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Smoother=DWORD:1 | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=BINARY:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"AAAA..."(300) | load - | save - | reload same

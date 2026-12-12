@@ -1,4 +1,4 @@
-// The grain merge's constants and CPU twins (P393; the stage: src/PushCoreGrainStage.inl, the shaders: shaders/grain_*.hlsl).
+// The grain merge's constants and CPU twins (P393; the stage: engine/src/stages/grain.h, the shaders: shaders/grain_*.hlsl).
 // GPU compose + residual-weighted 3-frame merge on P010 luma (R16_UINT views, 10-bit codes << 6), a port of the offline
 // reference's compose()/wmerge().
 // R7b-1 (P434): GmWarp = the reference's warp_bic (Keys a = -0.5, coordinate clamp then tap clamp, x inner / y outer float sums) of a codes

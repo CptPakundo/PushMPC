@@ -37,7 +37,8 @@
 #include "HoldDefer.h"
 #include "RepairSequence.h"
 #include "StageCost.h"
-#include "PushCoreTimer11.h"
+#include "engine/src/frame_spans.h"
+#include "engine/src/stages/frame_keys.h"
 #include "VfgFastModel.h"
 
 using Microsoft::WRL::ComPtr;
@@ -45,7 +46,7 @@ using namespace pushmpc::held;
 
 static int g_fail = 0, g_checks = 0;
 // Round 16: what the host lays in. PlanRepairs keeps a redrawn part with its verdict (the host decides once per span, at
-// its first frame: PushCoreGpu.cpp repairWith); a single plan's view: the parts not judged redrawn.
+// its first frame: source_repair.cpp repairWith); a single plan's view: the parts not judged redrawn.
 template <class... A> static std::vector<RepairGroup> PlanLaid(A&&... a)
 {
     auto g = PlanRepairs(std::forward<A>(a)...);
@@ -1551,6 +1552,31 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
 // While the deband applies, frame s's held test reads the sources of s and s - 1, the flash test those of s and s - 2.
 // A frame that was not debanded (the deband just switched on or off) is read from its own slot, never from another
 // frame's copy that happens to sit at the same ring index.
+// frame_keys.h: what a seek forgets (FramePlanner::forget, SourceRepairStage::forget) and the RGB copy of a repaired frame
+static void TestSeekForget()
+{
+    struct Job { uint64_t seq = 0, epoch = 0; bool plan = false; };
+    pushmpc::core::PlanBook<Job, int> b;
+    for (uint64_t s = 0; s < 8; ++s) b.queue(Job{ s }, 3);
+    Job made; made.seq = 2; made.epoch = b.epoch; b.done(made, 7, 32);
+    int out = 0; const uint64_t epoch = b.epoch; Job late; late.seq = 3; late.epoch = epoch;
+    b.forget(); b.done(late, 9, 32);   // a plan the thread finishes after the seek
+    Check(b.jobs.empty() && b.plans.empty() && !b.anyQueued && !b.anyPlanQueued && !b.anyPlanDone && b.epoch == epoch + 1 && !b.take(2, out) && !b.take(3, out),
+          "plan book: a seek drops the queued jobs and the plans, and a plan made for the epoch before it is not kept");
+    b.queue(Job{ 100 }, 3);
+    Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
+
+    pushmpc::core::SpanKeys k; k.rgb.assign(3, k.kNone);
+    for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
+    k.stale(11);
+    Check(k.rgbFind(11) < 0 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2, "span keys: a repaired frame's RGB copy is not served again, the others are");
+    k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12); k.guardPair = { 10, 12 };
+    k.forget();
+    Check(k.slotOf.empty() && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
+          k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
+          "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
+}
+
 static void TestSourceRing()
 {
     SourceRing r;
@@ -2396,7 +2422,7 @@ static void TestTransientReads()
     }
 }
 
-// The cost study's stage block (StageCost.h) and the D3D11 timer's mid point (PushCoreTimer11.h)
+// The cost study's stage block (StageCost.h) and the D3D11 timer's mid point (gpu_timers.h)
 static void TestStageCost()
 {
     namespace sc = pushmpc::stagecost;
@@ -2433,33 +2459,55 @@ static void TestStageCost()
         const auto p = sc::ParseLine(line);
         const bool shape = line.rfind("stage cost (every 5 s; GPU ms per event over the last 20 s, p50/p95/n): color ", 0) == 0 && line.back() != ',';
         const auto has = [&](const char* n, double p50, double p95, uint32_t k) { auto it = p.find(n); return it != p.end() && std::fabs(it->second.p50 - p50) < 5e-4 && std::fabs(it->second.p95 - p95) < 5e-4 && it->second.n == k; };
-        bool names = true; for (int i = 0; i < sc::Count; ++i) names = names && line.find(std::string(" ") + sc::Name(i) + " ") != std::string::npos;
+        bool names = true; for (int i = 0; i < sc::Count; ++i) names = names && (line.find(std::string(" ") + sc::Name(i) + " ") != std::string::npos) == sc::kStages[i].inLine;
         Check(shape && names && has("color", 0.10, 0.12, 2) && has("sr", 1.5, 1.7, 2) && has("flashTest", 0.6, 0.6, 1) && has("composeLine", 2.0, 2.0, 1)
               && has("deband", 0.31, 0.42, 64) && !p.count("videoHdr") && line.find(" videoHdr -/-/0,") != std::string::npos && !p.count("repair"),
               "stage cost line: every stage named (a missing one -/-/0), p50/p95/n with 3 decimals, deband from its own window; ParseLine reads it back");
         s.clear();
         Check(s.graphFrames(now) == 0 && s.w[sc::Color].count(now) == 0 && sc::ParseLine("hold compose: 3 pairs").empty(), "stage cost: clear, and a line that is not one parses to nothing");
     }
+    {   // the span block's rule and its clocks: two queues of one GPU, 1 MHz ticks, the second one's offset only bounded by the CPU's times
+        using namespace pushmpc::core;
+        const PushCoreStageSpan ok[] = { { sc::Color, 0, 10, 20 }, { sc::FgBatch, 0, 20, 60 }, { sc::Fg1, 0, 20, 30 }, { sc::FgNext, 0, 30, 60 }, { sc::Compose, 1, 25, 70 } };
+        PushCoreStageSpan bad[5]; std::copy(std::begin(ok), std::end(ok), bad); bad[1].begin100ns = 19;
+        Check(!*SpanFault(ok, 5, 0, 70, 0) && *SpanFault(bad, 5, 0, 70, 0) && *SpanFault(ok, 5, 11, 70, 0) && *SpanFault(ok, 5, 0, 69, 0),
+              "spans: a part inside its stage and another queue's work may overlap; a crossing on one queue and a span outside the frame's time are faults");
+        const auto run = [&](int64_t hostOffset) {
+            FrameSpans f; PushCoreStats st{};
+            f.clock(sc::Queue::Graph).calibrated(1000, 1000000, 50000);   // QPC = tick * 10 + 40000
+            f.arrived(7, 49000); f.given(1, 7);
+            f.add(sc::Deband, { .frame = 7, .begin = 1000, .end = 1100, .hz = 1000000, .issued = 10000 + hostOffset - 300, .seen = 11000 + hostOffset + 5000 });
+            f.addGraph(1, sc::Color, uint64_t(hostOffset - 28500) / 10, uint64_t(hostOffset - 27000) / 10, 1000000); f.graphDone(1);
+            f.publish(7); f.write(st); const uint32_t early = st.spanCount;   // something of frame 7 is still to come
+            f.publish(8); f.write(st);
+            return std::pair(early, st);
+        };
+        const auto [early, tied] = run(40000); const auto [early2, apart] = run(90000);
+        Check(early == 0 && tied.spanFrame == 7 && tied.spanCount == 2 && tied.spanClockTied == 1 && tied.spans[0].stage == sc::Deband && tied.spans[0].begin100ns == 50000 && tied.spans[0].end100ns == 51000
+              && tied.spans[1].begin100ns == 51500 && std::fabs(tied.spanClockErrorMs[1] - 0.05) < 1e-9, "spans: one offset that fits the bounds serves both queues; its error is the farther bound, here the graph's first span behind the host's");
+        Check(apart.spanClockTied == 0 && std::fabs(apart.spanClockErrorMs[1] - 0.04) < 1e-9 && apart.spans[0].stage == sc::Deband && apart.spans[0].begin100ns == 100100,
+              "spans: an offset outside the bounds is not taken: the middle of the bounds, and half of their gap as the error");
+    }
     {   // the D3D11 timer's mid point on WARP: begin, mid, end; the span's total with or without the mid point
         ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx;
         const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1 };
         if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) { Check(false, "WARP device for the timer"); return; }
-        pushmpc::GpuTimer11 t;
+        pushmpc::core::GpuTimer11 t;
         if (!t.init(dev.Get())) { Check(false, "D3D11 timer queries on WARP"); return; }
         D3D11_TEXTURE2D_DESC d{}; d.Width = 1024; d.Height = 1024; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> a, b; dev->CreateTexture2D(&d, nullptr, &a); dev->CreateTexture2D(&d, nullptr, &b);
-        const int s1 = t.begin(ctx.Get());
+        const int s1 = t.begin(ctx.Get(), 1);
         if (a && b) ctx->CopyResource(b.Get(), a.Get());
         t.mid(ctx.Get(), s1);
         if (a && b) ctx->CopyResource(a.Get(), b.Get());
         t.end(ctx.Get(), s1);
-        const int s2 = t.begin(ctx.Get());
+        const int s2 = t.begin(ctx.Get(), 2);
         t.end(ctx.Get(), s2);
         t.mid(ctx.Get(), s2);   // after the end: ignored
         ctx->Flush();
         double tot1 = -2, mid1 = -2, tot2 = -2, mid2 = -2; int got = 0;
         for (int k = 0; k < 300 && got < 2; ++k) {
-            t.collectMid(ctx.Get(), [&](int i, double ms, double m) { if (i == s1) { tot1 = ms; mid1 = m; ++got; } else if (i == s2) { tot2 = ms; mid2 = m; ++got; } });
+            t.collect(ctx.Get(), [&](const pushmpc::core::TickSpan& s) { (s.frame == 1 ? tot1 : tot2) = s.ms(); (s.frame == 1 ? mid1 : mid2) = s.firstMs(); ++got; });
             if (got < 2) Sleep(10);
         }
         Check(s1 >= 0 && s2 >= 0 && got == 2 && tot1 >= 0 && mid1 >= 0 && mid1 <= tot1 && tot2 >= 0 && mid2 < 0,
@@ -2698,6 +2746,7 @@ int main()
     TestRouteGate();
     TestRepeatCadence();
     TestSourceRing();
+    TestSeekForget();
     TestSchedulerDup();
     TestHoldShed();
     TestQuickGraph();

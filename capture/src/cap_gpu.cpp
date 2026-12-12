@@ -44,7 +44,7 @@ bool GpuPipeline::Open(Vk& vk, const GpuRequest& r, std::string& desc, std::stri
     std::string why;
     auto ctx = vk.EngineContext(why);
     if (!ctx) { err = "the GPU engine cannot run on " + vk.name + ": " + why; return false; }
-    const pmvs::PortableSettings s = pmvs::LoadPortableSettings([](const char* n) { return pmvs::ReadSetting(n); });
+    const pmvs::PortableSettings s = pmvs::LoadPortableSettings();
     const pmvs::UpscaleChoice uc = pmvs::DecideUpscale(r.upscaler.empty() ? s.upscaler : r.upscaler, "screen", r.outW, r.outH, r.w, r.h);
     pmvs::gpu::Config c;
     c.width = r.w; c.height = r.h; c.bits = r.bits;   // 10: the engine's 16-bit planes (as P010 / 10-bit video in mpv)
@@ -63,7 +63,7 @@ bool GpuPipeline::Open(Vk& vk, const GpuRequest& r, std::string& desc, std::stri
     c.blockMatcherOnly = s.motion != "nvof" && !hybrid;
     c.nvofHybrid = hybrid;
     // HUD Lock inside the engine (every generated frame): --hud-lock, else the setting HudLock (Auto by default)
-    c.hudLock = r.hudLock >= 0 ? r.hudLock : pmvs::hudlock::Parse(pmvs::ReadSetting("HudLock"));
+    c.hudLock = r.hudLock >= 0 ? r.hudLock : pmvs::hudlock::FromTri(s.hudLock);
     m_eng = std::make_shared<pmvs::gpu::Engine>();
     if (!m_eng->Configure(c, ctx, err)) { err = "GPU engine: " + err; m_eng.reset(); return false; }
     m_outW = m_eng->OutWidth(); m_outH = m_eng->OutHeight();

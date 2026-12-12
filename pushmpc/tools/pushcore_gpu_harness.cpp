@@ -55,9 +55,13 @@
 //   of K) and PUSHMPC_TEST_OFF=vetoes,budget the source repair lays its span streams' pictures over the held frames right before the
 //   cut: the REPAIR line says whether each is the one whole picture before the cut (PUSHMPC_SPAN_STREAM=flow | fsr | frc picks the stream)
 // --flash N: from frame N on the synthetic picture is 60 codes brighter, the same shot (the jump into a flash, with Flash protection on)
+// --flash-len L: the flash of --flash lasts L frames (1: the flash frame Flash protection holds whole); without it, to the end
+// --redraw K: a patch of the synthetic picture is drawn anew every K frames while the square goes on moving (drawings on twos over a moving
+//   layer: the drawn evidence of the hold compose needs about 50 such frames, then line art and the patch itself are held)
 // --runtime DIR: PushCoreConfig.runtimeDir (PushFlow's files in DIR\pushflow)
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/hud_scene.h"
+#include "engine/src/frame_spans.h"   // the span block's rule (SpanFault)
 
 #define NOMINMAX
 #include <windows.h>
@@ -314,6 +318,30 @@ bool savePng(const std::wstring& path, const uint8_t* rgba, uint32_t w, uint32_t
 using pushmpc::hud::scene::HudScene;   // Live HUD Lock's synthetic scenes (--scene), pushmpc/hud_scene.h
 }  // namespace
 
+// --spans 1: every span block the loop sees, held against the rule; the frame with the most spans is the one shown
+struct SpanLook {
+    uint64_t seen = 0, looked = 0, faults = 0; std::string first; PushCoreStats best{}, last{};
+    void look(const PushCoreStats& s) {
+        if (s.structSize < PUSHCORE_STATS_SIZE_SPANS || s.spanFrames == seen) return;
+        seen = s.spanFrames; ++looked; last = s;
+        const char* fault = pushmpc::core::SpanFault(s.spans, s.spanCount, s.spanSubmit100ns, s.spanSeen100ns, 1e4 * std::max({ 0.0, s.spanClockErrorMs[0], s.spanClockErrorMs[1] }));
+        if (*fault && !faults++) first = std::format("{} at source frame {}", fault, s.spanFrame);
+        if (*fault ? faults == 1 : !faults && s.spanCount >= best.spanCount) best = s;
+    }
+    bool report() const {
+        namespace sc = pushmpc::stagecost;
+        std::cout << std::format("SPANS {} of {} measured frames looked at, {} with a fault{}; {} spans outside their CPU window; clock error: graph queue {:.4f} ms, host queue {:.4f} ms ({})\n", looked, seen, faults,
+                                 faults ? " (" + first + ")" : "", last.spanOutside, last.spanClockErrorMs[0], last.spanClockErrorMs[1], last.spanClockTied ? "one offset for both" : "its own offset, from the CPU's times");
+        std::cout << std::format("SPANS source frame {}: {:.3f} ms from its submit to its last result; ms after the submit:\n", best.spanFrame, double(best.spanSeen100ns - best.spanSubmit100ns) / 1e4);
+        for (uint32_t i = 0; i < best.spanCount; ++i) {
+            const auto& x = best.spans[i]; const int parent = sc::kStages[x.stage].parent;
+            std::cout << std::format("SPAN {:<10} {:<5} {:9.3f} .. {:9.3f} = {:8.3f}{}\n", sc::Name(int(x.stage)), x.queue ? "host" : "graph", double(x.begin100ns - best.spanSubmit100ns) / 1e4,
+                                     double(x.end100ns - best.spanSubmit100ns) / 1e4, double(x.end100ns - x.begin100ns) / 1e4, parent < 0 ? std::string() : std::format("  inside {}", sc::Name(parent)));
+        }
+        return looked && !faults && !last.spanOutside;
+    }
+};
+
 int wmain(int argc, wchar_t** argv) {
     bool hdrDisplay = false;   // --hdr-display 1: an HDR presenter (HDR sources stay HDR10, PQ BT.2020)
     if (argc < 3) {
@@ -360,8 +388,9 @@ int wmain(int argc, wchar_t** argv) {
     // frames and the hold on the cut pair; --selftest xefg|xess|ivsr|vpl|bridge|all runs pushcore_selfTest on the adapter
     // (--record 1 stores the hardware results; tools/pushcore_selftest is the stand-alone version)
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
+    SpanLook spanLook; bool spanCheck = false;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0, drawn = 1, flashAt = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
+    uint64_t cutAt = 0, drawn = 1, flashAt = 0, flashLen = UINT64_MAX, redraw = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
     uint64_t stepAt = 0, stepOut = UINT64_MAX, shown = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
     std::vector<std::pair<uint64_t, std::function<void(PushCoreSettings&)>>> live;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live changes (after source N)
@@ -389,6 +418,8 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
         if (k == L"--flash") { flashAt = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--flash-len") { flashLen = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--redraw") { redraw = uint64_t(_wtoi64(v.c_str())); continue; }
         if (k == L"--drawn") { drawn = uint64_t(std::max(1, _wtoi(v.c_str()))); continue; }
         if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; swscanf_s(v.c_str(), L"%*d,%f,%f,%f", &synMeta[0], &synMeta[1], &synMeta[2]); continue; }
         if (k == L"--check") { checkMotion = _wtoi(v.c_str()) != 0; continue; }
@@ -504,6 +535,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--holdflags") { useSettings = true; ps.holdFlags = uint32_t(std::wcstoul(v.c_str(), nullptr, 0)); continue; }   // PUSHCORE_HOLD_* (signs 4 needs --held 1)
         if (k == L"--scene") { if (!hud.set(utf8(v))) { std::cout << "unknown scene " << utf8(v) << "\n"; return 2; } hudWanted = true; continue; }
+        if (k == L"--spans") { spanCheck = _wtoi(v.c_str()) != 0; continue; }   // the span block of every source frame checked (SpanFault), the fullest one shown
         if (k == L"--fine") { fine = uint32_t(std::clamp(_wtoi(v.c_str()), 1, 16)); continue; }
         if (k == L"--dump") { dumpFrom = _wtoi64(v.c_str()); continue; }
         if (k == L"--runtime") { runtimeOpt = v; continue; }
@@ -630,6 +662,10 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
         }
+        void redrawn(uint64_t drawing, std::vector<uint8_t>& img) const {   // --redraw: a patch above the square's path, no drawing a shift of another
+            for (uint32_t y = H / 16; y < H / 16 + S; ++y) for (uint32_t x = W / 2; x < W / 2 + S; ++x)
+                std::fill_n(&img[(size_t(y) * W + x) * 3], 3, uint8_t((((x / 8) * 73) ^ ((y / 8) * 151) ^ (drawing * 199) ^ ((x / 8) * (y / 8) * (drawing + 3))) % 8 * 36));
+        }
         void nv12(const std::vector<uint8_t>& rgb, uint8_t* dst, uint32_t pitch) const {   // BT.709 limited range
             auto Y = [&](const uint8_t* p) { return 16.0 + 219.0 * (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0; };
             for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) dst[size_t(y) * pitch + x] = uint8_t(std::lround(Y(&rgb[(size_t(y) * W + x) * 3])));
@@ -714,6 +750,7 @@ int wmain(int argc, wchar_t** argv) {
         if (synHdr) {}
         else if (hudWanted) hud.rgb(drawnAt / double(fine), rgb);
         else syn.rgb(drawnAt, cutAt && i >= cutAt ? 1 : 0, rgb);
+        if (redraw && !rgb.empty()) syn.redrawn(i / redraw, rgb);
         return rgb;
     };
     std::vector<std::vector<uint8_t>> pictures;   // --prepared
@@ -721,7 +758,7 @@ int wmain(int argc, wchar_t** argv) {
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
             std::vector<uint8_t> rgb = synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex);
-            if (flashAt && synIndex >= flashAt) for (uint8_t& c : rgb) c = uint8_t(std::min(255, c + 60));
+            if (flashAt && synIndex >= flashAt && synIndex - flashAt < flashLen) for (uint8_t& c : rgb) c = uint8_t(std::min(255, c + 60));
             D3D11_MAPPED_SUBRESOURCE m{};
             if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_WRITE, 0, &m))) return false;
             if (synHdr) syn.p010(static_cast<uint8_t*>(m.pData), m.RowPitch); else syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
@@ -1200,6 +1237,7 @@ int wmain(int argc, wchar_t** argv) {
             queue.pop_front();
         }
         PushCoreStats s{}; s.structSize = sizeof(s); api->stats(core, &s);
+        if (spanCheck) spanLook.look(s);
         subtitleMax = std::max(subtitleMax, s.subtitleHoldPixels); subtitleSamples += s.subtitleHoldPixels > 0 ? 1 : 0;
         if (useSettings && ps.hudLock) { hudMax = std::max(hudMax, s.hudLockPixels); ++hudPolls; if (s.hudLockState == 1) { ++hudComposingPolls; hudLastComposing = uint32_t(submitted); } }
         if (!moreToSubmit && queue.empty() && s.pendingFrames == 0 && s.leasesOut == 0) break;
@@ -1255,6 +1293,7 @@ int wmain(int argc, wchar_t** argv) {
         "RESULT source={} outputs={} real={} generated={} skippedGenerated={} expectedOutputs={} countMismatches={} orderErrors={} ptsErrors={} sizeErrors={} pngs={} pngFailures={}\n",
         submitted, presentedCount, real, generated, s.skippedGenerated, expected, countMismatch, orderErrors, ptsErrors, sizeErrors, pngs, pngFail);
     outputMeta(" end");
+    const bool spansBad = spanCheck && !spanLook.report();
     std::cout << std::format("CUTS held by the cut guard (pushcore stats, read back): {}\n", s.cutGuardCuts);
     std::cout << std::format("SUBTITLE HOLD state {} (0 off, 1 running, 2 unavailable, 3 not in this graph, 4 Auto waiting for text); pixels held: last {}, max {}; loop samples with pixels {}\n",
                              s.subtitleHoldState, s.subtitleHoldPixels, subtitleMax, subtitleSamples);
@@ -1300,7 +1339,7 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << std::format("ANIME requested model {}: running model {} (upscaler {}){}\n", ps.animeSrModel, int(s.animeSrModel), s.srMethod,
                                  animeOk ? "" : ": NOT the anime upscaler");
     const bool pass = !failed && submitted > 1 && countMismatch == 0 && orderErrors == 0 && ptsErrors == 0 && sizeErrors == 0 &&
-                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && animeOk;
+                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && animeOk && !spansBad;
     std::cout << (pass ? "PASS" : "FAIL") << "\n";
 
     if (idleMs) { std::cout << "IDLE " << idleMs << " ms (core open, no frames)" << std::endl; Sleep(idleMs); std::cout << "IDLE done" << std::endl; }

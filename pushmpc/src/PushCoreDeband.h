@@ -23,7 +23,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d11_4.h>
-#include "PushCoreTimer11.h"
+#include "engine/src/gpu_timers.h"
 #include "StageCost.h"     // the one window and its rank rules
 #include "d3d11_built.h"   // the shaders as bytecode (generated, shaders/d3d11.cmake)
 #include <wrl/client.h>
@@ -77,18 +77,17 @@ public:
     bool ready() const { return ready_; }
     const std::string& why() const { return why_; }
 
-    // Records "src[slice] -> deband -> out()" on `imm` (immediate context). out() is valid until the next call.
-    bool run(ID3D11DeviceContext* imm, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, uint32_t strength, int64_t pts = INT64_MIN)
+    // Records "src[slice] -> deband -> out()" on `imm` (immediate context). out() is valid until the next call. frame: the source frame's
+    // number (its GPU time's key); pts: its stream position (100 ns), INT64_MIN = none
+    bool run(ID3D11DeviceContext* imm, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, uint32_t strength, uint64_t frame, int64_t pts)
     {
         if (!ready_ || !ensure(width, height)) return false;
-        timer_.collect(imm, [this](int, double ms) { ms_.push(ms); });
-        const int span = timer_.begin(imm);
+        const int span = timer_.begin(imm, frame);
         imm->CopySubresourceRegion(in_.Get(), 0, 0, 0, 0, src, subresource, nullptr);
         const DebandPreset& p = kDebandPresets[std::min<uint32_t>(strength, 3)];
-        ++frame_;
         // P18: the seed is the frame's stream position (pts, 100 ns), not the pass count: the same frame gets the same grain on every
-        // run and after a reload. No pts (INT64_MIN): the pass count. The first frame's blocks take a fixed seed.
-        const uint32_t pos = pts == INT64_MIN ? frame_ : uint32_t(uint64_t(pts)) ^ uint32_t(uint64_t(pts) >> 32);
+        // run and after a reload. No pts (INT64_MIN): the frame's number. The first frame's blocks take a fixed seed.
+        const uint32_t pos = pts == INT64_MIN ? uint32_t(frame) : uint32_t(uint64_t(pts)) ^ uint32_t(uint64_t(pts) >> 32);
         struct Params { uint32_t w, h; float threshold, radius, grain; uint32_t iterations, seed, plane; };
         const Params py{ w_, h_, p.thresholdCodes / 255.0f, p.radius, p.grainCodes / 255.0f, p.iterations, pos, 0 };
         const Params pc{ w_ / 2, h_ / 2, p.thresholdCodes / 255.0f, p.radius * 0.5f, p.grainCodes / 255.0f, p.iterations, pos, 1 };
@@ -142,6 +141,9 @@ public:
     ID3D11Texture2D* out() const { return out_.Get(); }
     // median of the last 64 measured passes (copy + both dispatches), the q quantile of the same passes (nearest rank), < 0 = none yet;
     // and how many (the stage cost line)
+    // the finished passes' times: sink(const core::TickSpan&)
+    template <class Sink> void collect(ID3D11DeviceContext* imm, Sink&& sink) { timer_.collect(imm, [&](const core::TickSpan& s) { ms_.push(s.ms()); sink(s); }); }
+    uint64_t oldest() const { return timer_.oldest(); }
     double medianMs() const { return stagecost::UpperMedian(ms_.since(stagecost::Clock::time_point::min())); }
     double pctMs(double q) const { return stagecost::Quantile(ms_.since(stagecost::Clock::time_point::min()), q); }
     uint32_t samples() const { return uint32_t(ms_.v.size()); }
@@ -203,10 +205,9 @@ private:
     bool primed_ = false;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inY_, inUV_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> outY_, outUV_;
-    GpuTimer11 timer_;
+    core::GpuTimer11 timer_;
     stagecost::Window ms_{.cap = 64};   // the last 64 passes, whatever their age
     UINT w_ = 0, h_ = 0;
-    uint32_t frame_ = 0;
     bool ready_ = false;
     std::string why_;
 };

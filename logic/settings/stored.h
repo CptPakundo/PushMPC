@@ -1,27 +1,34 @@
 // The ONE reader and writer of stored settings, over the generated rows (schema/settings.json -> settings_table.h): what a
-// stored value means, what a value is stored as. Pure: a store (platform/store) hands in get / put / del by value name. Every
-// rule is a column of the row (words, reads, range, pin, maxLen, before, mirror); a row is never named here.
+// stored value means, what a value is stored as. Pure: a store hands in get / put / del by value name and says what it is like
+// (Store). Every other rule is a column of the row (words, reads, range, pin, maxLen, before, mirror); a row is never named here.
 #pragma once
 #include <cstring>
 #include <cwchar>
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include "logic/settings/settings.h"
+#include "settings.h"   // its neighbour: engines without the root on their include path read through this file too
 
 namespace pm { namespace stored {
 
 using settings::Desc;
+// What a store is like. versioned: it keeps SettingsVersion, so none means an older build wrote it. typed: a person types it:
+// spaces around a value, "x4" for 4, the spellings of kTyped, the rows' own `reads` words, and the rows only such a store has
+struct Store { bool versioned, typed; };
+// (kRegistryTyped: the registry as the engines of the other systems read it, which also ask it for the rows only a typed store has)
+inline constexpr Store kRegistry{ true, false }, kIni{ false, true }, kRegistryTyped{ true, true };
+
 struct Value { std::wstring text; bool number = false; };   // as text, "" = absent or of no readable type; number: stored as a number
 
-inline bool Stored(const Desc& d) { return std::string_view(d.store) != "none"; }
+inline bool Typed(const Desc& d) { return std::string_view(d.store) == "ini"; }
+inline bool Stored(const Desc& d) { return std::string_view(d.store) != "none" && !Typed(d); }
 inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.store) != "read"; }
 inline bool AsNumber(const Desc& d) { return std::string_view(d.store) == "dword"; }
 inline std::wstring Wide(const char* ascii) { return std::wstring(ascii, ascii + std::strlen(ascii)); }
 template <class T> inline constexpr bool kText = requires(T& t) { t.empty(); };
 
 // the stored value into its member; one the row does not take leaves the member as it is
-template <class T> void ReadValue(const Desc& d, const Value& v, T& out)
+template <class T> void ReadValue(const Desc& d, const Value& v, T& out, Store store = kRegistry)
 {
     const std::wstring& s = v.text;
     const std::wstring_view w = s;
@@ -33,13 +40,26 @@ template <class T> void ReadValue(const Desc& d, const Value& v, T& out)
         if (wire::FindWord(d.words, d.nWords, std::basic_string_view<typename T::value_type>(t))) t.clear();
         out = t;
     } else if (v.number && AsNumber(d)) out = T(s != L"0");
-    else if (const settings::Word* k = wire::FindWord(d.words, d.nReads, w)) out = T(int(k->v));
+    else if (const settings::Word* k = wire::FindWord(d.words, d.nWords, w)) out = T(int(k->v));
+    else if (const settings::Word* t = wire::FindWord(d.typed, store.typed ? d.nTyped : 0, w)) out = T(int(t->v));
     else if (int n = 0; d.pin) { if (wire::Parse(d, w, n)) out = T(n); }
     else if (d.ranged) {   // the number the text starts with
         wchar_t* end = nullptr;
         const auto n = [&] { if constexpr (std::is_floating_point_v<T>) return T(std::wcstod(s.c_str(), &end)); else return std::wcstol(s.c_str(), &end, 10); }();
         if (end != s.c_str() && d.lo <= n && n <= d.hi) out = T(n);
     }
+}
+// a typed text as the row knows it: without the spaces around it, another spelling by the word it stands for, "x4" as 4
+inline std::wstring Plain(const Desc& d, std::wstring s)
+{
+    constexpr const wchar_t* kSpace = L" \t\r\n\v\f";
+    s.erase(0, std::min(s.find_first_not_of(kSpace), s.size()));
+    s.erase(s.find_last_not_of(kSpace) + 1);
+    const auto knows = [&](auto w) { return wire::FindWord(d.words, d.nWords, w) || wire::FindWord(d.typed, d.nTyped, w); };
+    if (knows(std::wstring_view(s))) return s;
+    for (const settings::Spelling& t : settings::kTyped)
+        if (const settings::Word one{ t.word, 0, nullptr }; wire::FindWord(&one, 1, std::wstring_view(s)) && knows(std::string_view(t.means))) return Wide(t.means);
+    return d.ranged && !d.pin && s.size() > 1 && (s[0] == L'x' || s[0] == L'X') ? s.substr(1) : s;
 }
 // what a member is stored as; a value the row does not know is stored as the default
 template <class T> std::wstring TextOf(const Desc& d, const T& m)
@@ -59,19 +79,20 @@ inline const char* MirrorWord(const settings::Mirror& m, double v)
 }
 
 // get(value name) -> Value; every row starts at its own default word
-template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable)
+template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTable, Store store = kRegistry)
 {
     Settings s;
     const long version = std::wcstol(get(settings::kVersionKey).text.c_str(), nullptr, 10);
     for (int i = 0; i < settings::kCount; ++i) {
         const Desc& d = table[i];
-        if (Stored(d)) settings::Visit(s, i, [&](auto& m) {
+        if (Stored(d) || (store.typed && Typed(d))) settings::Visit(s, i, [&](auto& m) {
             using T = std::remove_reference_t<decltype(m)>;
             ReadValue(d, Value{ Wide(d.def) }, m);
-            const Value v = get(d.key);
-            ReadValue(d, v, m);
+            Value v = get(d.key);
+            if (store.typed) v.text = Plain(d, v.text);
+            ReadValue(d, v, m, store);
             if constexpr (!kText<T>) {
-                if (d.before && version < d.before->version && double(m) == d.before->v) m = T(int(d.before->means));
+                if (d.before && store.versioned && version < d.before->version && double(m) == d.before->v) m = T(int(d.before->means));
                 if (d.mirror) {   // an old word that is not what this value would have left there was written later, by an older build: it wins
                     const std::wstring old = get(d.mirror->key).text;
                     const settings::Word* o = wire::FindWord(d.mirror->reads, v.text.empty() ? d.mirror->nAll : d.mirror->nReads, std::wstring_view(old));

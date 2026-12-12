@@ -257,7 +257,7 @@ bool AppleAvailable(std::string& why)
 void AppleCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why)
 {
     const VSVideoInfo* vi = a->getVideoInfo(node);
-    PortableSettings s = LoadPortableSettings([](const char* n) { return ReadSetting(n); });
+    PortableSettings s = LoadPortableSettings();
     std::string sr = ReadSetting("AppleSuperResolution"), fi = ReadSetting("AppleInterpolation"), overrides;
     std::string cleanup = ReadSetting("CleanUp"), cleanupStrength = ReadSetting("CleanUpStrength");   // the temporal noise filter (Auto = off)
     if (const std::string v = AArg(in, a, "enable"); !v.empty()) { s.enable = ParseBool(v, s.enable); overrides += " enable=" + v; }

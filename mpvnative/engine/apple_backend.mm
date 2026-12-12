@@ -18,7 +18,7 @@
 #include "apple_engine.h"
 #include "engine.h"
 #include "held_dedup.h"   // held frames: PushFPS's duplicate test on the quarter-size luma
-#include "platform.h"     // ReadSetting("Dedup"), ParseBool
+#include "platform.h"     // LoadPortableSettings, ParseBool
 
 namespace {
 
@@ -46,8 +46,9 @@ public:
         const apple::Caps& caps = apple::Probe();
         if (!caps.AnyInterpolation()) { why = "no VideoToolbox interpolator on this Mac: " + caps.detail; return false; }
         m_w = int(st.width); m_h = int(st.height); m_bits = Ten(m_fmt) ? 10 : 8;
+        const PortableSettings s = LoadPortableSettings();
         int smoother = 0;
-        if (const std::string s = O(o, "smoother"); !s.empty()) smoother = s == "auto" ? 0 : std::atoi(s.c_str());
+        if (const std::string v = O(o, "smoother"); !v.empty()) smoother = v == "auto" ? 0 : std::atoi(v.c_str());
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
         const double displayHz = std::atof(O(o, "display_fps", "0").c_str());
         const apple::AppleK ak = apple::DecideAppleK(smoother, srcFps, displayHz);
@@ -61,14 +62,14 @@ public:
         if (c.denoise.empty()) c.denoise = "auto";
         c.colour.matrix = st.matrix; c.colour.transfer = st.transfer; c.colour.primaries = st.primaries;
         c.colour.fullRange = st.range == 2;   // AVCOL_RANGE_JPEG
-        c.hudLock = pmvs::hudlock::Parse(O(o, "hud_lock", ReadSetting("HudLock")));   // HUD Lock: auto | on | off (default Auto)
+        c.hudLock = pmvs::hudlock::Parse(O(o, "hud_lock", std::to_string(s.hudLock)));   // HUD Lock: auto | on | off (default Auto)
         m_col = c.colour;
         m_eng.log = [this](const std::string& m) { if (log) log(("apple: " + m).c_str()); };
         std::string info;
         if (!m_eng.Configure(c, why, info)) { why = "apple engine: " + why; return false; }
         if (log) log((std::string("apple: HUD Lock: ") + pmvs::hudlock::ModeName(c.hudLock)).c_str());   // this dylib has no pme::Log
         m_k = std::max(1, m_eng.K());
-        m_dedup = m_k > 1 && ParseBool(O(o, "dedup", ReadSetting("Dedup")), true);   // held frames (Dedup=0 / dedup=no: off)
+        m_dedup = m_k > 1 && ParseBool(O(o, "dedup", std::to_string(s.dedup)), true);   // held frames (Dedup=0 / dedup=no: off)
         const size_t bps = m_bits > 8 ? 2 : 1;
         m_sy = size_t(m_w) * bps; m_sc = size_t((m_w + 1) / 2) * bps;
         const size_t ch = size_t((m_h + 1) / 2);
@@ -295,7 +296,7 @@ extern "C" PMENG_EXPORT void* pme_apple_cvpx_open(int w, int h, int bits, int sm
     auto* c = new CvpxEngine();
     apple::Config cfg;
     cfg.width = w; cfg.height = h; cfg.bits = bits; cfg.k = ak.k; cfg.srcFps = fps > 0 ? fps : 23.976; cfg.sr = "off";
-    cfg.hudLock = pmvs::hudlock::Parse(pmvs::ReadSetting("HudLock"));   // HUD Lock: the setting (default Auto)
+    cfg.hudLock = pmvs::hudlock::FromTri(pmvs::LoadPortableSettings().hudLock);   // HUD Lock: the setting (default Auto)
     // no denoise here: the caller (VLC) shows its own picture for the real frames, so denoised generated frames would
     // alternate with noisy real ones
     cfg.denoise = "off";

@@ -94,17 +94,6 @@ inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const
 {
     return up && (inputs ? (capOnlyInput && p.level > 0) : (p.rung2On || p.halfOn || p.level > 0));
 }
-// P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is no swap when it applies live (the
-// same graph at the running multiplier, multiplier up to built: the ~7080 rule pushcore applySettings enforces) or when the upgrade
-// hold keeps it (S3e: ONE upgrade check for both: the hold's own verdict, isUpgrade = the filter's IsUpgrade; dropping the cap is a
-// cap-only input, so the hold keeps an upgrade only off full groups): then the merged cap stays and the cost step stays offered.
-// sameGraph = the filter's SameGraph (it compares the multiplier first, hence the substitution); built 0 (unknown) = not live
-template <class S, class SameG, class Up>
-inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph, Up isUpgrade, const LadderPos& p)
-{
-    S t = trial; t.multiplier = cur.multiplier;
-    return !((sameGraph(t, cur) && trial.multiplier <= builtMult) || AutoUpgradeHeldLadder(isUpgrade(cur, trial), true, true, p));   // an input: only offFull counts
-}
 // P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
 // from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
 // Unset or invalid = off (identity). Not on rung 2 unless persist (models a load the fast model absorbs).
@@ -361,15 +350,15 @@ inline AdmHandover AdmissionAtHandover(bool admission, int levelWas)
 }
 // P289 (P285 runs 1/2/6: a step down just before or after the quick handover kept the full graph at 2X for 3.1-4.4 s): the
 // quick graph's retire resets the level for the full graph as the swap's retire does (AdmissionNewGraph: full groups,
-// history and clean count reset); the quick start's own grace (8 windows) stays. admission off -> nothing changes.
+// history and clean count reset: reset, posted to the tick); the quick start's own grace (8 windows) stays. admission off -> nothing changes.
 // changed = the level differs from the quick graph's (then one line is logged).
-struct AdmQuickRetire { int level; int histN; int good; bool changed; const char* line; };
-inline AdmQuickRetire AdmissionAtQuickRetire(bool admission, int levelWas, int histN, int good)
+struct AdmQuickRetire { int level; bool reset; bool changed; const char* line; };
+inline AdmQuickRetire AdmissionAtQuickRetire(bool admission, int levelWas)
 {
-    if (!admission) return { levelWas, histN, good, false, nullptr };
+    if (!admission) return { levelWas, false, false, nullptr };
     const AdmNewGraph ng = AdmissionNewGraph(levelWas);
-    if (levelWas == ng.level) return { ng.level, ng.histN, ng.good, false, nullptr };
-    return { ng.level, ng.histN, ng.good, true,
+    if (levelWas == ng.level) return { ng.level, true, false, nullptr };
+    return { ng.level, true, true,
              levelWas == 1 ? "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to 2X midpoints only)"
                            : "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to no generated frames)" };
 }

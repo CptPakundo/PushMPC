@@ -6,7 +6,8 @@
 // pm_components.h; contract: loadComponents(), a release.json against it: checkRelease()); the settings table
 // (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b; its core column -> core_wire_table.h,
 // its routes and the app's layout, schema/layout.json -> the app's pm_settings.js) and the Auto policy data (schema/auto/ ->
-// logic/auto/policy_builtin.h, embedded as exact bytes). `node schema/gen.js` writes what is stale; `--check` only
+// logic/auto/policy_builtin.h, embedded as exact bytes), the tables inside mpv's Lua scripts (settings.json scripts,
+// schema/colour.json: marked blocks, the rest of those files is hand-written). `node schema/gen.js` writes what is stale; `--check` only
 // compares (exit 1 when any output is stale or a table breaks its contract); stale() is the same check for tests.
 // Outputs are LF, byte-exact, so the check is the same on every OS.
 'use strict';
@@ -394,7 +395,7 @@ function generate(j, p = loadPlayers(), c = loadComponents()) {
 // (or the number itself), never typed twice. The header is pure (no OS, no filter include).
 const SHEAD = head('schema/settings.json', 'the JSON');
 const CTYPES = new Set(['bool', 'int', 'enum', 'float', 'double', 'string']);
-const STORES = new Set(['sz', 'dword', 'read', 'none']);
+const STORES = new Set(['sz', 'dword', 'read', 'ini', 'none']);
 
 const fail = (msg) => { throw new Error(`gen: ${msg}`); };
 const c = cEsc;   // C string literal body
@@ -444,7 +445,7 @@ function rows(t) {
         const k = 'kind' in r ? kinds[r.kind] : {};
         const words = r.words || k.words || [], aliases = r.aliases || k.aliases || [];
         const val = new Map(words);
-        if ((r.ctype === 'string') !== /^[a-z][A-Za-z]*$/.test(r.list || '')) fail(`${f}: a text row, and only that, names its list`);
+        if ((r.ctype === 'string' && r.store !== 'ini') !== /^[a-z][A-Za-z]*$/.test(r.list || '')) fail(`${f}: a text row, and only that, names its list`);
         for (const w of Object.keys(r.say || {})) if (!val.has(w)) fail(`${f}: say names ${w}, no word of the row`);
         if (r.range && /float|double/.test(r.ctype) && !(Number(r.step) > 0)) fail(`${f}: a fraction has a step`);
         for (const [a, to] of aliases) if (!val.has(to) || val.has(a)) fail(`${f}: alias ${a} -> ${to}`);
@@ -466,9 +467,9 @@ function rows(t) {
             if (Number(BigInt(had) & BigInt(bits))) fail(`${f}: ${x.field} slice overlaps another row`);
             slices.set(x.field, had + bits);
         }
-        // what the store's reader takes beside the words: never shown, never written
+        // what a store takes beside the words: never shown, never written
         const pairs = (l, what) => (l || []).map(([w, to]) => (val.has(to) ? [w, val.get(to)] : fail(`${f}: ${what} ${w} -> ${to}`)));
-        const reads = pairs(r.reads || k.reads, 'reads'), m = r.mirror, b = r.before;
+        const reads = r.reads || [], m = r.mirror, b = r.before;
         for (const [w] of reads) if (val.has(w) || aliases.some(([a]) => a === w)) fail(`${f}: reads ${w}, a word of the row already`);
         if (m && (!m.key || seenK.has(m.key.toLowerCase()) || m.writes.length !== words.length || m.writes.some(([w]) => !val.has(w)))) fail(`${f}: mirror`);
         if (m) seenK.add(m.key.toLowerCase());
@@ -504,7 +505,7 @@ function routes(t, R = rows(t)) {
 // the row itself says when it cannot: the store only reads it, or noRow with the reason
 const layoutJson = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/layout.json'), 'utf8'));
 function layout(l, R) {
-    const left = new Set(R.filter((x) => x.store !== 'read' && !x.noRow).map((x) => x.key)), ids = new Set();
+    const left = new Set(R.filter((x) => !['read', 'ini'].includes(x.store) && !x.noRow).map((x) => x.key)), ids = new Set();
     const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${R.some((x) => x.key === k) ? 'stands twice, or its row cannot be offered' : 'is no stored setting'}`); };
     for (const t of l.tabs) {
         if (!/^[a-z]+$/.test(t.id) || ids.has(t.id) || !t.label || !t.cards.some((x) => x.rows.length)) fail(`layout: tab ${t.id}: id twice, no label or nothing in it`);
@@ -535,7 +536,7 @@ function needs(x, t, R, P, tabs) {
     });
 }
 function genSettingsJs(t, l = layoutJson()) {
-    const R = rows(t).filter((x) => x.key), P = routes(t), tabs = layout(l, R);
+    const R = rows(t).filter((x) => x.key && x.store !== 'ini'), P = routes(t), tabs = layout(l, R);
     for (const x of hostsOfRoutes(t)) if (!t.hosts[x]) fail(`host ${x} has no name`);
     const of = (x) => { const n = needs(x, t, R, P, tabs); return { notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
         ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}), ...(n.length ? { needs: n } : {}) }; };
@@ -561,19 +562,22 @@ function genSettings(t) {
         '// the last nAll - nReads of them only where the row itself has no value', 'struct Mirror { const char* key; const Word* writes; int nWrites; const Word* reads; int nReads, nAll; };',
         'struct Before { int version; double v, means; };   // a value stored under an older SettingsVersion stands for another one',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
-        '    const Word* words; int nWords; bool ranged; double lo, hi;', '    int nReads;         // words plus those only the store\'s reader takes (behind them in the list)',
+        '    const Word* words; int nWords; bool ranged; double lo, hi;', '    const Word* typed; int nTyped;   // the words only a store typed by hand takes: a list of their own, so no option or page finds them',
         '    bool pin;           // a core row: its default is kept as no value, and any legal number is read (core_wire.h Parse)',
         '    int maxLen;         // text: the most characters (0: no limit)', '    const Before* before; const Mirror* mirror;',
         '    const char* def; unsigned reach; const char* label; const char* tip;',
         '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
-        `inline constexpr const char* kVersion = "${c(t.version.value)}";`, '');
+        `inline constexpr const char* kVersion = "${c(t.version.value)}";`,
+        '// other spellings a store typed by hand takes: word stands for means, on every row that has that word and not the spelling',
+        'struct Spelling { const char* word; const char* means; };', `inline constexpr Spelling kTyped[] = { ${t.typed.map(([w, m]) => `{"${c(w)}", "${c(m)}"}`).join(', ')} };`, '');
     for (const x of R) {
         const num = (v) => (x.ctype === 'string' ? '0' : v);
         const ws = [...x.words.map(([w, v]) => `{"${c(w)}", ${num(v)}, nullptr}`),
             ...x.aliases.map(([a, to]) => `{"${c(a)}", ${num(x.val.get(to))}, "${c(to)}"}`)];
         const plain = (l) => l.map(([w, v]) => `{"${c(w)}", ${v}, nullptr}`);
-        if (ws.length) L.push(`inline constexpr Word kWords_${x.field}[] = { ${[...ws, ...plain(x.reads)].join(', ')} };`);
+        if (ws.length) L.push(`inline constexpr Word kWords_${x.field}[] = { ${ws.join(', ')} };`);
+        if (x.reads.length) L.push(`inline constexpr Word kTyped_${x.field}[] = { ${plain(x.reads).join(', ')} };`);
         if (x.before) L.push(`inline constexpr Before kBefore_${x.field} = { ${x.before.join(', ')} };`);
         const m = x.mirror;
         if (m) L.push(`inline constexpr Word kWrites_${x.field}[] = { ${plain(m.writes).join(', ')} }, kReads_${x.field}[] = { ${plain([...m.reads, ...m.alone]).join(', ')} };`,
@@ -586,7 +590,7 @@ function genSettings(t) {
         const n = x.words.length + x.aliases.length, [lo, hi] = x.rng || ['0', '0'];
         const takes = P.map((r) => !r.state(x)), on = engines.filter((e) => P.some((r, i) => takes[i] && r.engine === e));
         L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
-            + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, ${n + x.reads.length}, ${x.core.length > 0}, ${x.maxLen || 0}, `
+            + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, ${x.reads.length ? 'kTyped_' + x.field : 'nullptr'}, ${x.reads.length}, ${x.core.length > 0}, ${x.maxLen || 0}, `
             + `${x.before ? '&kBefore_' + x.field : 'nullptr'}, ${x.mirror ? '&kMirror_' + x.field : 'nullptr'}, "${c(x.default)}", `
             + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}},`);
     }
@@ -695,9 +699,28 @@ function genPolicy() {
     return L.join('\n');
 }
 
+// ---- the tables inside a hand-written Lua file: each stands between two marker lines, everything else there is the file's own.
+// scripts (settings.json) = the script options mpv.conf may set, per file; colour.json = mpv's colour names -> H.273 codes
+const luaVal = (v) => (typeof v === 'string' ? `"${cEsc(v)}"` : /^-?\d+$/.test(v.source) ? v.source : fail(`Lua value ${JSON.stringify(v)}`));
+const luaTable = (name, o) => `local ${name} = {\n${Object.entries(o).map(([k, v]) => `    ["${cEsc(k)}"] = ${luaVal(v)},`).join('\n')}\n}`;
+function spliceLua(text, rel, src, tables) {
+    const open = `-- ${head(src, 'the JSON')}`, close = '-- end of the generated tables';
+    const [before, ...rest] = text.split(`${open}\n`), end = (rest[0] || '').indexOf(`${close}\n`);
+    if (rest.length !== 1 || end < 0 || rest[0].slice(0, end).includes('-- GENERATED')) fail(`${rel}: the marker lines of ${src} must stand there once each`);
+    return `${before}${open}\n${Object.entries(tables).map(([n, o]) => luaTable(n, o)).join('\n')}\n${rest[0].slice(end)}`;
+}
+function genLua() {
+    const rd = (rel) => JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? { source: ctx.source } : v));
+    const out = {}, colour = rd('schema/colour.json');
+    const put = (rel, src, tables) => { out[rel] = spliceLua(out[rel] ?? fs.readFileSync(path.join(root, rel), 'utf8'), rel, src, tables); };
+    for (const [rel, opts] of Object.entries(rd('schema/settings.json').scripts)) put(rel, 'schema/settings.json', { opts });
+    for (const rel of colour.files) put(rel, 'schema/colour.json', colour.tables);
+    return out;
+}
+
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
-const all = () => ({ ...generate(load()), 'logic/settings/settings_table.h': genSettings(settingsTable()),
+const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
     'logic/auto/policy_builtin.h': genPolicy() });
