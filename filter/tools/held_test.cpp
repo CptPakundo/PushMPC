@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <deque>
 #include <format>
+#include <functional>
 #include <map>
 #include <random>
 #include <set>
@@ -1545,13 +1546,22 @@ static void TestSeekForget()
     Check(k.slotOf.size() == 1 && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
           k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
           "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
-    for (int i = 0; i < 4; ++i) {   // C20: the route arming in Auto with nothing queued starts the queue over on each of its ways in, one row each
-        const pushmpc::core::HeldQueue::Arming a{ true, 1, false }; pushmpc::core::HeldQueue fresh; auto& p = i == 0 ? q : fresh; const std::vector<uint8_t> blob = q.routeGate.Export(); int n = 0;
-        if (i) b.queue(Job{ 200u + 10u * i }, 3); const size_t jobs = b.jobs.size(); const uint64_t e = b.epoch; p.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); if (i == 3) fresh.routeGate.CarryFrom(q.routeGate);
-        const bool armed = i == 1 ? p.gateCarry(q.routeGate, a, false, b, k) : i == 2 ? p.gateAdopt(blob.data(), blob.size(), a, false, b, k).value_or(false) : i == 3 ? p.gateRearm(a, false, b, k)
-                         : [&] { pushmpc::core::HeldQueue quick; while (n < 600 && !quick.fed(true, ++n % 2 == 0, { true, 1, true }, false, b, k)) {} n = 0; while (n < 600 && !q.fed(true, ++n % 2 == 0, a, false, b, k)) {} return quick.routeGate.Armed() && q.routeGate.Armed(); }();   // may arm false (the quick graph): its gate arms, nothing starts over
-        Check(armed && jobs > 0 && b.jobs.empty() && p.readyGraph.empty() && k.slotOf.empty() && b.epoch == e + 1, std::format("held queue: the route armed in Auto ({}) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten",
-              i == 0 ? "fed" : i == 1 ? "carried from the quick graph" : i == 2 ? "adopted from the graph before" : "kept as the quick graph stays")); }
+    // C20: the route arming in Auto with nothing queued starts the queue over on each of its ways in, one row each (a table of ways)
+    using pushmpc::core::HeldQueue;
+    auto onTwos = [&](HeldQueue& h, bool quick) { int n = 0; while (n < 600 && !h.fed(true, ++n % 2 == 0, { true, 1, quick }, false, b, k)) {} return h.routeGate.Armed(); };   // a gate fed on twos
+    const std::pair<const char*, std::function<bool(HeldQueue&)>> ways[] = {
+        { "fed", [&](HeldQueue& p) { HeldQueue quick; return onTwos(quick, true) && onTwos(p, false); } },   // may arm false (the quick graph): its gate arms, nothing starts over
+        { "carried from the quick graph", [&](HeldQueue& p) { return p.gateCarry(q.routeGate, { true, 1, false }, false, b, k); } },
+        { "adopted from the graph before", [&](HeldQueue& p) { const auto blob = q.routeGate.Export(); return p.gateAdopt(blob.data(), blob.size(), { true, 1, false }, false, b, k).value_or(false); } },
+        { "kept as the quick graph stays", [&](HeldQueue& p) { p.routeGate.CarryFrom(q.routeGate); return p.gateRearm({ true, 1, false }, false, b, k); } } };
+    for (int i = 0; i < 4; ++i) {   // fed on the queue itself; each other way hands that armed gate to a fresh queue
+        HeldQueue fresh; auto& p = i == 0 ? q : fresh;
+        if (i) b.queue(Job{ 200u + 10u * i }, 3);
+        const size_t jobs = b.jobs.size(); const uint64_t e = b.epoch;
+        p.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17);
+        Check(ways[i].second(p) && jobs > 0 && b.jobs.empty() && p.readyGraph.empty() && k.slotOf.empty() && b.epoch == e + 1,
+              std::format("held queue: the route armed in Auto ({}) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten", ways[i].first));
+    }
 }
 // held_queue.h: the queue's own steps of the core's pump (the core reads the tests and feeds the graph): a tested frame waits and the
 // re-timer places it, a frame it drops goes, the head pair goes with its frame, the final flush, the oldest frame queued
