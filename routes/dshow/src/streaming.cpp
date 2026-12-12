@@ -504,7 +504,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 // P71: a seek while playing gets no Run (its two grace windows): the first groups after the flush run cold
                 // (pushcore keeps their timings out of the costs, cold_groups.h); their late frames are no evidence for a
                 // step down. Armed here, not at EndFlush: the 250 ms windows would run out before the first delivery.
-                AdmPost(pm::step::PostGrace(pm::kSeekGraceWindows));
+                AdmPost(pm::step::PostGrace(pm::step::kParams.graceSeek));
                 Log(std::format("first submit after flush: pts {:.3f} s, {:.1f} ms after BeginFlush", rtStart / 1e7, QpcMs(Qpc() - m_flushStartQpc)));
             }
             m_coreDisc = false; m_firstAfterFlush = false;

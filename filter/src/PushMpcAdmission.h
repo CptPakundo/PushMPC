@@ -231,8 +231,6 @@ inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, b
 }
 // the level sent from one read of the word (replaces LadderSentConsistent's re-read loop)
 inline int LadderSentWord(uint64_t v, bool rung2Avail) { const LadderWord w = LadderUnpack(v); return LadderLevelSent(LadderWanted(w.pos.level, w.pos.rung2On), rung2Avail); }
-// P71: the grace windows a seek gets (armed at the first submit after the flush; Run gives the same two)
-constexpr int kSeekGraceWindows = 2;
 
 class HoldExcuse {
 public:

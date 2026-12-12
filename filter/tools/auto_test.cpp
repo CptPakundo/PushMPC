@@ -4645,7 +4645,7 @@ int main()
                 }
             };
             int withGrace = 0, without = 0;
-            seeks(kSeekGraceWindows, withGrace);
+            seeks(pm::step::kParams.graceSeek, withGrace);
             seeks(0, without);
             check(withGrace == 0 && without == 20, L"seek storm: the cold groups' late windows after a seek step nothing down (without grace: every seek)",
                   std::format(L"{} step downs (no grace: {})", withGrace, without));

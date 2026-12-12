@@ -146,7 +146,7 @@ void CPushMpcFilter::AdmissionTick()
     const int64_t q = Qpc();
     const bool rateChanged = m_admRateChanged.exchange(false);
     const bool flushed = m_admFlushed.exchange(false) || rateChanged;
-    if (!flushed && QpcMs(q - m_admQpc) < 250.0) return;
+    if (!flushed && QpcMs(q - m_admQpc) < pm::step::kParams.windowMs) return;
     const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
     // P645: a new graph's ladder reset (raised off this thread by Rung2NewGraph), then the pending half's tick and the cap sweep;
@@ -627,7 +627,7 @@ void CPushMpcFilter::AdmissionTick()
     if (win.oldWouldStep) {
         // P376 (P375 critic a): log only, nothing changes: the old rule would have stepped down here
         ++m_oldWouldStep;
-        if (m_oldStepGate.Allow(QpcMs(q), 5000.0))
+        if (m_oldStepGate.Allow(QpcMs(q), pm::step::kParams.oldRuleLogMs))
             Log(std::format("FG admission: the old rule would have stepped down here: {} of {} generated frames late by the old stamp in {:.2f} s ({} by the rule in use); no step down (held-on-time rule) [P376: would-be step-downs {}, lines held back since the last {}]",
                 win.oldLate, win.oldPres + win.oldLate, 0.25 * win.oldN, win.oldHeld, m_oldWouldStep, m_oldStepGate.TakeHeld()));
     }
