@@ -918,10 +918,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     }
     bool pastDeadline(double aheadMs = 0.0) {
         if (!haveClock || !queuedFrames()) return false;
-        double head = std::numeric_limits<double>::max();
-        for (const auto& p : pendingIn) head = std::min(head, double(p.pts) / 1e4);
-        for (const auto& kv : waiting) head = std::min(head, double(kv.second.pts) / 1e4);
-        if (repair.busy()) head = std::min(head, double(repair.frame().pts) / 1e4);   // round 7: the frame whose repair is under way
+        const double head = double(oldest(repair.busy() ? &repair.frame() : nullptr)->pts) / 1e4;   // round 7: the frame under repair counts
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         const double cost = deadlineLeadMs();   // P361: graph p95 or the measured hand-off p95, the larger
         return pushmpc::held::PastDeadline(now, (cost > 0 ? cost : 0.0) + std::max(0.0, aheadMs), anySent, lastSentPtsMs, head, releaseMarginMs());
@@ -944,11 +941,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // cascade's future ends), then the frame's source repair under way, then a graph slot.
     void deadlineSnapshot() {
         const char* why = "nothing (it goes at this pump)";
-        uint64_t headSeq = 0; double headPts = 0; bool have = false;
-        auto consider = [&](uint64_t s, int64_t pts) { if (!have || double(pts) / 1e4 < headPts) { headSeq = s; headPts = double(pts) / 1e4; have = true; } };
-        for (const auto& p : pendingIn) consider(p.seq, p.pts);
-        for (const auto& kv : waiting) consider(kv.second.seq, kv.second.pts);
-        if (repair.busy()) consider(repair.frame().seq, repair.frame().pts);
+        const Pending* h = oldest(repair.busy() ? &repair.frame() : nullptr);
+        const bool have = h != nullptr; const uint64_t headSeq = have ? h->seq : 0; const double headPts = have ? double(h->pts) / 1e4 : 0;
         bool inPending = false; for (const auto& p : pendingIn) inPending |= p.seq == headSeq;
         if (!have) why = "no frame";
         else if (repair.busy() && repair.frame().seq == headSeq) why = "its source repair (span work under way)";
@@ -3028,7 +3022,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // queue switching off or a drain: the armed reads then never wait (HeldFrames.h ArmedReadModeOf)
     int pumpHeld(bool final, bool noRead = false, bool deadlineOnly = false) {
         using namespace pushmpc::held;
-        std::vector<Action> acts;
         while (!pendingIn.empty()) {
             if (noRead) break;   // TEST ONLY (PUSHMPC_TEST_ARMED_READ_DEFER, submit's tail pump): no result read here; the graph feed below runs
 
@@ -3098,11 +3091,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             }
             seqFeedSite = 2; routeFeed(p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
             const uint64_t seq = p.seq;
-            const bool disc = (p.flags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0 || !p.compared;
             repair.ingested(seq, p.slot, p.copyValue);
-            waiting.emplace(seq, p);
-            pendingIn.pop_front();
-            acts.clear();
             // repair mode: a held frame is repaired, not dropped (its parts get their in-betweens at the source rate)
             // round 17: without a span stream the re-timer drops a held frame (its slot then shows the span's generated
             // frame) only where the repair gate would let a whole-frame lay-in through: the drawn evidence, a phase-locked
@@ -3110,23 +3099,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             // path dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held).
             // Round 18: Animation On no longer opens it (ContentGate), as for the lay-ins
             const bool dropOk = RepairGate(haveSettings && animationGate(settings.heldFrames), true, repeat, cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
-            retimer.Push(seq, isHeld && retimingOn(routeReads()) && !repairMode() && holdRetimeWanted() && dropOk, disc, acts);
-            for (const auto& a : acts) {
-                if (a.kind == Action::Drop) {
-                    if (auto wd = waiting.find(a.frame); wd != waiting.end()) {
-                        routeProof(a.frame, wd->second.pts, "a wholly held frame, its span re-timed whole");
-                        if (planner.trace()) veyra::log::info("pushcore", std::format("repair trace: re-timer drop of source frame {} (pts {:.3f} s)", a.frame, double(wd->second.pts) / 1e7));
-                    }
-                    waiting.erase(a.frame); ++st.heldDropped;
-                }
-                else readyGraph.push_back({a.frame, a.multiplier, a.gap, multiplier});
+            for (const auto& [gone, pts] : tested(isHeld && retimingOn(routeReads()) && !repairMode() && holdRetimeWanted() && dropOk, multiplier)) {
+                ++st.heldDropped;
+                if (!pts) continue;
+                routeProof(gone, *pts, "a wholly held frame, its span re-timed whole");
+                if (planner.trace()) veyra::log::info("pushcore", std::format("repair trace: re-timer drop of source frame {} (pts {:.3f} s)", gone, double(*pts) / 1e7));
             }
         }
-        if (final && retimer.Waiting()) {
-            acts.clear();
-            retimer.Flush(acts);
-            for (const auto& a : acts) readyGraph.push_back({a.frame, a.multiplier, a.gap, multiplier});
-        }
+        if (final) releaseHeld(multiplier);
         st.heldSpans = retimer.Spans();
         int heldBy = 0;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
         for (;;) {
@@ -3163,11 +3143,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 p437Seq = UINT64_MAX;
             }
             else if (transientOnly(routeReads()) && !TransientReady(r.seq, final, tAnyStat, tLastStat)) break;   // the live flash test's look-ahead
-            readyGraph.pop_front();
-            auto it = waiting.find(r.seq);
-            if (it == waiting.end()) continue;
-            Pending p = it->second;
-            waiting.erase(it);
+            std::optional<Pending> got = take();
+            if (!got) continue;
+            Pending& p = *got;
             // every frame in repair mode (a01e74f repaired only frames whose pair spanned one source frame and only after
             // a 96-frame gate on wholly held frames: 3 of 300 frames on TV anime, where an offline replay finds 400 of 900).
             // Round 7: the repair runs as a sequence (SourceRepairStage::begin, then repairAdvance at the top of this loop); the frame

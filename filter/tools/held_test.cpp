@@ -1583,6 +1583,27 @@ static void TestSeekForget()
     q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 1, 17); q.armStart(false, lb, k);
     Check(q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2 && b.jobs.empty(), "held queue: the route arming with nothing queued starts it over: the plans and the keys are forgotten");
 }
+// held_queue.h: the queue's own steps of the core's pump (the core reads the tests and feeds the graph): a tested frame waits and the
+// re-timer places it, a frame it drops goes, the head pair goes with its frame, the final flush, the oldest frame queued
+static void TestQueueFeed()
+{
+    pushmpc::core::HeldQueue q; q.retimer.Configure(4, 8);
+    for (uint64_t s = 0; s < 4; ++s) {
+        pushmpc::core::Pending p; p.seq = s; p.pts = int64_t(100 - s * 10); p.compared = true; p.flags = s == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0u;
+        q.pendingIn.push_back(p);
+    }
+    const auto d0 = q.tested(false, 4); const auto d1 = q.tested(true, 4); const auto d2 = q.tested(false, 5);   // 1 held: dropped at 2
+    Check(d0.empty() && d1.empty() && d2.size() == 1 && d2[0].first == 1 && d2[0].second == 90 && !q.waiting.count(1) && q.waiting.count(0) && q.waiting.count(2) &&
+          q.readyGraph.size() == 2 && q.readyGraph[0].k == 4 && q.readyGraph[1].seq == 2 && q.readyGraph[1].gap == 2 && q.readyGraph[1].k == 5 && q.pendingIn.size() == 1,
+          "held queue: a tested frame waits, its pairs keep the multiplier they were asked at, a frame the re-timer drops goes and is handed back with its pts");
+    const auto t0 = q.take(); q.waiting.erase(2); const auto t2 = q.take();
+    q.tested(true, 6); q.releaseHeld(6);   // 3 held: it waits for the next distinct frame until the final flush
+    Check(t0 && t0->seq == 0 && !q.waiting.count(0) && !t2 && q.readyGraph.size() == 1 && q.readyGraph[0].seq == 3 && q.readyGraph[0].k == 6 && q.retimer.Waiting() == 0,
+          "held queue: the head pair goes with its frame (none when the frame went since); the final flush hands a held frame on");
+    pushmpc::core::Pending rep; rep.seq = 9; rep.pts = 50;
+    const auto* o1 = q.oldest(&rep); const auto* o2 = q.oldest(nullptr); q.waiting.clear(); const auto* o3 = q.oldest(nullptr);
+    Check(o1 == &rep && o2 && o2->seq == 3 && !o3, "held queue: the oldest frame by pts counts the frame under repair; none when nothing is queued");
+}
 
 static void TestSourceRing()
 {
@@ -2754,6 +2775,7 @@ int main()
     TestRepeatCadence();
     TestSourceRing();
     TestSeekForget();
+    TestQueueFeed();
     TestSchedulerDup();
     TestHoldShed();
     TestQuickGraph();
