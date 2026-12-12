@@ -25,12 +25,13 @@ inline stored::Value RegRead(HKEY k, const wchar_t* name)
     return type == REG_SZ || type == REG_EXPAND_SZ ? stored::Value{ s.c_str() } : stored::Value{};
 }
 inline std::wstring RegReadStr(HKEY k, const wchar_t* name) { return RegRead(k, name).text; }
-inline Settings LoadSettings()
+// store, route: as stored::Read (the hosts read it as a typed store, for their player route: platform.h StoredSettings)
+inline Settings LoadSettings(stored::Store store = stored::kRegistry, RouteId route = kRouteCount)
 {
-    HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    const Settings s = stored::Read([&](const char* name) { return RegRead(k, stored::Wide(name).c_str()); });
-    RegCloseKey(k);
+    HKEY k = nullptr;   // no key: every value absent (RegRead)
+    RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k);
+    const Settings s = stored::Read([&](const char* name) { return RegRead(k, stored::Wide(name).c_str()); }, settings::kTable, store, route);
+    if (k) RegCloseKey(k);
     return s;
 }
 namespace detail {
@@ -49,6 +50,6 @@ inline bool SaveAll(const Settings& s)   // the whole set; only UpdateSettings c
 }  // namespace detail
 
 // The ONE writer of the settings (the property page, the companion app): fn(Settings&) gets them as stored now, under the lock
-template <class F> StoreSave UpdateSettings(F&& fn) { return UpdateStored(names::kSettingsWriteMutexWin, LoadSettings, detail::SaveAll, fn); }
+template <class F> StoreSave UpdateSettings(F&& fn) { return UpdateStored(names::kSettingsWriteMutexWin, [] { return LoadSettings(); }, detail::SaveAll, fn); }
 
 }  // namespace pm

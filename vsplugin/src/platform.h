@@ -132,14 +132,13 @@ template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store st
 {
     return pm::stored::Read([&](const char* name) { return pm::stored::Value{ pm::stored::Wide(get(name)) }; }, pm::settings::kTable, store, route);
 }
-// this system's own store, as ReadSetting reads it: settings.ini, on Windows the registry
+// this system's own store: on Windows the registry by its one reader (typed values, D18), elsewhere settings.ini. route: the player
+// route, for what it says of a row itself (settings.json routes[].defaults, routes[].byOption)
 #ifdef _WIN32
-inline constexpr pm::stored::Store kHostStore = pm::stored::kRegistryTyped;
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return pm::LoadSettings(pm::stored::kRegistryTyped, route); }
 #else
-inline constexpr pm::stored::Store kHostStore = pm::stored::kIni;
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, pm::stored::kIni, route); }
 #endif
-// route: the player route, for what it says of a row itself (settings.json routes[].defaults, routes[].byOption)
-inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, kHostStore, route); }
 // a player's options or a plugin's arguments over them, by the rows' option names (stored.h Over): opt(name) = the text given or "".
 // given: " name=text" per option given
 template <class Opt> pm::Settings WithOptions(pm::Settings s, Opt&& opt, std::string* given = nullptr)
