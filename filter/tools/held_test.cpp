@@ -1060,7 +1060,7 @@ struct Run {
     HoldPlan Plan(int f, AnimMode mode, uint32_t flags) const
     {
         const TransientMarks z{};
-        return PlanHolds(mode, flags, true, r[size_t(f)], objs[size_t(f)], f >= 2 ? tm[size_t(f - 2)] : z, tm[size_t(f - 1)], tm[size_t(f)], g[0].w, g[0].h);
+        return PlanHolds(mode, flags, r[size_t(f)], objs[size_t(f)], f >= 2 ? tm[size_t(f - 2)] : z, tm[size_t(f - 1)], tm[size_t(f)], g[0].w, g[0].h);
     }
 };
 static uint32_t MaskIn(const HoldPlan& p, int x0, int x1, int y0, int y1)
@@ -1122,11 +1122,11 @@ static void TestRound5Plans()
         Check(run.tm[6].flash && !run.tm[5].flash && !run.tm[7].flash, "round 5 flash: the flash frame is found, its neighbours are not");
         const HoldPlan a = run.Plan(6, AnimMode::Full, kHoldTransients), b = run.Plan(7, AnimMode::Full, kHoldTransients), c = run.Plan(8, AnimMode::Full, kHoldTransients);
         Check(a.whole && a.nearest && b.whole && b.nearest && !c.whole, "round 5 flash: pairs (5, 6) and (6, 7) show the nearest real frame, whole picture; (7, 8) does not");
-        const TransientMarks z{};
-        const HoldPlan live = PlanHolds(AnimMode::Full, kHoldTransients | kHoldLiveTransients, false, run.r[6], run.objs[6], z, run.tm[5], run.tm[6], sc.w, sc.h);
-        const HoldPlan liveOff = PlanHolds(AnimMode::Full, kHoldTransients, false, run.r[6], run.objs[6], z, run.tm[5], run.tm[6], sc.w, sc.h);
+        // live action (the animation gate closed at the compose): the whole plan is held only with the every-video flag
+        const uint32_t every = kHoldTransients | kHoldLiveTransients;
+        const bool live = PickCompose(run.Plan(6, AnimMode::Full, every), every, false, false, 0).hold, liveOff = PickCompose(a, kHoldTransients, false, false, 0).hold;
         const HoldPlan offMode = run.Plan(6, AnimMode::Off, kHoldTransients);
-        Check(live.whole && !liveOff.whole && !offMode.whole, "round 5 flash: held on live action with the every-video flag, not without it, not in mode Off");
+        Check(live && !liveOff && !offMode.whole, "round 5 flash: held on live action with the every-video flag, not without it, not in mode Off");
         RegionFrame fr = run.r[6]; fr.transient = true;
         Check(fr.transient, "round 5 flash: the frame carries the repair gate mark");
     }
@@ -1144,11 +1144,10 @@ static void TestRound5Plans()
         const HoldPlan flashOnly = run.Plan(6, AnimMode::Full, kHoldTransients | kHoldLiveTransients);
         const HoldPlan both = run.Plan(6, AnimMode::Full, kHoldTransients | kHoldUnexplained);
         const HoldPlan offMode = run.Plan(6, AnimMode::Off, kHoldUnexplained);
-        const TransientMarks z{};
-        const HoldPlan live = PlanHolds(AnimMode::Full, kHoldUnexplained | kHoldTransients | kHoldLiveTransients, false, run.r[6], run.objs[6], z, run.tm[5], run.tm[6], sc.w, sc.h);
-        Check(flashOnly.cells == 0 && both.cells == p.cells && offMode.cells == 0 && live.cells == 0 && !live.whole,
+        const bool live = PickCompose(p, kHoldUnexplained | kHoldTransients | kHoldLiveTransients, false, false, 0).hold;   // the gate closed at the compose
+        Check(flashOnly.cells == 0 && both.cells == p.cells && offMode.cells == 0 && !live,
               "P55 pop-in: its own switch (Flash protection alone holds no smear, both = pop-in alone), not in mode Off, not on live action (" +
-              std::to_string(flashOnly.cells) + " / " + std::to_string(both.cells) + " / " + std::to_string(offMode.cells) + " / " + std::to_string(live.cells) + ")");
+              std::to_string(flashOnly.cells) + " / " + std::to_string(both.cells) + " / " + std::to_string(offMode.cells) + " / " + std::to_string(live) + ")");
     }
     // two shots on one dark background: the share of changed cells says "no cut" and the plan holds objects; what is
     // composed follows the cut guard's answer alone: held (1) or not known (-1) = only a whole hold, a real frame
@@ -1162,7 +1161,7 @@ static void TestRound5Plans()
         std::vector<int16_t> nx, ny;
         const TransientMarks z{};
         const uint32_t flags = kHoldUnexplained | kHoldLineArt;
-        const HoldPlan p = PlanHolds(AnimMode::Full, flags, true, r, ClassifyObjects(r, MatchBlocks(shot[0], shot[1], r, kCellChangeCodes), {}, {}, &nx, &ny), z, z, z, 160, 90);
+        const HoldPlan p = PlanHolds(AnimMode::Full, flags, r, ClassifyObjects(r, MatchBlocks(shot[0], shot[1], r, kCellChangeCodes), {}, {}, &nx, &ny), z, z, z, 160, 90);
         HoldPlan flash; flash.whole = true;
         std::string wrong;
         for (const int guard : { 1, -1, 0 }) {
@@ -1174,9 +1173,9 @@ static void TestRound5Plans()
     }
     // the show class from the cadence
     {
-        ShowClassifier twos, ones, cg;
-        for (int i = 0; i < 400; ++i) { twos.Push(i % 3 ? 2.f : 1.f, true); ones.Push(i % 4 ? 1.f : 2.f, true); cg.Push(1.f, i % 10 == 0); }
-        Check(twos.Provisional() == ShowClass::TvLimited && ones.Provisional() == ShowClass::Feature && cg.Provisional() == ShowClass::MixedCg, "round 5 show class: twos -> TV limited, ones -> feature, gate mostly closed -> mixed CG");
+        ShowClassifier twos, ones;
+        for (int i = 0; i < 400; ++i) { twos.Push(i % 3 ? 2.f : 1.f); ones.Push(i % 4 ? 1.f : 2.f); }
+        Check(twos.Provisional() == ShowClass::TvLimited && ones.Provisional() == ShowClass::Feature, "round 5 show class: twos -> TV limited, ones -> feature");
     }
 }
 
@@ -1271,17 +1270,17 @@ static void TestFilmTime()
         for (uint32_t i = 0; i < 40; ++i) ch.idx.push_back(5 * 32 + 5 + i % 8 + (i / 8) * 32);
         ch.x0 = 5; ch.x1 = 12; ch.y0 = 5; ch.y1 = 9;
         const TransientMarks z{};
-        const HoldPlan hp = PlanHolds(AnimMode::CameraOnly, kHoldFilmTime, true, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
-        const HoldPlan hn = PlanHolds(AnimMode::CameraOnly, 0u, true, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
+        const HoldPlan hp = PlanHolds(AnimMode::CameraOnly, kHoldFilmTime, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
+        const HoldPlan hn = PlanHolds(AnimMode::CameraOnly, 0u, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
         Check(hp.nearest && std::fabs(hp.tSwitch - 0.6f) < 1e-6f && hp.redrawn == 1 && hp.slid == 1 && hp.cells > 0 && !hn.nearest,
               "P9: film time holds the drawn part (switch at 0.6), the pan stays the generator's; off without the flag");
         // round 17: a scene cut between the pair's frames: nothing is planned and the plan says cut (the compose then leaves
         // the cut guard's frames alone); a flash keeps its own whole-picture hold (its test comes first)
         RegionFrame rc = r; rc.cut = true;
         TransientMarks fl{}; fl.flash = true;
-        const HoldPlan hc = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, rc, { pan, ch }, z, z, z, 32, 18);
-        const HoldPlan hf = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, rc, { pan, ch }, z, z, fl, 32, 18);
-        const HoldPlan hk = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, r, { pan, ch }, z, z, z, 32, 18);
+        const HoldPlan hc = PlanHolds(AnimMode::CameraOnly, kHoldTransients, rc, { pan, ch }, z, z, z, 32, 18);
+        const HoldPlan hf = PlanHolds(AnimMode::CameraOnly, kHoldTransients, rc, { pan, ch }, z, z, fl, 32, 18);
+        const HoldPlan hk = PlanHolds(AnimMode::CameraOnly, kHoldTransients, r, { pan, ch }, z, z, z, 32, 18);
         Check(hc.cut && !hc.any() && hf.whole && !hf.cut && !hk.cut && hk.cells > 0, "scene cut: the pair is marked cut with nothing held (a flash keeps its whole hold; no cut, the object is held)");
     }
     // round 17: the repair gate without the drawn evidence: a game's dropped frame (wholly held, no lock) stays as it is; a

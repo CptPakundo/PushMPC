@@ -3074,7 +3074,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 // a partly changed frame stays with the graph (where the source repair runs its held parts are repaired)
                 isHeld = IsHeld(d, heldTolerant());
                 repeat = repeatOf(d.valid, d);
-                if (wantGrid) { planner.queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat, holdAnimNow.load(std::memory_order_relaxed)); }
+                if (wantGrid) { planner.queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat); }
                 heldRatio.Push(isHeld);   // a repeat is no drawing hold (round 16: no anime-only processing from it)
                 isHeld = isHeld || repeat;
                 if (isHeld) ++st.heldFrames;
