@@ -2,6 +2,7 @@
 #pragma once
 #include "pmml/pmml.h"
 #include "pmml/upscale.h"
+#include "../../logic/settings/utf8.h"   // a UTF-8 text as the path it names: every file pmml opens by name (D20)
 
 #include <chrono>
 #include <map>

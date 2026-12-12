@@ -35,7 +35,7 @@ using pmvs::ml::Planes16;
 bool Is10(uint32_t f) { return f == PMENG_FMT_YUV420P10 || f == PMENG_FMT_P010; }
 bool IsSemi(uint32_t f) { return f == PMENG_FMT_NV12 || f == PMENG_FMT_P010; }
 
-bool FileThere(const std::string& p) { if (FILE* f = std::fopen(p.c_str(), "rb")) { std::fclose(f); return true; } return false; }
+bool FileThere(const std::string& p) { if (FILE* f = pm::stored::Open(p, "rb")) { std::fclose(f); return true; } return false; }
 bool RuntimePresent(const std::string& d) { return !d.empty() && FileThere(d + "/graphs/synth-yuv.onnx"); }
 
 // the ml_runtime option, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs; stored = the MlRuntime row)

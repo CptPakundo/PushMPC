@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include "utf8.h"      // the stored text's one conversion (Wide, Bytes) and the path it names
 #include "settings.h"   // its neighbour: engines without the root on their include path read through this file too
 
 namespace pm { namespace stored {
@@ -24,35 +25,6 @@ inline bool Typed(const Desc& d) { return std::string_view(d.store) == "ini"; }
 inline bool Stored(const Desc& d) { return std::string_view(d.store) != "none" && !Typed(d); }
 inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.store) != "read"; }
 inline bool AsNumber(const Desc& d) { return std::string_view(d.store) == "dword"; }
-// a stored text (UTF-8, D17) and its wide form (UTF-16 on Windows, UTF-32 elsewhere), both ways: the one conversion. A byte that
-// starts no UTF-8 character is held as U+DC00 + byte and given back as that byte, so a path row comes back as it went in (D5)
-inline std::wstring Wide(std::string_view s)
-{
-    std::wstring w;
-    for (size_t i = 0, n; i < s.size(); i += n) {
-        const auto at = [&](size_t k) { return k < s.size() ? unsigned(static_cast<unsigned char>(s[k])) : 0u; };
-        const unsigned c = at(i), len = c < 0x80 ? 1 : c < 0xC0 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF8 ? 4 : 0;
-        unsigned u = len > 1 ? c & (0x7F >> len) : c;
-        for (n = 1; n < len && (at(i + n) & 0xC0) == 0x80; ++n) u = (u << 6) | (at(i + n) & 0x3F);
-        if (len == 0 || n < len || u < (len == 2 ? 0x80u : len == 3 ? 0x800u : len == 4 ? 0x10000u : 0u) || u > 0x10FFFF || (u >> 11) == 0x1B) { w += wchar_t(0xDC00 + c); n = 1; }
-        else if (u > 0xFFFF && sizeof(wchar_t) == 2) w += { wchar_t(0xD7C0 + (u >> 10)), wchar_t(0xDC00 | (u & 0x3FF)) };
-        else w += wchar_t(u);
-    }
-    return w;
-}
-inline std::string Bytes(std::wstring_view w)
-{
-    std::string s;
-    for (size_t i = 0; i < w.size(); ++i) {
-        unsigned u = unsigned(w[i]);
-        if (u - 0xD800 < 0x400 && i + 1 < w.size() && unsigned(w[i + 1]) - 0xDC00 < 0x400) u = 0x10000 + ((u - 0xD800) << 10) + (unsigned(w[++i]) - 0xDC00);
-        else if (u - 0xDC80 < 0x80) { s += char(u - 0xDC00); continue; }   // a byte Wide held
-        const int n = u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4;
-        s += char(n == 1 ? u : (0xF00 >> n) | (u >> (6 * (n - 1))));
-        for (int k = n - 2; k >= 0; --k) s += char(0x80 | ((u >> (6 * k)) & 0x3F));
-    }
-    return s;
-}
 template <class T> inline constexpr bool kText = requires(T& t) { t.empty(); };
 template <class T> T Of(double word) { if constexpr (std::is_floating_point_v<T>) return T(word); else return T(int(word)); }   // a word's value in the member's kind
 

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "pm_root.h"
+#include "../../../logic/settings/utf8.h"   // the folder as UTF-8 text, as every sink opens it (D20)
 namespace pm {
 
 #if defined(_WIN32)
@@ -100,9 +101,9 @@ inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored
 inline std::string MlRuntimeDirA(const MlMarks& marks, [[maybe_unused]] const std::string& storedOffWindows = {})
 {
 #if defined(_WIN32)
-    try { return MlRuntimeFolder(StoredMlRuntime(), marks).string(); } catch (...) { return {}; }
+    try { return stored::Text(MlRuntimeFolder(StoredMlRuntime(), marks)); } catch (...) { return {}; }
 #else
-    return MlRuntimeFolder(storedOffWindows, marks).string();
+    return stored::Text(MlRuntimeFolder(storedOffWindows, marks));
 #endif
 }
 

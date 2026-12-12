@@ -11,6 +11,7 @@
 #include "../../vsplugin/src/platform.h"   // ReadSetting: the hosts' reader by name
 #include <cstdlib>
 #include <format>
+#include <fstream>
 #include <map>
 #include <set>
 #include <vector>
@@ -252,6 +253,19 @@ LOGIC_MODULE(settings) {
             RegCloseKey(k);
             const std::string raw = "\xFF\xC0\xAF\xED\xB2\x80 caf\xC3\xA9 \xF0\x9F\x98\x80";   // not UTF-8 (a stray byte, an overlong, a surrogate), then UTF-8
             CHECK(stored::Bytes(stored::Wide(raw)) == raw && stored::Wide("caf\xC3\xA9 \xF0\x9F\x98\x80") == L"café \U0001F600");
+        }
+        {   // a text names its file whatever its characters (D20): the folder made by a wide name, opened through the one home from its
+            // UTF-8 bytes (Open, Path) and given back as them (Text); a narrow open reads the bytes through the code page and misses it
+            const std::wstring pid = std::to_wstring(GetCurrentProcessId());
+            const std::filesystem::path dir = std::filesystem::temp_directory_path() / (L"pm-caf\u00e9-\u4e2d-" + pid);
+            std::filesystem::create_directories(dir);
+            std::ofstream(dir / L"m.param", std::ios::binary) << "7767517";
+            const std::string text = stored::Text(dir.parent_path()) + "\\pm-caf\xC3\xA9-\xE4\xB8\xAD-" + stored::Bytes(pid), acp = std::to_string(GetACP()) + ": ";
+            std::string viaOpen(7, ' '), viaPath;
+            if (std::FILE* f = stored::Open(text + "/m.param", "rb")) { viaOpen.resize(std::fread(viaOpen.data(), 1, 7, f)); std::fclose(f); }
+            std::getline(std::ifstream(stored::Path(text + "/m.param")), viaPath);
+            CHECK_EQ(acp + viaOpen + " " + viaPath + (stored::Text(dir) == text ? "" : " Text differs"), acp + "7767517 7767517");
+            std::filesystem::remove_all(dir);
         }
         // the page shows the defaults, every stored value changes behind it, the user changes one row: only that row is applied
         const Settings shown; Settings stored; settings::Poison(stored); Settings want = stored; want.deband = kOff;
