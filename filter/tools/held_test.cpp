@@ -1552,7 +1552,7 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
 // While the deband applies, frame s's held test reads the sources of s and s - 1, the flash test those of s and s - 2.
 // A frame that was not debanded (the deband just switched on or off) is read from its own slot, never from another
 // frame's copy that happens to sit at the same ring index.
-// frame_keys.h: what a seek forgets (FramePlanner::forget, SourceRepairStage::forget) and the RGB copy of a repaired frame
+// frame_keys.h: what a seek forgets (FramePlanner::forget, SpanKeys::forget) and the RGB copy of a repaired frame
 static void TestSeekForget()
 {
     struct Job { uint64_t seq = 0, epoch = 0; bool plan = false; };
@@ -1566,10 +1566,10 @@ static void TestSeekForget()
     b.queue(Job{ 100 }, 3);
     Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
 
-    pushmpc::core::SpanKeys k; k.rgb.assign(3, k.kNone);
-    for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
-    k.stale(11);
-    Check(k.rgbFind(11) < 0 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2, "span keys: a repaired frame's RGB copy is not served again, the others are");
+    pushmpc::core::SpanKeys k; k.rgb.assign(3, {});
+    for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), s * 2, 17); k.rgb[k.rgbTurn()] = k.version(s); }
+    Check(k.laidIn(11, 99) == 99 && k.rgbFind(11) < 0 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2 && k.slotOf[11].value == 99,
+          "span keys: a repaired frame's RGB copy is not served again (its wait value is the lay-in's), the others are");
     k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12); k.guardPair = { 10, 12 };
     k.forget();
     Check(k.slotOf.empty() && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&

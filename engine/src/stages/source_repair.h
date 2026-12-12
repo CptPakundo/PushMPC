@@ -65,7 +65,7 @@ public:
     void lowSpanEager(bool quickGateArmed);   // with the open: see lowEager
 
     // the frames: every tested frame's slot; a frame taken for the graph while its repair runs
-    void ingested(uint64_t seq, uint32_t slot) { keys.ingested(seq, slot, IngressRing::kIngressSlots); }
+    void ingested(uint64_t seq, uint32_t slot, uint64_t value) { keys.ingested(seq, slot, value, IngressRing::kIngressSlots); }
     void begin(Pending p, const ReadyGraph& r) { repJob.active = true; repJob.p = std::move(p); repJob.r = r; repairStart(); }
     int repairAdvance(bool& done);   // runs the steps; done = every step's lay-in issued (the frame may go to the graph; always within this call)
     bool busy() const { return repJob.active; }
@@ -136,7 +136,7 @@ private:
     uint64_t lowEager = 0;
     // ---- RGB copies, the midpoint and the span stream's line pass
     pushmpc::RegionRepair repairPass;
-    std::vector<RgbSlot> rgbSlots;                             // the RGB copies (which frame each holds: keys.rgb)
+    std::vector<RgbSlot> rgbSlots;                             // the RGB copies (which frame and version each holds: keys.rgb)
     SpanKeys keys;                                             // every frame key above and below: a seek forgets them
     RgbSlot repSlots[pushmpc::RegionRepair::kMaxParts];        // the span stream's frames of this source frame's parts
     // Midpoint-only span streams (2x black boxes; HeldFrames.h PlanMidpoints): AMD AMF FRC (AMD driver) or FSR 3.1 frame

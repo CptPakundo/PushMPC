@@ -3133,7 +3133,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             seqFeedSite = 2; routeFeed(p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
             const uint64_t seq = p.seq;
             const bool disc = (p.flags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0 || !p.compared;
-            repair.ingested(seq, p.slot);
+            repair.ingested(seq, p.slot, p.copyValue);
             waiting.emplace(seq, p);
             pendingIn.pop_front();
             acts.clear();

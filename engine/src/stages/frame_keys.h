@@ -56,24 +56,29 @@ private:
     void planJob(uint64_t f) { Job pj; pj.seq = f; pj.epoch = epoch; pj.plan = true; jobs.push_back(std::move(pj)); }
 };
 
-// the source repair's frame keys: the ingress slot of every tested frame, the frame each RGB copy holds (one key per RGB slot), the pair
+// the source repair's frame keys: the ingress slot and version of every tested frame, the frame and version each RGB copy holds (one key per
+// RGB slot; a version is the frame's wait value: a repair of the frame gives it a new one, so its old copy misses), the pair
 // each span stream holds, the pair the cut guard tested last (PushCoreSpanGuard.h), the span decisions and the future ends repaired ahead
 // (the cascade). The core's seek calls forget() here: the stage has no seek call of its own.
 struct SpanKeys {
     static constexpr uint64_t kNone = UINT64_MAX;
-    std::map<uint64_t, uint32_t> slotOf;
-    std::vector<uint64_t> rgb; uint32_t rgbNext = 0;
+    struct Version { uint64_t seq = kNone, value = kNone; bool operator==(const Version&) const = default; };
+    struct Ingress { uint32_t slot = 0; uint64_t value = kNone; };
+    std::map<uint64_t, Ingress> slotOf;
+    std::vector<Version> rgb; uint32_t rgbNext = 0;
     uint64_t pairA = kNone, pairB = kNone, lowPairA = kNone, lowPairB = kNone;
     std::pair<uint64_t, uint64_t> guardPair{ kNone, kNone };
     std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint8_t> spanDecision;   // (d0, d1, pair start) -> SpanRoute for the whole span
     std::set<uint64_t> repairedAhead;
 
-    void ingested(uint64_t seq, uint32_t slot, size_t slots) { while (slotOf.size() > slots) slotOf.erase(slotOf.begin()); slotOf[seq] = slot; }
-    int rgbFind(uint64_t seq) const { auto it = std::find(rgb.begin(), rgb.end(), seq); return it == rgb.end() ? -1 : int(it - rgb.begin()); }
+    void ingested(uint64_t seq, uint32_t slot, uint64_t value, size_t slots) { while (slotOf.size() > slots) slotOf.erase(slotOf.begin()); slotOf[seq] = { slot, value }; }
+    Version version(uint64_t seq) const { auto it = slotOf.find(seq); return it == slotOf.end() ? Version{} : Version{ seq, it->second.value }; }
+    // the frame was laid in again (a repair): value is its new wait value, which the caller hands on
+    uint64_t laidIn(uint64_t seq, uint64_t value) { if (auto it = slotOf.find(seq); it != slotOf.end()) it->second.value = value; return value; }
+    int rgbFind(uint64_t seq) const { const Version v = version(seq); auto it = std::find(rgb.begin(), rgb.end(), v); return v.seq == kNone || it == rgb.end() ? -1 : int(it - rgb.begin()); }
     uint32_t rgbTurn() { return uint32_t(rgbNext++ % rgb.size()); }   // the RGB slot a new copy goes to (the oldest)
-    void stale(uint64_t seq) { for (auto& r : rgb) if (r == seq) r = kNone; }   // the frame was repaired: its RGB copy is not its picture now
     void forget() {
-        slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); pairA = pairB = lowPairA = lowPairB = kNone; std::fill(rgb.begin(), rgb.end(), kNone);
+        slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); pairA = pairB = lowPairA = lowPairB = kNone;
         guardPair = { kNone, kNone };
     }
 };

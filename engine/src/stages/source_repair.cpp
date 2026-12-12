@@ -80,13 +80,11 @@ int SourceRepairStage::issueLayIn() {
         gpu_->imm->CopySubresourceRegion(on_.slots->inSlots[j.slot].tex.Get(), 0, 0, 0, 0, repairOut.Get(), 0, nullptr);
         if (gpu_->hrFail(gpu_->imm4->Signal(gpu_->fence11.Get(), ++gpu_->value11), "D3D11 Signal(repair)")) return PUSHCORE_ERROR;
         for (uint32_t i = 0; i < j.produced; ++i) repSlots[i].readyValue11 = gpu_->value11;
-        // the RGB copy of this frame (if any) is stale now
-        keys.stale(j.seq);
         any = true; repairedParts += j.produced;
     }
     if (any) {
         gpu_->imm4->Flush();
-        target->copyValue = gpu_->value11;   // the graph waits for the repaired slot
+        target->copyValue = keys.laidIn(j.seq, gpu_->value11);   // the graph waits for the repaired slot; the frame's RGB copy misses from now
         ++repairedFrames; repairedWholly += j.wholly;
         repairedSeq.insert(j.seq);   // the route block's repaired share, counted when it goes to the graph
         while (repairedSeq.size() > 64) repairedSeq.erase(repairedSeq.begin());
