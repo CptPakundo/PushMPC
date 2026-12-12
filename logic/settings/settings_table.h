@@ -570,31 +570,31 @@ template <class S> S ForRoute(S s, RouteId r)
     }
     return s;
 }
-// what a route itself says of a row (routes[].defaults, routes[].byOption, routes[].autoKeeps). word: its own default where nothing is stored, as a store
+// what a route itself says of a row (routes[].defaults, routes[].byOption, routes[].keeps). word: its own default where nothing is stored, as a store
 // typed by hand takes it (nullptr: the row's). byOption: the route takes the row from its option alone, the stored value is not its own
-// autoKeeps: the option text "auto" means not given there
-struct RouteRow { RouteId route; int row; const char* word; bool byOption, autoKeeps; };
+// keeps: the option text that means not given there (nullptr: none)
+struct RouteRow { RouteId route; int row; const char* word; bool byOption; const char* keeps; };
 inline constexpr RouteRow kRouteRows[] = {
-    {kRouteMpvNvl, 0, nullptr, false, true},
-    {kRouteMpvNvl, 1, nullptr, false, true},
-    {kRouteMpvNvl, 3, nullptr, false, true},
-    {kRouteMpvNvl, 11, nullptr, false, true},
-    {kRouteMpvNvl, 22, nullptr, false, true},
-    {kRouteMpvNvl, 23, nullptr, false, true},
-    {kRouteMpvNvl, 24, nullptr, false, true},
-    {kRouteMpvNvl, 25, nullptr, false, true},
-    {kRouteMpvNvl, 29, nullptr, false, true},
-    {kRouteMpvNvl, 31, nullptr, false, true},
-    {kRouteVsMl, 1, nullptr, true, false},
-    {kRouteVsMl, 71, nullptr, true, false},
-    {kRouteVsMl, 72, nullptr, true, false},
-    {kRouteMpvVulkan, 27, "Off", false, false},
-    {kRouteMpvMl, 71, nullptr, true, false},
-    {kRouteMpvMlModule, 0, nullptr, true, false},
-    {kRouteMpvMlModule, 1, nullptr, true, false},
-    {kRouteMpvMlModule, 71, nullptr, true, false},
-    {kRouteMpvMlModule, 73, nullptr, true, false},
-    {kRouteMpvApple, 1, nullptr, true, false},
+    {kRouteMpvNvl, 0, nullptr, false, "auto"},
+    {kRouteMpvNvl, 1, nullptr, false, "auto"},
+    {kRouteMpvNvl, 3, nullptr, false, "auto"},
+    {kRouteMpvNvl, 11, nullptr, false, "auto"},
+    {kRouteMpvNvl, 22, nullptr, false, "auto"},
+    {kRouteMpvNvl, 23, nullptr, false, "auto"},
+    {kRouteMpvNvl, 24, nullptr, false, "auto"},
+    {kRouteMpvNvl, 25, nullptr, false, "auto"},
+    {kRouteMpvNvl, 29, nullptr, false, "auto"},
+    {kRouteMpvNvl, 31, nullptr, false, "auto"},
+    {kRouteVsMl, 1, nullptr, true, nullptr},
+    {kRouteVsMl, 71, nullptr, true, nullptr},
+    {kRouteVsMl, 72, nullptr, true, nullptr},
+    {kRouteMpvVulkan, 27, "Off", false, nullptr},
+    {kRouteMpvMl, 71, nullptr, true, nullptr},
+    {kRouteMpvMlModule, 0, nullptr, true, nullptr},
+    {kRouteMpvMlModule, 1, nullptr, true, nullptr},
+    {kRouteMpvMlModule, 71, nullptr, true, nullptr},
+    {kRouteMpvMlModule, 73, nullptr, true, nullptr},
+    {kRouteMpvApple, 1, nullptr, true, nullptr},
 };
 
 }  // namespace pm
