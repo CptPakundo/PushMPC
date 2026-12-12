@@ -66,10 +66,10 @@ struct HeldQueue {
         auto n = waiting.extract(readyGraph.front().seq); readyGraph.pop_front();
         return n ? std::optional<Pending>(std::move(n.mapped())) : std::nullopt;
     }
-    // a seek: its frames and the re-timer go, and with them what the planner (its book, under its lock) and the source repair (SpanKeys)
+    // a seek: its frames and the re-timer go, and with them what the planner (its book, under the book's lock) and the source repair (SpanKeys)
     // remember of them. The core's only way to forget either
     template <class Book>
-    void startOver(LockedBook<Book> book, SpanKeys& keys) {
+    void startOver(Book& book, SpanKeys& keys) {
         pendingIn.clear(); waiting.clear(); readyGraph.clear(); retimer.Reset();
         book.forget();
         keys.forget();
@@ -77,7 +77,7 @@ struct HeldQueue {
     // the route arms: the queue starts with the next source frame when nothing is queued; when
     // it arms again while a disarm still drains the queue, the frames in it simply take the route again
     template <class Book>
-    void armStart(bool repairBusy, LockedBook<Book> book, SpanKeys& keys) { if (!queued(repairBusy)) startOver(book, keys); }
+    void armStart(bool repairBusy, Book& book, SpanKeys& keys) { if (!queued(repairBusy)) startOver(book, keys); }
 };
 
 }  // namespace pushmpc::core

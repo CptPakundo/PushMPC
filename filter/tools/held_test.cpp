@@ -1556,7 +1556,7 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
 static void TestSeekForget()
 {
     struct Job { uint64_t seq = 0, epoch = 0; bool plan = false; };
-    pushmpc::core::PlanBook<Job, int> b; std::mutex mx; const pushmpc::core::LockedBook<decltype(b)> lb{ mx, b };
+    pushmpc::core::PlanBook<Job, int> b;
     for (uint64_t s = 0; s < 8; ++s) b.queue(Job{ s }, 3);
     Job made; made.seq = 2; made.epoch = b.epoch; b.done(made, 7, 32);
     pushmpc::core::SpanKeys k; k.rgb.assign(3, {});
@@ -1566,12 +1566,12 @@ static void TestSeekForget()
     k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12); k.guardPair = { 10, 12 };
     pushmpc::core::HeldQueue q; q.pendingIn.resize(1); q.readyGraph.push_back({ 2, 2, 1, 2 }); q.waiting[3] = {};
     int out = 0; const uint64_t epoch = b.epoch; Job late; late.seq = 3; late.epoch = epoch;
-    q.armStart(false, lb, k);   // the route arms while frames are queued: nothing is forgotten
+    q.armStart(false, b, k);   // the route arms while frames are queued: nothing is forgotten
     bool kept = q.pendingIn.size() == 1 && q.waiting.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3;
-    q.pendingIn.clear(); q.waiting.clear(); q.armStart(true, lb, k);   // nothing queued, a frame's repair under way
+    q.pendingIn.clear(); q.waiting.clear(); q.armStart(true, b, k);   // nothing queued, a frame's repair under way
     Check(kept && q.readyGraph.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3, "held queue: the route arming with frames queued or a repair under way keeps them, the plans and the keys");
     q.pendingIn.resize(1); q.waiting[3] = {};
-    q.startOver(lb, k); b.done(late, 9, 32);   // a seek; a plan the thread finishes after it
+    q.startOver(b, k); b.done(late, 9, 32);   // a seek; a plan the thread finishes after it
     Check(q.pendingIn.empty() && q.waiting.empty() && q.readyGraph.empty() && b.jobs.empty() && b.plans.empty() && !b.anyQueued && !b.anyPlanQueued && !b.anyPlanDone && b.epoch == epoch + 1 && !b.take(2, out) && !b.take(3, out),
           "plan book: a seek drops the queued frames, the planner's jobs and plans, and a plan made for the epoch before it is not kept");
     b.queue(Job{ 100 }, 3);
@@ -1580,7 +1580,7 @@ static void TestSeekForget()
     Check(k.slotOf.empty() && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
           k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
           "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
-    q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 1, 17); q.armStart(false, lb, k);
+    q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 1, 17); q.armStart(false, b, k);
     Check(q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2 && b.jobs.empty(), "held queue: the route arming with nothing queued starts it over: the plans and the keys are forgotten");
 }
 // held_queue.h: the queue's own steps of the core's pump (the core reads the tests and feeds the graph): a tested frame waits and the
