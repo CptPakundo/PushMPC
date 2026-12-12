@@ -147,6 +147,7 @@ struct Settings {
     std::wstring portableDevice; // "" = Auto (the best Vulkan GPU), cpu (the CPU engine), a number or a part of a name; the file's bytes, one a character
     PortableMotion portableMotion = PortableMotion::Auto;
     int portableThreads = 0;     // 0 = all hardware threads (at most 16)
+    int transitionRules = kAuto; // kAuto (on), kOff, 1 = on: fades and dissolves get their own rules (mpv's Vulkan engine)
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)

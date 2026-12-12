@@ -119,7 +119,7 @@ public:
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && s.dedup != 0;
         m_holdOn = m_k > 1 && s.subtitleHold == 1;
-        m_transitions = m_k > 1 && ParseBool(Opt(o, "transitions", ReadSetting("TransitionRules")), true);
+        m_transitions = m_k > 1 && s.transitions != 0;
         m_rules.holdFlashes = s.holdTransients == 1;   // Flash protection: off unless On (P51)
         // lookahead 3 (twos, threes and fours) where the output slots allow it, else 2
         const int look = m_dedup ? ((3 + 1) * m_k + 2 <= 28 ? 3 : 2) : 0;

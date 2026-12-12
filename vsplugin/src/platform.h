@@ -128,6 +128,7 @@ struct PortableSettings {
     int holdTransients = -1; // HoldTransients ("Flash protection"): -1 Auto (off, P51), 0 off, 1 on: flashes held instead of interpolated
     int hudLock = -1;        // HudLock (HUD Lock, "steady logos"): -1 Auto (composes only while a still overlay over a moving picture is found), 0 off, 1 on
     std::string fgMethod;    // FgMethod, as far as the pmml engines go: "" Auto (and the methods they do not have) | PushFlow | VFG-EMA (backend.h IsVfgEmaMethod)
+    int transitions = -1;    // TransitionRules: -1 Auto (on), 0 off, 1 on
     std::string motion = "auto";     // PortableMotion: auto (hybrid where NVIDIA optical flow is there, else the block matcher) | blocks | nvof | hybrid
 };
 // a switch that is no setting (an engine option of its own): 0 / off / false / no, 1 / on / true / yes; else def
@@ -180,6 +181,7 @@ inline PortableSettings FromStored(const pm::Settings& p)
     s.subtitleHold = p.subtitleHold;
     s.holdTransients = p.holdTransients;
     s.hudLock = p.hudLock;
+    s.transitions = p.transitionRules;
     s.motion = kMotion[int(p.portableMotion)];
     s.fgMethod = p.fgMethod == pm::FgMethod::VfgEma ? "VFG-EMA" : p.fgMethod == pm::FgMethod::PushFlow ? "PushFlow" : "";
     return s;
