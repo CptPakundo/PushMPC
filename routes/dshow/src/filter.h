@@ -589,8 +589,8 @@ private:
     // a05: the admission tick's grace windows (delivery thread only). Other threads post (pm::step::Posted: a new graph, a grace at least n);
     // the tick top takes the posts
     int m_admGrace = 2;
-    std::atomic<uint32_t> m_admPosted = 0;
-    void AdmPost(const pm::step::Posted& p) { uint32_t was = m_admPosted.load(); while (!m_admPosted.compare_exchange_weak(was, pm::step::PostedPack(pm::step::PostFold(pm::step::PostedUnpack(was), p)))) {} }
+    std::atomic<uint64_t> m_admPosted = 0;
+    void AdmPost(const pm::step::Posted& p, bool nextGraph = false) { pm::step::PostAdd(m_admPosted, p, pm::LadderUnpack(m_ladWord.load()).epoch + (nextGraph ? 1u : 0u)); }   // R2: keyed by the graph word it belongs to (nextGraph: the word this writer moves to after the post)
     // P659: the ladder's published state is ONE word (pm::LadderWord: graph epoch, cap, level, half, rung 2). Writers: the
     // admission tick (LadderStore: compare-exchange against the word it read) and the copier's new graph (NewGraph: epoch + 1).
     // The read-only views below keep the old names for the readers (a write through them does not compile)

@@ -398,7 +398,7 @@ LOGIC_MODULE(step_move)
         { "counts only keep the grace", "c", 4, 0, 0, 4 }, { "a swap's start touches nothing of the state and is kept through the fold", "s n2 f8", 3, 0, 0, 8, true }, { "two new graphs are one", "n2 f8 n2", 3, 0, 0, 2 },
     };
     const auto runPosts = [](const PostRow& w) {
-        uint32_t word = 0; std::istringstream ps(w.posts);
+        uint64_t word = 0; std::istringstream ps(w.posts);
         for (std::string p; ps >> p;) {
             const int n = std::atoi(p.c_str() + 1);
             word = PostedPack(PostFold(PostedUnpack(word), p[0] == 'f' ? PostGrace(n) : p[0] == 'n' ? PostOf(RuleOf(Graph::Reload), n) : p[0] == 's' ? PostSwapStart() : PostOf(RuleOf(Graph::QuickRetire), n)));
@@ -434,7 +434,7 @@ LOGIC_MODULE(step_move)
     // the word, r consume the reset, p take the posts); every interleaving of the three and three (20), then two ticks at rest. The old
     // graph leaves histN 3, good 5, grace 0. A row holds when the first tick that reads the new word has the ladder reset, both counts
     // at 0 and a grace above 0, and no later tick resets the ladder again, in every interleaving; strict = that grace is the posted 2
-    // (counted, not asked: a tick on the old word may take the post early). Not in the rows: a severe grace window on such a tick.
+    // (R2, asked of a row that holds: a post is keyed by its graph word, a tick that read the old word leaves it).
     // The pieces are the host's own: PostFold, TakePosted, LadderTickTopReset, LadderWordNewGraph
     struct OrderRow { const char* name; const char* writer; const char* tick; bool holds; };
     const OrderRow orders[] = {
@@ -449,12 +449,12 @@ LOGIC_MODULE(step_move)
         for (int mask = 0; mask < 64; ++mask) {   // bit i set: slot i is the writer's next action, else the tick's
             int bits = 0; for (int i = 0; i < 6; ++i) bits += mask >> i & 1;
             if (bits != 3) continue;
-            std::atomic<uint64_t> word = pm::LadderPack({}); std::atomic<uint32_t> post = 0; bool raised = false;
+            std::atomic<uint64_t> word = pm::LadderPack({}); std::atomic<uint64_t> post = 0; bool raised = false;
             const uint32_t epochWas = pm::LadderUnpack(word.load()).epoch;
             Evidence e; e.histN = 3; e.good = 5; int grace = 0; uint64_t seen = word.load();
             uint64_t wNow = seen; bool gotReset = false; Posted got; bool judged = false, ok = true, strict = true, again = false;
             const auto tickAct = [&](char a) {
-                if (a == 'w') wNow = word.load(); else if (a == 'r') { gotReset = raised; raised = false; } else got = PostedUnpack(post.exchange(0));
+                if (a == 'w') wNow = word.load(); else if (a == 'r') { gotReset = raised; raised = false; } else got = PostTake(post, pm::LadderUnpack(wNow).epoch);
             };
             const auto tickEnd = [&] {   // the rest of the tick: the ladder top's verdict, the take, one window (a grace window is left out, another one counts)
                 const bool reset = pm::LadderTickTopReset(gotReset, seen, wNow, 0); seen = wNow;
@@ -467,7 +467,7 @@ LOGIC_MODULE(step_move)
             for (int i = 0; i < 6; ++i) {
                 if (mask >> i & 1) {
                     const char a = w.writer[wi++];
-                    if (a == 'P') post = PostedPack(PostFold(PostedUnpack(post.load()), PostOf(RuleOf(Graph::Reload), 2))); else if (a == 'R') raised = true; else pm::LadderWordNewGraph(word, 0);
+                    if (a == 'P') PostAdd(post, PostOf(RuleOf(Graph::Reload), 2), epochWas + 1); else if (a == 'R') raised = true; else pm::LadderWordNewGraph(word, 0);
                 } else { tickAct(w.tick[ti++]); if (ti == 3) tickEnd(); }
             }
             for (int rest = 0; rest < 2; ++rest) { for (int i = 0; i < 3; ++i) tickAct(w.tick[i]); tickEnd(); }
@@ -477,7 +477,15 @@ LOGIC_MODULE(step_move)
     for (const OrderRow& w : orders) {
         int failed = 0, notStrict = 0; runOrder(w, failed, notStrict);
         std::printf("  step order: %s: %d of 20 fail, %d more with the grace one window short\n", w.name, failed, notStrict);
-        CHECK((failed == 0) == w.holds);
+        CHECK((failed == 0) == w.holds && !(w.holds && notStrict));
+    }
+    {   // R2: the key. A post of graph word 5 stays for a tick that read word 4, with the floors folded into it; the tick on word 5 takes all; an older key is taken
+        std::atomic<uint64_t> w = 0;
+        PostAdd(w, PostGrace(8), 4); PostAdd(w, PostOf(RuleOf(Graph::Reload), 2), 5); PostAdd(w, PostGrace(3), 4);
+        const Posted early = PostTake(w, 4); const bool left = !early.reset && early.graceFloor == 0 && w.load() != 0;
+        const Posted t = PostTake(w, 5); const bool took = t.reset && t.graceSet == 2 && t.graceFloor == 3 && w.load() == 0;
+        PostAdd(w, PostGrace(2), 3); const bool older = PostTake(w, 7).graceFloor == 2 && w.load() == 0;
+        CHECK(left && took && older);
     }
     CHECK(!RunMoveRow({ "planted: a wrong number is seen", "", "D 0 4 3", "costAsk=2" }) && !RunMoveRow({ "planted: an unknown field is seen", "", "D 0 4 3", "costAsks=3" }));
 }

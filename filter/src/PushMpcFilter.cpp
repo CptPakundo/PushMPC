@@ -106,7 +106,7 @@ STDMETHODIMP CPushMpcFilter::GetPages(CAUUID* pPages)
 void CPushMpcFilter::NewGraph(pm::step::Graph site, int level, int grace)
 {
     const pm::step::GraphRule& rule = pm::step::RuleOf(site);   // R1: the count rule is the site's row
-    AdmPost(pm::step::PostOf(rule, grace));   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
+    AdmPost(pm::step::PostOf(rule, grace), rule.ladder);   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
     if (!rule.ladder) return;   // P667: the ladder's own half-step and the late take-over keep the ladder
     m_rung2Avail = false;
     m_ladderReset = true;   // P645: m_rungs.ctl at the next admission tick top (raised before the word, so the tick re-reads)
@@ -175,7 +175,7 @@ void CPushMpcFilter::AdmissionTick()
         m_rungs.ctl = ladTop.was;
     }
     // F1: the posts are taken AFTER the word read and the reset consume (pm::step::kTickTopRead): a tick that sees a new graph's word sees its post
-    const pm::step::Posted posted = pm::step::PostedUnpack(m_admPosted.exchange(0));   // a05: what other threads posted since the last tick
+    const pm::step::Posted posted = pm::step::PostTake(m_admPosted, pm::LadderUnpack(m_ladSeen).epoch);   // a05: what other threads posted since the last tick; R2: a post of a newer graph word than the one read above stays for that graph's tick
     m_admGrace = pm::step::TakePosted(m_ev, m_admGrace, posted);
     if (posted.swapStart) { m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0; }   // P278: the swap's excuse counts start again
     pm::AdmRec rec; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2a: the record (log-only): state at entry

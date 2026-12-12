@@ -130,10 +130,10 @@ inline Plan PlanRung2Lost(const Rungs& r) { Plan m; m.kind = Move::Rung2Lost; m.
 // one word, folded where it is posted, taken at the tick top.
 // A new graph is ONE event for the tick (F1): its writer posts (P), raises the ladder reset (R), then moves the word (W); the tick top reads
 // the word (w), consumes the reset (r), then takes the posts (p). So a tick that reads a new graph's word has its reset and its post; a
-// tick in flight on the old word may take the post early (its own window is then the first grace window). The host's two sequences
+// tick in flight on the old word leaves the post (R2: a post is keyed by the epoch of the graph word it belongs to). The host's two sequences
 // (NewGraph, the top of AdmissionTick) are written in these orders; the rows of tests/contract/step_trace.cpp run every interleaving.
 inline constexpr char kNewGraphWrite[] = "PRW", kTickTopRead[] = "wrp";
-struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started
+struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; uint32_t graph = 0; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started; the epoch of the graph word it belongs to
 // The count rule a new graph carries (R1), one row per site: ladder = the ladder starts over (its reset is raised, the word moves to the next
 // epoch); counts = the window history and the clean count start over; grace = the new graph's grace is set (else kept as it runs). The
 // handover and the live FG change under the upscaler step keep both to the retire (P659, P707); the ladder's own half-step and the late
@@ -150,12 +150,13 @@ inline const GraphRule& RuleOf(Graph g) { return kGraphRules[size_t(g)]; }
 inline Posted PostOf(const GraphRule& r, int grace) { return { r.counts, r.grace ? grace : -1, 0 }; }   // grace: the new graph's
 inline Posted PostGrace(int atLeast) { return { false, -1, atLeast }; }
 inline Posted PostSwapStart() { return { false, -1, 0, true }; }
-inline uint32_t PostedPack(const Posted& p) { return (p.swapStart ? 1u << 17 : 0u) | (p.reset ? 1u << 16 : 0u) | uint32_t(p.graceSet + 1) << 8 | uint32_t(p.graceFloor); }
-inline Posted PostedUnpack(uint32_t v) { return { (v >> 16 & 1u) != 0, int(v >> 8 & 0xFFu) - 1, int(v & 0xFFu), (v >> 17 & 1u) != 0 }; }
-// the posts in their order as one: a set grace replaces a floor posted before it, a floor after it holds
+inline uint64_t PostedPack(const Posted& p) { return uint64_t(p.graph) << 32 | (p.swapStart ? 1u << 17 : 0u) | (p.reset ? 1u << 16 : 0u) | uint32_t(p.graceSet + 1) << 8 | uint32_t(p.graceFloor); }
+inline Posted PostedUnpack(uint64_t v) { return { (v >> 16 & 1u) != 0, int(v >> 8 & 0xFFu) - 1, int(v & 0xFFu), (v >> 17 & 1u) != 0, uint32_t(v >> 32) }; }
+// the posts in their order as one: a set grace replaces a floor posted before it, a floor after it holds; the newer graph word is the key
 inline Posted PostFold(Posted was, const Posted& add)
 {
     was.reset = was.reset || add.reset; was.swapStart = was.swapStart || add.swapStart;
+    if (int32_t(add.graph - was.graph) > 0) was.graph = add.graph;
     if (add.graceSet >= 0) { was.graceSet = add.graceSet; was.graceFloor = 0; }
     was.graceFloor = std::max(was.graceFloor, add.graceFloor);
     return was;
@@ -165,6 +166,26 @@ inline int TakePosted(Evidence& e, int grace, const Posted& p)
 {
     if (p.reset) { e.histN = 0; e.good = 0; }
     return std::max(p.graceSet >= 0 ? p.graceSet : grace, p.graceFloor);
+}
+
+// R2: a post is taken by a tick that read its graph word or a newer one; a tick that read an OLDER word leaves the whole posted word in place
+// (a floor or a swap start folded into it waits with it: its order against the set grace is in the fold). The writer of a new graph keys its
+// post before the word moves: the epoch read + 1 (the word then moves by at least one, so a key is never ahead of the word)
+inline bool PostDue(const Posted& p, uint32_t epochRead) { return int32_t(p.graph - epochRead) <= 0; }
+template <class AtomicU64> inline void PostAdd(AtomicU64& word, Posted p, uint32_t graph)
+{
+    p.graph = graph;
+    uint64_t was = word.load();
+    while (!word.compare_exchange_weak(was, PostedPack(PostFold(PostedUnpack(was), p)))) {}
+}
+template <class AtomicU64> inline Posted PostTake(AtomicU64& word, uint32_t epochRead)
+{
+    uint64_t was = word.load();
+    for (;;) {
+        const Posted p = PostedUnpack(was);
+        if (!PostDue(p, epochRead)) return {};
+        if (word.compare_exchange_weak(was, 0)) return p;
+    }
 }
 
 // What the host does after Commit: the grace (-1 = leave it) and, for a withdrawn lowering, the landing clock and serial
