@@ -292,7 +292,7 @@ private:
     struct PlanSettings : PushCoreSettings { uint32_t plan = 0; };   // CAD-3b7: + part B's plan multiplier (pm::PlanMult), copied with the settings in the same statement + lock (not in the ABI struct)
     // What a decision reads of the graph and of what was learned, one read under m_autoLock for the Auto tick's plan and for DecideNow
     struct PlanRead { pm::Costs costs; pm::Gpu g; PlanSettings applied; bool active = false, rung2Avail = false; uint32_t fgRun = 0; };
-    PlanRead PlanReadLocked() const { return { m_costs, m_gpu, m_applied, m_mode == Mode::Active, m_rung2Avail.load(), m_fgRun }; }
+    PlanRead PlanReadLocked() const { return { m_costs, m_gpu, m_applied, m_facts->mode == Mode::Active, m_rung2Avail.load(), m_fgRun }; }
     PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
     void PublishNotes(const pm::Settings& s, const pm::Choice& c);
     void LogChoice(const char* why, const pm::Choice& c);
@@ -313,10 +313,9 @@ private:
 
     Config m_cfg;
     Runtime m_rt;
-    // R9: the facts the admission tick reads have one owner (pm::step::Facts); the names below are its readers, a write goes through a FactsChange scope
+    // R9: the facts the admission tick reads have one owner (pm::step::Facts); read as m_facts->x, a write goes through a FactsChange scope
     using TickFacts = pm::step::Facts<Mode, PushCore*>; using FactsChange = TickFacts::Change; using FactsBy = pm::step::Writer;   // R10: a scope names its row of pm::step::kWriters
     TickFacts m_facts; uint32_t m_factsSeen = 0;   // the tick's view of the gate (delivery thread only)
-    const std::atomic<Mode>& m_mode = m_facts.mode();
     std::wstring m_passWhy, m_lastRefusal;
     std::vector<OutFmt> m_offered;   // processed formats offered at connect time, in order
     ComPtr<IBaseFilter> m_down;      // the renderer (processed mode): its state is checked before each Deliver
@@ -459,7 +458,6 @@ private:
     std::shared_ptr<OpenJob> m_job;
     // fast start, quick-start handover: the quick graph (oldCore) delivers up to and including the real frame at handoverPts,
     // the full graph (m_core) got that same source frame as its first one, and its outputs up to it are dropped
-    PushCore* const& m_oldCore = m_facts.old();
     REFERENCE_TIME m_handoverPts = 0, m_discardUpTo = INT64_MIN;
     std::atomic<bool> m_quickPhase = false;   // the quick graph runs (Auto and reloads wait until the full graph took over)
     int64_t m_quickQpc = 0;
@@ -484,9 +482,8 @@ private:
     // m_coreLock) while the running one keeps playing; m_quickPhase is set meanwhile (Auto and further reloads wait, as at
     // the quick start), and the new graph takes over at a source frame like the quick start's full graph (TrySwapHandover)
     std::shared_ptr<OpenJob> m_swapJob;
-    const bool& m_swap = m_facts.swap();                     // the handover in progress is a swap, not the quick start (under m_coreLock)
     int64_t m_swapQpc = 0;
-    uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_mult changes once the old graph sent its last frame
+    uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_facts->mult changes once the old graph sent its last frame
     PlanSettings m_swapPs = {};            // the settings the new graph opens with
     std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display change, step back with no generated frames)
     PlanSettings m_runSettings = {}, m_asked = {};   // what the running graph was built with (put back on it while a swap builds); m_asked: what the core was last given (AskCore, seeded at start / handover)
@@ -518,11 +515,10 @@ private:
     // the open's display: an answer for where the window is now, so the first plan is right (it waits only while there is none; DisplayReader::Now)
     pm::Display DisplayForPlan();
     void Prewarm();
-    const std::atomic<bool>& m_reloading = m_facts.reloading(); std::atomic<bool> m_faulted = false, m_deviceLostSeen = false;
+    std::atomic<bool> m_faulted = false, m_deviceLostSeen = false;
     std::string m_openError;
     bool OpenFinished(); // takes the opened instance from the job
     bool m_coreDisc = true, m_firstAfterFlush = false;
-    const std::atomic<uint32_t>& m_mult = m_facts.mult(); // the plan's multiplier (on-screen rate / plan fps); every writer goes through PlanMult, part B's per-pair k never lands here
     static uint32_t PlanMult(const PushCoreOutputInfo& oi, const PlanSettings& run) { return pm::PlanMult(oi.multiplier, run.plan); }   // run = the settings that graph was asked for
     int64_t m_openQpc = 0, m_activeQpc = 0, m_flushStartQpc = 0, m_lastSubmitQpc = 0;
     std::atomic<int64_t> m_lastCoreOutQpc = 0;   // the last pushcore frame copied for delivery (output health: lastOut)
@@ -678,7 +674,7 @@ private:
     int64_t m_admQpc = 0;
     pm::step::Evidence m_ev; pm::step::Pace m_pace;   // the stepper's state on the delivery thread (logic/auto/step/window.h)
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
-    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_reloading ? pm::kRecReloading : 0) | (m_mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0); }   // S2a
+    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0); }   // S2a
     // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::kAdmBusyJudgeAfter, delivery thread only)
     int m_admBusyRun = 0;
     bool m_admLastSwapOpen = false, m_admLastOldAttached = false;
@@ -697,7 +693,7 @@ private:
     uint32_t m_admExcuseLogs = 0;
     uint32_t m_admSwapLogs = 0, m_admSwapWins = 0;   // P278: the swap's excused windows (lines logged, windows), per swap
     uint64_t m_admSwapLate = 0;                      // P278: late generated frames excused in this swap
-    // P282: the swap admission trace (trace only; behaviour keeps reading m_swap under m_coreLock): the swap's open state
+    // P282: the swap admission trace (trace only; behaviour keeps reading m_facts->swap under m_coreLock): the swap's open state
     // and times mirrored in atomics, so a tick whose try-lock is busy is still traced; two shadow histories of the normal
     // rules without the swap excuse (PushMpcAdmission.h AdmShadow), seeded at the swap's first traced window
     std::atomic<bool> m_trSwapOpen = false;
@@ -712,7 +708,7 @@ private:
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
     void SwapEnd(FactsChange& ch) { ch.swap(false); SwapTraceEnd(); }   // under m_coreLock: no swap is open any more (retired, abandoned, closed)
     void SwapEnd() { FactsChange ch(m_facts, FactsBy::SwapEnd); SwapEnd(ch); }
-    PushCore* TakeOld() { FactsChange ch(m_facts, FactsBy::OldGone); PushCore* o = m_oldCore; ch.old(nullptr); return o; }   // under m_coreLock: the old graph is the caller's to close
+    PushCore* TakeOld() { FactsChange ch(m_facts, FactsBy::OldGone); PushCore* o = m_facts->old; ch.old(nullptr); return o; }   // under m_coreLock: the old graph is the caller's to close
     void SetMode(Mode m) { FactsChange ch(m_facts, FactsBy::Mode); ch.mode(m); }
     void SetReloading(bool on) { FactsChange ch(m_facts, FactsBy::Reloading); ch.reloading(on); }
     // P455: the screen-confirmed step-down gate (PushMpcAdmission.h ScreenGate; delivery thread only, except the teardown stamp)

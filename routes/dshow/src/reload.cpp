@@ -50,7 +50,7 @@ pm::reload::Hooks CPushMpcFilter::ReloadHooks()
     hooks.close = &SehClose; hooks.log = &Log; hooks.spawn = DetachSpawn();
     hooks.quit = [this] { return m_quit.load(); };
     hooks.tick = [this] { if (m_flushing) m_copierAck = m_flushGen.load(); };   // the copier's flush acknowledgement (EndFlush waits for it)
-    hooks.keep = [this] { return !m_faulted && m_mode == Mode::Active; };       // under m_coreLock
+    hooks.keep = [this] { return !m_faulted && m_facts->mode == Mode::Active; };       // under m_coreLock
     hooks.describe = &DescribePhase;                                             // pushcore's step, logged when a reload is stuck
     return hooks;
 }
@@ -111,7 +111,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         // live path, no drain, no source frames shown): the deliverer paces by the new multiplier from here, the FG admission
         // starts as on a new graph (its windows read the old multiplier's pairs; PushMpcAdmission.h AdmissionNewGraph), and the
         // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
-        was = m_mult.load();
+        was = m_facts->mult.load();
         multChanged = haveOi && m_oi.multiplier && (PlanMult(m_oi, run) != was || int(run.multiplier) != graphWas);   // CAD-18: + a graph k change at the same plan k
         // P667: the ladder's own half-step (down: its cap landed; up: its lift) keeps the ladder (no NewGraph / AdmissionNewGraph level),
         // only on the graph (word epoch) whose cap Auto carried; the window history and grace still clear (LadderLiveApplyReset)
@@ -138,7 +138,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         if (ladderStep) Log(std::format("FG ladder: half-step {}x -> {}x landed live (the ladder keeps its rung; history and grace cleared) [P667]", graphWas, run.multiplier));
         if (rs.newGraph && lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
-        Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation graph x{} plan x{} (was graph x{} plan x{}) on the running graph: {}; output {}x{}", QpcMs(Qpc() - t0), run.multiplier, m_mult.load(), graphWas, was, oi.description, oi.width, oi.height));   // CAD-19: graph k + plan k
+        Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation graph x{} plan x{} (was graph x{} plan x{}) on the running graph: {}; output {}x{}", QpcMs(Qpc() - t0), run.multiplier, m_facts->mult.load(), graphWas, was, oi.description, oi.width, oi.height));   // CAD-19: graph k + plan k
     } else {
         // P694: a live apply under the FG ladder's pending upscaler step moves the epoch so the ask can land. P699 (orchestrator 12-06): the
         // epoch ONLY (the FG graph keeps its model: rung 2, the half-dead flag, the level, grace and window history stay)

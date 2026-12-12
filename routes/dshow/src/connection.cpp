@@ -73,7 +73,7 @@ void CPushMpcFilter::BuildMediaType(const OutFmt& f, CMediaType* pmt) const
     ZeroMemory(v, sizeof(*v));
     v->rcSource = { 0, 0, LONG(f.w), LONG(f.h) };
     v->rcTarget = v->rcSource;
-    v->AvgTimePerFrame = m_atpf / std::max<uint32_t>(1u, m_mult.load());
+    v->AvgTimePerFrame = m_atpf / std::max<uint32_t>(1u, m_facts->mult.load());
     // display aspect ratio of the source picture
     const DWORD ax = m_inArX ? m_inArX : m_visW, ay = m_inArY ? m_inArY : m_visH;
     v->dwPictAspectRatioX = ax; v->dwPictAspectRatioY = ay;
@@ -351,7 +351,7 @@ HRESULT CPushMpcFilter::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPER
 {
     auto* pin = Out();
     ALLOCATOR_PROPERTIES p = {}, act = {};
-    if (m_mode == Mode::PassSys || IsPassType(&m_pOutput->CurrentMediaType())) {
+    if (m_facts->mode == Mode::PassSys || IsPassType(&m_pOutput->CurrentMediaType())) {
         p.cBuffers = std::max<long>(kPassBuffers, req->cBuffers);
         p.cbBuffer = std::max<long>(long(m_pOutput->CurrentMediaType().GetSampleSize()), long(m_outStride * m_outFmt.h * (m_passConv == pm::pass::Conv::None ? kHalfRows420 : 2) / 2));
         p.cbAlign = std::max<long>(1, req->cbAlign);

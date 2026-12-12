@@ -155,14 +155,9 @@ inline constexpr WriterRow kWriters[] = {
 };
 template <class Mode, class Core, class Gate = std::atomic<uint32_t>> class Facts {
     Gate gate_{ 0 }; std::atomic<const char*> stray_{ nullptr };
-    std::atomic<uint32_t> mult_{ 4 }; std::atomic<Mode> mode_{ Mode{} }; std::atomic<bool> reloading_{ false };
-    bool swap_ = false; Core old_{};   // the host's core lock guards these two
+    struct { std::atomic<uint32_t> mult{ 4 }; std::atomic<Mode> mode{ Mode{} }; std::atomic<bool> reloading{ false }; bool swap = false; Core old{}; } v_;   // the field table: the plan's multiplier, the mode, reloading; the host's core lock guards swap (the handover in progress is a swap, not the quick start) and old
 public:
-    const std::atomic<uint32_t>& mult() const { return mult_; }
-    const std::atomic<Mode>& mode() const { return mode_; }
-    const std::atomic<bool>& reloading() const { return reloading_; }
-    const bool& swap() const { return swap_; }
-    const Core& old() const { return old_; }
+    const auto* operator->() const { return &v_; }   // every reader: facts->mult
     uint32_t Seen() const { return gate_.load(); }
     bool Moved(uint32_t seen) const { return FactsMoved(seen, gate_.load()); }
     const char* TakeStray() { return stray_.exchange(nullptr); }   // the row of a write that left its row, once
@@ -173,11 +168,11 @@ public:
         void At(char a) { while (*at_ && *at_ != a) ++at_; if (*at_) ++at_; else f_.stray_ = row_.where; }   // the next write is the row's a
         ~Change() { f_.gate_.fetch_sub(1); }
         Change(const Change&) = delete; Change& operator=(const Change&) = delete;
-        void mult(uint32_t v) { At('F'); f_.mult_ = v; }
-        void mode(Mode v) { At('M'); f_.mode_ = v; }
-        void reloading(bool v) { At('L'); f_.reloading_ = v; }
-        void swap(bool v) { At('S'); f_.swap_ = v; }
-        void old(Core v) { At('O'); f_.old_ = v; }
+        void mult(uint32_t v) { At('F'); f_.v_.mult = v; }
+        void mode(Mode v) { At('M'); f_.v_.mode = v; }
+        void reloading(bool v) { At('L'); f_.v_.reloading = v; }
+        void swap(bool v) { At('S'); f_.v_.swap = v; }
+        void old(Core v) { At('O'); f_.v_.old = v; }
     };
 };
 struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; uint32_t graph = 0; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started; the epoch of the graph word it belongs to

@@ -68,7 +68,7 @@ int CPushMpcFilter::LeadUs()
 // ------------------------------------------------------------------------------------------------ threads
 void CPushMpcFilter::StartThreads()
 {
-    if (m_copier.joinable() || m_mode == Mode::PassSys || m_mode == Mode::None) return;
+    if (m_copier.joinable() || m_facts->mode == Mode::PassSys || m_facts->mode == Mode::None) return;
     if (!m_admCsv) {   // P455: the admission's per-window line, test builds and release alike (4 lines/s, no per-frame strings)
         m_admCsv = _wfsopen((LogDir() + std::format(L"\\filter-adm-{}.csv", GetCurrentProcessId())).c_str(), L"a", _SH_DENYWR);
         if (m_admCsv) fprintf(m_admCsv, "%s,%s\n", pm::kAdmCsvHeader, pm::kAdmRecTail);   // S2a: the record tail's columns too
@@ -108,7 +108,7 @@ void CPushMpcFilter::CopierLoop()
     pm::reload::CopierHealth health;   // output health: the copier's own inputs
     while (!m_quit) {
         CpStage(kCpTop);
-        if (m_mode != Mode::Active || m_State != State_Running || m_flushing || m_reloading || m_faulted) health.lastExcl = QpcMs(Qpc());
+        if (m_facts->mode != Mode::Active || m_State != State_Running || m_flushing || m_facts->reloading || m_faulted) health.lastExcl = QpcMs(Qpc());
         if (m_flushing) {
             const uint32_t gen = m_flushGen;
             DrainCore(false);
@@ -117,8 +117,8 @@ void CPushMpcFilter::CopierLoop()
             WaitForSingleObject(m_hWake, 1);
             continue;
         }
-        if (m_late && m_mode == Mode::PassD3D && !m_stopReq) AdoptLate();
-        if (m_mode != Mode::Active || m_faulted) { m_drainQpc = 0; WaitForSingleObject(m_hSubmit, kPollMs); continue; }
+        if (m_late && m_facts->mode == Mode::PassD3D && !m_stopReq) AdoptLate();
+        if (m_facts->mode != Mode::Active || m_faulted) { m_drainQpc = 0; WaitForSingleObject(m_hSubmit, kPollMs); continue; }
         // a rebuild drains first (DrainBeforeReload): while pushcore's frames still come out the copier polls and
         // delivers them below, Receive waits (pushcore takes no new source frame), then the reload drops nothing
         const bool reloadAsked = !m_quickPhase && (m_settingsPending || m_reloadWanted || g_reloadSerial != m_reloadSeen);
@@ -153,7 +153,7 @@ void CPushMpcFilter::CopierLoop()
             const int64_t qP1 = m_cpStageQpc.load(std::memory_order_relaxed);
             SwapDrainOld();   // P260: the swap's old graph sends out what its held-frame route still queues
             const int64_t qP2 = Qpc();
-            src = m_oldCore ? m_oldCore : m_core;
+            src = m_facts->old ? m_facts->old : m_core;
             if (src) pr = m_api->poll(src, fr, 8, &n, 0);
             if (n && src == m_core) SyncOutputInfo(m_api, src, m_oi, Log);   // m_oi is the current core's: a failed curve pass reaches the side data too
             if (const int64_t qP3 = Qpc(); QpcMs(qP3 - qP0) > StallLogMs())
@@ -165,14 +165,14 @@ void CPushMpcFilter::CopierLoop()
         OutStep hv;
         {   // output health: the ONE verdict (pm::reload::Health), evaluated and acted on here only; every input has one writer
             const int64_t lo = m_lastCoreOutQpc, fi = m_firstInQpc; const double now = QpcMs(Qpc()); const bool held = m_held;
-            const bool excl = m_mode != Mode::Active || m_State != State_Running || m_flushing || m_reloading || m_faulted; bool openRunning = false;
+            const bool excl = m_facts->mode != Mode::Active || m_State != State_Running || m_flushing || m_facts->reloading || m_faulted; bool openRunning = false;
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (m_swapJob) { std::lock_guard<std::mutex> jl(m_swapJob->lock); openRunning = !m_swapJob->done; }
             const pm::reload::HealthStep v = health.Step(now, lo, lo ? QpcMs(lo) : -1, fi ? QpcMs(fi) : -1, held, excl, openRunning, QpcMs(m_swapQpc), m_lastSubmitPts, TestStuckOpen() == 2);
             hv = v.out;
             if (v.open == pm::reload::OpenStep::Abandon) AbandonSwap("the new graph did not open within the bound", true);
             if (m_health.exchange(uint8_t(hv)) != uint8_t(hv)) Log(std::format("output health: {}{}", pm::reload::OutName(hv), simulatedStop ? " (SimulateNoOutput)" : ""));
-            if (hv == OutStep::Rebuild) { if (m_oldCore) RetireOld("no output"); AbandonSwap("no output", false); SwapEnd(); m_quickPhase = false; }
+            if (hv == OutStep::Rebuild) { if (m_facts->old) RetireOld("no output"); AbandonSwap("no output", false); SwapEnd(); m_quickPhase = false; }
         }
         if (hv == OutStep::Rebuild) { DoReload(); health.lastExcl = QpcMs(Qpc()); continue; }
         if (hv == OutStep::GiveUp) {
@@ -181,7 +181,7 @@ void CPushMpcFilter::CopierLoop()
             {
                 // the stuck instance closes on its own thread now: the player's stop never waits for it
                 std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-                if (m_oldCore) CloseAsync(m_api, TakeOld(), "the quick graph (no output)");
+                if (m_facts->old) CloseAsync(m_api, TakeOld(), "the quick graph (no output)");
                 if (m_core) { CloseAsync(m_api, m_core, "pushcore (no output)"); m_core = nullptr; }
                 AbandonSwap("no output", false); SwapEnd();
                 m_quickPhase = false;
@@ -197,11 +197,11 @@ void CPushMpcFilter::CopierLoop()
             {
                 // fast start: the full graph's own output for the handover frame (and anything before it) is dropped
                 std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-                if (src != m_core && src != m_oldCore) break;
+                if (src != m_core && src != m_facts->old) break;
                 if (pm::reload::DropOutput(fr[i].pts100ns, src == m_core, m_discardUpTo, m_shownUpTo)) {
                     m_api->presented(src, fr[i].lease, nullptr); SetEvent(m_hLease);
                     if (health.Fresh(fr[i].pts100ns, m_shownUpTo, m_atpf)) m_lastCoreOutQpc = Qpc();
-                    if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("its last frame shown as source");
+                    if (src == m_facts->old && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("its last frame shown as source");
                     continue;
                 }
             }
@@ -209,8 +209,8 @@ void CPushMpcFilter::CopierLoop()
             CD3D11Sample* s = GetFree(f, false);
             CpStage(kCpDrawLock); const int64_t qF2 = m_cpStageQpc.load(std::memory_order_relaxed);
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-            if (src != m_core && src != m_oldCore) { if (s) s->Release(); break; }
-            if (!s) { m_api->presented(src, fr[i].lease, nullptr); if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("its last frame dropped"); continue; }
+            if (src != m_core && src != m_facts->old) { if (s) s->Release(); break; }
+            if (!s) { m_api->presented(src, fr[i].lease, nullptr); if (src == m_facts->old && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("its last frame dropped"); continue; }
             CpStage(kCpFence); const int64_t qF3 = m_cpStageQpc.load(std::memory_order_relaxed);
             m_ctx4->Wait(fr[i].readyFence, fr[i].readyValue);
             CpStage(kCpDraw); const int64_t qF4 = m_cpStageQpc.load(std::memory_order_relaxed);
@@ -262,7 +262,7 @@ void CPushMpcFilter::CopierLoop()
                 if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, fr[i].kind == PUSHCORE_FRAME_REAL ? "real" : "gen", fr[i].pts100ns, hasSrc ? &srcPts : nullptr, s->side.m);
             }
             uint32_t pk = 0; const REFERENCE_TIME srcStep = PairStep(fr[i].pts100ns, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1, pk);
-            const uint32_t mult = pk ? pk : std::max<uint32_t>(1, m_mult);   // CAD-4b: the item's own pair k; none (part A) -> m_mult
+            const uint32_t mult = pk ? pk : std::max<uint32_t>(1, m_facts->mult);   // CAD-4b: the item's own pair k; none (part A) -> m_facts->mult
             ReadyItem it{ s, fr[i].pts100ns, fr[i].pts100ns + srcStep / mult, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1, fr[i].sourceIndex, m_flushGen.load(), Qpc() };
             PushReady(it);
             if (const int64_t qF7 = Qpc(); QpcMs(qF7 - qF0) > StallLogMs())
@@ -270,11 +270,11 @@ void CPushMpcFilter::CopierLoop()
                     fr[i].pts100ns / 1e4, QpcMs(qF7 - qF0), QpcMs(qF1 - qF0), QpcMs(qF2 - qF1), QpcMs(qF3 - qF2), QpcMs(qF4 - qF3), QpcMs(qF5 - qF4), QpcMs(qF6 - qF5), QpcMs(qF7 - qF6)));
             copied++;
             if (health.Fresh(fr[i].pts100ns, m_shownUpTo, m_atpf)) m_lastCoreOutQpc = Qpc();
-            if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("after its last frame");
+            if (src == m_facts->old && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("after its last frame");
         }
         if (n == 0 && src) {
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-            if (src == m_oldCore) {
+            if (src == m_facts->old) {
                 PushCoreStats st = { sizeof(st) };
                 if (m_api->stats(src, &st) == PUSHCORE_OK && st.pendingFrames == 0) RetireOld("drained");
             }
@@ -462,7 +462,7 @@ void CPushMpcFilter::DelivererLoop()
             // after a seek it waits until the first pair is ready (PushMPC M2c preroll lead, at most 400 ms)
             if (!m_needPreroll) { WaitForSingleObject(m_hWake, kPollMs); continue; }
             if (it.kind == 1) { drop(); continue; } // a generated frame is never the preroll frame
-            if (m_cfg.preroll && m_mode == Mode::Active && it.kind == 0 && m_State == State_Paused) {
+            if (m_cfg.preroll && m_facts->mode == Mode::Active && it.kind == 0 && m_State == State_Paused) {
                 if (!prerollQpc) prerollQpc = Qpc();
                 size_t reals = 1;
                 { std::lock_guard<std::mutex> lk(m_readyLock); for (auto& r : m_ready) if (r.kind == 0) reals++; }
@@ -483,7 +483,7 @@ void CPushMpcFilter::DelivererLoop()
             itStep = PairStep(it.start, it.kind, itK);
             if (!WaitUntil(it.start - lead, it.gen)) continue; // state change: re-evaluate the same item
             StreamNow(now);
-            const uint32_t mult = itK ? itK : std::max<uint32_t>(1, m_mult);
+            const uint32_t mult = itK ? itK : std::max<uint32_t>(1, m_facts->mult);
             const REFERENCE_TIME srcStep = itStep;
             const REFERENCE_TIME late = now - it.start;
             const bool lateGen = it.kind == 1 && pm::LateGenerated(late, srcStep, mult);
@@ -565,7 +565,7 @@ void CPushMpcFilter::DelivererLoop()
             if (it.kind == 1) {
                 // P374: the new count decides unless PUSHMPC_TEST_HOLD_EXEMPT=0; both counts are kept and logged
                 uint32_t k = itK; const REFERENCE_TIME step = itStep > 0 ? itStep : PairStep(it.start, it.kind, k);
-                const uint32_t mult = k ? k : std::max<uint32_t>(1, m_mult);   // CAD-4b: k from the call that gave the step
+                const uint32_t mult = k ? k : std::max<uint32_t>(1, m_facts->mult);   // CAD-4b: k from the call that gave the step
                 const double hz = m_leadHz.load();
                 const int64_t refresh = hz > 1.0 ? int64_t(1e7 / hz) : 0;
                 const int lvl = m_fgLevel.load(); const uint32_t genK = lvl >= 2 ? 1u : lvl == 1 ? 2u : mult;   // CAD-18: the frames generated at the level
@@ -582,7 +582,7 @@ void CPushMpcFilter::DelivererLoop()
         // the source pair step / multiplier (the last non-zero one; none yet = no feed); the latch restarts on a new file or a seek
         if (const bool want = m_cfg.user.osd != pm::OsdMode::Off && m_cfg.user.osdDetail == pm::OsdDetail::Stats; !want) m_osdGraph->Feed({}, 0.0, 0.0, false);
         else {
-            if (itStep > 0) m_osdGraphTgtUs = double(itStep) / 10.0 / double(std::max<uint32_t>(1, m_mult));
+            if (itStep > 0) m_osdGraphTgtUs = double(itStep) / 10.0 / double(std::max<uint32_t>(1, m_facts->mult));
             const uint32_t fs = m_osdFileSerial.load(std::memory_order_relaxed);
             if (m_osdGraphKeys.Changed(fs, it.gen, m_osdRunSerial.load())) m_osdGraph->Reset();   // P903: + resume
             if (m_osdGraphTgtUs > 0.0 && !OsdGraphResetKeys::BeforeResume(q0, m_osdResumeQpc.load())) {   // P903: read after the serial

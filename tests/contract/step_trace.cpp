@@ -337,7 +337,7 @@ template <class Gate> struct FactsModel {
     void Tick(char a)
     {
         if (a == 'g') seen = f.Seen(); else if (a == 'w') tw = word; else if (a == 'p') tp = post;
-        else if (a == 'f') { tf = f.mult(); tm = f.mode(); tl = f.reloading(); }
+        else if (a == 'f') { tf = f->mult; tm = f->mode; tl = f->reloading; }
         else {
             const bool locked = !hold.exchange(true);
             if (!f.Moved(seen)) {
@@ -345,8 +345,8 @@ template <class Gate> struct FactsModel {
                 uint32_t k = 0; int have = 0, par = -1; bool ok = true;
                 const auto same = [&](uint32_t v) { if (!have++) k = v; else ok = ok && v == k; };
                 const auto parity = [&](bool b) { if (have) ok = ok && b == bool(k & 1); else if (par < 0) par = b; else ok = ok && int(b) == par; };
-                for (char l : seq) { if (l == 'N') { same(tw); same(tp); } else if (l == 'E') same(tw); else if (l == 'F') same(tf); else if (l == 'M') same(tm); else if (l == 'O' && locked) same(f.old()); }
-                for (char l : seq) { if (l == 'L') parity(tl); else if (l == 'S' && locked) parity(f.swap()); }
+                for (char l : seq) { if (l == 'N') { same(tw); same(tp); } else if (l == 'E') same(tw); else if (l == 'F') same(tf); else if (l == 'M') same(tm); else if (l == 'O' && locked) same(f->old); }
+                for (char l : seq) { if (l == 'L') parity(tl); else if (l == 'S' && locked) parity(f->swap); }
                 if (!ok) ++mixed;
             }
             if (locked) hold = false;
