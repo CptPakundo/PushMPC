@@ -3,6 +3,7 @@
 #pragma once
 #include "engine/src/core_state.h"
 #include "engine/src/gpu_work.h"
+#include "engine/src/stages/held_state.h"
 #include "engine/src/stages/planner.h"
 #include "engine/src/stages/stage.h"
 #include "pushmpc/src/PushCoreHold.h"   // the compose pass
@@ -29,6 +30,17 @@ public:
     int composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, uint32_t gap, uint64_t seq, bool drawn, bool mayDefer, const Budget& at);
     int composeDeferred(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, bool& ready);
     void clipRepairToSplit(PlanResult& r, uint64_t seq) const;
+    // The live flash / impact hold (PushCoreSettings.holdFlags transients + PUSHCORE_HOLD_LIVE_TRANSIENTS, Auto's default):
+    // while the route is not armed the frames still pass the queue, with only the whole-frame transient test
+    // (HoldPlan.h DetectTransientLite on the held test's numbers) and two frames of look-ahead (HeldFrames.h
+    // TransientReady): no planner, no re-timing, no source repair, no block match.
+    bool transientsWanted() const {
+        using namespace pushmpc::held;
+        return holdOn && !holdSplit && (holdFlg[0] & kHoldTransients) && (holdFlg[0] & kHoldLiveTransients) && holdMode[0] != AnimMode::Off;
+    }
+    // submit thread, at the frame's turn (the graph's, the repair's): the plan of seq off the planner; its holds through the
+    // still gate where the content is not drawn (the route's content gate), kept for composeHolds; the split's side without a repair
+    bool takePlan(FramePlanner& planner, HeldRoute& route, TransientState& transients, uint32_t heldFrames, uint64_t seq, PlanResult& out);
     // submit thread: the hold plans of the pair ending at seq, taken with its frame (per side); composeHolds uses them once
     void taken(uint64_t seq, pushmpc::held::HoldPlan a, pushmpc::held::HoldPlan b) {
         holdReady[seq] = { std::move(a), std::move(b) }; while (holdReady.size() > kReadyKept) holdReady.erase(holdReady.begin());

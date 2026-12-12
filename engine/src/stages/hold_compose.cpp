@@ -112,6 +112,16 @@ bool HoldComposeStage::holdDeferOn() {
 }
 // the split: a side that runs Off gets no source repair (its half of every part's mask is given back); P51: a Camera only
 // side keeps the whole-frame plans (the only ones laid in on any side since round 18: LayInPartFor)
+bool HoldComposeStage::takePlan(FramePlanner& planner, HeldRoute& route, TransientState& transients, uint32_t heldFrames, uint64_t seq, PlanResult& out) {
+    if (!planner.takePlan(seq, out)) return false;
+    if (holdOn) {
+        // P40: where the content is not drawn (the live-action gate closed), a flash / impact hold needs the still gate
+        if (transientsWanted() && !route.animationGate(heldFrames)) { transients.stillFilter(seq, out.hold[0]); transients.stillFilter(seq, out.hold[1]); }
+        taken(seq, std::move(out.hold[0]), std::move(out.hold[1]));
+    }
+    if (holdSplit) clipRepairToSplit(out, seq);
+    return true;
+}
 void HoldComposeStage::clipRepairToSplit(PlanResult& r, uint64_t seq) const {
     using pushmpc::held::AnimMode;
     const bool swap = seq >= holdSwapAt;
