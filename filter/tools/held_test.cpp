@@ -1523,9 +1523,11 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
 static void TestSeekForget()
 {
     struct Job { uint64_t seq = 0, epoch = 0; bool plan = false; };
-    pushmpc::core::PlanBook<Job, int> b; for (uint64_t s = 0; s < 8; ++s) b.queue(Job{ s }, 3);
+    pushmpc::core::PlanBook<Job, int> b;
+    for (uint64_t s = 0; s < 8; ++s) b.queue(Job{ s }, 3);
     Job made; made.seq = 2; made.epoch = b.epoch; b.done(made, 7, 32);
-    pushmpc::core::SpanKeys k; k.rgb.assign(3, k.kNone); for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
+    pushmpc::core::SpanKeys k; k.rgb.assign(3, k.kNone);
+    for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
     k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12); k.guardPair = { 10, 12 };
     pushmpc::core::HeldQueue q; q.pendingIn.resize(1); q.readyGraph.push_back({ 2, 2, 1, 2 }); q.waiting[3] = {};
     int out = 0; const uint64_t epoch = b.epoch; Job late; late.seq = 3; late.epoch = epoch;
@@ -1533,10 +1535,12 @@ static void TestSeekForget()
     bool kept = q.pendingIn.size() == 1 && q.waiting.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2;
     q.pendingIn.clear(); q.waiting.clear(); q.gateRearm({ true, 2, false }, true, b, k);   // nothing queued, a frame's repair under way
     Check(kept && q.readyGraph.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3, "held queue: the route arming with frames queued or a repair under way keeps them, the plans and the keys");
-    q.pendingIn.resize(1); q.waiting[3] = {}; q.startOver(b, k); b.done(late, 9, 32);   // a seek; a plan the thread finishes after it
+    q.pendingIn.resize(1); q.waiting[3] = {};
+    q.startOver(b, k); b.done(late, 9, 32);   // a seek; a plan the thread finishes after it
     Check(q.pendingIn.empty() && q.waiting.empty() && q.readyGraph.empty() && b.jobs.empty() && b.plans.empty() && !b.anyQueued && !b.anyPlanQueued && !b.anyPlanDone && b.epoch == epoch + 1 && !b.take(2, out) && !b.take(3, out),
           "plan book: a seek drops the queued frames, the planner's jobs and plans, and a plan made for the epoch before it is not kept");
-    b.queue(Job{ 100 }, 3); Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
+    b.queue(Job{ 100 }, 3);
+    Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
     k.ingested(10, 0, 17);   // the frame numbers start again after a start-over: frame 10's old copy is not served
     Check(k.slotOf.size() == 1 && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
           k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
@@ -1643,40 +1647,26 @@ static void TestRepeatCadence()
                   "): " + std::to_string(found) + " of " + std::to_string(repeats) + " pulldown repeats found (all but the first three), " + std::to_string(wrong) + " other frames taken");
         }
     }
-    {
-        // native 30p motion with natural speed changes (a pan easing in and out, every frame moves)
-        RepeatCadence rc; int taken = 0;
-        for (int s = 0; s < 3000; ++s) {
-            const double v = 0.4 + 2.6 * (0.5 + 0.5 * std::sin(s * 0.013)) * jit(rng);
-            const DiffStats d = MakeDiff(v, uint32_t(20000 * v));
-            taken += rc.Push(true, d, IsHeld(d));
-        }
-        Check(taken == 0, "repeat cadence: native 30p motion with ease-in / ease-out never engages (" + std::to_string(taken) + " taken)");
-    }
-    {
-        // live action: lognormal frame-to-frame change (motion blur, camera shake, cuts every ~4 s), 10000 frames
-        RepeatCadence rc; int taken = 0;
-        std::lognormal_distribution<double> ln(0.5, 0.6);
-        for (int s = 0; s < 10000; ++s) {
-            const double v = (s % 120 == 0) ? 40.0 : ln(rng);
-            const DiffStats d = MakeDiff(v, uint32_t(15000 * v));
-            taken += rc.Push(true, d, IsHeld(d));
-        }
-        Check(taken == 0, "repeat cadence: live action (lognormal changes, cuts) never engages (" + std::to_string(taken) + " taken of 10000)");
-    }
-    {
-        // a still shot's noise only (grain, dither: no step to compare with), and a still with every 5th frame noisier
-        RepeatCadence rc; int taken = 0;
-        std::uniform_real_distribution<double> nz(0.4, 0.9);
-        for (int s = 0; s < 2000; ++s) { const double v = nz(rng) * (s % 5 == 0 ? 1.6 : 1.0); const DiffStats d = MakeDiff(v, uint32_t(300 * v)); taken += rc.Push(true, d, IsHeld(d)); }
-        Check(taken == 0, "repeat cadence: a still shot's coding noise (also a louder phase) never engages (" + std::to_string(taken) + " taken)");
-    }
-    {
-        // 30p drawn on threes with strict holds and the step frames only: holds are IsHeld already, no repeat is taken
-        RepeatCadence rc; int taken = 0;
-        for (int s = 0; s < 900; ++s) { const DiffStats d = s % 3 == 0 ? MakeDiff(3.0 * jit(rng), 50000) : MakeDiff(0.02, 0); taken += rc.Push(true, d, IsHeld(d)); }
-        Check(taken == 0, "repeat cadence: 30p drawn on threes (holds already wholly held) takes nothing (" + std::to_string(taken) + " taken)");
-    }
+    // the content the lock never engages on, one row each: frames 0 .. n-1 of diff(s) through a fresh lock, the repeats it takes
+    auto lockTakes = [&](int n, auto diff) {
+        RepeatCadence rc; int t = 0;
+        for (int s = 0; s < n; ++s) { const DiffStats d = diff(s); t += rc.Push(true, d, IsHeld(d)); }
+        return t;
+    };
+    std::lognormal_distribution<double> ln(0.5, 0.6);
+    std::uniform_real_distribution<double> nz(0.4, 0.9);
+    // native 30p motion with natural speed changes (a pan easing in and out, every frame moves)
+    int t = lockTakes(3000, [&](int s) { const double v = 0.4 + 2.6 * (0.5 + 0.5 * std::sin(s * 0.013)) * jit(rng); return MakeDiff(v, uint32_t(20000 * v)); });
+    Check(t == 0, "repeat cadence: native 30p motion with ease-in / ease-out never engages (" + std::to_string(t) + " taken)");
+    // live action: lognormal frame-to-frame change (motion blur, camera shake, cuts every ~4 s), 10000 frames
+    t = lockTakes(10000, [&](int s) { const double v = (s % 120 == 0) ? 40.0 : ln(rng); return MakeDiff(v, uint32_t(15000 * v)); });
+    Check(t == 0, "repeat cadence: live action (lognormal changes, cuts) never engages (" + std::to_string(t) + " taken of 10000)");
+    // a still shot's noise only (grain, dither: no step to compare with), and a still with every 5th frame noisier
+    t = lockTakes(2000, [&](int s) { const double v = nz(rng) * (s % 5 == 0 ? 1.6 : 1.0); return MakeDiff(v, uint32_t(300 * v)); });
+    Check(t == 0, "repeat cadence: a still shot's coding noise (also a louder phase) never engages (" + std::to_string(t) + " taken)");
+    // 30p drawn on threes with strict holds and the step frames only: holds are IsHeld already, no repeat is taken
+    t = lockTakes(900, [&](int s) { return s % 3 == 0 ? MakeDiff(3.0 * jit(rng), 50000) : MakeDiff(0.02, 0); });
+    Check(t == 0, "repeat cadence: 30p drawn on threes (holds already wholly held) takes nothing (" + std::to_string(t) + " taken)");
     {
         // a discontinuity (a seek) starts the lock over: the next three repeats keep the old result
         RepeatCadence rc; int taken = 0, after = 0;
