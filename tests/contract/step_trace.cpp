@@ -132,15 +132,23 @@ struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatc
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
 {
     TraceRow prev; bool havePrev = false; int busy = 0;   // a header starts a process: no busy run yet
+    // R35: a plan row that applies Decide's multiplier (out_mult, dec[15]) other than the facts' one asks a write of the facts' multiplier; a later row
+    // whose mult column is that value carries it, a later apply replaces it; one still open at a header or the trace's end = a write the record lacks
+    uint32_t want = 0;
+    const auto lacks = [&] { if (want) { ++t.mismatched; ++t.mism["a write the record lacks: an applied multiplier the facts never took"]; want = 0; } };
     for (const std::string& line : lines) {
         if (line.empty()) continue;
         const pm::step::TraceParse p = pm::step::ParseTraceLine(line);
-        if (p.kind == pm::step::TraceLine::Header) { havePrev = false; busy = 0; continue; }
+        if (p.kind == pm::step::TraceLine::Header) { lacks(); havePrev = false; busy = 0; continue; }
         if (p.kind == pm::step::TraceLine::Reject) { ++t.rejected; ++t.missing["row rejected: " + p.reject]; havePrev = false; busy = -1; continue; }
         const std::string raw = !line.empty() && line.back() == '\r' ? line.substr(0, line.size() - 1) : line;   // text-mode CRLF
         if (const std::string w = Rewrite(p.row); w != raw + "\n" && ++t.identityFail <= 2 && !t.quiet)
             std::printf("identity: read  %s\n          wrote %s", raw.c_str(), w.c_str());
-        if (p.row.rec.has && p.row.rec.ev == "plan") { ++t.plans; continue; }   // S2b: a 1 s Auto tick is no window: not `prev`, the chain goes on
+        if (want && p.row.w.mult == want) want = 0;
+        if (const pm::step::TraceRec& x = p.row.rec; x.has && x.ev == "plan") {
+            if (x.hasDec && x.decN > 15 && p.row.action.find("apply") != std::string::npos) want = x.dec[15] >= 1 && uint32_t(x.dec[15]) != p.row.w.mult ? uint32_t(x.dec[15]) : 0;
+            ++t.plans; continue;
+        }   // S2b: a 1 s Auto tick is no window: not `prev`, the chain goes on
         ++t.rows;
         const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy);
         t.leftRec += Recorded(p.row) == Cls::LeftOut; t.leftRep += v.cls == Cls::LeftOut; t.gateRows += p.row.rec.hasGate;
@@ -149,6 +157,7 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
         else { ++t.mismatched; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
         prev = p.row; havePrev = true;
     }
+    lacks();
 }
 // green = every row read, written back as read and matched, and the seeded fault seen
 int ReplayRc(const Tally& all, const Tally& fault) { return all.identityFail || all.mismatched || all.rejected || fault.matched >= all.matched ? 1 : 0; }
@@ -197,6 +206,11 @@ LOGIC_MODULE(step)
     Replay({ kHeader, kReset, plan16, kGrace }, t16); Replay({ kHeader, kReset, kept }, tm); Replay({ kHeader, kReset, plan15, kGrace }, tr);
     CHECK_EQ(t16.identityFail, 0); CHECK_EQ(t16.plans, 1); CHECK_EQ(ReplayRc(t, seen), 0); CHECK_EQ(ReplayRc(t, t), 1);
     CHECK_EQ(tm.mismatched, 1); CHECK_EQ(ReplayRc(tm, seen), 1); CHECK_EQ(tr.rejected, 1); CHECK_EQ(ReplayRc(tr, seen), 1);
+    // R35: an apply to 2 whose multiplier the facts never take (the writer's call missing) is mismatched; a row at 2 after it carries the write
+    tag.dec[15] = 2; pm::AdmCsvRow r4, r2; r4.mult = 4; r2.mult = 2;
+    const auto rec = [&](const pm::AdmCsvRow& r, const char* a) { char b[2048]; return std::string(b, size_t(pm::AdmCsvLine(b, sizeof b, r, a, "", &pr)) - 1); };
+    Tally lack, took; Replay({ kHeader, rec(r4, "apply"), kReset }, lack); Replay({ kHeader, rec(r4, "apply"), rec(r2, "hold") }, took);
+    CHECK_EQ(lack.mismatched, 1); CHECK_EQ(took.mismatched, 0); CHECK_EQ(took.identityFail, 0);
     // seeded fault: one grace window fewer (entry grace 7 still leaves it out, so seed on a row entered with grace 1)
     const auto g = pm::step::ParseTraceLine(kGrace), k = pm::step::ParseTraceLine(kKeep);
     CHECK(Classify(k.row, &k.row).cls == Cls::Judged);   // entry grace 0 (the keep row's own state before it)
