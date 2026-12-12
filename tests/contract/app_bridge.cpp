@@ -68,7 +68,6 @@ LOGIC_MODULE(app_bridge) {
         // a known request with wrong content
         { R"([{"v":1,"name":"settings.write"}])", Err(app::kBadArgs), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":1}}])", Err(app::kBadArgs), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Nope","value":"Off"}}])", Err(app::kUnknownSetting), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"","value":"0"}}])", Err(app::kUnknownSetting), nullptr },
-        { R"([{"v":1,"name":"settings.write","args":{"key":"HdrToSdr","value":"Player"}}])", Err(app::kReadOnly), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Maybe"}}])", Err(app::kBadValue), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":""}}])", Err(app::kBadValue), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Smoother","value":"17"}}])", Err(app::kBadValue), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Smoother","value":"2.5"}}])", Err(app::kBadValue), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"AnimeModel","value":"some text"}}])", Err(app::kBadValue), nullptr },
@@ -119,8 +118,14 @@ LOGIC_MODULE(app_bridge) {
         logic_test::Report(lt_counts_, ok, r.args ? r.args : "read", __FILE__, __LINE__, "(reply " + got + ", asked " + std::to_string(F::asked) + ")");
     }
     int bad = 0, n = 0;
-    for (int i = 0; i < settings::kCount; ++i) {
+    const std::string read = Ask(R"([{"v":1,"name":"settings.read"}])");
+    for (int i = 0; i < settings::kCount; ++i) {   // a stored row: on the page = read and written; else neither (the store stays)
         const settings::Desc& d = settings::kTable[i];
+        if (!stored::Stored(d)) continue;
+        const bool listed = read.find("{\"key\":" + app::Text(d.key) + ",") != std::string::npos;
+        const Settings was = LoadSettings();
+        if (!d.page) { const bool ok = !listed && Write(d.key, d.def) == Err(app::kUnknownSetting) && LoadSettings() == was; if (!ok) std::printf("  %s: off the page, read or written\n", d.key); bad += !ok; continue; }
+        if (!listed) { std::printf("  %s: on the page, not read\n", d.key); ++bad; }
         if (!app::Writable(d)) continue;
         std::vector<std::pair<std::string, std::string>> vals;   // asked, then read back
         for (int w = 0; w < d.nWords; ++w) vals.push_back({ d.words[w].word, d.words[w].means ? d.words[w].means : d.words[w].word });
