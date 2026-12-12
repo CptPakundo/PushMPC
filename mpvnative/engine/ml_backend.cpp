@@ -144,9 +144,7 @@ public:
         m_fmt = st.fmt; m_w = int(st.width); m_h = int(st.height); m_bits = yuv::Ten(st.fmt) ? 10 : 8;
         const std::string rt = RuntimeDir(o);
         if (!Present(rt)) { why = "the pmml runtime is not installed (setup.sh installs it; graphs/synth-yuv.onnx in '" + rt + "')"; return false; }
-        PortableSettings ps = LoadPortableSettings();
-        if (!Opt(o, "smoother").empty()) ps.smoother = ParseSmoother(Opt(o, "smoother"), ps.smoother);
-        if (!Opt(o, "enable").empty()) ps.enable = ParseBool(Opt(o, "enable"), ps.enable);
+        const PortableSettings ps = PortableSettingsWith([&](const char* n) { return Opt(o, n); });
         if (!ps.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
         if (ps.smoother == 1) { why = "Smoother off"; return false; }
         const double fps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
@@ -169,7 +167,7 @@ public:
         // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules: backend.h ApplyVfgMethod): its off switch (VfgEmaSwitchedOff:
         // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out; fg_method (option,
         // else the FgMethod setting) DmlVfg / VFG-EMA / VfgEma / VfgPort pins it (its measured, gate-passed candidates only)
-        const std::string method = Opt(o, "fg_method", ps.fgMethod);
+        const std::string method = ps.fgMethod;
         const bool vfgOff = pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg"));
         // ml_backend + a VFG word (both yours, backend.h VfgPinOnBackend): its rows come from the measurement before the
         // Auto policy's filter (the policy-off drop does not apply to a pin). As ml_pme_backend.cpp (P739)
@@ -191,7 +189,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; m_k = MlAutoK(fixedK, c.multiplier, fps, displayHz); decision = "Auto (measured by pmml_cli auto): " + c.why; }
             else if (vm.pinned) {
                 // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (never the quick PushFlow below)
-                const int pinK = fixedK >= 2 ? wantK : 2;
+                const int pinK = MlPinK(fixedK, wantK);
                 const auto* best = pmvs::BestGatePassed(cached, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
                 if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
                 po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
@@ -204,7 +202,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
             // its best gate-passed row on that backend (no device number: the adapter in use, backend.h PinBackendMatches;
             // device 0 = the first high-performance adapter), else PushFlow there (logged)
             if (!pmml::Backend::parse(reqBackend, &po.backend)) { why = "ml_backend '" + reqBackend + "' is not a pmml backend"; return false; }
-            const int pinK = fixedK >= 2 ? wantK : 2;
+            const int pinK = MlPinK(fixedK, wantK);
             std::vector<pmml::ProbeResult> on;
             for (const auto& x : measuredAll) if (isVfg(x) && pmvs::PinBackendMatches(reqBackend, po.backend, x.candidate.backend, 0)) on.push_back(x);
             const auto* best = pmvs::BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
@@ -284,13 +282,13 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
             decision = b2 + c.why;
             if (reqBackend.empty()) StartAutobench(rt, m_w, m_h, fps, wantK);
         }
-        if (const std::string v = Opt(o, "ml_flow_once"); !v.empty()) m_flowOnce = ParseBool(v, m_flowOnce);
+        if (ps.flowOnce >= 0) m_flowOnce = ps.flowOnce != 0;   // ml_flow_once
         m_k = std::clamp(m_k, 2, kPortableMaxK);
         Log("ml: " + decision);
         Log("ml: " + m_interp->describe() + (m_flowOnce ? "; flow once" : "; network per timestep"));
         Log("ml: held-pair bypass: <= " + std::to_string(pmvs::kHeldPairMaxCodes) + " code on every sample (the nearer real frame, no generator)");
         // HUD Lock (hud_lock=auto|on|off, the setting HudLock; default Auto) on the 16-bit planes pmml takes and gives
-        m_hudMode = pmvs::hudlock::Parse(Opt(o, "hud_lock", std::to_string(ps.hudLock)));
+        m_hudMode = pmvs::hudlock::FromTri(ps.hudLock);
         m_hud.Configure(m_hudMode, unsigned(m_bits), st.range != 2);   // AVCOL_RANGE_JPEG = full
         Log(std::string("HUD Lock: ") + pmvs::hudlock::ModeName(m_hudMode));
         for (int i = 0; i < 2; ++i) m_pic[i].Resize(m_w, m_h, 16);

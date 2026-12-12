@@ -428,7 +428,7 @@ function coreTargets(r, val, words) {   // the core column: names are checked by
     });
 }
 function rows(t) {
-    const kinds = t.kinds, seenF = new Set(), seenK = new Set(), slices = new Map();
+    const kinds = t.kinds, seenF = new Set(), seenK = new Set(), seenO = new Set(), slices = new Map();
     return t.settings.map((r) => {
         if (r.impl) {   // words = Auto + the switch's providers (value 1 + index = the E-ABI pick); never typed by hand
             if (r.words || r.kind) fail(`${r.field}: an impl row takes its words from the switch`);
@@ -445,7 +445,8 @@ function rows(t) {
         const k = 'kind' in r ? kinds[r.kind] : {};
         const words = r.words || k.words || [], aliases = r.aliases || k.aliases || [];
         const val = new Map(words);
-        if ((r.ctype === 'string' && r.store !== 'ini') !== /^[a-z][A-Za-z]*$/.test(r.list || '')) fail(`${f}: a text row, and only that, names its list`);
+        if (r.page !== undefined ? !/^no: \S/.test(r.page) : r.store === 'read') fail(`${f}: page is absent (on the app's page, which writes it) or "no: <why>" (a row the store only reads)`);
+        if (r.list ? !(r.ctype === 'string' && r.store !== 'ini' && /^[a-z][A-Za-z]*$/.test(r.list)) : r.ctype === 'string' && r.store !== 'ini' && !r.page) fail(`${f}: a text row, and only that, names its list`);   // a text row on the app's page
         for (const w of Object.keys(r.say || {})) if (!val.has(w)) fail(`${f}: say names ${w}, no word of the row`);
         if (r.range && /float|double/.test(r.ctype) && !(Number(r.step) > 0)) fail(`${f}: a fraction has a step`);
         for (const [a, to] of aliases) if (!val.has(to) || val.has(a)) fail(`${f}: alias ${a} -> ${to}`);
@@ -475,7 +476,10 @@ function rows(t) {
         if (m) seenK.add(m.key.toLowerCase());
         if (b && !(val.has(b.word) && val.has(b.means) && Number(b.version) <= Number(t.version.value))) fail(`${f}: before`);
         if (r.maxLen && r.ctype !== 'string') fail(`${f}: maxLen is for text`);
-        return { ...r, words, aliases, val, dv, rng, real, core, reads,
+        const option = r.option || (core.length ? r.key : '');   // a core row's option is its value name
+        if (!/^[A-Za-z_]*$/.test(option) || (option && seenO.has(option.toLowerCase()))) fail(`${f}: option ${option}`);
+        if (option) seenO.add(option.toLowerCase());
+        return { ...r, words, aliases, val, dv, rng, real, core, reads, option,
             mirror: m && { key: m.key, writes: m.writes.map(([w, o]) => [o, val.get(w)]), reads: pairs(m.reads, 'mirror'), alone: pairs(m.alone, 'mirror') },
             before: b && [b.version, val.get(b.word), val.get(b.means)] };
     });
@@ -489,24 +493,27 @@ function routes(t, R = rows(t)) {
     const byField = new Map(R.map((x) => [x.field, x])), stages = Object.keys(t.stages), seen = new Set();
     const stageOf = new Map(Object.entries(t.stages).flatMap(([st, l]) => l.map((f) => [f, st])));
     return t.routes.map((r) => {
-        const { forces = {}, caller = [], holds = [] } = r, has = (st) => r.stages.includes(st);
+        const { forces = {}, caller = [], holds = [], defaults = {}, byOption = [], keeps = {} } = r, has = (st) => r.stages.includes(st);
         if (!/^[a-z_]+$/.test(r.id) || seen.has(r.id) || !/^[a-z_]+$/.test(r.engine) || !('stages' in r) === !('rows' in r)) fail(`route ${r.id}: id twice, engine, or not one of stages / rows`);
         seen.add(r.id);
         for (const f of [...stageOf.keys(), ...caller, ...(r.rows || []), ...Object.keys(forces)]) if (!byField.has(f)) fail(`route ${r.id}: row ${f} unknown`);
         for (const [f, w] of Object.entries(forces)) if (!byField.get(f).val.has(w)) fail(`route ${r.id}: ${f} has no word ${w}`);
+        for (const [f, w] of Object.entries(defaults)) if (!byField.has(f) || ![...byField.get(f).val.keys(), ...byField.get(f).reads.map(([x]) => x)].includes(w)) fail(`route ${r.id}: default ${f} = ${w}`);
+        for (const [w, l] of Object.entries(keeps)) for (const f of l) if (!/^\w+$/.test(w) || !r.rows || !r.rows.includes(f) || !byField.get(f).option || Object.values(keeps).flat().indexOf(f) !== Object.values(keeps).flat().lastIndexOf(f)) fail(`route ${r.id}: keeps ${w}: ${f} is a row of the route with an option, once`);
+        for (const f of byOption) if (!byField.has(f) || !byField.get(f).option || !r.rows || r.rows.includes(f)) fail(`route ${r.id}: byOption ${f} needs an option and may not stand in rows`);
         for (const x of [...holds.filter((h) => !t.holds.includes(h)), ...(r.stages || []).filter((st) => st === 'none' || !stages.includes(st))]) fail(`route ${r.id}: ${x} unknown`);
         const used = (x) => (r.rows ? r.rows.includes(x.field)
             : x.core.length ? has('core') && x.core.some((g) => !stages.includes(g.gate) || has(g.gate)) : !stageOf.has(x.field) || has(stageOf.get(x.field)));
         const state = (x) => (x.field in forces ? forces[x.field] : caller.includes(x.field) ? 'caller' : used(x) ? '' : 'unused');
-        return { ...r, stages: r.stages || [], forces, caller, holds, state, name: 'kRoute' + camel(r.id) };
+        return { ...r, stages: r.stages || [], forces, caller, holds, defaults, byOption, keeps: new Map(Object.entries(keeps).flatMap(([w, l]) => l.map((f) => [f, w]))), state, name: 'kRoute' + camel(r.id) };
     });
 }
 // the app's tabs (schema/layout.json): every setting the app can offer stands in one place exactly once (a tab or a block);
-// the row itself says when it cannot: the store only reads it, or noRow with the reason
+// the row itself says when it cannot: its page column, "no: <why>"
 const layoutJson = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/layout.json'), 'utf8'));
-function layout(l, R) {
-    const left = new Set(R.filter((x) => !['read', 'ini'].includes(x.store) && !x.noRow).map((x) => x.key)), ids = new Set();
-    const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${R.some((x) => x.key === k) ? 'stands twice, or its row cannot be offered' : 'is no stored setting'}`); };
+function layout(l, R, all) {
+    const left = new Set(R.map((x) => x.key)), ids = new Set();
+    const place = (k) => { if (!left.delete(k)) fail(`layout: ${k} ${all.some((x) => x.key === k) ? 'stands twice, or its row cannot be offered' : 'is no stored setting'}`); };
     for (const t of l.tabs) {
         if (!/^[a-z]+$/.test(t.id) || ids.has(t.id) || !t.label || !t.cards.some((x) => x.rows.length)) fail(`layout: tab ${t.id}: id twice, no label or nothing in it`);
         ids.add(t.id);
@@ -536,7 +543,7 @@ function needs(x, t, R, P, tabs) {
     });
 }
 function genSettingsJs(t, l = layoutJson()) {
-    const R = rows(t).filter((x) => x.key && x.store !== 'ini'), P = routes(t), tabs = layout(l, R);
+    const all = rows(t).filter((x) => x.key && x.store !== 'ini'), R = all.filter((x) => !x.page), P = routes(t), tabs = layout(l, R, all);
     for (const x of hostsOfRoutes(t)) if (!t.hosts[x]) fail(`host ${x} has no name`);
     const of = (x) => { const n = needs(x, t, R, P, tabs); return { notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
         ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}), ...(n.length ? { needs: n } : {}) }; };
@@ -562,11 +569,13 @@ function genSettings(t) {
         '// the last nAll - nReads of them only where the row itself has no value', 'struct Mirror { const char* key; const Word* writes; int nWrites; const Word* reads; int nReads, nAll; };',
         'struct Before { int version; double v, means; };   // a value stored under an older SettingsVersion stands for another one',
         'struct Desc {', '    const char* field; const char* key; const char* ctype; const char* store;',
+        '    const char* option; // the name a player option or plugin argument gives it by ("": none), read over the stored value (stored.h Over)',
         '    const Word* words; int nWords; bool ranged; double lo, hi;', '    const Word* typed; int nTyped;   // the words only a store typed by hand takes: a list of their own, so no option or page finds them',
         '    bool pin;           // a core row: its default is kept as no value, and any legal number is read (core_wire.h Parse)',
         '    int maxLen;         // text: the most characters (0: no limit)', '    const Before* before; const Mirror* mirror;',
         '    const char* def; unsigned reach; const char* label; const char* tip;',
-        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;', '};',
+        '    unsigned engines;   // the engines of those routes', '    unsigned routes;    // the routes that take the row from the user (bit = pm::RouteId)', '    List list;',
+        '    bool page;          // on the app\'s page (the row\'s page column: absent = yes)', '};',
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
         `inline constexpr const char* kVersion = "${c(t.version.value)}";`,
         '// other spellings a store typed by hand takes: word stands for means, on every row that has that word and not the spelling',
@@ -589,10 +598,10 @@ function genSettings(t) {
     for (const x of R) {
         const n = x.words.length + x.aliases.length, [lo, hi] = x.rng || ['0', '0'];
         const takes = P.map((r) => !r.state(x)), on = engines.filter((e) => P.some((r, i) => takes[i] && r.engine === e));
-        L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
+        L.push(`    {"${x.field}", "${c(x.key)}", "${x.ctype}", "${x.store}", "${c(x.option)}", ${n ? 'kWords_' + x.field : 'nullptr'}, ${n}, `
             + `${x.rng ? 'true' : 'false'}, ${lo}, ${hi}, ${x.reads.length ? 'kTyped_' + x.field : 'nullptr'}, ${x.reads.length}, ${x.core.length > 0}, ${x.maxLen || 0}, `
             + `${x.before ? '&kBefore_' + x.field : 'nullptr'}, ${x.mirror ? '&kMirror_' + x.field : 'nullptr'}, "${c(x.default)}", `
-            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}},`);
+            + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}, ${!x.page}},`);
     }
     L.push('};', `inline constexpr int kCount = ${R.length};`, '');
 
@@ -624,7 +633,11 @@ function genSettings(t) {
         ...P.map((r) => `    {"${c(r.id)}", "${c(r.label)}", "${r.engine}", ${mask('settings::kStage', r.stages)}, ${mask('settings::kHold', r.holds)}, ${r.caller.includes('target')}, ${Object.keys(r.forces).length}},`), '};',
         '// the route\'s settings: its fixed words over the user\'s (an in-memory copy; the store is never written)', 'template <class S> S ForRoute(S s, RouteId r)', '{', '    switch (r) {',
         ...P.filter((r) => Object.keys(r.forces).length).map((r) => `    case ${r.name}: ${R.filter((x) => x.field in r.forces).map((x) => `s.${x.field} = decltype(s.${x.field})(${x.val.get(r.forces[x.field])});`).join(' ')} break;`),
-        '    default: break;', '    }', '    return s;', '}', '', '}  // namespace pm', '');
+        '    default: break;', '    }', '    return s;', '}',
+        '// what a route itself says of a row (routes[].defaults, routes[].byOption, routes[].keeps). word: its own default where nothing is stored, as a store',
+        '// typed by hand takes it (nullptr: the row\'s). byOption: the route takes the row from its option alone, the stored value is not its own',
+        '// keeps: the option text that means not given there (nullptr: none)', 'struct RouteRow { RouteId route; int row; const char* word; bool byOption; const char* keeps; };', 'inline constexpr RouteRow kRouteRows[] = {',
+        ...P.flatMap((r) => [...new Set([...Object.keys(r.defaults), ...r.byOption, ...r.keeps.keys()])].map((f) => `    {${r.name}, ${R.findIndex((x) => x.field === f)}, ${f in r.defaults ? `"${c(r.defaults[f])}"` : 'nullptr'}, ${r.byOption.includes(f)}, ${r.keeps.has(f) ? `"${c(r.keeps.get(f))}"` : 'nullptr'}},`)), '};', '', '}  // namespace pm', '');
     return L.join('\n');
 }
 

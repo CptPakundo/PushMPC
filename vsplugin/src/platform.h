@@ -18,6 +18,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include "../../pushmpc/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
+#include "../../pushmpc/include/pushmpc/unlocks.h"   // ReadUnlockMode: the one reader of the Unlocks group
+#include "../../platform/store/registry.h"         // RegRead: the one reader of a stored value
 #endif
 
 namespace pmvs {
@@ -72,15 +74,12 @@ inline std::string EnvA(const char* name) { const char* v = std::getenv(name); r
 inline std::string ReadSetting(const char* name)
 {
 #ifdef _WIN32
-    HKEY k = nullptr;
+    HKEY k = nullptr;   // the one reader at the value's own size, in the code page the narrow file calls take
     if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::Root().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    char buf[512] = {}; DWORD type = 0, size = sizeof(buf) - 1;
-    std::string v;
-    if (RegQueryValueExA(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size) == ERROR_SUCCESS) {
-        if (type == REG_SZ) v.assign(buf);
-        else if (type == REG_DWORD && size == 4) v = std::to_string(*reinterpret_cast<DWORD*>(buf));
-    }
+    const std::wstring w = pm::RegReadStr(k, pm::stored::Wide(name).c_str());
     RegCloseKey(k);
+    std::string v(WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr), '\0');
+    WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), v.data(), int(v.size()), nullptr, nullptr);
     return v;
 #else
     static const std::map<std::string, std::string> ini = [] {
@@ -94,21 +93,17 @@ inline std::string ReadSetting(const char* name)
 #endif
 }
 
-// one value of the Unlocks group ("" when absent): Windows HKCU\Software\PushMPC\Unlocks (DWORD or string), elsewhere
-// settings.ini (whose sections are not told apart: the same flat name)
+// one unlock's switch ("" = Auto): on Windows the unlock module's (ReadUnlockMode: its environment off switch, then the Unlocks
+// DWORD; "0" = off, "1" = forced on), elsewhere settings.ini (whose sections are not told apart: the same flat name)
 inline std::string ReadUnlockSetting(const char* name)
 {
 #ifdef _WIN32
-    HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubUnlocks).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    char buf[64] = {}; DWORD type = 0, size = sizeof(buf) - 1;
-    std::string v;
-    if (RegQueryValueExA(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size) == ERROR_SUCCESS) {
-        if (type == REG_SZ) v.assign(buf);
-        else if (type == REG_DWORD && size == 4) v = std::to_string(*reinterpret_cast<DWORD*>(buf));
-    }
-    RegCloseKey(k);
-    return v;
+    for (int i = 0; i < int(pmu::Unlock::Count); ++i)
+        if (pm::stored::Wide(name) == pmu::UnlockName(pmu::Unlock(i))) {
+            const pmu::UnlockMode m = pmu::ReadUnlockMode(pmu::Unlock(i));
+            return m == pmu::UnlockMode::Off ? "0" : m == pmu::UnlockMode::On ? "1" : "";
+        }
+    return {};
 #else
     return ReadSetting(name);
 #endif
@@ -128,51 +123,21 @@ struct PortableSettings {
     int holdTransients = -1; // HoldTransients ("Flash protection"): -1 Auto (off, P51), 0 off, 1 on: flashes held instead of interpolated
     int hudLock = -1;        // HudLock (HUD Lock, "steady logos"): -1 Auto (composes only while a still overlay over a moving picture is found), 0 off, 1 on
     std::string fgMethod;    // FgMethod, as far as the pmml engines go: "" Auto (and the methods they do not have) | PushFlow | VFG-EMA (backend.h IsVfgEmaMethod)
+    int transitions = -1;    // TransitionRules: -1 Auto (on), 0 off, 1 on
     std::string motion = "auto";     // PortableMotion: auto (hybrid where NVIDIA optical flow is there, else the block matcher) | blocks | nvof | hybrid
+    bool noiseFilter = false; float noiseStrength = 0.5f;   // NoiseFilter, NoiseFilterStrength: the Mac's temporal noise filter and its strength 0..1
+    int flowOnce = -1; bool lineArt = false, vfgOnly = false;   // the options ml_flow_once (-1 = the engine's choice), ml_line_art, ml_vfg_only
+    std::string runtime, models;   // MlRuntime, MlModels: the stored pmml runtime and PushFlow models folders ("" = none)
 };
-inline int ParseQuality(const std::string& v, int def)
-{
-    const std::string q = LowerAscii(TrimAscii(v));
-    if (q == "fast" || q == "0") return 0;
-    if (q == "balanced" || q == "1") return 1;
-    if (q == "high" || q == "2") return 2;
-    if (q == "auto") return -1;
-    return def;
-}
-inline int ParseTri(const std::string& v, int def)
-{
-    const std::string s = LowerAscii(TrimAscii(v));
-    if (s == "auto") return -1;
-    if (s == "on" || s == "1" || s == "true" || s == "yes") return 1;
-    if (s == "off" || s == "0" || s == "false" || s == "no") return 0;
-    return def;
-}
-inline int ParseSmoother(const std::string& v, int def)
-{
-    const std::string s = LowerAscii(TrimAscii(v));
-    if (s.empty()) return def;
-    if (s == "auto") return 0;
-    if (s == "off" || s == "0" || s == "1" || s == "false") return 1;
-    const std::string n = s[0] == 'x' ? s.substr(1) : s;
-    const int k = std::atoi(n.c_str());
-    return k >= 2 && k <= 16 ? k : def;   // 16: kPortableMaxK (backend.h) = PUSHCORE_MAX_MULTIPLIER
-}
-inline bool ParseBool(const std::string& v, bool def)
-{
-    const std::string s = LowerAscii(TrimAscii(v));
-    if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-    if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-    return def;
-}
 // the stored settings by the one reader (logic/settings/stored.h); get(name) returns the stored text or ""
-template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni)
+template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni, pm::RouteId route = pm::kRouteCount)
 {
     return pm::stored::Read([&](const char* name) {
         const std::string v = get(name);
         pm::stored::Value w;
         for (const char c : v) w.text += wchar_t(static_cast<unsigned char>(c));   // byte by byte, and back the same way (Bytes)
         return w;
-    }, pm::settings::kTable, store);
+    }, pm::settings::kTable, store, route);
 }
 // this system's own store, as ReadSetting reads it: settings.ini, on Windows the registry
 #ifdef _WIN32
@@ -180,10 +145,18 @@ inline constexpr pm::stored::Store kHostStore = pm::stored::kRegistryTyped;
 #else
 inline constexpr pm::stored::Store kHostStore = pm::stored::kIni;
 #endif
-inline pm::Settings StoredSettings() { return StoredSettings(ReadSetting, kHostStore); }
+// route: the player route, for what it says of a row itself (settings.json routes[].defaults, routes[].byOption)
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, kHostStore, route); }
+// a player's options or a plugin's arguments over them, by the rows' option names (stored.h Over): opt(name) = the text given or "".
+// given: " name=text" per option given
+template <class Opt> pm::Settings WithOptions(pm::Settings s, Opt&& opt, std::string* given = nullptr)
+{
+    pm::stored::Over(s, opt, [&](const pm::settings::Desc& d, const std::string& v) { if (given) *given += std::string(" ") + d.option + "=" + v; });
+    return s;
+}
 inline std::string Bytes(const std::wstring& w) { std::string s; for (const wchar_t c : w) s += char(c); return s; }
 // the portable engines' view of them: their own codes, in this one place
-inline PortableSettings FromStored(const pm::Settings& p)
+inline PortableSettings ToPortable(const pm::Settings& p)
 {
     constexpr const char* kTarget[] = { "screen", "1440p", "4k", "5k" }, *kMotion[] = { "auto", "blocks", "nvof", "hybrid" };
     PortableSettings s;
@@ -192,17 +165,22 @@ inline PortableSettings FromStored(const pm::Settings& p)
     s.quality = p.portableQuality;
     s.threads = p.portableThreads;
     s.device = Bytes(p.portableDevice);
+    s.runtime = Bytes(p.mlRuntime); s.models = Bytes(p.mlModels);
     s.upscaler = p.upscaler == pm::Upscaler::Off ? "off" : p.upscaler == pm::Upscaler::Nis ? "nis" : p.upscaler == pm::Upscaler::Fsr ? "fsr" : "auto";   // the others are no engine of this route
     s.target = kTarget[int(p.target)];
     s.dedup = p.dedup;
     s.subtitleHold = p.subtitleHold;
     s.holdTransients = p.holdTransients;
     s.hudLock = p.hudLock;
+    s.transitions = p.transitionRules;
     s.motion = kMotion[int(p.portableMotion)];
+    s.noiseFilter = p.noiseFilter; s.noiseStrength = p.noiseStrength;
+    s.flowOnce = p.mlFlowOnce; s.lineArt = p.mlLineArt; s.vfgOnly = p.mlVfgOnly;
     s.fgMethod = p.fgMethod == pm::FgMethod::VfgEma ? "VFG-EMA" : p.fgMethod == pm::FgMethod::PushFlow ? "PushFlow" : "";
     return s;
 }
-template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return FromStored(StoredSettings(get)); }
-inline PortableSettings LoadPortableSettings() { return FromStored(StoredSettings()); }
+template <class Get> PortableSettings LoadPortableSettings(Get&& get) { return ToPortable(StoredSettings(get)); }
+inline PortableSettings LoadPortableSettings() { return ToPortable(StoredSettings()); }
+template <class Opt> PortableSettings PortableSettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return ToPortable(WithOptions(StoredSettings(route), opt, given)); }
 
 } // namespace pmvs

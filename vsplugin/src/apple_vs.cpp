@@ -4,8 +4,8 @@
 // resolution are copied unchanged. When this Mac cannot run the configuration, the portable backend takes over.
 // Settings: platform.h (~/.config/pushmpc/settings.ini: Smoother, AppleSuperResolution = auto|off|2|4|editing|artcnn|
 // artcnn32|artcnn16|lowlatency, AppleInterpolation, Content = live|anime (Auto's upscaler order), AppleSrModelDownload =
-// auto|never, AppleTenBit = auto|off, CleanUp = auto|off|on with CleanUpStrength = subtle|balanced|strong|0..1: VideoToolbox's
-// temporal noise filter, Auto = off), then the plugin arguments (smoother, apple_sr, apple_fi, cleanup, cleanup_strength).
+// auto|never, AppleTenBit = auto|off, NoiseFilter = off|on with NoiseFilterStrength = subtle|balanced|strong|0..1: VideoToolbox's
+// temporal noise filter), then the plugin arguments (smoother, apple_sr, apple_fi, noise_filter, noise_filter_strength).
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -257,16 +257,11 @@ bool AppleAvailable(std::string& why)
 void AppleCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why)
 {
     const VSVideoInfo* vi = a->getVideoInfo(node);
-    PortableSettings s = LoadPortableSettings();
-    std::string sr = ReadSetting("AppleSuperResolution"), fi = ReadSetting("AppleInterpolation"), overrides;
-    std::string cleanup = ReadSetting("CleanUp"), cleanupStrength = ReadSetting("CleanUpStrength");   // the temporal noise filter (Auto = off)
-    if (const std::string v = AArg(in, a, "enable"); !v.empty()) { s.enable = ParseBool(v, s.enable); overrides += " enable=" + v; }
-    if (const std::string v = AArg(in, a, "smoother"); !v.empty()) { s.smoother = ParseSmoother(v, s.smoother); overrides += " smoother=" + v; }
+    std::string overrides;
+    const PortableSettings s = PortableSettingsWith([&](const char* n) { return AArg(in, a, n); }, pm::kRouteCount, &overrides);
+    std::string sr = ReadSetting("AppleSuperResolution"), fi = ReadSetting("AppleInterpolation");
     if (const std::string v = AArg(in, a, "apple_sr"); !v.empty()) { sr = v; overrides += " apple_sr=" + v; }
     if (const std::string v = AArg(in, a, "apple_fi"); !v.empty()) { fi = v; overrides += " apple_fi=" + v; }
-    if (const std::string v = AArg(in, a, "hud_lock"); !v.empty()) { s.hudLock = ParseTri(v, s.hudLock); overrides += " hud_lock=" + v; }
-    if (const std::string v = AArg(in, a, "cleanup"); !v.empty()) { cleanup = v; overrides += " cleanup=" + v; }
-    if (const std::string v = AArg(in, a, "cleanup_strength"); !v.empty()) { cleanupStrength = v; overrides += " cleanup_strength=" + v; }
     if (sr.empty()) sr = "auto";
     if (fi.empty()) fi = "auto";
     Log("backend: " + why);
@@ -307,8 +302,7 @@ void AppleCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNo
         c.anime = content == "anime";
         if (const std::string md = ReadSetting("AppleSrModelDownload"); !md.empty()) c.modelDownload = md;
         if (const std::string tb = ReadSetting("AppleTenBit"); !tb.empty()) c.tenBit = tb;
-        if (!cleanup.empty()) c.denoise = cleanup;
-        c.denoiseStrength = cleanupStrength;
+        c.denoise = s.noiseFilter; c.denoiseStrength = s.noiseStrength;   // the temporal noise filter
     }
     d->be.engine.log = [](const std::string& m) { Log(m); };
     std::string err, info;

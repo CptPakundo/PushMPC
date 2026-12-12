@@ -1,7 +1,7 @@
 // Module "app_bridge": the companion app's message bridge (app/host/bridge.h + the real request table, requests.h) over the
 // real settings store on a scratch registry root. One table: the page's message -> the reply (a whole text, or a part that
 // must be in it) and the one stored setting it may change; every other row must leave the store as it was. Then every
-// word of every writable row goes through the bridge and comes back from the store's own reader. The HDR calibration requests
+// word of every page row (a row off the page is neither read nor written) goes through the bridge and comes back from the store's own reader. The HDR calibration requests
 // run the same way on a made-up PC: what the page sends -> parts of the new model, and how often the OS was asked or written.
 #include "logic_test.h"
 #include <thread>
@@ -55,8 +55,8 @@ LOGIC_MODULE(app_bridge) {
     struct Row { std::string message, reply; void (*change)(Settings&); };
     const Row rows[] = {
         { R"([{"v":1,"name":"settings.read"}])", R"("key":"Osd","label":)", nullptr },
-        { R"([{"v":1,"name":"settings.read","args":{}}])", R"("value":"Always","default":"Brief","words":["Off","Brief","Always"],"writable":true})", nullptr },
-        { R"([{"v":1,"name":"settings.read"}])", R"("value":"Off","default":"Off","words":["Off","On"],"writable":true})", nullptr },   // a yes / no row (the frame log) in words
+        { R"([{"v":1,"name":"settings.read","args":{}}])", R"("value":"Always","default":"Brief","words":["Off","Brief","Always"]})", nullptr },
+        { R"([{"v":1,"name":"settings.read"}])", R"("value":"Off","default":"Off","words":["Off","On"]})", nullptr },   // a yes / no row (the frame log) in words
         { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Off"}}])", R"({"v":1,"ok":true,"data":{"key":"Deband","value":"Off","changed":true}})", [](Settings& s) { s.deband = kOff; } },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Off"}}])", R"({"v":1,"ok":true,"data":{"key":"Deband","value":"Off","changed":false}})", nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"GrainStrength","value":"0.75"}}])", R"("value":"0.75","changed":true)", [](Settings& s) { s.grainStrength = 0.75; } },
@@ -68,7 +68,6 @@ LOGIC_MODULE(app_bridge) {
         // a known request with wrong content
         { R"([{"v":1,"name":"settings.write"}])", Err(app::kBadArgs), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":1}}])", Err(app::kBadArgs), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Nope","value":"Off"}}])", Err(app::kUnknownSetting), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"","value":"0"}}])", Err(app::kUnknownSetting), nullptr },
-        { R"([{"v":1,"name":"settings.write","args":{"key":"HdrToSdr","value":"Player"}}])", Err(app::kReadOnly), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":"Maybe"}}])", Err(app::kBadValue), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Deband","value":""}}])", Err(app::kBadValue), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"Smoother","value":"17"}}])", Err(app::kBadValue), nullptr }, { R"([{"v":1,"name":"settings.write","args":{"key":"Smoother","value":"2.5"}}])", Err(app::kBadValue), nullptr },
         { R"([{"v":1,"name":"settings.write","args":{"key":"AnimeModel","value":"some text"}}])", Err(app::kBadValue), nullptr },
@@ -119,9 +118,14 @@ LOGIC_MODULE(app_bridge) {
         logic_test::Report(lt_counts_, ok, r.args ? r.args : "read", __FILE__, __LINE__, "(reply " + got + ", asked " + std::to_string(F::asked) + ")");
     }
     int bad = 0, n = 0;
-    for (int i = 0; i < settings::kCount; ++i) {
+    const std::string read = Ask(R"([{"v":1,"name":"settings.read"}])");
+    for (int i = 0; i < settings::kCount; ++i) {   // a stored row: on the page = read and written; else neither (the store stays)
         const settings::Desc& d = settings::kTable[i];
-        if (!app::Writable(d)) continue;
+        if (!stored::Stored(d)) continue;
+        const bool listed = read.find("{\"key\":" + app::Text(d.key) + ",") != std::string::npos;
+        const Settings was = LoadSettings();
+        if (!d.page) { const bool ok = !listed && Write(d.key, d.def) == Err(app::kUnknownSetting) && LoadSettings() == was; if (!ok) std::printf("  %s: off the page, read or written\n", d.key); bad += !ok; continue; }
+        if (!listed) { std::printf("  %s: on the page, not read\n", d.key); ++bad; }
         std::vector<std::pair<std::string, std::string>> vals;   // asked, then read back
         for (int w = 0; w < d.nWords; ++w) vals.push_back({ d.words[w].word, d.words[w].means ? d.words[w].means : d.words[w].word });
         if (d.ranged) for (double v : { d.lo, d.hi }) vals.push_back({ std::format("{}", v), std::format("{}", v) });

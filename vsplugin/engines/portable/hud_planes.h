@@ -47,8 +47,6 @@ namespace hud = pushmpc::hud;
 inline const char* ModeName(int mode) { return mode == hud::kOn ? "on" : mode == hud::kOff ? "off" : "auto"; }
 // PortableSettings.hudLock (-1 Auto, 0 off, 1 on) -> hud::Mode
 inline int FromTri(int tri) { return tri < 0 ? int(hud::kAuto) : tri ? int(hud::kOn) : int(hud::kOff); }
-// "auto" / "on" / "off" (also 2 / 1 / 0, -1, yes / no); fallback when empty or unknown
-inline int Parse(const std::string& v, int fallback = hud::kAuto) { return hud::ParseMode(v.c_str(), fallback); }
 // sets obj.hudLock = mode where that member exists (another engine's settings struct that may not have it yet in a
 // given tree); true when it was set
 template <class T, class = void> struct HasHudLock : std::false_type {};
