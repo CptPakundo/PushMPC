@@ -28,7 +28,7 @@ name: pmml
 on:
   push:
     paths: ['pmml/**', 'logic/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h',
-            'vsplugin/src/vrr_probe.h', 'filter/src/PushMpc*.h', 'routes/dshow/src/PushMpc*.h', 'platform/**', 'pushmpc/include/pushmpc/content_detect.h', 'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
+            'vsplugin/src/vrr_probe.h', 'filter/src/PushMpc*.h', 'routes/dshow/src/PushMpc*.h', 'platform/**', 'pushmpc/include/pushmpc/content_detect.h', 'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'tests/hud-lock-*', '.github/actions/apt/**']
   # called by mpv.yml (arm64-* jobs) with part = qdq (the int8 networks travel in the ARM64 mpv build)
   workflow_call:
     inputs:
@@ -163,11 +163,10 @@ jobs:
           key: pmml-data-v1-${{ hashFiles('scripts/engine-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', 'pmml/scripts/reference.py') }}
           enableCrossOsArchive: true
           fail-on-cache-miss: true
+      - { uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: mesa-vulkan-drivers libvulkan-dev vulkan-tools ninja-build } }
       - name: Packages (Mesa lavapipe, ninja)
         timeout-minutes: 8
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan-dev vulkan-tools ninja-build >/dev/null
           vulkaninfo --summary 2>/dev/null | sed -n '1,30p' || true
       - uses: actions/cache@v4
         with:
