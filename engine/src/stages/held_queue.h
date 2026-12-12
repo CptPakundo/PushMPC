@@ -79,10 +79,10 @@ struct HeldQueue {
     // armed (RouteArmed: a and the gate): fed (one frame's strict result; true: the gate changed; arms in Auto), gateCarry / gateAdopt (a gate handed over;
     // none: not understood), gateRearm (the quick graph stays)
     pushmpc::held::RouteGate routeGate;
-    struct Arming { bool haveSettings = false; uint32_t heldFrames = 0; bool quickGraph = false; };
+    struct Arming { bool haveSettings = false; uint32_t heldFrames = 0; bool quickGraph = false; bool autoArms() const { return haveSettings && heldFrames < 2; } };   // autoArms: the gate's change may arm
     template <class Book>
     bool fed(bool compared, bool held, const Arming& a, bool repairBusy, Book& book, SpanKeys& keys) {
-        const bool changed = routeGate.Push(compared, held); if (changed && a.heldFrames < 2) arm(a, repairBusy, book, keys);
+        const bool changed = routeGate.Push(compared, held); if (changed && a.autoArms()) arm(a, repairBusy, book, keys);
         return changed; }
     template <class Book> bool gateCarry(const pushmpc::held::RouteGate& from, const Arming& a, bool repairBusy, Book& book, SpanKeys& keys) { routeGate.CarryFrom(from); return arm(a, repairBusy, book, keys); }
     template <class Book> std::optional<bool> gateAdopt(const uint8_t* p, size_t n, const Arming& a, bool repairBusy, Book& book, SpanKeys& keys) { if (!routeGate.Adopt(p, n)) return std::nullopt; return arm(a, repairBusy, book, keys); }

@@ -2747,7 +2747,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // one frame's strict whole-frame result to the route's gate (both paths, source order); logs and starts / ends the route
     void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
         if (flashOnly()) return;   // P40: Animation Off measures no held drawings (the gate stays empty, nothing to hand over)
-        const bool changed = fed(compared, isHeld, arming(), repair.busy(), planner.seekBook(), repair.seekKeys());
+        const Arming a = arming(); const bool changed = fed(compared, isHeld, a, repair.busy(), planner.seekBook(), repair.seekKeys());
         if (seqLogTest())   // P675g TEST ONLY (PUSHMPC_TEST_SEQ_LOG=1): the per-seq detection record (G3); site 1 pump/direct, 2 queue
             veyra::log::info("pushcore", std::format("TEST ONLY seq: seq {} pts {} compared {} held {} gate-armed {} site {}", seq, pts, compared ? 1 : 0, isHeld ? 1 : 0, routeGate.Armed() ? 1 : 0, seqFeedSite));
         if (compared && isHeld && routeGate.Locked()) { cadenceLockedSeq.insert(seq); while (cadenceLockedSeq.size() > 64) cadenceLockedSeq.erase(cadenceLockedSeq.begin()); }
@@ -2767,8 +2767,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 seq, double(pts) / 1e7, carriedArmed ? "armed" : "not armed"));
             if (carriedArmed && !quickGraph && haveSettings && settings.heldFrames < 2) routeLogArmed(seq, pts, " (the gate of the graph before it)");
         }
-        if (!changed || !haveSettings || settings.heldFrames >= 2) return;
-        if (quickGraph) {
+        if (!changed || !a.autoArms()) return;   // the arm's own read (HeldQueue::Arming)
+        if (a.quickGraph) {
             // the quick graph never arms (HeldFrames.h RouteArmed): what its gate found, for the log and the handover
             veyra::log::info("pushcore", std::format("held-frame route (quick graph): held drawings {} at source frame {} (pts {:.3f} s): {:.1f} % of the last {} frames; {}",
                 routeGate.Armed() ? "found" : "gone", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),

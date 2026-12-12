@@ -1545,7 +1545,7 @@ static void TestSeekForget()
         const pushmpc::core::HeldQueue::Arming a{ true, 1, false }; pushmpc::core::HeldQueue fresh; auto& p = i == 0 ? q : fresh; const std::vector<uint8_t> blob = q.routeGate.Export(); int n = 0;
         if (i) b.queue(Job{ 200u + 10u * i }, 3); const size_t jobs = b.jobs.size(); const uint64_t e = b.epoch; p.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); if (i == 3) fresh.routeGate.CarryFrom(q.routeGate);
         const bool armed = i == 1 ? p.gateCarry(q.routeGate, a, false, b, k) : i == 2 ? p.gateAdopt(blob.data(), blob.size(), a, false, b, k).value_or(false) : i == 3 ? p.gateRearm(a, false, b, k)
-                         : [&] { while (n < 600 && !q.fed(true, ++n % 2 == 0, a, false, b, k)) {} return q.routeGate.Armed(); }();
+                         : [&] { pushmpc::core::HeldQueue quick; while (n < 600 && !quick.fed(true, ++n % 2 == 0, { true, 1, true }, false, b, k)) {} n = 0; while (n < 600 && !q.fed(true, ++n % 2 == 0, a, false, b, k)) {} return quick.routeGate.Armed() && q.routeGate.Armed(); }();   // may arm false (the quick graph): its gate arms, nothing starts over
         Check(armed && jobs > 0 && b.jobs.empty() && p.readyGraph.empty() && k.slotOf.empty() && b.epoch == e + 1, std::format("held queue: the route armed in Auto ({}) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten",
               i == 0 ? "fed" : i == 1 ? "carried from the quick graph" : i == 2 ? "adopted from the graph before" : "kept as the quick graph stays")); }
 }
