@@ -438,8 +438,8 @@ static void KeepVfg(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) != 0; }), r->end());
 }
 
-// VFG-EMA's off switch (backend.h VfgEmaSwitchedOff): environment PUSHMPC_DISABLE_DMLVFG=1 or Unlocks DmlVfg = 0
-bool MlVfgSwitchedOff() { return VfgEmaSwitchedOff(Env("PUSHMPC_DISABLE_DMLVFG"), ReadUnlockSetting("DmlVfg")); }
+// VFG-EMA's off switch: the unlock DmlVfg Off (environment PUSHMPC_DISABLE_DMLVFG=1 or Unlocks DmlVfg = 0)
+bool MlVfgSwitchedOff() { return ReadUnlockSetting(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off; }
 // ... drops its candidates from Auto's measurements
 static void DropVfg(std::vector<pmml::ProbeResult>* r)
 {

@@ -15,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include "../../logic/settings/stored.h"   // the one reader (path-independent: capture and Kodi include this file)
+#include "../../logic/settings/unlocks.h"   // the unlocks' names and switch rules (every OS)
 #ifdef _WIN32
 #include <windows.h>
 #include "../../pushmpc/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
@@ -91,19 +92,14 @@ inline std::string ReadSetting(const char* name)
 #endif
 }
 
-// one unlock's switch ("" = Auto): on Windows the unlock module's (ReadUnlockMode: its environment off switch, then the Unlocks
-// DWORD; "0" = off, "1" = forced on), elsewhere settings.ini (whose sections are not told apart: the same flat name)
-inline std::string ReadUnlockSetting(const char* name)
+// one unlock's switch: on Windows the unlock module's (ReadUnlockMode: its environment off switch, then the Unlocks DWORD),
+// elsewhere the same environment switch, then settings.ini (whose sections are not told apart: the same flat name)
+inline pmu::UnlockMode ReadUnlockSetting(pmu::Unlock u)
 {
 #ifdef _WIN32
-    for (int i = 0; i < int(pmu::Unlock::Count); ++i)
-        if (pm::stored::Wide(name) == pmu::UnlockName(pmu::Unlock(i))) {
-            const pmu::UnlockMode m = pmu::ReadUnlockMode(pmu::Unlock(i));
-            return m == pmu::UnlockMode::Off ? "0" : m == pmu::UnlockMode::On ? "1" : "";
-        }
-    return {};
+    return pmu::ReadUnlockMode(u);
 #else
-    return ReadSetting(name);
+    return pmu::ModeOf(pmu::EnvOn(pm::stored::Wide(EnvA(pm::stored::Bytes(pmu::EnvName(u)).c_str()))), ReadSetting(pm::stored::Bytes(pmu::UnlockName(u)).c_str()));
 #endif
 }
 

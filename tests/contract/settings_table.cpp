@@ -5,6 +5,7 @@
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
 #include "logic/settings/stored.h"
+#include "logic/settings/unlocks.h"
 #include <cctype>
 #include <vector>
 
@@ -29,6 +30,8 @@ LOGIC_MODULE(settings_table) {
     CHECK(read("", L"", t) == def && read("Smoother", L"16", t).smoother == 16);
     t[1].def = "Off"; t[1].hi = 15;
     CHECK(read("", L"", t).smoother == pm::kOff && read("Smoother", L"16", t).smoother == pm::kOff);
+    CHECK(pmu::EnvOn(L"1") && pmu::EnvOn(L"Yes") && pmu::EnvOn(L"TRUE") && !pmu::EnvOn(L"0") && !pmu::EnvOn(L"") && !pmu::EnvOn(L"off"));
+    CHECK(pmu::ModeOf(true, "") == pmu::UnlockMode::Off && pmu::ModeOf(false, "0") == pmu::UnlockMode::Off && pmu::ModeOf(false, "1") == pmu::UnlockMode::On && pmu::ModeOf(false, "off") == pmu::UnlockMode::Auto && pmu::ModeOf(false, "") == pmu::UnlockMode::Auto);
     CHECK(pm::ParseChoice(st::kWords_sharper, L"1", 1, 4, pm::kAuto) == 1);   // Sharper has a level 1 (the rows' 1 = Off of Smoother: settings_rows)
     // a word only a settings file takes (Upscaler Off) reaches neither the registry's reader nor an option, which looks in the word list
     CHECK(read("Upscaler", L"Off", st::kTable).upscaler == pm::Upscaler::Auto && pm::FromWord(st::kWords_upscaler, L"off", pm::Upscaler::Auto) == pm::Upscaler::Auto);
