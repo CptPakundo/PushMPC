@@ -18,7 +18,7 @@
 #>
 param([switch]$Id, [switch]$Check, [string]$Build = '', [string]$Read = '', [string]$Tree = '', [string[]]$Targets = @('all'),
       [string[]]$Carrier = @(), [string[]]$Output = @(), [string]$Out = '')
-$ErrorActionPreference = 'Stop'; $Targets, $Output = @($Targets -split '[, ]+' -ne ''), @($Output -split '[, ]+' -ne '')   # -File passes 'a,b' as one string
+$ErrorActionPreference = 'Stop'; $Targets, $Output = @($Targets -split '[, ]+' -ne ''), @($Output -split ',' -ne '')   # -File passes 'a,b' as one string (a path may hold spaces)
 
 function Get-Inputs([string]$Bld, [string[]]$Tgt, [string]$From) {
     $Bld = [IO.Path]::GetFullPath($Bld).TrimEnd('\')
