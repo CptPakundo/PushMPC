@@ -1,10 +1,11 @@
 // sink_host: an OFFSCREEN DirectShow host for test runs of the build's filter on real files. It loads PushMpcFilter.ax from
-// the given path (LoadLibrary + DllGetClassObject, no registration), builds clip -> (the system's splitter and decoder) ->
+// the given path (LoadLibrary + DllGetClassObject, no registration), builds clip -> (the system's splitter) -> LAV Video Decoder ->
 // that filter -> a sink renderer of its own, and plays at the graph's clock for N seconds. The sink draws nothing and
 // opens no window: its input pin offers what the filter's processed output needs from MPC Video Renderer
 // (ID3D11DecoderConfiguration: the filter's own D3D11 device is accepted; the filter's own D3D11 sample allocator is
 // used) and accepts the processed output formats only (Y416, Y410, ARGB32), so the filter cannot fall back to its
-// pass-through without the run saying so. Other source pins (audio, subtitles) are left unconnected: nothing is heard.
+// pass-through without the run saying so. The decoder is LAV Video by rule (the players' own decoder), linked pin to pin, never the PC's merit
+// order: Intelligent Connect put the Microsoft DTV-DVD decoder on H.264 here (STEPPER-20 R37); no LAV = the run does not play. Other source pins (audio, subtitles) are left unconnected: nothing is heard.
 // The host writes the user setting Smoother only for --smoother (through the filter's own settings writer, into the run's root
 // PUSHMPC_REG_ROOT only: refused without it); the filter writes its own values (HKCU\Software\PushMPC: Learned costs, Shows, Session):
 // run it through filter/tools/sink_host_run.ps1, which exports that key before, applies test settings (-Set Smoother=Off)
@@ -62,6 +63,7 @@ namespace {
 const CLSID kPushMpc = { 0x798D4EC3, 0xE59C, 0x4A4E, { 0xA2, 0xEE, 0xC8, 0x04, 0xAE, 0xAE, 0x04, 0xCC } };
 // {6E7C1D3A-2B8F-4C55-9D61-3A0F5B2E7C11}: this sink's class id (not registered anywhere)
 const CLSID kSink = { 0x6E7C1D3A, 0x2B8F, 0x4C55, { 0x9D, 0x61, 0x3A, 0x0F, 0x5B, 0x2E, 0x7C, 0x11 } };
+const CLSID kLavVideo = { 0xEE30215D, 0x164F, 0x4A92, { 0xA4, 0xEB, 0x9D, 0x4C, 0x13, 0x39, 0x0F, 0x9F } };   // LAV Video Decoder
 const GUID kY410 = { 0x30313459, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
 const GUID kY416 = { 0x36313459, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
 
@@ -289,7 +291,7 @@ int wmain(int argc, wchar_t** argv)
         const long poison = _wgetenv(L"PUSHMPC_TEST_PTS_POISON") ? _wtol(_wgetenv(L"PUSHMPC_TEST_PTS_POISON")) : 0;
         CTap* tap = (tapCsv || poison > 0) ? new CTap(&shr, poison) : nullptr;
         if (tap) tap->AddRef();
-        Com<IGraphBuilder> graph; Com<IBaseFilter> source, pm; Com<IClassFactory> cf;
+        Com<IGraphBuilder> graph; Com<IBaseFilter> source, pm, dec; Com<IClassFactory> cf;
         auto step = [&](HRESULT hr, const char* what) { if (FAILED(hr)) { char b[160]; std::snprintf(b, sizeof(b), "%s failed 0x%08lX", what, hr); state = b; } return SUCCEEDED(hr); };
         bool ok = step(shr, "sink")
                && step(CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph)), "FilterGraph")
@@ -298,9 +300,11 @@ int wmain(int argc, wchar_t** argv)
                && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance " PM_kFilterName)
                && step(graph->AddFilter(pm.p, PM_kFilterName_W),"AddFilter PushMPC")
                && step(graph->AddFilter(sink, L"PushMPC test sink"), "AddFilter sink")
+               && step(CoCreateInstance(kLavVideo, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dec)), "LAV Video Decoder")
+               && step(graph->AddFilter(dec.p, L"LAV Video Decoder"), "AddFilter LAV Video Decoder")
                && (!tap || step(graph->AddFilter(tap, L"PushMPC test tap"), "AddFilter tap"));
-        Com<IPin> pmIn, pmOut;
-        if (ok) { pmIn.p = FindPin(pm.p, PINDIR_INPUT); ok = pmIn.p != nullptr; if (!ok) state = "no filter input pin"; }
+        Com<IPin> pmIn, pmOut, decIn, decOut;
+        if (ok) { pmIn.p = FindPin(pm.p, PINDIR_INPUT); decIn.p = FindPin(dec.p, PINDIR_INPUT); decOut.p = FindPin(dec.p, PINDIR_OUTPUT); ok = pmIn.p && decIn.p && decOut.p; if (!ok) state = "no filter or decoder pin"; }
         if (ok) {
             bool linked = false;
             Com<IEnumPins> e;
@@ -308,12 +312,13 @@ int wmain(int argc, wchar_t** argv)
                 IPin* pin = nullptr;
                 while (e->Next(1, &pin, nullptr) == S_OK) {
                     PIN_DIRECTION d; pin->QueryDirection(&d);
-                    if (d == PINDIR_OUTPUT && !linked && SUCCEEDED(graph->Connect(pin, tap ? tap->GetPin(0) : pmIn.p))) linked = true;
+                    if (d == PINDIR_OUTPUT && !linked && SUCCEEDED(graph->ConnectDirect(pin, tap ? tap->GetPin(0) : decIn.p, nullptr))) linked = true;
                     pin->Release();   // other pins stay unconnected (no audio)
                 }
             }
-            ok = linked && (!tap || SUCCEEDED(graph->Connect(tap->GetPin(1), pmIn.p)));   // the decoder goes after the tap
-            if (!ok) state = linked ? "the tap does not connect to the filter" : "no source pin connects to the filter";
+            ok = linked && (!tap || SUCCEEDED(graph->ConnectDirect(tap->GetPin(1), decIn.p, nullptr)));   // the decoder goes after the tap
+            if (!ok) state = linked ? "the tap does not connect to the decoder" : "no source pin connects to the decoder";
+            else ok = step(graph->ConnectDirect(decOut.p, pmIn.p, nullptr), "LAV Video Decoder -> filter");
         }
         if (ok) {
             pmOut.p = FindPin(pm.p, PINDIR_OUTPUT);
