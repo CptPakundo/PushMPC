@@ -8,7 +8,8 @@ initializer, object-like #define, enum bodies), static_assert, array sizes/index
 patterns, numbers next to a *version* name, and the benign values in the JSON (0, 1, 2, 0.5, 2^n, 2^n-1 ranges, powers of
 ten as unit conversions). Exit 0 ok, 1 a count rose, 3 baseline unreadable or base
 not found.
-    py -3 -I -B check-numbers.py [--root R] [--base REF] [--update] [--list FILE (line: literal)]"""
+    py -3 -I -B check-numbers.py [--root R] [--base REF] [--update] [--list FILE (line: literal)]
+    py -3 -I -B check-numbers.py [--root R] --base REF --head REF   (the base rule alone on HEAD's committed data, no scan)"""
 import json, re, subprocess, sys
 from pathlib import Path
 
@@ -99,8 +100,31 @@ def scan(root, cfg, exts):
             if c: res[f] = c
     return res
 
+def raised(git, ref, bl, exts):   # the committed total only goes down: the line when it rose against ref
+    r = git('show', ref + ':scripts/numbers-baseline.json')
+    if r.returncode: return []   # a base older than the guard: the stored baseline alone judges
+    then, s = json.loads(r.stdout.decode('utf-8')), git('show', ref + ':scripts/structure.json')   # the base's list (before the one list: its numbers-baseline.json's)
+    wider = tuple(set(exts) - set((json.loads(s.stdout) if s.returncode == 0 else then).get('extensions', exts)))   # counted here, unseen at the base: its files there join its total
+    unseen = [f for f in git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)) if wider and f.endswith(wider) and not any(re.search(x, f) for x in bl['exclude'])]
+    was, now = sum(then['files'].values()) + sum(count(git('show', f'{ref}:{f}').stdout.decode('utf-8', 'replace'), benign_values(bl)) for f in unseen), sum(bl['files'].values())
+    return [f'numbers : baseline total raised {was} -> {now} (vs {ref})'] if now > was else []
+
 def main(a):
     root = Path(a[a.index('--root') + 1] if '--root' in a else Path(__file__).resolve().parents[1])
+    git = lambda *c: subprocess.run(['git', '-C', str(root), *c], capture_output=True)
+    ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'   # new = not in the base (HEAD) tree
+    if '--head' in a:   # the base rule alone on one commit's committed data, no scan (check-size -Head asks it per commit)
+        h, out = a[a.index('--head') + 1], []
+        if git('rev-parse', '--verify', '-q', h + '^{commit}').returncode:
+            print(f'check-numbers: head {h} not found'); return 3
+        try:
+            b, s = git('show', h + ':scripts/numbers-baseline.json'), git('show', h + ':scripts/structure.json')
+            if b.returncode == 0:   # none at h: nothing committed to judge
+                bl = json.loads(b.stdout.decode('utf-8'))
+                out = raised(git, ref, bl, (json.loads(s.stdout) if s.returncode == 0 else bl).get('extensions', ()))
+        except (ValueError, KeyError) as e:
+            print(f'check-numbers: cannot read the data at {h} ({e})'); return 3
+        print('\n'.join(out + [f'check-numbers: verdict {len(out)} raised'])); return 1 if out else 0
     bl_path = root / 'scripts' / 'numbers-baseline.json'
     try:
         bl, exts = json.loads(bl_path.read_text('utf-8')), tuple(json.loads((root / 'scripts' / 'structure.json').read_text('utf-8'))['extensions'])
@@ -110,8 +134,6 @@ def main(a):
         hits = []; count((root / a[a.index('--list') + 1]).read_text('utf-8', 'replace'), benign_values(bl), hits)
         print('\n'.join(hits)); return 0
     now, files, bad = scan(root, bl, exts), bl['files'], 0
-    ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'   # new = not in the base (HEAD) tree
-    git = lambda *c: subprocess.run(['git', '-C', str(root), *c], capture_output=True)
     if git('rev-parse', '--verify', '-q', ref + '^{commit}').returncode:
         print(f'check-numbers: base {ref} not found'); return 3
     r = git('show', ref + ':scripts/numbers-baseline.json')   # absent: the guard did not exist at the base, so only the
@@ -122,13 +144,7 @@ def main(a):
             print(f'{f} : {c} bare numbers in a new file: name them'); bad += 1
     if sum(now.values()) > sum(files.values()):
         print(f'total {sum(now.values())} > baseline total {sum(files.values())}'); bad += 1
-    then = json.loads(r.stdout.decode('utf-8')) if r.returncode == 0 else bl
-    s = git('show', ref + ':scripts/structure.json')   # the base's list (before the one list: its numbers-baseline.json's)
-    wider = tuple(set(exts) - set((json.loads(s.stdout) if s.returncode == 0 else then).get('extensions', exts)))   # counted here, unseen at the base: its files there join its total
-    unseen = [f for f in git('ls-tree', '-r', '--name-only', '-z', ref).stdout.decode('utf-8').split(chr(0)) if wider and f.endswith(wider) and not any(re.search(x, f) for x in bl['exclude'])]
-    was = sum(then['files'].values()) + sum(count(git('show', f'{ref}:{f}').stdout.decode('utf-8', 'replace'), benign_values(bl)) for f in unseen)
-    if r.returncode == 0 and sum(files.values()) > was:
-        print('baseline total raised against ' + ref); bad += 1   # the committed total only goes down
+    for x in raised(git, ref, bl, exts): print(x); bad += 1
     if bad:
         print(f'check-numbers: {bad} over'); return 1
     if '--update' in a:   # the total never rises; an entry may (numbers moved between files): each one that does is named
