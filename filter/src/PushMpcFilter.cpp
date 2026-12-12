@@ -1254,11 +1254,11 @@ void CPushMpcFilter::AutoLoop()
         pm::Choice runChoice; { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
         pm::KeepFacts<PlanSettings> kf{ cur, runChoice, s }; kf.cap = s.autoCap; kf.capApplied = appliedS.autoCap; kf.capKeepFor = m_capKeepFor; kf.liveMax = m_halfLiveMax; kf.animeMethod = PUSHCORE_SR_METHOD_PMML;
         {
-            const pm::KeepOut<PlanSettings> held = pm::Keep(pm::KeepKind::CapHeld, kf, next, c);
+            const pm::KeepOut<PlanSettings> held = pm::Keep(pm::kCapHeld, kf, next, c);
             m_capKeepFor = kf.capKeepFor = held.capKeepFor; if (held.cleared) m_capKeepLogged = false;
             if (held.kept & pm::kKeptUpscaler) { recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: the upscaler stays as it runs (no switch to the anime upscaler at {}x for now) [P464]", s.autoCap, cur.multiplier)); } }
             if (held.kept & pm::kKeptRaise) { recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: no FG quality / VSR level raise at {}x for now [P461]", s.autoCap, cur.multiplier)); } }
-            const pm::KeepOut<PlanSettings> st = pm::Keep(pm::KeepKind::CapStep, kf, next, c);
+            const pm::KeepOut<PlanSettings> st = pm::Keep(pm::kCapStep, kf, next, c);
             if (st.kept & pm::kKeptQuality) recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x: the multiplier alone changes ({}x -> {}x); quality q{} t{} lite{} and VSR level {} kept as they run (the plan wanted q{} t{} lite{} level {}) [P461]",
                             s.autoCap, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, st.wanted.vfgQuality, st.wanted.fgTier, st.wanted.fgLite, st.wanted.srQuality));
             if (st.kept & 7u) recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x: {}x -> {}x; kept as they run:{}{}{} [P464]", s.autoCap, cur.multiplier, next.multiplier,
@@ -1356,7 +1356,7 @@ void CPushMpcFilter::AutoLoop()
         kf.liveMax = m_halfLiveMax; kf.nrDue = nrDue;
         if (routeDue && !inputs) {
             { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
-            kf.due = true; const pm::KeepOut<PlanSettings> rk = pm::Keep(pm::KeepKind::Route, kf, next, c);
+            kf.due = true; const pm::KeepOut<PlanSettings> rk = pm::Keep(pm::kRouteKeep, kf, next, c);
             if (rk.kept) recTag(pm::kActKept), Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x{}); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
                             routeWhy, cur.multiplier, rk.mult, rk.mult != rk.wanted.multiplier ? std::format("; the plan's {}x waits: Neural Rendering's switch-off at the scene cut changes nothing else", rk.wanted.multiplier) : std::string(),
                             cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, rk.wanted.vfgQuality, rk.wanted.fgTier, rk.wanted.fgLite, rk.wanted.srQuality, rk.wanted.holdFlags));
@@ -1368,7 +1368,7 @@ void CPushMpcFilter::AutoLoop()
         // changes only Neural Rendering (every on-screen change is noticed); they come with the next input change or new file
         if (nrDue && !inputs && !routeDue && !growStep) {
             { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
-            kf.due = true; pm::Keep(pm::KeepKind::NrOff, kf, next, c);
+            kf.due = true; pm::Keep(pm::kNrOffKeep, kf, next, c);
         }
         const bool planSame = pm::SameGraph(next, cur);
         if (planSame) {

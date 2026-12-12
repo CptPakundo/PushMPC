@@ -657,7 +657,7 @@ LOGIC_MODULE(step_cap)
     };
     for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap, settle: %s\n", w.id); CHECK(w.got == w.want); }
     CHECK(!YesNoOk({ "planted", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), true }));
-    // R3: the one keep step (pm::Keep) on the facts of one tick: kind, the running graph, the plan, the cap now / applied / the keep is armed
+    // R3: the one keep step (pm::Keep) on the facts of one tick: the row, the running graph, the plan, the cap now / applied / the keep is armed
     // for, the kind's event, a due NR switch-off; want: the kept bits, the plan after, the cap the keep is armed for. rtx = RTX VSR (method 0,
     // level 4, cut guard 1, holds 72), anime = the anime upscaler (method 6, model 2, level 2, cut guard 3, holds 78); the last number is the
     // FG quality. For a14: these rows replace auto_test's hand checks of CapJustTightened, CapStepKeepRunning and CapHoldUpscaler
@@ -675,34 +675,35 @@ LOGIC_MODULE(step_cap)
             return a.multiplier == b.multiplier && a.srMethod == b.srMethod && a.animeSrModel == b.animeSrModel && a.srFamily == b.srFamily && a.srQuality == b.srQuality && a.vfgQuality == b.vfgQuality && a.cutGuard == b.cutGuard && a.holdFlags == b.holdFlags && a.nr == b.nr;
         };
         const pm::Settings s{}; const pm::Choice running{};
-        struct KeepRow { const char* name; pm::KeepKind kind; PS cur, next; int cap, capApplied, keepFor; bool due, nrDue; unsigned kept; PS want; int keepForWant; };
-        using K = pm::KeepKind;
+        struct Kind { const pm::CapKeep* cap; const pm::GraphKeep* graph; };   // the row of one of the two tables
+        struct KeepRow { const char* name; Kind kind; PS cur, next; int cap, capApplied, keepFor; bool due, nrDue; unsigned kept; PS want; int keepForWant; };
+        const Kind CapHeld{ &pm::kCapHeld, nullptr }, CapStep{ &pm::kCapStep, nullptr }, Route{ nullptr, &pm::kRouteKeep }, NrOff{ nullptr, &pm::kNrOffKeep };
         const KeepRow keeps[] = {
-            { "cap step 8x -> 4x: quality, upscaler, cut guard and holds stay as they run", K::CapStep, mk(8, false, 1), mk(4, true, 2), 4, 0, 0, false, false, 15u, mk(4, false, 1), 4 },
-            { "a lower cap is a step too", K::CapStep, mk(8, false, 1), mk(4, true, 2), 4, 7, 7, false, false, 15u, mk(4, false, 1), 4 },
-            { "the same cap: the plan is free", K::CapStep, mk(8, false, 1), mk(4, true, 2), 4, 4, 0, false, false, 0u, mk(4, true, 2), 0 },
-            { "a wider cap: free", K::CapStep, mk(8, false, 1), mk(4, true, 2), 8, 7, 0, false, false, 0u, mk(4, true, 2), 0 },
-            { "the cap gone: free", K::CapStep, mk(8, false, 1), mk(4, true, 2), 0, 7, 0, false, false, 0u, mk(4, true, 2), 0 },
-            { "never a cap: free", K::CapStep, mk(8, false, 1), mk(4, true, 2), 0, 0, 0, false, false, 0u, mk(4, true, 2), 0 },
-            { "cap step, nothing differs: nothing kept, the keep is not armed", K::CapStep, mk(8, false, 1), mk(4, false, 1), 4, 0, 0, false, false, 0u, mk(4, false, 1), 0 },
-            { "cap step without an upscaler: cut guard and holds only", K::CapStep, srOff(mk(8, false, 1)), srOff(mk(4, true, 1)), 4, 0, 0, false, false, 6u, asKept(srOff(mk(4, true, 1))), 4 },
-            { "while the cap stays: no switch to the anime upscaler, the FG quality stays with it", K::CapHeld, mk(4, false, 1), mk(4, true, 2), 4, 4, 4, false, false, 1u, asRtx(mk(4, true, 1)), 4 },
-            { "while the cap stays: away from the anime upscaler (lighter) is free", K::CapHeld, mk(4, true, 1), mk(4, false, 1), 4, 4, 4, false, false, 0u, mk(4, false, 1), 4 },
-            { "while the cap stays: the same anime model is free", K::CapHeld, mk(4, true, 1), mk(4, true, 1), 4, 4, 4, false, false, 0u, mk(4, true, 1), 4 },
-            { "while the cap stays: an FG quality raise waits", K::CapHeld, mk(4, false, 1), mk(4, false, 2), 4, 4, 4, false, false, 16u, mk(4, false, 1), 4 },
-            { "while the cap stays: lowering stays free", K::CapHeld, mk(4, false, 1), mk(4, false, 0), 4, 4, 4, false, false, 0u, mk(4, false, 0), 4 },
-            { "no keep armed: the raise is free", K::CapHeld, mk(4, false, 1), mk(4, false, 2), 4, 4, 0, false, false, 0u, mk(4, false, 2), 0 },
-            { "a moved cap ends the keep", K::CapHeld, mk(4, false, 1), mk(4, false, 2), 0, 4, 4, false, false, 0u, mk(4, false, 2), 0 },
-            { "route switch: the running graph, the multiplier alone re-decided", K::Route, mk(8, false, 1), mk(6, true, 2), 0, 0, 0, true, false, 32u, mk(6, false, 1), 0 },
-            { "route switch under a due NR switch-off: no raise rides it, NR goes off", K::Route, nrOn(mk(4, false, 1)), nrOn(mk(6, true, 2)), 0, 0, 0, true, true, 32u, mk(4, false, 1), 0 },
-            { "no route switch this tick: the plan stays", K::Route, mk(8, false, 1), mk(6, true, 2), 0, 0, 0, false, false, 0u, mk(6, true, 2), 0 },
-            { "NR switch-off alone: the running graph minus NR", K::NrOff, nrOn(mk(8, false, 1)), nrOn(mk(4, true, 2)), 0, 0, 0, true, true, 32u, mk(8, false, 1), 0 },
-            { "no NR switch-off due: the plan stays", K::NrOff, nrOn(mk(8, false, 1)), nrOn(mk(4, true, 2)), 0, 0, 0, false, false, 0u, nrOn(mk(4, true, 2)), 0 },
+            { "cap step 8x -> 4x: quality, upscaler, cut guard and holds stay as they run", CapStep, mk(8, false, 1), mk(4, true, 2), 4, 0, 0, false, false, 15u, mk(4, false, 1), 4 },
+            { "a lower cap is a step too", CapStep, mk(8, false, 1), mk(4, true, 2), 4, 7, 7, false, false, 15u, mk(4, false, 1), 4 },
+            { "the same cap: the plan is free", CapStep, mk(8, false, 1), mk(4, true, 2), 4, 4, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "a wider cap: free", CapStep, mk(8, false, 1), mk(4, true, 2), 8, 7, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "the cap gone: free", CapStep, mk(8, false, 1), mk(4, true, 2), 0, 7, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "never a cap: free", CapStep, mk(8, false, 1), mk(4, true, 2), 0, 0, 0, false, false, 0u, mk(4, true, 2), 0 },
+            { "cap step, nothing differs: nothing kept, the keep is not armed", CapStep, mk(8, false, 1), mk(4, false, 1), 4, 0, 0, false, false, 0u, mk(4, false, 1), 0 },
+            { "cap step without an upscaler: cut guard and holds only", CapStep, srOff(mk(8, false, 1)), srOff(mk(4, true, 1)), 4, 0, 0, false, false, 6u, asKept(srOff(mk(4, true, 1))), 4 },
+            { "while the cap stays: no switch to the anime upscaler, the FG quality stays with it", CapHeld, mk(4, false, 1), mk(4, true, 2), 4, 4, 4, false, false, 1u, asRtx(mk(4, true, 1)), 4 },
+            { "while the cap stays: away from the anime upscaler (lighter) is free", CapHeld, mk(4, true, 1), mk(4, false, 1), 4, 4, 4, false, false, 0u, mk(4, false, 1), 4 },
+            { "while the cap stays: the same anime model is free", CapHeld, mk(4, true, 1), mk(4, true, 1), 4, 4, 4, false, false, 0u, mk(4, true, 1), 4 },
+            { "while the cap stays: an FG quality raise waits", CapHeld, mk(4, false, 1), mk(4, false, 2), 4, 4, 4, false, false, 16u, mk(4, false, 1), 4 },
+            { "while the cap stays: lowering stays free", CapHeld, mk(4, false, 1), mk(4, false, 0), 4, 4, 4, false, false, 0u, mk(4, false, 0), 4 },
+            { "no keep armed: the raise is free", CapHeld, mk(4, false, 1), mk(4, false, 2), 4, 4, 0, false, false, 0u, mk(4, false, 2), 0 },
+            { "a moved cap ends the keep", CapHeld, mk(4, false, 1), mk(4, false, 2), 0, 4, 4, false, false, 0u, mk(4, false, 2), 0 },
+            { "route switch: the running graph, the multiplier alone re-decided", Route, mk(8, false, 1), mk(6, true, 2), 0, 0, 0, true, false, 32u, mk(6, false, 1), 0 },
+            { "route switch under a due NR switch-off: no raise rides it, NR goes off", Route, nrOn(mk(4, false, 1)), nrOn(mk(6, true, 2)), 0, 0, 0, true, true, 32u, mk(4, false, 1), 0 },
+            { "no route switch this tick: the plan stays", Route, mk(8, false, 1), mk(6, true, 2), 0, 0, 0, false, false, 0u, mk(6, true, 2), 0 },
+            { "NR switch-off alone: the running graph minus NR", NrOff, nrOn(mk(8, false, 1)), nrOn(mk(4, true, 2)), 0, 0, 0, true, true, 32u, mk(8, false, 1), 0 },
+            { "no NR switch-off due: the plan stays", NrOff, nrOn(mk(8, false, 1)), nrOn(mk(4, true, 2)), 0, 0, 0, false, false, 0u, nrOn(mk(4, true, 2)), 0 },
         };
         const auto runKeep = [&](const KeepRow& w, pm::Choice& c) {
             PS next = w.next;
             pm::KeepFacts<PS> f{ w.cur, running, s }; f.cap = w.cap; f.capApplied = w.capApplied; f.capKeepFor = w.keepFor; f.animeMethod = 6u; f.due = w.due; f.nrDue = w.nrDue;
-            const pm::KeepOut<PS> o = pm::Keep(w.kind, f, next, c);
+            const pm::KeepOut<PS> o = w.kind.cap ? pm::Keep(*w.kind.cap, f, next, c) : pm::Keep(*w.kind.graph, f, next, c);
             return o.kept == w.kept && o.capKeepFor == w.keepForWant && o.cleared == (w.keepFor && !w.keepForWant) && eq(next, w.want);
         };
         for (const KeepRow& w : keeps) {
