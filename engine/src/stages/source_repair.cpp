@@ -107,7 +107,7 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
     if (!LayInAllowed(wholly, plan.repeat)) { ++partlyKept; return PUSHCORE_OK; }
     // round 18 (HeldFrames.h LayInPart): of a wholly held frame only the whole-frame plan (repeat, pan) is laid in; P51
     // (HoldPlan.h LayInPartFor): Camera only by its own rule, the whole-frame plan only (no hold compose: Full's rule)
-    { const AnimMode rm = on_.hold->holdOn ? RepairModeOf(on_.hold->holdMode[0], on_.hold->holdMode[1]) : AnimMode::Full;
+    { const AnimMode rm = on_.hold->sides().on ? RepairModeOf(on_.hold->sides().mode[0], on_.hold->sides().mode[1]) : AnimMode::Full;
       const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [rm](const RepairGroup& g) { return !LayInPartFor(rm, g); }), groups.end());
       partsKept += before - groups.size(); if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; } }
     // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
@@ -248,7 +248,7 @@ int SourceRepairStage::repairWith(Pending& p, PlanResult& plan, bool own) {
     job.produced = produced;
     if (!produced) { regionEndTiming(); return PUSHCORE_OK; }
     // P51: the phase of a whole-frame lay-in, for the hold plan of the pair after it (composeHolds: CameraAfterLayIn)
-    if (groups[0].whole) { on_.hold->wholeLaidOf[p.seq] = { groups[0].t, groups[0].d1 }; while (on_.hold->wholeLaidOf.size() > 16) on_.hold->wholeLaidOf.erase(on_.hold->wholeLaidOf.begin()); }
+    if (groups[0].whole) { on_.hold->laidWhole(p.seq, groups[0].t, groups[0].d1); }
     // the D3D11 context waits on the GPU for the span work, and with it for every frame generation group queued before
     // it on the graph's queue (and so does every D3D11 command the host queues after it), but the CPU goes on and the
     // graph's queue stays fed (the only path since round 10: see repJob)

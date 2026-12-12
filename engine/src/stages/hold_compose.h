@@ -21,7 +21,13 @@ public:
     struct Budget { double graphP95 = 0, intervalMs = 0; uint32_t multiplier = 1; };
     void reads(const OpenConfig& config, StageTiming& timing, const CellCover& cells) { config_ = &config; timing_ = &timing; cells_ = &cells; }   // all live as long as the stage
     void modes(bool flashOnly);   // the animation mode and the holds of each side, from the settings
-    bool wanted() const { return holdSplit || holdMode[0] != pushmpc::held::AnimMode::Full || holdFlg[0] != 0; }
+    // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. on: plans are made
+    // (planner thread: block match, objects, transients, plans; submit thread: compose after the graph, before egress)
+    const HoldSides& sides() const { return sides_; }
+    void off() { sides_.on = false; }   // this graph makes no hold plans (until open)
+    // P51 (submit thread): the source repair laid frame seq in whole, at t of the pair ending at d1
+    void laidWhole(uint64_t seq, float t, uint64_t d1) { wholeLaidOf[seq] = { t, d1 }; while (wholeLaidOf.size() > 16) wholeLaidOf.erase(wholeLaidOf.begin()); }
+    bool wanted() const { return sides_.split || sides_.mode[0] != pushmpc::held::AnimMode::Full || sides_.flags[0] != 0; }
     bool open(Device11& device);   // for one graph: its shaders, its counts from zero; false = not available here (why())
     void close() { holdPass.forgetViews(); }
     bool ready() const { return holdPass.ready(); }
@@ -36,7 +42,7 @@ public:
     // TransientReady): no planner, no re-timing, no source repair, no block match.
     bool transientsWanted() const {
         using namespace pushmpc::held;
-        return holdOn && !holdSplit && (holdFlg[0] & kHoldTransients) && (holdFlg[0] & kHoldLiveTransients) && holdMode[0] != AnimMode::Off;
+        return sides_.on && !sides_.split && (sides_.flags[0] & kHoldTransients) && (sides_.flags[0] & kHoldLiveTransients) && sides_.mode[0] != AnimMode::Off;
     }
     // submit thread, at the frame's turn (the graph's, the repair's): the plan of seq off the planner; its holds through the
     // still gate where the content is not drawn (the route's content gate), kept for composeHolds; the split's side without a repair
@@ -48,12 +54,7 @@ public:
     void logClose(const FramePlanner& plan, bool signsOn);
 
     // ---- anime round 5: the hold compose (HoldPlan.h, PushCoreHold.h) ----
-    // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. holdOn: plans are made
-    // (planner thread: block match, objects, transients, plans; submit thread: compose after the graph, before egress).
     pushmpc::HoldCompose holdPass;
-    bool holdOn = false, holdSplit = false;
-    pushmpc::held::AnimMode holdMode[2]{};
-    uint32_t holdFlg[2]{};
     uint64_t holdSwapAt = UINT64_MAX;                            // PUSHMPC_AB_SWAP=<source frame>: the sides swap there
     // Budget (research §9), round 16 (the user's decision 8): the multiplier drops first, line-art protection and the sign
     // hold stay: they are shed only at 2x, the lowest multiplier (HeldFrames.h HoldShed). holdShedPairs counts the pairs
@@ -68,7 +69,6 @@ public:
     uint64_t holdPairs = 0, holdFrames = 0, holdFlashes = 0, holdLineFrames = 0, holdFail = 0, holdGated = 0;
     uint64_t holdUnexplPairs = 0;   // P55: pairs with an unexplained object (pop-in, smear) held (the close log)
     uint64_t holdAfterLayIn = 0;   // P51: plans whose camera was scaled after a whole-frame lay-in (CameraAfterLayIn)
-    std::map<uint64_t, std::pair<float, uint64_t>> wholeLaidOf;   // P51 (submit thread): source frame -> (t, d1) of its whole-frame lay-in
     bool lastComposed = false;                               // composeHolds: the pair it was given got a compose pass
 
     // the deferred hold compose (round 6b, HoldDefer.h): the previous-real snapshots and their D3D12 copy lists
@@ -84,6 +84,8 @@ public:
 private:
     static constexpr size_t kReadyKept = 32;   // taken plans kept: the value of the two copies the core had, unchanged
     std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdReady;   // submit thread: plans taken with their frame (taken)
+    HoldSides sides_;
+    std::map<uint64_t, std::pair<float, uint64_t>> wholeLaidOf;   // source frame -> (t, d1) of its whole-frame lay-in (laidWhole)
     void budget(const Budget& at);
     bool holdDeferOn();
     void runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B);
