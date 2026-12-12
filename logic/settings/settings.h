@@ -160,6 +160,8 @@ struct Settings {
     bool kodiHdr = true, kodiHdr21Sdr = false; int kodiUpscale = 0, kodiEngine = 0, kodiDisplayHz = 0;
     bool operator==(const Settings&) const = default;
 };
+// the row of a member (&Settings::hdrPin): Visit backwards, so the compiler checks the name a single-row caller writes
+template <class S, class T> int RowOf(T S::* m) { static const S s{}; int r = -1; for (int i = 0; i < settings::kCount; ++i) settings::Visit(s, i, [&](const auto& x) { if ((const void*)&x == (const void*)&(s.*m)) r = i; }); return r; }
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)
 inline bool SameExceptCap(Settings a, const Settings& b) { a.autoCap = b.autoCap; return a == b; }
 

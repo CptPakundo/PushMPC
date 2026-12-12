@@ -1,6 +1,6 @@
 // The HDR calibration requests of the bridge (bridge.h): the page's model (app/ui/hdrpin.js documents it) and its changes.
 // The rule, the pick and the store are logic/hdr/profile_pin.h; the mode is the setting HdrPin, written through
-// settings.write. Pins = the PC: { Screens(); os (PinOs); Load(st); Update(fn); GiveBack(all) } (pins_win.h; a made-up PC in
+// WriteRow. Pins = the PC: { Screens(); os (PinOs); Load(st); Update(fn); GiveBack(all) } (pins_win.h; a made-up PC in
 // the contract). Reading and picking never write to the OS: a player does that at its start; only giveBack does.
 // Mode Off asks the OS nothing about colour: no profile is listed and no default is read.
 #pragma once
@@ -78,11 +78,8 @@ template <class Store, class Pins> Reply HdrPinChange(const JValue& args)
     const auto text = [&](const char* k) { const JValue* v = args.get(k); return v && v->type == JValue::String ? &v->s : nullptr; };
     const auto yes = [&](const char* k) { const JValue* v = args.get(k); return v && v->type == JValue::Bool && v->b; };
     const auto setMode = [](hdr::PinMode m) {
-        const auto row = std::find_if(std::begin(settings::kTable), std::end(settings::kTable), [](const Desc& d) { return std::string_view(d.field) == "hdrPin"; });
-        const auto str = [](const char* s) { JValue v; v.type = JValue::String; v.s = s; return v; };
-        JValue a;
-        a.type = JValue::Object; a.o = { { "key", str(row->key) }, { "value", str(row->words[int(m)].word) } };
-        return SettingsWrite<Store>(a).error == nullptr;
+        const int row = RowOf(&Store::Settings::hdrPin);
+        return WriteRow<Store>(row, settings::kTable[row].words[int(m)].word).error == nullptr;
     };
     if (const std::string* mode = text("mode")) {
         for (int m = 0; m < int(std::size(kPinModes)); ++m) if (*mode == kPinModes[m]) return PinModel<Store, Pins>(setMode(PinMode(m)) ? nullptr : "busy");
