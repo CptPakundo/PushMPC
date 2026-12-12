@@ -8,7 +8,7 @@
   and when new entries (not in that ref's baseline) hold more lines than their files had in that ref and the entries dropped
   with their files since then can cover: a rename or a move keeps its old entry's room, nothing more.
   Every source file (the types of structure.json "extensions", the one list check-numbers and check-structure read too) without
-  an entry may have at most -Cap lines (default 1500), wherever it stands, so a big file is always an entry (not capped: data such as .inc tables, spv/, third_party/).
+  an entry may have at most -Cap lines (default 1500), wherever it stands, so a big file is always an entry (not capped: spv/, third_party/; .inc data tables are capped like code).
   The working tree is measured (staged and unstaged edits count).
   A CMakeLists.txt that includes cmake/build-stamp.cmake may not use a bare file(READ) (pm_read instead).
   It also runs check-numbers.py (the bare-number ratchet, numbers-baseline.json) and check-structure.py (who may include whom,
