@@ -50,7 +50,6 @@ bool Present(const std::string& dir)
     struct stat sb{};
     return stat((dir + "/graphs/synth-yuv.onnx").c_str(), &sb) == 0;
 }
-std::string Env(const char* n) { const char* v = std::getenv(n); return v ? v : ""; }
 
 // where pmml lives: the ml_runtime option, else pm::MlRuntimeFolder's one order (a folder holding pmml's graphs)
 std::string RuntimeDir(const Options& o)
@@ -90,7 +89,7 @@ std::vector<pmml::ProbeResult> CachedResults(const std::string& file, int w, int
 // pmml_cli auto for this size, detached, once (a marker per size; PUSHMPC_NO_AUTOBENCH=1 never)
 void StartAutobench(const std::string& rt, int w, int h, double fps, int wantK)
 {
-    if (Env("PUSHMPC_NO_AUTOBENCH") == "1") return;
+    if (pmvs::EnvA("PUSHMPC_NO_AUTOBENCH") == "1") return;
     std::string cli;
     for (const std::string& c : { rt + "/pmml_cli", ModuleDir() + "pmml_cli" })
         if (access(c.c_str(), X_OK) == 0) { cli = c; break; }

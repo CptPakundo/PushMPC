@@ -405,8 +405,6 @@ void VS_CC MFree(void* inst, VSCore*, const VSAPI* a)
     delete d;
 }
 
-std::string Env(const char* n) { const char* v = std::getenv(n); return v ? v : ""; }
-
 // the measurements of this size in the autobench cache (any card entry; `pmml_cli auto` writes one per card + driver)
 std::vector<pmml::ProbeResult> CachedResults(const std::string& file, int w, int h)
 {
