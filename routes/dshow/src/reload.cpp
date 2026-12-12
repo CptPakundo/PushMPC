@@ -76,7 +76,7 @@ void CPushMpcFilter::AdoptLate()
         m_coreDisc = true; m_lastSubmitPts = INT64_MIN; m_discardUpTo = m_shownUpTo = INT64_MIN;
     }
     { std::lock_guard<std::mutex> sl(m_sideLock); m_sideByPts.clear(); }
-    FactsChange ch(m_facts);   // R9: the word, the multiplier and the mode change in one scope
+    FactsChange ch(m_facts, FactsBy::LateTakeOver);   // R9: the word, the multiplier and the mode change in one scope
     NewGraph(ch, pm::step::Graph::LateTakeOver, -1, pm::AdmissionNewGraph(m_fgLevel.load()).grace);   // a05: a new graph as every other (the clean count starts over too)
     m_oi = oi;
     ch.mult(PlanMult(oi, run));
@@ -121,7 +121,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(graphWas, int(run.multiplier), m_capAtLastLiveApply.load(), carried);   // CAD-18: on the graph k (the rung's k)
         // P707 (orchestrator 12-06): the epoch-only bump only when the FG method, quality and multiplier stay (the graph's old settings are
         // m_runSettings until the copier stamps the new ones after this; run is what setSettings got)
-        FactsChange ch(m_facts);
+        FactsChange ch(m_facts, FactsBy::LiveApply);
         rs = pm::LadderLiveApplyReset(multChanged, ladderStep, lwA.costPending, m_haveRunSettings && pm::LadderFgSame(m_runSettings, run));   // P694: + a live apply under the cost ask
         if (multChanged) {
             lvl = m_fgLevel.load();
@@ -269,7 +269,7 @@ void CPushMpcFilter::DoReload()
     if (r == PUSHCORE_OK && !rr.reinstalled) r = PUSHCORE_ERROR;   // stopped or faulted meanwhile: the instance was closed
     if (r == PUSHCORE_OK) {
         m_oi = oi;
-        FactsChange ch(m_facts);   // R9: the multiplier, the new graph's word and the end of reloading change in one scope
+        FactsChange ch(m_facts, FactsBy::Reload);   // R9: the multiplier, the new graph's word and the end of reloading change in one scope
         { PlanSettings run; { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); run = m_asked; } ch.mult(PlanMult(oi, run)); }   // what the reload was asked for (CAD-3b9: the asked copy, not a re-read)
         { std::lock_guard<std::mutex> l2(m_srvLock); m_srvs.clear(); }
         { OutFmt cur; { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; } RequestOutFmt({ cur.fmt, oi.width, oi.height }, "settings reload (size only)"); }

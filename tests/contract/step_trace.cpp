@@ -306,25 +306,26 @@ bool RunMoveRow(const MoveRow& w)
 // p post, f the facts before the lock, v try lock + check + the hold's facts). A tick whose check passed on values that disagree on k judged a
 // mixed view. Planted: Still = a gate that never moves; split = the first write in a scope of its own (the word's scope is not the facts')
 struct StillGate { StillGate(uint32_t) {} uint32_t load() const { return 0; } void fetch_add(uint32_t) {} void fetch_sub(uint32_t) {} };
-struct FactsCase { const char* name; std::string_view seq; bool held; std::string_view tick; int plant; bool holds; };   // plant: 1 Still, 2 split
+struct FactsCase { const char* name; pm::step::Writer w; std::string_view tick; int plant; bool holds; };   // the host's row (R10); plant: 1 Still, 2 split
 template <class Gate> struct FactsModel {
     using F = pm::step::Facts<uint32_t, uint32_t, Gate>;
     F f; std::atomic<uint32_t> word{ 0 }, post{ 0 }; std::atomic<bool> hold{ false }; std::optional<typename F::Change> ch;
-    const FactsCase& c; std::string prims;
+    const FactsCase& c; const pm::step::WriterRow& row; std::string_view seq; std::string prims;
     uint32_t seen = 0, tw = 0, tp = 0, tf = 0, tm = 0; bool tl = false; long judged = 0, mixed = 0;
-    explicit FactsModel(const FactsCase& c) : c(c)
+    explicit FactsModel(const FactsCase& c) : c(c), row(pm::step::kWriters[size_t(c.w)]), seq(row.seq)
     {
         prims = "[";
-        for (size_t i = 0; i < c.seq.size(); ++i) { if (c.seq[i] == 'N') prims += "PW"; else prims += c.seq[i]; if (c.plant == 2 && i == 0) prims += "]["; }
+        for (size_t i = 0; i < seq.size(); ++i) { if (seq[i] == 'N') prims += "PW"; else prims += seq[i]; if (c.plant == 2 && i == 0) prims += "]["; }
         prims += "]";
     }
     void Write(char a, uint32_t k)
     {
         switch (a) {
-        case '[': if (c.held) while (hold.exchange(true)) std::this_thread::yield(); ch.emplace(f); break;
-        case ']': ch.reset(); if (c.held) hold = false; break;
-        case 'P': post = k; break;
-        case 'W': case 'E': word = k; break;
+        case '[': if (row.held) while (hold.exchange(true)) std::this_thread::yield(); ch.emplace(f, c.w); break;
+        case ']': ch.reset(); if (row.held) hold = false; break;
+        case 'P': ch->At('N'); post = k; break;
+        case 'E': ch->At('E'); [[fallthrough]];
+        case 'W': word = k; break;
         case 'S': ch->swap(k & 1); break;
         case 'O': ch->old(k); break;
         case 'F': ch->mult(k); break;
@@ -343,8 +344,8 @@ template <class Gate> struct FactsModel {
                 uint32_t k = 0; int have = 0, par = -1; bool ok = true;
                 const auto same = [&](uint32_t v) { if (!have++) k = v; else ok = ok && v == k; };
                 const auto parity = [&](bool b) { if (have) ok = ok && b == bool(k & 1); else if (par < 0) par = b; else ok = ok && int(b) == par; };
-                for (char l : c.seq) { if (l == 'N') { same(tw); same(tp); } else if (l == 'E') same(tw); else if (l == 'F') same(tf); else if (l == 'M') same(tm); else if (l == 'O' && locked) same(f.old()); }
-                for (char l : c.seq) { if (l == 'L') parity(tl); else if (l == 'S' && locked) parity(f.swap()); }
+                for (char l : seq) { if (l == 'N') { same(tw); same(tp); } else if (l == 'E') same(tw); else if (l == 'F') same(tf); else if (l == 'M') same(tm); else if (l == 'O' && locked) same(f.old()); }
+                for (char l : seq) { if (l == 'L') parity(tl); else if (l == 'S' && locked) parity(f.swap()); }
                 if (!ok) ++mixed;
             }
             if (locked) hold = false;
@@ -360,7 +361,7 @@ template <class Gate> void FactsEvery(const FactsCase& c, long& mixed, long& jud
         if (bits != nw) continue;
         FactsModel<Gate> m(c); int wi = 0, ti = 0;
         for (int i = 0; i < n; ++i) { if (mask >> i & 1) m.Write(m.prims[wi++], 1); else m.Tick(c.tick[ti++]); }
-        ++ran; mixed += m.mixed; judged += m.judged;
+        ++ran; mixed += m.mixed + (m.f.TakeStray() != nullptr); judged += m.judged;   // R10: a write outside the row counts as mixed
     }
 }
 }  // namespace
@@ -549,23 +550,20 @@ LOGIC_MODULE(step_move)
     // R9: every host writer of a tick fact against the tick, every interleaving: no judged tick has a mixed view, and some tick judges.
     // Below the line the plants: each must show a mixed view
     using pm::step::kTickFactsRead;
-    const FactsCase facts[] = {
-        { "the quick start's handover (old graph, multiplier; one hold)", "OF", true, kTickFactsRead, 0, true },
-        { "the retire (old graph, the swap ends, new graph, multiplier; one hold)", "OSNF", true, kTickFactsRead, 0, true },
-        { "the swap's handover (new graph, old graph; one hold)", "NO", true, kTickFactsRead, 0, true },
-        { "the reload (multiplier, new graph, reloading ends; no lock)", "FNL", false, kTickFactsRead, 0, true },
-        { "the late take-over (new graph, multiplier, mode; no lock)", "NFM", false, kTickFactsRead, 0, true },
-        { "the live apply (new graph or the word alone, multiplier; one hold)", "NENF", true, kTickFactsRead, 0, true },
-        { "planted: the gate never moves", "NFM", false, kTickFactsRead, 1, false },
-        { "planted: the gate never moves, in a hold", "OSNF", true, kTickFactsRead, 1, false },
-        { "planted: the word in a scope of its own, then the facts (the one bump of before: new view, old multiplier)", "NFM", false, kTickFactsRead, 2, false },
-        { "planted: the multiplier in a scope of its own before the word (the reload before)", "FNL", false, kTickFactsRead, 2, false },
-        { "planted: the tick reads the word before the gate", "NFM", false, "wgpfv", 0, false },
-    };
+    using pm::step::Writer;
+    std::vector<FactsCase> facts;
+    for (size_t i = 0; i < std::size(pm::step::kWriters); ++i) facts.push_back({ "", Writer(i), kTickFactsRead, 0, true });   // R10: the host's own rows
+    for (const FactsCase& p : {
+        FactsCase{ "planted: the gate never moves: ", Writer::LateTakeOver, kTickFactsRead, 1, false },
+        FactsCase{ "planted: the gate never moves, in a hold: ", Writer::Retire, kTickFactsRead, 1, false },
+        FactsCase{ "planted: the word in a scope of its own, then the facts (the one bump of before: new view, old multiplier): ", Writer::LateTakeOver, kTickFactsRead, 2, false },
+        FactsCase{ "planted: the multiplier in a scope of its own before the word (the reload before): ", Writer::Reload, kTickFactsRead, 2, false },
+        FactsCase{ "planted: the tick reads the word before the gate: ", Writer::LateTakeOver, "wgpfv", 0, false } }) facts.push_back(p);
+    { pm::step::Facts<uint32_t, uint32_t> f; { pm::step::Facts<uint32_t, uint32_t>::Change ch(f, Writer::Mode); ch.mode(1); CHECK(!f.TakeStray()); ch.mult(2); } const char* st = f.TakeStray(); CHECK(st && std::string_view(st) == "mode" && !f.TakeStray()); }   // R10: a write the row does not have is a stray, told once
     for (const FactsCase& w : facts) {
         long mixed = 0, judged = 0, ran = 0;
         if (w.plant == 1) FactsEvery<StillGate>(w, mixed, judged, ran); else FactsEvery<std::atomic<uint32_t>>(w, mixed, judged, ran);
-        std::printf("  step facts: %s: %ld of %ld interleavings judged, %ld mixed\n", w.name, judged, ran, mixed);
+        std::printf("  step facts: %s%s: %ld of %ld interleavings judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, judged, ran, mixed);
         CHECK(ran > 0 && judged > 0 && (mixed == 0) == w.holds);
     }
     {   // R2: the key. A post of graph word 5 stays for a tick that read word 4, with the floors folded into it; the tick on word 5 takes all; an older key is taken

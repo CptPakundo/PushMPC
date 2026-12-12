@@ -314,7 +314,7 @@ private:
     Config m_cfg;
     Runtime m_rt;
     // R9: the facts the admission tick reads have one owner (pm::step::Facts); the names below are its readers, a write goes through a FactsChange scope
-    using TickFacts = pm::step::Facts<Mode, PushCore*>; using FactsChange = TickFacts::Change;
+    using TickFacts = pm::step::Facts<Mode, PushCore*>; using FactsChange = TickFacts::Change; using FactsBy = pm::step::Writer;   // R10: a scope names its row of pm::step::kWriters
     TickFacts m_facts; uint32_t m_factsSeen = 0;   // the tick's view of the gate (delivery thread only)
     const std::atomic<Mode>& m_mode = m_facts.mode();
     std::wstring m_passWhy, m_lastRefusal;
@@ -711,10 +711,10 @@ private:
     pm::AdmShadow m_trBuilt, m_trDesigned;
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
     void SwapEnd(FactsChange& ch) { ch.swap(false); SwapTraceEnd(); }   // under m_coreLock: no swap is open any more (retired, abandoned, closed)
-    void SwapEnd() { FactsChange ch(m_facts); SwapEnd(ch); }
-    PushCore* TakeOld() { FactsChange ch(m_facts); PushCore* o = m_oldCore; ch.old(nullptr); return o; }   // under m_coreLock: the old graph is the caller's to close
-    void SetMode(Mode m) { FactsChange ch(m_facts); ch.mode(m); }
-    void SetReloading(bool on) { FactsChange ch(m_facts); ch.reloading(on); }
+    void SwapEnd() { FactsChange ch(m_facts, FactsBy::SwapEnd); SwapEnd(ch); }
+    PushCore* TakeOld() { FactsChange ch(m_facts, FactsBy::OldGone); PushCore* o = m_oldCore; ch.old(nullptr); return o; }   // under m_coreLock: the old graph is the caller's to close
+    void SetMode(Mode m) { FactsChange ch(m_facts, FactsBy::Mode); ch.mode(m); }
+    void SetReloading(bool on) { FactsChange ch(m_facts, FactsBy::Reloading); ch.reloading(on); }
     // P455: the screen-confirmed step-down gate (PushMpcAdmission.h ScreenGate; delivery thread only, except the teardown stamp)
     // P460: the screen evidence for Auto's delivery check (pushed on the delivery thread; the atomics are what the Auto loop reads)
     pm::CapScreen m_capScr;

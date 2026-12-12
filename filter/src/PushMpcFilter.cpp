@@ -103,8 +103,9 @@ STDMETHODIMP CPushMpcFilter::GetPages(CAUUID* pPages)
     pPages->pElems[1] = CLSID_PushMpcAboutPage;
     return S_OK;
 }
-void CPushMpcFilter::NewGraph(FactsChange&, pm::step::Graph site, int level, int grace)
+void CPushMpcFilter::NewGraph(FactsChange& ch, pm::step::Graph site, int level, int grace)
 {
+    ch.At('N');
     const pm::step::GraphRule& rule = pm::step::RuleOf(site);   // R1: the count rule is the site's row
     AdmPost(pm::step::PostOf(rule, grace), rule.ladder);   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
     if (rule.ladder) {   // P667: the ladder's own half-step and the late take-over keep the ladder
@@ -118,8 +119,9 @@ void CPushMpcFilter::NewGraph(FactsChange&, pm::step::Graph site, int level, int
         m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
     }
 }
-void CPushMpcFilter::LadderEpochOnly(FactsChange&)
+void CPushMpcFilter::LadderEpochOnly(FactsChange& ch)
 {
+    ch.At('E');
     m_ladderCostNext = 0; m_ladLiftFits = false;   // CAD-23: the lift fit is republished for the new graph with the cost code
     pm::LadderWordEpochOnly(m_ladWord, m_ladEpochOnlyTo);
     m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial
@@ -161,6 +163,7 @@ void CPushMpcFilter::AdmissionTick()
     pm::LadderTickTopOut ladTop;
     {
         m_factsSeen = m_facts.Seen();   // R9: the gate before the word (pm::step::kTickFactsRead)
+        if (const char* stray = m_facts.TakeStray()) Log(std::format("FG admission: a tick fact was written outside its writer's row ({})", stray));   // R10
         const uint64_t wNow = m_ladWord.load();
         const uint32_t epochOnlyTo = m_ladEpochOnlyTo.load();   // P699: after the word (the bump stores the marker first)
         const bool resetRaised = m_ladderReset.exchange(false);

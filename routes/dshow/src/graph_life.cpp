@@ -445,7 +445,7 @@ void CPushMpcFilter::TryHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming&
         return;
     }
     if (g_routeHandoverFn) Log(hr == PUSHCORE_OK ? "quick start: the held-frame route's gate goes from the quick graph to the full graph (see the engine log)" : std::format("quick start: pushcore_routeHandover -> {}: the full graph measures afresh", hr));
-    FactsChange ch(m_facts);   // R9: the old graph and the multiplier change in one scope
+    FactsChange ch(m_facts, FactsBy::QuickHandover);   // R9: the old graph and the multiplier change in one scope
     ch.old(m_core); m_core = next;
     m_handoverPts = pts; m_discardUpTo = pts;
     // P289: the admission trace covers the quick start's overlap too (quick handover -> quick retire + 2 s), times from here
@@ -466,7 +466,7 @@ void CPushMpcFilter::RetireOld(const char* why)
 {
     if (!m_oldCore) return;
     PushCore* old = m_oldCore;
-    FactsChange ch(m_facts); ch.old(nullptr);   // R9: one scope for the old graph, the swap's end, the new graph's word and the multiplier; m_discardUpTo stays: the full graph's copy of the handover frame may still come
+    FactsChange ch(m_facts, FactsBy::Retire); ch.old(nullptr);   // R9: one scope for the old graph, the swap's end, the new graph's word and the multiplier; m_discardUpTo stays: the full graph's copy of the handover frame may still come
     { std::lock_guard<std::mutex> sl(m_srvLock); m_srvs.clear(); }
     // kept, idle, until a quiet moment (pause, seek, stop) or until video memory runs short: tearing a VFG graph down
     // while another one plays stalls the GPU for one or two frames at 8x (CUDA frees wait for the device)
@@ -611,7 +611,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         }
         parked = m_parkedQuick.Has();
         AskCore(m_runSettings);   // the running graph plays on as it was built
-        m_swapJob = job; { FactsChange ch(m_facts); ch.swap(true); } m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
+        m_swapJob = job; { FactsChange ch(m_facts, FactsBy::SwapStart); ch.swap(true); } m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
         AdmPost(pm::step::PostSwapStart());   // P278: the swap's excuse counts start again (the tick's own, taken at its top)
         m_trQuick = false; m_trSwapQpc = m_swapQpc; m_trHandoverQpc = 0; m_trEndQpc = 0; ++m_trSwapId; m_trSwapOpen = true;   // P282: trace only
         m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
@@ -713,7 +713,7 @@ void CPushMpcFilter::TrySwapHandover(REFERENCE_TIME pts, const PushCoreSubmitTim
     if (tt.fgLevel == kFastModelLevel) tt.fgLevel = 0;   // P498 (c): the new graph starts on the normal model (rung 2 cleared below)
     const int r = m_api->submit2(next, m_upload.Get(), 0, pts, PUSHCORE_SUBMIT_DISCONTINUITY, &tt);
     if (r != PUSHCORE_OK) { fail(std::format("the new graph refused its first frame: {} {}", r, m_api->lastError(next))); return; }
-    FactsChange ch(m_facts);   // R9: the handover's word and the old graph change in one scope
+    FactsChange ch(m_facts, FactsBy::SwapHandover);   // R9: the handover's word and the old graph change in one scope
     NewGraph(ch, pm::step::Graph::Handover, ho.submitLevel);   // P659: the level the handover decided, in the same atomic step (-1 = admission off: kept)
     if (ho.changed) {
         // P659: the level was stored by NewGraph above
@@ -888,7 +888,7 @@ bool CPushMpcFilter::TryActivate(REFERENCE_TIME pts)
     if (!m_core) return false;
     m_oi = {};
     m_api->outputInfo(m_core, &m_oi);
-    { FactsChange ch(m_facts); ch.mult(PlanMult(m_oi, m_runSettings)); }
+    { FactsChange ch(m_facts, FactsBy::Activate); ch.mult(PlanMult(m_oi, m_runSettings)); }
     m_activeQpc = Qpc();
     { std::lock_guard<std::mutex> ol(m_osdLock); m_osdText.clear(); m_osdKey.clear(); m_osdSegs.clear(); ++m_osdSerial; }   // the status thread composes this session's lines (P814b: no previous file's box)
     OsdBrief();
