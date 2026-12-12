@@ -849,7 +849,7 @@ void CPushMpcFilter::AutoLoop()
                 m_fgRun = st.fgBackend; m_srRun = st.srMethod; m_cutGuardRun = st.cutGuardActive != 0; m_fgRunNote = Widen(st.fgNote);
                 if (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD) { m_subtitleState = st.subtitleHoldState; m_subtitlePixels = st.subtitleHoldPixels; }
                 if (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) { m_hudState = st.hudLockState; m_hudPixels = st.hudLockPixels; }
-                if ((g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && st.heldActive && st.heldTested >= pm::kHeldShareMinTested) {
+                if ((g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && st.heldActive && st.heldTested >= pm::step::kParams.heldShareMinTested) {
                     // ~4 s of frames tested: the share of held drawings (the latest: ContentDetect's per-shot class with
                     // its hysteresis decides first; this is the fallback until it has decided)
                     const double share = st.heldRatioPermille / 1000.0;
