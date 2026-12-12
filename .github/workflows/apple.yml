@@ -573,8 +573,9 @@ jobs:
       # Homebrew kegs (matrix.kegs): the kegs brew builds from source are cached as tar files, keyed by the versions brew
       # resolves (name, version, keg-only of the install set's closure, build dependencies included); a cached keg goes
       # back only at the version brew resolves now, so only changed formulae build again. Saved keys:
-      # <key>-done-<content> after a green install, <key>-part-<content> after a failed or timed-out one (a partial
-      # hit helps; only a "done" hit of the same key counts as warm for the install's limit)
+      # <key>-done-<content> after a green install, <key>-part-<content> after a failed or timed-out one; the newest save
+      # of the key comes back (it holds what its run restored, less the kegs it dropped, plus what it built), so a part
+      # save after a drop wins over the older done save with the bad tar; only a "done" hit counts as warm for the limit
       - name: Homebrew kegs, the versions brew resolves
         id: kegkey
         if: matrix.kegs
@@ -593,8 +594,7 @@ jobs:
           path: ${{ runner.temp }}/kegs
           key: ${{ steps.kegkey.outputs.key }}-done
           restore-keys: |
-            ${{ steps.kegkey.outputs.key }}-done-
-            ${{ steps.kegkey.outputs.key }}-part-
+            ${{ steps.kegkey.outputs.key }}-
             brew-kegs-${{ runner.os }}-${{ runner.arch }}-
       - name: Homebrew kegs, put back at the versions brew resolves
         id: putback
