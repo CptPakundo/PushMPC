@@ -964,7 +964,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             backlog.jobs, backlog.anyQueued ? std::to_string(backlog.lastQueued) : std::string("none"), backlog.anyPlanned ? std::to_string(backlog.lastPlanned) : std::string("none"), costFull.pct(kP95), deadlineLeadMs()));
     }
     // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
-    size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repair.busy() ? 1u : 0u); }
+    size_t queuedFrames() const { return queued(repair.busy()); }
     bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repair.busy(), repair.frame().slot); }
     void clearHeldQueues() { if (gmHeld.on && gmHeld.q) gmHeldDrop("queues cleared");   // P686g: the q held frame's slot/seq context dies with the queue
         srcRing.Reset(); detPending.clear(); gmSkipPts = INT64_MIN; prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repair.drop(); startOver(planner.seekBook(), repair.seekKeys()); }

@@ -29,6 +29,7 @@ struct HeldQueue {
     pushmpc::held::Retimer retimer;
     static constexpr size_t kMaxQueued = pushmpc::held::kLookahead + pushmpc::held::kCascadeLookahead + 3;   // waiting held frames + the repair's lookahead (the cascade: 6) + tested + new (12; 9 before)
 
+    size_t queued(bool repairBusy) const { return pendingIn.size() + waiting.size() + (repairBusy ? 1u : 0u); }   // repairBusy: the frame whose repair is under way
     // a seek: its frames and the re-timer go, and with them what the planner (its book, under its lock) and the source repair (SpanKeys)
     // remember of them. The core's only way to forget either
     template <class Book>
@@ -37,10 +38,10 @@ struct HeldQueue {
         book.forget();
         keys.forget();
     }
-    // the route arms: the queue starts with the next source frame when nothing is queued (repairBusy: a frame's repair is under way); when
+    // the route arms: the queue starts with the next source frame when nothing is queued; when
     // it arms again while a disarm still drains the queue, the frames in it simply take the route again
     template <class Book>
-    void armStart(bool repairBusy, LockedBook<Book> book, SpanKeys& keys) { if (pendingIn.empty() && waiting.empty() && !repairBusy) startOver(book, keys); }
+    void armStart(bool repairBusy, LockedBook<Book> book, SpanKeys& keys) { if (!queued(repairBusy)) startOver(book, keys); }
 };
 
 }  // namespace pushmpc::core
