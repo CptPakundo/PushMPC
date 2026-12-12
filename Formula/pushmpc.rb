@@ -22,8 +22,9 @@ class Pushmpc < Formula
 
   # the FFmpeg majors Homebrew bottles besides its ffmpeg, for the IINA bridge's extra builds: only the names this
   # Homebrew knows (a Homebrew from before ffmpeg@8, whose ffmpeg was 8, had none: apple run 45971462911 on
-  # macos-15-intel; a later one may drop ffmpeg@4). Its own ffmpeg covers the newest major either way.
-  IINA_FFMPEG_EXTRA = %w[ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8].select do |f|
+  # macos-15-intel). Its own ffmpeg covers the newest major either way. No supported app is on FFmpeg 4 (IINA 1.4 and
+  # later: libavutil 59 and 61), so ffmpeg@4 is not built against.
+  IINA_FFMPEG_EXTRA = %w[ffmpeg@6 ffmpeg@7 ffmpeg@8].select do |f|
     Formulary.factory(f)
     true
   rescue FormulaUnavailableError
@@ -45,7 +46,6 @@ class Pushmpc < Formula
     # the IINA bridge for apps that bundle an older FFmpeg (Stremio 5.1: FFmpeg 7): headers only, at build time; the
     # versioned FFmpeg formulae this Homebrew knows (IINA_FFMPEG_EXTRA), one line each (an on_macos block takes no
     # loop)
-    depends_on "ffmpeg@4" => :build if IINA_FFMPEG_EXTRA.include?("ffmpeg@4")
     depends_on "ffmpeg@6" => :build if IINA_FFMPEG_EXTRA.include?("ffmpeg@6")
     depends_on "ffmpeg@7" => :build if IINA_FFMPEG_EXTRA.include?("ffmpeg@7")
     depends_on "ffmpeg@8" => :build if IINA_FFMPEG_EXTRA.include?("ffmpeg@8")
@@ -146,7 +146,7 @@ class Pushmpc < Formula
 
     apple = OS.mac? ? "ON" : "OFF"
     # macOS: also the IINA bridge (pushmpc-iina.so, an mpv C plugin), built against Homebrew's FFmpeg and mpv headers,
-    # and once more for each older FFmpeg major Homebrew bottles (ffmpeg@4, @6, @7, @8; @5 is deprecated there):
+    # and once more for each older FFmpeg major Homebrew bottles (ffmpeg@6, @7, @8; @5 is deprecated there):
     # pushmpc-iina-av<libavutil major>.so; a bridge
     # refuses to patch anything when the app's FFmpeg majors differ from its own, so pushmpc-apps-mac.sh picks per app
     bridge = if OS.mac?
