@@ -4,7 +4,7 @@
 # (pushmpc-capture --no-present --dump), then the steps between frames. Frame generation must make the motion even:
 #   check_motion.py <with.y4m> [<without.y4m>] [--speed <px per second> --hz <display rate>]
 # with.y4m: frame generation on (Smoother Auto); without.y4m: --smoother off. Passes when, on the frames where the
-# square moves (wrap-arounds and the 2 steps either side of them left out), the step's spread with frame generation is below 0.75 px and below half the spread
+# square moves (the first 2 s, wrap-arounds and the 2 steps either side of them left out), the step's spread with frame generation is below 0.75 px and below half the spread
 # without it, the mean step is within 25 % of speed / hz, and no step goes backwards by more than 0.5 px.
 # Every result also prints what the steps are made of, for both dumps: stalls (a step under a quarter of the wanted
 # one), jumps (over one and a half source frames' worth: a frame the source skipped), backward steps, the extremes and
@@ -53,6 +53,16 @@ def centres(path):
 
 
 WRAP_GUARD = 2  # steps left out on each side of a wrap-around
+
+
+# the first 2 s of refreshes are left out of both dumps: start-up (the timeline settling, the engine's first pairs) is not the
+# motion under test. 17 cloud attempts (capture runs 47679761811-48968417376): every jump of either dump came before 1.6 s
+# (step 47 of 30 Hz); left in, they made the reference 0.80 or 1.05-1.10 px and the spread with frame generation 0.07 or 0.47.
+SETTLE_S = 2.0
+
+
+def settled(s, hz):
+    return [(i, d) for i, d in s if i >= SETTLE_S * hz]
 
 
 def steps(c):
@@ -117,8 +127,8 @@ def main(argv):
     if len(on) < 30:
         print(f"FAIL: only {len(on)} usable steps in {args[0]}")
         return 1
-    on_ix = on_ix[10:]  # the timeline settles first
-    on = on[10:]
+    on_ix = settled(on_ix, hz)
+    on = [d for _, d in on_ix]
     sd_on = statistics.pstdev(on)
     mean_on = statistics.mean(on)
     back = min(on)
@@ -137,7 +147,7 @@ def main(argv):
         failed.append(f"a step goes back {back:.3f} px")
     if len(args) > 1:
         c_off = centres(args[1])
-        off_ix = steps(c_off)[10:]
+        off_ix = settled(steps(c_off), hz)
         off = [d for _, d in off_ix]
         sd_off = statistics.pstdev(off) if off else 0
         print(f"without: {len(off)} steps, spread {sd_off:.3f} px")
