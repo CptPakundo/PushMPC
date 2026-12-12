@@ -36,7 +36,7 @@
 #include "engine/src/stages/xefg_state.h"
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
-#include "../../logic/settings/utf8.h"   // the one UTF-8 conversion (D20)
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 #include "../../logic/picture/grain.h"   // grain removal: the strength rule (GrainStrength x measured level)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept

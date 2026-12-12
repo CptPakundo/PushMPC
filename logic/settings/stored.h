@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include "utf8.h"      // the stored text's one conversion (Wide, Bytes) and the path it names
+#include "../../base/utf8.h"   // the stored text's one conversion (Wide, Bytes) and the path it names
 #include "settings.h"   // its neighbour: engines without the root on their include path read through this file too
 
 namespace pm { namespace stored {

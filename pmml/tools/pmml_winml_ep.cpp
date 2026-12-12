@@ -24,7 +24,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
-#include "../../logic/settings/utf8.h"   // the one UTF-8 conversion (D20)
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 
 namespace {
 

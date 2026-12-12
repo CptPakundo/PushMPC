@@ -1,7 +1,7 @@
 // PushMPC: the RTX 20 DLSS-G port (see PushCoreDlssgPort.h).
 #include "PushCoreDlssgPort.h"
 #include "veyra/Log.h"
-#include "../../logic/settings/utf8.h"   // the one UTF-8 conversion (D20)
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 
 #include <bcrypt.h>
 #include <algorithm>

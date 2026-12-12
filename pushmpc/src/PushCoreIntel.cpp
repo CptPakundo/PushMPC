@@ -7,7 +7,7 @@
 #include "veyra/pipeline/PushMpcCutGuard.h"
 #include "FenceWait.h"   // P71: fence waits decide by the completed value
 #include "veyra/Log.h"
-#include "../../logic/settings/utf8.h"   // the one UTF-8 conversion (D20)
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 
 #include <algorithm>
 #include <cstdio>

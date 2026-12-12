@@ -19,7 +19,7 @@
 #include <cstdio>
 #include "wic_png.h"
 #include "../src/PushMpcTips.h"
-#include "../../logic/settings/utf8.h"   // the one UTF-8 conversion (D20)
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 static INT_PTR CALLBACK Quiet(HWND, UINT, WPARAM, LPARAM) { return FALSE; }

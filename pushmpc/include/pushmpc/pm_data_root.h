@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 #include "pm_root.h"
-#include "../../../logic/settings/utf8.h"   // the folder as UTF-8 text, as every sink opens it (D20)
+#include "../../../base/utf8.h"   // the folder as UTF-8 text, as every sink opens it (D20)
 namespace pm {
 
 #if defined(_WIN32)

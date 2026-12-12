@@ -15,7 +15,7 @@
 #include "../src/PushMpcAuto.h"
 #include "../src/PushMpcExtras.h"
 #include "../../logic/vrr/policy.h"
-#include "../../logic/settings/utf8.h"   // the one UTF-8 conversion (D20)
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 #include <cstdio>
 #include <string>
 #include <vector>

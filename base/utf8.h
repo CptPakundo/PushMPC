@@ -1,5 +1,5 @@
 // The tree's one conversion of text: a stored text (UTF-8) and its wide form, and the filesystem path it names, both ways. Pure,
-// no system header, so a library outside the settings (pmml, the core, the display module) takes it without the settings table.
+// no system header: the lowest part (base/), which every part may include (D25), the settings, pmml, the core and the tools alike.
 #pragma once
 #include <cstdio>
 #include <filesystem>
