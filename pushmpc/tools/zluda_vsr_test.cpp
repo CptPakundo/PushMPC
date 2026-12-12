@@ -399,12 +399,6 @@ void TestStub(const std::wstring& stub)
         Check(all && worst > 60, std::format("6 frames through the worker, each the bicubic upscale of its own input (worst PSNR {:.1f} dB)", worst));
         Check(!c.Lost() && c.LastMs() >= 0, "no loss; the worker reports its time per frame");
         Check(c.Close() && !c.IsOpen(), "a clean stop: the worker ended");
-        pmz::WorkerClient::Config z = cfg; z.frameTimeoutMs = 0;   // a worker that cannot end within the bound: here the bound is 0
-        const bool zo = c.Open(g.dev.Get(), z); const auto t0 = std::chrono::steady_clock::now(); const bool ended = c.Close();
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        const bool again = c.Open(g.dev.Get(), cfg) && frame(c, pics[0], nullptr); c.Close();
-        Env(L"PUSHMPC_ZLUDA_STUB_REFUSE", L"test"); const bool told = !c.Open(g.dev.Get(), z) && c.Error().find(pmz::WorkerClient::kNotEnded) != std::string::npos; Env(L"PUSHMPC_ZLUDA_STUB_REFUSE", nullptr);
-        Check(zo && !ended && ms < cfg.frameTimeoutMs && again && told, std::format("a worker not ended within the bound: Close returns in {:.0f} ms; the client opens and runs again; a failed open says so ({})", ms, c.Error()));
     }
     {
         Env(L"PUSHMPC_ZLUDA_STUB_EXIT_AFTER", L"2");
@@ -438,6 +432,24 @@ void TestStub(const std::wstring& stub)
         const bool again = c.Open(g.dev.Get(), cfg);   // at once, on the same client: a worker that refuses at open
         Check(gone && !again && c.Error().find("refused") != std::string::npos, std::format("the killed worker has ended when Close returns ({}); the open at once fails with its reason ({})", gone, c.Error()));
         Env(L"PUSHMPC_ZLUDA_STUB_REFUSE", nullptr);
+        hc.end = [](HANDLE, UINT) -> BOOL { return TRUE; };   // a worker the kill cannot end: the end reports success, the hung stub lives on
+        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", L"1"); ok = c.Open(g.dev.Get(), hc); while (ok && frame(c, pics[1], nullptr)) {}
+        const auto t1 = std::chrono::steady_clock::now(); const bool ended = c.Close(); const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", L"0"); hc.initTimeoutMs = hc.frameTimeoutMs; const bool told = !c.Open(g.dev.Get(), hc) && c.Error().find(pmz::WorkerClient::kNotEnded) != std::string::npos; const std::string why = c.Error();
+        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", nullptr); const bool next = c.Open(g.dev.Get(), cfg) && frame(c, pics[0], nullptr); c.Close();
+        Check(ok && !ended && ms < 2 * hc.frameTimeoutMs && told && next, std::format("a worker the kill cannot end: Close returns in {:.0f} ms (bound {} ms) and says so; a failed open says so ({}); the next open runs", ms, hc.frameTimeoutMs, why));
+        // the same worker hung on a frame sent, not yet lost: Close passes all three of its waits (drain, clean exit, end), each in bound
+        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", L"1"); hc.initTimeoutMs = cfg.initTimeoutMs; ok = c.Open(g.dev.Get(), hc) && frame(c, pics[1], nullptr) && c.Run(g.q.Get()) && !c.Lost();
+        const auto t2 = std::chrono::steady_clock::now(); const bool ended3 = c.Close(); const double ms3 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t2).count();
+        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", nullptr); const bool next3 = c.Open(g.dev.Get(), cfg) && frame(c, pics[0], nullptr); c.Close();
+        Check(ok && !ended3 && ms3 < 4 * hc.frameTimeoutMs && next3, std::format("a hung worker not yet lost: Close returns in {:.0f} ms (three waits of {} ms) and says not ended; the next open runs", ms3, hc.frameTimeoutMs));
+        // A12-F1: the rows above judge Close against a worker that never ends; this one against a worker the end seam ends half a bound late
+        static DWORD late; late = hc.frameTimeoutMs / 2;   // (a captureless seam reads it): Close's end wait must last until then and say ended
+        hc.end = [](HANDLE h, UINT code) -> BOOL { HANDLE d = nullptr; if (!DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &d, 0, FALSE, DUPLICATE_SAME_ACCESS)) return FALSE;
+                                                   std::thread([d, code] { Sleep(late); TerminateProcess(d, code); CloseHandle(d); }).detach(); return TRUE; };
+        Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", L"1"); ok = c.Open(g.dev.Get(), hc); while (ok && frame(c, pics[1], nullptr)) {}
+        const bool endedLate = c.Close(); Env(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", nullptr);
+        Check(ok && endedLate, std::format("a worker the end seam ends {} ms after the kill (bound {} ms): Close waits for its end and says ended", late, hc.frameTimeoutMs));
     }
     {
         pmz::WorkerClient::Config bad = cfg; bad.worker = (tmp / "missing.exe").wstring();

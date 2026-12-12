@@ -412,6 +412,7 @@ struct Engine {
     {
         wchar_t v[64] = {};
         if (GetEnvironmentVariableW(L"PUSHMPC_ZLUDA_STUB_REFUSE", v, 64)) return Fail("stub: CreateFeature refused (" + Narrow(v) + ")");
+        if (GetEnvironmentVariableW(L"PUSHMPC_ZLUDA_STUB_HANG_AFTER", v, 64) && !_wtoi(v)) { Log("stub: hanging at open"); Sleep(INFINITE); }
         if (GetEnvironmentVariableW(L"PUSHMPC_ZLUDA_STUB_LAYOUT", v, 64) && uint32_t(_wtoi(v)) != layout) return Fail("stub: this layout is refused");
         ready = true; return true;
     }

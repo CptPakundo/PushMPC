@@ -558,6 +558,10 @@ static void TestRegionRules()
             return v + gain;
         });
     };
+    // A12-F2: a frame laid in (repairWith's two gates: LayInAllowed, LayInPartFor) is never a span end (frame_keys.h: its RGB copy is not renewed)
+    int laidIn = 0, laidEnds = 0; auto spanEnds = [&](const PlanClip& pc, int f0, int f1) { std::set<uint64_t> laid, ends; for (int f = f0; f <= f1; ++f) for (const auto& g : pc.laid(uint64_t(f))) {
+        const RegionFrame& fs = pc.frames.at(uint64_t(f)); if (LayInAllowed(fs.changedCells == 0, fs.repeat) && LayInPartFor(AnimMode::Full, g)) laid.insert(uint64_t(f)); ends.insert(g.d0); ends.insert(g.d1); }
+        laidIn += int(laid.size()); for (uint64_t f : laid) laidEnds += int(ends.count(f)); };
     for (int fade = 0; fade < 2; ++fade) {
         const int N = 24;
         PlanClip pc;
@@ -573,6 +577,7 @@ static void TestRegionRules()
                 if (on(80, 10) || on(10, 85)) ++bg;
             }
         if (fade) { Check(total == 0, "a fade (2 codes per frame) stops every region repair (" + std::to_string(total) + " parts)"); continue; }
+        spanEnds(pc, 4, N - 5);   // each character's held frames are the other's drawings
         char b[200]; std::snprintf(b, sizeof(b), "nested cadences: body on twos repaired on %d frames, the other character (twos, out of phase) on %d, the background on ones %d", body, other, bg);
         Check(body >= 6 && other >= 6 && bg == 0, b);
         Check(limbSpan3 >= 1, "a limb on threes in front of the body on twos gets its own span of three (" + std::to_string(limbSpan3) + ")");
@@ -597,6 +602,7 @@ static void TestRegionRules()
                 pc.add(f, kind == 2 && f >= 12 ? pic(200.0 + 2.0 * film, 20) : kind == 1 ? pic(0.0, 60 + 4.0 * (film / 2)) : pic(2.0 * film, 60));   // a cut at 12
                 if (f && film == int(std::floor(0.8 * (f - 1)))) MarkRepeat(pc.frames[uint64_t(f)]);
             }
+            if (kind == 0) spanEnds(pc, 2, 17);   // the repeats 6, 11, 16 laid in whole
             const auto gs = pc.laid(11);   // 11: film 8 again (the repeat of 10)
             const bool whole = gs.size() == 1 && gs[0].cells == W * H && gs[0].shiftX == 0.f && gs[0].carved == 0 && LayInPart(gs[0]);   // round 18: the host lays it in
             if (kind == 0) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 12 && std::fabs(gs[0].t - 0.5f) < 1e-3f, "pulldown repeat in a 24p pan: laid in whole, pair 10 -> 12 at t 0.5, no residual (" + std::to_string(gs.size()) + " part(s))");
@@ -621,9 +627,10 @@ static void TestRegionRules()
                 const bool w = gs.size() == 1 && gs[0].cells == W * H && gs[0].d0 == uint64_t(f - 1) && gs[0].d1 == uint64_t(f + 1) && std::fabs(gs[0].t - 0.5f) < 1e-3f && LayInPart(gs[0]);
                 whole += w && !gs[0].redrawn; held += w && gs[0].redrawn;
             }
-            if (!redraw) Check(whole == 4, "a camera panning on twos: each wholly held frame laid in whole at t 0.5 (" + std::to_string(whole) + " of 4)");
+            if (!redraw) { spanEnds(pc, 2, 13); Check(whole == 4, "a camera panning on twos: each wholly held frame laid in whole at t 0.5 (" + std::to_string(whole) + " of 4)"); }
             else Check(whole == 0 && held >= 2, "a camera panning on twos with the drawing redrawn at each step: never laid in (" + std::to_string(held) + " of 4 held as drawn, the rest not planned)");
         }
+        Check(laidIn >= 7 && laidEnds == 0, std::format("span keys: a frame laid in is never a span end ({} frames laid in over three clips, {} of them a span end)", laidIn, laidEnds));
         // round 19: LayInAllowed is live. The same pan on twos, and at each held frame a 3 x 3-cell blink (smaller than a
         // part: the planner sees a still frame and plans it WHOLE), so only the host's strict whole-frame test (IsHeld on the
         // frame against the one before) knows the frame changed: it is not wholly held, and the lay-in would erase the blink
@@ -791,14 +798,8 @@ static void TestRealFrameKept()
             }
             bodyLaid += body; otherLaid += other;
         }
-        if (kind == 0) Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, "real frame kept: a sparkle on ones on a body's way and the body on twos (still camera) keep their own drawing (sparkle laid over: " + std::to_string(otherLaid) +
-                             ", cells changed at s laid over on " + std::to_string(heldFrames) + " held frames: " + std::to_string(changedLaid) + ", body laid in: " + std::to_string(bodyLaid) + ")");
-        if (kind == 1) Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, "real frame kept: a static box whose text changes in place and the body on twos keep their drawing (box laid in on " + std::to_string(otherLaid) + " of " +
-                             std::to_string(heldFrames) + " held frames, body " + std::to_string(bodyLaid) + ", changed cells " + std::to_string(changedLaid) + ")");
-        if (kind == 3) Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, "real frame kept: a light that swells in place and the body on twos keep their drawing (light laid in on " + std::to_string(otherLaid) + " of " +
-                             std::to_string(heldFrames) + " held frames, body " + std::to_string(bodyLaid) + ", changed cells " + std::to_string(changedLaid) + ")");
-        if (kind == 2) Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, "real frame kept: a small patch redrawn in place and the body on twos keep their drawing (patch laid in on " + std::to_string(otherLaid) + " of " +
-                             std::to_string(heldFrames) + " held frames, body " + std::to_string(bodyLaid) + ", changed cells " + std::to_string(changedLaid) + ")");
+        static const char* const what[4] = { "a sparkle on ones on a body's way", "a static box whose text changes in place", "a small patch redrawn in place", "a light that swells in place" };
+        Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, std::format("real frame kept: {} and the body on twos (still camera) keep their own drawing (it laid in on {} of {} held frames, body {}, changed cells {})", what[kind], otherLaid, heldFrames, bodyLaid, changedLaid));
     }
 }
 
@@ -1545,8 +1546,8 @@ static void TestSeekForget()
     Check(k.slotOf.size() == 1 && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
           k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
           "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
-    const size_t oldJobs = b.jobs.size(); q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); q.armStart(false, b, k);   // the old arming's jobs: frame 100, the plan of 97
-    Check(oldJobs == 2 && b.jobs.empty() && q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2, "held queue: the route arming with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten");
+    const size_t oldJobs = b.jobs.size(); q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); int n = 0; while (n < 600 && !q.fed(true, ++n % 2 == 0, true, false, b, k)) {}   // the old arming's jobs: frame 100, the plan of 97; a gate fed on twos arms
+    Check(q.routeGate.Armed() && oldJobs == 2 && b.jobs.empty() && q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2, "held queue: the route gate arming (fed) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten");
 }
 // held_queue.h: the queue's own steps of the core's pump (the core reads the tests and feeds the graph): a tested frame waits and the
 // re-timer places it, a frame it drops goes, the head pair goes with its frame, the final flush, the oldest frame queued

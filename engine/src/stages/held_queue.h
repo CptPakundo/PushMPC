@@ -1,5 +1,5 @@
-// held_queue.h: the held queue: the source frames that wait for their test result, for the next distinct frame or for the graph, and the
-// two ways it starts over (a seek; the route arming with nothing queued), which forget what the planner and the source repair remember of
+// held_queue.h: the held queue: the source frames that wait for their test result, for the next distinct frame or for the graph, the
+// route's gate, and the two ways it starts over (a seek; the gate arming with nothing queued), which forget what the planner and the source repair remember of
 // them. CPU only (held_test drives it).
 #pragma once
 #include "engine/src/stages/frame_keys.h"
@@ -78,6 +78,14 @@ struct HeldQueue {
     // it arms again while a disarm still drains the queue, the frames in it simply take the route again
     template <class Book>
     void armStart(bool repairBusy, Book& book, SpanKeys& keys) { if (!queued(repairBusy)) startOver(book, keys); }
+    // Animation Auto: the route (this queue, the planner, the hold compose, the source repair) runs only while held drawings are found (HeldFrames.h
+    // RouteGate; it lives as long as the instance: a seek or a reload keeps it, a full graph takes the quick graph's, round 8). fed: one frame's
+    // strict result to it in source order; true: its decision changed. An arm the route may take (mayArm: the core's settings, graph) is armStart's
+    pushmpc::held::RouteGate routeGate;
+    template <class Book>
+    bool fed(bool compared, bool held, bool mayArm, bool repairBusy, Book& book, SpanKeys& keys) {
+        const bool changed = routeGate.Push(compared, held); if (changed && mayArm && routeGate.Armed()) armStart(repairBusy, book, keys);
+        return changed; }
 };
 
 }  // namespace pushmpc::core
