@@ -998,17 +998,18 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
 }
 // step_modes <list file> (R41): the reload and the late take-over, judged by how each process (a header starts one) ends: on its last window row
 // with the record the reload is over and the mode active again (R36's reds never end: their reloading / not-active rows run to the trace's end).
-// Per process: window rows, the episodes seen (reloading rows; not-active rows after the first active one), the end; rc 1 = a process ends stuck
+// Per process: window rows, the episodes seen (reloading rows; not-active rows after the first active one), the end; rc 1 = a process ends stuck,
+// 3 = no episode ended anywhere (the door did not run: rc 0 says one did)
 LOGIC_TOOL(step_modes)
 {
     if (argc < 1) { std::printf("usage: step_modes <list file>\n"); return 2; }
-    int stuck = 0;
+    int stuck = 0, ended = 0;
     const bool read = ForEachTrace(argv[0], [&](const std::filesystem::path& fp, const std::vector<std::string>& lines) {
         int win = 0, rel = 0, idle = 0, last = 0; bool open = false, on = false;
         const auto end = [&] {
             const char* how = !win ? "not judged (no window row with the record)" : (last & pm::kRecReloading) ? "STUCK: ends reloading"
                 : !(last & pm::kRecActive) ? "STUCK: ends not active" : rel || idle ? "episode ended" : "no episode";
-            stuck += how[0] == 'S';
+            stuck += how[0] == 'S'; ended += how[0] == 'e';
             std::printf("%s: windows %d, reloading rows %d, not-active rows after activation %d: %s\n", fp.string().c_str(), win, rel, idle, how);
             win = rel = idle = last = 0; on = false;
         };
@@ -1022,5 +1023,5 @@ LOGIC_TOOL(step_modes)
         }
         if (open) end();
     });
-    return !read ? 2 : stuck ? 1 : 0;
+    return !read ? 2 : stuck ? 1 : ended ? 0 : 3;
 }
