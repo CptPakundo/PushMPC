@@ -186,6 +186,7 @@ uint64_t Fingerprint(const uint8_t* px, ptrdiff_t pitch, int w, int h)
 }
 
 // ------------------------------------------------------------------------------------------------ the timeline
+constexpr size_t kFitPoints = 3;   // the fewest points the least-squares line takes (fewer: through two, or one)
 uint64_t Timeline::Add(double t, bool& discontinuity, double arrival)
 {
     discontinuity = false;
@@ -201,7 +202,11 @@ uint64_t Timeline::Add(double t, bool& discontinuity, double arrival)
             pts_.clear(); arrivals_.clear();
             discontinuity = true;
         } else {
-            const long step = n_ >= 3 ? std::max(1L, long(std::lround(gap / d_))) : 1L;
+            // every step is 1 until one measures one interval: rounding against the fraction of the interval a start-up burst
+            // fits kept the fit there (cloud capture runs: 48 fps from a 24 fps source, 5 of 29, GUARD-8 g19); steps of 1 walk
+            // the fit out of it. Held drawings round to 2 or 3 on the measured interval, never a restart (GUARD-9 g23)
+            const long r = std::lround(gap / d_), step = measured_ ? std::max(1L, r) : 1L;
+            measured_ |= n_ >= int(kFitPoints) && r == 1;
             idx = lastIdx_ + uint64_t(std::min(step, 8L));
         }
     }
@@ -217,7 +222,7 @@ uint64_t Timeline::Add(double t, bool& discontinuity, double arrival)
 void Timeline::Fit()
 {
     const size_t n = pts_.size();
-    if (n >= 3) {
+    if (n >= kFitPoints) {
         double mi = 0, mt = 0;
         for (auto& p : pts_) { mi += p.first; mt += p.second; }
         mi /= double(n); mt /= double(n);
