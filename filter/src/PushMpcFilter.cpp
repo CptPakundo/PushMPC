@@ -829,7 +829,7 @@ void CPushMpcFilter::AutoLoop()
                 // counts: during a reload (its warm-up reports the route not armed) or before the next settings are in,
                 // nothing changes, so the rebuild for a new multiplier is never taken for a disarm (the gate itself
                 // stays across pushcore_reload).
-                const bool valid = pm::step::RouteReadValid({ ok, st.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST, m_facts->mode == Mode::Active, m_facts->reloading, m_settingsPending, m_faulted });
+                const bool valid = pm::step::RouteReadValid(ok, st.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST, GraphNow());
                 const pm::RouteCost rc = RouteCostOf(st, ok);
                 pm::RouteWatch::Event ev;
                 bool remembered = false; pm::RouteCost term;
@@ -1175,7 +1175,7 @@ void CPushMpcFilter::AutoLoop()
             d.name, d.refreshHz, d.hdr ? L", Windows HDR on" : L"", d.vrr ? L"on" : L"off", d.vrrHow,
             c.stoppedAt.empty() ? L"-" : c.stoppedAt, m_dropGen, m_dropReal, c.batteryNote.empty() ? std::wstring() : L"\r\n" + c.batteryNote));
 
-        if (m_facts->mode != Mode::Active || LegacyMode() || m_facts->reloading || m_faulted || m_settingsPending || m_health.load()) continue;   // no new swap during an output-health incident
+        if (!pm::step::GraphSteady(GraphNow()) || LegacyMode() || m_health.load()) continue;   // no new swap during an output-health incident
         if (m_planDropSerial.load() != ladDropSeen) continue;   // P765: a drop since this tick's top (bumped before the pending flag cleared): the next tick clears its state first
         PlanSettings next = ToCore(s, c, d), cur;
         pm::Settings appliedS; pm::Display appliedD; pm::AppliedSource appliedSrc;

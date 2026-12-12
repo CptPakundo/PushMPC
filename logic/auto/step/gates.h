@@ -119,10 +119,12 @@ inline bool InputMoved(const Settings& s, const Settings& applied, const Display
 // apply half: no new try of the hold flags' swap (P464); with no ask and no source move, held like no input while the ladder is off full (P756)
 inline bool CapAlone(const Settings& s, const Settings& applied, const Display& d, const Display& appliedD) { return InputMoved(s, applied, d, appliedD, false, CapChange::Counts) && !InputMoved(s, applied, d, appliedD, false, CapChange::Apart); }
 
-// The route watch counts only a read of the running full graph: the stats answered and carry the route's cost, playback is active, and
-// no reload, pending settings or fault stands (a reload's warm-up reports the route not armed: never taken for a disarm)
-struct RouteReadFacts { bool stats, hasRouteCost, active, reloading, settingsPending, faulted; };
-inline bool RouteReadValid(const RouteReadFacts& f) { return f.stats && f.hasRouteCost && f.active && !f.reloading && !f.settingsPending && !f.faulted; }
+// The running graph is steady: playback active, and no reload, pending settings or fault stands. The apply half applies only then (legacy
+// and an output-health incident are its own terms beside it); the route watch counts only then a read of the running full graph: the stats
+// answered and carry the route's cost (a reload's warm-up reports the route not armed: never taken for a disarm)
+struct GraphFacts { bool active, reloading, settingsPending, faulted; };
+inline bool GraphSteady(const GraphFacts& g) { return g.active && !g.reloading && !g.settingsPending && !g.faulted; }
+inline bool RouteReadValid(bool stats, bool hasRouteCost, const GraphFacts& g) { return stats && hasRouteCost && GraphSteady(g); }
 
 // The artifact meter (shadow mode) samples only while a rule it would key is on Auto; W3c-2: and while Neural Rendering is on its Auto
 // (the meter's cut-closed shots are its hold's cut signal at 1x)

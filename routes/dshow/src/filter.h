@@ -293,6 +293,7 @@ private:
     // What a decision reads of the graph and of what was learned, one read under m_autoLock for the Auto tick's plan and for DecideNow
     struct PlanRead { pm::Costs costs; pm::Gpu g; PlanSettings applied; bool active = false, rung2Avail = false; uint32_t fgRun = 0; };
     PlanRead PlanReadLocked() const { return { m_costs, m_gpu, m_applied, m_facts->mode == Mode::Active, m_rung2Avail.load(), m_fgRun }; }
+    pm::step::GraphFacts GraphNow() const { return { m_facts->mode == Mode::Active, m_facts->reloading, m_settingsPending, m_faulted }; }   // a09 1171: the route read and the apply guard
     PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
     void PublishNotes(const pm::Settings& s, const pm::Choice& c);
     void LogChoice(const char* why, const pm::Choice& c);

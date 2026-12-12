@@ -948,13 +948,13 @@ LOGIC_MODULE(step_gates)
         { "input: the source's rate moved", in(0, true, 60.0, true, CapChange::Apart), true },
         { "cap alone: only the cap moved", alone(3, true), true },
         { "cap alone: a setting moved beside the cap", alone(3, false), false },
-        { "route read: the running full graph counts", pm::step::RouteReadValid({ true, true, true, false, false, false }), true },
-        { "route read: the stats did not answer", pm::step::RouteReadValid({ false, true, true, false, false, false }), false },
-        { "route read: an older core without the route's cost", pm::step::RouteReadValid({ true, false, true, false, false, false }), false },
-        { "route read: not active", pm::step::RouteReadValid({ true, true, false, false, false, false }), false },
-        { "route read: during a reload", pm::step::RouteReadValid({ true, true, true, true, false, false }), false },
-        { "route read: settings pending", pm::step::RouteReadValid({ true, true, true, false, true, false }), false },
-        { "route read: a fault", pm::step::RouteReadValid({ true, true, true, false, false, true }), false },
+        { "route read: the running full graph counts", pm::step::RouteReadValid(true, true, { true, false, false, false }), true },
+        { "route read: the stats did not answer", pm::step::RouteReadValid(false, true, { true, false, false, false }), false },
+        { "route read: an older core without the route's cost", pm::step::RouteReadValid(true, false, { true, false, false, false }), false },
+        { "route read: not active", pm::step::RouteReadValid(true, true, { false, false, false, false }), false },
+        { "route read: during a reload", pm::step::RouteReadValid(true, true, { true, true, false, false }), false },
+        { "route read: settings pending", pm::step::RouteReadValid(true, true, { true, false, true, false }), false },
+        { "route read: a fault", pm::step::RouteReadValid(true, true, { true, false, false, true }), false },
         { "meter: nothing it would key is on Auto", meter(true, pm::kNrCustom, pm::kOff, vStd, bOff), false },
         { "meter: Neural Rendering on its Auto", meter(true, pm::kNrAuto, pm::kOff, vStd, bOff), true },
         { "meter: deband on Auto", meter(true, pm::kOff, pm::kAuto, vStd, bOff), true },
@@ -970,7 +970,7 @@ LOGIC_MODULE(step_gates)
         { "speed test: another method on a strong GPU", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, false }), false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
-    CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid({ true, true, true, false, false, true }), true }));
+    CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid(true, true, { true, false, false, true }), true }));
     CHECK(!YesNoOk({ "planted", meter(true, pm::kNrCustom, pm::kOff, vStd, bOff), true }) && !YesNoOk({ "planted", weak(pm::kGtx, L"GTX 1060", false), true }) && !YesNoOk({ "planted", pm::step::SpeedTestDue({ 1, FgMethod::PushFlow, true }), true }));
     // planted: a wrong expectation is seen in every table
     CHECK(!RunMethodRow({ "planted", { true, true, kFgB, kFgB }, true }) && !RunRouteRow({ "planted", { { 0, false, false }, { 1000, true, false }, { 11000, true, false } }, true }));
