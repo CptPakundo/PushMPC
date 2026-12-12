@@ -340,8 +340,8 @@ static void TestSettings()
     Settings d = LoadSettings([](const char*) { return std::string(); });
     CHECK(d.smoother == 0 && d.sharper == 0 && d.fgQuality == -1 && d.sdrToHdr == 0 && d.targetH == 2160 && d.wire == pm::wire::Values{}, "defaults are Auto");
     CHECK(d.targetScreen && !d.hdrPeakSet && !s.targetScreen && s.hdrPeakSet, "Screen target and the peak: the display decides unless set");
-    // the wire rows, one table: every row's every word lands what wire::Parse gives through settings.ini (the registry name),
-    // the hosts' argument list (ApplyArgs: the exact name, as VapourSynth passes it) and a lower-cased key (mpv's options)
+    // the wire rows, one table: every row's every word lands what wire::Parse gives through settings.ini (the registry name)
+    // and the hosts' argument list (ApplyArgs: the row's option name; mpv's engines lower-case it in their own lambdas)
     bool all = true;
     for (int i = 0; i < pm::wire::kRowCount; ++i) {
         const pm::settings::Desc& dd = pm::settings::kTable[pm::wire::kRows[i].desc];
@@ -349,14 +349,21 @@ static void TestSettings()
         for (int j = 0; j < dd.nWords; ++j) {
             const std::string w = dd.words[j].word; int want = 0;
             const Settings ini = LoadSettings([&](const char* n) { return std::string(name == n ? w : ""); });
-            pm::Settings pa, pl;
+            // the argument over a planted value that is neither the row's default nor this word's: the word is applied even where
+            // it equals the default, an empty argument (= not given) leaves the planted value alone
+            std::vector<int> legal;   // the row's own values: its words, the ends of its range
+            for (int q = 0; q < dd.nWords; ++q) if (*dd.words[q].word) legal.push_back(int(dd.words[q].v));
+            if (dd.ranged) { legal.push_back(int(dd.lo)); legal.push_back(int(dd.hi)); }
+            int planted = d.wire.v[i];
+            for (const int c : legal) if (c != d.wire.v[i] && c != int(dd.words[j].v)) { planted = c; break; }
+            pm::Settings pa;
+            pm::settings::Visit(pa, pm::wire::kRows[i].desc, [&](auto& m) { if constexpr (!pm::stored::kText<std::remove_reference_t<decltype(m)>>) m = std::remove_reference_t<decltype(m)>(planted); });
             ApplyArgs(pa, [&](const std::string& k) { return std::string(k == name ? w : ""); });
-            ApplyArgs(pl, [&](const std::string& k) { return std::string(pmvs::LowerAscii(k) == pmvs::LowerAscii(name) ? w : ""); });   // as mpv's engines ask
-            all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want)
-                  && ini.wire.v[i] == want && FromStored(pa).wire.v[i] == (w.empty() ? d.wire.v[i] : want) && FromStored(pl).wire.v[i] == FromStored(pa).wire.v[i];   // an empty argument = not given
+            all = all && pm::wire::Parse(pm::wire::kRows[i], std::string_view(w), want) && planted != d.wire.v[i] && planted != want
+                  && ini.wire.v[i] == want && FromStored(pa).wire.v[i] == (w.empty() ? planted : want);
         }
     }
-    CHECK(all, "every wire row: settings.ini, the argument list and a lower-cased key land wire::Parse");
+    CHECK(all, "every wire row: settings.ini and the argument list land wire::Parse, over a planted value too");
 }
 
 
@@ -565,8 +572,8 @@ static void TestHudLock()
     CHECK(LoadSettings([](const char*) { return std::string(); }).hudLock == hd::kAuto, "HUD Lock defaults to Auto");
     CHECK(LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "-1" : ""); }).hudLock == hd::kAuto && LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "1" : ""); }).hudLock == hd::kOn,
           "the registry's -1 / 1");
-    pm::Settings p = pmvs::StoredSettings(get);
-    auto arg = [&](const char* w) { ApplyArgs(p, [&](const std::string& n) { return std::string(n == "hud_lock" ? w : ""); }); s = FromStored(p); };
+    pm::Settings ps = pmvs::StoredSettings(get);
+    auto arg = [&](const char* w) { ApplyArgs(ps, [&](const std::string& n) { return std::string(n == "hud_lock" ? w : ""); }); s = FromStored(ps); };
     arg("on"); const int on = s.hudLock;
     arg("AUTO"); const int au = s.hudLock;
     arg("bogus");
