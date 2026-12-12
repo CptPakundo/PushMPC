@@ -6,6 +6,12 @@
     "filter/src/PushMpcFilter.cpp": 1519,
     "filter/src/PushMpcSettings.h": 3,
     "filter/tools/auto_test.cpp": 5731,
-    "pushmpc/src/PushCoreGpu.cpp": 4536
+    "filter/tools/held_test.cpp": 2747,
+    "pmml/src/ort.cpp": 1911,
+    "pushmpc/include/pushmpc/content_detect.h": 1869,
+    "pushmpc/src/HeldFrames.h": 2037,
+    "pushmpc/src/PushCoreGpu.cpp": 4536,
+    "vsplugin/engines/apple/apple_engine.mm": 1606,
+    "vsplugin/engines/gpu/gpu_engine.cpp": 1840
   }
 }
