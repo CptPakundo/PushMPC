@@ -562,11 +562,12 @@ jobs:
 
       # everything the formula needs, before the formula itself (so its build step only builds PushMPC)
       - name: The formulae installed first
+        id: formulae
         shell: bash
         run: |
           set -euo pipefail
           ffx=""; for f in ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
-          echo "BREW_SET=mpv ffmpeg$ffx vapoursynth cmake pkgconf onnxruntime" >> "$GITHUB_ENV"   # ffmpeg@N: the IINA bridge's other FFmpeg majors
+          echo "set=mpv ffmpeg$ffx vapoursynth cmake pkgconf onnxruntime" >> "$GITHUB_OUTPUT"   # ffmpeg@N: the IINA bridge's other FFmpeg majors
 
       # Homebrew kegs (matrix.kegs): the kegs brew builds from source are cached as tar files, keyed by the versions brew
       # resolves (name, version, keg-only of the install set's closure, build dependencies included); a cached keg goes
@@ -579,7 +580,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          { brew deps --union --include-build $BREW_SET; printf '%s\n' $BREW_SET; } | sort -u > "$RUNNER_TEMP/brew-closure.txt"
+          { brew deps --union --include-build ${{ steps.formulae.outputs.set }}; printf '%s\n' ${{ steps.formulae.outputs.set }}; } | sort -u > "$RUNNER_TEMP/brew-closure.txt"
           brew info --json=v2 --formula $(cat "$RUNNER_TEMP/brew-closure.txt") | python3 -c "$BREW_RESOLVE" > "$RUNNER_TEMP/brew-versions.txt"
           echo "key=brew-kegs-${{ runner.os }}-${{ runner.arch }}-$(shasum -a 256 "$RUNNER_TEMP/brew-versions.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
           wc -l < "$RUNNER_TEMP/brew-versions.txt" | sed 's/^ */formulae in the closure: /'
@@ -619,7 +620,7 @@ jobs:
         run: |
           set -euo pipefail
           brew --version
-          brew install $BREW_SET
+          brew install ${{ steps.formulae.outputs.set }}
           brew deps mpv | grep -x vapoursynth
           brew info --json=v2 vapoursynth | python3 -c "import json,sys; f=json.load(sys.stdin)['formulae'][0]; print('vapoursynth', f['versions']['stable'], 'deps', f['dependencies'])"
           mpv --version | head -2
