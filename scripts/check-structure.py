@@ -9,6 +9,8 @@ the counts of today's exceptions in structure-baseline.json; every count only go
           changed against the base, starts at today's count.
   copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
           fall (code may move between parts); the lexer is check-numbers.py's.
+  watch   a CI path filter (a line of a workflow or action, or its YAML list) that names a folder of "watch" as <folder>* or
+          <folder>** also names the folders listed for it, so a change there starts the same runs (base/ beside logic/).
 Changing what the guards see (every key of ALONE) is a commit of its own: only the two data files change in it.
 A base without structure-baseline.json is older than the guard: the stored counts alone judge. Exit 0 ok, 1 over, 3 unreadable.
     py -3 -I -B check-structure.py [--root R] [--base REF] [--update] [--report]   (--report: every exception line, top copies)"""
@@ -19,7 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location('check_numbers', HERE / 'check-numbers.py')
 numbers = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(numbers)
-ALONE = ('parts', 'allow', 'system', 'standard', 'outside', 'exclude', 'extensions', 'owners', 'owners_skip', 'copies')
+ALONE = ('parts', 'allow', 'system', 'standard', 'outside', 'exclude', 'extensions', 'owners', 'owners_skip', 'copies', 'watch')
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.M)
 
 def blank(text):   # comments, strings and char literals as blanks, line numbers kept
@@ -72,6 +74,21 @@ def check_owners(cfg, src, text, hits):
                 n[job] += 1; hits.append(f'{f}:{line(text[f], m)} : {job} ({m[0][:60]}) belongs in {o["owner"][0]}')
     return n
 
+def check_watch(cfg, root, files, hits):
+    n, at = Counter(), lambda d: r'(?<![\w/.-])' + re.escape(d)
+    for f in (f for f in files if f.startswith('.github/') and f.endswith(('.yml', '.yaml'))):
+        lines = (root / f).read_text('utf-8', 'replace').splitlines()
+        for i, l in enumerate(lines):
+            for d, need in cfg.get('watch', {}).items():
+                if not re.search(at(d) + r'\*', l): continue
+                j = k = i; item = re.match(r'(\s*)- ', l)   # a YAML list: the filter is the run of items around this one
+                while item and j > 0 and lines[j - 1].startswith(item[0]): j -= 1
+                while item and k + 1 < len(lines) and lines[k + 1].startswith(item[0]): k += 1
+                for e in need:
+                    if not re.search(at(e), '\n'.join(lines[j:k + 1])):
+                        n[f'{d} without {e}'] += 1; hits.append(f'{f}:{i + 1} : {d} without {e}')
+    return n
+
 def check_copies(cfg, src, text, hits):
     N, ids, seqs, MOD = cfg['copies']['tokens'], {}, {}, (1 << 61) - 1
     skip, top = re.compile(cfg['copies']['skip']), pow(257, cfg['copies']['tokens'], (1 << 61) - 1)
@@ -117,6 +134,7 @@ def main(a):
     hm, ho, hc = [], [], {}
     now = {f'map: {k}': v for k, v in check_map(cfg, src, text, hm).items()}
     now.update({f'owner: {k}': v for k, v in check_owners(cfg, src, text, ho).items()})
+    now.update({f'watch: {k}': v for k, v in check_watch(cfg, root, files, ho).items()})
     copies, pairs = check_copies(cfg, src, text, hc)
     now.update({f'copies: {k}': v for k, v in copies.items()})
     if '--report' in a:
