@@ -1546,8 +1546,8 @@ static void TestSeekForget()
     Check(k.slotOf.size() == 1 && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
           k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
           "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
-    const size_t oldJobs = b.jobs.size(); q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); q.armStart(false, b, k);   // the old arming's jobs: frame 100, the plan of 97
-    Check(oldJobs == 2 && b.jobs.empty() && q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2, "held queue: the route arming with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten");
+    const size_t oldJobs = b.jobs.size(); q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); int n = 0; while (n < 600 && !q.fed(true, ++n % 2 == 0, true, false, b, k)) {}   // the old arming's jobs: frame 100, the plan of 97; a gate fed on twos arms
+    Check(q.routeGate.Armed() && oldJobs == 2 && b.jobs.empty() && q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2, "held queue: the route gate arming (fed) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten");
 }
 // held_queue.h: the queue's own steps of the core's pump (the core reads the tests and feeds the graph): a tested frame waits and the
 // re-timer places it, a frame it drops goes, the head pair goes with its frame, the final flush, the oldest frame queued
