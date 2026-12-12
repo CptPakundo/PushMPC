@@ -555,16 +555,17 @@ inline bool LadderRung2Returned(const LadderPos& was, const LadderPos& now) { re
 // compare-exchanges the whole word it read) and rung 2 / the level / the half / the cap are never published apart
 // P681 (B2a): + the per-frame-cost rung's ask (costAsk, 0..7 in bits 2-4; codes <= kLadderUpCapMax) and whether it is pending (bit 5);
 // those bits were free, so a word with no cost packs to the same value as before
+constexpr uint32_t kLadderCostAskBits = 0x7u;   // costAsk's three bits (0..7) in the word
 struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; int costAsk = 0; bool costPending = false; };
 inline uint64_t LadderPack(const LadderWord& w)
 {
     return (uint64_t(w.epoch) << 32) | (uint64_t(uint16_t(w.cap)) << 16) | (uint64_t(uint8_t(w.pos.level)) << 8) | (w.costPending ? 0x20u : 0u)
-         | (uint64_t(w.costAsk & 7) << 2) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
+         | (uint64_t(w.costAsk & kLadderCostAskBits) << 2) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
 }
 inline LadderWord LadderUnpack(uint64_t v)
 {
     LadderWord w; w.epoch = uint32_t(v >> 32); w.cap = int(uint16_t(v >> 16)); w.pos.level = int(uint8_t(v >> 8));
-    w.costAsk = int((v >> 2) & 7u); w.costPending = (v & 0x20u) != 0;
+    w.costAsk = int((v >> 2) & kLadderCostAskBits); w.costPending = (v & 0x20u) != 0;
     w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
 }
 // a new graph since the word a tick read (the record's flag)

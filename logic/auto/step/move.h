@@ -143,6 +143,8 @@ inline constexpr char kNewGraphWrite[] = "PRW", kTickTopRead[] = "wrp";
 // old graph are read in. Its view holds only if no scope was open at g and the gate did not move up to v; else the window is left out
 inline constexpr char kTickFactsRead[] = "gwpfv";
 inline bool FactsMoved(uint32_t seen, uint32_t now) { return (seen & 255) != 0 || seen != now; }
+// one Open of a change scope: one more open scope (the low byte FactsMoved reads) and one more change (the bits above it)
+inline constexpr uint32_t kFactsGateOpen = (1u << 8) | 1u;
 // R10: one row per host writer of a tick fact: what it writes, in the host's order (N a new graph: its post, its reset, its word; E the word
 // alone; S the swap; O the old graph; F the multiplier; M the mode; L reloading), and whether the host's core lock holds the whole row.
 // R14: the row RUNS the site: Facts::Run walks it, calls the site's step for each letter and stores that letter's fact from the value the step
@@ -167,7 +169,7 @@ public:
         explicit Change(Facts& f) : Vals{}, f_(f) {}
         ~Change() { if (open_) f_.gate_.fetch_sub(1); }
     public:
-        void Open() { if (!open_) { f_.gate_.fetch_add(257); open_ = true; } }   // a graph move (N, E) opens it itself, before its word
+        void Open() { if (!open_) { f_.gate_.fetch_add(kFactsGateOpen); open_ = true; } }   // a graph move (N, E) opens it itself, before its word
     };
     template <class Step> void Run(Writer w, Step&& step)
     {
