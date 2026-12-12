@@ -7,7 +7,7 @@ name: vlc-plugin
 on:
   push:
     branches: ['track/vlc', 'track/vlc-2', 'track/vlc-3', 'track/vlc-4', 'track/vlc-hwfmt', 'track/vlc-hwfix', 'track/vlcship']
-    paths: ['vlcplugin/**', 'routes/vlc/**', 'logic/**', 'vsplugin/engines/**', 'engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', 'routes/vapoursynth/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'scripts/run-tests.ps1', 'pushmpc/content-shim/**', 'engine/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
+    paths: ['vlcplugin/**', '.github/actions/apt/**', 'routes/vlc/**', 'logic/**', 'base/**', 'vsplugin/engines/**', 'engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', 'routes/vapoursynth/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'scripts/run-tests.ps1', 'pushmpc/content-shim/**', 'engine/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
   # release.yml builds the release's VLC module through this workflow (artifacts plugin-win64, plugin-linux, clips)
   workflow_call:
     inputs:
@@ -47,11 +47,12 @@ jobs:
       - uses: actions/cache@v4
         id: c
         with: { path: clips, key: vlc-clips-v7 }
+      - { uses: actions/checkout@v4, if: "steps.c.outputs.cache-hit != 'true'", with: { sparse-checkout: .github/actions } }
+      - { uses: ./.github/actions/apt, if: "steps.c.outputs.cache-hit != 'true'", with: { packages: ffmpeg, recommends: true } }
       - name: Synthetic clips (public by construction; 4 s testsrc2 + hard cut + 2 s smptebars, 24 fps; 8 and 10 bit; 720p; hardware-format clips)
         if: steps.c.outputs.cache-hit != 'true'
         run: |
           set -eu
-          sudo apt-get -qq update >/dev/null && sudo apt-get -qq install -y ffmpeg >/dev/null
           mkdir -p clips
           g="testsrc2=s=320x180:r=24:d=4[a];smptebars=s=320x180:r=24:d=2[b];[a][b]concat=n=2:v=1[v]"
           ffmpeg -hide_banner -loglevel error -filter_complex "$g" -map '[v]' -c:v libx264 -pix_fmt yuv420p -g 48 clips/clip.mkv
@@ -94,9 +95,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - { uses: ./.github/actions/apt, with: { packages: libvlccore-dev mesa-common-dev glslang-tools, recommends: true } }
       - name: VLC 3 plugin headers (Ubuntu's libvlccore-dev, copied out for the build container)
         run: |
-          sudo apt-get -qq update >/dev/null && sudo apt-get -qq install -y libvlccore-dev mesa-common-dev glslang-tools >/dev/null
           # the SPIR-V of the zero-copy shaders (vlcplugin/src/vk), made here for the manylinux build
           mkdir -p vlcspv
           glslangValidator -V --target-env vulkan1.2 --vn kSpv_pm_dmabuf_in -o vlcspv/pm_dmabuf_in.h vlcplugin/src/vk/dmabuf_in.comp
@@ -162,10 +163,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: ~/vlc-dl, key: 'vlc-win64-${{ env.VLC_WIN_VERSION }}' }
+      - { uses: ./.github/actions/apt, with: { packages: g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix p7zip-full ninja-build, recommends: true } }
       - name: VLC win64 SDK (official 7z, SHA-256 checked) and MinGW-w64 (posix threads)
         run: |
           set -eu
-          sudo apt-get -qq update >/dev/null && sudo apt-get -qq install -y g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix p7zip-full ninja-build >/dev/null
           mkdir -p ~/vlc-dl && cd ~/vlc-dl
           f=vlc-${VLC_WIN_VERSION}-win64.7z; base=https://download.videolan.org/pub/videolan/vlc/${VLC_WIN_VERSION}/win64
           [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "$base/$f"
@@ -218,10 +219,7 @@ jobs:
         with: { name: clips, path: art/clips }
       - uses: actions/download-artifact@v4
         with: { name: plugin-linux, path: art/plugin-linux }
-      - name: VLC (Ubuntu 24.04), Xvfb, Mesa
-        run: |
-          sudo apt-get -qq update >/dev/null
-          sudo apt-get -qq install -y --no-install-recommends vlc-bin vlc-plugin-base vlc-plugin-video-output xvfb libgl1-mesa-dri >/dev/null
+      - { uses: ./.github/actions/apt, with: { packages: vlc-bin vlc-plugin-base vlc-plugin-video-output xvfb libgl1-mesa-dri } }
       - name: Module cases and real displays (distro VLC; per-user plugin folder via VLC_PLUGIN_PATH)
         run: |
           d=~/.local/share/pushmpc/vlc; mkdir -p "$d" && cp art/plugin-linux/*.so "$d/"
@@ -229,6 +227,7 @@ jobs:
                  SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) DISPLAYS="gl xcb_x11" \
                  LABEL="Linux, Ubuntu VLC $(dpkg-query -W -f='${Version}' vlc-bin)"
           xvfb-run -a -s "-screen 0 1280x720x24" bash vlcplugin/tests/run-module.sh
+      - { uses: ./.github/actions/apt, with: { packages: ffmpeg, recommends: true } }
       - name: Interlaced input deinterlaced in the module, then generated (woven and progressive pans); the deinterlacer's fidelity against 60p masters
         run: |
           # VLC's own deinterlacer off (it runs after the module anyway: deint-probe run 46133199291). Woven: 24 moving
@@ -255,7 +254,6 @@ jobs:
           done
           # fidelity: the module's deinterlacer (pm_deint_tool, the same code) and ffmpeg's yadif on 60p masters woven to
           # 60i, luma PSNR against the master frame by frame
-          sudo apt-get -qq install -y ffmpeg >/dev/null
           d=$(mktemp -d)
           for m in testsrc2 pan; do
             src="testsrc2=s=1280x720:r=60000/1001:d=4"
@@ -312,13 +310,12 @@ jobs:
       - name: The OpenGL output fork (vout=pushmpc_gl, FSR 1) against VLC's gl on screen (Xvfb, llvmpipe)
         run: |
           set -u
-          sudo apt-get -qq install -y --no-install-recommends ffmpeg >/dev/null
           ldd /usr/lib/x86_64-linux-gnu/vlc/plugins/video_output/libgl_plugin.so | grep -i placebo || echo "VLC's gl output: no libplacebo"
           PLUGDIR=~/.local/share/pushmpc/vlc OUT=res/gl-pixel xvfb-run -a -s "-screen 0 1280x720x24" bash vlcplugin/display/tests/gl_pixel_test.sh
+      - { uses: ./.github/actions/apt, with: { packages: mesa-vulkan-drivers } }
       - name: The portable GPU engine (Vulkan) on Mesa's lavapipe
         run: |
           set -u
-          sudo apt-get -qq install -y --no-install-recommends mesa-vulkan-drivers >/dev/null
           export VLC=$(command -v vlc) PLUGDIR=~/.local/share/pushmpc/vlc CLIP=art/clips/clip.mkv CLIP720=art/clips/clip720.mkv \
                  OUT=res/linux-gpu SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) PUSHMPC_VK_ALLOW_CPU=1 GPU_TEST=1 \
                  CASES="gpu_x4 gpu_x2_720" LABEL="Linux, GPU engine on lavapipe"
@@ -370,11 +367,11 @@ jobs:
           diff <(grep -v -e '^#' -e '^\[' /tmp/vlcrc.before | grep .) <(grep -v -e '^#' -e '^\[' ~/.config/vlc/vlcrc | grep .) && echo "vlcrc restored (active settings)"
           [ ! -e ~/.config/environment.d/60-pushmpc-vlc.conf ] && [ ! -e "$d/libpushmpc_plugin.so" ] && [ ! -e "$d/libpushmpc_gl_plugin.so" ] && echo "files removed"
           grep -q '^vout=' ~/.config/vlc/vlcrc && { echo "::error::vout left in vlcrc"; exit 1; }; echo "vout restored"
+      - { uses: ./.github/actions/apt, with: { packages: flatpak, recommends: true } }
       - name: Flathub VLC with the same plugin (flatpak override --env=VLC_PLUGIN_PATH, the installer's route)
         timeout-minutes: 20
         run: |
           set -u
-          sudo apt-get -qq install -y flatpak >/dev/null
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.videolan.VLC >/dev/null 2>&1 || { echo "::warning::flatpak install failed"; exit 0; }
           d=~/.var/app/org.videolan.VLC/data/pushmpc/vlc; mkdir -p "$d" && cp art/plugin-linux/*.so "$d/"
@@ -406,10 +403,9 @@ jobs:
         with: { name: clips, path: art/clips }
       - uses: actions/download-artifact@v4
         with: { name: plugin-linux-aarch64, path: art/plugin-linux-aarch64 }
-      - name: VLC (Ubuntu 24.04 arm64), Xvfb, Mesa
+      - { uses: ./.github/actions/apt, with: { packages: vlc-bin vlc-plugin-base vlc-plugin-video-output xvfb libgl1-mesa-dri mesa-vulkan-drivers ffmpeg python3 } }
+      - name: The plugin's file type (Ubuntu 24.04 arm64)
         run: |
-          sudo apt-get -qq update >/dev/null
-          sudo apt-get -qq install -y --no-install-recommends vlc-bin vlc-plugin-base vlc-plugin-video-output xvfb libgl1-mesa-dri             mesa-vulkan-drivers ffmpeg python3 >/dev/null
           file art/plugin-linux-aarch64/*.so
       - name: Module cases (CPU engine) and the GPU engine on lavapipe
         # GPU_ALLOW_CPU: lavapipe for gpu_x4 only (PUSHMPC_VK_ALLOW_CPU for the whole run put x2/x4/x8 on lavapipe too)
@@ -490,12 +486,10 @@ jobs:
         with: { name: clips, path: art/clips }
       - uses: actions/download-artifact@v4
         with: { name: plugin-linux, path: art/plugin-linux }
+      - { uses: ./.github/actions/apt, with: { packages: vlc-bin vlc-plugin-base vlc-plugin-video-output xvfb libva-dev libvdpau-dev libx11-dev vainfo } }
       - name: VLC, Xvfb, libva / libvdpau headers; a DRM render node from vgem (VLC's VA-API DRM decoder opens one)
         run: |
           set -u
-          sudo apt-get -qq update >/dev/null
-          sudo apt-get -qq install -y --no-install-recommends vlc-bin vlc-plugin-base vlc-plugin-video-output xvfb \
-            libva-dev libvdpau-dev libx11-dev vainfo >/dev/null
           echo "kernel $(uname -r)"; ls -l /dev/dri 2>&1 || true
           sudo modprobe vgem 2>/dev/null || { sudo apt-get -qq install -y "linux-modules-extra-$(uname -r)" >/dev/null 2>&1; sudo modprobe vgem; } \
             || echo "::warning::vgem not available"
@@ -513,11 +507,11 @@ jobs:
           nm -D fakehw/pmnull_drv_video.so | grep vaDriverInit
           sudo chmod 666 /dev/dri/renderD128; ls -l /dev/dri
           LIBVA_DRIVERS_PATH=$PWD/fakehw LIBVA_DRIVER_NAME=pmnull vainfo --display drm --device /dev/dri/renderD128 || true
+      - { uses: ./.github/actions/apt, if: "always()", with: { packages: libvlccore-dev glslang-tools mesa-vulkan-drivers ninja-build } }
       - name: Zero copy without VLC (pm_dmabuf_test; udmabuf surfaces through the GPU engine on lavapipe vs the copy path)
         if: always()
         run: |
           set -u
-          sudo apt-get -qq install -y --no-install-recommends libvlccore-dev glslang-tools mesa-vulkan-drivers ninja-build >/dev/null
           cmake -S vlcplugin -B dbt -G Ninja -DCMAKE_BUILD_TYPE=Release -DVLC_PLUGIN_INCLUDE=/usr/include/vlc/plugins \
             -DPM_FETCH_GPU_DEPS=ON -DPM_GLSLANG="$(command -v glslangValidator)" -DPM_DMABUF_TEST=ON > dbt.log 2>&1 \
             && cmake --build dbt --target pm_dmabuf_test >> dbt.log 2>&1 || { tail -40 dbt.log; echo "::error::pm_dmabuf_test build failed"; exit 1; }
@@ -652,12 +646,12 @@ jobs:
             echo "vlcrc removed by uninstall (PushMPC had created it)"
           fi
           [ "$i" -ge $((b * 3)) ] && echo "::notice::installer snap target: x$((i / (b > 0 ? b : 1)))" || { echo "::error::installer snap target did not run PushMPC"; exit 1; }
+      - { uses: ./.github/actions/apt, if: "always()", with: { packages: libva-dev libvdpau-dev libx11-dev xvfb } }
       - name: Snap VLC with hardware decoding through the null drivers (VA-API by environment; VDPAU through the bootstrap's test hook)
         if: always()
         run: |
           set -u
           snap list vlc >/dev/null 2>&1 || { echo "::warning::no snap VLC"; exit 0; }
-          sudo apt-get -qq install -y --no-install-recommends libva-dev libvdpau-dev libx11-dev xvfb >/dev/null
           sudo modprobe vgem 2>/dev/null || { sudo apt-get -qq install -y "linux-modules-extra-$(uname -r)" >/dev/null 2>&1; sudo modprobe vgem; } || true
           sudo modprobe udmabuf 2>/dev/null || true
           # the snap's device cgroup (opengl interface) takes render nodes udev has tagged

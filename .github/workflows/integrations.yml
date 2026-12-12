@@ -55,7 +55,7 @@ on:
       hook_run: { description: 'apps-linux: run id of a mpv.yml or release.yml run with mpvnative-hook-ubuntu-24.04 (empty = release_run, else the newest one)', default: '' }
   push:
     branches: ['track/**']   # each group names its own below (job pick)
-    paths: ['integrations/**', 'logic/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
+    paths: ['integrations/**', '.github/actions/apt/**', 'logic/**', 'base/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
             'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml',
             'app/**', 'schema/**', 'platform/**', 'filter/src/PushMpcSettings.h', 'pushmpc/include/**', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd', '.github/actions/apt/**']
 
@@ -93,9 +93,9 @@ jobs:
             for g in players setup apps-linux apps-macos companion; do case $JOBS in all|"$g"|"${g%-*}") echo "$g=true" | tee -a "$GITHUB_OUTPUT";; esac; done
           else
             scripts/ci-changes.sh \
-            'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** logic/** packaging/** scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
+            'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** logic/** base/** packaging/** scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
             'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pushmpc-capture.ps1 scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml' \
-            'companion|push|track/*|app/* logic/* platform/* filter/src/PushMpcSettings.h pushmpc/include/* engine/include/* cmake/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
+            'companion|push|track/*|app/* logic/* base/* platform/* filter/src/PushMpcSettings.h pushmpc/include/* engine/include/* cmake/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
           fi
 
   # ---------------------------------------------------------------------------------------------------- the companion app
@@ -747,7 +747,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get install -y -qq dash >/dev/null
+      - { uses: ./.github/actions/apt, with: { packages: dash lua5.4, recommends: true } }
       - name: install.sh (fake HOME, stub players) under sh and dash
         run: |
           sh integrations/linux/tests/install.tests.sh
@@ -762,7 +762,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          sudo apt-get install -y -qq lua5.4 >/dev/null
           n=$(git ls-files '*.lua' | wc -l); [ "$n" -gt 0 ] || { echo "::error::no tracked .lua files found"; exit 1; }
           rc=0; while IFS= read -r f; do luac5.4 -p "$f" || { echo "::error file=$f::luac5.4 -p failed"; rc=1; }; done < <(git ls-files '*.lua')
           echo "luac5.4 -p: $n files checked"; exit $rc
@@ -1134,11 +1133,11 @@ jobs:
           rc2=0; mpv /tmp/clip.mp4 --vo=null --ao=null --length=2 --no-config "--vf-append=@pushmpc:vapoursynth=file=[$HOME/vs/pushmpc.vpy]" > /tmp/novs-vf.txt 2>&1 || rc2=$?
           echo "::notice title=same mpv with a vf= line::exit $rc2 (non-zero = playback refused)"
           sh integrations/mpv/mpv-integration.sh uninstall
+      - { uses: ./.github/actions/apt, with: { packages: xvfb libgl1-mesa-dri libegl-mesa0 mesa-vulkan-drivers, recommends: true } }
       - name: ArtCNN shader fallback rendered by mpv (Xvfb, llvmpipe) through pushmpc.lua
         timeout-minutes: 8
         run: |
           set -eu
-          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl-mesa0 mesa-vulkan-drivers >/dev/null
           python3 integrations/mpv/make-shaders.py /tmp/shaders
           ls -la /tmp/shaders
           cat > /tmp/passes.lua <<'LUA'
@@ -1601,7 +1600,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get install -y -qq dash >/dev/null
+      - { uses: ./.github/actions/apt, with: { packages: dash, recommends: true } }
       - name: setup.sh plan per GPU (sh and dash)
         run: |
           sh integrations/linux/tests/setup.tests.sh

@@ -17,6 +17,9 @@ base = None
 if "--baseline" in sys.argv:
     _b = [float(v) for v in sys.argv[sys.argv.index("--baseline") + 1].split(",")]
     base = {"y": _b[0], "first": _b[1], "last": _b[2]}
+# --host (run_cases.py, the Kodi-only baseline cases): this case is the host's measure, so only the broken-run floor judges
+# it (the x86 emulators measured 20.1-24.0/s Kodi alone on the 24 fps source, runs of 11-27 to 12-12: GUARD-7 g15)
+host = "--host" in sys.argv
 k, decode, fps = int(k), decode == "1", float(fps)
 _text0 = open(log_path, encoding="utf-8", errors="replace").read()
 if k == 0:  # Auto: take the multiplier the add-on chose
@@ -107,8 +110,10 @@ if len(rend) > 10:
         # raised above the usual requirement: a healthy host is judged as before)
         scale = min(1.0, base["y"] / fps)
         need = max(floor, 0.90 * base["y"] if want <= fps * 1.01 else need * scale)
+    if host:
+        need = floor
     res["render"] = rate >= need
-    print(f"render: {rate:.1f}/s vs Kodi-only baseline " + (f"{base['y']:.1f}/s (first {base['first']:.1f}, last {base['last']:.1f})" if base else "none") +
+    print(f"render: {rate:.1f}/s vs Kodi-only baseline " + (f"{base['y']:.1f}/s (first {base['first']:.1f}, last {base['last']:.1f})" if base else "this case (the host's measure)" if host else "none") +
           f": need {need:.1f}/s: {'ok' if res['render'] else 'FAIL'}")
     print(f"render-rate: {rate:.3f}")
     notes.append(f"renderer took {distinct} distinct pictures in {span:.1f} s = {rate:.1f}/s; render loop {loop:.1f}/s; source x{k if decode else 1} = "

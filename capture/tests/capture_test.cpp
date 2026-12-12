@@ -133,6 +133,16 @@ static void TestTimeline()
     CHECK(t3.Delay() >= t3.Interval() + maxLag - 0.0005, "the delay %.1f ms covers the arrival lag (interval %.1f + lag %.1f ms)",
           t3.Delay() * 1000, t3.Interval() * 1000, maxLag * 1000);
     CHECK(std::fabs(t3.Interval() - 1001.0 / 24000) < 0.0002, "arrival lag leaves the fitted interval alone (%.5f s)", t3.Interval());
+    // a start-up burst (three frames 20 ms apart, then 41.7 ms) must not lock the fit at twice the rate; drawings held on twos,
+    // then threes, after ones must not restart the line
+    Timeline t4, t5;
+    int restarts = 0;
+    for (int i = 0, f = 0; i < 120; f += i < 40 ? 1 : i < 80 ? 2 : 3, ++i) {
+        t4.Add(i < 3 ? 0.020 * i : 0.040 + (i - 2) * (1001.0 / 24000), disc);
+        t5.Add(f * (1001.0 / 24000), disc); restarts += disc && i > 0;
+    }
+    CHECK(std::fabs(t4.Fps() - 24000.0 / 1001) < 0.1, "a start-up burst does not lock the rate (%.2f fps)", t4.Fps());
+    CHECK(restarts == 0, "drawings held on twos and threes keep the line (%d restarts)", restarts);
 }
 
 static void TestChoose()

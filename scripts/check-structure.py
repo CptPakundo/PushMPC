@@ -3,14 +3,18 @@ the counts of today's exceptions in structure-baseline.json; every count only go
   map     each source file belongs to one part (a module of the target structure, with the folders that hold it today). An
           include of another part needs that edge in "allow"; system headers named in "system" count as parts of their own,
           and a header that is neither ours nor the language's ("standard") is the part "other".
-          An edge outside the map is refused unless the baseline lists it, and then at most that often. Changing what
-          the map is made of (parts, allow, system, standard, outside, exclude) is a commit of its own: only the two data files change in it.
+          An edge outside the map is refused unless the baseline lists it, and then at most that often.
   owners  each job has one owning place; a line outside it that matches the job's marker (comments and strings blanked)
-          is a second implementation. Refused beyond the baseline count.
+          is a second implementation. Refused beyond the baseline count; a job that is new, or whose marker or owner
+          changed against the base, starts at today's count.
   copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
           fall (code may move between parts); the lexer is check-numbers.py's.
+  watch   a CI path filter (a line of a workflow or action, or its YAML list) that names a folder of "watch" as <folder>* or
+          <folder>** also names the folders listed for it, so a change there starts the same runs (base/ beside logic/).
+Changing what the guards see (every key of ALONE) is a commit of its own: only the two data files change in it.
 A base without structure-baseline.json is older than the guard: the stored counts alone judge. Exit 0 ok, 1 over, 3 unreadable.
-    py -3 -I -B check-structure.py [--root R] [--base REF] [--update] [--report]   (--report: every exception line, top copies)"""
+    py -3 -I -B check-structure.py [--root R] [--base REF] [--update] [--report]   (--report: every exception line, top copies)
+    py -3 -I -B check-structure.py [--root R] --base REF --head REF   (the base rule alone on HEAD's committed data, no scan)"""
 import importlib.util, json, re, subprocess, sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -18,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location('check_numbers', HERE / 'check-numbers.py')
 numbers = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(numbers)
+ALONE = ('parts', 'allow', 'system', 'standard', 'outside', 'exclude', 'extensions', 'owners', 'owners_skip', 'copies', 'watch')
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.M)
 
 def blank(text):   # comments, strings and char literals as blanks, line numbers kept
@@ -70,6 +75,21 @@ def check_owners(cfg, src, text, hits):
                 n[job] += 1; hits.append(f'{f}:{line(text[f], m)} : {job} ({m[0][:60]}) belongs in {o["owner"][0]}')
     return n
 
+def check_watch(cfg, root, files, hits):
+    n, at = Counter(), lambda d: r'(?<![\w/.-])' + re.escape(d)
+    for f in (f for f in files if f.startswith('.github/') and f.endswith(('.yml', '.yaml'))):
+        lines = (root / f).read_text('utf-8', 'replace').splitlines()
+        for i, l in enumerate(lines):
+            for d, need in cfg.get('watch', {}).items():
+                if not re.search(at(d) + r'\*', l): continue
+                j = k = i; item = re.match(r'(\s*)- ', l)   # a YAML list: the filter is the run of items around this one
+                while item and j > 0 and lines[j - 1].startswith(item[0]): j -= 1
+                while item and k + 1 < len(lines) and lines[k + 1].startswith(item[0]): k += 1
+                for e in need:
+                    if not re.search(at(e), '\n'.join(lines[j:k + 1])):
+                        n[f'{d} without {e}'] += 1; hits.append(f'{f}:{i + 1} : {d} without {e}')
+    return n
+
 def check_copies(cfg, src, text, hits):
     N, ids, seqs, MOD = cfg['copies']['tokens'], {}, {}, (1 << 61) - 1
     skip, top = re.compile(cfg['copies']['skip']), pow(257, cfg['copies']['tokens'], (1 << 61) - 1)
@@ -100,14 +120,35 @@ def check_copies(cfg, src, text, hits):
                 if fs[a][0] != fs[b][0]: pairs[(fs[a][0], fs[b][0])] += 1; hits.setdefault((fs[a][0], fs[b][0]), (fs[a][1], fs[b][1]))
     return n, pairs
 
+def total(d): return sum(v for k, v in d.items() if k.startswith('copies: '))
+
+def raised(git, ref, cfg, counts):   # the committed counts only go down: one line per count raised against ref
+    r, c = git('show', ref + ':scripts/structure-baseline.json'), git('show', ref + ':scripts/structure.json')
+    if r.returncode: return []   # a base older than the guard: the stored counts alone judge
+    then, job = json.loads(r.stdout.decode('utf-8'))['counts'], lambda o: o and (o['marker'], o['owner'])
+    was = json.loads(c.stdout.decode('utf-8')).get('owners', {}) if c.returncode == 0 else {}
+    out = [f'{k} : baseline raised {then.get(k, 0)} -> {v}' for k, v in sorted(counts.items())   # a job that is new or
+           if not k.startswith('copies: ') and v > then.get(k, 0)   # counts something else starts at today's count
+           and not (k.startswith('owner: ') and job(was.get(k[7:])) != job(cfg.get('owners', {}).get(k[7:])))]
+    return out + ([f'copies : baseline total raised {total(then)} -> {total(counts)}'] if total(counts) > total(then) else [])
+
 def main(a):
     root = Path(a[a.index('--root') + 1] if '--root' in a else HERE.parent)
+    git = lambda *c: subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', *c], capture_output=True)
+    ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'
+    if '--head' in a:   # the verdict on one commit's committed data alone, no scan (the watchdog asks it per commit)
+        h = a[a.index('--head') + 1]
+        try:
+            cfg, bl = (json.loads(git('show', f'{h}:scripts/{n}').stdout.decode('utf-8')) for n in ('structure.json', 'structure-baseline.json'))
+        except ValueError as e:
+            print(f'check-structure: cannot read the data at {h} ({e})'); return 3
+        out = raised(git, ref, cfg, bl['counts']); print('\n'.join(out + [f'check-structure: verdict {len(out)} raised']))
+        return 1 if out else 0
     cfg_path, bl_path = root / 'scripts' / 'structure.json', root / 'scripts' / 'structure-baseline.json'
     try:
         cfg, bl = json.loads(cfg_path.read_text('utf-8')), json.loads(bl_path.read_text('utf-8'))
     except (OSError, ValueError) as e:
         print(f'check-structure: cannot read the data ({e})'); return 3
-    git = lambda *c: subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', *c], capture_output=True)
     files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').stdout.decode('utf-8').split('\0')
     ex = re.compile(cfg['exclude'])
     src = [f for f in sorted(files) if f.endswith(tuple(cfg['extensions'])) and not ex.search(f) and (root / f).is_file()]
@@ -115,13 +156,14 @@ def main(a):
     hm, ho, hc = [], [], {}
     now = {f'map: {k}': v for k, v in check_map(cfg, src, text, hm).items()}
     now.update({f'owner: {k}': v for k, v in check_owners(cfg, src, text, ho).items()})
+    now.update({f'watch: {k}': v for k, v in check_watch(cfg, root, files, ho).items()})
     copies, pairs = check_copies(cfg, src, text, hc)
     now.update({f'copies: {k}': v for k, v in copies.items()})
     if '--report' in a:
         print('\n'.join(hm + ho))
         for (x, y), c in pairs.most_common(cfg['copies']['report']):
             print(f'copy: {x}:{hc[(x, y)][0]} = {y}:{hc[(x, y)][1]} : {c + cfg["copies"]["tokens"] - 1}+ tokens')
-    old, bad, total = bl['counts'], 0, lambda d: sum(v for k, v in d.items() if k.startswith('copies: '))
+    old, bad = bl['counts'], 0
     for k, v in sorted(now.items()):
         if k.startswith('copies: '): continue
         if v > old.get(k, 0):
@@ -130,19 +172,13 @@ def main(a):
         print(f'{k} : no line under exceptions in structure.json (the plan row that ends it)'); bad += 1
     if total(now) > total(old):
         print(f'copies : {total(now)} copied tokens, baseline {total(old)} (--report lists the pairs)'); bad += 1
-    r = git('show', (a[a.index('--base') + 1] if '--base' in a else 'HEAD') + ':scripts/structure-baseline.json')
-    if r.returncode == 0:   # the committed counts only go down
-        then = json.loads(r.stdout.decode('utf-8'))['counts']
-        for k, v in sorted(old.items()):
-            if not k.startswith('copies: ') and v > then.get(k, 0) and not (k.startswith('owner: ') and k not in then):   # a new owned job starts at today's count
-                print(f'{k} : baseline raised {then.get(k, 0)} -> {v}'); bad += 1
-        if total(old) > total(then): print(f'copies : baseline total raised {total(then)} -> {total(old)}'); bad += 1
-    h = git('show', 'HEAD:scripts/structure.json')   # the map's edges change alone
+    for x in raised(git, ref, cfg, old): print(x); bad += 1
+    h = git('show', 'HEAD:scripts/structure.json')   # what the guards see changes alone
     if h.returncode == 0 and git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode:
-        was, edges = json.loads(h.stdout.decode('utf-8')), ('parts', 'allow', 'system', 'standard', 'outside', 'exclude')
+        was = json.loads(h.stdout.decode('utf-8'))
         other = [l[3:] for l in git('status', '--porcelain').stdout.decode('utf-8').splitlines() if l[3:].strip('"') not in ('scripts/structure.json', 'scripts/structure-baseline.json')]
-        if any(was.get(k) != cfg.get(k) for k in edges) and other:
-            print(f'the map changes ({", ".join(k for k in edges if was.get(k) != cfg.get(k))}): commit the structure data alone, not with {other[0]}'); bad += 1
+        if any(was.get(k) != cfg.get(k) for k in ALONE) and other:
+            print(f'the guard data changes ({", ".join(k for k in ALONE if was.get(k) != cfg.get(k))}): commit the structure data alone, not with {other[0]}'); bad += 1
     if bad:
         print(f'check-structure: {bad} over'); return 1
     lower = sorted(k for k, v in old.items() if now.get(k, 0) < v)
