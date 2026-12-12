@@ -96,43 +96,43 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
 {
     int lr = PUSHCORE_NEEDS_REBUILD;
     PlanSettings run = {};
-    bool haveOi = false; int graphWas = 0;
+    int graphWas = 0, lvl = 0; uint32_t was = 0; bool multChanged = false, ladderStep = false; pm::LiveApplyReset rs = {}; pm::AdmNewGraph ng = {};
     {
+        // R7: ONE hold for the apply, the facts read for it, the new graph (its word, its facts generation) and then the multiplier
         std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
-        if (lr == PUSHCORE_OK && m_core) haveOi = SyncOutputInfo(m_api, m_core, m_oi, Log);   // a changed multiplier / HDR info = a new generation
+        if (lr != PUSHCORE_OK) return false;
+        const bool haveOi = m_core && SyncOutputInfo(m_api, m_core, m_oi, Log);   // a changed multiplier / HDR info = a new generation
         run = m_asked;   // CAD-3b9: what setSettings got (the live path applied it), not a re-read of m_pending
         graphWas = int(m_runSettings.multiplier);   // CAD-18: the graph k before (part B 5 -> part A 4 keeps the plan k 4)
+        ++m_reloads;
+        // round 15a: a new frame generation multiplier no higher than the graph's own runs on the graph as it is (pushcore's
+        // live path, no drain, no source frames shown): the deliverer paces by the new multiplier from here, the FG admission
+        // starts as on a new graph (its windows read the old multiplier's pairs; PushMpcAdmission.h AdmissionNewGraph), and the
+        // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
+        was = m_mult.load();
+        multChanged = haveOi && m_oi.multiplier && (PlanMult(m_oi, run) != was || int(run.multiplier) != graphWas);   // CAD-18: + a graph k change at the same plan k
+        // P667: the ladder's own half-step (down: its cap landed; up: its lift) keeps the ladder (no NewGraph / AdmissionNewGraph level),
+        // only on the graph (word epoch) whose cap Auto carried; the window history and grace still clear (LadderLiveApplyReset)
+        int carried = 0; uint32_t carriedEpoch = 0;
+        { std::lock_guard<std::mutex> al(m_autoLock); carried = m_pendingLadCap; carriedEpoch = m_pendingLadEpoch; }
+        const pm::LadderWord lwA = LadNow();   // one read: the same graph AND the word still holds the cap carried (a raise under the swap latch drops it: no ladder step)
+        ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(graphWas, int(run.multiplier), m_capAtLastLiveApply.load(), carried);   // CAD-18: on the graph k (the rung's k)
+        // P707 (orchestrator 12-06): the epoch-only bump only when the FG method, quality and multiplier stay (the graph's old settings are
+        // m_runSettings until the copier stamps the new ones after this; run is what setSettings got)
+        rs = pm::LadderLiveApplyReset(multChanged, ladderStep, lwA.costPending, m_haveRunSettings && pm::LadderFgSame(m_runSettings, run));   // P694: + a live apply under the cost ask
+        if (multChanged) {
+            lvl = m_fgLevel.load();
+            ng = pm::AdmissionNewGraph(lvl);
+            NewGraph(rs.newGraph ? pm::step::Graph::LiveMult : pm::step::Graph::HalfStep, ng.level, ng.grace);   // P498 (c); P667: the ladder's own half-step keeps the ladder, the counts and the grace start over
+            m_capAtLastLiveApply = ladderStep ? carried : 0;   // P667: after NewGraph (which zeroes it)
+        }
+        if (!multChanged && rs.epochOnly) LadderEpochOnly();
+        if (!multChanged && rs.newGraph) NewGraph(pm::step::Graph::LiveFgUnderStep, -1);
+        if (haveOi) m_mult = PlanMult(m_oi, run);
     }
     const PushCoreOutputInfo& oi = m_oi;
-    if (lr != PUSHCORE_OK) return false;
-    ++m_reloads;
-    // round 15a: a new frame generation multiplier no higher than the graph's own runs on the graph as it is (pushcore's
-    // live path, no drain, no source frames shown): the deliverer paces by the new multiplier from here, the FG admission
-    // starts as on a new graph (its windows read the old multiplier's pairs; PushMpcAdmission.h AdmissionNewGraph), and the
-    // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
-    const uint32_t was = m_mult.load();
-    const bool multChanged = haveOi && oi.multiplier && (PlanMult(oi, run) != was || int(run.multiplier) != graphWas);   // CAD-18: + a graph k change at the same plan k
-    if (haveOi) m_mult = PlanMult(oi, run);
-    // P667: the ladder's own half-step (down: its cap landed; up: its lift) keeps the ladder (no NewGraph / AdmissionNewGraph level),
-    // only on the graph (word epoch) whose cap Auto carried; the window history and grace still clear (LadderLiveApplyReset)
-    int carried = 0; uint32_t carriedEpoch = 0;
-    { std::lock_guard<std::mutex> lk(m_autoLock); carried = m_pendingLadCap; carriedEpoch = m_pendingLadEpoch; }
-    const pm::LadderWord lwA = LadNow();   // one read: the same graph AND the word still holds the cap carried (a raise under the swap latch drops it: no ladder step)
-    const bool ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(graphWas, int(run.multiplier), m_capAtLastLiveApply.load(), carried);   // CAD-18: on the graph k (the rung's k)
-    // P707 (orchestrator 12-06): the epoch-only bump only when the FG method, quality and multiplier stay (the graph's old settings are
-    // m_runSettings until the copier stamps the new ones after this; run is what setSettings got)
-    bool fgSame = false;
-    {
-        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-        fgSame = m_haveRunSettings && pm::LadderFgSame(m_runSettings, run);
-    }
-    const pm::LiveApplyReset rs = pm::LadderLiveApplyReset(multChanged, ladderStep, lwA.costPending, fgSame);   // P694: + a live apply under the cost ask
     if (multChanged) {
-        const int lvl = m_fgLevel.load();
-        const pm::AdmNewGraph ng = pm::AdmissionNewGraph(lvl);
-        NewGraph(rs.newGraph ? pm::step::Graph::LiveMult : pm::step::Graph::HalfStep, ng.level, ng.grace);   // P498 (c); P667: the ladder's own half-step keeps the ladder, the counts and the grace start over
-        m_capAtLastLiveApply = ladderStep ? carried : 0;   // P667: after NewGraph (which zeroes it)
         if (ladderStep) Log(std::format("FG ladder: half-step {}x -> {}x landed live (the ladder keeps its rung; history and grace cleared) [P667]", graphWas, run.multiplier));
         if (rs.newGraph && lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
@@ -140,9 +140,9 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     } else {
         // P694: a live apply under the FG ladder's pending upscaler step moves the epoch so the ask can land. P699 (orchestrator 12-06): the
         // epoch ONLY (the FG graph keeps its model: rung 2, the half-dead flag, the level, grace and window history stay)
-        if (rs.epochOnly) { LadderEpochOnly(); Log("FG ladder: the upscaler step's plan applied live: the ladder's epoch moved, its rung kept (the step can land) [P699]"); }
+        if (rs.epochOnly) Log("FG ladder: the upscaler step's plan applied live: the ladder's epoch moved, its rung kept (the step can land) [P699]");
         // P707: an FG method / quality change under the ask is a real new graph (the P694 route; level kept, grace and window history kept)
-        if (rs.newGraph) { NewGraph(pm::step::Graph::LiveFgUnderStep, -1); Log("FG ladder: a live FG change under the upscaler step: a new graph for the ladder (the step can land) [P707]"); }
+        if (rs.newGraph) Log("FG ladder: a live FG change under the upscaler step: a new graph for the ladder (the step can land) [P707]");
         Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
     }
     SetStatus(L"active: " + Widen(m_oi.description) + std::format(L" (settings applied {}x)", m_reloads));
