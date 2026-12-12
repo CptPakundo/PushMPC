@@ -547,11 +547,6 @@ static void TestCadence()
     u = DecideUpscale("auto", "4k", 0, 0, 1920, 800); CHECK(u.w == 3840 && u.h == 1600, "scope 4K keeps the aspect: %dx%d", u.w, u.h);
     u = DecideUpscale("off", "4k", 0, 0, 1280, 720); CHECK(u.kind == GpuUpscaler::None, "off");
     u = DecideUpscale("fsr", "screen", 1920, 1080, 1920, 1080); CHECK(u.kind == GpuUpscaler::None, "same size: none");
-    {
-        auto opt = [](const char* k, const char* w, pm::Settings p = {}) { pm::stored::Over(p, [&](const char* n) { return std::string(std::string(n) == k ? w : ""); }); return ToPortable(p); };
-        pm::Settings b; b.portableQuality = 1; b.hudLock = 0;
-        CHECK(opt("portable_quality", "high").quality == 2 && opt("portable_quality", "Auto", b).quality == -1 && opt("hud_lock", "on").hudLock == 1 && opt("hud_lock", "x", b).hudLock == 0, "words");
-    }
 }
 
 // transitions.h: a dissolve is a linear ramp, motion is not; a flash is a bright frame between two matching ones

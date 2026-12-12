@@ -252,17 +252,13 @@ static void TestAuto()
             CHECK(bad == 0 && nC > 0 && nOver == 0, "weak card scan: visuals VFG High, else Medium, else Low 2x at the highest level, else no frame generation; within budget (%d wrong)", bad);
         }
         // the setting and the option: default Prefer visuals; balanced (the former third preset) reads as visuals;
-        // smoothness, performance and preferperformance (its old name) as smoothness; unknown words keep the setting
+        // smoothness, performance and preferperformance (its old name) as smoothness (the auto_preset option's words: settings_rows)
         auto load = [](const char* w) { return LoadSettings([w](const char* n) { return std::string(std::string(n) == "AutoPreset" ? w : ""); }).preset; };
         Settings dflt = LoadSettings([](const char*) { return std::string(); });
-        pm::Settings sm; sm.preset = pm::AutoPreset::Smoothness;
-        auto opt = [](const char* w, pm::Settings p = {}) { pm::stored::Over(p, [&](const std::string& k) { return std::string(k == "auto_preset" ? w : ""); }); return ToNvl(p); };
-        const Settings a1 = opt("performance"), a2 = opt("smoothness"), a3 = opt("balanced", sm), a4 = opt("nonsense", sm);
-        printf("  preset parse: Visuals %d Balanced %d Smoothness %d Performance %d PreferPerformance %d empty %d | option performance %d smoothness %d balanced %d nonsense %d\n",
-               load("Visuals"), load("Balanced"), load("Smoothness"), load("Performance"), load("PreferPerformance"), dflt.preset, a1.preset, a2.preset, a3.preset, a4.preset);
+        printf("  preset parse: Visuals %d Balanced %d Smoothness %d Performance %d PreferPerformance %d empty %d\n",
+               load("Visuals"), load("Balanced"), load("Smoothness"), load("Performance"), load("PreferPerformance"), dflt.preset);
         CHECK(Settings{}.preset == 0 && dflt.preset == 0 && load("Visuals") == 0 && load("Balanced") == 0 && load("Smoothness") == 2 && load("Performance") == 2 &&
-              load("PreferPerformance") == 2 && a1.preset == 2 && a2.preset == 2 && a3.preset == 0 && a4.preset == 2,
-              "AutoPreset setting and the auto_preset option: default visuals, balanced = visuals, performance = smoothness");
+              load("PreferPerformance") == 2, "AutoPreset setting: default visuals, balanced = visuals, performance = smoothness");
     }
     Source hb = src; hb.bpp = 0.5;
     p = Decide(s, hb, d, c5090, costs);
@@ -572,12 +568,6 @@ static void TestHudLock()
     CHECK(LoadSettings([](const char*) { return std::string(); }).hudLock == hd::kAuto, "HUD Lock defaults to Auto");
     CHECK(LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "-1" : ""); }).hudLock == hd::kAuto && LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "1" : ""); }).hudLock == hd::kOn,
           "the registry's -1 / 1");
-    pm::Settings ps = pmvs::StoredSettings(get);
-    auto arg = [&](const char* w) { pm::stored::Over(ps, [&](const std::string& n) { return std::string(n == "hud_lock" ? w : ""); }); s = ToNvl(ps); };
-    arg("on"); const int on = s.hudLock;
-    arg("AUTO"); const int au = s.hudLock;
-    arg("bogus");
-    CHECK(on == hd::kOn && au == hd::kAuto && s.hudLock == hd::kAuto, "hud_lock argument: on %d, auto %d, a bad word keeps %d", on, au, s.hudLock);
     Caps c; c.gpu = GpuClass::Rtx50; c.vsr = c.hdr = c.vfg = true;
     Source src; src.w = 1920; src.h = 1080; src.fps = 24000.0 / 1001;
     Display d; d.refreshHz = 240;
