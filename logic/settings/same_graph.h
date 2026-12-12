@@ -4,7 +4,6 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
-#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
 #include "../auto/plan_types.h"   // PlanMult
 #include "core_wire.h"
 
