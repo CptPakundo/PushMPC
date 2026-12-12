@@ -21,14 +21,14 @@
     { "id": "mpv_nvl", "label": "mpv on Linux, NVIDIA Video Effects", "engine": "nvidia_vfx", "hosts": ["mpv"], "keeps": { "auto": ["enable", "smoother", "sharper", "sdrToHdr", "displayPeak", "fgQuality", "preset", "fgMethod", "target", "vsrStyle"] }, "rows": ["enable", "smoother", "sharper", "sdrToHdr", "displayPeak", "fgQuality", "preset", "fgMethod", "target", "vsrStyle", "hudLock"] },
     { "id": "vs_portable", "label": "VapourSynth, Vulkan or CPU", "engine": "portable", "hosts": ["vapoursynth"], "rows": ["enable", "smoother", "upscaler", "target", "subtitleHold", "hudLock", "holdTransients", "dedup", "portableQuality", "portableDevice", "portableMotion", "portableThreads"] },
     { "id": "vs_apple", "label": "VapourSynth on a Mac", "engine": "portable", "hosts": ["vapoursynth"], "rows": ["enable", "smoother", "hudLock", "noiseFilter", "noiseStrength"] },
-    { "id": "vs_ml", "label": "VapourSynth, machine-learning frame generation", "engine": "portable", "hosts": ["vapoursynth"], "byOption": ["smoother", "mlFlowOnce", "mlLineArt"], "rows": ["fgMethod", "hudLock"] },
+    { "id": "vs_ml", "label": "VapourSynth, machine-learning frame generation", "engine": "portable", "hosts": ["vapoursynth"], "byOption": ["smoother", "mlFlowOnce", "mlLineArt"], "rows": ["fgMethod", "hudLock", "mlRuntime"] },
     { "id": "mpv_vulkan", "label": "mpv, Vulkan", "engine": "portable", "hosts": ["mpv"], "defaults": { "upscaler": "Off" }, "rows": ["enable", "smoother", "upscaler", "target", "hudLock", "holdTransients", "transitionRules"] },
     { "id": "mpv_cpu", "label": "mpv, CPU", "engine": "portable", "hosts": ["mpv"], "rows": ["enable", "smoother", "hudLock"] },
-    { "id": "mpv_ml", "label": "mpv, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["mlFlowOnce"], "rows": ["enable", "smoother", "fgMethod", "hudLock"] },
-    { "id": "mpv_ml_module", "label": "mpv on Windows on Arm or a Mac, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["enable", "smoother", "mlFlowOnce", "mlVfgOnly"], "rows": ["fgMethod", "hudLock"] },
+    { "id": "mpv_ml", "label": "mpv, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["mlFlowOnce"], "rows": ["enable", "smoother", "fgMethod", "hudLock", "mlRuntime"] },
+    { "id": "mpv_ml_module", "label": "mpv on Windows on Arm or a Mac, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["enable", "smoother", "mlFlowOnce", "mlVfgOnly"], "rows": ["fgMethod", "hudLock", "mlRuntime", "mlModels"] },
     { "id": "mpv_apple", "label": "mpv on a Mac", "engine": "portable", "hosts": ["mpv"], "byOption": ["smoother"], "rows": ["hudLock", "noiseFilter", "noiseStrength"] },
     { "id": "vlc_portable", "label": "VLC, Vulkan or CPU", "engine": "portable", "hosts": ["vlc"], "rows": [] },
-    { "id": "capture", "label": "PushMPC Capture", "engine": "portable", "hosts": ["capture"], "rows": ["smoother", "upscaler", "hudLock"] }
+    { "id": "capture", "label": "PushMPC Capture", "engine": "portable", "hosts": ["capture"], "rows": ["smoother", "upscaler", "hudLock", "mlRuntime"] }
   ],
   "hosts": { "dshow": "MPC-HC and MPC-BE", "mpv": "mpv", "vapoursynth": "VapourSynth", "vlc": "VLC", "kodi": "Kodi", "capture": "PushMPC Capture" },
   "scripts": {

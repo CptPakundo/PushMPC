@@ -205,8 +205,8 @@ inline constexpr Desc kTable[] = {
     {"mlFlowOnce", "", "int", "none", "ml_flow_once", kWords_mlFlowOnce, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", 0u, 0x0u, List::None, true},
     {"mlLineArt", "", "bool", "none", "ml_line_art", kWords_mlLineArt, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", 0u, 0x0u, List::None, true},
     {"mlVfgOnly", "", "bool", "none", "ml_vfg_only", kWords_mlVfgOnly, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", 0u, 0x0u, List::None, true},
-    {"mlRuntime", "MlRuntime", "string", "read", "", kWords_mlRuntime, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_pushcore, 0x1fu, List::None, false},
-    {"mlModels", "MlModels", "string", "read", "", kWords_mlModels, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_pushcore, 0x1fu, List::None, false},
+    {"mlRuntime", "MlRuntime", "string", "read", "", kWords_mlRuntime, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_pushcore | kEngine_portable, 0x1321fu, List::None, false},
+    {"mlModels", "MlModels", "string", "read", "", kWords_mlModels, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_pushcore | kEngine_portable, 0x201fu, List::None, false},
 };
 inline constexpr int kCount = 76;
 
