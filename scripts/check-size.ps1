@@ -4,9 +4,12 @@
   branch, so growth adds up across merges instead of resetting at each merge-base. The entries only go down (a ratchet):
   -Update lowers each entry to the file's current count when it shrank, drops the entry of a file that is gone and never
   raises one (it refuses while a file is over); with -Theirs <ref> (a merge: the other side) each entry first becomes the lower
-  of the two sides and an entry only they have is taken; -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0).
-  A source file under logic/, platform/, tests/contract/ or a final folder of the rebuild (routes/, engine/, engines/, app/) may have at most -Cap lines (default 1500; generated data such as
-  .inc tables and spv/ is not capped, nor is third_party/); the same cap holds for an .inl file anywhere that has no entry above. The working tree is measured (staged and unstaged edits count).
+  of the two sides and an entry only they have is taken; -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0),
+  and when new entries (not in that ref's baseline) hold more lines than their files had in that ref and the entries dropped
+  with their files since then can cover: a rename or a move keeps its old entry's room, nothing more.
+  Every source file (.h .hpp .inl .c .cc .cpp .mm .m) without an entry may have at most -Cap lines (default 1500), wherever it
+  stands, so a big file is always an entry (generated data such as .inc tables and spv/ is not capped, nor is third_party/).
+  The working tree is measured (staged and unstaged edits count).
   A CMakeLists.txt that includes cmake/build-stamp.cmake may not use a bare file(READ) (pm_read instead).
   It also runs check-numbers.py (the bare-number ratchet, numbers-baseline.json) and check-structure.py (who may include whom,
   one owner per job, copied code; structure.json and structure-baseline.json); -Base and -Update pass through.
@@ -43,21 +46,24 @@ foreach ($k in @($files.Keys)) {
     if ($n -gt $files[$k] + [int]$bl.allow) { Write-Host "$k : $n lines, baseline $($files[$k]) + allow $($bl.allow)"; $over++ }
     elseif ($n -lt $files[$k]) { $lower[$k] = $n }
 }
-if ($Base) {   # the ratchet: no entry may be higher than on the release line, and none may be dropped while its file exists
+if ($Base) {   # the ratchet: no entry higher than on the release line, none dropped while its file exists, no new room
     $ErrorActionPreference = 'Continue'   # a git error is an exit code here, not a thrown error
     $old = & git -C $Root show "${Base}:scripts/size-baseline.json" 2>$null
-    $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -eq 0 -and $old) {
-        foreach ($e in (($old -join "`n") | ConvertFrom-Json).files.PSObject.Properties) {
+        $ob = ($old -join "`n") | ConvertFrom-Json; $room = 0; $new = 0
+        foreach ($e in $ob.files.PSObject.Properties) {
             $now = $files[$e.Name]
-            if ($null -eq $now) { if (-not (Test-Path -LiteralPath (Join-Path $Root $e.Name) -PathType Leaf)) { continue }; Write-Host "$($e.Name) : entry dropped from the baseline (in $Base)"; $over++ }
+            if ($null -eq $now) { if (-not (Test-Path -LiteralPath (Join-Path $Root $e.Name) -PathType Leaf)) { $room += [int]$e.Value; continue }; Write-Host "$($e.Name) : entry dropped from the baseline (in $Base)"; $over++ }
             elseif ($now -gt [int]$e.Value) { Write-Host "$($e.Name) : baseline raised $($e.Value) -> $now (vs $Base)"; $over++ }
         }
-        $oa = (($old -join "`n") | ConvertFrom-Json).allow
+        foreach ($k in $files.Keys) { if ($null -eq $ob.files.$k) { $new += [Math]::Max(0, $files[$k] - @(& git -C $Root show "${Base}:$k" 2>$null).Count) } }
+        if ($new -gt $room) { Write-Host "new entries hold $new lines more than their files had in $Base; dropped entries cover $room"; $over++ }
+        $oa = $ob.allow
         if ([int]$bl.allow -gt [int]$oa) { Write-Host "allow raised $oa -> $($bl.allow) (vs $Base)"; $over++ }
     }
+    $ErrorActionPreference = 'Stop'
 }
-$listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- logic platform tests/contract routes engine engines app '*.inl' ':!*third_party/*' ':!*/spv/*'
+$listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- ':!*third_party/*' ':!*/spv/*'
 foreach ($g in ($listed -join '') -split "`0") {
     if (-not $g -or $g -notmatch '\.(h|hpp|inl|c|cc|cpp|mm|m)$' -or $files.ContainsKey($g)) { continue }
     $p = Join-Path $Root ($g.Replace('/', '\'))
