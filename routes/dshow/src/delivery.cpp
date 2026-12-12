@@ -181,7 +181,7 @@ void CPushMpcFilter::CopierLoop()
             {
                 // the stuck instance closes on its own thread now: the player's stop never waits for it
                 std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
-                if (m_oldCore) { CloseAsync(m_api, m_oldCore, "the quick graph (no output)"); m_oldCore = nullptr; }
+                if (m_oldCore) CloseAsync(m_api, TakeOld(), "the quick graph (no output)");
                 if (m_core) { CloseAsync(m_api, m_core, "pushcore (no output)"); m_core = nullptr; }
                 AbandonSwap("no output", false); SwapEnd();
                 m_quickPhase = false;

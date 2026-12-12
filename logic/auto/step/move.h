@@ -4,6 +4,7 @@
 // No clock, lock, log or thread: the host fills MoveFacts, stores, sets the grace (another thread's too) and writes the lines.
 #pragma once
 #include "ladder.h"
+#include <atomic>
 
 namespace pm::step {
 
@@ -133,13 +134,39 @@ inline Plan PlanRung2Lost(const Rungs& r) { Plan m; m.kind = Move::Rung2Lost; m.
 // tick in flight on the old word leaves the post (R2: a post is keyed by the epoch of the graph word it belongs to). The host's two sequences
 // (NewGraph, the top of AdmissionTick) are written in these orders; the rows of tests/contract/step_trace.cpp run every interleaving.
 inline constexpr char kNewGraphWrite[] = "PRW", kTickTopRead[] = "wrp";
-// R6: the tick's other facts are read later than the word (w), so every writer of one moves ONE facts generation and the tick's one check (v)
-// compares it. The tick reads the generation first (g, then w and the posts p), then the facts it reads before the lock (f: reloading, active,
-// the multiplier); the check runs after the try lock, in the hold the swap, the old graph and the plan are read in. A writer moves the
-// generation after its word and before any fact the tick reads outside the lock. Moved = facts newer than the tick's view: the window is left out
+// R9: the facts the admission tick reads besides its own ladder state (the multiplier, the mode, reloading, the swap, the old graph) have ONE
+// owner. They are private: written only through a Change scope, read through const getters. The graph word's two moves (the host's NewGraph and
+// LadderEpochOnly) take the scope as a parameter, so a word and the facts of its graph change inside one scope. The gate is one word: low byte =
+// scopes open, above = scopes begun (a count: nested scopes and writers on two threads need no lock). The tick reads the gate first (g), then
+// the word (w), the posts (p) and the facts it reads before the lock (f); its one check (v) runs after the try lock, in the hold the swap and the
+// old graph are read in. Its view holds only if no scope was open at g and the gate did not move up to v; else the window is left out
 inline constexpr char kTickFactsRead[] = "gwpfv";
-template <class AtomicU32> inline void FactsBump(AtomicU32& gen) { ++gen; }
-inline bool FactsMoved(uint32_t seen, uint32_t now) { return seen != now; }
+inline bool FactsMoved(uint32_t seen, uint32_t now) { return (seen & 255) != 0 || seen != now; }
+template <class Mode, class Core, class Gate = std::atomic<uint32_t>> class Facts {
+    Gate gate_{ 0 };
+    std::atomic<uint32_t> mult_{ 4 }; std::atomic<Mode> mode_{ Mode{} }; std::atomic<bool> reloading_{ false };
+    bool swap_ = false; Core old_{};   // the host's core lock guards these two
+public:
+    const std::atomic<uint32_t>& mult() const { return mult_; }
+    const std::atomic<Mode>& mode() const { return mode_; }
+    const std::atomic<bool>& reloading() const { return reloading_; }
+    const bool& swap() const { return swap_; }
+    const Core& old() const { return old_; }
+    uint32_t Seen() const { return gate_.load(); }
+    bool Moved(uint32_t seen) const { return FactsMoved(seen, gate_.load()); }
+    class Change {
+        Facts& f_;
+    public:
+        explicit Change(Facts& f) : f_(f) { f_.gate_.fetch_add(257); }
+        ~Change() { f_.gate_.fetch_sub(1); }
+        Change(const Change&) = delete; Change& operator=(const Change&) = delete;
+        void mult(uint32_t v) { f_.mult_ = v; }
+        void mode(Mode v) { f_.mode_ = v; }
+        void reloading(bool v) { f_.reloading_ = v; }
+        void swap(bool v) { f_.swap_ = v; }
+        void old(Core v) { f_.old_ = v; }
+    };
+};
 struct Posted { bool reset = false; int graceSet = -1, graceFloor = 0; bool swapStart = false; uint32_t graph = 0; };   // the counts start over; the grace is set (-1 = kept); then at least this; a swap started; the epoch of the graph word it belongs to
 // The count rule a new graph carries (R1), one row per site: ladder = the ladder starts over (its reset is raised, the word moves to the next
 // epoch); counts = the window history and the clean count start over; grace = the new graph's grace is set (else kept as it runs). The

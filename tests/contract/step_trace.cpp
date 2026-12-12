@@ -15,7 +15,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -297,6 +300,69 @@ bool RunMoveRow(const MoveRow& w)
     fields(want, false);
     return ok;
 }
+// R9: the model of the tick's facts. The product's owner (pm::step::Facts) with model types, a word and a post beside it. The writer stamps
+// its pass k into everything its row writes ([ ] its scope, N the new graph = P post + W word, E the word alone, S swap, O old graph, F
+// multiplier, M mode, L reloading; held = the whole row in the core lock's hold); the tick reads in the order of its string (g gate, w word,
+// p post, f the facts before the lock, v try lock + check + the hold's facts). A tick whose check passed on values that disagree on k judged a
+// mixed view. Planted: Still = a gate that never moves; split = the first write in a scope of its own (the word's scope is not the facts')
+struct StillGate { StillGate(uint32_t) {} uint32_t load() const { return 0; } void fetch_add(uint32_t) {} void fetch_sub(uint32_t) {} };
+struct FactsCase { const char* name; std::string_view seq; bool held; std::string_view tick; int plant; bool holds; };   // plant: 1 Still, 2 split
+template <class Gate> struct FactsModel {
+    using F = pm::step::Facts<uint32_t, uint32_t, Gate>;
+    F f; std::atomic<uint32_t> word{ 0 }, post{ 0 }; std::atomic<bool> hold{ false }; std::optional<typename F::Change> ch;
+    const FactsCase& c; std::string prims;
+    uint32_t seen = 0, tw = 0, tp = 0, tf = 0, tm = 0; bool tl = false; long judged = 0, mixed = 0;
+    explicit FactsModel(const FactsCase& c) : c(c)
+    {
+        prims = "[";
+        for (size_t i = 0; i < c.seq.size(); ++i) { if (c.seq[i] == 'N') prims += "PW"; else prims += c.seq[i]; if (c.plant == 2 && i == 0) prims += "]["; }
+        prims += "]";
+    }
+    void Write(char a, uint32_t k)
+    {
+        switch (a) {
+        case '[': if (c.held) while (hold.exchange(true)) std::this_thread::yield(); ch.emplace(f); break;
+        case ']': ch.reset(); if (c.held) hold = false; break;
+        case 'P': post = k; break;
+        case 'W': case 'E': word = k; break;
+        case 'S': ch->swap(k & 1); break;
+        case 'O': ch->old(k); break;
+        case 'F': ch->mult(k); break;
+        case 'M': ch->mode(k); break;
+        default: ch->reloading(k & 1);
+        }
+    }
+    void Tick(char a)
+    {
+        if (a == 'g') seen = f.Seen(); else if (a == 'w') tw = word; else if (a == 'p') tp = post;
+        else if (a == 'f') { tf = f.mult(); tm = f.mode(); tl = f.reloading(); }
+        else {
+            const bool locked = !hold.exchange(true);
+            if (!f.Moved(seen)) {
+                ++judged;
+                uint32_t k = 0; int have = 0, par = -1; bool ok = true;
+                const auto same = [&](uint32_t v) { if (!have++) k = v; else ok = ok && v == k; };
+                const auto parity = [&](bool b) { if (have) ok = ok && b == bool(k & 1); else if (par < 0) par = b; else ok = ok && int(b) == par; };
+                for (char l : c.seq) { if (l == 'N') { same(tw); same(tp); } else if (l == 'E') same(tw); else if (l == 'F') same(tf); else if (l == 'M') same(tm); else if (l == 'O' && locked) same(f.old()); }
+                for (char l : c.seq) { if (l == 'L') parity(tl); else if (l == 'S' && locked) parity(f.swap()); }
+                if (!ok) ++mixed;
+            }
+            if (locked) hold = false;
+        }
+    }
+};
+// every interleaving of one pass of the writer and one tick
+template <class Gate> void FactsEvery(const FactsCase& c, long& mixed, long& judged, long& ran)
+{
+    const int nw = int(FactsModel<Gate>(c).prims.size()), n = nw + int(c.tick.size());
+    for (int mask = 0; mask < 1 << n; ++mask) {   // bit i set: slot i is the writer's next step, else the tick's
+        int bits = 0; for (int i = 0; i < n; ++i) bits += mask >> i & 1;
+        if (bits != nw) continue;
+        FactsModel<Gate> m(c); int wi = 0, ti = 0;
+        for (int i = 0; i < n; ++i) { if (mask >> i & 1) m.Write(m.prims[wi++], 1); else m.Tick(c.tick[ti++]); }
+        ++ran; mixed += m.mixed; judged += m.judged;
+    }
+}
 }  // namespace
 LOGIC_MODULE(step_move)
 {
@@ -480,43 +546,27 @@ LOGIC_MODULE(step_move)
         std::printf("  step order: %s: %d of 20 fail, %d more with the grace one window short\n", w.name, failed, notStrict);
         CHECK((failed == 0) == w.holds && !(w.holds && notStrict));
     }
-    // R6: the tick's facts against every writer of one (kTickFactsRead: g the generation, w the word, p the posts, f the facts read before
-    // the lock, v the check with the facts read in its hold). Writer: P the post, W the word moves, G the generation moves, S a fact the tick
-    // reads in its hold, F one it reads before the lock; locked = the writer's whole sequence in one hold of that lock (a tick that finds it busy checks all the same). Every interleaving; a
-    // row holds when no tick judges a new fact on a view from before the writer (its word, else its post, else its start)
-    struct FactsRow { const char* name; std::string_view writer; bool locked; std::string_view tick; bool holds; };
-    const FactsRow facts[] = {
-        { "the retire (the swap ends, post, word, generation, multiplier; one hold)", "SPWGF", true, kTickFactsRead, true },
-        { "the reload (post, word, generation, then the flag; no lock)", "PWGF", false, kTickFactsRead, true },
-        { "the half-step's live apply (post, generation, multiplier; one hold)", "PGF", true, kTickFactsRead, true },
-        { "the late take-over (post, generation, multiplier, active; no lock)", "PGF", false, kTickFactsRead, true },
-        { "a swap that ends without a new graph (one hold)", "SG", true, kTickFactsRead, true },
-        { "before: no check", "SPWGF", true, "gwpf", false },
-        { "the check before the facts", "PWGF", false, "gwpvf", false },
-        { "the multiplier before the generation: the hold does not cover it (the live apply and the late take-over before)", "FPG", true, kTickFactsRead, false },
-        { "the generation before the word", "PGWF", false, kTickFactsRead, false },
-        { "the tick reads the word before the generation", "PWGF", false, "wgpfv", false },
-        { "a swap that ends without moving the generation", "S", true, kTickFactsRead, false },
+    // R9: every host writer of a tick fact against the tick, every interleaving: no judged tick has a mixed view, and some tick judges.
+    // Below the line the plants: each must show a mixed view
+    using pm::step::kTickFactsRead;
+    const FactsCase facts[] = {
+        { "the quick start's handover (old graph, multiplier; one hold)", "OF", true, kTickFactsRead, 0, true },
+        { "the retire (old graph, the swap ends, new graph, multiplier; one hold)", "OSNF", true, kTickFactsRead, 0, true },
+        { "the swap's handover (new graph, old graph; one hold)", "NO", true, kTickFactsRead, 0, true },
+        { "the reload (multiplier, new graph, reloading ends; no lock)", "FNL", false, kTickFactsRead, 0, true },
+        { "the late take-over (new graph, multiplier, mode; no lock)", "NFM", false, kTickFactsRead, 0, true },
+        { "the live apply (new graph or the word alone, multiplier; one hold)", "NENF", true, kTickFactsRead, 0, true },
+        { "planted: the gate never moves", "NFM", false, kTickFactsRead, 1, false },
+        { "planted: the gate never moves, in a hold", "OSNF", true, kTickFactsRead, 1, false },
+        { "planted: the word in a scope of its own, then the facts (the one bump of before: new view, old multiplier)", "NFM", false, kTickFactsRead, 2, false },
+        { "planted: the multiplier in a scope of its own before the word (the reload before)", "FNL", false, kTickFactsRead, 2, false },
+        { "planted: the tick reads the word before the gate", "NFM", false, "wgpfv", 0, false },
     };
-    for (const FactsRow& w : facts) {
-        int failed = 0, ran = 0; const int nw = int(w.writer.size()), n = nw + int(w.tick.size());
-        for (int mask = 0; mask < 1 << n; ++mask) {   // bit i set: slot i is the writer's next action, else the tick's
-            int bits = 0, first = -1, last = -1; for (int i = 0; i < n; ++i) if (mask >> i & 1) { ++bits; if (first < 0) first = i; last = i; }
-            if (bits != nw) continue;
-            std::atomic<uint64_t> word = pm::LadderPack({}); std::atomic<uint32_t> gen = 0; bool inHold = false, before = false, post = false;
-            uint64_t wNow = 0; uint32_t gSeen = 0; bool postSeen = false, early = false, read = false, moved = false; int wi = 0, ti = 0;
-            for (int i = 0; i < n; ++i) {
-                if (mask >> i & 1) { const char a = w.writer[wi++]; if (a == 'P') post = true; else if (a == 'W') pm::LadderWordNewGraph(word, 0); else if (a == 'G') FactsBump(gen); else (a == 'S' ? inHold : before) = true; continue; }
-                const char a = w.tick[ti++];
-                if (a == 'g') { gSeen = gen.load(); early = wi == 0; } else if (a == 'w') wNow = word.load(); else if (a == 'p') postSeen = post; else if (a == 'f') read = read || before;
-                else { if (!(w.locked && first < i && i < last)) read = read || inHold; moved = FactsMoved(gSeen, gen.load()); }   // a busy lock: the check still runs, the hold's facts are not read
-            }
-            ++ran;
-            const bool oldView = w.writer.find('W') != w.writer.npos ? wNow == pm::LadderPack({}) : w.writer.find('P') != w.writer.npos ? !postSeen : early;
-            if (!moved && read && oldView) ++failed;   // judged, on a view from before the writer, with its new fact
-        }
-        std::printf("  step facts: %s: %d of %d fail\n", w.name, failed, ran);
-        CHECK(ran > 0 && (failed == 0) == w.holds);
+    for (const FactsCase& w : facts) {
+        long mixed = 0, judged = 0, ran = 0;
+        if (w.plant == 1) FactsEvery<StillGate>(w, mixed, judged, ran); else FactsEvery<std::atomic<uint32_t>>(w, mixed, judged, ran);
+        std::printf("  step facts: %s: %ld of %ld interleavings judged, %ld mixed\n", w.name, judged, ran, mixed);
+        CHECK(ran > 0 && judged > 0 && (mixed == 0) == w.holds);
     }
     {   // R2: the key. A post of graph word 5 stays for a tick that read word 4, with the floors folded into it; the tick on word 5 takes all; an older key is taken
         std::atomic<uint64_t> w = 0;

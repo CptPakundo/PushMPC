@@ -426,7 +426,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         Log(std::format("reopened for the measured frame rate ({:.0f} ms to close the first open)", QpcMs(Qpc() - q0)));
     } else if (m_mode == Mode::Warmup && OpenFinished()) {
         if (TryActivate(rtStart)) {
-            m_mode = Mode::Active;
+            SetMode(Mode::Active);
             AdmPost(pm::step::PostGrace(pm::step::kParams.graceStart)); // 2 s: the first GPU batches after activation run cold (one measured 47 ms against a 38 ms budget)
             OutFmt cur;
             { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; }

@@ -103,7 +103,7 @@ STDMETHODIMP CPushMpcFilter::GetPages(CAUUID* pPages)
     pPages->pElems[1] = CLSID_PushMpcAboutPage;
     return S_OK;
 }
-void CPushMpcFilter::NewGraph(pm::step::Graph site, int level, int grace)
+void CPushMpcFilter::NewGraph(FactsChange&, pm::step::Graph site, int level, int grace)
 {
     const pm::step::GraphRule& rule = pm::step::RuleOf(site);   // R1: the count rule is the site's row
     AdmPost(pm::step::PostOf(rule, grace), rule.ladder);   // F1: a new graph is ONE event for the admission tick (pm::step::kNewGraphWrite): the post first, the word last; the tick reads the other way round
@@ -117,13 +117,11 @@ void CPushMpcFilter::NewGraph(pm::step::Graph site, int level, int grace)
         m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial (the delivery side reads them the other way round)
         m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
     }
-    pm::step::FactsBump(m_factsGen);   // R6: after the word, before any fact this site writes outside the core lock (pm::step::kTickFactsRead)
 }
-void CPushMpcFilter::LadderEpochOnly()
+void CPushMpcFilter::LadderEpochOnly(FactsChange&)
 {
     m_ladderCostNext = 0; m_ladLiftFits = false;   // CAD-23: the lift fit is republished for the new graph with the cost code
     pm::LadderWordEpochOnly(m_ladWord, m_ladEpochOnlyTo);
-    pm::step::FactsBump(m_factsGen);
     m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial
     m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
 }
@@ -162,7 +160,7 @@ void CPushMpcFilter::AdmissionTick()
     // P659 (critic): an epoch moved since the last tick's view also resets m_rungs.ctl (a reset consumed against the old word)
     pm::LadderTickTopOut ladTop;
     {
-        m_factsSeen = m_factsGen.load();   // R6: before the word (pm::step::kTickFactsRead)
+        m_factsSeen = m_facts.Seen();   // R9: the gate before the word (pm::step::kTickFactsRead)
         const uint64_t wNow = m_ladWord.load();
         const uint32_t epochOnlyTo = m_ladEpochOnlyTo.load();   // P699: after the word (the bump stores the marker first)
         const bool resetRaised = m_ladderReset.exchange(false);
@@ -356,9 +354,9 @@ void CPushMpcFilter::AdmissionTick()
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock); rec.lock = lk.owns_lock();
-        // R6 (pm::step::kTickFactsRead): the multiplier, reloading and active above were read later than the word; the swap, the old graph and the
-        // plan below are read in this hold. A facts generation that moved since the tick top makes them newer than this tick's view: the window is lost
-        if (pm::step::FactsMoved(m_factsSeen, m_factsGen.load())) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
+        // R9 (pm::step::kTickFactsRead): the multiplier, reloading and active above were read later than the word; the swap and the old graph
+        // below are read in this hold. A writer's scope open at the tick top or begun since makes them another view than this tick's: the window is lost
+        if (m_facts.Moved(m_factsSeen)) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
         if (lk.owns_lock()) {
             m_admBusyRun = 0; m_admBusyPathLogged = -1;
             swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1; rec.swapAgeMs = swapMs;

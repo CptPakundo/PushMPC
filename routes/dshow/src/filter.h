@@ -313,7 +313,10 @@ private:
 
     Config m_cfg;
     Runtime m_rt;
-    std::atomic<Mode> m_mode = Mode::None;
+    // R9: the facts the admission tick reads have one owner (pm::step::Facts); the names below are its readers, a write goes through a FactsChange scope
+    using TickFacts = pm::step::Facts<Mode, PushCore*>; using FactsChange = TickFacts::Change;
+    TickFacts m_facts; uint32_t m_factsSeen = 0;   // the tick's view of the gate (delivery thread only)
+    const std::atomic<Mode>& m_mode = m_facts.mode();
     std::wstring m_passWhy, m_lastRefusal;
     std::vector<OutFmt> m_offered;   // processed formats offered at connect time, in order
     ComPtr<IBaseFilter> m_down;      // the renderer (processed mode): its state is checked before each Deliver
@@ -456,7 +459,7 @@ private:
     std::shared_ptr<OpenJob> m_job;
     // fast start, quick-start handover: the quick graph (oldCore) delivers up to and including the real frame at handoverPts,
     // the full graph (m_core) got that same source frame as its first one, and its outputs up to it are dropped
-    PushCore* m_oldCore = nullptr;
+    PushCore* const& m_oldCore = m_facts.old();
     REFERENCE_TIME m_handoverPts = 0, m_discardUpTo = INT64_MIN;
     std::atomic<bool> m_quickPhase = false;   // the quick graph runs (Auto and reloads wait until the full graph took over)
     int64_t m_quickQpc = 0;
@@ -481,7 +484,7 @@ private:
     // m_coreLock) while the running one keeps playing; m_quickPhase is set meanwhile (Auto and further reloads wait, as at
     // the quick start), and the new graph takes over at a source frame like the quick start's full graph (TrySwapHandover)
     std::shared_ptr<OpenJob> m_swapJob;
-    bool m_swap = false;                       // the handover in progress is a swap, not the quick start (under m_coreLock)
+    const bool& m_swap = m_facts.swap();                     // the handover in progress is a swap, not the quick start (under m_coreLock)
     int64_t m_swapQpc = 0;
     uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_mult changes once the old graph sent its last frame
     PlanSettings m_swapPs = {};            // the settings the new graph opens with
@@ -515,11 +518,11 @@ private:
     // the open's display: an answer for where the window is now, so the first plan is right (it waits only while there is none; DisplayReader::Now)
     pm::Display DisplayForPlan();
     void Prewarm();
-    std::atomic<bool> m_reloading = false, m_faulted = false, m_deviceLostSeen = false;
+    const std::atomic<bool>& m_reloading = m_facts.reloading(); std::atomic<bool> m_faulted = false, m_deviceLostSeen = false;
     std::string m_openError;
     bool OpenFinished(); // takes the opened instance from the job
     bool m_coreDisc = true, m_firstAfterFlush = false;
-    std::atomic<uint32_t> m_mult = 4;   // the plan's multiplier (on-screen rate / plan fps); every writer goes through PlanMult, part B's per-pair k never lands here
+    const std::atomic<uint32_t>& m_mult = m_facts.mult(); // the plan's multiplier (on-screen rate / plan fps); every writer goes through PlanMult, part B's per-pair k never lands here
     static uint32_t PlanMult(const PushCoreOutputInfo& oi, const PlanSettings& run) { return pm::PlanMult(oi.multiplier, run.plan); }   // run = the settings that graph was asked for
     int64_t m_openQpc = 0, m_activeQpc = 0, m_flushStartQpc = 0, m_lastSubmitQpc = 0;
     std::atomic<int64_t> m_lastCoreOutQpc = 0;   // the last pushcore frame copied for delivery (output health: lastOut)
@@ -596,7 +599,6 @@ private:
     // The read-only views below keep the old names for the readers (a write through them does not compile)
     std::atomic<uint64_t> m_ladWord = 0;
     uint64_t m_ladSeen = 0;   // the admission tick's view of m_ladWord (delivery thread only)
-    std::atomic<uint32_t> m_factsGen = 0; uint32_t m_factsSeen = 0;   // R6: every writer of a fact the admission tick reads moves it (NewGraph, LadderEpochOnly, SwapEnd); the tick's view (delivery thread only)
     struct LadView {
         const std::atomic<uint64_t>* w; int (*get)(uint64_t);
         int load() const { return get(w->load()); }
@@ -614,11 +616,11 @@ private:
     // P498 (c): a new graph (swap retire, quick retire, handover, live multiplier, reload) starts on the normal model at full
     // groups like every other admission state; rung 2 availability is re-read from the new graph's next locked window
     // P659: one atomic step: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps it: handover without a change)
-    void NewGraph(pm::step::Graph site, int level, int grace = -1);   // R1: the site's row (pm::step::kGraphRules) says what starts over; grace: the new graph's, where the row sets it
+    void NewGraph(FactsChange&, pm::step::Graph site, int level, int grace = -1);   // R1: the site's row (pm::step::kGraphRules) says what starts over; grace: the new graph's, where the row sets it
     // P699 (orchestrator 12-06): the per-frame-cost step's live landing keeps the FG graph: the epoch only (no ladder reset, rung 2
     // availability, the half-dead flag, the carried cap and the half's evenness kept); Auto republishes its next cost code
     std::atomic<uint32_t> m_ladEpochOnlyTo = 0;
-    void LadderEpochOnly();
+    void LadderEpochOnly(FactsChange&);
     std::atomic<uint32_t> m_ladWakeSerial = 0;   // P745: bumped at every ladder new graph / epoch-only landing; wakes Auto's tick (as m_rateSerial does)
     std::atomic<int64_t> m_ladLandQpc = 0;       // P749: the last landing's clock (stored before the serial bump)
     std::atomic<uint32_t> m_ladCostPubFor = 0;   // P749: the landing serial Auto read at the top of the tick that last published the cost code
@@ -708,7 +710,11 @@ private:
     bool m_trRetired = false;
     pm::AdmShadow m_trBuilt, m_trDesigned;
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
-    void SwapEnd() { m_swap = false; SwapTraceEnd(); pm::step::FactsBump(m_factsGen); }   // under m_coreLock: no swap is open any more (retired, abandoned, closed)
+    void SwapEnd(FactsChange& ch) { ch.swap(false); SwapTraceEnd(); }   // under m_coreLock: no swap is open any more (retired, abandoned, closed)
+    void SwapEnd() { FactsChange ch(m_facts); SwapEnd(ch); }
+    PushCore* TakeOld() { FactsChange ch(m_facts); PushCore* o = m_oldCore; ch.old(nullptr); return o; }   // under m_coreLock: the old graph is the caller's to close
+    void SetMode(Mode m) { FactsChange ch(m_facts); ch.mode(m); }
+    void SetReloading(bool on) { FactsChange ch(m_facts); ch.reloading(on); }
     // P455: the screen-confirmed step-down gate (PushMpcAdmission.h ScreenGate; delivery thread only, except the teardown stamp)
     // P460: the screen evidence for Auto's delivery check (pushed on the delivery thread; the atomics are what the Auto loop reads)
     pm::CapScreen m_capScr;
