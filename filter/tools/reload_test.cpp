@@ -378,7 +378,8 @@ int main()
         StubCore full; full.id = 10; full.reload = Mode::Block;   // released only after it was given up: TimedOut by construction
         f.core = P(full);
         rl::Limits lim; lim.timeoutMs = 500;
-        const rl::Result r = rl::Run(&g_api, f.coreLock, f.core, nullptr, f.Hooks(), lim);
+        rl::Hooks h = f.Hooks(); h.tick = [&] { InFlight(full.reloads); };   // the timeout is judged once the stub's reload was entered
+        const rl::Result r = rl::Run(&g_api, f.coreLock, f.core, nullptr, h, lim);
         Check(r.how == rl::Outcome::TimedOut && r.totalMs >= 500 && f.core == nullptr, std::format("slow reload: abandoned after {:.0f} ms (timeout 500)", r.totalMs));
         Check(r.stuckAt.find("job at: pushcore_reload") != std::string::npos && r.stuckAt.find("stub instance 10 busy") != std::string::npos && r.stuckAt.find("stub graph lock") != std::string::npos,
               "slow reload: the log names the job's stage and pushcore's steps (" + r.stuckAt + ")");
