@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include "pushmpc/include/pushmpc/pm_root.h"
+#include "logic/settings/stored.h"   // the rows (keys) and Wide
 
 // ------------------------------------------------------------------------------------------------ config
 // User settings: HKCU\Software\PushMPC (PushMpcSettings.h). Debug and test values: HKCU\Software\PushMPC\Filter
@@ -27,7 +28,8 @@ static void ReadDw(HKEY k, const wchar_t* name, int& v)
     if (EnvStr(name, e)) v = _wtoi(e.c_str());
 }
 static void ReadB(HKEY k, const wchar_t* name, bool& v) { int i = v ? 1 : 0; ReadDw(k, name, i); v = i != 0; }
-pm::Settings UserSettings() { pm::Settings s = pm::LoadSettings(); ReadB(nullptr, L"Enable", s.enable); return s; }
+static void ReadRowB(HKEY k, int row, bool& v) { ReadB(k, pm::stored::Wide(pm::settings::kTable[row].key).c_str(), v); }   // a row's own key (settings_table.h)
+pm::Settings UserSettings() { pm::Settings s = pm::LoadSettings(); ReadRowB(nullptr, pm::settings::kRow_enable, s.enable); return s; }
 static void ReadS(HKEY k, const wchar_t* name, std::wstring& v)
 {
     wchar_t buf[1024] = {};
@@ -50,7 +52,7 @@ Config ReadConfig()
     ReadDw(k, L"LeadUs", c.leadUs);
     ReadB(k, L"Admission", c.admission);
     ReadB(k, L"WatchSettings", c.watch);
-    ReadB(nullptr, L"FrameLog", c.frameLog);
+    ReadRowB(nullptr, pm::settings::kRow_frameLog, c.frameLog);
     ReadB(k, L"PrerollLead", c.preroll);
     ReadB(k, L"ReopenOnDeviceLost", c.reopenOnLost);
     ReadB(k, L"WarmCache", c.warmCache);
