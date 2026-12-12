@@ -1,4 +1,4 @@
-// The settings requests of the bridge (bridge.h): read all, write one. Names, words, ranges and labels come from the
+// The settings requests of the bridge (bridge.h): read the page's rows, write one of them. Names, words, ranges and labels come from the
 // generated settings table (logic/settings/settings_table.h); the values go through the platform's existing store only:
 // Store = { Settings type; Load(); Update(fn) -> StoreSave; Follow(now, was) } (store_win.h). A write changes one member of what
 // is stored at that moment; a value the store does not give back as asked is undone by it and refused here.
@@ -17,13 +17,12 @@
 namespace pm { namespace app {
 
 inline constexpr const char* kUnknownSetting = "unknownSetting";
-inline constexpr const char* kReadOnly = "readOnly";       // the store reads it and never writes it
 inline constexpr const char* kBadValue = "badValue";       // no word of the row and no number in its range
 inline constexpr const char* kBusy = "busy";               // another writer holds the store
 inline constexpr const char* kNotSaved = "notSaved";       // the store refused the write, or did not keep the value
 
-using settings::Desc; using stored::Stored; using stored::Writable;
-inline bool OnPage(const Desc& d) { return Stored(d) && d.page; }   // the rows the app reads and writes: the app writes only what it shows
+using settings::Desc; using stored::Stored;
+inline bool OnPage(const Desc& d) { return Stored(d) && d.page; }   // the rows the app reads and writes (gen.js: a row the store only reads is not on the page)
 
 // the member as the table's word (a number in a range as a number; a text row holds its own text, empty = the default word)
 template <class T> std::string WordOf(const Desc& d, const T& m)
@@ -72,7 +71,7 @@ template <class Store> Reply SettingsRead(const JValue&)
         settings::Visit(s, i, [&](auto& m) {
             o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":" + Text(d.key) + ",\"label\":" + Text(d.label) + ",\"tip\":" + Text(d.tip)
                + ",\"value\":" + Text(WordOf(d, m)) + ",\"default\":" + Text(d.def) + ",\"words\":[" + words + "]" + (texts.empty() ? "" : ",\"texts\":{" + texts + "}")
-               + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + ",\"writable\":" + (Writable(d) ? "true" : "false") + "}";
+               + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + "}";
         });
     }
     return { o + "]}" };
@@ -87,7 +86,6 @@ template <class Store> Reply SettingsWrite(const JValue& args)
     while (row < settings::kCount && !(OnPage(settings::kTable[row]) && key->s == settings::kTable[row].key)) ++row;
     if (row == settings::kCount) return { {}, kUnknownSetting };
     const Desc& d = settings::kTable[row];
-    if (!Writable(d)) return { {}, kReadOnly };
     const std::optional<double> v = ValueOf(d, value->s);
     bool listed = false;
     for (const Listed& l : ListOf(d)) listed |= l.id == value->s;

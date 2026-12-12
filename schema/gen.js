@@ -445,7 +445,7 @@ function rows(t) {
         const k = 'kind' in r ? kinds[r.kind] : {};
         const words = r.words || k.words || [], aliases = r.aliases || k.aliases || [];
         const val = new Map(words);
-        if (r.page !== undefined && !/^no: \S/.test(r.page)) fail(`${f}: page is absent (on the app's page) or "no: <why>"`);
+        if (r.page !== undefined ? !/^no: \S/.test(r.page) : r.store === 'read') fail(`${f}: page is absent (on the app's page, which writes it) or "no: <why>" (a row the store only reads)`);
         if (r.list ? !(r.ctype === 'string' && r.store !== 'ini' && /^[a-z][A-Za-z]*$/.test(r.list)) : r.ctype === 'string' && r.store !== 'ini' && !r.page) fail(`${f}: a text row, and only that, names its list`);   // a text row on the app's page
         for (const w of Object.keys(r.say || {})) if (!val.has(w)) fail(`${f}: say names ${w}, no word of the row`);
         if (r.range && /float|double/.test(r.ctype) && !(Number(r.step) > 0)) fail(`${f}: a fraction has a step`);

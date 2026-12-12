@@ -25,7 +25,7 @@
     });
     greys.push(() => {
       const n = (x.needs || []).find(n => { const v = byKey.get(n.key).value; return n.is ? !n.is.includes(v) : n.not.includes(v); }), by = n && byKey.get(n.key);
-      f.still(!s.writable || !!n);
+      f.still(!!n);
       f.dataset.tip = tip + (n ? ' No effect while ' + by.label + ' is ' + said(by, by.value) + '.' : '');
     });
     put();
