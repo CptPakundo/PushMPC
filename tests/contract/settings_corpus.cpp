@@ -245,9 +245,9 @@ LOGIC_MODULE(settings) {
             HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
             const std::wstring u = L"café Ω 中 \U0001F600";
             for (const std::wstring& v : { std::wstring(L"x"), std::wstring(), u, std::wstring(510, L'A'), std::wstring(511, L'A'), std::wstring(512, L'A'), kLong }) {
-                Put(k, { L"MlRuntime", v });
+                Put(k, { L"MlRuntime", v }); Put(k, { L"NvidiaVfxRuntime", v });   // a row (read through the row only) and a key read by name (D30)
                 const std::string want = v == u ? "caf\xC3\xA9 \xCE\xA9 \xE4\xB8\xAD \xF0\x9F\x98\x80" : std::string(v.begin(), v.end());
-                CHECK_EQ(std::to_string(v.size()) + ": " + Shown(stored::Wide(pmvs::ReadSetting("MlRuntime"))), std::to_string(v.size()) + ": " + Shown(stored::Wide(want)));
+                CHECK_EQ(std::to_string(v.size()) + ": " + Shown(stored::Wide(pmvs::ReadSetting("NvidiaVfxRuntime"))), std::to_string(v.size()) + ": " + Shown(stored::Wide(want)));
                 CHECK_EQ(pmvs::LoadPortableSettings().runtime, want);   // a path row's text comes back as it went in (D5)
             }
             RegCloseKey(k);
