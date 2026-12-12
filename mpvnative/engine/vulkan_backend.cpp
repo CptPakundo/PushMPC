@@ -86,15 +86,13 @@ public:
         if (!m_ctx) return false;
 
         // settings: the registry / ini, then the options
-        PortableSettings s = LoadPortableSettings();
-        if (!Opt(o, "smoother").empty()) s.smoother = ParseSmoother(Opt(o, "smoother"), s.smoother);
-        if (!Opt(o, "enable").empty()) s.enable = ParseBool(Opt(o, "enable"), s.enable);
+        PortableSettings s = PortableSettingsWith([&](const char* n) { return Opt(o, n); }, pm::kRouteMpvVulkan);   // the route: no upscaling unless asked for
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 0;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
         const int dispW = std::atoi(Opt(o, "display_w", "0").c_str()), dispH = std::atoi(Opt(o, "display_h", "0").c_str());
-        std::string up = Opt(o, "upscaler", ReadSetting("Upscaler").empty() ? "off" : s.upscaler);   // no upscaling unless asked for: here no stored value is Off, not Auto
+        std::string up = s.upscaler;
         if (Opt(o, "sharper") == "off") up = "off";
-        const std::string target = Opt(o, "target", s.target);
+        const std::string target = s.target;
         const UpscaleChoice uc = DecideUpscale(up, target, dispW, dispH, m_w, m_h);
 
         Config c;
@@ -102,15 +100,14 @@ public:
         c.deviceReadback = true;
         c.upscaler = uc.kind == GpuUpscaler::Nis ? Upscaler::Nis : uc.kind == GpuUpscaler::Fsr ? Upscaler::Fsr : Upscaler::None;
         if (c.upscaler != Upscaler::None) { c.outWidth = uc.w; c.outHeight = uc.h; }
-        const std::string q = Opt(o, "portable_quality", std::to_string(s.quality));
-        c.quality = q == "fast" || q == "0" ? 1 : 2;
+        c.quality = s.quality == 0 ? 1 : 2;
         // motion: Auto = hybrid (NVIDIA optical flow as one more block-matcher candidate) where the device has the flow
         // hardware, as the VapourSynth route; blocks / nvof / hybrid by hand (PortableMotion)
-        const std::string mo = Opt(o, "motion", s.motion);
+        const std::string mo = s.motion;
         c.nvofHybrid = mo.empty() || mo == "auto" || mo == "hybrid";
         c.blockMatcherOnly = mo != "nvof" && !c.nvofHybrid;
         // HUD Lock (steady logos): option hud_lock (auto / on / off), else the HudLock setting; Auto by default
-        c.hudLock = pmvs::hudlock::Parse(Opt(o, "hud_lock"), pmvs::hudlock::FromTri(s.hudLock));
+        c.hudLock = pmvs::hudlock::FromTri(s.hudLock);
         c.hudFullRange = !m_limited;
         if (!m_eng.Configure(c, m_ctx, why)) return false;
         if (!MakePipesOnce(why)) return false;
@@ -120,10 +117,10 @@ public:
                                                        Opt(o, "display_fs") == "1" ? 0.0 : -1.0, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // pushmpc-native.lua; vrr_probe.h
                                       : PortableK{ 1, 0, 0, "PushMPC is off (Enable = 0)" };
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
-        m_dedup = m_k > 1 && ParseBool(Opt(o, "dedup", std::to_string(s.dedup)), true);
-        m_holdOn = m_k > 1 && ParseBool(Opt(o, "subtitle_hold", std::to_string(s.subtitleHold)), false);
-        m_transitions = m_k > 1 && ParseBool(Opt(o, "transitions", ReadSetting("TransitionRules")), true);
-        m_rules.holdFlashes = ParseTri(Opt(o, "flash_protection"), s.holdTransients) == 1;   // Flash protection: off unless On (P51)
+        m_dedup = m_k > 1 && s.dedup != 0;
+        m_holdOn = m_k > 1 && s.subtitleHold == 1;
+        m_transitions = m_k > 1 && s.transitions != 0;
+        m_rules.holdFlashes = s.holdTransients == 1;   // Flash protection: off unless On (P51)
         // lookahead 3 (twos, threes and fours) where the output slots allow it, else 2
         const int look = m_dedup ? ((3 + 1) * m_k + 2 <= 28 ? 3 : 2) : 0;
         // the held-drawing repair (region_repair.h, with Dedup): storage source slots, kLookahead + 1 back and ahead

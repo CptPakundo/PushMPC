@@ -737,20 +737,13 @@ static void TestRecovery()
     CHECK(Residual(1023) == 3 && Residual(2) == -2 && Residual(1) == 1 && To8(1023) == 255, "residual range");
 }
 
-// the temporal noise filter's setting: Auto and absent are off (grain is picture), On takes the strength names or 0..1
+// the temporal noise filter: off unless asked (grain is picture), strength 0 is off (the words are the settings rows')
 static void TestDenoise()
 {
-    CHECK(!DecideDenoise("auto", "").on, "Auto is off");
-    CHECK(!DecideDenoise("", "strong").on, "absent is off");
-    CHECK(!DecideDenoise("Off", "strong").on, "Off");
-    const DenoisePick on = DecideDenoise("On", "");
-    CHECK(on.on && std::fabs(on.strength - 0.5f) < 1e-6f, "On without a strength: balanced 0.5 (%.2f)", double(on.strength));
-    CHECK(std::fabs(DecideDenoise("on", "Subtle").strength - 0.25f) < 1e-6f, "subtle 0.25");
-    CHECK(std::fabs(DecideDenoise("on", "STRONG").strength - 0.75f) < 1e-6f, "strong 0.75");
-    CHECK(std::fabs(DecideDenoise("1", "0.9").strength - 0.9f) < 1e-6f, "a number");
-    CHECK(std::fabs(DecideDenoise("on", "7").strength - 1.0f) < 1e-6f, "clamped to 1");
-    CHECK(std::fabs(DecideDenoise("on", "junk").strength - 0.5f) < 1e-6f, "junk keeps balanced");
-    CHECK(!DecideDenoise("on", "0").on, "strength 0 is off");
+    CHECK(!DecideDenoise(false, 0.75f).on, "Off");
+    const DenoisePick on = DecideDenoise(true, 0.5f);
+    CHECK(on.on && std::fabs(on.strength - 0.5f) < 1e-6f, "On: the strength given (%.2f)", double(on.strength));
+    CHECK(!DecideDenoise(true, 0.0f).on, "strength 0 is off");
 }
 
 static void TestSrOrder()

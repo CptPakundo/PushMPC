@@ -1,6 +1,6 @@
 # settings round-trip corpus: LoadSettings -> SaveSettings -> LoadSettings (tests/contract/settings_corpus.cpp)
 # row: stored version | stored values | Load: fields unlike the defaults | Save: values unlike the defaults' Save | reload
-# '#' before a number = REG_DWORD; "AAAA..."(300) = a string longer than the reader's buffer
+# '#' before a number = REG_DWORD; "AAAA..."(1000 #h) = a string of 1000 characters, h its hash
 v- | (no key) | load - | save - | reload same
 v- | (empty key) | load - | save - | reload same
 v- | Enable=SZ:"0" | load enable=0 | save Enable=DWORD:0 | reload same
@@ -15,7 +15,7 @@ v- | Enable=DWORD:0 | load enable=0 | save Enable=DWORD:0 | reload same
 v- | Enable=DWORD:1 | load - | save - | reload same
 v- | Enable=EXPAND:"On" | load - | save - | reload same
 v- | Enable=BINARY:"On" | load - | save - | reload same
-v- | Enable=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | Enable=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | Smoother=SZ:"Auto" | load - | save - | reload same
 v- | Smoother=SZ:"auto" | load - | save - | reload same
 v- | Smoother=SZ:"OFF" | load smoother=Off | save Smoother=SZ:"Off" | reload same
@@ -37,7 +37,7 @@ v- | Smoother=DWORD:0 | load - | save - | reload same
 v- | Smoother=DWORD:1 | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v- | Smoother=EXPAND:"On" | load - | save - | reload same
 v- | Smoother=BINARY:"On" | load - | save - | reload same
-v- | Smoother=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | Smoother=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | Sharper=SZ:"Auto" | load - | save - | reload same
 v- | Sharper=SZ:"Off" | load sharper=Off | save Sharper=SZ:"Off" | reload same
 v- | Sharper=SZ:"0" | load - | save - | reload same
@@ -51,7 +51,7 @@ v- | Sharper=DWORD:0 | load - | save - | reload same
 v- | Sharper=DWORD:1 | load sharper=1 | save Sharper=SZ:"1" | reload same
 v- | Sharper=EXPAND:"On" | load - | save - | reload same
 v- | Sharper=BINARY:"On" | load - | save - | reload same
-v- | Sharper=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | Sharper=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | NrTone=SZ:"0" | load nrTone=0 | save NrTone=SZ:"0.00" | reload same
 v- | NrTone=SZ:"1" | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v- | NrTone=SZ:"0.5" | load nrTone=0.5 | save NrTone=SZ:"0.50" | reload same
@@ -69,7 +69,7 @@ v- | NrTone=DWORD:0 | load nrTone=0 | save NrTone=SZ:"0.00" | reload same
 v- | NrTone=DWORD:1 | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v- | NrTone=EXPAND:"On" | load - | save - | reload same
 v- | NrTone=BINARY:"On" | load - | save - | reload same
-v- | NrTone=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | NrTone=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | NrStructure=SZ:"0" | load nrStructure=0 | save NrStructure=SZ:"0.00" | reload same
 v- | NrStructure=SZ:"1" | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v- | NrStructure=SZ:"0.5" | load nrStructure=0.5 | save NrStructure=SZ:"0.50" | reload same
@@ -83,7 +83,7 @@ v- | NrStructure=DWORD:0 | load nrStructure=0 | save NrStructure=SZ:"0.00" | rel
 v- | NrStructure=DWORD:1 | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v- | NrStructure=EXPAND:"On" | load - | save - | reload same
 v- | NrStructure=BINARY:"On" | load - | save - | reload same
-v- | NrStructure=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | NrStructure=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | SdrToHdr=SZ:"Auto" | load - | save - | reload same
 v- | SdrToHdr=SZ:"AUTO" | load - | save - | reload same
 v- | SdrToHdr=SZ:"Off" | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
@@ -100,7 +100,7 @@ v- | SdrToHdr=DWORD:0 | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
 v- | SdrToHdr=DWORD:1 | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v- | SdrToHdr=EXPAND:"On" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v- | SdrToHdr=BINARY:"On" | load - | save - | reload same
-v- | SdrToHdr=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | SdrToHdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | Deband=SZ:"Auto" | load - | save - | reload same
 v- | Deband=SZ:"AUTO" | load - | save - | reload same
 v- | Deband=SZ:"Off" | load deband=Off | save Deband=SZ:"Off" | reload same
@@ -117,7 +117,7 @@ v- | Deband=DWORD:0 | load deband=Off | save Deband=SZ:"Off" | reload same
 v- | Deband=DWORD:1 | load deband=On | save Deband=SZ:"On" | reload same
 v- | Deband=EXPAND:"On" | load deband=On | save Deband=SZ:"On" | reload same
 v- | Deband=BINARY:"On" | load - | save - | reload same
-v- | Deband=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | Deband=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | GrainRemoval=SZ:"Auto" | load - | save - | reload same
 v- | GrainRemoval=SZ:"AUTO" | load - | save - | reload same
 v- | GrainRemoval=SZ:"Off" | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
@@ -134,7 +134,7 @@ v- | GrainRemoval=DWORD:0 | load grainRemoval=Off | save GrainRemoval=SZ:"Off" |
 v- | GrainRemoval=DWORD:1 | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v- | GrainRemoval=EXPAND:"On" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v- | GrainRemoval=BINARY:"On" | load - | save - | reload same
-v- | GrainRemoval=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | GrainRemoval=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | SubtitleHold=SZ:"Auto" | load - | save - | reload same
 v- | SubtitleHold=SZ:"AUTO" | load - | save - | reload same
 v- | SubtitleHold=SZ:"Off" | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
@@ -151,7 +151,7 @@ v- | SubtitleHold=DWORD:0 | load subtitleHold=Off | save SubtitleHold=SZ:"Off" |
 v- | SubtitleHold=DWORD:1 | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v- | SubtitleHold=EXPAND:"On" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v- | SubtitleHold=BINARY:"On" | load - | save - | reload same
-v- | SubtitleHold=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | SubtitleHold=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | HudLock=SZ:"Auto" | load - | save - | reload same
 v- | HudLock=SZ:"AUTO" | load - | save - | reload same
 v- | HudLock=SZ:"Off" | load hudLock=Off | save HudLock=SZ:"Off" | reload same
@@ -168,7 +168,7 @@ v- | HudLock=DWORD:0 | load hudLock=Off | save HudLock=SZ:"Off" | reload same
 v- | HudLock=DWORD:1 | load hudLock=On | save HudLock=SZ:"On" | reload same
 v- | HudLock=EXPAND:"On" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v- | HudLock=BINARY:"On" | load - | save - | reload same
-v- | HudLock=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HudLock=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | Animation=SZ:"Auto" | load - | save - | reload same
 v- | Animation=SZ:"AUTO" | load - | save - | reload same
 v- | Animation=SZ:"Off" | load animation=Off | save Animation=SZ:"Off" | reload same
@@ -185,7 +185,7 @@ v- | Animation=DWORD:0 | load animation=Off | save Animation=SZ:"Off" | reload s
 v- | Animation=DWORD:1 | load animation=On | save Animation=SZ:"On" | reload same
 v- | Animation=EXPAND:"On" | load animation=On | save Animation=SZ:"On" | reload same
 v- | Animation=BINARY:"On" | load - | save - | reload same
-v- | Animation=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | Animation=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | HoldTransients=SZ:"Auto" | load - | save - | reload same
 v- | HoldTransients=SZ:"AUTO" | load - | save - | reload same
 v- | HoldTransients=SZ:"Off" | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
@@ -202,7 +202,7 @@ v- | HoldTransients=DWORD:0 | load holdTransients=Off | save HoldTransients=SZ:"
 v- | HoldTransients=DWORD:1 | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v- | HoldTransients=EXPAND:"On" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v- | HoldTransients=BINARY:"On" | load - | save - | reload same
-v- | HoldTransients=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HoldTransients=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | HoldUnexplained=SZ:"Auto" | load - | save - | reload same
 v- | HoldUnexplained=SZ:"AUTO" | load - | save - | reload same
 v- | HoldUnexplained=SZ:"Off" | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
@@ -219,7 +219,7 @@ v- | HoldUnexplained=DWORD:0 | load holdUnexplained=Off | save HoldUnexplained=S
 v- | HoldUnexplained=DWORD:1 | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v- | HoldUnexplained=EXPAND:"On" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v- | HoldUnexplained=BINARY:"On" | load - | save - | reload same
-v- | HoldUnexplained=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HoldUnexplained=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | LineArt=SZ:"Auto" | load - | save - | reload same
 v- | LineArt=SZ:"AUTO" | load - | save - | reload same
 v- | LineArt=SZ:"Off" | load lineArt=Off | save LineArt=SZ:"Off" | reload same
@@ -236,7 +236,7 @@ v- | LineArt=DWORD:0 | load lineArt=Off | save LineArt=SZ:"Off" | reload same
 v- | LineArt=DWORD:1 | load lineArt=On | save LineArt=SZ:"On" | reload same
 v- | LineArt=EXPAND:"On" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v- | LineArt=BINARY:"On" | load - | save - | reload same
-v- | LineArt=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | LineArt=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | AutoPreset=SZ:"Visuals" | load - | save - | reload same
 v- | AutoPreset=SZ:"PreferVisuals" | load - | save - | reload same
 v- | AutoPreset=SZ:"Balanced" | load - | save - | reload same
@@ -253,7 +253,7 @@ v- | AutoPreset=DWORD:0 | load - | save - | reload same
 v- | AutoPreset=DWORD:1 | load - | save - | reload same
 v- | AutoPreset=EXPAND:"On" | load - | save - | reload same
 v- | AutoPreset=BINARY:"On" | load - | save - | reload same
-v- | AutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | FgQuality=SZ:"Auto" | load - | save - | reload same
 v- | FgQuality=SZ:"High" | load fgQuality=High | save FgQuality=SZ:"High" | reload same
 v- | FgQuality=SZ:"Medium" | load - | save - | reload same
@@ -266,7 +266,7 @@ v- | FgQuality=DWORD:0 | load - | save - | reload same
 v- | FgQuality=DWORD:1 | load - | save - | reload same
 v- | FgQuality=EXPAND:"On" | load - | save - | reload same
 v- | FgQuality=BINARY:"On" | load - | save - | reload same
-v- | FgQuality=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | FgQuality=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | FgMethod=SZ:"Auto" | load - | save - | reload same
 v- | FgMethod=SZ:"VFG" | load fgMethod=VFG | save FgMethod=SZ:"VFG" | reload same
 v- | FgMethod=SZ:"vfg" | load fgMethod=VFG | save FgMethod=SZ:"VFG" | reload same
@@ -289,7 +289,7 @@ v- | FgMethod=DWORD:0 | load - | save - | reload same
 v- | FgMethod=DWORD:1 | load - | save - | reload same
 v- | FgMethod=EXPAND:"On" | load - | save - | reload same
 v- | FgMethod=BINARY:"On" | load - | save - | reload same
-v- | FgMethod=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | FgMethod=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | Vrr=SZ:"Auto" | load - | save - | reload same
 v- | Vrr=SZ:"On" | load vrr=On | save Vrr=SZ:"On" | reload same
 v- | Vrr=SZ:"Off" | load vrr=Off | save Vrr=SZ:"Off" | reload same
@@ -301,7 +301,7 @@ v- | Vrr=DWORD:0 | load - | save - | reload same
 v- | Vrr=DWORD:1 | load - | save - | reload same
 v- | Vrr=EXPAND:"On" | load vrr=On | save Vrr=SZ:"On" | reload same
 v- | Vrr=BINARY:"On" | load - | save - | reload same
-v- | Vrr=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | Vrr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | Upscaler=SZ:"Auto" | load - | save - | reload same
 v- | Upscaler=SZ:"RTX" | load upscaler=RTX | save Upscaler=SZ:"RTX" | reload same
 v- | Upscaler=SZ:"rtx" | load upscaler=RTX | save Upscaler=SZ:"RTX" | reload same
@@ -319,7 +319,7 @@ v- | Upscaler=DWORD:0 | load - | save - | reload same
 v- | Upscaler=DWORD:1 | load - | save - | reload same
 v- | Upscaler=EXPAND:"On" | load - | save - | reload same
 v- | Upscaler=BINARY:"On" | load - | save - | reload same
-v- | Upscaler=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | Upscaler=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | AnimeModel=SZ:"Auto" | load - | save - | reload same
 v- | AnimeModel=SZ:"auto" | load - | save - | reload same
 v- | AnimeModel=SZ:"artcnn-c4f16" | load animeModel="artcnn-c4f16" | save AnimeModel=SZ:"artcnn-c4f16" | reload same
@@ -331,7 +331,7 @@ v- | AnimeModel=DWORD:0 | load animeModel="0" | save AnimeModel=SZ:"0" | reload 
 v- | AnimeModel=DWORD:1 | load animeModel="1" | save AnimeModel=SZ:"1" | reload same
 v- | AnimeModel=EXPAND:"On" | load animeModel="On" | save AnimeModel=SZ:"On" | reload same
 v- | AnimeModel=BINARY:"On" | load - | save - | reload same
-v- | AnimeModel=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | AnimeModel=SZ:"AAAA..."(1000 #d277314e33a5512d) | load animeModel="AAAA..."(1000 #d277314e33a5512d) | save AnimeModel=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v- | UpscaleTarget=SZ:"Screen" | load - | save - | reload same
 v- | UpscaleTarget=SZ:"1440p" | load target=1440p | save UpscaleTarget=SZ:"1440p" | reload same
 v- | UpscaleTarget=SZ:"4K" | load target=4K | save UpscaleTarget=SZ:"4K" | reload same
@@ -345,7 +345,7 @@ v- | UpscaleTarget=DWORD:0 | load - | save - | reload same
 v- | UpscaleTarget=DWORD:1 | load - | save - | reload same
 v- | UpscaleTarget=EXPAND:"On" | load - | save - | reload same
 v- | UpscaleTarget=BINARY:"On" | load - | save - | reload same
-v- | UpscaleTarget=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | UpscaleTarget=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | CleanUpStrength=SZ:"Subtle" | load strength=Subtle | save CleanUpStrength=SZ:"Subtle" | reload same
 v- | CleanUpStrength=SZ:"Balanced" | load strength=Balanced | save CleanUpStrength=SZ:"Balanced" | reload same
 v- | CleanUpStrength=SZ:"Strong" | load - | save - | reload same
@@ -356,7 +356,7 @@ v- | CleanUpStrength=DWORD:0 | load - | save - | reload same
 v- | CleanUpStrength=DWORD:1 | load - | save - | reload same
 v- | CleanUpStrength=EXPAND:"On" | load - | save - | reload same
 v- | CleanUpStrength=BINARY:"On" | load - | save - | reload same
-v- | CleanUpStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | CleanUpStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | VsrStyle=SZ:"Auto" | load - | save - | reload same
 v- | VsrStyle=SZ:"Standard" | load - | save - | reload same
 v- | VsrStyle=SZ:"standard" | load - | save - | reload same
@@ -369,7 +369,7 @@ v- | VsrStyle=DWORD:0 | load - | save - | reload same
 v- | VsrStyle=DWORD:1 | load - | save - | reload same
 v- | VsrStyle=EXPAND:"On" | load - | save - | reload same
 v- | VsrStyle=BINARY:"On" | load - | save - | reload same
-v- | VsrStyle=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | VsrStyle=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | DebandStrength=SZ:"Low" | load debandStrength=Low | save DebandStrength=SZ:"Low" | reload same
 v- | DebandStrength=SZ:"Medium" | load - | save - | reload same
 v- | DebandStrength=SZ:"High" | load debandStrength=High | save DebandStrength=SZ:"High" | reload same
@@ -381,7 +381,7 @@ v- | DebandStrength=DWORD:0 | load - | save - | reload same
 v- | DebandStrength=DWORD:1 | load - | save - | reload same
 v- | DebandStrength=EXPAND:"On" | load - | save - | reload same
 v- | DebandStrength=BINARY:"On" | load - | save - | reload same
-v- | DebandStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | DebandStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | GrainStrength=SZ:"0.5" | load - | save - | reload same
 v- | GrainStrength=SZ:"0.05" | load grainStrength=0.05 | save GrainStrength=SZ:"0.05" | reload same
 v- | GrainStrength=SZ:"0.049" | load - | save - | reload same
@@ -399,7 +399,7 @@ v- | GrainStrength=DWORD:0 | load - | save - | reload same
 v- | GrainStrength=DWORD:1 | load grainStrength=1 | save GrainStrength=SZ:"1.00" | reload same
 v- | GrainStrength=EXPAND:"On" | load - | save - | reload same
 v- | GrainStrength=BINARY:"On" | load - | save - | reload same
-v- | GrainStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | GrainStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | AnimationMode=SZ:"Auto" | load - | save - | reload same
 v- | AnimationMode=SZ:"Full" | load animMode=0 | save AnimationMode=SZ:"Full" | reload same
 v- | AnimationMode=SZ:"full" | load animMode=0 | save AnimationMode=SZ:"Full" | reload same
@@ -412,7 +412,7 @@ v- | AnimationMode=DWORD:0 | load - | save - | reload same
 v- | AnimationMode=DWORD:1 | load - | save - | reload same
 v- | AnimationMode=EXPAND:"On" | load - | save - | reload same
 v- | AnimationMode=BINARY:"On" | load - | save - | reload same
-v- | AnimationMode=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | AnimationMode=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | HdrBoost=SZ:"Auto" | load - | save - | reload same
 v- | HdrBoost=SZ:"Off" | load hdrBoost=Off | save HdrBoost=SZ:"Off" | reload same
 v- | HdrBoost=SZ:"Low" | load hdrBoost=Low | save HdrBoost=SZ:"Low" | reload same
@@ -425,7 +425,7 @@ v- | HdrBoost=DWORD:0 | load - | save - | reload same
 v- | HdrBoost=DWORD:1 | load - | save - | reload same
 v- | HdrBoost=EXPAND:"On" | load - | save - | reload same
 v- | HdrBoost=BINARY:"On" | load - | save - | reload same
-v- | HdrBoost=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HdrBoost=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | HdrMethod=SZ:"Auto" | load - | save - | reload same
 v- | HdrMethod=SZ:"RTX" | load hdrMethod=RTX | save HdrMethod=SZ:"RTX" | reload same
 v- | HdrMethod=SZ:"rtx" | load hdrMethod=RTX | save HdrMethod=SZ:"RTX" | reload same
@@ -436,7 +436,7 @@ v- | HdrMethod=DWORD:0 | load - | save - | reload same
 v- | HdrMethod=DWORD:1 | load - | save - | reload same
 v- | HdrMethod=EXPAND:"On" | load - | save - | reload same
 v- | HdrMethod=BINARY:"On" | load - | save - | reload same
-v- | HdrMethod=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HdrMethod=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | SdrGamma=SZ:"2.2" | load - | save SdrGamma=SZ:"2.2" | reload same
 v- | SdrGamma=SZ:"2.4" | load sdrGamma24=1 | save SdrGamma=SZ:"2.4" | reload same
 v- | SdrGamma=SZ:"2.40" | load - | save SdrGamma=SZ:"2.40" | reload same
@@ -447,7 +447,7 @@ v- | SdrGamma=DWORD:0 | load - | save SdrGamma=DWORD:0 | reload same
 v- | SdrGamma=DWORD:1 | load - | save SdrGamma=DWORD:1 | reload same
 v- | SdrGamma=EXPAND:"On" | load - | save SdrGamma=type2 | reload same
 v- | SdrGamma=BINARY:"On" | load - | save SdrGamma=type3 | reload same
-v- | SdrGamma=SZ:"AAAA..."(300) | load - | save SdrGamma=SZ:"AAAA..."(300) | reload same
+v- | SdrGamma=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save SdrGamma=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v- | HdrToSdr=SZ:"Auto" | load - | save HdrToSdr=SZ:"Auto" | reload same
 v- | HdrToSdr=SZ:"Player" | load hdrToSdr=Player | save HdrToSdr=SZ:"Player" | reload same
 v- | HdrToSdr=SZ:"Renderer" | load hdrToSdr=Player | save HdrToSdr=SZ:"Renderer" | reload same
@@ -459,7 +459,7 @@ v- | HdrToSdr=DWORD:0 | load - | save HdrToSdr=DWORD:0 | reload same
 v- | HdrToSdr=DWORD:1 | load - | save HdrToSdr=DWORD:1 | reload same
 v- | HdrToSdr=EXPAND:"On" | load - | save HdrToSdr=type2 | reload same
 v- | HdrToSdr=BINARY:"On" | load - | save HdrToSdr=type3 | reload same
-v- | HdrToSdr=SZ:"AAAA..."(300) | load - | save HdrToSdr=SZ:"AAAA..."(300) | reload same
+v- | HdrToSdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save HdrToSdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v- | HdrLimit=SZ:"0" | load hdrLimit=0 | save HdrLimit=DWORD:0 | reload same
 v- | HdrLimit=SZ:"1" | load - | save - | reload same
 v- | HdrLimit=SZ:"Off" | load hdrLimit=0 | save HdrLimit=DWORD:0 | reload same
@@ -470,7 +470,7 @@ v- | HdrLimit=DWORD:0 | load hdrLimit=0 | save HdrLimit=DWORD:0 | reload same
 v- | HdrLimit=DWORD:1 | load - | save - | reload same
 v- | HdrLimit=EXPAND:"On" | load - | save - | reload same
 v- | HdrLimit=BINARY:"On" | load - | save - | reload same
-v- | HdrLimit=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HdrLimit=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | DisplayPeak=SZ:"Auto" | load - | save - | reload same
 v- | DisplayPeak=SZ:"99" | load - | save - | reload same
 v- | DisplayPeak=SZ:"100" | load displayPeak=100 | save DisplayPeak=SZ:"100" | reload same
@@ -486,7 +486,7 @@ v- | DisplayPeak=DWORD:0 | load - | save - | reload same
 v- | DisplayPeak=DWORD:1 | load - | save - | reload same
 v- | DisplayPeak=EXPAND:"On" | load - | save - | reload same
 v- | DisplayPeak=BINARY:"On" | load - | save - | reload same
-v- | DisplayPeak=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | DisplayPeak=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
 v- | HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
 v- | HdrPin=SZ:"Everywhere" | load - | save - | reload same
@@ -496,7 +496,7 @@ v- | HdrPin=DWORD:0 | load - | save - | reload same
 v- | HdrPin=DWORD:1 | load - | save - | reload same
 v- | HdrPin=EXPAND:"On" | load - | save - | reload same
 v- | HdrPin=BINARY:"On" | load - | save - | reload same
-v- | HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HdrPin=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | NrHdrProtect=SZ:"Auto" | load - | save - | reload same
 v- | NrHdrProtect=SZ:"Off" | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
 v- | NrHdrProtect=SZ:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
@@ -506,7 +506,7 @@ v- | NrHdrProtect=DWORD:0 | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" |
 v- | NrHdrProtect=DWORD:1 | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
 v- | NrHdrProtect=EXPAND:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
 v- | NrHdrProtect=BINARY:"On" | load - | save - | reload same
-v- | NrHdrProtect=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | NrHdrProtect=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | HdrCurve=SZ:"darkRoom" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
 v- | HdrCurve=SZ:"off" | load - | save - | reload same
 v- | HdrCurve=SZ:"dark Room" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
@@ -517,7 +517,7 @@ v- | HdrCurve=DWORD:0 | load hdrCurve="0" | save HdrCurve=SZ:"0" | reload same
 v- | HdrCurve=DWORD:1 | load hdrCurve="1" | save HdrCurve=SZ:"1" | reload same
 v- | HdrCurve=EXPAND:"On" | load hdrCurve="On" | save HdrCurve=SZ:"On" | reload same
 v- | HdrCurve=BINARY:"On" | load - | save - | reload same
-v- | HdrCurve=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | HdrCurve=SZ:"AAAA..."(1000 #d277314e33a5512d) | load hdrCurve="AAAAAAAAAAAAAAA" | save HdrCurve=SZ:"AAAAAAAAAAAAAAA" | reload same
 v- | Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v- | Osd=SZ:"Brief" | load - | save - | reload same
 v- | Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -528,7 +528,7 @@ v- | Osd=DWORD:0 | load - | save - | reload same
 v- | Osd=DWORD:1 | load - | save - | reload same
 v- | Osd=EXPAND:"On" | load - | save - | reload same
 v- | Osd=BINARY:"On" | load - | save - | reload same
-v- | Osd=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | Osd=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | OsdDetail=SZ:"Basic" | load - | save - | reload same
 v- | OsdDetail=SZ:"Detailed" | load osdDetail=1 | save OsdDetail=SZ:"Detailed" | reload same
 v- | OsdDetail=SZ:"Stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
@@ -539,7 +539,7 @@ v- | OsdDetail=DWORD:0 | load - | save - | reload same
 v- | OsdDetail=DWORD:1 | load - | save - | reload same
 v- | OsdDetail=EXPAND:"On" | load - | save - | reload same
 v- | OsdDetail=BINARY:"On" | load - | save - | reload same
-v- | OsdDetail=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | OsdDetail=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | OsdCorner=SZ:"TopLeft" | load - | save - | reload same
 v- | OsdCorner=SZ:"TopRight" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
 v- | OsdCorner=SZ:"topright" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
@@ -549,7 +549,7 @@ v- | OsdCorner=DWORD:0 | load - | save - | reload same
 v- | OsdCorner=DWORD:1 | load - | save - | reload same
 v- | OsdCorner=EXPAND:"On" | load - | save - | reload same
 v- | OsdCorner=BINARY:"On" | load - | save - | reload same
-v- | OsdCorner=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | OsdCorner=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | NrAutoPreset=SZ:"Subtle" | load nrPreset=Subtle | save NrAutoPreset=SZ:"Subtle" | reload same
 v- | NrAutoPreset=SZ:"Balanced" | load - | save - | reload same
 v- | NrAutoPreset=SZ:"Transformative" | load nrPreset=Transformative | save NrAutoPreset=SZ:"Transformative" | reload same
@@ -561,7 +561,7 @@ v- | NrAutoPreset=DWORD:0 | load - | save - | reload same
 v- | NrAutoPreset=DWORD:1 | load - | save - | reload same
 v- | NrAutoPreset=EXPAND:"On" | load - | save - | reload same
 v- | NrAutoPreset=BINARY:"On" | load - | save - | reload same
-v- | NrAutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | NrAutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | NrPriority=SZ:"Visuals" | load - | save - | reload same
 v- | NrPriority=SZ:"Performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
 v- | NrPriority=SZ:"PreferVisuals" | load - | save - | reload same
@@ -573,7 +573,7 @@ v- | NrPriority=DWORD:0 | load - | save - | reload same
 v- | NrPriority=DWORD:1 | load - | save - | reload same
 v- | NrPriority=EXPAND:"On" | load - | save - | reload same
 v- | NrPriority=BINARY:"On" | load - | save - | reload same
-v- | NrPriority=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | NrPriority=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | OnBattery=SZ:"Light" | load - | save - | reload same
 v- | OnBattery=SZ:"Same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
 v- | OnBattery=SZ:"same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
@@ -583,7 +583,7 @@ v- | OnBattery=DWORD:0 | load - | save - | reload same
 v- | OnBattery=DWORD:1 | load - | save - | reload same
 v- | OnBattery=EXPAND:"On" | load - | save - | reload same
 v- | OnBattery=BINARY:"On" | load - | save - | reload same
-v- | OnBattery=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | OnBattery=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v- | FrameLog=SZ:"0" | load - | save - | reload same
 v- | FrameLog=SZ:"1" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v- | FrameLog=SZ:"On" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
@@ -594,7 +594,23 @@ v- | FrameLog=DWORD:0 | load - | save - | reload same
 v- | FrameLog=DWORD:1 | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v- | FrameLog=EXPAND:"On" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v- | FrameLog=BINARY:"On" | load - | save - | reload same
-v- | FrameLog=SZ:"AAAA..."(300) | load - | save - | reload same
+v- | FrameLog=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
+v- | MlRuntime=SZ:"C:\Programme\Café\ランタイム" | load mlRuntime="C:\Programme\Café\ランタイム" | save MlRuntime=SZ:"C:\Programme\Café\ランタイム" | reload same
+v- | MlRuntime=SZ:"" | load - | save MlRuntime=SZ:"" | reload same
+v- | MlRuntime=SZ:"junk" | load mlRuntime="junk" | save MlRuntime=SZ:"junk" | reload same
+v- | MlRuntime=DWORD:0 | load mlRuntime="0" | save MlRuntime=DWORD:0 | reload same
+v- | MlRuntime=DWORD:1 | load mlRuntime="1" | save MlRuntime=DWORD:1 | reload same
+v- | MlRuntime=EXPAND:"On" | load mlRuntime="On" | save MlRuntime=type2 | reload same
+v- | MlRuntime=BINARY:"On" | load - | save MlRuntime=type3 | reload same
+v- | MlRuntime=SZ:"AAAA..."(1000 #d277314e33a5512d) | load mlRuntime="AAAA..."(1000 #d277314e33a5512d) | save MlRuntime=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
+v- | MlModels=SZ:"Modèles\モデル" | load mlModels="Modèles\モデル" | save MlModels=SZ:"Modèles\モデル" | reload same
+v- | MlModels=SZ:"" | load - | save MlModels=SZ:"" | reload same
+v- | MlModels=SZ:"junk" | load mlModels="junk" | save MlModels=SZ:"junk" | reload same
+v- | MlModels=DWORD:0 | load mlModels="0" | save MlModels=DWORD:0 | reload same
+v- | MlModels=DWORD:1 | load mlModels="1" | save MlModels=DWORD:1 | reload same
+v- | MlModels=EXPAND:"On" | load mlModels="On" | save MlModels=type2 | reload same
+v- | MlModels=BINARY:"On" | load - | save MlModels=type3 | reload same
+v- | MlModels=SZ:"AAAA..."(1000 #d277314e33a5512d) | load mlModels="AAAA..."(1000 #d277314e33a5512d) | save MlModels=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v- | (empty key) | load - | save - | reload same
 v- | CleanUp=SZ:"Off" | load - | save - | reload same
 v- | CleanUp=SZ:"On" | load cleanUp=Custom | save CleanUp=SZ:"On" NeuralRendering=SZ:"Custom" | reload same
@@ -672,7 +688,7 @@ v=1 | SettingsVersion=SZ:"1" Enable=DWORD:0 | load enable=0 | save Enable=DWORD:
 v=1 | SettingsVersion=SZ:"1" Enable=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Enable=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Enable=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Enable=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"OFF" | load smoother=Off | save Smoother=SZ:"Off" | reload same
@@ -694,7 +710,7 @@ v=1 | SettingsVersion=SZ:"1" Smoother=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=DWORD:1 | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Smoother=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Smoother=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Sharper=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Sharper=SZ:"Off" | load sharper=Off | save Sharper=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Sharper=SZ:"0" | load - | save - | reload same
@@ -708,7 +724,7 @@ v=1 | SettingsVersion=SZ:"1" Sharper=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Sharper=DWORD:1 | load sharper=1 | save Sharper=SZ:"1" | reload same
 v=1 | SettingsVersion=SZ:"1" Sharper=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Sharper=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Sharper=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Sharper=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"0" | load nrTone=0 | save NrTone=SZ:"0.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"1" | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"0.5" | load nrTone=0.5 | save NrTone=SZ:"0.50" | reload same
@@ -726,7 +742,7 @@ v=1 | SettingsVersion=SZ:"1" NrTone=DWORD:0 | load nrTone=0 | save NrTone=SZ:"0.
 v=1 | SettingsVersion=SZ:"1" NrTone=DWORD:1 | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrTone=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrTone=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"0" | load nrStructure=0 | save NrStructure=SZ:"0.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"1" | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"0.5" | load nrStructure=0.5 | save NrStructure=SZ:"0.50" | reload same
@@ -740,7 +756,7 @@ v=1 | SettingsVersion=SZ:"1" NrStructure=DWORD:0 | load nrStructure=0 | save NrS
 v=1 | SettingsVersion=SZ:"1" NrStructure=DWORD:1 | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrStructure=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrStructure=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"Off" | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
@@ -757,7 +773,7 @@ v=1 | SettingsVersion=SZ:"1" SdrToHdr=DWORD:0 | load sdrToHdr=Off | save SdrToHd
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=DWORD:1 | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=EXPAND:"On" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=SZ:"Off" | load deband=Off | save Deband=SZ:"Off" | reload same
@@ -774,7 +790,7 @@ v=1 | SettingsVersion=SZ:"1" Deband=DWORD:0 | load deband=Off | save Deband=SZ:"
 v=1 | SettingsVersion=SZ:"1" Deband=DWORD:1 | load deband=On | save Deband=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=EXPAND:"On" | load deband=On | save Deband=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Deband=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Deband=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"Off" | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
@@ -791,7 +807,7 @@ v=1 | SettingsVersion=SZ:"1" GrainRemoval=DWORD:0 | load grainRemoval=Off | save
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=DWORD:1 | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=EXPAND:"On" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"Off" | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
@@ -808,7 +824,7 @@ v=1 | SettingsVersion=SZ:"1" SubtitleHold=DWORD:0 | load subtitleHold=Off | save
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=DWORD:1 | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=EXPAND:"On" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"Off" | load hudLock=Off | save HudLock=SZ:"Off" | reload same
@@ -825,7 +841,7 @@ v=1 | SettingsVersion=SZ:"1" HudLock=DWORD:0 | load hudLock=Off | save HudLock=S
 v=1 | SettingsVersion=SZ:"1" HudLock=DWORD:1 | load hudLock=On | save HudLock=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=EXPAND:"On" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=SZ:"Off" | load animation=Off | save Animation=SZ:"Off" | reload same
@@ -842,7 +858,7 @@ v=1 | SettingsVersion=SZ:"1" Animation=DWORD:0 | load animation=Off | save Anima
 v=1 | SettingsVersion=SZ:"1" Animation=DWORD:1 | load animation=On | save Animation=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=EXPAND:"On" | load animation=On | save Animation=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Animation=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Animation=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"Off" | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
@@ -859,7 +875,7 @@ v=1 | SettingsVersion=SZ:"1" HoldTransients=DWORD:0 | load holdTransients=Off | 
 v=1 | SettingsVersion=SZ:"1" HoldTransients=DWORD:1 | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=EXPAND:"On" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"Off" | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
@@ -876,7 +892,7 @@ v=1 | SettingsVersion=SZ:"1" HoldUnexplained=DWORD:0 | load holdUnexplained=Off 
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=DWORD:1 | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=EXPAND:"On" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"AUTO" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"Off" | load lineArt=Off | save LineArt=SZ:"Off" | reload same
@@ -893,7 +909,7 @@ v=1 | SettingsVersion=SZ:"1" LineArt=DWORD:0 | load lineArt=Off | save LineArt=S
 v=1 | SettingsVersion=SZ:"1" LineArt=DWORD:1 | load lineArt=On | save LineArt=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=EXPAND:"On" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Visuals" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"PreferVisuals" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Balanced" | load - | save - | reload same
@@ -910,7 +926,7 @@ v=1 | SettingsVersion=SZ:"1" AutoPreset=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=SZ:"High" | load fgQuality=High | save FgQuality=SZ:"High" | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=SZ:"Medium" | load - | save - | reload same
@@ -923,7 +939,7 @@ v=1 | SettingsVersion=SZ:"1" FgQuality=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" FgQuality=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" FgQuality=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgMethod=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgMethod=SZ:"VFG" | load fgMethod=VFG | save FgMethod=SZ:"VFG" | reload same
 v=1 | SettingsVersion=SZ:"1" FgMethod=SZ:"vfg" | load fgMethod=VFG | save FgMethod=SZ:"VFG" | reload same
@@ -946,7 +962,7 @@ v=1 | SettingsVersion=SZ:"1" FgMethod=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgMethod=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgMethod=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgMethod=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" FgMethod=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" FgMethod=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Vrr=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Vrr=SZ:"On" | load vrr=On | save Vrr=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Vrr=SZ:"Off" | load vrr=Off | save Vrr=SZ:"Off" | reload same
@@ -958,7 +974,7 @@ v=1 | SettingsVersion=SZ:"1" Vrr=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Vrr=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Vrr=EXPAND:"On" | load vrr=On | save Vrr=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Vrr=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Vrr=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Vrr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"RTX" | load upscaler=RTX | save Upscaler=SZ:"RTX" | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"rtx" | load upscaler=RTX | save Upscaler=SZ:"RTX" | reload same
@@ -976,7 +992,7 @@ v=1 | SettingsVersion=SZ:"1" Upscaler=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Upscaler=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Upscaler=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AnimeModel=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AnimeModel=SZ:"auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AnimeModel=SZ:"artcnn-c4f16" | load animeModel="artcnn-c4f16" | save AnimeModel=SZ:"artcnn-c4f16" | reload same
@@ -988,7 +1004,7 @@ v=1 | SettingsVersion=SZ:"1" AnimeModel=DWORD:0 | load animeModel="0" | save Ani
 v=1 | SettingsVersion=SZ:"1" AnimeModel=DWORD:1 | load animeModel="1" | save AnimeModel=SZ:"1" | reload same
 v=1 | SettingsVersion=SZ:"1" AnimeModel=EXPAND:"On" | load animeModel="On" | save AnimeModel=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" AnimeModel=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AnimeModel=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" AnimeModel=SZ:"AAAA..."(1000 #d277314e33a5512d) | load animeModel="AAAA..."(1000 #d277314e33a5512d) | save AnimeModel=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=1 | SettingsVersion=SZ:"1" UpscaleTarget=SZ:"Screen" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" UpscaleTarget=SZ:"1440p" | load target=1440p | save UpscaleTarget=SZ:"1440p" | reload same
 v=1 | SettingsVersion=SZ:"1" UpscaleTarget=SZ:"4K" | load target=4K | save UpscaleTarget=SZ:"4K" | reload same
@@ -1002,7 +1018,7 @@ v=1 | SettingsVersion=SZ:"1" UpscaleTarget=DWORD:0 | load - | save - | reload sa
 v=1 | SettingsVersion=SZ:"1" UpscaleTarget=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" UpscaleTarget=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" UpscaleTarget=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" UpscaleTarget=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" UpscaleTarget=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" CleanUpStrength=SZ:"Subtle" | load strength=Subtle | save CleanUpStrength=SZ:"Subtle" | reload same
 v=1 | SettingsVersion=SZ:"1" CleanUpStrength=SZ:"Balanced" | load strength=Balanced | save CleanUpStrength=SZ:"Balanced" | reload same
 v=1 | SettingsVersion=SZ:"1" CleanUpStrength=SZ:"Strong" | load - | save - | reload same
@@ -1013,7 +1029,7 @@ v=1 | SettingsVersion=SZ:"1" CleanUpStrength=DWORD:0 | load - | save - | reload 
 v=1 | SettingsVersion=SZ:"1" CleanUpStrength=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" CleanUpStrength=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" CleanUpStrength=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" CleanUpStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" CleanUpStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" VsrStyle=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" VsrStyle=SZ:"Standard" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" VsrStyle=SZ:"standard" | load - | save - | reload same
@@ -1026,7 +1042,7 @@ v=1 | SettingsVersion=SZ:"1" VsrStyle=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" VsrStyle=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" VsrStyle=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" VsrStyle=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" VsrStyle=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" VsrStyle=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DebandStrength=SZ:"Low" | load debandStrength=Low | save DebandStrength=SZ:"Low" | reload same
 v=1 | SettingsVersion=SZ:"1" DebandStrength=SZ:"Medium" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DebandStrength=SZ:"High" | load debandStrength=High | save DebandStrength=SZ:"High" | reload same
@@ -1038,7 +1054,7 @@ v=1 | SettingsVersion=SZ:"1" DebandStrength=DWORD:0 | load - | save - | reload s
 v=1 | SettingsVersion=SZ:"1" DebandStrength=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DebandStrength=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DebandStrength=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" DebandStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" DebandStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.5" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.05" | load grainStrength=0.05 | save GrainStrength=SZ:"0.05" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.049" | load - | save - | reload same
@@ -1056,7 +1072,7 @@ v=1 | SettingsVersion=SZ:"1" GrainStrength=DWORD:0 | load - | save - | reload sa
 v=1 | SettingsVersion=SZ:"1" GrainStrength=DWORD:1 | load grainStrength=1 | save GrainStrength=SZ:"1.00" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AnimationMode=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AnimationMode=SZ:"Full" | load animMode=0 | save AnimationMode=SZ:"Full" | reload same
 v=1 | SettingsVersion=SZ:"1" AnimationMode=SZ:"full" | load animMode=0 | save AnimationMode=SZ:"Full" | reload same
@@ -1069,7 +1085,7 @@ v=1 | SettingsVersion=SZ:"1" AnimationMode=DWORD:0 | load - | save - | reload sa
 v=1 | SettingsVersion=SZ:"1" AnimationMode=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AnimationMode=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AnimationMode=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AnimationMode=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" AnimationMode=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrBoost=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrBoost=SZ:"Off" | load hdrBoost=Off | save HdrBoost=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrBoost=SZ:"Low" | load hdrBoost=Low | save HdrBoost=SZ:"Low" | reload same
@@ -1082,7 +1098,7 @@ v=1 | SettingsVersion=SZ:"1" HdrBoost=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrBoost=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrBoost=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrBoost=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HdrBoost=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrBoost=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrMethod=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrMethod=SZ:"RTX" | load hdrMethod=RTX | save HdrMethod=SZ:"RTX" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrMethod=SZ:"rtx" | load hdrMethod=RTX | save HdrMethod=SZ:"RTX" | reload same
@@ -1093,7 +1109,7 @@ v=1 | SettingsVersion=SZ:"1" HdrMethod=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrMethod=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrMethod=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrMethod=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HdrMethod=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrMethod=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SdrGamma=SZ:"2.2" | load - | save SdrGamma=SZ:"2.2" | reload same
 v=1 | SettingsVersion=SZ:"1" SdrGamma=SZ:"2.4" | load sdrGamma24=1 | save SdrGamma=SZ:"2.4" | reload same
 v=1 | SettingsVersion=SZ:"1" SdrGamma=SZ:"2.40" | load - | save SdrGamma=SZ:"2.40" | reload same
@@ -1104,7 +1120,7 @@ v=1 | SettingsVersion=SZ:"1" SdrGamma=DWORD:0 | load - | save SdrGamma=DWORD:0 |
 v=1 | SettingsVersion=SZ:"1" SdrGamma=DWORD:1 | load - | save SdrGamma=DWORD:1 | reload same
 v=1 | SettingsVersion=SZ:"1" SdrGamma=EXPAND:"On" | load - | save SdrGamma=type2 | reload same
 v=1 | SettingsVersion=SZ:"1" SdrGamma=BINARY:"On" | load - | save SdrGamma=type3 | reload same
-v=1 | SettingsVersion=SZ:"1" SdrGamma=SZ:"AAAA..."(300) | load - | save SdrGamma=SZ:"AAAA..."(300) | reload same
+v=1 | SettingsVersion=SZ:"1" SdrGamma=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save SdrGamma=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=1 | SettingsVersion=SZ:"1" HdrToSdr=SZ:"Auto" | load - | save HdrToSdr=SZ:"Auto" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrToSdr=SZ:"Player" | load hdrToSdr=Player | save HdrToSdr=SZ:"Player" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrToSdr=SZ:"Renderer" | load hdrToSdr=Player | save HdrToSdr=SZ:"Renderer" | reload same
@@ -1116,7 +1132,7 @@ v=1 | SettingsVersion=SZ:"1" HdrToSdr=DWORD:0 | load - | save HdrToSdr=DWORD:0 |
 v=1 | SettingsVersion=SZ:"1" HdrToSdr=DWORD:1 | load - | save HdrToSdr=DWORD:1 | reload same
 v=1 | SettingsVersion=SZ:"1" HdrToSdr=EXPAND:"On" | load - | save HdrToSdr=type2 | reload same
 v=1 | SettingsVersion=SZ:"1" HdrToSdr=BINARY:"On" | load - | save HdrToSdr=type3 | reload same
-v=1 | SettingsVersion=SZ:"1" HdrToSdr=SZ:"AAAA..."(300) | load - | save HdrToSdr=SZ:"AAAA..."(300) | reload same
+v=1 | SettingsVersion=SZ:"1" HdrToSdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save HdrToSdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=1 | SettingsVersion=SZ:"1" HdrLimit=SZ:"0" | load hdrLimit=0 | save HdrLimit=DWORD:0 | reload same
 v=1 | SettingsVersion=SZ:"1" HdrLimit=SZ:"1" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrLimit=SZ:"Off" | load hdrLimit=0 | save HdrLimit=DWORD:0 | reload same
@@ -1127,7 +1143,7 @@ v=1 | SettingsVersion=SZ:"1" HdrLimit=DWORD:0 | load hdrLimit=0 | save HdrLimit=
 v=1 | SettingsVersion=SZ:"1" HdrLimit=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrLimit=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrLimit=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HdrLimit=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrLimit=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=SZ:"99" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=SZ:"100" | load displayPeak=100 | save DisplayPeak=SZ:"100" | reload same
@@ -1143,7 +1159,7 @@ v=1 | SettingsVersion=SZ:"1" DisplayPeak=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DisplayPeak=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" DisplayPeak=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" DisplayPeak=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"Everywhere" | load - | save - | reload same
@@ -1153,7 +1169,7 @@ v=1 | SettingsVersion=SZ:"1" HdrPin=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"Off" | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
@@ -1163,7 +1179,7 @@ v=1 | SettingsVersion=SZ:"1" NrHdrProtect=DWORD:0 | load nrHdrProtect=Off | save
 v=1 | SettingsVersion=SZ:"1" NrHdrProtect=DWORD:1 | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" NrHdrProtect=EXPAND:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" NrHdrProtect=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrHdrProtect=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"darkRoom" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"off" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"dark Room" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
@@ -1174,7 +1190,7 @@ v=1 | SettingsVersion=SZ:"1" HdrCurve=DWORD:0 | load hdrCurve="0" | save HdrCurv
 v=1 | SettingsVersion=SZ:"1" HdrCurve=DWORD:1 | load hdrCurve="1" | save HdrCurve=SZ:"1" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrCurve=EXPAND:"On" | load hdrCurve="On" | save HdrCurve=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrCurve=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrCurve=SZ:"AAAA..."(1000 #d277314e33a5512d) | load hdrCurve="AAAAAAAAAAAAAAA" | save HdrCurve=SZ:"AAAAAAAAAAAAAAA" | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Brief" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -1185,7 +1201,7 @@ v=1 | SettingsVersion=SZ:"1" Osd=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Osd=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Osd=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Osd=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"Basic" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"Detailed" | load osdDetail=1 | save OsdDetail=SZ:"Detailed" | reload same
 v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"Stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
@@ -1196,7 +1212,7 @@ v=1 | SettingsVersion=SZ:"1" OsdDetail=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdDetail=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdDetail=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdDetail=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdDetail=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"TopLeft" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"TopRight" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
 v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"topright" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
@@ -1206,7 +1222,7 @@ v=1 | SettingsVersion=SZ:"1" OsdCorner=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdCorner=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdCorner=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OsdCorner=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OsdCorner=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"Subtle" | load nrPreset=Subtle | save NrAutoPreset=SZ:"Subtle" | reload same
 v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"Balanced" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"Transformative" | load nrPreset=Transformative | save NrAutoPreset=SZ:"Transformative" | reload same
@@ -1218,7 +1234,7 @@ v=1 | SettingsVersion=SZ:"1" NrAutoPreset=DWORD:0 | load - | save - | reload sam
 v=1 | SettingsVersion=SZ:"1" NrAutoPreset=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrAutoPreset=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrAutoPreset=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrAutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"Visuals" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"Performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
 v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"PreferVisuals" | load - | save - | reload same
@@ -1230,7 +1246,7 @@ v=1 | SettingsVersion=SZ:"1" NrPriority=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrPriority=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrPriority=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" NrPriority=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" NrPriority=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=SZ:"Light" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=SZ:"Same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=SZ:"same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
@@ -1240,7 +1256,7 @@ v=1 | SettingsVersion=SZ:"1" OnBattery=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" OnBattery=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" OnBattery=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" OnBattery=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FrameLog=SZ:"0" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FrameLog=SZ:"1" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v=1 | SettingsVersion=SZ:"1" FrameLog=SZ:"On" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
@@ -1251,7 +1267,23 @@ v=1 | SettingsVersion=SZ:"1" FrameLog=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FrameLog=DWORD:1 | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v=1 | SettingsVersion=SZ:"1" FrameLog=EXPAND:"On" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v=1 | SettingsVersion=SZ:"1" FrameLog=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" FrameLog=SZ:"AAAA..."(300) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" FrameLog=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" MlRuntime=SZ:"C:\Programme\Café\ランタイム" | load mlRuntime="C:\Programme\Café\ランタイム" | save MlRuntime=SZ:"C:\Programme\Café\ランタイム" | reload same
+v=1 | SettingsVersion=SZ:"1" MlRuntime=SZ:"" | load - | save MlRuntime=SZ:"" | reload same
+v=1 | SettingsVersion=SZ:"1" MlRuntime=SZ:"junk" | load mlRuntime="junk" | save MlRuntime=SZ:"junk" | reload same
+v=1 | SettingsVersion=SZ:"1" MlRuntime=DWORD:0 | load mlRuntime="0" | save MlRuntime=DWORD:0 | reload same
+v=1 | SettingsVersion=SZ:"1" MlRuntime=DWORD:1 | load mlRuntime="1" | save MlRuntime=DWORD:1 | reload same
+v=1 | SettingsVersion=SZ:"1" MlRuntime=EXPAND:"On" | load mlRuntime="On" | save MlRuntime=type2 | reload same
+v=1 | SettingsVersion=SZ:"1" MlRuntime=BINARY:"On" | load - | save MlRuntime=type3 | reload same
+v=1 | SettingsVersion=SZ:"1" MlRuntime=SZ:"AAAA..."(1000 #d277314e33a5512d) | load mlRuntime="AAAA..."(1000 #d277314e33a5512d) | save MlRuntime=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
+v=1 | SettingsVersion=SZ:"1" MlModels=SZ:"Modèles\モデル" | load mlModels="Modèles\モデル" | save MlModels=SZ:"Modèles\モデル" | reload same
+v=1 | SettingsVersion=SZ:"1" MlModels=SZ:"" | load - | save MlModels=SZ:"" | reload same
+v=1 | SettingsVersion=SZ:"1" MlModels=SZ:"junk" | load mlModels="junk" | save MlModels=SZ:"junk" | reload same
+v=1 | SettingsVersion=SZ:"1" MlModels=DWORD:0 | load mlModels="0" | save MlModels=DWORD:0 | reload same
+v=1 | SettingsVersion=SZ:"1" MlModels=DWORD:1 | load mlModels="1" | save MlModels=DWORD:1 | reload same
+v=1 | SettingsVersion=SZ:"1" MlModels=EXPAND:"On" | load mlModels="On" | save MlModels=type2 | reload same
+v=1 | SettingsVersion=SZ:"1" MlModels=BINARY:"On" | load - | save MlModels=type3 | reload same
+v=1 | SettingsVersion=SZ:"1" MlModels=SZ:"AAAA..."(1000 #d277314e33a5512d) | load mlModels="AAAA..."(1000 #d277314e33a5512d) | save MlModels=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=1 | SettingsVersion=SZ:"1" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" CleanUp=SZ:"Off" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" CleanUp=SZ:"On" | load cleanUp=Custom | save CleanUp=SZ:"On" NeuralRendering=SZ:"Custom" | reload same
@@ -1329,7 +1361,7 @@ v=2 | SettingsVersion=SZ:"2" Enable=DWORD:0 | load enable=0 | save Enable=DWORD:
 v=2 | SettingsVersion=SZ:"2" Enable=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Enable=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Enable=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Enable=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"OFF" | load smoother=Off | save Smoother=SZ:"Off" | reload same
@@ -1351,7 +1383,7 @@ v=2 | SettingsVersion=SZ:"2" Smoother=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=DWORD:1 | load smoother=Off | save Smoother=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Smoother=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Smoother=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Sharper=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Sharper=SZ:"Off" | load sharper=Off | save Sharper=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Sharper=SZ:"0" | load - | save - | reload same
@@ -1365,7 +1397,7 @@ v=2 | SettingsVersion=SZ:"2" Sharper=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Sharper=DWORD:1 | load sharper=1 | save Sharper=SZ:"1" | reload same
 v=2 | SettingsVersion=SZ:"2" Sharper=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Sharper=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Sharper=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Sharper=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"0" | load nrTone=0 | save NrTone=SZ:"0.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"1" | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"0.5" | load nrTone=0.5 | save NrTone=SZ:"0.50" | reload same
@@ -1383,7 +1415,7 @@ v=2 | SettingsVersion=SZ:"2" NrTone=DWORD:0 | load nrTone=0 | save NrTone=SZ:"0.
 v=2 | SettingsVersion=SZ:"2" NrTone=DWORD:1 | load nrTone=1 | save NrTone=SZ:"1.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrTone=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrTone=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"0" | load nrStructure=0 | save NrStructure=SZ:"0.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"1" | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"0.5" | load nrStructure=0.5 | save NrStructure=SZ:"0.50" | reload same
@@ -1397,7 +1429,7 @@ v=2 | SettingsVersion=SZ:"2" NrStructure=DWORD:0 | load nrStructure=0 | save NrS
 v=2 | SettingsVersion=SZ:"2" NrStructure=DWORD:1 | load nrStructure=1 | save NrStructure=SZ:"1.00" | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrStructure=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrStructure=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"Off" | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
@@ -1414,7 +1446,7 @@ v=2 | SettingsVersion=SZ:"2" SdrToHdr=DWORD:0 | load sdrToHdr=Off | save SdrToHd
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=DWORD:1 | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=EXPAND:"On" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=SZ:"Off" | load deband=Off | save Deband=SZ:"Off" | reload same
@@ -1431,7 +1463,7 @@ v=2 | SettingsVersion=SZ:"2" Deband=DWORD:0 | load deband=Off | save Deband=SZ:"
 v=2 | SettingsVersion=SZ:"2" Deband=DWORD:1 | load deband=On | save Deband=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=EXPAND:"On" | load deband=On | save Deband=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Deband=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Deband=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"Off" | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
@@ -1448,7 +1480,7 @@ v=2 | SettingsVersion=SZ:"2" GrainRemoval=DWORD:0 | load grainRemoval=Off | save
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=DWORD:1 | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=EXPAND:"On" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"Off" | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
@@ -1465,7 +1497,7 @@ v=2 | SettingsVersion=SZ:"2" SubtitleHold=DWORD:0 | load subtitleHold=Off | save
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=DWORD:1 | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=EXPAND:"On" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"Off" | load hudLock=Off | save HudLock=SZ:"Off" | reload same
@@ -1482,7 +1514,7 @@ v=2 | SettingsVersion=SZ:"2" HudLock=DWORD:0 | load hudLock=Off | save HudLock=S
 v=2 | SettingsVersion=SZ:"2" HudLock=DWORD:1 | load hudLock=On | save HudLock=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=EXPAND:"On" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=SZ:"Off" | load animation=Off | save Animation=SZ:"Off" | reload same
@@ -1499,7 +1531,7 @@ v=2 | SettingsVersion=SZ:"2" Animation=DWORD:0 | load animation=Off | save Anima
 v=2 | SettingsVersion=SZ:"2" Animation=DWORD:1 | load animation=On | save Animation=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=EXPAND:"On" | load animation=On | save Animation=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Animation=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Animation=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"Off" | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
@@ -1516,7 +1548,7 @@ v=2 | SettingsVersion=SZ:"2" HoldTransients=DWORD:0 | load holdTransients=Off | 
 v=2 | SettingsVersion=SZ:"2" HoldTransients=DWORD:1 | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=EXPAND:"On" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"Off" | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
@@ -1533,7 +1565,7 @@ v=2 | SettingsVersion=SZ:"2" HoldUnexplained=DWORD:0 | load holdUnexplained=Off 
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=DWORD:1 | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=EXPAND:"On" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"AUTO" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"Off" | load lineArt=Off | save LineArt=SZ:"Off" | reload same
@@ -1550,7 +1582,7 @@ v=2 | SettingsVersion=SZ:"2" LineArt=DWORD:0 | load lineArt=Off | save LineArt=S
 v=2 | SettingsVersion=SZ:"2" LineArt=DWORD:1 | load lineArt=On | save LineArt=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=EXPAND:"On" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Visuals" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"PreferVisuals" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Balanced" | load - | save - | reload same
@@ -1567,7 +1599,7 @@ v=2 | SettingsVersion=SZ:"2" AutoPreset=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=SZ:"High" | load fgQuality=High | save FgQuality=SZ:"High" | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=SZ:"Medium" | load fgQuality=Medium | save FgQuality=SZ:"Medium" | reload same
@@ -1580,7 +1612,7 @@ v=2 | SettingsVersion=SZ:"2" FgQuality=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" FgQuality=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" FgQuality=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgMethod=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgMethod=SZ:"VFG" | load fgMethod=VFG | save FgMethod=SZ:"VFG" | reload same
 v=2 | SettingsVersion=SZ:"2" FgMethod=SZ:"vfg" | load fgMethod=VFG | save FgMethod=SZ:"VFG" | reload same
@@ -1603,7 +1635,7 @@ v=2 | SettingsVersion=SZ:"2" FgMethod=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgMethod=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgMethod=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgMethod=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" FgMethod=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" FgMethod=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Vrr=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Vrr=SZ:"On" | load vrr=On | save Vrr=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Vrr=SZ:"Off" | load vrr=Off | save Vrr=SZ:"Off" | reload same
@@ -1615,7 +1647,7 @@ v=2 | SettingsVersion=SZ:"2" Vrr=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Vrr=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Vrr=EXPAND:"On" | load vrr=On | save Vrr=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Vrr=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Vrr=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Vrr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"RTX" | load upscaler=RTX | save Upscaler=SZ:"RTX" | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"rtx" | load upscaler=RTX | save Upscaler=SZ:"RTX" | reload same
@@ -1633,7 +1665,7 @@ v=2 | SettingsVersion=SZ:"2" Upscaler=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Upscaler=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Upscaler=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AnimeModel=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AnimeModel=SZ:"auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AnimeModel=SZ:"artcnn-c4f16" | load animeModel="artcnn-c4f16" | save AnimeModel=SZ:"artcnn-c4f16" | reload same
@@ -1645,7 +1677,7 @@ v=2 | SettingsVersion=SZ:"2" AnimeModel=DWORD:0 | load animeModel="0" | save Ani
 v=2 | SettingsVersion=SZ:"2" AnimeModel=DWORD:1 | load animeModel="1" | save AnimeModel=SZ:"1" | reload same
 v=2 | SettingsVersion=SZ:"2" AnimeModel=EXPAND:"On" | load animeModel="On" | save AnimeModel=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" AnimeModel=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AnimeModel=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" AnimeModel=SZ:"AAAA..."(1000 #d277314e33a5512d) | load animeModel="AAAA..."(1000 #d277314e33a5512d) | save AnimeModel=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=2 | SettingsVersion=SZ:"2" UpscaleTarget=SZ:"Screen" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" UpscaleTarget=SZ:"1440p" | load target=1440p | save UpscaleTarget=SZ:"1440p" | reload same
 v=2 | SettingsVersion=SZ:"2" UpscaleTarget=SZ:"4K" | load target=4K | save UpscaleTarget=SZ:"4K" | reload same
@@ -1659,7 +1691,7 @@ v=2 | SettingsVersion=SZ:"2" UpscaleTarget=DWORD:0 | load - | save - | reload sa
 v=2 | SettingsVersion=SZ:"2" UpscaleTarget=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" UpscaleTarget=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" UpscaleTarget=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" UpscaleTarget=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" UpscaleTarget=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" CleanUpStrength=SZ:"Subtle" | load strength=Subtle | save CleanUpStrength=SZ:"Subtle" | reload same
 v=2 | SettingsVersion=SZ:"2" CleanUpStrength=SZ:"Balanced" | load strength=Balanced | save CleanUpStrength=SZ:"Balanced" | reload same
 v=2 | SettingsVersion=SZ:"2" CleanUpStrength=SZ:"Strong" | load - | save - | reload same
@@ -1670,7 +1702,7 @@ v=2 | SettingsVersion=SZ:"2" CleanUpStrength=DWORD:0 | load - | save - | reload 
 v=2 | SettingsVersion=SZ:"2" CleanUpStrength=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" CleanUpStrength=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" CleanUpStrength=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" CleanUpStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" CleanUpStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" VsrStyle=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" VsrStyle=SZ:"Standard" | load vsrStyle=Standard | save VsrStyle=SZ:"Standard" | reload same
 v=2 | SettingsVersion=SZ:"2" VsrStyle=SZ:"standard" | load vsrStyle=Standard | save VsrStyle=SZ:"Standard" | reload same
@@ -1683,7 +1715,7 @@ v=2 | SettingsVersion=SZ:"2" VsrStyle=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" VsrStyle=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" VsrStyle=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" VsrStyle=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" VsrStyle=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" VsrStyle=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DebandStrength=SZ:"Low" | load debandStrength=Low | save DebandStrength=SZ:"Low" | reload same
 v=2 | SettingsVersion=SZ:"2" DebandStrength=SZ:"Medium" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DebandStrength=SZ:"High" | load debandStrength=High | save DebandStrength=SZ:"High" | reload same
@@ -1695,7 +1727,7 @@ v=2 | SettingsVersion=SZ:"2" DebandStrength=DWORD:0 | load - | save - | reload s
 v=2 | SettingsVersion=SZ:"2" DebandStrength=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DebandStrength=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DebandStrength=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" DebandStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" DebandStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.5" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.05" | load grainStrength=0.05 | save GrainStrength=SZ:"0.05" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.049" | load - | save - | reload same
@@ -1713,7 +1745,7 @@ v=2 | SettingsVersion=SZ:"2" GrainStrength=DWORD:0 | load - | save - | reload sa
 v=2 | SettingsVersion=SZ:"2" GrainStrength=DWORD:1 | load grainStrength=1 | save GrainStrength=SZ:"1.00" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AnimationMode=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AnimationMode=SZ:"Full" | load animMode=0 | save AnimationMode=SZ:"Full" | reload same
 v=2 | SettingsVersion=SZ:"2" AnimationMode=SZ:"full" | load animMode=0 | save AnimationMode=SZ:"Full" | reload same
@@ -1726,7 +1758,7 @@ v=2 | SettingsVersion=SZ:"2" AnimationMode=DWORD:0 | load - | save - | reload sa
 v=2 | SettingsVersion=SZ:"2" AnimationMode=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AnimationMode=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AnimationMode=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AnimationMode=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" AnimationMode=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrBoost=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrBoost=SZ:"Off" | load hdrBoost=Off | save HdrBoost=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrBoost=SZ:"Low" | load hdrBoost=Low | save HdrBoost=SZ:"Low" | reload same
@@ -1739,7 +1771,7 @@ v=2 | SettingsVersion=SZ:"2" HdrBoost=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrBoost=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrBoost=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrBoost=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HdrBoost=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrBoost=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrMethod=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrMethod=SZ:"RTX" | load hdrMethod=RTX | save HdrMethod=SZ:"RTX" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrMethod=SZ:"rtx" | load hdrMethod=RTX | save HdrMethod=SZ:"RTX" | reload same
@@ -1750,7 +1782,7 @@ v=2 | SettingsVersion=SZ:"2" HdrMethod=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrMethod=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrMethod=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrMethod=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HdrMethod=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrMethod=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SdrGamma=SZ:"2.2" | load - | save SdrGamma=SZ:"2.2" | reload same
 v=2 | SettingsVersion=SZ:"2" SdrGamma=SZ:"2.4" | load sdrGamma24=1 | save SdrGamma=SZ:"2.4" | reload same
 v=2 | SettingsVersion=SZ:"2" SdrGamma=SZ:"2.40" | load - | save SdrGamma=SZ:"2.40" | reload same
@@ -1761,7 +1793,7 @@ v=2 | SettingsVersion=SZ:"2" SdrGamma=DWORD:0 | load - | save SdrGamma=DWORD:0 |
 v=2 | SettingsVersion=SZ:"2" SdrGamma=DWORD:1 | load - | save SdrGamma=DWORD:1 | reload same
 v=2 | SettingsVersion=SZ:"2" SdrGamma=EXPAND:"On" | load - | save SdrGamma=type2 | reload same
 v=2 | SettingsVersion=SZ:"2" SdrGamma=BINARY:"On" | load - | save SdrGamma=type3 | reload same
-v=2 | SettingsVersion=SZ:"2" SdrGamma=SZ:"AAAA..."(300) | load - | save SdrGamma=SZ:"AAAA..."(300) | reload same
+v=2 | SettingsVersion=SZ:"2" SdrGamma=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save SdrGamma=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=2 | SettingsVersion=SZ:"2" HdrToSdr=SZ:"Auto" | load - | save HdrToSdr=SZ:"Auto" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrToSdr=SZ:"Player" | load hdrToSdr=Player | save HdrToSdr=SZ:"Player" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrToSdr=SZ:"Renderer" | load hdrToSdr=Player | save HdrToSdr=SZ:"Renderer" | reload same
@@ -1773,7 +1805,7 @@ v=2 | SettingsVersion=SZ:"2" HdrToSdr=DWORD:0 | load - | save HdrToSdr=DWORD:0 |
 v=2 | SettingsVersion=SZ:"2" HdrToSdr=DWORD:1 | load - | save HdrToSdr=DWORD:1 | reload same
 v=2 | SettingsVersion=SZ:"2" HdrToSdr=EXPAND:"On" | load - | save HdrToSdr=type2 | reload same
 v=2 | SettingsVersion=SZ:"2" HdrToSdr=BINARY:"On" | load - | save HdrToSdr=type3 | reload same
-v=2 | SettingsVersion=SZ:"2" HdrToSdr=SZ:"AAAA..."(300) | load - | save HdrToSdr=SZ:"AAAA..."(300) | reload same
+v=2 | SettingsVersion=SZ:"2" HdrToSdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save HdrToSdr=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=2 | SettingsVersion=SZ:"2" HdrLimit=SZ:"0" | load hdrLimit=0 | save HdrLimit=DWORD:0 | reload same
 v=2 | SettingsVersion=SZ:"2" HdrLimit=SZ:"1" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrLimit=SZ:"Off" | load hdrLimit=0 | save HdrLimit=DWORD:0 | reload same
@@ -1784,7 +1816,7 @@ v=2 | SettingsVersion=SZ:"2" HdrLimit=DWORD:0 | load hdrLimit=0 | save HdrLimit=
 v=2 | SettingsVersion=SZ:"2" HdrLimit=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrLimit=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrLimit=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HdrLimit=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrLimit=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=SZ:"99" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=SZ:"100" | load displayPeak=100 | save DisplayPeak=SZ:"100" | reload same
@@ -1800,7 +1832,7 @@ v=2 | SettingsVersion=SZ:"2" DisplayPeak=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DisplayPeak=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" DisplayPeak=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" DisplayPeak=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"Everywhere" | load - | save - | reload same
@@ -1810,7 +1842,7 @@ v=2 | SettingsVersion=SZ:"2" HdrPin=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"Off" | load nrHdrProtect=Off | save NrHdrProtect=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
@@ -1820,7 +1852,7 @@ v=2 | SettingsVersion=SZ:"2" NrHdrProtect=DWORD:0 | load nrHdrProtect=Off | save
 v=2 | SettingsVersion=SZ:"2" NrHdrProtect=DWORD:1 | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" NrHdrProtect=EXPAND:"On" | load nrHdrProtect=On | save NrHdrProtect=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" NrHdrProtect=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrHdrProtect=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"darkRoom" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"off" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"dark Room" | load hdrCurve="darkRoom" | save HdrCurve=SZ:"darkRoom" | reload same
@@ -1831,7 +1863,7 @@ v=2 | SettingsVersion=SZ:"2" HdrCurve=DWORD:0 | load hdrCurve="0" | save HdrCurv
 v=2 | SettingsVersion=SZ:"2" HdrCurve=DWORD:1 | load hdrCurve="1" | save HdrCurve=SZ:"1" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrCurve=EXPAND:"On" | load hdrCurve="On" | save HdrCurve=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrCurve=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrCurve=SZ:"AAAA..."(1000 #d277314e33a5512d) | load hdrCurve="AAAAAAAAAAAAAAA" | save HdrCurve=SZ:"AAAAAAAAAAAAAAA" | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Off" | load osd=0 | save Osd=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Brief" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=SZ:"Always" | load osd=2 | save Osd=SZ:"Always" | reload same
@@ -1842,7 +1874,7 @@ v=2 | SettingsVersion=SZ:"2" Osd=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Osd=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Osd=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Osd=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"Basic" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"Detailed" | load osdDetail=1 | save OsdDetail=SZ:"Detailed" | reload same
 v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"Stats" | load osdDetail=2 | save OsdDetail=SZ:"Stats" | reload same
@@ -1853,7 +1885,7 @@ v=2 | SettingsVersion=SZ:"2" OsdDetail=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdDetail=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdDetail=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdDetail=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdDetail=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"TopLeft" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"TopRight" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
 v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"topright" | load osdCorner=TopRight | save OsdCorner=SZ:"TopRight" | reload same
@@ -1863,7 +1895,7 @@ v=2 | SettingsVersion=SZ:"2" OsdCorner=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdCorner=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdCorner=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OsdCorner=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OsdCorner=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"Subtle" | load nrPreset=Subtle | save NrAutoPreset=SZ:"Subtle" | reload same
 v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"Balanced" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"Transformative" | load nrPreset=Transformative | save NrAutoPreset=SZ:"Transformative" | reload same
@@ -1875,7 +1907,7 @@ v=2 | SettingsVersion=SZ:"2" NrAutoPreset=DWORD:0 | load - | save - | reload sam
 v=2 | SettingsVersion=SZ:"2" NrAutoPreset=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrAutoPreset=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrAutoPreset=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrAutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"Visuals" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"Performance" | load nrPriority=Performance | save NrPriority=SZ:"Performance" | reload same
 v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"PreferVisuals" | load - | save - | reload same
@@ -1887,7 +1919,7 @@ v=2 | SettingsVersion=SZ:"2" NrPriority=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrPriority=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrPriority=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" NrPriority=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" NrPriority=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=SZ:"Light" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=SZ:"Same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=SZ:"same" | load onBattery=1 | save OnBattery=SZ:"Same" | reload same
@@ -1897,7 +1929,7 @@ v=2 | SettingsVersion=SZ:"2" OnBattery=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" OnBattery=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" OnBattery=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" OnBattery=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FrameLog=SZ:"0" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FrameLog=SZ:"1" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v=2 | SettingsVersion=SZ:"2" FrameLog=SZ:"On" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
@@ -1908,7 +1940,23 @@ v=2 | SettingsVersion=SZ:"2" FrameLog=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FrameLog=DWORD:1 | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v=2 | SettingsVersion=SZ:"2" FrameLog=EXPAND:"On" | load frameLog=1 | save FrameLog=DWORD:1 | reload same
 v=2 | SettingsVersion=SZ:"2" FrameLog=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" FrameLog=SZ:"AAAA..."(300) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" FrameLog=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" MlRuntime=SZ:"C:\Programme\Café\ランタイム" | load mlRuntime="C:\Programme\Café\ランタイム" | save MlRuntime=SZ:"C:\Programme\Café\ランタイム" | reload same
+v=2 | SettingsVersion=SZ:"2" MlRuntime=SZ:"" | load - | save MlRuntime=SZ:"" | reload same
+v=2 | SettingsVersion=SZ:"2" MlRuntime=SZ:"junk" | load mlRuntime="junk" | save MlRuntime=SZ:"junk" | reload same
+v=2 | SettingsVersion=SZ:"2" MlRuntime=DWORD:0 | load mlRuntime="0" | save MlRuntime=DWORD:0 | reload same
+v=2 | SettingsVersion=SZ:"2" MlRuntime=DWORD:1 | load mlRuntime="1" | save MlRuntime=DWORD:1 | reload same
+v=2 | SettingsVersion=SZ:"2" MlRuntime=EXPAND:"On" | load mlRuntime="On" | save MlRuntime=type2 | reload same
+v=2 | SettingsVersion=SZ:"2" MlRuntime=BINARY:"On" | load - | save MlRuntime=type3 | reload same
+v=2 | SettingsVersion=SZ:"2" MlRuntime=SZ:"AAAA..."(1000 #d277314e33a5512d) | load mlRuntime="AAAA..."(1000 #d277314e33a5512d) | save MlRuntime=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
+v=2 | SettingsVersion=SZ:"2" MlModels=SZ:"Modèles\モデル" | load mlModels="Modèles\モデル" | save MlModels=SZ:"Modèles\モデル" | reload same
+v=2 | SettingsVersion=SZ:"2" MlModels=SZ:"" | load - | save MlModels=SZ:"" | reload same
+v=2 | SettingsVersion=SZ:"2" MlModels=SZ:"junk" | load mlModels="junk" | save MlModels=SZ:"junk" | reload same
+v=2 | SettingsVersion=SZ:"2" MlModels=DWORD:0 | load mlModels="0" | save MlModels=DWORD:0 | reload same
+v=2 | SettingsVersion=SZ:"2" MlModels=DWORD:1 | load mlModels="1" | save MlModels=DWORD:1 | reload same
+v=2 | SettingsVersion=SZ:"2" MlModels=EXPAND:"On" | load mlModels="On" | save MlModels=type2 | reload same
+v=2 | SettingsVersion=SZ:"2" MlModels=BINARY:"On" | load - | save MlModels=type3 | reload same
+v=2 | SettingsVersion=SZ:"2" MlModels=SZ:"AAAA..."(1000 #d277314e33a5512d) | load mlModels="AAAA..."(1000 #d277314e33a5512d) | save MlModels=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=2 | SettingsVersion=SZ:"2" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" CleanUp=SZ:"Off" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" CleanUp=SZ:"On" | load cleanUp=Custom | save CleanUp=SZ:"On" NeuralRendering=SZ:"Custom" | reload same
@@ -1988,5 +2036,5 @@ v=junk | SettingsVersion=SZ:"junk" VsrStyle=SZ:"Standard" | load - | save - | re
 v=#2 | SettingsVersion=DWORD:2 | load - | save - | reload same
 v=#2 | SettingsVersion=DWORD:2 FgQuality=SZ:"Medium" | load fgQuality=Medium | save FgQuality=SZ:"Medium" | reload same
 v=#2 | SettingsVersion=DWORD:2 VsrStyle=SZ:"Standard" | load vsrStyle=Standard | save VsrStyle=SZ:"Standard" | reload same
-# rows per stored version: v-=658 v=#2=3 v=0=3 v=1=657 v=2=657 v=2x=3 v=3=3 v=junk=3
-# values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrCurve=11 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 NeuralRendering x CleanUp=64 NrAutoPreset=12 NrHdrProtect=10 NrPriority=12 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 OsdCorner=10 OsdDetail=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=18 Vrr=12 VsrStyle=13
+# rows per stored version: v-=674 v=#2=3 v=0=3 v=1=673 v=2=673 v=2x=3 v=3=3 v=junk=3
+# values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrCurve=11 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 MlModels=8 MlRuntime=8 NeuralRendering x CleanUp=64 NrAutoPreset=12 NrHdrProtect=10 NrPriority=12 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 OsdCorner=10 OsdDetail=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=18 Vrr=12 VsrStyle=13

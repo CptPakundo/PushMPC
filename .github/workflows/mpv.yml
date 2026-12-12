@@ -41,7 +41,7 @@ name: mpv
 on:
   push:
     branches: ['track/mpv-native', 'track/mpv-native-*', 'track/linuxgpu', 'track/vendor-arm64', 'track/vendor-arm64-*']
-    paths: ['mpvnative/**', 'routes/mpv/**', 'logic/**', 'vsplugin/engines/**', 'engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'routes/vapoursynth/src/**', 'vsplugin/stub/**', 'routes/vapoursynth/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml']
+    paths: ['mpvnative/**', 'routes/mpv/**', 'logic/**', 'vsplugin/engines/**', 'engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'routes/vapoursynth/src/**', 'vsplugin/stub/**', 'routes/vapoursynth/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml', '.github/actions/apt/**']
   # release.yml builds the release's native hook, mpv and the Plex proxy through this workflow (artifacts
   # mpvnative-hook-<runner>, mpvnative-windows, plexnative)
   workflow_call:
@@ -127,16 +127,7 @@ jobs:
       CCACHE_MAXSIZE: 2G
     steps:
       - uses: actions/checkout@v4
-      - name: Packages
-        run: |
-          # the runner image's packages.microsoft.com source (nothing here comes from it) answered 403 / "no longer
-          # signed", which made apt-get update exit 100: left out
-          { grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null || true; } | xargs -r sudo rm -f
-          sudo rm -f /var/lib/man-db/auto-update; sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends build-essential nasm pkg-config meson ninja-build cmake ccache \
-            glslang-tools spirv-headers libvulkan-dev mesa-vulkan-drivers vulkan-tools libshaderc-dev glslang-dev \
-            libass-dev liblua5.2-dev libx11-dev libxext-dev libxrandr-dev libxpresent-dev libxss-dev libxkbcommon-dev \
-            libwayland-dev wayland-protocols libegl-dev libgl-dev libdrm-dev zlib1g-dev python3-jinja2 bc squashfs-tools patchelf
+      - { name: "Packages", uses: ./.github/actions/apt, with: { packages: build-essential nasm pkg-config meson ninja-build cmake ccache glslang-tools spirv-headers libvulkan-dev mesa-vulkan-drivers vulkan-tools libshaderc-dev glslang-dev libass-dev liblua5.2-dev libx11-dev libxext-dev libxrandr-dev libxpresent-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdrm-dev zlib1g-dev python3-jinja2 bc squashfs-tools patchelf } }
       - uses: actions/cache/restore@v4
         id: build-cache
         with:
@@ -557,9 +548,7 @@ jobs:
       ARCH: ${{ matrix.runner == 'ubuntu-24.04-arm' && 'arm64' || 'x64' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Packages
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update; sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends build-essential pkg-config patchelf
+      - { name: "Packages", uses: ./.github/actions/apt, with: { packages: build-essential pkg-config patchelf } }
       - name: Group name and tree cache key
         id: g
         run: |
@@ -611,10 +600,9 @@ jobs:
       HOOKLIBS_KEY: ${{ needs.hook-cache.outputs.key }}-${{ matrix.runner == 'ubuntu-24.04-arm' && 'arm64' || 'x64' }}
     steps:
       - uses: actions/checkout@v4
+      - { uses: ./.github/actions/apt, with: { packages: mpv libmpv-dev ffmpeg build-essential cmake patchelf glslang-tools pkg-config gdb mesa-vulkan-drivers vulkan-tools } }
       - name: Packages (the distro mpv and FFmpeg)
         run: |
-          sudo rm -f /var/lib/man-db/auto-update; sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends mpv libmpv-dev ffmpeg build-essential cmake patchelf glslang-tools pkg-config gdb mesa-vulkan-drivers vulkan-tools
           mpv --version | head -1; dpkg -s libavfilter9 | grep -E '^Version'
       - uses: actions/download-artifact@v4
         if: needs.hook-libs.result == 'success'
@@ -769,10 +757,9 @@ jobs:
       MESA_SHADER_CACHE_DISABLE: 'true'
     steps:
       - uses: actions/checkout@v4
+      - { uses: ./.github/actions/apt, with: { packages: mpv libmpv-dev ffmpeg build-essential cmake glslang-tools pkg-config mesa-vulkan-drivers vulkan-tools python3-venv } }
       - name: Packages
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends mpv libmpv-dev ffmpeg build-essential cmake glslang-tools pkg-config mesa-vulkan-drivers vulkan-tools python3-venv
           vulkaninfo --summary 2>/dev/null | grep -E "deviceName|driverInfo" | head -4 || true
       - uses: actions/download-artifact@v4
         if: needs.hook-libs.result == 'success'
@@ -1027,20 +1014,20 @@ jobs:
         with:
           pattern: hooklib-x64-*
           path: ${{ runner.temp }}/hooklibs
+      - { uses: ./.github/actions/apt, with: { packages: libmpv-dev } }
       - name: The preload, the engine (Debian 12 build), the self-test host
         run: |
           d="$RUNNER_TEMP/plexlin"; mkdir -p "$d"
           for x in $(ls -d "$RUNNER_TEMP"/hooklibs/*/ | sort -V); do cp "$x"*.so "$d/"; done
           # the preload, the self-test host and the hook (Plex's C plugin) as shipped: built on Debian 12 (build-hook-c.sh)
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libmpv-dev >/dev/null   # the same mpv header as the shipped hook's
           sh mpvnative/hook/build-hook-c.sh "$d"
           docker run --rm -v "$PWD:/w" -w /w debian:bookworm sh -c 'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends cmake g++ make glslang-tools ca-certificates >/dev/null && cmake -S mpvnative/engine -B build-engine-bookworm -DCMAKE_BUILD_TYPE=Release -DPME_FETCH_GPU_DEPS=ON >/dev/null && cmake --build build-engine-bookworm --parallel --target pushmpc_engine > /tmp/b.log 2>&1 || { tail -30 /tmp/b.log; exit 1; }'
           cp build-engine-bookworm/out/libpushmpc_engine.so mpvnative/ci/SOURCES.txt "$d/"
           ls "$d" | tr '\n' ' '
+      - { uses: ./.github/actions/apt, timeout-minutes: 25, with: { packages: flatpak xvfb xauth } }
       - name: Flathub Plex (tv.plex.PlexDesktop, tv.plex.PlexHTPC)
         timeout-minutes: 25
         run: |
-          sudo rm -f /var/lib/man-db/auto-update; sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends flatpak xvfb xauth >/dev/null
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           for id in tv.plex.PlexDesktop tv.plex.PlexHTPC; do
             flatpak install --user -y --noninteractive flathub "$id" > /dev/null 2>&1 && echo "$id: installed $(flatpak info --user "$id" | sed -n 's/^ *Version: //p')" || echo "$id: not installed"
@@ -1094,12 +1081,12 @@ jobs:
       - uses: actions/cache/restore@v4   # hook-libs skipped (its output cached): the libraries the hook job took
         if: needs.hook-libs.result != 'success'
         with: { path: '${{ runner.temp }}/hooklibs', key: '${{ needs.hook-cache.outputs.key }}-x64', fail-on-cache-miss: true }
+      - { uses: ./.github/actions/apt, with: { packages: libmpv-dev } }
       - name: The preload, the engine (Debian 12 build), the self-test host
         run: |
           d="$RUNNER_TEMP/plexlin"; mkdir -p "$d"
           for x in $(ls -d "$RUNNER_TEMP"/hooklibs/*/ | sort -V); do cp "$x"*.so "$d/"; done
           # the preload, the self-test host and the hook (Plex's C plugin) as shipped: built on Debian 12 (build-hook-c.sh)
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libmpv-dev >/dev/null   # the same mpv header as the shipped hook's
           sh mpvnative/hook/build-hook-c.sh "$d"
           docker run --rm -v "$PWD:/w" -w /w debian:bookworm sh -c 'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends cmake g++ make glslang-tools ca-certificates >/dev/null && cmake -S mpvnative/engine -B build-engine-bookworm -DCMAKE_BUILD_TYPE=Release -DPME_FETCH_GPU_DEPS=ON >/dev/null && cmake --build build-engine-bookworm --parallel --target pushmpc_engine > /tmp/b.log 2>&1 || { tail -30 /tmp/b.log; exit 1; }'
           cp build-engine-bookworm/out/libpushmpc_engine.so mpvnative/ci/SOURCES.txt "$d/"

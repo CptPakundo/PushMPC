@@ -33,7 +33,7 @@ broken('Nope is no stored setting', (l) => l.tabs[0].cards[0].rows.push('Nope'))
 broken('Osd stands twice', (l) => l.tabs[0].cards[0].rows.push('Osd'));
 broken('in no tab: FrameLog', (l) => { for (const t of l.tabs) for (const c of t.cards) c.rows = c.rows.filter((r) => r !== 'FrameLog'); });
 broken('HdrToSdr stands twice, or its row cannot be offered', (l) => l.tabs[1].cards[0].rows.push('HdrToSdr'));
-broken('in no tab: HdrCurve', (l, row) => { delete row('hdrCurve').noRow; });
+broken('in no tab: HdrCurve', (l, row) => { delete row('hdrCurve').page; });
 broken('Osd has no label or no tip', (l, row) => { row('osd').tip = ''; });
 broken('animeModel: a text row, and only that, names its list', (l, row) => { delete row('animeModel').list; });
 broken('fgMethod: enabledIf smoother: route vs_ml takes the row without it', (l, row) => { row('fgMethod').enabledIf = { smoother: { not: ['Off'] } }; });

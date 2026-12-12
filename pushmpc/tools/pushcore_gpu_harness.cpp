@@ -51,7 +51,7 @@
 //   look-ahead is complete at --step-at, every run shows and drops the same frames
 // --prepared 1: every synthetic picture is made before the first submit, and the end of the stream is told with pushcore_drain. With
 //   PUSHMPC_TEST_OFF=idle no gap between two submits counts as a pause, so this PC's load cannot change which frames are planned together
-// --drawn K: the synthetic source (a --scene too) holds each picture for K frames (drawings on twos, threes). With --check 1, --cut N (a multiple
+// --drawn K[,AT:M ...]: the synthetic source (a --scene too) holds each picture for K frames (drawings on twos, threes), from source AT for M. With --check 1, --cut N (a multiple
 //   of K) and PUSHMPC_TEST_OFF=vetoes,budget the source repair lays its span streams' pictures over the held frames right before the
 //   cut: the REPAIR line says whether each is the one whole picture before the cut (PUSHMPC_SPAN_STREAM=flow | fsr | frc picks the stream)
 // --flash N: from frame N on the synthetic picture is 60 codes brighter, the same shot (the jump into a flash, with Flash protection on)
@@ -390,7 +390,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     SpanLook spanLook; bool spanCheck = false;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0, drawn = 1, flashAt = 0, flashLen = UINT64_MAX, redraw = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
+    std::vector<std::pair<uint64_t, uint64_t>> drawnFrom; uint64_t cutAt = 0, drawn = 1, flashAt = 0, flashLen = UINT64_MAX, redraw = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
     uint64_t stepAt = 0, stepOut = UINT64_MAX, shown = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
     std::vector<std::pair<uint64_t, std::function<void(PushCoreSettings&)>>> live;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live changes (after source N)
@@ -420,7 +420,12 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--flash") { flashAt = uint64_t(_wtoi64(v.c_str())); continue; }
         if (k == L"--flash-len") { flashLen = uint64_t(_wtoi64(v.c_str())); continue; }
         if (k == L"--redraw") { redraw = uint64_t(_wtoi64(v.c_str())); continue; }
-        if (k == L"--drawn") { drawn = uint64_t(std::max(1, _wtoi(v.c_str()))); continue; }
+        if (k == L"--drawn") {
+            drawn = uint64_t(std::max(1, _wtoi(v.c_str())));
+            for (size_t c = v.find(L','); c != std::wstring::npos; c = v.find(L',', c + 1))
+                drawnFrom.emplace_back(uint64_t(_wtoi(v.c_str() + c + 1)), uint64_t(std::max(1, _wtoi(v.c_str() + v.find(L':', c) + 1))));
+            continue;
+        }
         if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; swscanf_s(v.c_str(), L"%*d,%f,%f,%f", &synMeta[0], &synMeta[1], &synMeta[2]); continue; }
         if (k == L"--check") { checkMotion = _wtoi(v.c_str()) != 0; continue; }
         if (k == L"--selftest") { selfTest = v; continue; }
@@ -744,9 +749,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     bool eof = false;
     double decodeMs = 0; uint64_t decodedCount = 0;
+    auto drawingOf = [&](uint64_t i) { uint64_t at = 0, k = drawn; for (const auto& [a, m] : drawnFrom) if (i >= a) { at = a; k = m; } return at + (i - at) / k * k; };
     auto synRgb = [&](uint64_t i) {   // the synthetic picture of source frame i (the HDR one is static: --synth-hdr)
         std::vector<uint8_t> rgb;
-        const double drawnAt = double(i / drawn * drawn);
+        const double drawnAt = double(drawingOf(i));
         if (synHdr) {}
         else if (hudWanted) hud.rgb(drawnAt / double(fine), rgb);
         else syn.rgb(drawnAt, cutAt && i >= cutAt ? 1 : 0, rgb);
@@ -754,7 +760,7 @@ int wmain(int argc, wchar_t** argv) {
         return rgb;
     };
     std::vector<std::vector<uint8_t>> pictures;   // --prepared
-    if (synthetic && prepared) for (uint64_t i = 0; i < maxFrames; ++i) pictures.push_back(i % drawn ? pictures.back() : synRgb(i));
+    if (synthetic && prepared) for (uint64_t i = 0; i < maxFrames; ++i) pictures.push_back(drawingOf(i) != i ? pictures.back() : synRgb(i));
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
             std::vector<uint8_t> rgb = synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex);

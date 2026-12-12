@@ -65,7 +65,7 @@ public:
         const GpuInfo& g = Probe();
         if (!g.driver) { why = g.why; return false; }
         if (!g.runtime) { why = "NVIDIA's Video Effects runtime is not installed (" + g.runtimeWhy + ")"; return false; }
-        Settings s = LoadSettings([](const char* n) { return pmvs::ReadSetting(n); });
+        Settings s = LoadSettings();   // this system's own store, as every engine
         s.hudLock = m_cfg.hudLock;   // HUD Lock: Kodi's own setting (hudlock)
         if (m_cfg.smoother == 1) s.smoother = 1;
         else if (m_cfg.smoother >= 2) s.smoother = std::clamp(m_cfg.smoother, 2, 8);

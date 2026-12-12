@@ -68,6 +68,6 @@
         if (!merged && grainMergeKnob())   // P675g TEST ONLY: which held frames went out unmerged
             veyra::log::info("pushcore", std::format("grain merge: unmerged hold frame pts {} seq {} (its own discontinuity flag {}); unmerged {} so far", h.pts, h.seq, (h.flags & PUSHCORE_SUBMIT_DISCONTINUITY) ? 1 : 0, gmHeldPlain));
         const int rc = processFrame(h.slot, copyValue, h.pts, h.flags, h.haveTiming ? &h.timing : nullptr, multiplier, 1, multiplier, h.seq, t0);
-        if (rc == PUSHCORE_OK && heldDetecting()) detectorRead(h.seq);   // P664g (route E): the held-frame results up to the frame that left
+        if (rc == PUSHCORE_OK && heldDetecting(routeReads())) detectorRead(h.seq);   // P664g (route E): the held-frame results up to the frame that left
         return rc;
     }

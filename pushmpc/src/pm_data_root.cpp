@@ -1,4 +1,4 @@
-// pm_data_root.cpp: the Windows bodies of pm_data_root.h (the data root, the stored ML runtime setting, the live runtime
+// pm_data_root.cpp: the Windows bodies of pm_data_root.h (the data root, the stored ML runtime row, the live runtime
 // pick). Linked as the static library pm_data_root (cmake/pm_data_root.cmake) into each binary, never a shared DLL: the
 // module walk resolves the binary that holds &StoredMlRuntime, i.e. the one that linked this file.
 #if defined(_WIN32)
@@ -9,6 +9,7 @@
 #include <shlobj.h>
 #include <knownfolders.h>
 #include "../include/pushmpc/pm_data_root.h"
+#include "platform/store/registry.h"   // LoadSettings: the one reader of the stored settings
 
 namespace pm {
 
@@ -31,12 +32,7 @@ std::wstring DataRoot()
     return la.empty() ? std::wstring() : DataRootWin(la);
 }
 
-std::filesystem::path StoredMlRuntime()
-{
-    wchar_t buf[1024]{};
-    DWORD size = sizeof(buf);
-    return RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS ? buf : L"";
-}
+std::filesystem::path StoredMlRuntime() { return LoadSettings().mlRuntime; }   // the settings row MlRuntime, by the one reader
 
 std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored, const MlMarks& marks)
 {

@@ -472,20 +472,8 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     if (!rateNote.empty()) Log(rateNote);
     const pmvs::StreamMemo cdMemo = pmvs::Recall(cdKey);
     const VSVideoInfo* vi = &viM;
-    PortableSettings s = LoadPortableSettings();
     std::string overrides;
-    if (const std::string v = PArg(in, a, "enable"); !v.empty()) { s.enable = ParseBool(v, s.enable); overrides += " enable=" + v; }
-    if (const std::string v = PArg(in, a, "smoother"); !v.empty()) { s.smoother = ParseSmoother(v, s.smoother); overrides += " smoother=" + v; }
-    if (const std::string v = PArg(in, a, "portable_quality"); !v.empty()) { s.quality = ParseQuality(v, s.quality); overrides += " portable_quality=" + v; }
-    if (const std::string v = PArg(in, a, "portable_threads"); !v.empty()) { const int t = std::atoi(v.c_str()); s.threads = t > 0 && t <= 64 ? t : 0; overrides += " portable_threads=" + v; }
-    if (const std::string v = PArg(in, a, "portable_device"); !v.empty()) { s.device = v; overrides += " portable_device=" + v; }
-    if (const std::string v = PArg(in, a, "upscaler"); !v.empty()) { s.upscaler = LowerAscii(v); overrides += " upscaler=" + v; }
-    if (const std::string v = PArg(in, a, "target"); !v.empty()) { s.target = LowerAscii(v); overrides += " target=" + v; }
-    if (const std::string v = PArg(in, a, "dedup"); !v.empty()) { s.dedup = ParseTri(v, s.dedup); overrides += " dedup=" + v; }
-    if (const std::string v = PArg(in, a, "subtitle_hold"); !v.empty()) { s.subtitleHold = ParseTri(v, s.subtitleHold); overrides += " subtitle_hold=" + v; }
-    if (const std::string v = PArg(in, a, "motion"); !v.empty()) { s.motion = LowerAscii(v); overrides += " motion=" + v; }
-    if (const std::string v = PArg(in, a, "hud_lock"); !v.empty()) { s.hudLock = ParseTri(v, s.hudLock); overrides += " hud_lock=" + v; }
-    if (const std::string v = PArg(in, a, "flash_protection"); !v.empty()) { s.holdTransients = ParseTri(v, s.holdTransients); overrides += " flash_protection=" + v; }
+    PortableSettings s = PortableSettingsWith([&](const char* n) { return PArg(in, a, n); }, pm::kRouteCount, &overrides);
     Log("backend: " + why);
     if (!s.enable) {
         Log("portable: PushMPC is off (Enable = 0): the clip passes through");

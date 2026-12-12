@@ -35,8 +35,8 @@ public:
     // what the repair reads; all of it lives as long as the stage
     struct Reads {
         const OpenConfig* config = nullptr; const SourceInterval* interval = nullptr; const IngressRing* slots = nullptr;
-        HeldRoute* route = nullptr;                                    // the frames that wait, the drawn evidence (a planned frame adds its own)
-        HoldComposeStage* hold = nullptr; const std::atomic<bool>* drawnNow = nullptr;   // the animation mode; it is told each whole lay-in (wholeLaidOf)
+        HeldRoute* route = nullptr; HeldQueue* queue = nullptr;        // the drawn evidence (a planned frame adds its own); the frames that wait
+        HoldComposeStage* hold = nullptr; const std::atomic<bool>* drawnNow = nullptr;   // the animation mode; it is told each whole lay-in (laidWhole)
         const FramePlanner* planner = nullptr; StageTiming* timing = nullptr; pushmpc::stagecost::Window* costFull = nullptr;
         std::function<bool(uint64_t, PlanResult&)> takePlan;           // a frame's plan through the held route's still gate, asked when its turn comes
     };
@@ -75,7 +75,7 @@ public:
     bool takeRepaired(uint64_t seq) { return repairedSeq.erase(seq) != 0; }          // once, when the frame goes to the graph
     double takePendingMs() { return std::exchange(pendingRepairMs, 0.0); }           // the repair queued ahead of the next frame's graph work
     void drop() { repJob = {}; repSeq.Reset(); layIn = {}; }                         // the queue is emptied: no frame under repair
-    SpanKeys& seekKeys() { return keys; }                                            // a seek, a queue that starts over: the core calls their forget()
+    SpanKeys& seekKeys() { return keys; }                                            // what StartOver (frame_keys.h) forgets with the queue
     void warmed() { repairedSeq.clear(); pendingRepairMs = 0; }                      // the warm-up's frames are not the stream's
 
     void collectRepairTimes();
@@ -136,7 +136,7 @@ private:
     uint64_t lowEager = 0;
     // ---- RGB copies, the midpoint and the span stream's line pass
     pushmpc::RegionRepair repairPass;
-    std::vector<RgbSlot> rgbSlots;                             // the RGB copies (which frame each holds: keys.rgb)
+    std::vector<RgbSlot> rgbSlots;                             // the RGB copies (which frame and version each holds: keys.rgb)
     SpanKeys keys;                                             // every frame key above and below: a seek forgets them
     RgbSlot repSlots[pushmpc::RegionRepair::kMaxParts];        // the span stream's frames of this source frame's parts
     // Midpoint-only span streams (2x black boxes; HeldFrames.h PlanMidpoints): AMD AMF FRC (AMD driver) or FSR 3.1 frame

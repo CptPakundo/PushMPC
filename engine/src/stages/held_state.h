@@ -1,4 +1,4 @@
-// held_state.h: the state of held-frame re-timing: the queue, the route's gate, the marks and their still gate, the ledgers its log lines are made from
+// held_state.h: the state of held-frame re-timing: the queue, the marks and their still gate, the ledgers its log lines are made from
 #pragma once
 #include "engine/src/core_types.h"
 #include "veyra/Log.h"
@@ -20,7 +20,6 @@ struct HeldRoute {
     bool swapOpen = false;                 // P290: opened by a seamless swap (pushcore_swap_next_open), next to a playing graph
     bool warmReduced = false;              // P290 (a2): the swap's warm-up frame-generation groups run midpoint only
     bool fastAsked = false;                // P477: this graph asked the engine for the VFG fast model (it may still decline it)
-    pushmpc::held::Retimer retimer;
     static constexpr uint32_t kRatioPairs = 240;   // the pairs the held ratio looks back over
     pushmpc::held::HeldRatio heldRatio{kRatioPairs};
     // round 16 (HeldFrames.h RepeatCadence): a repeat the strict test misses (a 24p-in-29.97 pulldown repeat coded with
@@ -29,23 +28,15 @@ struct HeldRoute {
     pushmpc::HeldDetector held2;           // s against s - 2 (whole-frame numbers only)
     bool held2Ok = false;
     int prevIngestSlot2 = -1;              // the slot of the frame two before (-1: a discontinuity between)
-    std::deque<Pending> pendingIn;         // ingested, the test result not read yet
     Pending gmQPending;                    // P686g TEST ONLY (route Q): the q held frame's queue entry, built at its own ingest
-    std::map<uint64_t, Pending> waiting;   // tested: waiting for the next distinct frame, or for the graph
-    std::deque<ReadyGraph> readyGraph;     // to the graph, in order, when it has a slot
-    static constexpr size_t kMaxQueued = pushmpc::held::kLookahead + pushmpc::held::kCascadeLookahead + 3;   // waiting held frames + the repair's lookahead (the cascade: 6) + tested + new (12; 9 before)
     int prevIngestSlot = -1;              // the ingress slot of the source frame before (the test's reference)
     int pumpError = PUSHCORE_OK;           // a graph failure while canSubmit fed the graph: the next submit returns it
     uint64_t ingestSeq = 0;
     Clock::time_point lastIngest{};
     bool heldLogged = false;
-    // Animation Auto (heldFrames 1): the route (this queue, the planner, the hold compose, the source repair) runs only
-    // while held drawings are found (HeldFrames.h RouteGate); until then frames go to the graph as with Animation Off and
-    // only the held-frame test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2):
-    // armed from the first frame (not on the quick-start graph: once the full setup takes over). The gate lives as long as
-    // the instance (a reload or a seek keeps what it measured); a full
-    // graph after a quick start begins with the quick graph's (round 8, pushcore_routeHandover).
-    pushmpc::held::RouteGate routeGate;
+    // Animation Auto: until the route arms (held_queue.h routeGate) frames go to the graph as with Animation Off and only the held-frame
+    // test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2): armed from the first frame (not on
+    // the quick-start graph: once the full setup takes over).
     // Round 8: the quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the gate measures, the route never arms (HeldFrames.h
     // RouteArmed); pushcore_routeHandover hands the gate to the full graph (carryPending: the full graph's first frame logs
     // where it starts) or ends the quick role when no full graph comes (armLogPending: an arm then is logged at the next frame)
@@ -87,6 +78,16 @@ struct HeldRoute {
         if (trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", seq, double(pts) / 1e7,
             plan.repeat ? "a repeat (none)" : plan.wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
     }
+    // the route's gates, asked with what they read of the core: Animation (heldFrames; 0 without settings), FG running at 2x or more, the
+    // hold stage's sides on and its live transient test wanting the queue (HoldComposeStage::transientsWanted)
+    struct Reads { bool haveSettings = false; uint32_t heldFrames = 0; bool fgRunning = false, holdOn = false, transientsWanted = false, gateArmed = false; };
+    bool heldDetecting(const Reads& r) const { return heldEligible && r.haveSettings && r.heldFrames != 0 && r.fgRunning && !warming; }
+    bool routeArmed(const Reads& r) const { return pushmpc::held::RouteArmed(r.haveSettings, r.heldFrames, r.gateArmed, quickGraph); }
+    bool retimingOn(const Reads& r) const { return heldDetecting(r) && routeArmed(r); }
+    bool holdActive(const Reads& r) const { return r.holdOn && retimingOn(r); }   // the planner's hold plans (the armed route)
+    bool queueOn(const Reads& r) const { return heldDetecting(r) && (routeArmed(r) || r.transientsWanted); }   // the armed route or the live flash / impact hold
+    bool transientOnly(const Reads& r) const { return queueOn(r) && !routeArmed(r); }
+    bool composeOn(const Reads& r) const { return r.holdOn && queueOn(r); }
     void routeProof(uint64_t seq, int64_t pts, const char* how) {
         if (routeProofLogged) return;
         routeProofLogged = true;

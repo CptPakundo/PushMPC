@@ -21,14 +21,14 @@ constexpr double k100nsPerMs = 10000.0;
 void FramePlanner::queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts, bool repeat, bool drawn) {
     if (!planner.joinable()) return;
     {
-        std::lock_guard<std::mutex> lk(planMx);
+        std::lock_guard<std::mutex> lk(book.mx);
         PlanJob j; j.seq = seq; j.wholly = wholly; j.repeat = repeat; j.drawn = drawn; j.pts = pts; j.grid = std::move(grid);
         book.queue(std::move(j), uint64_t(pushmpc::held::kLookahead));
     }
     planCv.notify_all();
 }
 bool FramePlanner::planReady(uint64_t seq, const Ask& ask) {
-    std::lock_guard<std::mutex> lk(planMx);
+    std::lock_guard<std::mutex> lk(book.mx);
     if (ask.final && book.queueRest(seq)) planCv.notify_all();
     pushmpc::held::PlanView v;
     v.havePlan = book.plans.count(seq) != 0;
@@ -47,7 +47,7 @@ bool FramePlanner::planReady(uint64_t seq, const Ask& ask) {
     return ok;
 }
 bool FramePlanner::takePlan(uint64_t seq, PlanResult& out) {
-    std::lock_guard<std::mutex> lk(planMx);
+    std::lock_guard<std::mutex> lk(book.mx);
     return book.take(seq, out);
 }
 void FramePlanner::start(const HoldSides& holds, bool repairs, TestOff off) {
@@ -55,21 +55,17 @@ void FramePlanner::start(const HoldSides& holds, bool repairs, TestOff off) {
     if (planner.joinable()) return;   // the holds started it, the source repair joins
     holds_ = holds; off_ = off;
     if (holds.on) { showClass.Reset(); animClassNow = 0; holdScrollPairs = 0; }
-    { std::lock_guard<std::mutex> lk(planMx); planStop = false; book.restart(); }
+    { std::lock_guard<std::mutex> lk(book.mx); planStop = false; book.restart(); }
     planner = std::thread([this] { plannerLoop(); });
 }
 void FramePlanner::stop() {
     if (!planner.joinable()) return;
-    { std::lock_guard<std::mutex> lk(planMx); planStop = true; }
+    { std::lock_guard<std::mutex> lk(book.mx); planStop = true; }
     planCv.notify_all();
     planner.join();
 }
-void FramePlanner::forget() {
-    std::lock_guard<std::mutex> lk(planMx);
-    book.forget();
-}
 FramePlanner::Backlog FramePlanner::backlog() {
-    std::lock_guard<std::mutex> lk(planMx);
+    std::lock_guard<std::mutex> lk(book.mx);
     return { book.jobs.size(), book.lastQueued, book.lastPlanDone, book.anyQueued, book.anyPlanDone };
 }
 void FramePlanner::plannerLoop() {
@@ -79,7 +75,7 @@ void FramePlanner::plannerLoop() {
     for (;;) {
         PlanJob j;
         {
-            std::unique_lock<std::mutex> lk(planMx);
+            std::unique_lock<std::mutex> lk(book.mx);
             planCv.wait(lk, [&] { return planStop || !book.jobs.empty(); });
             if (planStop) return;
             plBacklogMax = std::max(plBacklogMax, book.jobs.size());
@@ -114,7 +110,7 @@ void FramePlanner::plannerLoop() {
         }
         { const double ms = msSince(jobT); ++plPlanN; plPlanMs += ms; plPlanMax = std::max(plPlanMax, ms); }
         {
-            std::lock_guard<std::mutex> lk(planMx);
+            std::lock_guard<std::mutex> lk(book.mx);
             book.done(j, std::move(r), kPlansKept);
         }
         planCv.notify_all();

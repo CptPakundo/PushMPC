@@ -13,7 +13,7 @@
 name: vendor-paths
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'engine/tools/vsr_gate_probe*', 'pushmpc/include/**', 'engine/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'cmake/**', 'filter/src/**', 'routes/dshow/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'engine/src/**', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'engine/tools/vsr_gate_probe*', 'pushmpc/include/**', 'engine/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'cmake/**', 'filter/src/**', 'routes/dshow/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'scripts/check-structure.py', 'scripts/structure.json', 'scripts/structure-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'engine/src/**', '.github/workflows/vendor-paths.yml']
   workflow_dispatch:
 
 concurrency:
@@ -43,7 +43,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & repo/scripts/run-tests.ps1 .\auto_test.exe "$env:RUNNER_TEMP\contract\logic_test.exe"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: check-size (big files only shrink against scripts/size-baseline.json; module files capped; bare numbers only go down)
+      - name: check-size (big files only shrink against scripts/size-baseline.json; module files capped; bare numbers only go down; structure guards)
         timeout-minutes: 5
         env: { BEFORE: '${{ github.event.before }}', REF: '${{ github.ref }}' }
         run: |

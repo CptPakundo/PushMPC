@@ -36,14 +36,14 @@ static bool parseSide(std::string v, pushmpc::held::AnimMode& m, uint32_t& f) {
 }
 void HoldComposeStage::modes(bool flashOnly) {
     using namespace pushmpc::held;
-    holdSplit = false; holdSwapAt = UINT64_MAX;
+    sides_.split = false; holdSwapAt = UINT64_MAX;
     const AnimMode mode = !config_->haveSettings ? AnimMode::Full : config_->settings.animationMode == PUSHCORE_ANIM_CAMERA_ONLY ? AnimMode::CameraOnly : config_->settings.animationMode == PUSHCORE_ANIM_OFF ? AnimMode::Off : AnimMode::Full;
     const uint32_t flags = config_->haveSettings ? config_->settings.holdFlags : 0u;
-    holdMode[0] = holdMode[1] = mode; holdFlg[0] = holdFlg[1] = flags;
+    sides_.mode[0] = sides_.mode[1] = mode; sides_.flags[0] = sides_.flags[1] = flags;
     if (flashOnly) {
         // P40: Animation Off: the flash / impact hold only (whatever else the caller set: no mode, no other hold, no split)
-        holdMode[0] = holdMode[1] = AnimMode::Full;
-        holdFlg[0] = holdFlg[1] = flags & (kHoldTransients | kHoldLiveTransients);
+        sides_.mode[0] = sides_.mode[1] = AnimMode::Full;
+        sides_.flags[0] = sides_.flags[1] = flags & (kHoldTransients | kHoldLiveTransients);
         return;
     }
     std::string split;
@@ -57,8 +57,8 @@ void HoldComposeStage::modes(bool flashOnly) {
     if (bar != std::string::npos) {
         AnimMode m[2] = { mode, mode }; uint32_t f[2] = { flags, flags };
         if (parseSide(split.substr(0, bar), m[0], f[0]) && parseSide(split.substr(bar + 1), m[1], f[1])) {
-            holdSplit = true;
-            for (int i = 0; i < 2; ++i) { holdMode[i] = m[i]; holdFlg[i] = f[i]; }
+            sides_.split = true;
+            for (int i = 0; i < 2; ++i) { sides_.mode[i] = m[i]; sides_.flags[i] = f[i]; }
             if (const char* sw = std::getenv("PUSHMPC_AB_SWAP")) holdSwapAt = std::strtoull(sw, nullptr, 10);
             veyra::log::info("pushcore", std::format("verdict split: left \"{}\", right \"{}\"{}", split.substr(0, bar), split.substr(bar + 1),
                 holdSwapAt != UINT64_MAX ? std::format(", sides swap at source frame {}", holdSwapAt) : std::string()));
@@ -68,15 +68,15 @@ void HoldComposeStage::modes(bool flashOnly) {
 bool HoldComposeStage::open(Device11& device) {
     using namespace pushmpc::held;
     if (!holdPass.ready() && !holdPass.init(device.d11.Get())) { veyra::log::warn("pushcore", "hold compose unavailable: " + holdPass.why()); return false; }
-    holdOn = true;
+    sides_.on = true;
     holdPrevReal = nullptr; holdReady.clear();
     (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
     holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdUnexplPairs = 0; holdAfterLayIn = 0; wholeLaidOf.clear(); holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdGuardHeld = 0; holdGuardUnknown = 0; holdShed = false; holdOverLogged = false;
     auto modeName = [](AnimMode m) { return m == AnimMode::CameraOnly ? "Camera only" : m == AnimMode::Off ? "Off" : "Full"; };
-    veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, unexplained objects (pop-in) {}, line art {}{}", modeName(holdMode[0]),
-        (holdFlg[0] & kHoldTransients) ? "on" : "off", (holdFlg[0] & kHoldLiveTransients) ? " (flash / impact on every video)" : "",
-        (holdFlg[0] & kHoldUnexplained) ? "on" : "off",
-        (holdFlg[0] & kHoldLineArt) ? "on" : "off", holdSplit ? " (verdict split: see above)" : ""));
+    veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, unexplained objects (pop-in) {}, line art {}{}", modeName(sides_.mode[0]),
+        (sides_.flags[0] & kHoldTransients) ? "on" : "off", (sides_.flags[0] & kHoldLiveTransients) ? " (flash / impact on every video)" : "",
+        (sides_.flags[0] & kHoldUnexplained) ? "on" : "off",
+        (sides_.flags[0] & kHoldLineArt) ? "on" : "off", sides_.split ? " (verdict split: see above)" : ""));
     return true;
 }
 void HoldComposeStage::budget(const Budget& at) {
@@ -112,10 +112,20 @@ bool HoldComposeStage::holdDeferOn() {
 }
 // the split: a side that runs Off gets no source repair (its half of every part's mask is given back); P51: a Camera only
 // side keeps the whole-frame plans (the only ones laid in on any side since round 18: LayInPartFor)
+bool HoldComposeStage::takePlan(FramePlanner& planner, HeldRoute& route, TransientState& transients, uint32_t heldFrames, uint64_t seq, PlanResult& out) {
+    if (!planner.takePlan(seq, out)) return false;
+    if (sides_.on) {
+        // P40: where the content is not drawn (the live-action gate closed), a flash / impact hold needs the still gate
+        if (transientsWanted() && !route.animationGate(heldFrames)) { transients.stillFilter(seq, out.hold[0]); transients.stillFilter(seq, out.hold[1]); }
+        taken(seq, std::move(out.hold[0]), std::move(out.hold[1]));
+    }
+    if (sides_.split) clipRepairToSplit(out, seq);
+    return true;
+}
 void HoldComposeStage::clipRepairToSplit(PlanResult& r, uint64_t seq) const {
     using pushmpc::held::AnimMode;
     const bool swap = seq >= holdSwapAt;
-    const AnimMode mL = holdMode[swap ? 1 : 0], mR = holdMode[swap ? 0 : 1];
+    const AnimMode mL = sides_.mode[swap ? 1 : 0], mR = sides_.mode[swap ? 0 : 1];
     const bool fullL = mL != AnimMode::Off, fullR = mR != AnimMode::Off;
     if (fullL && fullR) return;
     for (auto& g : r.groups) {
@@ -147,7 +157,7 @@ int HoldComposeStage::composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& gr
     // P51: the pair right after a whole-frame lay-in that ends here moves only the rest of the step (HoldPlan.h
     // CameraAfterLayIn); Camera only's held drawings follow that (Full's plans as before)
     if (auto laid = wholeLaidOf.find(seq - 1); laid != wholeLaidOf.end()) {
-        if (laid->second.second == seq) for (int i = 0; i < 2; ++i) if (holdMode[i] == AnimMode::CameraOnly) { CameraAfterLayIn(hp[size_t(i)], laid->second.first); ++holdAfterLayIn; }
+        if (laid->second.second == seq) for (int i = 0; i < 2; ++i) if (sides_.mode[i] == AnimMode::CameraOnly) { CameraAfterLayIn(hp[size_t(i)], laid->second.first); ++holdAfterLayIn; }
         wholeLaidOf.erase(laid);
     }
     const bool anim = drawn;
@@ -157,13 +167,13 @@ int HoldComposeStage::composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& gr
     if (shed) ++holdShedPairs;
     HoldJob job;
     job.drawn = anim; job.shed = shed;
-    const int sides = holdSplit ? 2 : 1;
-    bool any = holdSplit;   // the split draws its divider on every generated frame
+    const int sides = sides_.split ? 2 : 1;
+    bool any = sides_.split;   // the split draws its divider on every generated frame
     for (int i = 0; i < sides; ++i) {
         const HoldPlan& p = hp[size_t(i)];
-        job.side[i] = uint32_t(swap ? 1 - i : i); job.flags[i] = holdFlg[i];
+        job.side[i] = uint32_t(swap ? 1 - i : i); job.flags[i] = sides_.flags[i];
         if (!p.whole && p.cells > 0 && !anim) ++holdGated;
-        const ComposePick want = PickCompose(p, holdFlg[i], anim, shed, 0);   // the guard is asked when the pair is composed
+        const ComposePick want = PickCompose(p, sides_.flags[i], anim, shed, 0);   // the guard is asked when the pair is composed
         any = any || want.hold || want.line;
     }
     if (!any) return PUSHCORE_OK;
@@ -196,7 +206,7 @@ int HoldComposeStage::composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& gr
 void HoldComposeStage::runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B) {
     using namespace pushmpc::held;
     using veyra::pipeline::FrameKind;
-    const int sides = holdSplit ? 2 : 1;
+    const int sides = sides_.split ? 2 : 1;
     const int ct = timing_->routeTimer.begin(w.imm.Get(), b.sourceIndex);
     const float out2src = config_->stream.width ? float(graph.workWidth()) / float(config_->stream.width) : 1.f;
     const float px = cells_->px.load() * out2src;
@@ -219,7 +229,7 @@ void HoldComposeStage::runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& gra
             const ComposePick pick = PickCompose(p, j.flags[k], j.drawn, j.shed, guard);
             pushmpc::HoldCompose::Pass pass;
             pass.t = t; pass.camX = p.camDx * px; pass.camY = p.camDy * px; pass.camScale = p.camScale;
-            if (holdSplit) { pass.split = 0.5f * float(graph.workWidth()); pass.side = j.side[k]; if (k == 0) pass.flags |= pushmpc::HoldCompose::kDivider; }
+            if (sides_.split) { pass.split = 0.5f * float(graph.workWidth()); pass.side = j.side[k]; if (k == 0) pass.flags |= pushmpc::HoldCompose::kDivider; }
             if (pick.hold) {
                 pass.flags |= p.whole ? pushmpc::HoldCompose::kWhole : pushmpc::HoldCompose::kMask;
                 if (p.nearest) pass.flags |= pushmpc::HoldCompose::kNearest;

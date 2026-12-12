@@ -1,0 +1,75 @@
+enable (option): On=1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Off=0
+smoother (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | 1>Off=0 | 1x>Off=0 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | 9>9=9 | ~junk~>Off=0 | 1>Off=0 | 17>Off=0 | 33>Off=0
+sharper (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | 2.5>2=2 | ~junk~>Off=0 | 0>Off=0 | 5>Off=0 | 9>Off=0
+cleanUp (store): Off=0 | Off>Off=0 | Custom>Custom=1 | Auto>Auto=2 | On>Custom=1 | 1>Custom=1 | 0>Off=0 | true>Custom=1 | yes>Custom=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Off=0
+nrTone (store): =-1 | >=-1 | 0.5>0.50=0.5 | ~junk~>=-1 | -1>=-1 | 2>=-1 | 3>=-1
+nrStructure (store): =-1 | >=-1 | 0.5>0.50=0.5 | ~junk~>=-1 | -1>=-1 | 2>=-1 | 3>=-1
+nrPreset (store): Balanced=1 | Subtle>Subtle=0 | Balanced>Balanced=1 | Transformative>Transformative=2 | Maximum>Maximum=3 | ~junk~>Balanced=1
+nrPriority (store): Visuals=0 | Visuals>Visuals=0 | Performance>Performance=1 | PreferVisuals>Visuals=0 | PreferPerformance>Performance=1 | ~junk~>Visuals=0
+nrHdrProtect (option): =-1 | >=-1 | Off>Off=0 | On>On=1 | Auto>=-1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+hdrCurve (store):  | > | Off> | false> | no> | 0> | none> | ~junk~>~junk~
+sdrToHdr (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+hdrBoost (store): Auto=0 | Auto>Auto=0 | Off>Off=1 | Low>Low=2 | Medium>Medium=3 | High>High=4 | false>Off=1 | no>Off=1 | 0>Off=1 | none>Off=1 | ~junk~>Auto=0
+hdrMethod (store): Auto=0 | Auto>Auto=0 | RTX>RTX=1 | RTX Video HDR>RTX=1 | ~junk~>Auto=0
+sdrGamma24 (store): 2.2=0 | 2.2>2.2=0 | 2.4>2.4=1 | ~junk~>2.2=0
+hdrToSdr (store): Auto=0 | Auto>Auto=0 | Player>Player=1 | PushMPC>PushMPC=2 | Renderer>Player=1 | ~junk~>Auto=0
+hdrLimit (store): On=1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+osd (store): Brief=1 | Off>Off=0 | Brief>Brief=1 | Always>Always=2 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Brief=1
+osdDetail (store): Basic=0 | Basic>Basic=0 | Detailed>Detailed=1 | Stats>Stats=2 | ~junk~>Basic=0
+osdCorner (store): TopLeft=0 | TopLeft>TopLeft=0 | TopRight>TopRight=1 | ~junk~>TopLeft=0
+onBattery (store): Light=0 | Light>Light=0 | Same>Same=1 | ~junk~>Light=0
+hdrPin (store): Everywhere=2 | Off>Off=0 | PushMPC>PushMPC=1 | Everywhere>Everywhere=2 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Everywhere=2
+displayPeak (option): Auto=0 | Auto>Auto=0 | 5050>5050=5050 | ~junk~>Auto=0 | 99>Auto=0 | 10001>Auto=0 | 20001>Auto=0
+fgQuality (option): Auto=3 | Low>Low=0 | Medium>Medium=1 | High>High=2 | Auto>Auto=3 | ~junk~>High=2
+preset (option): Visuals=0 | Visuals>Visuals=0 | Smoothness>Smoothness=1 | PreferVisuals>Visuals=0 | Balanced>Visuals=0 | PreferSmoothness>Smoothness=1 | Performance>Smoothness=1 | PreferPerformance>Smoothness=1 | ~junk~>Smoothness=1
+fgMethod (option): Auto=0 | Auto>Auto=0 | VFG>VFG=1 | DLSSG>DLSSG=2 | PushFlow>PushFlow=3 | FSR>FSR=4 | AMDFRC>AMDFRC=5 | NVOF>NVOF=6 | XeFG>XeFG=7 | VPL>VPL=8 | HELIXFG>HELIXFG=9 | DLSS-G>DLSSG=2 | FRC>AMDFRC=5 | XeSSFG>XeFG=7 | opticalflow>NVOF=6 | optical-flow>NVOF=6 | fsr1>FSR=4 | VFG-EMA>Auto=-1 | DmlVfg>Auto=-1 | VfgEma>Auto=-1 | VfgPort>Auto=-1 | ~junk~>XeFG=7
+vrr (store): Auto=0 | Auto>Auto=0 | On>On=1 | Off>Off=2 | true>On=1 | yes>On=1 | false>Off=2 | no>Off=2 | 0>Off=2 | none>Off=2 | ~junk~>Auto=0
+upscaler (option): Auto=0 | Auto>Auto=0 | RTX>RTX=1 | FSR>FSR=2 | NIS>NIS=3 | XeSS>XeSS=4 | IntelVSR>IntelVSR=5 | Anime>Anime=7 | DLSS>DLSS=9 | IVSR>IntelVSR=5 | fsr1>FSR=2 | Off>Auto=-1 | On>Auto=0 | 1>Auto=0 | ~junk~>IntelVSR=5
+animeModel (store): Auto | Auto>Auto | ~junk~>~junk~
+target (option): Screen=0 | Screen>Screen=0 | 1440p>1440p=1 | 4K>4K=2 | 5K>5K=3 | 2160p>4K=2 | ~junk~>5K=3
+strength (store): Strong=2 | Subtle>Subtle=0 | Balanced>Balanced=1 | Strong>Strong=2 | Light>Subtle=0 | Medium>Balanced=1 | ~junk~>Strong=2
+vsrStyle (option): Auto=3 | Standard>Standard=0 | HighBitrate>HighBitrate=1 | Streaming>Streaming=2 | Auto>Auto=3 | High bitrate>HighBitrate=1 | ~junk~>HighBitrate=1
+deband (store): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Auto=-1
+debandStrength (store): Medium=1 | Low>Low=0 | Medium>Medium=1 | High>High=2 | ~junk~>Medium=1
+grainRemoval (store): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Auto=-1
+grainStrength (store): 0.50=0.5 | 1.025>1.025=1.025 | ~junk~>0.50=0.5 | -0.95>0.50=0.5 | 3>0.50=0.5 | 5>0.50=0.5
+subtitleHold (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+hudLock (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+animation (store): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Auto=-1
+animMode (store): Auto=-1 | Auto>Auto=-1 | Full>Full=0 | CameraOnly>CameraOnly=1 | Off>Off=2 | Camera only>CameraOnly=1 | false>Off=2 | no>Off=2 | 0>Off=2 | none>Off=2 | ~junk~>Auto=-1
+holdTransients (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+holdUnexplained (store): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Auto=-1
+lineArt (store): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Auto=-1
+frameLog (store): Off=0 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Off=0
+fgBorderGuard (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+fgAntiFlicker (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+vsrStrength (option): Auto=-1 | Auto>Auto=-1 | ~junk~>Auto=-1
+upscalerSharpness (option): Auto=-1 | Auto>Auto=-1 | ~junk~>Auto=-1
+smartSr (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+deblur (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Off=0
+videoDenoise (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+hudProtect (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | Center>Center=1 | Regions>Regions=2 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Regions=2
+vfgFlowRes (option): Auto=-1 | Auto>Auto=-1 | 540>540=540 | 720>720=720 | 864>864=864 | 1080>1080=1080 | ~junk~>1080=1080
+vfgHighFlowRes (option): Auto=-1 | Auto>Auto=-1 | 540>540=540 | 480>480=480 | 448>448=448 | 416>416=416 | 384>384=384 | ~junk~>384=384
+vfgMixedTiers (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+vfgFastFallback (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+flowQuality (option): Auto=-1 | Auto>Auto=-1 | Performance>Performance=0 | Balanced>Balanced=1 | Quality>Quality=2 | ~junk~>Quality=2
+nvidiaFlowGrid (option): Auto=-1 | Auto>Auto=-1 | 1>1=1 | 2>2=2 | 4>4=4 | ~junk~>4=4
+amdFlowHalfRes (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+implHud (option): Auto=-1 | Auto>Auto=-1 | PushFps>PushFps=1 | Veyra>Veyra=2 | VeyraDynamic>VeyraDynamic=3 | ~junk~>VeyraDynamic=3
+implSubtitle (option): Auto=-1 | Auto>Auto=-1 | PushFps>PushFps=1 | Veyra>Veyra=2 | ~junk~>Veyra=2
+implRife (option): Auto=-1 | Auto>Auto=-1 | PushFlow>PushFlow=1 | RifeDml>RifeDml=2 | ~junk~>RifeDml=2
+implNis (option): Auto=-1 | Auto>Auto=-1 | Nis>Nis=1 | VeyraNis>VeyraNis=2 | ~junk~>VeyraNis=2
+dedup (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+portableQuality (option): Auto=-1 | Auto>Auto=-1 | Fast>Fast=0 | Balanced>Balanced=1 | High>High=2 | 0>Fast=0 | 1>Balanced=1 | 2>High=2 | ~junk~>High=2
+portableDevice (option):  | > | Auto> | ~junk~>~junk~
+portableMotion (option): Auto=0 | Auto>Auto=0 | Blocks>Blocks=1 | NVOF>NVOF=2 | Hybrid>Hybrid=3 | opticalflow>NVOF=2 | optical-flow>NVOF=2 | ~junk~>Hybrid=3
+portableThreads (option): Auto=0 | Auto>Auto=0 | 32.5>32=32 | ~junk~>Auto=0 | 0>Auto=0 | 65>Auto=0 | 129>Auto=0
+transitionRules (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+noiseFilter (option): Off=0 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+noiseStrength (option): Balanced=0.5 | Subtle>Subtle=0.25 | Balanced>Balanced=0.5 | Strong>Strong=0.75 | Low>Subtle=0.25 | Medium>Balanced=0.5 | High>Strong=0.75 | 0.5>Balanced=0.5 | ~junk~>Strong=0.75 | -1>Strong=0.75 | 2>Strong=0.75 | 3>Strong=0.75
+mlFlowOnce (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+mlLineArt (option): Off=0 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+mlVfgOnly (option): Off=0 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
+mlRuntime (store):  | > | ~junk~>~junk~
+mlModels (store):  | > | ~junk~>~junk~

@@ -32,8 +32,8 @@ bool SourceRepairStage::start(const Ask& ask) {
     const bool useFlow = !useVfg && forced != "fsr" && forced != "frc" && veyra::pushflow::runtimeInstalled(on_.config->runtimeDir);
     if (!useVfg && !useFlow && !midStreamPossible(*gpu_)) { veyra::log::info("pushcore", "source repair off: the graph is not on VFG, PushFlow's runtime is not installed and no midpoint stream (AMD FRC, FSR 3.1) is available (held frames re-timed whole)"); return false; }
     if (repairEnvOff()) { veyra::log::info("pushcore", "source repair off (PUSHMPC_REGION_REPAIR=0)"); return false; }
-    if (!pushmpc::held::HoldRepairWanted(on_.hold->holdOn, on_.hold->holdMode[0], on_.hold->holdMode[1])) { veyra::log::info("pushcore", "source repair off: Animation mode Off (drawings keep their own timing)"); return false; }
-    if (on_.hold->holdOn && pushmpc::held::RepairModeOf(on_.hold->holdMode[0], on_.hold->holdMode[1]) == pushmpc::held::AnimMode::CameraOnly)
+    if (!pushmpc::held::HoldRepairWanted(on_.hold->sides().on, on_.hold->sides().mode[0], on_.hold->sides().mode[1])) { veyra::log::info("pushcore", "source repair off: Animation mode Off (drawings keep their own timing)"); return false; }
+    if (on_.hold->sides().on && pushmpc::held::RepairModeOf(on_.hold->sides().mode[0], on_.hold->sides().mode[1]) == pushmpc::held::AnimMode::CameraOnly)
         veyra::log::info("pushcore", "source repair for Camera only: whole-frame lay-ins only (pulldown repeats and held frames inside camera moves); drawings keep their own timing");
     if (!open(*gpu_)) return false;
     noBudget = ask.noBudget;
@@ -89,7 +89,7 @@ bool SourceRepairStage::start(const Ask& ask) {
         CloseHandle(hd);
         return SUCCEEDED(hr);
     };
-    rgbSlots.assign(kRgbSlots, {}); keys.rgb.assign(kRgbSlots, SpanKeys::kNone);
+    rgbSlots.assign(kRgbSlots, {}); keys.rgb.assign(kRgbSlots, keys.kNone);
     for (auto& sl : rgbSlots) if (!makeShared(sl)) { veyra::log::warn("pushcore", "source repair off: RGB textures"); spanShutdown(); return false; }
     for (auto& rs : repSlots) if (!makeShared(rs)) { veyra::log::warn("pushcore", "source repair off: span texture"); spanShutdown(); return false; }
     if (spanMid && !makeShared(midSlot)) { veyra::log::warn("pushcore", "source repair off: midpoint texture"); spanShutdown(); return false; }

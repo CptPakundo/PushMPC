@@ -76,7 +76,7 @@ extern "C" {
 }
 #include "apple_engine.h"
 #include "backend.h"        // pmvs::kPortableMaxK: the built-in portable engine's ceiling
-#include "platform.h"       // pmvs::ReadSetting: CleanUp / CleanUpStrength (the temporal noise filter)
+#include "platform.h"       // pmvs::ReadSetting, the stored settings
 #include "pmeng.h"
 #include "portable_engine.h"
 
@@ -321,10 +321,9 @@ bool ConfigureApple(Bridge& b, const AVFrame* f, CVPixelBufferRef pb)
     const char* ct = getenv("PUSHMPC_IINA_CONTENT");
     b.srContent = apple::SrContentFor(ct && *ct ? std::string(ct) : pmvs::ReadSetting("Content"), g_contentClass.load());
     c.anime = b.srContent.anime;
-    // the temporal noise filter: settings.ini CleanUp / CleanUpStrength (Auto = off), PUSHMPC_IINA_CLEANUP overrides
-    c.denoise = pmvs::ReadSetting("CleanUp"); c.denoiseStrength = pmvs::ReadSetting("CleanUpStrength");
-    if (const char* cu = getenv("PUSHMPC_IINA_CLEANUP"); cu && *cu) c.denoise = cu;
-    if (c.denoise.empty()) c.denoise = "auto";
+    // the temporal noise filter: settings.ini NoiseFilter / NoiseFilterStrength (off by default), PUSHMPC_IINA_NOISE_FILTER overrides
+    const pmvs::PortableSettings nf = pmvs::PortableSettingsWith([](const char* n) { return std::string(n) == "noise_filter" ? pmvs::EnvA("PUSHMPC_IINA_NOISE_FILTER") : std::string(); });
+    c.denoise = nf.noiseFilter; c.denoiseStrength = nf.noiseStrength;
     b.apple = std::make_unique<apple::Engine>();
     b.apple->log = [](const std::string& m) { Log("%s", m.c_str()); };
     if (!b.apple->Configure(c, err, info)) { b.why = err; b.apple.reset(); return false; }
@@ -416,7 +415,7 @@ bool ConfigureModule(Bridge& b, const AVFrame* f, bool vfgOnly = false)
         opts += "smoother=" + std::to_string(b.k) + "\n";
         if (const char* be = getenv("PUSHMPC_IINA_BACKEND"); be && *be) opts += std::string("backend=") + be + "\n";
     }
-    opts += "cleanup=off\npmeng_minor=" + std::to_string(PMENG_ABI_MINOR) + "\n";   // no denoise here: this path shows the source itself as the real frame (subframe 0 is skipped)
+    opts += "noise_filter=off\npmeng_minor=" + std::to_string(PMENG_ABI_MINOR) + "\n";   // no denoise here: this path shows the source itself as the real frame (subframe 0 is skipped)
     char err[512] = {};
     void* h = api->open(&dev, &st, opts.c_str(), &out, err, sizeof(err));
     if (!h && vfgOnly) { Log("VFG-EMA not used: %s", err); return false; }
