@@ -131,6 +131,10 @@ inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadenc
 // P613: the half-step is a LIVE rung on the SAME graph (a live multiplier change stamps no teardown): the live-rung time the swap
 // needs (LiveRungAccum) keeps running across fast -> half, and with no fast model the swap runs behind the half-step
 inline bool LadderLiveRungOn(const LadderPos& p) { return LadderRank(p) > 0; }
+// Auto's upgrade watch (lifted from the tick): it starts at the upgrade, or later at a late reload of the same graph taken over after it;
+// the upgrade did not hold when the ladder is off full groups on any live rung (P498 rung 2, P648 the half too) inside the watch window
+inline int64_t UpgradeWatchStart(int64_t upgradeQpc, int64_t lateAdoptQpc, bool sameGraph) { return upgradeQpc && lateAdoptQpc > upgradeQpc && sameGraph ? lateAdoptQpc : upgradeQpc; }
+inline bool UpgradeDidNotHold(bool armed, double sinceMs, const LadderPos& p) { return armed && sinceMs > step::kParams.upgradeWatchFromMs && sinceMs < step::kParams.upgradeWatchMs && LadderLiveRungOn(p); }
 // P613: no half rung when it would change nothing: the ladder cap off and the applied multiplier already at or below the half
 // (a delivery cap at 4 under k 8 would make the half a no-op rung with no relief)
 inline int LadderHalfAvail(int halfMult, int appliedMult, int ladderCap)

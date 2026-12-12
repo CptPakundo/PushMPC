@@ -1191,11 +1191,9 @@ void CPushMpcFilter::AutoLoop()
         // P757: a cost ask (or its landing / give-up) since the read too: the latch's yield and the apply's ask bit used the old word
         if (const pm::LadderWord lw = LadNow(); pm::LadderPlanStale(ladTickWord.epoch, ladTickWord.cap, ladTickWord.costAsk, ladTickWord.costPending,
                                                                      lw.epoch, lw.cap, lw.costAsk, lw.costPending)) continue;
-        // a late reload of this upgrade was taken over: its "did not hold" window starts at the take-over, not at the decision
-        if (const int64_t ad = m_lateAdoptQpc.load(); m_lastUpgradeQpc && ad > m_lastUpgradeQpc && GraphKey(cur) == m_lastUpgradeKey) m_lastUpgradeQpc = ad;
+        m_lastUpgradeQpc = pm::UpgradeWatchStart(m_lastUpgradeQpc, m_lateAdoptQpc.load(), GraphKey(cur) == m_lastUpgradeKey);
         // an upgrade the GPU could not hold: back, and blocked for 5 minutes
-        // P498 (e): rung 2 taken (the fast model absorbed the step) counts as a step down too: the upgrade did not hold either
-        if (const pm::LadderWord lw = LadNow(); m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < pm::step::kParams.upgradeWatchMs && QpcMs(q - m_lastUpgradeQpc) > pm::step::kParams.upgradeWatchFromMs && (lw.pos.level > 0 || lw.pos.rung2On || lw.pos.halfOn)) {   // P648: a fall to the half too; P659: one read
+        if (const pm::LadderWord lw = LadNow(); pm::UpgradeDidNotHold(m_lastUpgradeQpc != 0, QpcMs(q - m_lastUpgradeQpc), lw.pos)) {   // P659: one read
             const int lvl = lw.pos.level;
             m_failedUpgrades[m_lastUpgradeKey] = q;
             const bool inPlace = pm::StepBackInPlace(lvl);

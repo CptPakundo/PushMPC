@@ -939,6 +939,9 @@ LOGIC_MODULE(step_gates)
     const auto meter = [](bool enable, int nr, int deband, pm::VsrStyle v, pm::HdrBoost b) { pm::Settings s; s.enable = enable; s.cleanUp = nr; s.deband = deband; s.vsrStyle = v; s.hdrBoost = b; return pm::step::MeterInPlay(s); };
     const auto weak = [](uint32_t family, const wchar_t* name, bool pushFlow) { pm::Gpu g; g.family = family; g.name = name; g.available = pushFlow ? ~0u : ~(1u << pm::kCapPushFlow); return pm::step::WeakWithPushFlow(g); };
     const pm::VsrStyle vStd = pm::VsrStyle::Standard; const pm::HdrBoost bOff = pm::HdrBoost::Off;
+    const auto held = [](bool armed, double ms, pm::LadderPos p) { return pm::UpgradeDidNotHold(armed, ms, p); };
+    const auto late = [](int64_t up, int64_t ad, bool same) { return pm::UpgradeWatchStart(up, ad, same) == ad; };
+    const double mid = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2;
     const YesNoRow yn[] = {
         { "input: nothing moved", in(0, true, 60.0, false, CapChange::Counts), false },
         { "input: the cap alone moved, read where the cap counts (the apply half)", in(3, true, 60.0, false, CapChange::Counts), true },
@@ -968,6 +971,17 @@ LOGIC_MODULE(step_gates)
         { "speed test: no frame generation, no test", pm::step::SpeedTestDue({ 1, FgMethod::PushFlow, true }), false },
         { "speed test: a weak GPU's cold start on FSR FG", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, true }), true },
         { "speed test: another method on a strong GPU", pm::step::SpeedTestDue({ 2, FgMethod::Fsr, false }), false },
+        { "upgrade watch: off full on a level inside the window", held(true, mid, { 1, false, false }), true },
+        { "upgrade watch: rung 2 inside the window", held(true, mid, { 0, true, false }), true },
+        { "upgrade watch: the half inside the window", held(true, mid, { 0, false, true }), true },
+        { "upgrade watch: at full groups", held(true, mid, { 0, false, false }), false },
+        { "upgrade watch: at the window's start", held(true, pm::step::kParams.upgradeWatchFromMs, { 1, false, false }), false },
+        { "upgrade watch: at the window's end", held(true, pm::step::kParams.upgradeWatchMs, { 1, false, false }), false },
+        { "upgrade watch: no upgrade watched", held(false, mid, { 1, false, false }), false },
+        { "upgrade watch: a late take-over of the same graph restarts it", late(100, 200, true), true },
+        { "upgrade watch: a late take-over of another graph does not", late(100, 200, false), false },
+        { "upgrade watch: a take-over before the upgrade does not", late(200, 100, true), false },
+        { "upgrade watch: no upgrade, nothing to restart", late(0, 200, true), false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
     CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid(true, true, { true, false, false, true }), true }));

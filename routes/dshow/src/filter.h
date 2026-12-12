@@ -608,7 +608,6 @@ private:
     std::atomic<bool> m_rung2Avail = false;
     // P659 (critic): readers that combine fields take them from ONE load of the word
     pm::LadderWord LadNow() const { return pm::LadderUnpack(m_ladWord.load()); }
-    bool LadLiveOn() const { const pm::LadderWord w = LadNow(); return w.pos.rung2On || w.pos.level > 0 || w.pos.halfOn; }   // P648 LadderLiveRungOn
     int64_t m_lateLoadT0 = 0;    // P504 TEST ONLY: the first admission tick that saw a delivered generated frame
     // P498 (c): a new graph (swap retire, quick retire, handover, live multiplier, reload) starts on the normal model at full
     // groups like every other admission state; rung 2 availability is re-read from the new graph's next locked window
