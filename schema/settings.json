@@ -24,7 +24,7 @@
     { "id": "mpv_vulkan", "label": "mpv, Vulkan", "engine": "portable", "hosts": ["mpv"], "defaults": { "upscaler": "Off" }, "rows": ["enable", "smoother", "upscaler", "target", "hudLock", "holdTransients", "transitionRules"] },
     { "id": "mpv_cpu", "label": "mpv, CPU", "engine": "portable", "hosts": ["mpv"], "rows": ["enable", "smoother", "hudLock"] },
     { "id": "mpv_ml", "label": "mpv, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "rows": ["enable", "smoother", "fgMethod", "hudLock"] },
-    { "id": "mpv_ml_win", "label": "mpv on Windows, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["enable", "smoother"], "rows": ["fgMethod", "hudLock"] },
+    { "id": "mpv_ml_module", "label": "mpv on Windows on Arm or a Mac, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["enable", "smoother"], "rows": ["fgMethod", "hudLock"] },
     { "id": "mpv_apple", "label": "mpv on a Mac", "engine": "portable", "hosts": ["mpv"], "byOption": ["smoother"], "rows": ["hudLock"] },
     { "id": "vlc_portable", "label": "VLC, Vulkan or CPU", "engine": "portable", "hosts": ["vlc"], "rows": [] },
     { "id": "capture", "label": "PushMPC Capture", "engine": "portable", "hosts": ["capture"], "rows": ["smoother", "upscaler", "hudLock"] }

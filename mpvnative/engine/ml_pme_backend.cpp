@@ -93,7 +93,7 @@ public:
         const std::string rt = RuntimeDir(o);
         if (!RuntimePresent(rt)) { why = "no pmml runtime (graphs\\synth-yuv.onnx) in '" + rt + "'"; return false; }
 
-        const pmvs::PortableSettings s = pmvs::PortableSettingsWith([&](const char* n) { return Opt(o, n); }, pm::kRouteMpvMlWin);   // enable, smoother: the options alone (the stored ones are the filter's)
+        const pmvs::PortableSettings s = pmvs::PortableSettingsWith([&](const char* n) { return Opt(o, n); }, pm::kRouteMpvMlModule);   // enable, smoother: the options alone (the stored ones are the filter's)
         if (!s.enable) { why = "PushMPC is off (enable=0)"; return false; }
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 23.976;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());

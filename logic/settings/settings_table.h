@@ -501,7 +501,7 @@ template <class S> void BindAll(S& s)
 }  // namespace settings
 
 // ---- the player routes (schema/settings.json routes): host x engine
-enum RouteId { kRouteDshow, kRoutePcHost, kRoutePcBridgeFg, kRoutePcBridgeSr, kRoutePcKodi, kRouteNvl, kRouteVsPortable, kRouteVsApple, kRouteVsMl, kRouteMpvVulkan, kRouteMpvCpu, kRouteMpvMl, kRouteMpvMlWin, kRouteMpvApple, kRouteVlcPortable, kRouteCapture, kRouteCount };
+enum RouteId { kRouteDshow, kRoutePcHost, kRoutePcBridgeFg, kRoutePcBridgeSr, kRoutePcKodi, kRouteNvl, kRouteVsPortable, kRouteVsApple, kRouteVsMl, kRouteMpvVulkan, kRouteMpvCpu, kRouteMpvMl, kRouteMpvMlModule, kRouteMpvApple, kRouteVlcPortable, kRouteCapture, kRouteCount };
 struct Route {
     const char* id; const char* label; const char* engine;
     unsigned stages;      // settings::kStage_*: what a pushcore route runs (0: another engine)
@@ -522,7 +522,7 @@ inline constexpr Route kRoutes[kRouteCount] = {
     {"mpv_vulkan", "mpv, Vulkan", "portable", 0u, 0u, false, 0},
     {"mpv_cpu", "mpv, CPU", "portable", 0u, 0u, false, 0},
     {"mpv_ml", "mpv, machine-learning frame generation", "portable", 0u, 0u, false, 0},
-    {"mpv_ml_win", "mpv on Windows, machine-learning frame generation", "portable", 0u, 0u, false, 0},
+    {"mpv_ml_module", "mpv on Windows on Arm or a Mac, machine-learning frame generation", "portable", 0u, 0u, false, 0},
     {"mpv_apple", "mpv on a Mac", "portable", 0u, 0u, false, 0},
     {"vlc_portable", "VLC, Vulkan or CPU", "portable", 0u, 0u, false, 0},
     {"capture", "PushMPC Capture", "portable", 0u, 0u, false, 0},
@@ -545,8 +545,8 @@ struct RouteRow { RouteId route; int row; const char* word; bool byOption; };
 inline constexpr RouteRow kRouteRows[] = {
     {kRouteVsMl, 1, nullptr, true},
     {kRouteMpvVulkan, 27, "Off", false},
-    {kRouteMpvMlWin, 0, nullptr, true},
-    {kRouteMpvMlWin, 1, nullptr, true},
+    {kRouteMpvMlModule, 0, nullptr, true},
+    {kRouteMpvMlModule, 1, nullptr, true},
     {kRouteMpvApple, 1, nullptr, true},
 };
 
