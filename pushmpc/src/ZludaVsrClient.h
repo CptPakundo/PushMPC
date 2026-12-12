@@ -33,6 +33,7 @@ public:
         uint32_t inW = 0, inH = 0, outW = 0, outH = 0, quality = 1, layout = 0;
         DWORD initTimeoutMs = 180000;           // Init includes loading ZLUDA and VSR's first create
         DWORD frameTimeoutMs = 3000;            // a frame's reply later than this = the worker hangs
+        BOOL (*end)(HANDLE, UINT) = TerminateProcess;   // the one way the worker is ended (a test's seam: a kill that never ends it)
     };
     WorkerClient() = default;
     WorkerClient(const WorkerClient&) = delete;
@@ -174,7 +175,7 @@ public:
         cv_.notify_all();
         Drop(toWorker_);
         // the one end of the worker's life (a failed open, a lost or a stopped worker): stopped if it runs, waited for in bound
-        const bool ended = !process_ || (TerminateProcess(process_, 125), WaitForSingleObject(process_, cfg_.frameTimeoutMs) == WAIT_OBJECT_0);
+        const bool ended = !process_ || (cfg_.end(process_, 125), WaitForSingleObject(process_, cfg_.frameTimeoutMs) == WAIT_OBJECT_0);
         CancelIoEx(fromWorker_, nullptr); Drop(fromWorker_);   // ends the reader's ReadFile, also while a live worker holds the pipe
         if (reader_.joinable()) reader_.join();
         if (watchdog_.joinable()) watchdog_.join();
@@ -259,7 +260,7 @@ private:
         bool expected = false;
         if (!lost_.compare_exchange_strong(expected, true)) return;
         { std::lock_guard lk(m_); if (error_.empty()) error_ = why; }
-        if (process_) TerminateProcess(process_, 124);
+        if (process_) cfg_.end(process_, 124);
         UnblockQueue();
         cv_.notify_all();
     }
