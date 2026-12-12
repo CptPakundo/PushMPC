@@ -46,11 +46,11 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
 // a row with the record (flags kRecCtl) goes through the tick's own path: its entry exits (pm::step::TickEntry, R22: the facts gate included)
 // and the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the gate's two words (R26; its flag only cross-checks), the core's swap age, the entry
 // grace and the screen gate come from the record; this side keeps only the flush exit. graceAbove = the seeded fault's knob (0 = the code's
-// "grace > 0"); busyRun = the busy-lock windows in a row, carried from row to row as the host carries it (-1 unknown: chain start)
+// "grace > 0"; above 0 the entry is also blind to the mode word: reloading / active); busyRun = the busy-lock windows in a row, carried from row to row as the host carries it (-1 unknown: chain start)
 Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int& busyRun)
 {
     const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry;
-    const Entry en = pm::step::TickEntry((x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive),
+    const Entry en = pm::step::TickEntry((x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && (graceAbove > 0 || (!(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive))),
         [&] { return x.lock != 0; }, [&] { return x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow)); }, busyRun);   // R26: the gate's compare on its recorded words (-1: not reached)
     if ((en == Entry::FactsMoved) != ((x.flags & pm::kRecFactsMoved) != 0)) return { Cls::Contradicts };   // the flag: a cross-check only
     if (en == Entry::NotJudged) return { Cls::NotJudged };
@@ -127,7 +127,7 @@ std::string Rewrite(const TraceRow& r)
 }
 struct Tally;
 int ReplayRc(const Tally& all, const Tally& fault);
-struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0, gateRows = 0; std::map<std::string, int> missing, mism; };
+struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0, gateRows = 0; std::map<std::string, int> missing, mism; std::string hit; };
 // one trace's lines through the reader + classifier (the chain restarts at a header line)
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
 {
@@ -155,6 +155,7 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
         if (v.cls == Cls::Undetermined) { ++t.undetermined; ++t.missing[v.missing]; }
         else if (v.cls == Recorded(p.row)) ++t.matched;
         else { ++t.mismatched; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
+        if (graceAbove && t.hit.empty() && v.cls != Recorded(p.row)) t.hit = std::format("row {}: {} / {}", t.rows, p.row.action, p.row.why.substr(0, 60));   // R39: the fault's first row
         prev = p.row; havePrev = true;
     }
     lacks();
@@ -981,7 +982,7 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
     for (auto& [k, t] : per) std::printf("%s | %s | %d | %d | %d | %d | %d | %d\n", k.c_str(), dates[k].c_str(), t.rows, t.matched, t.mismatched, t.undetermined, t.rejected, t.identityFail);
     std::printf("TOTAL rows %d plan_rows %d matched %d mismatched %d undetermined %d rejected %d identity_fails %d\n", all.rows, all.plans, all.matched, all.mismatched, all.undetermined, all.rejected, all.identityFail);
     std::printf("LEFT OUT windows: recorded %d, replayed through the tick's path %d; rows with the facts gate's words %d\n", all.leftRec, all.leftRep, all.gateRows);
-    std::printf("SEEDED FAULT (one grace window fewer): matched %d (was %d)\n", fault.matched, all.matched);
+    std::printf("SEEDED FAULT (one grace window fewer, the entry blind to the mode word): matched %d (was %d); first row it turns: %s\n", fault.matched, all.matched, fault.hit.empty() ? "none" : fault.hit.c_str());
     std::printf("undetermined by missing input:\n");
     for (auto& [k, n] : all.missing) std::printf("  %d  %s\n", n, k.c_str());
     std::printf("mismatches by recorded action / why:\n");
