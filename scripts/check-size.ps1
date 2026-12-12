@@ -7,8 +7,8 @@
   of the two sides and an entry only they have is taken; -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0),
   and when new entries (not in that ref's baseline) hold more lines than their files had in that ref and the entries dropped
   with their files since then can cover: a rename or a move keeps its old entry's room, nothing more.
-  Every source file (.h .hpp .inl .c .cc .cpp .mm .m) without an entry may have at most -Cap lines (default 1500), wherever it
-  stands, so a big file is always an entry (generated data such as .inc tables and spv/ is not capped, nor is third_party/).
+  Every source file (the types of structure.json "extensions", the one list check-numbers and check-structure read too) without
+  an entry may have at most -Cap lines (default 1500), wherever it stands, so a big file is always an entry (not capped: spv/, third_party/; .inc data tables are capped like code).
   The working tree is measured (staged and unstaged edits count).
   A CMakeLists.txt that includes cmake/build-stamp.cmake may not use a bare file(READ) (pm_read instead).
   It also runs check-numbers.py (the bare-number ratchet, numbers-baseline.json) and check-structure.py (who may include whom,
@@ -26,7 +26,9 @@ function Get-Lines([string]$p) {   # newlines, plus a last line without one
     if ($bytes.Length -and $bytes[-1] -ne 10) { $n++ }
     $n
 }
-try { $text = [IO.File]::ReadAllText($Baseline); $bl = $text | ConvertFrom-Json } catch { Write-Host "check-size: cannot read $Baseline ($_)"; exit 3 }
+try { $text = [IO.File]::ReadAllText($Baseline); $bl = $text | ConvertFrom-Json; $src = [IO.File]::ReadAllText((Join-Path $Root 'scripts\structure.json')) | ConvertFrom-Json
+      $ext = '(' + (($src.extensions | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')$' }
+catch { Write-Host "check-size: cannot read the data ($_)"; exit 3 }
 $over = 0; $lower = @{}; $files = @{}; $moved = 0
 foreach ($e in $bl.files.PSObject.Properties) { $files[$e.Name] = [int]$e.Value }
 if ($Update -and $Theirs) {   # two baselines become one: per file the lower entry
@@ -65,7 +67,7 @@ if ($Base) {   # the ratchet: no entry higher than on the release line, none dro
 }
 $listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- ':!*third_party/*' ':!*/spv/*'
 foreach ($g in ($listed -join '') -split "`0") {
-    if (-not $g -or $g -notmatch '\.(h|hpp|inl|c|cc|cpp|mm|m)$' -or $files.ContainsKey($g)) { continue }
+    if (-not $g -or $g -cnotmatch $ext -or $files.ContainsKey($g)) { continue }
     $p = Join-Path $Root ($g.Replace('/', '\'))
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
     $n = Get-Lines $p

@@ -1,6 +1,6 @@
 {
   "note": "check-structure.py (run by check-size.ps1): the app's parts and who may include whom, the owned jobs, the copy count. A part is a module of the target structure with the folders that hold it today, so a folder move changes no edge. allow: part -> the parts it may include (its own always; * = any); os and sdk are the system headers matched under system, other is any header that is neither ours nor the language's (standard). exceptions: every edge outside the map that exists today, with the plan row that ends it; the counts are in structure-baseline.json and only go down. A change of parts, allow or system is a commit of its own.",
-  "extensions": [".h", ".hpp", ".inl", ".c", ".cc", ".cpp", ".cu", ".mm", ".m", ".hlsl", ".hlsli", ".glsl", ".comp", ".metal"],
+  "extensions": [".h", ".hpp", ".inl", ".c", ".cc", ".cpp", ".cu", ".cuh", ".mm", ".m", ".hlsl", ".hlsli", ".glsl", ".comp", ".metal", ".inc"],
   "exclude": "(^|/)third_party/|(^|/)spv/|[.]inc$",
   "outside": "^config[.]h$",
   "standard": "^[a-z_]+$|^(assert|ctype|errno|fenv|float|inttypes|limits|locale|math|setjmp|signal|stdarg|stdbool|stddef|stdint|stdio|stdlib|string|time|wchar|wctype)[.]h$",

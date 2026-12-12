@@ -502,11 +502,12 @@ jobs:
         # limits in minutes per runner: brew_min = the first install with bottles only (or all kegs back from the cache),
         # job_min = the job. Intel Macs are Homebrew Tier 3 since Sept 2026 (docs.brew.sh/Support-Tiers: no new bottles),
         # so what has no bottle there builds from source: kegs = the cache of those builds (the steps "Homebrew kegs"),
-        # brew_cold_min = that install without a complete cache. MEASURE: brew_cold_min and Intel's job_min are
-        # placeholders (60, and 100 + 50 of cold room) until the first cold Intel run's step time is measured.
+        # brew_cold_min = that install without a complete cache. Run 48945807189 (12-12) hit the old 60 after 20 of mpv's 83
+        # dependencies (llvm, rust among the rest), so a cold build must fit in one run: 240 / 270 are provisional (ruling
+        # 12-12) until the first run at this limit measures the cold step; then measured x 1.25, rounded up to 10.
         include:
           - { runner: macos-15, brew_min: 10, job_min: 100 }
-          - { runner: macos-15-intel, brew_min: 10, job_min: 150, kegs: true, brew_cold_min: 60 }
+          - { runner: macos-15-intel, brew_min: 10, job_min: 270, kegs: true, brew_cold_min: 240 }
     name: homebrew (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.job_min }}
@@ -522,6 +523,11 @@ jobs:
       # a public 10 s 720p H.264 clip (Big Buck Bunny, CC BY 3.0, Blender Foundation)
       CLIP_URL: https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4
       CLIP_SHA256: 18b99ec25f32f6bd2223aa54e4b5632533328bf5cc81c283eba7604c42649f75
+      # brew info --json=v2 on stdin -> "name version[_revision] keg-only" per formula: the one resolver of the "Homebrew kegs" steps
+      BREW_RESOLVE: |
+        import json, sys
+        for f in json.load(sys.stdin)["formulae"]:
+            print(f["name"], f["versions"]["stable"] + ("_%d" % f["revision"] if f["revision"] else ""), str(f["keg_only"]).lower())
     steps:
       - uses: actions/checkout@v4
       # macOS runs these with its own /bin/sh and /bin/bash (bash 3.2): a syntax error must fail here in seconds, not after
@@ -557,11 +563,12 @@ jobs:
 
       # everything the formula needs, before the formula itself (so its build step only builds PushMPC)
       - name: The formulae installed first
+        id: formulae
         shell: bash
         run: |
           set -euo pipefail
           ffx=""; for f in ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
-          echo "BREW_SET=mpv ffmpeg$ffx vapoursynth cmake pkgconf onnxruntime" >> "$GITHUB_ENV"   # ffmpeg@N: the IINA bridge's other FFmpeg majors
+          echo "set=mpv ffmpeg$ffx vapoursynth cmake pkgconf onnxruntime" >> "$GITHUB_OUTPUT"   # ffmpeg@N: the IINA bridge's other FFmpeg majors
 
       # Homebrew kegs (matrix.kegs): the kegs brew builds from source are cached as tar files, keyed by the versions brew
       # resolves (name, version, keg-only of the install set's closure, build dependencies included); a cached keg goes
@@ -574,10 +581,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          { brew deps --union --include-build $BREW_SET; printf '%s\n' $BREW_SET; } | sort -u > "$RUNNER_TEMP/brew-closure.txt"
-          brew info --json=v2 --formula $(cat "$RUNNER_TEMP/brew-closure.txt") | python3 -c 'import json, sys
-          for f in json.load(sys.stdin)["formulae"]:
-              print(f["name"], f["versions"]["stable"] + ("_%d" % f["revision"] if f["revision"] else ""), str(f["keg_only"]).lower())' > "$RUNNER_TEMP/brew-versions.txt"
+          { brew deps --union --include-build ${{ steps.formulae.outputs.set }}; printf '%s\n' ${{ steps.formulae.outputs.set }}; } | sort -u > "$RUNNER_TEMP/brew-closure.txt"
+          brew info --json=v2 --formula $(cat "$RUNNER_TEMP/brew-closure.txt") | python3 -c "$BREW_RESOLVE" > "$RUNNER_TEMP/brew-versions.txt"
           echo "key=brew-kegs-${{ runner.os }}-${{ runner.arch }}-$(shasum -a 256 "$RUNNER_TEMP/brew-versions.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
           wc -l < "$RUNNER_TEMP/brew-versions.txt" | sed 's/^ */formulae in the closure: /'
       - name: Homebrew kegs, restored
@@ -592,27 +597,35 @@ jobs:
             ${{ steps.kegkey.outputs.key }}-part-
             brew-kegs-${{ runner.os }}-${{ runner.arch }}-
       - name: Homebrew kegs, put back at the versions brew resolves
+        id: putback
         if: matrix.kegs
         shell: bash
         run: |
           set -euo pipefail
-          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); mkdir -p "$K"; echo "cache: ${{ steps.kegs.outputs.cache-matched-key || 'none' }}"
+          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); N="$RUNNER_TEMP/kegs-names.txt"; mkdir -p "$K"; echo "cache: ${{ steps.kegs.outputs.cache-matched-key || 'none' }}"
+          # every cached keg by the cache's own tar names, also those built after the install step (the formula's, the
+          # Plex scripts'); a name brew no longer knows is left out; a keg that fails to come back is dropped: what its tar wrote
+          # goes, brew builds it again, and its name (kegs-dropped.txt) changes the saved key, so the bad tar is not restored again
+          for t in "$K"/*.tar; do [ -f "$t" ] || continue; f=${t##*/}; echo "${f%%--*}"; done | sort -u | comm -12 - <(brew formulae | sort) > "$N"
+          [ -s "$N" ] || exit 0
+          brew info --json=v2 --formula $(cat "$N") | python3 -c "$BREW_RESOLVE" > "$N.v"
           while read -r n v ko; do
-            [ -f "$K/$n--$v.tar" ] || continue
+            [ -f "$K/$n--$v.tar" ] || { echo "$n: cached at another version than $v (built again)"; continue; }
             if [ -d "$P/Cellar/$n/$v" ]; then echo "$n $v: in the image already"; continue; fi
-            tar -xf "$K/$n--$v.tar" -C "$P"; [ "$ko" = true ] || brew link --overwrite "$n" > /dev/null
-            echo "$n $v: put back"
-          done < "$RUNNER_TEMP/brew-versions.txt"
-          while read -r n v ko; do [ ! -d "$P/Cellar/$n/$v" ] || echo; done < "$RUNNER_TEMP/brew-versions.txt" | wc -l | sed 's/^ */installed of the closure now: /'
+            if tar -xf "$K/$n--$v.tar" -C "$P" && { [ "$ko" = true ] || brew link --overwrite "$n" > /dev/null < /dev/null; }; then echo "$n $v: put back"
+            else echo "::warning::$n $v: put-back failed, dropped (built again)"; [ "$(readlink "$P/opt/$n")" != "../Cellar/$n/$v" ] || rm -f "$P/opt/$n"
+              rm -rf "$P/Cellar/$n/$v" "$K/$n--$v.tar"; echo "$n $v" >> "$RUNNER_TEMP/kegs-dropped.txt"; fi
+          done < "$N.v"
+          [ ! -s "$RUNNER_TEMP/kegs-dropped.txt" ] || echo "dropped=1" >> "$GITHUB_OUTPUT"   # the install then gets the cold limit
 
       - name: Homebrew mpv (bottles) and its VapourSynth
         id: install
-        timeout-minutes: ${{ (!matrix.kegs || startsWith(steps.kegs.outputs.cache-matched-key, format('{0}-done-', steps.kegkey.outputs.key))) && matrix.brew_min || matrix.brew_cold_min }}
+        timeout-minutes: ${{ (!matrix.kegs || startsWith(steps.kegs.outputs.cache-matched-key, format('{0}-done-', steps.kegkey.outputs.key)) && !steps.putback.outputs.dropped) && matrix.brew_min || matrix.brew_cold_min }}
         shell: bash
         run: |
           set -euo pipefail
           brew --version
-          brew install $BREW_SET
+          brew install ${{ steps.formulae.outputs.set }}
           brew deps mpv | grep -x vapoursynth
           brew info --json=v2 vapoursynth | python3 -c "import json,sys; f=json.load(sys.stdin)['formulae'][0]; print('vapoursynth', f['versions']['stable'], 'deps', f['dependencies'])"
           mpv --version | head -2
@@ -1005,7 +1018,7 @@ jobs:
           DONE: ${{ steps.install.outcome == 'success' && 'done' || 'part' }}
         run: |
           set -euo pipefail
-          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); B="$RUNNER_TEMP/kegs-built.txt"; mkdir -p "$K"
+          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); B="$RUNNER_TEMP/kegs-built.txt"; D="$RUNNER_TEMP/kegs-dropped.txt"; mkdir -p "$K"; touch "$D"
           python3 -c 'import glob, json, os, sys
           for r in sorted(glob.glob(os.path.join(sys.argv[1], "*", "*", "INSTALL_RECEIPT.json"))):
               t, d = json.load(open(r)), os.path.dirname(r)
@@ -1013,7 +1026,7 @@ jobs:
                   print(os.path.basename(os.path.dirname(d)), os.path.basename(d))' "$P/Cellar" > "$B"
           for t in "$K"/*.tar; do [ -f "$t" ] || continue; f=${t##*/}; f=${f%.tar}; grep -qx "${f%%--*} ${f#*--}" "$B" || { rm -f "$t"; echo "dropped $f"; }; done
           while read -r n v; do [ -f "$K/$n--$v.tar" ] || { tar -cf "$K/$n--$v.tar" -C "$P" "Cellar/$n/$v" "opt/$n"; echo "packed $n $v (built here)"; }; done < "$B"
-          echo "key=${{ steps.kegkey.outputs.key }}-$DONE-$(shasum -a 256 "$B" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "key=${{ steps.kegkey.outputs.key }}-$DONE-$(cat "$B" "$D" | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: Homebrew kegs, saved when they changed
         if: always() && steps.kegpack.outcome == 'success' && steps.kegpack.outputs.key != steps.kegs.outputs.cache-matched-key
         uses: actions/cache/save@v4
