@@ -317,6 +317,7 @@ template <class Gate> struct FactsModel {
         prims = "[";
         for (size_t i = 0; i < seq.size(); ++i) { if (seq[i] == 'N') prims += "PW"; else prims += seq[i]; if (c.plant == 2 && i == 0) prims += "]["; }
         prims += "]";
+        for (char a : prims) Write(a, 0);   // pass 0: every fact of the row starts on one stamp (the owner's multiplier starts at 4)
     }
     void Write(char a, uint32_t k)
     {
@@ -374,7 +375,7 @@ template <class Gate> void FactsThreads(const FactsCase& c, int n, uint32_t seed
         uint32_t x = seed;
         for (int k = 1; k <= n; ++k) {
             for (char a : m.prims) { m.Write(a, uint32_t(k)); if (!(rnd(x) & 3)) std::this_thread::yield(); }
-            for (int i = rnd(x) & 7; i > 0; --i) std::this_thread::yield();
+            for (int i = rnd(x) & 31; i > 0; --i) std::this_thread::yield();
         }
         done = true;
     });
