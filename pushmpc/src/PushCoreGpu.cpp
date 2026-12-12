@@ -862,6 +862,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     void gateMirror() { gateArmedNow.store(routeGate.Armed(), std::memory_order_relaxed); }
     // what the route's gates read of the core (HeldRoute::Reads), taken at each ask: the gate and warming change while a pump runs
     Reads routeReads() const { return { haveSettings, haveSettings ? uint32_t(settings.heldFrames) : 0u, fg && multiplier >= 2, hold.sides().on, hold.transientsWanted(), routeGate.Armed() }; }
+    Arming arming() const { return { haveSettings, haveSettings ? uint32_t(settings.heldFrames) : 0u, quickGraph }; }   // RouteArmed's inputs beside the gate
     // P40: Animation Off's flash / impact test only (PUSHCORE_HELD_FLASH_ONLY): the held test and the transient queue run,
     // nothing of the route does (no arming, planner work, re-timing, source repair, sign hold, line art, held-share stats)
     bool flashOnly() const { return haveSettings && uint32_t(settings.heldFrames) == pushmpc::held::kHeldFlashOnly; }
@@ -2697,11 +2698,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             detPending.pop_front();
         }
     }
-    // the route arms by a carried or adopted gate or the quick graph staying: the queue starts over when nothing is queued (HeldQueue::armStart; routeFeed's arm: HeldQueue::fed)
-    void routeStartArmed() {
-        armStart(repair.busy(), planner.seekBook(), repair.seekKeys());
-        routeProofLogged = false;
-    }
     void routeLogArmed(uint64_t seq, int64_t pts, const char* how) {
         const int look = repair.runs() && repair.cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
         veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
@@ -2713,19 +2709,20 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return quickGraph ? std::string("; on this quick-start graph the gate only measures: the route arms on the full graph (from its first frame when the evidence is in by the handover)") : std::string();
     }
     void routeCarryFrom(const PushCore& q) {
-        routeGate.CarryFrom(q.routeGate); gateMirror();
+        if (gateCarry(q.routeGate, arming(), repair.busy(), planner.seekBook(), repair.seekKeys())) routeProofLogged = false;   // the route arms through the queue (HeldQueue)
+        gateMirror();
         carryPending = true;
         carriedArmed = routeGate.Armed();
-        if (routeArmed(routeReads())) routeStartArmed();
         veyra::log::info("pushcore", std::format("held-frame route: the quick graph's gate handed to this graph: held drawings in {:.1f} % of the last {} frames, {}",
             100.0 * routeGate.Ratio(), routeGate.Size(), carriedArmed ? "the evidence says armed: re-timing from this graph's first frame" : "not armed (the gate goes on measuring from there)"));
     }
     bool routeAdopt(const uint8_t* p, size_t n) {
-        if (!routeGate.Adopt(p, n)) { veyra::log::info("pushcore", "held-frame route: the gate state handed in was not understood (version, window or size): this graph measures afresh"); return false; }
+        const std::optional<bool> armed = gateAdopt(p, n, arming(), repair.busy(), planner.seekBook(), repair.seekKeys());
+        if (!armed) { veyra::log::info("pushcore", "held-frame route: the gate state handed in was not understood (version, window or size): this graph measures afresh"); return false; }
         adoptPending = true;
         gateMirror();
         carriedArmed = routeGate.Armed();
-        if (routeArmed(routeReads())) routeStartArmed();
+        if (*armed) routeProofLogged = false;
         veyra::log::info("pushcore", std::format("held-frame route: the gate of the graph before (closed, the same file) handed in: held drawings in {:.1f} % of the last {} frames, {}",
             100.0 * routeGate.Ratio(), routeGate.Size(), carriedArmed ? (quickGraph ? "evidence open (this quick graph still does not arm)" : "the evidence says armed") : "not armed"));
         return true;
@@ -2741,15 +2738,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     void quickStays() {
         if (!quickGraph) return;
         quickGraph = false;
-        armLogPending = routeArmed(routeReads()) && settings.heldFrames < 2;
-        if (routeArmed(routeReads())) routeStartArmed();
+        const bool armed = gateRearm(arming(), repair.busy(), planner.seekBook(), repair.seekKeys());
+        armLogPending = armed && settings.heldFrames < 2;
+        if (armed) routeProofLogged = false;
         veyra::log::info("pushcore", std::format("held-frame route: no full graph follows: this quick graph is the graph from here, its route arms by its own evidence ({}; held drawings in {:.1f} % of the last {} frames; the source repair stays off until a rebuild)",
-            routeArmed(routeReads()) ? "armed from the next frame" : "not armed", 100.0 * routeGate.Ratio(), routeGate.Size()));
+            armed ? "armed from the next frame" : "not armed", 100.0 * routeGate.Ratio(), routeGate.Size()));
     }
     // one frame's strict whole-frame result to the route's gate (both paths, source order); logs and starts / ends the route
     void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
         if (flashOnly()) return;   // P40: Animation Off measures no held drawings (the gate stays empty, nothing to hand over)
-        const bool changed = fed(compared, isHeld, haveSettings && settings.heldFrames < 2 && !quickGraph, repair.busy(), planner.seekBook(), repair.seekKeys());
+        const bool changed = fed(compared, isHeld, arming(), repair.busy(), planner.seekBook(), repair.seekKeys());
         if (seqLogTest())   // P675g TEST ONLY (PUSHMPC_TEST_SEQ_LOG=1): the per-seq detection record (G3); site 1 pump/direct, 2 queue
             veyra::log::info("pushcore", std::format("TEST ONLY seq: seq {} pts {} compared {} held {} gate-armed {} site {}", seq, pts, compared ? 1 : 0, isHeld ? 1 : 0, routeGate.Armed() ? 1 : 0, seqFeedSite));
         if (compared && isHeld && routeGate.Locked()) { cadenceLockedSeq.insert(seq); while (cadenceLockedSeq.size() > 64) cadenceLockedSeq.erase(cadenceLockedSeq.begin()); }
@@ -2777,7 +2775,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 routeGate.Armed() ? "not armed on the quick graph (the full graph arms from the handover)" : "the full graph starts not armed"));
             return;
         }
-        if (routeGate.Armed()) {   // fed started the queue over (armStart)
+        if (routeGate.Armed()) {   // fed started the queue over (HeldQueue::arm)
             routeProofLogged = false;
             routeLogArmed(seq, pts, "");
         } else {

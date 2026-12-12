@@ -1,5 +1,5 @@
 // held_queue.h: the held queue: the source frames that wait for their test result, for the next distinct frame or for the graph, the
-// route's gate, and the two ways it starts over (a seek; the gate arming with nothing queued), which forget what the planner and the source repair remember of
+// route's gate, and the two ways it starts over (a seek; the route arming with nothing queued), which forget what the planner and the source repair remember of
 // them. CPU only (held_test drives it).
 #pragma once
 #include "engine/src/stages/frame_keys.h"
@@ -74,18 +74,25 @@ struct HeldQueue {
         book.forget();
         keys.forget();
     }
-    // the route arms: the queue starts with the next source frame when nothing is queued; when
-    // it arms again while a disarm still drains the queue, the frames in it simply take the route again
-    template <class Book>
-    void armStart(bool repairBusy, Book& book, SpanKeys& keys) { if (!queued(repairBusy)) startOver(book, keys); }
-    // Animation Auto: the route (this queue, the planner, the hold compose, the source repair) runs only while held drawings are found (HeldFrames.h
-    // RouteGate; it lives as long as the instance: a seek or a reload keeps it, a full graph takes the quick graph's, round 8). fed: one frame's
-    // strict result to it in source order; true: its decision changed. An arm the route may take (mayArm: the core's settings, graph) is armStart's
+    // Animation Auto: the route (this queue, the planner, the hold compose, the source repair) runs only while held drawings are found (HeldFrames.h RouteGate;
+    // it lives as long as the instance: a seek or a reload keeps it, a full graph takes the quick graph's, round 8). The route arms only here, each true when
+    // armed (RouteArmed: a and the gate): fed (one frame's strict result; true: the gate changed; arms in Auto), gateCarry / gateAdopt (a gate handed over;
+    // none: not understood), gateRearm (the quick graph stays)
     pushmpc::held::RouteGate routeGate;
+    struct Arming { bool haveSettings = false; uint32_t heldFrames = 0; bool quickGraph = false; };
     template <class Book>
-    bool fed(bool compared, bool held, bool mayArm, bool repairBusy, Book& book, SpanKeys& keys) {
-        const bool changed = routeGate.Push(compared, held); if (changed && mayArm && routeGate.Armed()) armStart(repairBusy, book, keys);
+    bool fed(bool compared, bool held, const Arming& a, bool repairBusy, Book& book, SpanKeys& keys) {
+        const bool changed = routeGate.Push(compared, held); if (changed && a.heldFrames < 2) arm(a, repairBusy, book, keys);
         return changed; }
+    template <class Book> bool gateCarry(const pushmpc::held::RouteGate& from, const Arming& a, bool repairBusy, Book& book, SpanKeys& keys) { routeGate.CarryFrom(from); return arm(a, repairBusy, book, keys); }
+    template <class Book> std::optional<bool> gateAdopt(const uint8_t* p, size_t n, const Arming& a, bool repairBusy, Book& book, SpanKeys& keys) { if (!routeGate.Adopt(p, n)) return std::nullopt; return arm(a, repairBusy, book, keys); }
+    template <class Book> bool gateRearm(const Arming& a, bool repairBusy, Book& book, SpanKeys& keys) { return arm(a, repairBusy, book, keys); }
+private:
+    // armed, the queue starts with the next source frame when nothing is queued (a disarm still draining: its frames take the route again)
+    template <class Book>
+    bool arm(const Arming& a, bool repairBusy, Book& book, SpanKeys& keys) {
+        const bool on = pushmpc::held::RouteArmed(a.haveSettings, a.heldFrames, routeGate.Armed(), a.quickGraph); if (on && !queued(repairBusy)) startOver(book, keys);
+        return on; }
 };
 
 }  // namespace pushmpc::core

@@ -1519,35 +1519,35 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
 // While the deband applies, frame s's held test reads the sources of s and s - 1, the flash test those of s and s - 2.
 // A frame that was not debanded (the deband just switched on or off) is read from its own slot, never from another
 // frame's copy that happens to sit at the same ring index.
-// held_queue.h / frame_keys.h: what the held queue's start-over forgets (the book under its lock) and when the route's arming starts it over
+// held_queue.h / frame_keys.h: what the held queue's start-over forgets (the book under its lock) and when the route's arming (its four ways in) starts it over
 static void TestSeekForget()
 {
     struct Job { uint64_t seq = 0, epoch = 0; bool plan = false; };
-    pushmpc::core::PlanBook<Job, int> b;
-    for (uint64_t s = 0; s < 8; ++s) b.queue(Job{ s }, 3);
+    pushmpc::core::PlanBook<Job, int> b; for (uint64_t s = 0; s < 8; ++s) b.queue(Job{ s }, 3);
     Job made; made.seq = 2; made.epoch = b.epoch; b.done(made, 7, 32);
-    pushmpc::core::SpanKeys k; k.rgb.assign(3, k.kNone);
-    for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
+    pushmpc::core::SpanKeys k; k.rgb.assign(3, k.kNone); for (uint64_t s = 10; s < 13; ++s) { k.ingested(s, uint32_t(s), 17); k.rgb[k.rgbTurn()] = s; }
     k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12); k.guardPair = { 10, 12 };
     pushmpc::core::HeldQueue q; q.pendingIn.resize(1); q.readyGraph.push_back({ 2, 2, 1, 2 }); q.waiting[3] = {};
     int out = 0; const uint64_t epoch = b.epoch; Job late; late.seq = 3; late.epoch = epoch;
-    q.armStart(false, b, k);   // the route arms while frames are queued: nothing is forgotten
+    q.gateRearm({ true, 2, false }, false, b, k);   // the route arms (Animation On) while frames are queued: nothing is forgotten
     bool kept = q.pendingIn.size() == 1 && q.waiting.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2;
-    q.pendingIn.clear(); q.waiting.clear(); q.armStart(true, b, k);   // nothing queued, a frame's repair under way
+    q.pendingIn.clear(); q.waiting.clear(); q.gateRearm({ true, 2, false }, true, b, k);   // nothing queued, a frame's repair under way
     Check(kept && q.readyGraph.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3, "held queue: the route arming with frames queued or a repair under way keeps them, the plans and the keys");
-    q.pendingIn.resize(1); q.waiting[3] = {};
-    q.startOver(b, k); b.done(late, 9, 32);   // a seek; a plan the thread finishes after it
+    q.pendingIn.resize(1); q.waiting[3] = {}; q.startOver(b, k); b.done(late, 9, 32);   // a seek; a plan the thread finishes after it
     Check(q.pendingIn.empty() && q.waiting.empty() && q.readyGraph.empty() && b.jobs.empty() && b.plans.empty() && !b.anyQueued && !b.anyPlanQueued && !b.anyPlanDone && b.epoch == epoch + 1 && !b.take(2, out) && !b.take(3, out),
           "plan book: a seek drops the queued frames, the planner's jobs and plans, and a plan made for the epoch before it is not kept");
-    b.queue(Job{ 100 }, 3);
-    Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
-
+    b.queue(Job{ 100 }, 3); Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
     k.ingested(10, 0, 17);   // the frame numbers start again after a start-over: frame 10's old copy is not served
     Check(k.slotOf.size() == 1 && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
           k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
           "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
-    const size_t oldJobs = b.jobs.size(); q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); int n = 0; while (n < 600 && !q.fed(true, ++n % 2 == 0, true, false, b, k)) {}   // the old arming's jobs: frame 100, the plan of 97; a gate fed on twos arms
-    Check(q.routeGate.Armed() && oldJobs == 2 && b.jobs.empty() && q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2, "held queue: the route gate arming (fed) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten");
+    for (int i = 0; i < 4; ++i) {   // C20: the route arming in Auto with nothing queued starts the queue over on each of its ways in, one row each
+        const pushmpc::core::HeldQueue::Arming a{ true, 1, false }; pushmpc::core::HeldQueue fresh; auto& p = i == 0 ? q : fresh; const std::vector<uint8_t> blob = q.routeGate.Export(); int n = 0;
+        if (i) b.queue(Job{ 200u + 10u * i }, 3); const size_t jobs = b.jobs.size(); const uint64_t e = b.epoch; p.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); if (i == 3) fresh.routeGate.CarryFrom(q.routeGate);
+        const bool armed = i == 1 ? p.gateCarry(q.routeGate, a, false, b, k) : i == 2 ? p.gateAdopt(blob.data(), blob.size(), a, false, b, k).value_or(false) : i == 3 ? p.gateRearm(a, false, b, k)
+                         : [&] { while (n < 600 && !q.fed(true, ++n % 2 == 0, a, false, b, k)) {} return q.routeGate.Armed(); }();
+        Check(armed && jobs > 0 && b.jobs.empty() && p.readyGraph.empty() && k.slotOf.empty() && b.epoch == e + 1, std::format("held queue: the route armed in Auto ({}) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten",
+              i == 0 ? "fed" : i == 1 ? "carried from the quick graph" : i == 2 ? "adopted from the graph before" : "kept as the quick graph stays")); }
 }
 // held_queue.h: the queue's own steps of the core's pump (the core reads the tests and feeds the graph): a tested frame waits and the
 // re-timer places it, a frame it drops goes, the head pair goes with its frame, the final flush, the oldest frame queued
