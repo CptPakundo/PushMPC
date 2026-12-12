@@ -306,7 +306,8 @@ bool RunMoveRow(const MoveRow& w)
 // p post, f the facts before the lock, v try lock + check + the hold's facts). A tick whose check passed on values that disagree on k judged a
 // mixed view. Planted: Still = a gate that never moves; split = the first write in a scope of its own (the word's scope is not the facts')
 struct StillGate { StillGate(uint32_t) {} uint32_t load() const { return 0; } void fetch_add(uint32_t) {} void fetch_sub(uint32_t) {} };
-struct FactsCase { const char* name; pm::step::Writer w; std::string_view tick; int plant; bool holds; };   // the host's row (R10); plant: 1 Still, 2 split
+struct FlagGate { std::atomic<uint32_t> v; FlagGate(uint32_t x) : v(x) {} uint32_t load() const { return v.load(); } void fetch_add(uint32_t n) { v.fetch_add(n); } void fetch_sub(uint32_t) { v.fetch_and(~255u); } };   // planted: the first closer clears it
+struct FactsCase { const char* name; pm::step::Writer w; std::string_view tick; int plant; bool holds; int mode = 0; };   // the host's row (R10); plant: 1 Still, 2 split, 3 Flag; mode (R16): 1 a mode run nested in the row, 2 a second thread running the mode row
 template <class Gate> struct FactsModel {
     using F = pm::step::Facts<uint32_t, uint32_t, Gate>;
     F f; std::atomic<uint32_t> word{ 0 }, post{ 0 }; std::atomic<bool> hold{ false };
@@ -320,7 +321,7 @@ template <class Gate> struct FactsModel {
             if (row.held) while (hold.exchange(true)) std::this_thread::yield();
             size_t i = 0;
             f.Run(c.w, [&](char a, typename F::Change& ch) {
-                if (const size_t at = i++; at < from || at >= to) return;
+                if (const size_t at = i++; at < from || at >= to) return; else if (at == 1 && c.mode == 1) Mode(k);   // nested: inside the row's scope, after its first write
                 between();
                 switch (a) {
                 case 'N': ch.Open(); post = k; between(); word = k; break;
@@ -337,6 +338,7 @@ template <class Gate> struct FactsModel {
         if (c.plant == 2) run(0, 1);   // split: the first letter in a run of its own
         run(c.plant == 2, seq.size()); between();
     }
+    void Mode(uint32_t k) { f.Run(pm::step::Writer::Mode, [&](char, typename F::Change& ch) { ch.mode = k; }); }
     void Tick(char a)
     {
         if (a == 'g') seen = f.Seen(); else if (a == 'w') tw = word; else if (a == 'p') tp = post;
@@ -380,8 +382,9 @@ template <class Gate> void FactsThreads(const FactsCase& c, int n, uint32_t seed
         for (int k = 1; k <= n; ++k) { m.Pass(uint32_t(k), [&] { if (!(rnd(x) & 3)) std::this_thread::yield(); }); for (int i = rnd(x) & 31; i > 0; --i) std::this_thread::yield(); }
         done = true;
     });
+    std::thread second([&] { uint32_t x = seed + 7; for (uint32_t k = 1; c.mode == 2 && !done; ++k) { m.Mode(k); if (!(rnd(x) & 3)) std::this_thread::yield(); } });   // R16
     for (uint32_t x = seed * 2654435761u + 1; !done;) for (char a : c.tick) { m.Tick(a); if (!(rnd(x) & 3)) std::this_thread::yield(); }
-    writer.join();
+    writer.join(); second.join();
     mixed = m.mixed; judged = m.judged;
 }
 }  // namespace
@@ -578,19 +581,21 @@ LOGIC_MODULE(step_move)
         FactsCase{ "planted: the gate never moves, in a hold: ", Writer::Retire, kTickFactsRead, 1, false },
         FactsCase{ "planted: the word in a scope of its own, then the facts (the one bump of before: new view, old multiplier): ", Writer::LateTakeOver, kTickFactsRead, 2, false },
         FactsCase{ "planted: the multiplier in a scope of its own before the word (the reload before): ", Writer::Reload, kTickFactsRead, 2, false },
-        FactsCase{ "planted: the tick reads the word before the gate: ", Writer::LateTakeOver, "wgpfv", 0, false } }) facts.push_back(p);
+        FactsCase{ "planted: the tick reads the word before the gate: ", Writer::LateTakeOver, "wgpfv", 0, false },
+        FactsCase{ "a mode run nested in: ", Writer::Reload, kTickFactsRead, 0, true, 1 }, FactsCase{ "a second thread writes the mode against: ", Writer::Reload, kTickFactsRead, 0, true, 2 },   // R16
+        FactsCase{ "planted: a gate the first closer clears, a mode run nested in: ", Writer::Reload, kTickFactsRead, 3, false, 1 },
+        FactsCase{ "planted: a gate the first closer clears, a second thread writes the mode against: ", Writer::Reload, kTickFactsRead, 3, false, 2 } }) facts.push_back(p);
     {   // R15: a scope whose writes change nothing never moves the gate; the first value that differs opens it, the scope's end closes it
         pm::step::Facts<uint32_t, uint32_t> f; const uint32_t g0 = f.Seen(); uint32_t same = 0, open = 0;
         f.Run(Writer::Retire, [&](char a, auto& ch) { if (a == 'O') ch.old = 0; else if (a == 'S') { same = f.Seen(); ch.swap = true; } else if (a == 'N') open = f.Seen(); });
         CHECK(same == g0 && open == g0 + 257 && f.Seen() == g0 + 256 && f.Moved(g0) && f->swap && f->mult == 4);
     }
     for (const FactsCase& w : facts) {
-        long mixed = 0, judged = 0, ran = 0;
-        if (w.plant == 1) FactsEvery<StillGate>(w, mixed, judged, ran); else FactsEvery<std::atomic<uint32_t>>(w, mixed, judged, ran);
+        long mixed = 0, judged = 0, ran = 0, tMixed = 0, tJudged = 0;
+        const auto both = [&]<class Gate>(std::type_identity<Gate>) { FactsEvery<Gate>(w, mixed, judged, ran); FactsThreads<Gate>(w, 2000, 13, tMixed, tJudged); };   // R11: the same row on real threads, 2000 passes, seed 13
+        if (w.plant == 1) both(std::type_identity<StillGate>{}); else if (w.plant == 3) both(std::type_identity<FlagGate>{}); else both(std::type_identity<std::atomic<uint32_t>>{});
         std::printf("  step facts: %s%s: %ld of %ld interleavings judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, judged, ran, mixed);
-        CHECK(ran > 0 && judged > 0 && (mixed == 0) == w.holds);
-        long tMixed = 0, tJudged = 0;   // R11: the same row on two threads, 2000 passes, seed 13
-        if (w.plant == 1) FactsThreads<StillGate>(w, 2000, 13, tMixed, tJudged); else FactsThreads<std::atomic<uint32_t>>(w, 2000, 13, tMixed, tJudged);
+        CHECK(ran > 0 && judged > 0 && ((mixed == 0) == w.holds || w.mode == 2));   // a second thread's row has one writer in the interleavings: only its threads judge it
         std::printf("  step threads: %s%s: %ld ticks judged, %ld mixed\n", w.name, pm::step::kWriters[size_t(w.w)].where, tJudged, tMixed);
         CHECK(tJudged > 0 && (tMixed == 0) == w.holds);
     }
