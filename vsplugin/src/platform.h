@@ -130,6 +130,7 @@ struct PortableSettings {
     std::string fgMethod;    // FgMethod, as far as the pmml engines go: "" Auto (and the methods they do not have) | PushFlow | VFG-EMA (backend.h IsVfgEmaMethod)
     int transitions = -1;    // TransitionRules: -1 Auto (on), 0 off, 1 on
     std::string motion = "auto";     // PortableMotion: auto (hybrid where NVIDIA optical flow is there, else the block matcher) | blocks | nvof | hybrid
+    bool noiseFilter = false; float noiseStrength = 0.5f;   // NoiseFilter, NoiseFilterStrength: the Mac's temporal noise filter and its strength 0..1
 };
 // a switch that is no setting (an engine option of its own): 0 / off / false / no, 1 / on / true / yes; else def
 inline bool ParseBool(const std::string& v, bool def)
@@ -183,6 +184,7 @@ inline PortableSettings FromStored(const pm::Settings& p)
     s.hudLock = p.hudLock;
     s.transitions = p.transitionRules;
     s.motion = kMotion[int(p.portableMotion)];
+    s.noiseFilter = p.noiseFilter; s.noiseStrength = p.noiseStrength;
     s.fgMethod = p.fgMethod == pm::FgMethod::VfgEma ? "VFG-EMA" : p.fgMethod == pm::FgMethod::PushFlow ? "PushFlow" : "";
     return s;
 }

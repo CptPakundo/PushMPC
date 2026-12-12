@@ -1339,7 +1339,7 @@ bool Engine::Configure(const Config& c, std::string& err, std::string& info)
         }
         if (!d.srFactor) { d.outW = w; d.outH = h; }
 
-        // ---- the temporal noise filter (CleanUp = On; Auto is off), on the source frames before everything else
+        // ---- the temporal noise filter (NoiseFilter = On), on the source frames before everything else
         const DenoisePick dn = DecideDenoise(c.denoise, c.denoiseStrength);
         std::string dnNote = "denoise " + dn.why;
         if (dn.on) {

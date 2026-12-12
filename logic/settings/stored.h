@@ -26,6 +26,7 @@ inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.sto
 inline bool AsNumber(const Desc& d) { return std::string_view(d.store) == "dword"; }
 inline std::wstring Wide(const char* ascii) { return std::wstring(ascii, ascii + std::strlen(ascii)); }
 template <class T> inline constexpr bool kText = requires(T& t) { t.empty(); };
+template <class T> T Of(double word) { if constexpr (std::is_floating_point_v<T>) return T(word); else return T(int(word)); }   // a word's value in the member's kind
 
 // the stored value into its member; one the row does not take leaves the member as it is
 template <class T> void ReadValue(const Desc& d, const Value& v, T& out, Store store = kRegistry)
@@ -40,8 +41,8 @@ template <class T> void ReadValue(const Desc& d, const Value& v, T& out, Store s
         if (wire::FindWord(d.words, d.nWords, std::basic_string_view<typename T::value_type>(t))) t.clear();
         out = t;
     } else if (v.number && AsNumber(d)) out = T(s != L"0");
-    else if (const settings::Word* k = wire::FindWord(d.words, d.nWords, w)) out = T(int(k->v));
-    else if (const settings::Word* t = wire::FindWord(d.typed, store.typed ? d.nTyped : 0, w)) out = T(int(t->v));
+    else if (const settings::Word* k = wire::FindWord(d.words, d.nWords, w)) out = Of<T>(k->v);
+    else if (const settings::Word* t = wire::FindWord(d.typed, store.typed ? d.nTyped : 0, w)) out = Of<T>(t->v);
     else if (int n = 0; d.pin) { if (wire::Parse(d, w, n)) out = T(n); }
     else if (d.ranged) {   // the number the text starts with
         wchar_t* end = nullptr;

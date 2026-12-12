@@ -20,7 +20,7 @@
 //   10-bit          when the low-latency interpolator lists only 8-bit formats and the source has more bits, the
 //                   generated frames get their 2 lost bits back on Metal (apple_nn.h RecoverTenBitPlane), in the same
 //                   command buffer as the VideoToolbox call. Frame-rate conversion (half float) stays the exact path.
-//   denoise         VTTemporalNoiseFilter (macOS 26; CleanUp = On, off by default: apple_convert.h DecideDenoise) on each
+//   denoise         VTTemporalNoiseFilter (macOS 26; NoiseFilter = On, off by default: apple_convert.h DecideDenoise) on each
 //                   source frame before everything else, with up to the configuration's previousFrameCount earlier
 //                   source frames as references (no future frames: every route is one frame in, one out). The real
 //                   frames then come back denoised too. It must pass a self-test; if not, the chain runs without it.
@@ -79,8 +79,7 @@ struct Config {
     std::string modelDownload = "auto";   // the editing-grade super-resolution model: auto (background download) | never
     std::string tenBit = "auto";   // 10-bit recovery for an 8-bit-only interpolator: auto | off
     int hudLock = 2;               // HUD Lock: pushmpc::hud::Mode (0 off, 1 on, 2 auto)
-    std::string denoise = "auto";  // the temporal noise filter (CleanUp): auto (= off) | off | on
-    std::string denoiseStrength;   // CleanUpStrength: subtle | balanced | strong | 0..1 ("" = balanced)
+    bool denoise = false; float denoiseStrength = 0.5f;   // the temporal noise filter (NoiseFilter) and its strength 0..1 (NoiseFilterStrength)
 };
 struct Stats {
     uint64_t pairs = 0, cuts = 0, generated = 0, vtCalls = 0, vtErrors = 0, fiErrors = 0, srErrors = 0, flowCalls = 0, flowErrors = 0, recovered = 0;

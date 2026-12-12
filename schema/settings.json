@@ -7,7 +7,7 @@
     "hdr": ["sdrToHdr", "hdrBoost", "hdrMethod"],
     "present": ["sdrGamma24", "hdrLimit", "osd", "osdDetail", "osdCorner", "frameLog"],
     "core": [],
-    "none": ["autoCap", "hdrPin", "dedup", "portableQuality", "portableDevice", "portableMotion", "portableThreads", "transitionRules"]
+    "none": ["autoCap", "hdrPin", "dedup", "portableQuality", "portableDevice", "portableMotion", "portableThreads", "transitionRules", "noiseFilter", "noiseStrength"]
   },
   "holds": ["liteFg", "builtMult"],
   "gates": { "fg": { "smoother": { "not": ["Off"] } }, "vfg": { "smoother": { "not": ["Off"] } }, "nr": { "cleanUp": { "not": ["Off"] } } },
@@ -19,13 +19,13 @@
     { "id": "pc_kodi", "label": "Kodi on Windows", "engine": "pushcore", "hosts": ["kodi"], "stages": ["sr", "core"], "caller": ["target", "animeModel"], "forces": { "cleanUp": "Off", "sdrToHdr": "Off", "hdrToSdr": "Player" }, "holds": ["liteFg", "builtMult"] },
     { "id": "nvl", "label": "NVIDIA Video Effects (Linux, Windows on Arm)", "engine": "nvidia_vfx", "hosts": ["mpv", "vapoursynth", "kodi"], "rows": ["enable", "smoother", "sharper", "sdrToHdr", "displayPeak", "fgQuality", "preset", "fgMethod", "target", "vsrStyle", "hudLock"] },
     { "id": "vs_portable", "label": "VapourSynth, Vulkan or CPU", "engine": "portable", "hosts": ["vapoursynth"], "rows": ["enable", "smoother", "upscaler", "target", "subtitleHold", "hudLock", "holdTransients", "dedup", "portableQuality", "portableDevice", "portableMotion", "portableThreads"] },
-    { "id": "vs_apple", "label": "VapourSynth on a Mac", "engine": "portable", "hosts": ["vapoursynth"], "rows": ["enable", "smoother", "hudLock"] },
+    { "id": "vs_apple", "label": "VapourSynth on a Mac", "engine": "portable", "hosts": ["vapoursynth"], "rows": ["enable", "smoother", "hudLock", "noiseFilter", "noiseStrength"] },
     { "id": "vs_ml", "label": "VapourSynth, machine-learning frame generation", "engine": "portable", "hosts": ["vapoursynth"], "byOption": ["smoother"], "rows": ["fgMethod", "hudLock"] },
     { "id": "mpv_vulkan", "label": "mpv, Vulkan", "engine": "portable", "hosts": ["mpv"], "defaults": { "upscaler": "Off" }, "rows": ["enable", "smoother", "upscaler", "target", "hudLock", "holdTransients", "transitionRules"] },
     { "id": "mpv_cpu", "label": "mpv, CPU", "engine": "portable", "hosts": ["mpv"], "rows": ["enable", "smoother", "hudLock"] },
     { "id": "mpv_ml", "label": "mpv, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "rows": ["enable", "smoother", "fgMethod", "hudLock"] },
     { "id": "mpv_ml_module", "label": "mpv on Windows on Arm or a Mac, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["enable", "smoother"], "rows": ["fgMethod", "hudLock"] },
-    { "id": "mpv_apple", "label": "mpv on a Mac", "engine": "portable", "hosts": ["mpv"], "byOption": ["smoother"], "rows": ["hudLock"] },
+    { "id": "mpv_apple", "label": "mpv on a Mac", "engine": "portable", "hosts": ["mpv"], "byOption": ["smoother"], "rows": ["hudLock", "noiseFilter", "noiseStrength"] },
     { "id": "vlc_portable", "label": "VLC, Vulkan or CPU", "engine": "portable", "hosts": ["vlc"], "rows": [] },
     { "id": "capture", "label": "PushMPC Capture", "engine": "portable", "hosts": ["capture"], "rows": ["smoother", "upscaler", "hudLock"] }
   ],
@@ -109,6 +109,8 @@
     { "field": "portableDevice", "key": "PortableDevice", "option": "portable_device", "ctype": "string", "store": "ini", "words": [["", ""]], "aliases": [["Auto", ""]], "default": "", "reach": [], "label": "", "tip": "" },
     { "field": "portableMotion", "key": "PortableMotion", "option": "motion", "ctype": "enum", "store": "ini", "words": [["Auto", 0], ["Blocks", 1], ["NVOF", 2], ["Hybrid", 3]], "default": "Auto", "reach": [], "label": "", "tip": "" },
     { "field": "portableThreads", "key": "PortableThreads", "option": "portable_threads", "ctype": "int", "store": "ini", "words": [["Auto", 0]], "range": [1, 64], "default": "Auto", "reach": [], "label": "", "tip": "" },
-    { "field": "transitionRules", "key": "TransitionRules", "option": "transitions", "ctype": "int", "store": "ini", "kind": "onoff", "default": "Auto", "reach": [], "label": "", "tip": "" }
+    { "field": "transitionRules", "key": "TransitionRules", "option": "transitions", "ctype": "int", "store": "ini", "kind": "onoff", "default": "Auto", "reach": [], "label": "", "tip": "" },
+    { "field": "noiseFilter", "key": "NoiseFilter", "option": "noise_filter", "ctype": "bool", "store": "ini", "kind": "dwordbool", "default": "Off", "reach": [], "label": "", "tip": "" },
+    { "field": "noiseStrength", "key": "NoiseFilterStrength", "option": "noise_filter_strength", "ctype": "float", "store": "ini", "words": [["Subtle", 0.25], ["Balanced", 0.5], ["Strong", 0.75]], "aliases": [["Low", "Subtle"], ["Medium", "Balanced"], ["High", "Strong"]], "range": [0, 1], "step": 0.05, "default": "Balanced", "reach": [], "label": "", "tip": "" }
   ]
 }
