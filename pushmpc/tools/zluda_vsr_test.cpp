@@ -398,8 +398,12 @@ void TestStub(const std::wstring& stub)
         }
         Check(all && worst > 60, std::format("6 frames through the worker, each the bicubic upscale of its own input (worst PSNR {:.1f} dB)", worst));
         Check(!c.Lost() && c.LastMs() >= 0, "no loss; the worker reports its time per frame");
-        c.Close();
-        Check(!c.IsOpen(), "a clean stop");
+        Check(c.Close() && !c.IsOpen(), "a clean stop: the worker ended");
+        pmz::WorkerClient::Config z = cfg; z.frameTimeoutMs = 0;   // a worker that cannot end within the bound: here the bound is 0
+        const bool zo = c.Open(g.dev.Get(), z); const auto t0 = std::chrono::steady_clock::now(); const bool ended = c.Close();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const bool again = c.Open(g.dev.Get(), cfg) && frame(c, pics[0], nullptr); c.Close();
+        Check(zo && !ended && ms < cfg.frameTimeoutMs && again, std::format("a worker not ended within the bound: Close returns in {:.0f} ms; the client opens and runs again", ms));
     }
     {
         Env(L"PUSHMPC_ZLUDA_STUB_EXIT_AFTER", L"2");

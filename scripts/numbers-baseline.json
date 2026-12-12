@@ -188,7 +188,7 @@
     "pushmpc/src/PushCoreZludaVsr.cpp": 4,
     "pushmpc/src/StageCost.h": 3,
     "pushmpc/src/VfgFastModel.h": 3,
-    "pushmpc/src/ZludaVsrClient.h": 6,
+    "pushmpc/src/ZludaVsrClient.h": 4,
     "routes/dshow/src/stream_colour.cpp": 87,
     "updater/src/common/pm_common.cpp": 11,
     "updater/src/common/pm_net.cpp": 22,

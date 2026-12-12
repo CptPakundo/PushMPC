@@ -155,7 +155,8 @@ public:
     double LastMs() const { return lastMs_; }
     uint64_t Frames() const { return replied_; }
     DWORD Pid() const { return pid_; }
-    void Close()
+    // each wait at most a frame's timeout (the client's measure of a hang); false: a killed worker still in its driver, its handles go (its job ends it)
+    bool Close()
     {
         if (open_ && !lost_ && process_) {
             // drain the last frame, then a clean stop
@@ -166,20 +167,21 @@ public:
             quit_ = true;   // the reader sees the pipe close as the end, not as a lost worker
             const Header stop = MakeStop(sent_ + 1);
             WriteAll(&stop, sizeof(stop));
-            WaitForSingleObject(process_, 3000);   // its clean exit; past it the worker is stopped below
+            WaitForSingleObject(process_, cfg_.frameTimeoutMs);   // its clean exit; past it the worker is stopped below
         }
         quit_ = true;
         cv_.notify_all();
         Drop(toWorker_);
-        // the one end of the worker's life (a failed open, a lost or a stopped worker): stopped if it runs, waited for (no Open overlaps it)
-        if (process_) { TerminateProcess(process_, 125); WaitForSingleObject(process_, INFINITE); }
-        Drop(fromWorker_);   // ends the reader's ReadFile
+        // the one end of the worker's life (a failed open, a lost or a stopped worker): stopped if it runs, waited for in bound
+        const bool ended = !process_ || (TerminateProcess(process_, 125), WaitForSingleObject(process_, cfg_.frameTimeoutMs) == WAIT_OBJECT_0);
+        CancelIoEx(fromWorker_, nullptr); Drop(fromWorker_);   // ends the reader's ReadFile, also while a live worker holds the pipe
         if (reader_.joinable()) reader_.join();
         if (watchdog_.joinable()) watchdog_.join();
         UnblockQueue();
         Drop(process_); Drop(job_);
         in_.Reset(); out_.Reset(); producer_.Reset(); done_.Reset();
         open_ = false; quit_ = false;
+        return ended;
     }
 
 private:
