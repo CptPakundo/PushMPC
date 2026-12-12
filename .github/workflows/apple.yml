@@ -294,11 +294,11 @@ jobs:
             python3 vsplugin/tools/artcnn_tool.py glsl "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/ArtCNN_${m}_fragment.glsl"
             python3 vsplugin/tests/ci/artcnn_parity.py "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/ArtCNN_$m.pmnn" ./build/artcnn_ref
           done
+      - { uses: ./.github/actions/apt, timeout-minutes: 6, with: { packages: mpv xvfb, recommends: true } }
       - name: Fragment shaders in mpv (OpenGL, llvmpipe) against the reference
         timeout-minutes: 6
         run: |
           set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y -qq mpv xvfb > /dev/null
           python3 -m pip install --quiet numpy pillow
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" python3 vsplugin/tests/ci/artcnn_mpv_check.py "$RUNNER_TEMP/ArtCNN_C4F16_fragment.glsl" "$RUNNER_TEMP/ArtCNN_C4F16.pmnn" ./build/artcnn_ref
       - uses: actions/upload-artifact@v4
