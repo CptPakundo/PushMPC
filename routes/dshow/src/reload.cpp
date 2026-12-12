@@ -187,12 +187,12 @@ bool CPushMpcFilter::DrainBeforeReload()
             { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); AskCore(ps); }
         }
-        if (g_reloadSerial == m_reloadSeen && TryApplyLive(m_drainQpc)) { m_liveApplied = true; m_drainQpc = 0; return true; }
+        if (TryApplyLive(m_drainQpc)) { m_liveApplied = true; m_drainQpc = 0; return true; }
         // P259: a rebuild for a settings change at the same format: the new graph opens beside the running one, which keeps
         // playing (no drain, no source frames); the copier's reload branches wait (m_quickPhase) until the swap ended
         if (m_settingsPending && TryStartSwap(noSwap)) { m_drainQpc = 0; return true; }
         // P260: Auto's hold flags alone and no swap: they stay as they run (fix 1: no tear-down rebuild for them alone)
-        if (m_settingsPending && m_holdsOnlyPending.exchange(false) && g_reloadSerial == m_reloadSeen && !m_reloadWanted && HoldsSwapRefused()) { m_liveApplied = true; m_drainQpc = 0; return true; }
+        if (m_settingsPending && m_holdsOnlyPending.exchange(false) && !m_reloadWanted && HoldsSwapRefused()) { m_liveApplied = true; m_drainQpc = 0; return true; }
     }
     int r = PUSHCORE_ERROR;
     std::string drainErr;

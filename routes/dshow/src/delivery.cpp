@@ -121,7 +121,7 @@ void CPushMpcFilter::CopierLoop()
         if (m_facts->mode != Mode::Active || m_faulted) { m_drainQpc = 0; WaitForSingleObject(m_hSubmit, kPollMs); continue; }
         // a rebuild drains first (DrainBeforeReload): while pushcore's frames still come out the copier polls and
         // delivers them below, Receive waits (pushcore takes no new source frame), then the reload drops nothing
-        const bool reloadAsked = !m_quickPhase && (m_settingsPending || m_reloadWanted || g_reloadSerial != m_reloadSeen);
+        const bool reloadAsked = !m_quickPhase && (m_settingsPending || m_reloadWanted);
         if (reloadAsked) CpStage(kCpReload);
         if (reloadAsked && !DrainBeforeReload()) { /* frames still inside pushcore: polled below */ }
         else if (!m_quickPhase && m_settingsPending.exchange(false)) {
@@ -133,8 +133,7 @@ void CPushMpcFilter::CopierLoop()
             { std::lock_guard<std::mutex> lk(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
             continue;
         }
-        else if (!m_quickPhase && (m_reloadWanted || g_reloadSerial != m_reloadSeen)) {
-            m_reloadSeen = g_reloadSerial.load();
+        else if (!m_quickPhase && m_reloadWanted) {
             m_reloadWanted = false;
             CpStage(kCpReload);
             if (!m_liveApplied.exchange(false)) DoReload();   // forced: no live path; else DrainBeforeReload tried it

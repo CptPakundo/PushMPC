@@ -533,7 +533,7 @@ private:
     std::thread m_copier, m_deliverer, m_watcher;
     std::atomic<bool> m_quit = false, m_stopReq = false, m_flushing = false, m_eos = false, m_needPreroll = true, m_threadsRunning = false, m_inDeliver = false;
     std::atomic<bool> m_reloadWanted = false, m_discNext = true;
-    std::atomic<uint32_t> m_flushGen = 0, m_copierAck = 0, m_reloadSeen = 0;
+    std::atomic<uint32_t> m_flushGen = 0, m_copierAck = 0;
     std::atomic<uint64_t> m_delivered = 0;
     HANDLE m_hWake = nullptr, m_hLease = nullptr, m_hSubmit = nullptr, m_hTimer = nullptr, m_hWatchStop = nullptr;
     std::mutex m_readyLock;

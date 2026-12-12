@@ -16,7 +16,6 @@ static constexpr int kFastModelLevel = 3;                   // rung 2 as pushcor
 static constexpr double kCloseWaitMs = 5000.0;
 static constexpr int kReopenWindowMs = 120000;              // device losses are counted over this long
 
-std::atomic<uint32_t> g_reloadSerial = 0;
 // Round 2 (F8): the NGX core key of the graph that last held pushcore's process-wide warm cache. PushFPS's
 // NgxCoreCache::Key is device + runtime folder (fixed within a process) + FG on + FG backend + multiplier; a graph
 // with another key closes the warm core (NGX Shutdown + Init: ~2 s of a cold 2.6-s open).
@@ -550,7 +549,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
     pm::reload::SwapIn in;
     in.enabled = m_cfg.seamlessReload;
     in.legacy = LegacyMode();
-    in.settingsOnly = m_settingsPending && !noSwap && g_reloadSerial == m_reloadSeen && !m_reloadWanted;
+    in.settingsOnly = m_settingsPending && !noSwap && !m_reloadWanted;
     PlanSettings ps; bool user = false;
     { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; user = m_planUser; }
     {
