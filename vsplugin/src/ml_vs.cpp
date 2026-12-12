@@ -498,7 +498,7 @@ int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, d
     // a pinned VFG-EMA below real time: x2 or the asked multiplier, as MlCreate runs it (backend.h VfgPinnedMultiplier;
     // pre-gate rows never count)
     const bool pinned = VfgRowsFor(method, MlVfgSwitchedOff(), true) == VfgRows::Pinned;
-    const int pinK = fixedK >= 2 ? wantK : 2;
+    const int pinK = MlPinK(fixedK, wantK);
     const bool gatePassed = pinned && BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); }) != nullptr;
     // P759/P770: a real-time fit among the rows MlCreate's pin keeps (the same set as K above), not the forced pinK (the Mac text)
     if (fits) *fits = c.ok;
@@ -644,7 +644,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
     // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (the best-ranked candidate that passed
     // its correctness gate: backend.h BestGatePassed, the cheaper one on an equal rank), at x2 or the asked multiplier
     if (vfgPinned && decision.empty()) {
-        const int pinK = fixedK >= 2 ? wantK : 2;
+        const int pinK = MlPinK(fixedK, wantK);
         const pmml::ProbeResult* best = BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
         if (!best) return fail(VfgPinNoGateMessage(method, chooseWhy));
         o.backend = best->candidate.backend; o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant; flowOnce = best->candidate.flowOnce;
@@ -666,12 +666,12 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
                 if (it != devs.end()) { o.backend = it->backend; break; }
             }
             o.tier = "fast";
-            k = fixedK >= 2 ? wantK : 2;
+            k = MlPinK(fixedK, wantK);
             decision = "Auto (not measured yet: run pmml_cli auto): " + o.backend.key() + ", Fast, x" + std::to_string(k);
         } else if (vfgBackendPin && !vfgRetried) {
             // ml_backend + fg_method VFG-EMA (both yours): its best gate-passed row on that backend, else PushFlow there (logged).
             // No device number in ml_backend: the rows measured on the adapter in use (backend.h PinBackendMatches)
-            const int pinK = fixedK >= 2 ? wantK : 2;
+            const int pinK = MlPinK(fixedK, wantK);
             std::vector<pmml::ProbeResult> on;
             for (const auto& x : results) if (x.candidate.tier.rfind("vfg", 0) == 0 && PinBackendMatches(reqBackend, o.backend, x.candidate.backend, kMlInUseDevice)) on.push_back(x);
             const pmml::ProbeResult* best = BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });

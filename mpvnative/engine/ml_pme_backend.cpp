@@ -160,7 +160,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; k = pmvs::MlAutoK(fixedK, c.multiplier, srcFps, displayHz); decision = "Auto (measured at " + measuredAt + "): " + c.why; }
             else if (vm.pinned) {
                 // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (the best-ranked gate-passed candidate)
-                const int pinK = fixedK >= 2 ? wantK : 2;
+                const int pinK = pmvs::MlPinK(fixedK, wantK);
                 const auto* best = pmvs::BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
                 if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
                 po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
@@ -177,7 +177,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
                 if (vfgBackendPin && !vfgRetried) {
                     // its best gate-passed row on that backend (no device number: the adapter in use, backend.h
                     // PinBackendMatches; device 0 = the first high-performance adapter, pmml's DirectML order), else PushFlow there
-                    const int pinK = fixedK >= 2 ? wantK : 2;
+                    const int pinK = pmvs::MlPinK(fixedK, wantK);
                     std::vector<pmml::ProbeResult> on;
                     for (const auto& x : measuredAll) if (isVfg(x) && pmvs::PinBackendMatches(reqBackend, po.backend, x.candidate.backend, 0)) on.push_back(x);
                     const auto* best = pmvs::BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
@@ -205,7 +205,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
                 }
                 if (!found) po.backend = pmml::Backend{};   // the CPU EP (asked for by name)
                 po.tier = "fast";
-                k = fixedK >= 2 ? wantK : 2;
+                k = pmvs::MlPinK(fixedK, wantK);
                 decision = "backend=ml, not measured yet: " + po.backend.key() + ", Fast, x" + std::to_string(k);
             }
             m_flowOnce = vfgRowFlowOnce >= 0 ? vfgRowFlowOnce != 0 : k > 2;

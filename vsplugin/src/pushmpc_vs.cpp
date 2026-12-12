@@ -703,11 +703,11 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
     const std::string vfgMethod = PortableSettingsWith([&](const char* n) { return DataArg(in, a, n); }).fgMethod;
     p.mlVfgPinned = IsVfgEmaMethod(vfgMethod) && !p.mlVfgOff;   // the user's VFG-EMA pin (backend.h PickInterp, the Mac text)
     (void)vfgMethod;
-    // P770 / P783: the smoother argument as MlCreate reads it (atoi), so the printed xK is the one it runs. Enhance's map is
+    // P770 / P783: the smoother argument as MlCreate reads it (the row, the argument alone), so the printed xK is the one it runs. Enhance's map is
     // already halved on deinterlaced input (EnhanceCreate); SelectBackend gets smoother / deinterlaced from pushmpc.vpy
     // (when given) and halves the same way here
     const int halfK = forScript ? DeinterlacedSmoother(in, a) : 0;
-    [[maybe_unused]] const int fixedK = halfK ? halfK : std::atoi(DataArg(in, a, "smoother").c_str());
+    [[maybe_unused]] const int fixedK = halfK ? halfK : PortableSettingsWith([&](const char* n) { return DataArg(in, a, n); }, pm::kRouteVsMl).smoother;
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
     // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip

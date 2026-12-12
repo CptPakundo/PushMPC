@@ -189,7 +189,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; m_k = MlAutoK(fixedK, c.multiplier, fps, displayHz); decision = "Auto (measured by pmml_cli auto): " + c.why; }
             else if (vm.pinned) {
                 // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (never the quick PushFlow below)
-                const int pinK = fixedK >= 2 ? wantK : 2;
+                const int pinK = MlPinK(fixedK, wantK);
                 const auto* best = pmvs::BestGatePassed(cached, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
                 if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
                 po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
@@ -202,7 +202,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
             // its best gate-passed row on that backend (no device number: the adapter in use, backend.h PinBackendMatches;
             // device 0 = the first high-performance adapter), else PushFlow there (logged)
             if (!pmml::Backend::parse(reqBackend, &po.backend)) { why = "ml_backend '" + reqBackend + "' is not a pmml backend"; return false; }
-            const int pinK = fixedK >= 2 ? wantK : 2;
+            const int pinK = MlPinK(fixedK, wantK);
             std::vector<pmml::ProbeResult> on;
             for (const auto& x : measuredAll) if (isVfg(x) && pmvs::PinBackendMatches(reqBackend, po.backend, x.candidate.backend, 0)) on.push_back(x);
             const auto* best = pmvs::BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
