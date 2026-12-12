@@ -9,6 +9,7 @@
 #include <vector>
 #include "../../logic/auto/cadence.h"   // the one cadence rule
 #include "../../logic/auto/plan_types.h"   // GraphMultOf
+#include "../../logic/settings/same_graph.h"   // SamePlan
 
 namespace pm {
 
@@ -62,7 +63,6 @@ template <class S> inline bool SameAsk(const S& a, const S& b) { return std::mem
 // CAD-3b10: the seen-copy reader (SourceInfo, switch 1): the count first, then the elements (the writer stores them before the count; a new
 // stream's refill may mix old and new for one Auto tick, accepted); fps at the playback rate; returns how many it copied
 template <class A, class N> inline size_t SeenFps(const A* ms, const N& n, double rate, double* out, size_t cap) { size_t m = 0; for (size_t i = 0, c = std::min<size_t>(n, cap); i < c; ++i) if (const double v = ms[i]; v > 1.0) out[m++] = 1000.0 / v * (rate > 0 ? rate : 1.0); return m; }
-template <class S> inline bool SamePlan(const S& a, const S& b) { return PlanMult(a.multiplier, a.plan) == PlanMult(b.multiplier, b.plan); }   // CAD-3b9: two settings run the same plan (SameGraph)
 
 // The Deliver lead. Stock MPC-VR's "adjust present time" sleeps until (the frame's time - half a refresh period, whole ms)
 // before Present: delivering a little later than that makes it present at once, at the time the deliverer chose. hz = the

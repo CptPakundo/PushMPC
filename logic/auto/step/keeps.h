@@ -5,6 +5,7 @@
 #include "../methods.h"                   // ChooseSharpness, CoreFgQuality, MethodOf
 #include "../plan_types.h"                // Choice, LivePlanOf, PlanMult
 #include "../../settings/core_wire.h"     // wire::Fill
+#include "../../settings/same_graph.h"    // SameGraph
 #include "ladder.h"                       // CapKeepCleared
 
 namespace pm {
@@ -56,7 +57,6 @@ template <class P> struct KeepFacts {
     const P& cur; const Choice& running; const Settings& s;   // the running graph, the running choice, the settings
     int cap = 0, capApplied = 0, capKeepFor = 0, liveMax = 0; uint32_t animeMethod = 0;
     bool due = false, nrDue = false;
-    bool (*same)(const P&, const P&) = nullptr;   // Route: the host's graph compare (the route's SameGraph, not in logic yet)
 };
 template <class P> struct KeepOut {
     unsigned kept = 0; int capKeepFor = 0; bool cleared = false;   // what was kept (kKept bits); the cap the keep is armed for; a moved cap ended it
@@ -113,7 +113,7 @@ template <class P> inline KeepOut<P> Keep(KeepKind kind, const KeepFacts<P>& f, 
         if (!f.due || next.multiplier < 2 || cur.multiplier < 2 || next.fgBackend != cur.fgBackend) break;
         P kept = cur; const uint32_t pc = PlanMult(cur.multiplier, cur.plan), pn = PlanMult(next.multiplier, next.plan);
         const P& pk = NrDueRouteMultiplier(f.nrDue, pc, pn) == pn ? next : cur; kept.multiplier = pk.multiplier; kept.plan = pk.plan;   // W3c-3; CAD-3b8: picked on the plans, the picked graph with its plan
-        if (!f.same(kept, next)) {
+        if (!SameGraph(kept, next)) {
             o.kept = kKeptGraph; o.wanted = next; o.mult = kept.multiplier;
             KeepUpscaler(f, next, c);   // the choice's part; what it fills in the plan goes with the plan below, as before
             c.fgQuality = CoreFgQuality(MethodOf(cur.fgBackend), cur); c.holdFlags = cur.holdFlags; LivePlanOf(kept, c, f.liveMax);   // CAD-3b8: the plan carried with the kept graph (CAD-4d)

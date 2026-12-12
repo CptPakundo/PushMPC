@@ -1250,7 +1250,6 @@ void CPushMpcFilter::AutoLoop()
         // the running choice once per site, stores the cap the keep is armed for and writes the lines
         pm::Choice runChoice; { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
         pm::KeepFacts<PlanSettings> kf{ cur, runChoice, s }; kf.cap = s.autoCap; kf.capApplied = appliedS.autoCap; kf.capKeepFor = m_capKeepFor; kf.liveMax = m_halfLiveMax; kf.animeMethod = PUSHCORE_SR_METHOD_PMML;
-        kf.same = [](const PlanSettings& a, const PlanSettings& b) { return SameGraph(a, b); };
         {
             const pm::KeepOut<PlanSettings> held = pm::Keep(pm::KeepKind::CapHeld, kf, next, c);
             m_capKeepFor = kf.capKeepFor = held.capKeepFor; if (held.cleared) m_capKeepLogged = false;
@@ -1330,11 +1329,11 @@ void CPushMpcFilter::AutoLoop()
                 recTag(pm::kActKept), Log(std::format("Auto: holds {} -> {} need a graph rebuild: kept as they run until the next rebuild (no rebuild mid-play for them alone)", cur.holdFlags, wanted));
             }
         }
-        const bool growStep = routeGrew && !SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
+        const bool growStep = routeGrew && !pm::SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
         if (routeGrew && !growStep) {
             recTag(pm::kActReCost), Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation still fits {}x{}",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, cur.multiplier,
-                            SameGraph(next, cur) ? "; the choice stays" : "; the rest of the new choice waits for the regular decide"));
+                            pm::SameGraph(next, cur) ? "; the choice stays" : "; the rest of the new choice waits for the regular decide"));
             m_routeSeen.Take(rw);
         }
         // round 15a (the user's 29.97 anime: 5x -> 6x at a disarm, the route armed again 10 s later): the route disarmed since
@@ -1368,11 +1367,11 @@ void CPushMpcFilter::AutoLoop()
             { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
             kf.due = true; pm::Keep(pm::KeepKind::NrOff, kf, next, c);
         }
-        const bool planSame = SameGraph(next, cur);
+        const bool planSame = pm::SameGraph(next, cur);
         if (planSame) {
             // P690 (B2b-2a): Auto's view under the pending ask: the plan equals the running graph (no swap open, not the epoch it applied on)
             const int seenCode = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: + applied (an apply under this ask on this epoch)
-            const bool heldNow = pm::LadderCostHeldNow(true, SameGraph(preHold, cur));   // P795: same only after the holds
+            const bool heldNow = pm::LadderCostHeldNow(true, pm::SameGraph(preHold, cur));   // P795: same only after the holds
             m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, seenCode, pm::LadderCostSameNow(true, m_trSwapOpen.load(), ladTickWord.epoch, m_ladAppliedEpoch),
                                                      pm::LadderCostAppliedNow(ladTickWord.epoch, seenCode, m_ladAppliedEpoch, m_ladAppliedAsk), seenCode > 0 && heldNow });
             m_ladHeldAsk = seenCode > 0 && heldNow ? seenCode : 0;
@@ -1442,7 +1441,7 @@ void CPushMpcFilter::AutoLoop()
             m_lastCostChangeQpc = q;   // W3c-2: no measured-cost wait (the record names the NR cut)
         } else if (heldEnd) {
             ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
-        } else if (!inputs && !swapRetryDue && !SameGraph(pm::GraphPart(next), pm::GraphPart(cur))) {
+        } else if (!inputs && !swapRetryDue && !pm::SameGraph(pm::GraphPart(next), pm::GraphPart(cur))) {
             // measured costs only (HDRC-2d7: a live-only difference, e.g. the display peak's 0 -> reading, costs nothing: never paced;
             // CAD-13: a due swap retry is not paced either)
             int64_t graphQpc;

@@ -673,7 +673,6 @@ LOGIC_MODULE(step_cap)
         const auto runKeep = [&](const KeepRow& w, pm::Choice& c) {
             PS next = w.next;
             pm::KeepFacts<PS> f{ w.cur, running, s }; f.cap = w.cap; f.capApplied = w.capApplied; f.capKeepFor = w.keepFor; f.animeMethod = 6u; f.due = w.due; f.nrDue = w.nrDue;
-            f.same = [](const PS& a, const PS& b) { return a.multiplier == b.multiplier && a.srMethod == b.srMethod && a.vfgQuality == b.vfgQuality; };
             const pm::KeepOut<PS> o = pm::Keep(w.kind, f, next, c);
             return o.kept == w.kept && o.capKeepFor == w.keepForWant && o.cleared == (w.keepFor && !w.keepForWant) && eq(next, w.want);
         };
