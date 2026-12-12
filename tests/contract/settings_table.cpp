@@ -79,7 +79,8 @@ LOGIC_MODULE(settings_table) {
     }
     for (const st::KodiRow* k : st::kKodi) {   // Kodi's own add-on settings (Kodi keeps them): id, row, saved default, each saved integer > its word = the row's value
         const st::Desc& d = st::kTable[k->row];
-        std::string line = std::string(d.field) + " (kodi " + k->id + "): " + std::to_string(k->def);
+        std::string line = std::string(d.field) + " (kodi " + k->id + "): " + std::to_string(k->def) + " | row " + d.def + " |";   // the row's default, range, words=values
+        for (int w = -1; w < d.nWords; ++w) { char b[64]; if (w < 0) std::snprintf(b, sizeof b, d.ranged ? " [%g, %g]" : "", d.lo, d.hi); else std::snprintf(b, sizeof b, " %s=%g", d.words[w].word, d.words[w].v); line += b; }
         for (int c = 0; c < k->nCodes; ++c) { const st::Word* w = pm::wire::FindWord(d.words, d.nWords, std::string_view(k->codes[c].word)); char b[32];
             std::snprintf(b, sizeof b, "%g", w ? w->v : std::atof(k->codes[c].word)); line += " | " + std::to_string(k->codes[c].saved) + ">" + k->codes[c].word + "=" + b; }
         rows += line + "\n";
