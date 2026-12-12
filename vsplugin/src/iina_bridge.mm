@@ -57,13 +57,7 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 #include <mpv/client.h>
 
-// AVFrame.duration is FFmpeg 6 and later (libavutil 58); older majors (Homebrew's ffmpeg@4, libavutil 56) carry the frame's
-// duration in pkt_duration. The bridge is built once per FFmpeg major (pushmpc-iina-av<libavutil major>.so)
-#if LIBAVUTIL_VERSION_MAJOR >= 58
-#define PM_DURATION(fr) ((fr)->duration)
-#else
-#define PM_DURATION(fr) ((fr)->pkt_duration)
-#endif
+// The bridge is built once per FFmpeg major (pushmpc-iina-av<libavutil major>.so), the oldest FFmpeg 6 (libavutil 58)
 // the decoder's interlace flag (a prior only): AVFrame.flags from libavutil 58.7, interlaced_frame before
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
 #define PM_INTERLACED(fr) (((fr)->flags & AV_FRAME_FLAG_INTERLACED) != 0)
@@ -278,7 +272,7 @@ AVFrame* WrapPixelBuffer(Bridge& b, const AVFrame* tmpl, CVPixelBufferRef pb, in
     f->data[3] = reinterpret_cast<uint8_t*>(pb);
     f->buf[0] = g_av.buffer_create(reinterpret_cast<uint8_t*>(pb), 0, ReleasePixelBuffer, pb, 0);
     f->pts = pts;
-    PM_DURATION(f) = duration;
+    f->duration = duration;
     const bool sameSize = tmpl->hw_frames_ctx && f->width == tmpl->width && f->height == tmpl->height;
     if (sameSize) f->hw_frames_ctx = g_av.buffer_ref(tmpl->hw_frames_ctx);
     else {
@@ -447,7 +441,7 @@ AVFrame* NewSoftFrame(const AVFrame* tmpl, int64_t pts, int64_t duration)
     g_av.frame_copy_props(o, tmpl);
     o->format = tmpl->format; o->width = tmpl->width; o->height = tmpl->height;
     if (g_av.frame_get_buffer(o, 0) < 0) { g_av.frame_free(&o); return nullptr; }
-    o->pts = pts; PM_DURATION(o) = duration;
+    o->pts = pts; o->duration = duration;
     return o;
 }
 
@@ -602,12 +596,12 @@ bool Feed(Bridge& b, AVFrame* f)
             b.mode = Bridge::Mode::Pass;
             return false;
         }
-        const int64_t dur = step > 0 ? step / b.k : PM_DURATION(f) / std::max(1, b.k);
+        const int64_t dur = step > 0 ? step / b.k : f->duration / std::max(1, b.k);
         for (size_t j = 0; j < gen.size(); ++j) {
             AVFrame* o = WrapPixelBuffer(b, f, static_cast<CVPixelBufferRef>(gen[j]), b.lastPts + step * int64_t(j + 1) / b.k, dur);
             if (o) b.out.push_back(o);
         }
-        if (AVFrame* o = WrapPixelBuffer(b, f, static_cast<CVPixelBufferRef>(cur), f->pts, havePair ? dur : PM_DURATION(f))) b.out.push_back(o);
+        if (AVFrame* o = WrapPixelBuffer(b, f, static_cast<CVPixelBufferRef>(cur), f->pts, havePair ? dur : f->duration)) b.out.push_back(o);
     } else if (b.mode == Bridge::Mode::Module) {
         AVFrame* src = f;
         AVFrame* dl = nullptr;
@@ -627,7 +621,7 @@ bool Feed(Bridge& b, AVFrame* f)
             b.mode = Bridge::Mode::Pass;
             return false;
         }
-        const int64_t dur = step > 0 ? step / b.k : PM_DURATION(f) / std::max(1, b.k);
+        const int64_t dur = step > 0 ? step / b.k : f->duration / std::max(1, b.k);
         pmeng_out_info oi{};
         bool generated = false;
         while (b.api->peek(b.eng, &oi, 0) == 1) {
@@ -640,13 +634,13 @@ bool Feed(Bridge& b, AVFrame* f)
             generated = true;
         }
         AVFrame* o = g_av.frame_alloc();
-        if (o) { g_av.frame_copy_props(o, src); g_av.frame_move_ref(o, src); PM_DURATION(o) = generated ? dur : PM_DURATION(o); b.out.push_back(o); }
+        if (o) { g_av.frame_copy_props(o, src); g_av.frame_move_ref(o, src); o->duration = generated ? dur : o->duration; b.out.push_back(o); }
         if (dl) g_av.frame_free(&dl);
     } else {
         portable::YuvView v; v.width = f->width; v.height = f->height; v.bits = f->format == AV_PIX_FMT_YUV420P10 ? 10 : 8;
         for (int i = 0; i < 3; ++i) { v.data[i] = f->data[i]; v.stride[i] = f->linesize[i]; }
         if (!b.port->Push(v, contiguous, err)) { Log("portable engine: %s: pass-through", err.c_str()); b.mode = Bridge::Mode::Pass; return false; }
-        const int64_t dur = step > 0 ? step / b.k : PM_DURATION(f) / std::max(1, b.k);
+        const int64_t dur = step > 0 ? step / b.k : f->duration / std::max(1, b.k);
         if (b.port->HavePair() && step > 0)
             for (int j = 1; j < b.k; ++j) {
                 AVFrame* o = NewSoftFrame(f, b.lastPts + step * j / b.k, dur);
@@ -656,7 +650,7 @@ bool Feed(Bridge& b, AVFrame* f)
                 b.out.push_back(o);
             }
         AVFrame* o = g_av.frame_alloc();
-        if (o) { g_av.frame_copy_props(o, f); g_av.frame_move_ref(o, f); PM_DURATION(o) = b.port->HavePair() ? dur : PM_DURATION(o); b.out.push_back(o); }
+        if (o) { g_av.frame_copy_props(o, f); g_av.frame_move_ref(o, f); o->duration = b.port->HavePair() ? dur : o->duration; b.out.push_back(o); }
     }
     b.prevPts = b.lastPts;
     b.lastPts = inPts;   // (f may have been moved into the output queue)

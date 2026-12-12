@@ -112,7 +112,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ffx=""; for f in ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
+          ffx=""; for f in ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
           brew install mpv ffmpeg $ffx > /dev/null
           ffinc=""; for f in $ffx; do ffinc="$ffinc${ffinc:+;}$(brew --prefix "$f")/include"; done; echo "extra FFmpeg formulae:${ffx:- none}"
           ffi=$(brew --prefix ffmpeg)/include; mpvi=$(brew --prefix mpv)/include
@@ -562,7 +562,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ffx=""; for f in ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
+          ffx=""; for f in ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
           echo "set=mpv ffmpeg$ffx vapoursynth cmake pkgconf onnxruntime" >> "$GITHUB_OUTPUT"   # ffmpeg@N: the IINA bridge's other FFmpeg majors
 
       # the kegs brew builds from source (matrix.kegs: no bottle for this runner), cached by the versions brew resolves
@@ -582,7 +582,7 @@ jobs:
           # the image's python.org Python links its own commands into Homebrew's bin (Intel: /usr/local/bin/python3.15 and
           # four more): brew then leaves its python@3.15 unlinked, and its pip, reached only through that link, is missing for
           # every formula that installs Python parts (apple run 48954246838: gobject-introspection, sphinx-doc, vapoursynth,
-          # and through them mpv and ffmpeg@4, @6, @7). Those links go first; Homebrew's own links stay.
+          # and through them mpv and ffmpeg@6, @7). Those links go first; Homebrew's own links stay.
           for f in "$(brew --prefix)"/bin/*; do case "$(readlink "$f" || true)" in */Library/Frameworks/Python.framework/*) rm -f "$f"; echo "removed the image's $f";; esac; done
           brew install ${{ steps.formulae.outputs.set }}
           brew deps mpv | grep -x vapoursynth

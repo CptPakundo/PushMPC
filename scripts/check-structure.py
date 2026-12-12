@@ -136,14 +136,9 @@ def main(a):
     root = Path(a[a.index('--root') + 1] if '--root' in a else HERE.parent)
     git = lambda *c: subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', *c], capture_output=True)
     ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'
-    if '--head' in a:   # the verdict on one commit's committed data alone, no scan (the watchdog asks it per commit)
-        h = a[a.index('--head') + 1]
-        try:
-            cfg, bl = (json.loads(git('show', f'{h}:scripts/{n}').stdout.decode('utf-8')) for n in ('structure.json', 'structure-baseline.json'))
-        except ValueError as e:
-            print(f'check-structure: cannot read the data at {h} ({e})'); return 3
-        out = raised(git, ref, cfg, bl['counts']); print('\n'.join(out + [f'check-structure: verdict {len(out)} raised']))
-        return 1 if out else 0
+    if '--head' in a:   # the verdict on one commit's committed data alone (check-size -Head asks it per commit)
+        return numbers.head_mode('check-structure', git, a[a.index('--head') + 1],
+                                 lambda at: raised(git, ref, at('structure.json'), at('structure-baseline.json')['counts']) if at('structure-baseline.json') else [])
     cfg_path, bl_path = root / 'scripts' / 'structure.json', root / 'scripts' / 'structure-baseline.json'
     try:
         cfg, bl = json.loads(cfg_path.read_text('utf-8')), json.loads(bl_path.read_text('utf-8'))
