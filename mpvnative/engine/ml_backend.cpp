@@ -282,7 +282,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
             decision = b2 + c.why;
             if (reqBackend.empty()) StartAutobench(rt, m_w, m_h, fps, wantK);
         }
-        if (const std::string v = Opt(o, "ml_flow_once"); !v.empty()) m_flowOnce = ParseBool(v, m_flowOnce);
+        if (ps.flowOnce >= 0) m_flowOnce = ps.flowOnce != 0;   // ml_flow_once
         m_k = std::clamp(m_k, 2, kPortableMaxK);
         Log("ml: " + decision);
         Log("ml: " + m_interp->describe() + (m_flowOnce ? "; flow once" : "; network per timestep"));

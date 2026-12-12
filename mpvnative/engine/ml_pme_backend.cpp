@@ -20,7 +20,7 @@
 #include <vector>
 #include "engine.h"
 #include "ml_backend.h"        // Planes16, SmallPictureCut
-#include "platform.h"          // the stored settings, EnvA, ParseBool
+#include "platform.h"          // the stored settings, EnvA
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA, pm::DataRoots
 #include "backend.h"           // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
 #include "pmml/autobench.h"
@@ -137,7 +137,7 @@ public:
         auto isVfg = [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
         // P830: ml_vfg_only (the Mac: module Auto and the IINA bridge, ahead of VideoToolbox): VFG-EMA's measured rows alone
         // (VfgOnlyRows: Auto gate-passed only, a pin never a pre-gate row), never unmeasured, never PushFlow instead
-        const bool vfgOnly = pmvs::ParseBool(Opt(o, "ml_vfg_only", "0"), false);
+        const bool vfgOnly = s.vfgOnly;
         if (vfgOnly) {
             if (const std::string b = pmvs::VfgOnlyBlock(method, vfgOff, !reqBackend.empty(), vfgBackendPin); !b.empty()) { why = b; return false; }
             if (!vfgBackendPin) {
@@ -211,7 +211,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
             m_flowOnce = vfgRowFlowOnce >= 0 ? vfgRowFlowOnce != 0 : k > 2;
         }
         if (!reqTier.empty()) po.tier = reqTier;
-        if (const std::string v = Opt(o, "ml_flow_once"); !v.empty()) m_flowOnce = pmvs::ParseBool(v, m_flowOnce);
+        if (s.flowOnce >= 0) m_flowOnce = s.flowOnce != 0;   // ml_flow_once
         std::string e;
         if (po.tier.rfind("vfg", 0) == 0) decision += "; " + pmvs::VfgEmaLabel(po.backend.ep);
         if (vfgOnly && !pmvs::VfgOnlyAccepts(po.tier, k)) { why = std::string(pmvs::kVfgEmaName) + " does not run here at x2 or more (" + decision + ")"; return false; }

@@ -131,15 +131,8 @@ struct PortableSettings {
     int transitions = -1;    // TransitionRules: -1 Auto (on), 0 off, 1 on
     std::string motion = "auto";     // PortableMotion: auto (hybrid where NVIDIA optical flow is there, else the block matcher) | blocks | nvof | hybrid
     bool noiseFilter = false; float noiseStrength = 0.5f;   // NoiseFilter, NoiseFilterStrength: the Mac's temporal noise filter and its strength 0..1
+    int flowOnce = -1; bool lineArt = false, vfgOnly = false;   // the options ml_flow_once (-1 = the engine's choice), ml_line_art, ml_vfg_only
 };
-// a switch that is no setting (an engine option of its own): 0 / off / false / no, 1 / on / true / yes; else def
-inline bool ParseBool(const std::string& v, bool def)
-{
-    const std::string s = LowerAscii(TrimAscii(v));
-    if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-    if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-    return def;
-}
 // the stored settings by the one reader (logic/settings/stored.h); get(name) returns the stored text or ""
 template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store store = pm::stored::kIni, pm::RouteId route = pm::kRouteCount)
 {
@@ -185,6 +178,7 @@ inline PortableSettings FromStored(const pm::Settings& p)
     s.transitions = p.transitionRules;
     s.motion = kMotion[int(p.portableMotion)];
     s.noiseFilter = p.noiseFilter; s.noiseStrength = p.noiseStrength;
+    s.flowOnce = p.mlFlowOnce; s.lineArt = p.mlLineArt; s.vfgOnly = p.mlVfgOnly;
     s.fgMethod = p.fgMethod == pm::FgMethod::VfgEma ? "VFG-EMA" : p.fgMethod == pm::FgMethod::PushFlow ? "PushFlow" : "";
     return s;
 }

@@ -694,10 +694,10 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
         flowOnce = vfgRowFlowOnce >= 0 ? vfgRowFlowOnce != 0 : k > 2;
     }
     if (!reqTier.empty()) o.tier = reqTier;
-    if (const std::string v = MArg(in, a, "ml_flow_once"); !v.empty()) flowOnce = ParseBool(v, flowOnce);
+    if (ps.flowOnce >= 0) flowOnce = ps.flowOnce != 0;   // ml_flow_once
     // line-art protection (anime round 5, pmml synth_line): ml_line_art=1 (off unless asked: the held-share gate of the
     // portable path decides it after the anime-g22 merge)
-    if (const std::string v = MArg(in, a, "ml_line_art"); !v.empty()) o.lineArt = ParseBool(v, false);
+    o.lineArt = ps.lineArt;
     std::string e;
     std::unique_ptr<pmml::Upscaler> up;
     pmml::UpscaleOptions upOpts;

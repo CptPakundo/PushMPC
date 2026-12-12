@@ -120,6 +120,9 @@ inline constexpr Word kWords_portableThreads[] = { {"Auto", 0, nullptr} };
 inline constexpr Word kWords_transitionRules[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_noiseFilter[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_noiseStrength[] = { {"Subtle", 0.25, nullptr}, {"Balanced", 0.5, nullptr}, {"Strong", 0.75, nullptr}, {"Low", 0.25, "Subtle"}, {"Medium", 0.5, "Balanced"}, {"High", 0.75, "Strong"} };
+inline constexpr Word kWords_mlFlowOnce[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_mlLineArt[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
+inline constexpr Word kWords_mlVfgOnly[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 
 // a string member value from a narrow literal, for std::string and std::wstring alike (ASCII ids)
 template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
@@ -196,8 +199,11 @@ inline constexpr Desc kTable[] = {
     {"transitionRules", "TransitionRules", "int", "ini", "transitions", kWords_transitionRules, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x200u, List::None},
     {"noiseFilter", "NoiseFilter", "bool", "ini", "noise_filter", kWords_noiseFilter, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", kEngine_portable, 0x2080u, List::None},
     {"noiseStrength", "NoiseFilterStrength", "float", "ini", "noise_filter_strength", kWords_noiseStrength, 6, true, 0, 1, nullptr, 0, false, 0, nullptr, nullptr, "Balanced", 0u, "", "", kEngine_portable, 0x2080u, List::None},
+    {"mlFlowOnce", "", "int", "none", "ml_flow_once", kWords_mlFlowOnce, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", 0u, 0x0u, List::None},
+    {"mlLineArt", "", "bool", "none", "ml_line_art", kWords_mlLineArt, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", 0u, 0x0u, List::None},
+    {"mlVfgOnly", "", "bool", "none", "ml_vfg_only", kWords_mlVfgOnly, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", 0u, 0x0u, List::None},
 };
-inline constexpr int kCount = 71;
+inline constexpr int kCount = 74;
 
 // sets every member to its default
 template <class S> void ApplyDefaults(S& s)
@@ -273,6 +279,9 @@ template <class S> void ApplyDefaults(S& s)
     s.transitionRules = decltype(s.transitionRules)(-1);
     s.noiseFilter = decltype(s.noiseFilter)(0);
     s.noiseStrength = decltype(s.noiseStrength)(0.5);
+    s.mlFlowOnce = decltype(s.mlFlowOnce)(-1);
+    s.mlLineArt = decltype(s.mlLineArt)(0);
+    s.mlVfgOnly = decltype(s.mlVfgOnly)(0);
 }
 // sets every member to a value no default has (the contract's start): each default moved by kPoison
 inline constexpr int kPoison = 1000;
@@ -351,6 +360,9 @@ template <class S> void Poison(S& s)
     s.transitionRules = decltype(s.transitionRules)(int(s.transitionRules) + kPoison);
     s.noiseFilter = !s.noiseFilter;
     s.noiseStrength = decltype(s.noiseStrength)(s.noiseStrength + kPoisonReal);
+    s.mlFlowOnce = decltype(s.mlFlowOnce)(int(s.mlFlowOnce) + kPoison);
+    s.mlLineArt = !s.mlLineArt;
+    s.mlVfgOnly = !s.mlVfgOnly;
 }
 // f(the member of row i [, the same member of each of o]): the one way from a row to its member
 template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)
@@ -427,6 +439,9 @@ template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)
     row(s.transitionRules, o.transitionRules...);
     row(s.noiseFilter, o.noiseFilter...);
     row(s.noiseStrength, o.noiseStrength...);
+    row(s.mlFlowOnce, o.mlFlowOnce...);
+    row(s.mlLineArt, o.mlLineArt...);
+    row(s.mlVfgOnly, o.mlVfgOnly...);
 }
 // how many members differ between a and b
 template <class S> int Diffs(const S& a, const S& b)
@@ -502,12 +517,15 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.portableThreads == b.portableThreads))
         + int(!(a.transitionRules == b.transitionRules))
         + int(!(a.noiseFilter == b.noiseFilter))
-        + int(!(a.noiseStrength == b.noiseStrength));
+        + int(!(a.noiseStrength == b.noiseStrength))
+        + int(!(a.mlFlowOnce == b.mlFlowOnce))
+        + int(!(a.mlLineArt == b.mlLineArt))
+        + int(!(a.mlVfgOnly == b.mlVfgOnly));
 }
 // compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)
 template <class S> void BindAll(S& s)
 {
-    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58, m59, m60, m61, m62, m63, m64, m65, m66, m67, m68, m69, m70] = s;
+    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58, m59, m60, m61, m62, m63, m64, m65, m66, m67, m68, m69, m70, m71, m72, m73] = s;
 }
 
 }  // namespace settings
@@ -556,9 +574,14 @@ template <class S> S ForRoute(S s, RouteId r)
 struct RouteRow { RouteId route; int row; const char* word; bool byOption; };
 inline constexpr RouteRow kRouteRows[] = {
     {kRouteVsMl, 1, nullptr, true},
+    {kRouteVsMl, 71, nullptr, true},
+    {kRouteVsMl, 72, nullptr, true},
     {kRouteMpvVulkan, 27, "Off", false},
+    {kRouteMpvMl, 71, nullptr, true},
     {kRouteMpvMlModule, 0, nullptr, true},
     {kRouteMpvMlModule, 1, nullptr, true},
+    {kRouteMpvMlModule, 71, nullptr, true},
+    {kRouteMpvMlModule, 73, nullptr, true},
     {kRouteMpvApple, 1, nullptr, true},
 };
 

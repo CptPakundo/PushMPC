@@ -150,6 +150,9 @@ struct Settings {
     int transitionRules = kAuto; // kAuto (on), kOff, 1 = on: fades and dissolves get their own rules (mpv's Vulkan engine)
     bool noiseFilter = false;    // the Mac's temporal noise filter (VideoToolbox, macOS 26): an optional extra, off unless asked
     float noiseStrength = 0.5f;  // its strength on Apple's 0..1 scale: Subtle 0.25, Balanced 0.5, Strong 0.75
+    // the ML engines' own switches, options only (store none): one pass of the flow network for all timesteps (kAuto = the engine's choice),
+    // line-art protection, VFG-EMA's measured rows alone
+    int mlFlowOnce = kAuto; bool mlLineArt = false, mlVfgOnly = false;
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)
