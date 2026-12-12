@@ -19,15 +19,10 @@
 #include <cstdio>
 #include "wic_png.h"
 #include "../src/PushMpcTips.h"
+#include "../../logic/settings/utf8.h"   // the one UTF-8 conversion (D20)
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 static INT_PTR CALLBACK Quiet(HWND, UINT, WPARAM, LPARAM) { return FALSE; }
-static std::wstring Wide(const std::string& s)
-{
-    std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), int(w.size()));
-    return w;
-}
 static RECT RectIn(HWND dlg, HWND c) { RECT r; GetWindowRect(c, &r); MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2); return r; }
 static bool Shown(HWND c) { return (GetWindowLongW(c, GWL_STYLE) & WS_VISIBLE) != 0; }
 // the gap a drop-down list keeps between its text box and the text, each side (taken as the edge metric; the check and the
@@ -60,9 +55,9 @@ int wmain(int argc, wchar_t** argv)
         if (op == "crop") { crop = { 0, id, 1, atoi(rest.c_str()) }; MapDialogRect(dlg, &crop); cropped = true; continue; }
         if (!c) { printf("fixture: no control %d\n", id); return 1; }
         if (op == "show" || op == "hide") ShowWindow(c, op == "show" ? SW_SHOWNA : SW_HIDE);
-        else if (op == "text") SetWindowTextW(c, Wide(rest).c_str());
+        else if (op == "text") SetWindowTextW(c, pm::stored::Wide(rest).c_str());
         else if (op == "combo") {
-            const std::wstring t = Wide(rest);
+            const std::wstring t = pm::stored::Wide(rest);
             const LRESULT i = SendMessageW(c, CB_FINDSTRINGEXACT, WPARAM(-1), LPARAM(t.c_str()));
             SendMessageW(c, CB_SETCURSEL, i == CB_ERR ? SendMessageW(c, CB_ADDSTRING, 0, LPARAM(t.c_str())) : i, 0);
         }

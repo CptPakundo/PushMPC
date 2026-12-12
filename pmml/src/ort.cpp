@@ -507,7 +507,7 @@ public:
         {
             std::string mapPath = joinPath(o.graphsDir, "synth_map_line-" + fmt_ + ".onnx");
             if (!line || !fileExists(mapPath)) mapPath = joinPath(o.graphsDir, "synth_map-" + fmt_ + ".onnx");
-            if (FILE* f = std::fopen(mapPath.c_str(), "rb")) {
+            if (FILE* f = pm::stored::Open(mapPath, "rb")) {
                 std::fclose(f);
                 std::string e;
                 if (!session(mapPath, dims, sizes, &synthMap, &e, graphEp)) synthMap = nullptr;
