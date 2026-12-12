@@ -122,9 +122,7 @@ template <class Get, class Given> void Over(Settings& s, Get&& get, Given&& give
         bool given_ = !v.empty();
         for (const RouteRow& r : kRouteRows) if (const settings::Word k{ r.keeps, 0, nullptr }; r.route == route && r.row == i && r.keeps && wire::FindWord(&k, 1, std::string_view(v))) given_ = false;
         if (!given_) continue;
-        std::wstring w;
-        for (const char c : v) w += wchar_t(static_cast<unsigned char>(c));
-        settings::Visit(s, i, [&](auto& m) { ReadValue(d, Value{ Plain(d, w) }, m, kIni); });
+        settings::Visit(s, i, [&](auto& m) { ReadValue(d, Value{ Plain(d, Wide(v)) }, m, kIni); });
         given(d, v);
     }
 }
