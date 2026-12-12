@@ -1017,18 +1017,19 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
 // with the record the reload is over and the mode active again (R36's reds never end: their reloading / not-active rows run to the trace's end).
 // Per process: window rows, the episodes seen (reloading rows; not-active rows after the first active one), the end; rc 1 = a process ends stuck,
 // 3 = no episode ended anywhere (the door did not run: rc 0 says one did). R45: a last window row inside an episode followed by Stop's end mark
-// with it over (reload over, mode active: the green state, seen at Stop) is "in flight at Stop", rc 4 (never green, never red); no mark = as before
+// with it over (reload over, mode active: the green state, seen at Stop) is "in flight at Stop", rc 4 (never green, never red); no mark = as before.
+// R49: a reload is one from its drain on (kRecDraining); an end mark with the drain bit = Stop cut it there: "abandoned at Stop", rc 4 too
 LOGIC_TOOL(step_modes)
 {
     if (argc < 1) { std::printf("usage: step_modes <list file>\n"); return 2; }
-    int stuck = 0, ended = 0, flight = 0; constexpr int kEp = pm::kRecReloading | pm::kRecActive;   // (flags & kEp) == active: no episode
+    int stuck = 0, ended = 0, flight = 0; constexpr int kRel = pm::kRecReloading | pm::kRecDraining, kEp = kRel | pm::kRecActive;   // (flags & kEp) == active: no episode
     const bool read = ForEachTrace(argv[0], [&](const std::filesystem::path& fp, const std::vector<std::string>& lines) {
         int win = 0, rel = 0, idle = 0, last = 0, mark = -1; bool open = false, on = false;   // mark: the end row's flags; -1 = none (all bits: never "over")
         const auto end = [&] {
-            const char* how = !win ? "not judged (no window row with the record)" : (last & kEp) != pm::kRecActive && (mark & kEp) == pm::kRecActive
-                ? "in flight at Stop: the end mark has it over and the mode active" : (last & pm::kRecReloading) ? "STUCK: ends reloading"
+            const char* how = !win ? "not judged (no window row with the record)" : mark >= 0 && (mark & pm::kRecDraining) ? "abandoned at Stop: the end mark has a drain Stop cut"
+                : (last & kEp) != pm::kRecActive && (mark & kEp) == pm::kRecActive ? "in flight at Stop: the end mark has it over and the mode active" : (last & kRel) ? "STUCK: ends reloading"
                 : !(last & pm::kRecActive) ? "STUCK: ends not active" : rel || idle ? "episode ended" : "no episode";
-            stuck += how[0] == 'S'; ended += how[0] == 'e'; flight += how[0] == 'i';
+            stuck += how[0] == 'S'; ended += how[0] == 'e'; flight += how[0] == 'i' || how[0] == 'a';
             std::printf("%s: windows %d, reloading rows %d, not-active rows after activation %d: %s\n", fp.string().c_str(), win, rel, idle, how);
             win = rel = idle = last = 0; mark = -1; on = false;
         };
@@ -1039,7 +1040,7 @@ LOGIC_TOOL(step_modes)
             if (p.kind != pm::step::TraceLine::Row || !x.has || x.ev == "plan") continue;
             if (x.ev == "end") { mark = x.flags; continue; }   // a window row after it (Stop, then run again) drops it
             const bool act = x.flags & pm::kRecActive;
-            open = true; ++win; rel += (x.flags & pm::kRecReloading) != 0; idle += on && !act; on |= act; last = x.flags; mark = -1;
+            open = true; ++win; rel += (x.flags & kRel) != 0; idle += on && !act; on |= act; last = x.flags; mark = -1;
         }
         if (open) end();
     });

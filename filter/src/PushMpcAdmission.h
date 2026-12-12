@@ -397,7 +397,7 @@ constexpr const char* kAdmCsvHeader =
 // S2a: the record tail (log-only, nothing in the product reads it), appended after scr_unknown: the inputs the 51 columns lack,
 // so a replay can feed the stepper every fact of both Auto loops (ev win = an admission window, plan = a 1 s Auto tick)
 enum AdmRecFlag : int { kRecAdmOn = 1, kRecReloading = 2, kRecActive = 4, kRecRunning = 8, kRecFlushed = 16, kRecRateChanged = 32,
-                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out
+                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024, kRecDraining = 2048 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out; kRecDraining: a reload's drain in flight (R49)
 struct AdmRec {
     const char* ev = "win"; int flags = 0; double swapAgeMs = -1; int lock = -1;   // swap age: the core's m_swapQpc clock; lock -1 not reached, 0 busy, 1 taken
     long long factsSeen = -1, factsNow = -1;   // R26: the facts gate's two words as its check compared them (the tick top's view, the gate then); -1 not reached

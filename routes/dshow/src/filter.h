@@ -269,7 +269,7 @@ private:
     bool TryApplyLive(int64_t t0);
     // the drain before a rebuild (copier thread; DrainBeforeReload, pm::reload::DrainVerdict)
     bool DrainBeforeReload();
-    int64_t m_drainQpc = 0;                       // when this drain started (0 = none)
+    std::atomic<int64_t> m_drainQpc = 0;          // when this reload's drain started (0 = none); the copier writes it, Stop after the join; the trace reads it (R49)
     REFERENCE_TIME m_drainLastPts = INT64_MIN;    // the last source frame given to pushcore when it started
     uint64_t m_drainFrom = 0;                     // pushcore's pending frames then
     std::atomic<bool> m_liveApplied = false;      // the live path took the change: no reload follows
@@ -675,7 +675,7 @@ private:
     int64_t m_admQpc = 0;
     pm::step::Evidence m_ev; pm::step::Pace m_pace;   // the stepper's state on the delivery thread (logic/auto/step/window.h)
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
-    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0); }   // S2a
+    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0) | (m_drainQpc ? pm::kRecDraining : 0); }   // S2a
     void RecRow(const char* ev, int flags, const double* dec, const char* action, const char* why) {   // a record row that is no window: the Auto tick's plan row, Stop's end mark (R45)
         pm::AdmCsvRow r; pm::AdmRec x; x.ev = ev; x.flags = RecFlags() | flags; x.ladWord = m_ladWord.load(); r.qpcMs = QpcMs(Qpc()); r.level = m_fgLevel.load(); r.mult = m_facts->mult.load(); r.refreshHz = m_leadHz.load(); x.dec = dec; pm::AdmRecWrite(m_admCsv, r, x, action, why); }
     // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::step::TickEntry, delivery thread only)

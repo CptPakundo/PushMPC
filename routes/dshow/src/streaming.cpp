@@ -43,7 +43,8 @@ STDMETHODIMP CPushMpcFilter::Stop()
     Log("Stop requested");
     m_stopReq = true; m_stepMode = false; WakeAll(); m_displays.Cancel();
     HRESULT hr = CTransformFilter::Stop();
-    RecRow("end", 0, nullptr, "end", "Stop done: the end mark (a reload running at Stop has ended or been abandoned)");   // R45: logs only
+    RecRow("end", 0, nullptr, "end", "Stop done: the end mark (a reload running at Stop has ended or been abandoned)");   // R45: logs only; R49: kRecDraining = a drain Stop cut
+    if (m_drainQpc.exchange(0)) Log("settings reload: its drain was cut by Stop: abandoned (the reload did not run; the request stays and drains afresh at the next run)");   // the threads are joined
     Log(std::format("Stop done in {:.1f} ms -> 0x{:08X}", QpcMs(Qpc() - q0), uint32_t(hr)));
     return hr;
 }
