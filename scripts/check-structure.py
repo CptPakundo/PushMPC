@@ -3,12 +3,13 @@ the counts of today's exceptions in structure-baseline.json; every count only go
   map     each source file belongs to one part (a module of the target structure, with the folders that hold it today). An
           include of another part needs that edge in "allow"; system headers named in "system" count as parts of their own,
           and a header that is neither ours nor the language's ("standard") is the part "other".
-          An edge outside the map is refused unless the baseline lists it, and then at most that often. Changing what
-          the map is made of (parts, allow, system, standard, outside, exclude) is a commit of its own: only the two data files change in it.
+          An edge outside the map is refused unless the baseline lists it, and then at most that often.
   owners  each job has one owning place; a line outside it that matches the job's marker (comments and strings blanked)
-          is a second implementation. Refused beyond the baseline count.
+          is a second implementation. Refused beyond the baseline count; a job that is new, or whose marker or owner
+          changed against the base, starts at today's count.
   copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
           fall (code may move between parts); the lexer is check-numbers.py's.
+Changing what the guards see (every key of ALONE) is a commit of its own: only the two data files change in it.
 A base without structure-baseline.json is older than the guard: the stored counts alone judge. Exit 0 ok, 1 over, 3 unreadable.
     py -3 -I -B check-structure.py [--root R] [--base REF] [--update] [--report]   (--report: every exception line, top copies)"""
 import importlib.util, json, re, subprocess, sys
@@ -18,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location('check_numbers', HERE / 'check-numbers.py')
 numbers = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(numbers)
+ALONE = ('parts', 'allow', 'system', 'standard', 'outside', 'exclude', 'extensions', 'owners', 'owners_skip', 'copies')
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.M)
 
 def blank(text):   # comments, strings and char literals as blanks, line numbers kept
@@ -130,19 +132,21 @@ def main(a):
         print(f'{k} : no line under exceptions in structure.json (the plan row that ends it)'); bad += 1
     if total(now) > total(old):
         print(f'copies : {total(now)} copied tokens, baseline {total(old)} (--report lists the pairs)'); bad += 1
-    r = git('show', (a[a.index('--base') + 1] if '--base' in a else 'HEAD') + ':scripts/structure-baseline.json')
+    ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'
+    r, c = git('show', ref + ':scripts/structure-baseline.json'), git('show', ref + ':scripts/structure.json')
     if r.returncode == 0:   # the committed counts only go down
-        then = json.loads(r.stdout.decode('utf-8'))['counts']
-        for k, v in sorted(old.items()):
-            if not k.startswith('copies: ') and v > then.get(k, 0) and not (k.startswith('owner: ') and k not in then):   # a new owned job starts at today's count
+        then, job = json.loads(r.stdout.decode('utf-8'))['counts'], lambda o: o and (o['marker'], o['owner'])
+        was = json.loads(c.stdout.decode('utf-8')).get('owners', {}) if c.returncode == 0 else {}
+        for k, v in sorted(old.items()):   # a job that is new or counts something else starts at today's count
+            if not k.startswith('copies: ') and v > then.get(k, 0) and not (k.startswith('owner: ') and job(was.get(k[7:])) != job(cfg['owners'].get(k[7:]))):
                 print(f'{k} : baseline raised {then.get(k, 0)} -> {v}'); bad += 1
         if total(old) > total(then): print(f'copies : baseline total raised {total(then)} -> {total(old)}'); bad += 1
-    h = git('show', 'HEAD:scripts/structure.json')   # the map's edges change alone
+    h = git('show', 'HEAD:scripts/structure.json')   # what the guards see changes alone
     if h.returncode == 0 and git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode:
-        was, edges = json.loads(h.stdout.decode('utf-8')), ('parts', 'allow', 'system', 'standard', 'outside', 'exclude')
+        was = json.loads(h.stdout.decode('utf-8'))
         other = [l[3:] for l in git('status', '--porcelain').stdout.decode('utf-8').splitlines() if l[3:].strip('"') not in ('scripts/structure.json', 'scripts/structure-baseline.json')]
-        if any(was.get(k) != cfg.get(k) for k in edges) and other:
-            print(f'the map changes ({", ".join(k for k in edges if was.get(k) != cfg.get(k))}): commit the structure data alone, not with {other[0]}'); bad += 1
+        if any(was.get(k) != cfg.get(k) for k in ALONE) and other:
+            print(f'the guard data changes ({", ".join(k for k in ALONE if was.get(k) != cfg.get(k))}): commit the structure data alone, not with {other[0]}'); bad += 1
     if bad:
         print(f'check-structure: {bad} over'); return 1
     lower = sorted(k for k, v in old.items() if now.get(k, 0) < v)
