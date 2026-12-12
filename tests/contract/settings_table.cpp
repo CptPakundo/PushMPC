@@ -77,5 +77,12 @@ LOGIC_MODULE(settings_table) {
         }
         rows += line + "\n";
     }
+    for (const st::KodiRow* k : st::kKodi) {   // Kodi's own add-on settings (Kodi keeps them): id, row, saved default, each saved integer > its word = the row's value
+        const st::Desc& d = st::kTable[k->row];
+        std::string line = std::string(d.field) + " (kodi " + k->id + "): " + std::to_string(k->def);
+        for (int c = 0; c < k->nCodes; ++c) { const st::Word* w = pm::wire::FindWord(d.words, d.nWords, std::string_view(k->codes[c].word)); char b[32];
+            std::snprintf(b, sizeof b, "%g", w ? w->v : std::atof(k->codes[c].word)); line += " | " + std::to_string(k->codes[c].saved) + ">" + k->codes[c].word + "=" + b; }
+        rows += line + "\n";
+    }
     logic_test::Golden(lt_counts_, rows, __FILE__, "settings_rows", "PM_SETTINGS_ROWS_REF", __LINE__);
 }

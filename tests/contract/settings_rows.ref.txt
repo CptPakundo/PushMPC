@@ -73,3 +73,13 @@ mlLineArt (option): Off=0 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 |
 mlVfgOnly (option): Off=0 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
 mlRuntime (store):  | > | ~junk~>~junk~
 mlModels (store):  | > | ~junk~>~junk~
+enable (kodi enabled): 1
+smoother (kodi smoother): 0 | 0>Auto=-1 | 1>Off=0 | 2>2=2 | 3>3=3 | 4>4=4 | 5>5=5 | 6>6=6 | 8>8=8 | 10>10=10 | 12>12=12 | 16>16=16
+hudLock (kodi hudlock): 0 | 0>Auto=-1 | 1>On=1 | 2>Off=0
+portableQuality (kodi quality): 1 | 0>Fast=0 | 1>Balanced=1
+portableThreads (kodi threads): 0
+kodiHdr (kodi hdr): 1
+kodiHdr21Sdr (kodi hdr21sdr): 0
+kodiUpscale (kodi upscale): 0 | 0>Auto=0 | 1>Kodi=1 | 3>NIS=3 | 4>FSR=4 | 5>Anime=5 | 2>X2=2
+kodiEngine (kodi engine): 0 | 0>Auto=0 | 1>CPU=1 | 2>GPU=2 | 3>Core=3
+kodiDisplayHz (kodi displayhz): 0
