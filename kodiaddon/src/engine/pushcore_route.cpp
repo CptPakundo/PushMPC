@@ -56,15 +56,6 @@ std::wstring CoreDir()
 
 bool Exists(const std::wstring& p) { return !p.empty() && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
-std::string Narrow(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
 struct Bridge {
     HMODULE dll = nullptr;
     pm_pc_open_d3d11_fn open = nullptr;
@@ -177,7 +168,7 @@ std::string AdapterOfContext(void* d3d11Context)
     if (!dev || FAILED(dev.As(&dd)) || FAILED(dd->GetAdapter(&ad))) return "unknown";
     DXGI_ADAPTER_DESC d{};
     ad->GetDesc(&d);
-    return Narrow(d.Description);
+    return pm::stored::Bytes(d.Description);   // the one UTF-8 codec (base/utf8.h)
 }
 
 bool PushcoreRoute::Open(const PcConfig& c, std::string& why)
@@ -202,7 +193,7 @@ bool PushcoreRoute::Open(const PcConfig& c, std::string& why)
         if (ad) {
             DXGI_ADAPTER_DESC1 d{};
             ad->GetDesc1(&d);
-            adapter = Narrow(d.Description);
+            adapter = pm::stored::Bytes(d.Description);
             hr = D3D11CreateDevice(ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, UINT(std::size(levels)), D3D11_SDK_VERSION, &m->dev, nullptr, &m->ctx);
             if (FAILED(hr))
                 hr = D3D11CreateDevice(ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags & ~D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels, UINT(std::size(levels)),
