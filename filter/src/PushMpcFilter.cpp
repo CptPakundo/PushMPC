@@ -153,10 +153,8 @@ void CPushMpcFilter::AdmissionTick()
     if (!flushed && QpcMs(q - m_admQpc) < pm::step::kParams.windowMs) return;
     const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
-    if (const uint32_t ran = m_facts.Ran(); ran != m_factsLogged) {   // R23: each writer row's first run, one line (which rows a run executed)
-        for (size_t i = 0; i < std::size(pm::step::kWriters); ++i) if ((ran & ~m_factsLogged) >> i & 1) Log(std::format("tick facts: writer row '{}' ran", pm::step::kWriters[i].where));
-        m_factsLogged = ran;
-    }
+    for (uint32_t i = 0, ran = m_facts.Ran(); i < std::size(pm::step::kWriters); ++i)   // R23: each writer row's first run, one line (which rows a run executed)
+        if ((ran & ~m_factsLogged) >> i & 1) { Log(std::format("tick facts: writer row '{}' ran", pm::step::kWriters[i].where)); m_factsLogged |= 1u << i; }
     // P645: a new graph's ladder reset (raised off this thread by NewGraph), then the pending half's tick and the cap sweep;
     // stored only on a change (half off: pending never set, cap 0 -> no store, as before)
     // P648: republish zeros on the consume; the tick's view of level + rung 2 is re-read EVERY tick (the copier's writes win)
@@ -353,9 +351,7 @@ void CPushMpcFilter::AdmissionTick()
     bool oldAttached = false;                    // P289: an old graph still attached after a handover (m_facts->old, under m_coreLock)
     bool busyJudged = false; pm::BusySwapPath busyPath = pm::BusySwapPath::NoLiveSwap;   // P351: the busy-lock fallback's swap-excuse path
     {
-        // R22: the exits before the step are one path, pm::step::TickEntry (the replay runs it too). The try-lock: the delivery thread never waits for
-        // pushcore. R9 (pm::step::kTickFactsRead): the multiplier, reloading and active were read later than the word; the swap and the old graph
-        // below are read in the lock's hold. A writer's scope open at the tick top or begun since makes them another view than this tick's: lost
+        // R22: the exits before the step, pm::step::TickEntry (order and R9's facts gate there); a try-lock: the delivery thread never waits for pushcore
         std::unique_lock<std::mutex> lk(m_coreLock, std::defer_lock);
         entry = pm::step::TickEntry(m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active,
             [&] { rec.lock = lk.try_lock(); return rec.lock != 0; }, [&] { return m_facts.Moved(m_factsSeen); }, m_admBusyRun);
