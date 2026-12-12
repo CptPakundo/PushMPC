@@ -167,8 +167,7 @@ void MKeepUp(MInst* d, int64_t s, int srcW, int srcH)
     const double fps = d->inVi.fpsNum > 0 && d->inVi.fpsDen > 0 ? double(d->inVi.fpsNum) / double(d->inVi.fpsDen) : 23.976, frameMs = 1000.0 / fps;
     const pm::AnimeKeepUp::Trip trip = d->upGuard.FeedMs(d->upMs, frameMs, double(s) / fps, MNowS());
     if (trip == pm::AnimeKeepUp::Trip::None) return;
-    const std::wstring wasW = pm::AnimeSrModel(d->upModel).id;
-    const std::string was(wasW.begin(), wasW.end());
+    const std::string was = pm::stored::Bytes(pm::AnimeSrModel(d->upModel).id);
     const std::string counts = std::format("{} of the last {} frames ({:.1f} s) over a source frame (median of those {:.1f} ms of {:.1f})", d->upGuard.LastLate(), d->upGuard.LastSeen(),
                                            d->upGuard.LastWindowS(), d->upGuard.LastMedianMs(), frameMs);
     const std::string kind = std::format("trip {}, {}", d->upGuard.Trips(), trip == pm::AnimeKeepUp::Trip::Real ? "the long wait" : "transient");
