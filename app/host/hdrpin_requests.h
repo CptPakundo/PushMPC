@@ -78,8 +78,7 @@ template <class Store, class Pins> Reply HdrPinChange(const JValue& args)
     const auto text = [&](const char* k) { const JValue* v = args.get(k); return v && v->type == JValue::String ? &v->s : nullptr; };
     const auto yes = [&](const char* k) { const JValue* v = args.get(k); return v && v->type == JValue::Bool && v->b; };
     const auto setMode = [](hdr::PinMode m) {
-        const int row = RowOf(&Store::Settings::hdrPin);
-        return WriteRow<Store>(row, settings::kTable[row].words[int(m)].word).error == nullptr;
+        return WriteRow<Store>(settings::kRow_hdrPin, settings::kTable[settings::kRow_hdrPin].words[int(m)].word).error == nullptr;
     };
     if (const std::string* mode = text("mode")) {
         for (int m = 0; m < int(std::size(kPinModes)); ++m) if (*mode == kPinModes[m]) return PinModel<Store, Pins>(setMode(PinMode(m)) ? nullptr : "busy");

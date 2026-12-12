@@ -603,12 +603,15 @@ function genSettings(t) {
             + `${x.before ? '&kBefore_' + x.field : 'nullptr'}, ${x.mirror ? '&kMirror_' + x.field : 'nullptr'}, "${c(x.default)}", `
             + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}, ${!x.page}},`);
     }
-    L.push('};', `inline constexpr int kCount = ${R.length};`, '');
+    L.push('};', `inline constexpr int kCount = ${R.length};`, '',
+        '// each field\'s row in kTable (kRow_<field>): the one handle from a field to its row, for single-row callers and the Kodi table',
+        ...R.reduce((l, x, i) => (i % 8 ? l[l.length - 1].push(`kRow_${x.field}`) : l.push([`kRow_${x.field}`]), l), []).map((g, i, all) => `${i ? '    ' : 'enum : int { '}${g.join(', ')}${i < all.length - 1 ? ',' : ', kRowEnd };'}`),
+        'static_assert(kRowEnd == kCount);', '');
     const K = R.filter((x) => x.kodi).map((x) => ({ x, ...kodiOf(x) }));
     L.push("// the Kodi add-on's own settings (the kodi column, as settings.xml): its id, the row, the integer Kodi saves for its default, and each",
         "// option's saved integer with the row's word it stands for", 'struct KodiCode { int saved; const char* word; };', 'struct KodiRow { const char* id; int row; int def; const KodiCode* codes; int nCodes; };',
         ...K.filter((k) => k.codes.length).map(({ x, codes }) => `inline constexpr KodiCode kKodiCodes_${x.field}[] = { ${codes.map(([s, w]) => `{${s}, "${c(w)}"}`).join(', ')} };`),
-        ...K.map(({ x, def, codes }) => `inline constexpr KodiRow kKodi_${x.field} = { "${x.kodi.id}", ${R.indexOf(x)}, ${def}, ${codes.length ? 'kKodiCodes_' + x.field : 'nullptr'}, ${codes.length} };`),
+        ...K.map(({ x, def, codes }) => `inline constexpr KodiRow kKodi_${x.field} = { "${x.kodi.id}", kRow_${x.field}, ${def}, ${codes.length ? 'kKodiCodes_' + x.field : 'nullptr'}, ${codes.length} };`),
         `inline constexpr const KodiRow* kKodi[] = { ${K.map(({ x }) => '&kKodi_' + x.field).join(', ')} };`, '');
 
     const val = (x, poison) => {

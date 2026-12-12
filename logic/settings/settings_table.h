@@ -220,6 +220,20 @@ inline constexpr Desc kTable[] = {
 };
 inline constexpr int kCount = 81;
 
+// each field's row in kTable (kRow_<field>): the one handle from a field to its row, for single-row callers and the Kodi table
+enum : int { kRow_enable, kRow_smoother, kRow_autoCap, kRow_sharper, kRow_cleanUp, kRow_nrTone, kRow_nrStructure, kRow_nrPreset,
+    kRow_nrPriority, kRow_nrHdrProtect, kRow_hdrCurve, kRow_sdrToHdr, kRow_hdrBoost, kRow_hdrMethod, kRow_sdrGamma24, kRow_hdrToSdr,
+    kRow_hdrLimit, kRow_osd, kRow_osdDetail, kRow_osdCorner, kRow_onBattery, kRow_hdrPin, kRow_displayPeak, kRow_fgQuality,
+    kRow_preset, kRow_fgMethod, kRow_vrr, kRow_upscaler, kRow_animeModel, kRow_target, kRow_strength, kRow_vsrStyle,
+    kRow_deband, kRow_debandStrength, kRow_grainRemoval, kRow_grainStrength, kRow_subtitleHold, kRow_hudLock, kRow_animation, kRow_animMode,
+    kRow_holdTransients, kRow_holdUnexplained, kRow_lineArt, kRow_frameLog, kRow_fgBorderGuard, kRow_fgAntiFlicker, kRow_vsrStrength, kRow_upscalerSharpness,
+    kRow_smartSr, kRow_deblur, kRow_videoDenoise, kRow_hudProtect, kRow_vfgFlowRes, kRow_vfgHighFlowRes, kRow_vfgMixedTiers, kRow_vfgFastFallback,
+    kRow_flowQuality, kRow_nvidiaFlowGrid, kRow_amdFlowHalfRes, kRow_implHud, kRow_implSubtitle, kRow_implRife, kRow_implNis, kRow_dedup,
+    kRow_portableQuality, kRow_portableDevice, kRow_portableMotion, kRow_portableThreads, kRow_transitionRules, kRow_noiseFilter, kRow_noiseStrength, kRow_mlFlowOnce,
+    kRow_mlLineArt, kRow_mlVfgOnly, kRow_mlRuntime, kRow_mlModels, kRow_kodiHdr, kRow_kodiHdr21Sdr, kRow_kodiUpscale, kRow_kodiEngine,
+    kRow_kodiDisplayHz, kRowEnd };
+static_assert(kRowEnd == kCount);
+
 // the Kodi add-on's own settings (the kodi column, as settings.xml): its id, the row, the integer Kodi saves for its default, and each
 // option's saved integer with the row's word it stands for
 struct KodiCode { int saved; const char* word; };
@@ -229,16 +243,16 @@ inline constexpr KodiCode kKodiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "
 inline constexpr KodiCode kKodiCodes_portableQuality[] = { {0, "Fast"}, {1, "Balanced"} };
 inline constexpr KodiCode kKodiCodes_kodiUpscale[] = { {0, "Auto"}, {1, "Kodi"}, {3, "NIS"}, {4, "FSR"}, {5, "Anime"}, {2, "X2"} };
 inline constexpr KodiCode kKodiCodes_kodiEngine[] = { {0, "Auto"}, {1, "CPU"}, {2, "GPU"}, {3, "Core"} };
-inline constexpr KodiRow kKodi_enable = { "enabled", 0, 1, nullptr, 0 };
-inline constexpr KodiRow kKodi_smoother = { "smoother", 1, 0, kKodiCodes_smoother, 11 };
-inline constexpr KodiRow kKodi_hudLock = { "hudlock", 37, 0, kKodiCodes_hudLock, 3 };
-inline constexpr KodiRow kKodi_portableQuality = { "quality", 64, 1, kKodiCodes_portableQuality, 2 };
-inline constexpr KodiRow kKodi_portableThreads = { "threads", 67, 0, nullptr, 0 };
-inline constexpr KodiRow kKodi_kodiHdr = { "hdr", 76, 1, nullptr, 0 };
-inline constexpr KodiRow kKodi_kodiHdr21Sdr = { "hdr21sdr", 77, 0, nullptr, 0 };
-inline constexpr KodiRow kKodi_kodiUpscale = { "upscale", 78, 0, kKodiCodes_kodiUpscale, 6 };
-inline constexpr KodiRow kKodi_kodiEngine = { "engine", 79, 0, kKodiCodes_kodiEngine, 4 };
-inline constexpr KodiRow kKodi_kodiDisplayHz = { "displayhz", 80, 0, nullptr, 0 };
+inline constexpr KodiRow kKodi_enable = { "enabled", kRow_enable, 1, nullptr, 0 };
+inline constexpr KodiRow kKodi_smoother = { "smoother", kRow_smoother, 0, kKodiCodes_smoother, 11 };
+inline constexpr KodiRow kKodi_hudLock = { "hudlock", kRow_hudLock, 0, kKodiCodes_hudLock, 3 };
+inline constexpr KodiRow kKodi_portableQuality = { "quality", kRow_portableQuality, 1, kKodiCodes_portableQuality, 2 };
+inline constexpr KodiRow kKodi_portableThreads = { "threads", kRow_portableThreads, 0, nullptr, 0 };
+inline constexpr KodiRow kKodi_kodiHdr = { "hdr", kRow_kodiHdr, 1, nullptr, 0 };
+inline constexpr KodiRow kKodi_kodiHdr21Sdr = { "hdr21sdr", kRow_kodiHdr21Sdr, 0, nullptr, 0 };
+inline constexpr KodiRow kKodi_kodiUpscale = { "upscale", kRow_kodiUpscale, 0, kKodiCodes_kodiUpscale, 6 };
+inline constexpr KodiRow kKodi_kodiEngine = { "engine", kRow_kodiEngine, 0, kKodiCodes_kodiEngine, 4 };
+inline constexpr KodiRow kKodi_kodiDisplayHz = { "displayhz", kRow_kodiDisplayHz, 0, nullptr, 0 };
 inline constexpr const KodiRow* kKodi[] = { &kKodi_enable, &kKodi_smoother, &kKodi_hudLock, &kKodi_portableQuality, &kKodi_portableThreads, &kKodi_kodiHdr, &kKodi_kodiHdr21Sdr, &kKodi_kodiUpscale, &kKodi_kodiEngine, &kKodi_kodiDisplayHz };
 
 // sets every member to its default
