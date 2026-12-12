@@ -41,13 +41,13 @@ void FitScreen(const InputSys* in, const AVStream* st, int& ow, int& oh)
 void DecideUpscale(const InputSys* in, const AVStream* st, pmk::EngineCfg& c, std::string& why)
 {
     const AVCodecParameters* p = st->codecpar;
-    int mode = Config(in).upscale;   // 0 Auto, 1 Kodi's scaler, 2 x2 (test), 3 NIS, 4 FSR1, 5 anime upscaler
-    // the anime upscaler (pmml: ArtCNN / CuNNy / AnimeSR, Setup's anime models): asked for (5), or Auto once the decoder
+    int mode = Config(in)[ks::kKodi_kodiUpscale];   // the upscale row's value (Value: by its word)
+    // the anime upscaler (pmml: ArtCNN / CuNNy / AnimeSR, Setup's anime models): asked for (Anime), or Auto once the decoder
     // MEASURES drawn animation (ContentDetect and its DrawnPolicy; prepared here as animeAutoModel, switched by the decoder) when the
     // picture is enlarged; the engine then runs at its output size (anime_sr_engine.h)
-    const bool autoAnime = mode == 0;
+    const bool autoAnime = mode == Value(ks::kKodi_kodiUpscale, "Auto");
     std::string hdrNote;
-    if (mode == kUpAnime || autoAnime) {
+    if (mode == Value(ks::kKodi_kodiUpscale, "Anime") || autoAnime) {
         const std::string rt = PmmlRuntime();
         const AVCodecParameters* q = st->codecpar;
         const bool bigger = Enlarged(q, in->plan.screenW, in->plan.screenH);
@@ -57,9 +57,9 @@ void DecideUpscale(const InputSys* in, const AVStream* st, pmk::EngineCfg& c, st
         const bool hdrOut = autoAnime && !pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::CodedPlanes, tr);
         if (hdrOut && !rt.empty()) hdrNote = "; no anime upscaler on an HDR source here (it would see PQ / HLG code values)";
         if (!rt.empty() && bigger && q->height <= kAnimeMaxLines && !hdrOut) {
-            // pinned (5) with no model inside the share: the lightest one, over the budget (pinned values win)
+            // pinned (Anime) with no model inside the share: the lightest one, over the budget (pinned values win)
             const auto pick = pm::PickAnimeSrOrLightest(unsigned(q->width), unsigned(q->height), unsigned(std::max(in->plan.screenW, q->width)), unsigned(std::max(in->plan.screenH, q->height)),
-                                                        PlanFpsOrFilm(in), false, 1.0, nullptr, -1, mode == kUpAnime);
+                                                        PlanFpsOrFilm(in), false, 1.0, nullptr, -1, mode == Value(ks::kKodi_kodiUpscale, "Anime"));
 #if defined(_WIN32)
             // Windows: in the add-on, the anime upscaler would turn Kodi's Video Super Resolution off for the whole
             // stream (win_anime_route.h); this route (no pushcore) keeps Kodi's scaler, the anime upscaler is a setting
@@ -68,7 +68,7 @@ void DecideUpscale(const InputSys* in, const AVStream* st, pmk::EngineCfg& c, st
                 wi.srcW = q->width; wi.srcH = q->height; wi.screenW = in->plan.screenW; wi.screenH = in->plan.screenH;
                 wi.autoModel = AnimeModelId(pick.model);
                 why = pmk::PlanWindowsAnime(wi).why;
-                mode = 0;
+                mode = Value(ks::kKodi_kodiUpscale, "Auto");
             } else
 #endif
             if (pick.model >= 0 && autoAnime) {
@@ -79,34 +79,34 @@ void DecideUpscale(const InputSys* in, const AVStream* st, pmk::EngineCfg& c, st
                 FitScreen(in, st, c.animeAutoOutW, c.animeAutoOutH);
                 // the plain route upscales to that same size from the start (NIS), so switching the anime model on or off
                 // later never changes the decoder's output size (AnimeAutoConfig)
-                if (in->plan.screenW > 0) mode = kUpNis;
+                if (in->plan.screenW > 0) mode = Value(ks::kKodi_kodiUpscale, "NIS");
                 why = "upscaling: NIS to the screen; the anime upscaler takes over once the picture is measured as drawn animation";
             } else if (pick.model >= 0) {
                 c.animeModel = AnimeModelId(pick.model);
                 c.pmmlRuntime = rt;
-                why = "upscaling: anime upscaler " + std::string(pick.note.begin(), pick.note.end()) + (mode == kUpAnime ? " (your setting)" : " (Auto, animation)");
-                if (in->plan.screenW > 0) mode = kUpNis;   // NIS from its output to the screen when that is still larger
+                why = "upscaling: anime upscaler " + std::string(pick.note.begin(), pick.note.end()) + (mode == Value(ks::kKodi_kodiUpscale, "Anime") ? " (your setting)" : " (Auto, animation)");
+                if (in->plan.screenW > 0) mode = Value(ks::kKodi_kodiUpscale, "NIS");   // NIS from its output to the screen when that is still larger
             }
-        } else if (mode == kUpAnime) {
+        } else if (mode == Value(ks::kKodi_kodiUpscale, "Anime")) {
             why = rt.empty() ? "upscaling: anime upscaler: pmml's runtime with the anime models is not installed" : "upscaling: anime upscaler: the picture is not enlarged";
-            mode = 0;
+            mode = Value(ks::kKodi_kodiUpscale, "Auto");
         }
-        if (mode == kUpAnime) mode = 0;
+        if (mode == Value(ks::kKodi_kodiUpscale, "Anime")) mode = Value(ks::kKodi_kodiUpscale, "Auto");
     }
 #if defined(_WIN32)
-    if (mode == kUpAuto) { if (why.empty()) why = "upscaling: Kodi's video scaler (Windows: RTX / Intel Video Super Resolution when enabled in Kodi)" + hdrNote; return; }
+    if (mode == Value(ks::kKodi_kodiUpscale, "Auto")) { if (why.empty()) why = "upscaling: Kodi's video scaler (Windows: RTX / Intel Video Super Resolution when enabled in Kodi)" + hdrNote; return; }
 #endif
-    if (mode == kUpAuto) mode = kUpNis;
-    if (mode == kUpKodi || mode == kUpTest2x) { why = mode == kUpKodi ? "upscaling: Kodi's video scaler (your setting)" : "upscaling: x2 in the add-on (test)"; return; }
+    if (mode == Value(ks::kKodi_kodiUpscale, "Auto")) mode = Value(ks::kKodi_kodiUpscale, "NIS");
+    if (mode == Value(ks::kKodi_kodiUpscale, "Kodi") || mode == Value(ks::kKodi_kodiUpscale, "X2")) { why = mode == Value(ks::kKodi_kodiUpscale, "Kodi") ? "upscaling: Kodi's video scaler (your setting)" : "upscaling: x2 in the add-on (test)"; return; }
     if (in->plan.screenW <= 0 || in->plan.screenH <= 0) { why = "upscaling: screen size unknown: Kodi's video scaler"; return; }
     int ow = 0, oh = 0;
     FitScreen(in, st, ow, oh);
     if (!Enlarged(p, ow, oh)) { why = "upscaling: the screen is not larger than the video: none"; return; }
-    c.upscaler = mode == kUpFsr ? kFsr1 : kNis;
+    c.upscaler = mode == Value(ks::kKodi_kodiUpscale, "FSR") ? kFsr1 : kNis;
     // square pixels at the output: the upscaler also undoes anamorphic storage
     c.outWidth = ow; c.outHeight = oh;
-    why = std::string("upscaling: ") + (mode == kUpFsr ? "FSR1" : "NIS") + " to " + std::to_string(ow) + "x" + std::to_string(oh) +
-          (Config(in).upscale == 0 ? " (Auto)" : " (your setting)") + hdrNote;
+    why = std::string("upscaling: ") + (mode == Value(ks::kKodi_kodiUpscale, "FSR") ? "FSR1" : "NIS") + " to " + std::to_string(ow) + "x" + std::to_string(oh) +
+          (Config(in)[ks::kKodi_kodiUpscale] == Value(ks::kKodi_kodiUpscale, "Auto") ? " (Auto)" : " (your setting)") + hdrNote;
 }
 } // namespace
 
@@ -133,11 +133,11 @@ void PlanDecide(InputSys* in)
     ColourMeasure(in, st, bits);
     const AVColorTransferCharacteristic trc = Transfer(in);
     double probeFps = 0;   // from the decoded timestamps
-    if (!Config(in).enabled) why = Config(in).readable ? "off in the add-on settings" : "Kodi could not read the add-on settings";
+    if (!Config(in)[ks::kKodi_enable]) why = Config(in).readable ? "off in the add-on settings" : "Kodi could not read the add-on settings";
     else if (!avcodec_find_decoder(p->codec_id)) why = std::string("no decoder for ") + avcodec_get_name(p->codec_id);
     else if (HasDolbyVision(st)) why = "Dolby Vision: Kodi's own decoder keeps it";
-    else if (IsHdrTransfer(trc) && PM_KODI22 && !Config(in).hdr) why = "HDR is off in the add-on settings";
-    else if (IsHdrTransfer(trc) && !PM_KODI22 && !Config(in).hdr21Sdr)
+    else if (IsHdrTransfer(trc) && PM_KODI22 && !Config(in)[ks::kKodi_kodiHdr]) why = "HDR is off in the add-on settings";
+    else if (IsHdrTransfer(trc) && !PM_KODI22 && !Config(in)[ks::kKodi_kodiHdr21Sdr])
         why = "HDR: Kodi 21 cannot take HDR pictures from an add-on (frame generation in SDR is an add-on setting)";
     // every stream is measured
     else if (const auto il = IlProbe(in, st, probeFps);
@@ -175,8 +175,8 @@ void PlanPrepare(InputSys* in)
     BufsDecide(in, bits);
     in->plan.cfg = pmk::EngineCfg{};
     in->plan.cfg.width = p->width; in->plan.cfg.height = p->height; in->plan.cfg.bits = bits > 8 && !in->plan.toneMap && !Force8Bit(in) ? 10 : 8;
-    in->plan.cfg.threads = Config(in).threads; in->plan.cfg.quality = Config(in).quality;
-    in->plan.cfg.backend = Config(in).engine == kEnginePushcore ? 0 : Config(in).engine;   // pushcore, then Auto
+    in->plan.cfg.threads = Config(in)[ks::kKodi_portableThreads]; in->plan.cfg.quality = Config(in)[ks::kKodi_portableQuality];
+    in->plan.cfg.backend = Config(in)[ks::kKodi_kodiEngine] == Value(ks::kKodi_kodiEngine, "Core") ? 0 : Config(in)[ks::kKodi_kodiEngine];   // Core: pushcore (Windows), then the engines' Auto
 #if defined(__ANDROID__) && defined(PM_AHB)
     in->plan.cfg.external = true;   // decoder frames straight into the engine (AImageReader hardware buffers)
 #endif
@@ -185,14 +185,14 @@ void PlanPrepare(InputSys* in)
 #endif
     if (DmaBufs(in) && in->plan.cfg.bits > 8) in->plan.cfg.semiPlanar = true;   // 10-bit dma-bufs as P010 (DRM_FORMAT_P010)
     std::string upWhy, engWhy;
-    const double hz = Config(in).displayHz > 0 ? double(Config(in).displayHz) : pm_display_hz();
+    const double hz = Config(in)[ks::kKodi_kodiDisplayHz] > 0 ? double(Config(in)[ks::kKodi_kodiDisplayHz]) : pm_display_hz();
 #if defined(_WIN32)
     if (PcPrepare(in, st, bits, hz, engWhy)) return;
 #endif
-    in->plan.cfg.srcFps = in->plan.fps; in->plan.cfg.displayHz = hz; in->plan.cfg.smoother = Config(in).smoother;
+    in->plan.cfg.srcFps = in->plan.fps; in->plan.cfg.displayHz = hz; in->plan.cfg.smoother = Config(in)[ks::kKodi_smoother];
     in->plan.cfg.matrix = Matrix(in, p->height >= kHdHeight ? kBt709 : kBt601);
     in->plan.cfg.fullRange = p->color_range == AVCOL_RANGE_JPEG;
-    in->plan.cfg.hudLock = Config(in).HudMode();
+    in->plan.cfg.hudLock = Config(in)[ks::kKodi_hudLock];
     in->plan.cfg.hdr = IsHdrTransfer(Transfer(in)) && !in->plan.toneMap;
     DecideUpscale(in, st, in->plan.cfg, upWhy);
     in->plan.cfg.fullscreen = KodiFullscreen();
@@ -200,18 +200,18 @@ void PlanPrepare(InputSys* in)
     if (!in->plan.engine) {
         why = "no engine (" + engWhy + "): x1";
     } else if (in->plan.engine->FixedK() > 0) {   // the NVIDIA engine: its own Auto plan, fixed for the stream
-        in->plan.k = std::max(1, in->plan.engine->DecideK(Config(in).smoother, in->plan.fps, hz, why));
-    } else if (Config(in).smoother >= kFixedFrom) {
-        in->plan.k = std::min(Config(in).smoother, in->plan.engine->MaxK());
-        why = "x" + std::to_string(in->plan.k) + (in->plan.k < Config(in).smoother ? " (your setting x" + std::to_string(Config(in).smoother) +
+        in->plan.k = std::max(1, in->plan.engine->DecideK(Config(in)[ks::kKodi_smoother], in->plan.fps, hz, why));
+    } else if (Config(in)[ks::kKodi_smoother] >= kFixedFrom) {
+        in->plan.k = std::min(Config(in)[ks::kKodi_smoother], in->plan.engine->MaxK());
+        why = "x" + std::to_string(in->plan.k) + (in->plan.k < Config(in)[ks::kKodi_smoother] ? " (your setting x" + std::to_string(Config(in)[ks::kKodi_smoother]) +
               ", this engine's highest)" : " (your setting)");
     } else {
-        in->plan.k = std::max(1, in->plan.engine->DecideK(Config(in).smoother, in->plan.fps, hz, why));
+        in->plan.k = std::max(1, in->plan.engine->DecideK(Config(in)[ks::kKodi_smoother], in->plan.fps, hz, why));
         // Auto upscaling only where the GPU keeps up: one upscaled frame must fit the same budget as Auto's
         // multiplier (60 % of a source frame); else Kodi's scaler, and the multiplier is decided again without it
         const double frameMs = 1000.0 / PlanFpsOrFilm(in);
         const double upMs = in->plan.engine->Stats().genMs;
-        if (Config(in).upscale == 0 && in->plan.cfg.upscaler && in->plan.engine->IsGpu() && upMs > kBudget * frameMs) {
+        if (Config(in)[ks::kKodi_kodiUpscale] == Value(ks::kKodi_kodiUpscale, "Auto") && in->plan.cfg.upscaler && in->plan.engine->IsGpu() && upMs > kBudget * frameMs) {
             char b[160];
             std::snprintf(b, sizeof(b), "; Auto dropped it: an upscaled frame takes %.1f ms here (budget %.1f ms)", upMs, kBudget * frameMs);
             upWhy += b;
@@ -219,17 +219,17 @@ void PlanPrepare(InputSys* in)
             in->plan.cfg.upscaler = 0; in->plan.cfg.outWidth = 0; in->plan.cfg.outHeight = 0;
             std::string why2;
             in->plan.engine = pmk::OpenEngine(in->plan.cfg, why2);
-            in->plan.k = in->plan.engine ? std::max(1, in->plan.engine->DecideK(Config(in).smoother, in->plan.fps, hz, why)) : 1;
+            in->plan.k = in->plan.engine ? std::max(1, in->plan.engine->DecideK(Config(in)[ks::kKodi_smoother], in->plan.fps, hz, why)) : 1;
         }
     }
     if (in->plan.engine) in->plan.k = std::clamp(in->plan.k, 1, std::max(1, in->plan.engine->MaxK()));
-    const int up = Config(in).upscale == 2 ? 2 : 1;
+    const int up = Config(in)[ks::kKodi_kodiUpscale] == Value(ks::kKodi_kodiUpscale, "X2") ? 2 : 1;
     in->plan.outW = in->plan.engine ? in->plan.engine->OutWidth() * up : p->width * up;
     in->plan.outH = in->plan.engine ? in->plan.engine->OutHeight() * up : p->height * up;
     if (in->plan.engine && !in->plan.engine->IsGpu() && in->plan.cfg.upscaler) upWhy += "; the CPU engine has no upscaler: Kodi's video scaler";
     LogVideo(in, p, hz);
     Log(ADDON_LOG_INFO, "engine: %s%s", in->plan.engine ? in->plan.engine->Describe().c_str() : "none", engWhy.empty() ? "" : (" [" + engWhy + "]").c_str());
-    Log(ADDON_LOG_INFO, "HUD Lock: %s", Config(in).HudName());
+    Log(ADDON_LOG_INFO, "HUD Lock: %s", in->plan.cfg.hudLock == 1 ? "on" : in->plan.cfg.hudLock == 0 ? "off" : "auto");
     Log(ADDON_LOG_INFO, "%s; output %dx%d", upWhy.c_str(), in->plan.outW, in->plan.outH);
     Log(ADDON_LOG_INFO, "multiplier: %s", why.c_str());
 }

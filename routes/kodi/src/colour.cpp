@@ -37,7 +37,7 @@ void ColourMeasure(InputSys* in, const AVStream* st, int bits)
         in->colour.cll = *reinterpret_cast<const AVContentLightMetadata*>(sd->data); in->colour.hasCll = true;
     }
     // the first frame tells what the container does not: the transfer, and for HDR the mastering display / light level
-    if (Config(in).enabled && bits > 8 && (trc == AVCOL_TRC_UNSPECIFIED || (IsHdrTransfer(trc) && (!in->colour.hasMdm || !in->colour.hasCll)))) {
+    if (Config(in)[ks::kKodi_enable] && bits > 8 && (trc == AVCOL_TRC_UNSPECIFIED || (IsHdrTransfer(trc) && (!in->colour.hasMdm || !in->colour.hasCll)))) {
         const AVColorTransferCharacteristic probed = ProbeTransfer(in);
         if (trc == AVCOL_TRC_UNSPECIFIED) trc = probed;
     }

@@ -70,8 +70,8 @@ int CvpxOpen(filter_t *f, struct filter_sys_t *sys, int *bits, char *swhy, size_
     const video_format_t *v = &f->fmt_in.video;
     int k = 0;
     const int cbits = pm_cvpx_bits(v->i_chroma);
-    const int engine = (int)OptInt(VLC_OBJECT(f), CFG "engine", 0), smoother = (int)OptInt(VLC_OBJECT(f), CFG "smoother", 0);
-    if (cbits && engine == 0 && smoother != 1 && OptInt(VLC_OBJECT(f), CFG "zerocopy", 1) && !getenv("PUSHMPC_VLC_NO_APPLE")) {
+    const int engine = (int)OptInt(VLC_OBJECT(f), CFG "engine", 0), smoother = (int)OptInt(VLC_OBJECT(f), CFG "smoother", PM_SMOOTHER_AUTO);
+    if (cbits && engine == 0 && smoother != PM_SMOOTHER_OFF && OptInt(VLC_OBJECT(f), CFG "zerocopy", 1) && !getenv("PUSHMPC_VLC_NO_APPLE")) {
         char why[300] = "";
         if (pm_cvpx_vlc_ok(why, sizeof(why))) {
             double zhz = OptFloat(VLC_OBJECT(f), CFG "display-hz", 0.0);

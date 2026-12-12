@@ -18,7 +18,7 @@ void IoOpen(CodecSys* sys)
 {
     sys->io.cfg = EngineConfig(sys->in);
     sys->io.eng = TakeEngine(sys->in);
-    sys->io.test2x = Config(sys->in).upscale == kUpTest2x;
+    sys->io.test2x = Config(sys->in)[ks::kKodi_kodiUpscale] == Value(ks::kKodi_kodiUpscale, "X2");
 }
 void IoClose(CodecSys* sys) { sys->io.eng.reset(); }
 pmk::IEngine* Eng(const CodecSys* sys) { return sys->io.eng.get(); }
