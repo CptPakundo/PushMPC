@@ -7,7 +7,7 @@
 #include "pushmpc/unlocks.h"
 #include "filter/src/resource.h"
 #include "filter/src/PushMpcPageRows.h"
-#include "filter/src/PushMpcSettings.h"   // LoadUserSettings: the one loader (binds the policy set the preset combo lists)
+#include "filter/src/PushMpcSettings.h"   // LoadSettings: the one reader (binds the policy set the preset combo lists)
 #include "filter/src/PushMpcShows.h"
 #include "filter/src/PushMpcExtras.h"
 #include "filter/src/PushMpcTips.h"
@@ -48,7 +48,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
         FillCombo(m_Dlg, IDC_PM_OSDCORNER, { L"Top left", L"Top right" });   // P873: pm::OsdCorner order
         // what Auto spends the GPU on first: the loaded policy set, by name, in its order (PushMpcPageRows.h PolicyRow)
-        FillCombo(m_Dlg, IDC_PM_PRESET, {}); m_shown = pm::LoadUserSettings();
+        FillCombo(m_Dlg, IDC_PM_PRESET, {}); m_shown = pm::LoadSettings();
         for (const pm::policy::Entry* e : pm::policy::Listed()) SendDlgItemMessageW(m_Dlg, IDC_PM_PRESET, CB_ADDSTRING, 0, (LPARAM)pm::stored::Wide(e->name).c_str());
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });

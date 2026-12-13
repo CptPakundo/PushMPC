@@ -17,8 +17,7 @@
 #include "../../logic/settings/stored.h"   // the one reader (path-independent: capture and Kodi include this file)
 #include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO
 #include "../../logic/settings/unlocks.h"   // the unlocks' names and switch rules (every OS)
-#include "../../platform/store/policy_files.h"
-#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // DataPath   // S12: Bind, the Auto policy set's loader
+#include "../../platform/store/policy_files.h"   // Bind: the settings.ini loader binds the Auto policy set (registry.h's LoadSettings binds itself)
 #ifdef _WIN32
 #include <windows.h>
 #include "../../pushmpc/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
@@ -133,11 +132,11 @@ template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store st
 }
 // this system's own store: on Windows the registry by its one reader (typed values, D18), elsewhere settings.ini. route: the player
 // route, for what it says of a row itself (settings.json routes[].defaults, routes[].byOption)
-// S12: the one host loader also loads the Auto policy set (policy_files.h Bind: the user's policy files, once per process)
+// and the user's Auto policy set bound (policy_files.h Bind; on Windows inside LoadSettings)
 #ifdef _WIN32
-inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { pm::policy_files::Bind(pm::DataPath(L"policy")); return pm::LoadSettings(pm::stored::kRegistryTyped, route); }
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return pm::LoadSettings(pm::stored::kRegistryTyped, route); }
 #else
-inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { pm::policy_files::Bind(pm::DataPath(L"policy")); return StoredSettings(ReadSetting, pm::stored::kIni, route); }
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { pm::policy_files::Bind(); return StoredSettings(ReadSetting, pm::stored::kIni, route); }
 #endif
 // this store, then a player's options or a plugin's arguments over it (stored.h WithOptions): opt(name) = the text given or ""
 template <class Opt> pm::Settings SettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return pm::stored::WithOptions([](pm::RouteId r) { return StoredSettings(r); }, opt, route, given); }

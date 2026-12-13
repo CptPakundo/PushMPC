@@ -267,7 +267,7 @@ public:
         if (!LoadCore(o, coreDir, why)) return false;
 
         // settings: registry, then the options (same words as the VapourSynth route's arguments)
-        pm::Settings s = pm::LoadUserSettings();
+        pm::Settings s = pm::LoadSettings();
         const std::string overrides = pm::stored::Bytes(pmvs::ApplyOptions(s, [&](std::wstring k) {   // the hosts' one option list; mpv lower-cases option keys
             for (wchar_t& c : k) c = wchar_t(towlower(c));
             return pm::stored::Wide(Opt(o, pm::stored::Bytes(k).c_str()));

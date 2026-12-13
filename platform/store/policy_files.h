@@ -1,7 +1,7 @@
-// pm::policy_files, the ONE reader of the user's Auto policy files: <root>\user\<id>.json, root = pm::DataPath(L"policy") as the
-// caller resolves it (pm_data_root.h: the same root on every OS and for every player; passed in, so the store layer names no engine
-// header). It hands the files to the policy set (logic/auto/policy_set.h), which validates and installs them; a route's settings
-// loader calls Bind once per load, so every reader of that load sees one set.
+// pm::policy_files, the ONE reader of the user's Auto policy files: <root>\user\<id>.json, root = pm::DataPath(L"policy")
+// (pm_data_root.h: the same root on every OS and for every player). It hands the files to the policy set (logic/auto/policy_set.h),
+// which validates and installs them; the stored-settings readers (registry.h LoadSettings, the hosts' settings.ini loader) call Bind
+// on every load, so every reader of that load sees one set.
 #pragma once
 #include <algorithm>
 #include <filesystem>
@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "../../logic/auto/policy_set.h"
+#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // DataPath
 
 namespace pm::policy_files {
 
@@ -36,8 +37,9 @@ inline std::string Load(const std::wstring& root) { return policy::Install(polic
 // the settings loader's step: the files are read once per data root (a player's root never changes: once per process; P4 adds the
 // reload). The stored id is kept as stored (a save of another row never rewrites it); readers resolve it in the installed set (an
 // unknown or broken id -> its basedOn or Prefer visuals)
-inline void Bind(const std::wstring& root)
+inline void Bind()
 {
+    const std::wstring root = DataPath(L"policy");
     static std::mutex m;
     static std::optional<std::wstring> bound;
     const std::lock_guard<std::mutex> l(m);

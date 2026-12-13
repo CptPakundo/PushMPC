@@ -13,7 +13,7 @@
 #include "logic/auto/cadence.h"   // kFpsMoved, kSeenMoved (CapOnlyInput's rows)
 #include "logic/settings/stored.h"
 #include "platform/store/policy_files.h"
-#include "filter/src/PushMpcSettings.h"   // S14: pm::LoadUserSettings, THE Windows loader
+#include "filter/src/PushMpcSettings.h"   // S14: pm::LoadSettings, the one reader (binds the policy set)
 #include "pushmpc/include/pushmpc/pm_data_root.h"   // DataPath, EnvW   // S12: the user policy files' loader
 #include <array>
 #include <atomic>
@@ -810,13 +810,13 @@ LOGIC_MODULE(step_plan)
     if (badTo != "smoothness" || badRep.find("s13s") == std::string::npos) std::printf("  step plan: S13 broken file s13s resolves to %s (want smoothness; report %s)\n", badTo.c_str(), badRep.c_str());
     CHECK(badTo == "smoothness" && badRep.find("s13s") != std::string::npos);
     // S14: THE Windows loader binds the user's files: the stored preset (a scratch registry root) names a user file of this data folder;
-    // pm::LoadUserSettings -> OrderOf walks THAT file's order (the S12 third policy, id s14), not Prefer visuals'
+    // pm::LoadSettings -> OrderOf walks THAT file's order (the S12 third policy, id s14), not Prefer visuals'
     std::string t14 = own(third); t14.replace(t14.find("\"id\": \"s12\""), std::string("\"id\": \"s12\"").size(), "\"id\": \"s14\"");
     std::ofstream(root / "policy" / "user" / "s14.json", std::ios::binary) << t14;
     const std::wstring regWas = pm::SetRoot(L"Software\\PushMPC-test-s14-" + std::to_wstring(GetCurrentProcessId()));
     HKEY k14 = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, pm::Root().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k14, nullptr) == ERROR_SUCCESS) { RegSetValueExW(k14, L"AutoPreset", 0, REG_SZ, (const BYTE*)L"s14", DWORD(4 * sizeof(wchar_t))); RegCloseKey(k14); }
-    const pm::Settings u14 = pm::LoadUserSettings();
+    const pm::Settings u14 = pm::LoadSettings();
     RegDeleteTreeW(HKEY_CURRENT_USER, pm::Root().c_str()); pm::SetRoot(regWas);
     std::string got14;
     for (int taken = 0; taken <= 7; ++taken) {
