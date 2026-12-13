@@ -83,6 +83,9 @@ CPushMpcFilter::~CPushMpcFilter()
     if (m_csv) fclose(m_csv);
     if (m_admCsv) fclose(m_admCsv);
     if (m_gpuCsv) fclose(m_gpuCsv);
+    for (const auto& [name, t] : { std::pair{ "FG admission shadow (a10)", &m_tickShadow }, std::pair{ "Auto tick shadow (a10)", &m_autoShadow } })   // a10: the beside-calls' accounts (a11 reads them)
+        if (t->ticks || t->lost) Log(std::format("{}: {} ticks compared with the tick's one entry, {} mismatched, {} not comparable (a store lost to a new graph); entry {:.1f} us mean, {:.1f} us max",
+            name, t->ticks, t->mism, t->lost, t->ticks ? t->sumUs / double(t->ticks) : 0.0, t->maxUs));
     Log(std::format("filter destroyed: teardown {:.1f} ms (threads {:.1f}, watcher + Auto {:.1f}, pushcore {:.1f}, files {:.1f}); the D3D11 objects are released next",
         QpcMs(Qpc() - q0), QpcMs(q1 - q0), QpcMs(q2 - q1), QpcMs(q3 - q2), QpcMs(Qpc() - q3)));
     ExitMark("filter destroyed");
@@ -183,7 +186,7 @@ void CPushMpcFilter::AdmissionTick()
     const pm::step::Posted posted = pm::step::PostTake(m_admPosted, pm::LadderUnpack(m_ladSeen).epoch);   // a05: what other threads posted since the last tick; R2: a post of a newer graph word than the one read above stays for that graph's tick
     m_admGrace = pm::step::TakePosted(m_ev, m_admGrace, posted);
     if (posted.swapStart) { m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0; }   // P278: the swap's excuse counts start again
-    pm::AdmRec rec; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2a: the record (log-only): state at entry
+    pm::AdmRec rec;   // S2a: the record (log-only); S2b: its entry state is the one the beside-call's entry is given (snap, below)
     {
         pm::LadderCtl nc = ladTop.nc;
         // P683: the cost terms compare against the word just read (P721: a new graph keeps its ask, a source change clears it; a re-seeded ask
@@ -320,9 +323,27 @@ void CPushMpcFilter::AdmissionTick()
     }
     bool trExcused = false, trSevere = false;
     std::string trBusyNote;   // P343: the busy-lock fallback's figures, appended to the trace's reason (trace only)
+    // a10: the tick's one entry (pm::step::TickDecide) runs beside this composition at every exit, from the facts this tick read and the
+    // state before its entry (refreshed after the rung-2 poll); this composition decides, a differing reason or feed is logged with the
+    // entry's time (the 1st, 2nd, 4th, ... mismatch); a store lost to a new graph is not comparable
+    pm::step::TickFacts tf; tf.flushed = flushed;
+    pm::step::TickState sh; sh.busyRun = m_admBusyRun;
+    // S2b: the entry's state and the record's entry state in one place (after the tick top's Commits; again after the rung-2 poll, where
+    // m_admGrace is the grace the window step reads): a replay of the record feeds the entry what the beside-call fed it
+    const auto snap = [&] { sh.e = m_ev; sh.p = m_pace; sh.r = m_rungs; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good; };
+    snap();
+    bool storeLost = false;
+    auto shadow = [&](const char* why, int feed) {
+        if (storeLost) { ++m_tickShadow.lost; return; }
+        const int64_t t0 = Qpc(); const pm::step::TickOut o = pm::step::TickDecide(sh, tf); const double us = QpcMs(Qpc() - t0) * 1000.0;
+        if (m_tickShadow.Count(o.feed == feed && std::string_view(o.why ? o.why : "") == (why ? why : ""), us))
+            Log(std::format("FG admission shadow (a10): the tick's one entry says '{}' (feed {}), the tick did '{}' (feed {}); entry {:.1f} us; mismatch {} of {} ticks",
+                o.why ? o.why : "no row (held)", o.feed, why ? why : "no row (held)", feed, us, m_tickShadow.mism, m_tickShadow.ticks));
+    };
     // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
     auto trace = [&](const char* exitWhy, int feed) {
+        shadow(exitWhy, feed);
         admCsv(exitWhy, feed);   // P455: every exit of the tick, traced or not
         if (!trOn) return;
         std::string built, designed;
@@ -353,8 +374,8 @@ void CPushMpcFilter::AdmissionTick()
     {
         // R22: the exits before the step, pm::step::TickEntry (order and R9's facts gate there); a try-lock: the delivery thread never waits for pushcore
         std::unique_lock<std::mutex> lk(m_coreLock, std::defer_lock);
-        entry = pm::step::TickEntry(m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active,
-            [&] { rec.lock = lk.try_lock(); return rec.lock != 0; }, [&] { rec.factsSeen = m_factsSeen; rec.factsNow = m_facts.Seen(); return pm::step::FactsMoved(m_factsSeen, uint32_t(rec.factsNow)); }, m_admBusyRun);
+        entry = pm::step::TickEntry(tf.judged = m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active,
+            [&] { rec.lock = lk.try_lock(); return tf.lock = rec.lock != 0; }, [&] { rec.factsSeen = m_factsSeen; rec.factsNow = m_facts.Seen(); return tf.moved = pm::step::FactsMoved(m_factsSeen, uint32_t(rec.factsNow)); }, m_admBusyRun);
         if (entry == Entry::NotJudged) { pm::step::NotJudged(m_ev); trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1); return; }
         if (entry == Entry::FactsMoved) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
         if (entry == Entry::Locked) {
@@ -421,6 +442,7 @@ void CPushMpcFilter::AdmissionTick()
         m_rung2Avail = avail;
         if (!avail && m_rungs.ctl.pos.rung2On) if (const pm::step::Plan lost = pm::step::PlanRung2Lost(m_rungs); LadderStore(lost.ctl)) { pm::step::Commit(m_ev, m_pace, m_rungs, lost, q, QpcFreq()); Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
     }
+    snap();   // a10: the entry's state after the rung-2 poll's commit
     {
         // P663: the half-step from its sources (k = the running graph k, one load; a busy-lock window uses the last locked
         // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
@@ -468,7 +490,7 @@ void CPushMpcFilter::AdmissionTick()
     row.holdExcused = holdExcused;   // P455: the CSV line
     // a06 / a07: the moves through the pure steps (pm::step, logic/auto/step/move.h): Plan, the one store, then Commit. This side fills the
     // facts, stores, sets the grace and the landing clock (other threads read both) and writes the lines
-    pm::step::MoveFacts mf;
+    pm::step::MoveFacts& mf = tf.m;
     {
         const uint32_t landSer = m_ladWakeSerial.load(); const int64_t landQ = m_ladLandQpc.load();   // P749: serial first, then the clock
         mf.q = q; mf.freq = QpcFreq(); mf.level = level; mf.rung2On = m_rung2On.load(); mf.fast = m_rung2Avail.load();
@@ -481,7 +503,7 @@ void CPushMpcFilter::AdmissionTick()
     using pm::step::Move;
     // P498 (d) / P659: the whole step in one store; false = the store lost to a new graph: no bookkeeping, hold, count or line
     auto carry = [&](const pm::step::Plan& mv, const char* dropped) {
-        if (!LadderStore(mv.ctl)) { if (dropped) trace(dropped, -1); return false; }
+        if (!LadderStore(mv.ctl)) { storeLost = true; if (dropped) trace(dropped, -1); return false; }
         const pm::step::Done d = pm::step::Commit(m_ev, m_pace, m_rungs, mv, q, QpcFreq());
         if (d.grace >= 0) m_admGrace = d.grace;
         if (d.landBump) { m_ladLandQpc = Qpc(); m_ladWakeSerial++; }   // P795: the clock first, then the serial (as NewGraph): Auto republishes for the taken ask, no rung until then or 1 s
@@ -520,7 +542,7 @@ void CPushMpcFilter::AdmissionTick()
     // suspicion and the screen gate; this side fills the facts, counts and writes the lines
     const bool screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
     const double msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
-    pm::step::WindowFacts wf;
+    pm::step::WindowFacts& wf = tf.w;
     wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.w.level = level; wf.grace = m_admGrace;
     wf.w.pres = pres; wf.w.late = late; wf.w.dropped = dropped; wf.w.lateRaw = rawW; wf.scr = row.scr; wf.screenOn = screenOn; wf.lateLoadHit = lateLoadHit;
     wf.w.holdExcused = holdExcused; wf.holdExempt = HoldExempt(); wf.heldNet = m_heldNet.active;
@@ -538,6 +560,9 @@ void CPushMpcFilter::AdmissionTick()
     auto stepDown = [&](const pm::step::Plan& mv, const char* rule) {
         if (mv.kind == Move::Held) {   // P648 / P681 / P749: no step, reset, count or trace row
             if (mv.postLand && m_ladHoldLogged != mf.landSerial) { m_ladHoldLogged = mf.landSerial; Log("FG ladder: a landing or an upscaler give-up came in and Auto has not republished the upscaler step yet -> no rung for up to 1 s [P749/P773]"); }
+            shadow(nullptr, 2);   // a10: the entry's move is Held too
+            // S2b: the record's row (a locked window: a replay carries the busy count through it); not trace(): no swap-trace window
+            admAction = "held"; admCsv(mv.postLand ? "held: a landing Auto has not republished yet (no step)" : "held: a ladder step is pending (no step)", 2);
             return;
         }
         if (!carry(mv, "step down dropped: a new graph came in")) return;
@@ -686,12 +711,6 @@ pm::Choice CPushMpcFilter::DecideNow(const pm::Settings& s, const pm::Display& d
 }
 using pm::KnownFg;
 using pm::MethodOf;
-// P583 (E): FG quality as an "up is better" rank for the lateral rule (VFG and PushFlow only; other methods: -1 = no lateral)
-static int LateralRank(const PushCoreSettings& a)
-{
-    const pm::FgMethod m = MethodOf(a.fgBackend);
-    return m == pm::FgMethod::Vfg ? int(a.vfgQuality) : m == pm::FgMethod::PushFlow ? int(a.fgTier) : -1;
-}
 CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d)   // d: the display c was decided on
 {
     pm::CoreIn in;   // logic/settings/to_core.h: the one translation, with this filter's facts
@@ -700,21 +719,6 @@ CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const
     in.srcHdr = InputHdr(); in.displayPeak = dxgiPeak_;
     in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;
     return pm::ToCore<PlanSettings>(s, c, in);
-}
-static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
-{
-    return to.multiplier > from.multiplier || (to.sr && (!from.sr || to.srQuality > from.srQuality || (to.multiplier >= from.multiplier && pm::LeavesLastResort(from.srMethod, to.srMethod)))) || (to.nr && !from.nr) ||
-           (to.nr && from.nr && pm::NrSizeRank(int(to.nrSize)) > pm::NrSizeRank(int(from.nrSize))) ||   // NRS7: a larger NR work size
-           (to.multiplier == from.multiplier && to.fgBackend == from.fgBackend && (to.vfgQuality > from.vfgQuality || to.fgTier > from.fgTier || (from.fgLite && !to.fgLite)));
-}
-// P258: the two differ in the hold flags and in nothing else pushcore's live path rebuilds for (PushCoreGpu.cpp
-// applySettingsLive's list; plus a higher multiplier or another sr / nr / HDR stage, which rebuild too)
-static bool HoldsOnlyRebuild(const PushCoreSettings& cur, const PushCoreSettings& next)
-{
-    return next.holdFlags != cur.holdFlags && next.fgBackend == cur.fgBackend && next.srMethod == cur.srMethod && next.fgTier == cur.fgTier &&
-           next.animationMode == cur.animationMode && next.animeSrModel == cur.animeSrModel && (next.cutGuard != 0) == (cur.cutGuard != 0) &&
-           (next.subtitleHold != 0) == (cur.subtitleHold != 0) && (next.heldFrames != 0) == (cur.heldFrames != 0) && (next.hudLock != 0) == (cur.hudLock != 0) &&
-           next.multiplier <= cur.multiplier && next.sr == cur.sr && next.nr == cur.nr && pm::NrSameDials(next, cur) && next.videoHdr == cur.videoHdr && next.srTarget == cur.srTarget && pm::wire::SameGraph(next, cur);
 }
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 {
@@ -795,12 +799,19 @@ void CPushMpcFilter::AutoLoop()
         ++tick;
         pm::AutoTag recTag;   // S2a: the tick's record row (log-only), written at every exit of the tick; S2a-2: the actions + Decide's inputs
         pm::AtExit recRow{ [&] { RecRow("plan", m_quickPhase ? pm::kRecQuick : 0, recTag.dec, recTag.Action().c_str(), recTag.why.c_str()); } };
-        if (m_quickPhase) continue;   // fast start: Auto measures and decides on the full graph, after the handover
+        // a10 (S2b): the tick's exits through one pure step (gates.h AutoGate) beside this composition, from the facts the gates read here;
+        // this composition decides, a differing exit (or one left unnamed) is logged with the entry's time (the 1st, 2nd, 4th, ... mismatch)
+        using AX = pm::step::AutoExit; pm::step::AutoFacts af; AX ax = AX::Unset;
+        pm::AtExit autoShadow{ [&] {
+            const int64_t t0 = Qpc(); const AX e = pm::step::AutoGate(af); const double us = QpcMs(Qpc() - t0) * 1000.0;
+            if (m_autoShadow.Count(e == ax, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {}, the tick took exit {}; entry {:.1f} us; mismatch {} of {} ticks", int(e), int(ax), us, m_autoShadow.mism, m_autoShadow.ticks));
+        } };
+        if ((af.quick = m_quickPhase)) { ax = AX::Quick; continue; }   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
         pm::Settings s;
         { std::lock_guard<std::mutex> lk(m_autoLock); s = m_appliedSettings; }
         const uint32_t serial = g_settingsSerial.load();
-        if (serial != m_settingsSeen || tick % 2 == 0) {
+        if (serial != m_settingsSeen || tick % pm::step::kParams.settingsReadTicks == 0) {
             m_settingsSeen = serial;
             s = UserSettings();
         }
@@ -809,7 +820,7 @@ void CPushMpcFilter::AutoLoop()
         m_artInPlay = pm::step::MeterInPlay(s);
         if (g_benchSerial.load() != benchSeen) { benchSeen = g_benchSerial.load(); m_learnedLoaded = false; LoadLearned(); m_lastCostChangeQpc = 0; }
         m_displays.Ask({ wnd, s.vrr, m_gpu.nvidia() });
-        const auto seen = m_displays.Latest(); if (!seen) continue;   // never waits for the driver (platform/display/reader.h); the open has had an answer
+        const auto seen = m_displays.Latest(); if (!(af.display = bool(seen))) { ax = AX::NoDisplay; continue; }   // never waits for the driver (platform/display/reader.h); the open has had an answer
         const pm::Display& d = seen->d;
         m_leadHz = d.refreshHz;   // P71: the deliverer's lead follows the window's display (a move, a mode change)
         {
@@ -819,7 +830,7 @@ void CPushMpcFilter::AutoLoop()
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
             nrCoreRead = ok && (g_coreFeatures & PUSHCORE_FEATURE_CUT_COUNT); nrCoreNow = nrCoreRead ? st.cutGuardCuts : 0;   // W3c-2
-            const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
+            const bool animeSrRuns = pm::step::AnimeSrRuns(ok, (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) != 0, st.animeSrModel, double(st.animeSrMs));
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
             {
                 // round 10 ("Count the cost"): the armed held-frame route's measured work, for Decide's own term
@@ -848,12 +859,10 @@ void CPushMpcFilter::AutoLoop()
                 m_fgRun = st.fgBackend; m_srRun = st.srMethod; m_cutGuardRun = st.cutGuardActive != 0; m_fgRunNote = Widen(st.fgNote);
                 if (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD) { m_subtitleState = st.subtitleHoldState; m_subtitlePixels = st.subtitleHoldPixels; }
                 if (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) { m_hudState = st.hudLockState; m_hudPixels = st.hudLockPixels; }
-                if ((g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && st.heldActive && st.heldTested >= pm::step::kParams.heldShareMinTested) {
-                    // ~4 s of frames tested: the share of held drawings (the latest: ContentDetect's per-shot class with
-                    // its hysteresis decides first; this is the fallback until it has decided)
+                if (pm::step::HeldShareCounts((g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) != 0, st.heldActive != 0, st.heldTested)) {
+                    // the share of held drawings, logged once (Auto's animation signal is ContentDetect's class, PushMpcAuto.h)
                     const double share = st.heldRatioPermille / 1000.0;
-                    m_heldShare = share;
-                    if (!m_heldLogged && share >= pm::kAnimationHeldShare) {
+                    if (!m_heldLogged && share >= pm::step::kParams.heldShareLogged) {
                         m_heldLogged = true;
                         Log(std::format("held drawings: {:.1f} % of the last {} frames (animation); re-timed spans {}, held frames given no graph pair {}, graph {}x",
                                         share * 100.0, st.heldTested, st.heldSpans, st.heldDropped, st.heldGraphMultiplier));
@@ -872,20 +881,19 @@ void CPushMpcFilter::AutoLoop()
             }
         }
         LearnCosts();
-        if (tick % 30 == 0) SaveLearned();
+        if (tick % pm::step::kParams.learnedSaveTicks == 0) SaveLearned();
         if (m_facts->mode == Mode::Active && s.smoother == pm::kAuto) {
             // the delivery check: generated frames late or dropped at this multiplier although the GPU timings fit -> one
             // step lower for the rest of this file (DeliveryOverloaded); windows within 5 s of a start, rebuild or seek do not count,
             // nor (round 6) the frames late in the admission's hold-compose windows (PushMpcAdmission.h) or the end drain
             // after the stream's EndOfStream (the last frames, not steady delivery)
             const int64_t nq = Qpc();
-            const uint64_t excused = m_lateExcused.load(), lateAll = m_dropGen + m_lateDelivered;
-            const uint64_t late = lateAll - std::min(excused, lateAll), gen = m_delGen;
+            const uint64_t excused = m_lateExcused.load(), late = pm::step::Unexcused(m_dropGen + m_lateDelivered, excused), gen = m_delGen;
             int64_t gq; PushCoreSettings ap; { std::lock_guard<std::mutex> lk(m_autoLock); gq = m_graphQpc; ap = m_applied; }
             const bool settle = pm::step::CapSettling({ QpcMs(nq - std::max({ gq, m_flushStartQpc, m_activeQpc })), m_fgRun, m_eosSeen });
             // P376: the old count (late by the old stamp) for the counterfactual cap line; the excused frames are taken off
             // it too (they are counted in the rule in use, so the old figure is if anything a little high)
-            const uint64_t lateOldAll = m_dropGen + m_lateDeliveredRaw, lateOld = lateOldAll - std::min(excused, lateOldAll);
+            const uint64_t lateOld = pm::step::Unexcused(m_dropGen + m_lateDeliveredRaw, excused);
             // P460: the screen evidence (delivery thread, cumulative) at this tick
             const uint64_t scrValid = m_capScrValidA.load(), scrConf = m_capScrConfA.load(), scrExp = m_capScrExpA.load(), scrMiss = m_capScrMissA.load();
             const pm::step::CapOut co = pm::step::CapTick(m_cap, { nq, QpcFreq(), { late, gen, lateOld, scrValid, scrConf, scrExp, scrMiss }, settle, int(ap.multiplier), HoldExempt() && !m_heldNetOn.load() });
@@ -1174,25 +1182,29 @@ void CPushMpcFilter::AutoLoop()
             d.name, d.refreshHz, d.hdr ? L", Windows HDR on" : L"", d.vrr ? L"on" : L"off", d.vrrHow,
             c.stoppedAt.empty() ? L"-" : c.stoppedAt, m_dropGen, m_dropReal, c.batteryNote.empty() ? std::wstring() : L"\r\n" + c.batteryNote));
 
-        if (!pm::step::GraphSteady(GraphNow()) || LegacyMode() || m_health.load()) continue;   // no new swap during an output-health incident
-        if (m_planDropSerial.load() != ladDropSeen) continue;   // P765: a drop since this tick's top (bumped before the pending flag cleared): the next tick clears its state first
+        af.graph = GraphNow(); af.legacy = LegacyMode(); af.health = m_health.load();
+        if (!pm::step::GraphSteady(af.graph) || af.legacy || af.health) { ax = AX::NotSteady; continue; }   // no new swap during an output-health incident
+        if ((af.dropped = m_planDropSerial.load() != ladDropSeen)) { ax = AX::Dropped; continue; }   // P765: a drop since this tick's top (bumped before the pending flag cleared): the next tick clears its state first
         PlanSettings next = ToCore(s, c, d), cur;
         pm::Settings appliedS; pm::Display appliedD; pm::AppliedSource appliedSrc;
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
             cur = m_applied; appliedS = m_appliedSettings; appliedD = m_appliedDisplay; appliedSrc = m_appliedSrc;
         }
+        const bool displayMoved = !(d == appliedD);   // a09 (c): read once (d: this tick's display answer, held in seen; appliedD: the copy above)
         // W3c-2: NR Auto's switch-off released at a scene cut and NR still running: applied at once (the clamp below), not
         // after the measured-cost path's waits
         const bool nrDue = pm::NrCutDue(nr.hold.state, cur.nr != 0);
         // P667: a new graph or a ladder cap change since this tick's one read: the plan is stale (a k/2 apply would be classed against
         // the wrong graph); decided again at the next tick, BEFORE anything below takes the inputs as seen (m_appliedSettings)
         // P757: a cost ask (or its landing / give-up) since the read too: the latch's yield and the apply's ask bit used the old word
-        if (const pm::LadderWord lw = LadNow(); pm::LadderPlanStale(ladTickWord.epoch, ladTickWord.cap, ladTickWord.costAsk, ladTickWord.costPending,
-                                                                     lw.epoch, lw.cap, lw.costAsk, lw.costPending)) continue;
+        af.tickWord = ladTickWord;   // S2d: AutoGate rules staleness from the two words
+        if (const pm::LadderWord lw = af.nowWord = LadNow(); (pm::LadderPlanStale(ladTickWord.epoch, ladTickWord.cap, ladTickWord.costAsk, ladTickWord.costPending,
+                                                                                lw.epoch, lw.cap, lw.costAsk, lw.costPending))) { ax = AX::Stale; continue; }
         m_lastUpgradeQpc = pm::UpgradeWatchStart(m_lastUpgradeQpc, m_lateAdoptQpc.load(), GraphKey(cur) == m_lastUpgradeKey);
         // an upgrade the GPU could not hold: back, and blocked for 5 minutes
-        if (const pm::LadderWord lw = LadNow(); pm::UpgradeDidNotHold(m_lastUpgradeQpc != 0, QpcMs(q - m_lastUpgradeQpc), lw.pos)) {   // P659: one read
+        af.upArmed = m_lastUpgradeQpc != 0; af.upSinceMs = QpcMs(q - m_lastUpgradeQpc);   // S2d: the upgrade watch's facts
+        if (const pm::LadderWord lw = LadNow(); pm::UpgradeDidNotHold(af.upArmed, af.upSinceMs, (af.upPos = lw.pos))) {   // P659: one read
             const int lvl = lw.pos.level;
             m_failedUpgrades[m_lastUpgradeKey] = q;
             const bool inPlace = pm::StepBackInPlace(lvl);
@@ -1210,20 +1222,20 @@ void CPushMpcFilter::AutoLoop()
             m_ladAppliedEpoch = ladTickWord.epoch;   // P690: an apply on this epoch (no "same" on it)
             m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: under the pending ask -> its rebuild is outstanding
             m_settingsPending = true; SetEvent(m_hSubmit);
-            continue;
+            ax = AX::UpgradeBack; continue;
         }
         const int moved = pm::SourceMoved(src, appliedSrc);   // CAD-7: kFpsMoved is a base input; kSeenMoved (a seen-cadence count change) an input beside the ladder ask (seamless swap)
-        const bool inputsBase = pm::step::InputMoved(s, appliedS, d, appliedD, (moved & pm::kFpsMoved) != 0, pm::step::CapChange::Counts);
+        const bool inputsBase = af.inputsBase = pm::step::InputMoved(s, appliedS, d, appliedD, (moved & pm::kFpsMoved) != 0, pm::step::CapChange::Counts);
         // P690 (B2b-2a): a RAISED ladder cost ask is an Auto input (the capped plan applies at once, not after the measured-cost path's
         // 10 s / 20 s gates). P756 replaced "only a raise" with "only a pending move" (below): N -> 0 (a source change clearing the word's ask, a
         // give-up's fall back; P721: a new graph keeps it) follows silently; a pending LOWERED ask (round C1) is an input. The P259 in-place rule, the boost line and the holds reset keep inputsBase
         // P756 (C1): an input only while the ask is pending and moved (a fresh down ask, or the recovery's lowered ask: its dearer graph
         // applies at once); with nothing pending the ask is followed silently both ways (a lowered ask's give-up falls back with no new swap)
-        const bool askLowered = ladTickWord.costPending && ladTickWord.costAsk < m_ladAskActed;
+        const bool askLowered = af.askLowered = pm::LadderAskLowered(ladTickWord.costAsk, m_ladAskActed, ladTickWord.costPending);
         const bool askInput = pm::LadderAskInput(ladTickWord.costAsk, m_ladAskActed, ladTickWord.costPending);
         if (!askInput) m_ladAskActed = ladTickWord.costAsk;
         const bool inputs = inputsBase || askInput || (moved & pm::kSeenMoved);
-        const bool capAlone = pm::step::CapAlone(s, appliedS, d, appliedD), capOnlyInput = !askInput && capAlone && !moved;   // P756: the cap's change is the only input (a ladder cap lift)
+        const bool capAlone = pm::step::CapAlone(s, appliedS, d, appliedD), capOnlyInput = af.capOnlyInput = pm::step::CapOnlyInput(capAlone, askInput, moved);   // P756
         const uint32_t rateSerial = m_rateSerial.load();
         // P820: the ladder's why names its step (pm::LadderStepName; a lowering is one code, so a lowered ask k undoes step k + 1); held here, as routeWhy
         std::string ladWhy, nrWhy;   // W4e: nrWhy holds the Neural Rendering switch-off why (the menu word)
@@ -1235,10 +1247,10 @@ void CPushMpcFilter::AutoLoop()
         whyIn.inputs = inputs; whyIn.inputsBase = inputsBase; whyIn.ask = askInput; whyIn.askLowered = askLowered;
         whyIn.settings = !(s == appliedS); whyIn.capChanged = s.autoCap != appliedS.autoCap;
         whyIn.capDown = s.autoCap != 0 && (appliedS.autoCap == 0 || s.autoCap < appliedS.autoCap);
-        whyIn.display = !(d == appliedD); whyIn.battery = d.battery != appliedD.battery; whyIn.onBattery = d.battery; whyIn.vrr = d.vrr != appliedD.vrr;
+        whyIn.display = displayMoved; whyIn.battery = d.battery != appliedD.battery; whyIn.onBattery = d.battery; whyIn.vrr = d.vrr != appliedD.vrr;
         whyIn.rate = rateSerial != rateSeen;
         const int rateKey = int(std::lround(m_rate.load() * 100.0));
-        if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD && pm::LadderRateRestoreOk(ladTickWord.costAsk, plan.hold.latched)) {   // P713 (d)
+        if (pm::RateRecallAsks(inputsBase, rateSerial != rateSeen, s == appliedS && !displayMoved, ladTickWord.costAsk, plan.hold.latched)) {   // P713 (d)
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
             if (const RateGraph* rg = pm::RateGraphRecall(m_rateGraphs, rateKey, s, d)) {   // P718: the lookup as a pure helper (row)
@@ -1297,14 +1309,15 @@ void CPushMpcFilter::AutoLoop()
         // P583 (E): an arm / disarm counts only once the gate's state held pm::kRouteDwellMs (it flapped every 2-7 s on 12-06);
         // until then nothing is taken and the measured-cost path's pacing applies. An input change still decides at once.
         if (const bool dwellOk = m_routeDwell.Settled(rw.Counted(), QpcMs(q));
-            !dwellOk && !inputs && (routeKind == pm::RouteSeen::Due::Switch || routeKind == pm::RouteSeen::Due::Gone)) {
+            pm::step::RouteDwellHolds(dwellOk, inputs, routeKind == pm::RouteSeen::Due::Switch || routeKind == pm::RouteSeen::Due::Gone)) {
             recTag(pm::kActRouteDwell); if (!m_routeDwellLogged) { m_routeDwellLogged = true; Log(std::format("Auto: held-frame route {} {:.1f} s ago: counted for Auto after {:.0f} s in that state [P583]", rw.Counted() ? "armed" : "disarmed", (QpcMs(q) - m_routeDwell.sinceMs) / 1000.0, pm::kRouteDwellMs / 1000.0)); }
             routeKind = pm::RouteSeen::Due::None;
         } else if (dwellOk) m_routeDwellLogged = false;
         const bool routeCounted = rw.Counted();
-        const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
-        const bool routeGrew = routeKind == pm::RouteSeen::Due::Grew && s.smoother == pm::kAuto && !inputs;
-        if (routeKind == pm::RouteSeen::Due::Grew && !routeGrew && !inputs) m_routeSeen.Take(rw);   // a fixed Smoother: nothing to decide
+        const pm::step::RouteVerdicts rv = pm::step::RouteVerdictsOf(routeKind == pm::RouteSeen::Due::Switch, routeKind == pm::RouteSeen::Due::Grew, s.smoother == pm::kAuto, false, inputs, routeKind == pm::RouteSeen::Due::Gone, nrDue);
+        const bool routeDue = rv.due, routeGrew = rv.grew;
+        af.inputs = inputs; af.gone = routeKind == pm::RouteSeen::Due::Gone; af.routeDue = routeDue; af.nrDue = nrDue;
+        if (rv.take) m_routeSeen.Take(rw);   // a fixed Smoother: nothing to decide
         const std::string routeWhy = routeDue ? (routeCounted ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(src.route))
                                                               : std::string("held-frame route disarmed: its cost no longer counted"))
                                    : routeGrew ? std::format("held-frame route's measured work grew to {:.1f} ms", pm::RouteMeanMs(src.route)) : std::string();
@@ -1319,18 +1332,13 @@ void CPushMpcFilter::AutoLoop()
         // every tick, so neither the measured-cost path nor a route switch rebuilds for them later.
         // P260: through the seamless swap when one can be tried (pm::reload::HoldsOnlyRoute; a refused or failed swap keeps
         // them as they run: HoldsSwapRefused); kept as they run here when the swap is off or was refused since the last input
-        bool holdsViaSwap = false;
-        if (!inputs && HoldsOnlyRebuild(cur, next) &&
-            pm::reload::HoldsOnlyRoute(m_cfg.seamlessReload, LegacyMode(), m_holdsSwapRefused) == pm::reload::HoldsStep::Swap) holdsViaSwap = true;
-        else if (!inputs && HoldsOnlyRebuild(cur, next)) {
-            const uint32_t wanted = next.holdFlags;
-            next.holdFlags = cur.holdFlags;
-            if (!m_holdsDeferredLogged) {
-                m_holdsDeferredLogged = true;
-                recTag(pm::kActKept), Log(std::format("Auto: holds {} -> {} need a graph rebuild: kept as they run until the next rebuild (no rebuild mid-play for them alone)", cur.holdFlags, wanted));
-            }
+        const pm::HoldsKeepOut hk = pm::HoldsKeep(cur, next, inputs, pm::reload::HoldsOnlyRoute(m_cfg.seamlessReload, LegacyMode(), m_holdsSwapRefused) == pm::reload::HoldsStep::Swap);
+        const bool holdsViaSwap = hk.swap;
+        if (hk.kept && !m_holdsDeferredLogged) {
+            m_holdsDeferredLogged = true;
+            recTag(pm::kActKept), Log(std::format("Auto: holds {} -> {} need a graph rebuild: kept as they run until the next rebuild (no rebuild mid-play for them alone)", cur.holdFlags, hk.wanted));
         }
-        const bool growStep = routeGrew && !pm::SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
+        const bool growStep = af.growStep = routeGrew && !pm::SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
         if (routeGrew && !growStep) {
             recTag(pm::kActReCost), Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation still fits {}x{}",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, cur.multiplier,
@@ -1341,13 +1349,13 @@ void CPushMpcFilter::AutoLoop()
         // the choice Auto settled on: that choice stays, nothing applies at once. The measured-cost path below may go up
         // later, counting the disarm as a cost change (its 20 s from here), and an arm again starts with the term this file
         // measured (RouteWatch::Remembered). A change of the inputs at the same tick takes the regular way below.
-        if (routeKind == pm::RouteSeen::Due::Gone && !inputs && !nrDue) {   // W3c-2: a due NR switch-off goes on below
+        if (rv.stays) {   // W3c-2: a due NR switch-off goes on below
             pm::Choice running; { std::lock_guard<std::mutex> lk(m_autoLock); running = m_choice; }
             recTag(pm::kActRoute), LogChoice("held-frame route disarmed: its cost no longer counted; the choice stays", running);
             recTag(pm::kActRoute), Log("Auto: the disarm applies nothing at once: a higher multiplier waits for the measured-cost path (20 s after this cost change), an arm again counts this file's measured route cost at once");
             m_routeSeen.Take(rw);
             m_lastCostChangeQpc = q;
-            continue;
+            ax = AX::RouteStays; continue;
         }
         // P583 (E): a route switch re-decides the multiplier only: FG quality, upscaler and holds stay as they run (unless an input
         // changed at the same tick); the measured-cost path may change them later, paced
@@ -1364,11 +1372,11 @@ void CPushMpcFilter::AutoLoop()
         // the 7682 / 7692 / 7723 gates do not hold it, and the freed cost comes later through the paced measured-cost path.
         // W3c-3: hold flags deferred by P258 do NOT ride this rebuild (kept = cur keeps the running ones): the release at the cut
         // changes only Neural Rendering (every on-screen change is noticed); they come with the next input change or new file
-        if (nrDue && !inputs && !routeDue && !growStep) {
+        if (pm::step::NrKeepDue(inputs, routeDue, growStep, nrDue)) {
             { std::lock_guard<std::mutex> lk(m_autoLock); runChoice = m_choice; }
             kf.due = true; pm::Keep(pm::kNrOffKeep, kf, next, c);
         }
-        const bool planSame = pm::SameGraph(next, cur);
+        const bool planSame = af.same = pm::SameGraph(next, cur);
         if (planSame) {
             // P690 (B2b-2a): Auto's view under the pending ask: the plan equals the running graph (no swap open, not the epoch it applied on)
             const int seenCode = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: + applied (an apply under this ask on this epoch)
@@ -1385,10 +1393,10 @@ void CPushMpcFilter::AutoLoop()
             const pm::LadderSameGraphOut sg = pm::LadderSameGraphTick(inputs, rateSerial == rateSeen, pm::LadderLiveRungOn(ladTickWord.pos),
                                                                       ladTickWord.cap, ladTickWord.costAsk, plan.hold.latched);
             if (sg.store) m_rateGraphs[rateKey] = { cur, c, s, d };
-            if (sg.leave) continue;
+            if (sg.leave) { ax = AX::SameLeave; continue; }
         }
         // P809: a held lowering's hold ended with no input: lands as the lowered-ask input (read before the clear below; one tick)
-        const bool heldEnd = pm::LadderHeldEndBypass(m_ladHeldAsk, ladTickWord.costAsk, ladTickWord.costPending, !planSame, inputs, m_ladSwapLatch);
+        const bool heldEnd = af.heldEnd = pm::LadderHeldEndBypass(m_ladHeldAsk, ladTickWord.costAsk, ladTickWord.costPending, !planSame, inputs, m_ladSwapLatch);
         // P795: the plan differs from the running graph now: a held answer from an earlier tick is taken back (the pending timer runs again)
         m_ladHeldAsk = 0;
         if (uint64_t sv = m_ladCostSeen.load(), nv = pm::LadderCostSeenPack(pm::LadderCostSeenUnheld(pm::LadderCostSeenUnpack(sv))); nv != sv)
@@ -1396,10 +1404,10 @@ void CPushMpcFilter::AutoLoop()
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
         // P583 (E): a lateral trade (FG quality one way, VSR level the other, same multiplier and method) is no upgrade; it applies
         // only on an input change, a content settle, or while the running plan is over budget (admission level > 0 or rung 2)
-        const bool lateral = !growStep && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr && cur.sr &&
-                             LateralRank(cur) >= 0 && pm::LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
+        const pm::step::PlanMove move = pm::step::PlanMoveOf(cur, next, growStep); const bool lateral = move.lateral;
         // over budget admits only the trade that lowers FG quality (a raise still needs an input change or a settle)
-        const bool overNow = [&] { const pm::LadderWord lw = LadNow(); return lw.pos.level > 0 || lw.pos.rung2On; }() && LateralRank(next) < LateralRank(cur);
+        const bool overNow = [&] { const pm::LadderWord lw = LadNow(); return lw.pos.level > 0 || lw.pos.rung2On; }() && pm::LateralRank(next) < pm::LateralRank(cur);
+        af.lateral = lateral; af.contentChange = contentChange; af.overNow = overNow;
         if (lateral && !pm::LateralApplies(inputs || heldEnd, contentChange, overNow)) {
             if (m_lateralLoggedKey != GraphKey(next)) {
                 m_lateralLoggedKey = GraphKey(next);
@@ -1407,62 +1415,64 @@ void CPushMpcFilter::AutoLoop()
             }
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             { std::lock_guard<std::mutex> lk(m_autoLock); m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
-            continue;
+            ax = AX::Lateral; continue;
         }
-        const bool up = !growStep && !lateral && IsUpgrade(cur, next);
-        if (pm::AutoUpgradeHeldLadder(up, inputs || heldEnd, capOnlyInput || (askLowered && !inputsBase) || heldEnd, ladTickWord.pos)) { recTag(pm::kActKept); if (m_upHeldKey != GraphKey(next)) m_upHeldKey = GraphKey(next), Log(std::format("Auto: the plan {}x ({}) is an upgrade over the running {}x and waits while the FG ladder {}{}: kept as it runs until the ladder is back at full groups [P501/P667/P756]", next.multiplier, Narrow(GraphKey(next)), cur.multiplier, ladTickWord.pos.level > 0 ? std::format("is off full groups (level {})", ladTickWord.pos.level) : std::string(ladTickWord.pos.rung2On ? "carries the load on rung 2" : "runs the half-step"), inputs || heldEnd ? " (its only input, a cap or ask change, does not lift the hold)" : "")); continue; } else m_upHeldKey.clear();   // S3b: tagged every tick, logged once per held plan   // P756: + off full (level > 0), a cap-only input no bypass there   // P667: the half too (the lift comes as an input change)   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
-        // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::reload::SwapRetry), and after its last try
+        const bool up = af.up = move.up;
+        if ((pm::AutoUpgradeHeldLadder(up, inputs || heldEnd, pm::step::InputTermsOf(af).capOnly, ladTickWord.pos))) { recTag(pm::kActKept); ax = AX::UpgradeHeld; if (m_upHeldKey != GraphKey(next)) m_upHeldKey = GraphKey(next), Log(std::format("Auto: the plan {}x ({}) is an upgrade over the running {}x and waits while the FG ladder {}{}: kept as it runs until the ladder is back at full groups [P501/P667/P756]", next.multiplier, Narrow(GraphKey(next)), cur.multiplier, ladTickWord.pos.level > 0 ? std::format("is off full groups (level {})", ladTickWord.pos.level) : std::string(ladTickWord.pos.rung2On ? "carries the load on rung 2" : "runs the half-step"), inputs || heldEnd ? " (its only input, a cap or ask change, does not lift the hold)" : "")); continue; } else m_upHeldKey.clear();   // S3b: tagged every tick, logged once per held plan   // P756: + off full (level > 0), a cap-only input no bypass there   // P667: the half too (the lift comes as an input change)   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
+        // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::step::SwapRetry), and after its last try
         // stays off (the running graph plays on); a display change is never held (it rebuilds in place)
         bool swapRetryDue = false;   // CAD-13: the dropped plan's back-off ran out: asked again (below: no measured-cost wait)
-        if (const uint64_t key = std::hash<std::wstring>{}(GraphKey(next)); d == appliedD) {
-            pm::reload::SwapRetry::Gate g; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); g = m_swapRetry.At(key, QpcMs(Qpc()), inputsBase && !capOnlyInput); tries = m_swapRetry.tries; }   // CAD-12: an input change starts the tries afresh (before the hold, so a held plan asked again applies)
-            swapRetryDue = g == pm::reload::SwapRetry::Gate::Due;
-            if (swapRetryDue) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::reload::SwapRetry::kTries));
-            if (g == pm::reload::SwapRetry::Gate::Hold) {
+        af.displayMoved = displayMoved;   // S2e: AutoGate rules the retry from a copy of its state, the key, the clock and the inputs
+        if (const uint64_t key = af.retryKey = std::hash<std::wstring>{}(GraphKey(next)); !displayMoved) {
+            pm::step::SwapRetry::Gate g; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); af.retry = m_swapRetry; g = m_swapRetry.At(key, af.retryNowMs = QpcMs(Qpc()), pm::step::InputTermsOf(af).fresh); tries = m_swapRetry.tries; }   // CAD-12: an input change starts the tries afresh (before the hold, so a held plan asked again applies)
+            swapRetryDue = g == pm::step::SwapRetry::Gate::Due;
+            if (swapRetryDue) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::step::SwapRetry::kTries));
+            if (g == pm::step::SwapRetry::Gate::Hold) {
                 recTag(pm::kActKept);
-                if (const uint64_t lk2 = key + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::reload::SwapRetry::kTries ? "no further try until Auto plans something else" : "tried again after the back-off"));
-                continue;
+                if (const uint64_t lk2 = key + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::step::SwapRetry::kTries ?"no further try until Auto plans something else" : "tried again after the back-off"));
+                ax = AX::RetryHold; continue;
             }
         }
-        if (!inputs && routeDue) {
+        af.partSame = pm::SameGraph(pm::GraphPart(next), pm::GraphPart(cur));
+        const pm::step::ApplyPath path = pm::step::ApplyPathOf(inputs, routeDue, growStep, nrDue, heldEnd);   // a09 (d): the record below reads it too
+        if (path == pm::step::ApplyPath::Route) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
-            if (it != m_failedUpgrades.end() && QpcMs(q - it->second) < pm::step::kParams.failedUpgradeBarMs) {
+            af.failed = it != m_failedUpgrades.end(); af.sinceFailedMs = af.failed ? QpcMs(q - it->second) : 0.0;
+            if (af.failed && pm::step::FailedUpgradeBarred(true, af.sinceFailedMs)) {
                 recTag(pm::kActUpgradeFailed), Log(std::format("Auto ({}): the upgrade to {} did not hold within the last 5 minutes: the choice stays ({})", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
                 m_routeSeen.Take(rw);
-                continue;
+                ax = AX::RouteBarred; continue;
             }
             m_lastCostChangeQpc = q;   // the measured-cost path waits its 20 s from this switch
-        } else if (growStep) {
+        } else if (path == pm::step::ApplyPath::Grow) {
             recTag(pm::kActReCost), Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation steps down to {}x {} (was {}x {})",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, Narrow(pm::QualityName(FgOf(next).fgMethod, FgOf(next).fgQuality)), cur.multiplier, Narrow(pm::QualityName(FgOf(cur).fgMethod, FgOf(cur).fgQuality))));
             m_lastCostChangeQpc = q;   // as the route's switch: the measured-cost path waits its 20 s from here
-        } else if (nrDue && !inputs) {
+        } else if (path == pm::step::ApplyPath::NrCut) {
             nrWhy = std::format("Neural Rendering {}: hand-drawn animation, off at the scene cut", Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))));
             m_lastCostChangeQpc = q;   // W3c-2: no measured-cost wait (the record names the NR cut)
-        } else if (heldEnd) {
+        } else if (path == pm::step::ApplyPath::HeldEnd) {
             ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
         } else if (!inputs && !swapRetryDue && !pm::SameGraph(pm::GraphPart(next), pm::GraphPart(cur))) {
             // measured costs only (HDRC-2d7: a live-only difference, e.g. the display peak's 0 -> reading, costs nothing: never paced;
             // CAD-13: a due swap retry is not paced either)
             int64_t graphQpc;
             { std::lock_guard<std::mutex> lk(m_autoLock); graphQpc = m_graphQpc; }
-            if (QpcMs(q - graphQpc) < pm::step::kParams.graphWaitMs || (m_lastCostChangeQpc && QpcMs(q - m_lastCostChangeQpc) < pm::step::kParams.costChangeWaitMs)) continue;
-            if (up) {
-                if (c.predictedMs > c.budgetMs * pm::step::kParams.upgradeBudgetFrac) continue;
-                if (auto it = m_failedUpgrades.find(GraphKey(next)); it != m_failedUpgrades.end() && QpcMs(q - it->second) < pm::step::kParams.failedUpgradeBarMs) continue;
-            }
+            const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end(); const bool failed = it != m_failedUpgrades.end();
+            af.cost = { QpcMs(q - graphQpc), m_lastCostChangeQpc != 0, QpcMs(q - m_lastCostChangeQpc), up, c.predictedMs, c.budgetMs, failed, failed ? QpcMs(q - it->second) : 0.0 };
+            if (pm::step::CostPathWaits(af.cost)) { ax = AX::CostWaits; continue; }
             m_lastCostChangeQpc = q;
         }
         // OSD-M2: the one decision record names this switch for the log and the on-screen change line (no second chain)
-        whyIn.routeDue = routeDue; whyIn.routeCounted = routeCounted; whyIn.growStep = growStep; whyIn.nrCut = nrDue; whyIn.heldEnd = heldEnd;
-        whyIn.contentChange = contentChange; whyIn.contentClass = src.contentClass; whyIn.lateral = lateral; whyIn.up = up; whyIn.down = IsUpgrade(next, cur);
+        whyIn.path = path; whyIn.routeCounted = routeCounted;
+        whyIn.contentChange = contentChange; whyIn.contentClass = src.contentClass; whyIn.lateral = lateral; whyIn.up = up; whyIn.down = pm::IsUpgrade(next, cur);
         const pm::AutoWhy rec = pm::AutoWhyOf(whyIn);
         const char* why = rec.dyn == pm::AutoWhyDyn::Route ? routeWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Nr ? nrWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Ladder ? ladWhy.c_str() : rec.log;
         OsdWhyIs(rec.osd, rec.what);
-        if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nr.hold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
+        if (pm::UpgradeWatchArms(up, inputs, heldEnd)) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nr.hold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
-        LogChoice(why, c); recTag(pm::kActApply, why);
+        LogChoice(why, c); recTag(pm::kActApply, why); ax = AX::Apply;
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
         if (plan.latch && !plan.askQ) plan.askQ = Qpc();   // P607 (R-b): the swap was asked; it holds the latch until it opens / retires
         OsdBrief();
@@ -1472,8 +1482,8 @@ void CPushMpcFilter::AutoLoop()
         m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
         m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(std::hash<std::wstring>{}(GraphKey(next)), true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(plan.capRead.raw, plan.capRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
-        if (inputsBase && !capAlone) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }   // P464: the cap alone is no reason to try the hold flags' swap again (the cap step kept them)
-        if (!(d == appliedD)) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
+        if (pm::step::HoldsSwapFresh(inputsBase, capAlone)) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }   // P464: the cap alone is no reason to try the hold flags' swap again (the cap step kept them)
+        if (displayMoved) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
         m_holdsOnlyPending = holdsViaSwap;
         m_settingsPending = true;
         SetEvent(m_hSubmit);

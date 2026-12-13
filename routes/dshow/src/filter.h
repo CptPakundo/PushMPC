@@ -492,7 +492,7 @@ private:
     PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
     bool TryStartSwap(bool noSwap);                                        // copier, after the live path said rebuild
     void DropPlan(bool swapFailed);                                        // m_coreLock held: the plan goes, the running graph plays on (P765, CAD-11)
-    pm::reload::SwapRetry m_swapRetry; uint64_t m_swapHeldLogged = 0; bool m_planUser = false;   // CAD-12: m_planUser = the pending plan carries the user's own setting change (pm::reload::SwapKeepsRunning)       // CAD-11 (under m_autoLock): the refused / failed swap's plan, its tries and back-off
+    pm::step::SwapRetry m_swapRetry; uint64_t m_swapHeldLogged = 0; bool m_planUser = false;   // CAD-12: m_planUser = the pending plan carries the user's own setting change (pm::reload::SwapKeepsRunning)       // CAD-11 (under m_autoLock): the refused / failed swap's plan, its tries and back-off
     bool m_swapDrainErrLogged = false;         // P260: a failed pushcore_drain on the swap's old graph was logged (under m_coreLock)
     std::atomic<bool> m_holdsOnlyPending = false;   // P260: the pending change is Auto's hold flags alone (a refused swap keeps them as they run)
     std::atomic<bool> m_holdsSwapRefused = false;   // P260: a holds-only swap was refused since the last input change: holds wait for the next rebuild
@@ -673,8 +673,10 @@ private:
     std::atomic<bool> m_admFlushed = false, m_admRateChanged = false;
     int64_t m_admQpc = 0;
     pm::step::Evidence m_ev; pm::step::Pace m_pace;   // the stepper's state on the delivery thread (logic/auto/step/window.h)
+    pm::step::TickShadow m_tickShadow;   // a10: the tick's one entry run beside AdmissionTick's composition (move.h TickDecide)
+    pm::step::TickShadow m_autoShadow;   // a10 (S2b): the Auto tick's exits run beside AutoLoop's composition (gates.h AutoGate)
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
-    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0) | (m_drainQpc ? pm::kRecDraining : 0); }   // S2a
+    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0) | (m_drainQpc ? pm::kRecDraining : 0) | pm::kRecCapture2; }   // S2a; S2d: every record row says its capture
     void RecRow(const char* ev, int flags, const double* dec, const char* action, const char* why) {   // a record row that is no window: the Auto tick's plan row, Stop's end mark (R45)
         pm::AdmCsvRow r; pm::AdmRec x; x.ev = ev; x.flags = RecFlags() | flags; x.ladWord = m_ladWord.load(); r.qpcMs = QpcMs(Qpc()); r.level = m_fgLevel.load(); r.mult = m_facts->mult.load(); r.refreshHz = m_leadHz.load(); x.dec = dec; pm::AdmRecWrite(m_admCsv, r, x, action, why); }
     // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::step::TickEntry, delivery thread only)
@@ -801,9 +803,8 @@ private:
     std::atomic<uint32_t> m_fgRun = PUSHCORE_FG_NONE; uint32_t m_srRun = PUSHCORE_SR_METHOD_NONE; bool m_cutGuardRun = false; std::wstring m_fgRunNote;   // what pushcore runs
     uint32_t m_subtitleState = 0, m_subtitlePixels = 0;   // PushFPS Subtitle Hold as pushcore reports it (PushCoreStats)
     uint32_t m_hudState = 0, m_hudPixels = 0;             // Live HUD Lock ("Steady logos") as pushcore reports it (PushCoreStats)
-    // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample)
-    // and pushcore's held-frame share (the latest, not sticky). The show key only addresses the user's own choice.
-    std::atomic<double> m_heldShare = -1.0;
+    // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample).
+    // The show key only addresses the user's own choice.
     // round 10: the armed route's measured work as Decide counts it (Auto thread -> SourceInfo; m_routeLock: SourceInfo runs
     // under m_autoLock too); m_routeSeen = what of it the choice Auto last settled on counted (Auto thread only; round 12:
     // its generation too, so a term that grew after it was counted is decided again)

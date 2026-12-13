@@ -10,6 +10,8 @@
 #include <sstream>
 #include <string>
 #include "../../logic/auto/costs.h"
+#include "../../logic/measure/frame_time.h"
+#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
 
 using namespace pm;
 static bool near(double a, double b, double t) { return std::fabs(a - b) <= t; }
@@ -41,6 +43,9 @@ LOGIC_MODULE(measure) {
     for (double r : {-0.2, 0.1, 0.3, 0.5}) rs.add(law.predict(6).ms + r, law.predict(6).ms, false);
     rs.add(9, 1, true);  // a replicate never feeds the law margin
     CHECK(near(law.predict(6, &rs, 1.0).hi - law.predict(6).ms, 0.5, 1e-9));
+    // frame time: a stage not timed (< 0) counts nothing; colour is in the GPU time, not in the timed stages; rest = span minus timed, never < 0
+    const auto ft = measure::FrameTime(PushCoreGpuTiming{ .colorMs = 0.5, .srMs = 2, .fgBatchMs = 3, .fg1Ms = 9, .graphMs = 6, .nrMs = -1, .videoHdrMs = 0.25 });
+    CHECK(ft.timedMs == 5.25 && ft.gpuMs == 5.75 && ft.restMs == 0.75 && measure::FrameTime(PushCoreGpuTiming{ .srMs = 7, .graphMs = 6 }).restMs == 0);
 }
 
 struct Arm { std::string name, dir, role; double mpx; std::vector<double> graph, fg, color, sr; };

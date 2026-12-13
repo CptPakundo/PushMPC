@@ -2,6 +2,7 @@
 // hands each one to the renderer at its time (the lead, the late rule, step mode, the preroll after a seek).
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/graph_life.h"
+#include "logic/measure/pacing.h"
 #include <avrt.h>
 #include <mmsystem.h>
 #include <algorithm>
@@ -76,7 +77,7 @@ void CPushMpcFilter::StartThreads()
     if (!m_csv && m_cfg.frameLog) {
         const std::wstring s = Stamp();
         m_csv = _wfsopen((LogDir() + L"\\filter-frames-" + s + L".csv").c_str(), L"w", _SH_DENYWR);
-        if (m_csv) fprintf(m_csv, "deliverQpcMs,deliverMs,ptsMs,kind,source,lateMs,queue,copyToDeliverMs,dropped,fgLevel,lateAtStartMs\n");   // P370: column 11
+        if (m_csv) fprintf(m_csv, "deliverQpcMs,deliverMs,ptsMs,kind,source,lateMs,queue,copyToDeliverMs,dropped,fgLevel,lateAtStartMs,slackMs\n");   // P370: column 11; m04: 12
         m_gpuCsv = _wfsopen((LogDir() + L"\\filter-gpu-" + s + L".csv").c_str(), L"w", _SH_DENYWR);
         if (m_gpuCsv) fprintf(m_gpuCsv, "sourceFrameId,colorMs,srMs,fgBatchMs,fg1Ms,graphMs\n");
     }
@@ -489,7 +490,7 @@ void CPushMpcFilter::DelivererLoop()
             const bool lateReal = it.kind != 1 && pm::LateReal(late, srcStep) && ReadySize() > 0 && !m_stepMode;
             if (lateGen || lateReal) {
                 (lateGen ? m_dropGen : m_dropReal)++;
-                if (m_csv) fprintf(m_csv, "%.3f,0,%.3f,%d,%llu,%.3f,%zu,%.3f,1,%d,%.3f\n", QpcMs(Qpc()), it.start / 1e4, it.kind, it.src, late / 1e4, depth, QpcMs(Qpc() - it.copiedQpc), m_fgLevel.load(), late / 1e4);
+                if (m_csv) fprintf(m_csv, "%.3f,0,%.3f,%d,%llu,%.3f,%zu,%.3f,1,%d,%.3f,nan\n", QpcMs(Qpc()), it.start / 1e4, it.kind, it.src, late / 1e4, depth, QpcMs(Qpc() - it.copiedQpc), m_fgLevel.load(), late / 1e4);
                 drop();
                 continue;
             }
@@ -531,6 +532,8 @@ void CPushMpcFilter::DelivererLoop()
         REFERENCE_TIME before = 0;
         const bool haveBefore = StreamNow(before);   // P370: fresh stamp at the hand-over (the preroll branch has no `now`)
         const int64_t q0 = Qpc();
+        // m04: the frame's one pacing record (logic/measure/pacing.h); ready is placed on the stream clock through the hand-off moment
+        const pm::measure::PacingRecord pace{ it.start, before - REFERENCE_TIME(QpcMs(q0 - it.copiedQpc) * 1e4), before };
         m_inDeliver = true;
         const HRESULT hr = m_pOutput->Deliver(it.sample);
         m_inDeliver = false;
@@ -591,9 +594,9 @@ void CPushMpcFilter::DelivererLoop()
             }
         }
         m_osdQueue.store(int(depth), std::memory_order_relaxed);
-        // P370: column 11 = late at the Deliver start (ms; nan when the clock was not readable)
-        if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d,%.3f\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load(),
-            haveBefore ? double(before - it.start) / 1e4 : NAN);
+        // P370: column 11 = late at the Deliver start, m04: column 12 = the slack (ms; nan when the clock was not readable)
+        if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d,%.3f,%.3f\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load(),
+            haveBefore ? double(pace.Lateness()) / 1e4 : NAN, haveBefore ? double(pace.Slack()) / 1e4 : NAN);
         if (m_csv && QpcMs(q1 - m_csvFlushQpc) > kCsvFlushMs) { fflush(m_csv); m_csvFlushQpc = q1; } // readable while paused/stepping
         if (FAILED(hr) && m_lastDeliverHr != hr) Log(std::format("Deliver -> 0x{:08X}", uint32_t(hr)));
         m_lastDeliverHr = hr;

@@ -33,7 +33,8 @@ struct Params {
     double failedUpgradeBarMs;                   // a graph whose upgrade did not hold is not tried again this long
     double updaterAfterMs;                       // the updater starts this long into Active playback at full groups
     int graceStart, graceRun, graceSeek;  // grace windows at least: after activation or an old graph's retire (the first GPU batches run cold); after Run; after a seek (P71: armed at the first submit after the flush)
-    uint32_t heldShareMinTested;          // the core's held share counts from this many tested frames on (~4 s at 24 fps); it becomes SourceInfo.heldShare, Auto's animation signal until ContentDetect decides. No measurement backs it (arch-rule 3 open: the cost sitting)
+    uint32_t heldShareMinTested; double heldShareLogged;   // the core's held share counts from this many tested frames on (~4 s at 24 fps) and is logged once at this share (animation-like). Log only: Auto's animation signal is ContentDetect's class alone (PushMpcAuto.h). No measurement backs either (arch-rule 3 open)
+    uint32_t settingsReadTicks, learnedSaveTicks;   // the Auto tick (one a second) re-reads the settings every this many ticks (a settings serial change at the next tick); saves the learned costs every this many (and at stop). Not measured: a disk / registry cadence, no Auto decision
 };
 // By name: a field added in the middle moves no value (the compiler refuses a wrong order)
 inline constexpr Params kParams = {
@@ -44,7 +45,7 @@ inline constexpr Params kParams = {
     .backoffFactor = 2.0, .rateOver = 1.15, .rateHoldS = 1.0, .graceDown = 2,
     .upgradeWatchFromMs = 2500.0, .upgradeWatchMs = 10000.0, .graphWaitMs = 10000.0, .costChangeWaitMs = 20000.0, .upgradeBudgetFrac = 0.95,
     .failedUpgradeBarMs = 300000.0, .updaterAfterMs = 20000.0, .graceStart = 8, .graceRun = 2, .graceSeek = 2,
-    .heldShareMinTested = 96,
+    .heldShareMinTested = 96, .heldShareLogged = 0.20, .settingsReadTicks = 2, .learnedSaveTicks = 30,
 };
 }  // namespace pm::step
 

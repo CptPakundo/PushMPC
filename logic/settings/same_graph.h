@@ -43,4 +43,13 @@ template <class S> inline bool SameGraph(const S& a, const S& b)   // CAD-3b9: S
     // NR on: every dial; the live-only class (GraphPart's one list: Veyra's HDR curve, deband, grain) must still reach pushcore (setSettings)
     return NrSameDials(a, b) && LiveSame(a, b) && wire::SameGraph(a, b);   // + the wire rows' graph targets
 }
+// P258: the two differ in the hold flags and in nothing else pushcore's live path rebuilds for (PushCoreGpu.cpp
+// applySettingsLive's list; plus a higher multiplier or another sr / nr / HDR stage, which rebuild too)
+inline bool HoldsOnlyRebuild(const PushCoreSettings& cur, const PushCoreSettings& next)
+{
+    return next.holdFlags != cur.holdFlags && next.fgBackend == cur.fgBackend && next.srMethod == cur.srMethod && next.fgTier == cur.fgTier &&
+           next.animationMode == cur.animationMode && next.animeSrModel == cur.animeSrModel && (next.cutGuard != 0) == (cur.cutGuard != 0) &&
+           (next.subtitleHold != 0) == (cur.subtitleHold != 0) && (next.heldFrames != 0) == (cur.heldFrames != 0) && (next.hudLock != 0) == (cur.hudLock != 0) &&
+           next.multiplier <= cur.multiplier && next.sr == cur.sr && next.nr == cur.nr && NrSameDials(next, cur) && next.videoHdr == cur.videoHdr && next.srTarget == cur.srTarget && wire::SameGraph(next, cur);
+}
 }   // namespace pm
