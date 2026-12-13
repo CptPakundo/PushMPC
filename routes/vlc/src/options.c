@@ -5,6 +5,7 @@
  *
  * Licence: GPL-3.0-or-later.
  */
+#include <stdatomic.h>   /* HudLockMode's once flag (adapter.h has it on Windows only) */
 #include "adapter.h"
 
 const char *pm_snap_conf(const char *key);   /* pm_snap_boot.c; NULL when not in snap mode or unset */

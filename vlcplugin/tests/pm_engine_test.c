@@ -354,7 +354,7 @@ int main(void)
     int fails = 0;
     char err[256] = "";
     /* the typed HUD Lock word through the wire: a listed word / alias its code, unknown = Auto named, empty = Auto unnamed (D-R1) */
-    char n1[96], n2[96], n3[96];
+    char n1[96] = "", n2[96] = "", n3[96] = "";
     if (pm_hud_lock_word("OFF", n1, sizeof(n1)) != PM_HUD_LOCK_OFF || n1[0] || pm_hud_lock_word("1", n1, sizeof(n1)) != PM_HUD_LOCK_ON || n1[0]
         || pm_hud_lock_word("bogus", n2, sizeof(n2)) != PM_HUD_LOCK_AUTO || !strstr(n2, "bogus") || pm_hud_lock_word("", n3, sizeof(n3)) != PM_HUD_LOCK_AUTO || n3[0]) {
         printf("FAIL hud-lock word: '%s' '%s' '%s'\n", n1, n2, n3); fails++;
