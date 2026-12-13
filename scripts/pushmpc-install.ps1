@@ -354,7 +354,6 @@ $RuntimeNoticeDirs = @('licenses')
 
 $FilterClsid = '{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}'
 $VapourSynthClsid = '{3AB7506B-FC4A-4144-8EE3-A97FAB4F9CB3}'
-$MpcFiltersKey = 'HKCU:\Software\MPC-HC\MPC-HC\Filters\x64'
 $Components = @('filter', 'core', 'runtime')
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path

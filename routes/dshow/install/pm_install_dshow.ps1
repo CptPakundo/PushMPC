@@ -2,6 +2,7 @@
 # Loaded by pushmpc-install.ps1 (its $InstallerFiles); runs in its scope, reads its parameters.
 
 # ------------------------------------------------------------------------------------------------ MPC-HC
+$MpcFiltersKey = 'HKCU:\Software\MPC-HC\MPC-HC\Filters\x64'
 function Get-MpcEntries {
     if (-not (Test-Path $MpcFiltersKey)) { return @() }
     @(Get-ChildItem $MpcFiltersKey | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object { [pscustomobject]@{ Key = $_.PSPath; Name = $_.PSChildName; Props = (Get-ItemProperty $_.PSPath) } })
