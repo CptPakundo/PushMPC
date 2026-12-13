@@ -121,6 +121,8 @@ inline bool CapAlone(const Settings& s, const Settings& applied, const Display& 
 // P756: the cap's change is the only input (a ladder cap lift): no ladder ask and no source move of any kind (the whole SourceMoved mask:
 // rate or seen cadence). Held like no input while the ladder is off full, and no fresh start of the swap tries
 inline bool CapOnlyInput(bool capAlone, bool askInput, int sourceMoved) { return capAlone && !askInput && sourceMoved == 0; }
+// The anime upscaler runs (the tick shows its model and time, else none): the stats answered, the core has the feature, a model of the table, a time measured
+inline bool AnimeSrRuns(bool stats, bool feature, uint32_t model, double ms) { return stats && feature && model < uint32_t(kAnimeSrModels) && ms > 0; }
 
 // The running graph is steady: playback active, and no reload, pending settings or fault stands. The apply half applies only then (legacy
 // and an output-health incident are its own terms beside it); the route watch counts only then a read of the running full graph: the stats

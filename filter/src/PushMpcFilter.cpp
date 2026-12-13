@@ -820,7 +820,7 @@ void CPushMpcFilter::AutoLoop()
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
             nrCoreRead = ok && (g_coreFeatures & PUSHCORE_FEATURE_CUT_COUNT); nrCoreNow = nrCoreRead ? st.cutGuardCuts : 0;   // W3c-2
-            const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
+            const bool animeSrRuns = pm::step::AnimeSrRuns(ok, (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) != 0, st.animeSrModel, double(st.animeSrMs));
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
             {
                 // round 10 ("Count the cost"): the armed held-frame route's measured work, for Decide's own term
