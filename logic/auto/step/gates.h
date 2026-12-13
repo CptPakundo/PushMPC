@@ -96,12 +96,12 @@ inline RouteVerdicts RouteVerdictsOf(bool switched, bool grown, bool smootherAut
 { const bool grew = grown && smootherAuto && !forced && !inputs; return { switched, grew, grown && !grew && !inputs, gone && !inputs && !otherDue }; }
 // lifted from the tick: lateral = the P583 trade (same multiplier and method, both upscaled, FG quality and VSR level opposite ways);
 // up = an upgrade that is neither a growth step-down nor lateral
-struct PlanMove { bool lateral, up; };
+struct PlanMove { bool lateral, up, multiplier; };   // S6a: multiplier = the plan moves the FG multiplier (up or down) off the running graph's
 inline PlanMove PlanMoveOf(const PushCoreSettings& cur, const PushCoreSettings& next, bool growStep)
 {
     const bool lateral = !growStep && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr && cur.sr &&
                          LateralRank(cur) >= 0 && LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
-    return { lateral, !growStep && !lateral && IsUpgrade(cur, next) };
+    return { lateral, !growStep && !lateral && IsUpgrade(cur, next), next.multiplier != cur.multiplier };
 }
 // lifted from the tick (values: kParams data): a graph whose upgrade did not hold is barred for a while (the route's and the cost path's
 // check); the measured-cost path waits on a young graph, after a recent cost change, and for an upgrade over the budget's share or barred
@@ -242,7 +242,7 @@ struct AutoFacts {
     LadderWord tickWord{}, nowWord{}; bool upArmed = false; double upSinceMs = 0.0; LadderPos upPos{};   // the tick's word read, the stale gate's read; the upgrade watch
     bool inputs = false, gone = false, routeDue = false, grown = false, smootherAuto = false, growStep = false, nrDue = false, same = false, heldEnd = false;
     bool lateral = false, contentChange = false, overNow = false, up = false, capOnlyInput = false, askLowered = false, inputsBase = false, partSame = true;
-    SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false;   // S2e: the retry state as the tick read it (before its At)
+    SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false, multiplierMoves = false;   // S2e: the retry state as the tick read it (before its At); S6a: PlanMove.multiplier
     bool swapOpen = false, preHoldSame = false; int64_t appliedEpoch = -1; int appliedAsk = 0;   // S3b: the ladder's cost-seen view (a swap open, the plan before the holds, the last apply's epoch and ask)
     bool rateSame = false; int latched = 0;   // S3c: the same-graph store's view (the playback rate as Auto last saw it, the hold's latch)
     int capRaw = 0, capResolved = 0; bool planUser = false, capAlone = false, holdsViaSwap = false;   // S3c: the apply's plan terms (the cap Decide got, the user's own change, the cap alone moved, the hold flags ride a swap)
