@@ -800,7 +800,7 @@ void CPushMpcFilter::AutoLoop()
         pm::Settings s;
         { std::lock_guard<std::mutex> lk(m_autoLock); s = m_appliedSettings; }
         const uint32_t serial = g_settingsSerial.load();
-        if (serial != m_settingsSeen || tick % 2 == 0) {
+        if (serial != m_settingsSeen || tick % pm::step::kParams.settingsReadTicks == 0) {
             m_settingsSeen = serial;
             s = pm::LoadSettings();
             std::wstring e; if (EnvStr(L"Enable", e)) s.enable = _wtoi(e.c_str()) != 0;
@@ -873,7 +873,7 @@ void CPushMpcFilter::AutoLoop()
             }
         }
         LearnCosts();
-        if (tick % 30 == 0) SaveLearned();
+        if (tick % pm::step::kParams.learnedSaveTicks == 0) SaveLearned();
         if (m_facts->mode == Mode::Active && s.smoother == pm::kAuto) {
             // the delivery check: generated frames late or dropped at this multiplier although the GPU timings fit -> one
             // step lower for the rest of this file (DeliveryOverloaded); windows within 5 s of a start, rebuild or seek do not count,
