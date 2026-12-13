@@ -18,6 +18,7 @@
 //   Fast start (Windows, WARP + stub): quick graph, full graph on the worker, handover with no frame lost or doubled, a
 //   seek in the quick phase and after the handover, a close while the full graph opens (set PUSHMPC_ENGINE_LOG to also
 //   confirm the handover from the engine log).
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <chrono>
@@ -55,6 +56,13 @@ static void TestAssumedGpu()
         const uint32_t got = pme::AssumeGpu(pm::GpuAdapterOf(d).family).family;
         CHECK(got == r.want, "assumed GPU %ls: family %ls, want %ls", r.name, pm::FamilyName(got), pm::FamilyName(r.want));
     }
+    // the adapter read's two entry points name the same adapter: a WARP device's (software) is in DXGI's list, every fact equal
+    ComPtr<ID3D11Device> dev; pm::GpuAdapter a;
+    const bool made = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, nullptr));
+    CHECK(made && pm::AdapterOfDevice(dev.Get(), a) && a.software, "adapter read: WARP device's adapter not read as software");
+    const std::vector<pm::GpuAdapter> all = pm::GpuAdapters();
+    CHECK(std::any_of(all.begin(), all.end(), [&](const pm::GpuAdapter& x) { return x.luid == a.luid && x.vendor == a.vendor && x.device == a.device &&
+              x.name == a.name && x.family == a.family && x.software; }), "adapter read: the WARP device's adapter (%ls) is not among the %zu DXGI lists", a.name.c_str(), all.size());
 }
 #endif
 
