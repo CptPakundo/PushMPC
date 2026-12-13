@@ -1233,7 +1233,7 @@ int main()
                 check(Settings{}.preset == "visuals" && rd(L"Visuals", "smoothness") == "visuals" && rd(L"Balanced", "smoothness") == "visuals" &&
                       rd(L"balanced", "smoothness") == "visuals" && rd(L"Smoothness", "visuals") == "smoothness" && rd(L"Performance", "visuals") == "smoothness" &&
                       rd(L"PreferPerformance", "visuals") == "smoothness" && rd(L"", "smoothness") == "smoothness" &&
-                      pm::policy::IdOf(pm::policy::Resolve(rd(L"nonsense", "smoothness"))) == "visuals" && pm::policy::Current().entries[pm::policy::Resolve("smoothness").h].name == "Prefer smoothness",
+                      pm::policy::IdOf(pm::policy::Resolve(rd(L"nonsense", "smoothness"))) == "visuals" && pm::policy::EntryOf(pm::policy::Resolve("smoothness"))->name == "Prefer smoothness",
                       L"Auto preset setting: default visuals; Balanced reads as visuals, Smoothness / Performance / PreferPerformance as smoothness; an unknown id resolves to visuals");
                 Settings vis, perf; vis.preset = "visuals"; perf.preset = "smoothness";
                 const Display dV = d4kVrr;

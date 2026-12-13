@@ -159,7 +159,7 @@ struct Grid {
         // S10 (DR-L2): also with the cost grown since the plan (x1.6, the S8c probe's mixed view): the NR size neither rises nor falls
         if (const PushCoreSettings cur = ToCore<PushCoreSettings>(s, r, hin); autoM && fg && LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))) >= 2) for (double load : { 1.0, 1.6 }) {
             step::PlanState st; const step::PlanFacts f{ 1000, 1000.0, LadderPos{ 0, false, true }, LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))), 0, false, 0, false, false, false, 0, true, cur.fgBackend, false, cur };
-            Costs l = c; l.card *= load; const Choice o = step::PlanTick(st, f, { s, src, d, l, g }).choice;
+            Costs l = c; l.card *= load; const Choice o = step::PlanTick(st, f, { s, src, d, l, g, WalkPolicy(policy::Resolve(s.preset)) }).choice;
             Settings h = s; h.autoCap = st.capRead.resolved; const PushCoreSettings n = ToCore<PushCoreSettings>(h, o, hin);
             const std::string what = id + (load > 1.0 ? " x1.6" : "") + " k" + std::to_string(cur.multiplier) + "->" + std::to_string(n.multiplier) + " fg " + std::to_string(cur.fgBackend) + "->" + std::to_string(n.fgBackend) + " nr " + std::to_string(cur.nrSize) + "->" + std::to_string(n.nrSize);
             Expect("half.method", "the FG ladder's half re-plans at the running FG method", load == 1.0, n.fgBackend == cur.fgBackend, what);
@@ -360,7 +360,7 @@ LOGIC_MODULE(plan) {
             if (run.multiplier < 2 || !run.nr) continue;
             CoreIn in; in.display = &d; in.visW = src.w; in.visH = src.h; const PushCoreSettings cur = ToCore<PushCoreSettings>(s, run, in);
             step::PlanState st; const step::PlanFacts f{ 1000, 1000.0, LadderPos{ 0, false, false }, 0, 5, false, 0, false, false, false, 0, true, cur.fgBackend, false, cur };
-            (pri ? perf : vis) += step::PlanTick(st, f, { s, src, d, c, g }).costNext > 5;
+            (pri ? perf : vis) += step::PlanTick(st, f, { s, src, d, c, g, WalkPolicy(policy::Resolve(s.preset)) }).costNext > 5;
         }
         if (perf == 0 || vis != 0) std::printf("  plan S10 nr.size rung on the real Decide: Performance rows publishing > 5: %d (want > 0), Visuals: %d (want 0)\n", perf, vis);
         CHECK(perf > 0 && vis == 0);

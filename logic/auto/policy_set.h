@@ -15,8 +15,11 @@ namespace pm::policy {
 
 struct File { std::string name, bytes; };   // a user policy file: its name (stem = the policy's id) and its bytes
 struct Entry { std::string id, name, basedOn; bool user = false, listed = true; LadderOrder order; std::string err; };   // err: why it is not read ("" = readable)
-struct Set { std::vector<Entry> entries; std::string report; };   // report: "ok", or each rejected file / failed built-in with its reason
-struct Ref { uint32_t h = 0; };                                   // an entry of the installed sets (index; built-ins first, stable)
+struct Set { std::vector<Entry> entries; std::string report; uint32_t gen = 0; };   // report: "ok", or each rejected file / failed built-in with its reason
+// S18 (DR-P1 :61-62): a handle = the installed set's generation (10 bits) and the entry's index in it (6 bits), the 16 bits of the
+// ladder's publish word; a handle names one entry of one set for the whole process (a reload never re-points it)
+constexpr uint32_t kIndexBits = 6, kGenBits = 10, kMaxEntries = 1u << kIndexBits, kMaxSets = 1u << kGenBits;
+struct Ref { uint32_t h = 0; };
 
 inline bool SameId(std::string_view a, std::string_view b)
 {
@@ -49,15 +52,23 @@ inline Set Build(const std::vector<File>& user)
     return s;
 }
 // the installed sets: grow-only (a set is never freed while the process lives; a reload is a user action, KBs each)
-struct Registry { std::mutex m; std::vector<std::unique_ptr<const Set>> all; std::atomic<const Set*> now{ nullptr }; };
+// S18: a set's slot is its generation (a handle's high bits); past kMaxSets sets or with more than kMaxEntries entries a reload is
+// refused: the set in effect stays and the returned report names the refusal (never a wrapped handle)
+struct Registry { std::mutex m; std::vector<std::unique_ptr<const Set>> keep; std::atomic<const Set*> gens[kMaxSets] = {}; uint32_t n = 0; std::atomic<const Set*> now{ nullptr }; };
 inline Registry& Reg() { static Registry r; return r; }
 inline const Set& Install(Set s)
 {
     Registry& r = Reg();
     std::lock_guard l(r.m);
-    r.all.push_back(std::make_unique<const Set>(std::move(s)));
-    r.now = r.all.back().get();
-    return *r.all.back();
+    if (r.n >= kMaxSets || s.entries.size() > kMaxEntries) {   // kept for its report only: never in effect, no generation
+        s.report = "REFUSED reload: " + std::to_string(s.entries.size()) + " policies, set " + std::to_string(r.n) + " (a handle holds " + std::to_string(kMaxEntries) + " policies and " + std::to_string(kMaxSets) + " sets per process); the set in effect stays";
+        r.keep.push_back(std::make_unique<const Set>(std::move(s)));
+        return *r.keep.back();
+    }
+    s.gen = r.n++;
+    r.keep.push_back(std::make_unique<const Set>(std::move(s)));
+    r.gens[r.keep.back()->gen] = r.keep.back().get(); r.now = r.keep.back().get();
+    return *r.keep.back();
 }
 // the built-ins alone, installed only while no set is (under the lock: a reader never replaces a set a loader installed)
 inline void InstallDefault()
@@ -65,8 +76,9 @@ inline void InstallDefault()
     Registry& r = Reg();
     std::lock_guard l(r.m);
     if (r.now.load()) return;
-    r.all.push_back(std::make_unique<const Set>(Build({})));
-    r.now = r.all.back().get();
+    Set s = Build({}); s.gen = r.n++;
+    r.keep.push_back(std::make_unique<const Set>(std::move(s)));
+    r.gens[r.keep.back()->gen] = r.keep.back().get(); r.now = r.keep.back().get();
 }
 // the set in effect: the built-ins alone until a loader installs one (logic never reads a file)
 inline const Set& Current()
@@ -85,16 +97,22 @@ inline Ref Resolve(std::string_view id)
     int i = at(id);
     if (const Entry* e = Find(s, id); i < 0 && e) i = at(e->basedOn);
     if (i < 0) i = at("visuals");
-    return Ref{ uint32_t(i < 0 ? 0 : i) };
+    return Ref{ (s.gen << kIndexBits) | uint32_t(i < 0 ? 0 : i) };
+}
+// the entry a handle names, in the set it was bound in (nullptr: a handle no installed set holds)
+inline const Entry* EntryOf(Ref r)
+{
+    Current();
+    const Set* s = Reg().gens[(r.h >> kIndexBits) & (kMaxSets - 1)].load(); const uint32_t i = r.h & (kMaxEntries - 1);
+    return s && i < s->entries.size() ? &s->entries[i] : nullptr;
 }
 inline const LadderOrder& OrderOf(Ref r)
 {
-    const Set& s = Current();
     static const LadderOrder none;
-    return r.h < s.entries.size() ? s.entries[r.h].order : none;
+    const Entry* e = EntryOf(r); return e ? e->order : none;
 }
 inline const LadderOrder& OrderOf(std::string_view id) { return OrderOf(Resolve(id)); }
-inline const std::string& IdOf(Ref r) { static const std::string none; const Set& s = Current(); return r.h < s.entries.size() ? s.entries[r.h].id : none; }
+inline const std::string& IdOf(Ref r) { static const std::string none; const Entry* e = EntryOf(r); return e ? e->id : none; }
 
 } // namespace pm::policy
 

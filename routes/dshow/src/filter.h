@@ -617,7 +617,6 @@ private:
     void LadderEpochOnly(FactsChange&);
     std::atomic<uint32_t> m_ladWakeSerial = 0;   // P745: bumped at every ladder new graph / epoch-only landing; wakes Auto's tick (as m_rateSerial does)
     std::atomic<int64_t> m_ladLandQpc = 0;       // P749: the last landing's clock (stored before the serial bump)
-    std::atomic<uint32_t> m_ladCostPubFor = 0;   // P749: the landing serial Auto read at the top of the tick that last published the cost code
     uint32_t m_ladHoldLogged = 0;                // P749: delivery thread: the landing serial the hold line was logged for (once per landing)
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
     // P497: the last change into or out of rung 2; P508: the last return from rung 2 and the re-trips since; P756: the last cost-ask lowering and the re-asks soon after one
@@ -629,10 +628,12 @@ private:
     std::atomic<int> m_halfEvenFor = 0;          // Auto: the applied ask's graph k whose next lower multiplier is even on the display, 0 = none
     // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderCostNext: a cheaper plan at the running multiplier, method and
     // quality), 0 = none / pinned / not running FG. Written every Auto tick; the deliverer does not read it yet (B2: RungAvail.cost)
-    std::atomic<int> m_ladderCostNext = 0; std::atomic<uint32_t> m_ladPreset = 0;   // a15: + Auto's policy (S12: its handle, policy_set.h Ref) beside it: the order the delivery side's rungs walk; S8c: seeded with the Auto side's base (m_appliedSettings) at the graph build, before any delivery tick
-    // S16 (P2c): THE read of the delivery side's walk policy (the rungs' order, the step names): one accessor, no inline copies
-    pm::WalkPolicy LadWalk() const { return pm::WalkPolicy{ pm::policy::Ref{ m_ladPreset.load() } }; }
-    const pm::LadderOrder& LadOrder() const { return pm::policy::OrderOf(LadWalk().v); }
+    // S18 (DR-P1 P3): ONE publish {pubFor (P749: the landing serial Auto read at the top of the tick), the policy handle, its next code}
+    // (pm::LadderPub); F-c: the handle starts at the settings row's default policy; S8c: the graph build seeds the handle from
+    // m_appliedSettings before any delivery tick; the graph thread zeroes only the code
+    std::atomic<uint64_t> m_ladPub{ pm::LadderPubPack({ 0, pm::policy::Resolve(pm::Settings{}.preset).h, 0 }) };
+    uint32_t m_autoWalkWas = pm::kNoWalk;        // S18: Auto thread: the handle of its last tick (a move clears its reading of the ask)
+    void LadPubEdit(const std::function<void(pm::LadderPub&)>& f) { uint64_t v = m_ladPub.load(); for (;;) { pm::LadderPub p = pm::LadderPubUnpack(v); f(p); if (m_ladPub.compare_exchange_weak(v, pm::LadderPubPack(p))) return; } }
     // CAD-22: Auto's Decide without the ladder cap plans a k above the cap (measured costs, its budget margin): the half's lift fits.
     // Written every Auto tick (false with no cap); the half's up gate reads it after a re-trip (pm::LadderHalfUpOk)
     std::atomic<bool> m_ladLiftFits = false;

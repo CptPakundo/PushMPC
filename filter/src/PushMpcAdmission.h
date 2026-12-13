@@ -165,7 +165,7 @@ inline LadderTickTopOut LadderTickTop(LadderCtl ctl, WalkPolicy p, const LadderC
     LadderTickTopOut o;
     o.reset = LadderTickTopReset(resetRaised, seen, now, epochOnlyTo);
     if (o.reset) ctl = LadderCtlNewGraph();
-    o.mem = LadderCostMemFor(mem, srcChanged);
+    o.mem = LadderCostMemWalk(LadderCostMemFor(mem, srcChanged), p);
     ctl = LadderCtlReseed(ctl, o.mem);
     const LadderWord w = LadderUnpack(now);
     ctl.pos = w.pos; ctl.cap = w.cap;

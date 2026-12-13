@@ -717,7 +717,7 @@ bool RunPlanRow(const PlanRow& w)
             if (one.count("retire")) td = q - int64_t(one["retire"] * 10000.0);
             ap.multiplier = uint32_t(v["mult"]); pm::Settings s; s.autoCap = int(v["dcap"]);
             const PlanFacts f{ q, 1e7, p, int(v["cap"]), int(v["ask"]), v["pend"] != 0, td, one.count("drop") != 0, v["swap"] != 0, one.count("clear") != 0, int(v["held"]), v["idle"] == 0, 0u, false, ap };
-            o = PlanTick(st, f, { s, src, d, costs, g });
+            o = PlanTick(st, f, { s, src, d, costs, g, pm::WalkPolicy(pm::policy::Resolve(s.preset)) });
             if (one.count("apply") && st.latch && !st.askQ) st.askQ = q;
         }
     }
@@ -893,6 +893,18 @@ LOGIC_MODULE(step_plan)
             std::printf("  S16c U up names: %s\n", names.c_str());
             CHECK(s16Name); CHECK(s16NameVis);
         }   // S16
+        // S18 (DR-P1 P3): a handle change mid-ladder. A = s14 (deband past the cost walk), B = Prefer visuals: different down orders,
+        // equal per type up to code 4, apart from code 5 (A: nr.size given up, B: deband). A walked to 5 and asks 6; the handle moves to B.
+        // The tick clears the ask and re-seeds taken as B's longest down prefix the running graph holds (4): B's next rung is Deband
+        {
+            const pm::WalkPolicy pa(pm::policy::Resolve("s14")), pv(pm::policy::Resolve("visuals")); const pm::LadderOrder& ov = pm::policy::OrderOf(pv.v);
+            pm::LadderCostMem m; m.taken = 5; m.ask = 6; m.pending = true; m.walk = pa.v.h; pm::LadderWord w; w.costAsk = 6; w.costPending = true; const uint64_t now = pm::LadderPack(w);
+            const pm::LadderTickTopOut o = pm::LadderTickTop(pm::LadderCtlReseed({}, m), pv, m, false, now, now, 0, false, {}, false, 2, 250.0);
+            const int next = pm::LadderCostNext(ov, b, o.nc.costTaken, cheaper);
+            const std::string s18 = "S18 switch taken " + std::to_string(o.nc.costTaken) + " ask " + std::to_string(o.nc.costAsk) + " pending " + std::to_string(int(o.nc.costPending)) + " next " + pm::LadderStepName(ov, o.nc.costTaken, next);
+            std::printf("  %s (A %s)\n", s18.c_str(), pm::policy::IdOf(pa.v).c_str());
+            CHECK(s18 == "S18 switch taken 4 ask 4 pending 0 next Deband");
+        }   // S18
     }   // S15
     _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str()); pm::policy_files::Load(pm::DataPath(L"policy")); fs::remove_all(root, ec);
     if (got != "1234560012345670") std::printf("  step plan: S12 file policy: selected by id, then edited: got %s (want 1234560012345670; loads %s)\n", got.c_str(), report.c_str());

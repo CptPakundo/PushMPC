@@ -493,11 +493,20 @@ inline LadderCtl LadderCtlNewGraph() { return {}; }
 // P683 (B2b-1): the per-frame-cost rung's memory beyond a new graph (the landing swap is itself one: LadderCtlNewGraph wipes the ctl;
 // since P721 LadderWordNewGraph keeps the word's ask unless a source change is pending). A filter member on the delivery thread; cleared on a source change. askEpoch = the word's epoch at
 // a fresh ask (pending false -> true), kept while it stays pending (B2b-2: landed = the capped plan runs on a later epoch)
+constexpr uint32_t kNoWalk = ~0u;
+// S18 (DR-P1 :28): Auto's per-tick publish to the delivery side, ONE 64-bit store: the landing serial it read (pubFor), the policy
+// handle it planned under and that handle's next cost code; the graph thread zeroes only the code (kLadderPubNoNext keeps the rest)
+struct LadderPub { uint32_t pubFor = 0, walk = 0; int next = 0; };
+static_assert(policy::kIndexBits + policy::kGenBits == 16, "a handle fills the publish word's 16 bits");
+inline uint64_t LadderPubPack(const LadderPub& p) { return (uint64_t(p.pubFor) << 32) | (uint64_t(p.walk & 0xFFFFu) << 16) | uint64_t(uint16_t(p.next)); }
+inline LadderPub LadderPubUnpack(uint64_t v) { return { uint32_t(v >> 32), uint32_t(v >> 16) & 0xFFFFu, int(uint16_t(v)) }; }
+constexpr uint64_t kLadderPubNoNext = ~uint64_t(0xFFFFu);   // fetch_and mask: the code goes, the serial and the handle stay
 struct LadderCostMem { int ask = 0; bool pending = false; double pendingMs = 0.0; int taken = 0; bool dead = false; uint32_t askEpoch = 0;
                        bool lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0.0;   // P764/P773: survive a new graph (the retry timer too), cleared by a source change (as dead)
                        int deadFails = 0; double deadRetryMs = 0.0;   // P787: the dead bit's retry timer, the same lifetime
                        // CAD-20: the half's P629 re-trip back-off is per stretch, not per graph (a lift that returns as a swap must not reset it)
-                       int halfRetrips = 0; double msSinceHalfUp = -1.0; };
+                       int halfRetrips = 0; double msSinceHalfUp = -1.0;
+                       uint32_t walk = kNoWalk; };   // S18 (DR-P1 P3): the policy handle these codes belong to (none yet: the first walk adopts them)
 inline LadderCostMem LadderCostMemOf(const LadderCtl& c, LadderCostMem m, uint32_t epoch)
 {
     if (c.costPending && !m.pending) m.askEpoch = epoch;
@@ -507,6 +516,21 @@ inline LadderCostMem LadderCostMemOf(const LadderCtl& c, LadderCostMem m, uint32
     return m;
 }
 inline LadderCostMem LadderCostMemFor(const LadderCostMem& m, bool sourceChanged) { return sourceChanged ? LadderCostMem{} : m; }
+// S18 (DR-P1 P3): a code is a code of one policy's order. Under another handle the ask and the give-up memory clear and taken re-seeds
+// as the new order's longest down prefix the running graph holds (no rung type deeper than the old taken code gave up); no rebuild
+inline LadderCostMem LadderCostMemWalk(const LadderCostMem& m, WalkPolicy p)
+{
+    if (m.walk == p.v.h || m.walk == kNoWalk) { LadderCostMem a = m; a.walk = p.v.h; return a; }
+    const LadderOrder &was = policy::OrderOf(policy::Ref{ m.walk }), &now = policy::OrderOf(p.v);
+    LadderCostMem c; c.walk = p.v.h; c.halfRetrips = m.halfRetrips; c.msSinceHalfUp = m.msSinceHalfUp;
+    for (int k = LadderDown(now, 0); k > 0; k = LadderDown(now, k)) {
+        bool held = true;
+        for (const auto& r : now.rungs) held = held && CostTier(now, r.type, k) <= CostTier(was, r.type, m.taken);
+        if (!held) break;
+        c.taken = c.ask = k;
+    }
+    return c;
+}
 inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
 {
     c.costAsk = m.ask; c.costPending = m.pending; c.costPendingMs = m.pendingMs; c.costTaken = m.taken; c.costDead = m.dead; c.lowerDead = m.lowerDead;

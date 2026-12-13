@@ -71,6 +71,12 @@ LOGIC_MODULE(policy) {
         const Set& user = Install(Build({ { "mine", Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"mine\""), "\"readOnly\": true", "\"readOnly\": false") } }));
         InstallDefault();
         const bool kept = &Current() == &user && Find(Current(), "mine") && Find(Current(), "mine")->err.empty();
+        // S18: a set past a handle's 64 policies is refused and reported; the set in effect stays
+        std::vector<File> many; for (int i = 0; i < int(kMaxEntries); ++i) many.push_back({ "m" + std::to_string(i), Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"m" + std::to_string(i) + "\""), "\"readOnly\": true", "\"readOnly\": false") });
+        const Set& over = Install(Build(many));
+        const bool refused = over.report.rfind("REFUSED", 0) == 0 && &Current() == &user;
+        std::printf("  policy: S18 over the handle: %s\n", over.report.substr(0, 60).c_str());
+        CHECK(refused);
         Install(Build({}));
         if (ids != "smoothness visuals") std::printf("  policy: S13 listed: %s\n", ids.c_str());
         if (!kept) std::printf("  policy: S13 default install replaced the user set\n");

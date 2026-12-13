@@ -134,7 +134,8 @@ struct PlanFacts {
     bool dropped, swapOpen, holdClear; int heldAsk;
     bool active; uint32_t fgRun; bool rung2Avail; const PushCoreSettings& applied;   // State's facts (types.h)
 };
-struct PlanIn { const Settings& s; const Source& src; const Display& d; const Costs& costs; const Gpu& g; };   // s.autoCap = the delivery cap
+struct PlanIn { const Settings& s; const Source& src; const Display& d; const Costs& costs; const Gpu& g;   // s.autoCap = the delivery cap
+                WalkPolicy walk; };   // S18 (DR-P1 P3): the handle the plan walks and the tick publishes with its code (no default: every caller names it)
 struct PlanOut {
     Choice choice; Settings asked; Running run;   // Decide's answer, the settings copy it saw (the hold in its cap), the Running it saw
     int runK = 0, costNext = 0;                   // the applied ask's graph k; the next cost code to publish (0 = none)
@@ -161,7 +162,7 @@ inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in)
     // P707: the multiplier hold, latched at the ask; CAD-17: the running k = the applied ask's graph k. P713: Active gates the latch + clock
     o.runK = int(f.applied.multiplier);
     const int hw = st.hold.latched;
-    st.hold = LadderMultHoldTick(st.hold, WalkPolicy{ policy::Resolve(in.s.preset) }, f.costAsk, f.costPending, o.runK, TickMs(f.q, f.freq), f.holdClear, f.active);
+    st.hold = LadderMultHoldTick(st.hold, in.walk, f.costAsk, f.costPending, o.runK, TickMs(f.q, f.freq), f.holdClear, f.active);
     o.holdMoved = st.hold.latched != hw;
     // CAD-22: one trial with the delivery cap and the hold but no ladder cap: does the half's lift fit (a k above the cap on Auto's
     // measured costs). The trial's swap verdict (P640 4) is gone: since CAD-24 it could not move the cap while a graph plays (counted)
@@ -179,7 +180,7 @@ inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in)
     // code while any swap is open or the latch's own rebuild is asked; CAD-16: graph k against the running k
     if (LadderCostStepOpen(f.active, o.runK, GraphMultOf(o.choice), st.latch, st.askQ != 0, f.swapOpen)) {
         Settings ts = in.s; ts.autoCap = o.runK;
-        o.costNext = LadderCostNext(policy::OrderOf(in.s.preset),o.choice, f.costAsk, [&](int k) { Running rt = o.run; rt.ladderUpCap = k; return Decide(ts, in.src, in.d, in.costs, in.g, rt); });
+        o.costNext = LadderCostNext(policy::OrderOf(in.walk.v), o.choice, f.costAsk, [&](int k) { Running rt = o.run; rt.ladderUpCap = k; return Decide(ts, in.src, in.d, in.costs, in.g, rt); });
     }
     return o;
 }
