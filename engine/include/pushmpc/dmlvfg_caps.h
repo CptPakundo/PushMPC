@@ -3,7 +3,7 @@
 // and (P832) NVIDIA cards without native VFG (RTX 20, GTX 16 / 10 and older),
 // Experimental behind its self-test (unlock DmlVfg). Pure: pushcore feeds it the engine's file probes
 // (VfgAmdDmlBackend::compiledIn / dmlRuntimeAvailable / modelDllAvailable / shadersAvailable) and the unlock decision;
-// filter/tools/auto_test runs its rows without AMD or Intel hardware. NVIDIA RTX 30 / 40 / 50 are refused (native VFG, unchanged).
+// routes/dshow/tools/auto_test runs its rows without AMD or Intel hardware. NVIDIA RTX 30 / 40 / 50 are refused (native VFG, unchanged).
 #pragma once
 
 #include <cstdint>

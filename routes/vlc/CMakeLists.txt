@@ -3,7 +3,7 @@
 #   -DVLC_CORE_LIB=<libvlccore import library>      (Windows: <sdk>/lib/libvlccore.dll.a; Linux: libvlccore.so; macOS: none,
 #                                                    symbols resolve from VLC's libvlccore at load)
 #   -DPM_ALT_ENTRY=<entry name>                     (the plug-in entry name the headers do not define; see routes/vlc/src/pushmpc_vlc.c)
-# The engine is vsplugin's portable engine (PushFPS's portable core, GPL-3), linked statically, with the C++ runtime
+# The engine is engines/portable (PushFPS's portable core, GPL-3), linked statically, with the C++ runtime
 # linked statically too, so the plugin only depends on libvlccore and the C library.
 cmake_minimum_required(VERSION 3.20)
 project(pushmpc_vlc C CXX)

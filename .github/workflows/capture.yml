@@ -1,4 +1,4 @@
-# PushMPC capture mode for Linux and macOS (capture/: pushmpc-capture) on hosted runners:
+# PushMPC capture mode for Linux and macOS (routes/capture/: pushmpc-capture) on hosted runners:
 #   linux-x11     ubuntu-24.04: the build (X11 + portal + Wayland parts, the GPU engine), capture_test, the self-test
 #                 on Mesa lavapipe; then on Xvfb: a small Xlib program (routes/capture/tests/square_x11.c) draws a 24 fps
 #                 moving square, pushmpc-capture captures its window (XComposite + XDamage + MIT-SHM) and writes what it

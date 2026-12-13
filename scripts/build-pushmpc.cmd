@@ -5,19 +5,19 @@ rem   build-pushmpc.cmd <targets...>      for example: build-pushmpc.cmd pushcor
 rem   build-pushmpc.cmd core [more]       the core component, the same targets on CI and locally (alias: release):
 rem                                       pushmpc_release (every shader target, pushcore.dll and its helpers) plus the
 rem                                       checks' executables the shared test runner needs
-rem   build-pushmpc.cmd filter            the filter (repo filter\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
+rem   build-pushmpc.cmd filter            the filter (repo routes\dshow\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
 rem                                       executables in <tree>; default tree <repo>\routes\dshow\build; more CMake options in
 rem                                       PUSHMPC_FILTER_CMAKE_ARGS; MPC Video Renderer source: the pinned commit (below)
-rem   build-pushmpc.cmd updater           the updater (repo updater\): <tree>\bin\PushMpcUpdater.exe; default tree
+rem   build-pushmpc.cmd updater           the updater (repo app\updater\): <tree>\bin\PushMpcUpdater.exe; default tree
 rem                                       <repo>\app\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
 rem   build-pushmpc.cmd app               the companion app (repo app\host\): <tree>\bin\PushMP.exe; default tree
 rem                                       <repo>\app\host\build; more CMake options in PUSHMPC_APP_CMAKE_ARGS
 rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
 rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
-rem   build-pushmpc.cmd installer         Setup (repo installer\): <tree>\bin\PushMPC-Setup.exe; its payload (package
+rem   build-pushmpc.cmd installer         Setup (repo app\installer\): <tree>\bin\PushMPC-Setup.exe; its payload (package
 rem                                       step) in PUSHMPC_INSTALLER_CMAKE_ARGS (-DPUSHMPC_PAYLOAD=<setup-payload.bin>)
 rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo routes\vlc\pushcore_bridge\): <tree>\pm_pushcore.dll and
-rem                                       its WARP tests | the VapourSynth plugin project (repo vsplugin\), every target as
+rem                                       its WARP tests | the VapourSynth plugin project (repo routes\vapoursynth\), every target as
 rem                                       on CI: <tree>\bin\stub\pushcore.dll (the stub core), bin\pushmpc_vs.dll, the tests
 rem   build-pushmpc.cmd mpvengine         the mpv route's engine module (repo routes\mpv\engine\), as on CI: <tree>\out\
 rem                                       pushmpc_engine.dll and its tests; glslang in <deps>\glslang-<pinned version>

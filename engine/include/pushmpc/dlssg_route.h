@@ -20,7 +20,7 @@
 // record; the Port record's key, and its Running value, also carry the port version, "...:<driver>:port <version>" =
 // PortSelfTestKey, so a crash, failure or timing recorded with one port version never steers the choice under another),
 // Runs, Fails, Crashes (DWORD), MsPerGen (REG_SZ, ms per generated frame at 4K), Running (REG_SZ key).
-// Header-only; ChooseDlssgRoute is pure and checked by filter\tools\auto_test.
+// Header-only; ChooseDlssgRoute is pure and checked by routes\dshow\tools\auto_test.
 #include "unlocks.h"
 #include <cwchar>
 #include <string>

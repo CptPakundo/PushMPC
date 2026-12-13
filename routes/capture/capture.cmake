@@ -1,4 +1,4 @@
-# PushMPC capture mode for Linux and macOS (capture/), included at the end of routes/vapoursynth/CMakeLists.txt:
+# PushMPC capture mode for Linux and macOS (routes/capture/), included at the end of routes/vapoursynth/CMakeLists.txt:
 #   pmc_core          every OS: the timeline, pacer, converter, protection detector, lip sync, options, host engines
 #   capture_test      every OS, no GPU: cap_core and the CPU engine (ctest)
 #   pushmpc-capture   Linux / macOS, with the portable GPU engine (PMVS_GPU_ON) and glslang for its two shaders: the

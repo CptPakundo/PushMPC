@@ -11,7 +11,7 @@
 //   - a log line that says what was chosen and why (DecideUnlock's why).
 // Auto = on when the GPU is eligible and the self-test passed; the default without a test result is per unlock
 // (defaultOnUntested; all are false today: no unlock runs before its self-test).
-// Header-only, Win32 only; the decision itself (DecideUnlock) is pure and checked by filter\tools\auto_test.
+// Header-only, Win32 only; the decision itself (DecideUnlock) is pure and checked by routes\dshow\tools\auto_test.
 #include <windows.h>
 #include <cstdint>
 #include <cwctype>

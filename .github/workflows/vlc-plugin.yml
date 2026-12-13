@@ -1,4 +1,4 @@
-# PushMPC for VLC 3.0.x (vlcplugin/): builds libpushmpc_plugin for Linux, Windows (MinGW cross build) and macOS, runs
+# PushMPC for VLC 3.0.x (routes/vlc/): builds libpushmpc_plugin for Linux, Windows (MinGW cross build) and macOS, runs
 # the engine test, then plays synthetic clips headless in the distro VLC, the official Windows VLC, the Flathub VLC
 # and VLC.app (Homebrew cask), counting frames and
 # timestamps with a CSV display, and checks real video outputs (OpenGL and X11 under Xvfb, Direct3D on WARP, macosx).

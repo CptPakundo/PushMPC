@@ -142,7 +142,7 @@ if(PM_NVL)
   add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/nvl_kernels_fatbin.cpp"
     COMMAND "${CMAKE_COMMAND}" -DIN=${_fb} -DOUT=${CMAKE_BINARY_DIR}/nvl_kernels_fatbin.cpp -P "${NVL}/bin2cpp.cmake"
     DEPENDS "${_fb}" "${NVL}/bin2cpp.cmake" VERBATIM)
-  # HUD Lock's exact kernels (vsplugin nvl.cmake's rule): nvl_hudlock.cu with --fmad=false, no multiply-add contraction
+  # HUD Lock's exact kernels (engines/nvidia-linux/nvl.cmake's rule): nvl_hudlock.cu with --fmad=false, no multiply-add contraction
   set(_hfb "${CMAKE_BINARY_DIR}/nvl_hudlock.fatbin")
   add_custom_command(OUTPUT "${_hfb}"
     COMMAND "${PM_NVCC}" -fatbin -O3 -std=c++17 --fmad=false -I "${NVL}" ${_gencode} -o "${_hfb}" "${NVL}/nvl_hudlock.cu"
@@ -405,7 +405,7 @@ if(WIN32)
     add_dependencies(pushcore_route_test pm_pushcore inputstream.pushmpc)
     add_custom_command(TARGET pushcore_route_test POST_BUILD
       COMMAND "${CMAKE_COMMAND}" -E copy_directory "${OUT}" "${_pct}" VERBATIM)
-    set(PM_STUB_CORE_DIR "" CACHE PATH "a folder with the stub pushcore.dll (vsplugin target pushcore_stub): runs pushcore_route_test")
+    set(PM_STUB_CORE_DIR "" CACHE PATH "a folder with the stub pushcore.dll (routes/vapoursynth target pushcore_stub): runs pushcore_route_test")
     # the bridge's configuration ABI (ABI 2 callers, ABI 3 upscaler and updates): pm_pc_abi_test <bridge> <stub> <scratch>
     add_executable(pm_pc_abi_test "${ROOT}/routes/vlc/pushcore_bridge/pm_pc_abi_test.cpp")
     target_include_directories(pm_pc_abi_test PRIVATE "${ROOT}/routes/vlc/pushcore_bridge" "${ROOT}/engine/include")

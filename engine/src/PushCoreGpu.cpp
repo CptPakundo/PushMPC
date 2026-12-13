@@ -386,7 +386,7 @@ std::wstring driverVersionOf(const LUID& luid) {
 }
 // T5b unlock: RTX VSR on GTX 16 (TU116 / TU117, compute capability 7.5: nvngx_vsr ships complete sm_75 kernels; the only
 // gate is NGX's feature table). Eligible when the files are there; on only after its self-test passed on this adapter
-// and driver (tests\gtx16-vsr-manual.ps1 runs pushmpc\tools\vsr_gate_probe and records the result), or forced on.
+// and driver (tests\gtx16-vsr-manual.ps1 runs engine\tools\vsr_gate_probe and records the result), or forced on.
 // Off switch PUSHMPC_DISABLE_GTX16VSR=1 / Unlocks\Gtx16Vsr = 0. The decision goes to the log and to reason[RTX_VSR].
 pmu::UnlockDecision gtx16VsrDecision(const DXGI_ADAPTER_DESC1& d, bool files) {
     std::wstring src;

@@ -17,14 +17,14 @@ releases are made. For using PushMPC, see the [README](../README.md) and the [us
 
 | Folder | What |
 |---|---|
-| `pushmpc/` | **pushcore**: the engine (Veyra with PushMPC changes) behind a C interface, built inside the engine's CMake tree. The engine is Veyra at the tag pinned in `scripts/engine-pin.json` plus one patch, `patches/engine/`, that carries PushFPS's engine parts (PushFlow frame generation, NIS sharpening, HUD and subtitle hold) and PushMPC's changes |
-| `filter/` | the DirectShow filter for MPC-HC, MPC-BE and PotPlayer (settings page, on-screen status, Auto) |
-| `vsplugin/` | `pushmpc.Enhance`, the VapourSynth filter for the mpv family, with its backends: pushcore (Windows), NVIDIA Video Effects (Linux), the portable CPU and Vulkan engines, the ML backend (pmml), Apple VideoToolbox |
-| `mpvnative/` | the native mpv route: `vf_pushmpc` in PushMPC's own mpv build (Windows) and a runtime hook for distro mpv and Plex's libmpv (Linux, Windows proxy, macOS) |
-| `vlcplugin/` | the VLC 3 module (Windows, Linux, macOS) |
-| `kodiaddon/` | `inputstream.pushmpc`, the Kodi 21/22 add-on |
+| `engine/` | **pushcore**: the engine (Veyra with PushMPC changes) behind a C interface, built inside the engine's CMake tree. The engine is Veyra at the tag pinned in `scripts/engine-pin.json` plus one patch, `patches/engine/`, that carries PushFPS's engine parts (PushFlow frame generation, NIS sharpening, HUD and subtitle hold) and PushMPC's changes |
+| `routes/dshow/` | the DirectShow filter for MPC-HC, MPC-BE and PotPlayer (settings page, on-screen status, Auto) |
+| `routes/vapoursynth/` | `pushmpc.Enhance`, the VapourSynth filter for the mpv family, with its backends: pushcore (Windows), NVIDIA Video Effects (Linux), the portable CPU and Vulkan engines (`engines/`), the ML backend (pmml), Apple VideoToolbox |
+| `routes/mpv/` | the native mpv route: `vf_pushmpc` in PushMPC's own mpv build (Windows) and a runtime hook for distro mpv and Plex's libmpv (Linux, Windows proxy, macOS) |
+| `routes/vlc/` | the VLC 3 module (Windows, Linux, macOS) |
+| `routes/kodi/` | `inputstream.pushmpc`, the Kodi 21/22 add-on |
 | `pmml/` | the ML runtime layer for PushFlow (ONNX Runtime with the best execution provider per GPU, or ncnn on Vulkan) |
-| `installer/`, `updater/`, `scripts/` | Setup (`PushMPC-Setup.exe`), `PushMpcUpdater.exe`, the PowerShell installer and helpers |
+| `app/installer/`, `app/updater/`, `scripts/` | Setup (`PushMPC-Setup.exe`), `PushMpcUpdater.exe`, the PowerShell installer and helpers |
 | `integrations/` | Linux `setup.sh` / `install.sh`, mpv configuration writers, the IINA bridge |
 | `packaging/` | the Linux tarball, the Homebrew formula, AUR, Scoop and winget manifests |
 | `tests/` | cross-component tests |
