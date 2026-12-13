@@ -245,6 +245,11 @@ struct AutoFacts {
     bool failed = false; double sinceFailedMs = 0.0; CostWaitFacts cost{};
 };
 inline bool NrKeepDue(bool inputs, bool routeDue, bool growStep, bool nrDue) { return ApplyPathOf(inputs, routeDue, growStep, nrDue, false) == ApplyPath::NrCut; }
+// S2f: the two input terms of the upgrade hold and the swap retry, one rule the host and AutoGate both read. capOnly (P756): a cap-only
+// input, a lowered ladder ask with no other input or a held lowering's end does not lift the hold off full; fresh (CAD-12): an input other
+// than the cap alone starts the swap tries afresh (before the hold, so a held plan asked again applies)
+struct InputTerms { bool capOnly, fresh; };
+inline InputTerms InputTermsOf(const AutoFacts& f) { return { f.capOnlyInput || (f.askLowered && !f.inputsBase) || f.heldEnd, f.inputsBase && !f.capOnlyInput }; }
 inline AutoExit AutoGate(const AutoFacts& f)
 {
     if (f.quick) return AutoExit::Quick;
@@ -257,8 +262,8 @@ inline AutoExit AutoGate(const AutoFacts& f)
     if (RouteVerdictsOf(false, false, false, false, f.inputs, f.gone, f.nrDue).stays) return AutoExit::RouteStays;
     if (f.same) return AutoExit::SameLeave;   // P718: the same-graph tick always ends there (LadderSameGraphTick's leave)
     if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) return AutoExit::Lateral;
-    if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, f.capOnlyInput || (f.askLowered && !f.inputsBase) || f.heldEnd, t.pos)) return AutoExit::UpgradeHeld;
-    const SwapRetry::Gate retry = f.displayMoved ? SwapRetry::Gate::None : SwapRetry(f.retry).At(f.retryKey, f.retryNowMs, f.inputsBase && !f.capOnlyInput);
+    if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, InputTermsOf(f).capOnly, t.pos)) return AutoExit::UpgradeHeld;
+    const SwapRetry::Gate retry = f.displayMoved ? SwapRetry::Gate::None : SwapRetry(f.retry).At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh);
     if (retry == SwapRetry::Gate::Hold) return AutoExit::RetryHold;
     const ApplyPath path = ApplyPathOf(f.inputs, f.routeDue, f.growStep, f.nrDue, f.heldEnd);
     if (path == ApplyPath::Route && FailedUpgradeBarred(f.failed, f.sinceFailedMs)) return AutoExit::RouteBarred;
