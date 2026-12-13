@@ -41,6 +41,7 @@
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
+#include "../../logic/auto/caps.h"   // the GPU family table: the one place vendor ids are read (FamilyOf)
 #include "../../logic/picture/grain.h"   // grain removal: the strength rule (GrainStrength x measured level)
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
@@ -351,42 +352,6 @@ const char* fgName(uint32_t b) {
 }
 
 // ---- GPU family and capabilities (pushcore_capabilities, the open's normalisation) -------------------------------
-bool contains(const std::wstring& s, const wchar_t* what) {
-    std::wstring a = s, b = what;
-    for (auto& c : a) c = wchar_t(towlower(c));
-    for (auto& c : b) c = wchar_t(towlower(c));
-    return a.find(b) != std::wstring::npos;
-}
-uint32_t familyOf(uint32_t vendor, const std::wstring& name) {
-    if (vendor == 0x10DE) {
-        if (contains(name, L"RTX 50") || contains(name, L"Blackwell") || contains(name, L"RTX PRO")) return PUSHCORE_FAMILY_RTX50;
-        if (contains(name, L"RTX 40") || contains(name, L"Ada")) return PUSHCORE_FAMILY_RTX40;
-        if (contains(name, L"RTX 30") || contains(name, L"RTX A")) return PUSHCORE_FAMILY_RTX30;
-        if (contains(name, L"RTX 20") || contains(name, L"TITAN RTX") || contains(name, L"Quadro RTX")) return PUSHCORE_FAMILY_RTX20;
-        if (contains(name, L"RTX")) return PUSHCORE_FAMILY_RTX40;   // an unknown RTX name: a newer card
-        return PUSHCORE_FAMILY_GTX;
-    }
-    if (vendor == 0x1002) {
-        // "RX 9070", "RX 7900", "RX 6800", "RX 5700": the first digit of the model number
-        for (size_t i = 0; i + 3 < name.size(); ++i) {
-            if (towlower(name[i]) != L'r' || towlower(name[i + 1]) != L'x') continue;
-            size_t n = i + 2;
-            while (n < name.size() && (name[n] == L' ' || name[n] == L'\t')) ++n;
-            if (n >= name.size() || !iswdigit(name[n])) continue;
-            switch (name[n]) {
-            case L'9': return PUSHCORE_FAMILY_RDNA4;
-            case L'7': return PUSHCORE_FAMILY_RDNA3;
-            case L'6': return PUSHCORE_FAMILY_RDNA2;
-            case L'5': return PUSHCORE_FAMILY_RDNA1;
-            default: break;
-            }
-        }
-        return PUSHCORE_FAMILY_AMD_OTHER;
-    }
-    if (vendor == 0x8086) return PUSHCORE_FAMILY_INTEL;
-    return PUSHCORE_FAMILY_OTHER;
-}
-bool rtxFamily(uint32_t f) { return f >= PUSHCORE_FAMILY_RTX50 && f <= PUSHCORE_FAMILY_RTX20; }
 bool fileExists(const std::filesystem::path& p) { std::error_code ec; return std::filesystem::is_regular_file(p, ec); }
 std::filesystem::path system32() { wchar_t s[MAX_PATH]{}; GetSystemDirectoryW(s, MAX_PATH); return s; }
 
@@ -475,7 +440,7 @@ std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
 // + driver (unlocks HelixFg / HlxFsr4; off: PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1 or Unlocks\<Name> = 0).
 bool helixFgGpu(uint32_t vendor, uint32_t fam) {
     if (vendor == 0 || vendor == 0x1414) return false;   // no hardware GPU (WARP)
-    return !(vendor == 0x10DE && rtxFamily(fam));
+    return !(vendor == 0x10DE && pm::Rtx(fam));
 }
 int hlxFsr4Kind(uint32_t vendor, uint32_t fam) {   // 2 = Full (RX 5000), 1 = Lite (GTX), 0 = not here
     if (fam == PUSHCORE_FAMILY_RDNA1) return 2;
@@ -530,13 +495,13 @@ pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, con
     return pushmpc::dmlvfg::Decide(vendor, false, f, off, allows, nativeVfg);
 }
 pushmpc::dmlvfg::Decision dmlVfgDecide(const DXGI_ADAPTER_DESC1& d, const std::wstring& rt) {
-    return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt, familyOf(d.VendorId, d.Description));
+    return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt, pm::FamilyOf(d.VendorId, d.Description));
 }
 // NVIDIA optical flow on this adapter (T5b): NVOFA on the card (every Turing but TU117, Ampere and later), the NvofWarp off
 // switch, a core built with the Optical Flow SDK. ONE fact for the NVOF FG capability and the motion rule's Caps.nvidiaFlow.
 struct NvFlowFact { bool nvofa, off, sdk; bool usable() const { return nvofa && !off && sdk; } };
 NvFlowFact nvidiaFlowFact(uint32_t vendor, uint32_t device, uint32_t family, const std::wstring& name) {
-    return { pmu::HasNvofa(vendor, device, rtxFamily(family), name), pmu::ReadUnlockMode(pmu::Unlock::NvofWarp) == pmu::UnlockMode::Off,
+    return { pmu::HasNvofa(vendor, device, pm::Rtx(family), name), pmu::ReadUnlockMode(pmu::Unlock::NvofWarp) == pmu::UnlockMode::Off,
              veyra::ngx::NvOfSession::builtWithSdk() };
 }
 
@@ -544,14 +509,14 @@ NvFlowFact nvidiaFlowFact(uint32_t vendor, uint32_t device, uint32_t family, con
 const char* dlssSrMissing(bool rtxCard, const std::filesystem::path& runtimeDir) { return !rtxCard ? "needs an NVIDIA RTX card" : fileExists(runtimeDir / L"nvngx_dlss.dll") ? "" : "nvngx_dlss.dll is not installed"; }
 void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
     const std::wstring name = d.Description;
-    const uint32_t v = d.VendorId, fam = familyOf(v, name);
+    const uint32_t v = d.VendorId, fam = pm::FamilyOf(v, name);
     c.vendorId = v; c.deviceId = d.DeviceId; c.family = fam;
     c.adapterLuid = (uint64_t(uint32_t(d.AdapterLuid.HighPart)) << 32) | d.AdapterLuid.LowPart;
     c.dedicatedVideoMemory = d.DedicatedVideoMemory;
     { const std::string n = pm::stored::Bytes(name); std::snprintf(c.adapter, sizeof(c.adapter), "%s", n.c_str()); }
     const std::filesystem::path data = veyra::runtime::localDataDirectory(), fsr = data / L"amd" / L"fidelityfx";
     const bool fsrLoader = fileExists(fsr / L"amd_fidelityfx_loader_dx12.dll");
-    const bool nvidia = v == 0x10DE, rtx = rtxFamily(fam), amd = v == 0x1002;
+    const bool nvidia = v == 0x10DE, rtx = pm::Rtx(fam), amd = v == 0x1002;
     const bool vfgHw = nvidia && (fam == PUSHCORE_FAMILY_RTX50 || fam == PUSHCORE_FAMILY_RTX40 || fam == PUSHCORE_FAMILY_RTX30);
     auto set = [&](uint32_t bit, bool hardware, bool files, const char* needHw, const char* needFiles) {
         if (hardware) c.hardware |= 1u << bit;
@@ -727,7 +692,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
 pushmpc::selftest::Result testZludaVsr(const pushmpc::selftest::Context& ctx) {
     pushmpc::selftest::Result r;
     if (!ctx.haveAdapter) { r.verdict = "unavailable: no adapter"; return r; }
-    const uint32_t fam = familyOf(ctx.adapter.VendorId, ctx.adapter.Description);
+    const uint32_t fam = pm::FamilyOf(ctx.adapter.VendorId, ctx.adapter.Description);
     if (ctx.warp || ctx.adapter.VendorId != 0x1002 || !pmu::ZludaEligibleFamily(fam)) { r.verdict = "unavailable: needs an AMD RX 7000 / 9000"; return r; }
     const auto z = pushmpc::zludaVsrState(ctx.adapter, fam, driverVersionOf(ctx.adapter.AdapterLuid), veyra::runtime::localRuntimeDirectory(), moduleDirectory());
     std::string why;
@@ -741,7 +706,7 @@ const pushmpc::selftest::Registrar kZludaVsrSelfTest({PUSHCORE_SELFTEST_ZLUDA_VS
 // (TensorRT-RTX on RTX, else DirectML / CPU), pushmpc::animeSrSelfTest
 pushmpc::selftest::Result testAnimeSr(const pushmpc::selftest::Context& ctx) {
     pushmpc::selftest::Result r;
-    const bool rtx = ctx.haveAdapter && !ctx.warp && ctx.adapter.VendorId == 0x10DE && rtxFamily(familyOf(ctx.adapter.VendorId, ctx.adapter.Description));
+    const bool rtx = ctx.haveAdapter && !ctx.warp && ctx.adapter.VendorId == 0x10DE && pm::Rtx(pm::FamilyOf(ctx.adapter.VendorId, ctx.adapter.Description));
     std::string why;
     const bool ok = pushmpc::animeSrSelfTest(PUSHCORE_ANIME_SR_ARTCNN_C4F16, rtx, &why);
     r.pass = ok;
@@ -1111,13 +1076,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         runSr = settings.srMethod;
         // the anime upscaler: in the RTX VSR slot (standard quality); without its files or after a failure RTX VSR / FSR
         if (runSr == PUSHCORE_SR_METHOD_PMML) {
-            const std::string miss = animeSrFailed ? std::string("it stopped earlier in this stream") : pushmpc::animeSrMissing(settings.animeSrModel, nvidia && rtxFamily(family));
+            const std::string miss = animeSrFailed ? std::string("it stopped earlier in this stream") : pushmpc::animeSrMissing(settings.animeSrModel, nvidia && pm::Rtx(family));
             if (!miss.empty()) {
                 veyra::log::warn("pushcore", std::format("anime upscaler {} not used: {}", pushmpc::animeSrModelId(settings.animeSrModel), miss));
                 runSr = PUSHCORE_SR_METHOD_RTX;
             }
         }
-        if (const char* miss = runSr == PUSHCORE_SR_METHOD_DLSS ? dlssSrMissing(nvidia && rtxFamily(family), runtimeDir) : ""; *miss) {
+        if (const char* miss = runSr == PUSHCORE_SR_METHOD_DLSS ? dlssSrMissing(nvidia && pm::Rtx(family), runtimeDir) : ""; *miss) {
             veyra::log::warn("pushcore", std::format("DLSS SR not used: {}; RTX VSR instead", miss));   // which the next rules map further
             runSr = PUSHCORE_SR_METHOD_RTX;
         }
@@ -1287,7 +1252,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         const uint64_t luid = (uint64_t(uint32_t(ad.AdapterLuid.HighPart)) << 32) | ad.AdapterLuid.LowPart;
         // Any DirectX 12 GPU (PushMPC 0.6): NVIDIA RTX runs the NGX stages; AMD, Intel and GTX run FSR / NIS, PushFlow,
         // FSR FG and AMD FRC, and the AMD NR runtimes (the graph skips the NGX core for them)
-        family = familyOf(ad.VendorId, ad.Description);
+        family = pm::FamilyOf(ad.VendorId, ad.Description);
         nvidiaFlow = nvidiaFlowFact(ad.VendorId, ad.DeviceId, family, ad.Description).usable();
         veyra::log::info("pushcore", std::format("adapter vendor 0x{:04X} device 0x{:04X} family {} ({}), NVIDIA optical flow {}", ad.VendorId, ad.DeviceId, family,
                                                  pm::stored::Bytes(ad.Description), nvidiaFlow ? "usable" : "not usable"));
@@ -1761,7 +1726,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
         animeSr.reset();
-        if (animeRun) { animeSr = std::make_shared<pushmpc::AnimeSr>(settings.animeSrModel, ctx.adapter().vendorId == 0x10DE && rtxFamily(family)); gd.externalSr = animeSr; }
+        if (animeRun) { animeSr = std::make_shared<pushmpc::AnimeSr>(settings.animeSrModel, ctx.adapter().vendorId == 0x10DE && pm::Rtx(family)); gd.externalSr = animeSr; }
 #endif
         // initializePreview(), file branch:
         gd.vfgAsyncSubmission = options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Vfg;
