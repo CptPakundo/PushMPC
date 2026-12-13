@@ -234,8 +234,8 @@ struct SwapRetry {
 
 // a10 (S2b): the 1 s Auto tick's exits in its order (its 13 early `continue`s, then the apply) as one pure step. The host fills what each
 // gate reads as it computes it (an unreached gate keeps its passing default); S2d: the staleness, upgrade watch, same-graph leave and
-// upgrade hold are ruled here from their facts; S2e: the swap retry too, on a copy of its state (a display move is never held). Until a12
-// the host's own composition decides and this runs beside it. NrKeepDue: Neural Rendering's switch-off at the cut keeps all else (W3c-2)
+// upgrade hold are ruled here from their facts; S2e: the swap retry too, on a copy of its state (a display move is never held). a12: it
+// decides: the host asks it at each gate on the facts filled so far and acts on its exit. NrKeepDue: Neural Rendering's switch-off at the cut keeps all else (W3c-2)
 enum class AutoExit : uint8_t { Unset, Quick, NoDisplay, NotSteady, Dropped, Stale, UpgradeBack, RouteStays, SameLeave, Lateral, UpgradeHeld, RetryHold, RouteBarred, CostWaits, Apply };
 struct AutoFacts {
     bool quick = false, display = true; GraphFacts graph{ true, false, false, false }; bool legacy = false, health = false, dropped = false;
