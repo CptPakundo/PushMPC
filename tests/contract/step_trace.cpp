@@ -791,14 +791,18 @@ LOGIC_MODULE(step_cap)
         CHECK(ok);
     }
     CHECK(!RunCapRow({ "planted: a wrong value is seen", "late=5 gen=100 n=11", "cap=4" }) && !RunCapRow({ "planted: an unknown field is seen", "late=5 gen=100 n=11", "caps=3" }));
-    // the window's settle (CapSettling): ms since the last start / rebuild / seek, the running method's core id, the end drain
+    // the window's settle (CapSettling): ms since the last start / rebuild / seek, the running method's core id, the end drain; the
+    // late count with the excused taken off (Unexcused)
     const YesNoRow settles[] = {
         { "4.999 s after a start: settling", pm::step::CapSettling({ 4999.0, PUSHCORE_FG_NVOF, false }), true },
         { "5 s: the window counts", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), false },
         { "a method above optical flow never counts", pm::step::CapSettling({ 60000.0, PUSHCORE_FG_NVOF + 1, false }), true },
         { "the end drain does not count", pm::step::CapSettling({ 60000.0, 0, true }), true },
+        { "late count: 3 of 10 excused, 7 count", pm::step::Unexcused(10, 3) == 7, true },
+        { "late count: all excused, none", pm::step::Unexcused(5, 5) == 0, true },
+        { "late count: more excused than late (read apart), none", pm::step::Unexcused(3, 5) == 0, true },
     };
-    for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap, settle: %s\n", w.id); CHECK(w.got == w.want); }
+    for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap: %s\n", w.id); CHECK(w.got == w.want); }
     CHECK(!YesNoOk({ "planted", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), true }));
     // R3: the one keep step (pm::Keep) on the facts of one tick: the row, the running graph, the plan, the cap now / applied / the keep is armed
     // for, the kind's event, a due NR switch-off; want: the kept bits, the plan after, the cap the keep is armed for. rtx = RTX VSR (method 0,
