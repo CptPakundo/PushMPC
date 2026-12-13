@@ -124,7 +124,7 @@ static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bo
     auto g = std::make_unique<pmvs::gpu::Engine>();
     pmvs::gpu::Config c;
     c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits;
-    c.quality = 2;                         // full-size motion vectors (the GPU engine's default in the mpv route)
+    c.quality = pm::wire::MotionLevel(cfg->quality);   // the quality option's motion level, as every host
     c.outWidth = 0; c.outHeight = 0;       // VLC keeps the source size
     c.upscaler = pmvs::gpu::Upscaler::None;
     c.sourceSlots = 6; c.outSlots = 4;

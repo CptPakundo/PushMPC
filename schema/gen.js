@@ -481,6 +481,8 @@ function rows(t) {
         if (option) seenO.add(option.toLowerCase());
         const abi = r.abi || [];   // [word, code]: a word of the row, a code outside its range, each code once
         if (abi.some(([w, c]) => !val.has(w) || !/^-?\d+$/.test(c) || (rng && Number(rng[0]) <= Number(c) && Number(c) <= Number(rng[1]))) || new Set(abi.map(([, c]) => c)).size !== abi.length) fail(`${f}: abi`);
+        const lv = r.levels;   // [word, engine level] for every word of the row, once each (kLevels_<field>)
+        if (lv && (lv.length !== words.length || words.some(([w]) => lv.filter(([x, l]) => x === w && /^\d+$/.test(l)).length !== 1))) fail(`${f}: levels`);
         return { ...r, words, aliases, val, dv, rng, real, core, reads, option,
             mirror: m && { key: m.key, writes: m.writes.map(([w, o]) => [o, val.get(w)]), reads: pairs(m.reads, 'mirror'), alone: pairs(m.alone, 'mirror') },
             before: b && [b.version, val.get(b.word), val.get(b.means)] };
@@ -616,6 +618,7 @@ function genSettings(t) {
         ...K.filter((k) => k.codes.length).map(({ x, codes }) => `inline constexpr Code kKodiCodes_${x.field}[] = { ${codes.map(([s, w]) => `{${s}, "${c(w)}"}`).join(', ')} };`),
         ...R.filter((x) => x.abi).flatMap((x) => [`inline constexpr Code kAbiCodes_${x.field}[] = { ${x.abi.map(([w, s]) => `{${s}, "${c(w)}"}`).join(', ')} };`,
             `inline constexpr Abi kAbi_${x.field} = { kRow_${x.field}, kAbiCodes_${x.field}, ${x.abi.length} };`]),
+        ...R.filter((x) => x.levels).map((x) => `inline constexpr Code kLevels_${x.field}[] = { ${x.levels.map(([w, l]) => `{${l}, "${c(w)}"}`).join(', ')} };   // the engine level of each word`),
         ...K.map(({ x, def, codes }) => `inline constexpr KodiRow kKodi_${x.field} = { "${x.kodi.id}", kRow_${x.field}, ${def}, ${codes.length ? 'kKodiCodes_' + x.field : 'nullptr'}, ${codes.length} };`),
         `inline constexpr const KodiRow* kKodi[] = { ${K.map(({ x }) => '&kKodi_' + x.field).join(', ')} };`, '');
 

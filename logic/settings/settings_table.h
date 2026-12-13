@@ -249,6 +249,7 @@ inline constexpr Code kAbiCodes_smoother[] = { {0, "Auto"}, {1, "Off"} };
 inline constexpr Abi kAbi_smoother = { kRow_smoother, kAbiCodes_smoother, 2 };
 inline constexpr Code kAbiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "Off"} };
 inline constexpr Abi kAbi_hudLock = { kRow_hudLock, kAbiCodes_hudLock, 3 };
+inline constexpr Code kLevels_portableQuality[] = { {2, "Auto"}, {1, "Fast"}, {2, "Balanced"}, {2, "High"} };   // the engine level of each word
 inline constexpr KodiRow kKodi_enable = { "enabled", kRow_enable, 1, nullptr, 0 };
 inline constexpr KodiRow kKodi_smoother = { "smoother", kRow_smoother, 0, kKodiCodes_smoother, 11 };
 inline constexpr KodiRow kKodi_hudLock = { "hudlock", kRow_hudLock, 0, kKodiCodes_hudLock, 3 };

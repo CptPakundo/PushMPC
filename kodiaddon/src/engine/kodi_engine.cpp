@@ -83,7 +83,7 @@ public:
         if (const char* d = std::getenv("PUSHMPC_VK_DEVICE")) req.device = d;
         pmvs::gpu::Config c;
         c.width = m_cfg.width; c.height = m_cfg.height; c.bits = m_cfg.bits;
-        c.quality = m_cfg.quality == pm::wire::kUnset || m_cfg.quality == pm::wire::Value(pm::settings::kKodi_portableQuality, "Fast") ? 1 : 2;
+        c.quality = pm::wire::MotionLevel(m_cfg.quality);
         c.upscaler = m_cfg.upscaler == 1 ? pmvs::gpu::Upscaler::Nis : m_cfg.upscaler == 2 ? pmvs::gpu::Upscaler::Fsr : pmvs::gpu::Upscaler::None;
         if (c.upscaler != pmvs::gpu::Upscaler::None) { c.outWidth = m_cfg.outWidth; c.outHeight = m_cfg.outHeight; }
         c.sharpness = c.upscaler == pmvs::gpu::Upscaler::Nis ? 0.1f : 0.5f;   // the mpv route's defaults
