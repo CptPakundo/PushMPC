@@ -9,6 +9,11 @@ if [ -z "$run" ]; then
     { echo "::error::gh api could not list the $1 artifacts" >&2; exit 2; }
   run=$(printf '%s\n' "$list" | awk -v s="$sha" '$2 == s && $3 == "false" { print $1; exit }')
 fi
+if [ -n "$run" ]; then   # a run that names the commit it built (release.yml's built-<sha>: source_ref may differ from its head)
+  built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[].name | select(startswith("built-")) | ltrimstr("built-")') ||
+    { echo "::error::gh api could not list the artifacts of run $run" >&2; exit 2; }
+  for b in $built; do [ "$b" = "$sha" ] || { echo "run=" >> "$GITHUB_OUTPUT"; echo "::error::$1 in run $run was built from $b, not $sha: give the run that built $sha"; exit 1; }; done
+fi
 echo "run=$run" >> "$GITHUB_OUTPUT"
 if [ -n "$run" ]; then echo "$1 from run $run"; exit 0; fi
 echo "::error::no unexpired $1 artifact built from $sha: run the workflow that makes it on this commit, or give its run id"; exit 1

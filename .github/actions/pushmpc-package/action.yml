@@ -171,3 +171,6 @@ runs:
           ${{ runner.temp }}/release/release.json
           ${{ runner.temp }}/release/release.json.sig
         if-no-files-found: error
+    # the commit this package was built from, by name: scripts/ci-find-artifact.sh refuses a run whose source_ref built another
+    - uses: actions/upload-artifact@v4
+      with: { name: 'built-${{ steps.version.outputs.sha }}', path: '${{ runner.temp }}/release/release.json', if-no-files-found: error }
