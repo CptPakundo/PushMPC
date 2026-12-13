@@ -676,7 +676,7 @@ private:
     pm::step::TickShadow m_tickShadow;   // a10: the tick's one entry run beside AdmissionTick's composition (move.h TickDecide)
     pm::step::TickShadow m_autoShadow;   // a10 (S2b): the Auto tick's exits run beside AutoLoop's composition (gates.h AutoGate)
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
-    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0) | (m_drainQpc ? pm::kRecDraining : 0); }   // S2a
+    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0) | (m_drainQpc ? pm::kRecDraining : 0) | pm::kRecCapture2; }   // S2a; S2d: every record row says its capture
     void RecRow(const char* ev, int flags, const double* dec, const char* action, const char* why) {   // a record row that is no window: the Auto tick's plan row, Stop's end mark (R45)
         pm::AdmCsvRow r; pm::AdmRec x; x.ev = ev; x.flags = RecFlags() | flags; x.ladWord = m_ladWord.load(); r.qpcMs = QpcMs(Qpc()); r.level = m_fgLevel.load(); r.mult = m_facts->mult.load(); r.refreshHz = m_leadHz.load(); x.dec = dec; pm::AdmRecWrite(m_admCsv, r, x, action, why); }
     // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::step::TickEntry, delivery thread only)

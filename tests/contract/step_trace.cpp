@@ -133,15 +133,17 @@ std::string Rewrite(const TraceRow& r)
 }
 struct Tally;
 int ReplayRc(const Tally& all, const Tally& fault);
-struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0, gateRows = 0; std::map<std::string, int> missing, mism; };
+struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0, gateRows = 0; std::map<std::string, int> missing, mism;
+    int byCap[2][5] = {};   // S2d: per capture (kRecCapture2: 0 older, 1 S2b's): window rows, matched, mismatched, undetermined; R35 lacks
+};
 // one trace's lines through the reader + classifier (the chain restarts at a header line)
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
 {
     TraceRow prev; bool havePrev = false; int busy = 0;   // a header starts a process: no busy run yet
     // R35: a plan row that applies Decide's multiplier (out_mult, dec[15]) other than the facts' one asks a write of the facts' multiplier; a later row
     // whose mult column is that value carries it, a later apply replaces it; one still open at a header or the trace's end = a write the record lacks
-    uint32_t want = 0;
-    const auto lacks = [&] { if (want) { ++t.mismatched; ++t.mism["a write the record lacks: an applied multiplier the facts never took"]; want = 0; } };
+    uint32_t want = 0; int wantCap = 0;   // S2d: a lack counts in its plan row's capture
+    const auto lacks = [&] { if (want) { ++t.mismatched; ++t.byCap[wantCap][4]; ++t.mism["a write the record lacks: an applied multiplier the facts never took"]; want = 0; } };
     for (const std::string& line : lines) {
         if (line.empty()) continue;
         const pm::step::TraceParse p = pm::step::ParseTraceLine(line);
@@ -152,15 +154,15 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
             std::printf("identity: read  %s\n          wrote %s", raw.c_str(), w.c_str());
         if (want && p.row.w.mult == want) want = 0;
         if (const pm::step::TraceRec& x = p.row.rec; x.has && x.ev != "win") {
-            if (x.ev == "plan" && x.hasDec && x.decN > 15 && p.row.action.find("apply") != std::string::npos) want = x.dec[15] >= 1 && uint32_t(x.dec[15]) != p.row.w.mult ? uint32_t(x.dec[15]) : 0;
+            if (x.ev == "plan" && x.hasDec && x.decN > 15 && p.row.action.find("apply") != std::string::npos) want = x.dec[15] >= 1 && uint32_t(x.dec[15]) != p.row.w.mult ? uint32_t(x.dec[15]) : 0, wantCap = (x.flags & pm::kRecCapture2) != 0;
             t.plans += x.ev == "plan"; continue;
         }   // S2b: a 1 s Auto tick (R45: and Stop's end mark) is no window: not `prev`, the chain goes on
         ++t.rows;
-        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy);
+        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy); int* const c = t.byCap[(p.row.rec.flags & pm::kRecCapture2) != 0]; ++c[0];
         t.leftRec += Recorded(p.row) == Cls::LeftOut; t.leftRep += v.cls == Cls::LeftOut; t.gateRows += p.row.rec.hasGate;
-        if (v.cls == Cls::Undetermined) { ++t.undetermined; ++t.missing[v.missing]; }
-        else if (v.cls == Recorded(p.row)) ++t.matched;
-        else { ++t.mismatched; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
+        if (v.cls == Cls::Undetermined) { ++t.undetermined; ++c[3]; ++t.missing[v.missing]; }
+        else if (v.cls == Recorded(p.row)) ++t.matched, ++c[1];
+        else { ++t.mismatched; ++c[2]; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
         prev = p.row; havePrev = true;
     }
     lacks();
@@ -217,6 +219,9 @@ LOGIC_MODULE(step)
     const auto rec = [&](const pm::AdmCsvRow& r, const char* a) { char b[2048]; return std::string(b, size_t(pm::AdmCsvLine(b, sizeof b, r, a, "", &pr)) - 1); };
     Tally lack, took; Replay({ kHeader, rec(r4, "apply"), kReset }, lack); Replay({ kHeader, rec(r4, "apply"), rec(r2, "hold") }, took);
     CHECK_EQ(lack.mismatched, 1); CHECK_EQ(took.mismatched, 0); CHECK_EQ(took.identityFail, 0);
+    // S2d: each row and lack counts in its own capture (kRecCapture2 4096: flags 269 -> 4365); the plan rows above are older
+    std::string kRec2 = kRec; kRec2.replace(kRec2.find(",win,269,"), 9, ",win,4365,"); Tally cap; Replay({ kHeader, kRec, kRec2 }, cap);
+    CHECK(cap.byCap[0][0] == 1 && cap.byCap[1][0] == 1 && lack.byCap[0][4] == 1 && lack.byCap[1][4] == 0);
     // seeded fault: one grace window fewer (entry grace 7 still leaves it out, so seed on a row entered with grace 1)
     const auto g = pm::step::ParseTraceLine(kGrace), k = pm::step::ParseTraceLine(kKeep);
     CHECK(Classify(k.row, &k.row).cls == Cls::Judged);   // entry grace 0 (the keep row's own state before it)
@@ -1099,6 +1104,7 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
     for (auto& [k, t] : per) std::printf("%s | %s | %d | %d | %d | %d | %d | %d\n", k.c_str(), dates[k].c_str(), t.rows, t.matched, t.mismatched, t.undetermined, t.rejected, t.identityFail);
     std::printf("TOTAL rows %d plan_rows %d matched %d mismatched %d undetermined %d rejected %d identity_fails %d\n", all.rows, all.plans, all.matched, all.mismatched, all.undetermined, all.rejected, all.identityFail);
     std::printf("LEFT OUT windows: recorded %d, replayed through the tick's path %d; rows with the facts gate's words %d\n", all.leftRec, all.leftRep, all.gateRows);
+    for (int c = 0; c < 2; ++c) { const int* b = all.byCap[c]; std::printf("BY CAPTURE %s: rows %d matched %d mismatched %d (window rows %d, R35 lacks %d) undetermined %d\n", c ? "new (entry state after the tick top's Commits, held rows)" : "old", b[0], b[1], b[2] + b[4], b[2], b[4], b[3]); }
     std::printf("SEEDED FAULT (one grace window fewer): matched %d (was %d)\n", fault.matched, all.matched);
     std::printf("undetermined by missing input:\n");
     for (auto& [k, n] : all.missing) std::printf("  %d  %s\n", n, k.c_str());
