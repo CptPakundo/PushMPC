@@ -159,7 +159,7 @@ inline bool LadderTickTopReset(bool resetRaised, uint64_t seen, uint64_t now, ui
 // P787: costSame = the tick's cost signal said same graph (with a landing in the tick: a lowering that had nothing dearer to build)
 struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; bool costSame = false; bool costHeld = false; };
 inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo,
-                                      bool srcChanged, const LadderCostSeen& costSeen, bool swapOpen, int appliedMult, double dtMs)
+                                      bool srcChanged, const LadderCostSeen& costSeen, bool swapOpen, int appliedMult, double dtMs, bool retryWait = false)
 {
     LadderTickTopOut o;
     o.reset = LadderTickTopReset(resetRaised, seen, now, epochOnlyTo);
@@ -169,7 +169,7 @@ inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, b
     const LadderWord w = LadderUnpack(now);
     ctl.pos = w.pos; ctl.cap = w.cap;
     o.was = ctl;
-    const LadderCostSig sig = LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen);
+    LadderCostSig sig = LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen); sig.retryWait = retryWait;   // S6b
     o.costSame = sig.sameGraph; o.costHeld = sig.held;
     LadderCtl nc = LadderCtlTick(ctl, appliedMult, dtMs, sig);
     if (LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;

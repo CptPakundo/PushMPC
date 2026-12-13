@@ -227,7 +227,8 @@ inline constexpr double kCostPendingMaxMs = 10000.0;
 inline constexpr double kCostSwapMaxMs = 30000.0;
 // P795: held = Auto's plan under the ask is the running graph only because one of its holds (P464 / P461 cap keep, holds-only keep,
 // P583 route keep) keeps the dearer plan back (from the seen alone: it survives an epoch move)
-struct LadderCostSig { bool swapOpened = false; bool sameGraph = false; bool landed = false; bool held = false; };
+// S6b: retryWait = a failed swap's back-off runs (SwapFacts.retryWait): the pending half neither counts, gives up nor lands
+struct LadderCostSig { bool swapOpened = false; bool sameGraph = false; bool landed = false; bool held = false; bool retryWait = false; };
 enum class CostPending { Wait, Landed, GiveUp };
 inline CostPending CostPendingState(const LadderCostSig& s, double msPending)
 {

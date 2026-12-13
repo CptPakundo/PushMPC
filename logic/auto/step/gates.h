@@ -224,7 +224,9 @@ struct SwapRetry {
     // S6a (user card 12-13 14:5x "Hold steady"): while the back-off runs with a try left, a plan that moves the FG multiplier (up or
     // down) waits too, whatever its key; after the back-off or the last try Auto decides as before
     enum class Gate { None, Hold, Due };
-    bool Waits(double nowMs) const { return tries > 0 && tries < kTries && nowMs < nextMs; }
+    // S6b: the wait's end (0 = no wait: no failure, or the last try spent); the host publishes it lock-free for the delivery thread
+    double WaitEndMs() const { return tries > 0 && tries < kTries ? nextMs : 0.0; }
+    bool Waits(double nowMs) const { return nowMs < WaitEndMs(); }
     Gate At(uint64_t k, double nowMs, bool inputChange, bool multiplierMoves = false)
     {
         if (inputChange) *this = {};

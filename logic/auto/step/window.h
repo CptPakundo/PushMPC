@@ -329,6 +329,7 @@ struct CostFacts {
 // the seamless swap / quick start as the window saw it (-1 = no such moment)
 struct SwapFacts {
     bool open = false, oldAttached = false, quickPhase = false, traceOpen = false, transition = false;
+    bool retryWait = false;   // S6b: a failed swap's back-off runs with a try left (SwapRetry::Waits; the user's card "Hold steady")
     double msSinceStart = -1, msSinceHandover = -1, msSinceTeardown = -1;
     uint32_t landSerial = 0;
     double coreMs = -1;   // the core's own swap age (the record tail; the filter reads it under the lock)

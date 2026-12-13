@@ -492,6 +492,7 @@ private:
     PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
     bool TryStartSwap(bool noSwap);                                        // copier, after the live path said rebuild
     void DropPlan(bool swapFailed);                                        // m_coreLock held: the plan goes, the running graph plays on (P765, CAD-11)
+    std::atomic<double> m_retryWaitEndMs = 0.0;   // S6b: m_swapRetry.WaitEndMs(), stored under m_autoLock at every write of m_swapRetry; the delivery thread's lock-free copy
     pm::step::SwapRetry m_swapRetry; uint64_t m_swapHeldLogged = 0; bool m_planUser = false;   // CAD-12: m_planUser = the pending plan carries the user's own setting change (pm::reload::SwapKeepsRunning)       // CAD-11 (under m_autoLock): the refused / failed swap's plan, its tries and back-off
     bool m_swapDrainErrLogged = false;         // P260: a failed pushcore_drain on the swap's old graph was logged (under m_coreLock)
     std::atomic<bool> m_holdsOnlyPending = false;   // P260: the pending change is Auto's hold flags alone (a refused swap keeps them as they run)

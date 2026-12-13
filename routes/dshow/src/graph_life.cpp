@@ -776,7 +776,7 @@ void CPushMpcFilter::DropPlan(bool swapFailed)
     AskCore(m_runSettings);
     {
         std::lock_guard<std::mutex> al(m_autoLock);
-        if (const uint64_t k = std::hash<std::wstring>{}(GraphKey(m_pending)); swapFailed) m_swapRetry.Fail(k, QpcMs(Qpc())); else m_swapRetry.Asked(k, false);   // CAD-14: a P765 drop re-arms a re-ask
+        if (const uint64_t k = std::hash<std::wstring>{}(GraphKey(m_pending)); swapFailed) m_swapRetry.Fail(k, QpcMs(Qpc())), m_retryWaitEndMs = m_swapRetry.WaitEndMs(); else m_swapRetry.Asked(k, false);   // CAD-14: a P765 drop re-arms a re-ask; S6b: the wait starts here
         m_pending = m_runSettings; m_applied = m_runSettings; m_pendingLadCap = 0;
     }
     m_holdsOnlyPending = false;

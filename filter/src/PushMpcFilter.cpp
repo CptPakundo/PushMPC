@@ -151,7 +151,7 @@ void CPushMpcFilter::AdmissionTick()
     const bool rateChanged = m_admRateChanged.exchange(false);
     const bool flushed = m_admFlushed.exchange(false) || rateChanged;
     if (!flushed && QpcMs(q - m_admQpc) < pm::step::kParams.windowMs) return;
-    const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
+    const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0; const bool retryWait = QpcMs(q) < m_retryWaitEndMs.load();   // S6b: the retry wait, read once (ladder tick + window)
     m_admQpc = q;
     for (uint32_t i = 0, ran = m_facts.Ran(); i < std::size(pm::step::kWriters); ++i)   // R23: each writer row's first run, one line (which rows a run executed)
         if ((ran & ~m_factsLogged) >> i & 1) { Log(std::format("tick facts: writer row '{}' ran", pm::step::kWriters[i].where)); m_factsLogged |= 1u << i; }
@@ -173,7 +173,7 @@ void CPushMpcFilter::AdmissionTick()
         // P721: reset (P699: an epoch-only bump is no reset), clear, re-seed, pos + cap from the word, the cost signal (P690: inert
         // unless a cost ask is pending), the tick, the sweep and the publish signal: one pure step (LadderTickTop)
         ladTop = pm::LadderTickTop(m_rungs.ctl, m_ladCostMem, resetRaised, m_ladSeen, wNow, epochOnlyTo, srcChanged,
-                                   pm::LadderCostSeenUnpack(m_ladCostSeen.load()), m_trSwapOpen.load(), m_halfGraphK.load(), ladDtMs);   // CAD-19: the graph k (P648 landed, P667 lift)
+                                   pm::LadderCostSeenUnpack(m_ladCostSeen.load()), m_trSwapOpen.load(), m_halfGraphK.load(), ladDtMs, retryWait);   // CAD-19: the graph k (P648 landed, P667 lift)
         m_ladSeen = wNow;
         if (ladTop.reset) m_ladHalfPub = 0;   // P663: no frozen half survives a new graph
         m_ladCostMem = ladTop.mem;
@@ -488,7 +488,7 @@ void CPushMpcFilter::AdmissionTick()
     wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.w.level = level; wf.grace = m_admGrace;
     wf.w.pres = pres; wf.w.late = late; wf.w.dropped = dropped; wf.w.lateRaw = rawW; wf.scr = row.scr; wf.screenOn = screenOn; wf.lateLoadHit = lateLoadHit;
     wf.w.holdExcused = holdExcused; wf.holdExempt = HoldExempt(); wf.heldNet = m_heldNet.active;
-    wf.swap.open = swapOpen; wf.swap.oldAttached = oldAttached; wf.swap.traceOpen = trOpen; wf.swap.coreMs = swapMs; wf.swap.msSinceStart = trOpen && trStart ? QpcMs(q - trStart) : -1.0; wf.swap.msSinceHandover = msSinceHandover;
+    wf.swap.open = swapOpen; wf.swap.oldAttached = oldAttached; wf.swap.traceOpen = trOpen; wf.swap.coreMs = swapMs; wf.swap.msSinceStart = trOpen && trStart ? QpcMs(q - trStart) : -1.0; wf.swap.msSinceHandover = msSinceHandover; wf.swap.retryWait = retryWait;
     wf.fullFits = fullFits; wf.busyJudged = busyJudged; wf.busyPath = busyPath;
     };
     // P498 (d) / P659: the whole step in one store; a store lost to a new graph: no bookkeeping, hold, count or line (the step's dropped row)
@@ -746,7 +746,7 @@ void CPushMpcFilter::AutoLoop()
         // passing default) and the tick ends when the exit is at or before that gate; the host's side effects between gates run only on ticks
         // that pass them. The swap retry is filled, ruled and written back (a real exit only) in one m_autoLock hold
         using AX = pm::step::AutoExit; pm::step::AutoFacts af; pm::step::AutoOut o;
-        const auto ends = [&](AX x) { std::lock_guard<std::mutex> lk(m_autoLock); af.retry = m_swapRetry; o = pm::step::AutoGate(af); if (o.exit <= x) m_swapRetry = o.retry; return o.exit <= x; };
+        const auto ends = [&](AX x) { std::lock_guard<std::mutex> lk(m_autoLock); af.retry = m_swapRetry; o = pm::step::AutoGate(af); if (o.exit <= x) m_swapRetry = o.retry, m_retryWaitEndMs = o.retry.WaitEndMs(); return o.exit <= x; };
         af.quick = m_quickPhase; if (ends(AX::Quick)) continue;   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
         pm::Settings s;
@@ -1144,7 +1144,7 @@ void CPushMpcFilter::AutoLoop()
         m_lastUpgradeQpc = pm::UpgradeWatchStart(m_lastUpgradeQpc, m_lateAdoptQpc.load(), GraphKey(cur) == m_lastUpgradeKey);
         // an upgrade the GPU could not hold: back, and blocked for 5 minutes
         af.upArmed = m_lastUpgradeQpc != 0; af.upSinceMs = QpcMs(q - m_lastUpgradeQpc);   // S2d: the upgrade watch's facts
-        af.upPos = LadNow().pos;   // P659: one read
+        af.upPos = LadNow().pos; af.retryNowMs = QpcMs(q);   // P659: one read; S6b: the retry wait's clock for the UpgradeBack gate (the apply's ask refills it)
         // a12: the plan an exit hands over (o.plan), applied by its member list (side-effects.md) for Back and Next; the graph, the choice and
         // the content key are the host's values. The apply's cost-seen word is stored before m_pending is published (LadderStore zeroes it)
         const auto applyPlan = [&](const PlanSettings& g) {
