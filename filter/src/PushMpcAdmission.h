@@ -46,15 +46,6 @@ inline bool LadderFgSame(const S& a, const S& b)
 {
     return a.fgBackend == b.fgBackend && a.vfgQuality == b.vfgQuality && a.fgTier == b.fgTier && a.fgLite == b.fgLite && a.multiplier == b.multiplier;
 }
-// P718 (orchestrator 12-06, revive): Auto's same-graph tick. store: the R-RATE1 store of the graph this rate holds (steady, full groups,
-// no live rung, no ladder cap, and not planned under a cost ask or a latched hold: the P713 gate). leave: the tick always ends there
-// (pre-P667 shape; P667 had put the store inside a comment, which made the tick's exit the store's condition and let the other ticks
-// fall through into the change path)
-struct LadderSameGraphOut { bool store = false, leave = true; };
-inline LadderSameGraphOut LadderSameGraphTick(bool inputs, bool rateSame, bool liveRungOn, int cap, int costAsk, int holdLatched)
-{
-    return { !inputs && rateSame && !liveRungOn && cap == 0 && LadderRateRestoreOk(costAsk, holdLatched), true };
-}
 // P718: the R-RATE1 restore's lookup: the graph stored for this rate key, only when it was decided for the same settings and display
 template <class Map, class S, class D>
 inline const typename Map::mapped_type* RateGraphRecall(const Map& m, int key, const S& s, const D& d)

@@ -296,14 +296,32 @@ inline Done Commit(Evidence& e, Pace& p, Rungs& r, const Plan& m, int64_t q, dou
     return d;
 }
 
-// a10: the admission tick's decision part as ONE pure step (facts in, actions out), in the host's order: the entry exits (TickEntry), the
-// flush (PlanFlush), the window's exits (Classify), the move (the backstop's PlanDown, else PlanJudged); each exit with the reason the tick
-// writes and its trace feed (2 judged, 1 lost, 0 hold excuse, -1 history reset). It ends at the Plan: the store, Commit, the grace taken off,
-// the counters and the lines are the host's. State by value: until a12 the host's own composition decides and this runs beside it
+// a10/a12: the admission tick's decision as ONE step (facts in, actions out), in the tick's order: the entry exits (TickEntry), the rung-2
+// poll, the flush (PlanFlush), the window's exits (Classify), the move (the backstop's PlanDown, else PlanJudged), the store and Commit;
+// each exit with the reason the tick writes and its trace feed (2 judged, 1 lost, 0 hold excuse, -1 history reset). Two ports, as
+// TickEntry's lambdas: gather(stage, o) reads the facts a stage needs when it is reached (o.s = the state so far), store(plan) is the
+// host's one store (false = lost to a new graph: no Commit, the state after the plan, the dropped row). The counters and lines are the host's
 enum class Exit : uint8_t { NotJudged, FactsMoved, Busy, Flush, NotRunning, Backstop, Overlap, HoldExcuse, Grace, SwapExcuse, SwapHold, Judged };
+enum class TickStage : uint8_t { Poll, Move };   // Poll: the entry passed (the stats: statsOk, r2Avail); Move: after the poll (f.w, f.m)
 struct TickState { Evidence e; Pace p; Rungs r; int busyRun = 0; };
-struct TickFacts { bool judged = false, lock = false, moved = false, flushed = false; WindowFacts w; MoveFacts m; };   // the try-lock's and the facts gate's results as read
-struct TickOut { Exit exit = Exit::NotJudged; Entry entry = Entry::NotJudged; Window win; Plan mv; const char* why = nullptr; int feed = -1; TickState s; };   // why: none for Held (no row)
+// S3c: statsOk / r2Avail = the rung-2 poll's facts (a locked window's stats read; the fast model loaded on this graph); statsOk false = no poll
+struct TickFacts { bool judged = false, lock = false, moved = false, flushed = false, statsOk = false, r2Avail = true; WindowFacts w; MoveFacts m; };   // the try-lock's and the facts gate's results as read
+// why: none for Held (no row); lost: the rung-2 poll's plan when its store held; held / dropped: the move's store held / was lost;
+// done: Commit's (the landing clock); grace: the grace the host sets (-1 = leave it)
+struct TickOut { Exit exit = Exit::NotJudged; Entry entry = Entry::NotJudged; Window win; Plan mv, lost; const char* why = nullptr; int feed = -1; TickState s; Done done; bool held = false, dropped = false; int grace = -1; };
+inline const char* DroppedWhy(Move k)   // a lost store's row; FlushUp keeps the flush's own row
+{
+    switch (k) {
+    case Move::FlushUp: return nullptr;
+    case Move::RateRung2: return "rate change rung 2 dropped: a new graph came in";
+    case Move::RateDown: return "rate change step dropped: a new graph came in";
+    case Move::HalfUp: return "half up dropped: a new graph came in";
+    case Move::Rung2Up: return "rung 2 return dropped: a new graph came in";
+    case Move::AskLowered: return "upscaler ask lower dropped: a new graph came in";
+    case Move::Up: return "step up dropped: a new graph came in";
+    default: return "step down dropped: a new graph came in";
+    }
+}
 inline const char* MoveWhy(Move k)
 {
     switch (k) {
@@ -321,34 +339,41 @@ inline const char* MoveWhy(Move k)
     default: return "history pushed, keep";
     }
 }
-inline TickOut TickDecide(TickState s, const TickFacts& f, const Params& P = kParams)
+template <class Gather, class Store> TickOut TickDecide(TickState s, TickFacts& f, Gather&& gather, Store&& store, const Params& P = kParams)
 {
-    TickOut o; o.mv.level = f.m.level;
+    TickOut o;
     o.entry = TickEntry(f.judged, [&] { return f.lock; }, [&] { return f.moved; }, s.busyRun);
     const auto out = [&](Exit x, const char* why, int feed) { o.exit = x; o.why = why; o.feed = feed; o.s = s; return o; };
     if (o.entry == Entry::NotJudged) { NotJudged(s.e); return out(Exit::NotJudged, "not judged: admission off, single multiplier, reloading or not active (history reset)", -1); }
     if (o.entry == Entry::FactsMoved) return out(Exit::FactsMoved, "skipped: the graph's facts moved since this tick's top (this window is lost)", 1);
     if (o.entry == Entry::Busy) return out(Exit::Busy, "skipped: the core lock was busy (this window is lost)", 1);
+    o.s = s; gather(TickStage::Poll, o);
+    if (f.statsOk && !f.r2Avail && s.r.ctl.pos.rung2On)   // P497: rung 2 off where the fast model is not loaded (a lost store: the tick goes on)
+        if (const Plan l = PlanRung2Lost(s.r); store(l)) { o.lost = l; s.r.ctl = l.ctl; Commit(s.e, s.p, s.r, l, f.m.q, f.m.freq, P); }
+    o.s = s; gather(TickStage::Move, o); o.mv.level = f.m.level;
+    const auto put = [&](Exit x, const char* why, int feed) {   // the move's one store: Held and keep (None) never store
+        if (o.mv.kind == Move::None || o.mv.kind == Move::Held) return out(x, why, feed);
+        if (!store(o.mv)) { o.dropped = true; if (const char* d = DroppedWhy(o.mv.kind)) { why = d; feed = -1; } return out(x, why, feed); }
+        o.held = true; s.r.ctl = o.mv.ctl; o.done = Commit(s.e, s.p, s.r, o.mv, f.m.q, f.m.freq, P);
+        if (o.done.grace >= 0) o.grace = o.done.grace;
+        return out(x, why, feed);
+    };
     if (f.flushed) {
         o.mv = PlanFlush(s.e, s.r, f.m, P);
-        return out(Exit::Flush, o.mv.kind == Move::RateRung2 || o.mv.kind == Move::RateDown ? MoveWhy(o.mv.kind) : "flush or rate change (history reset)", -1);
+        return put(Exit::Flush, o.mv.kind == Move::RateRung2 || o.mv.kind == Move::RateDown ? MoveWhy(o.mv.kind) : "flush or rate change (history reset)", -1);
     }
     o.win = Classify(s.e, s.p, f.w, P);
+    if (o.win.graceUsed) o.grace = f.w.grace - 1;
     switch (o.win.cls) {
     case WinClass::NotRunning: return out(Exit::NotRunning, "not judged: not running (history reset)", -1);
-    case WinClass::Backstop: o.mv = PlanDown(s.e, s.r, f.m, true, false); return out(Exit::Backstop, MoveWhy(o.mv.kind), 2);
+    case WinClass::Backstop: o.mv = PlanDown(s.e, s.r, f.m, true, false); return put(Exit::Backstop, MoveWhy(o.mv.kind), 2);
     case WinClass::Overlap: return out(Exit::Overlap, AdmissionOverlapLeftOut(f.w.swap.oldAttached, f.w.swap.open, f.w.swap.msSinceHandover), 2);
     case WinClass::HoldExcuse: return out(Exit::HoldExcuse, "left out: hold excuse", 0);
     case WinClass::Grace: return out(Exit::Grace, "grace window, left out (not severe)", 2);
     case WinClass::SwapExcuse: return out(Exit::SwapExcuse, f.w.busyJudged ? "left out: swap excuse (lock busy: live swap flags, last locked costs)" : "left out: swap excuse", 2);
     case WinClass::SwapHold: return out(Exit::SwapHold, "left out: a swap is open, the ladder takes no step [P726]", 2);
-    default: o.mv = PlanJudged(s.e, s.p, s.r, o.win, f.m, P); return out(Exit::Judged, MoveWhy(o.mv.kind), 2);
+    default: o.mv = PlanJudged(s.e, s.p, s.r, o.win, f.m, P); return put(Exit::Judged, MoveWhy(o.mv.kind), 2);
     }
 }
-// the beside-call's account (the host's): ticks compared, mismatched, not comparable (a store lost to a new graph), the entry's time
-struct TickShadow {
-    uint64_t ticks = 0, mism = 0, lost = 0; double sumUs = 0.0, maxUs = 0.0;
-    bool Count(bool same, double us) { ++ticks; sumUs += us; maxUs = us > maxUs ? us : maxUs; if (same) return false; ++mism; return (mism & (mism - 1)) == 0; }   // true: log it (the 1st, 2nd, 4th, ... mismatch)
-};
 
 }  // namespace pm::step
