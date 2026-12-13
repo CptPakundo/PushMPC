@@ -42,6 +42,18 @@ using Microsoft::WRL::ComPtr;
 static int g_fail = 0;
 #define CHECK(c, ...) do { if (!(c)) { std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); ++g_fail; } } while (0)
 
+#include "../engine/assumed_gpu.h"
+// mpv's adapter judged when pushcore_capabilities does not answer: the same family as the filter's (caps.h FamilyOf), so older
+// Radeons (RX 580, RX 640) are Radeon, not RX 5000 / RX 6000; RX 5700 XT stays RX 5000
+static void TestAssumedGpu()
+{
+    const struct { const wchar_t* name; uint32_t want; } rows[] = { { L"AMD Radeon RX 580", pm::kAmdOther }, { L"AMD Radeon RX 640", pm::kAmdOther }, { L"AMD Radeon RX 5700 XT", pm::kRdna1 } };
+    for (const auto& r : rows) {
+        const uint32_t got = pme::AssumeGpu(true, 0x1002, r.name).family;
+        CHECK(got == r.want, "assumed GPU %ls: family %ls, want %ls", r.name, pm::FamilyName(got), pm::FamilyName(r.want));
+    }
+}
+
 #include "../engine/core_out_map.h"
 // d3d11_backend's output mapping (core_out_map.h): plain pairs as before; a held-frame span pushcore re-timed whole (twos
 // at x4, threes at x5 with 5 outputs over the span) lands every output on its own source and phase; pending reaches 0
@@ -1158,6 +1170,7 @@ int main()
     CHECK(pmeng_get_api(PMENG_ABI_VERSION + 1) == nullptr, "a wrong ABI must be refused");
     std::printf("%s\n", api->version());
     TestCoreOutMap();
+    TestAssumedGpu();
     TestCpu(api, PMENG_FMT_YUV420P, "yuv420p");
     TestCpu(api, PMENG_FMT_YUV420P10, "yuv420p10");
     TestCpu(api, PMENG_FMT_NV12, "nv12");
