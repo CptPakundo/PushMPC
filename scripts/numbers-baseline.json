@@ -123,7 +123,7 @@
     "pmml/src/internal.h": 1,
     "pmml/src/ncnn_backend.cpp": 20,
     "pmml/src/ncnn_rebuild.cpp": 4,
-    "pmml/src/ort.cpp": 34,
+    "pmml/src/ort.cpp": 32,
     "pmml/src/platform.cpp": 2,
     "pmml/src/vfg_ema.cpp": 92,
     "pushmpc/content-shim/src/pushmpc_content.cpp": 2,

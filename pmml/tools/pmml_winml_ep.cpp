@@ -2,7 +2,7 @@
 // pmml_winml_ep.exe: an ONNX Runtime plugin EP that exists only through the Windows ML ExecutionProviderCatalog (AMD's
 // AMDGPUExecutionProvider; Windows 11 24H2+), made usable by pmml: the catalog is asked for the EP (Windows downloads and
 // installs it on first use, as Windows ML apps do), and the library path it reports is written to
-// <out>\ep.json {name, epName, library, version, source}, which pmml registers like any pinned plugin EP (src/ort.cpp).
+// <out>\ep.json {name, epName, library, version, source}, which pmml registers like any pinned plugin EP (src/ort_ep.cpp).
 //
 //   pmml_winml_ep.exe --winml <dir with Microsoft.Windows.AI.MachineLearning.dll> --out <pmml>\eps\amdgpu
 //                     [--id amdgpu] [--ep AMDGPUExecutionProvider] [--fallback MIGraphXExecutionProvider] [--no-ensure]
