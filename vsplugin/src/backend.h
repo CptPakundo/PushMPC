@@ -19,7 +19,7 @@
 // otherwise apple when this Mac offers it; otherwise ml when the pmml runtime is installed;
 // otherwise rife when available; otherwise portable. Off switch for the
 // non-RTX part: PUSHMPC_DISABLE_ANYGPUCORE=1 (BackendProbe.anyGpuDisabled), then such GPUs go on down the list.
-// Off switch for VFG-EMA (every OS): VfgEmaSwitchedOff (BackendProbe.mlVfgOff; ml_vs.cpp drops its candidates).
+// Off switch for VFG-EMA (every OS): the unlock DmlVfg Off (platform.h ReadUnlockSetting; BackendProbe.mlVfgOff; ml_vs.cpp drops its candidates).
 #pragma once
 #include <algorithm>
 #include <cctype>
@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 #include "../../logic/auto/cadence.h"   // the cadence rule, the best multiplier on this screen
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO / _OFF
 #include "vrr_probe.h"   // LinuxVrrActive: VRR for Auto's cadence (DecidePortableK callers)
 
 namespace pmvs {
@@ -61,7 +62,7 @@ struct BackendProbe {
     int nvofK = 0;                // the multiplier that tier reaches here (its measured / prior cost; 0 = unknown or none)
     int mlK = -1;                 // pmml's measured multiplier for this clip (autobench cache; 0 = none fits, -1 = not measured)
     int mlVfgK = -1;              // ... of VFG-EMA alone (the autobench cache's vfg* tiers; macOS Auto: ahead of VideoToolbox when >= 2; 1 = x1 at this rate)
-    bool mlVfgOff = false;        // VFG-EMA switched off (VfgEmaSwitchedOff): never picked, whatever mlVfgK says
+    bool mlVfgOff = false;        // VFG-EMA switched off (unlock DmlVfg Off): never picked, whatever mlVfgK says
     int srcHeight = 0;            // the clip (SelectBackend's optional width / height), 0 = unknown
     uint32_t capsAvailable = 0;   // pushcore_capabilities' available bits (PUSHCORE_CAP_*)
     bool anyGpuDisabled = false;  // PUSHMPC_DISABLE_ANYGPUCORE=1: pushcore on RTX only (the old rule)
@@ -71,19 +72,6 @@ struct BackendProbe {
                                   // x2 below real time): the Mac's pinned text says "measured", else "may not keep up"
 };
 inline bool IsRtxFamily(uint32_t f) { return f >= 1 && f <= 4; }
-// VFG-EMA's off switch (P60's name for the same network, every OS): environment PUSHMPC_DISABLE_DMLVFG=1, or the setting
-// DmlVfg = 0 (Windows: HKCU\Software\PushMPC\Unlocks DWORD DmlVfg; elsewhere settings.ini DmlVfg). Only 0 switches it
-// off: 1 does not skip anything here (pmml's correctness gate still decides), absent = Auto. env / setting: the raw values.
-inline bool VfgEmaSwitchedOff(const std::string& env, const std::string& setting)
-{
-    auto trim = [](std::string s) {
-        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-        size_t i = 0;
-        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-        return s.substr(i);
-    };
-    return trim(env) == "1" || trim(setting) == "0";
-}
 // VFG-EMA's name in logs and on the settings page, and its fg_method words: DmlVfg (P60's, accepted on every OS) and the
 // aliases VFG-EMA, VfgEma, VfgPort (any case)
 inline constexpr const char* kVfgEmaName = "VFG High model (community port)";
@@ -474,7 +462,7 @@ inline PortableK DecidePortableK(int smoother, double srcFps, double displayHz, 
     const bool anyRate = vrr == 1 || displayHz <= 0;   // no fixed refresh to keep to
     auto spare = [&](int k) { return pm::EveryRefresh(displayHz, anyRate, srcFps * k) ? pm::kFixedRefreshSpareMs : 0.0; };
     char b[256];
-    if (smoother == 1) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
+    if (smoother == PM_SMOOTHER_OFF) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
     if (smoother >= 2) {
         r.k = std::min(smoother, kPortableMaxK); r.costMs = cost(r.k);
         snprintf(b, sizeof(b), "x%d (your setting); measured %.1f ms per source frame of %.1f ms%s", r.k, r.costMs, r.budgetMs,

@@ -270,7 +270,7 @@ Pick Choose(double pos, int smoother, const std::vector<uint64_t>& frames, const
     if (std::find(discontinuities.begin(), discontinuities.end(), b) != discontinuities.end()) return k;   // no pair across a restart
     double t = (pos - double(k.a)) / double(b - k.a);
     t = std::clamp(t, 0.0, 0.999);
-    if (smoother == 1) t = 0;
+    if (smoother == PM_SMOOTHER_OFF) t = 0;
     else if (smoother >= 2) t = std::floor(t * smoother) / smoother;
     k.b = b;
     k.t = float(t);
@@ -425,8 +425,8 @@ bool ParseOptions(int argc, char** argv, Options& o, std::string& why)
             if (!val(v)) return false;
             std::string s = v;
             for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-            if (s == "auto") o.smoother = 0;
-            else if (s == "off" || s == "1" || s == "0") o.smoother = 1;
+            if (s == "auto") o.smoother = PM_SMOOTHER_AUTO;
+            else if (s == "off" || s == "1" || s == "0") o.smoother = PM_SMOOTHER_OFF;
             else {
                 const int k = std::atoi(s[0] == 'x' ? s.c_str() + 1 : s.c_str());
                 if (k < 2 || k > 8) { why = "--smoother takes auto, off or 2..8"; return false; }

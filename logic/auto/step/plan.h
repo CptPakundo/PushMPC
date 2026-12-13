@@ -10,21 +10,20 @@
 
 namespace pm {
 
-// the cap the Auto tick hands Decide, read AFTER the latch update. Latched with the swap asked (sticky until the retire) or the
-// dropped-cap Decide a real swap (the filter's own live-able predicate says it needs a new graph): the delivery cap alone. Latched
-// but not a real swap: the merged cap (a same-graph k/2 -> k live raise under load would reset the ladder). The P461 keep then
+// the cap the Auto tick hands Decide, read AFTER the latch update. Latched with the swap asked (sticky until the retire): the delivery
+// cap alone. Latched, no swap asked: the merged cap (a same-graph k/2 -> k live raise under load would reset the ladder). The P461 keep then
 // clears through CapKeepCleared(keepFor, this): a non-swap trial keeps it armed.
-inline int LadderCapResolved(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap = false)
+inline int LadderCapResolved(int deliveryCap, int ladderCap, bool latched, bool swapAsked)
 {
-    if (latched && (swapAsked || realSwap)) return deliveryCap > 0 ? deliveryCap : 0;
+    if (latched && swapAsked) return deliveryCap > 0 ? deliveryCap : 0;
     return LadderCapMerged(deliveryCap, ladderCap);
 }
 // P629 L: the Auto tick reads the ladder cap ONCE and keeps both values: raw (the lift reads it) and resolved (Decide reads it).
 // LadderLiftApply takes this pair, never a bare int: a resolved 0 (latched + swap asked) must not read as "lift owed" at k/2
 struct LadderCapRead { int raw = 0, resolved = 0; };
-inline LadderCapRead LadderCapReadOnce(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap = false)
+inline LadderCapRead LadderCapReadOnce(int deliveryCap, int ladderCap, bool latched, bool swapAsked)
 {
-    return { ladderCap > 0 ? ladderCap : 0, LadderCapResolved(deliveryCap, ladderCap, latched, swapAsked, realSwap) };
+    return { ladderCap > 0 ? ladderCap : 0, LadderCapResolved(deliveryCap, ladderCap, latched, swapAsked) };
 }
 // P707 (B2b-2a part 2): the multiplier hold. Auto latches the running multiplier (>= 2) at a fresh or raised PENDING cost ask and caps
 // Decide's copy of the settings at it while the ask stays > 0 (pending or landed; a give-up that falls back to a lower code keeps it, no

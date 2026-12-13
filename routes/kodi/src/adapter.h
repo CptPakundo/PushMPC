@@ -35,6 +35,7 @@ extern "C" {
 #include "pushmpc/content_model.h"   // the image model behind it (pmml)
 #endif
 #include "win_anime_route.h"   // Auto's anime upscaler: the measured class through its DrawnPolicy; the Windows plan
+#include "../../../logic/settings/core_wire.h"   // the add-on's setting ids and saved defaults (kKodi_<field>), FromKodi: a saved code as its row's value
 #if defined(_WIN32)
 #include "pushcore_route.h"
 #endif
@@ -50,6 +51,7 @@ extern "C" {
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifndef PM_ADDON_VERSION
@@ -88,24 +90,17 @@ struct InputSys;
 struct CodecSys;
 
 // ---- options.cpp: the add-on's settings
+// the row's value of each of the add-on's settings (pm::settings::kKodi_<field>: Kodi id, row, saved default, codes), read once from
+// the integer Kodi saved through pm::wire::FromKodi: no Kodi code goes past this reader
+namespace ks = pm::settings;
+using pm::wire::Value;   // the row's value of an option word of a Kodi row; a word the Kodi row does not offer does not compile
 struct Settings {
-    bool enabled = true;
+    int saved[ks::kCount] = {};
     bool readable = false;   // Kodi answered the read of "enabled"
-    int smoother = 0;   // 0 Auto, 1 off, 2..16 fixed (clamped to what the engine reports: IEngine::MaxK, pushcore's own k)
-    int quality = 1;
-    bool hdr = true;
-    int upscale = 0;    // 0 Auto, 1 Kodi's scaler, 2 = x2 in the add-on (test), 3 NIS, 4 FSR1, 5 anime upscaler
-    int displayHz = 0;
-    int threads = 0;
-    int engine = 0;     // 0 Auto (GPU, else CPU), 1 CPU, 2 GPU, 3 pushcore (Windows), then Auto
-    bool hdr21Sdr = false;   // Kodi 21: frame generation for HDR files, tone-mapped to SDR (off: Kodi plays them as HDR)
-    int hudLock = 0;    // HUD Lock (steady logos), setting "hudlock": 0 Auto, 1 on, 2 off
-    int HudMode() const { return hudLock == 1 ? 1 : hudLock == 2 ? 0 : 2; }   // pushmpc::hud::Mode (0 off, 1 on, 2 Auto)
-    const char* HudName() const { return hudLock == 1 ? "on" : hudLock == 2 ? "off" : "auto"; }
+    Settings() { for (const ks::KodiRow* k : ks::kKodi) saved[k->row] = pm::wire::FromKodi(*k, k->def); }
+    int operator[](const ks::KodiRow& k) const { return saved[k.row]; }
     static Settings Read();
 };
-enum UpscaleSetting { kUpAuto, kUpKodi, kUpTest2x, kUpNis, kUpFsr, kUpAnime };
-constexpr int kEnginePushcore = 3;
 void OptionsRead(InputSys* in);
 const Settings& Config(const InputSys* in);
 

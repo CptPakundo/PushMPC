@@ -164,7 +164,7 @@ public:
     ADDON_STATUS Create() override
     {
         const Settings s = Settings::Read();
-        Log(ADDON_LOG_INFO, "settings loaded: %s", !s.readable ? "Kodi could not read them" : s.enabled ? "on" : "off");
+        Log(ADDON_LOG_INFO, "settings loaded: %s", !s.readable ? "Kodi could not read them" : s[ks::kKodi_enable] ? "on" : "off");
         return ADDON_STATUS_OK;
     }
     ADDON_STATUS CreateInstance(const kodi::addon::IInstanceInfo& instance, KODI_ADDON_INSTANCE_HDL& hdl) override

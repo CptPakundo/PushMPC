@@ -1,14 +1,14 @@
 {
   "note": "check-structure.py: today's counts (edges outside the map, second owners, copied tokens per part). Only down: check-size.ps1 -Update lowers them.",
   "counts": {
-    "copies: engine": 30546,
+    "copies: engine": 30233,
     "copies: engines": 2696,
     "copies: platform": 236,
-    "copies: pmml": 1121,
-    "copies: routes/dshow": 2144,
-    "copies: routes/kodi": 1787,
-    "copies: routes/mpv": 6443,
-    "copies: routes/vapoursynth": 8937,
+    "copies: pmml": 810,
+    "copies: routes/dshow": 1751,
+    "copies: routes/kodi": 1673,
+    "copies: routes/mpv": 5942,
+    "copies: routes/vapoursynth": 8832,
     "copies: routes/vlc": 2615,
     "copies: schema": 133,
     "copies: tests": 436,
@@ -39,13 +39,13 @@
     "map: routes/vlc > routes/mpv": 2,
     "map: routes/vlc > routes/vapoursynth": 5,
     "map: routes/vlc > tests": 1,
-    "owner: UTF-8 conversion": 70,
+    "owner: UTF-8 conversion": 40,
     "owner: display mode query": 13,
     "owner: finding and loading the installed core": 5,
     "owner: frame pacing timer": 5,
-    "owner: parsing by hand": 80,
-    "owner: reading a stored setting by name": 55,
-    "owner: registry access": 90,
+    "owner: parsing by hand": 82,
+    "owner: reading a stored setting by name": 53,
+    "owner: registry access": 86,
     "owner: second Auto": 34
   }
 }

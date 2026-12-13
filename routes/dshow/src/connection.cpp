@@ -73,7 +73,7 @@ void CPushMpcFilter::BuildMediaType(const OutFmt& f, CMediaType* pmt) const
     ZeroMemory(v, sizeof(*v));
     v->rcSource = { 0, 0, LONG(f.w), LONG(f.h) };
     v->rcTarget = v->rcSource;
-    v->AvgTimePerFrame = m_atpf / std::max<uint32_t>(1u, m_mult.load());
+    v->AvgTimePerFrame = m_atpf / std::max<uint32_t>(1u, m_facts->mult.load());
     // display aspect ratio of the source picture
     const DWORD ax = m_inArX ? m_inArX : m_visW, ay = m_inArY ? m_inArY : m_visH;
     v->dwPictAspectRatioX = ax; v->dwPictAspectRatioY = ay;
@@ -292,7 +292,7 @@ HRESULT CPushMpcFilter::CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePin)
     if (dir != PINDIR_OUTPUT) return S_OK;
     const CMediaType& mt = m_pOutput->CurrentMediaType();
     if (IsPassType(&mt)) {
-        m_mode = Mode::PassSys;
+        SetMode(Mode::PassSys);
         const std::wstring why = m_passWhy.empty() ? m_lastRefusal : m_passWhy;
         SetStatus(std::wstring(m_passConv == pm::pass::Conv::None ? L"pass-through (source format, no PushFPS): " : m_passConv == pm::pass::Conv::Yuy2 ? L"pass-through (converted to YUY2 for the renderer, no PushFPS): "
                   : L"pass-through (converted to RGB32 for the renderer, no PushFPS): ") + (why.empty() ? std::wstring(L"the downstream filter took the source format") : why));
@@ -314,7 +314,7 @@ HRESULT CPushMpcFilter::CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePin)
     hr = cfg->ActivateD3D11Decoding(m_device.Get(), m_ctx.Get(), nullptr, 0);
     Log(std::format("ActivateD3D11Decoding(our device, adapter index from MPC-VR {}) -> 0x{:08X}", idx, uint32_t(hr)));
     if (FAILED(hr)) { m_lastRefusal = L"MPC Video Renderer refused ActivateD3D11Decoding"; return VFW_E_TYPE_NOT_ACCEPTED; }
-    m_mode = Mode::Warmup;
+    SetMode(Mode::Warmup);
     { PIN_INFO pi = {}; m_down.Reset(); if (SUCCEEDED(pReceivePin->QueryPinInfo(&pi)) && pi.pFilter) m_down.Attach(pi.pFilter); } // its state: see DelivererLoop
     m_lastRefusal.clear();
     if (!InputHdr()) StartOpen(nullptr); // HDR waits for the first sample's static metadata
@@ -338,7 +338,7 @@ HRESULT CPushMpcFilter::BreakConnect(PIN_DIRECTION dir)
 {
     if (dir == PINDIR_INPUT) {
         if (!m_teardownTail.watch && m_openStarted) m_teardownTail.watch = StartTeardownWatch();   // RC2 F2: a stuck close explains itself
-        m_displays.Stop(); StopThreads(); StopWatcher(); StopAuto(); StopContent(); CloseCore(); m_openStarted = false; m_openDeferred = false; m_mode = Mode::None; m_bitrateProbed = false;
+        m_displays.Stop(); StopThreads(); StopWatcher(); StopAuto(); StopContent(); CloseCore(); m_openStarted = false; m_openDeferred = false; SetMode(Mode::None); m_bitrateProbed = false;
         LavRestore();   // LAV's deinterlacer back to the user's settings
     }
     if (dir == PINDIR_OUTPUT) {   // the renderer's VP back as the user had it (logged once the output was connected: failed type attempts break too)
@@ -351,7 +351,7 @@ HRESULT CPushMpcFilter::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPER
 {
     auto* pin = Out();
     ALLOCATOR_PROPERTIES p = {}, act = {};
-    if (m_mode == Mode::PassSys || IsPassType(&m_pOutput->CurrentMediaType())) {
+    if (m_facts->mode == Mode::PassSys || IsPassType(&m_pOutput->CurrentMediaType())) {
         p.cBuffers = std::max<long>(kPassBuffers, req->cBuffers);
         p.cbBuffer = std::max<long>(long(m_pOutput->CurrentMediaType().GetSampleSize()), long(m_outStride * m_outFmt.h * (m_passConv == pm::pass::Conv::None ? kHalfRows420 : 2) / 2));
         p.cbAlign = std::max<long>(1, req->cbAlign);

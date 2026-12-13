@@ -90,7 +90,7 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
     OsdCb o{};   // about 10 KB on this thread's stack
     const pm::OsdMode mode = m_cfg.user.osd;
     std::vector<std::wstring> lines;
-    if (draw && m_osdSrv && m_mode == Mode::Active && mode != pm::OsdMode::Off) {
+    if (draw && m_osdSrv && m_facts->mode == Mode::Active && mode != pm::OsdMode::Off) {
         std::lock_guard<std::mutex> lk(m_osdLock);
         // P814b: the width guard runs when the composed lines or the output size change, never per frame
         if (m_osdFitSerial != m_osdSerial || m_osdFitW != w || m_osdFitH != h) {

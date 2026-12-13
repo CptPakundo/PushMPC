@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 #include "pm_engine.h"
+#include "../../../logic/settings/core_wire.h"   // the rows' values (kUnset = Auto) and pm_pc_cfg's units of them
 
 struct AVBufferRef;
 
@@ -37,8 +38,8 @@ struct PcConfig {
     int width = 0, height = 0, bits = 8;
     int fpsNum = 24000, fpsDen = 1001;
     int matrix = 1, transfer = 1, primaries = 1, range = 1;   // H.273 codes; range 1 limited, 2 full
-    int smoother = 0;                                         // 0 Auto (PushMPC's own setting), 1 off, 2..16
-    int hudLock = 0;                                          // Steady logos: 0 PushMPC's own HudLock setting, 1 on, 2 off (pm_pc_cfg.hud_lock)
+    int smoother = pm::wire::kUnset;                          // the Smoother row's value: Auto (PushMPC's own setting), 0 off, 2..16
+    int hudLock = pm::wire::kUnset;                           // Steady logos, the HudLock row's value: Auto (PushMPC's own setting), 0 off, 1 on
     double displayHz = 0;
     bool warp = false;                                        // WARP adapter (CI with the stub core)
     // ABI 3 (an older bridge: ignored, the source size)

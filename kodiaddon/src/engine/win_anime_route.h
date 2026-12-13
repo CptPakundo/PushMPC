@@ -107,7 +107,7 @@ struct WinAnimeIn {
     int srcW = 0, srcH = 0;        // the stored picture
     double dar = 0;                // display aspect ratio (0: srcW / srcH)
     int screenW = 0, screenH = 0;  // Kodi's screen (0: not known)
-    int upscale = 0;               // the Upscaling setting (0 Auto; the others are the user's and decided elsewhere)
+    bool upscaleSet = false;       // the user picked an Upscaling setting (not Auto: decided elsewhere)
     std::string autoModel;         // Auto's anime model for this source ("" none: no runtime, none fits, too large)
     bool pushcore = false;         // the pushcore route plays this stream
     bool pushcoreSr = false;       // ... and runs pushcore's own upscaler at a fixed output size, SR method switchable mid-stream
@@ -124,7 +124,7 @@ struct WinAnimePlan {
 inline WinAnimePlan PlanWindowsAnime(const WinAnimeIn& in)
 {
     WinAnimePlan p;
-    if (in.upscale != 0) { p.why = "upscaling: your setting"; return p; }
+    if (in.upscaleSet) { p.why = "upscaling: your setting"; return p; }
     if (in.srcW <= 0 || in.srcH <= 0 || in.screenW <= 0 || in.screenH <= 0) {
         p.why = "upscaling: Kodi's video scaler (screen size not known)"; return p;
     }
@@ -165,7 +165,7 @@ inline bool PushcoreAnimeAllowed(bool sr, unsigned method, unsigned srcH) { retu
 // the pushcore route is worth opening: for frame generation, or for its upscaler (then also at x1, Smoother off: it is the
 // only place the anime upscaler runs without taking Video Super Resolution away). Whether Auto's anime upscaler keeps up
 // on these routes: filter/src/PushMpcAnimeKeepUp.h (shared with the VapourSynth plugin).
-inline bool PushcoreWorth(int smoother, const WinAnimePlan& plan) { return smoother != 1 || plan.route == WinUpscale::PushcoreSr; }
+inline bool PushcoreWorth(bool smootherOff, const WinAnimePlan& plan) { return !smootherOff || plan.route == WinUpscale::PushcoreSr; }
 
 // ---------------------------------------------------------------------------------------------------- pushcore updates
 // The pushcore route's settings follow the measured class through the bridge's update (pm_pc_update: a warm reload

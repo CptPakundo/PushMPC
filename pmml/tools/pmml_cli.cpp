@@ -20,6 +20,7 @@
 #include "pmml/pmml.h"
 #include "pmml/vfg_ema.h"
 #include "y4m.h"
+#include "../../base/utf8.h"   // the command line and every file it names as UTF-8 text, as pmml reads them (D26)
 
 #include <algorithm>
 #include <chrono>
@@ -41,12 +42,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#define popen _popen
+#include <shellapi.h>
 #define pclose _pclose
-#endif
-#include <sys/stat.h>
-#if !defined(_WIN32)
-#include <dirent.h>
 #endif
 
 namespace {
@@ -111,9 +108,9 @@ void perturbReport() {
 
 std::string exePath(const char* argv0) {
 #ifdef _WIN32
-    char buf[MAX_PATH * 2];
-    const DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
-    return n ? std::string(buf, n) : argv0;
+    wchar_t buf[MAX_PATH * 2];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)));
+    return n ? pm::stored::Bytes({buf, n}) : argv0;
 #else
     return argv0;
 #endif
@@ -122,8 +119,8 @@ std::string exePath(const char* argv0) {
 std::vector<std::string> flavors(const std::string& runtimeDir) {
     std::vector<std::string> v;
     for (const char* f : {"core", "directml", "migraphx"}) {
-        struct stat st {};
-        if (stat((runtimeDir + "/ort/" + f).c_str(), &st) == 0) v.push_back(f);
+        std::error_code ec;
+        if (std::filesystem::exists(pm::stored::Path(runtimeDir + "/ort/" + f), ec)) v.push_back(f);
     }
     return v;
 }
@@ -227,9 +224,9 @@ int cmdRun(const Args& a) {
             for (int p = 0; p < 3; ++p) {
                 std::snprintf(name, sizeof name, "/f%03d_t%d_%s_%c.u16", int(k), j, kind, "yuv"[p]);
                 const std::vector<uint16_t>& plane = p == 0 ? oy : p == 1 ? ou : ov;
-                if (!dump.empty()) { FILE* f = std::fopen((dump + name).c_str(), "wb"); if (f) { std::fwrite(plane.data(), 2, plane.size(), f); std::fclose(f); } }
+                if (!dump.empty()) { FILE* f = pm::stored::Open(dump + name, "wb"); if (f) { std::fwrite(plane.data(), 2, plane.size(), f); std::fclose(f); } }
                 if (!compare.empty()) {
-                    FILE* f = std::fopen((compare + name).c_str(), "rb");
+                    FILE* f = pm::stored::Open(compare + name, "rb");
                     if (!f) { std::fprintf(stderr, "no reference %s\n", (compare + name).c_str()); return 6; }
                     std::vector<uint16_t> ref(plane.size());
                     const size_t n = std::fread(ref.data(), 2, ref.size(), f);
@@ -380,7 +377,7 @@ int cmdRaw(const Args& a) {
 std::vector<std::string> runLines(const std::string& cmd, const char* prefix) {
     std::vector<std::string> out;
 #ifdef _WIN32
-    FILE* p = popen(("\"" + cmd + "\"").c_str(), "r");   // cmd.exe /c strips the outer quotes
+    FILE* p = _wpopen(pm::stored::Wide("\"" + cmd + "\"").c_str(), L"r");   // cmd.exe /c strips the outer quotes; UTF-16, as main reads it
 #else
     FILE* p = popen(cmd.c_str(), "r");
 #endif
@@ -414,13 +411,13 @@ int cmdAuto(const Args& a, const char* argv0) {
     // pushcore's DirectML route for it (P60); pmml's own route there only with --vfg
     std::string vfgTried;
     const std::string vfgWeights = a.has("--vfg-weights") ? a.get("--vfg-weights") : pmml::vfgEmaFindWeights(rt, &vfgTried);
-    struct stat vst {};
+    std::error_code ec;
 #ifdef _WIN32
     const bool vfgOs = a.has("--vfg");
 #else
     const bool vfgOs = true;
 #endif
-    const bool vfg = vfgOs && !vfgWeights.empty() && stat(vfgWeights.c_str(), &vst) == 0;
+    const bool vfg = vfgOs && !vfgWeights.empty() && std::filesystem::exists(pm::stored::Path(vfgWeights), ec);
     if (!vfg) std::printf("vfg     VFG-EMA not measured: %s\n", !vfgOs ? "Windows needs --vfg (pushcore has its own route)"
                                                          : vfgWeights.empty() ? ("no weights (looked at " + vfgTried + ")").c_str() : "no weights at --vfg-weights");
     for (const auto& fl : flavors(rt)) {
@@ -480,7 +477,7 @@ int cmdVfgGraphs(const Args& a) {
     const int width = std::atoi(size.c_str()), height = std::atoi(size.substr(size.find('x') + 1).c_str());
     const auto g = pmml::vfgEmaGeometry(width, height, std::atoi(a.get("--target", "540").c_str()));
     if (a.has("--layout")) {   // the table's names and shapes as C++ initialisers (pmml/tests/vfg_ema32_layout.inc)
-        FILE* f = std::fopen(a.get("--layout").c_str(), "wb");
+        FILE* f = pm::stored::Open(a.get("--layout"), "wb");
         if (!f) { std::fprintf(stderr, "vfg-graphs: cannot write %s\n", a.get("--layout").c_str()); return 1; }
         for (const auto& t : pmml::vfgEmaLayout(*w)) {
             std::fprintf(f, "{\"%s\", {", t.first.c_str());
@@ -497,7 +494,7 @@ int cmdVfgGraphs(const Args& a) {
         std::printf("%-9s %s %zu bytes\n", name, pmml::sha256Hex(bytes.data(), bytes.size()).c_str(), bytes.size());
         if (a.has("--out")) {
             const std::string path = a.get("--out") + "/" + name + "-" + std::to_string(g.padW) + "x" + std::to_string(g.padH) + ".onnx";
-            FILE* f = std::fopen(path.c_str(), "wb");
+            FILE* f = pm::stored::Open(path, "wb");
             if (!f || std::fwrite(bytes.data(), 1, bytes.size(), f) != bytes.size()) { std::fprintf(stderr, "vfg-graphs: cannot write %s\n", path.c_str()); if (f) std::fclose(f); return 1; }
             std::fclose(f);
         }
@@ -663,20 +660,25 @@ int cmdVfgIo(const Args& a) {
 int main(int argc, char** argv) {
     // unbuffered: some EP libraries end the process from their unload without flushing stdout (WebGPU 0.5.0 on Windows)
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::vector<std::string> args(argv, argv + argc);   // UTF-8 text, as pmml reads every name
+#ifdef _WIN32
+    // argv is in the code page there: the UTF-16 command line instead, through the one codec (D26)
+    if (wchar_t** w = CommandLineToArgvW(GetCommandLineW(), &argc)) { args.clear(); for (int i = 0; i < argc; ++i) args.push_back(pm::stored::Bytes(w[i])); LocalFree(w); }
+#endif
     if (argc < 2) { std::fprintf(stderr, "pmml_cli list|run|probe|auto [options] (pmml %s)\n", pmml::kVersion); return 2; }
     Args a;
     for (int i = 2; i < argc; ++i) {
-        std::string k = argv[i];
+        std::string k = args[i];
         if (k.rfind("--", 0) != 0) continue;
-        if (i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0) a.kv[k] = argv[++i];
+        if (i + 1 < argc && args[i + 1].rfind("--", 0) != 0) a.kv[k] = args[++i];
         else a.flags.push_back(k);
     }
-    const std::string cmd = argv[1];
+    const std::string cmd = args[1];
     if (cmd == "list") return cmdList(a);
     if (cmd == "run") return cmdRun(a);
     if (cmd == "probe") return cmdProbe(a);
     if (cmd == "raw") return cmdRaw(a);
-    if (cmd == "auto") return cmdAuto(a, argv[0]);
+    if (cmd == "auto") return cmdAuto(a, args[0].c_str());
     if (cmd == "vfg-graphs") return cmdVfgGraphs(a);
     if (cmd == "vfg-flow") return cmdVfgFlow(a);
     if (cmd == "vfg-gelu") return cmdVfgGelu(a);

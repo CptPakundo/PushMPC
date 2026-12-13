@@ -193,14 +193,15 @@ bool cacheStore(const std::string& file, const std::string& key, const std::vect
     for (size_t i = 0; i < results.size(); ++i)
         ss << "      \"" << sanitize(results[i].candidate.key()) << "\": " << toJson(results[i]) << (i + 1 < results.size() ? ",\n" : "\n");
     ss << "    }}\n  }\n}\n";
-    const std::string tmp = file + ".tmp";
+    const std::filesystem::path tmp = pm::stored::Path(file + ".tmp");   // the file as cacheLoad's readText opens it (D20)
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) return false;
         f << ss.str();
     }
-    std::remove(file.c_str());
-    return std::rename(tmp.c_str(), file.c_str()) == 0;
+    std::error_code ec;
+    std::filesystem::rename(tmp, pm::stored::Path(file), ec);   // replaces the old one
+    return !ec;
 }
 
 }  // namespace pmml

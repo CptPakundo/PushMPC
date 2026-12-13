@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <deque>
 #include <format>
+#include <functional>
 #include <map>
 #include <random>
 #include <set>
@@ -1059,7 +1060,7 @@ struct Run {
     HoldPlan Plan(int f, AnimMode mode, uint32_t flags) const
     {
         const TransientMarks z{};
-        return PlanHolds(mode, flags, true, r[size_t(f)], objs[size_t(f)], f >= 2 ? tm[size_t(f - 2)] : z, tm[size_t(f - 1)], tm[size_t(f)], g[0].w, g[0].h);
+        return PlanHolds(mode, flags, r[size_t(f)], objs[size_t(f)], f >= 2 ? tm[size_t(f - 2)] : z, tm[size_t(f - 1)], tm[size_t(f)], g[0].w, g[0].h);
     }
 };
 static uint32_t MaskIn(const HoldPlan& p, int x0, int x1, int y0, int y1)
@@ -1121,11 +1122,11 @@ static void TestRound5Plans()
         Check(run.tm[6].flash && !run.tm[5].flash && !run.tm[7].flash, "round 5 flash: the flash frame is found, its neighbours are not");
         const HoldPlan a = run.Plan(6, AnimMode::Full, kHoldTransients), b = run.Plan(7, AnimMode::Full, kHoldTransients), c = run.Plan(8, AnimMode::Full, kHoldTransients);
         Check(a.whole && a.nearest && b.whole && b.nearest && !c.whole, "round 5 flash: pairs (5, 6) and (6, 7) show the nearest real frame, whole picture; (7, 8) does not");
-        const TransientMarks z{};
-        const HoldPlan live = PlanHolds(AnimMode::Full, kHoldTransients | kHoldLiveTransients, false, run.r[6], run.objs[6], z, run.tm[5], run.tm[6], sc.w, sc.h);
-        const HoldPlan liveOff = PlanHolds(AnimMode::Full, kHoldTransients, false, run.r[6], run.objs[6], z, run.tm[5], run.tm[6], sc.w, sc.h);
+        // live action (the animation gate closed at the compose): the whole plan is held only with the every-video flag
+        const uint32_t every = kHoldTransients | kHoldLiveTransients;
+        const bool live = PickCompose(run.Plan(6, AnimMode::Full, every), every, false, false, 0).hold, liveOff = PickCompose(a, kHoldTransients, false, false, 0).hold;
         const HoldPlan offMode = run.Plan(6, AnimMode::Off, kHoldTransients);
-        Check(live.whole && !liveOff.whole && !offMode.whole, "round 5 flash: held on live action with the every-video flag, not without it, not in mode Off");
+        Check(live && !liveOff && !offMode.whole, "round 5 flash: held on live action with the every-video flag, not without it, not in mode Off");
         RegionFrame fr = run.r[6]; fr.transient = true;
         Check(fr.transient, "round 5 flash: the frame carries the repair gate mark");
     }
@@ -1143,11 +1144,10 @@ static void TestRound5Plans()
         const HoldPlan flashOnly = run.Plan(6, AnimMode::Full, kHoldTransients | kHoldLiveTransients);
         const HoldPlan both = run.Plan(6, AnimMode::Full, kHoldTransients | kHoldUnexplained);
         const HoldPlan offMode = run.Plan(6, AnimMode::Off, kHoldUnexplained);
-        const TransientMarks z{};
-        const HoldPlan live = PlanHolds(AnimMode::Full, kHoldUnexplained | kHoldTransients | kHoldLiveTransients, false, run.r[6], run.objs[6], z, run.tm[5], run.tm[6], sc.w, sc.h);
-        Check(flashOnly.cells == 0 && both.cells == p.cells && offMode.cells == 0 && live.cells == 0 && !live.whole,
+        const bool live = PickCompose(p, kHoldUnexplained | kHoldTransients | kHoldLiveTransients, false, false, 0).hold;   // the gate closed at the compose
+        Check(flashOnly.cells == 0 && both.cells == p.cells && offMode.cells == 0 && !live,
               "P55 pop-in: its own switch (Flash protection alone holds no smear, both = pop-in alone), not in mode Off, not on live action (" +
-              std::to_string(flashOnly.cells) + " / " + std::to_string(both.cells) + " / " + std::to_string(offMode.cells) + " / " + std::to_string(live.cells) + ")");
+              std::to_string(flashOnly.cells) + " / " + std::to_string(both.cells) + " / " + std::to_string(offMode.cells) + " / " + std::to_string(live) + ")");
     }
     // two shots on one dark background: the share of changed cells says "no cut" and the plan holds objects; what is
     // composed follows the cut guard's answer alone: held (1) or not known (-1) = only a whole hold, a real frame
@@ -1161,7 +1161,7 @@ static void TestRound5Plans()
         std::vector<int16_t> nx, ny;
         const TransientMarks z{};
         const uint32_t flags = kHoldUnexplained | kHoldLineArt;
-        const HoldPlan p = PlanHolds(AnimMode::Full, flags, true, r, ClassifyObjects(r, MatchBlocks(shot[0], shot[1], r, kCellChangeCodes), {}, {}, &nx, &ny), z, z, z, 160, 90);
+        const HoldPlan p = PlanHolds(AnimMode::Full, flags, r, ClassifyObjects(r, MatchBlocks(shot[0], shot[1], r, kCellChangeCodes), {}, {}, &nx, &ny), z, z, z, 160, 90);
         HoldPlan flash; flash.whole = true;
         std::string wrong;
         for (const int guard : { 1, -1, 0 }) {
@@ -1173,9 +1173,9 @@ static void TestRound5Plans()
     }
     // the show class from the cadence
     {
-        ShowClassifier twos, ones, cg;
-        for (int i = 0; i < 400; ++i) { twos.Push(i % 3 ? 2.f : 1.f, true); ones.Push(i % 4 ? 1.f : 2.f, true); cg.Push(1.f, i % 10 == 0); }
-        Check(twos.Provisional() == ShowClass::TvLimited && ones.Provisional() == ShowClass::Feature && cg.Provisional() == ShowClass::MixedCg, "round 5 show class: twos -> TV limited, ones -> feature, gate mostly closed -> mixed CG");
+        ShowClassifier twos, ones;
+        for (int i = 0; i < 400; ++i) { twos.Push(i % 3 ? 2.f : 1.f); ones.Push(i % 4 ? 1.f : 2.f); }
+        Check(twos.Provisional() == ShowClass::TvLimited && ones.Provisional() == ShowClass::Feature, "round 5 show class: twos -> TV limited, ones -> feature");
     }
 }
 
@@ -1270,17 +1270,17 @@ static void TestFilmTime()
         for (uint32_t i = 0; i < 40; ++i) ch.idx.push_back(5 * 32 + 5 + i % 8 + (i / 8) * 32);
         ch.x0 = 5; ch.x1 = 12; ch.y0 = 5; ch.y1 = 9;
         const TransientMarks z{};
-        const HoldPlan hp = PlanHolds(AnimMode::CameraOnly, kHoldFilmTime, true, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
-        const HoldPlan hn = PlanHolds(AnimMode::CameraOnly, 0u, true, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
+        const HoldPlan hp = PlanHolds(AnimMode::CameraOnly, kHoldFilmTime, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
+        const HoldPlan hn = PlanHolds(AnimMode::CameraOnly, 0u, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
         Check(hp.nearest && std::fabs(hp.tSwitch - 0.6f) < 1e-6f && hp.redrawn == 1 && hp.slid == 1 && hp.cells > 0 && !hn.nearest,
               "P9: film time holds the drawn part (switch at 0.6), the pan stays the generator's; off without the flag");
         // round 17: a scene cut between the pair's frames: nothing is planned and the plan says cut (the compose then leaves
         // the cut guard's frames alone); a flash keeps its own whole-picture hold (its test comes first)
         RegionFrame rc = r; rc.cut = true;
         TransientMarks fl{}; fl.flash = true;
-        const HoldPlan hc = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, rc, { pan, ch }, z, z, z, 32, 18);
-        const HoldPlan hf = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, rc, { pan, ch }, z, z, fl, 32, 18);
-        const HoldPlan hk = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, r, { pan, ch }, z, z, z, 32, 18);
+        const HoldPlan hc = PlanHolds(AnimMode::CameraOnly, kHoldTransients, rc, { pan, ch }, z, z, z, 32, 18);
+        const HoldPlan hf = PlanHolds(AnimMode::CameraOnly, kHoldTransients, rc, { pan, ch }, z, z, fl, 32, 18);
+        const HoldPlan hk = PlanHolds(AnimMode::CameraOnly, kHoldTransients, r, { pan, ch }, z, z, z, 32, 18);
         Check(hc.cut && !hc.any() && hf.whole && !hf.cut && !hk.cut && hk.cells > 0, "scene cut: the pair is marked cut with nothing held (a flash keeps its whole hold; no cut, the object is held)");
     }
     // round 17: the repair gate without the drawn evidence: a game's dropped frame (wholly held, no lock) stays as it is; a
@@ -1519,7 +1519,7 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
 // While the deband applies, frame s's held test reads the sources of s and s - 1, the flash test those of s and s - 2.
 // A frame that was not debanded (the deband just switched on or off) is read from its own slot, never from another
 // frame's copy that happens to sit at the same ring index.
-// held_queue.h / frame_keys.h: what the held queue's start-over forgets (the book under its lock) and when the route's arming starts it over
+// held_queue.h / frame_keys.h: what the held queue's start-over forgets (the book under its lock) and when the route's arming (its four ways in) starts it over
 static void TestSeekForget()
 {
     struct Job { uint64_t seq = 0, epoch = 0; bool plan = false; };
@@ -1531,9 +1531,9 @@ static void TestSeekForget()
     k.pairA = 10; k.pairB = 12; k.lowPairA = 10; k.lowPairB = 12; k.spanDecision[{ 10, 12, 10 }] = 1; k.repairedAhead.insert(12); k.guardPair = { 10, 12 };
     pushmpc::core::HeldQueue q; q.pendingIn.resize(1); q.readyGraph.push_back({ 2, 2, 1, 2 }); q.waiting[3] = {};
     int out = 0; const uint64_t epoch = b.epoch; Job late; late.seq = 3; late.epoch = epoch;
-    q.armStart(false, b, k);   // the route arms while frames are queued: nothing is forgotten
+    q.gateRearm({ true, 2, false }, false, b, k);   // the route arms (Animation On) while frames are queued: nothing is forgotten
     bool kept = q.pendingIn.size() == 1 && q.waiting.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3 && k.rgbFind(10) == 0 && k.rgbFind(12) == 2;
-    q.pendingIn.clear(); q.waiting.clear(); q.armStart(true, b, k);   // nothing queued, a frame's repair under way
+    q.pendingIn.clear(); q.waiting.clear(); q.gateRearm({ true, 2, false }, true, b, k);   // nothing queued, a frame's repair under way
     Check(kept && q.readyGraph.size() == 1 && b.epoch == epoch && k.slotOf.size() == 3, "held queue: the route arming with frames queued or a repair under way keeps them, the plans and the keys");
     q.pendingIn.resize(1); q.waiting[3] = {};
     q.startOver(b, k); b.done(late, 9, 32);   // a seek; a plan the thread finishes after it
@@ -1541,13 +1541,26 @@ static void TestSeekForget()
           "plan book: a seek drops the queued frames, the planner's jobs and plans, and a plan made for the epoch before it is not kept");
     b.queue(Job{ 100 }, 3);
     Check(b.jobs.size() == 2 && b.jobs[1].seq == 97 && b.jobs[1].plan && b.firstQueued == 100, "plan book: after a seek the plans start at the new frame's lookahead, not after the old ones");
-
     k.ingested(10, 0, 17);   // the frame numbers start again after a start-over: frame 10's old copy is not served
     Check(k.slotOf.size() == 1 && k.rgbFind(10) < 0 && k.rgbFind(12) < 0 && k.rgb.size() == 3 && k.pairA == k.kNone && k.pairB == k.kNone && k.lowPairA == k.kNone && k.lowPairB == k.kNone &&
           k.spanDecision.empty() && k.repairedAhead.empty() && k.guardPair.first == k.kNone && k.guardPair.second == k.kNone,
           "span keys: a seek forgets the ingress slots, the RGB copies, the span streams' pairs, the cut guard's pair, the span decisions and the future ends");
-    const size_t oldJobs = b.jobs.size(); q.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17); int n = 0; while (n < 600 && !q.fed(true, ++n % 2 == 0, true, false, b, k)) {}   // the old arming's jobs: frame 100, the plan of 97; a gate fed on twos arms
-    Check(q.routeGate.Armed() && oldJobs == 2 && b.jobs.empty() && q.readyGraph.empty() && k.slotOf.empty() && b.epoch == epoch + 2, "held queue: the route gate arming (fed) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten");
+    // C20: the route arming in Auto with nothing queued starts the queue over on each of its ways in, one row each (a table of ways)
+    using pushmpc::core::HeldQueue;
+    auto onTwos = [&](HeldQueue& h, bool quick) { int n = 0; while (n < 600 && !h.fed(true, ++n % 2 == 0, { true, 1, quick }, false, b, k)) {} return h.routeGate.Armed(); };   // a gate fed on twos
+    const std::pair<const char*, std::function<bool(HeldQueue&)>> ways[] = {
+        { "fed", [&](HeldQueue& p) { HeldQueue quick; return onTwos(quick, true) && onTwos(p, false); } },   // may arm false (the quick graph): its gate arms, nothing starts over
+        { "carried from the quick graph", [&](HeldQueue& p) { return p.gateCarry(q.routeGate, { true, 1, false }, false, b, k); } },
+        { "adopted from the graph before", [&](HeldQueue& p) { const auto blob = q.routeGate.Export(); return p.gateAdopt(blob.data(), blob.size(), { true, 1, false }, false, b, k).value_or(false); } },
+        { "kept as the quick graph stays", [&](HeldQueue& p) { p.routeGate.CarryFrom(q.routeGate); return p.gateRearm({ true, 1, false }, false, b, k); } } };
+    for (int i = 0; i < 4; ++i) {   // fed on the queue itself; each other way hands that armed gate to a fresh queue
+        HeldQueue fresh; auto& p = i == 0 ? q : fresh;
+        if (i) b.queue(Job{ 200u + 10u * i }, 3);
+        const size_t jobs = b.jobs.size(); const uint64_t e = b.epoch;
+        p.readyGraph.push_back({ 101, 2, 1, 2 }); k.ingested(101, 1, 17);
+        Check(ways[i].second(p) && jobs > 0 && b.jobs.empty() && p.readyGraph.empty() && k.slotOf.empty() && b.epoch == e + 1,
+              std::format("held queue: the route armed in Auto ({}) with nothing queued starts it over: no job of the old arming is left in the planner's queue, the keys are forgotten", ways[i].first));
+    }
 }
 // held_queue.h: the queue's own steps of the core's pump (the core reads the tests and feeds the graph): a tested frame waits and the
 // re-timer places it, a frame it drops goes, the head pair goes with its frame, the final flush, the oldest frame queued
@@ -1643,40 +1656,26 @@ static void TestRepeatCadence()
                   "): " + std::to_string(found) + " of " + std::to_string(repeats) + " pulldown repeats found (all but the first three), " + std::to_string(wrong) + " other frames taken");
         }
     }
-    {
-        // native 30p motion with natural speed changes (a pan easing in and out, every frame moves)
-        RepeatCadence rc; int taken = 0;
-        for (int s = 0; s < 3000; ++s) {
-            const double v = 0.4 + 2.6 * (0.5 + 0.5 * std::sin(s * 0.013)) * jit(rng);
-            const DiffStats d = MakeDiff(v, uint32_t(20000 * v));
-            taken += rc.Push(true, d, IsHeld(d));
-        }
-        Check(taken == 0, "repeat cadence: native 30p motion with ease-in / ease-out never engages (" + std::to_string(taken) + " taken)");
-    }
-    {
-        // live action: lognormal frame-to-frame change (motion blur, camera shake, cuts every ~4 s), 10000 frames
-        RepeatCadence rc; int taken = 0;
-        std::lognormal_distribution<double> ln(0.5, 0.6);
-        for (int s = 0; s < 10000; ++s) {
-            const double v = (s % 120 == 0) ? 40.0 : ln(rng);
-            const DiffStats d = MakeDiff(v, uint32_t(15000 * v));
-            taken += rc.Push(true, d, IsHeld(d));
-        }
-        Check(taken == 0, "repeat cadence: live action (lognormal changes, cuts) never engages (" + std::to_string(taken) + " taken of 10000)");
-    }
-    {
-        // a still shot's noise only (grain, dither: no step to compare with), and a still with every 5th frame noisier
-        RepeatCadence rc; int taken = 0;
-        std::uniform_real_distribution<double> nz(0.4, 0.9);
-        for (int s = 0; s < 2000; ++s) { const double v = nz(rng) * (s % 5 == 0 ? 1.6 : 1.0); const DiffStats d = MakeDiff(v, uint32_t(300 * v)); taken += rc.Push(true, d, IsHeld(d)); }
-        Check(taken == 0, "repeat cadence: a still shot's coding noise (also a louder phase) never engages (" + std::to_string(taken) + " taken)");
-    }
-    {
-        // 30p drawn on threes with strict holds and the step frames only: holds are IsHeld already, no repeat is taken
-        RepeatCadence rc; int taken = 0;
-        for (int s = 0; s < 900; ++s) { const DiffStats d = s % 3 == 0 ? MakeDiff(3.0 * jit(rng), 50000) : MakeDiff(0.02, 0); taken += rc.Push(true, d, IsHeld(d)); }
-        Check(taken == 0, "repeat cadence: 30p drawn on threes (holds already wholly held) takes nothing (" + std::to_string(taken) + " taken)");
-    }
+    // the content the lock never engages on, one row each: frames 0 .. n-1 of diff(s) through a fresh lock, the repeats it takes
+    auto lockTakes = [&](int n, auto diff) {
+        RepeatCadence rc; int t = 0;
+        for (int s = 0; s < n; ++s) { const DiffStats d = diff(s); t += rc.Push(true, d, IsHeld(d)); }
+        return t;
+    };
+    std::lognormal_distribution<double> ln(0.5, 0.6);
+    std::uniform_real_distribution<double> nz(0.4, 0.9);
+    // native 30p motion with natural speed changes (a pan easing in and out, every frame moves)
+    int t = lockTakes(3000, [&](int s) { const double v = 0.4 + 2.6 * (0.5 + 0.5 * std::sin(s * 0.013)) * jit(rng); return MakeDiff(v, uint32_t(20000 * v)); });
+    Check(t == 0, "repeat cadence: native 30p motion with ease-in / ease-out never engages (" + std::to_string(t) + " taken)");
+    // live action: lognormal frame-to-frame change (motion blur, camera shake, cuts every ~4 s), 10000 frames
+    t = lockTakes(10000, [&](int s) { const double v = (s % 120 == 0) ? 40.0 : ln(rng); return MakeDiff(v, uint32_t(15000 * v)); });
+    Check(t == 0, "repeat cadence: live action (lognormal changes, cuts) never engages (" + std::to_string(t) + " taken of 10000)");
+    // a still shot's noise only (grain, dither: no step to compare with), and a still with every 5th frame noisier
+    t = lockTakes(2000, [&](int s) { const double v = nz(rng) * (s % 5 == 0 ? 1.6 : 1.0); return MakeDiff(v, uint32_t(300 * v)); });
+    Check(t == 0, "repeat cadence: a still shot's coding noise (also a louder phase) never engages (" + std::to_string(t) + " taken)");
+    // 30p drawn on threes with strict holds and the step frames only: holds are IsHeld already, no repeat is taken
+    t = lockTakes(900, [&](int s) { return s % 3 == 0 ? MakeDiff(3.0 * jit(rng), 50000) : MakeDiff(0.02, 0); });
+    Check(t == 0, "repeat cadence: 30p drawn on threes (holds already wholly held) takes nothing (" + std::to_string(t) + " taken)");
     {
         // a discontinuity (a seek) starts the lock over: the next three repeats keep the old result
         RepeatCadence rc; int taken = 0, after = 0;

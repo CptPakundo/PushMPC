@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include "../../base/utf8.h"   // the stored text's one conversion (Wide, Bytes) and the path it names
 #include "settings.h"   // its neighbour: engines without the root on their include path read through this file too
 
 namespace pm { namespace stored {
@@ -24,7 +25,6 @@ inline bool Typed(const Desc& d) { return std::string_view(d.store) == "ini"; }
 inline bool Stored(const Desc& d) { return std::string_view(d.store) != "none" && !Typed(d); }
 inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.store) != "read"; }
 inline bool AsNumber(const Desc& d) { return std::string_view(d.store) == "dword"; }
-inline std::wstring Wide(const char* ascii) { return std::wstring(ascii, ascii + std::strlen(ascii)); }
 template <class T> inline constexpr bool kText = requires(T& t) { t.empty(); };
 template <class T> T Of(double word) { if constexpr (std::is_floating_point_v<T>) return T(word); else return T(int(word)); }   // a word's value in the member's kind
 
@@ -110,21 +110,27 @@ template <class Get> Settings Read(Get&& get, const Desc* table = settings::kTab
 }
 // a player's options or a plugin's arguments over the settings: get(the row's option name) -> the text given ("" = not given), read
 // as a store typed by hand; a word the row does not take leaves the value below it, and so does the word the route keeps for the row
-// (keeps). given(row, text) per option that was given
-template <class Get, class Given> void Over(Settings& s, Get&& get, Given&& given, const Desc* table = settings::kTable, RouteId route = kRouteCount)
+// (keeps). given: " name=text" per option that was given, a pin row's marked, as no engine of the hosts reads one yet
+template <class Get> void Over(Settings& s, Get&& get, RouteId route = kRouteCount, std::string* given = nullptr)
 {
     for (int i = 0; i < settings::kCount; ++i) {
-        const Desc& d = table[i];
+        const Desc& d = settings::kTable[i];
         if (!*d.option) continue;
         const std::string v = get(d.option);
         bool given_ = !v.empty();
         for (const RouteRow& r : kRouteRows) if (const settings::Word k{ r.keeps, 0, nullptr }; r.route == route && r.row == i && r.keeps && wire::FindWord(&k, 1, std::string_view(v))) given_ = false;
         if (!given_) continue;
-        std::wstring w;
-        for (const char c : v) w += wchar_t(static_cast<unsigned char>(c));
-        settings::Visit(s, i, [&](auto& m) { ReadValue(d, Value{ Plain(d, w) }, m, kIni); });
-        given(d, v);
+        settings::Visit(s, i, [&](auto& m) { ReadValue(d, Value{ Plain(d, Wide(v)) }, m, kIni); });
+        if (given) *given += std::string(" ") + d.option + "=" + v + (d.pin ? " (not used by this engine)" : "");
     }
+}
+// a host's settings for its player route: the stored ones by this system's reader (load(route) -> Settings, passed in by the
+// platform layer: the registry on Windows, settings.ini elsewhere), then its options over them by the same route (Over)
+template <class Load, class Get> Settings WithOptions(Load&& load, Get&& get, RouteId route = kRouteCount, std::string* given = nullptr)
+{
+    Settings s = load(route);
+    Over(s, get, route, given);
+    return s;
 }
 // put(value name, Value), del(value name); a row whose default is no value (an empty word, a pin) is deleted at its default
 template <class Put, class Del> void Write(const Settings& s, Put&& put, Del&& del, const Desc* table = settings::kTable)

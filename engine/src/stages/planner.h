@@ -32,7 +32,7 @@ public:
     auto& seekBook() { return book; }   // a seek, a queue that starts over (held_queue.h): nothing queued, no plans (forget() locks)
     // submit thread: a frame's cell grid to the planner, and the plan of the frame kLookahead before it (its parts' next
     // drawings are classified by then)
-    void queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts, bool repeat, bool drawn);
+    void queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts, bool repeat);
     // submit thread: may seq go to the graph (HeldFrames.h PlanReady)? Never waits: a frame stays in the queue while a
     // plan it needs is being made, and the next pump (a submit, the caller's poll) asks again. final (end of stream, pause,
     // the route going off): the plans not asked for yet are asked for now (their frames + kLookahead will not come).
@@ -59,8 +59,8 @@ public:
 
 private:
     void plannerLoop();
-    void classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, bool repeat, bool drawn);
-    void holdClassify(uint64_t seq, bool drawn);
+    void classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, bool repeat);
+    void holdClassify(uint64_t seq);
     double pairIntervalMs(uint64_t seq) const;
 
     const OpenConfig* config_ = nullptr;
@@ -72,10 +72,7 @@ private:
     // source frame, measured offline). It owns gridOf, regionOf, whollyHeld, noiseFloor and cadenceHist; the submit thread
     // queues jobs and takes finished plans. A seek bumps the book's epoch: the thread then starts over.
     // repeat (round 16): a phase-locked repeat (HeldFrames.h RepeatCadence): wholly held for the plan, no evidence of drawings
-    // drawn (round 19): the submit thread's drawn-animation evidence (holdAnimNow) when it queued the frame: the planner reads
-    // it from the job, not from the live flag (which the submit thread has moved on by then, by a number of frames that
-    // depends on timing)
-    struct PlanJob { uint64_t seq = 0, epoch = 0; bool plan = false, wholly = false, repeat = false, drawn = false; int64_t pts = INT64_MIN; pushmpc::held::CellGrid grid; };
+    struct PlanJob { uint64_t seq = 0, epoch = 0; bool plan = false, wholly = false, repeat = false; int64_t pts = INT64_MIN; pushmpc::held::CellGrid grid; };
     std::thread planner;
     std::condition_variable planCv;
     PlanBook<PlanJob, PlanResult> book;   // the jobs, the plans and the queue's marks, under book.mx

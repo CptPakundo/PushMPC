@@ -17,7 +17,7 @@ inline Settings ToNvl(const pm::Settings& p)
 {
     Settings s;
     s.enable = p.enable;
-    s.smoother = p.smoother == pm::kAuto ? 0 : p.smoother == pm::kOff ? 1 : p.smoother;   // Settings: 0 Auto, 1 off, 2..16
+    s.smoother = pm::wire::ToAbi(pm::settings::kAbi_smoother, p.smoother);   // Settings: 0 Auto, 1 off, 2..16
     s.sharper = p.sharper == pm::kAuto ? 0 : p.sharper == pm::kOff ? -1 : p.sharper;
     s.preset = p.preset == pm::AutoPreset::Smoothness ? 2 : 0;
     s.fgQuality = p.fgQuality == pm::FgQuality::Auto ? -1 : int(p.fgQuality);
@@ -34,14 +34,5 @@ inline Settings ToNvl(const pm::Settings& p)
 // get(name) returns the stored text or "", by the registry's names ("Enable", "Smoother", ...)
 template <class Get> Settings LoadSettings(Get&& get) { return ToNvl(StoredSettings(get)); }
 inline Settings LoadSettings() { return ToNvl(StoredSettings()); }
-// the options every host of this engine gives (VapourSynth's arguments, mpv's engine options) over the stored settings, by the
-// rows' option names (stored.h Over; a wire row's is its registry name). get(name) = the text ("" = not given; mpv's options have
-// lower-case keys); route: the player route, for the rows whose "auto" it reads as not given. Returns " name=text" per option given; a wire row's is marked, as nothing of this engine reads it yet
-template <class Get> std::string ApplyArgs(pm::Settings& p, Get&& get, pm::RouteId route = pm::kRouteCount)
-{
-    std::string applied;
-    pm::stored::Over(p, get, [&](const pm::settings::Desc& d, const std::string& v) { applied += std::string(" ") + d.option + "=" + v + (d.pin ? " (not used by this engine)" : ""); }, pm::settings::kTable, route);
-    return applied;
-}
 
 } // namespace pmvs::nvl

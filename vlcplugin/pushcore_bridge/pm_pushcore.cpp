@@ -447,9 +447,10 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     // can see the lower-only rule keep the open's step when the new decision asks for more
     pc->testOpenMaxK = cfg->warp == 1 ? _wtoi(EnvStr(L"PUSHMPC_TEST_PC_OPEN_MAX_K").c_str()) : 0;
     const bool testNoAnime = cfg->warp == 1 && EnvStr(L"PUSHMPC_TEST_PC_NO_ANIME_SR") == L"1";   // the same, for the guard's row: a GPU without the anime upscaler
-    if (cfg->smoother == 1) s.smoother = pm::kOff;
-    else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, pm::CapsOf(CoreHost::Get().Features()).vfg);   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
-    if (cfg->hud_lock == 1) s.hudLock = 1; else if (cfg->hud_lock == 2) s.hudLock = pm::kOff;   // 0: the PushMPC setting
+    // the caller's Smoother and Steady logos (their interface integers, kAbi_*): Auto keeps the PushMPC setting; a multiplier
+    // above the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8) is that ceiling
+    s.smoother = pm::wire::Over(pm::settings::kAbi_smoother, std::min(cfg->smoother, pm::CapsOf(CoreHost::Get().Features()).vfg), s.smoother);
+    s.hudLock = pm::wire::Over(pm::settings::kAbi_hudLock, cfg->hud_lock, s.hudLock);
     pm::Gpu& g = pc->g;
     PushCoreCaps caps;
     g = pm::GpuOf(host.Caps(caps) ? &caps : nullptr, host.Features(), host.Features2(), [](const char* t) { return Widen(t); });
