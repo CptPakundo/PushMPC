@@ -1235,8 +1235,7 @@ int main()
                       ParseAutoPreset(L"Smoothness", AutoPreset::Visuals) == AutoPreset::Smoothness && ParseAutoPreset(L"Performance", AutoPreset::Visuals) == AutoPreset::Smoothness &&
                       ParseAutoPreset(L"PreferPerformance", AutoPreset::Visuals) == AutoPreset::Smoothness && ParseAutoPreset(L"", AutoPreset::Visuals) == AutoPreset::Visuals &&
                       ParseAutoPreset(L"nonsense", AutoPreset::Smoothness) == AutoPreset::Smoothness &&
-                      std::wstring(AutoPresetStr(AutoPreset::Visuals)) == L"Visuals" && std::wstring(AutoPresetStr(AutoPreset::Smoothness)) == L"Smoothness" &&
-                      std::wstring(AutoPresetLabel(AutoPreset::Smoothness)) == L"Prefer smoothness",
+                      std::wstring(AutoPresetStr(AutoPreset::Visuals)) == L"Visuals" && std::wstring(AutoPresetStr(AutoPreset::Smoothness)) == L"Smoothness",
                       L"Auto preset setting: default Visuals; Balanced reads as Visuals, Smoothness / Performance / PreferPerformance as Smoothness; unknown words keep the setting");
                 Settings vis, perf; vis.preset = AutoPreset::Visuals; perf.preset = AutoPreset::Smoothness;
                 const Display dV = d4kVrr;

@@ -219,7 +219,6 @@ inline int HudLockValue(const Settings& s, bool supported)
 inline std::wstring ChoiceStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : std::to_wstring(v); }
 inline std::wstring OnOffStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : L"On"; }
 inline const wchar_t* AutoPresetStr(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Smoothness" : L"Visuals"; }
-inline const wchar_t* AutoPresetLabel(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Prefer smoothness" : L"Prefer visuals"; }
 // Balanced (a third preset until 2026-12-03) reads as Visuals; Performance / PreferPerformance (the old name) as Smoothness
 inline AutoPreset ParseAutoPreset(std::wstring_view v, AutoPreset def) { return FromWord(settings::kWords_preset, v, def); }
 inline const wchar_t* FgQualityStr(FgQuality q) { return q == FgQuality::High ? L"High" : q == FgQuality::Low ? L"Low" : q == FgQuality::Medium ? L"Medium" : L"Auto"; }
