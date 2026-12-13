@@ -30,6 +30,8 @@
 
 namespace pushmpc::core {
 
+class HeldPump;   // the frames that wait (held_pump.h)
+
 class SourceRepairStage {
 public:
     static constexpr stagecost::Stage kStage = stagecost::Repair;
