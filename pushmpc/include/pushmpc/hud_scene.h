@@ -17,6 +17,14 @@
 
 namespace pushmpc::hud::scene {
 
+// R'G'B' (0..255) -> BT.709 limited-range Y'CbCr, unrounded: the one home of these numbers (RgbToI420, nv12Over, the harness's NV12)
+inline void Ycc(const double rgb[3], double out[3]) {
+    const double R = rgb[0], G = rgb[1], B = rgb[2], r = R / 255.0, g = G / 255.0, b = B / 255.0, l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    out[0] = 16.0 + 219.0 * (0.2126 * R + 0.7152 * G + 0.0722 * B) / 255.0;
+    out[1] = 128 + 224 * (b - l) / 1.8556;
+    out[2] = 128 + 224 * (r - l) / 1.5748;
+}
+
 // Live HUD Lock's synthetic scenes (--scene): RGB at continuous time t (in source frames at 30 fps), so the ground truth at
 // any in-between time is exact. The background is smooth value noise at two scales (continuous, so a sub-pixel pan is a
 // true pan), panning by (vx, vy) per frame from t0 on; the overlays never move:
@@ -66,9 +74,9 @@ struct HudScene {
         const uint32_t bits = hash(uint32_t(cx), uint32_t(cy), seed) | 0x2492u;   // never an empty cell
         return (bits >> ((gy / 2) * 3 + gx / 2)) & 1u;
     }
-    // the subtitle scene's two lines: 25 glyph cells each at x3 (24 x 36 px cells, 6 px dots), 6 px apart, from 0.80 of the height
-    static constexpr int kSubScale = 3, kSubCells = 25, kSubGap = 6, kSubEdge = 2;
-    static constexpr int kSubW = 8 * kSubScale * kSubCells, kSubPitch = 12 * kSubScale + kSubGap, kSubH = 2 * kSubPitch - kSubGap;
+    // the subtitle scene's two lines: 25 glyph cells each at x(H / 240) (720p: x3, 24 x 36 px cells, 6 px dots), 2 dots apart, from
+    // 0.80 of the height: the text keeps its share of the picture at any height
+    static constexpr int kSubCells = 25, kSubEdge = 2;
     static constexpr uint32_t kSubSeed = 41;
     static constexpr double kSubTop = 0.8, kSubInk = 235, kSubDark = 16;
     // the overlay at (x, y), frame time t: alpha 0..1 and its colour
@@ -100,14 +108,41 @@ struct HudScene {
             }
         }
         if (subtitle) {   // white text, a dark outline kSubEdge px wide (the outline: a text pixel that far in any of 8 directions)
-            const int x0 = int(W) / 2 - kSubW / 2, y0 = int(std::lround(H * kSubTop));
-            auto on = [&](int gx, int gy) { return gx >= 0 && gy >= 0 && gx < kSubW && gy < kSubH && gy % kSubPitch < kSubPitch - kSubGap &&
-                                                   glyph(gx / kSubScale, gy % kSubPitch / kSubScale, kSubSeed + uint32_t(gy / kSubPitch)); };
+            const int s = std::max(1, int(H) / 240), gap = 2 * s, sw = 8 * s * kSubCells, pitch = 12 * s + gap, sh = 2 * pitch - gap;
+            const int x0 = int(W) / 2 - sw / 2, y0 = int(std::lround(H * kSubTop));
+            auto on = [&](int gx, int gy) { return gx >= 0 && gy >= 0 && gx < sw && gy < sh && gy % pitch < pitch - gap &&
+                                                   glyph(gx / s, gy % pitch / s, kSubSeed + uint32_t(gy / pitch)); };
             if (on(X - x0, Y - y0)) { put(kSubInk, kSubInk, kSubInk); return 1; }
             for (int dy = -kSubEdge; dy <= kSubEdge; dy += kSubEdge) for (int dx = -kSubEdge; dx <= kSubEdge; dx += kSubEdge)
                 if (on(X - x0 + dx, Y - y0 + dy)) { put(kSubDark, kSubDark, kSubDark); return 1; }
         }
         return 0;
+    }
+    // the one compose: the overlay at (x, y), time t, over the picture's p (R'G'B', or Y'CbCr with `ycc`); returns its alpha
+    double over(uint32_t x, uint32_t y, double t, double p[3], bool ycc = false) const {
+        double o[3]{};
+        const double a = overlay(x, y, t, o);
+        if (ycc) Ycc(o, o);
+        for (int c = 0; c < 3; ++c) p[c] = p[c] * (1 - a) + o[c] * a;
+        return a;
+    }
+    // the overlay at time t onto a decoded 8-bit NV12 picture of W x H (luma `y`, interleaved chroma `uv`, one pitch): luma per
+    // pixel, chroma per 2 x 2 block with the block's mean alpha; pixels and blocks the overlay misses are left as they are
+    void nv12Over(uint8_t* y, uint8_t* uv, size_t pitch, double t) const {
+        for (uint32_t by = 0; by < H / 2; ++by) for (uint32_t bx = 0; bx < W / 2; ++bx) {
+            double sa = 0, s[2]{};
+            for (uint32_t k = 0; k < 4; ++k) {
+                const uint32_t x = 2 * bx + (k & 1), yy = 2 * by + (k >> 1);
+                uint8_t& l = y[size_t(yy) * pitch + x];
+                double p[3]{ double(l), 0, 0 };
+                const double a = over(x, yy, t, p, true);
+                if (a <= 0) continue;
+                l = uint8_t(std::clamp(std::lround(p[0]), 0L, 255L)); sa += a; s[0] += p[1]; s[1] += p[2];
+            }
+            if (sa <= 0) continue;
+            uint8_t* c = &uv[size_t(by) * pitch + 2 * bx];
+            for (int i = 0; i < 2; ++i) c[i] = uint8_t(std::clamp(std::lround(c[i] * (1 - sa / 4) + s[i] / 4), 0L, 255L));
+        }
     }
     void rgb(double t, std::vector<uint8_t>& img) const {
         img.assign(size_t(W) * H * 3, 0);
@@ -117,9 +152,7 @@ struct HudScene {
             const double u = x + 0.5 + ox, v = y + 0.5 + oy;
             double p[3];
             for (uint32_t c = 0; c < 3; ++c) p[c] = 50 + 110 * noise(u, v, 16, c) + 70 * noise(u, v, 5, c + 7);
-            double o[3]{};
-            const double a = overlay(x, y, t, o);
-            for (int c = 0; c < 3; ++c) p[c] = p[c] * (1 - a) + o[c] * a;
+            over(x, y, t, p);
             if (grain) for (uint32_t c = 0; c < 3; ++c) {
                 double n = 0;
                 for (uint32_t k = 0; k < 3; ++k) n += double(hash(x * 3 + c, y, key * 3 + k) & 0xFFFF) / 65535.0;
@@ -137,19 +170,25 @@ struct HudScene {
     }
 };
 
-// R'G'B' (3 bytes a pixel) -> BT.709 limited-range planar 4:2:0, 8-bit (the numbers of pushcore_gpu_harness's NV12)
+// R'G'B' (3 bytes a pixel) -> BT.709 limited-range 4:2:0, 8-bit: luma rows of `yp` bytes, chroma rows of `cp` bytes with a
+// sample every `step` bytes (planar I420: u, v, step 1; NV12: uv, uv + 1, step 2); chroma = the 2 x 2 block's mean colour
+inline void RgbTo420(const uint8_t* rgb, uint32_t W, uint32_t H, uint8_t* y, size_t yp, uint8_t* u, uint8_t* v, size_t cp, size_t step) {
+    for (uint32_t yy = 0; yy < H; ++yy) for (uint32_t x = 0; x < W; ++x) {
+        const uint8_t* p = &rgb[(size_t(yy) * W + x) * 3]; const double c[3]{ double(p[0]), double(p[1]), double(p[2]) }; double o[3];
+        Ycc(c, o); y[size_t(yy) * yp + x] = uint8_t(std::lround(o[0]));
+    }
+    for (uint32_t yy = 0; yy < H / 2; ++yy) for (uint32_t x = 0; x < W / 2; ++x) {
+        double c[3]{}, o[3];
+        for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) { const uint8_t* p = &rgb[(size_t(2 * yy + dy) * W + 2 * x + dx) * 3]; for (int i = 0; i < 3; ++i) c[i] += p[i]; }
+        for (double& e : c) e /= 4;
+        Ycc(c, o);
+        u[size_t(yy) * cp + x * step] = uint8_t(std::clamp(std::lround(o[1]), 0L, 255L));
+        v[size_t(yy) * cp + x * step] = uint8_t(std::clamp(std::lround(o[2]), 0L, 255L));
+    }
+}
 inline void RgbToI420(const std::vector<uint8_t>& rgb, uint32_t W, uint32_t H, std::vector<uint8_t>& y, std::vector<uint8_t>& u, std::vector<uint8_t>& v) {
     y.resize(size_t(W) * H); u.resize(size_t(W / 2) * (H / 2)); v.resize(size_t(W / 2) * (H / 2));
-    auto Y = [&](const uint8_t* p) { return 16.0 + 219.0 * (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0; };
-    for (uint32_t yy = 0; yy < H; ++yy) for (uint32_t x = 0; x < W; ++x) y[size_t(yy) * W + x] = uint8_t(std::lround(Y(&rgb[(size_t(yy) * W + x) * 3])));
-    for (uint32_t yy = 0; yy < H / 2; ++yy) for (uint32_t x = 0; x < W / 2; ++x) {
-        double r = 0, g = 0, b = 0;
-        for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) { const uint8_t* p = &rgb[(size_t(2 * yy + dy) * W + 2 * x + dx) * 3]; r += p[0]; g += p[1]; b += p[2]; }
-        r /= 4 * 255.0; g /= 4 * 255.0; b /= 4 * 255.0;
-        const double l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        u[size_t(yy) * (W / 2) + x] = uint8_t(std::clamp(std::lround(128 + 224 * (b - l) / 1.8556), 0L, 255L));
-        v[size_t(yy) * (W / 2) + x] = uint8_t(std::clamp(std::lround(128 + 224 * (r - l) / 1.5748), 0L, 255L));
-    }
+    RgbTo420(rgb.data(), W, H, y.data(), W, u.data(), v.data(), W / 2, 1);
 }
 // BT.709 limited-range 4:2:0 (samples of `bits` bits in T; chroma nearest, the same for every engine) -> RGBA8
 template <class T>
