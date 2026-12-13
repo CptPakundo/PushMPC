@@ -859,7 +859,7 @@ index 0f501aa8..ad0d5747 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919c..c0965567 100644
+index bcfd919c..6a3c9e8a 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -993,7 +993,7 @@ index bcfd919c..c0965567 100644
          ResetReason detectedReset=ResetReason::None;
          int measuredContentRate=0;
          double ptsMs = 0.0;
-@@ -875,8 +938,33 @@ public:
+@@ -875,8 +938,34 @@ public:
      Extent smartSrExtent() const { return {smartSrW_,smartSrH_}; }
      const SmartSrVerdict& smartSrVerdict() const { return smartSrVerdict_; }
      bool nrEnabled() const { return nrEnabled_ && !nrPreparing_; }
@@ -1021,13 +1021,14 @@ index bcfd919c..c0965567 100644
 +    // test looks at (fractions; x1 <= x0 = find the letterbox / pillarbox bars itself).
 +    bool cutGuardActive();
 +    int cutAnswer(uint64_t sourceFrameId);   // PushMPC: CutGuard::answer for the pair ending at that frame (process's sourceFrameId); no guard in the graph: 0, nothing is held
++    bool cutGuardSpan(uint64_t sourceFrameId,uint64_t& begin,uint64_t& end,uint64_t& frequency);   // PushMPC: the cut guard's own GPU span for that frame (CutGuard::span; direct-queue ticks, inside FgBatch); false: no guard, or not there yet (late)
 +    uint64_t cutGuardCuts();   // PushMPC: cuts the guard held so far (read back a few frames late)
 +    void setCutGuardActiveArea(float x0,float y0,float x1,float y1);
 +    void setCutGuardSameShot(bool on);   // PushMPC P55: CutGuard::setSameShot on every guard of the graph
      bool hdrOutput() const { return desc_.hdrOutput; }
      // Whether the *source* is HDR (PQ/HLG ingress). The brightness curve is restricted
      // to real HDR sources: an SDR source has no true highlights, so the roll-off and
-@@ -935,6 +1023,33 @@ public:
+@@ -935,6 +1024,33 @@ public:
      bool fsrEnabled() const { return desc_.enableFg && !desc_.noFeatures && !desc_.stillImage && engine::fsrFrameGeneration(desc_.frameGenerationBackend); }
      bool fsrActive() const;
      bool amfFrcEnabled() const { return desc_.enableFg && !desc_.noFeatures && !desc_.stillImage && desc_.frameGenerationBackend==engine::FrameGenerationBackend::AmdFrc; }
@@ -1061,7 +1062,7 @@ index bcfd919c..c0965567 100644
      bool amfFrcActive() const;
      bool rifeEnabled() const { return desc_.enableFg && !desc_.noFeatures && !desc_.stillImage && desc_.frameGenerationBackend==engine::FrameGenerationBackend::Rife; }
      bool rifeActive() const;
-@@ -949,6 +1064,42 @@ public:
+@@ -949,6 +1065,42 @@ public:
      // XeSS generates in the present sink; FSR and DLSSG generate in the graph.
      // All backends consume the same guidance motion texture.
      bool presentSinkFg() const { return xessEnabled(); }
@@ -1104,7 +1105,7 @@ index bcfd919c..c0965567 100644
      // AMD FSR upscaling replaces the SR stage; it is a FidelityFX effect, not
      // an NGX feature, so it also works on non-NVIDIA adapters.
      // Double SR may run FSR in either pass; each pass is its own FidelityFX context.
-@@ -956,6 +1107,10 @@ public:
+@@ -956,6 +1108,10 @@ public:
          (desc_.finalSrQuality()==engine::kVideoSrFsr || desc_.firstSrRuns(engine::kVideoSrFsr)); }
      // Out of line: the backend type is only forward declared here.
      bool fsrSrEnabled() const;
@@ -1115,7 +1116,7 @@ index bcfd919c..c0965567 100644
      // AMD FSR4 ML upscaling via user-supplied driver DLL: Intel Arc only;
      // temporal, same low-resolution motion harness as FSR/XeSS.
      bool fsr4SrRequested() const { return desc_.enableSr && !desc_.stillImage &&
-@@ -982,6 +1137,7 @@ public:
+@@ -982,6 +1138,7 @@ public:
      ID3D12Resource* generatedFrameResource(uint32_t slot) const;
      // Guidance outputs (quality statistics; diagnostic readback only).
      ID3D12Resource* flowResource() const { return flowTex_.Get(); }
@@ -1123,7 +1124,7 @@ index bcfd919c..c0965567 100644
      ID3D12Resource* confidenceResource() const { return confTex_.Get(); }
      // Test-only borrowed ingress output. Read after process, restore NON_PIXEL_SHADER_RESOURCE.
      ID3D12Resource* diagnosticLinearInput() const { return srcRgba_.Get(); }
-@@ -1094,9 +1250,25 @@ private:
+@@ -1094,9 +1251,25 @@ private:
      bool initVfg();
      bool initAmdVfg();
      bool initAmfFrc();
@@ -1149,7 +1150,7 @@ index bcfd919c..c0965567 100644
      // RTX 40 series: opens the Blackwell-only multi-frame gate in the mapped
      // DLSS-G runtime. Never touched on any other architecture.
      void applyAdaMfgUnlock();
-@@ -1140,6 +1312,7 @@ private:
+@@ -1140,6 +1313,7 @@ private:
      size_t rgbPitch_=0;
      ComPtr<ID3D12Resource> workRgba_;
      ComPtr<ID3D12Resource> videoSrInput_,videoSrOutput_;
@@ -1157,7 +1158,7 @@ index bcfd919c..c0965567 100644
      ComPtr<ID3D12Resource> srPrescaled_; // linear second-SR input: the double SR reduction of the first result
      // Smart SR (SmartSr.h): probes every kSmartSrProbeInterval frames; after
      // kSmartSrProbeStreak equal votes the render extent (smartSrW_ x smartSrH_,
-@@ -1210,6 +1383,9 @@ private:
+@@ -1210,6 +1384,9 @@ private:
      // (uncovered background). Only with flowRefine_; VEYRA_TEST_FLOW_CONSISTENCY=0 leaves
      // NVOF forward-only (photometric refinement). NR/SR never read it.
      bool flowConsistency_=false;
@@ -1167,7 +1168,7 @@ index bcfd919c..c0965567 100644
      ComPtr<ID3D12Resource> nvofReverseTex_,nvofReverseCostTex_;
      // FidelityFX flow has no backward output: FlowClaim's previous-frame claims stand in
      // for the forward-backward check (same VEYRA_TEST_FLOW_CONSISTENCY switch).
-@@ -1243,6 +1419,7 @@ private:
+@@ -1243,6 +1420,7 @@ private:
      ComputePass yuvPass_, encPass_, decPass_, blitPass_, uploadPass_, densifyPass_;
      ComputePass amdHdrEncodePass_, amdHdrRestorePass_;
      float toneMapPeakNits_=0; // latched per graph/source; never varies with frame brightness
@@ -1175,7 +1176,7 @@ index bcfd919c..c0965567 100644
      ComputePass rgbPass_,hdrVideoSrPass_;
      ComputePass srPrescalePass_,srResolvePass_;
      ComputePass workReducePass_;   // source -> display-capped preview extent
-@@ -1441,10 +1618,59 @@ private:
+@@ -1441,10 +1619,59 @@ private:
      // pass and, under double SR, the first pass when that family is chosen there.
      std::unique_ptr<VfxSrBackend> vfxSrBackend_;
      std::unique_ptr<VfxSrBackend> firstVfxSrBackend_;
@@ -1235,7 +1236,7 @@ index bcfd919c..c0965567 100644
      std::unique_ptr<gfx::RifeDmlBackend> rife_;
      std::unique_ptr<HudLock> hudLock_;  // Live HUD Lock (from PushFPS)
      bool initHudLock();
-@@ -1470,9 +1696,10 @@ private:
+@@ -1470,9 +1697,10 @@ private:
      // Index 0 is the optional first pass, index 1 is the final or only pass.
      std::array<std::unique_ptr<NisScaler>, 2> nisSr_;
      std::array<std::unique_ptr<gfx::AmfVideoSrBackend>, 2> amfSr_;
@@ -1646,10 +1647,10 @@ index 00000000..f1117a16
 +} // namespace veyra::pipeline::hudstill
 diff --git a/include/veyra/pipeline/PushMpcCutGuard.h b/include/veyra/pipeline/PushMpcCutGuard.h
 new file mode 100644
-index 00000000..50fce49b
+index 00000000..96b16a6c
 --- /dev/null
 +++ b/include/veyra/pipeline/PushMpcCutGuard.h
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,143 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +// PushMPC (local addition, not upstream): the scene-cut guard for every frame-generation backend.
 +//
@@ -1736,8 +1737,11 @@ index 00000000..50fce49b
 +    // frame shows one whole real frame), 0 not held, -1 not known (the GPU is not there yet, or more than kTraceSlots
 +    // frames ago). Never waits. It reads the ring: from the thread that records, or serialised with it.
 +    int answer(uint64_t frameId) { drainTrace(false); const uint64_t a = answers_[frameId % kTraceSlots]; return a >> 1 == frameId ? int(a & 1) : -1; }
-+    // With the trace: GPU timestamps around each test (the queue's timestamp frequency; 0 = not timed)
++    // GPU timestamps around each test, always on (the direct queue's timestamp frequency; 0 = not timed). span(): the test's
++    // own begin/end ticks for that source frame, like answer(): false until the GPU is there (late), or kTraceSlots frames ago.
 +    void setTimestampFrequency(uint64_t frequency) { tsFrequency_ = frequency; }
++    bool span(uint64_t frameId, uint64_t& begin, uint64_t& end, uint64_t& frequency) { drainTrace(false); const auto& s = spans_[frameId % kTraceSlots];
++        if (s[0] != frameId || s[2] <= s[1] || !tsFrequency_) return false; begin = s[1]; end = s[2]; frequency = tsFrequency_; return true; }
 +    // The pair's optical flow (EnhanceGraph's NVOF or FidelityFX session; the textures in COPY_SOURCE), copied into the
 +    // guard's buffers for its next test. NVOF: S10.5 forward vectors, R8 cost, backward vectors; FidelityFX: integer
 +    // forward vectors only. Vectors point from the current frame to the previous one, in flow pixels.
@@ -1774,6 +1778,7 @@ index 00000000..50fce49b
 +    std::atomic<uint64_t> cuts_{0};
 +    std::atomic<uint64_t> lastCutFrame_{0};
 +    std::array<uint64_t, kTraceSlots> answers_{};   // source frame * 2 + held, by source frame
++    std::array<std::array<uint64_t, 3>, kTraceSlots> spans_{};   // source frame, begin, end ticks, by source frame
 +    struct FlowBuffer { Microsoft::WRL::ComPtr<ID3D12Resource> buffer; D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON; };
 +    bool copyFlow(ID3D12GraphicsCommandList* list, FlowBuffer& b, ID3D12Resource* texture);
 +    FlowBuffer flowFwd_, flowCost_, flowBwd_;
@@ -11998,10 +12003,10 @@ index 00000000..3d499a4d
 +}
 diff --git a/src/pipeline/PushMpcCutGuard.cpp b/src/pipeline/PushMpcCutGuard.cpp
 new file mode 100644
-index 00000000..eb1afc65
+index 00000000..12adacac
 --- /dev/null
 +++ b/src/pipeline/PushMpcCutGuard.cpp
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,433 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +// PushMPC (local addition, not upstream): the scene-cut guard for every frame-generation backend.
 +// See include/veyra/pipeline/PushMpcCutGuard.h and shaders/VfgShotChange.hlsl.
@@ -12162,7 +12167,7 @@ index 00000000..eb1afc65
 +        D3D12_RESOURCE_DESC t = buffer; t.Width = uint64_t(kTraceSlots) * kTraceBytes; t.Flags = D3D12_RESOURCE_FLAG_NONE;
 +        if (!check(device->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &t, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&traceBuffer_)), "cut-guard readback"))
 +            { trace_ = false; traceBuffer_.Reset(); }
-+        if (trace_) {   // timestamps per slot (begin, end), resolved next to the trace record
++        if (traceBuffer_) {   // timestamps per slot (begin, end), resolved next to the record: the guard's own span (span())
 +            D3D12_QUERY_HEAP_DESC qd{}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = kTraceSlots * 2;
 +            D3D12_RESOURCE_DESC tb = t; tb.Width = uint64_t(kTraceSlots) * 16;
 +            if (FAILED(device->CreateQueryHeap(&qd, IID_PPV_ARGS(&tsHeap_))) ||
@@ -12210,7 +12215,7 @@ index 00000000..eb1afc65
 +    std::memcpy(c.data() + 49, &params_.scoreThresholdFlow, sizeof(float));
 +    c[44] = flow; c[45] = flowFwd_.fp.Footprint.RowPitch; c[46] = flowCost_.fp.Footprint.RowPitch; c[47] = flowGrid_; c[48] = flowExtent_;
 +    const uint32_t tsSlot = traceNext_ % kTraceSlots;
-+    const bool timed = trace_ && tsHeap_ && tsBuffer_;
++    const bool timed = tsHeap_ && tsBuffer_;
 +    if (timed) list->EndQuery(tsHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsSlot * 2);
 +    // Fourier-Mellin only where NVOF's measures are missing (it added nothing beside them in the calibration)
 +    const bool fmRun = (params_.features & 256u) && fmPso_ && compare && !((params_.features & 128u) && (flowPending_ & 6u) == 6u);
@@ -12399,7 +12404,6 @@ index 00000000..eb1afc65
 +        traceBuffer_->Unmap(0, &none);
 +        answers_[p.frameId % kTraceSlots] = p.frameId * 2 + (u[21] != 0 || (u[20] & 65536u) != 0);   // the words holdOnCut's predicates are made from
 +        if (u[1] != 0 && u[21] != 0) { lastCutFrame_.store(p.frameId, std::memory_order_relaxed); cuts_.fetch_add(1, std::memory_order_relaxed); }
-+        if (!trace_) continue;
 +        double gpuUs = -1.0;
 +        if (tsBuffer_ && tsFrequency_) {
 +            const D3D12_RANGE tr{size_t(p.slot) * 16, size_t(p.slot + 1) * 16};
@@ -12407,9 +12411,11 @@ index 00000000..eb1afc65
 +            if (SUCCEEDED(tsBuffer_->Map(0, &tr, reinterpret_cast<void**>(&tm))) && tm) {
 +                uint64_t ts[2]{}; std::memcpy(ts, tm + tr.Begin, sizeof(ts));
 +                const D3D12_RANGE nothing{0, 0}; tsBuffer_->Unmap(0, &nothing);
++                spans_[p.frameId % kTraceSlots] = {p.frameId, ts[0], ts[1]};
 +                if (ts[1] > ts[0]) gpuUs = double(ts[1] - ts[0]) * 1e6 / double(tsFrequency_);
 +            }
 +        }
++        if (!trace_) continue;
 +        auto f = [&](int i) { float v; std::memcpy(&v, &u[i], 4); return v; };
 +        const uint32_t rules = u[20];
 +        veyra::log::info("cut-guard", std::format(
@@ -12643,10 +12649,10 @@ index 00000000..08057f16
 +}   // namespace veyra::pipeline
 diff --git a/src/pipeline/PushMpcGraphPasses.cpp b/src/pipeline/PushMpcGraphPasses.cpp
 new file mode 100644
-index 00000000..167d6703
+index 00000000..ce6789e1
 --- /dev/null
 +++ b/src/pipeline/PushMpcGraphPasses.cpp
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,409 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +// PushMPC's and the PushFPS layer's passes of EnhanceGraph: build, compose and state. EnhanceGraph.cpp calls them at its
 +// build steps (init...) and per generated frame (compose..., holdOnCut).
@@ -12827,6 +12833,7 @@ index 00000000..167d6703
 +}
 +bool EnhanceGraph::cutGuardActive(){return cutSource()!=nullptr;}
 +int EnhanceGraph::cutAnswer(uint64_t sourceFrameId){auto* g=cutSource();return g?g->answer(sourceFrameId):0;}
++bool EnhanceGraph::cutGuardSpan(uint64_t sourceFrameId,uint64_t& begin,uint64_t& end,uint64_t& frequency){auto* g=cutSource();return g&&g->span(sourceFrameId,begin,end,frequency);}
 +uint64_t EnhanceGraph::cutGuardCuts(){auto* g=cutSource();return g?g->cuts():0;}
 +void EnhanceGraph::setCutGuardActiveArea(float x0,float y0,float x1,float y1){if(auto* g=cutSource())g->setActiveArea(x0,y0,x1,y1);}
 +void EnhanceGraph::setCutGuardSameShot(bool on){if(auto* g=cutSource())g->setSameShot(on);}
