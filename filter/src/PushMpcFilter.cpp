@@ -430,7 +430,7 @@ void CPushMpcFilter::AdmissionTick()
     if (o.lost.kind == pm::step::Move::Rung2Lost) Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]");
     {
         // P663: the half-step from its sources (k = the running graph k, one load; a busy-lock window uses the last locked
-        // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
+        // stats while the ladder epoch is the same). P667: the half is on (pm::step::Avail reads m_ladHalfPub with m_ladHalfFor)
         const pm::LadderHalfSrc hs{ m_halfGraphK.load(), m_halfStatsOk && m_halfStatsEpoch == pm::LadderUnpack(m_ladSeen).epoch, m_halfLiveMax,
                                     m_halfHandover, m_autoOwnsMult.load(), m_halfEvenFor.load(), m_halfPlanK };   // CAD-18: the graph k + plan (part B -> part A)
         const int half = pm::LadderHalfFromSrc(m_ladHalfPub, m_rungs.ctl.cap, hs);

@@ -36,17 +36,6 @@ inline int LadderLevelSent(int wanted, bool rung2)
 // (VPL, other routes, no model, older core) every decision is the old 0 -> 1 -> 2 path.
 struct LadderState { int level; bool rung2On; };
 inline int LadderWanted(int level, bool rung2On) { return level == 0 && rung2On ? kSentRung2 : level; }
-inline LadderState LadderDown(int level, bool rung2On, bool rung2Avail)
-{
-    if (level == 0 && !rung2On && rung2Avail) return { 0, true };
-    return { level + 1 > 2 ? 2 : level + 1, false };
-}
-// up from level 1: one rung, so to rung 2 where available; level 2 -> 1 as before
-inline LadderState LadderUp(int level, bool rung2Avail)
-{
-    if (level == 1) return { 0, rung2Avail };
-    return { level - 1 < 0 ? 0 : level - 1, false };
-}
 // rung 2 back to the normal model: the normal model's cost cannot be measured while the fast one runs, so clean time
 // decides (ladder.md): >= 4 s clean (16 windows) and >= 2 s since the last ladder change
 inline constexpr int kRung2UpCleanWins = 16;
@@ -459,7 +448,7 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
     return c;
 }
 // one step up (the caller's clean-time rule gates it; P508-damped from the half). No step while the half is pending. A held cap
-// returns 2X to the half (LadderUp would give the fast model with the cap on); half -> up lifts the cap (the caller counts the fast
+// returns 2X to the half (not the fast model with the cap on); half -> up lifts the cap (the caller counts the fast
 // entry with Rung2RetripsAtOtherEntry). Entering the half from 2X with no cap set asks it (pending).
 // P721 (B2b-2b part 1b): no up-step while the half OR the per-frame-cost step is pending (the up would fight the step still landing);
 // one predicate for every up-step caller (half up, rung-2 return, level > 0 up)

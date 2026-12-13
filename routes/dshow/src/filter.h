@@ -654,10 +654,6 @@ private:
     std::atomic<uint32_t> m_planDropSerial = 0;   // P765: bumped when the copier drops a plan at the swap start (Auto's next tick clears its apply state)
     LadView m_ladderCap{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).cap; } };
     LadView m_ladderHalfOn{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).pos.halfOn ? 1 : 0; } };
-    // P667: the half is on: Auto merges the published cap (LadderCapReadOnce), TryApplyLive keeps the ladder for its own step
-    // P681 (B2a): + Auto's per-frame-cost code, behind the one switch (off: cost 0 as before)
-    // P733: swapOpen = the span LadderWindowPath sees (trOpen || swapOpen): no cost code while it is open
-    pm::RungAvail LadderAvailRoundA(bool swapOpen) const { return pm::LadderAvailLive(m_rungs.ctl, m_rung2Avail.load(), m_ladHalfPub, m_ladHalfFor, m_halfGraphK.load(), pm::LadderCostDeliverCode(pm::kLadderCostLive, m_ladderCostNext.load(), swapOpen)); }
     // the one store (P498 d: the submit never sees level 0 with rung 2 off in between): rung 2 turning on is stored before the level
     // (level 1 -> rung 2), otherwise the level first (rung 2 -> level 1); then half/cap
     // P648 (the level owner): the tick writes only what it changed against its own view (m_rungs.ctl.pos, re-read from the atomics at

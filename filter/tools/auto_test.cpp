@@ -2821,23 +2821,25 @@ int main()
             check(LadderLevelSent(3, false) == 0, L"ladder (P492): rung 2 without the fast model (VPL, other routes, VFG Low, old core) sends 0 (skipped)");
             check(LadderLevelSent(0, true) == 0 && LadderLevelSent(1, true) == 1 && LadderLevelSent(2, true) == 2 && LadderLevelSent(0, false) == 0
                   && LadderLevelSent(1, false) == 1 && LadderLevelSent(2, false) == 2, L"ladder (P492): levels 0..2 are sent as wanted on every route");
-            // P497: the ladder state machine (LadderDown / LadderUp / LadderRung2Up), replayed window by window like the tick:
+            // P497: the ladder state machine (the product's LadderCtlDown / LadderCtlUp with no half-step, LadderRung2Up), replayed window by window like the tick:
             // a confirmed bad window steps down; clean windows count; level > 0 steps up after 4 clean; rung 2 -> normal
             // after 16 clean and 2 s since the last change. Returns the sent level per window.
+            const auto ctlDown = [](int lv, bool r2, bool av) { return LadderCtlDown(LadderCtl{ { lv, r2, false } }, { av, 0 }, false).pos; };
+            const auto ctlUp = [](int lv, bool av) { return LadderCtlUp(LadderCtl{ { lv, false, false } }, { av, 0 }).pos; };
             auto ladderReplay = [&](const std::vector<int>& bad, bool avail, bool oldPath) {
                 std::vector<int> sent; int level = 0, good = 0; bool r2 = false; double lastChangeMs = -1e9;
                 for (size_t i = 0; i < bad.size(); ++i) {
                     const double t = 250.0 * double(i);
                     if (bad[i] && level < 2) {
                         if (oldPath) ++level;
-                        else { const LadderState s = LadderDown(level, r2, avail); if (s.rung2On != r2) lastChangeMs = t; level = s.level == level ? level : s.level; r2 = s.rung2On; }
+                        else { const LadderPos s = ctlDown(level, r2, avail); if (s.rung2On != r2) lastChangeMs = t; level = s.level == level ? level : s.level; r2 = s.rung2On; }
                         good = 0;
                     } else if (!bad[i]) {
                         ++good;
                         if (!oldPath && level == 0 && LadderRung2Up(r2, good, t - lastChangeMs)) { r2 = false; lastChangeMs = t; good = 0; }
                         else if (level > 0 && good >= 4) {
                             if (oldPath) --level;
-                            else { const LadderState s = LadderUp(level, avail); if (s.rung2On != r2) lastChangeMs = t; level = s.level; r2 = s.rung2On; }
+                            else { const LadderPos s = ctlUp(level, avail); if (s.rung2On != r2) lastChangeMs = t; level = s.level; r2 = s.rung2On; }
                             good = 0;
                         }
                     } else good = 0;
@@ -2873,8 +2875,6 @@ int main()
                 check(!early && newOn.back() == 0 && r2Wins > 0, L"ladder (P497): rung 2 back to the normal model only after 4 s clean; the replay ends on full groups", std::format(L"{} window(s) on rung 2", r2Wins));
             }
             check(LadderLevelSent(LadderWanted(0, true), false) == 0, L"ladder (P497): rung 2 on but the model gone (swap, older core) sends 0, never a step-down");
-            check(LadderDown(1, false, true).level == 2 && !LadderDown(1, false, true).rung2On && LadderUp(2, true).level == 1 && !LadderUp(2, true).rung2On,
-                  L"ladder (P497): levels 1 <-> 2 unchanged with rung 2 available");
             // P498 (a): rung 2's 30 s probe: a stream with one late window every 2 s (never 16 clean in a row) leaves the
             // fast model after 30 s (>= 4 clean), as levels 1/2 do; without the probe it would stay for good
             {
@@ -2960,14 +2960,14 @@ int main()
                         const int need = damp ? Rung2UpCleanWinsFor(retrips, damp) : kRung2UpCleanWins;
                         if (bad && level < 2) {
                             if (changes && t - lastUp < 3000.0) backoff = std::min(30.0, std::max(2.0, backoff * 2.0));
-                            const LadderState s = LadderDown(level, r2, avail);
+                            const LadderPos s = ctlDown(level, r2, avail);
                             if (s.rung2On != r2) r2Change = t;
                             if (s.rung2On && !r2 && s.level == level && level == 0) retrips = Rung2RetripsAfterEntry(retrips, r2Return >= 0 ? t - r2Return : -1.0);
                             level = s.level; r2 = s.rung2On; histN = 0; good = 0; grace = 2; lastDown = t; holdUntil = t + 1000.0 * backoff; lastProbe = t; ++changes;
                         } else if (level == 0 && t >= holdUntil && LadderRung2Up(r2, good, r2Change >= 0 ? t - r2Change : 1e9, t - lastProbe, need)) {
                             r2 = false; r2Change = t; r2Return = t; good = 0; histN = 0; grace = 0; lastUp = t; lastProbe = t; ++changes;
                         } else if (level > 0 && good >= 4 && t >= holdUntil) {
-                            const LadderState s = LadderUp(level, avail);
+                            const LadderPos s = ctlUp(level, avail);
                             if (s.rung2On && !r2) retrips = Rung2RetripsAtOtherEntry(retrips, r2Return >= 0 ? t - r2Return : -1.0);   // P511
                             if (s.rung2On != r2) r2Change = t;
                             r2 = s.rung2On; --level; good = 0; histN = 0; grace = 0; lastUp = t; lastProbe = t; ++changes;
@@ -3222,18 +3222,21 @@ int main()
                           std::format(L"backstop level {} cap {}; flush half {} cap {}; no-cap flush half {} level {}", b.pos.level, b.cap, fl.pos.halfOn, fl.cap, flz.pos.halfOn, flz.pos.level));
                 }
                 {
-                    // half unavailable (published 0, or a dead half) = the old ladder exactly: every valid state against LadderDown /
-                    // LadderUp / LadderDownBackstop / the flush to full; arm: the half available makes the (0, rung 2) down differ
+                    // half unavailable (published 0, or a dead half) = the old ladder exactly: every valid state against the P497
+                    // table (down: rung 2 first where available, then level + 1; up: level 1 -> full on rung 2 where available) /
+                    // LadderDownBackstop / the flush to full; arm: the half available makes the (0, rung 2) down differ
+                    const auto oldDown = [](int l, bool r, bool f) { return l == 0 && !r && f ? LadderState{ 0, true } : LadderState{ std::min(l + 1, 2), false }; };
+                    const auto oldUp = [](int l, bool f) { return l == 1 ? LadderState{ 0, f } : LadderState{ std::max(l - 1, 0), false }; };
                     int diffs = 0, cases = 0, armDiff = 0;
                     for (int lvl = 0; lvl <= 2; ++lvl) for (int r2 = 0; r2 <= (lvl == 0 ? 1 : 0); ++r2) for (int fast = 0; fast <= 1; ++fast) for (int dead = 0; dead <= 1; ++dead) {
                         LadderCtl c; c.pos = { lvl, r2 != 0, false }; c.halfDead = dead != 0;
                         const RungAvail a = LadderAvailLive(c, fast != 0, dead ? 4 : 0, 8, 8);
-                        const LadderState od = LadderDown(lvl, r2 != 0, fast != 0); const LadderCtl nd = LadderCtlDown(c, a, false);
+                        const LadderState od = oldDown(lvl, r2 != 0, fast != 0); const LadderCtl nd = LadderCtlDown(c, a, false);
                         diffs += !(nd.pos.level == od.level && nd.pos.rung2On == od.rung2On && !nd.pos.halfOn && nd.cap == 0); ++cases;
                         const LadderState ob = LadderDownBackstop(lvl); const LadderCtl nb = LadderCtlDown(c, a, true);
                         diffs += !(nb.pos.level == ob.level && nb.pos.rung2On == ob.rung2On && nb.cap == 0); ++cases;
                         if (lvl > 0) {
-                            const LadderState ou = LadderUp(lvl, fast != 0); const LadderCtl nu = LadderCtlUp(c, a);
+                            const LadderState ou = oldUp(lvl, fast != 0); const LadderCtl nu = LadderCtlUp(c, a);
                             diffs += !(nu.pos.level == ou.level && nu.pos.rung2On == ou.rung2On && !nu.pos.halfOn && nu.cap == 0); ++cases;
                             const LadderCtl nf = LadderCtlFlushUp(c);
                             diffs += !(nf.pos.level == 0 && !nf.pos.rung2On && !nf.pos.halfOn && nf.cap == 0); ++cases;
@@ -5234,13 +5237,6 @@ int main()
         check(walk({ false, 0 }, false, full) == L"0>3>4", L"P591 no fast model, no half-step = the old 0 -> 2X -> none", walk({ false, 0 }, false, full));
         check(walk({ true, 4 }, true, none) == L"4>3>2>1>0" && walk({ false, 4 }, true, none) == L"4>3>2>0" && walk({ true, 0 }, true, none) == L"4>3>1>0" && walk({ false, 0 }, true, none) == L"4>3>0",
               L"P591 up mirrors down (none -> 2X -> half -> fast -> full, missing rungs skipped)", walk({ true, 4 }, true, none) + L" / " + walk({ false, 4 }, true, none));
-        bool same = true;   // with no half-step the list IS the P497 ladder (LadderDown / LadderUp) for every state
-        for (int lv = 0; lv <= 2; ++lv) for (int r2 = 0; r2 <= (lv == 0 ? 1 : 0); ++r2) for (int av = 0; av <= 1; ++av) {
-            const LadderState o = LadderDown(lv, r2 != 0, av != 0); const LadderPos n = LadderCtlDown(LadderCtl{ { lv, r2 != 0, false } }, { av != 0, 0 }, false).pos;
-            same &= o.level == n.level && o.rung2On == n.rung2On && !n.halfOn;
-            if (lv > 0) { const LadderState u = LadderUp(lv, av != 0); const LadderPos m = LadderCtlUp(LadderCtl{ { lv, false, false } }, { av != 0, 0 }).pos; same &= u.level == m.level && u.rung2On == m.rung2On && !m.halfOn; }
-        }
-        check(same, L"P591 no half-step: the list equals the P497 LadderDown/LadderUp for every state");
         bool sent = true;   // the core still sees levels 0..3 only (the half-step is a multiplier, not a level)
         for (const LadderPos p : { LadderPos{ 0, false, false }, LadderPos{ 0, true, false }, LadderPos{ 0, false, true }, LadderPos{ 1, false, false }, LadderPos{ 2, false, false } }) {
             const int l = LadderLevelSent(LadderWanted(p.level, p.rung2On), true); sent &= l >= 0 && l <= 3 && (p.halfOn ? l == 0 : true); }
