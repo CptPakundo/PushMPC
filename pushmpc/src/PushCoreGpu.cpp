@@ -2756,10 +2756,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         setPhase("teardown: source repair planner");
         planner.stop();
-        if (headN[1] + headN[2] + headN[3] + headN[4] + headN[5])   // round 14 (log only)
-            veyra::log::info("pushcore", std::format("queue head held (this graph, armed): by a graph slot {:.0f} ms, by its repair under way {:.0f} ms, by the re-timer's look-ahead {:.0f} ms, by its test read {:.0f} ms, by its plan {:.0f} ms; free {:.0f} ms ({} pumps)",
-                headMs[1], headMs[2], headMs[3], headMs[4], headMs[5], headMs[0], headN[0] + headN[1] + headN[2] + headN[3] + headN[4] + headN[5]));
-        for (auto& v : headMs) v = 0; for (auto& v : headN) v = 0; headWhy = -1; p437Seq = p437HeadSeq = UINT64_MAX;   // P437
+        pump.logClose();
         planner.logClose();
         repair.logClose(repeatCad.Repeats());
         if (hold.sides().on) { hold.logClose(planner, signsOn); hold.close(); }
@@ -3318,7 +3315,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         core = new PushCore();
         core->gateFeed.reads({ core, core, core, &core->pump, core, core, &core->repair, &core->planner, &core->hold });   // the route's gate feed (route_feed.h)
-        core->pump.reads({ core, &core->testReads, core, core, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core, core, core, core, core,   // the held pump (held_pump.h)
+        core->pump.reads({ core, &core->testReads, core, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core, core, core, core, core,   // the held pump (held_pump.h)
             [core](const Pending& p, const ReadyGraph& r) { return core->processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now()); },
             [core](double a) { return core->pastDeadline(a); }, [core](uint64_t s, bool f, bool d) { return core->planReady(s, f, d); },
             [core](bool c, const pushmpc::held::DiffStats& d) { return core->repeatOf(c, d); } });

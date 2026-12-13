@@ -17,7 +17,7 @@ namespace pushmpc::core {
 // queue switching off or a drain: the armed reads then never wait (HeldFrames.h ArmedReadModeOf)
 int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
     using namespace pushmpc::held;
-    HeldReads& testReads = *on_.reads; HeldRoute& route = *on_.route; TransientState& marks = *on_.marks; PumpLedger& ledger = *on_.ledger;
+    HeldReads& testReads = *on_.reads; HeldRoute& route = *on_.route; TransientState& marks = *on_.marks;
     SourceRepairStage& repair = *on_.repair; FramePlanner& planner = *on_.planner; HoldComposeStage& hold = on_.hold->hold; RouteFeed& gateFeed = *on_.feed;
     PushCoreStats& st = on_.counters->st; const bool& haveSettings = on_.config->haveSettings; const auto& settings = on_.config->settings;
     const uint32_t& multiplier = on_.shape->multiplier; const auto& graph = on_.graph->graph; const DrainGate& drainGate = on_.drain->drainGate;
@@ -107,22 +107,22 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
     }
     if (final) releaseHeld(multiplier);
     st.heldSpans = retimer.Spans();
-    int heldBy = PumpLedger::kHeadFree;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
+    int heldBy = kHeadFree;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
     for (;;) {
-        if (!(graph && graph->nextFrameSlotAvailable())) { heldBy = PumpLedger::kHeadSlot; break; }
+        if (!(graph && graph->nextFrameSlotAvailable())) { heldBy = kHeadSlot; break; }
         if (repair.busy()) {
             // round 7 (RepairSequence.h): the frame taken for the graph while its repair runs; its steps all run here
             // (each lay-in right after the D3D11 context's GPU wait for its span work), then it goes to the graph
             bool done = false;
             if (const int rr = repair.repairAdvance(done); rr != PUSHCORE_OK) return rr;
-            if (!done) { heldBy = PumpLedger::kHeadRepair; break; }
+            if (!done) { heldBy = kHeadRepair; break; }
             auto [p, r] = repair.take();
             on_.hold->holdAnimNow = route.retimingOn(routeReads()) && route.animationGate(settings.heldFrames);   // round 17: no whole-frame share alone (DrawnEvidence)
             const int rc = on_.toGraph(p, r);
             if (rc != PUSHCORE_OK) return rc;
             continue;
         }
-        if (readyGraph.empty()) { heldBy = pendingIn.empty() ? PumpLedger::kHeadAhead : PumpLedger::kHeadRead; break; }
+        if (readyGraph.empty()) { heldBy = pendingIn.empty() ? kHeadAhead : kHeadRead; break; }
         const ReadyGraph r = readyGraph.front();
         // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
         // P437 (HeldFrames.h PlanGateDeadline): in a drain the plan gate takes the presentation deadline too (the armed
@@ -132,14 +132,14 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             const bool planDeadline = PlanGateDeadline(final, deadlineOnly, draining, draining && on_.pastDeadline(0.0));
             const uint64_t goneBefore = planner.deadlineGone();
             if (!on_.planReady(r.seq, final, planDeadline)) {
-                heldBy = PumpLedger::kHeadPlan;
-                if (draining && ledger.p437Seq != r.seq) { ledger.p437Seq = r.seq; ledger.p437Since = Clock::now(); }
+                heldBy = kHeadPlan;
+                if (draining && p437Seq != r.seq) { p437Seq = r.seq; p437Since = Clock::now(); }
                 break;
             }
-            if (draining && ledger.p437Seq == r.seq && msSince(ledger.p437Since) > PumpLedger::kP437LogMs)
+            if (draining && p437Seq == r.seq && msSince(p437Since) > kP437LogMs)
                 veyra::log::info("pushcore", std::format("P437 drain: source frame {} waited {:.1f} ms for its plan ({}; {} frame(s) still queued)",
-                    r.seq, msSince(ledger.p437Since), planner.deadlineGone() != goneBefore ? "released at its deadline without it" : "its plan came", queued(repair.busy())));
-            ledger.p437Seq = UINT64_MAX;
+                    r.seq, msSince(p437Since), planner.deadlineGone() != goneBefore ? "released at its deadline without it" : "its plan came", queued(repair.busy())));
+            p437Seq = UINT64_MAX;
         }
         else if (route.transientOnly(routeReads()) && !TransientReady(r.seq, final, marks.tAnyStat, marks.tLastStat)) break;   // the live flash test's look-ahead
         std::optional<Pending> got = take();
@@ -172,25 +172,30 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         const int rc = on_.toGraph(p, r);
         if (rc != PUSHCORE_OK) return rc;
     }
-    headHeldAccount(queued(repair.busy()) ? heldBy : PumpLedger::kHeadFree);
+    headHeldAccount(queued(repair.busy()) ? heldBy : kHeadFree);
     // P437 (log only): in a drain, the head held > 20 ms for any reason, once per frame (plan vs graph slot told apart)
     if (drainGate.On() && heldBy > 0 && queued(repair.busy())) {
         const uint64_t hs = !readyGraph.empty() ? readyGraph.front().seq : repair.busy() ? repair.frame().seq : !pendingIn.empty() ? pendingIn.front().seq : UINT64_MAX;
-        if (hs != ledger.p437HeadSeq || heldBy != ledger.p437HeadWhy) { ledger.p437HeadSeq = hs; ledger.p437HeadWhy = heldBy; ledger.p437HeadSince = Clock::now(); ledger.p437HeadLogged = false; }
-        else if (!ledger.p437HeadLogged && msSince(ledger.p437HeadSince) > PumpLedger::kP437LogMs) {
-            ledger.p437HeadLogged = true;
-            static constexpr const char* kWhy[PumpLedger::kHeadWhyCount] = { "", "graph slot", "repair", "look-ahead", "test read", "plan" };
-            veyra::log::info("pushcore", std::format("P437 drain head: source frame {} held {:.1f} ms by {} ({} frame(s) queued)", hs, msSince(ledger.p437HeadSince), kWhy[heldBy], queued(repair.busy())));
+        if (hs != p437HeadSeq || heldBy != p437HeadWhy) { p437HeadSeq = hs; p437HeadWhy = heldBy; p437HeadSince = Clock::now(); p437HeadLogged = false; }
+        else if (!p437HeadLogged && msSince(p437HeadSince) > kP437LogMs) {
+            p437HeadLogged = true;
+            static constexpr const char* kWhy[kHeadWhyCount] = { "", "graph slot", "repair", "look-ahead", "test read", "plan" };
+            veyra::log::info("pushcore", std::format("P437 drain head: source frame {} held {:.1f} ms by {} ({} frame(s) queued)", hs, msSince(p437HeadSince), kWhy[heldBy], queued(repair.busy())));
         }
-    } else ledger.p437HeadSeq = UINT64_MAX;
+    } else p437HeadSeq = UINT64_MAX;
     return PUSHCORE_OK;
 }
 void HeldPump::headHeldAccount(int why) {
-    PumpLedger& l = *on_.ledger;
-    if (!on_.route->retimingOn(routeReads())) { l.headWhy = -1; return; }
+    if (!on_.route->retimingOn(routeReads())) { headWhy = -1; return; }
     const auto now = Clock::now();
-    if (l.headWhy >= 0) l.headMs[l.headWhy] += std::chrono::duration<double, std::milli>(now - l.headSince).count();
-    l.headWhy = why; l.headSince = now; ++l.headN[why];
+    if (headWhy >= 0) headMs[headWhy] += std::chrono::duration<double, std::milli>(now - headSince).count();
+    headWhy = why; headSince = now; ++headN[why];
+}
+void HeldPump::logClose() {
+    if (headN[1] + headN[2] + headN[3] + headN[4] + headN[5])   // round 14 (log only)
+        veyra::log::info("pushcore", std::format("queue head held (this graph, armed): by a graph slot {:.0f} ms, by its repair under way {:.0f} ms, by the re-timer's look-ahead {:.0f} ms, by its test read {:.0f} ms, by its plan {:.0f} ms; free {:.0f} ms ({} pumps)",
+            headMs[1], headMs[2], headMs[3], headMs[4], headMs[5], headMs[0], headN[0] + headN[1] + headN[2] + headN[3] + headN[4] + headN[5]));
+    for (auto& v : headMs) v = 0; for (auto& v : headN) v = 0; headWhy = -1; p437Seq = p437HeadSeq = UINT64_MAX;   // P437
 }
 HeldRoute::Reads HeldPump::routeReads() const {
     const OpenConfig& c = *on_.config;

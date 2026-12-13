@@ -16,7 +16,7 @@ public:
     // what the pump reads and calls; all of it lives as long as the core
     struct Reads {
         Device11* device = nullptr; HeldReads* reads = nullptr; HeldRoute* route = nullptr; TransientState* marks = nullptr;
-        PumpLedger* ledger = nullptr; StreamCounters* counters = nullptr; SourceRepairStage* repair = nullptr; FramePlanner* planner = nullptr;
+        StreamCounters* counters = nullptr; SourceRepairStage* repair = nullptr; FramePlanner* planner = nullptr;
         HoldState* hold = nullptr; RouteFeed* feed = nullptr; const OpenConfig* config = nullptr; const PlaybackShape* shape = nullptr;
         const GraphState* graph = nullptr; const DrainState* drain = nullptr; const GrainHoldState* grain = nullptr; const SourceInterval* interval = nullptr;
         std::function<int(const Pending&, const ReadyGraph&)> toGraph;   // the frame to the graph (processFrame)
@@ -41,11 +41,20 @@ public:
     // the deadline line's reads of the queue: its sizes, the head frame among the untested, the head pair to the graph
     struct Snapshot { size_t pending, waiting, ready; bool inPending, readyHead; };
     Snapshot snapshot(uint64_t headSeq) const;
+    void logClose();   // the graph's close: the head's held time line, then the ledgers start over
 private:
     void headHeldAccount(int why);
     bool holdRetimeWanted() const;
     bool cameraOnlyEvidence() const;
     Reads on_;
+    // P437 (log only): the drained head waiting for its plan (p437*) and for any reason (p437Head*)
+    uint64_t p437Seq = UINT64_MAX; Clock::time_point p437Since{};
+    uint64_t p437HeadSeq = UINT64_MAX; int p437HeadWhy = 0; bool p437HeadLogged = false; Clock::time_point p437HeadSince{};
+    static constexpr double kP437LogMs = 20.0;   // a drained head held longer than this is logged
+    // round 14 (log only): the time the armed queue's head spent held, by what held it at each pump's end (a graph slot,
+    // its repair under way, the re-timer's look-ahead, its test read, its plan), this graph
+    enum : int { kHeadFree = 0, kHeadSlot, kHeadRepair, kHeadAhead, kHeadRead, kHeadPlan, kHeadWhyCount };
+    double headMs[kHeadWhyCount] = {}; uint64_t headN[kHeadWhyCount] = {}; int headWhy = -1; Clock::time_point headSince{};
 };
 struct HeldPumpState {
     HeldPump pump;

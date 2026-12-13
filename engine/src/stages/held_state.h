@@ -170,7 +170,7 @@ struct TransientState {
     }
 };
 
-// who pumped, who disarmed the route and what held the queue's head
+// who pumped and who disarmed the route
 struct PumpLedger {
     uint64_t directSlotBusy = 0;   // P151: submits refused BUSY by the direct-path slot guard (must stay 0 after the canSubmit fix)
     // P181 evidence counters (this instance; counting only, no behaviour change): which pump the route's disarms landed in,
@@ -184,14 +184,6 @@ struct PumpLedger {
     uint8_t pumpSite = kSiteOther;
     uint64_t disarmsBy[kSiteCount] = {};
     uint64_t canSubmitQueueOff = 0, canSubmitQueueOffRefused = 0, canSubmitQueueOffOldYes = 0;
-    // P437 (log only): the drained head waiting for its plan (p437*) and for any reason (p437Head*)
-    uint64_t p437Seq = UINT64_MAX; Clock::time_point p437Since{};
-    uint64_t p437HeadSeq = UINT64_MAX; int p437HeadWhy = 0; bool p437HeadLogged = false; Clock::time_point p437HeadSince{};
-    static constexpr double kP437LogMs = 20.0;   // a drained head held longer than this is logged
-    // round 14 (log only): the time the armed queue's head spent held, by what held it at each pump's end (a graph slot,
-    // its repair under way, the re-timer's look-ahead, its test read, its plan), this graph; the per-graph close logs it
-    enum : int { kHeadFree = 0, kHeadSlot, kHeadRepair, kHeadAhead, kHeadRead, kHeadPlan, kHeadWhyCount };
-    double headMs[kHeadWhyCount] = {}; uint64_t headN[kHeadWhyCount] = {}; int headWhy = -1; Clock::time_point headSince{};
 };
 
 }  // namespace pushmpc::core
