@@ -947,6 +947,7 @@ LOGIC_MODULE(step_gates)
     const pm::VsrStyle vStd = pm::VsrStyle::Standard; const pm::HdrBoost bOff = pm::HdrBoost::Off;
     const auto held = [](bool armed, double ms, pm::LadderPos p) { return pm::UpgradeDidNotHold(armed, ms, p); };
     const auto late = [](int64_t up, int64_t ad, bool same) { return pm::UpgradeWatchStart(up, ad, same) == ad; };
+    const auto mv = [](uint32_t mult, uint32_t backend, uint32_t q, uint32_t sr, uint32_t srQ, bool grow) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.vfgQuality = 1; c.sr = 1; c.srQuality = 3; n.multiplier = mult; n.fgBackend = backend; n.vfgQuality = q; n.sr = sr; n.srQuality = srQ; return pm::step::PlanMoveOf(c, n, grow); };
     const auto hk = [](bool inputs, bool swap, uint32_t mult) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.holdFlags = 1; n.multiplier = mult; n.holdFlags = 9; const pm::HoldsKeepOut o = pm::HoldsKeep(c, n, inputs, swap); return std::pair{ o, n.holdFlags }; };
     const double mid = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2;
     const YesNoRow yn[] = {
@@ -1015,6 +1016,12 @@ LOGIC_MODULE(step_gates)
         { "route: a growth under Smoother Auto is decided", pm::step::RouteVerdictsOf(false, true, true, false, false).grew, true },
         { "route: a growth under a fixed Smoother is taken", pm::step::RouteVerdictsOf(false, true, false, false, false).take, true },
         { "route: a growth under a forced multiplier is taken", pm::step::RouteVerdictsOf(false, true, true, true, false).take, true },
+        { "lateral: q1 L3 -> q0 L4 at one multiplier and method, no upgrade", mv(3, 0, 0, 1, 4, false).lateral && !mv(3, 0, 0, 1, 4, false).up, true },
+        { "lateral: a growth step is neither lateral nor up", mv(3, 0, 0, 1, 4, true).lateral || mv(3, 0, 0, 1, 4, true).up, false },
+        { "lateral: not at another multiplier", mv(4, 0, 0, 1, 4, false).lateral, false },
+        { "lateral: not to another method", mv(3, 2, 0, 1, 4, false).lateral, false },
+        { "lateral: not without the upscaler", mv(3, 0, 0, 0, 4, false).lateral, false },
+        { "up: a higher FG quality alone", mv(3, 0, 2, 1, 3, false).up, true },
         { "holds alone: through the swap, unchanged", hk(false, true, 3).first.swap && hk(false, true, 3).second == 9, true },
         { "holds alone, no swap: kept as they run", hk(false, false, 3).first.kept && hk(false, false, 3).second == 1, true },
         { "holds alone beside an input change: nothing", hk(true, false, 3).first.kept || hk(true, false, 3).first.swap, false },

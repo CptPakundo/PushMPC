@@ -8,12 +8,34 @@
 #include "../plan_types.h"              // Display
 #include "window.h"                     // kParams
 #include "../../settings/settings.h"   // NrAutoPick
+#include "../nr_cost.h"                 // NrSizeRank (IsUpgrade)
 
 namespace pm {
 
 // P583 (E): the held-frame route's arm / disarm counts for Auto only once that state held kRouteDwellMs (the 12-06 logs: the
 // gate flapped every 2-7 s and every arm re-ran the stateless Decide). Until then the measured-cost path's pacing applies.
 constexpr double kRouteDwellMs = 10000.0;
+// P583 (E): FG quality as an "up is better" rank for the lateral rule (VFG and PushFlow only; other methods: -1 = no lateral)
+inline int LateralRank(const PushCoreSettings& a)
+{
+    const FgMethod m = MethodOf(a.fgBackend);
+    return m == FgMethod::Vfg ? int(a.vfgQuality) : m == FgMethod::PushFlow ? int(a.fgTier) : -1;
+}
+inline bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
+{
+    return to.multiplier > from.multiplier || (to.sr && (!from.sr || to.srQuality > from.srQuality || (to.multiplier >= from.multiplier && LeavesLastResort(from.srMethod, to.srMethod)))) || (to.nr && !from.nr) ||
+           (to.nr && from.nr && NrSizeRank(int(to.nrSize)) > NrSizeRank(int(from.nrSize))) ||   // NRS7: a larger NR work size
+           (to.multiplier == from.multiplier && to.fgBackend == from.fgBackend && (to.vfgQuality > from.vfgQuality || to.fgTier > from.fgTier || (from.fgLite && !to.fgLite)));
+}
+// P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
+// (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
+// settle, or while the running plan is over budget (the admission stepped down or rung 2 carries it); never from "room for
+// more" and never on a route arm alone.
+inline bool LateralTrade(int fromQ, int toQ, int fromL, int toL)
+{
+    return (toQ > fromQ && toL < fromL) || (toQ < fromQ && toL > fromL);
+}
+inline bool LateralApplies(bool inputs, bool contentSettle, bool overBudget) { return inputs || contentSettle || overBudget; }
 struct RouteDwell {
     bool state = false; double sinceMs = -1;
     bool Settled(bool counted, double nowMs)
@@ -70,6 +92,15 @@ inline FgMethod MethodStruck(const MethodFacts& f)
 struct RouteVerdicts { bool due, grew, take; };
 inline RouteVerdicts RouteVerdictsOf(bool switched, bool grown, bool smootherAuto, bool forced, bool inputs)
 { const bool grew = grown && smootherAuto && !forced && !inputs; return { switched, grew, grown && !grew && !inputs }; }
+// lifted from the tick: lateral = the P583 trade (same multiplier and method, both upscaled, FG quality and VSR level opposite ways);
+// up = an upgrade that is neither a growth step-down nor lateral
+struct PlanMove { bool lateral, up; };
+inline PlanMove PlanMoveOf(const PushCoreSettings& cur, const PushCoreSettings& next, bool growStep)
+{
+    const bool lateral = !growStep && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr && cur.sr &&
+                         LateralRank(cur) >= 0 && LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
+    return { lateral, !growStep && !lateral && IsUpgrade(cur, next) };
+}
 // P583 (E): until an arm / disarm held kRouteDwellMs, Decide sees the route term Auto last settled on. counted: the route counts now;
 // seenCounted: what the last settled choice counted. True: Decide sees the settled term, not the live one. Steps the dwell every tick
 struct RouteTermFacts { bool counted, seenCounted; double nowMs; };

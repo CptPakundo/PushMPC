@@ -686,12 +686,6 @@ pm::Choice CPushMpcFilter::DecideNow(const pm::Settings& s, const pm::Display& d
 }
 using pm::KnownFg;
 using pm::MethodOf;
-// P583 (E): FG quality as an "up is better" rank for the lateral rule (VFG and PushFlow only; other methods: -1 = no lateral)
-static int LateralRank(const PushCoreSettings& a)
-{
-    const pm::FgMethod m = MethodOf(a.fgBackend);
-    return m == pm::FgMethod::Vfg ? int(a.vfgQuality) : m == pm::FgMethod::PushFlow ? int(a.fgTier) : -1;
-}
 CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d)   // d: the display c was decided on
 {
     pm::CoreIn in;   // logic/settings/to_core.h: the one translation, with this filter's facts
@@ -700,12 +694,6 @@ CPushMpcFilter::PlanSettings CPushMpcFilter::ToCore(const pm::Settings& s, const
     in.srcHdr = InputHdr(); in.displayPeak = dxgiPeak_;
     in.subtitleAutoUnlock = pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off;
     return pm::ToCore<PlanSettings>(s, c, in);
-}
-static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
-{
-    return to.multiplier > from.multiplier || (to.sr && (!from.sr || to.srQuality > from.srQuality || (to.multiplier >= from.multiplier && pm::LeavesLastResort(from.srMethod, to.srMethod)))) || (to.nr && !from.nr) ||
-           (to.nr && from.nr && pm::NrSizeRank(int(to.nrSize)) > pm::NrSizeRank(int(from.nrSize))) ||   // NRS7: a larger NR work size
-           (to.multiplier == from.multiplier && to.fgBackend == from.fgBackend && (to.vfgQuality > from.vfgQuality || to.fgTier > from.fgTier || (from.fgLite && !to.fgLite)));
 }
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 {
@@ -1380,10 +1368,9 @@ void CPushMpcFilter::AutoLoop()
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
         // P583 (E): a lateral trade (FG quality one way, VSR level the other, same multiplier and method) is no upgrade; it applies
         // only on an input change, a content settle, or while the running plan is over budget (admission level > 0 or rung 2)
-        const bool lateral = !growStep && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr && cur.sr &&
-                             LateralRank(cur) >= 0 && pm::LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
+        const pm::step::PlanMove move = pm::step::PlanMoveOf(cur, next, growStep); const bool lateral = move.lateral;
         // over budget admits only the trade that lowers FG quality (a raise still needs an input change or a settle)
-        const bool overNow = [&] { const pm::LadderWord lw = LadNow(); return lw.pos.level > 0 || lw.pos.rung2On; }() && LateralRank(next) < LateralRank(cur);
+        const bool overNow = [&] { const pm::LadderWord lw = LadNow(); return lw.pos.level > 0 || lw.pos.rung2On; }() && pm::LateralRank(next) < pm::LateralRank(cur);
         if (lateral && !pm::LateralApplies(inputs || heldEnd, contentChange, overNow)) {
             if (m_lateralLoggedKey != GraphKey(next)) {
                 m_lateralLoggedKey = GraphKey(next);
@@ -1393,7 +1380,7 @@ void CPushMpcFilter::AutoLoop()
             { std::lock_guard<std::mutex> lk(m_autoLock); m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
             continue;
         }
-        const bool up = !growStep && !lateral && IsUpgrade(cur, next);
+        const bool up = move.up;
         if (pm::AutoUpgradeHeldLadder(up, inputs || heldEnd, capOnlyInput || (askLowered && !inputsBase) || heldEnd, ladTickWord.pos)) { recTag(pm::kActKept); if (m_upHeldKey != GraphKey(next)) m_upHeldKey = GraphKey(next), Log(std::format("Auto: the plan {}x ({}) is an upgrade over the running {}x and waits while the FG ladder {}{}: kept as it runs until the ladder is back at full groups [P501/P667/P756]", next.multiplier, Narrow(GraphKey(next)), cur.multiplier, ladTickWord.pos.level > 0 ? std::format("is off full groups (level {})", ladTickWord.pos.level) : std::string(ladTickWord.pos.rung2On ? "carries the load on rung 2" : "runs the half-step"), inputs || heldEnd ? " (its only input, a cap or ask change, does not lift the hold)" : "")); continue; } else m_upHeldKey.clear();   // S3b: tagged every tick, logged once per held plan   // P756: + off full (level > 0), a cap-only input no bypass there   // P667: the half too (the lift comes as an input change)   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
         // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::reload::SwapRetry), and after its last try
         // stays off (the running graph plays on); a display change is never held (it rebuilds in place)
@@ -1440,7 +1427,7 @@ void CPushMpcFilter::AutoLoop()
         }
         // OSD-M2: the one decision record names this switch for the log and the on-screen change line (no second chain)
         whyIn.routeDue = routeDue; whyIn.routeCounted = routeCounted; whyIn.growStep = growStep; whyIn.nrCut = nrDue; whyIn.heldEnd = heldEnd;
-        whyIn.contentChange = contentChange; whyIn.contentClass = src.contentClass; whyIn.lateral = lateral; whyIn.up = up; whyIn.down = IsUpgrade(next, cur);
+        whyIn.contentChange = contentChange; whyIn.contentClass = src.contentClass; whyIn.lateral = lateral; whyIn.up = up; whyIn.down = pm::IsUpgrade(next, cur);
         const pm::AutoWhy rec = pm::AutoWhyOf(whyIn);
         const char* why = rec.dyn == pm::AutoWhyDyn::Route ? routeWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Nr ? nrWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Ladder ? ladWhy.c_str() : rec.log;
         OsdWhyIs(rec.osd, rec.what);

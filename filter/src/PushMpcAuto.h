@@ -241,15 +241,6 @@ private:
     int m_key = -1, m_n = 0, m_head = 0, m_held = 0, m_sinceModel = 1 << 20;
     uint64_t m_stamp = 0;
 };
-// P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
-// (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
-// settle, or while the running plan is over budget (the admission stepped down or rung 2 carries it); never from "room for
-// more" and never on a route arm alone.
-inline bool LateralTrade(int fromQ, int toQ, int fromL, int toL)
-{
-    return (toQ > fromQ && toL < fromL) || (toQ < fromQ && toL > fromL);
-}
-inline bool LateralApplies(bool inputs, bool contentSettle, bool overBudget) { return inputs || contentSettle || overBudget; }
 
 // Round 12b (orchestrator, 2026-11-30): a grown route term also applies at once when frame generation keeps its
 // multiplier and method but steps its quality down (VFG High -> Medium -> Low, PushFlow Quality -> Balanced -> Fast,
