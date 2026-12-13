@@ -116,6 +116,12 @@ inline bool CostPathWaits(const CostWaitFacts& f)
 struct RouteTermFacts { bool counted, seenCounted; double nowMs; };
 // the same dwell's verdict on the tick: an arm / disarm (switchOrGone) not yet held that long is not taken; an input change decides at once
 inline bool RouteDwellHolds(bool dwellOk, bool inputs, bool switchOrGone) { return !dwellOk && !inputs && switchOrGone; }
+// a09 (d): the path that applies a plan differing from the running graph, in the tick's order: the route's own switch (no input
+// change), a growth step-down, Neural Rendering's switch-off at the cut (no input change), a held ladder lowering that lands; None =
+// the regular way (the measured-cost path, or the input change). The filter's apply chain and the decision record (AutoWhyOf) read it
+enum class ApplyPath { None, Route, Grow, NrCut, HeldEnd };
+inline ApplyPath ApplyPathOf(bool inputs, bool routeDue, bool growStep, bool nrDue, bool heldEnd)
+{ return !inputs && routeDue ? ApplyPath::Route : growStep ? ApplyPath::Grow : nrDue && !inputs ? ApplyPath::NrCut : heldEnd ? ApplyPath::HeldEnd : ApplyPath::None; }
 inline bool RouteTermHeld(RouteDwell& dwell, const RouteTermFacts& f)
 {
     const bool settled = dwell.Settled(f.counted, f.nowMs);

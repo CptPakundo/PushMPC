@@ -1395,7 +1395,8 @@ void CPushMpcFilter::AutoLoop()
                 continue;
             }
         }
-        if (!inputs && routeDue) {
+        const pm::step::ApplyPath path = pm::step::ApplyPathOf(inputs, routeDue, growStep, nrDue, heldEnd);   // a09 (d): the record below reads it too
+        if (path == pm::step::ApplyPath::Route) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
             if (it != m_failedUpgrades.end() && pm::step::FailedUpgradeBarred(true, QpcMs(q - it->second))) {
@@ -1404,14 +1405,14 @@ void CPushMpcFilter::AutoLoop()
                 continue;
             }
             m_lastCostChangeQpc = q;   // the measured-cost path waits its 20 s from this switch
-        } else if (growStep) {
+        } else if (path == pm::step::ApplyPath::Grow) {
             recTag(pm::kActReCost), Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation steps down to {}x {} (was {}x {})",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, Narrow(pm::QualityName(FgOf(next).fgMethod, FgOf(next).fgQuality)), cur.multiplier, Narrow(pm::QualityName(FgOf(cur).fgMethod, FgOf(cur).fgQuality))));
             m_lastCostChangeQpc = q;   // as the route's switch: the measured-cost path waits its 20 s from here
-        } else if (nrDue && !inputs) {
+        } else if (path == pm::step::ApplyPath::NrCut) {
             nrWhy = std::format("Neural Rendering {}: hand-drawn animation, off at the scene cut", Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))));
             m_lastCostChangeQpc = q;   // W3c-2: no measured-cost wait (the record names the NR cut)
-        } else if (heldEnd) {
+        } else if (path == pm::step::ApplyPath::HeldEnd) {
             ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
         } else if (!inputs && !swapRetryDue && !pm::SameGraph(pm::GraphPart(next), pm::GraphPart(cur))) {
             // measured costs only (HDRC-2d7: a live-only difference, e.g. the display peak's 0 -> reading, costs nothing: never paced;
@@ -1423,7 +1424,7 @@ void CPushMpcFilter::AutoLoop()
             m_lastCostChangeQpc = q;
         }
         // OSD-M2: the one decision record names this switch for the log and the on-screen change line (no second chain)
-        whyIn.routeDue = routeDue; whyIn.routeCounted = routeCounted; whyIn.growStep = growStep; whyIn.nrCut = nrDue; whyIn.heldEnd = heldEnd;
+        whyIn.path = path; whyIn.routeCounted = routeCounted;
         whyIn.contentChange = contentChange; whyIn.contentClass = src.contentClass; whyIn.lateral = lateral; whyIn.up = up; whyIn.down = pm::IsUpgrade(next, cur);
         const pm::AutoWhy rec = pm::AutoWhyOf(whyIn);
         const char* why = rec.dyn == pm::AutoWhyDyn::Route ? routeWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Nr ? nrWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Ladder ? ladWhy.c_str() : rec.log;

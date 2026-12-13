@@ -641,10 +641,10 @@ LOGIC_MODULE(osd)
         const AutoWhy fs = rec([](AutoWhyIn& in) { in.inputs = true; });   // CAD-10: a seen-cadence move alone (no ask): a named reason, never empty
         check(fr.osd == OsdWhy::SourceRate && fs.osd == OsdWhy::SourceRate && *fs.log, L"OSD-M2 input with no setting, display or speed change (or a seen-cadence move alone): the video's frame rate", OsdWhyText(fs.osd));
         // NR off at the scene cut (hand-drawn): the record's Content reason with its content word; the log text is the loop's NR line
-        const AutoWhy nr = rec([](AutoWhyIn& in) { in.nrCut = true; in.contentClass = 3; });
+        const AutoWhy nr = rec([](AutoWhyIn& in) { in.path = pm::step::ApplyPath::NrCut; in.contentClass = 3; });
         check(nr.osd == OsdWhy::Content && std::wstring(nr.what) == L"hand-drawn animation" && nr.dyn == AutoWhyDyn::Nr, L"OSD-M2 NR off at the cut: picture measured, hand-drawn animation", nr.what);
         // a held ladder lowering lands after Auto's hold: the GPU has room (the ladder's recovery)
-        const AutoWhy he = rec([](AutoWhyIn& in) { in.heldEnd = true; });
+        const AutoWhy he = rec([](AutoWhyIn& in) { in.path = pm::step::ApplyPath::HeldEnd; });
         check(he.osd == OsdWhy::GpuRoom && he.dyn == AutoWhyDyn::Ladder, L"OSD-M2 held ladder lowering lands: the GPU has room for more", OsdWhyText(he.osd));
         // the ladder's cost ask alone: a step = the GPU could not keep up; a lowered ask (recovery) = room for more
         const AutoWhy ls = rec([](AutoWhyIn& in) { in.inputs = in.ask = true; });
