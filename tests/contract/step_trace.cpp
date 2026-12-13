@@ -45,35 +45,39 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     for (int i = 0; i < t.scrN; ++i) { const pm::step::TraceScr& w = t.scr[i]; g.h[i] = { w.expected, w.drawn, w.rdrop, (w.bits & 1) != 0, (w.bits & 2) != 0, (w.bits & 4) != 0, (w.bits & 8) != 0, pm::ScrUnknown(w.bits >> 4) }; }
     g.n = t.scrN; return g;
 }
-// a row with the record (flags kRecCtl) goes through the tick's own path: its entry exits (pm::step::TickEntry, R22: the facts gate included)
-// and the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the gate's two words (R26; its flag only cross-checks), the core's swap age, the entry
-// grace and the screen gate come from the record; this side keeps only the flush exit. graceAbove = the seeded fault's knob (0 = the code's
-// "grace > 0"); busyRun = the busy-lock windows in a row, carried from row to row as the host carries it (-1 unknown: chain start)
+// a row with the record (flags kRecCtl) goes through the tick's one entry (pm::step::TickDecide, a10: the filter runs the same entry beside
+// its own composition): its entry exits (R22: the facts gate included), the flush, the window. The mode / flush / running / new-graph flags,
+// the lock, the gate's two words (R26; its flag only cross-checks), the core's swap age, the entry grace and the screen gate come from the
+// record. graceAbove = the seeded fault's knob (0 = the code's "grace > 0"); busyRun = the busy-lock windows in a row, carried from row to
+// row as the host carries it (-1 unknown: chain start). The move is not replayed: the record holds no move facts (MoveFacts)
 Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int& busyRun)
 {
-    const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry;
-    const Entry en = pm::step::TickEntry((x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive),
-        [&] { return x.lock != 0; }, [&] { return x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow)); }, busyRun);   // R26: the gate's compare on its recorded words (-1: not reached)
-    if ((en == Entry::FactsMoved) != ((x.flags & pm::kRecFactsMoved) != 0)) return { Cls::Contradicts };   // the flag: a cross-check only
-    if (en == Entry::NotJudged) return { Cls::NotJudged };
-    if (en == Entry::FactsMoved) return { Cls::LeftOut };
-    if (en != Entry::Locked && busyWas < 0) { busyRun = -1; return { Cls::Undetermined, "busy run (chain start)" }; }
-    if (en == Entry::Busy) return { Cls::LeftOut };
-    if ((x.flags & pm::kRecFlushed) || !(x.flags & pm::kRecRunning)) return { Cls::NotJudged };
-    pm::step::Evidence e; pm::step::Pace p; pm::step::WindowFacts f;
-    e.scr = Gate(x);   // recorded after this window's push: taken back (the step pushes it again), or the row before where a step reset it at the exit
-    if (e.scr.n > 0) { for (int i = 0; i + 1 < e.scr.n; ++i) e.scr.h[i] = e.scr.h[i + 1]; --e.scr.n; }
-    else if (prev && prev->rec.has) e.scr = Gate(prev->rec);
-    else if (r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50) return { Cls::Undetermined, "screen gate history (8 windows)" };
-    e.histN = x.histIn; e.good = x.goodIn;
-    f.grace = x.graceIn - graceAbove; f.w = r.w; f.swap = r.swap; f.swap.coreMs = x.swapAgeMs; f.scr = Scr(r); f.screenOn = r.w.scr.qpState == 1;
-    f.fullFits = r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget;
-    using pm::step::WinClass;
-    const WinClass k = pm::step::Classify(e, p, f).cls;
-    if (k == WinClass::Backstop) return { Cls::Judged };
-    if (k == WinClass::Overlap || k == WinClass::HoldExcuse || k == WinClass::Grace) return { Cls::LeftOut };
+    const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry; using pm::step::Exit;
+    pm::step::TickState s; pm::step::TickFacts f; s.busyRun = busyRun;
+    f.judged = (x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive);
+    f.lock = x.lock != 0; f.moved = x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow));   // R26: the gate's compare on its recorded words (-1: not reached)
+    f.flushed = (x.flags & pm::kRecFlushed) != 0; f.w.running = (x.flags & pm::kRecRunning) != 0;
+    s.e.scr = Gate(x);   // recorded after this window's push: taken back (the step pushes it again), or the row before where a step reset it at the exit
+    bool gateBlind = false;
+    if (s.e.scr.n > 0) { for (int i = 0; i + 1 < s.e.scr.n; ++i) s.e.scr.h[i] = s.e.scr.h[i + 1]; --s.e.scr.n; }
+    else if (prev && prev->rec.has) s.e.scr = Gate(prev->rec);
+    else gateBlind = r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50;
+    s.e.histN = x.histIn; s.e.good = x.goodIn;
+    f.w.grace = x.graceIn - graceAbove; f.w.w = r.w; f.w.swap = r.swap; f.w.swap.coreMs = x.swapAgeMs; f.w.scr = Scr(r); f.w.screenOn = r.w.scr.qpState == 1;
+    f.w.fullFits = r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget;
+    const pm::step::TickOut o = pm::step::TickDecide(s, f);
+    busyRun = o.s.busyRun;
+    if ((o.entry == Entry::FactsMoved) != ((x.flags & pm::kRecFactsMoved) != 0)) return { Cls::Contradicts };   // the flag: a cross-check only
+    if (o.exit == Exit::NotJudged) return { Cls::NotJudged };
+    if (o.exit == Exit::FactsMoved) return { Cls::LeftOut };
+    if (o.entry != Entry::Locked && busyWas < 0) { busyRun = -1; return { Cls::Undetermined, "busy run (chain start)" }; }
+    if (o.exit == Exit::Busy) return { Cls::LeftOut };
+    if (o.exit == Exit::Flush || o.exit == Exit::NotRunning) return { Cls::NotJudged };
+    if (gateBlind) return { Cls::Undetermined, "screen gate history (8 windows)" };
+    if (o.exit == Exit::Backstop) return { Cls::Judged };
+    if (o.exit == Exit::Overlap || o.exit == Exit::HoldExcuse || o.exit == Exit::Grace) return { Cls::LeftOut };
     if (r.cost.busyRun >= 3) return { Cls::Undetermined, "busy-lock swap path inputs" };
-    if (k != WinClass::Judged) return { Cls::LeftOut };
+    if (o.exit != Exit::Judged) return { Cls::LeftOut };
     if (x.flags & pm::kRecNewGraph) return { Cls::Undetermined, "new graph in the window (a step's store may be lost)" };
     return { Cls::Judged };
 }
