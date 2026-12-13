@@ -562,7 +562,9 @@ void CPushMpcFilter::AdmissionTick()
     auto stepDown = [&](const pm::step::Plan& mv, const char* rule) {
         if (mv.kind == Move::Held) {   // P648 / P681 / P749: no step, reset, count or trace row
             if (mv.postLand && m_ladHoldLogged != mf.landSerial) { m_ladHoldLogged = mf.landSerial; Log("FG ladder: a landing or an upscaler give-up came in and Auto has not republished the upscaler step yet -> no rung for up to 1 s [P749/P773]"); }
-            shadow(nullptr, 2);   // a10: no row, the entry's move is Held too
+            shadow(nullptr, 2);   // a10: the entry's move is Held too
+            // S2b: the record's row (a locked window: a replay carries the busy count through it); not trace(): no swap-trace window
+            admAction = "held"; admCsv(mv.postLand ? "held: a landing Auto has not republished yet (no step)" : "held: a ladder step is pending (no step)", 2);
             return;
         }
         if (!carry(mv, "step down dropped: a new graph came in")) return;
