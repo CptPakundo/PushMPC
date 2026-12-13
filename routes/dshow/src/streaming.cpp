@@ -64,7 +64,7 @@ STDMETHODIMP CPushMpcFilter::Pause()
     if (was == State_Stopped && !m_graphLogged) { m_graphLogged = true; LogGraph(); }
     // a PushMPC player starts: once per process, the Plex proxy / libmpv swaps are re-checked after an app update
     // (hidden, not elevated; a UAC prompt only when one must go back in). Replaces the elevated logon tasks.
-    if (was == State_Stopped && pm::MaybeRecheckRoutes()) Log("route re-check started (pushmpc-install.ps1 recheck)");
+    if (was == State_Stopped) pm::PostLaunch([] { if (pm::MaybeRecheckRoutes()) Log("route re-check started (pushmpc-install.ps1 recheck)"); });   // S6a: never on the graph thread
     return hr;
 }
 std::wstring CPushMpcFilter::UpstreamChain()

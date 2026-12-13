@@ -191,7 +191,7 @@ public:
             return TRUE;
         }
         if (msg == WM_COMMAND && HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_CHECKUPD) {
-            const bool ok = pm::LaunchUpdater(L"--check");
+            const bool ok = GetFileAttributesW(pm::UpdaterPath().c_str()) != INVALID_FILE_ATTRIBUTES && pm::PostLaunch([] { pm::LaunchUpdater(L"--check"); });   // S6a: never on the UI thread
             SetDlgItemTextW(m_Dlg, IDC_AB_UPD_NOTE, ok ? L"Checking..." : L"The updater is not installed");
             if (ok) SetTimer(m_Dlg, kUpdateTimer, kUpdateTimerMs, nullptr);
             return TRUE;
@@ -199,7 +199,7 @@ public:
         if (msg == WM_COMMAND && !m_loadingUpd && ((HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_AUTOUPD) || (HIWORD(w) == CBN_SELCHANGE && LOWORD(w) == IDC_AB_CHANNEL))) {
             pm::WriteUpdatePrefs(IsDlgButtonChecked(m_Dlg, IDC_AB_AUTOUPD) == BST_CHECKED, ComboSel(m_Dlg, IDC_AB_CHANNEL) == 1 ? L"Beta" : L"Stable");
             // the updater's logon task exists only while automatic updates are on
-            if (HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_AUTOUPD) pm::LaunchUpdater(L"--sync-task");
+            if (HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_AUTOUPD) pm::PostLaunch([] { pm::LaunchUpdater(L"--sync-task"); });
             return TRUE;
         }
         if (msg == WM_COMMAND && HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_OPENLOG) {

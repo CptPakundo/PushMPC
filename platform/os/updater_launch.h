@@ -13,21 +13,28 @@
 
 namespace pm {
 
+// S6a: the one process start of every launch here: outside the player's job where allowed (else inside it), no window (hide: the
+// child's first window hidden too), handles closed at once
+inline bool StartHidden(const std::wstring& exe, std::wstring cmd, DWORD flags, bool hide = false)
+{
+    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+    if (hide) { si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE; }
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi)
+        && !CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &si, &pi))
+        return false;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return true;
+}
 // detached, below-normal priority, no window; false when the updater is not there. --parent-pid: the updater
 // stops (a download is cancelled, no install starts) when this player process exits, so nothing keeps running or
 // downloading once the player is closed.
 inline bool LaunchUpdaterAt(const std::wstring& exe, const wchar_t* arg)
 {
-    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-    std::wstring cmd = L"\"" + exe + L"\" " + arg + L" --parent-pid " + std::to_wstring(GetCurrentProcessId());
-    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_BREAKAWAY_FROM_JOB,
-                        nullptr, nullptr, &si, &pi)
-        && !CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi))
-        return false;
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return true;
+    return GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES &&
+           StartHidden(exe, L"\"" + exe + L"\" " + arg + L" --parent-pid " + std::to_wstring(GetCurrentProcessId()), DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
 }
+// S6a: the one worker of every launch here (the About page's buttons, the route recheck, the automatic check): never on the asking thread
+template <class F> bool PostLaunch(F job) { job(); return true; }
 
 using UpdaterStart = bool (*)(const wchar_t* arg);              // the launch (a fake in the contract)
 using UpdaterDone = void (*)(bool launched, double launchMs);   // after the attempt: launched, the launch's own time
