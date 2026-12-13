@@ -25,6 +25,7 @@ const OUT = {
     pps1: 'scripts/pm_players.ps1',
     psh: 'scripts/pm_players.sh',
     comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
+    cat: 'logic/components/catalogue.h',   // the same file's whole catalogue + gpu.json's named facts (CM1)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
     jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes, the page's texts per row and its tabs (PmSettings)
 };
@@ -313,22 +314,44 @@ function genPlayersSh(p) {
 }
 
 // ---- component list (schema/components.json, round UPD-2): the contract lives here, as names' does in load()
+const isRelease = (r) => r.source === 'release';
+// the named facts a row may select on: every schema/gpu.json family and chip column (one owner per fact)
+function gpuFacts() {
+    const g = JSON.parse(fs.readFileSync(path.join(root, 'schema/gpu.json'), 'utf8')), skip = new Set(['id', 'name', 'vendor', 'first', 'last']);
+    return new Set([...g.families, ...g.chips].flatMap((r) => Object.keys(r).filter((k) => !skip.has(k))));
+}
+// a pin file's part: the dotted key path inside the JSON (undefined = absent)
+const pinPart = (pin, key) => key.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), JSON.parse(fs.readFileSync(path.join(root, 'scripts', pin), 'utf8')));
 function loadComponents(file) {
-    const c = JSON.parse(fs.readFileSync(file || path.join(root, 'schema/components.json'), 'utf8')), E = c.enums;
+    const c = JSON.parse(fs.readFileSync(file || path.join(root, 'schema/components.json'), 'utf8')), E = c.enums, K = c.catalogue, facts = gpuFacts();
     const fail = (r, what) => { throw new Error(`components.json ${(r && r.id) || '?'}: ${what}`); };
     if (!Number.isInteger(c.feedSchema) || c.feedSchema < 2) fail(null, 'feedSchema must be an integer >= 2');
     const seen = new Set(), slots = new Set();
     for (const r of c.components) {
-        for (const f of ['id', 'folder', 'rollback']) if (typeof r[f] !== 'string' || !r[f]) fail(r, `${f} missing`);
-        if (!/^[a-z0-9-]+$/.test(r.id)) fail(r, 'id must be a-z 0-9 -');
+        if (typeof r.id !== 'string' || !/^[a-z0-9-]+$/.test(r.id)) fail(r, 'id must be a-z 0-9 -');
         if (seen.has(r.id)) fail(r, 'duplicate id');
-        for (const f of Object.keys(E)) if (!E[f].includes(r[f])) fail(r, `${f} '${r[f]}' not in enums.${f}`);
-        if (typeof r.experimental !== 'boolean') fail(r, 'experimental must be true or false');
+        if (!K.type.includes(r.type)) fail(r, `type '${r.type}' not in catalogue.type`);
         if (!Array.isArray(r.requires)) fail(r, 'requires must be a list');
         // row order = apply order: what a row requires is listed (and so applied) before it; this also rules out cycles
         for (const q of r.requires) if (!seen.has(q)) fail(r, `requires '${q}' is not an earlier row`);
-        if (slots.has(r.rollback) || r.rollback === r.folder) fail(r, `rollback slot '${r.rollback}' is not its own`);
-        seen.add(r.id); slots.add(r.rollback);
+        if (isRelease(r)) {   // an updatable unit of release.json: the update fields; its provision follows install
+            for (const f of ['folder', 'rollback']) if (typeof r[f] !== 'string' || !r[f]) fail(r, `${f} missing`);
+            for (const f of Object.keys(E)) if (!E[f].includes(r[f])) fail(r, `${f} '${r[f]}' not in enums.${f}`);
+            if (typeof r.experimental !== 'boolean') fail(r, 'experimental must be true or false');
+            if ('provision' in r || 'applies' in r) fail(r, 'a release row takes its provision from install');
+            if (slots.has(r.rollback) || r.rollback === r.folder) fail(r, `rollback slot '${r.rollback}' is not its own`);
+            slots.add(r.rollback);
+        } else {
+            const s = r.source || {}, a = r.applies || {};
+            if (s.executor ? !fs.existsSync(path.join(root, 'scripts', s.executor)) : !(s.pin && s.key && fs.existsSync(path.join(root, 'scripts', s.pin)) && pinPart(s.pin, s.key) !== undefined))
+                fail(r, `source ${JSON.stringify(r.source)} is not a scripts/ executor or a pin file + key`);
+            if (!K.provision.includes(r.provision)) fail(r, `provision '${r.provision}' not in catalogue.provision`);
+            for (const k of Object.keys(a)) if (!['fact', 'package', 'unlocks'].includes(k)) fail(r, `applies.${k} is not a selector`);
+            const named = [a.fact && a.fact.split('=')[0], ...(a.unlocks || []).filter((u) => u.startsWith('@')).map((u) => u.slice(1))].filter(Boolean);
+            for (const f of named) if (!facts.has(f)) fail(r, `applies fact '${f}' is not a gpu.json column`);
+            for (const p of a.package || []) if (!K.package.includes(p)) fail(r, `package '${p}' not in catalogue.package`);
+        }
+        seen.add(r.id);
     }
     for (const r of c.components) if (slots.has(r.folder)) fail(r, `folder '${r.folder}' is a rollback slot`);
     return c;
@@ -337,7 +360,7 @@ function loadComponents(file) {
 // A release.json (parsed) against the entry contract: "" = valid, else the first problem. Every entry names a listed
 // component; a vendor-variant unit has one entry per vendor; hashes are 64 hex; files = [{path, sha256, size}].
 function checkRelease(rel, c = loadComponents()) {
-    const ids = new Map(c.components.map((r) => [r.id, r])), E = c.entry, hex = /^[0-9A-Fa-f]{64}$/, keys = new Set();
+    const ids = new Map(c.components.filter(isRelease).map((r) => [r.id, r])), E = c.entry, hex = /^[0-9A-Fa-f]{64}$/, keys = new Set();
     if (!Number.isInteger(rel.schema) || rel.schema < 2 || rel.schema > c.feedSchema) return `schema ${rel.schema} not in 2..${c.feedSchema}`;
     if (!Array.isArray(rel.components)) return 'no components';
     for (const e of rel.components) {
@@ -376,17 +399,39 @@ function genComponentsH(c) {
     L.push('', 'struct Row { const char* id; Kind kind; const char* folder; const char* rollback; const char* needs;   // needs = "requires" in components.json, "|"-separated (requires is a C++20 keyword)',
         '             Variant variant; Install install; Check check; Signature signature; bool experimental; };', '',
         `inline constexpr int kFeedSchema = ${c.feedSchema};`, 'inline constexpr Row kRows[] = {');
-    for (const r of c.components) {
+    const rel = c.components.filter(isRelease);
+    for (const r of rel) {
         L.push(`    { ${q(r.id)}, ${en('kind', r.kind)}, ${q(r.folder)}, ${q(r.rollback)}, ${q(r.requires.join('|'))}, ${en('variant', r.variant)}, `
             + `${en('install', r.install)}, ${en('check', r.check)}, ${en('signature', r.signature)}, ${r.experimental} },`);
     }
-    L.push('};', `inline constexpr int kRowCount = ${c.components.length};`, '', '} }  // namespace pm::components', '');
+    L.push('};', `inline constexpr int kRowCount = ${rel.length};`, '', '} }  // namespace pm::components', '');
     return L.join('\n');
+}
+// the whole catalogue (every row) + every gpu.json family / chip column as a named fact, for logic/components
+function genCatalogueH(c) {
+    const q = (s) => `"${cEsc(String(s))}"`, up = (v) => v.replace(/(^|-)(.)/g, (m, d, x) => x.toUpperCase());
+    const g = JSON.parse(fs.readFileSync(path.join(root, 'schema/gpu.json'), 'utf8')), skip = new Set(['id', 'name', 'vendor', 'first', 'last']);
+    const val = (v) => (v === true ? '1' : v === false || v === 0 || v === '' ? null : String(v));
+    const facts = [...g.families.flatMap((f, i) => Object.entries(f).filter(([k, v]) => !skip.has(k) && val(v)).map(([k, v]) => `    { ${i}, "", ${q(k)}, ${q(val(v))} },`)),
+        ...g.chips.flatMap((ch) => Object.entries(ch).filter(([k, v]) => !skip.has(k) && val(v)).map(([k, v]) => `    { -1, ${q(ch.name)}, ${q(k)}, ${q(val(v))} },`))];
+    const src = (r) => (isRelease(r) ? 'release' : r.source.executor ? `executor:${r.source.executor}` : `pin:${r.source.pin}#${r.source.key}`);
+    const prov = (r) => (isRelease(r) ? (r.install === 'required' ? 'required' : 'offer') : r.provision);
+    return [`// ${CHEAD}`, '// The component catalogue (CM1): every row of schema/components.json in apply order, and the named facts its applies',
+        '// selectors read (every schema/gpu.json family / chip column; a chip row wins over its family\'s). Read by logic/components/components.h.',
+        '#pragma once', '#include <cstdint>', '', 'namespace pm { namespace components {', '',
+        `enum class Type { ${c.catalogue.type.map(up).join(', ')} };`, `enum class Provision { ${c.catalogue.provision.map(up).join(', ')} };`,
+        '// needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact\'s value',
+        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; };',
+        'inline constexpr Item kCatalogue[] = {',
+        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))} },`; }),
+        '};', '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
+        'struct Fact { int family; const char* chip; const char* key; const char* value; };', 'inline constexpr Fact kFacts[] = {', ...facts, '};', '',
+        '} }  // namespace pm::components', ''].join('\n');
 }
 
 function generate(j, p = loadPlayers(), c = loadComponents()) {
     return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
-        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.js]: genJs(j) };
+        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c), [OUT.js]: genJs(j) };
 }
 
 // ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type
