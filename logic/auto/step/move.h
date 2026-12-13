@@ -375,10 +375,5 @@ template <class Gather, class Store> TickOut TickDecide(TickState s, TickFacts& 
     default: o.mv = PlanJudged(s.e, s.p, s.r, o.win, f.m, P); return put(Exit::Judged, MoveWhy(o.mv.kind), 2);
     }
 }
-// the beside-call's account (the host's): ticks compared, mismatched, not comparable (a store lost to a new graph), the entry's time
-struct TickShadow {
-    uint64_t ticks = 0, mism = 0, lost = 0; double sumUs = 0.0, maxUs = 0.0;
-    bool Count(bool same, double us) { ++ticks; sumUs += us; maxUs = us > maxUs ? us : maxUs; if (same) return false; ++mism; return (mism & (mism - 1)) == 0; }   // true: log it (the 1st, 2nd, 4th, ... mismatch)
-};
 
 }  // namespace pm::step
