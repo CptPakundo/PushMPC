@@ -348,6 +348,31 @@ LOGIC_MODULE(plan) {
         if (perf == 0 || vis != 0) std::printf("  plan S10 nr.size rung on the real Decide: Performance rows publishing > 5: %d (want > 0), Visuals: %d (want 0)\n", perf, vis);
         CHECK(perf > 0 && vis == 0);
     }
+    // S11: Decide's NR size steps are the data's nr.size levels (one parser): a types file whose second level is 720p (native "3"), read at
+    // run time by the same parser, moves NR to 720p at code 6 (nr.size tier 1) on the real Decide; a level the parser cannot read fails
+    // the parse with its reason (no silent clamp)
+    {
+        auto bytes = [](std::string_view id) { for (auto& f : policy::builtin::kFiles) if (std::string_view(f.id) == id) return std::string(f.bytes); return std::string(); };
+        auto withLevel = [&](const std::string& native) {
+            std::string t = bytes("types"); const std::string a = "{\"id\": \"5\", \"native\": \"5\"}"; const size_t at = t.find(a);
+            if (at != std::string::npos) t.replace(at, a.size(), "{\"id\": \"5\", \"native\": \"" + native + "\"}");
+            return t; };
+        int moved = 0, other = 0;
+        for (int p = 0; p < 2; ++p) {
+            const LadderOrder t720 = LadderOrderParse(withLevel("3"), bytes(p ? "smoothness" : "visuals"), policy::builtin::kBinaryVersion);
+            for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) {
+                Settings s; s.preset = AutoPreset(p); s.cleanUp = kNrAuto; s.nrPriority = NrPriority::Performance;
+                Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
+                Gpu g = MakeGpu(kGpus[gi]); g.core = {}; Costs c; c.card = CardFactor(g.name, g.family); Running run; run.ladderUpCap = 6;
+                const Choice a = Decide(s, src, kDisps[di].d, c, g, run), b = Decide(t720, s, src, kDisps[di].d, c, g, run);
+                if (a.nrDials.size != b.nrDials.size) ++(b.nrDials.size == kNrSize720 ? moved : other);
+            }
+        }
+        const LadderOrder bogus = LadderOrderParse(withLevel("bogus"), bytes("visuals"), policy::builtin::kBinaryVersion);
+        const bool named = !bogus.ok && bogus.err.find("nr.size") != std::string::npos;
+        if (moved == 0 || other || !named) std::printf("  plan S11 nr.size data: moved %d (want > 0), other %d (want 0), bogus ok %d (%s)\n", moved, other, int(bogus.ok), bogus.err.c_str());
+        CHECK(moved > 0 && other == 0 && named);
+    }
     // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
     // fps = StepTracker::Plan, cad = SeenFps), 4K 165 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every
     // other arm differs by one input, reaches its route and gets part A: built 0, and the multiplier of the same

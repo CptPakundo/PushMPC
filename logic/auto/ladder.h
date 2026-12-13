@@ -9,6 +9,7 @@
 #include "../settings/settings.h"   // AutoPreset
 #include "policy.h"                 // the parser and the walk (nextDown / nextUp)
 #include "policy_builtin.h"         // the built-in policies
+#include "nr_cost.h"                // S11: NrSizeDeclared, the natives the planner reads
 
 namespace pm {
 
@@ -26,7 +27,8 @@ inline int LadderCodes(const LadderOrder& o) { return o.rungs.empty() ? 0 : o.ru
 inline LadderOrder LadderOrderParse(const std::string& tb, const std::string& pb, const std::string& version)
 {
     LadderOrder o;
-    o.ok = policy::parseTypes(tb, version, nullptr, o.types, o.err) && policy::parsePolicy(pb, o.types, o.policy, o.err);
+    static const policy::Declared reads{ NrSizeDeclared() };   // S11: a native the planner cannot read fails here, with its reason
+    o.ok = policy::parseTypes(tb, version, &reads, o.types, o.err) && policy::parsePolicy(pb, o.types, o.policy, o.err);
     bool rate = false;
     for (const policy::Segment& g : o.policy.down) for (const policy::Segment& m : g.kind == policy::Segment::Auto ? g.members : std::vector<policy::Segment>{ g }) {
         const policy::Type* t = o.types.find(m.type);
@@ -58,18 +60,16 @@ inline std::string LadderOrderReport()
     for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) if (!LadderOrderOf(p).ok) r += (r.empty() ? "" : "; ") + LadderOrderOf(p).err;
     return r.empty() ? "ok" : "FAILED " + r;
 }
-// a16: the fill's order question: does the preset's start order (protected most first) take type `a` before type `b`? Not parsed (reported
+// a16: the fill's order question: does the order's start (protected most first) take type `a` before type `b`? Not parsed (reported
 // at start): false for every pair
-inline bool StartsBefore(AutoPreset p, std::string_view a, std::string_view b)
+inline bool StartsBefore(const LadderOrder& o, std::string_view a, std::string_view b)
 {
-    const LadderOrder& o = LadderOrderOf(p);
     const auto at = [&](std::string_view t) { return std::find_if(o.policy.start.begin(), o.policy.start.end(), [&](const policy::Segment& g) { return g.type == t; }) - o.policy.start.begin(); };
     return o.ok && at(a) < at(b);
 }
 // the code map (S10, from the data): a rung's tier under a code (0 = top; not a rung: 0), a rung's code for a tier, the log's step name
 inline const LadderRung* LadderRungOf(const LadderOrder& o, std::string_view type) { for (auto& r : o.rungs) if (r.type == type) return &r; return nullptr; }
 inline int CostTier(const LadderOrder& o, std::string_view type, int code) { const LadderRung* r = LadderRungOf(o, type); return r ? std::clamp(code - r->first + 1, 0, r->tiers) : 0; }
-inline int CostTier(AutoPreset p, std::string_view type, int code) { return CostTier(LadderOrderOf(p), type, code); }
 inline int CostCodeOf(const LadderOrder& o, std::string_view type, int tier) { const LadderRung* r = LadderRungOf(o, type); return r && tier > 0 ? r->first + tier - 1 : 0; }
 inline const char* LadderStepName(AutoPreset p, int code)
 {
