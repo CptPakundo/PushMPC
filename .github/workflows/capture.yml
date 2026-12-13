@@ -29,6 +29,8 @@ name: capture
 
 on:
   workflow_dispatch:
+    inputs:
+      kernels_run: { description: 'linux-nvl: run id of a mpv.yml or vsplugin.yml run with nvl-kernels-fatbin (empty = the one on this commit, else nvcc here)', default: '' }
   pull_request:
     paths: ['capture/**', 'routes/capture/**', 'logic/**', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h', 'pushmpc/include/pushmpc/pm_names_c.h', '.github/actions/apt/**']
 concurrency:
@@ -160,9 +162,10 @@ jobs:
         if: always()
         with: { name: capture-linux-x11-logs, path: /tmp/capture-*.log, if-no-files-found: ignore }
 
-  # the nvl engine (NVIDIA Video Effects) compiled in: the kernels' fatbin from the newest green run of the workflow that
-  # builds it (mpv.yml job nvl-kernels, else vsplugin.yml job nvl-linux: artifact nvl-kernels-fatbin), else
-  # nvcc from NVIDIA's apt repository builds it here. No GPU on the runner: the probe must refuse cleanly.
+  # the nvl engine (NVIDIA Video Effects) compiled in: the kernels' fatbin (artifact nvl-kernels-fatbin of mpv.yml job
+  # nvl-kernels or vsplugin.yml job nvl-linux) from the run given as kernels_run, else from a run on this very commit
+  # (scripts/ci-find-artifact.sh), else nvcc from NVIDIA's apt repository builds it here: never another commit's kernels.
+  # No GPU on the runner: the probe must refuse cleanly.
   linux-nvl:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -171,29 +174,27 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - { name: "Packages", uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: ninja-build pkg-config glslang-tools mesa-vulkan-drivers libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev wayland-protocols } }
-      - name: The kernels' fatbin (a green run's artifact, else nvcc)
-        env: { GH_TOKEN: '${{ github.token }}', REPO: '${{ github.repository }}' }
+      - name: The kernels' fatbin (the given run's or this commit's artifact)
+        id: k
+        env: { GH_TOKEN: '${{ github.token }}', GIVEN: '${{ inputs.kernels_run }}', SHA: '${{ github.event.pull_request.head.sha || github.sha }}' }
         run: |
           set -u
           mkdir -p fatbin
-          for wf in mpv.yml vsplugin.yml; do
-            id=$(gh api "repos/$REPO/actions/workflows/$wf/runs?status=success&per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null || true)
-            [ -n "$id" ] && [ "$id" != null ] || continue
-            # an artifact from before HUD Lock's exact module (no nvl_hudlock.fatbin) is not taken: nvcc then builds both
-            if gh run download "$id" -R "$REPO" -n nvl-kernels-fatbin -D fatbin 2>/dev/null && [ -f fatbin/nvl_kernels.fatbin ] && [ -f fatbin/nvl_hudlock.fatbin ]; then
-              echo "fatbin from $wf run $id"; echo "NVL_FATBIN=$PWD/fatbin/nvl_kernels.fatbin" >> "$GITHUB_ENV"; break
-            fi
-          done
-          if [ ! -f fatbin/nvl_kernels.fatbin ] || [ ! -f fatbin/nvl_hudlock.fatbin ]; then
-            rm -rf fatbin; mkdir -p fatbin
-            echo "::notice::no fatbin artifact: nvcc 12.8 from NVIDIA's apt repository builds the kernels"
-            wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
-            sudo dpkg -i cuda-keyring_1.1-1_all.deb
-            sudo apt-get update -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/cuda-ubuntu2404-x86_64.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
-            sudo apt-get install -y -qq --no-install-recommends cuda-nvcc-12-8 cuda-cudart-dev-12-8 >/dev/null
-            echo "CUDA_PATH=/usr/local/cuda-12.8" >> "$GITHUB_ENV"
-          fi
-          ls -la fatbin
+          # none on this commit is no failure here: the next step builds this commit's kernels
+          bash scripts/ci-find-artifact.sh nvl-kernels-fatbin "$GIVEN" "$SHA" > /tmp/kernels-run.txt || { echo "::notice::no nvl-kernels-fatbin artifact built from $SHA: nvcc 12.8 builds the kernels"; exit 0; }
+          cat /tmp/kernels-run.txt
+          run=$(sed -n 's/^run=//p' "$GITHUB_OUTPUT")
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n nvl-kernels-fatbin -D fatbin
+          [ -f fatbin/nvl_kernels.fatbin ] && [ -f fatbin/nvl_hudlock.fatbin ] || { echo "::error::run $run's nvl-kernels-fatbin lacks nvl_kernels.fatbin or nvl_hudlock.fatbin"; exit 1; }
+          echo "NVL_FATBIN=$PWD/fatbin/nvl_kernels.fatbin" >> "$GITHUB_ENV"; ls -la fatbin
+      - name: The kernels built here (nvcc 12.8 from NVIDIA's apt repository)
+        if: steps.k.outputs.run == ''
+        run: |
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/cuda-ubuntu2404-x86_64.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          sudo apt-get install -y -qq --no-install-recommends cuda-nvcc-12-8 cuda-cudart-dev-12-8 >/dev/null
+          echo "CUDA_PATH=/usr/local/cuda-12.8" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: vsplugin/build-nvl/_deps
