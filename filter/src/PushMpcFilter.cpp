@@ -804,7 +804,7 @@ void CPushMpcFilter::AutoLoop()
         using AX = pm::step::AutoExit; pm::step::AutoFacts af; AX ax = AX::Unset; pm::step::AutoOut ho;
         pm::AtExit autoShadow{ [&, cost0 = m_lastCostChangeQpc] {
             const int64_t t0 = Qpc(); const pm::step::AutoOut o = pm::step::AutoGate(af); const double us = QpcMs(Qpc() - t0) * 1000.0; ho.exit = ax; ho.costChanged = m_lastCostChangeQpc != cost0 && m_lastCostChangeQpc != 0;
-            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{} gate {} cost {}, the tick took exit {} retry {}/{}/{} gate {} cost {}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, int(ax), ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, us, m_autoShadow.mism, m_autoShadow.ticks));
+            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, us, m_autoShadow.mism, m_autoShadow.ticks));
         } };
         if ((af.quick = m_quickPhase)) { ax = AX::Quick; continue; }   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
