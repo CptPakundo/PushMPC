@@ -12,6 +12,6 @@
     "pushmpc/src/HeldFrames.h": 2037,
     "pushmpc/src/PushCoreGpu.cpp": 4529,
     "vsplugin/engines/apple/apple_engine.mm": 1606,
-    "vsplugin/engines/gpu/gpu_engine.cpp": 1840
+    "vsplugin/engines/gpu/gpu_engine.cpp": 1378
   }
 }
