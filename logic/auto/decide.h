@@ -329,7 +329,7 @@ inline double FillBudget(PlanState& p, Choice& r)
     // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
     // planned (the freed time never raises them: LadderCostNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
     // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
-    if (CostTier("deband", p.run.ladderUpCap) > 0 && r.deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
+    if (CostTier(s.preset, "deband", p.run.ladderUpCap) > 0 && r.deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
         p.debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
     }
 
@@ -346,7 +346,7 @@ inline double FillBudget(PlanState& p, Choice& r)
         const double keepMs = p.run.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
         const double flowRes = flowMs > 0 && fixedCost + guardMs + flowMs + p.vsr(p.level) <= r.budgetMs + keepMs ? flowMs : 0.0;
         // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
-        const int lvMax = 4 - CostTier("upscale.level", p.run.ladderUpCap);   // P801: codes 4 and 5 keep level 1 (kCostCodes)
+        const int lvMax = 4 - CostTier(s.preset, "upscale.level", p.run.ladderUpCap);   // P801: codes from level 1's on keep level 1 (the policy's rungs)
         while (p.level < lvMax && fixedCost + guardMs + flowRes + p.vsr(p.level + 1) <= r.budgetMs) ++p.level;
         if (p.level > lvMax) p.level = lvMax;
     }
@@ -430,7 +430,7 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     const bool asked = s.upscaler == Upscaler::Anime;
     if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= kFullHdH) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
-        const bool autoWants = s.upscaler == Upscaler::Auto && CostTier("upscale.anime", run.ladderUpCap) == 0 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
+        const bool autoWants = s.upscaler == Upscaler::Auto && CostTier(s.preset, "upscale.anime", run.ladderUpCap) == 0 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
@@ -630,12 +630,14 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     // Mpx). The measured-cost re-plan runs this same code, so over budget at run time lowers NR's size instead of the
     // multiplier. NR priority Visuals, Custom and an older core never move the size.
     if (nrDialsRun && s.nrPriority == NrPriority::Performance) {
-        // ruling S8c-1: the FG ladder's half starts the steps at the running size (never above the preset's work)
-        if (run.halfHold && run.nrRunningSize >= 0 && nrWorkMpxAt(run.nrRunningSize) <= nrWorkMpxAt(r.nrDials.size) + 1e-9) r.nrDials.size = run.nrRunningSize;
+        // ruling S8c-1: the FG ladder's half holds the running size (both ways: the half moves the multiplier only); S10: a cost code that
+        // reaches nr.size's tier t caps the top step at the data's level t (kNrSizeSteps: the same index as the data's nr.size levels)
+        if (run.halfHold && run.nrRunningSize >= 0) r.nrDials.size = run.nrRunningSize;
+        if (const int t = std::min(CostTier(s.preset, "nr.size", run.ladderUpCap), int(std::size(kNrSizeSteps)) - 1); t > 0 && nrWorkMpxAt(kNrSizeSteps[t]) < nrWorkMpxAt(r.nrDials.size) - 1e-9) r.nrDials.size = kNrSizeSteps[t];
         const double presetMpx = nrWorkMpxAt(r.nrDials.size), runMpx = run.nrRunningSize >= 0 ? nrWorkMpxAt(run.nrRunningSize) : 0.0;
         auto add = [&](int z) { const double mpx = nrWorkMpxAt(z); p.nrSteps.push_back({ z, nrMsAt(mpx), runMpx > 0 && mpx > runMpx + 1e-9 }); };
         add(r.nrDials.size);
-        for (int z : kNrSizeSteps) if (nrWorkMpxAt(z) < nrWorkMpxAt(p.nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
+        for (int z : kNrSizeSteps) if (!run.halfHold && nrWorkMpxAt(z) < nrWorkMpxAt(p.nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
     }
     // deband Auto must never cost a frame generation step, beside the holds and Neural Rendering
     if (debandAuto) {

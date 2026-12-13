@@ -98,23 +98,23 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
     else { a.offMs += dt; if (a.offMs >= kLiveGapResetMs) a.onMs = 0.0; }
     return a;
 }
-// P676 (B1) / a15: the FG ladder's next per-frame-cost step = the policy's next down edge among the cost types (kCostCodes), from
-// the tiers the taken code holds; the walk keeps fg.on, the running multiplier and the NR size (no path mid-video). base = Auto's
+// P676 (B1) / a15: the FG ladder's next per-frame-cost step = the policy's next down edge among its rungs (S10: from the data), from
+// the tiers the taken code holds; the walk keeps the half type (the running multiplier) and the other down types as facts. base = Auto's
 // plan this tick; trial(k) = Decide under Running.ladderUpCap k with the multiplier capped at the running one: an edge saves what
 // its code's plan saves when it keeps the multiplier, the FG method and quality (else nothing: passed through, P809 0 -> 5).
 // 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a pinned upscaler gives the same plan -> 0)
 template <class Trial> inline int LadderCostNext(const LadderOrder& o, const Choice& base, int taken, Trial&& trial)
 {
     if (base.multiplier < 2 || !o.ok) return 0;
-    policy::State s; s.facts = { { "fg.on", 0, 0 }, { "fg.multiplier", 0, 0 }, { "nr.size", 0, 0 } };
-    for (auto& c : kCostCodes) s.tier[c.type] = CostTier(c.type, taken);
+    policy::State s; s.facts = { { o.half, 0, 0 } }; for (auto& t : o.facts) s.facts.push_back({ t, 0, 0 });
+    for (auto& c : o.rungs) s.tier[c.type] = CostTier(o, c.type, taken);
     const policy::Answer a = policy::nextDown(o.types, o.policy, s, [&](const policy::Edge& e) {
-        const Choice t = trial(CostCodeOf(e.type, e.to));
+        const Choice t = trial(CostCodeOf(o, e.type, e.to));
         const bool cheaper = t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6;
         const double saves = cheaper ? base.predictedMs - t.predictedMs : 0.0;
         return costs::Estimate{ saves, saves, costs::Confidence::Measured };
     });
-    return a.edge.set() ? CostCodeOf(a.edge.type, a.edge.to) : 0;
+    return a.edge.set() ? CostCodeOf(o, a.edge.type, a.edge.to) : 0;
 }
 
 }  // namespace pm

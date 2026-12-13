@@ -156,12 +156,13 @@ struct Grid {
             }
         // ruling S8c-1: the FG ladder's half (word cap = the next lower k, no latch), its first tick through the real step, keeps the running tiers
         CoreIn hin; hin.display = &d; hin.visW = src.w; hin.visH = src.h;
-        if (const PushCoreSettings cur = ToCore<PushCoreSettings>(s, r, hin); autoM && fg && LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))) >= 2) {
+        // S10 (DR-L2): also with the cost grown since the plan (x1.6, the S8c probe's mixed view): the NR size neither rises nor falls
+        if (const PushCoreSettings cur = ToCore<PushCoreSettings>(s, r, hin); autoM && fg && LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))) >= 2) for (double load : { 1.0, 1.6 }) {
             step::PlanState st; const step::PlanFacts f{ 1000, 1000.0, LadderPos{ 0, false, true }, LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))), 0, false, 0, false, false, false, 0, true, cur.fgBackend, false, cur };
-            const Choice o = step::PlanTick(st, f, { s, src, d, c, g }).choice;
+            Costs l = c; l.card *= load; const Choice o = step::PlanTick(st, f, { s, src, d, l, g }).choice;
             Settings h = s; h.autoCap = st.capRead.resolved; const PushCoreSettings n = ToCore<PushCoreSettings>(h, o, hin);
-            const std::string what = id + " k" + std::to_string(cur.multiplier) + "->" + std::to_string(n.multiplier) + " fg " + std::to_string(cur.fgBackend) + "->" + std::to_string(n.fgBackend) + " nr " + std::to_string(cur.nrSize) + "->" + std::to_string(n.nrSize);
-            Expect("half.method", "the FG ladder's half re-plans at the running FG method", true, n.fgBackend == cur.fgBackend, what);
+            const std::string what = id + (load > 1.0 ? " x1.6" : "") + " k" + std::to_string(cur.multiplier) + "->" + std::to_string(n.multiplier) + " fg " + std::to_string(cur.fgBackend) + "->" + std::to_string(n.fgBackend) + " nr " + std::to_string(cur.nrSize) + "->" + std::to_string(n.nrSize);
+            Expect("half.method", "the FG ladder's half re-plans at the running FG method", load == 1.0, n.fgBackend == cur.fgBackend, what);
             Expect("half.nrSize", "the FG ladder's half re-plans at the running NR size", cur.nr && n.nr, n.nrSize == cur.nrSize, what);
         }
         // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks

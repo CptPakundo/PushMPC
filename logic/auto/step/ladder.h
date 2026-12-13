@@ -6,13 +6,13 @@
 #include <cstdint>
 #include <string>
 #include "window.h"
-#include "../plan_types.h"        // kCostCodes, CostTier, CostCodeOf, AutoPreset
+#include "../plan_types.h"        // AutoPreset
 #include "../ladder.h"            // the one reader of the built-in policies (LadderOrderOf) and the walk (nextDown / nextUp)
 
 namespace pm {
 
 // named for the numbers guard when the block moved here (values as before): the level word sent for rung 2, the rank of the 2X
-// midpoints in LadderRank (the cost codes: kCostCodes, plan_types.h)
+// midpoints in LadderRank (the cost codes: the policy's rungs, ../ladder.h)
 inline constexpr int kSentRung2 = 3, kRank2X = 3;
 
 // P333 (run r3-07, 12-05): Auto's step back from an upgrade that did not hold (the admission stepped down within 10 s of
@@ -223,7 +223,7 @@ struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pend
                    // P673: the per-frame-cost rung (a GATE in front of the frame-rate steps, no rank of its own): asked = pending (pos
                    // unchanged, rate held), the ask code; taken = landed (no re-ask); dead = gave up (the next down step is the half)
                    // P676: taken is the landed CODE (0 = none): a tighter (larger) code published later re-arms the rung, bounded by
-                   // kLadderUpCapMax; after landed the ask (the cap) stays in force, after a give-up it falls back to the last landed code (0 = withdrawn)
+                   // the policy's last code (LadderCodes); after landed the ask (the cap) stays in force, after a give-up it falls back to the last landed code (0 = withdrawn)
                    bool costPending = false; double costPendingMs = 0.0; int costAsk = 0; int costTaken = 0; bool costDead = false;
                    // P764 (orchestrator 12-06): a failed LOWERING (the recovery's dearer ask gave up) blocks only further lowering;
                    // the down ask (a cheaper code under load) stays alive, so the upscaler step stays the first rung
@@ -327,8 +327,8 @@ inline bool LadderSwapStartDrop(bool swapNow, int planAsk, bool planPend, int as
 // P667: the ladder cap a live apply carries (TryApplyLive's LadderMultStep): the raw ladder cap when it is the cap Decide got, else 0
 inline int LadderCapCarried(int raw, int resolved) { return raw > 0 && resolved == raw ? raw : 0; }
 // a15 (S8b): the delivery side's next policy edge (the walk and order Auto's cost step walks, LadderCostNext) from the ladder's state:
-// the cost types at the taken code's tiers; fg.multiplier = the graph's live list [k, half] (no half and not on it: one entry), at its bottom off
-// full. Facts: fg.on and nr.size (no path mid-video), and "cost types unreachable off full and off the bridge" (rank >= 2, or an ask
+// the rungs at the taken code's tiers; the half type = the graph's live list [k, half] (no half and not on it: one entry), at its bottom off
+// full. Facts: the policy's other down types (S10: from the data), and "rungs unreachable off full and off the bridge" (rank >= 2, or an ask
 // already pending), for two reasons: P673's timing rule (the ask holds the rate while pending: from full groups or the bridge only)
 // and DR-a15f (at the half a plan under the ask latches the halved multiplier and bakes it into the graph). A cost edge saves when
 // its code reaches Auto's published one (a.cost; below it Auto's walk passed it); the half is taken as it stands. "" = no edge (also
@@ -338,11 +338,11 @@ inline std::string LadderWalk(const LadderCtl& c, const RungAvail& a, bool down)
     const LadderOrder& o = LadderOrderOf(a.preset.v);
     if (!o.ok) return {};
     const bool off = LadderRank(c.pos) >= 2;
-    policy::State s; s.facts = { { "fg.on", 0, 0 }, { "nr.size", 0, 0 } };
-    const int n = a.half >= 2 || c.pos.halfOn ? 2 : 1; s.levels["fg.multiplier"] = n; s.tier["fg.multiplier"] = off ? n - 1 : 0;
-    for (auto& k : kCostCodes) { const int t = CostTier(k.type, c.costTaken); s.tier[k.type] = t; if (off || c.costPending) s.facts.push_back({ k.type, t, t }); }
+    policy::State s; for (auto& t : o.facts) s.facts.push_back({ t, 0, 0 });
+    const int n = a.half >= 2 || c.pos.halfOn ? 2 : 1; s.levels[o.half] = n; s.tier[o.half] = off ? n - 1 : 0;
+    for (auto& k : o.rungs) { const int t = CostTier(o, k.type, c.costTaken); s.tier[k.type] = t; if (off || c.costPending) s.facts.push_back({ k.type, t, t }); }
     const auto eff = [&](const policy::Edge& e) {
-        const bool cost = CostRow(e.type) != nullptr, saves = cost && a.cost > 0 && CostCodeOf(e.type, e.to) >= a.cost;
+        const bool cost = LadderRungOf(o, e.type) != nullptr, saves = cost && a.cost > 0 && CostCodeOf(o, e.type, e.to) >= a.cost;
         return costs::Estimate{ double(saves), double(saves), cost ? costs::Confidence::Measured : costs::Confidence::None };
     };
     return (down ? policy::nextDown(o.types, o.policy, s, eff) : policy::nextUp(o.types, o.policy, s, eff)).edge.type;
@@ -367,9 +367,9 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool cos
     a = LadderAvailNow(c, a);
     const int r = LadderRank(c.pos);
     if (r == 0 && a.fast) { c.pos = { 0, true, false }; return c; }   // rung 2: the live bridge, before the walk (a15d)
-    const std::string e = LadderWalk(c, a, true);
-    if (CostRow(e)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }   // P673: the cheaper per-frame graph (pos unchanged, rate held)
-    if (e == "fg.multiplier") {   // the half: the cap and the pending state; rung 2 kept as it was
+    const std::string e = LadderWalk(c, a, true); const LadderOrder& o = LadderOrderOf(a.preset.v);
+    if (LadderRungOf(o, e)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }   // P673: the cheaper per-frame graph (pos unchanged, rate held)
+    if (!e.empty() && e == o.half) {   // the half: the cap and the pending state; rung 2 kept as it was
         c.pos = { 0, c.pos.rung2On, true }; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
         if (c.halfRetrips == 0) c.halfRetrips = Rung2RetripsAfterEntry(0, c.msSinceHalfUp);   // P629: a down entry soon after leaving it upward; CAD-21: sticky
         return c;
@@ -439,7 +439,7 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
     // = the policy's fg.multiplier up edge, to rung 2 where it exists; else full
     const int r = LadderRank(c.pos);
     const LadderPos n = r == 4 ? LadderPos{ 1, false, false } : r == kRank2X ? (a.half >= 2 ? LadderPos{ 0, false, true } : LadderPos{ 0, a.fast, false })
-                      : LadderWalk(c, a, false) == "fg.multiplier" ? LadderPos{ 0, a.fast, false } : LadderPos{};
+                      : LadderWalk(c, a, false) == LadderOrderOf(a.preset.v).half && !LadderOrderOf(a.preset.v).half.empty() ? LadderPos{ 0, a.fast, false } : LadderPos{};
     if (LadderRank(c.pos) == 2) { c.liftedCap = c.cap; c.cap = 0; c.msSinceHalfUp = 0.0; }   // P629: left the half upward (gate: LadderHalfUpWins)
     else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }   // CAD-21: an entry from below keeps the re-trip count
     c.pos = n;
@@ -583,9 +583,8 @@ inline bool LadderRung2Returned(const LadderPos& was, const LadderPos& now) { re
 // P659 (review p653 finding 1): the ladder's published state is ONE atomic word {graph epoch, cap, level, half, rung 2}, so a
 // step judged on an old graph's windows can never land on a new graph (the copier's new graph bumps the epoch, the tick's store
 // compare-exchanges the whole word it read) and rung 2 / the level / the half / the cap are never published apart
-// P681 (B2a): + the per-frame-cost rung's ask (costAsk, 0..7 in bits 2-4; codes <= kLadderUpCapMax) and whether it is pending (bit 5);
-// those bits were free, so a word with no cost packs to the same value as before
-constexpr uint32_t kLadderCostAskBits = 0x7u;   // costAsk's three bits (0..7) in the word
+// P681 (B2a): + the per-frame-cost rung's ask (costAsk, 0..7 in bits 2-4: kLadderCostAskBits, ../ladder.h, bounds the data's codes) and
+// whether it is pending (bit 5); those bits were free, so a word with no cost packs to the same value as before
 struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; int costAsk = 0; bool costPending = false; };
 inline uint64_t LadderPack(const LadderWord& w)
 {

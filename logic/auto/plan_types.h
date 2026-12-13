@@ -85,21 +85,6 @@ struct Source {
     int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
                               // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
 };
-inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
-// a15: the ONE map between a per-frame-cost code (Running.ladderUpCap) and the policy types' tiers: a type's tier n >= 1 is code
-// first + n - 1; the codes nest (a code holds every type at the tier it reaches). Decide reads it, the ladder's order walks it
-struct CostCode { const char* type; int first; const char* step; };   // step: the log's name (P809)
-inline constexpr CostCode kCostCodes[] = { { "upscale.anime", 1, "upscaler" }, { "upscale.level", 2, "upscaler" }, { "deband", 5, "deband" } };
-inline const char* LadderStepName(int code) { const char* n = kCostCodes[0].step; for (auto& c : kCostCodes) if (code >= c.first) n = c.step; return n; }
-inline const CostCode* CostRow(std::string_view type) { for (auto& c : kCostCodes) if (type == c.type) return &c; return nullptr; }
-inline int CostTier(std::string_view type, int code)   // the tier `code` holds the type at (0 = top; not a cost type: 0)
-{
-    const CostCode* c = CostRow(type);
-    if (!c) return 0;
-    const int last = c + 1 < std::end(kCostCodes) ? c[1].first - 1 : kLadderUpCapMax;
-    return std::clamp(std::min(code, last) - c->first + 1, 0, last - c->first + 1);
-}
-inline int CostCodeOf(std::string_view type, int tier) { const CostCode* c = CostRow(type); return c && tier > 0 ? c->first + tier - 1 : 0; }
 // What runs now, for Decide's hysteresis and the FG ladder's word. The host fills it from the applied settings on every decision;
 // the defaults = nothing runs: Decide plans from scratch.
 struct Running {

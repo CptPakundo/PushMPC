@@ -494,6 +494,8 @@ LOGIC_MODULE(step_move)
         { "P673 give-up: both timers independent", "", "D 0 4 3;D 0 4 3 b;S cap=4 level=0 rung2On=0 halfOn=1 pending=1 pendingMs=1000;T 8 250 s", "costDead=1 pending=1 pendingMs=1250 cap=4 halfDead=0" },
         { "P676 several steps: a tighter code asks again", "costTaken=2", "D 0 4 3", "costPending=1 costAsk=3 halfOn=0" },
         { "P676 several steps: the same code, the half", "costTaken=2", "D 0 4 2", "costPending=0 halfOn=1" },
+        { "DR-L2 NR Performance: past deband with code 6 published, the walk asks nr.size", "costTaken=5", "D 0 4 6", "costPending=1 costAsk=6 halfOn=0 kind=CostAsk" },
+        { "DR-L2 NR Visuals: nothing published past 5, the half", "costTaken=5", "D 0 4 0", "costPending=0 halfOn=1" },
         { "P676 ask after the pending: landed keeps the cap", "", "D 0 4 3;T 8 250 l", "costTaken=3 costAsk=3 costPending=0" },
         { "P676 ask after the pending: a give-up withdraws it", "", "D 0 4 3;T 8 250 s", "costDead=1 costAsk=0" },
         { "P676 ask after the pending: a later give-up keeps the landed code", "costTaken=2 costAsk=2", "D 0 4 3;T 8 250 s", "costDead=1 costAsk=2 costTaken=2" },
@@ -756,15 +758,16 @@ LOGIC_MODULE(step_plan)
     for (const auto preset : { pm::AutoPreset::Visuals, pm::AutoPreset::Smoothness }) {
         const pm::LadderOrder& o = pm::LadderOrderOf(preset);
         int bad = 0;
-        for (int mask = 0; mask < 1 << pm::kLadderUpCapMax; ++mask) for (int taken = 0; taken <= pm::kLadderUpCapMax; ++taken) {
+        const int top = pm::LadderCodes(o);
+        for (int mask = 0; mask < 1 << top; ++mask) for (int taken = 0; taken <= top; ++taken) {
             pm::Choice base; base.multiplier = 4; base.predictedMs = 10.0;
-            int want = 0; for (int k = taken + 1; k <= pm::kLadderUpCapMax && !want; ++k) if (mask >> (k - 1) & 1) want = k;
+            int want = 0; for (int k = taken + 1; k <= top && !want; ++k) if (mask >> (k - 1) & 1) want = k;
             const int got = pm::LadderCostNext(o, base, taken, [&](int k) { pm::Choice t = base; if (mask >> (k - 1) & 1) t.predictedMs = 9.0; return t; });
             bad += got != want;
         }
         pm::Choice b2; b2.multiplier = 4; b2.predictedMs = 10.0;   // a cheaper plan at another multiplier saves nothing: passed through
         const int moved = pm::LadderCostNext(o, b2, 0, [&](int k) { pm::Choice t = b2; t.predictedMs = 9.0; t.multiplier = k < 5 ? 3 : 4; return t; });
-        if (!o.ok || bad || moved != 5) std::printf("  step plan: a15 cost walk (%d): ok %d, %d of 192 differ, other multiplier -> %d\n", int(preset), int(o.ok), bad, moved);
+        if (!o.ok || bad || moved != 5) std::printf("  step plan: a15 cost walk (%d): ok %d, %d of %d differ, other multiplier -> %d\n", int(preset), int(o.ok), bad, (1 << top) * (top + 1), moved);
         CHECK(o.ok && bad == 0 && moved == 5);
     }
     // S8b W1 / W2: the start report names a built-in that fails (never silent); the reader's own version decides (a types file
@@ -774,6 +777,18 @@ LOGIC_MODULE(step_plan)
     const std::string rep = pm::LadderOrderReport();
     if (rep != "ok" || older.ok || older.err.empty() || !same.ok) std::printf("  step plan: S8b report \"%s\"; read as 0.9.0: ok %d (%s); as this binary: ok %d\n", rep.c_str(), int(older.ok), older.err.c_str(), int(same.ok));
     CHECK(rep == "ok" && !older.ok && !older.err.empty() && same.ok);
+    // S10: the rungs come from the policy DATA: a third policy (Prefer visuals with deband's down block after fg.multiplier), read at run
+    // time by the same parser, walks other codes with no code change. Every code cheaper, the next code from each taken one
+    std::string third = bytes("visuals"); const std::string db = "    {\"block\": \"deband\"},\n", fm = "    {\"block\": \"fg.multiplier\"},\n";
+    third.erase(third.rfind(db), db.size()); third.insert(third.rfind(fm) + fm.size(), db);
+    const pm::LadderOrder t3 = pm::LadderOrderParse(bytes("types"), third, pm::policy::builtin::kBinaryVersion);
+    std::string got;
+    for (const pm::LadderOrder* o : { &pm::LadderOrderOf(pm::AutoPreset::Visuals), &t3 }) for (int taken = 0; taken <= 7; ++taken) {
+        pm::Choice b; b.multiplier = 4; b.predictedMs = 10.0;
+        got += std::to_string(pm::LadderCostNext(*o, b, taken, [&](int) { pm::Choice t = b; t.predictedMs = 9.0; return t; }));
+    }
+    if (got != "1234567012345600") std::printf("  step plan: S10 data-only order: built-in then third policy, next code from taken 0..7: %s (want 1234567012345600; third parsed %d)\n", got.c_str(), int(t3.ok));
+    CHECK(got == "1234567012345600");
 }
 
 // a08: a yes / no rule of the tick on data rows: the rule's answer for the row's facts, and the expected one
