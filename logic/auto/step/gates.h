@@ -64,6 +64,12 @@ inline FgMethod MethodStruck(const MethodFacts& f)
     return f.changed && f.fallback && f.asked != f.running ? MethodOf(f.asked) : FgMethod::Auto;
 }
 
+// the route's verdicts on a tick, both hosts (lifted from the filter's tick and the mpv engine): due = an arm / disarm switch (decide
+// again); grew = the counted term grew and Auto may step down (Smoother Auto, no forced multiplier, no input change); take = a growth
+// nothing decides (a fixed Smoother or a forced multiplier) is counted at once. An input change decides its own way.
+struct RouteVerdicts { bool due, grew, take; };
+inline RouteVerdicts RouteVerdictsOf(bool switched, bool grown, bool smootherAuto, bool forced, bool inputs)
+{ const bool grew = grown && smootherAuto && !forced && !inputs; return { switched, grew, grown && !grew && !inputs }; }
 // P583 (E): until an arm / disarm held kRouteDwellMs, Decide sees the route term Auto last settled on. counted: the route counts now;
 // seenCounted: what the last settled choice counted. True: Decide sees the settled term, not the live one. Steps the dwell every tick
 struct RouteTermFacts { bool counted, seenCounted; double nowMs; };

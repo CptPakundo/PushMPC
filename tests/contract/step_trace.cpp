@@ -1010,6 +1010,11 @@ LOGIC_MODULE(step_gates)
         { "rate recall: other settings or display", pm::RateRecallAsks(true, true, false, 0, 1), false },
         { "rate recall: under a cost ask", pm::RateRecallAsks(true, true, true, 4, 1), false },
         { "rate recall: the hold latched", pm::RateRecallAsks(true, true, true, 0, 2), false },
+        { "route: a switch is due, nothing taken", pm::step::RouteVerdictsOf(true, false, true, false, false).due && !pm::step::RouteVerdictsOf(true, false, true, false, false).take, true },
+        { "route: a growth under Smoother Auto is decided", pm::step::RouteVerdictsOf(false, true, true, false, false).grew, true },
+        { "route: a growth under a fixed Smoother is taken", pm::step::RouteVerdictsOf(false, true, false, false, false).take, true },
+        { "route: a growth under a forced multiplier is taken", pm::step::RouteVerdictsOf(false, true, true, true, false).take, true },
+        { "route: a growth beside an input change is neither decided nor taken", pm::step::RouteVerdictsOf(false, true, true, false, true).grew || pm::step::RouteVerdictsOf(false, true, true, false, true).take, false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
     CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid(true, true, { true, false, false, true }), true }));

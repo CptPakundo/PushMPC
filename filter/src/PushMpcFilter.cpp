@@ -1300,9 +1300,9 @@ void CPushMpcFilter::AutoLoop()
             routeKind = pm::RouteSeen::Due::None;
         } else if (dwellOk) m_routeDwellLogged = false;
         const bool routeCounted = rw.Counted();
-        const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
-        const bool routeGrew = routeKind == pm::RouteSeen::Due::Grew && s.smoother == pm::kAuto && !inputs;
-        if (routeKind == pm::RouteSeen::Due::Grew && !routeGrew && !inputs) m_routeSeen.Take(rw);   // a fixed Smoother: nothing to decide
+        const pm::step::RouteVerdicts rv = pm::step::RouteVerdictsOf(routeKind == pm::RouteSeen::Due::Switch, routeKind == pm::RouteSeen::Due::Grew, s.smoother == pm::kAuto, false, inputs);
+        const bool routeDue = rv.due, routeGrew = rv.grew;
+        if (rv.take) m_routeSeen.Take(rw);   // a fixed Smoother: nothing to decide
         const std::string routeWhy = routeDue ? (routeCounted ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(src.route))
                                                               : std::string("held-frame route disarmed: its cost no longer counted"))
                                    : routeGrew ? std::format("held-frame route's measured work grew to {:.1f} ms", pm::RouteMeanMs(src.route)) : std::string();

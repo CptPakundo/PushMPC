@@ -432,9 +432,9 @@ public:
         // content change, the route's switch or a step-down; mpv has no paced cost re-decide as the filter's Auto loop).
         // A fixed Smoother or a forced multiplier stays: no growth path.
         const pm::RouteSeen::Due routeKind = m_routeSeen.Check(w.route);
-        const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
-        const bool routeGrew = routeKind == pm::RouteSeen::Due::Grew && m_settings.smoother == pm::kAuto && !m_forceK;
-        if (routeKind == pm::RouteSeen::Due::Grew && !routeGrew) m_routeSeen.Take(w.route);
+        const pm::step::RouteVerdicts rv = pm::step::RouteVerdictsOf(routeKind == pm::RouteSeen::Due::Switch, routeKind == pm::RouteSeen::Due::Grew, m_settings.smoother == pm::kAuto, m_forceK != 0, false);
+        const bool routeDue = rv.due, routeGrew = rv.grew;
+        if (rv.take) m_routeSeen.Take(w.route);
         // round 15a: the route disarmed and stayed so for one re-decide pace (kRedecideMs, this host's own): Auto again
         // without its cost (the filter's paced measured-cost path does this there); an arm again before it cancels it
         if (m_goneTick && (w.route.Counted() || w.route.Armed())) m_goneTick = 0;
