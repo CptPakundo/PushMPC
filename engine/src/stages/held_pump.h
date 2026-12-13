@@ -8,7 +8,7 @@
 namespace pushmpc::core {
 
 struct OpenConfig; struct PlaybackShape; struct StreamCounters;
-struct Device11; class HeldReads; class RouteFeed; class SourceRepairStage; class FramePlanner; struct HoldState;
+class HeldReads; class RouteFeed; class SourceRepairStage; class FramePlanner; struct HoldState;
 
 class HeldPump : private HeldQueue {
 public:
@@ -24,7 +24,7 @@ public:
     };
     // what the pump reads and calls; all of it lives as long as the core
     struct Reads {
-        Calls* calls = nullptr; Device11* device = nullptr; HeldReads* reads = nullptr; HeldRoute* route = nullptr; TransientState* marks = nullptr;
+        Calls* calls = nullptr; HeldReads* reads = nullptr; HeldRoute* route = nullptr; TransientState* marks = nullptr;
         StreamCounters* counters = nullptr; SourceRepairStage* repair = nullptr; FramePlanner* planner = nullptr;
         HoldState* hold = nullptr; RouteFeed* feed = nullptr; const OpenConfig* config = nullptr; const PlaybackShape* shape = nullptr;
     };

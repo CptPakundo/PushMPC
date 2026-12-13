@@ -32,8 +32,8 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             const bool ahead = !final && testReads.aheadOn() && core.deadlineDue(true);
             const bool wait = TransientReadMustWait(final, ahead, pendingIn.size() + core.grainHeld(), pushmpc::HeldDetector::kResults);
             testReads.aheadWait(ahead && !TransientReadMustWait(final, false, pendingIn.size() + core.grainHeld(), pushmpc::HeldDetector::kResults));
-            auto r1 = [&](DiffStats& x, bool w) { return testReads.read(*on_.device, route.held, p.seq, p.test11, x, w); };
-            auto r2 = [&](DiffStats& x, bool w) { return testReads.read(*on_.device, route.held2, p.seq, p.test11, x, w); };
+            auto r1 = [&](DiffStats& x, bool w) { return testReads.read(route.held, p.seq, p.test11, x, w); };
+            auto r2 = [&](DiffStats& x, bool w) { return testReads.read(route.held2, p.seq, p.test11, x, w); };
             if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
             repeat = core.repeatOf(p.compared && d.valid, d);
             if (p.compared) {
@@ -52,7 +52,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             else if (!route.held.pending(p.seq)) { d = {}; testReads.absent(); }
             else {
                 const uint64_t waitedBefore = testReads.waited();
-                if (!testReads.read(*on_.device, route.held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) {
+                if (!testReads.read(route.held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) {
                     if (mode == ArmedReadMode::Later) {
                         if (testReads.later(p.seq) && final && deadlineOnly) testReads.deadlineSkipped(p.seq, p.pts, false);
                         break;
@@ -74,7 +74,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             FrameStat f;
             if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); f.moved = d.movedShare(); }
             if (lazy) { if (f.valid && have2 && d2.valid) f.skip = float(d2.meanCodes()); }
-            else if (f.valid && p.compared2 && testReads.read(*on_.device, route.held2, p.seq, p.test11, d2, !(final && deadlineOnly)) && d2.valid) f.skip = float(d2.meanCodes());   // P351: no wait in the deadline state
+            else if (f.valid && p.compared2 && testReads.read(route.held2, p.seq, p.test11, d2, !(final && deadlineOnly)) && d2.valid) f.skip = float(d2.meanCodes());   // P351: no wait in the deadline state
             marks.transientPush(p.seq, f);
         }
         gateFeed.feed(RouteFeed::kSiteQueue, p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is

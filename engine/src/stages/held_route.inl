@@ -10,7 +10,7 @@
             if (d.compared) {
                 pushmpc::held::DiffStats s;
                 const bool wait = routeArmed(routeReads()) || detPending.size() > pushmpc::HeldDetector::kResults / 2;
-                if (!testReads.read(*this, held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
+                if (!testReads.read(held,d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
                 const bool isHeld = pushmpc::held::IsHeld(s, heldTolerant());
                 const bool repeat = repeatOf(s.valid, s);
                 heldRatio.Push(isHeld);
