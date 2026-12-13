@@ -1114,8 +1114,9 @@ void CPushMpcFilter::AutoLoop()
         }
         // the updater (PushMpcUpdater.exe --auto): once per 24 h, 20 s into stable playback, never during start-up
         if (m_facts->mode == Mode::Active && !m_updateTried && m_activeQpc && QpcMs(Qpc() - m_activeQpc) > pm::step::kParams.updaterAfterMs && m_fgLevel == 0) {
-            m_updateTried = true;
-            if (pm::MaybeAutoUpdate()) Log("updater started (--auto, low priority)");
+            m_updateTried = true; const int64_t q0 = Qpc();   // S5b: the ask's own time on this thread, the launch's in its done line
+            pm::RequestAutoUpdate(pm::UpdateKey(), [](bool on, double ms) { if (on) Log(std::format("updater started (--auto, low priority; the launch took {:.1f} ms)", ms)); }, pm::LaunchUpdater);
+            Log(std::format("updater asked ({:.2f} ms on the Auto thread)", QpcMs(Qpc() - q0)));
         }
         SetLive(std::format(L"{:.1f} fps out ({:.3f} fps source){}\r\n{}\r\nFrame generation: {}; {}\r\n{} at {:.2f} Hz{}; VRR: {} ({})\r\nAuto stopped at: {}\r\nDropped frames: {} generated, {} real{}",
             fps, src.fps, m_fgLevel > 0 ? (m_fgLevel == 1 ? L", GPU busy: 2x for now" : L", GPU busy: no generated frames for now") : L"", gpu,
