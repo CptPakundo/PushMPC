@@ -856,11 +856,11 @@ function gpuTable() {
     if (g.names.some((r) => r.keys.length > 3)) fail('gpu.json: a names row holds at most 3 keys');
     const first = [...Array(10).keys()].map((d) => (g.rx.first[d] ? fam(g.rx.first[d]) : 'kFamUnknown'));
     const h = [`// ${GHEAD}`, '// The one GPU family table: adapter PCI vendor id + name -> family (rules in schema/gpu.json). Included by caps.h after',
-        '// its GpuFamily enum (= PUSHCORE_FAMILY_*): FamilyOf, FamilyRow (name, HLX FSR 4, XeSS, ZLUDA VSR, DLSS-G port), ChipOf and HardwareGpu read it;',
+        '// its GpuFamily enum (= PUSHCORE_FAMILY_*): FamilyOf, FamilyRow (name, HLX FSR 4, XeSS, ZLUDA VSR, DLSS-G port, HelixSR FG), ChipOf and HardwareGpu read it;',
         '// Setup reads scripts/pm_gpu.ps1.',
         '#pragma once', '', 'namespace gpu {', ...ids.map((id, i) => `static_assert(${id} == ${i});`),
-        'struct Family { const wchar_t* name; int hlxFsr4; bool xess, zludaVsr; const wchar_t* dlssgPort; };', 'inline constexpr Family kFamilies[] = {   // index = GpuFamily',
-        ...g.families.map((f) => `    { L"${cEsc(f.name)}", ${f.hlxFsr4 || 0}, ${!!f.xess}, ${!!f.zludaVsr}, L"${cEsc(f.dlssgPort || '')}" },`), '};',
+        'struct Family { const wchar_t* name; int hlxFsr4; bool xess, zludaVsr; const wchar_t* dlssgPort; bool hlxFg; };', 'inline constexpr Family kFamilies[] = {   // index = GpuFamily',
+        ...g.families.map((f) => `    { L"${cEsc(f.name)}", ${f.hlxFsr4 || 0}, ${!!f.xess}, ${!!f.zludaVsr}, L"${cEsc(f.dlssgPort || '')}", ${!!f.hlxFg} },`), '};',
         'struct Chip { const wchar_t* name; uint32_t vendor, first, last; const wchar_t* dlssgPort; };   // device ids first..last: its row wins over the family\'s',
         'inline constexpr Chip kChips[] = {', ...g.chips.map((c) => `    { L"${cEsc(c.name)}", ${c.vendor}, ${c.first}, ${c.last}, L"${cEsc(c.dlssgPort || '')}" },`), '};',
         'struct NameRow { uint32_t vendor, family; const wchar_t* keys[3]; };   // the first row whose vendor matches and whose name holds a key',

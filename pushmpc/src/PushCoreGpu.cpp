@@ -427,7 +427,7 @@ std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
 // Both are unproven on these cards by their author ("expected"), so each runs only after its self-test on this adapter
 // + driver (unlocks HelixFg / HlxFsr4; off: PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1 or Unlocks\<Name> = 0).
 bool helixFgGpu(uint32_t vendor, uint32_t fam) {
-    return pm::HardwareGpu(vendor) && !pm::Rtx(fam);
+    return pm::HardwareGpu(vendor) && pm::FamilyRow(fam).hlxFg;   // schema/gpu.json hlxFg (the catalogue's helixsr-fg row reads it too)
 }
 std::filesystem::path helixRoot() { return pmhelix::Root(veyra::runtime::localDataDirectory()); }
 std::filesystem::path hlxFsr4Dir(int kind) { return helixRoot() / (kind == 2 ? L"fsr4-full" : L"fsr4"); }
