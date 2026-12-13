@@ -101,6 +101,7 @@ struct RungAvail { bool fast = false; int half = 0;   // half = the half-step mu
                   int cost = 0; };   // P673: the per-frame-cost rung's ask (Auto-published code, 0 = no cheaper graph at this multiplier / pinned)
 // 0 full, 1 fast, 2 half, 3 2X, 4 none
 inline int LadderRank(const LadderPos& p) { return p.level >= 2 ? 4 : p.level == 1 ? kRank2X : p.halfOn ? 2 : p.rung2On ? 1 : 0; }
+// a15d: rung 2 (a live bridge), 2X and none (admission levels 1/2) are stepper mechanisms; the order of record is the policy's down list
 inline LadderPos LadderDownList(const LadderPos& p, const RungAvail& a)
 {
     const int r = LadderRank(p);

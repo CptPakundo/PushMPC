@@ -167,81 +167,66 @@ LOGIC_MODULE(policy) {
         CHECK_EQ(rowFails(T, badSlot, r.slot, r.autoPick, r.count, r.autoRuns), 3);
     }
 
-    // ---- a15e: the evaluator's ONE table over the three built-ins. Ladder rows: the live ladder (step/ladder.h LadderDownList /
-    // LadderUpList) is the expectation, read as policy state under step-d1 s5's reading (a15d settles it, NOT this table):
-    // fg.multiplier's context levels = full k, the half-step k/2 (where it exists), the 2X midpoints; none = fg.on off; the
-    // swap rungs at their floor (today they run behind a live rung). EXPECTED-GAP rows pin the evaluator's answer where the data
-    // cannot say today's rung (a15d): they fail the day the data says it, so the fix is seen.
+    // ---- a15e / a15d: the evaluator's ONE table over the three built-ins (design notes-dr-a15d). fg.multiplier's context levels
+    // are the running graph's live list [k, the half-step] (no half = one entry); rung 2, the 2X midpoints and none are stepper
+    // mechanisms (step/ladder.h; auto_test's ladder walk rows), not policy edges. facts = the caller's limits now (pins, no path).
     using pm::costs::Estimate; using pm::costs::Confidence;
     const Effective known = [](const Edge&) { return Estimate{ 1.0, 1.0, Confidence::Measured }; };
-    const char* swaps[] = { "upscale.anime", "upscale.level", "deband", "nr.size" };
-    auto at = [&](const pm::LadderPos& p, const pm::RungAvail& a, bool swapsDown) {
-        State s; const int n = a.half >= 2 ? 3 : 2;
-        s.levels["fg.multiplier"] = n;
-        s.tier["fg.multiplier"] = p.level >= 1 ? n - 1 : p.halfOn ? 1 : 0;
-        s.tier["fg.on"] = p.level >= 2 ? 1 : 0;
-        for (const char* id : swaps) s.tier[id] = swapsDown ? int(T.find(id)->impls.front().levels.size()) - 1 : 0;
+    const Limit fgOnFact{ "fg.on", 0, 0 };   // mid-video the adapter offers no fg.on edge (a fact, a15d 2)
+    auto st = [&](int levels, bool bottom, std::vector<Limit> facts) {   // the per-frame types at their floor (bottom) or the top
+        State s; s.levels["fg.multiplier"] = levels; s.tier["fg.multiplier"] = 0; s.tier["fg.on"] = 0; s.facts = std::move(facts);
+        for (const char* id : { "upscale.anime", "upscale.level", "deband", "nr.size" }) s.tier[id] = bottom ? int(T.find(id)->impls.front().levels.size()) - 1 : 0;
         return s;
     };
-    auto edgeOf = [&](const pm::LadderPos& from, const pm::LadderPos& to, const pm::RungAvail& a) -> Edge {
-        if (to.rung2On) return {};   // rung 2: no type, no level in the data
-        const State x = at(from, a, true), y = at(to, a, true);
-        for (const char* id : { "fg.multiplier", "fg.on" }) if (x.tier.at(id) != y.tier.at(id)) return { id, x.tier.at(id), y.tier.at(id) };
-        return {};
-    };
     auto same = [](const Edge& a, const Edge& b) { return a.set() && a.type == b.type && a.from == b.from && a.to == b.to; };
-    const pm::LadderPos top0{}, half{ 0, false, true }, x2{ 1, false, false }, none{ 2, false, false };
-    const pm::RungAvail halfOnly{ false, 4 }, neither{}, both{ true, 4 };
-    struct LRow { const char* name; pm::LadderPos pos; pm::RungAvail av; bool down, swapsDown; Edge gapPin; };
-    const LRow lrows[] = {
-        { "full -> half", top0, halfOnly, true, true, {} },
-        { "half -> 2X", half, halfOnly, true, true, {} },
-        { "2X -> none", x2, halfOnly, true, true, {} },
-        { "full -> 2X (no half-step)", top0, neither, true, true, {} },
-        { "none -> 2X", none, halfOnly, false, true, {} },
-        { "2X -> half", x2, halfOnly, false, true, {} },
-        { "half -> full", half, halfOnly, false, true, {} },
-        { "2X -> full (no half-step)", x2, neither, false, true, {} },
-        { "EXPECTED-GAP a15d: full -> rung 2 (the evaluator takes the half)", top0, both, true, true, { "fg.multiplier", 0, 1 } },
-        { "EXPECTED-GAP a15d: half -> rung 2 on the way up (the evaluator takes full)", half, both, false, true, { "fg.multiplier", 1, 0 } },
-        { "EXPECTED-GAP a15d: the swap rungs behind a live rung (the evaluator gives up the anime upscaler first)", top0, halfOnly, true, false, { "upscale.anime", 0, 1 } },
-    };
-    int presetsRun = 0, equalRows = 0, gapRows = 0;
+    auto took = [](State s, const Answer& a) { if (a.edge.set()) s.tier[a.edge.type] = a.edge.to; return s; };
+    const Edge halfEdge{ "fg.multiplier", 0, 1 };
+    int presetsRun = 0, rowsOk = 0, rowsRun = 0;
     for (auto& f : builtin::kFiles) {
         if (std::string(f.id) == "types") continue;
         Policy P; CHECK(parsePolicy(f.bytes, T, P, err));
         ++presetsRun;
-        for (const LRow& r : lrows) {
-            const pm::LadderPos live = r.down ? pm::LadderDownList(r.pos, r.av) : pm::LadderUpList(r.pos, r.av);
-            const State s = at(r.pos, r.av, r.swapsDown);
-            const Answer got = r.down ? nextDown(T, P, s, known) : nextUp(T, P, s, known);
-            const bool eq = same(got.edge, edgeOf(r.pos, live, r.av));
-            if (r.gapPin.set()) { CHECK(!eq); CHECK(same(got.edge, r.gapPin)); gapRows += !eq && same(got.edge, r.gapPin); }
-            else { CHECK(eq); equalRows += eq; }
-            if (r.gapPin.set() ? !same(got.edge, r.gapPin) : !eq) std::printf("policy table %s / %s: got %s %d->%d (%s)\n", f.id, r.name, got.edge.type.c_str(), got.edge.from, got.edge.to, got.why.c_str());
-        }
-        // rules rows (spec notes-p4 A), same state: everything at the top, the half-step there
-        const State top = at(top0, halfOnly, false);
-        const Effective anime0 = [](const Edge& e) { return Estimate{ e.type == "upscale.anime" ? 0.0 : 1.0, 1.0, Confidence::Measured }; };
-        Answer a = nextDown(T, P, top, anime0);                       // a non-effective edge (measured saving 0) passes through
-        CHECK(same(a.edge, { "upscale.level", 0, 1 }) && a.why.find("saves nothing") != std::string::npos);
-        a = nextDown(T, P, top, [](const Edge&) { return Estimate{}; });   // no measurement yet: taken (the live meter answers after)
-        CHECK(same(a.edge, { "upscale.anime", 0, 1 }));
-        Policy pin = P; pin.limits.push_back({ "upscale.anime", 0, 0 });   // a pin (ceiling == floor) never moves
-        CHECK(same(nextDown(T, pin, top, known).edge, { "upscale.level", 0, 1 }));
+        auto row = [&](const char* name, bool ok) { CHECK(ok); ++rowsRun; rowsOk += ok; if (!ok) std::printf("policy table %s / %s: FAIL\n", f.id, name); };
+        // a. [k, half], fg.on fact-limited, per-frame types at the floor: the half (the live ladder's first rung without a fast
+        //    model), then nothing left to give up (the stepper's admission levels 2X / none take over)
+        const State a0 = st(2, true, { fgOnFact });
+        const Answer a1 = nextDown(T, P, a0, known), a2 = nextDown(T, P, took(a0, a1), known);
+        row("a", same(a1.edge, halfEdge) && pm::LadderDownList({}, { false, 4 }) == pm::LadderPos{ 0, false, true } && !a2.edge.set() && a2.why == "nothing left to give up");
+        // b. a pin fact on fg.multiplier (Auto does not own it) or a graph without the half (one live entry): no multiplier edge
+        row("b", !nextDown(T, P, st(2, true, { fgOnFact, { "fg.multiplier", 0, 0 } }), known).edge.set() && !nextDown(T, P, st(1, true, { fgOnFact }), known).edge.set());
+        // c. a pin fact on fg.quality changes nothing in a (rung 2 is no edge; fg.quality is in no built-in down list)
+        row("c", same(nextDown(T, P, st(2, true, { fgOnFact, { "fg.quality", 0, 0 } }), known).edge, halfEdge));
+        // d. nr.size held at its tier by a fact (the ladder has no NR size code): deband, then the half (today's mid-video order)
+        State d0 = st(2, true, { fgOnFact, { "nr.size", 0, 0 } }); d0.tier["deband"] = 0; d0.tier["nr.size"] = 0;
+        const Answer d1 = nextDown(T, P, d0, known);
+        row("d", same(d1.edge, { "deband", 0, 1 }) && same(nextDown(T, P, took(d0, d1), known).edge, halfEdge));
+        // e. non-effective pass-through (P809 0 -> 5): both upscalers save nothing measured, deband saves -> deband
+        const Effective upscalers0 = [](const Edge& e) { return Estimate{ e.type.rfind("upscale.", 0) == 0 ? 0.0 : 1.0, 1.0, Confidence::Measured }; };
+        const Answer e1 = nextDown(T, P, st(2, false, { fgOnFact }), upscalers0);
+        row("e", same(e1.edge, { "deband", 0, 1 }) && e1.why.find("Drawn-video upscaler saves nothing") != std::string::npos && e1.why.find("Upscaler level saves nothing") != std::string::npos);
+        // f. upscale.level running at "2" (P801: the cumulative cap is the running tier): the next down edge is 2 -> 1
+        State f0 = st(2, false, { fgOnFact }); f0.tier["upscale.anime"] = 1; f0.tier["upscale.level"] = 2;
+        const Answer f1 = nextDown(T, P, f0, known);
+        row("f", same(f1.edge, { "upscale.level", 2, 3 }) && f1.why == "Upscaler level: 2 -> 1");
+        // g. a taken ceiling: upscale.level at "2", nothing taken (ceiling fact = its tier): no up edge; and the tightest of the
+        //    policy's limits and the facts wins (limit ceiling 2, fact ceiling 1: still none)
+        State g0 = st(2, false, {}); g0.tier["upscale.level"] = 2; g0.facts = { Limit{ "upscale.level", 2, 3 } };
+        const bool g1 = !nextUp(T, P, g0, known).edge.set();
+        Policy lim = P; lim.limits.push_back({ "upscale.level", 2, 3 }); g0.facts = { Limit{ "upscale.level", 1, 3 } };
+        row("g", g1 && !nextUp(T, lim, g0, known).edge.set());
+        // rules rows (spec notes-p4 A): everything at the top
+        const State top = st(2, false, {});
+        CHECK(same(nextDown(T, P, top, [](const Edge&) { return Estimate{}; }).edge, { "upscale.anime", 0, 1 }));   // no measurement yet: taken
         Policy fut = P; fut.down.insert(fut.down.begin(), Segment{ Segment::Block, "future.kind" });   // an unknown id is skipped
         CHECK(same(nextDown(T, fut, top, known).edge, { "upscale.anime", 0, 1 }));
-        Policy ceil = P; ceil.limits.push_back({ "upscale.level", 1, 3 });   // up never above the ceiling
-        State one = top; one.tier["upscale.level"] = 1;
-        CHECK(!nextUp(T, ceil, one, known).edge.set());
         // down to the bottom, then back up: every edge once, motion.source never, the same state again
         State s = top; int downs = 0, ups = 0; bool motion = false;
         for (Answer d = nextDown(T, P, s, known); d.edge.set() && downs < 50; d = nextDown(T, P, s, known)) { s.tier[d.edge.type] = d.edge.to; ++downs; motion |= d.edge.type == "motion.source"; }
-        CHECK_EQ(downs, 10);                                          // anime 1 + level 3 + deband 1 + NR size 2 + multiplier 2 + FG 1
+        CHECK_EQ(downs, 9);                                           // anime 1 + level 3 + deband 1 + NR size 2 + multiplier 1 + FG 1
         CHECK(!motion && nextDown(T, P, s, known).why == "nothing left to give up");
         const State bottom = s;
         for (Answer u = nextUp(T, P, s, known); u.edge.set() && ups < 50; u = nextUp(T, P, s, known)) { s.tier[u.edge.type] = u.edge.to; ++ups; }
-        CHECK_EQ(ups, 10);
+        CHECK_EQ(ups, 9);
         for (auto& [id, t] : top.tier) CHECK_EQ(s.tier[id], t);
         // fill: the start order (protected most first) while the cost fits, to a fixed point; FG comes back first in all three
         const State f2 = fill(T, P, bottom, 2.5, known);
@@ -254,7 +239,7 @@ LOGIC_MODULE(policy) {
         CHECK(fill(T, P, bottom, 100.0, [](const Edge&) { return Estimate{}; }).tier == bottom.tier);   // no cost known: nothing taken (Standard 6)
     }
     CHECK_EQ(presetsRun, 3);
-    std::printf("policy table: %d equal rows, %d EXPECTED-GAP rows (a15d) over %d built-ins\n", equalRows, gapRows, presetsRun);
+    std::printf("policy table: %d of %d rows a-g green over %d built-ins\n", rowsOk, rowsRun, presetsRun);
 }
 
 LOGIC_TOOL(policy_format) {   // writes the file itself (byte-exact LF; stdout is text mode on Windows)

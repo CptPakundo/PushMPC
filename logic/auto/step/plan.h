@@ -56,6 +56,7 @@ inline int LadderMultHoldCap(int resolved, const LadderMultHold& h)
 // swap rungs (VSR level down, anime upscaler -> RTX VSR) run only behind an active live rung that has held >= 10 s, never during
 // a swap and never within 3 s of a retire (P450 guard b). msSinceRetire < 0 = no retire yet
 inline constexpr double kSwapBehindLiveMs = 10000.0, kSwapAfterRetireMs = 3000.0;
+// a15d: settle behind a live rung is a stepper mechanism (like the bridge); the order of record is the policy's down list
 inline bool SwapRungAllowed(bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire)
 {
     return liveRungOn && msLiveRungOn >= kSwapBehindLiveMs && !swapping && (msSinceRetire < 0 || msSinceRetire >= kSwapAfterRetireMs);

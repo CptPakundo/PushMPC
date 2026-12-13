@@ -518,7 +518,9 @@ inline std::string format(const Policy& p) {
 // yet (a15 / a16 route the ladder and the fill through it). Choice types (providers) are not stepped: no built-in lists one.
 struct Edge { std::string type; int from = -1, to = -1; bool set() const { return !type.empty(); } };   // one adjacent tier move
 struct Answer { Edge edge; std::string why; };
-struct State { std::map<std::string, int> tier, levels; };   // tier per type (missing = 0 = top); levels: a "context" type's count
+// tier per type (missing = 0 = top); levels: a "context" type's count; facts: the caller's limits now (pins = the user's non-Auto
+// values, no path to apply a type now, the ladder's taken ceilings), read with the policy's limits, tightest wins (a15d)
+struct State { std::map<std::string, int> tier, levels; std::vector<Limit> facts; };
 using Effective = std::function<costs::Estimate(const Edge&)>;   // the edge's ms: a down edge saves it, an up edge costs it (MEAS)
 
 namespace detail {
@@ -528,7 +530,7 @@ inline std::string levelId(const Type& t, int tier) {
     return tier >= 0 && tier < int(i.levels.size()) ? i.levels[size_t(tier)].id : std::to_string(tier);
 }
 // the ONE walker: per segment of `seq` (Auto members in file order; reversed = the down list read upward, the mirror) the
-// adjacent move from the current tier inside the segment's span and the policy's limits (a pin: ceiling == floor)
+// adjacent move from the current tier inside the segment's span, the policy's limits and the state's facts (a pin: ceiling == floor)
 inline std::vector<Edge> candidates(const Types& T, const Policy& P, const std::vector<Segment>& seq, const State& s, bool down, bool reversed) {
     std::vector<Segment> flat;
     for (auto& g : seq) if (g.kind == Segment::Auto) flat.insert(flat.end(), g.members.begin(), g.members.end()); else flat.push_back(g);
@@ -541,7 +543,7 @@ inline std::vector<Edge> candidates(const Types& T, const Policy& P, const std::
         if (!span(g, *t, a, b, "", e, bad)) continue;
         const Impl& im = t->impls.front();
         int lo = 0, hi = (im.contextLevels ? (s.levels.count(t->id) ? s.levels.at(t->id) : 0) : int(im.levels.size())) - 1;
-        for (auto& L : P.limits) if (L.type == t->id) { lo = L.ceiling; hi = std::min(hi, L.floor); }
+        for (auto* ls : { &P.limits, &s.facts }) for (auto& L : *ls) if (L.type == t->id) { lo = std::max(lo, L.ceiling); hi = std::min(hi, L.floor); }
         const int c = tierOf(s, t->id), to = down ? c + 1 : c - 1;
         if (to >= lo && to <= hi && std::min(c, to) >= a && std::max(c, to) <= b) out.push_back({ t->id, c, to });
     }
