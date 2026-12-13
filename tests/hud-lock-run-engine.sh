@@ -3,7 +3,7 @@
 # vsplugin/tools/hud_harness.cpp; the Vulkan engine's harness the same CLI):
 #   --scene S --hudlock 0|1|2 --multiplier M --fine K --frames N --dump D --out DIR
 # and prints its lines (HUDSCENE, ENGINE ran: <name> ..., HUD LOCK ... state N ... locked pixels last L max X, moving M,
-# DUMP, PASS / FAIL). The run plan is exactly .github/workflows/intel-video.yml's "Live HUD Lock on WARP": the ground
+# DUMP, PASS / FAIL). The run plan is exactly .github/workflows/vendor.yml's "Live HUD Lock on WARP": the ground
 # truth of every scene at twice the rate (gt-*), then frame generation x2 with the lock off / on (logo, null, slowpan;
 # -off-r2 repeats for the run-to-run floor), a first score (rules R1-R5), the secondary scenes (ticker, translucent,
 # noise, startmove), Auto on logo / null (want state 1 / 4), the full score, and the informational control (logo Auto /

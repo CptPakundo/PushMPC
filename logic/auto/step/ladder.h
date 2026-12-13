@@ -131,6 +131,10 @@ inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadenc
 // P613: the half-step is a LIVE rung on the SAME graph (a live multiplier change stamps no teardown): the live-rung time the swap
 // needs (LiveRungAccum) keeps running across fast -> half, and with no fast model the swap runs behind the half-step
 inline bool LadderLiveRungOn(const LadderPos& p) { return LadderRank(p) > 0; }
+// Auto's upgrade watch (lifted from the tick): it starts at the upgrade, or later at a late reload of the same graph taken over after it;
+// the upgrade did not hold when the ladder is off full groups on any live rung (P498 rung 2, P648 the half too) inside the watch window
+inline int64_t UpgradeWatchStart(int64_t upgradeQpc, int64_t lateAdoptQpc, bool sameGraph) { return upgradeQpc && lateAdoptQpc > upgradeQpc && sameGraph ? lateAdoptQpc : upgradeQpc; }
+inline bool UpgradeDidNotHold(bool armed, double sinceMs, const LadderPos& p) { return armed && sinceMs > step::kParams.upgradeWatchFromMs && sinceMs < step::kParams.upgradeWatchMs && LadderLiveRungOn(p); }
 // P613: no half rung when it would change nothing: the ladder cap off and the applied multiplier already at or below the half
 // (a delivery cap at 4 under k 8 would make the half a no-op rung with no relief)
 inline int LadderHalfAvail(int halfMult, int appliedMult, int ladderCap)
@@ -173,7 +177,7 @@ inline int LadderCapMerged(int deliveryCap, int ladderCap)
 // ladder half-step clears, so the swap behind it is not clamped (VSR L1 -> L4 can land); a delivery cap still in force keeps it
 inline bool CapKeepCleared(int capKeepFor, int mergedCapNow) { return capKeepFor > 0 && mergedCapNow != capKeepFor; }
 // a live multiplier change that the ladder itself asked for (TryApplyLive keeps the ladder position and the P508 re-trip count
-// for it: no Rung2NewGraph / AdmissionNewGraph reset): down = the ladder cap went on and the multiplier landed on it; up = the
+// for it: no NewGraph / AdmissionNewGraph reset): down = the ladder cap went on and the multiplier landed on it; up = the
 // ladder cap came off and the multiplier went back above the cap it had
 inline bool LadderMultStep(int was, int now, int ladderCapBefore, int ladderCapNow)
 {
@@ -445,7 +449,7 @@ inline LadderCtl LadderCostLower(LadderCtl c)
     c.costAsk = c.costTaken - 1; c.costPending = true; c.costPendingMs = 0.0;
     return c;
 }
-// a new graph (swap retire, quick start, handover, reload, a non-ladder live change: Rung2NewGraph): everything clears
+// a new graph (swap retire, quick start, handover, reload, a non-ladder live change: NewGraph): everything clears
 inline LadderCtl LadderCtlNewGraph() { return {}; }
 // P683 (B2b-1): the per-frame-cost rung's memory beyond a new graph (the landing swap is itself one: LadderCtlNewGraph wipes the ctl;
 // since P721 LadderWordNewGraph keeps the word's ask unless a source change is pending). A filter member on the delivery thread; cleared on a source change. askEpoch = the word's epoch at
@@ -546,5 +550,40 @@ inline LadderAdmReset LadderCostLandAdm(bool costLanded, int histN, int good, in
 }
 // a real return from rung 2 (stamps m_rungs.rung2.at for P508): rung 2 off onto full groups; the half landing is not one
 inline bool LadderRung2Returned(const LadderPos& was, const LadderPos& now) { return was.rung2On && !now.rung2On && !now.halfOn && now.level == 0; }
+// P659 (review p653 finding 1): the ladder's published state is ONE atomic word {graph epoch, cap, level, half, rung 2}, so a
+// step judged on an old graph's windows can never land on a new graph (the copier's new graph bumps the epoch, the tick's store
+// compare-exchanges the whole word it read) and rung 2 / the level / the half / the cap are never published apart
+// P681 (B2a): + the per-frame-cost rung's ask (costAsk, 0..7 in bits 2-4; codes <= kLadderUpCapMax) and whether it is pending (bit 5);
+// those bits were free, so a word with no cost packs to the same value as before
+constexpr uint32_t kLadderCostAskBits = 0x7u;   // costAsk's three bits (0..7) in the word
+struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; int costAsk = 0; bool costPending = false; };
+inline uint64_t LadderPack(const LadderWord& w)
+{
+    return (uint64_t(w.epoch) << 32) | (uint64_t(uint16_t(w.cap)) << 16) | (uint64_t(uint8_t(w.pos.level)) << 8) | (w.costPending ? 0x20u : 0u)
+         | (uint64_t(w.costAsk & kLadderCostAskBits) << 2) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
+}
+inline LadderWord LadderUnpack(uint64_t v)
+{
+    LadderWord w; w.epoch = uint32_t(v >> 32); w.cap = int(uint16_t(v >> 16)); w.pos.level = int(uint8_t(v >> 8));
+    w.costAsk = int((v >> 2) & kLadderCostAskBits); w.costPending = (v & 0x20u) != 0;
+    w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
+}
+// a new graph since the word a tick read (the record's flag)
+inline bool LadderNewGraphSince(uint64_t seen, uint64_t now) { return LadderUnpack(now).epoch != LadderUnpack(seen).epoch; }
+// the copier's new graph: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps the current one); one atomic step.
+// Returns the word it replaced
+// P721: keepCost carries the cost ask + pending into the new graph (the landing swap keeps the cap: Auto never reads ask 0 between the
+// swap's retire and the next admission tick's re-seed); false (a source change pending) clears them as before
+template <class AtomicU64>
+inline uint64_t LadderWordNewGraph(AtomicU64& word, int level, bool keepCost = false)
+{
+    uint64_t cur = word.load();
+    for (;;) {
+        const LadderWord o = LadderUnpack(cur); LadderWord n;
+        n.epoch = o.epoch + 1; n.pos.level = level < 0 ? o.pos.level : level;
+        if (keepCost) { n.costAsk = o.costAsk; n.costPending = o.costPending; }
+        if (word.compare_exchange_weak(cur, LadderPack(n))) return cur;
+    }
+}
 
 }  // namespace pm

@@ -41,6 +41,8 @@ inline constexpr UpRank kUpRanks[] = { { Upscaler::Anime, 0 }, { Upscaler::Rtx, 
                                        { Upscaler::IntelVsr }, { Upscaler::Fsr }, { Upscaler::Nis } };
 // the cut guard's hysteresis (P324): how far over the budget a running guard with optical flow may stay
 constexpr double kGuardFlowHoldMs = 1.0;
+// pushcore's cutGuard code for the scene-cut guard with NVIDIA's optical flow (PushCoreSettings.cutGuard: 1 = scene score alone, 0 = VFG's own)
+constexpr int32_t kCutGuardFlow = 3;
 // what a plan delivers: its multiplier where it fits its budget (with what the running graph is allowed over it); else (a pinned or held multiplier) 1, and 0
 // when the upscaler alone is too slow
 inline int Reach(const Running& run, const Choice& p)

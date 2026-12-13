@@ -16,11 +16,11 @@
 # Jobs: core -> warp (the WARP checks) beside hud (the HUD Lock runs in three shards, split by scene) -> hud-score (the
 # scores over every shard's runs). The test programs and what they load are core-out\harness (the pushmpc-core action).
 # Artifact intel-selftest: the self-test for testers with Intel hardware (tests/intel-selftest-manual.ps1).
-name: intel-video
+name: vendor
 on:
   push:
     branches: ['track/vendor-intelvp', 'track/vendor-xess']
-    paths: ['.github/workflows/intel-video.yml', 'pushmpc/src/PushCoreD3D11Bridge.*', 'engine/src/PushCoreD3D11Bridge.*', 'pushmpc/src/PushCoreIntelVsr.*', 'engine/src/PushCoreIntelVsr.*', 'pushmpc/src/PushCoreVplFi.*', 'engine/src/PushCoreVplFi.*',
+    paths: ['.github/workflows/vendor.yml', 'pushmpc/src/PushCoreD3D11Bridge.*', 'engine/src/PushCoreD3D11Bridge.*', 'pushmpc/src/PushCoreIntelVsr.*', 'engine/src/PushCoreIntelVsr.*', 'pushmpc/src/PushCoreVplFi.*', 'engine/src/PushCoreVplFi.*',
             'pushmpc/src/PushCoreIntel.*', 'engine/src/PushCoreIntel.*', 'pushmpc/src/PushCoreXe*', 'engine/src/PushCoreXe*', 'pushmpc/src/PushCoreSelfTest.*', 'engine/src/PushCoreSelfTest.*', 'pushmpc/tools/pushcore_selftest.cpp',
             'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'filter/tools/auto_test.cpp',
             'tests/intel-*-manual.ps1']

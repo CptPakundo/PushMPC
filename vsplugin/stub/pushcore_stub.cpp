@@ -4,6 +4,7 @@
 // (pts on the k-th grid), in pushcore's presentation order. The output size equals the source size (PUSHCORE_STUB_SR: see below).
 //   PUSHCORE_STUB_SKIP_EVERY=N  : no generated frames for every N-th pair (as pushcore's skippedGenerated)
 //   PUSHCORE_STUB_OPEN_MS=N     : pushcore_open sleeps N ms (a cold open)
+//   PUSHCORE_STUB_RELOAD_MS=N   : pushcore_reload sleeps N ms (a reload past the hosts' bound: their late take-over)
 //   PUSHCORE_STUB_NO_FENCE=1    : hand out frames without a fence
 //   PUSHCORE_STUB_FAST_START=1  : pushcore_features() also reports PUSHCORE_FEATURE_FAST_START (read at each call), so the
 //                                 hosts run their quick-start + handover path (tests; with PUSHMPC_TEST_QUICK_ANY_GPU=1)
@@ -309,6 +310,7 @@ PUSHCORE_API int pushcore_reload(PushCore* c)
 {
     if (!c) return PUSHCORE_ERROR;
     if (!c->leased.empty()) return PUSHCORE_BUSY;
+    if (const int ms = EnvInt("PUSHCORE_STUB_RELOAD_MS", 0)) Sleep(DWORD(ms));
     if (const int fm = EnvInt("PUSHCORE_STUB_FAIL", 0); fm == 2 || (fm == 1 && c->ps.sr)) { StubLog("reload fails (PUSHCORE_STUB_FAIL %d)", fm); return PUSHCORE_ERROR; }
     c->k = std::clamp<uint32_t>(c->ps.multiplier, 1, 8);
     c->builtK = c->k; c->builtPs = c->ps; c->draining = false;

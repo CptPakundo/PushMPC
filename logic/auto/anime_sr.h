@@ -55,6 +55,8 @@ inline int AnimeSrModelIndex(const std::wstring& id) {
                        [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); })) return i;
     return -1;
 }
+// the _DS (denoise + sharpen) variant of a model: the table's row whose id is the model's + "-ds" (C4F16, C4F32), else -1
+inline int AnimeSrDsOf(int base) { return AnimeSrModelIndex(std::wstring(AnimeSrModel(base).id) + L"-ds"); }
 // a note's number with one decimal (no <format>: gcc 10 and macOS 10.15 / 11's libc++ have none for floating point)
 inline std::wstring AnimeSrMs(double v)
 {
@@ -83,12 +85,15 @@ inline double AnimeSrCostMs(int model, unsigned srcW, unsigned srcH, unsigned ou
 // blocked behind the frame generation batch (about 30 ms against 6.5 ms of GPU time, 1080p ArtCNN C4F32, 2026-12-05).
 // < 0: too few samples or an implausible value (nothing is learned).
 constexpr size_t kAnimeSrLearnMinSamples = 48;
+// the plausible band of a learned ms per input Mpx (open at both ends): a broken timer, not a cost, outside it. No measurement sets the
+// ends; the priors (costs.h row AnimeSr, 0.3 to 29) and the one measured value above (6.5 ms / 2.0 Mpx = 3.3) sit far inside
+constexpr double kAnimeSrLearnMinMsPerMpx = 0.01, kAnimeSrLearnMaxMsPerMpx = 500;
 inline double AnimeSrLearnFromGpu(double gpuP95Ms, size_t samples, unsigned srcW, unsigned srcH)
 {
     const double inMpx = double(srcW) * srcH / 1e6;
     if (samples < kAnimeSrLearnMinSamples || inMpx <= 0 || !(gpuP95Ms > 0)) return -1.0;
     const double x = gpuP95Ms / inMpx;
-    return x > 0.01 && x < 500 ? x : -1.0;
+    return x > kAnimeSrLearnMinMsPerMpx && x < kAnimeSrLearnMaxMsPerMpx ? x : -1.0;
 }
 
 struct AnimeSrPick {
@@ -118,8 +123,8 @@ inline AnimeSrPick PickAnimeSr(unsigned srcW, unsigned srcH, unsigned outW, unsi
         if (m.dvdOnly && !dvd) continue;
         const double ms = cost(i);
         if (ms > budget) { skipped += (skipped.empty() ? L"" : L", ") + std::wstring(m.label) + L" " + AnimeSrMs(ms) + L" ms"; continue; }
-        int use = i;
-        if (lowBitrate && (i == 0 || i == 3)) use = i + 1;   // _DS: only when a caller passes lowBitrate (Auto never does: kAnimeUpscalerDsAuto)
+        const int ds = lowBitrate ? AnimeSrDsOf(i) : -1;   // _DS: only when a caller passes lowBitrate (Auto never does: kAnimeUpscalerDsAuto)
+        const int use = ds >= 0 ? ds : i;
         p.model = use;
         p.ms = cost(use);
         p.note = std::wstring(AnimeSrModel(use).label) + L" (" + AnimeSrMs(p.ms) + L" ms a frame of " + AnimeSrMs(budget) + L" allowed" +
@@ -145,7 +150,7 @@ inline AnimeSrPick LightestAnimeSr(unsigned srcW, unsigned srcH, unsigned outW, 
     }
     if (p.model < 0) { p.note = L"no anime upscaler at this source size"; return p; }
     const int base = p.model;
-    if (lowBitrate && (base == 0 || base == 3)) { p.model = base + 1; p.ms = cost(p.model); }
+    if (const int ds = lowBitrate ? AnimeSrDsOf(base) : -1; ds >= 0) { p.model = ds; p.ms = cost(ds); }
     p.note = std::wstring(AnimeSrModel(p.model).label) + L" (over budget: " + AnimeSrMs(p.ms) + L" ms of " + AnimeSrMs(budget) + L" allowed" +
              (p.model != base ? L", low bitrate: denoise + sharpen" : L"") + L")";
     return p;

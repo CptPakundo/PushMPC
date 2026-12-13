@@ -135,10 +135,6 @@ inline bool RouteGrowthApplies(uint32_t runningMultiplier, uint32_t newMultiplie
 // (state 2) and the running graph still has NR on; derived every tick, so an early continue never loses it, and it ends by
 // itself when the applied graph has NR off, on an input change or a new file (state 0)
 inline bool NrCutDue(int holdState, bool runningNr) { return holdState == 2 && runningNr; }
-// W3c-3: the user notices every on-screen frame-rate change, so the release at the cut changes only Neural Rendering: on a
-// route switch (P583, multiplier only) while the switch-off is due, no raise rides it (a step-down still applies); a raise
-// from the freed cost comes later through the paced measured-cost path
-inline uint32_t NrDueRouteMultiplier(bool nrDue, uint32_t running, uint32_t planned) { return nrDue && planned > running ? running : planned; }
 // W3c-3: the graph a "did not hold" revert goes back to never has NR on once the hold released (state 2: Decide plans it off)
 inline bool NrRevertNr(int holdState, bool beforeNr) { return holdState == 2 ? false : beforeNr; }
 // W4g: the hold for a host whose only cut signal is pushcore's cumulative cut guard count (mpv native: d3d11_backend.cpp,

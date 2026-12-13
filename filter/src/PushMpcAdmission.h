@@ -27,14 +27,14 @@
 namespace pm {
 
 // TryApplyLive: what a landed live multiplier change resets. A ladder step (LadderMultStep on the caps the applied settings carried)
-// keeps the position, re-trips and the ladder state (no Rung2NewGraph / AdmissionNewGraph) but still clears the window history and
+// keeps the position, re-trips and the ladder state (no NewGraph / AdmissionNewGraph) but still clears the window history and
 // grace (the old multiplier's windows) and keeps the route hold
 struct LiveApplyReset { bool newGraph = false, clearHist = false, routeHold = false, epochOnly = false; };
 // P694: no multiplier change with the ladder's cost ask pending: the capped plan applied live (e.g. a VSR level) moves the epoch so the
 // ask can land; window history and route hold stay. P699 (orchestrator 12-06): the EPOCH ONLY (LadderWordEpochOnly), not a new graph:
 // the FG graph keeps its model, so rung 2 and the half-dead flag stay true
 // P707 (orchestrator 12-06): the epoch-only bump only when FG method, FG quality and multiplier are unchanged (fgSame); any other live
-// apply under the ask (e.g. an FG quality change) is a real new graph (the P694 route: Rung2NewGraph, window history kept)
+// apply under the ask (e.g. an FG quality change) is a real new graph (the P694 route: NewGraph, window history kept)
 inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep, bool costPending = false, bool fgSame = true)
 {
     if (!multChanged) return { costPending && !fgSame, false, false, costPending && fgSame };
@@ -136,23 +136,6 @@ inline int LadderSentConsistent(const AtomicBool& rung2On, const AtomicInt& leve
         if (rung2On.load() == r1) return LadderLevelSent(LadderWanted(l, r1), rung2Avail.load());
     }
 }
-// P659 (review p653 finding 1): the ladder's published state is ONE atomic word {graph epoch, cap, level, half, rung 2}, so a
-// step judged on an old graph's windows can never land on a new graph (the copier's new graph bumps the epoch, the tick's store
-// compare-exchanges the whole word it read) and rung 2 / the level / the half / the cap are never published apart
-// P681 (B2a): + the per-frame-cost rung's ask (costAsk, 0..7 in bits 2-4; codes <= kLadderUpCapMax) and whether it is pending (bit 5);
-// those bits were free, so a word with no cost packs to the same value as before
-struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; int costAsk = 0; bool costPending = false; };
-inline uint64_t LadderPack(const LadderWord& w)
-{
-    return (uint64_t(w.epoch) << 32) | (uint64_t(uint16_t(w.cap)) << 16) | (uint64_t(uint8_t(w.pos.level)) << 8) | (w.costPending ? 0x20u : 0u)
-         | (uint64_t(w.costAsk & 7) << 2) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
-}
-inline LadderWord LadderUnpack(uint64_t v)
-{
-    LadderWord w; w.epoch = uint32_t(v >> 32); w.cap = int(uint16_t(v >> 16)); w.pos.level = int(uint8_t(v >> 8));
-    w.costAsk = int((v >> 2) & 7u); w.costPending = (v & 0x20u) != 0;
-    w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
-}
 // the tick's store: succeeds only if the word is still exactly the one the tick read (same epoch, same values); seen is advanced
 // on success so a later store in the same tick chains from it; false = a new graph came in between: nothing is published
 template <class AtomicU64>
@@ -162,21 +145,6 @@ inline bool LadderWordStore(AtomicU64& word, uint64_t& seen, const LadderPos& po
     uint64_t expect = seen; const uint64_t next = LadderPack(w);
     if (!word.compare_exchange_strong(expect, next)) return false;
     seen = next; return true;
-}
-// the copier's new graph: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps the current one); one atomic step.
-// Returns the word it replaced
-// P721: keepCost carries the cost ask + pending into the new graph (the landing swap keeps the cap: Auto never reads ask 0 between the
-// swap's retire and the next admission tick's re-seed); false (a source change pending) clears them as before
-template <class AtomicU64>
-inline uint64_t LadderWordNewGraph(AtomicU64& word, int level, bool keepCost = false)
-{
-    uint64_t cur = word.load();
-    for (;;) {
-        const LadderWord o = LadderUnpack(cur); LadderWord n;
-        n.epoch = o.epoch + 1; n.pos.level = level < 0 ? o.pos.level : level;
-        if (keepCost) { n.costAsk = o.costAsk; n.costPending = o.costPending; }
-        if (word.compare_exchange_weak(cur, LadderPack(n))) return cur;
-    }
 }
 // P699 (orchestrator 12-06): the live landing of the per-frame-cost step keeps the FG graph (a live VSR-level / upscaler apply does not
 // change it): the EPOCH ONLY moves (the ask can land), every other field stays (rung 2, the half, the cap, the cost ask). The marker
@@ -231,8 +199,6 @@ inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, b
 }
 // the level sent from one read of the word (replaces LadderSentConsistent's re-read loop)
 inline int LadderSentWord(uint64_t v, bool rung2Avail) { const LadderWord w = LadderUnpack(v); return LadderLevelSent(LadderWanted(w.pos.level, w.pos.rung2On), rung2Avail); }
-// P71: the grace windows a seek gets (armed at the first submit after the flush; Run gives the same two)
-constexpr int kSeekGraceWindows = 2;
 
 class HoldExcuse {
 public:
@@ -431,9 +397,10 @@ constexpr const char* kAdmCsvHeader =
 // S2a: the record tail (log-only, nothing in the product reads it), appended after scr_unknown: the inputs the 51 columns lack,
 // so a replay can feed the stepper every fact of both Auto loops (ev win = an admission window, plan = a 1 s Auto tick)
 enum AdmRecFlag : int { kRecAdmOn = 1, kRecReloading = 2, kRecActive = 4, kRecRunning = 8, kRecFlushed = 16, kRecRateChanged = 32,
-                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512 };   // kRecCtl: the whole ctl, else from the word
+                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024, kRecDraining = 2048 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out; kRecDraining: a reload's drain in flight (R49)
 struct AdmRec {
     const char* ev = "win"; int flags = 0; double swapAgeMs = -1; int lock = -1;   // swap age: the core's m_swapQpc clock; lock -1 not reached, 0 busy, 1 taken
+    long long factsSeen = -1, factsNow = -1;   // R26: the facts gate's two words as its check compared them (the tick top's view, the gate then); -1 not reached
     int graceIn = -1, histIn = -1, goodIn = -1;   // at the tick's entry: a between-window change = the previous row's after vs these
     uint64_t ladWord = 0; LadderCtl lad; double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0;
     ScreenGate scr;
@@ -441,13 +408,10 @@ struct AdmRec {
 };
 // S2a-2: Decide's inputs as the tick's real Decide call saw them (-1 = not reached this tick: an early exit)
 inline constexpr int kDecIn = 17;
-// P324: from this many admission windows in a row with the core lock busy, a window is judged from the delivery counts
-// with the last locked window's swap state (the filter's delivery thread and the replay classifier read this one value)
-inline constexpr int kAdmBusyJudgeAfter = 3;
 constexpr const char* kAdmRecTail =
     "ev,flags,swap_age_ms,lock,grace_in,hist_n_in,good_in,lad_word,lad_level,rung2_on,half_on,cap,pending,pending_ms,half_dead,half_retrips,ms_since_half_up,"
     "lifted_cap,cost_pending,cost_pending_ms,cost_ask,cost_taken,cost_dead,lower_dead,lower_fails,lower_retry_ms,dead_fails,dead_retry_ms,cost_held,"
-    "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist,"
+    "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist,facts_gate,"
     "set_serial,cap,src_w,src_h,src_fps,src_hdr,src_class,disp_hz,disp_w,disp_h,disp_hdr,disp_vrr,learn_session,cost_ms,budget_ms,out_mult,out_graph";
 inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
 {
@@ -463,6 +427,7 @@ inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
         n += std::snprintf(buf + n, cap - size_t(n), "%s%u/%u/%u/%d", i ? ";" : "", w.expected, w.drawn, w.rdrop,
                            int(w.qpOk) | int(w.costKnown) << 1 | int(w.costOver) << 2 | int(w.transition) << 3 | int(w.unknown) << 4);
     }
+    if (n > 0 && size_t(n) < cap) n += std::snprintf(buf + n, cap - size_t(n), ",%lld/%lld", r.factsSeen, r.factsNow);   // R26: facts_gate (seen/now)
     for (int i = 0; r.dec && i < kDecIn && n > 0 && size_t(n) < cap; ++i) n += std::snprintf(buf + n, cap - size_t(n), ",%.3f", r.dec[i]);
     return n > 0 && size_t(n) + 1 < cap ? n + std::snprintf(buf + n, cap - size_t(n), "\n") : -1;
 }

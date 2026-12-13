@@ -263,6 +263,15 @@ LOGIC_MODULE(plan) {
         if (at < wire::kRowCount) off.v[at] = int(wire::kRows[at].targets[0].def) + 1;
         CHECK(AutoOffDef(Settings{}, wire::Values{}) == -1 && at < wire::kRowCount && AutoOffDef(Settings{}, off) == at);
     }
+    {   // a low-bitrate source takes a ranked model's DS variant (the table's "<label> DS" row), else the model itself, at the pick and the lightest
+        int withDs = 0;
+        for (const int b : kAnimeSrRank) {
+            double learned[kAnimeSrModels]; std::fill(learned, learned + kAnimeSrModels, 1e3); learned[b] = 0.01;   // only b fits; DVD size: all allowed
+            int want = b; for (int j = 0; j < kAnimeSrModels; ++j) if (std::wstring(AnimeSrModel(j).label) == std::wstring(AnimeSrModel(b).label) + L" DS") want = j, ++withDs;
+            CHECK(PickAnimeSr(720, 480, 1440, 960, 24.0, true, 1.0, learned, -1).model == want && LightestAnimeSr(720, 480, 1440, 960, 24.0, true, 1.0, learned).model == want);
+        }
+        CHECK(withDs == 2);   // C4F16 and C4F32
+    }
     {   // DLSS SR counts its own cost, not RTX VSR's; from NIS to a better upscaler is an upgrade, the way back and RTX VSR's own steps are not
         Costs c; const double own = VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss, 0); c.vsrScale = 3;
         CHECK(own > 0 && VsrCost(c, 1, false, 1.0, 0, Upscaler::Dlss, 0) == own && own != VsrCost(c, 1, false, 1.0, 0, Upscaler::Rtx, 0) / 3);

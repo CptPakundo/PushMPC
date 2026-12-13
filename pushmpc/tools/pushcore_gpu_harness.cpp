@@ -381,7 +381,7 @@ int wmain(int argc, wchar_t** argv) {
     // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr|dlss): the filter's route
     bool useSettings = false, pinned = false;
     pm::wire::Values pins;   // --setting: each wired row's pinned value, Auto (kUnset) by default
-    bool animeWanted = false;
+    bool animeWanted = false, srAsked = false;   // srAsked: --srmethod / --anime named the upscaler; another one running is a FAIL
     // G10: --adapter nvidia (default) | intel | amd | any | warp (Windows' software GPU, sets PUSHMPC_TEST_WARP=1 for pushcore);
     // <video> = synthetic:WxH = no file: a textured square moving over a textured background, a hard cut at --cut N
     // (default 0 = none), 30 fps; --check 1 reads every output back and checks the square's position in the generated
@@ -409,11 +409,10 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--q") { ps.vfgQuality = uint32_t(_wtoi(v.c_str())); ps.fgTier = ps.vfgQuality; continue; }
         if (k == L"--srq") { const int q = _wtoi(v.c_str()); ps.sr = q > 0; ps.srQuality = q > 0 ? uint32_t(q) : 2u; continue; }
-        if (k == L"--srmethod") {   // the name at index PUSHCORE_SR_METHOD_* (unknown: RTX)
+        if (k == L"--srmethod") {   // the name at index PUSHCORE_SR_METHOD_* (an unknown name: "unknown option" below)
             static const wchar_t* const names[] = {L"rtx", L"fsr", L"nis", L"xess", L"ivsr", nullptr, nullptr, nullptr, L"dlss"};
-            ps.srMethod = PUSHCORE_SR_METHOD_RTX;
-            for (uint32_t i = 0; i < std::size(names); ++i) if (names[i] && v == names[i]) ps.srMethod = i;
-            continue;
+            uint32_t i = 0; while (i < std::size(names) && !(names[i] && v == names[i])) ++i;
+            if (i < std::size(names)) { useSettings = srAsked = true; ps.srMethod = i; continue; }
         }
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
@@ -511,7 +510,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--anime") {   // test switch: the anime upscaler (srMethod PMML), model by PUSHCORE_ANIME_SR_* index
             useSettings = true;
-            ps.sr = 1; ps.srMethod = PUSHCORE_SR_METHOD_PMML; ps.animeSrModel = uint32_t(_wtoi(v.c_str())); animeWanted = true;
+            ps.sr = 1; ps.srMethod = PUSHCORE_SR_METHOD_PMML; ps.animeSrModel = uint32_t(_wtoi(v.c_str())); animeWanted = srAsked = true;
             continue;
         }
         if (k == L"--subtitles") { useSettings = true; ps.subtitleHold = _wtoi(v.c_str()); continue; }
@@ -1340,12 +1339,15 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << std::format("GRAPH ran on WARP: {} (frame generation {}, {} generated frames, {} real)\n",
                                  m > 1 && generated > 0 && s.fgBackend != PUSHCORE_FG_NONE ? "yes" : (m == 1 && real > 0 ? "yes, without frame generation" : "no"),
                                  s.fgBackend, generated, real);
-    const bool animeOk = !animeWanted || (s.srMethod == PUSHCORE_SR_METHOD_PMML && s.animeSrModel == ps.animeSrModel && s.animeSrMs > 0);
+    // the upscaler asked (--srmethod / --anime) is the one that ran: a stand-in under the asked name is a FAIL (RTX VSR through ZLUDA is RTX VSR)
+    const bool sameSr = s.srMethod == ps.srMethod || (ps.srMethod == PUSHCORE_SR_METHOD_RTX && s.srMethod == PUSHCORE_SR_METHOD_ZLUDA_VSR);
+    const bool srOk = !srAsked || !ps.sr || (sameSr && (!animeWanted || (s.animeSrModel == ps.animeSrModel && s.animeSrMs > 0)));
+    if (srAsked && ps.sr) std::cout << std::format("UPSCALER asked {} ran {}{}\n", ps.srMethod, s.srMethod, srOk ? "" : ": NOT the asked upscaler");
     if (animeWanted)
         std::cout << std::format("ANIME requested model {}: running model {} (upscaler {}){}\n", ps.animeSrModel, int(s.animeSrModel), s.srMethod,
-                                 animeOk ? "" : ": NOT the anime upscaler");
+                                 srOk ? "" : ": NOT the anime upscaler");
     const bool pass = !failed && submitted > 1 && countMismatch == 0 && orderErrors == 0 && ptsErrors == 0 && sizeErrors == 0 &&
-                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && animeOk && !spansBad;
+                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && srOk && !spansBad;
     std::cout << (pass ? "PASS" : "FAIL") << "\n";
 
     if (idleMs) { std::cout << "IDLE " << idleMs << " ms (core open, no frames)" << std::endl; Sleep(idleMs); std::cout << "IDLE done" << std::endl; }

@@ -1,7 +1,7 @@
 // PushMPC: per-show memory for the animation mode (anime round 5). A show is the series folder: the parent of a
 // "Season 1" / "S01" / "Specials" folder, else the file's own folder. It is stored only on this PC, under
 // HKCU\Software\PushMPC\Shows\<key>, where <key> is a hash of the folder path (never the name itself):
-//   Class   DWORD  the picture class pushcore measured (1 feature, 2 TV limited, 3 mixed CG; PushCoreStats.animClass)
+//   Class   DWORD  the picture class pushcore measured (1 feature, 2 TV limited; PushCoreStats.animClass)
 //   Choice  DWORD  the user's mode for this show (0 Full, 1 Camera only, 2 Off); absent = Auto
 // Shows\Current (string) names the show of the file playing now, so the settings page can offer "this show".
 #pragma once

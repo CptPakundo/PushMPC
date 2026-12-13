@@ -177,8 +177,13 @@ jobs:
           python3 - <<'PY'
           import re, sys, xml.etree.ElementTree as ET
           base = "kodiaddon/inputstream.pushmpc/resources/"
-          s = [x for x in ET.parse(base + "settings.xml").iter("setting") if x.get("id") == "hudlock"]
-          assert len(s) == 1, "settings.xml: no (or more than one) hudlock setting"
+          # the add-on reads every row of the generated kKodi list by its id (routes/kodi/src/options.cpp): the key comes from that table
+          tab = open("logic/settings/settings_table.h", encoding="utf-8").read()
+          key = re.search(r'kKodi_hudLock = \{ "(\w+)"', tab)
+          assert key and "&kKodi_hudLock" in re.search(r"kKodi\[\] = \{([^}]*)\}", tab).group(1), "settings_table.h: hudLock is not in the add-on's settings list"
+          assert "GetSettingInt(k->id" in open("routes/kodi/src/options.cpp", encoding="utf-8").read(), "the add-on does not read its settings through the table"
+          s = [x for x in ET.parse(base + "settings.xml").iter("setting") if x.get("id") == key.group(1)]
+          assert len(s) == 1, f"settings.xml: no (or more than one) {key.group(1)} setting"
           s = s[0]
           assert s.get("type") == "integer" and s.findtext("default") == "0", "hudlock: integer, default 0 (Auto)"
           opts = [(o.get("label"), o.text) for o in s.iter("option")]
@@ -194,7 +199,6 @@ jobs:
           assert [text(l) for l, _ in opts] == ["Auto", "On", "Off"], [text(l) for l, _ in opts]
           print("hudlock:", text(s.get("label")), "|", " / ".join(text(l) for l, _ in opts), "| default Auto |", text(s.get("help")))
           PY
-          grep -q 'GetSettingInt("hudlock"' routes/kodi/src/options.cpp || { echo "::error::the add-on does not read the hudlock setting"; exit 1; }
       - name: Kodi dev kit (sparse checkout of the release tag)
         run: |
           tag=$([ "${{ matrix.kodi }}" = 21 ] && echo "$KODI21_TAG" || echo "$KODI22_TAG")
