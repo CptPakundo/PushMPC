@@ -64,7 +64,7 @@ dedup (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 
 portableQuality (option): Auto=-1 | Auto>Auto=-1 | Fast>Fast=0 | Balanced>Balanced=1 | High>High=2 | 0>Fast=0 | 1>Balanced=1 | 2>High=2 | ~junk~>High=2
 portableDevice (option):  | > | Auto> | ~junk~>~junk~
 portableMotion (option): Auto=0 | Auto>Auto=0 | Blocks>Blocks=1 | NVOF>NVOF=2 | Hybrid>Hybrid=3 | opticalflow>NVOF=2 | optical-flow>NVOF=2 | ~junk~>Hybrid=3
-portableThreads (option): Auto=0 | Auto>Auto=0 | 32.5>32=32 | ~junk~>Auto=0 | 0>Auto=0 | 65>Auto=0 | 129>Auto=0
+portableThreads (option): Auto=-1 | Auto>Auto=-1 | 0>Auto=-1 | 32.5>32=32 | ~junk~>Auto=-1 | 0>Auto=-1 | 65>Auto=-1 | 129>Auto=-1
 transitionRules (option): Auto=-1 | Auto>Auto=-1 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
 noiseFilter (option): Off=0 | Off>Off=0 | On>On=1 | 0>Off=0 | 1>On=1 | true>On=1 | yes>On=1 | false>Off=0 | no>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>On=1
 noiseStrength (option): Balanced=0.5 | Subtle>Subtle=0.25 | Balanced>Balanced=0.5 | Strong>Strong=0.75 | Low>Subtle=0.25 | Medium>Balanced=0.5 | High>Strong=0.75 | 0.5>Balanced=0.5 | ~junk~>Strong=0.75 | -1>Strong=0.75 | 2>Strong=0.75 | 3>Strong=0.75
@@ -77,9 +77,9 @@ enable (kodi enabled): 1 | row On | Off=0 On=1 0=0 1=1
 smoother (kodi smoother): 0 | row Auto | [2, 16] Auto=-1 Off=0 1=0 1x=0 | 0>Auto=-1 | 1>Off=0 | 2>2=2 | 3>3=3 | 4>4=4 | 5>5=5 | 6>6=6 | 8>8=8 | 10>10=10 | 12>12=12 | 16>16=16
 hudLock (kodi hudlock): 0 | row Auto | Auto=-1 Off=0 On=1 0=0 1=1 | 0>Auto=-1 | 1>On=1 | 2>Off=0
 portableQuality (kodi quality): 1 | row Auto | Auto=-1 Fast=0 Balanced=1 High=2 0=0 1=1 2=2 | 0>Fast=0 | 1>Balanced=1
-portableThreads (kodi threads): 0 | row Auto | [1, 64] Auto=0
+portableThreads (kodi threads): 0 | row Auto | [1, 64] Auto=-1 0=-1 | 0>Auto=-1
 kodiHdr (kodi hdr): 1 | row On | Off=0 On=1 0=0 1=1
 kodiHdr21Sdr (kodi hdr21sdr): 0 | row Off | Off=0 On=1 0=0 1=1
-kodiUpscale (kodi upscale): 0 | row Auto | Auto=0 Kodi=1 X2=2 NIS=3 FSR=4 Anime=5 | 0>Auto=0 | 1>Kodi=1 | 3>NIS=3 | 4>FSR=4 | 5>Anime=5 | 2>X2=2
-kodiEngine (kodi engine): 0 | row Auto | Auto=0 CPU=1 GPU=2 Core=3 | 0>Auto=0 | 1>CPU=1 | 2>GPU=2 | 3>Core=3
-kodiDisplayHz (kodi displayhz): 0 | row Auto | [1, 500] Auto=0
+kodiUpscale (kodi upscale): 0 | row Auto | Auto=-1 Kodi=1 X2=2 NIS=3 FSR=4 Anime=5 | 0>Auto=-1 | 1>Kodi=1 | 3>NIS=3 | 4>FSR=4 | 5>Anime=5 | 2>X2=2
+kodiEngine (kodi engine): 0 | row Auto | Auto=-1 CPU=1 GPU=2 Core=3 | 0>Auto=-1 | 1>CPU=1 | 2>GPU=2 | 3>Core=3
+kodiDisplayHz (kodi displayhz): 0 | row Auto | [1, 500] Auto=-1 | 0>Auto=-1

@@ -10,6 +10,7 @@
 #include "logic/auto/step/gates.h"
 #include "logic/auto/step/keeps.h"
 #include "filter/src/PushMpcAdmission.h"
+#include "logic/auto/cadence.h"   // kFpsMoved, kSeenMoved (CapOnlyInput's rows)
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -44,35 +45,39 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     for (int i = 0; i < t.scrN; ++i) { const pm::step::TraceScr& w = t.scr[i]; g.h[i] = { w.expected, w.drawn, w.rdrop, (w.bits & 1) != 0, (w.bits & 2) != 0, (w.bits & 4) != 0, (w.bits & 8) != 0, pm::ScrUnknown(w.bits >> 4) }; }
     g.n = t.scrN; return g;
 }
-// a row with the record (flags kRecCtl) goes through the tick's own path: its entry exits (pm::step::TickEntry, R22: the facts gate included)
-// and the real step (pm::step::Classify): the mode / flush / running / new-graph flags, the lock, the gate's two words (R26; its flag only cross-checks), the core's swap age, the entry
-// grace and the screen gate come from the record; this side keeps only the flush exit. graceAbove = the seeded fault's knob (0 = the code's
-// "grace > 0"); busyRun = the busy-lock windows in a row, carried from row to row as the host carries it (-1 unknown: chain start)
+// a row with the record (flags kRecCtl) goes through the tick's one entry (pm::step::TickDecide, a10: the filter runs the same entry beside
+// its own composition): its entry exits (R22: the facts gate included), the flush, the window. The mode / flush / running / new-graph flags,
+// the lock, the gate's two words (R26; its flag only cross-checks), the core's swap age, the entry grace and the screen gate come from the
+// record. graceAbove = the seeded fault's knob (0 = the code's "grace > 0"); busyRun = the busy-lock windows in a row, carried from row to
+// row as the host carries it (-1 unknown: chain start). The move is not replayed: the record holds no move facts (MoveFacts)
 Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int& busyRun)
 {
-    const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry;
-    const Entry en = pm::step::TickEntry((x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive),
-        [&] { return x.lock != 0; }, [&] { return x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow)); }, busyRun);   // R26: the gate's compare on its recorded words (-1: not reached)
-    if ((en == Entry::FactsMoved) != ((x.flags & pm::kRecFactsMoved) != 0)) return { Cls::Contradicts };   // the flag: a cross-check only
-    if (en == Entry::NotJudged) return { Cls::NotJudged };
-    if (en == Entry::FactsMoved) return { Cls::LeftOut };
-    if (en != Entry::Locked && busyWas < 0) { busyRun = -1; return { Cls::Undetermined, "busy run (chain start)" }; }
-    if (en == Entry::Busy) return { Cls::LeftOut };
-    if ((x.flags & pm::kRecFlushed) || !(x.flags & pm::kRecRunning)) return { Cls::NotJudged };
-    pm::step::Evidence e; pm::step::Pace p; pm::step::WindowFacts f;
-    e.scr = Gate(x);   // recorded after this window's push: taken back (the step pushes it again), or the row before where a step reset it at the exit
-    if (e.scr.n > 0) { for (int i = 0; i + 1 < e.scr.n; ++i) e.scr.h[i] = e.scr.h[i + 1]; --e.scr.n; }
-    else if (prev && prev->rec.has) e.scr = Gate(prev->rec);
-    else if (r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50) return { Cls::Undetermined, "screen gate history (8 windows)" };
-    e.histN = x.histIn; e.good = x.goodIn;
-    f.grace = x.graceIn - graceAbove; f.w = r.w; f.swap = r.swap; f.swap.coreMs = x.swapAgeMs; f.scr = Scr(r); f.screenOn = r.w.scr.qpState == 1;
-    f.fullFits = r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget;
-    using pm::step::WinClass;
-    const WinClass k = pm::step::Classify(e, p, f).cls;
-    if (k == WinClass::Backstop) return { Cls::Judged };
-    if (k == WinClass::Overlap || k == WinClass::HoldExcuse || k == WinClass::Grace) return { Cls::LeftOut };
+    const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry; using pm::step::Exit;
+    pm::step::TickState s; pm::step::TickFacts f; s.busyRun = busyRun;
+    f.judged = (x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive);
+    f.lock = x.lock != 0; f.moved = x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow));   // R26: the gate's compare on its recorded words (-1: not reached)
+    f.flushed = (x.flags & pm::kRecFlushed) != 0; f.w.running = (x.flags & pm::kRecRunning) != 0;
+    s.e.scr = Gate(x);   // recorded after this window's push: taken back (the step pushes it again), or the row before where a step reset it at the exit
+    bool gateBlind = false;
+    if (s.e.scr.n > 0) { for (int i = 0; i + 1 < s.e.scr.n; ++i) s.e.scr.h[i] = s.e.scr.h[i + 1]; --s.e.scr.n; }
+    else if (prev && prev->rec.has) s.e.scr = Gate(prev->rec);
+    else gateBlind = r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50;
+    s.e.histN = x.histIn; s.e.good = x.goodIn;
+    f.w.grace = x.graceIn - graceAbove; f.w.w = r.w; f.w.swap = r.swap; f.w.swap.coreMs = x.swapAgeMs; f.w.scr = Scr(r); f.w.screenOn = r.w.scr.qpState == 1;
+    f.w.fullFits = r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget;
+    const pm::step::TickOut o = pm::step::TickDecide(s, f);
+    busyRun = o.s.busyRun;
+    if ((o.entry == Entry::FactsMoved) != ((x.flags & pm::kRecFactsMoved) != 0)) return { Cls::Contradicts };   // the flag: a cross-check only
+    if (o.exit == Exit::NotJudged) return { Cls::NotJudged };
+    if (o.exit == Exit::FactsMoved) return { Cls::LeftOut };
+    if (o.entry != Entry::Locked && busyWas < 0) { busyRun = -1; return { Cls::Undetermined, "busy run (chain start)" }; }
+    if (o.exit == Exit::Busy) return { Cls::LeftOut };
+    if (o.exit == Exit::Flush || o.exit == Exit::NotRunning) return { Cls::NotJudged };
+    if (gateBlind) return { Cls::Undetermined, "screen gate history (8 windows)" };
+    if (o.exit == Exit::Backstop) return { Cls::Judged };
+    if (o.exit == Exit::Overlap || o.exit == Exit::HoldExcuse || o.exit == Exit::Grace) return { Cls::LeftOut };
     if (r.cost.busyRun >= 3) return { Cls::Undetermined, "busy-lock swap path inputs" };
-    if (k != WinClass::Judged) return { Cls::LeftOut };
+    if (o.exit != Exit::Judged) return { Cls::LeftOut };
     if (x.flags & pm::kRecNewGraph) return { Cls::Undetermined, "new graph in the window (a step's store may be lost)" };
     return { Cls::Judged };
 }
@@ -128,15 +133,17 @@ std::string Rewrite(const TraceRow& r)
 }
 struct Tally;
 int ReplayRc(const Tally& all, const Tally& fault);
-struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0, gateRows = 0; std::map<std::string, int> missing, mism; };
+struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0, leftRec = 0, leftRep = 0, gateRows = 0; std::map<std::string, int> missing, mism;
+    int byCap[2][5] = {};   // S2d: per capture (kRecCapture2: 0 older, 1 S2b's): window rows, matched, mismatched, undetermined; R35 lacks
+};
 // one trace's lines through the reader + classifier (the chain restarts at a header line)
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
 {
     TraceRow prev; bool havePrev = false; int busy = 0;   // a header starts a process: no busy run yet
     // R35: a plan row that applies Decide's multiplier (out_mult, dec[15]) other than the facts' one asks a write of the facts' multiplier; a later row
     // whose mult column is that value carries it, a later apply replaces it; one still open at a header or the trace's end = a write the record lacks
-    uint32_t want = 0;
-    const auto lacks = [&] { if (want) { ++t.mismatched; ++t.mism["a write the record lacks: an applied multiplier the facts never took"]; want = 0; } };
+    uint32_t want = 0; int wantCap = 0;   // S2d: a lack counts in its plan row's capture
+    const auto lacks = [&] { if (want) { ++t.mismatched; ++t.byCap[wantCap][4]; ++t.mism["a write the record lacks: an applied multiplier the facts never took"]; want = 0; } };
     for (const std::string& line : lines) {
         if (line.empty()) continue;
         const pm::step::TraceParse p = pm::step::ParseTraceLine(line);
@@ -147,15 +154,15 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
             std::printf("identity: read  %s\n          wrote %s", raw.c_str(), w.c_str());
         if (want && p.row.w.mult == want) want = 0;
         if (const pm::step::TraceRec& x = p.row.rec; x.has && x.ev != "win") {
-            if (x.ev == "plan" && x.hasDec && x.decN > 15 && p.row.action.find("apply") != std::string::npos) want = x.dec[15] >= 1 && uint32_t(x.dec[15]) != p.row.w.mult ? uint32_t(x.dec[15]) : 0;
+            if (x.ev == "plan" && x.hasDec && x.decN > 15 && p.row.action.find("apply") != std::string::npos) want = x.dec[15] >= 1 && uint32_t(x.dec[15]) != p.row.w.mult ? uint32_t(x.dec[15]) : 0, wantCap = (x.flags & pm::kRecCapture2) != 0;
             t.plans += x.ev == "plan"; continue;
         }   // S2b: a 1 s Auto tick (R45: and Stop's end mark) is no window: not `prev`, the chain goes on
         ++t.rows;
-        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy);
+        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, &busy); int* const c = t.byCap[(p.row.rec.flags & pm::kRecCapture2) != 0]; ++c[0];
         t.leftRec += Recorded(p.row) == Cls::LeftOut; t.leftRep += v.cls == Cls::LeftOut; t.gateRows += p.row.rec.hasGate;
-        if (v.cls == Cls::Undetermined) { ++t.undetermined; ++t.missing[v.missing]; }
-        else if (v.cls == Recorded(p.row)) ++t.matched;
-        else { ++t.mismatched; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
+        if (v.cls == Cls::Undetermined) { ++t.undetermined; ++c[3]; ++t.missing[v.missing]; }
+        else if (v.cls == Recorded(p.row)) ++t.matched, ++c[1];
+        else { ++t.mismatched; ++c[2]; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
         prev = p.row; havePrev = true;
     }
     lacks();
@@ -212,6 +219,9 @@ LOGIC_MODULE(step)
     const auto rec = [&](const pm::AdmCsvRow& r, const char* a) { char b[2048]; return std::string(b, size_t(pm::AdmCsvLine(b, sizeof b, r, a, "", &pr)) - 1); };
     Tally lack, took; Replay({ kHeader, rec(r4, "apply"), kReset }, lack); Replay({ kHeader, rec(r4, "apply"), rec(r2, "hold") }, took);
     CHECK_EQ(lack.mismatched, 1); CHECK_EQ(took.mismatched, 0); CHECK_EQ(took.identityFail, 0);
+    // S2d: each row and lack counts in its own capture (kRecCapture2 4096: flags 269 -> 4365); the plan rows above are older
+    std::string kRec2 = kRec; kRec2.replace(kRec2.find(",win,269,"), 9, ",win,4365,"); Tally cap; Replay({ kHeader, kRec, kRec2 }, cap);
+    CHECK(cap.byCap[0][0] == 1 && cap.byCap[1][0] == 1 && lack.byCap[0][4] == 1 && lack.byCap[1][4] == 0);
     // seeded fault: one grace window fewer (entry grace 7 still leaves it out, so seed on a row entered with grace 1)
     const auto g = pm::step::ParseTraceLine(kGrace), k = pm::step::ParseTraceLine(kKeep);
     CHECK(Classify(k.row, &k.row).cls == Cls::Judged);   // entry grace 0 (the keep row's own state before it)
@@ -790,14 +800,18 @@ LOGIC_MODULE(step_cap)
         CHECK(ok);
     }
     CHECK(!RunCapRow({ "planted: a wrong value is seen", "late=5 gen=100 n=11", "cap=4" }) && !RunCapRow({ "planted: an unknown field is seen", "late=5 gen=100 n=11", "caps=3" }));
-    // the window's settle (CapSettling): ms since the last start / rebuild / seek, the running method's core id, the end drain
+    // the window's settle (CapSettling): ms since the last start / rebuild / seek, the running method's core id, the end drain; the
+    // late count with the excused taken off (Unexcused)
     const YesNoRow settles[] = {
         { "4.999 s after a start: settling", pm::step::CapSettling({ 4999.0, PUSHCORE_FG_NVOF, false }), true },
         { "5 s: the window counts", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), false },
         { "a method above optical flow never counts", pm::step::CapSettling({ 60000.0, PUSHCORE_FG_NVOF + 1, false }), true },
         { "the end drain does not count", pm::step::CapSettling({ 60000.0, 0, true }), true },
+        { "late count: 3 of 10 excused, 7 count", pm::step::Unexcused(10, 3) == 7, true },
+        { "late count: all excused, none", pm::step::Unexcused(5, 5) == 0, true },
+        { "late count: more excused than late (read apart), none", pm::step::Unexcused(3, 5) == 0, true },
     };
-    for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap, settle: %s\n", w.id); CHECK(w.got == w.want); }
+    for (const YesNoRow& w : settles) { if (w.got != w.want) std::printf("  step cap: %s\n", w.id); CHECK(w.got == w.want); }
     CHECK(!YesNoOk({ "planted", pm::step::CapSettling({ 5000.0, PUSHCORE_FG_NVOF, false }), true }));
     // R3: the one keep step (pm::Keep) on the facts of one tick: the row, the running graph, the plan, the cap now / applied / the keep is armed
     // for, the kind's event, a due NR switch-off; want: the kept bits, the plan after, the cap the keep is armed for. rtx = RTX VSR (method 0,
@@ -936,21 +950,60 @@ LOGIC_MODULE(step_gates)
     using pm::step::CapChange; using pm::FgMethod;
     const auto in = [](int cap, bool enable, double hz, bool fps, CapChange c) { pm::Settings a, s; s.autoCap = cap; s.enable = enable; pm::Display d, ad; d.refreshHz = hz; ad.refreshHz = 60.0; return pm::step::InputMoved(s, a, d, ad, fps, c); };
     const auto alone = [](int cap, bool enable) { pm::Settings a, s; s.autoCap = cap; s.enable = enable; pm::Display d; return pm::step::CapAlone(s, a, d, d); };
+    const auto only = [](bool capAlone, bool ask, int moved) { return pm::step::CapOnlyInput(capAlone, ask, moved); };
     const auto meter = [](bool enable, int nr, int deband, pm::VsrStyle v, pm::HdrBoost b) { pm::Settings s; s.enable = enable; s.cleanUp = nr; s.deband = deband; s.vsrStyle = v; s.hdrBoost = b; return pm::step::MeterInPlay(s); };
     const auto weak = [](uint32_t family, const wchar_t* name, bool pushFlow) { pm::Gpu g; g.family = family; g.name = name; g.available = pushFlow ? ~0u : ~(1u << pm::kCapPushFlow); return pm::step::WeakWithPushFlow(g); };
     const pm::VsrStyle vStd = pm::VsrStyle::Standard; const pm::HdrBoost bOff = pm::HdrBoost::Off;
     const auto held = [](bool armed, double ms, pm::LadderPos p) { return pm::UpgradeDidNotHold(armed, ms, p); };
     const auto late = [](int64_t up, int64_t ad, bool same) { return pm::UpgradeWatchStart(up, ad, same) == ad; };
+    const auto mv = [](uint32_t mult, uint32_t backend, uint32_t q, uint32_t sr, uint32_t srQ, bool grow) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.vfgQuality = 1; c.sr = 1; c.srQuality = 3; n.multiplier = mult; n.fgBackend = backend; n.vfgQuality = q; n.sr = sr; n.srQuality = srQ; return pm::step::PlanMoveOf(c, n, grow); };
+    const auto& K = pm::step::kParams; const auto cw = [&K](double g, bool cc, double cs, bool up, double pred, bool failed, double fs) { return pm::step::CostPathWaits({ g, cc, cs, up, pred, 100.0, failed, fs }); };
+    const auto hk = [](bool inputs, bool swap, uint32_t mult) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.holdFlags = 1; n.multiplier = mult; n.holdFlags = 9; const pm::HoldsKeepOut o = pm::HoldsKeep(c, n, inputs, swap); return std::pair{ o, n.holdFlags }; };
     const double mid = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2;
+    // a10: the tick's one entry (pm::step::TickDecide): the window's facts as set, judged with the lock unless named; exit, reason and trace feed
+    const auto tick = [](bool judged, bool flushed, bool running, int grace, uint64_t pres, uint64_t late, bool hold) { pm::step::TickFacts f; f.judged = f.lock = judged; f.flushed = flushed; f.w.running = running; f.w.grace = grace; f.w.w.pres = pres; f.w.w.late = late; f.w.w.holdExcused = hold; f.m.pres = pres; f.m.late = late; return pm::step::TickDecide({}, f); };
+    const auto is = [](const pm::step::TickOut& o, pm::step::Exit x, const char* why, int feed) { return o.exit == x && o.feed == feed && std::string_view(o.why ? o.why : "") == why; };
+    using pm::step::Exit;
+    // a10 (S2b): the Auto tick's exits (pm::step::AutoGate): the facts as named, the rest at their passing defaults
+    using AX = pm::step::AutoExit; const auto ag = [](auto set) { pm::step::AutoFacts f; set(f); return pm::step::AutoGate(f); };
+    const auto upBack = [](pm::step::AutoFacts& f) { f.upArmed = true; f.upSinceMs = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2; f.upPos.level = 1; };
+    const auto retry = [](pm::step::AutoFacts& f, uint64_t key, double nowMs) { f.retry.Fail(7, 0); f.retryKey = key; f.retryNowMs = nowMs; };   // plan 7's swap failed at 0
+    const auto nrKeep = [] { for (int m = 0; m < 16; ++m) { const bool i = m & 1, r = m & 2, g = m & 4, n = m & 8; if (pm::step::NrKeepDue(i, r, g, n) != (n && !i && !r && !g)) return false; } return true; };
     const YesNoRow yn[] = {
+        { "auto: the gates in the loop's order", ag([](auto&) {}) == AX::Apply && ag([](auto& f) { f.quick = true; f.display = false; }) == AX::Quick && ag([](auto& f) { f.dropped = true; f.nowWord.epoch = 1; }) == AX::Dropped && ag([&](auto& f) { f.nowWord.epoch = 1; upBack(f); }) == AX::Stale && ag([](auto& f) { f.lateral = f.up = true; f.tickWord.pos.level = 1; }) == AX::Lateral, true },
+        { "auto: the NR keep is the NR cut path (all 16 input cases)", nrKeep(), true },
+        { "auto: the route's failed-upgrade bar only on the route path, the cost wait only on the regular path", ag([](auto& f) { f.routeDue = f.failed = true; f.partSame = false; }) == AX::RouteBarred && ag([](auto& f) { f.partSame = false; }) == AX::CostWaits && ag([](auto& f) { f.routeDue = true; f.partSame = false; }) == AX::Apply && ag([](auto& f) { f.inputs = f.failed = true; f.partSame = false; }) == AX::Apply, true },
+        // S2d: the four gates AutoGate now rules from the loop's facts; S2e: the swap retry from a copy of its state
+        { "auto: stale when the word's epoch, cap or cost ask moved since the tick's read; equal words pass", ag([](auto& f) { f.nowWord.epoch = 1; }) == AX::Stale && ag([](auto& f) { f.nowWord.cap = 4; }) == AX::Stale && ag([](auto& f) { f.nowWord.costAsk = 2; }) == AX::Stale && ag([](auto& f) { f.tickWord = f.nowWord = { 7, { 1, true, false }, 4, 2, true }; }) == AX::Apply, true },
+        { "auto: an upgrade did not hold only when watched, inside the window, on a live rung", ag(upBack) == AX::UpgradeBack && ag([&](auto& f) { upBack(f); f.upArmed = false; }) == AX::Apply && ag([&](auto& f) { upBack(f); f.upPos.level = 0; }) == AX::Apply, true },
+        { "auto: the same graph always ends the tick", ag([](auto& f) { f.same = true; }) == AX::SameLeave && ag([](auto& f) { f.same = f.inputs = true; }) == AX::SameLeave, true },
+        { "auto: an upgrade waits off full; a held lowering's end is a cap-only input (held at level > 0 only)", ag([](auto& f) { f.up = f.tickWord.pos.rung2On = true; }) == AX::UpgradeHeld && ag([](auto& f) { f.up = f.inputs = true; f.tickWord.pos.level = 1; }) == AX::Apply && ag([](auto& f) { f.up = f.heldEnd = true; f.tickWord.pos.level = 1; }) == AX::UpgradeHeld && ag([](auto& f) { f.up = f.heldEnd = f.tickWord.pos.rung2On = true; }) == AX::Apply, true },
+        { "auto: a refused swap's plan waits its back-off, then is asked again (no cost wait); an input change, a display move or another plan frees it", ag([&](auto& f) { retry(f, 7, 4999); }) == AX::RetryHold && ag([&](auto& f) { retry(f, 7, 5000); f.partSame = false; }) == AX::Apply && ag([](auto& f) { f.partSame = false; }) == AX::CostWaits && ag([&](auto& f) { retry(f, 7, 4999); f.inputsBase = true; }) == AX::Apply && ag([&](auto& f) { retry(f, 7, 4999); f.displayMoved = true; }) == AX::Apply && ag([&](auto& f) { retry(f, 8, 4999); }) == AX::Apply, true },
+        { "auto: the input terms the host and AutoGate read: cap-only for a cap-only input, a lowered ask alone or a held end; fresh for an input other than the cap alone", [] { const auto it = [](auto set) { pm::step::AutoFacts f; set(f); const pm::step::InputTerms t = pm::step::InputTermsOf(f); return t.capOnly * 2 + t.fresh; }; return it([](auto&) {}) == 0 && it([](auto& f) { f.capOnlyInput = f.inputsBase = true; }) == 2 && it([](auto& f) { f.askLowered = true; }) == 2 && it([](auto& f) { f.askLowered = f.inputsBase = true; }) == 1 && it([](auto& f) { f.heldEnd = true; }) == 2; }(), true },
+        { "tick: not judged before the flush (history reset)", is(tick(false, true, true, 0, 10, 0, false), Exit::NotJudged, "not judged: admission off, single multiplier, reloading or not active (history reset)", -1), true },
+        { "tick: the flush before the window (a flushed tick that is not running is a flush)", is(tick(true, true, false, 0, 10, 0, false), Exit::Flush, "flush or rate change (history reset)", -1), true },
+        { "tick: a grace window left out (not severe); a late window after a held pair left out apart (feed 0)", is(tick(true, false, true, 2, 10, 1, false), Exit::Grace, "grace window, left out (not severe)", 2) && is(tick(true, false, true, 0, 10, 1, true), Exit::HoldExcuse, "left out: hold excuse", 0), true },
+        { "tick: a clean judged window at full groups keeps", is(tick(true, false, true, 0, 10, 0, false), Exit::Judged, "history pushed, keep", 2), true },
         { "input: nothing moved", in(0, true, 60.0, false, CapChange::Counts), false },
         { "input: the cap alone moved, read where the cap counts (the apply half)", in(3, true, 60.0, false, CapChange::Counts), true },
         { "input: the cap alone moved, read where it is apart (the NR hold)", in(3, true, 60.0, false, CapChange::Apart), false },
         { "input: a setting moved beside the cap", in(3, false, 60.0, false, CapChange::Apart), true },
         { "input: the display moved", in(0, true, 120.0, false, CapChange::Apart), true },
         { "input: the source's rate moved", in(0, true, 60.0, true, CapChange::Apart), true },
-        { "cap alone: only the cap moved", alone(3, true), true },
-        { "cap alone: a setting moved beside the cap", alone(3, false), false },
+        { "cap only input: the cap alone moved, no ask, no source move", only(alone(3, true), false, 0), true },
+        { "cap only input: a ladder ask beside it", only(alone(3, true), true, 0), false },
+        { "cap only input: the source's rate moved beside it", only(alone(3, true), false, pm::kFpsMoved), false },
+        { "cap only input: the seen cadence alone moved beside it", only(alone(3, true), false, pm::kSeenMoved), false },
+        { "cap only input: a setting moved beside the cap (not the cap alone)", only(alone(3, false), false, 0), false },
+        { "anime upscaler: runs", pm::step::AnimeSrRuns(true, true, 3, 2.5), true },
+        { "anime upscaler: the stats did not answer", pm::step::AnimeSrRuns(false, true, 3, 2.5), false },
+        { "anime upscaler: an older core without it", pm::step::AnimeSrRuns(true, false, 3, 2.5), false },
+        { "anime upscaler: no model of the table", pm::step::AnimeSrRuns(true, true, uint32_t(pm::kAnimeSrModels), 2.5), false },
+        { "anime upscaler: no time measured", pm::step::AnimeSrRuns(true, true, 3, 0.0), false },
+        { "held share: counts from the floor of tested frames", pm::step::HeldShareCounts(true, true, pm::step::kParams.heldShareMinTested), true },
+        { "held share: an older core without held frames", pm::step::HeldShareCounts(false, true, pm::step::kParams.heldShareMinTested), false },
+        { "held share: the test does not run on this graph", pm::step::HeldShareCounts(true, false, pm::step::kParams.heldShareMinTested), false },
+        { "held share: one frame below the floor", pm::step::HeldShareCounts(true, true, pm::step::kParams.heldShareMinTested - 1), false },
         { "route read: the running full graph counts", pm::step::RouteReadValid(true, true, { true, false, false, false }), true },
         { "route read: the stats did not answer", pm::step::RouteReadValid(false, true, { true, false, false, false }), false },
         { "route read: an older core without the route's cost", pm::step::RouteReadValid(true, false, { true, false, false, false }), false },
@@ -982,6 +1035,46 @@ LOGIC_MODULE(step_gates)
         { "upgrade watch: a late take-over of another graph does not", late(100, 200, false), false },
         { "upgrade watch: a take-over before the upgrade does not", late(200, 100, true), false },
         { "upgrade watch: no upgrade, nothing to restart", late(0, 200, true), false },
+        { "upgrade watch: an upgrade arms it", pm::UpgradeWatchArms(true, false, false), true },
+        { "upgrade watch: not with an input change", pm::UpgradeWatchArms(true, true, false), false },
+        { "upgrade watch: not at the held ask's end", pm::UpgradeWatchArms(true, false, true), false },
+        { "upgrade watch: no upgrade, no watch", pm::UpgradeWatchArms(false, false, false), false },
+        { "rate recall: a rate this playback ran before, hold latched once", pm::RateRecallAsks(true, true, true, 0, 1), true },
+        { "rate recall: no input change", pm::RateRecallAsks(false, true, true, 0, 1), false },
+        { "rate recall: the rate did not move", pm::RateRecallAsks(true, false, true, 0, 1), false },
+        { "rate recall: other settings or display", pm::RateRecallAsks(true, true, false, 0, 1), false },
+        { "rate recall: under a cost ask", pm::RateRecallAsks(true, true, true, 4, 1), false },
+        { "rate recall: the hold latched", pm::RateRecallAsks(true, true, true, 0, 2), false },
+        { "route: a switch is due, nothing taken", pm::step::RouteVerdictsOf(true, false, true, false, false).due && !pm::step::RouteVerdictsOf(true, false, true, false, false).take, true },
+        { "route: a growth under Smoother Auto is decided", pm::step::RouteVerdictsOf(false, true, true, false, false).grew, true },
+        { "route: a growth under a fixed Smoother is taken", pm::step::RouteVerdictsOf(false, true, false, false, false).take, true },
+        { "route: a growth under a forced multiplier is taken", pm::step::RouteVerdictsOf(false, true, true, true, false).take, true },
+        { "lateral: q1 L3 -> q0 L4 at one multiplier and method, no upgrade", mv(3, 0, 0, 1, 4, false).lateral && !mv(3, 0, 0, 1, 4, false).up, true },
+        { "lateral: a growth step is neither lateral nor up", mv(3, 0, 0, 1, 4, true).lateral || mv(3, 0, 0, 1, 4, true).up, false },
+        { "lateral: not at another multiplier", mv(4, 0, 0, 1, 4, false).lateral, false },
+        { "lateral: not to another method", mv(3, 2, 0, 1, 4, false).lateral, false },
+        { "lateral: not without the upscaler", mv(3, 0, 0, 0, 4, false).lateral, false },
+        { "up: a higher FG quality alone", mv(3, 0, 2, 1, 3, false).up, true },
+        { "cost waits: none at every bound (graph, cost change, budget share, failed bar)", cw(K.graphWaitMs, true, K.costChangeWaitMs, true, 100.0 * K.upgradeBudgetFrac, true, K.failedUpgradeBarMs), false },
+        { "cost waits: a young graph", cw(K.graphWaitMs - 1, false, 0, false, 0, false, 0), true },
+        { "cost waits: a recent cost change", cw(K.graphWaitMs, true, K.costChangeWaitMs - 1, false, 0, false, 0), true },
+        { "cost waits: no cost change yet, no failed try", cw(K.graphWaitMs, false, 0, true, 0, false, 0), false },
+        { "cost waits: an upgrade over the budget's share", cw(K.graphWaitMs, false, 0, true, 100.0 * K.upgradeBudgetFrac + 1, false, 0), true },
+        { "cost waits: no upgrade, over the share and barred, goes", cw(K.graphWaitMs, false, K.costChangeWaitMs, false, 100, true, 0), false },
+        { "cost waits: an upgrade whose try failed, barred", cw(K.graphWaitMs, false, 0, true, 0, true, K.failedUpgradeBarMs - 1), true },
+        { "holds swap fresh: an input other than the cap alone", pm::step::HoldsSwapFresh(true, false), true },
+        { "holds swap fresh: not without an input", pm::step::HoldsSwapFresh(false, false), false },
+        { "holds swap fresh: not for the cap alone", pm::step::HoldsSwapFresh(true, true), false },
+        { "route: a disarm with nothing else due keeps the choice; a switch or a due NR switch-off does not", pm::step::RouteVerdictsOf(false, false, true, false, false, true, false).stays && !pm::step::RouteVerdictsOf(true, false, true, false, false, false, false).stays && !pm::step::RouteVerdictsOf(false, false, true, false, false, true, true).stays, true },
+        { "ladder ask lowered: pending and below the acted ask; not unpending, equal or raised", pm::LadderAskLowered(1, 2, true) && !pm::LadderAskLowered(1, 2, false) && !pm::LadderAskLowered(2, 2, true) && !pm::LadderAskLowered(3, 2, true), true },
+        { "apply path: the route's switch (no input), a growth, NR's cut (no input), a held lowering, in that order; else the regular way", pm::step::ApplyPathOf(false, true, true, true, true) == pm::step::ApplyPath::Route && pm::step::ApplyPathOf(true, true, true, true, true) == pm::step::ApplyPath::Grow &&
+          pm::step::ApplyPathOf(false, false, false, true, true) == pm::step::ApplyPath::NrCut && pm::step::ApplyPathOf(true, false, false, true, true) == pm::step::ApplyPath::HeldEnd && pm::step::ApplyPathOf(true, true, false, false, false) == pm::step::ApplyPath::None && pm::step::ApplyPathOf(false, false, false, false, false) == pm::step::ApplyPath::None, true },
+        { "route dwell: an unsettled switch or disarm is held; not once settled, beside an input, or for a growth", pm::step::RouteDwellHolds(false, false, true) && !pm::step::RouteDwellHolds(true, false, true) && !pm::step::RouteDwellHolds(false, true, true) && !pm::step::RouteDwellHolds(false, false, false), true },
+        { "holds alone: through the swap, unchanged", hk(false, true, 3).first.swap && hk(false, true, 3).second == 9, true },
+        { "holds alone, no swap: kept as they run", hk(false, false, 3).first.kept && hk(false, false, 3).second == 1, true },
+        { "holds alone beside an input change: nothing", hk(true, false, 3).first.kept || hk(true, false, 3).first.swap, false },
+        { "holds and a higher multiplier: nothing", hk(false, false, 4).first.kept || hk(false, false, 4).first.swap, false },
+        { "route: a growth or a disarm beside an input change is neither decided, taken nor kept", pm::step::RouteVerdictsOf(false, true, true, false, true).grew || pm::step::RouteVerdictsOf(false, true, true, false, true).take || pm::step::RouteVerdictsOf(false, false, true, false, true, true, false).stays, false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
     CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid(true, true, { true, false, false, true }), true }));
@@ -1020,6 +1113,7 @@ LOGIC_TOOL(step_replay)   // step_replay <file listing one trace path per line>:
     for (auto& [k, t] : per) std::printf("%s | %s | %d | %d | %d | %d | %d | %d\n", k.c_str(), dates[k].c_str(), t.rows, t.matched, t.mismatched, t.undetermined, t.rejected, t.identityFail);
     std::printf("TOTAL rows %d plan_rows %d matched %d mismatched %d undetermined %d rejected %d identity_fails %d\n", all.rows, all.plans, all.matched, all.mismatched, all.undetermined, all.rejected, all.identityFail);
     std::printf("LEFT OUT windows: recorded %d, replayed through the tick's path %d; rows with the facts gate's words %d\n", all.leftRec, all.leftRep, all.gateRows);
+    for (int c = 0; c < 2; ++c) { const int* b = all.byCap[c]; std::printf("BY CAPTURE %s: rows %d matched %d mismatched %d (window rows %d, R35 lacks %d) undetermined %d\n", c ? "new (entry state after the tick top's Commits, held rows)" : "old", b[0], b[1], b[2] + b[4], b[2], b[4], b[3]); }
     std::printf("SEEDED FAULT (one grace window fewer): matched %d (was %d)\n", fault.matched, all.matched);
     std::printf("undetermined by missing input:\n");
     for (auto& [k, n] : all.missing) std::printf("  %d  %s\n", n, k.c_str());

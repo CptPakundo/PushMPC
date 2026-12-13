@@ -146,7 +146,7 @@ struct Settings {
     int portableQuality = kAuto; // kAuto (balanced), 0 fast, 1 balanced, 2 high (8 px vectors at full size)
     std::wstring portableDevice; // "" = Auto (the best Vulkan GPU), cpu (the CPU engine), a number or a part of a name; the file's bytes, one a character
     PortableMotion portableMotion = PortableMotion::Auto;
-    int portableThreads = 0;     // 0 = all hardware threads (at most 16)
+    int portableThreads = kAuto; // Auto = all hardware threads (at most 16)
     int transitionRules = kAuto; // kAuto (on), kOff, 1 = on: fades and dissolves get their own rules (mpv's Vulkan engine)
     bool noiseFilter = false;    // the Mac's temporal noise filter (VideoToolbox, macOS 26): an optional extra, off unless asked
     float noiseStrength = 0.5f;  // its strength on Apple's 0..1 scale: Subtle 0.25, Balanced 0.5, Strong 0.75
@@ -155,9 +155,6 @@ struct Settings {
     int mlFlowOnce = kAuto; bool mlLineArt = false, mlVfgOnly = false;
     // the folders Setup writes (read only, not on the page): pmml's runtime, PushFlow's models; every character, "" = none
     std::wstring mlRuntime, mlModels;
-    // the Kodi add-on's own settings (store none: Kodi keeps them): HDR files enhanced (Kodi 22) / made SDR with frames (Kodi 21), its upscaler
-    // (0 Auto, 1 Kodi's scaler, 2 x2 test, 3 NIS, 4 FSR1, 5 anime), engine (0 Auto, 1 CPU, 2 GPU, 3 pushcore), display rate (0 = ask the system)
-    bool kodiHdr = true, kodiHdr21Sdr = false; int kodiUpscale = 0, kodiEngine = 0, kodiDisplayHz = 0;
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)

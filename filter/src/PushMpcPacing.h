@@ -38,13 +38,6 @@ template <class Norm> inline double FgFitRatio(uint32_t plan, int label, const F
     std::sort(r.begin(), r.end());
     return r[std::min(r.size() - 1, size_t(r.size() * kFgFitPct))];
 }
-// CAD-4h: the applied source (CAD-5: replaces the filter's applied fps) and the one rule for "the source moved" since it, two bits that
-// the callers take apart: kFpsMoved = fps over 3 % off the applied one (applied 0 = none yet; today's NR input, inputsBase, capOnlyInput),
-// kSeenMoved = the seen-cadence count changed (src.nCad; ruling 12-08: an input beside the ladder ask = the seamless swap, never inputsBase / NR)
-struct AppliedSource { double fps = 0; size_t seen = 0; };
-enum : int { kFpsMoved = 1, kSeenMoved = 2 };
-constexpr double kFpsMovedFrac = 0.03;   // the 3 % rule above: the Auto thread's one re-decide band for a re-measured fps (shared with the open's check)
-template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > kFpsMovedFrac ? kFpsMoved : 0) | (std::max<size_t>(src.nCad, 1) != std::max<size_t>(a.seen, 1) ? kSeenMoved : 0); }   // CAD-8: one seen cadence is fps itself (cad.sameAsk): 0 <-> 1 no input
 // CAD-19 / CAD-3b5: the half's even tag: the applied graph k when its next lower multiplier t (>= 2) plays evenly on the display (VRR, or
 // a whole refresh per output frame) and, with seen cadences, builds at t for all of them within the core's ceiling; else 0 (m_halfEvenFor)
 inline int HalfEvenFor(int k, int t, bool vrr, double refreshHz, double fps, const double* cad, size_t nCad, int ceiling)

@@ -68,7 +68,7 @@ inline DrainStep DrainVerdict(bool haveDrain, int drainResult, bool clockRunning
 // one takes over at a source frame (the quick-start handover). Two graphs live for a moment, so it needs video memory for
 // one more graph (the running one is already in the usage) plus a margin. Only for a mid-play settings change at the same
 // format (Auto's plan, the user's settings); a forced or legacy reload, a display change or a step back with no generated
-// frames keep the tear-down reload (a refused or failed swap keeps the running graph: SwapRetry below).
+// frames keep the tear-down reload (a refused or failed swap keeps the running graph: pm::step::SwapRetry).
 // Video memory of one graph (the quick-start estimate: the pools at the output size plus the frame generation buffers and
 // the SDK contexts; 1.7 GB + 0.5 GB + ~0.4 GB at 3840x2080 8x, measured)
 inline double GraphVideoBytes(uint32_t outW, uint32_t outH, uint32_t multiplier)
@@ -101,38 +101,14 @@ inline SwapStep SwapVerdict(const SwapIn& in)
 // CAD-11 (orchestrator ruling 12-08): a swap that is refused (Busy, NoMemory) or abandoned (the new graph did not open, did
 // not fit or refused its first frame) while the running graph still plays at its own plan does NOT tear it down (the source
 // frames meanwhile are the on-screen dip): the plan is dropped, the running graph plays on, and the same plan is tried again
-// after a back-off; after kTries tries it stays on the running graph (until Auto plans something else). In place stays only
+// after a back-off (pm::step::SwapRetry); after kTries tries it stays on the running graph (until Auto plans something else). In place stays only
 // where the running graph cannot continue: a display change, a step back with no generated frames, no running graph, swap
 // off / legacy, a forced reload. This is P259's failed-swap memory (no retry storm), now bounded instead of "in place next".
-// Back-off 5 s doubling (5, 10 s; 3 tries span ~15 s plus Auto's own measured-cost waits): a swap open measured 1.8-16 s
-// (CAD-10, P259), Busy clears at the running swap's retire and a retired graph's memory at its quiet close; a refusal lasting
-// past that is the card's state, not a moment.
 // CAD-12 (ruling B): the change's origin decides. Keep + retry is for Auto's own plan only; the user's own setting change keeps
 // the in-place rebuild when its swap is refused or failed (the user asked for the change and expects it now)
 inline bool SwapKeepsRunning(SwapStep s, bool user) { return !user && (s == SwapStep::Busy || s == SwapStep::NoMemory || s == SwapStep::Failed); }
-struct SwapRetry {
-    static constexpr int kTries = 3;
-    static constexpr double kBackoffMs = 5000.0;
-    uint64_t key = 0; int tries = 0; double nextMs = 0; bool asked = false;
-    void Fail(uint64_t k, double nowMs) { tries = k == key ? tries + 1 : 1; key = k; nextMs = nowMs + kBackoffMs * double(1 << (tries - 1)); asked = false; }
-    // true = this plan waits (backing off, or given up after kTries); another plan is never held
-    bool Holds(uint64_t k, double nowMs) const { return tries > 0 && k == key && (tries >= kTries || nowMs < nextMs); }
-    // Auto's gate, one call: an input change starts the tries afresh (also for a plan given up on); Hold = the plan waits;
-    // CAD-13 Due = its back-off ran out: the plan (already chosen, its cost passed Decide; only the swap failed) is asked again
-    // as its own input, once per failure (no measured-cost upgrade gate: that one is for new upgrades); None = no retry state.
-    // CAD-14: the gate does not consume Due; Asked(k, true) does when the plan is handed over (Auto's apply), Asked(k, false)
-    // re-arms it when the plan was dropped before it ran (P765 swap-start drop), so a later skip on the tick does not lose it
-    enum class Gate { None, Hold, Due };
-    Gate At(uint64_t k, double nowMs, bool inputChange)
-    {
-        if (inputChange) *this = {};
-        if (Holds(k, nowMs)) return Gate::Hold;
-        return tries == 0 || k != key || asked ? Gate::None : Gate::Due;
-    }
-    void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
-};
 // CAD-11/12: an abandoned swap's route (AbandonSwap): Clear = no retry asked (the holds-only flag goes); Holds = a holds-only change,
-// kept as it runs (DrainBeforeReload); Keep = Auto's own plan: the running graph plays on, the plan backs off (DropPlan, SwapRetry);
+// kept as it runs (DrainBeforeReload); Keep = Auto's own plan: the running graph plays on, the plan backs off (DropPlan, pm::step::SwapRetry);
 // InPlace = the user's own change: the settings go the tear-down way once
 enum class AbandonStep { Clear, Holds, Keep, InPlace };
 inline AbandonStep AbandonRoute(bool retry, bool holdsOnly, bool user) { return !retry ? AbandonStep::Clear : holdsOnly ? AbandonStep::Holds : SwapKeepsRunning(SwapStep::Failed, user) ? AbandonStep::Keep : AbandonStep::InPlace; }

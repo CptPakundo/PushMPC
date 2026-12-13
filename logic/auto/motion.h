@@ -76,19 +76,30 @@ constexpr FgTrait kFg[] = {
     { PUSHCORE_FG_VPL,      Consumer::Count,        GuardFlow::Never,  "the graph runs at 1x: no in-graph FG" },
     { PUSHCORE_FG_HELIXFG,  Consumer::FgFlow,       GuardFlow::Always, "our guard holds this FG at cuts" },
 };   // any other method (FG off = none): no consumer, no guard flow
+inline FgTrait fgTrait(uint32_t fg) { for (const auto& t : kFg) if (t.fg == fg) return t; return { fg, Consumer::Count, GuardFlow::Never, "" }; }
 
 // The facts of one graph -> its motion consumers. guardFlow = the guard's flow is WANTED (setting); the table says if it is read.
 struct Facts { uint32_t fg = PUSHCORE_FG_NONE; bool temporalSr = false, nrTemporal = false, nr = false, guardFlow = false; uint32_t nrW = 0, nrH = 0, guardW = 0, guardH = 0; };
 inline std::vector<Need> needs(const Facts& f)
 {
     std::vector<Need> n;
-    FgTrait m{ f.fg, Consumer::Count, GuardFlow::Never, "" };
-    for (const auto& t : kFg) if (t.fg == f.fg) m = t;
+    const FgTrait m = fgTrait(f.fg);
     if (f.temporalSr) n.push_back({ Consumer::TemporalSr });
     if (m.c != Consumer::Count) n.push_back({ m.c });
     if (f.nrTemporal) n.push_back({ Consumer::NrTemporal, f.nrW, f.nrH });
     if (f.guardFlow && (m.guard == GuardFlow::Always || (m.guard == GuardFlow::WithNr && f.nr))) n.push_back({ Consumer::CutGuard, f.guardW, f.guardH });
     return n;
+}
+
+// Who is charged the optical flow's work per source frame (CM2 sitting 2 [M]: for DLSS-G, FSR FG and NVOF the flow is real GPU
+// work that no consumer was charged): the FG method when its consumer is served, else temporal SR, else temporal NR, else no one.
+// Flow shared by several consumers counts once, in FG. The cut guard alone charges no one (unmeasured: CM2 did not separate it).
+enum class FlowGroup : uint8_t { None, Fg, Sr, Nr };
+inline FlowGroup flowGroup(const Plan& plan, uint32_t runFg)
+{
+    if (served(plan, fgTrait(runFg).c)) return FlowGroup::Fg;
+    if (served(plan, Consumer::TemporalSr)) return FlowGroup::Sr;
+    return served(plan, Consumer::NrTemporal) ? FlowGroup::Nr : FlowGroup::None;
 }
 
 // Tie-break at equal quality (data; user 12-07 17:1x: the consumer's own vendor before measured cost; a later setting may

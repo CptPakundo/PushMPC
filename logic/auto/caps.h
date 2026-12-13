@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <cwctype>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"
@@ -63,6 +64,37 @@ inline constexpr CardRow kCards[] = { { L"5090", 1.0 }, { L"4090", 1.0 }, { L"50
     { L"4070", 2.8 }, { L"5060", 3.5 }, { L"4060", 4.5 }, { L"3090", 2.7 }, { L"3080", 3.0 }, { L"3070", 4.0 }, { L"3060", 5.5 }, { L"2080", 4.0 },
     { L"2070", 5.5 }, { L"2060", 8.0 }, { L"9070 XT", 2.2 }, { L"9070", 2.6 }, { L"9060", 4.0 }, { L"7900", 2.4 }, { L"7800", 3.5 }, { L"7700", 4.0 },
     { L"7600", 6.0 }, { L"6900", 3.5 }, { L"6800", 4.0 }, { L"6700", 5.5 }, { L"6600", 7.5 }, { L"5700", 8.0 } };
+// The table's fill: the adapter's PCI vendor id and name -> its family, the one place vendor ids are read. Every other "which GPU"
+// question reads the family: NVIDIA families iff 0x10DE, AMD iff 0x1002, kIntel iff 0x8086.
+inline uint32_t FamilyOf(uint32_t vendorId, const std::wstring& name)
+{
+    auto has = [&](std::initializer_list<const wchar_t*> keys) { for (auto k : keys) if (NameHas(name, k)) return true; return false; };
+    if (vendorId == 0x10DE) {
+        if (has({ L"RTX 50", L"BLACKWELL", L"RTX PRO" })) return kRtx50;
+        if (has({ L"RTX 40", L"ADA" })) return kRtx40;
+        if (has({ L"RTX 30", L"RTX A" })) return kRtx30;
+        if (has({ L"RTX 20", L"TITAN RTX", L"QUADRO RTX" })) return kRtx20;
+        return has({ L"RTX" }) ? kRtx40 : kGtx;   // an unknown RTX name: a newer card
+    }
+    if (vendorId == 0x1002) {   // "RX 9070", "RX 7900", "RX 6800", "RX 5700": the first digit of the model number
+        for (size_t i = 0; i + 3 < name.size(); ++i) {
+            if (towlower(name[i]) != L'r' || towlower(name[i + 1]) != L'x') continue;
+            size_t n = i + 2;
+            while (n < name.size() && (name[n] == L' ' || name[n] == L'\t')) ++n;
+            constexpr uint32_t kByDigit[] = { kRdna1, kRdna2, kRdna3, kFamUnknown, kRdna4 };   // RX 5xxx .. 9xxx (no RX 8000)
+            if (n < name.size() && name[n] >= L'5' && name[n] <= L'9' && kByDigit[name[n] - L'5']) return kByDigit[name[n] - L'5'];
+        }
+        return kAmdOther;
+    }
+    return vendorId == 0x8086 ? kIntel : kOtherGpu;
+}
+inline constexpr bool HardwareGpu(uint32_t vendorId) { return vendorId != 0 && vendorId != 0x1414; }   // 0x1414: WARP, Windows' software adapter
+// Which driver's runtimes a family loads (NVIDIA: NGX, VFX, CUDA, optical flow; AMD: AMF, HIP / ZLUDA, its NR runtimes; Intel: VPL, its VSR)
+inline constexpr bool NvidiaRuntimes(uint32_t f) { return f >= kRtx50 && f <= kGtx; }
+inline constexpr bool AmdRuntimes(uint32_t f) { return f >= kRdna4 && f <= kAmdOther; }
+inline constexpr bool IntelRuntimes(uint32_t f) { return f == kIntel; }
+inline constexpr bool NativeVfg(uint32_t f) { return f >= kRtx50 && f <= kRtx30; }   // P832: RTX 20 and GTX take VFG through DirectML
+inline constexpr bool Rtx(uint32_t f) { return f >= kRtx50 && f <= kRtx20; }
 inline double CardFactor(const std::wstring& name, uint32_t family)
 {
     for (const auto& c : kCards) if (NameHas(name, c.key)) return c.factor;
@@ -121,10 +153,10 @@ struct Gpu {
     bool implPick = false;   // the loaded core takes PushCoreSettings.implPick (pushcore_features2 IMPL_PICK): a settings page greys engine source picks without it
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
-    bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
+    bool nvidia() const { return NvidiaRuntimes(family); }
     // P832: native (NVIDIA) VFG: RTX 30 / 40 / 50; RTX 20 and GTX take VFG through DirectML (Experimental) like AMD / Intel
-    bool nativeVfg() const { return family >= kRtx50 && family <= kRtx30; }
-    bool rtx() const { return family >= kRtx50 && family <= kRtx20; }
+    bool nativeVfg() const { return NativeVfg(family); }
+    bool rtx() const { return Rtx(family); }
 };
 // The Intel methods' self-test numbers, which pushcore_capabilities puts in reason[] of an AVAILABLE capability ("ms4k="
 // Intel VSR / XeSS, "gate passed ... ms=" VPL FI)

@@ -23,7 +23,7 @@ typedef struct pm_engine pm_engine;
 typedef struct pm_engine_cfg {
     int width, height, bits; /* visible size; bits 8..16 */
     int threads;             /* 0 = hardware threads (at most 16) */
-    int quality;             /* CPU engine: 0 fast, 1 balanced (the GPU engine always uses full-size vectors) */
+    int quality;             /* the PortableQuality value: 0 fast, 1 balanced (the GPU engine: its MotionLevel) */
     int engine;              /* PM_ENGINE_AUTO: the GPU engine (Vulkan) when a device answers, else the CPU engine */
     int hud_lock;            /* HUD Lock (steady logos): PM_HUD_LOCK_AUTO (0, also when left unset), _ON, _OFF */
 } pm_engine_cfg;

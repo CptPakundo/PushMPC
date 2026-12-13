@@ -2,6 +2,7 @@
 // costs taken from the running graph's timings (the rules are in PushMpcLearned.h).
 #include "routes/dshow/src/learned.h"
 #include "routes/dshow/src/filter.h"
+#include "logic/measure/frame_time.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -212,10 +213,7 @@ void CPushMpcFilter::LearnCosts()
         if (a.nr && s.t.nrMs > 0) nr.push_back(s.t.nrMs);
         if (a.videoHdr && s.t.videoHdrMs > 0) hdr.push_back(s.t.videoHdrMs);
         // the rest of the graph (colour, conversions, the cut guard, deband): the graph span minus the timed stages, full groups only
-        if (s.t.graphMs > 0 && (a.multiplier < 2 || (s.fgLevel == 0 && s.t.fgBatchMs > 0))) {
-            double st = 0; for (double x : { s.t.fgBatchMs, s.t.srMs, s.t.nrMs, s.t.videoHdrMs }) if (x > 0) st += x;
-            rest.push_back(std::max(0.0, s.t.graphMs - st));
-        }
+        if (const double r = pm::measure::FrameTime(s.t).restMs; r >= 0 && (a.multiplier < 2 || (s.fgLevel == 0 && s.t.fgBatchMs > 0))) rest.push_back(r);
     }
     auto p95 = [](std::vector<double>& v) { std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, size_t(v.size() * kP95))]; };
     auto ema = [](double& v, double x) { v = v * 0.5 + x * 0.5; };
@@ -292,9 +290,7 @@ void CPushMpcFilter::LearnCosts()
     const int64_t sec = Qpc() - int64_t(QpcFreq());
     for (const auto& s : m_autoTimings) {
         if (s.qpc < sec) continue;
-        double v = 0;
-        for (double x : { s.t.colorMs, s.t.srMs, s.t.fgBatchMs, s.t.nrMs, s.t.videoHdrMs }) if (x > 0) v += x;
-        if (v > 0) now.push_back(v);
+        if (const double v = pm::measure::FrameTime(s.t).gpuMs; v > 0) now.push_back(v);
     }
     if (!now.empty()) { std::nth_element(now.begin(), now.begin() + now.size() / 2, now.end()); m_gpuMsNow = now[now.size() / 2]; }
     else m_gpuMsNow = -1;

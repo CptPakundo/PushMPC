@@ -131,10 +131,25 @@ inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadenc
 // P613: the half-step is a LIVE rung on the SAME graph (a live multiplier change stamps no teardown): the live-rung time the swap
 // needs (LiveRungAccum) keeps running across fast -> half, and with no fast model the swap runs behind the half-step
 inline bool LadderLiveRungOn(const LadderPos& p) { return LadderRank(p) > 0; }
-// Auto's upgrade watch (lifted from the tick): it starts at the upgrade, or later at a late reload of the same graph taken over after it;
+// Auto's upgrade watch (lifted from the tick): an apply arms it when it is an upgrade without an input change or the held ask's end
+// (else the apply ends it); it starts at the upgrade, or later at a late reload of the same graph taken over after it;
 // the upgrade did not hold when the ladder is off full groups on any live rung (P498 rung 2, P648 the half too) inside the watch window
+inline bool UpgradeWatchArms(bool up, bool inputs, bool heldEnd) { return up && !inputs && !heldEnd; }
 inline int64_t UpgradeWatchStart(int64_t upgradeQpc, int64_t lateAdoptQpc, bool sameGraph) { return upgradeQpc && lateAdoptQpc > upgradeQpc && sameGraph ? lateAdoptQpc : upgradeQpc; }
 inline bool UpgradeDidNotHold(bool armed, double sinceMs, const LadderPos& p) { return armed && sinceMs > step::kParams.upgradeWatchFromMs && sinceMs < step::kParams.upgradeWatchMs && LadderLiveRungOn(p); }
+// P501/P756: no Auto upgrade while the ladder is off full (rung 2 carries the load, the half-step, level > 0: 2X or no generated
+// frames): the upgrade waits (re-decided on a later tick) instead of counting as "not an upgrade" (which would skip the budget check
+// and the 5-minute block). An input that is ONLY the delivery cap's change (a ladder cap lift) does not bypass it while level > 0;
+// any other input (settings, display, frame rate, the cost ask) and every step-down apply. true = hold the upgrade now (S2d: moved here from PushMpcAdmission.h, AutoGate's rule)
+inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p)
+{
+    return up && (inputs ? (capOnlyInput && p.level > 0) : (p.rung2On || p.halfOn || p.level > 0));
+}
+// P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
+// carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
+inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }
+// R-RATE1 (lifted from the tick): back at a rate this playback ran before (an input change that moved the rate, same settings and display)
+inline bool RateRecallAsks(bool inputsBase, bool rateMoved, bool same, int costAsk, int holdLatched) { return inputsBase && rateMoved && same && LadderRateRestoreOk(costAsk, holdLatched); }
 // P613: no half rung when it would change nothing: the ladder cap off and the applied multiplier already at or below the half
 // (a delivery cap at 4 under k 8 would make the half a no-op rung with no relief)
 inline int LadderHalfAvail(int halfMult, int appliedMult, int ladderCap)
@@ -507,6 +522,8 @@ inline bool LadderAskRaised(int ask, int acted) { return ask > acted; }
 // recovery's lowered ask: its dearer graph applies at once, else the measured-cost path's 10 s / 20 s gates outlast the 10 s pending timer).
 // A move with nothing pending (a give-up's fall back, a landing, a source change, taken 1 -> 0) follows silently: no new swap at once
 inline bool LadderAskInput(int ask, int acted, bool pending) { return pending && ask != acted; }
+// lowered = the recovery's pending ask below the one acted on (P756 C1: its dearer per-frame plan applies at once)
+inline bool LadderAskLowered(int ask, int acted, bool pending) { return pending && ask < acted; }
 // the delivery tick's signal for the pending cost rung: landed = the capped plan runs on a later graph than the ask's; sameGraph = Auto's
 // plan under the ask is the graph that ran at the ask (nothing cheaper: give up); swapOpened = a swap is open, the graph moved, or Auto
 // applied under the ask on the ask's graph (its rebuild is outstanding: the 30 s timer, not the 10 s one; P694: the explicit applied bit,

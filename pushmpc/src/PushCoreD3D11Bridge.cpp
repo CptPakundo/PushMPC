@@ -1,5 +1,6 @@
 // PushMPC: the D3D11 <-> D3D12 bridge (see PushCoreD3D11Bridge.h).
 #include "PushCoreD3D11Bridge.h"
+#include "../../logic/auto/caps.h"   // FamilyOf: the GPU family table
 #include "veyra/gfx/D3D12DeviceContext.h"   // createDeviceWithDred (DRED is process-wide)
 
 #include <algorithm>
@@ -43,7 +44,7 @@ bool D3D11Bridge::initOn(IDXGIAdapter1* adapter, ID3D12Device* d12, std::string&
 {
     DXGI_ADAPTER_DESC1 d{};
     adapter->GetDesc1(&d);
-    vendor_ = d.VendorId; deviceId_ = d.DeviceId; luid_ = luidOf(d.AdapterLuid); adapterName_ = d.Description;
+    vendor_ = d.VendorId; deviceId_ = d.DeviceId; family_ = pm::FamilyOf(d.VendorId, d.Description); luid_ = luidOf(d.AdapterLuid); adapterName_ = d.Description;
     if (d12 && luidOf(d12->GetAdapterLuid()) != luid_) { why = "the D3D12 device is on another adapter"; return false; }
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
     ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx;

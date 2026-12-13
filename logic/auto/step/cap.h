@@ -51,6 +51,8 @@ inline constexpr double kCapWindowMs = 10000.0;   // one window of the delivery 
 // cumulative counts: generated frames late or dropped (the excused taken off), generated, late by the old stamp (P376), and the
 // screen's evidence (P460: trusted windows, confirming windows, frames expected, frames missing)
 struct CapCounts { uint64_t late = 0, gen = 0, lateOld = 0, scrValid = 0, scrConf = 0, scrExp = 0, scrMiss = 0; };
+// A late count with the excused taken off, never below 0 (the host reads the two counters apart): CapCounts' late and lateOld
+inline uint64_t Unexcused(uint64_t all, uint64_t excused) { return all - std::min(excused, all); }
 struct CapState { DeliveryCap cap; int64_t winQ = 0; CapCounts at; };   // the cap; the open window's start and the counts there
 // settle: within 5 s of a start, rebuild or seek, a method above optical flow, or the end drain: the window starts over.
 // applied: the applied multiplier. exemptNoNet: the held-on-time rule is on without its safety net (P376's counterfactual line)

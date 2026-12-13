@@ -73,7 +73,6 @@ struct Source {
     bool hdr = false;         // PQ / HLG
     double bppEq = -1;        // H.264-equivalent bits per pixel per frame (< 0 = unknown)
     bool tenBit = false;      // P010 input (10-bit)
-    double heldShare = -1;    // held frames pushcore found (share of the last ~10 s; < 0 = not measured)
     int contentClass = 0;     // ContentDetect's class of the picture now (pushmpc/content_detect.h: 0 measuring, 1 hand-drawn
                               // animation, 2 3D CG animation, 3 live action, 4 game footage), measured per shot with hysteresis
     float contentConf = 0;    // its smoothed probability

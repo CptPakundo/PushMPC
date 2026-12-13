@@ -381,7 +381,7 @@ int wmain(int argc, wchar_t** argv) {
     // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr|dlss): the filter's route
     bool useSettings = false, pinned = false;
     pm::wire::Values pins;   // --setting: each wired row's pinned value, Auto (kUnset) by default
-    bool animeWanted = false, srAsked = false;   // srAsked: --srmethod / --anime named the upscaler; another one running is a FAIL
+    bool animeWanted = false, srAsked = false, fgAsked = false;   // --srmethod / --anime, --backend named the method; another one running is a FAIL
     // G10: --adapter nvidia (default) | intel | amd | any | warp (Windows' software GPU, sets PUSHMPC_TEST_WARP=1 for pushcore);
     // <video> = synthetic:WxH = no file: a textured square moving over a textured background, a hard cut at --cut N
     // (default 0 = none), 30 fps; --check 1 reads every output back and checks the square's position in the generated
@@ -400,12 +400,11 @@ int wmain(int argc, wchar_t** argv) {
     ps.srMethod = PUSHCORE_SR_METHOD_RTX; ps.cutGuard = 1; ps.debandStrength = PUSHCORE_DEBAND_MEDIUM;
     for (int i = 3; i + 1 < argc; i += 2) {
         const std::wstring k = argv[i], v = argv[i + 1];
-        if (k == L"--backend") {
-            useSettings = true;
-            ps.fgBackend = v == L"dlssg" ? PUSHCORE_FG_DLSSG : v == L"pushflow" ? PUSHCORE_FG_PUSHFLOW : v == L"fsr" ? PUSHCORE_FG_FSR
-                         : v == L"frc" ? PUSHCORE_FG_AMDFRC : v == L"nvof" ? PUSHCORE_FG_NVOF : v == L"xefg" ? PUSHCORE_FG_XEFG : v == L"vpl" ? PUSHCORE_FG_VPL : PUSHCORE_FG_VFG;
-            if (v == L"none") ps.multiplier = 1;
-            continue;
+        if (k == L"--backend") {   // the name at index PUSHCORE_FG_* (none: VFG at 1x; an unknown name: "unknown option" below)
+            static const wchar_t* const names[] = {L"vfg", L"dlssg", L"pushflow", L"fsr", L"frc", L"nvof", L"xefg", L"vpl"};
+            uint32_t i = 0; while (i < std::size(names) && v != names[i]) ++i;
+            if (v == L"none") { useSettings = true; ps.fgBackend = PUSHCORE_FG_VFG; ps.multiplier = 1; continue; }
+            if (i < std::size(names)) { useSettings = fgAsked = true; ps.fgBackend = i; continue; }
         }
         if (k == L"--q") { ps.vfgQuality = uint32_t(_wtoi(v.c_str())); ps.fgTier = ps.vfgQuality; continue; }
         if (k == L"--srq") { const int q = _wtoi(v.c_str()); ps.sr = q > 0; ps.srQuality = q > 0 ? uint32_t(q) : 2u; continue; }
@@ -1343,11 +1342,14 @@ int wmain(int argc, wchar_t** argv) {
     const bool sameSr = s.srMethod == ps.srMethod || (ps.srMethod == PUSHCORE_SR_METHOD_RTX && s.srMethod == PUSHCORE_SR_METHOD_ZLUDA_VSR);
     const bool srOk = !srAsked || !ps.sr || (sameSr && (!animeWanted || (s.animeSrModel == ps.animeSrModel && s.animeSrMs > 0)));
     if (srAsked && ps.sr) std::cout << std::format("UPSCALER asked {} ran {}{}\n", ps.srMethod, s.srMethod, srOk ? "" : ": NOT the asked upscaler");
+    // the same for frame generation (the backend that ran, not the fallback flag alone; 1x asked = none; a graph that fell to 1x fails)
+    const bool fgOk = !fgAsked || ps.multiplier == 1 || (s.fgBackend == ps.fgBackend && !s.fgFallback);
+    if (fgAsked && ps.multiplier != 1) std::cout << std::format("FRAME GENERATION asked {} ran {} (fallback {}){}\n", ps.fgBackend, s.fgBackend, s.fgFallback, fgOk ? "" : ": NOT the asked frame generation");
     if (animeWanted)
         std::cout << std::format("ANIME requested model {}: running model {} (upscaler {}){}\n", ps.animeSrModel, int(s.animeSrModel), s.srMethod,
                                  srOk ? "" : ": NOT the anime upscaler");
     const bool pass = !failed && submitted > 1 && countMismatch == 0 && orderErrors == 0 && ptsErrors == 0 && sizeErrors == 0 &&
-                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && srOk && !spansBad;
+                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && srOk && fgOk && !spansBad;
     std::cout << (pass ? "PASS" : "FAIL") << "\n";
 
     if (idleMs) { std::cout << "IDLE " << idleMs << " ms (core open, no frames)" << std::endl; Sleep(idleMs); std::cout << "IDLE done" << std::endl; }
