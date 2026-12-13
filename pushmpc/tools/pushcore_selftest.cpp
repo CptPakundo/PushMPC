@@ -144,10 +144,10 @@ int wmain(int argc, wchar_t** argv)
     const bool queryCaps = !noCaps && (warp ? !hardwareAdapter() : (wantCaps || (flags & PUSHCORE_SELFTEST_FLAG_RECORD) != 0));
     PushCoreCaps c{}; c.structSize = sizeof(c);
     const int cr = queryCaps ? caps(luid, root, &c) : PUSHCORE_ERROR;
-    if (!queryCaps)
-        strcpy_s(c.reason[0], noCaps ? "not queried (--no-caps)"
+    // the tool's own note, never copied into the ABI's reason[] (char[96]: the --warp text is longer, strcpy_s failed fast there)
+    const char* const noDevice = queryCaps ? c.reason[0] : noCaps ? "not queried (--no-caps)"
                             : warp ? "not queried (--warp on a PC with a hardware adapter: the query would run and record its self-tests there)"
-                                   : "not queried (it would run and record missing self-tests: --record or --caps)");
+                                   : "not queried (it would run and record missing self-tests: --record or --caps)";
     std::string out = report;
     if (!out.empty() && out.back() == '}') out.pop_back();
     auto cap = [&](const char* name, uint32_t bit) {
@@ -155,7 +155,7 @@ int wmain(int argc, wchar_t** argv)
         out += std::string(", \"") + name + "\": \"" + v + "\"";
     };
     out += ", \"exportFeatures\": " + std::to_string(features ? features() : 0u);
-    out += std::string(", \"capsNoDevice\": \"") + (cr == PUSHCORE_OK ? std::string("ok") : esc(c.reason[0])) + "\"";
+    out += std::string(", \"capsNoDevice\": \"") + (cr == PUSHCORE_OK ? std::string("ok") : esc(noDevice)) + "\"";
     out += std::string(", \"capsAdapter\": \"") + esc(c.adapter) + "\"";
     cap("capsXefg", PUSHCORE_CAP_XEFG);
     cap("capsVplFi", PUSHCORE_CAP_VPL_FI);

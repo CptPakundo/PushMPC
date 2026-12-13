@@ -12,6 +12,7 @@
 #include "PushCoreSelfTest.h"
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/unlocks.h"
+#include "../../logic/auto/caps.h"   // FamilyOf: the GPU family table
 #include "veyra/Log.h"
 
 #include <cstdio>
@@ -112,7 +113,7 @@ const selftest::Registrar kXessSr({PUSHCORE_SELFTEST_XESS_SR, "xesssr", PUSHCORE
 
 XessCaps capabilities(const DXGI_ADAPTER_DESC1& d, const std::wstring& driver, bool runTests) {
     XessCaps c;
-    const bool intel = d.VendorId == 0x8086;
+    const bool intel = pm::IntelRuntimes(pm::FamilyOf(d.VendorId, d.Description));
     const std::wstring key = pmu::SelfTestKey(d.VendorId, d.DeviceId, driver);
     const uint64_t luid = selftest::luidOf(d.AdapterLuid);
     const bool software = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;

@@ -33,6 +33,7 @@ struct HeldRoute {
     int pumpError = PUSHCORE_OK;           // a graph failure while canSubmit fed the graph: the next submit returns it
     uint64_t ingestSeq = 0;
     Clock::time_point lastIngest{};
+    static constexpr double kIngestIdleMs = 250.0;   // no source frame for 250 ms: the stream paused or ended (poll)
     bool heldLogged = false;
     // Animation Auto: until the route arms (held_queue.h routeGate) frames go to the graph as with Animation Off and only the held-frame
     // test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2): armed from the first frame (not on
@@ -106,6 +107,7 @@ struct TransientState {
     static constexpr size_t kTransientKeep = size_t(pushmpc::held::kStillLookback) + 8;
     uint64_t tLastStat = 0; bool tAnyStat = false;
     uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0;
+    static constexpr uint64_t kTransientHoldLogFirst = 20;   // the whole holds (route not armed) logged one by one
     uint64_t tMarked = 0, tReleased = 0, tArmedReleased = 0;   // P40: marked frames, of them released by the still gate; armed route pairs released
     bool markedAt(uint64_t q) const {
         if (auto a = tMarks.find(q); a != tMarks.end() && (a->second.flash || a->second.insert)) return true;
@@ -199,6 +201,7 @@ struct HeldReads {
     int readAheadCached = -1;
     uint64_t readAheadWaits = 0;   // frames whose reads waited only for the rule one interval ahead of the deadline
     int readFenceCached = -1;
+    static constexpr uint32_t kReadFenceWaitMs = 2000;   // a waiting read's CPU wait on the fence (Map waits for the rest)
     uint64_t readCalls = 0, readWaited = 0; double readWaitMs = 0, readWaitMax = 0;   // waiting reads; those that took > 0.5 ms
     // round 12, per graph (the teardown line): the armed queue's frames whose read came later without a CPU wait, and the
     // armed reads that waited (> 0.5 ms) by why (the release, the result ring), and the results that were not there
@@ -207,6 +210,7 @@ struct HeldReads {
     // (not comparable; released) and frames kept at the head with older frames queued ahead (deferred); one log line for
     // both, the first 6 per graph, then at most one per 250 ms
     uint64_t armedDeadlineSkips = 0, armedDeadlineDeferred = 0, deadlineSkipLines = 0, deadlineSkipLinesBase = 0; Clock::time_point deadlineSkipLast{};
+    static constexpr uint64_t kDeadlineSkipLogFirst = 6; static constexpr double kDeadlineSkipLogGapMs = 250.0;
 };
 
 // who pumped, who disarmed the route and what held the queue's head
@@ -231,9 +235,11 @@ struct PumpLedger {
     // P437 (log only): the drained head waiting for its plan (p437*) and for any reason (p437Head*)
     uint64_t p437Seq = UINT64_MAX; Clock::time_point p437Since{};
     uint64_t p437HeadSeq = UINT64_MAX; int p437HeadWhy = 0; bool p437HeadLogged = false; Clock::time_point p437HeadSince{};
+    static constexpr double kP437LogMs = 20.0;   // a drained head held longer than this is logged
     // round 14 (log only): the time the armed queue's head spent held, by what held it at each pump's end (a graph slot,
     // its repair under way, the re-timer's look-ahead, its test read, its plan), this graph; the per-graph close logs it
-    double headMs[6] = {}; uint64_t headN[6] = {}; int headWhy = -1; Clock::time_point headSince{};
+    enum : int { kHeadFree = 0, kHeadSlot, kHeadRepair, kHeadAhead, kHeadRead, kHeadPlan, kHeadWhyCount };
+    double headMs[kHeadWhyCount] = {}; uint64_t headN[kHeadWhyCount] = {}; int headWhy = -1; Clock::time_point headSince{};
 };
 
 }  // namespace pushmpc::core
