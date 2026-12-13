@@ -152,7 +152,10 @@ In this order:
    Git Bash, `py -3 tests/e2e/updater-sandbox.py updater/build/bin/PushMpcUpdater.exe` (a throwaway folder and registry
    key; it must print PASS): no CI job runs it.
 4. **Tag `main`.** Only with the maintainer's go: tag the commit on `main` that steps 2 and 3 tested (`vX.Y.Z`, or
-   `vX.Y.Z-beta.N`) and push the tag. `release.yml` builds and publishes from it.
+   `vX.Y.Z-beta.N`) and push the tag. `release.yml` builds and publishes from it. Its Windows on Arm build checks
+   itself on the public test clips from the clip cache that step 3's `mpv` and `pmml` runs fill on `main`; a cache
+   unused for 7 days is gone, and a cold cache with the clips' host down fails that build, and the release ships without it. So when step 3 is older
+   than a few days, dispatch `mpv` (or `pmml`) on `main` again right before tagging.
 5. **After publishing.** The `publish` job's step "Homebrew formula on main" commits `Formula/pushmpc.rb` with the
    release's download addresses and SHA-256 values to `main`. It may fail without failing the release (for example
    when `main` is protected), so check that this commit is on `main`. Then install from the published formula on a
