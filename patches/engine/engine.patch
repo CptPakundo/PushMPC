@@ -7588,6 +7588,29 @@ index 00000000..39f03383
 +    }
 +}
 +#endif
+diff --git a/shaders/PushMpcDoviP5.hlsli b/shaders/PushMpcDoviP5.hlsli
+new file mode 100644
+index 00000000..ecfe499d
+--- /dev/null
++++ b/shaders/PushMpcDoviP5.hlsli
+@@ -0,0 +1,17 @@
++// Included at the end of YuvToLinearRgb.hlsl, after the P7 evaluators it calls (elCurvePlane, PickSegment, MmrEvaluate, PolyEvaluate).
++// PushMPC (local addition): profile 5, every component through its RPU mapping (per segment row 6: kind, order, MMR
++// constant; row 58.y the component mode), the same evaluators as the P7 base-layer reshaping
++float3 DoviP5ReshapeExact(float3 code)
++{
++    float3 r = code;
++    [unroll] for (int c = 0; c < 3; ++c) {
++        const float mode = elCurvePlane.Load(int3(c * 59 + 58, 0, 0)).y;
++        if (mode < 0.5) continue;
++        const float s0 = c == 0 ? code.x : (c == 1 ? code.y : code.z);
++        const int seg = mode > 1.5 ? PickSegment(c, s0) : 0;
++        const float4 info = elCurvePlane.Load(int3(c * 59 + seg * 7 + 6, 0, 0));
++        const float s = info.x > 0.5 ? MmrEvaluate(c, seg, code, info.z, int(info.y + 0.5)) : PolyEvaluate(c, seg, s0);
++        if (c == 0) r.x = s; else if (c == 1) r.y = s; else r.z = s;
++    }
++    return r;
++}
 diff --git a/shaders/PushMpcHudCount.hlsl b/shaders/PushMpcHudCount.hlsl
 new file mode 100644
 index 00000000..354f6ab6
@@ -8969,19 +8992,18 @@ index d5a5ab69..71e1632a 100644
  }
 +#endif
 diff --git a/shaders/YuvToLinearRgb.hlsl b/shaders/YuvToLinearRgb.hlsl
-index a610227c..9bbe3149 100644
+index a610227c..2e3d3ad4 100644
 --- a/shaders/YuvToLinearRgb.hlsl
 +++ b/shaders/YuvToLinearRgb.hlsl
-@@ -120,6 +120,8 @@ float DvReshape(float3 curve,float x)
+@@ -120,6 +120,7 @@ float DvReshape(float3 curve,float x)
  // HDR10 is what produces the green picture. Only the RPU states the colour, so
  // this replays the profile-5 chain and returns the PQ-encoded BT.2020 RGB the
  // rest of this shader already knows how to tone-map.
-+// PushMPC (local addition): exact profile 5 reshaping through the P7 curve texture (defined after the P7 evaluators)
-+float3 DoviP5ReshapeExact(float3 code);
++float3 DoviP5ReshapeExact(float3 code);   // PushMPC: exact profile 5 reshaping (PushMpcDoviP5.hlsli, included at the end of this file)
  float3 DoviP5ToPqBt2020(float luma,float2 chroma)
  {
      // IPT-PQ-C2 is full range by definition; the base-layer range tag is not
-@@ -134,9 +136,10 @@ float3 DoviP5ToPqBt2020(float luma,float2 chroma)
+@@ -134,9 +135,10 @@ float3 DoviP5ToPqBt2020(float luma,float2 chroma)
      // 1. Per-component RPU reshaping, then centre chroma on 0.5. The reshaped
      //    values may leave 0..1 - that is what the curve is for - and the matrix
      //    absorbs the excursion.
@@ -8995,31 +9017,7 @@ index a610227c..9bbe3149 100644
      // 2. IPT carried as Y/Cb/Cr -> PQ-domain RGB, using the RPU's own matrix.
      const float3 pq=saturate(mul(float3x3(dv0.xyz,dv1.xyz,dv2.xyz),ipt));
      // 3. Linearise, apply the RPU crosstalk plus the fixed HPE LMS -> BT.2020
-@@ -393,6 +396,23 @@ int SegmentOrder(int component, int segment)
-     return int(elCurvePlane.Load(int3(component * 59 + segment * 7 + 6, 0, 0)).y + 0.5);
- }
- 
-+// PushMPC (local addition): profile 5, every component through its RPU mapping (per segment row 6: kind, order, MMR
-+// constant; row 58.y the component mode), the same evaluators as the P7 base-layer reshaping
-+float3 DoviP5ReshapeExact(float3 code)
-+{
-+    float3 r = code;
-+    [unroll] for (int c = 0; c < 3; ++c) {
-+        const float mode = elCurvePlane.Load(int3(c * 59 + 58, 0, 0)).y;
-+        if (mode < 0.5) continue;
-+        const float s0 = c == 0 ? code.x : (c == 1 ? code.y : code.z);
-+        const int seg = mode > 1.5 ? PickSegment(c, s0) : 0;
-+        const float4 info = elCurvePlane.Load(int3(c * 59 + seg * 7 + 6, 0, 0));
-+        const float s = info.x > 0.5 ? MmrEvaluate(c, seg, code, info.z, int(info.y + 0.5)) : PolyEvaluate(c, seg, s0);
-+        if (c == 0) r.x = s; else if (c == 1) r.y = s; else r.z = s;
-+    }
-+    return r;
-+}
-+
- // Annex B 的两条路径 + 兜底。tid 是 BL 全分辨率坐标，elSize 是 EL 平面尺寸。
- //   ① elSize == 全分辨率：栅格相同，直接引用（规范允许的第一种情形）。
- //   ② 2*elSize == 全分辨率：倍率恰好为 2，走 Annex B 定点滤波。
-@@ -492,7 +512,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
+@@ -492,7 +494,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
      int3 elResidual = int3(0, 0, 0);
      float3 yuvCode = float3(y, uv);
      if (p7Live) yuvCode = ReconstructP7(yuvCode, dispatchThreadId.xy, elResidual);
@@ -9028,6 +9026,11 @@ index a610227c..9bbe3149 100644
      // Custom (P7) diagnostic: showing the gap between the reconstructed signal and
      // the base layer proves the enhancement layer took part; a frame without one
      // renders pure black here.
+@@ -560,3 +562,4 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
+     if(colorParams0.z<3.5&&colorFlags.x>0.5){ColorGradeParams grade={colorRow0,colorRow1,colorRow2,colorControls,colorFlags};rgb=ColorGradeApplyWithFlags(rgb,grade);}
+     linearRgb[dispatchThreadId.xy] = float4(rgb, 1.0);
+ }
++#include "PushMpcDoviP5.hlsli"   // PushMPC: DoviP5ReshapeExact (exact profile 5 reshaping; declared above DoviP5ToPqBt2020)
 diff --git a/src/base/RuntimePaths.cpp b/src/base/RuntimePaths.cpp
 index a2f66c2b..9ad157a6 100644
 --- a/src/base/RuntimePaths.cpp
