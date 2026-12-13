@@ -180,8 +180,8 @@ jobs:
         run: |
           set -u
           mkdir -p fatbin
-          # none on this commit is no failure here: the next step builds this commit's kernels
-          bash scripts/ci-find-artifact.sh nvl-kernels-fatbin "$GIVEN" "$SHA" > /tmp/kernels-run.txt || { echo "::notice::no nvl-kernels-fatbin artifact built from $SHA: nvcc 12.8 builds the kernels"; exit 0; }
+          # none on this commit (rc 1) is no failure here: the next step builds this commit's kernels; a failed lookup (rc 2) fails
+          bash scripts/ci-find-artifact.sh nvl-kernels-fatbin "$GIVEN" "$SHA" > /tmp/kernels-run.txt || { rc=$?; [ $rc = 1 ] || exit $rc; echo "::notice::no nvl-kernels-fatbin artifact built from $SHA: nvcc 12.8 builds the kernels"; exit 0; }
           cat /tmp/kernels-run.txt
           run=$(sed -n 's/^run=//p' "$GITHUB_OUTPUT")
           gh run download "$run" -R "$GITHUB_REPOSITORY" -n nvl-kernels-fatbin -D fatbin
