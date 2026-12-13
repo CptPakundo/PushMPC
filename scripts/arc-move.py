@@ -16,7 +16,10 @@
    A variable set to a path (set(NAME "..."), set "NAME=...", NAME=...) keeps its uses: ${NAME}/x, %NAME%/x (either separator), $NAME/x resolve
    against the value's old path and are re-made relative to its new one when x left it. Quoted parts given to join(...)
    that name a tracked path ("vsplugin", "tools") become the new path's parts.
---check: change nothing; print what would be rewritten (0 after a complete move) and the review list. Exit 1 if not 0.
+6. Every tracked text file is scanned unless a map "skip <glob> <reason>" names it; a $NAME/<old folder> token behind an unlisted
+   variable is listed (a map anchor makes it a path).
+--check: change nothing; print what would be rewritten (0 after a complete move), the review list, the unlisted variables and
+every tracked file not scanned with its reason. Exit 1 if not 0.
 """
 import fnmatch, os, posixpath, re, subprocess, sys
 
@@ -25,20 +28,21 @@ CHECK = "--check" in sys.argv
 REPO = os.path.abspath(ARGS[0] if ARGS else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 MAP = "scripts/arc-move-map.txt"
 SELF = {MAP, "scripts/arc-move.py"}
-SKIP = re.compile(r"(^|/)third_party/|\.patch$|\.lock\.json$|(^|/)CHANGELOG\.md$")
 
 
 def git(*a):
     return subprocess.run(["git", "-C", REPO, *a], check=True, capture_output=True, text=True).stdout
 
 
-moves, loose, literal, outs, bares, bases, anchors, cuts, rootcalls = [], [], [], [], [], [], [], set(), []
+moves, loose, literal, outs, bares, bases, anchors, cuts, rootcalls, skips = [], [], [], [], [], [], [], set(), [], []
 for ln in open(os.path.join(REPO, MAP), encoding="utf-8"):
     ln = ln.split("#", 1)[0].strip() if not ln.lstrip().startswith("#") else ""
     if not ln:
         continue
     if ln.startswith("loose "):
         loose.append(ln[6:].strip())
+    elif ln.startswith("skip "):  # skip <glob> <reason>: a tracked text file left as it is (every other one is scanned)
+        skips.append(ln[5:].split()[0])
     elif ln.startswith("base "):  # base <old file glob> <old dir>: an included file resolves against its includer
         bases.append(tuple(ln[5:].split()))
     elif ln.startswith("out "):
@@ -200,15 +204,18 @@ def rewrite_token(tok, f_old, f_new, is_loose, glob=False, anchor=None, psep="/"
     return None
 
 
+skipped, unlisted = [], []  # every tracked file not scanned, with its reason; unlisted $NAME/<old folder> tokens
 for f in files:
-    if f in SELF or SKIP.search(f):
-        continue
+    why = "the tool" if f in SELF else next((f"map skip {g}" for g in skips if fnmatch.fnmatch(f, g)), None)
     path = os.path.join(REPO, f)
     try:
-        data = open(path, "rb").read()
+        data = open(path, "rb").read() if why is None else b""
     except OSError:
-        continue
-    if b"\0" in data[:8192]:
+        why = "unreadable"
+    if why is None and b"\0" in data[:8192]:
+        why = "binary"
+    if why:
+        skipped.append((f, why))
         continue
     f_old = f if f in PRE else remap(f, inverse)  # a file that sat at a target before the move (a split landed there) did not move
     is_loose = any(fnmatch.fnmatch(f, g) for g in loose)
@@ -229,6 +236,8 @@ for f in files:
             pre = re.split(rb"[/\\]", tok)[0]  # $NAME/x: the name is part of the token
             var = vals[pre.decode()]
         if kind is None and var is None and data_now[s - 1:s] == b"$" and (b"/" in tok or b"\\" in tok):
+            if re.split(rb"[/\\]", tok)[1].decode("latin-1") in TOP:  # $NAME/<old folder>: listed, an anchor decides
+                unlisted.append((f, tok.decode("latin-1")))
             return tok  # $NAME/... or $NAME\...: an unlisted variable, not a path
         psep = "\\" if pre.endswith(b"\\") or (use and use.group(0).endswith(b"\\")) else "/"
         r = rewrite_token(tok[len(pre):], f_old, f, is_loose, data_now[m.end():m.end() + 1] in cuts, kind, psep, var)
@@ -289,4 +298,10 @@ for f in changed if CHECK else []:
 print(f"review (old folder names that resolve to no tracked path, left as they are): {len(review)}")
 for f, t in sorted(set(review)):
     print(f"  {f}: {t}")
+print(f"unlisted variables ($NAME/<old folder>, not rewritten; a map anchor makes one a path): {len(unlisted)}")
+for f, t in unlisted:
+    print(f"  {f}: ${t}")
+print(f"not scanned (tracked files left as they are): {len(skipped)}")
+for f, why in skipped:
+    print(f"  {f}: {why}")
 sys.exit(1 if CHECK and hits else 0)
