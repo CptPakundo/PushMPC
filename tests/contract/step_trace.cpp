@@ -1014,6 +1014,13 @@ LOGIC_MODULE(step_gates)
                 && nPoll == 2 && poll.lost.kind == pm::step::Move::None && poll.exit == Exit::Flush && poll.dropped
                 && n == 0 && keep.exit == Exit::Flush && !keep.held && !keep.dropped
                 && Tick({}, [] { pm::step::TickFacts g; g.judged = g.lock = true; g.w.running = true; g.w.grace = 2; g.w.w.pres = 10; g.w.w.late = 1; return g; }()).grace == 1; }(), true },
+        { "tick: a Held move never reaches the store, on each way to Held (post-land, pending step, pending cost ask; after a held poll store only the poll's); without a hold the same bad window stores once (S4c)", [] {
+            using pm::step::Move; pm::step::TickFacts f; f.judged = f.lock = true; f.w.running = true; f.w.w.pres = f.w.w.late = 10;   // with hist[0] late too: two bad windows
+            const auto run = [&](auto set, int& n) { pm::step::TickState s; s.e.histN = 1; s.e.hist[0] = { 10, 10 }; pm::step::TickFacts g = f; set(s, g); n = 0; return Tick(s, g, true, &n); };
+            const auto held = [&](auto set) { int n; const pm::step::TickOut o = run(set, n); return n == 0 && o.exit == Exit::Judged && o.mv.kind == Move::Held && !o.why && !o.held && !o.dropped; };
+            int nc, np; const pm::step::TickOut c = run([](auto&, auto&) {}, nc), p = run([](auto& s, auto& g) { s.r.ctl.pending = s.r.ctl.pos.rung2On = true; g.statsOk = true; g.r2Avail = false; }, np);
+            return held([](auto&, auto& g) { g.m.landSerial = 1; g.m.sinceLandMs = 0.0; }) && held([](auto& s, auto&) { s.r.ctl.pending = true; }) && held([](auto& s, auto&) { s.r.ctl.costPending = true; })
+                && nc == 1 && c.held && np == 1 && p.lost.kind == Move::Rung2Lost && p.mv.kind == Move::Held && !p.held; }(), true },
         { "input: nothing moved", in(0, true, 60.0, false, CapChange::Counts), false },
         { "input: the cap alone moved, read where the cap counts (the apply half)", in(3, true, 60.0, false, CapChange::Counts), true },
         { "input: the cap alone moved, read where it is apart (the NR hold)", in(3, true, 60.0, false, CapChange::Apart), false },
