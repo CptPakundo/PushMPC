@@ -549,13 +549,18 @@ inline std::vector<Edge> candidates(const Types& T, const Policy& P, const std::
     }
     return out;
 }
-inline Answer next(const Types& T, const Policy& P, const State& s, const Effective& eff, bool down) {
+// a down edge that saves nothing measured is passed through (its tier taken, the walk starts again: P809 0 -> 5), so the walk
+// reaches every tier in list order; the answer's edge starts where the pass-through left its type
+inline Answer next(const Types& T, const Policy& P, State s, const Effective& eff, bool down) {
     std::string skipped;
-    for (auto& e : candidates(T, P, down || P.upMirror ? P.down : P.up, s, down, !down && P.upMirror)) {
-        const Type& t = *T.find(e.type);
-        const costs::Estimate m = eff(e);
-        if (down && m.confidence != costs::Confidence::None && !(m.ms > 0)) { skipped += "; " + t.label + " saves nothing measured"; continue; }
-        return { e, t.label + ": " + levelId(t, e.from) + " -> " + levelId(t, e.to) + skipped };
+    for (bool passed = true; passed;) {
+        passed = false;
+        for (auto& e : candidates(T, P, down || P.upMirror ? P.down : P.up, s, down, !down && P.upMirror)) {
+            const Type& t = *T.find(e.type);
+            const costs::Estimate m = eff(e);
+            if (down && m.confidence != costs::Confidence::None && !(m.ms > 0)) { skipped += "; " + t.label + " saves nothing measured"; s.tier[e.type] = e.to; passed = true; break; }
+            return { e, t.label + ": " + levelId(t, e.from) + " -> " + levelId(t, e.to) + skipped };
+        }
     }
     return { {}, std::string(down ? "nothing left to give up" : "nothing left to take back") + skipped };
 }

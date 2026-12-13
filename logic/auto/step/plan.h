@@ -7,6 +7,8 @@
 #include "move.h"
 #include "types.h"
 #include "../decide.h"
+#include "../policy.h"
+#include "../policy_builtin.h"
 
 namespace pm {
 
@@ -98,19 +100,39 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
     else { a.offMs += dt; if (a.offMs >= kLiveGapResetMs) a.onMs = 0.0; }
     return a;
 }
-// P676 (B1): the FG ladder's next per-frame-cost step. base = Auto's plan this tick; trial(k) = Decide under Running.ladderUpCap k
-// with the multiplier capped at the running one. The smallest code in (taken, kLadderUpCapMax] whose plan keeps the multiplier,
-// the FG method and quality and costs strictly less; 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a
-// pinned upscaler gives the same plan -> 0)
-// P809: a pinned upscaler with Auto's deband on goes 0 -> 5 directly (codes 1-4 change nothing there); correct, no extra rule
-template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken, Trial&& trial)
+// a15: the policy the ladder's order walks: the built-in of the user's preset (schema/auto, embedded by gen.js for this binary, so
+// its own minBinary is the version it is read with), parsed once
+struct LadderOrder { policy::Types types; policy::Policy policy; bool ok = false; };
+inline LadderOrder LadderOrderLoad(std::string_view id)
 {
-    if (base.multiplier < 2) return 0;
-    for (int k = std::max(0, taken) + 1; k <= kLadderUpCapMax; ++k) {
-        const Choice t = trial(k);
-        if (t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6) return k;
-    }
-    return 0;
+    LadderOrder o; std::string err, tb, pb; JValue r;
+    for (auto& f : policy::builtin::kFiles) (std::string_view(f.id) == "types" ? tb : std::string_view(f.id) == id ? pb : err) = f.bytes;
+    const JValue* v = JsonParse(tb, r, err) ? r.get("minBinary") : nullptr;
+    o.ok = v && policy::parseTypes(tb, v->s, nullptr, o.types, err) && policy::parsePolicy(pb, o.types, o.policy, err);
+    return o;
+}
+inline const LadderOrder& LadderOrderOf(AutoPreset p)
+{
+    static const LadderOrder vis = LadderOrderLoad("visuals"), smo = LadderOrderLoad("smoothness");
+    return p == AutoPreset::Smoothness ? smo : vis;
+}
+// P676 (B1) / a15: the FG ladder's next per-frame-cost step = the policy's next down edge among the cost types (kCostCodes), from
+// the tiers the taken code holds; the walk keeps fg.on, the running multiplier and the NR size (no path mid-video). base = Auto's
+// plan this tick; trial(k) = Decide under Running.ladderUpCap k with the multiplier capped at the running one: an edge saves what
+// its code's plan saves when it keeps the multiplier, the FG method and quality (else nothing: passed through, P809 0 -> 5).
+// 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a pinned upscaler gives the same plan -> 0)
+template <class Trial> inline int LadderCostNext(const LadderOrder& o, const Choice& base, int taken, Trial&& trial)
+{
+    if (base.multiplier < 2 || !o.ok) return 0;
+    policy::State s; s.facts = { { "fg.on", 0, 0 }, { "fg.multiplier", 0, 0 }, { "nr.size", 0, 0 } };
+    for (auto& c : kCostCodes) s.tier[c.type] = CostTier(c.type, taken);
+    const policy::Answer a = policy::nextDown(o.types, o.policy, s, [&](const policy::Edge& e) {
+        const Choice t = trial(CostCodeOf(e.type, e.to));
+        const bool cheaper = t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6;
+        const double saves = cheaper ? base.predictedMs - t.predictedMs : 0.0;
+        return costs::Estimate{ saves, saves, costs::Confidence::Measured };
+    });
+    return a.edge.set() ? CostCodeOf(a.edge.type, a.edge.to) : 0;
 }
 
 }  // namespace pm
@@ -178,7 +200,7 @@ inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in)
     // code while any swap is open or the latch's own rebuild is asked; CAD-16: graph k against the running k
     if (LadderCostStepOpen(f.active, o.runK, GraphMultOf(o.choice), st.latch, st.askQ != 0, f.swapOpen)) {
         Settings ts = in.s; ts.autoCap = o.runK;
-        o.costNext = LadderUpCapNext(o.choice, f.costAsk, [&](int k) { Running rt = o.run; rt.ladderUpCap = k; return Decide(ts, in.src, in.d, in.costs, in.g, rt); });
+        o.costNext = LadderCostNext(LadderOrderOf(in.s.preset), o.choice, f.costAsk, [&](int k) { Running rt = o.run; rt.ladderUpCap = k; return Decide(ts, in.src, in.d, in.costs, in.g, rt); });
     }
     return o;
 }

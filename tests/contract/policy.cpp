@@ -6,7 +6,6 @@
 #include "logic_test.h"
 #include "logic/auto/policy.h"
 #include "logic/auto/policy_builtin.h"
-#include "logic/auto/step/ladder.h"
 #include "pushmpc/include/pushmpc/eabi_settings.h"
 #include <fstream>
 #include <sstream>
@@ -191,7 +190,7 @@ LOGIC_MODULE(policy) {
         //    model), then nothing left to give up (the stepper's admission levels 2X / none take over)
         const State a0 = st(2, true, { fgOnFact });
         const Answer a1 = nextDown(T, P, a0, known), a2 = nextDown(T, P, took(a0, a1), known);
-        row("a", same(a1.edge, halfEdge) && pm::LadderDownList({}, { false, 4 }) == pm::LadderPos{ 0, false, true } && !a2.edge.set() && a2.why == "nothing left to give up");
+        row("a", same(a1.edge, halfEdge) && !a2.edge.set() && a2.why == "nothing left to give up");
         // b. a pin fact on fg.multiplier (Auto does not own it) or a graph without the half (one live entry): no multiplier edge
         row("b", !nextDown(T, P, st(2, true, { fgOnFact, { "fg.multiplier", 0, 0 } }), known).edge.set() && !nextDown(T, P, st(1, true, { fgOnFact }), known).edge.set());
         // c. a pin fact on fg.quality changes nothing in a (rung 2 is no edge; fg.quality is in no built-in down list)

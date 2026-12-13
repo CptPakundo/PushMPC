@@ -860,14 +860,14 @@ int main()
                 auto next = [&](const Settings& st, int taken) {
                     const Choice b = Decide(st, live, d, {}, rtx50, capC(taken));
                     Settings ts = st; ts.autoCap = b.multiplier;
-                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, live, d, {}, rtx50, capC(k)); });
+                    return LadderCostNext(LadderOrderOf(AutoPreset::Visuals),b, taken, [&](int k) { return Decide(ts, live, d, {}, rtx50, capC(k)); });
                 };
                 const int n0 = next({}, 0), n2 = next({}, 2), n4 = next({}, 4), np = next(sh4, 0);
                 check(n0 == 2 && n2 == 3 && n4 == 0 && np == 0,
                       L"ladder upscaler cap (P676): the published code skips a same-plan code (anime off on live action), re-arms per taken code, ends at the last level; pinned -> 0 (arm: Auto -> 2)",
                       std::format(L"taken 0 -> {}, taken 2 -> {}, taken 4 -> {}, pinned level -> {}; drawn 1080p (info) -> {}", n0, n2, n4, np,
                                   [&] { const Choice b = Decide({}, bd, d, {}, rtx50); Settings ts; ts.autoCap = b.multiplier;
-                                        return LadderUpCapNext(b, 0, [&](int k) { return Decide(ts, bd, d, {}, rtx50, capC(k)); }); }()));
+                                        return LadderCostNext(LadderOrderOf(AutoPreset::Visuals),b, 0, [&](int k) { return Decide(ts, bd, d, {}, rtx50, capC(k)); }); }()));
                 // P801 (C2): code 5 = Auto's deband off, the last per-frame-cost rung (low-bitrate 8-bit live action: Auto deband on)
                 Source lb = live; lb.bppEq = 0.2;
                 const Choice b4 = Decide({}, lb, d, {}, rtx50, capC(4)), b5 = Decide({}, lb, d, {}, rtx50, capC(5)), b0 = Decide({}, lb, d, {}, rtx50);
@@ -883,7 +883,7 @@ int main()
                 auto nextOn = [&](const Source& sr, int taken) {
                     const Choice b = Decide({}, sr, d, {}, rtx50, capC(taken));   // the filter's base: Auto's plan under the taken code
                     Settings ts; ts.autoCap = b.multiplier;
-                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, sr, d, {}, rtx50, capC(k)); });
+                    return LadderCostNext(LadderOrderOf(AutoPreset::Visuals),b, taken, [&](int k) { return Decide(ts, sr, d, {}, rtx50, capC(k)); });
                 };
                 const int lb4 = nextOn(lb, 4), lb5 = nextOn(lb, 5), bd4 = nextOn(bd, 4);
                 check(lb4 == 5 && lb5 == 0 && bd4 == 5 && n4 == 0,
@@ -896,7 +896,7 @@ int main()
                         Settings bs; bs.onBattery = m;
                         Settings ts = bs; ts.autoCap = Decide(bs, lb, db, {}, rtx50, capC(4)).multiplier;
                         const Choice b = Decide(ts, lb, db, {}, rtx50, capC(4));   // the base under the same cap (P820: Light re-costs the 2x plan; the uncapped base has its own row below)
-                        return LadderUpCapNext(b, 4, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
+                        return LadderCostNext(LadderOrderOf(AutoPreset::Visuals),b, 4, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
                     };
                     const int light = nextBat(BatteryMode::Light), same = nextBat(BatteryMode::Same);
                     check(light == 0 && same == 5, L"ladder upscaler cap (P809): battery Light (deband off anyway) offers no code 5 after 4 (arm: OnBattery = Same -> 5)",
@@ -921,7 +921,7 @@ int main()
                         const Choice fb = Decide(bs, lb, db, {}, rtx50);
                         Settings ts = bs; ts.autoCap = fb.multiplier;
                         const Choice t0 = Decide(ts, lb, db, {}, rtx50);
-                        const int nb = LadderUpCapNext(fb, 0, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
+                        const int nb = LadderCostNext(LadderOrderOf(AutoPreset::Visuals),fb, 0, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
                         check(fb.multiplier == 2 && t0.multiplier == 2 && fb.fgMethod == t0.fgMethod && fb.fgQuality == t0.fgQuality && fb.srLevel == t0.srLevel
                               && std::abs(fb.predictedMs - t0.predictedMs) < 1e-6 && nb == 4,
                               L"ladder upscaler cap (P820): battery Light, the filter's uncapped base costs the 2x plan that runs: taken 0 -> 4 (arm: costed before the clamp -> 1)",

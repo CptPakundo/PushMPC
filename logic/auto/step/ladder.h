@@ -9,8 +9,8 @@
 namespace pm {
 
 // named for the numbers guard when the block moved here (values as before): the level word sent for rung 2, the rank of the 2X
-// midpoints in LadderRank, the first cost code that is the deband step
-inline constexpr int kSentRung2 = 3, kRank2X = 3, kCostCodeDeband = 5;
+// midpoints in LadderRank (the cost codes: kCostCodes, plan_types.h)
+inline constexpr int kSentRung2 = 3, kRank2X = 3;
 
 // P333 (run r3-07, 12-05): Auto's step back from an upgrade that did not hold (the admission stepped down within 10 s of
 // the take-over). P259 rebuilt it in place always (no second graph beside a GPU that could not hold the first); in run
@@ -513,8 +513,6 @@ inline LadderCostSeen LadderCostSeenUnpack(uint64_t v) { return { uint32_t(v >> 
 inline bool LadderCostHeldNow(bool sameAfter, bool samePre) { return sameAfter && !samePre; }
 // P795: a plan-differs tick takes a stale held / same answer back (else a held pending lowering would wait on an old answer)
 inline LadderCostSeen LadderCostSeenUnheld(LadderCostSeen s) { if (s.held) { s.held = false; s.same = false; } return s; }
-// P809: the log's name for a per-frame-cost code (code 5 = Auto's deband off; 1-4 the upscaler's)
-inline const char* LadderStepName(int code) { return code >= kCostCodeDeband ? "deband" : "upscaler"; }
 // P809 (orchestrator 12-06): a held lowering whose hold ends WITHOUT an input (route keep, holds-only keep): the plan-differs tick lands it
 // as the lowered-ask input does (no 10 s / 20 s measured-cost gates, no "did not hold" watch). Not while the swap latch holds (that tick
 // did not yield to the cost step: the latch's rebuild may be in flight); an input already takes the input path

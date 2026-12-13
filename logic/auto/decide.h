@@ -323,9 +323,9 @@ inline double FillBudget(PlanState& p, Choice& r)
     } else if (r.multiplier >= 2) r.qualityNote = std::wstring(QualityName(r.fgMethod, r.fgQuality)) + L" (your choice)";
 
     // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
-    // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
+    // planned (the freed time never raises them: LadderCostNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
     // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
-    if (p.run.ladderUpCap >= kLadderUpCapMax && r.deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
+    if (CostTier("deband", p.run.ladderUpCap) > 0 && r.deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
         p.debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
     }
 
@@ -342,7 +342,7 @@ inline double FillBudget(PlanState& p, Choice& r)
         const double keepMs = p.run.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
         const double flowRes = flowMs > 0 && fixedCost + guardMs + flowMs + p.vsr(p.level) <= r.budgetMs + keepMs ? flowMs : 0.0;
         // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
-        const int lvMax = p.run.ladderUpCap >= 2 ? std::max(1, 5 - std::min(p.run.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
+        const int lvMax = 4 - CostTier("upscale.level", p.run.ladderUpCap);   // P801: codes 4 and 5 keep level 1 (kCostCodes)
         while (p.level < lvMax && fixedCost + guardMs + flowRes + p.vsr(p.level + 1) <= r.budgetMs) ++p.level;
         if (p.level > lvMax) p.level = lvMax;
     }
@@ -426,7 +426,7 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     const bool asked = s.upscaler == Upscaler::Anime;
     if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= kFullHdH) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
-        const bool autoWants = s.upscaler == Upscaler::Auto && run.ladderUpCap < 1 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
+        const bool autoWants = s.upscaler == Upscaler::Auto && CostTier("upscale.anime", run.ladderUpCap) == 0 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate

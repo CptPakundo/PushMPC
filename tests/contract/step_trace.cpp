@@ -685,7 +685,7 @@ LOGIC_MODULE(step_move)
 // state and of the last tick's actions; ev: 0 kept, 1 set, 2 yield, 3 cleared. Decide runs on default inputs: its plan is not in the
 // rows (the generated old-against-new run of notes-stepper-4 covers it). For a14: these rows drive the step; the hand checks of its
 // helpers in filter/tools/auto_test.cpp (50 lines call LadderSwapLatchTick, Rung2SwapLatch, SwapRungAllowed, LiveRungAccum,
-// LadderMultHoldTick, LadderMultHoldCap, LadderCapReadOnce, LadderCapResolved or LadderUpCapNext) are the ones to weigh against them
+// LadderMultHoldTick, LadderMultHoldCap, LadderCapReadOnce, LadderCapResolved or LadderCostNext) are the ones to weigh against them
 namespace {
 struct PlanRow { const char* id; const char* script; const char* want; };
 bool RunPlanRow(const PlanRow& w)
@@ -747,6 +747,22 @@ LOGIC_MODULE(step_plan)
         CHECK(ok);
     }
     CHECK(!RunPlanRow({ "planted: a wrong value is seen", "pos=r2 mult=4 n=11", "latch=0" }) && !RunPlanRow({ "planted: an unknown field is seen", "pos=r2 mult=4 n=11", "latched=1" }));
+    // a15: the cost walk is the policy's down order (both built-ins) over the code map. Known answer (P676 / P801 / P809): the
+    // smallest code above the taken one whose plan is cheaper at the same FG plan; every set of cheaper codes x every taken code
+    for (const auto preset : { pm::AutoPreset::Visuals, pm::AutoPreset::Smoothness }) {
+        const pm::LadderOrder& o = pm::LadderOrderOf(preset);
+        int bad = 0;
+        for (int mask = 0; mask < 1 << pm::kLadderUpCapMax; ++mask) for (int taken = 0; taken <= pm::kLadderUpCapMax; ++taken) {
+            pm::Choice base; base.multiplier = 4; base.predictedMs = 10.0;
+            int want = 0; for (int k = taken + 1; k <= pm::kLadderUpCapMax && !want; ++k) if (mask >> (k - 1) & 1) want = k;
+            const int got = pm::LadderCostNext(o, base, taken, [&](int k) { pm::Choice t = base; if (mask >> (k - 1) & 1) t.predictedMs = 9.0; return t; });
+            bad += got != want;
+        }
+        pm::Choice b2; b2.multiplier = 4; b2.predictedMs = 10.0;   // a cheaper plan at another multiplier saves nothing: passed through
+        const int moved = pm::LadderCostNext(o, b2, 0, [&](int k) { pm::Choice t = b2; t.predictedMs = 9.0; t.multiplier = k < 5 ? 3 : 4; return t; });
+        if (!o.ok || bad || moved != 5) std::printf("  step plan: a15 cost walk (%d): ok %d, %d of 192 differ, other multiplier -> %d\n", int(preset), int(o.ok), bad, moved);
+        CHECK(o.ok && bad == 0 && moved == 5);
+    }
 }
 
 // a08: a yes / no rule of the tick on data rows: the rule's answer for the row's facts, and the expected one
