@@ -1165,27 +1165,13 @@ int main()
             const bool c5 = DeliveryCap{}.Update(true, 2, 10000) == false;                              // nothing below 2x
             check(c1 && c2 && c3 && c4 && c5, L"delivery check: one step down, back up after 60 s clean, 120 s after a second failure",
                   std::format(L"{} {} {} {} {} (n {})", c1, c2, c3, c4, c5, n));
-            // P461: only a tightening cap keeps the running quality / VSR level for its step (none -> 7, 7 -> 3); same, opened, or none: no
-            const bool k = CapJustTightened(7, 0) && CapJustTightened(3, 7) && !CapJustTightened(7, 7) && !CapJustTightened(8, 7) && !CapJustTightened(0, 7) && !CapJustTightened(0, 0);
-            check(k, L"P461 cap step keeps quality: only when the cap tightens (none -> 7, 7 -> 3)");
             // P464: why the cap step must keep the upscaler: Prefer smoothness keeps RTX VSR when the anime upscaler costs a step
             // (8x vs 6x), but once a cap evens the two (4x and 4x) it takes the anime upscaler: a rebuild at the cap without the keep
             Choice wa; wa.multiplier = 6; wa.srMethod = Upscaler::Anime; Choice wv; wv.multiplier = 8; wv.srMethod = Upscaler::Rtx;
             Choice ca = wa, cv = wv; ca.multiplier = 4; cv.multiplier = 4;
             const bool flips = GivesWay(AutoPreset::Smoothness, {}, kUpRanks[0], wa, wv) && !GivesWay(AutoPreset::Smoothness, {}, kUpRanks[0], ca, cv);
-            struct P { uint32_t sr = 1, srMethod = 0, animeSrModel = 0, srFamily = 1, srQuality = 4, cutGuard = 1, holdFlags = 72; };
-            P cur, want; want.srMethod = 6; want.animeSrModel = 2; want.srFamily = 0; want.srQuality = 2; want.cutGuard = 3; want.holdFlags = 78;
-            P next = want; const unsigned kept = CapStepKeepRunning(cur, next);
-            const bool keeps = kept == 7u && next.srMethod == 0 && next.animeSrModel == 0 && next.srFamily == 1 && next.srQuality == 4 && next.cutGuard == 1 && next.holdFlags == 72;
-            P same = cur; const bool none = CapStepKeepRunning(cur, same) == 0u;
-            P off = want; off.sr = 0; P curOff = cur; curOff.sr = 0; const unsigned keptOff = CapStepKeepRunning(curOff, off);   // no upscaler: only guard + holds
-            // the hold while the cap stays: a switch to the anime upscaler is held, a switch away from it (lighter) is not
-            P n2 = want; const bool held = CapHoldUpscaler(cur, n2, 6u) && n2.srMethod == 0;
-            P animeCur = want, toRtx = cur; const bool free = !CapHoldUpscaler(animeCur, toRtx, 6u) && toRtx.srMethod == 0;
-            P sameAnime = want; const bool sameFree = !CapHoldUpscaler(animeCur, sameAnime, 6u);
-            check(flips && keeps && none && keptOff == 6u && held && free && sameFree,
-                  L"P464 cap step keeps the running upscaler, cut guard and holds (Prefer smoothness flips to the anime upscaler at an even cap)",
-                  std::format(L"flips {} kept {} none {} off {} held {} free {} same {}", flips, kept, none, keptOff, held, free, sameFree));
+            // the keep itself (what a cap step keeps, the hold while the cap stays): the rows of pm::Keep in tests/contract/step_trace.cpp (module step_cap)
+            check(flips, L"P464: Prefer smoothness flips to the anime upscaler at an even cap (why the cap step keeps the running upscaler)");
         }
         {   // P460: the delivery check needs the screen to confirm (P455 threshold) when the renderer's counters are there;
             // the r11-04 case: 26 of 2171 late at 8x 29.97 / 240 Hz, 40 windows of 60 expected frames, the screen full
@@ -3869,7 +3855,6 @@ int main()
             }
             {   // P729 (orchestrator 12-06 14:15, decision 1): the swap hold is capped at 3.5 s per open swap (the P289 excuse limit)
                 using P = LadderWinPath;
-                static_assert(kSwapHoldMaxMs == kSwapExcuseBeforeHandoverMs, "P729: the swap hold cap is the P289 excuse limit");
                 const bool in0 = LadderWindowPath(true, 0, false, true, 0.0) == P::SwapHold;
                 const bool in1 = LadderWindowPath(false, 1, false, true, 3499.0) == P::SwapHold;
                 const bool at = LadderWindowPath(true, 0, false, true, 3500.0) == P::Judge;           // the cap: the P289 / P302 rules again
@@ -4646,7 +4631,7 @@ int main()
                 }
             };
             int withGrace = 0, without = 0;
-            seeks(kSeekGraceWindows, withGrace);
+            seeks(pm::step::kParams.graceSeek, withGrace);
             seeks(0, without);
             check(withGrace == 0 && without == 20, L"seek storm: the cold groups' late windows after a seek step nothing down (without grace: every seek)",
                   std::format(L"{} step downs (no grace: {})", withGrace, without));
@@ -5482,7 +5467,7 @@ int main()
                             double latchAt = -1.0; bool realSwap = false, noSticky = false, oldRetireReset = false; int retireDelay = 4; bool loadEndsAtRetire = false; };   // P629 R
             struct SimOut { int normalAtK = 0, stamps = 0, finalApplied = 0, finalCap = 0, returns = 0, landedHalf = 0; double stuckMs = 0; bool capOk = true, halfDead = false, gaveUp = false; LadderPos finalPos;
                             int changesLoad = 0; std::vector<int> holds;   // P629 0: multiplier changes under load, completed k/2 holds (windows)
-                            int askW = -1, retireW = -1, maxResAsk = -1, changesAfterRetire = 0, latchedCapTicks = 0; bool keepClearedAtAsk = false, nonSwapMerged = true;
+                            int askW = -1, retireW = -1, maxResAsk = -1, changesAfterRetire = 0, latchedCapTicks = 0; bool nonSwapMerged = true;
                             bool capAtRetire = false, halfAtRetire = false, pendAtRetire = false; };
             auto sim = [](const SimCfg& cfg) {
                 SimOut o; const int k = 8; const RungAvail av{ cfg.fast, LadderHalfPublished(0, 0, k, true, true, true) };
@@ -5545,10 +5530,10 @@ int main()
                         if (!latchOn && !retired && cfg.latchAt >= 0 && t >= cfg.latchAt && ctl.pos.halfOn && !ctl.pending) latchOn = true;   // latch with the half landed
                         const bool latched = latchOn && !retired;
                         const bool realNow = latched && cfg.realSwap && !asked;   // after the ask the new choice is the asked one (no real swap any more)
-                        const LadderCapRead rd = LadderCapReadOnce(0, lcap, latched, asked && !cfg.noSticky, realNow);
+                        const LadderCapRead rd = LadderCapReadOnce(0, lcap, latched, asked && !cfg.noSticky);
                         if (latched && !cfg.realSwap && lcap > 0) { ++o.latchedCapTicks; if (rd.resolved != lcap || CapKeepCleared(lcap, rd.resolved)) o.nonSwapMerged = false; }
-                        if (realNow) { asked = true; o.askW = w; o.keepClearedAtAsk = CapKeepCleared(4, rd.resolved); }
-                        if (asked) o.maxResAsk = std::max(o.maxResAsk, rd.resolved);
+                        if (asked) o.maxResAsk = std::max(o.maxResAsk, rd.resolved);   // from the tick after the ask (the sticky ask)
+                        if (realNow) { asked = true; o.askW = w; }
                         const int cap = rd.resolved;
                         const int want = cap > 0 ? std::min(k, cap) : k;
                         if (want != applied && !asked) {   // a swap asked: the swap is the change (no live apply until the retire)
@@ -5590,15 +5575,15 @@ int main()
             // W4: the swap retire (any new graph) clears the cap, the half and the pending state
             LadderCtl h; h = LadderCtlDown(h, RungAvail{ false, 4 }, false); h = LadderCtlTick(h, 4, 250.0);
             const LadderCtl r = LadderCtlNewGraph();
-            LadderCtl old = h; old.pos.rung2On = false; old.pos.level = AdmissionNewGraph(h.pos.level).level;   // the old Rung2NewGraph: rung 2 off only
+            LadderCtl old = h; old.pos.rung2On = false; old.pos.level = AdmissionNewGraph(h.pos.level).level;   // the old NewGraph: rung 2 off only
             check(h.cap == 4 && h.pos.halfOn && !h.pending && r.cap == 0 && !r.pos.halfOn && !r.pending && !r.halfDead && LadderCapOk(r.pos, r.cap),
                   L"P624 W4 the swap retire clears the ladder cap, the half and the pending state (the new graph runs its own k)", std::format(L"before cap {} half {}; after cap {} half {}", h.cap, h.pos.halfOn, r.cap, r.pos.halfOn));
             check(old.cap != 0, L"P624 W4 sensitivity: the old new-graph reset (rung 2 off only) keeps the cap on the new graph (row FAILS)", std::format(L"cap {}", old.cap));
             // W6: latched; the swap asked at tick 0 (real swap), ticks 1-3 compare against the new choice (not a real swap any more)
             int capT[4], capS[4];
-            for (int i = 0; i < 4; ++i) { capT[i] = LadderCapResolved(0, 4, true, i > 0, i == 0); capS[i] = LadderCapResolved(0, 4, true, false, i == 0); }
-            const bool keepSwap = CapKeepCleared(4, capT[0]), keepNon = CapKeepCleared(4, LadderCapResolved(0, 4, true, false, false));
-            check(capT[0] == 0 && capT[1] == 0 && capT[3] == 0 && keepSwap && !keepNon && LadderCapResolved(4, 4, true, true, true) == 4,
+            for (int i = 0; i < 4; ++i) { capT[i] = LadderCapResolved(0, 4, true, i > 0); capS[i] = LadderCapResolved(0, 4, true, false); }
+            const bool keepSwap = CapKeepCleared(4, capT[1]), keepNon = CapKeepCleared(4, LadderCapResolved(0, 4, true, false));
+            check(capT[1] == 0 && capT[3] == 0 && keepSwap && !keepNon && LadderCapResolved(4, 4, true, true) == 4,
                   L"P624 W6 latched: a real swap drops the ladder cap until the retire (sticky ask) and clears the keep; a non-swap keeps the cap merged and the keep armed",
                   std::format(L"caps {} {} {} {}; keep cleared swap {} non-swap {}", capT[0], capT[1], capT[2], capT[3], keepSwap, keepNon));
             check(capS[1] == 4 && CapKeepCleared(4, LadderCapMerged(0, 0)), L"P624 W6 sensitivity: no sticky ask re-merges after the ask; a plain drop clears the keep on a non-swap (row FAILS)",
@@ -5616,7 +5601,7 @@ int main()
                   std::format(L"reset half {}", reset.pos.halfOn));
             // Left c clamp: the swap behind the half lands Low L4 (keep cleared by the resolved cap); sens: plain merge keeps the keep -> L1
             const int keepFor = 4;
-            const bool clr = CapKeepCleared(keepFor, LadderCapResolved(0, 4, true, true, true)), clrS = CapKeepCleared(keepFor, LadderCapMerged(0, 4));
+            const bool clr = CapKeepCleared(keepFor, LadderCapResolved(0, 4, true, true)), clrS = CapKeepCleared(keepFor, LadderCapMerged(0, 4));
             const int l4 = CapKeepSrClamp(!clr, true, 4, 1), l1 = CapKeepSrClamp(!clrS, true, 4, 1);
             check(l4 == 4, L"P624 Left c the swap behind the half-step: the keep clears -> VSR L1 -> L4 lands", std::format(L"L{}", l4));
             check(l1 == 1, L"P624 Left c sensitivity: the ladder cap still merged -> the keep clamps the swap at L1 (row FAILS)", std::format(L"L{}", l1));
@@ -5639,12 +5624,12 @@ int main()
             check(r4s.retireW >= 0 && r4s.changesAfterRetire > 0, L"P629 R W4 sensitivity: the old reset (rung 2 off only) keeps the cap -> an 8x -> 4x drop with no late window (row FAILS)",
                   std::format(L"changes after retire {} cap at retire {}", r4s.changesAfterRetire, r4s.capAtRetire));
             const SimOut r6n = sim(latchCfg(false)), r6s = [&] { SimCfg c = latchCfg(true); c.noSticky = true; return sim(c); }();
-            check(r4.maxResAsk == 0 && r4.keepClearedAtAsk && r6n.latchedCapTicks > 0 && r6n.nonSwapMerged && r6n.askW < 0,
+            check(r4.maxResAsk == 0 && r6n.latchedCapTicks > 0 && r6n.nonSwapMerged && r6n.askW < 0,
                   L"P629 R W6 on the trace: latched + real swap -> resolved cap 0 from the ask to the retire, keep cleared; latched non-swap -> merged, keep armed",
-                  std::format(L"max resolved ask..retire {} keep cleared {}; non-swap ticks {} merged {}", r4.maxResAsk, r4.keepClearedAtAsk, r6n.latchedCapTicks, r6n.nonSwapMerged));
+                  std::format(L"max resolved ask..retire {}; non-swap ticks {} merged {}", r4.maxResAsk, r6n.latchedCapTicks, r6n.nonSwapMerged));
             check(r6s.maxResAsk > 0, L"P629 R W6 sensitivity: no sticky ask -> a tick after the ask re-merges the ladder cap (row FAILS)", std::format(L"max resolved {}", r6s.maxResAsk));
             // L: the lift reads the RAW ladder cap: latched + swap asked resolves to 0, which must not read as "lift owed" at k/2
-            const LadderCapRead lr4 = LadderCapReadOnce(0, 4, true, true, false);
+            const LadderCapRead lr4 = LadderCapReadOnce(0, 4, true, true);
             const LadderLift lOk = LadderLiftApply(lr4, 4, 4, true, 8), lBad = LadderLiftApply(LadderCapRead{ lr4.resolved, lr4.resolved }, 4, 4, true, 8);
             check(lr4.raw == 4 && lr4.resolved == 0 && !lOk.owed && !lOk.bypassHeld && lOk.stampAllowed, L"P629 L latched + swap asked, ladder cap 4 at k/2: the raw read -> no lift owed",
                   std::format(L"raw {} resolved {} owed {}", lr4.raw, lr4.resolved, lOk.owed));

@@ -16,7 +16,7 @@ struct State {
 
     Running running() const
     {
-        Running r; r.guardFlowRunning = applied.multiplier >= 2 ? (applied.cutGuard == 3 ? 1 : 0) : -1;
+        Running r; r.guardFlowRunning = applied.multiplier >= 2 ? (applied.cutGuard == kCutGuardFlow ? 1 : 0) : -1;
         if (!active) return r;
         if (KnownFg(fgRun)) {
             const FgMethod m = applied.multiplier >= 2 ? MethodOf(applied.fgBackend) : FgMethod::Auto;

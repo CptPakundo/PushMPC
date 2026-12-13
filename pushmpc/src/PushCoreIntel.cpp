@@ -7,6 +7,7 @@
 #include "veyra/pipeline/PushMpcCutGuard.h"
 #include "FenceWait.h"   // P71: fence waits decide by the completed value
 #include "veyra/Log.h"
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 
 #include <algorithm>
 #include <cstdio>
@@ -17,20 +18,6 @@ using Microsoft::WRL::ComPtr;
 
 namespace pushmpc {
 namespace {
-std::string narrowW(const std::wstring& s)
-{
-    const int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
-    std::string r(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), r.data(), n, nullptr, nullptr);
-    return r;
-}
-std::wstring widen(const std::string& s)
-{
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-    std::wstring r(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), r.data(), n);
-    return r;
-}
 double numberAfter(const std::wstring& s, const wchar_t* key)
 {
     const auto p = s.find(key);
@@ -66,18 +53,18 @@ IntelCaps intelCaps(const DXGI_ADAPTER_DESC1& d, const std::wstring& driver, boo
             IvsrSelfTest r;
             if (b.init(nullptr, luidOf(d.AdapterLuid), why)) r = intelVsrSelfTest(b);
             else { r.ran = true; r.reason = "fail: " + why; }
-            pmu::WriteSelfTest(pmu::Unlock::IntelVsr, key, r.pass, widen(r.reason));
+            pmu::WriteSelfTest(pmu::Unlock::IntelVsr, key, r.pass, pm::stored::Wide(r.reason));
             veyra::log::info("pushcore", "Intel VSR self-test: " + r.reason);
             t = pmu::ReadSelfTest(pmu::Unlock::IntelVsr, key);
-            if (!t.known) { t.known = true; t.passed = r.pass; t.reason = widen(r.reason); }
+            if (!t.known) { t.known = true; t.passed = r.pass; t.reason = pm::stored::Wide(r.reason); }
             u = pmu::DecideUnlock(pmu::Unlock::IntelVsr, mode, intel, L"", t, false, src);
         }
         c.ivsrHw = intel && mode != pmu::UnlockMode::Off;
         c.ivsrOn = u.on;
         c.ivsrMs4k = t.known ? intelVsrCostFromReason(t.reason) : -1;
         c.ivsrWhy = !intel ? "needs an Intel GPU with the driver's video super resolution"
-                  : mode == pmu::UnlockMode::Off ? "switched off (PUSHMPC_DISABLE_INTELVSR / Unlocks IntelVsr = 0)" : narrowW(u.why);
-        veyra::log::info("pushcore", "unlock " + narrowW(u.why));
+                  : mode == pmu::UnlockMode::Off ? "switched off (PUSHMPC_DISABLE_INTELVSR / Unlocks IntelVsr = 0)" : pm::stored::Bytes(u.why);
+        veyra::log::info("pushcore", "unlock " + pm::stored::Bytes(u.why));
     }
     // ---- Intel VPL AI frame interpolation
     {
@@ -89,10 +76,10 @@ IntelCaps intelCaps(const DXGI_ADAPTER_DESC1& d, const std::wstring& driver, boo
         pmu::UnlockDecision u = pmu::DecideUnlock(pmu::Unlock::VplFi, mode, eligible, inel, t, false, src);
         if (u.runSelfTest && runTests) {
             const VplSelfTest r = vplFiSelfTest(luidOf(d.AdapterLuid), false, 20000);
-            pmu::WriteSelfTest(pmu::Unlock::VplFi, key, r.pass, widen(r.reason));
+            pmu::WriteSelfTest(pmu::Unlock::VplFi, key, r.pass, pm::stored::Wide(r.reason));
             veyra::log::info("pushcore", "Intel VPL frame interpolation self-test: " + r.reason);
             t = pmu::ReadSelfTest(pmu::Unlock::VplFi, key);
-            if (!t.known) { t.known = true; t.passed = r.pass; t.reason = widen(r.reason); }
+            if (!t.known) { t.known = true; t.passed = r.pass; t.reason = pm::stored::Wide(r.reason); }
             u = pmu::DecideUnlock(pmu::Unlock::VplFi, mode, eligible, inel, t, false, src);
         }
         c.vplHw = eligible && mode != pmu::UnlockMode::Off;
@@ -105,8 +92,8 @@ IntelCaps intelCaps(const DXGI_ADAPTER_DESC1& d, const std::wstring& driver, boo
             c.vplGate = t.passed && t.reason.find(L"gate=pass") != std::wstring::npos && isIntelArcDiscrete(d.VendorId, d.DeviceId, d.Description);
         }
         c.vplWhy = !intel ? "needs an Intel Arc or Xe GPU (Intel VPL runtime in the driver)" : !VplFi::built() ? "this pushcore was built without Intel VPL"
-                 : mode == pmu::UnlockMode::Off ? "switched off (PUSHMPC_DISABLE_VPLFI / Unlocks VplFi = 0)" : narrowW(u.why);
-        veyra::log::info("pushcore", "unlock " + narrowW(u.why));
+                 : mode == pmu::UnlockMode::Off ? "switched off (PUSHMPC_DISABLE_VPLFI / Unlocks VplFi = 0)" : pm::stored::Bytes(u.why);
+        veyra::log::info("pushcore", "unlock " + pm::stored::Bytes(u.why));
     }
     return c;
 }
@@ -328,7 +315,7 @@ selftest::Result testIvsr(const selftest::Context& ctx)
     o.pass = r.pass;
     o.verdict = r.reason;
     if (ctx.record && up)
-        pmu::WriteSelfTest(pmu::Unlock::IntelVsr, pmu::SelfTestKey(ctx.adapter.VendorId, ctx.adapter.DeviceId, ctx.driver), r.pass, widen(r.reason));
+        pmu::WriteSelfTest(pmu::Unlock::IntelVsr, pmu::SelfTestKey(ctx.adapter.VendorId, ctx.adapter.DeviceId, ctx.driver), r.pass, pm::stored::Wide(r.reason));
     return o;
 }
 selftest::Result testVplFi(const selftest::Context& ctx)
@@ -339,7 +326,7 @@ selftest::Result testVplFi(const selftest::Context& ctx)
     o.verdict = r.reason;
     o.fields = {{"built", VplFi::built() ? "true" : "false"}, {"material", vplMaterialBaselines()}};
     if (ctx.record && r.ran && r.reason.rfind("unavailable", 0) != 0)
-        pmu::WriteSelfTest(pmu::Unlock::VplFi, pmu::SelfTestKey(ctx.adapter.VendorId, ctx.adapter.DeviceId, ctx.driver), r.pass, widen(r.reason));
+        pmu::WriteSelfTest(pmu::Unlock::VplFi, pmu::SelfTestKey(ctx.adapter.VendorId, ctx.adapter.DeviceId, ctx.driver), r.pass, pm::stored::Wide(r.reason));
     return o;
 }
 selftest::Result testBridge(const selftest::Context& ctx)

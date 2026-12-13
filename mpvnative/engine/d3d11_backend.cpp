@@ -43,22 +43,6 @@ using Microsoft::WRL::ComPtr;
 namespace pme {
 namespace {
 
-std::wstring Widen(const std::string& s)
-{
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
-    std::wstring w(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), w.data(), n);
-    return w;
-}
-std::string Narrow(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
 bool DirExists(const std::wstring& d) { const DWORD a = GetFileAttributesW(d.c_str()); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
 std::wstring RegFilterStr(const wchar_t* name)
 {
@@ -150,13 +134,13 @@ void DropQuick(Warm& w)
 bool LoadCore(const Options& o, std::wstring& coreDir, std::string& why)
 {
     Warm& w = W();
-    coreDir = Widen(Opt(o, "core_dir"));
+    coreDir = pm::stored::Wide(Opt(o, "core_dir"));
     if (coreDir.empty()) coreDir = RegFilterStr(L"CoreFolder");
     if (coreDir.empty()) coreDir = pm::DataPath(L"core");
     if (w.api) return true;
     const std::wstring dll = coreDir + L"\\pushcore.dll";
     HMODULE h = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    if (!h) { why = "pushcore.dll not found in " + Narrow(coreDir); return false; }
+    if (!h) { why = "pushcore.dll not found in " + pm::stored::Bytes(coreDir); return false; }
     HMODULE pinned = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(h), &pinned);
     auto getApi = reinterpret_cast<PushCoreGetApiFn>(GetProcAddress(h, "pushcore_getApi"));
@@ -180,7 +164,7 @@ bool LoadCore(const Options& o, std::wstring& coreDir, std::string& why)
 // VFG / VSR / FidelityFX files live there, not in the core folder)
 std::wstring RuntimeRoot(const Options& o, const std::wstring& coreDir)
 {
-    std::wstring r = Widen(Opt(o, "runtime_dir"));
+    std::wstring r = pm::stored::Wide(Opt(o, "runtime_dir"));
     if (r.empty()) r = RegFilterStr(L"RuntimeRoot");
     if (r.empty()) r = pm::DataPath(L"runtime");
     return DirExists(r) ? r : coreDir;
@@ -284,9 +268,9 @@ public:
 
         // settings: registry, then the options (same words as the VapourSynth route's arguments)
         pm::Settings s = pm::LoadSettings();
-        const std::string overrides = Narrow(pmvs::ApplyOptions(s, [&](std::wstring k) {   // the hosts' one option list; mpv lower-cases option keys
+        const std::string overrides = pm::stored::Bytes(pmvs::ApplyOptions(s, [&](std::wstring k) {   // the hosts' one option list; mpv lower-cases option keys
             for (wchar_t& c : k) c = wchar_t(towlower(c));
-            return Widen(Opt(o, Narrow(k).c_str()));
+            return pm::stored::Wide(Opt(o, pm::stored::Bytes(k).c_str()));
         }));
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
 
@@ -320,10 +304,10 @@ public:
             cr = SehCaps(w.caps, 0, runtimeRoot.c_str(), &caps);
         }
         m_assumedCaps = false;
-        pm::Gpu g = pm::GpuOf(cr == PUSHCORE_OK ? &caps : nullptr, w.features, w.features2, [](const char* t) { return Widen(t); });
+        pm::Gpu g = pm::GpuOf(cr == PUSHCORE_OK ? &caps : nullptr, w.features, w.features2, [](const char* t) { return pm::stored::Wide(t); });
         if (cr == PUSHCORE_OK) {
             Log(std::format("d3d11: capabilities: {} ({}, vendor {:04X} device {:04X}), available 0x{:X}", caps.adapter,
-                Narrow(pm::FamilyName(g.family)), caps.vendorId, caps.deviceId, g.available));
+                pm::stored::Bytes(pm::FamilyName(g.family)), caps.vendorId, caps.deviceId, g.available));
         } else {
             // no answer: judge mpv's adapter by its name and vendor, assume what that class runs with Setup's files
             g.name = haveAdapter ? std::wstring(ad.Description) : L"";
@@ -332,8 +316,8 @@ public:
             for (uint32_t i = 0; i < pm::kCapCount; ++i) if (!g.has(i)) g.reason[i] = L"capabilities unknown (pushcore did not answer)";
             m_assumedCaps = true;
             Log(std::format("d3d11: capabilities: pushcore_capabilities {} ({}); judged by the adapter: {} ({}, vendor {:04X}), assumed 0x{:X}",
-                w.caps ? "failed" : "missing", caps.reason[0][0] ? caps.reason[0] : "no reason given", Narrow(g.name),
-                Narrow(pm::FamilyName(g.family)), haveAdapter ? uint32_t(ad.VendorId) : 0u, g.available));
+                w.caps ? "failed" : "missing", caps.reason[0][0] ? caps.reason[0] : "no reason given", pm::stored::Bytes(g.name),
+                pm::stored::Bytes(pm::FamilyName(g.family)), haveAdapter ? uint32_t(ad.VendorId) : 0u, g.available));
         }
         pm::Costs costs;
         costs.card = pm::CardFactor(g.name, g.family);
@@ -364,9 +348,9 @@ public:
         { wchar_t v[4] = {}; m_verify = GetEnvironmentVariableW(L"PUSHMPC_ENGINE_VERIFY", v, 4) && v[0] == L'1' && !v[1]; }
         if (m_forceK) m_ps.multiplier = uint32_t(m_forceK);
         Log(std::format("d3d11: {}x{} {}, colour {}/{}/{}/{}; display {:.3f} Hz HDR {}; GPU {} ({}); Auto x{} SR {} -> {}x{}{}{}; Neural Rendering: {}",
-            st.width, st.height, ten ? "P010" : "NV12", col[0], col[1], col[2], col[3], m_disp.refreshHz, m_disp.hdr ? "on" : "off", Narrow(g.name),
-            Narrow(pm::FamilyName(g.family)), m_choice.multiplier, m_choice.sr ? "on" : "off", m_choice.outW, m_choice.outH,
-            overrides.empty() ? "" : "; overridden:", overrides, Narrow(m_choice.cleanNote)));   // W4a: the NR note (incl. an older core's default look)
+            st.width, st.height, ten ? "P010" : "NV12", col[0], col[1], col[2], col[3], m_disp.refreshHz, m_disp.hdr ? "on" : "off", pm::stored::Bytes(g.name),
+            pm::stored::Bytes(pm::FamilyName(g.family)), m_choice.multiplier, m_choice.sr ? "on" : "off", m_choice.outW, m_choice.outH,
+            overrides.empty() ? "" : "; overridden:", overrides, pm::stored::Bytes(m_choice.cleanNote)));   // W4a: the NR note (incl. an older core's default look)
 
         m_runtimeRoot = runtimeRoot;
         if (!Acquire(coreDir, why)) {
@@ -454,7 +438,7 @@ public:
         // Named in the route's re-decide line (the harness reads it).
         if (routeKind == pm::RouteSeen::Due::Gone && !cdDue) {
             Log(std::format("d3d11: Auto again (held-frame route disarmed: its cost no longer counted): x{} -> x{} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget; the choice stays (a disarm applies nothing at once)",
-                            m_ps.multiplier, m_ps.multiplier, Narrow(m_choice.stoppedAt), m_choice.predictedMs, m_choice.budgetMs));
+                            m_ps.multiplier, m_ps.multiplier, pm::stored::Bytes(m_choice.stoppedAt), m_choice.predictedMs, m_choice.budgetMs));
             m_routeSeen.Take(w.route);
             m_goneTick = std::max<ULONGLONG>(1, GetTickCount64());
         }
@@ -517,13 +501,13 @@ public:
             const std::string routeLine = !routeDue ? std::string()
                 : std::format("d3d11: Auto again ({}): x{} -> x{} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget{}", routeCounted
                                   ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(m_src.route)) : std::string("held-frame route disarmed: its cost no longer counted"),
-                              m_ps.multiplier, ps.multiplier, Narrow(c.stoppedAt), c.predictedMs, c.budgetMs, c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string());
+                              m_ps.multiplier, ps.multiplier, pm::stored::Bytes(c.stoppedAt), c.predictedMs, c.budgetMs, c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string());
             if (routeDue && !change) Log(routeLine + "; the choice stays");
             // round 12: a grown term's re-decide, the same way
             const std::string growLine = !growOnly ? std::string()
                 : std::format("d3d11: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation {} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget",
                               pm::RouteMeanMs(m_src.route), routeWasMs, change ? std::format("steps down to {}x q{} (was {}x q{})", ps.multiplier, c.fgQuality, m_ps.multiplier, m_choice.fgQuality) : std::format("still fits {}x", m_ps.multiplier),
-                              Narrow(c.stoppedAt), c.predictedMs, c.budgetMs);
+                              pm::stored::Bytes(c.stoppedAt), c.predictedMs, c.budgetMs);
             if (growOnly && !change) {
                 // what the new choice would change besides the multiplier (it waits: named so a log shows what runs)
                 std::string rest;
@@ -546,7 +530,7 @@ public:
                     if (routeDue) Log(routeLine);
                     if (growOnly) Log(growLine);
                     Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}{}; Neural Rendering: {}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier,
-                                    m_cdHeld ? " (held until after the handover)" : "", Narrow(c.cleanNote)));
+                                    m_cdHeld ? " (held until after the handover)" : "", pm::stored::Bytes(c.cleanNote)));
                     m_cdHeld = false;
                 }
                 else { Log("d3d11: content change not applied (" + why + "): keeping the open settings"); m_ps = old; m_choice = oldC; if (!Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) { err = why; return PMENG_ERROR; } }

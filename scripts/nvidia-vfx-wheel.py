@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # nvidia-vfx-wheel.py: CI helper for NVIDIA's `nvidia-vfx` wheels (pypi.nvidia.com). Standard library only.
-# Used by .github/workflows/vendor-paths.yml and vsplugin.yml on GitHub's runners; never run on a user's machine (the Linux installer uses
+# Used by .github/workflows/checks.yml and vsplugin.yml on GitHub's runners; never run on a user's machine (the Linux installer uses
 # scripts/nvidia-vfx-fetch.sh, the Windows installer scripts/pushmpc-install.ps1).
 #
 #   fetch    <platform> <out-dir>          download the pinned wheel of scripts/nvidia-vfx-pin.json, check its SHA-256

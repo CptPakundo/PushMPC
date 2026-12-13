@@ -17,7 +17,7 @@ static constexpr uint32_t kSubmitWaitUs = 30000;
 
 HRESULT CPushMpcFilter::AlterQuality(Quality q)
 {
-    if (m_mode == Mode::PassSys) return S_FALSE; // LAV's business
+    if (m_facts->mode == Mode::PassSys) return S_FALSE; // LAV's business
     m_qLateSum += q.Late; m_qN++;
     return S_OK;
 }
@@ -43,6 +43,8 @@ STDMETHODIMP CPushMpcFilter::Stop()
     Log("Stop requested");
     m_stopReq = true; m_stepMode = false; WakeAll(); m_displays.Cancel();
     HRESULT hr = CTransformFilter::Stop();
+    RecRow("end", 0, nullptr, "end", "Stop done: the end mark (a reload running at Stop has ended or been abandoned)");   // R45: logs only; R49: kRecDraining = a drain Stop cut
+    if (m_drainQpc.exchange(0)) Log("settings reload: its drain was cut by Stop: abandoned (the reload did not run; the request stays and drains afresh at the next run)");   // the threads are joined
     Log(std::format("Stop done in {:.1f} ms -> 0x{:08X}", QpcMs(Qpc() - q0), uint32_t(hr)));
     return hr;
 }
@@ -186,8 +188,8 @@ HRESULT CPushMpcFilter::EndOfStream()
             QpcMs(Qpc() - m_segQpc), Narrow(UpstreamChain())));
         SetStatus(L"the video decoder sent no frames (end of stream right after the start); see the log");
     }
-    if (m_mode == Mode::PassSys) return CTransformFilter::EndOfStream();
-    if (m_mode == Mode::Active) { m_eos = true; SetEvent(m_hSubmit); return S_OK; }
+    if (m_facts->mode == Mode::PassSys) return CTransformFilter::EndOfStream();
+    if (m_facts->mode == Mode::Active) { m_eos = true; SetEvent(m_hSubmit); return S_OK; }
     PushReady(ReadyItem{ nullptr, 0, 0, ReadyItem::kEos, 0, m_flushGen.load(), Qpc() });
     return S_OK;
 }
@@ -285,15 +287,15 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 ctrl ? "present" : "absent", (int)ex.NominalRange, (int)ex.VideoTransferMatrix, (int)ex.VideoPrimaries, (int)ex.VideoTransferFunction));
             if (ctrl != m_inCtrl) {
                 m_inCtrl = ctrl;
-                if (m_mode == Mode::PassSys) m_passMtPending = true;
-                if (m_mode == Mode::Warmup && m_openStarted && wasHdr != InputHdr()) {
+                if (m_facts->mode == Mode::PassSys) m_passMtPending = true;
+                if (m_facts->mode == Mode::Warmup && m_openStarted && wasHdr != InputHdr()) {
                     // an open started from the connection's type (no colour info) is for the wrong signal: abandoned,
                     // and opened again from this type (HDR waits for the side data below)
                     CloseCore();
                     m_openStarted = false;
                     Log("the early open was for an SDR stream: abandoned, opened again for the new colour description");
                 }
-                if (m_mode == Mode::Warmup || m_mode == Mode::Active) {
+                if (m_facts->mode == Mode::Warmup || m_facts->mode == Mode::Active) {
                     // the output format stays the connected one (no runtime format change into MPC-VR): an HDR stream
                     // in an SDR connection is tone-mapped by PushFPS, an SDR stream in an HDR10 one is put into PQ BT.2020
                     OutFmt cur;
@@ -302,7 +304,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                         Log(std::format("the stream is {} but the connection is {}: kept; {}", InputHdr() ? "HDR" : "SDR", cur.Str(),
                             InputHdr() ? "PushFPS tone-maps it to SDR" : "the SDR picture is carried as PQ BT.2020 (SDR white 203 cd/m2)"));
                 }
-                if (m_mode == Mode::Warmup && !InputHdr()) StartOpen(nullptr);
+                if (m_facts->mode == Mode::Warmup && !InputHdr()) StartOpen(nullptr);
             }
         }
         DeleteMediaType(pmt);
@@ -317,8 +319,8 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
     const bool timed = SUCCEEDED(pIn->GetTime(&rtStart, &rtStop));
     const REFERENCE_TIME rawStart = rtStart;   // as the upstream gave it (the side trace's src column)
     rtStart = TrackPts(rtStart, timed, pIn->IsDiscontinuity() == S_OK);   // the one input-time check, pass-through included (TS-2)
-    if (m_mode == Mode::PassSys) return PassSysmem(pIn, timed, rtStart, rtStart + (rtStop - rawStart));
-    if (m_openDeferred && !m_openStarted && m_mode == Mode::Warmup && (m_baseStepMs.load() > 0 || QpcMs(Qpc() - m_deferQpc) >= kDeferMostMs)) {
+    if (m_facts->mode == Mode::PassSys) return PassSysmem(pIn, timed, rtStart, rtStart + (rtStop - rawStart));
+    if (m_openDeferred && !m_openStarted && m_facts->mode == Mode::Warmup && (m_baseStepMs.load() > 0 || QpcMs(Qpc() - m_deferQpc) >= kDeferMostMs)) {
         Log(std::format("deferred open starts {:.0f} ms later: {}", QpcMs(Qpc() - m_deferQpc),
             m_baseStepMs.load() > 0 ? std::format("{:.3f} fps measured", SourceInfo().fps) : std::string("no timestamps yet (700 ms), the media type's rate is used")));
         StartOpen(nullptr);
@@ -369,7 +371,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                     : "Dolby Vision RPU with an HDR10 base layer: processed as HDR10, the RPU is passed on every sample");
             }
         }
-        if (m_mode == Mode::Warmup && InputHdr()) StartOpen(pIn);
+        if (m_facts->mode == Mode::Warmup && InputHdr()) StartOpen(pIn);
     } else {
         // HDR10 static metadata may arrive later or change: the latest goes on the processed samples
         SideData hs; hs.CopyFrom(pIn, false);
@@ -390,8 +392,8 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             if (m_dvUnusable++ < kFirstLogged || m_dvUnusable % 100 == 0)
                 Log(std::format("Dolby Vision profile 5: frame without a usable RPU conversion ({}): skipped ({} in a row)",
                     !m_dvCur.active ? "no colour block" : m_dvCur.unsupported ? "unsupported mapping (MMR)" : "unusable curve", m_dvUnusable));
-            if (m_dvUnusable >= kDvUnusableMost && m_mode != Mode::PassD3D) Fallback(L"Dolby Vision profile 5 RPU cannot be converted (48 frames in a row)");
-            if (m_mode != Mode::PassD3D) return S_OK;
+            if (m_dvUnusable >= kDvUnusableMost && m_facts->mode != Mode::PassD3D) Fallback(L"Dolby Vision profile 5 RPU cannot be converted (48 frames in a row)");
+            if (m_facts->mode != Mode::PassD3D) return S_OK;
         } else {
             m_dvUnusable = 0;
             m_dvLastGood = m_dvCur;
@@ -401,10 +403,10 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
     HRESULT hr = Upload(pIn);
     if (FAILED(hr)) return S_OK;
 
-    if (m_cfg.simulateLostSec && m_mode == Mode::Active && !m_deviceLostSeen && QpcMs(Qpc() - m_activeQpc) >= m_cfg.simulateLostSec * 1000.0) {
+    if (m_cfg.simulateLostSec && m_facts->mode == Mode::Active && !m_deviceLostSeen && QpcMs(Qpc() - m_activeQpc) >= m_cfg.simulateLostSec * 1000.0) {
         DeviceLost(m_cfg.simulateLostMode == 2 ? 2 : 1, "simulated");
     }
-    if (m_mode == Mode::Warmup && m_openStarted && m_cfg.paceWarmup) {
+    if (m_facts->mode == Mode::Warmup && m_openStarted && m_cfg.paceWarmup) {
         // fast start: while the graph opens, the source frames are taken just ahead of the clock (LAV would decode ~0.4 s
         // ahead into our queue): the first generated frames then show right after the open, not after the queued frames
         for (int i = 0; i < 100 && !m_flushing && !m_stopReq && !m_quit; ++i) {
@@ -415,7 +417,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             Sleep(4);
         }
     }
-    if (m_mode == Mode::Warmup && m_reopenForRate && OpenFinished()) {
+    if (m_facts->mode == Mode::Warmup && m_reopenForRate && OpenFinished()) {
         // F8: the open was decided on the media type's frame rate and the timestamps disagree: closed and opened again
         // for the measured rate (waiting for the first open keeps the second one warm: ~1 s instead of a cold ~3 s)
         m_reopenForRate = false;
@@ -424,9 +426,9 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         m_openStarted = false;
         StartOpen(nullptr);
         Log(std::format("reopened for the measured frame rate ({:.0f} ms to close the first open)", QpcMs(Qpc() - q0)));
-    } else if (m_mode == Mode::Warmup && OpenFinished()) {
+    } else if (m_facts->mode == Mode::Warmup && OpenFinished()) {
         if (TryActivate(rtStart)) {
-            m_mode = Mode::Active;
+            SetMode(Mode::Active);
             AdmPost(pm::step::PostGrace(pm::step::kParams.graceStart)); // 2 s: the first GPU batches after activation run cold (one measured 47 ms against a 38 ms budget)
             OutFmt cur;
             { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; }
@@ -440,7 +442,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             Fallback(L"pushcore open failed: " + Widen(e));
         }
     }
-    if (m_mode == Mode::Active && !m_reloading) {
+    if (m_facts->mode == Mode::Active && !m_facts->reloading) {
         if (DeviceGone()) { DeviceLost(2, "D3D11 device removed"); return S_OK; }
         // back-pressure: the graph accepts a source frame once the outputs of the one two before are returned; it leaves
         // when the copier's output health shows source frames (one read per pass decides the path below too)
@@ -448,8 +450,8 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         int can = 0; uint8_t health = 0;
         for (;;) {
             { const int64_t q = Qpc(); pm::reload::StampOwed(m_firstInQpc, m_lastCoreOutQpc, q); }   // output health: owed from here, every pass
-            if (m_flushing || m_stopReq || m_quit || m_mode != Mode::Active) return S_OK;
-            if (m_reloading) break;
+            if (m_flushing || m_stopReq || m_quit || m_facts->mode != Mode::Active) return S_OK;
+            if (m_facts->reloading) break;
             health = m_health.load();
             {
                 // try-lock: a reload holds the core lock for seconds, and the source frames are shown meanwhile
@@ -466,11 +468,11 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
         // a rebuild started while this frame waited (round 5: with the drain before a rebuild this frame always waits
         // through it), or no output is owed too long: it is shown as a source frame below, not lost; a graph that takes it
         // still gets it (it can resume), one that does not starts its next pair fresh
-        const bool showSrc = health != 0, toSource = m_reloading || showSrc;
+        const bool showSrc = health != 0, toSource = m_facts->reloading || showSrc;
         int submitErr = PUSHCORE_OK;
         std::string submitErrText;
         if (showSrc && !can) m_coreDisc = true;
-        else if (!m_reloading) {
+        else if (!m_facts->reloading) {
             // catch-up: a source frame more than one frame late is not processed (presentation back on the clock at once)
             REFERENCE_TIME now = 0;
             if (!showSrc && StreamNow(now) && rtStart + m_atpf < now) {
@@ -504,7 +506,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 // P71: a seek while playing gets no Run (its two grace windows): the first groups after the flush run cold
                 // (pushcore keeps their timings out of the costs, cold_groups.h); their late frames are no evidence for a
                 // step down. Armed here, not at EndFlush: the 250 ms windows would run out before the first delivery.
-                AdmPost(pm::step::PostGrace(pm::kSeekGraceWindows));
+                AdmPost(pm::step::PostGrace(pm::step::kParams.graceSeek));
                 Log(std::format("first submit after flush: pts {:.3f} s, {:.1f} ms after BeginFlush", rtStart / 1e7, QpcMs(Qpc() - m_flushStartQpc)));
             }
             m_coreDisc = false; m_firstAfterFlush = false;

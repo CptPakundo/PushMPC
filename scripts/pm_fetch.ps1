@@ -2,7 +2,7 @@
 # Dot-source it after the caller has set $InstallDir (staging; Get-SevenZr and Expand-7zMember only) and, optionally, $Machine
 # (quiet curl). Loaded by scripts/pushmpc-install.ps1 (beside it in every package, as pm_names.ps1), by pushmpc-plex.ps1 (which
 # travels in the same folder) and by the workflows that check the pins with the installer's own code (pins.yml,
-# intel-video.yml, vendor-paths.yml).
+# vendor.yml, checks.yml).
 if (-not (Get-Command Step -ErrorAction SilentlyContinue)) { function Step([string]$t) { Write-Host "  $t" } }   # the installer brings its own
 if (-not (Get-Command Warn -ErrorAction SilentlyContinue)) { function Warn([string]$t) { Write-Host "    $t" } }
 function Get-Sha256([string]$path) {

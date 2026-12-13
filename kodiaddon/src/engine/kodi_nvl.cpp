@@ -65,10 +65,11 @@ public:
         const GpuInfo& g = Probe();
         if (!g.driver) { why = g.why; return false; }
         if (!g.runtime) { why = "NVIDIA's Video Effects runtime is not installed (" + g.runtimeWhy + ")"; return false; }
-        Settings s = LoadSettings();   // this system's own store, as every engine
-        s.hudLock = m_cfg.hudLock;   // HUD Lock: Kodi's own setting (hudlock)
-        if (m_cfg.smoother == 1) s.smoother = 1;
-        else if (m_cfg.smoother >= 2) s.smoother = std::clamp(m_cfg.smoother, 2, 8);
+        pm::Settings p = pmvs::StoredSettings();   // this system's own store, as every engine, under Kodi's own HUD Lock and pinned Smoother
+        p.hudLock = m_cfg.hudLock;
+        if (m_cfg.smoother != pm::wire::kUnset) p.smoother = m_cfg.smoother;
+        Settings s = ToNvl(p);
+        if (m_cfg.smoother >= 2) s.smoother = std::min(s.smoother, 8);
         s.sdrToHdr = -1;   // Kodi was told the stream's colour: no SDR-to-HDR conversion here
         // Kodi's Auto upscaling (outHeight set): RTX VSR to that size; else the source size
         if (m_cfg.outHeight > 0 && m_cfg.upscaler) { s.targetH = m_cfg.outHeight; s.targetScreen = false; }

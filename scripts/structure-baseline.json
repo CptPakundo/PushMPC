@@ -5,9 +5,9 @@
     "copies: engines": 2696,
     "copies: platform": 236,
     "copies: pmml": 1121,
-    "copies: routes/dshow": 2144,
+    "copies: routes/dshow": 1751,
     "copies: routes/kodi": 1787,
-    "copies: routes/mpv": 6443,
+    "copies: routes/mpv": 6159,
     "copies: routes/vapoursynth": 8937,
     "copies: routes/vlc": 2615,
     "copies: schema": 133,
@@ -42,7 +42,7 @@
     "owner: display mode query": 13,
     "owner: frame pacing timer": 5,
     "owner: option parsing by hand": 10,
-    "owner: registry access": 90,
+    "owner: registry access": 86,
     "owner: second Auto": 31
   }
 }

@@ -11,6 +11,7 @@
 #include "../../vsplugin/src/platform.h"   // ReadSetting: the hosts' reader by name
 #include <cstdlib>
 #include <format>
+#include <fstream>
 #include <map>
 #include <set>
 #include <vector>
@@ -239,8 +240,33 @@ LOGIC_MODULE(settings) {
         }
         CHECK(bad == 0 && n > wire::kRowCount);
         CHECK_EQ(pageLost, std::string());
-        { HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr); Put(k, { L"MlRuntime", L"~" }); RegCloseKey(k); }
-        CHECK_EQ(pmvs::ReadSetting("MlRuntime"), N(kLong));   // the hosts' reader by name takes a value at its own size, as the one reader does
+        {   // the hosts' reader by name hands back the stored text as UTF-8, without loss, at any size (D17): short, empty, several
+            // scripts, the old 512-byte buffer's edge, long; the stored text's one conversion keeps bytes that are not UTF-8 (D5)
+            HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
+            const std::wstring u = L"café Ω 中 \U0001F600";
+            for (const std::wstring& v : { std::wstring(L"x"), std::wstring(), u, std::wstring(510, L'A'), std::wstring(511, L'A'), std::wstring(512, L'A'), kLong }) {
+                Put(k, { L"MlRuntime", v }); Put(k, { L"NvidiaVfxRuntime", v });   // a row (read through the row only) and a key read by name (D30)
+                const std::string want = v == u ? "caf\xC3\xA9 \xCE\xA9 \xE4\xB8\xAD \xF0\x9F\x98\x80" : std::string(v.begin(), v.end());
+                CHECK_EQ(std::to_string(v.size()) + ": " + Shown(stored::Wide(pmvs::ReadSetting("NvidiaVfxRuntime"))), std::to_string(v.size()) + ": " + Shown(stored::Wide(want)));
+                CHECK_EQ(pmvs::LoadPortableSettings().runtime, want);   // a path row's text comes back as it went in (D5)
+            }
+            RegCloseKey(k);
+            const std::string raw = "\xFF\xC0\xAF\xED\xB2\x80 caf\xC3\xA9 \xF0\x9F\x98\x80";   // not UTF-8 (a stray byte, an overlong, a surrogate), then UTF-8
+            CHECK(stored::Bytes(stored::Wide(raw)) == raw && stored::Wide("caf\xC3\xA9 \xF0\x9F\x98\x80") == L"café \U0001F600");
+        }
+        {   // a text names its file whatever its characters (D20): the folder made by a wide name, opened through the one home from its
+            // UTF-8 bytes (Open, Path) and given back as them (Text); a narrow open reads the bytes through the code page and misses it
+            const std::wstring pid = std::to_wstring(GetCurrentProcessId());
+            const std::filesystem::path dir = std::filesystem::temp_directory_path() / (L"pm-caf\u00e9-\u4e2d-" + pid);
+            std::filesystem::create_directories(dir);
+            std::ofstream(dir / L"m.param", std::ios::binary) << "7767517";
+            const std::string text = stored::Text(dir.parent_path()) + "\\pm-caf\xC3\xA9-\xE4\xB8\xAD-" + stored::Bytes(pid), acp = std::to_string(GetACP()) + ": ";
+            std::string viaOpen(7, ' '), viaPath;
+            if (std::FILE* f = stored::Open(text + "/m.param", "rb")) { viaOpen.resize(std::fread(viaOpen.data(), 1, 7, f)); std::fclose(f); }
+            std::getline(std::ifstream(stored::Path(text + "/m.param")), viaPath);
+            CHECK_EQ(acp + viaOpen + " " + viaPath + (stored::Text(dir) == text ? "" : " Text differs"), acp + "7767517 7767517");
+            std::filesystem::remove_all(dir);
+        }
         // the page shows the defaults, every stored value changes behind it, the user changes one row: only that row is applied
         const Settings shown; Settings stored; settings::Poison(stored); Settings want = stored; want.deband = kOff;
         PageMap page{ false }; PageRows(PageShow<PageMap>{ page }, shown, false);

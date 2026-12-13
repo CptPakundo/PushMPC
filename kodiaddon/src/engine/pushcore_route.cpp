@@ -56,15 +56,6 @@ std::wstring CoreDir()
 
 bool Exists(const std::wstring& p) { return !p.empty() && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
-std::string Narrow(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
 struct Bridge {
     HMODULE dll = nullptr;
     pm_pc_open_d3d11_fn open = nullptr;
@@ -177,7 +168,7 @@ std::string AdapterOfContext(void* d3d11Context)
     if (!dev || FAILED(dev.As(&dd)) || FAILED(dd->GetAdapter(&ad))) return "unknown";
     DXGI_ADAPTER_DESC d{};
     ad->GetDesc(&d);
-    return Narrow(d.Description);
+    return pm::stored::Bytes(d.Description);   // the one UTF-8 codec (base/utf8.h)
 }
 
 bool PushcoreRoute::Open(const PcConfig& c, std::string& why)
@@ -202,7 +193,7 @@ bool PushcoreRoute::Open(const PcConfig& c, std::string& why)
         if (ad) {
             DXGI_ADAPTER_DESC1 d{};
             ad->GetDesc1(&d);
-            adapter = Narrow(d.Description);
+            adapter = pm::stored::Bytes(d.Description);
             hr = D3D11CreateDevice(ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, UINT(std::size(levels)), D3D11_SDK_VERSION, &m->dev, nullptr, &m->ctx);
             if (FAILED(hr))
                 hr = D3D11CreateDevice(ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags & ~D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels, UINT(std::size(levels)),
@@ -240,14 +231,14 @@ bool PushcoreRoute::Open(const PcConfig& c, std::string& why)
     pcc.width = uint32_t(c.width); pcc.height = uint32_t(c.height); pcc.bits = m_bits;
     pcc.fps_num = c.fpsNum; pcc.fps_den = c.fpsDen;
     pcc.matrix = c.matrix; pcc.transfer = c.transfer; pcc.primaries = c.primaries; pcc.range = c.range;
-    pcc.smoother = c.smoother;
+    pcc.smoother = pm::wire::ToAbi(pm::settings::kAbi_smoother, c.smoother);
     pcc.display_hz = c.displayHz;
     pcc.warp = adapter == "WARP" ? 1 : 0;
     const std::wstring core = EnvW(L"PUSHMPC_CORE_DIR");
     pcc.core_dir = core.empty() ? nullptr : core.c_str();
     if (abi3) {
         pcc.struct_size = sizeof(pcc);
-        pcc.hud_lock = c.hudLock;   // a bridge older than this field reads only its own size
+        pcc.hud_lock = pm::wire::ToAbi(pm::settings::kAbi_hudLock, c.hudLock);   // a bridge older than this field reads only its own size
         pcc.sr = c.sr && c.outW > 0 && c.outH > 0 ? 1 : 0;
         pcc.out_width = uint32_t(std::max(0, c.outW)); pcc.out_height = uint32_t(std::max(0, c.outH));
         pcc.anime_model = c.animeModel >= 0 ? c.animeModel : PM_PC_ANIME_NONE;
@@ -434,7 +425,7 @@ int PushcoreRoute::ReopenDrawn(int contentClass, bool contentCg, bool drawn, std
     pcc.width = uint32_t(m_w); pcc.height = uint32_t(m_h); pcc.bits = m_bits;
     pcc.fps_num = m_cfg.fpsNum; pcc.fps_den = m_cfg.fpsDen;
     pcc.matrix = m_cfg.matrix; pcc.transfer = m_cfg.transfer; pcc.primaries = m_cfg.primaries; pcc.range = m_cfg.range;
-    pcc.smoother = m_cfg.smoother; pcc.display_hz = m_cfg.displayHz; pcc.hud_lock = m_cfg.hudLock;
+    pcc.smoother = pm::wire::ToAbi(pm::settings::kAbi_smoother, m_cfg.smoother); pcc.display_hz = m_cfg.displayHz; pcc.hud_lock = pm::wire::ToAbi(pm::settings::kAbi_hudLock, m_cfg.hudLock);
     pcc.sr = 1;
     pcc.out_width = uint32_t(std::max(0, m_cfg.outW)); pcc.out_height = uint32_t(std::max(0, m_cfg.outH));
     pcc.anime_model = PM_PC_ANIME_AUTO;

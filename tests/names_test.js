@@ -77,7 +77,7 @@ for (const list of Object.values(j.groups)) for (const e of list) {
 const TEXT = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|html|css|json|ps1|psm1|sh|bash|lua|py|xml|in|txt|md|yml|yaml|cmake|rb|nsi|iss|rc|cmd|bat|desktop|plist|toml|ini)$/i;
 // build and bin: local build trees and outputs (configured .rc, CMake caches), never tracked
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'build', 'bin']);
-const EXEMPT = new Set(['schema/names.json', 'schema/gen.js', 'tests/names_test.js', ...Object.values(gen.OUT)]);
+const EXEMPT = new Set(['schema/names.json', 'schema/gen.js', 'tests/names_test.js', 'logic/settings/settings_table.h', ...Object.values(gen.OUT)]);
 function literals(tab, strict) {
     const out = [];
     for (const list of Object.values(tab.groups)) for (const e of list) {
@@ -97,6 +97,8 @@ function literals(tab, strict) {
         }
     }
     for (const n of tab.env.names) out.push({ id: 'env', s: n });
+    // a settings key (schema/settings.json: value names and their mirrors) quoted by hand: strict where kSettingsKey is listed (plan b08)
+    if (strict) for (const r of gen.settingsTable().settings) for (const k of [r.key, r.mirror && r.mirror.key]) if (k) out.push({ id: 'kSettingsKey', s: `"${k}"` });
     return out;
 }
 const WORD = /[A-Za-z0-9_]/, QUOTE = /['"`]/;

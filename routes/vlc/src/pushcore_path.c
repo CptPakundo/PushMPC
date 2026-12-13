@@ -484,9 +484,9 @@ static void FillHost(filter_t *f, pm_pc_cfg *pcc)
 int PcOpenZeroCopy(filter_t *f, struct filter_sys_t *sys, int *bits, char *why, size_t nwhy)
 {
     const video_format_t *v = &f->fmt_in.video;
-    const int engine = (int)OptInt(VLC_OBJECT(f), CFG "engine", 0), smoother = (int)OptInt(VLC_OBJECT(f), CFG "smoother", 0);
+    const int engine = (int)OptInt(VLC_OBJECT(f), CFG "engine", 0), smoother = (int)OptInt(VLC_OBJECT(f), CFG "smoother", PM_SMOOTHER_AUTO);
     if (!((v->i_chroma == VLC_CODEC_D3D11_OPAQUE || v->i_chroma == VLC_CODEC_D3D11_OPAQUE_10B) &&
-        (engine == 0 || engine == 2) && smoother != 1 && OptInt(VLC_OBJECT(f), CFG "zerocopy", 1) && pmx_has_d3d11())) return 0;
+        (engine == 0 || engine == 2) && smoother != PM_SMOOTHER_OFF && OptInt(VLC_OBJECT(f), CFG "zerocopy", 1) && pmx_has_d3d11())) return 0;
     double zhz = OptFloat(VLC_OBJECT(f), CFG "display-hz", 0.0);
     if (zhz <= 0) zhz = pm_display_hz();
     pm_pc_cfg pcc;

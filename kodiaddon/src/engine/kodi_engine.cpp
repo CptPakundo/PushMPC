@@ -1,5 +1,6 @@
 // kodi_engine: see kodi_engine.h.
 #include "kodi_engine.h"
+#include "hud_planes.h"   // hudlock::FromTri: the HudLock row's value as pushmpc::hud::Mode (first: hud_lock.h's fp rule)
 #include "backend.h"   // pmvs::DecidePortableK: Auto's rule, shared with the mpv route
 #include <algorithm>
 #include <cstdlib>
@@ -26,7 +27,7 @@ public:
     {
         pm_engine_cfg c{};
         c.width = m_cfg.width; c.height = m_cfg.height; c.bits = m_cfg.bits; c.threads = m_cfg.threads; c.quality = m_cfg.quality;
-        c.hud_lock = m_cfg.hudLock == 1 ? PM_HUD_LOCK_ON : m_cfg.hudLock == 0 ? PM_HUD_LOCK_OFF : PM_HUD_LOCK_AUTO;
+        c.hud_lock = pm::wire::ToAbi(pm::settings::kAbi_hudLock, m_cfg.hudLock);
         char err[256] = {};
         m_e = pm_engine_open(&c, err, sizeof(err));
         if (!m_e) why = err;
@@ -59,7 +60,7 @@ public:
     int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override
     {
         char b[512] = {};
-        const int k = pm_engine_decide_k(smoother, srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality, b, sizeof(b));
+        const int k = pm_engine_decide_k(pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother), srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality, b, sizeof(b));
         why = b;
         return k;
     }
@@ -82,14 +83,14 @@ public:
         if (const char* d = std::getenv("PUSHMPC_VK_DEVICE")) req.device = d;
         pmvs::gpu::Config c;
         c.width = m_cfg.width; c.height = m_cfg.height; c.bits = m_cfg.bits;
-        c.quality = m_cfg.quality <= 0 ? 1 : 2;
+        c.quality = m_cfg.quality == pm::wire::kUnset || m_cfg.quality == pm::wire::Value(pm::settings::kKodi_portableQuality, "Fast") ? 1 : 2;
         c.upscaler = m_cfg.upscaler == 1 ? pmvs::gpu::Upscaler::Nis : m_cfg.upscaler == 2 ? pmvs::gpu::Upscaler::Fsr : pmvs::gpu::Upscaler::None;
         if (c.upscaler != pmvs::gpu::Upscaler::None) { c.outWidth = m_cfg.outWidth; c.outHeight = m_cfg.outHeight; }
         c.sharpness = c.upscaler == pmvs::gpu::Upscaler::Nis ? 0.1f : 0.5f;   // the mpv route's defaults
         c.sourceSlots = 6; c.outSlots = 4;
         c.semiPlanarOut = m_cfg.semiPlanar; c.msbOut = m_cfg.semiPlanar;
         c.importable = m_cfg.external;
-        c.hudLock = m_cfg.hudLock; c.hudFullRange = m_cfg.fullRange;   // HUD Lock inside the engine (every generated frame)
+        c.hudLock = pmvs::hudlock::FromTri(m_cfg.hudLock); c.hudFullRange = m_cfg.fullRange;   // HUD Lock inside the engine (every generated frame)
         return m_e.Configure(c, req, why);
     }
     std::string Describe() const override
@@ -204,12 +205,13 @@ public:
         return m_e.RealInto(slot, id, ticket, err) && m_e.Wait(ticket, err);
     }
     int MaxK() const override { return kPortableEngineMaxK; }
-    int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override
+    int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override   // smoother: the row's value
     {
         static std::mutex mu;
         static std::map<std::tuple<int, int, int, int, int, int>, pmvs::gpu::GpuCalibration> cache;
         pmvs::gpu::GpuCalibration cal;
-        if (smoother != 1) {
+        const int k1 = pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother);   // the engines' unit: 1 = off
+        if (k1 != 1) {
             std::lock_guard<std::mutex> lk(mu);
             const auto key = std::make_tuple(m_cfg.width, m_cfg.height, m_cfg.bits, OutWidth(), OutHeight(), m_cfg.quality);
             auto it = cache.find(key);
@@ -217,7 +219,7 @@ public:
             cal = it->second;
             m_stats.genMs = cal.genMs;
         }
-        const pmvs::PortableK k = pmvs::DecidePortableK(smoother, srcFps, displayHz, m_cfg.height, cal.meMs, cal.genMs, true,
+        const pmvs::PortableK k = pmvs::DecidePortableK(k1, srcFps, displayHz, m_cfg.height, cal.meMs, cal.genMs, true,
                                                         m_cfg.fullscreen == 1 ? 0.0 : -1.0, pmvs::VrrActive(m_cfg.fullscreen));
         why = k.why;
         return k.k;
@@ -255,6 +257,7 @@ bool NonNull(const void* p) { return p != nullptr; }
 std::unique_ptr<IEngine> OpenEngine(const EngineCfg& cfgIn, std::string& why)
 {
     EngineCfg cfg = cfgIn;
+    constexpr int kCpu = pm::wire::Value(pm::settings::kKodi_kodiEngine, "CPU");   // the Engine row's CPU (your setting)
 #ifdef PMK_PMML
     // the anime upscaler: the inner engine runs at its output size; it falls back to the plain engine when it cannot start
     if (!cfg.animeModel.empty() && !cfg.external) {
@@ -295,15 +298,15 @@ std::unique_ptr<IEngine> OpenEngine(const EngineCfg& cfgIn, std::string& why)
     // Linux with an NVIDIA GPU: NVIDIA VFG / optical flow and RTX VSR first (Auto, or the GPU choice); the portable
     // GPU engine wherever it does not run (no driver, no runtime installed, nothing to do). Off for the dma-buf
     // in-place path's P010 and for GPU frames (those need the portable GPU engine).
-    if (cfg.backend != 1 && !cfg.semiPlanar && !cfg.external) {
+    if (cfg.backend != kCpu && !cfg.semiPlanar && !cfg.external) {
         if (auto n = OpenNvl(cfg, nvlWhy)) { why = "NVIDIA engine"; return n; }
     }
 #endif
 #ifdef PMVS_GPU
-    if (cfg.backend != 1) {
+    if (cfg.backend != kCpu) {
         auto g = std::make_unique<GpuEngine>(cfg);
         if (g->Open(gpuWhy)) { if (!nvlWhy.empty()) why = "NVIDIA engine not used: " + nvlWhy; return g; }
-        if (cfg.backend == 2) { why = "GPU engine: " + gpuWhy; return nullptr; }
+        if (cfg.backend == pm::wire::Value(pm::settings::kKodi_kodiEngine, "GPU")) { why = "GPU engine: " + gpuWhy; return nullptr; }
     }
 #else
     gpuWhy = "this build has no GPU engine";
@@ -311,7 +314,7 @@ std::unique_ptr<IEngine> OpenEngine(const EngineCfg& cfgIn, std::string& why)
     auto c = std::make_unique<CpuEngine>(cfg);
     std::string cpuWhy;
     if (!c->Open(cpuWhy)) { why += "CPU engine: " + cpuWhy; return nullptr; }
-    why += cfg.backend == 1 ? "CPU engine (your setting)" : "no usable GPU (" + gpuWhy + (nvlWhy.empty() ? "" : "; NVIDIA: " + nvlWhy) + "): CPU engine";
+    why += cfg.backend == kCpu ? "CPU engine (your setting)" : "no usable GPU (" + gpuWhy + (nvlWhy.empty() ? "" : "; NVIDIA: " + nvlWhy) + "): CPU engine";
     return c;
 }
 

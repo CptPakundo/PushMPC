@@ -13,6 +13,7 @@
 //              player's own picture shows) and says so once, in plain words.
 //   AudioDelay the lip-sync part of a player's mpv.conf (players built on mpv), written while capture mode runs.
 #pragma once
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO / _OFF: the capture's Smoother as the engines' integer
 #include <cstddef>
 #include <cstdint>
 #include <deque>

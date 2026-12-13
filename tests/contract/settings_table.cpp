@@ -5,6 +5,7 @@
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
 #include "logic/settings/stored.h"
+#include "logic/settings/unlocks.h"
 #include <cctype>
 #include <vector>
 
@@ -29,6 +30,8 @@ LOGIC_MODULE(settings_table) {
     CHECK(read("", L"", t) == def && read("Smoother", L"16", t).smoother == 16);
     t[1].def = "Off"; t[1].hi = 15;
     CHECK(read("", L"", t).smoother == pm::kOff && read("Smoother", L"16", t).smoother == pm::kOff);
+    CHECK(pmu::EnvOn(L"1") && pmu::EnvOn(L"Yes") && pmu::EnvOn(L"TRUE") && !pmu::EnvOn(L"0") && !pmu::EnvOn(L"") && !pmu::EnvOn(L"off"));
+    CHECK(pmu::ModeOf(true, "") == pmu::UnlockMode::Off && pmu::ModeOf(false, "0") == pmu::UnlockMode::Off && pmu::ModeOf(false, "1") == pmu::UnlockMode::On && pmu::ModeOf(false, "off") == pmu::UnlockMode::Auto && pmu::ModeOf(false, "") == pmu::UnlockMode::Auto);
     CHECK(pm::ParseChoice(st::kWords_sharper, L"1", 1, 4, pm::kAuto) == 1);   // Sharper has a level 1 (the rows' 1 = Off of Smoother: settings_rows)
     // a word only a settings file takes (Upscaler Off) reaches neither the registry's reader nor an option, which looks in the word list
     CHECK(read("Upscaler", L"Off", st::kTable).upscaler == pm::Upscaler::Auto && pm::FromWord(st::kWords_upscaler, L"off", pm::Upscaler::Auto) == pm::Upscaler::Auto);
@@ -44,7 +47,7 @@ LOGIC_MODULE(settings_table) {
         if (!*d.option && !pm::stored::Stored(d) && !pm::stored::Typed(d)) continue;
         const auto give = [&](const pm::Settings& base, std::string t) {
             pm::Settings s = base;
-            if (*d.option) pm::stored::Over(s, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }, [](const st::Desc&, const std::string&) {});
+            if (*d.option) pm::stored::Over(s, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); });
             else s = pm::stored::Read([&](const char* n) { return pm::stored::Value{ std::string_view(n) == d.key ? std::wstring(t.begin(), t.end()) : L"" }; }, st::kTable, pm::stored::kIni);
             return shown(s, i);
         };
@@ -62,7 +65,7 @@ LOGIC_MODULE(settings_table) {
             if (pm::wire::FindWord(d.words, d.nWords, std::string_view(t.means))) { line += std::string(" | ") + t.word + ">" + give(def, t.word); CHECK_EQ(give(def, t.word), give(def, t.means)); }
         for (int k = 0; k < d.nTyped; ++k) line += std::string(" | ") + d.typed[k].word + ">" + give(def, d.typed[k].word);   // the row's own
         pm::Settings base = def;
-        if (*d.option && !last.empty()) { const std::string t = last; pm::stored::Over(base, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }, [](const st::Desc&, const std::string&) {}); }
+        if (*d.option && !last.empty()) { const std::string t = last; pm::stored::Over(base, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }); }
         const std::string kept = shown(base, i);
         std::vector<std::string> junk = { "~junk~" };
         if (d.ranged && !d.pin) for (const double x : { d.lo - 1, d.hi + 1, 2 * d.hi + 1 }) { char b[32]; std::snprintf(b, sizeof b, "%g", x); junk.push_back(b); }
@@ -72,6 +75,14 @@ LOGIC_MODULE(settings_table) {
             line += " | " + j + ">" + got;
             if (std::string_view(d.ctype) != "string") CHECK_EQ(got, *d.option ? kept : none);
         }
+        rows += line + "\n";
+    }
+    for (const st::KodiRow* k : st::kKodi) {   // Kodi's own add-on settings (Kodi keeps them): id, row, saved default, each saved integer > its word = the row's value
+        const st::Desc& d = st::kTable[k->row];
+        std::string line = std::string(d.field) + " (kodi " + k->id + "): " + std::to_string(k->def) + " | row " + d.def + " |";   // the row's default, range, words=values
+        for (int w = -1; w < d.nWords; ++w) { char b[64]; if (w < 0) std::snprintf(b, sizeof b, d.ranged ? " [%g, %g]" : "", d.lo, d.hi); else std::snprintf(b, sizeof b, " %s=%g", d.words[w].word, d.words[w].v); line += b; }
+        for (int c = 0; c < k->nCodes; ++c) { const st::Word* w = pm::wire::FindWord(d.words, d.nWords, std::string_view(k->codes[c].word)); char b[32];
+            std::snprintf(b, sizeof b, "%g", w ? w->v : std::atof(k->codes[c].word)); line += " | " + std::to_string(k->codes[c].saved) + ">" + k->codes[c].word + "=" + b; }
         rows += line + "\n";
     }
     logic_test::Golden(lt_counts_, rows, __FILE__, "settings_rows", "PM_SETTINGS_ROWS_REF", __LINE__);

@@ -20,7 +20,7 @@ public:
     // what the graph costs against the source's interval: the extras (line art, sign hold) are shed from it
     struct Budget { double graphP95 = 0, intervalMs = 0; uint32_t multiplier = 1; };
     void reads(const OpenConfig& config, StageTiming& timing, const CellCover& cells) { config_ = &config; timing_ = &timing; cells_ = &cells; }   // all live as long as the stage
-    void modes(bool flashOnly);   // the animation mode and the holds of each side, from the settings
+    void modes(bool flashOnly, bool noBudget);   // the animation mode and the holds of each side, from the settings; noBudget: see below
     // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. on: plans are made
     // (planner thread: block match, objects, transients, plans; submit thread: compose after the graph, before egress)
     const HoldSides& sides() const { return sides_; }
@@ -64,7 +64,7 @@ public:
     uint64_t holdShedPairs = 0;
     uint64_t holdCutPairs = 0, holdNoPlanPairs = 0;   // round 17: pairs with over half the cells changed / with no plan (nothing composed)
     uint64_t holdGuardHeld = 0, holdGuardUnknown = 0;   // compose pairs the cut guard held / whose answer was not known (whole holds only)
-    bool holdOverLogged = false;
+    bool holdOverLogged = false, noBudget = false;   // noBudget: TEST ONLY (PUSHMPC_TEST_OFF=budget), the extras are never shed
     ID3D12Resource* holdPrevReal = nullptr;
     uint64_t holdPairs = 0, holdFrames = 0, holdFlashes = 0, holdLineFrames = 0, holdFail = 0, holdGated = 0;
     uint64_t holdUnexplPairs = 0;   // P55: pairs with an unexplained object (pop-in, smear) held (the close log)

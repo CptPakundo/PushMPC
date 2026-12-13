@@ -81,7 +81,7 @@ void pm_filter_close(vlc_object_t *o) { Close(o); }
 int pm_out_open(vlc_object_t *o) { return OpenOut(o); }
 void pm_out_close(vlc_object_t *o) { CloseOut(o); }
 
-static const int smoother_values[] = { 0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 16 };
+static const int smoother_values[] = { PM_SMOOTHER_AUTO, PM_SMOOTHER_OFF, 2, 3, 4, 5, 6, 8, 10, 12, 16 };
 static const char *const smoother_texts[] = { "Auto (display refresh, CPU budget)", "Off", "x2", "x3", "x4", "x5", "x6", "x8", "x10", "x12", "x16" };
 static const int quality_values[] = { 0, 1 };
 static const char *const quality_texts[] = { "Fast", "Balanced" };
@@ -99,7 +99,7 @@ vlc_module_begin()
     set_description("PushMPC frame generation (smoother motion in VLC)")
     set_category(CAT_VIDEO)
     set_subcategory(SUBCAT_VIDEO_VFILTER)
-    add_integer(CFG "smoother", 0, "Smoother (frame generation)",
+    add_integer(CFG "smoother", PM_SMOOTHER_AUTO, "Smoother (frame generation)",
                 "Auto picks the multiplier from the display refresh rate and what this computer can generate in time; "
                 "Off passes frames through; x2..x16 force a multiplier.", false)
         change_integer_list(smoother_values, smoother_texts)
@@ -200,7 +200,7 @@ static int Open(vlc_object_t *obj)
     }
     PicsOpen(sys, (int)OptInt(obj, CFG "alloc", 0));
     HeldSet(sys, OptInt(obj, CFG "dedup", 1) != 0);   /* held frames (portable engines; set on the engine at the first frame) */
-    const int smoother = (int)OptInt(obj, CFG "smoother", 0);
+    const int smoother = (int)OptInt(obj, CFG "smoother", PM_SMOOTHER_AUTO);
     const int quality = (int)OptInt(obj, CFG "quality", 1);
     const int threads = (int)OptInt(obj, CFG "threads", 0);
     double hz = OptFloat(obj, CFG "display-hz", 0.0);
@@ -212,7 +212,7 @@ static int Open(vlc_object_t *obj)
     const int engine = (int)OptInt(obj, CFG "engine", 0);
     if (!hw && !zc && !CvpxOn(sys) && (engine == 0 || engine == 2))   /* pushcore first; else the portable engines */
         k = PcOpen(f, sys, engine, smoother, bits, hz, why, sizeof(why));
-    if (!PcOn(sys) && !CvpxOn(sys) && smoother != 1) {
+    if (!PcOn(sys) && !CvpxOn(sys) && smoother != PM_SMOOTHER_OFF) {
         /* the portable engines: the GPU one (Vulkan) when a device answers, else the CPU one; Auto then measures the
          * engine that runs */
         pm_engine_cfg c = { w, h, bits, threads, quality, engine == 1 ? PM_ENGINE_CPU : engine == ENGINE_GPU_OPTION ? PM_ENGINE_GPU : PM_ENGINE_AUTO,

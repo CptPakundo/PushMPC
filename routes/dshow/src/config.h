@@ -42,7 +42,7 @@ struct Config {
     // (the protection itself is off unless Flash protection is On, P51).
     bool quickTransients = true;
 };
-bool EnvStr(const wchar_t* name, std::wstring& out);
+pm::Settings UserSettings();   // the stored settings; Enable also from PUSHMPC_FILTER_Enable (tests), as every filter value
 Config ReadConfig();
 
 bool HoldExempt();

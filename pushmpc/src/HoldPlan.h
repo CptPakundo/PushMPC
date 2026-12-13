@@ -656,14 +656,16 @@ inline bool TransientHold(AnimMode mode, uint32_t flags, bool animation, const T
     p.kinds = uint8_t((flash ? HoldPlan::Flash : 0) | (insert ? HoldPlan::Insert : 0));
     return true;
 }
-inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const RegionFrame& r, const std::vector<ObjectClass>& objs,
+// PlanHolds plans as if the animation gate were open: the compose applies the gate in frame order (PickCompose's drawn);
+// read at the planner it lagged the frame by a timing-set number of frames (C37)
+inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, const RegionFrame& r, const std::vector<ObjectClass>& objs,
                           const TransientMarks& atPrev2, const TransientMarks& atPrev, const TransientMarks& atCur, uint32_t W, uint32_t H,
                           float camFixX = 0.f, float camFixY = 0.f, float filmSwitch = -1.f)
 {
     HoldPlan p;
     if (!r.valid) return p;
     p.camDx = r.dx + camFixX; p.camDy = r.dy + camFixY; p.camScale = r.scale;
-    if (TransientHold(mode, flags, animation, atPrev2, atPrev, atCur, p)) return p;   // a flash (its own test; a flash frame is also 'cut' to the region test)
+    if (TransientHold(mode, flags, true, atPrev2, atPrev, atCur, p)) return p;   // a flash (its own test; a flash frame is also 'cut' to the region test)
     // over half of the cells changed: no objects to plan from. Not the cut answer (two shots on one dark background change
     // fewer, a flash changes more): what may go over a held picture is PickCompose's, from the cut guard.
     if (r.cut) { p.cut = true; return p; }
@@ -671,10 +673,10 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
     // P9 film time (filmSwitch in [0, 1): the drawn layer of a 24p-grid shot changes at the end of this pair): the drawn
     // parts are held and switch to the new drawing at its film time; camera and effects (slid objects) keep the generator's
     // own 30p motion. Camera only mode only (Full re-times drawings with the source repair).
-    const bool film = filmSwitch >= 0.f && filmSwitch < 1.f && (flags & kHoldFilmTime) != 0 && mode == AnimMode::CameraOnly && animation;
-    const bool redrawnHold = mode == AnimMode::CameraOnly && animation;
+    const bool film = filmSwitch >= 0.f && filmSwitch < 1.f && (flags & kHoldFilmTime) != 0 && mode == AnimMode::CameraOnly;
+    const bool redrawnHold = mode == AnimMode::CameraOnly;
     // P55: the unexplained-object hold has its own bit (Pop-in protection); Flash protection Off no longer removes it
-    const bool unexplHold = (flags & kHoldUnexplained) != 0 && mode != AnimMode::Off && animation;
+    const bool unexplHold = (flags & kHoldUnexplained) != 0 && mode != AnimMode::Off;
     if (!redrawnHold && !unexplHold) return p;
     p.w = W; p.h = H;
     p.mask.assign(size_t(W) * H, 0);
@@ -702,8 +704,8 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
 struct ComposePick { bool hold = false, line = false; };
 inline ComposePick PickCompose(const HoldPlan& p, uint32_t flags, bool drawn, bool shed, int guard)
 {
-    // a held object needs the animation gate; a flash / impact frame was planned with it already (live action too only
-    // with PUSHCORE_HOLD_LIVE_TRANSIENTS)
+    // the animation gate in frame order (plans are made whatever it is): a held object needs it; a flash / impact frame on
+    // live action only with PUSHCORE_HOLD_LIVE_TRANSIENTS
     if (p.whole) return { drawn || (flags & kHoldLiveTransients) != 0, false };
     return { guard == 0 && p.cells > 0 && drawn, guard == 0 && (flags & kHoldLineArt) != 0 && drawn && !shed };
 }
@@ -781,24 +783,22 @@ private:
 
 // ---- the picture's class from the cadence of its moving parts over the first minutes (a statistic for the log and the stats;
 // automatic decisions use ContentDetect, pushmpc/content_detect.h, per shot) ----
-enum class ShowClass : uint8_t { Unknown = 0, Feature = 1, TvLimited = 2, MixedCg = 3 };
+enum class ShowClass : uint8_t { Unknown = 0, Feature = 1, TvLimited = 2 };
 class ShowClassifier {
 public:
     static constexpr uint32_t kFrames = 2880;   // ~2 min at 24 fps
     void Reset() { m_frames = m_ones = m_more = 0; m_class = ShowClass::Unknown; }
-    // a classified frame: the median cadence of its changed cells (0 unknown), the live-action gate's state
-    void Push(float cadence, bool animation)
+    // a classified frame: the median cadence of its changed cells (0 unknown)
+    void Push(float cadence)
     {
         if (m_class != ShowClass::Unknown) return;
         ++m_frames;
         if (cadence > 0.f) { if (cadence <= 1.25f) ++m_ones; else if (cadence >= 1.75f) ++m_more; }
-        m_anim += animation;
         if (m_frames >= kFrames) m_class = Decide();
     }
     ShowClass Decide() const
     {
         if (m_frames < 240) return ShowClass::Unknown;
-        if (double(m_anim) < 0.25 * double(m_frames)) return ShowClass::MixedCg;
         const uint32_t n = m_ones + m_more;
         if (!n) return ShowClass::TvLimited;
         return double(m_ones) >= 0.5 * double(n) ? ShowClass::Feature : ShowClass::TvLimited;
@@ -807,7 +807,7 @@ public:
     // the class so far (before kFrames): for the log
     ShowClass Provisional() const { return m_class != ShowClass::Unknown ? m_class : Decide(); }
 private:
-    uint32_t m_frames = 0, m_ones = 0, m_more = 0, m_anim = 0;
+    uint32_t m_frames = 0, m_ones = 0, m_more = 0;
     ShowClass m_class = ShowClass::Unknown;
 };
 
