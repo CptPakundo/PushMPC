@@ -41,7 +41,7 @@
 #include "engine/src/stages/held_pump.h"   // the held queue and its pump into the graph
 #include "engine/src/stages/route_feed.h"
 #include "engine/src/stages/source_repair.h"
-#include "engine/src/stages/xefg_state.h"
+#include "engine/src/stages/xefg_route.h"   // the XeFG route behind the graph (owns its state: XefgState)
 #include "engine/src/warm_state.h"   // the process warm state: graph lock, NGX core cache, VideoSuperRes pool, fast start
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
@@ -300,8 +300,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                   GraphState, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
                   GrainHoldState, GrainState, QuickVsrState, HeldRoute, HeldPumpState, TransientState, DeadlineClock, RepairState,
                   PlannerState, HoldState, StageTiming, SourceInterval,
-                  FrameInput, EgressState, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
-                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState, HeldPump::Calls {
+                  FrameInput, EgressState, LeaseState, XefgRouteState, StreamCounters, CommunityState, BuiltGraph,
+                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState, HeldPump::Calls, XefgRoute::Calls {
     void setPhase(const char* p) {
         phase.store(p);
         phaseAt.store(Clock::now().time_since_epoch().count());
@@ -501,6 +501,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     bool graphSlotFree() const override { return graph && graph->nextFrameSlotAvailable(); }
     bool drainOn() const override { return drainGate.On(); }
     size_t grainHeld() const override { return gmQHeldN(); }
+    // the XeFG route's asks (XefgRoute::Calls, xefg_route.h): the one handout, its copy pass, its room, a dropped output
+    int xefgHandOut(PushCoreFrame* frames, uint32_t& count, const PushCoreFrame& f, uint32_t slot, const pushmpc::hdrcurve::Constants* curve,
+                    ID3D12Resource* src) override { return handOut(frames, count, f, Lease{.xefgSlot = int(slot)}, nullptr, curve, src); }
+    int xefgFlush(PushCoreFrame* frames) override { return flushCopies(frames); }
+    uint32_t xefgRoom() const override { return curveRoom(curveRingSize()); }
+    void xefgDropped() override { ++st.skippedGenerated; }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
 
@@ -1431,14 +1437,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (xefgRoute) {
             // G10: XeFG on the headless swap chain at the output size, on the graph's queue
             if (!graph->xessEnabled()) { lastFailed = engine::FailedBackend::Fg; return fail("the graph did not start in XeSS present-sink mode"); }
-            pushmpc::xess::XefgConfig xc;
-            xc.device = ctx.device(); xc.queue = ring.queue(); xc.d3d11 = d11_1.Get();
-            xc.width = graph->workWidth(); xc.height = graph->workHeight(); xc.format = graph->outputFormat(); xc.hdr10 = graph->hdr10Output();
-            xc.multiplier = multiplier;
-            xefg = std::make_unique<pushmpc::xess::XefgStage>();
             std::string why;
-            if (!xefg->init(xc, why)) { xefg.reset(); lastFailed = engine::FailedBackend::Fg; return fail("XeFG did not start: " + why); }
-            if (!initXefgGuard()) veyra::log::warn("pushcore", "XeFG: the cut guard did not start (no hold on cuts; XeFG's own scene-change detection stays)");
+            if (!xroute.start(*graph, multiplier, why)) { lastFailed = engine::FailedBackend::Fg; return fail("XeFG did not start: " + why); }
         }
         GuardRules(*this, [&](bool on) { graph->setCutGuardSameShot(on); }, [&](auto... a) { graph->setCutGuardActiveArea(a...); });
         if (fg && graph->cutGuardActive())
@@ -1494,8 +1494,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return er;
     }
 
-#include "engine/src/stages/xefg_route.inl"   // the XeFG route behind the graph (its state: XefgState)
-
     // AMD FRC's AMF runtime needs the system's d3dcompiler_47.dll: an old copy (Qt's in Veyra's folder; MPC-HC ships its
     // own D3DCompiler_47.dll too) made its Init fail (result 18). Loaded here by full path from System32 before AMF
     // starts; when another copy is already in the process, AMF may still get that one (logged; untested on AMD here).
@@ -1529,13 +1527,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (pumpError != PUSHCORE_OK) return true;   // submit reports it
         if (!queueOn(routeReads())) {
             if (queuedFrames() && (pumpError = pump.pump(true)) != PUSHCORE_OK) return true;   // the queue switched off: the queue first
-            return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
+            return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && xroute.canSubmit();
         }
         { PumpSiteScope site(pumpSite, kSiteCanSubmit); const bool dl = pumpFinal(); if ((pumpError = pump.pump(dl, false, dl)) != PUSHCORE_OK) return true; }   // P351: the deadline alone
         // the pump may have disarmed the route (routeFeed): this frame then takes submit's direct path, so the graph's
         // slot rule applies, as in the !queueOn(routeReads()) branch above (P147: Q1X "slot=0 still leased" crash)
         if (!queueOn(routeReads())) {
-            const bool ok = queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
+            const bool ok = queuedFrames() == 0 && graph->nextFrameSlotAvailable() && xroute.canSubmit();
             // P181 evidence (no behaviour change; queuedFrames, nextFrameSlotAvailable and slotQueued are const reads): the
             // window the fix closes was reached; refused = the slot rule (queue or graph slot) said no, oldYes = the armed
             // answer before the fix would have let the frame in (the xefg term is common to both answers)
@@ -1553,12 +1551,12 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         const size_t cap = transientOnly(routeReads()) ? size_t(pushmpc::held::kTransientLookahead) + 3 : HeldPump::kMaxQueued;
         if (gmQHeldN()) {   // P686g (decision 2): the q held frame counts toward the cap (11 + 1 held) and its slot is not the next one
             const uint32_t next = uint32_t(inIndex % kIngressSlots);
-            const bool base = !slotQueued(next) && (!xefg || xefg->canSubmit());
+            const bool base = !slotQueued(next) && xroute.canSubmit();
             const bool ok = base && queuedFrames() + 1 < cap && next != gmHeld.slot;
             if (!ok && base && queuedFrames() < cap) ++gmQHeldRefused;   // the answer without the held frame would have let it in
             return ok;
         }
-        return queuedFrames() < cap && !slotQueued(uint32_t(inIndex % kIngressSlots)) && (!xefg || xefg->canSubmit());   // the ring (17) keeps d0 alive behind the queue
+        return queuedFrames() < cap && !slotQueued(uint32_t(inIndex % kIngressSlots)) && xroute.canSubmit();   // the ring (17) keeps d0 alive behind the queue
     }
 
     bool ensureIngress(ID3D11Texture2D* src) {
@@ -2097,7 +2095,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             if (inflight.size() > 16) inflight.pop_front();
         }
         hold.lastComposed = false;
-        if (composeOn(routeReads())) { const int hr = hold.composeHolds(*this, *graph, b, gap, sourceIndex, holdAnimNow.load(), !xefg && !vplOn, { costFull.pct(kP95), sourceIntervalMs(), multiplier }); if (hr != PUSHCORE_OK) return hr; }
+        if (composeOn(routeReads())) { const int hr = hold.composeHolds(*this, *graph, b, gap, sourceIndex, holdAnimNow.load(), !xroute.on() && !vplOn, { costFull.pct(kP95), sourceIntervalMs(), multiplier }); if (hr != PUSHCORE_OK) return hr; }
         else hold.holdPrevReal = nullptr;   // no queue: the next queued pair starts without a stale previous real frame
         routeFrame(imm.Get(), repair.takeRepaired(sourceIndex), hold.lastComposed);   // the route block's shares and GPU times
         anySent = true; lastSentPtsMs = double(pts) / 1e4;
@@ -2109,7 +2107,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(batch)")) return PUSHCORE_ERROR;
         slot.freeValue = value12;
         b.readyValue = value12;
-        if (xefg) { if (const int xr = submitXefg(b, reset); xr != PUSHCORE_OK) return xr; }
+        if (xroute.on()) { if (const int xr = xroute.submit(b, reset); xr != PUSHCORE_OK) return xr; }
         else batches.push_back(std::move(b));
         needReset = false; haveReal = true;
         ++submittedCount;
@@ -2198,16 +2196,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         setPhase("teardown: draining the graph queue (GPU work of the old graph)");
         if (ring.initialized()) ring.drainQueue();
         dropQueued();
-        if (xefg) {   // XeFG presents on the graph's queue: stop it before the graph goes
+        if (xroute.on()) {   // XeFG presents on the graph's queue: stop it before the graph goes
             setPhase("teardown: XeFG shutdown");
-            const auto c = xefg->counters();
-            veyra::log::info("pushcore", std::format("XeFG: {} presents, {} captured ({} real, {} generated, {} dropped), {} status errors, holds {} (skipped {}), "
-                "XeLL sleep {:.1f} ms and Present {:.1f} ms per frame", c.presents, c.captures, c.real, c.generated, c.dropped, c.statusErrors, xholds, xholdsSkipped,
-                c.presents ? c.sleepMsTotal / c.presents : 0.0, c.presents ? c.presentMsTotal / c.presents : 0.0));
-            xefg->shutdown(); xefg.reset();
-            if (xguard) { cutBase += xguard->cuts(); xguard.reset(); }
-            for (auto& r : xreal) r.Reset();
-            xlastPts = INT64_MIN; xlastGraphSource = 0;
+            cutBase += xroute.stop();
             if (ring.initialized()) ring.drainQueue();
         }
         setPhase("teardown: source repair planner");
@@ -2320,7 +2311,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // multiplier per pair here (VFG, PushFlow); the stages outside the graph (Intel VPL, XeFG, Intel VSR) and DLSS-G
     // (its multi-frame counts) rebuild as before, as does a multiplier a host forces (cfgMultiplier).
     bool liveMultiplierOk(uint32_t k) const {
-        if (!graph || !fg || vplOn || xefg || ivsrOn || cfgMultiplier >= 2 || k < 2 || k > graphMultiplier) return false;
+        if (!graph || !fg || vplOn || xroute.on() || ivsrOn || cfgMultiplier >= 2 || k < 2 || k > graphMultiplier) return false;
         // VFG: every multiplier per pair (the held-frame re-timing's span calls ran VFG at per-pair multipliers up to 16);
         // PushFlow: within the range PushFPS's own adaptive frame generation switches it per pair on real hardware
         // (veyra/engine/DisplayFgBudget.h displayFgMultiplierSelectable: 2..4); above it, a rebuild as before
@@ -2586,6 +2577,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core = new PushCore();
         core->gateFeed.reads({ core, core, core, &core->pump, core, core, &core->repair, &core->planner, &core->hold });   // the route's gate feed (route_feed.h)
         core->pump.reads({ core, &core->testReads, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core });   // the held pump (held_pump.h)
+        core->xroute.reads({ core, core, core });   // the XeFG route (xefg_route.h)
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
@@ -2807,7 +2799,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     // P663: the live multiplier block: the one rule (liveMultiplierOk) is monotone in k (true for every 2..graphMultiplier once its
     // route test passes), so its value at 2 says whether every k up to the built multiplier can be set live
     core->st.liveMultiplierMax = core->liveMultiplierOk(2) ? core->graphMultiplier : 0u;
-    core->st.cutGuardCuts = core->cutsSeen.load(std::memory_order_relaxed) + (core->xguard ? core->xguard->cuts() : 0);   // + the XeFG route's own guard
+    core->st.cutGuardCuts = core->cutsSeen.load(std::memory_order_relaxed) + core->xroute.cuts();   // + the XeFG route's own guard
     core->st.subtitleHoldState = core->subtitleState.load(std::memory_order_relaxed);
     core->st.subtitleHoldPixels = core->subtitlePixels.load(std::memory_order_relaxed);
     core->st.hudLockState = core->hudState.load(std::memory_order_relaxed);

@@ -16,8 +16,6 @@ struct XefgState {
     ComPtr<ID3D12Resource> xreal[kXReal]; uint64_t xrealSeq[kXReal]{}; uint64_t xguardSeq[2]{};
     ComPtr<ID3D12CommandAllocator> xalloc[kXLists]; uint64_t xallocValue[kXLists]{}; ComPtr<ID3D12GraphicsCommandList> xlist; uint32_t xnext = 0;
     int64_t xlastPts = INT64_MIN; uint64_t xseq = 0, xholds = 0, xholdsSkipped = 0, xlastGraphSource = 0;
-    bool srXessFailed = false;              // XeSS SR did not start in this instance: FSR from then on
-    bool xessSrOn = false;                  // XeSS SR runs in the graph built last
     static constexpr uint32_t kXSource = 64;
     // XeFG sequence -> pushcore source index + the HDR curve stamped at its submit (XeFG has no Batch: its outputs, real and
     // generated, are looked up here by sequence at take, so each carries the settings of its own source frame)

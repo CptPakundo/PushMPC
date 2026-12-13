@@ -57,6 +57,8 @@ struct RunningMethods {
     std::shared_ptr<pushmpc::AnimeSr> animeSr;
 #endif
     bool animeSrFailed = false;
+    bool srXessFailed = false;              // XeSS SR did not start in this instance: FSR from then on
+    bool xessSrOn = false;                  // XeSS SR runs in the graph built last
     uint32_t builtAnimeSr = ~0u;
     bool fgFellBack = false, cutGuardOn = false;
     uint64_t cutBase = 0;                    // cuts of graphs torn down (the guard's count restarts with each graph)
