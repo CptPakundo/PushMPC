@@ -100,21 +100,35 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
     else { a.offMs += dt; if (a.offMs >= kLiveGapResetMs) a.onMs = 0.0; }
     return a;
 }
-// a15: the policy the ladder's order walks: the built-in of the user's preset (schema/auto, embedded by gen.js for this binary, so
-// its own minBinary is the version it is read with), parsed once
-struct LadderOrder { policy::Types types; policy::Policy policy; bool ok = false; };
+// a15: the policy the ladder's order walks: the built-in of the user's preset (schema/auto, embedded by gen.js), read with this
+// binary's version (kBinaryVersion: gen.js copies it from filter/src/version.h), parsed once. err: why it failed (the filter's
+// start line reports it, S8b W1)
+struct LadderOrder { policy::Types types; policy::Policy policy; bool ok = false; std::string err; };
+inline LadderOrder LadderOrderParse(const std::string& tb, const std::string& pb, const std::string& version)
+{
+    LadderOrder o;
+    o.ok = policy::parseTypes(tb, version, nullptr, o.types, o.err) && policy::parsePolicy(pb, o.types, o.policy, o.err);
+    return o;
+}
 inline LadderOrder LadderOrderLoad(std::string_view id)
 {
-    LadderOrder o; std::string err, tb, pb; JValue r;
-    for (auto& f : policy::builtin::kFiles) (std::string_view(f.id) == "types" ? tb : std::string_view(f.id) == id ? pb : err) = f.bytes;
-    const JValue* v = JsonParse(tb, r, err) ? r.get("minBinary") : nullptr;
-    o.ok = v && policy::parseTypes(tb, v->s, nullptr, o.types, err) && policy::parsePolicy(pb, o.types, o.policy, err);
+    std::string tb, pb, none;
+    for (auto& f : policy::builtin::kFiles) (std::string_view(f.id) == "types" ? tb : std::string_view(f.id) == id ? pb : none) = f.bytes;
+    LadderOrder o = LadderOrderParse(tb, pb, policy::builtin::kBinaryVersion);
+    if (!o.ok) o.err = std::string(id) + ": " + o.err;
     return o;
 }
 inline const LadderOrder& LadderOrderOf(AutoPreset p)
 {
     static const LadderOrder vis = LadderOrderLoad("visuals"), smo = LadderOrderLoad("smoothness");
     return p == AutoPreset::Smoothness ? smo : vis;
+}
+// the start report: "ok", or each failed built-in with its error (without a policy the ladder has no cost step and no half)
+inline std::string LadderOrderReport()
+{
+    std::string r;
+    for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) if (!LadderOrderOf(p).ok) r += (r.empty() ? "" : "; ") + LadderOrderOf(p).err;
+    return r.empty() ? "ok" : "FAILED " + r;
 }
 // P676 (B1) / a15: the FG ladder's next per-frame-cost step = the policy's next down edge among the cost types (kCostCodes), from
 // the tiers the taken code holds; the walk keeps fg.on, the running multiplier and the NR size (no path mid-video). base = Auto's

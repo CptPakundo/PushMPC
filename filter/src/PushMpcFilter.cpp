@@ -53,13 +53,13 @@ CPushMpcFilter::CPushMpcFilter(LPUNKNOWN pUnk, HRESULT* phr) : CTransformFilter(
     if (!m_hTimer) m_hTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
     m_settingsSeen = g_settingsSerial.load();
     Log(std::format("filter {} created ({}); settings: enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
-        "upscale style {}, deband {} ({}), upscaler {}{}; HDR {}, lead {}, admission {}",
+        "upscale style {}, deband {} ({}), upscaler {}{}; HDR {}, lead {}, admission {}; built-in Auto policies {}",
         PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, Narrow(pm::AutoPresetStr(m_cfg.user.preset)), Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
         Narrow(pm::NrPageLabel(pm::NrPageIndex(m_cfg.user.cleanUp, m_cfg.user.nrPreset))), Narrow(pm::OnOffStr(m_cfg.user.sdrToHdr)), Narrow(pm::FgQualityStr(m_cfg.user.fgQuality)),
         Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthLabel(m_cfg.user.strength)),
         Narrow(pm::VsrStyleStr(m_cfg.user.vsrStyle)), Narrow(pm::OnOffStr(m_cfg.user.deband)), Narrow(pm::DebandStrengthStr(m_cfg.user.debandStrength)),
         Narrow(pm::UpscalerStr(m_cfg.user.upscaler)), m_cfg.user.upscaler == pm::Upscaler::Auto ? "" : " (pinned)",
-        m_cfg.hdrPushFps ? "HDR to SDR by PushMPC (HdrPushFpsToneMap)" : Narrow(std::wstring(L"HDR to SDR ") + pm::HdrToSdrStr(m_cfg.user.hdrToSdr)), m_cfg.leadUs, m_cfg.admission));
+        m_cfg.hdrPushFps ? "HDR to SDR by PushMPC (HdrPushFpsToneMap)" : Narrow(std::wstring(L"HDR to SDR ") + pm::HdrToSdrStr(m_cfg.user.hdrToSdr)), m_cfg.leadUs, m_cfg.admission, pm::LadderOrderReport()));
 }
 CPushMpcFilter::~CPushMpcFilter()
 {

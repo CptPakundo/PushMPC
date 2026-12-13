@@ -12,7 +12,7 @@
 
 namespace {
 using namespace pm::policy;
-const char* kBinary = "1.0.0";
+const char* kBinary = builtin::kBinaryVersion;   // the binary's version, generated from its one home
 
 std::string Builtin(const char* id) {
     for (auto& f : builtin::kFiles) if (std::string(f.id) == id) return f.bytes;

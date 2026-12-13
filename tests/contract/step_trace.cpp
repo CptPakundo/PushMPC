@@ -763,6 +763,13 @@ LOGIC_MODULE(step_plan)
         if (!o.ok || bad || moved != 5) std::printf("  step plan: a15 cost walk (%d): ok %d, %d of 192 differ, other multiplier -> %d\n", int(preset), int(o.ok), bad, moved);
         CHECK(o.ok && bad == 0 && moved == 5);
     }
+    // S8b W1 / W2: the start report names a built-in that fails (never silent); the reader's own version decides (a types file
+    // needing a newer binary than the reader is rejected, with its reason)
+    auto bytes = [](std::string_view id) { for (auto& f : pm::policy::builtin::kFiles) if (std::string_view(f.id) == id) return std::string(f.bytes); return std::string(); };
+    const pm::LadderOrder older = pm::LadderOrderParse(bytes("types"), bytes("visuals"), "0.9.0"), same = pm::LadderOrderParse(bytes("types"), bytes("visuals"), pm::policy::builtin::kBinaryVersion);
+    const std::string rep = pm::LadderOrderReport();
+    if (rep != "ok" || older.ok || older.err.empty() || !same.ok) std::printf("  step plan: S8b report \"%s\"; read as 0.9.0: ok %d (%s); as this binary: ok %d\n", rep.c_str(), int(older.ok), older.err.c_str(), int(same.ok));
+    CHECK(rep == "ok" && !older.ok && !older.err.empty() && same.ok);
 }
 
 // a08: a yes / no rule of the tick on data rows: the rule's answer for the row's facts, and the expected one

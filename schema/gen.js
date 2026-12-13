@@ -718,9 +718,12 @@ function inputs() {
 // one short literal per line (MSVC caps a single literal near 16 KB; adjacent literals join)
 const lit = (s) => '"' + cEsc(s) + '\\n"';
 
+// S8b W2: the binary's one version home, carried into the logic side (which may not include the filter's header)
+const binaryVersion = () => (/#define PUSHMPC_VERSION_STR "([^"]+)"/.exec(fs.readFileSync(path.join(root, 'filter/src/version.h'), 'utf8')) || fail('filter/src/version.h: no PUSHMPC_VERSION_STR'))[1];
 function genPolicy() {
     const L = [`// ${POLHEAD}`, '#pragma once', '', 'namespace pm { namespace policy { namespace builtin {', '',
         'struct File { const char* id; const char* bytes; };   // id "types" = types.json; others = a built-in preset', '',
+        `inline constexpr const char* kBinaryVersion = "${binaryVersion()}";   // this binary's version (filter/src/version.h): the files are read with it`, '',
         'inline constexpr File kFiles[] = {'];
     for (const [id, rel] of inputs()) {
         const text = fs.readFileSync(path.join(root, rel), 'utf8');
