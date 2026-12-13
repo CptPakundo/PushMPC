@@ -670,7 +670,7 @@ function genSettings(t) {
 const WHEAD = head('schema/settings.json (core column)', 'the JSON');
 function genCoreWire(t) {
     const R = rows(t), C = R.map((x, i) => ({ ...x, desc: i })).filter((x) => x.core.length);
-    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../pushmpc/include/pushmpc/eabi_gates.h"', '',
+    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "eabi_gates.h"', '',
         'namespace pm { namespace wire {', '',
         'using Gate = pushmpc::eabi::Gate;   // the run fact a target needs (None: always); the core gates with the same table',
         'struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; int64_t def; };   // mask = the slice, in place; def = the core default of the slice (core column "def"), -1 = none',
@@ -690,11 +690,11 @@ function genCoreWire(t) {
     return L.join('\n');
 }
 
-// the same targets' gates for the core (pushmpc/include/pushmpc/eabi_gates.h, read by eabi::Resolve): per slice, since one E-ABI
+// the same targets' gates for the core (logic/settings/eabi_gates.h, read by eabi::Resolve): per slice, since one E-ABI
 // field can carry slices of different gates (implPick: FG picks + the NIS pick on SR)
 function genEabiGates(t) {
     const C = rows(t).filter((x) => x.core.length), gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
-    return [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "pushcore_abi.h"', '',
+    return [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../pushmpc/include/pushmpc/pushcore_abi.h"', '',
         'namespace pushmpc::eabi {', '',
         'enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Flow, Count };   // the graph fact a slice needs (None: always)',
         'struct GateSlice { uint32_t bit; size_t offset; uint32_t mask; Gate gate; };',
@@ -807,7 +807,7 @@ function genSettingsAbi(t) {
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
 const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()), 'logic/settings/settings_abi.h': genSettingsAbi(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
-    'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
+    'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'logic/settings/eabi_gates.h': genEabiGates(settingsTable()),
     'logic/auto/policy_builtin.h': genPolicy(), [settingsTable().kodi.file]: genKodiXml(settingsTable()) });
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });

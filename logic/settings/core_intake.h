@@ -1,7 +1,7 @@
 // The core's intake of a host's settings (pushcore open, settings change, prewarm2): pure, no engine and no OS include, so the
 // engine-free tests reach it (contract: tests/contract/core_wire.cpp row (10)). The host side of the same wire is core_wire.h.
 #pragma once
-#include "../../pushmpc/include/pushmpc/eabi_settings.h"
+#include "eabi_rules.h"
 #include "../picture/grain.h"   // the one grain strength rule
 #include <algorithm>
 #include <cstring>

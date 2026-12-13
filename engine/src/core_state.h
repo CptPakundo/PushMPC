@@ -7,7 +7,7 @@
 #include "pushmpc/dlssg_route.h"   // RTX 30: Transfusion or the port, per open, from the stored per-backend record
 #include "pushmpc/unlocks.h"   // T5b: off switches and self-test results of the vendor unlocks
 #include "pushmpc/src/PushCoreAnimeSr.h"    // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
-#include "pushmpc/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
+#include "pushmpc/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (logic/settings/eabi_rules.h, also checked in auto_test)
 #include "pushmpc/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
 #include "pushmpc/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph

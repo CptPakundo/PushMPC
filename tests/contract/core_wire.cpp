@@ -1,5 +1,5 @@
 // Module "core_wire": the settings -> core wire (logic/settings/core_wire.h over the generated core_wire_table.h) against the
-// core's E-ABI rule (pushmpc/eabi_settings.h ClampMask + Resolve), one pass over every row and word: (1) all Auto = the struct
+// core's E-ABI rule (pushcore_abi.h ClampMask + logic/settings/eabi_rules.h Resolve), one pass over every row and word: (1) all Auto = the struct
 // every host sent before the wire, byte for byte (a default Values too); (2) each legal value sets exactly its row's bits, survives ClampMask (a struct
 // ending at a target's field keeps its bit, one byte short drops it) and comes back from eabi::Resolve in its slice, every other byte
 // untouched, the graph compare (SameGraph) sees it and the graph key (KeyPart) prints it raw; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
@@ -14,7 +14,7 @@
 #include "../../logic/settings/settings.h"
 #include "logic/settings/core_intake.h"
 #include "logic/settings/core_wire.h"
-#include "pushmpc/include/pushmpc/eabi_settings.h"
+#include "logic/settings/eabi_rules.h"
 #include <algorithm>
 #include <cstring>
 #include <iterator>

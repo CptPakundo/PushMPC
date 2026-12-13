@@ -1,33 +1,13 @@
-// E-ABI (PushCoreSettings.extMask block): which engine values the newer switches resolve to. Engine-free, so auto_test
+// E-ABI rules (PushCoreSettings.extMask block): which engine values the newer switches resolve to. Engine-free, so auto_test
 // checks the same rule pushcore applies (buildFromPushMpc / buildGraphOnce assign an engine field only when its bit is
-// in `mask` below; mask 0 leaves every engine value as before the block).
+// in `mask` below; mask 0 leaves every engine value as before the block). The wire layout (ClampMask) is pushcore_abi.h's.
 #pragma once
 #include "eabi_gates.h"
-#include "pushcore_abi.h"
+#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
 #include <cstddef>
 #include <cstdint>
 
 namespace pushmpc::eabi {
-
-// The bits whose field lies inside the caller's struct (a caller with a partial block gets nothing past its size).
-inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
-    struct Bit { uint32_t bit; size_t end; };
-    static const Bit bits[] = {
-        {PUSHCORE_EXT_VFG_FLOW, offsetof(PushCoreSettings, vfgFlowRes) + 4}, {PUSHCORE_EXT_VFG_HIGH_FLOW, offsetof(PushCoreSettings, vfgHighFlowRes) + 4},
-        {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed) + 4}, {PUSHCORE_EXT_VSR_STRENGTH, offsetof(PushCoreSettings, vsrStrength) + 4},
-        {PUSHCORE_EXT_SMART_SR, offsetof(PushCoreSettings, smartSr) + 4}, {PUSHCORE_EXT_DEBLUR, offsetof(PushCoreSettings, deblur) + 4},
-        {PUSHCORE_EXT_FSR_RCAS, offsetof(PushCoreSettings, fsrSharpness) + 4}, {PUSHCORE_EXT_NIS_SHARP, offsetof(PushCoreSettings, nisSharpness) + 4},
-        {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
-        {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
-        {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick) + 4}, {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
-        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}, {PUSHCORE_EXT_HDR_CURVE, offsetof(PushCoreSettings, hdrCurvePeakNits) + 4},
-        {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality) + 4}, {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid) + 4},
-        {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes) + 4}, {PUSHCORE_EXT_VFG_FAST, offsetof(PushCoreSettings, vfgFast) + 4}};
-    if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
-    uint32_t out = 0;
-    for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
-    return out;
-}
 
 // EXT_IMPL_PICK: the switch rows of patches/engine/sources.json (one feature, a Veyra and a PushFPS implementation). Each slot
 // lists its choice type's providers in schema/auto/types.json order, the one home of that order: Auto (0) = the first = the

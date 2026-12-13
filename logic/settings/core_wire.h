@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 #include "core_wire_table.h"
-#include "../../pushmpc/include/pushmpc/eabi_settings.h"
+#include "eabi_rules.h"
 #include "settings_table.h"
 
 namespace pm { namespace wire {
@@ -113,7 +113,7 @@ template <class S> bool Choose(Values& v, const S& s, int S::* setting, int auto
     return false;
 }
 
-// the run facts a target's gate reads (eabi_settings.h): the host compares under MayOf (uncertain = holding), the core gates on its own
+// the run facts a target's gate reads (eabi_rules.h): the host compares under MayOf (uncertain = holding), the core gates on its own
 using pushmpc::eabi::Facts; using pushmpc::eabi::MayOf; using pushmpc::eabi::Holds;
 
 // one target's slice, in place (Raw), written (Put), and as compared (Slice: with a bit-set flag; reads 0 = unset when the bit is

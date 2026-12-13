@@ -5,7 +5,7 @@
 #include "logic_test.h"
 #include "logic/auto/policy.h"
 #include "logic/auto/policy_builtin.h"
-#include "pushmpc/include/pushmpc/eabi_settings.h"
+#include "logic/settings/eabi_rules.h"
 #include <fstream>
 #include <sstream>
 

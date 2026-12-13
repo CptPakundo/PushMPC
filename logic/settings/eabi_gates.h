@@ -2,7 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include "pushcore_abi.h"
+#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
 
 namespace pushmpc::eabi {
 

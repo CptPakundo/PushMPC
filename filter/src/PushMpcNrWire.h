@@ -13,7 +13,7 @@ static_assert(kNrSizeNative == int(PUSHCORE_NR_SIZE_NATIVE), "NrDials.size must 
 // An Auto preset (nrAuto) on a core that takes the dials (PUSHCORE_FEATURE2_NR_DIALS): the extension bit and every dial
 // from the preset's table. Custom and Off are left as they are (NrLook's tone / structure, the engine's defaults for the rest).
 // W3d: an Auto preset on an older core (no dials): the engine's default look, no bit; tone / structure sent as explicit 1 / 1
-// (eabi_settings.h ResolveNr's fallback; an older core's own range check is unread, so no out-of-range value is sent), never
+// (eabi_rules.h ResolveNr's fallback; an older core's own range check is unread, so no out-of-range value is sent), never
 // Custom's look. Decide's note says so (Choice.nrCoreDials).
 inline constexpr float kNrEngineTone = 1.0f, kNrEngineStructure = 1.0f;
 inline void NrFillCore(PushCoreSettings& p, bool nrAuto, const NrDials& d, bool coreHasDials)   // HDR highlight protection: the wire row NrHdrProtect
