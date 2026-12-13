@@ -1028,7 +1028,7 @@ LOGIC_MODULE(step_gates)
         { "cost waits: a recent cost change", cw(K.graphWaitMs, true, K.costChangeWaitMs - 1, false, 0, false, 0), true },
         { "cost waits: no cost change yet, no failed try", cw(K.graphWaitMs, false, 0, true, 0, false, 0), false },
         { "cost waits: an upgrade over the budget's share", cw(K.graphWaitMs, false, 0, true, 100.0 * K.upgradeBudgetFrac + 1, false, 0), true },
-        { "cost waits: no upgrade, over the share and barred, goes", cw(K.graphWaitMs, false, 0, false, 100, true, 0), false },
+        { "cost waits: no upgrade, over the share and barred, goes", cw(K.graphWaitMs, false, K.costChangeWaitMs, false, 100, true, 0), false },
         { "cost waits: an upgrade whose try failed, barred", cw(K.graphWaitMs, false, 0, true, 0, true, K.failedUpgradeBarMs - 1), true },
         { "holds swap fresh: an input other than the cap alone", pm::step::HoldsSwapFresh(true, false), true },
         { "holds swap fresh: not without an input", pm::step::HoldsSwapFresh(false, false), false },
