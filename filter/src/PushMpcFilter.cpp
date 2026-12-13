@@ -804,7 +804,7 @@ void CPushMpcFilter::AutoLoop()
         using AX = pm::step::AutoExit; pm::step::AutoFacts af; AX ax = AX::Unset; pm::step::AutoOut ho;
         pm::AtExit autoShadow{ [&, cost0 = m_lastCostChangeQpc] {
             const int64_t t0 = Qpc(); const pm::step::AutoOut o = pm::step::AutoGate(af); const double us = QpcMs(Qpc() - t0) * 1000.0; ho.exit = ax; ho.costChanged = m_lastCostChangeQpc != cost0 && m_lastCostChangeQpc != 0;
-            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, us, m_autoShadow.mism, m_autoShadow.ticks));
+            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {} take {}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {} take {}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, o.routeTake, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, ho.routeTake, us, m_autoShadow.mism, m_autoShadow.ticks));
         } };
         if ((af.quick = m_quickPhase)) { ax = AX::Quick; continue; }   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
@@ -1316,8 +1316,8 @@ void CPushMpcFilter::AutoLoop()
         const bool routeCounted = rw.Counted();
         const pm::step::RouteVerdicts rv = pm::step::RouteVerdictsOf(routeKind == pm::RouteSeen::Due::Switch, routeKind == pm::RouteSeen::Due::Grew, s.smoother == pm::kAuto, false, inputs, routeKind == pm::RouteSeen::Due::Gone, nrDue);
         const bool routeDue = rv.due, routeGrew = rv.grew;
-        af.inputs = inputs; af.gone = routeKind == pm::RouteSeen::Due::Gone; af.routeDue = routeDue; af.nrDue = nrDue;
-        if (rv.take) m_routeSeen.Take(rw);   // a fixed Smoother: nothing to decide
+        af.inputs = inputs; af.gone = routeKind == pm::RouteSeen::Due::Gone; af.routeDue = routeDue; af.nrDue = nrDue; af.grown = routeKind == pm::RouteSeen::Due::Grew; af.smootherAuto = s.smoother == pm::kAuto;
+        if (rv.take) m_routeSeen.Take(rw), ho.routeTake = true;   // a fixed Smoother: nothing to decide
         const std::string routeWhy = routeDue ? (routeCounted ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(src.route))
                                                               : std::string("held-frame route disarmed: its cost no longer counted"))
                                    : routeGrew ? std::format("held-frame route's measured work grew to {:.1f} ms", pm::RouteMeanMs(src.route)) : std::string();
@@ -1343,7 +1343,7 @@ void CPushMpcFilter::AutoLoop()
             recTag(pm::kActReCost), Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation still fits {}x{}",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, cur.multiplier,
                             pm::SameGraph(next, cur) ? "; the choice stays" : "; the rest of the new choice waits for the regular decide"));
-            m_routeSeen.Take(rw);
+            m_routeSeen.Take(rw); ho.routeTake = true;
         }
         // round 15a (the user's 29.97 anime: 5x -> 6x at a disarm, the route armed again 10 s later): the route disarmed since
         // the choice Auto settled on: that choice stays, nothing applies at once. The measured-cost path below may go up
@@ -1353,7 +1353,7 @@ void CPushMpcFilter::AutoLoop()
             pm::Choice running; { std::lock_guard<std::mutex> lk(m_autoLock); running = m_choice; }
             recTag(pm::kActRoute), LogChoice("held-frame route disarmed: its cost no longer counted; the choice stays", running);
             recTag(pm::kActRoute), Log("Auto: the disarm applies nothing at once: a higher multiplier waits for the measured-cost path (20 s after this cost change), an arm again counts this file's measured route cost at once");
-            m_routeSeen.Take(rw);
+            m_routeSeen.Take(rw); ho.routeTake = true;
             m_lastCostChangeQpc = q;
             ax = AX::RouteStays; continue;
         }
@@ -1385,7 +1385,7 @@ void CPushMpcFilter::AutoLoop()
                                                      pm::LadderCostAppliedNow(ladTickWord.epoch, seenCode, m_ladAppliedEpoch, m_ladAppliedAsk), seenCode > 0 && heldNow });
             m_ladHeldAsk = seenCode > 0 && heldNow ? seenCode : 0;
             if (routeDue) recTag(pm::kActReCost), LogChoice((routeWhy + "; the choice stays").c_str(), c);
-            if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
+            if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw), ho.routeTake = true;
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
             // P667: the tick's one ladder-word read. P718: the store revived (P667 had left it inside this comment, so the tick's exit
@@ -1413,7 +1413,7 @@ void CPushMpcFilter::AutoLoop()
                 m_lateralLoggedKey = GraphKey(next);
                 recTag(pm::kActKept), Log(std::format("Auto: {} -> {} is a lateral trade (FG quality and VSR level move opposite ways): kept as it runs; only an input change, a content settle or over budget applies one [P583]", Narrow(GraphKey(cur)), Narrow(GraphKey(next))));
             }
-            if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
+            if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw), ho.routeTake = true;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
             ax = AX::Lateral; continue;
         }
@@ -1441,7 +1441,7 @@ void CPushMpcFilter::AutoLoop()
             af.failed = it != m_failedUpgrades.end(); af.sinceFailedMs = af.failed ? QpcMs(q - it->second) : 0.0;
             if (af.failed && pm::step::FailedUpgradeBarred(true, af.sinceFailedMs)) {
                 recTag(pm::kActUpgradeFailed), Log(std::format("Auto ({}): the upgrade to {} did not hold within the last 5 minutes: the choice stays ({})", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
-                m_routeSeen.Take(rw);
+                m_routeSeen.Take(rw); ho.routeTake = true;
                 ax = AX::RouteBarred; continue;
             }
             m_lastCostChangeQpc = q;   // the measured-cost path waits its 20 s from this switch
@@ -1476,7 +1476,7 @@ void CPushMpcFilter::AutoLoop()
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
         if (plan.latch && !plan.askQ) plan.askQ = Qpc();   // P607 (R-b): the swap was asked; it holds the latch until it opens / retires
         OsdBrief();
-        m_routeSeen.Take(rw);
+        m_routeSeen.Take(rw); ho.routeTake = true;
         // P690 (B2b-2a): an apply under the pending ask (its rebuild is outstanding: the delivery side waits on the 30 s timer)
         m_ladAppliedEpoch = ladTickWord.epoch;
         m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
