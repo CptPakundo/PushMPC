@@ -1,8 +1,9 @@
 // logic/components/operations.h: the operations on one catalogue row (design notes-dr-cm read.md (3)): Install, Repair, Uninstall,
 // Reinstall, Fresh. Pure apart from what the host injects: the file system (pm::update::Fs, the update loop's: Hash "" = missing,
-// Remove) and ONE pinned fetch (Fetch::Get: a pinned file -> its path; every pinned download has the one shape Pinned).
+// RemoveFile: one file, never a folder) and ONE pinned fetch (Fetch::Get: a pinned file -> its path; every pinned download has the one shape Pinned).
 //   Files     the row's pinned files, from the host (false = it cannot resolve the row's source: the operation is refused). A file's
-//             rel is under the install root: an absolute rel, one with "..", or a pin without its sha256 is refused.
+//             rel names a file under the install root: an empty or absolute rel, a "." or ".." part, a trailing separator, or a pin
+//             without its sha256 is refused. A file not removed (a folder, a held file) stops the operation; its record stays.
 //   Execute   the executor: runs the request on <root> and writes the outcome through the store's one writer (Save):
 //     Install   fetch each file whose hash differs; then installed/<by> (a by:user record stays by:user). A user's act wins over an older removal by the user (the way
 //               back from a Setup No); an Auto act never does (refused). Rows it requires that the user removed come back with it.
@@ -31,8 +32,8 @@ struct Result { bool ok = false; std::string why; std::vector<std::string> fetch
 
 inline bool SafePin(const Pinned& p) {
     const fs::path r(p.rel);
-    if (p.rel.empty() || p.sha256.empty() || r.has_root_name() || r.has_root_directory()) return false;
-    for (const auto& c : r) if (c == "..") return false;
+    if (!r.has_filename() || p.sha256.empty() || r.has_root_name() || r.has_root_directory()) return false;
+    for (const auto& c : r) if (c == ".." || c == ".") return false;
     return true;
 }
 inline Result Execute(const fs::path& root, const Request& rq, const Files& files, update::Fs& fsys, Fetch& fetch, const Progress& say) {
@@ -61,10 +62,15 @@ inline Result Execute(const fs::path& root, const Request& rq, const Files& file
     r.ok = true;
     for (size_t i = 0; i < rows.size(); i++) {
         const Item& it = cat[rows[i]];
+        bool gone = true;
+        if (rq.op == Op::Uninstall || rq.op == Op::Reinstall || rq.op == Op::Fresh)
+            for (const Pinned& p : pins[i]) {
+                if (!(gone = fsys.RemoveFile(root / p.rel))) { r.ok = false; r.why = std::string(it.id) + ": could not remove " + p.rel; break; }
+                say("remove", it.id, p.rel); r.removed.push_back(p.rel);
+            }
+        if (!gone) break;   // a file still there (a folder, a file a player holds): its record stays as it was
         Record& rec = s[it.id];
         const By by = rq.op != Op::Uninstall && (rq.op == Op::Repair || rec.by == By::User) ? rec.by : rq.by;
-        if (rq.op == Op::Uninstall || rq.op == Op::Reinstall || rq.op == Op::Fresh)
-            for (const Pinned& p : pins[i]) { fsys.Remove(root / p.rel); say("remove", it.id, p.rel); r.removed.push_back(p.rel); }
         if (rq.op == Op::Uninstall) { rec = { Status::Removed, by, by == By::User ? "removed by the user" : "removed by Auto" }; continue; }
         std::string bad;
         for (const Pinned& p : pins[i]) {

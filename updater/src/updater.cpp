@@ -762,6 +762,7 @@ struct WinFs : update::Fs {
     bool Move(const fs::path& a, const fs::path& b) override { EnsureDir(ParentDir(W(b))); return MoveDir(W(a), W(b)); }
     bool Exists(const fs::path& p) override { return DirExists(W(p)); }
     void Remove(const fs::path& p) override { RemoveTree(W(p)); }
+    bool RemoveFile(const fs::path& p) override { const DWORD e = DeleteFileW(W(p).c_str()) ? 0 : GetLastError(); return !e || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND; }
     std::string Hash(const fs::path& p) override { std::string h; return Sha256File(W(p), h) ? h : std::string(); }
 };
 // the check each row's check type names; Before runs on the installed unit (its own result is the baseline)

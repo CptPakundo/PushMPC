@@ -163,6 +163,7 @@ struct Fs {
     virtual bool Move(const fs::path& from, const fs::path& to) = 0;
     virtual bool Exists(const fs::path& p) = 0;
     virtual void Remove(const fs::path& p) = 0;
+    virtual bool RemoveFile(const fs::path&) { return false; }   // one file, never a folder; missing = removed; false = not removed
     virtual std::string Hash(const fs::path& file) = 0;   // SHA-256 hex in the updater
     virtual ~Fs() = default;
 };

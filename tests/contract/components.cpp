@@ -65,6 +65,7 @@ LOGIC_MODULE(components)
         bool Move(const fs::path& a, const fs::path& b) override { std::error_code e; fs::rename(a, b, e); return !e; }
         bool Exists(const fs::path& p) override { return fs::exists(p); }
         void Remove(const fs::path& p) override { std::error_code e; fs::remove_all(p, e); }
+        bool RemoveFile(const fs::path& p) override { std::error_code e; return !fs::is_directory(p) && (fs::remove(p, e), !e); }
         std::string Hash(const fs::path& p) override { return fs::exists(p) ? ReadFile(p) : std::string(); }
     } disk;
     struct FileUrl : Fetch {
@@ -102,6 +103,13 @@ LOGIC_MODULE(components)
     CHECK(run(Op::Uninstall, "xess").ok);
     const Result re = run(Op::Reinstall, "xess"), fr = run(Op::Fresh, "xess");
     CHECK_EQ(re.removed.size() == 2 && re.fetched.size() == 2 && fr.removed.size() == 2 && fr.fetched.size() == 2 && rec("xess") == "installed/user" ? std::string() : "reinstall and fresh remove then fetch: got " + rec("xess"), std::string());
+    // a pin can only name a file: a "." pin is refused, a folder pin removes nothing and the record stays installed
+    rels = { "." };
+    const Result dot = run(Op::Uninstall, "xess");
+    CHECK_EQ(!dot.ok && dot.why.rfind("a pinned file outside", 0) == 0 && fs::exists(inst / "runtime/xess/a.dll") ? std::string() : "a dot pin is refused: got " + dot.why, std::string());
+    rels = { "runtime/xess" };
+    const Result dir = run(Op::Uninstall, "xess");
+    CHECK_EQ(!dir.ok && fs::exists(inst / "runtime/xess/a.dll") && rec("xess") == "installed/user" ? std::string() : "a folder pin is not removed: got " + rec("xess"), std::string());
     std::error_code ec; fs::remove_all(root, ec);
 
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused
