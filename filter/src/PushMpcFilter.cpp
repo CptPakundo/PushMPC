@@ -1158,6 +1158,7 @@ void CPushMpcFilter::AutoLoop()
             std::lock_guard<std::mutex> lk(m_autoLock);
             cur = m_applied; appliedS = m_appliedSettings; appliedD = m_appliedDisplay; appliedSrc = m_appliedSrc;
         }
+        const bool displayMoved = !(d == appliedD);   // a09 (c): read once (d: this tick's display answer, held in seen; appliedD: the copy above)
         // W3c-2: NR Auto's switch-off released at a scene cut and NR still running: applied at once (the clamp below), not
         // after the measured-cost path's waits
         const bool nrDue = pm::NrCutDue(nr.hold.state, cur.nr != 0);
@@ -1211,10 +1212,10 @@ void CPushMpcFilter::AutoLoop()
         whyIn.inputs = inputs; whyIn.inputsBase = inputsBase; whyIn.ask = askInput; whyIn.askLowered = askLowered;
         whyIn.settings = !(s == appliedS); whyIn.capChanged = s.autoCap != appliedS.autoCap;
         whyIn.capDown = s.autoCap != 0 && (appliedS.autoCap == 0 || s.autoCap < appliedS.autoCap);
-        whyIn.display = !(d == appliedD); whyIn.battery = d.battery != appliedD.battery; whyIn.onBattery = d.battery; whyIn.vrr = d.vrr != appliedD.vrr;
+        whyIn.display = displayMoved; whyIn.battery = d.battery != appliedD.battery; whyIn.onBattery = d.battery; whyIn.vrr = d.vrr != appliedD.vrr;
         whyIn.rate = rateSerial != rateSeen;
         const int rateKey = int(std::lround(m_rate.load() * 100.0));
-        if (pm::RateRecallAsks(inputsBase, rateSerial != rateSeen, s == appliedS && d == appliedD, ladTickWord.costAsk, plan.hold.latched)) {   // P713 (d)
+        if (pm::RateRecallAsks(inputsBase, rateSerial != rateSeen, s == appliedS && !displayMoved, ladTickWord.costAsk, plan.hold.latched)) {   // P713 (d)
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
             if (const RateGraph* rg = pm::RateGraphRecall(m_rateGraphs, rateKey, s, d)) {   // P718: the lookup as a pure helper (row)
@@ -1384,7 +1385,7 @@ void CPushMpcFilter::AutoLoop()
         // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::reload::SwapRetry), and after its last try
         // stays off (the running graph plays on); a display change is never held (it rebuilds in place)
         bool swapRetryDue = false;   // CAD-13: the dropped plan's back-off ran out: asked again (below: no measured-cost wait)
-        if (const uint64_t key = std::hash<std::wstring>{}(GraphKey(next)); d == appliedD) {
+        if (const uint64_t key = std::hash<std::wstring>{}(GraphKey(next)); !displayMoved) {
             pm::reload::SwapRetry::Gate g; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); g = m_swapRetry.At(key, QpcMs(Qpc()), inputsBase && !capOnlyInput); tries = m_swapRetry.tries; }   // CAD-12: an input change starts the tries afresh (before the hold, so a held plan asked again applies)
             swapRetryDue = g == pm::reload::SwapRetry::Gate::Due;
             if (swapRetryDue) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::reload::SwapRetry::kTries));
@@ -1440,7 +1441,7 @@ void CPushMpcFilter::AutoLoop()
         m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(std::hash<std::wstring>{}(GraphKey(next)), true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(plan.capRead.raw, plan.capRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
         if (pm::step::HoldsSwapFresh(inputsBase, capAlone)) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }   // P464: the cap alone is no reason to try the hold flags' swap again (the cap step kept them)
-        if (!(d == appliedD)) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
+        if (displayMoved) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
         m_holdsOnlyPending = holdsViaSwap;
         m_settingsPending = true;
         SetEvent(m_hSubmit);
