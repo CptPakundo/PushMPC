@@ -27,12 +27,8 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         Pending& p = pendingIn.front();
         DiffStats d, d2;
         bool isHeld = false, have2 = false, repeat = false;
-        // the route not armed (the flash test only): both reads without a CPU wait unless one is due (HeldFrames.h
-        // TransientReadMustWait); the same numbers in the same order, so the hold decision is unchanged
         const bool lazy = route.transientOnly(routeReads());
         if (lazy) {
-            // round 9: the rule one source interval ahead of the deadline, unless the test-only switch takes it out
-            // (HeldReads::aheadOn: the reads then wait at the deadline itself, final)
             const bool ahead = !final && testReads.aheadOn() && on_.pastDeadline(SourceIntervalMs(*on_.config, *on_.interval));
             const bool wait = TransientReadMustWait(final, ahead, pendingIn.size() + on_.grain->gmQHeldN(), pushmpc::HeldDetector::kResults);
             testReads.aheadWait(ahead && !TransientReadMustWait(final, false, pendingIn.size() + on_.grain->gmQHeldN(), pushmpc::HeldDetector::kResults));
@@ -47,12 +43,6 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
                 if (isHeld) ++st.heldFrames;
             }
         } else if (p.compared) {
-            // round 12: no CPU wait while the GPU has not answered, unless it has to (HeldFrames.h ArmedReadMustWait):
-            // the frame stays at the head and the next poll or submit reads it. A result that is not there at all
-            // (never recorded, overwritten) is answered at once as "not comparable", with no read and no wait (a wait
-            // would not bring it; the read that waited answered the same)
-            // P351 (HeldFrames.h ArmedReadModeOf): in the deadline state (deadlineOnly) no read waits: a result not in
-            // yet keeps the frame at the head while older frames are queued, else the frame goes as not comparable
             const bool oldestQueued = waiting.empty() && !repair.busy();
             const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size() + on_.grain->gmQHeldN(), pushmpc::HeldDetector::kResults);
             const bool wait = mode == ArmedReadMode::Wait;
@@ -72,7 +62,6 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
                 }
                 if (testReads.waited() != waitedBefore) testReads.waitedAt(final);
             }
-            // a partly changed frame stays with the graph (where the source repair runs its held parts are repaired)
             isHeld = IsHeld(d, route.heldTolerant());
             repeat = on_.repeatOf(d.valid, d);
             if (wantGrid) { planner.queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat); }
@@ -91,12 +80,10 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         gateFeed.feed(RouteFeed::kSiteQueue, p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
         const uint64_t seq = p.seq;
         repair.ingested(seq, p.slot);
-        // repair mode: a held frame is repaired, not dropped (its parts get their in-betweens at the source rate)
         // round 17: without a span stream the re-timer drops a held frame (its slot then shows the span's generated
         // frame) only where the repair gate would let a whole-frame lay-in through: the drawn evidence, a phase-locked
         // repeat or a held frame inside a locked cadence. MEASURED: on a game capture with irregular dropped frames this
         // path dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held).
-        // Round 18: Animation On no longer opens it (ContentGate), as for the lay-ins
         const bool dropOk = RepairGate(haveSettings && route.animationGate(settings.heldFrames), true, repeat, route.cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
         for (const auto& [gone, pts] : tested(isHeld && route.retimingOn(routeReads()) && !repairMode() && holdRetimeWanted() && dropOk, multiplier)) {
             ++st.heldDropped;
@@ -111,8 +98,6 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
     for (;;) {
         if (!(graph && graph->nextFrameSlotAvailable())) { heldBy = kHeadSlot; break; }
         if (repair.busy()) {
-            // round 7 (RepairSequence.h): the frame taken for the graph while its repair runs; its steps all run here
-            // (each lay-in right after the D3D11 context's GPU wait for its span work), then it goes to the graph
             bool done = false;
             if (const int rr = repair.repairAdvance(done); rr != PUSHCORE_OK) return rr;
             if (!done) { heldBy = kHeadRepair; break; }
@@ -124,9 +109,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         }
         if (readyGraph.empty()) { heldBy = pendingIn.empty() ? kHeadAhead : kHeadRead; break; }
         const ReadyGraph r = readyGraph.front();
-        // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
-        // P437 (HeldFrames.h PlanGateDeadline): in a drain the plan gate takes the presentation deadline too (the armed
-        // reads keep their drain mode); pastDeadline() is asked only while draining
+        // pastDeadline() is asked only while draining (HeldFrames.h PlanGateDeadline)
         if (repairMode() || route.holdActive(routeReads())) {
             const bool draining = drainGate.On();
             const bool planDeadline = PlanGateDeadline(final, deadlineOnly, draining, draining && on_.pastDeadline(0.0));
@@ -147,14 +130,10 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         Pending& p = *got;
         // every frame in repair mode (a01e74f repaired only frames whose pair spanned one source frame and only after
         // a 96-frame gate on wholly held frames: 3 of 300 frames on TV anime, where an offline replay finds 400 of 900).
-        // Round 7: the repair runs as a sequence (SourceRepairStage::begin, then repairAdvance at the top of this loop); the frame
-        // goes to the graph once every step's lay-in was issued (on the old path in the same pass)
         if (repairMode() && r.gap == 1) { repair.begin(std::move(p), r); continue; }
         else if (route.holdActive(routeReads())) {   // the hold plans only (no repair)
             PlanResult hp;
-            // P44: Camera only runs no source repair, so the drawn evidence (the only input of the content gate, holdAnimNow
-            // below) is pushed here, once per frame with a plan as repairWith does. Scoped to Camera only: a Full graph
-            // without the repair (no span stream) keeps its behaviour
+            // P44 (HoldPlan.h CameraOnlyEvidence): Camera only pushes the drawn evidence here, once per frame with a plan
             if (hold.takePlan(planner, route, marks, settings.heldFrames, p.seq, hp) && !repairMode() && cameraOnlyEvidence()) route.pushDrawnEvidence(hp, p.seq, p.pts, planner.trace());
         }
         else if (route.transientOnly(routeReads())) {
@@ -173,7 +152,6 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         if (rc != PUSHCORE_OK) return rc;
     }
     headHeldAccount(queued(repair.busy()) ? heldBy : kHeadFree);
-    // P437 (log only): in a drain, the head held > 20 ms for any reason, once per frame (plan vs graph slot told apart)
     if (drainGate.On() && heldBy > 0 && queued(repair.busy())) {
         const uint64_t hs = !readyGraph.empty() ? readyGraph.front().seq : repair.busy() ? repair.frame().seq : !pendingIn.empty() ? pendingIn.front().seq : UINT64_MAX;
         if (hs != p437HeadSeq || heldBy != p437HeadWhy) { p437HeadSeq = hs; p437HeadWhy = heldBy; p437HeadSince = Clock::now(); p437HeadLogged = false; }
