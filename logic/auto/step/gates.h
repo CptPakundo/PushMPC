@@ -243,6 +243,7 @@ struct AutoFacts {
     bool inputs = false, gone = false, routeDue = false, grown = false, smootherAuto = false, growStep = false, nrDue = false, same = false, heldEnd = false;
     bool lateral = false, contentChange = false, overNow = false, up = false, capOnlyInput = false, askLowered = false, inputsBase = false, partSame = true;
     SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false;   // S2e: the retry state as the tick read it (before its At)
+    bool swapOpen = false, preHoldSame = false; int64_t appliedEpoch = -1; int appliedAsk = 0;   // S3b: the ladder's cost-seen view (a swap open, the plan before the holds, the last apply's epoch and ask)
     bool failed = false; double sinceFailedMs = 0.0; CostWaitFacts cost{};
 };
 inline bool NrKeepDue(bool inputs, bool routeDue, bool growStep, bool nrDue) { return ApplyPathOf(inputs, routeDue, growStep, nrDue, false) == ApplyPath::NrCut; }
@@ -253,9 +254,12 @@ struct InputTerms { bool capOnly, fresh; };
 inline InputTerms InputTermsOf(const AutoFacts& f) { return { f.capOnlyInput || (f.askLowered && !f.inputsBase) || f.heldEnd, f.inputsBase && !f.capOnlyInput }; }
 // S3a: the tick's output (as TickOut): the exit and the state the host carries: the swap retry after its gate (the facts' copy when the
 // gate is not reached; Asked at an apply of a due plan), its gate, and costChanged = the measured-cost path's 20 s restart (the host's stamp);
-// S3b: routeTake = the tick takes the route's reading as seen (the host's RouteSeen::Take)
+// S3b: routeTake = the tick takes the route's reading as seen (the host's RouteSeen::Take); ladSeen = the ladder's cost-seen word: Store
+// ladSeenWord on the same graph (P690/P795), Unhold a held answer once the plan differs (the host's compare-exchange); heldAsk = the held ask after it
+enum class LadderSeenAct : uint8_t { None, Store, Unhold };
 struct AutoOut {
     AutoExit exit = AutoExit::Unset; SwapRetry retry{}; SwapRetry::Gate retryGate = SwapRetry::Gate::None; bool costChanged = false, routeTake = false;
+    LadderSeenAct ladSeen = LadderSeenAct::None; uint64_t ladSeenWord = 0; int heldAsk = 0;
     bool operator==(const AutoOut&) const = default;
 };
 inline AutoOut AutoGate(const AutoFacts& f)
@@ -272,7 +276,13 @@ inline AutoOut AutoGate(const AutoFacts& f)
     const RouteVerdicts rv = RouteVerdictsOf(f.routeDue, f.grown, f.smootherAuto, false, f.inputs, f.gone, f.nrDue); const bool route = f.routeDue || f.grown || f.gone;
     o.routeTake = rv.take || (rv.grew && !f.growStep);   // a growth nothing decides, or one Decide keeps: taken at once
     if (rv.stays) return out(AutoExit::RouteStays, true, true);
-    if (f.same) return out(AutoExit::SameLeave, false, route);   // P718: the same-graph tick always ends there (LadderSameGraphTick's leave)
+    if (f.same) {   // P718: the same-graph tick always ends there (LadderSameGraphTick's leave)
+        const int code = t.costPending ? t.costAsk : 0; const bool held = code > 0 && LadderCostHeldNow(true, f.preHoldSame);
+        o.ladSeen = LadderSeenAct::Store; o.heldAsk = held ? code : 0;
+        o.ladSeenWord = LadderCostSeenPack({ t.epoch, code, LadderCostSameNow(true, f.swapOpen, t.epoch, f.appliedEpoch), LadderCostAppliedNow(t.epoch, code, f.appliedEpoch, f.appliedAsk), held });
+        return out(AutoExit::SameLeave, false, route);
+    }
+    o.ladSeen = LadderSeenAct::Unhold;   // P795: the plan differs: a held answer is taken back
     if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) return out(AutoExit::Lateral, false, route);
     if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, InputTermsOf(f).capOnly, t.pos)) return out(AutoExit::UpgradeHeld);
     if (!f.displayMoved) o.retryGate = o.retry.At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh);

@@ -804,7 +804,7 @@ void CPushMpcFilter::AutoLoop()
         using AX = pm::step::AutoExit; pm::step::AutoFacts af; AX ax = AX::Unset; pm::step::AutoOut ho;
         pm::AtExit autoShadow{ [&, cost0 = m_lastCostChangeQpc] {
             const int64_t t0 = Qpc(); const pm::step::AutoOut o = pm::step::AutoGate(af); const double us = QpcMs(Qpc() - t0) * 1000.0; ho.exit = ax; ho.costChanged = m_lastCostChangeQpc != cost0 && m_lastCostChangeQpc != 0;
-            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {} take {}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {} take {}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, o.routeTake, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, ho.routeTake, us, m_autoShadow.mism, m_autoShadow.ticks));
+            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, o.routeTake, int(o.ladSeen), o.ladSeenWord, o.heldAsk, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, ho.routeTake, int(ho.ladSeen), ho.ladSeenWord, ho.heldAsk, us, m_autoShadow.mism, m_autoShadow.ticks));
         } };
         if ((af.quick = m_quickPhase)) { ax = AX::Quick; continue; }   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
@@ -1380,10 +1380,10 @@ void CPushMpcFilter::AutoLoop()
         if (planSame) {
             // P690 (B2b-2a): Auto's view under the pending ask: the plan equals the running graph (no swap open, not the epoch it applied on)
             const int seenCode = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: + applied (an apply under this ask on this epoch)
-            const bool heldNow = pm::LadderCostHeldNow(true, pm::SameGraph(preHold, cur));   // P795: same only after the holds
-            m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, seenCode, pm::LadderCostSameNow(true, m_trSwapOpen.load(), ladTickWord.epoch, m_ladAppliedEpoch),
-                                                     pm::LadderCostAppliedNow(ladTickWord.epoch, seenCode, m_ladAppliedEpoch, m_ladAppliedAsk), seenCode > 0 && heldNow });
-            m_ladHeldAsk = seenCode > 0 && heldNow ? seenCode : 0;
+            const bool heldNow = pm::LadderCostHeldNow(true, af.preHoldSame = pm::SameGraph(preHold, cur));   // P795: same only after the holds
+            ho.ladSeenWord = m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, seenCode, pm::LadderCostSameNow(true, af.swapOpen = m_trSwapOpen.load(), ladTickWord.epoch, af.appliedEpoch = m_ladAppliedEpoch),
+                                                     pm::LadderCostAppliedNow(ladTickWord.epoch, seenCode, m_ladAppliedEpoch, af.appliedAsk = m_ladAppliedAsk), seenCode > 0 && heldNow });
+            ho.heldAsk = m_ladHeldAsk = seenCode > 0 && heldNow ? seenCode : 0; ho.ladSeen = pm::step::LadderSeenAct::Store;
             if (routeDue) recTag(pm::kActReCost), LogChoice((routeWhy + "; the choice stays").c_str(), c);
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw), ho.routeTake = true;
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
@@ -1398,7 +1398,7 @@ void CPushMpcFilter::AutoLoop()
         // P809: a held lowering's hold ended with no input: lands as the lowered-ask input (read before the clear below; one tick)
         const bool heldEnd = af.heldEnd = pm::LadderHeldEndBypass(m_ladHeldAsk, ladTickWord.costAsk, ladTickWord.costPending, !planSame, inputs, m_ladSwapLatch);
         // P795: the plan differs from the running graph now: a held answer from an earlier tick is taken back (the pending timer runs again)
-        m_ladHeldAsk = 0;
+        m_ladHeldAsk = 0; ho.ladSeen = pm::step::LadderSeenAct::Unhold;
         if (uint64_t sv = m_ladCostSeen.load(), nv = pm::LadderCostSeenPack(pm::LadderCostSeenUnheld(pm::LadderCostSeenUnpack(sv))); nv != sv)
             m_ladCostSeen.compare_exchange_strong(sv, nv);   // never over a fresh ask's zero (the delivery side's P694 store)
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
