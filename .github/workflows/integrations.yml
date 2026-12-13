@@ -2112,10 +2112,10 @@ jobs:
         with: { name: win-vendor-swap-logs, path: "${{ runner.temp }}/*.txt\n${{ runner.temp }}/swap-logs" }
 
   # with the release build (dispatch) its native hook goes into the tarball: Arch's mpv then takes the hook route; a
-  # push run tests the VapourSynth route
+  # push run tests the VapourSynth route; a dispatch needs the resolved release (none: skipped, the run is red at the resolver)
   linux-setup:
     needs: [pick, release-artifact]
-    if: ${{ !cancelled() && needs.pick.outputs.setup == 'true' }}
+    if: ${{ !cancelled() && needs.pick.outputs.setup == 'true' && (github.event_name != 'workflow_dispatch' || needs.release-artifact.result == 'success') }}
     runs-on: ubuntu-24.04
     container: archlinux:latest
     timeout-minutes: 80   # ncnn from source on a cold machine
@@ -2125,7 +2125,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         if: needs.release-artifact.outputs.run != ''
-        continue-on-error: true
         with:
           name: pushmpc-kodi-Linux
           path: /tmp/kodi-art
@@ -2133,7 +2132,6 @@ jobs:
           github-token: '${{ github.token }}'
       - uses: actions/download-artifact@v4
         if: needs.release-artifact.outputs.run != ''
-        continue-on-error: true
         with:
           name: mpvnative-hook-ubuntu-24.04
           path: /tmp/mpvnative-art
