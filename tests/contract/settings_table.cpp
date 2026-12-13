@@ -35,23 +35,26 @@ LOGIC_MODULE(settings_table) {
     CHECK(pm::ParseChoice(st::kWords_sharper, L"1", 1, 4, pm::kAuto) == 1);   // Sharper has a level 1 (the rows' 1 = Off of Smoother: settings_rows)
     // a word only a settings file takes (Upscaler Off) reaches neither the registry's reader nor an option, which looks in the word list
     CHECK(read("Upscaler", L"Off", st::kTable).upscaler == pm::Upscaler::Auto && pm::FromWord(st::kWords_upscaler, L"off", pm::Upscaler::Auto) == pm::Upscaler::Auto);
-    // user card 12-13 "yes/no everywhere": on every row with an On and an Off, yes / TRUE and no / False are the row's own On / Off (cleanUp:
-    // On = Custom), through the wire (VLC, options) and the registry read; the row's default is the other one, so a dropped word is seen
+    // user card 12-13 "yes/no everywhere": on every row with an Off, yes / TRUE and no / False are the row's own On / Off by name (cleanUp:
+    // On = Custom), through the wire (VLC, options) and the registry read; a row without an On keeps yes / TRUE unknown (Parse refuses, the
+    // default stays). The default is the other meaning, else a word that is not Off, so a dropped or a wrong word is seen
     std::copy(std::begin(st::kTable), std::end(st::kTable), t);
     for (int i = 0; i < st::kCount; ++i) {
         const st::Desc& d = st::kTable[i];
         const st::Word *on = pm::wire::FindWord(d.words, d.nWords, std::string_view("On")), *off = pm::wire::FindWord(d.words, d.nWords, std::string_view("Off"));
-        if (!on || !off) continue;
+        const st::Word* notOff = std::find_if(d.words, d.words + d.nWords, [&](const st::Word& w) { return off && !w.means && w.v != off->v; });
+        if (!off || (off->means && !*off->means) || notOff == d.words + d.nWords) continue;   // a text row's Off is its empty name: no alias
         for (const auto& [word, yes] : {std::pair{std::string_view("yes"), true}, {"TRUE", true}, {"no", false}, {"False", false}}) {
             const auto row = [&](bool ok, const char* reader) { logic_test::Report(lt_counts_, ok, "yes / no = the row's On / Off", __FILE__, __LINE__, std::string(d.field) + " " + reader + " " + std::string(word)); };
+            const st::Word *want = yes ? on : off, *other = want && on ? (yes ? off : on) : notOff;
             int wire = -99;
-            row(pm::wire::Parse(d, word, wire) && wire == (yes ? on : off)->v, "wire");
+            row(want ? pm::wire::Parse(d, word, wire) && wire == want->v : !pm::wire::Parse(d, word, wire), "wire");
             if (!pm::stored::Stored(d)) continue;
-            t[i].def = yes ? "Off" : "On";
+            t[i].def = other->word;
             pm::Settings got = pm::stored::Read([&](const char* n) { return pm::stored::Value{ std::string_view(n) == d.key ? std::wstring(word.begin(), word.end()) : L"" }; }, t);
             double v = -99;
             st::Visit(got, i, [&](const auto& m) { if constexpr (!pm::stored::kText<std::remove_cvref_t<decltype(m)>>) v = double(m); });
-            row(v == (yes ? on : off)->v, "registry");
+            row(v == (want ? want : other)->v, "registry");
             t[i].def = d.def;
         }
     }
