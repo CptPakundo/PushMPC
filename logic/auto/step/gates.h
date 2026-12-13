@@ -229,6 +229,7 @@ struct SwapRetry {
         return tries == 0 || k != key || asked ? Gate::None : Gate::Due;
     }
     void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
+    bool operator==(const SwapRetry&) const = default;
 };
 
 // a10 (S2b): the 1 s Auto tick's exits in its order (its 13 early `continue`s, then the apply) as one pure step. The host fills what each
@@ -250,25 +251,35 @@ inline bool NrKeepDue(bool inputs, bool routeDue, bool growStep, bool nrDue) { r
 // than the cap alone starts the swap tries afresh (before the hold, so a held plan asked again applies)
 struct InputTerms { bool capOnly, fresh; };
 inline InputTerms InputTermsOf(const AutoFacts& f) { return { f.capOnlyInput || (f.askLowered && !f.inputsBase) || f.heldEnd, f.inputsBase && !f.capOnlyInput }; }
-inline AutoExit AutoGate(const AutoFacts& f)
+// S3a: the tick's output (as TickOut): the exit and the state the host carries: the swap retry after its gate (the facts' copy when the
+// gate is not reached; Asked at an apply of a due plan), its gate, and costChanged = the measured-cost path's 20 s restart (the host's stamp)
+struct AutoOut {
+    AutoExit exit = AutoExit::Unset; SwapRetry retry{}; SwapRetry::Gate retryGate = SwapRetry::Gate::None; bool costChanged = false;
+    bool operator==(const AutoOut&) const = default;
+};
+inline AutoOut AutoGate(const AutoFacts& f)
 {
-    if (f.quick) return AutoExit::Quick;
-    if (!f.display) return AutoExit::NoDisplay;
-    if (!GraphSteady(f.graph) || f.legacy || f.health) return AutoExit::NotSteady;
-    if (f.dropped) return AutoExit::Dropped;
+    AutoOut o; o.retry = f.retry;
+    const auto out = [&o](AutoExit e, bool cost = false) { o.exit = e; o.costChanged = cost; return o; };
+    if (f.quick) return out(AutoExit::Quick);
+    if (!f.display) return out(AutoExit::NoDisplay);
+    if (!GraphSteady(f.graph) || f.legacy || f.health) return out(AutoExit::NotSteady);
+    if (f.dropped) return out(AutoExit::Dropped);
     const LadderWord& t = f.tickWord; const LadderWord& n = f.nowWord;
-    if (LadderPlanStale(t.epoch, t.cap, t.costAsk, t.costPending, n.epoch, n.cap, n.costAsk, n.costPending)) return AutoExit::Stale;
-    if (UpgradeDidNotHold(f.upArmed, f.upSinceMs, f.upPos)) return AutoExit::UpgradeBack;
-    if (RouteVerdictsOf(false, false, false, false, f.inputs, f.gone, f.nrDue).stays) return AutoExit::RouteStays;
-    if (f.same) return AutoExit::SameLeave;   // P718: the same-graph tick always ends there (LadderSameGraphTick's leave)
-    if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) return AutoExit::Lateral;
-    if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, InputTermsOf(f).capOnly, t.pos)) return AutoExit::UpgradeHeld;
-    const SwapRetry::Gate retry = f.displayMoved ? SwapRetry::Gate::None : SwapRetry(f.retry).At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh);
-    if (retry == SwapRetry::Gate::Hold) return AutoExit::RetryHold;
+    if (LadderPlanStale(t.epoch, t.cap, t.costAsk, t.costPending, n.epoch, n.cap, n.costAsk, n.costPending)) return out(AutoExit::Stale);
+    if (UpgradeDidNotHold(f.upArmed, f.upSinceMs, f.upPos)) return out(AutoExit::UpgradeBack, true);
+    if (RouteVerdictsOf(false, false, false, false, f.inputs, f.gone, f.nrDue).stays) return out(AutoExit::RouteStays, true);
+    if (f.same) return out(AutoExit::SameLeave);   // P718: the same-graph tick always ends there (LadderSameGraphTick's leave)
+    if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) return out(AutoExit::Lateral);
+    if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, InputTermsOf(f).capOnly, t.pos)) return out(AutoExit::UpgradeHeld);
+    if (!f.displayMoved) o.retryGate = o.retry.At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh);
+    if (o.retryGate == SwapRetry::Gate::Hold) return out(AutoExit::RetryHold);
     const ApplyPath path = ApplyPathOf(f.inputs, f.routeDue, f.growStep, f.nrDue, f.heldEnd);
-    if (path == ApplyPath::Route && FailedUpgradeBarred(f.failed, f.sinceFailedMs)) return AutoExit::RouteBarred;
-    if (path == ApplyPath::None && !f.inputs && retry != SwapRetry::Gate::Due && !f.partSame && CostPathWaits(f.cost)) return AutoExit::CostWaits;
-    return AutoExit::Apply;
+    if (path == ApplyPath::Route && FailedUpgradeBarred(f.failed, f.sinceFailedMs)) return out(AutoExit::RouteBarred);
+    const bool regular = path == ApplyPath::None && !f.inputs && o.retryGate != SwapRetry::Gate::Due && !f.partSame;   // the measured-cost path
+    if (regular && CostPathWaits(f.cost)) return out(AutoExit::CostWaits);
+    if (o.retryGate == SwapRetry::Gate::Due) o.retry.Asked(f.retryKey, true);   // CAD-14: the due plan is handed over
+    return out(AutoExit::Apply, regular || path == ApplyPath::Route || path == ApplyPath::Grow || path == ApplyPath::NrCut);
 }
 
 }  // namespace pm::step

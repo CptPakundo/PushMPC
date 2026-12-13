@@ -799,12 +799,12 @@ void CPushMpcFilter::AutoLoop()
         ++tick;
         pm::AutoTag recTag;   // S2a: the tick's record row (log-only), written at every exit of the tick; S2a-2: the actions + Decide's inputs
         pm::AtExit recRow{ [&] { RecRow("plan", m_quickPhase ? pm::kRecQuick : 0, recTag.dec, recTag.Action().c_str(), recTag.why.c_str()); } };
-        // a10 (S2b): the tick's exits through one pure step (gates.h AutoGate) beside this composition, from the facts the gates read here;
-        // this composition decides, a differing exit (or one left unnamed) is logged with the entry's time (the 1st, 2nd, 4th, ... mismatch)
-        using AX = pm::step::AutoExit; pm::step::AutoFacts af; AX ax = AX::Unset;
-        pm::AtExit autoShadow{ [&] {
-            const int64_t t0 = Qpc(); const AX e = pm::step::AutoGate(af); const double us = QpcMs(Qpc() - t0) * 1000.0;
-            if (m_autoShadow.Count(e == ax, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {}, the tick took exit {}; entry {:.1f} us; mismatch {} of {} ticks", int(e), int(ax), us, m_autoShadow.mism, m_autoShadow.ticks));
+        // a10 (S2b): the tick's output through one pure step (gates.h AutoGate) beside this composition, from the facts the gates read here; S3a: exit
+        // + carried state (ho: the retry after its gate, the gate, a cost stamp); this composition decides, a differing output is logged (1st, 2nd, 4th, ...)
+        using AX = pm::step::AutoExit; pm::step::AutoFacts af; AX ax = AX::Unset; pm::step::AutoOut ho;
+        pm::AtExit autoShadow{ [&, cost0 = m_lastCostChangeQpc] {
+            const int64_t t0 = Qpc(); const pm::step::AutoOut o = pm::step::AutoGate(af); const double us = QpcMs(Qpc() - t0) * 1000.0; ho.exit = ax; ho.costChanged = m_lastCostChangeQpc != cost0 && m_lastCostChangeQpc != 0;
+            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{} gate {} cost {}, the tick took exit {} retry {}/{}/{} gate {} cost {}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, int(ax), ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, us, m_autoShadow.mism, m_autoShadow.ticks));
         } };
         if ((af.quick = m_quickPhase)) { ax = AX::Quick; continue; }   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
@@ -1424,7 +1424,7 @@ void CPushMpcFilter::AutoLoop()
         bool swapRetryDue = false;   // CAD-13: the dropped plan's back-off ran out: asked again (below: no measured-cost wait)
         af.displayMoved = displayMoved;   // S2e: AutoGate rules the retry from a copy of its state, the key, the clock and the inputs
         if (const uint64_t key = af.retryKey = std::hash<std::wstring>{}(GraphKey(next)); !displayMoved) {
-            pm::step::SwapRetry::Gate g; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); af.retry = m_swapRetry; g = m_swapRetry.At(key, af.retryNowMs = QpcMs(Qpc()), pm::step::InputTermsOf(af).fresh); tries = m_swapRetry.tries; }   // CAD-12: an input change starts the tries afresh (before the hold, so a held plan asked again applies)
+            pm::step::SwapRetry::Gate g; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); af.retry = m_swapRetry; ho.retryGate = g = m_swapRetry.At(key, af.retryNowMs = QpcMs(Qpc()), pm::step::InputTermsOf(af).fresh); ho.retry = m_swapRetry; tries = m_swapRetry.tries; }   // CAD-12: an input change starts the tries afresh (before the hold, so a held plan asked again applies)
             swapRetryDue = g == pm::step::SwapRetry::Gate::Due;
             if (swapRetryDue) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::step::SwapRetry::kTries));
             if (g == pm::step::SwapRetry::Gate::Hold) {
@@ -1481,7 +1481,7 @@ void CPushMpcFilter::AutoLoop()
         m_ladAppliedEpoch = ladTickWord.epoch;
         m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
         m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
-        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(std::hash<std::wstring>{}(GraphKey(next)), true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(plan.capRead.raw, plan.capRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
+        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(af.retryKey, true), ho.retry.Asked(af.retryKey, true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(plan.capRead.raw, plan.capRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
         if (pm::step::HoldsSwapFresh(inputsBase, capAlone)) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }   // P464: the cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         if (displayMoved) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
         m_holdsOnlyPending = holdsViaSwap;
