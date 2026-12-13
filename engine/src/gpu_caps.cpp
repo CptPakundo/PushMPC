@@ -43,7 +43,7 @@ std::wstring driverVersionOf(const LUID& luid) {
 // gate is NGX's feature table). Eligible when the files are there; on only after its self-test passed on this adapter
 // and driver (tests\gtx16-vsr-manual.ps1 runs pushmpc\tools\vsr_gate_probe and records the result), or forced on.
 // Off switch PUSHMPC_DISABLE_GTX16VSR=1 / Unlocks\Gtx16Vsr = 0. The decision goes to the log and to reason[RTX_VSR].
-pmu::UnlockDecision gtx16VsrDecision(const DXGI_ADAPTER_DESC1& d, bool files) {
+static pmu::UnlockDecision gtx16VsrDecision(const DXGI_ADAPTER_DESC1& d, bool files) {
     std::wstring src;
     const pmu::UnlockMode mode = pmu::ReadUnlockMode(pmu::Unlock::Gtx16Vsr, &src);
     const pmu::SelfTest t = pmu::ReadSelfTest(pmu::Unlock::Gtx16Vsr, pmu::SelfTestKey(d.VendorId, d.DeviceId, driverVersionOf(d.AdapterLuid)));
@@ -52,7 +52,7 @@ pmu::UnlockDecision gtx16VsrDecision(const DXGI_ADAPTER_DESC1& d, bool files) {
 // The GPUs the community DLSS-G port serves: Turing (compute capability 7.5), i.e. RTX 20 and the GTX 16 chips TU116 /
 // TU117 (no tensor cores: the same SM 7.5 instruction set, the matrix work runs on their FP16 units, as for Gtx16Vsr;
 // unproven upstream, so only the self-test decides)
-bool turingPortGpu(uint32_t vendor, uint32_t device, uint32_t fam) {
+static bool turingPortGpu(uint32_t vendor, uint32_t device, uint32_t fam) {
     return fam == PUSHCORE_FAMILY_RTX20 || pmu::IsTu116(vendor, device) || pmu::IsTu117(vendor, device);
 }
 // The port's unlock on this GPU: TuringDlssg (RTX 20 / GTX 16: the port is the only DLSS-G), AmpereDlssg (RTX 30: the port
@@ -62,7 +62,7 @@ pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
     if (fam == PUSHCORE_FAMILY_RTX30) return pmu::Unlock::AmpereDlssg;
     return pmu::Unlock::Count;
 }
-pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
+static pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
     const pmu::SelfTest t = pmu::ReadSelfTest(u, key);
     if (t.retest) veyra::log::info("pushcore", std::format("self-test {}: an earlier \"did not finish\" failure was cleared (before 12-08 two graphs of one player read as a crash): it runs again", pm::stored::Bytes(pmu::UnlockName(u))));
     return t;
@@ -138,7 +138,7 @@ pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, con
     }
     return pushmpc::dmlvfg::Decide(vendor, false, f, off, allows, nativeVfg);
 }
-pushmpc::dmlvfg::Decision dmlVfgDecide(const DXGI_ADAPTER_DESC1& d, const std::wstring& rt) {
+static pushmpc::dmlvfg::Decision dmlVfgDecide(const DXGI_ADAPTER_DESC1& d, const std::wstring& rt) {
     return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt, pm::FamilyOf(d.VendorId, d.Description));
 }
 NvFlowFact nvidiaFlowFact(uint32_t vendor, uint32_t device, uint32_t family, const std::wstring& name) {
@@ -148,7 +148,7 @@ NvFlowFact nvidiaFlowFact(uint32_t vendor, uint32_t device, uint32_t family, con
 
 // DLSS SR's one availability rule (the capability row and the stream's fallback): "" = it runs, else what is missing
 const char* dlssSrMissing(bool rtxCard, const std::filesystem::path& runtimeDir) { return !rtxCard ? "needs an NVIDIA RTX card" : fileExists(runtimeDir / L"nvngx_dlss.dll") ? "" : "nvngx_dlss.dll is not installed"; }
-void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
+static void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
     const std::wstring name = d.Description;
     const uint32_t v = d.VendorId, fam = pm::FamilyOf(v, name);
     c.vendorId = v; c.deviceId = d.DeviceId; c.family = fam;
@@ -329,7 +329,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
 
 // pushcore_selfTest PUSHCORE_SELFTEST_ZLUDA_VSR (G11): the ZludaVsr self-test now, waiting for it (Setup, the harness, a
 // tester); the same state the capabilities and the open use
-pushmpc::selftest::Result testZludaVsr(const pushmpc::selftest::Context& ctx) {
+static pushmpc::selftest::Result testZludaVsr(const pushmpc::selftest::Context& ctx) {
     pushmpc::selftest::Result r;
     if (!ctx.haveAdapter) { r.verdict = "unavailable: no adapter"; return r; }
     const uint32_t fam = pm::FamilyOf(ctx.adapter.VendorId, ctx.adapter.Description);
@@ -345,7 +345,7 @@ pushmpc::selftest::Result testZludaVsr(const pushmpc::selftest::Context& ctx) {
 const pushmpc::selftest::Registrar kZludaVsrSelfTest({PUSHCORE_SELFTEST_ZLUDA_VSR, "zludavsr", PUSHCORE_FEATURE_ZLUDA_VSR, &testZludaVsr});
 // pushcore_selfTest PUSHCORE_SELFTEST_ANIME_SR (256): the default anime upscaler (ArtCNN C4F16) on this adapter's backend
 // (TensorRT-RTX on RTX, else DirectML / CPU), pushmpc::animeSrSelfTest
-pushmpc::selftest::Result testAnimeSr(const pushmpc::selftest::Context& ctx) {
+static pushmpc::selftest::Result testAnimeSr(const pushmpc::selftest::Context& ctx) {
     pushmpc::selftest::Result r;
     const bool rtx = ctx.haveAdapter && !ctx.warp && pm::Rtx(pm::FamilyOf(ctx.adapter.VendorId, ctx.adapter.Description));
     std::string why;
