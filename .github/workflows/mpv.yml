@@ -1207,6 +1207,7 @@ jobs:
             filter/src
             routes/dshow/src
             logic
+            base
             platform
             cmake
             vlcplugin
