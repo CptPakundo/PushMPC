@@ -1378,7 +1378,7 @@ switch ($Action) {
         if ($ReleaseManifest) { $r = Get-ReleaseRuntime (Read-Json (Resolve-Path $ReleaseManifest).Path); if ($r) { $pkg = $r } }
         $out = [ordered]@{ vendor = $GpuVendor; 'runtime-version' = $pkg.Version; 'runtime-asset' = $pkg.Asset; 'runtime-url' = $pkg.Url; 'runtime-sha256' = $pkg.Sha256
                            'runtime-file' = (Join-Path $InstallDir "download\$($pkg.Asset)") }
-        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg -Package) { $out.runtime = 'current' }   # the overlays and XeSS: a small fetch by install
+        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg -Package) { $out.runtime = 'current' }   # the overlays and add-ons: a small fetch by install
         elseif ((Test-RuntimeCurrent (Get-StagedRuntime $pkg) $pkg) -or (Test-RuntimeCurrent (Join-Path $StageDir 'runtime') $pkg -Package)) { $out.runtime = 'staged' }
         else {
             $ex = Find-ExistingRuntimeDir

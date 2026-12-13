@@ -68,8 +68,11 @@ foreach ($r in $rtRows) {   # (name, vendor, device, add-on files, PUSHMPC_DISAB
     '{0} {1,-34} add-ons {2,-3} off {3,-8} runtime current: package {4,-5} whole {5,-5} (want {6} {7})' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $r[0], "'$($r[3])'", "'$($r[4])'", $got[0], $got[1], $r[5], $r[6]
 }
 Remove-Item $rt -Recurse -Force; Remove-Item Env:PUSHMPC_TEST_GPU
+$steps = @(Get-RuntimeAddons | Where-Object { -not (Get-Command $_.Add -CommandType Function -ErrorAction SilentlyContinue) } | ForEach-Object Add)   # the small fetch calls each row's step by name
+$ok = -not $steps.Count; if (-not $ok) { $bad++ }
+'{0} every add-on row''s step is a function Setup has{1}' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $(if ($ok) { '' } else { " (missing: $($steps -join ', '))" })
 $g = Get-GpuInfo; $f = Get-GpuFamily $g
 "this PC: $($g.Name) (vendor $('{0:X4}' -f [int]$g.Vendor)): family $f, HelixSR parts '$(@(Get-HelixSrParts $f) -join ' ')', XeSS fetched $([bool](Test-XessWanted))"
-$n = $names.Count + $parts.Count + $xessRows.Count + $addRows.Count + $rtRows.Count
+$n = $names.Count + $parts.Count + $xessRows.Count + $addRows.Count + $rtRows.Count + 1
 "setup_family_test: $($n - $bad) of $n rows pass"
 exit [int]($bad -ne 0)
