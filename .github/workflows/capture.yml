@@ -32,7 +32,7 @@ on:
     inputs:
       kernels_run: { description: 'linux-nvl: run id of a mpv.yml or vsplugin.yml run with nvl-kernels-fatbin (empty = the one on this commit, else nvcc here)', default: '' }
   pull_request:
-    paths: ['capture/**', 'routes/capture/**', 'logic/**', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h', 'pushmpc/include/pushmpc/pm_names_c.h', '.github/actions/apt/**']
+    paths: ['capture/**', 'routes/capture/**', 'logic/**', 'base/**', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h', 'pushmpc/include/pushmpc/pm_names_c.h', '.github/actions/apt/**']
 concurrency:
   group: capture-${{ github.ref }}
   cancel-in-progress: true
