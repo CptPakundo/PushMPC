@@ -37,11 +37,9 @@ template <class Map, size_t N> std::vector<std::wstring> ComboWords(const settin
 {
     std::vector<std::wstring> items;
     for (int i = 0; Map::idx(Map::val(i)) == i; ++i) {
-        const double v = double(int(Map::val(i)));
-        const auto x = std::find_if(std::begin(w), std::end(w), [&](const settings::Word& o) { return !o.means && o.v == v; });
-        if (x == std::end(w)) break;
-        const std::string_view t = x->say ? x->say : x->word;
-        items.emplace_back(t.begin(), t.end());   // ASCII words
+        std::wstring t = ShownWord(w, int(Map::val(i)));
+        if (t.empty()) break;
+        items.push_back(std::move(t));
     }
     return items;
 }
@@ -50,7 +48,7 @@ template <class Dlg> struct PageFill {
     template <class Map, class V, size_t N> void combo(int id, const V&, const settings::Word (&w)[N]) { d.fill(id, ComboWords<Map>(w)); }
     template <class Map, class V> void combo(int, const V&) {}
     template <class... A> void check(A&&...) {}
-    template <class... A> void nrMenu(A&&...) {}
+    template <class... A> void nrMenu(int id, A&&...) { std::vector<std::wstring> items; for (int i = 0; i <= kNrPageCustom; ++i) items.push_back(NrPageLabel(i)); d.fill(id, items); }   // NrPageIndex order
     template <class... A> void peak(A&&...) {}
     template <class... A> void curve(A&&...) {}
 };

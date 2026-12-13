@@ -36,9 +36,6 @@ public:
         { Controls c{ *this }; pm::Settings none; pm::PageRows(pm::PageFill<Controls>{ c }, none, false); }   // the descriptors' words
         FillCombo(m_Dlg, IDC_PM_SMOOTH, { L"Auto", L"Off", L"2x", L"3x", L"4x", L"5x", L"6x", L"7x", L"8x", L"9x", L"10x", L"11x", L"12x", L"13x", L"14x", L"15x", L"16x" });
         FillCombo(m_Dlg, IDC_PM_SHARP, { L"Auto", L"Off", L"Level 1", L"Level 2", L"Level 3", L"Level 4" });
-        // Neural Rendering's own drop-down (the general Auto never turns it on): Off, the four presets (each runs NR's own
-        // Auto), Custom (pm::NrPageIndex order; W4a; the user's words without "Auto - ": W4d)
-        FillCombo(m_Dlg, IDC_PM_CLEAN, { pm::NrPageLabel(0), pm::NrPageLabel(1), pm::NrPageLabel(2), pm::NrPageLabel(pm::NrPageIndex(pm::kNrAuto, pm::NrPreset(2))), pm::NrPageLabel(4), pm::NrPageLabel(pm::kNrPageCustom) });
         FillCombo(m_Dlg, IDC_PM_DISPPEAK, { L"Auto", L"400", L"600", L"1000" });
         FillCombo(m_Dlg, IDC_PM_NRHDR, { L"Off", L"On" });   // pm::PinIdx order
         // a greyed combo gets no mouse messages: its row's label (SS_NOTIFY, never greyed) carries the same tooltip, so the row says why
