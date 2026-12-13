@@ -5,7 +5,7 @@ namespace pm { namespace policy { namespace builtin {
 
 struct File { const char* id; const char* bytes; };   // id "types" = types.json; others = a built-in preset
 
-inline constexpr const char* kBinaryVersion = "1.0.0";   // this binary's version (filter/src/version.h): the files are read with it
+inline constexpr const char* kBinaryVersion = "1.0.0";   // this binary's version (routes/dshow/src/version.h): the files are read with it
 
 inline constexpr File kFiles[] = {
     {"types",

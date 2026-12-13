@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 #include "pushmpc/pushcore_abi.h"
-#include "filter/src/PushMpcAuto.h"   // pm::Gpu
+#include "routes/dshow/src/PushMpcAuto.h"   // pm::Gpu
 #include "routes/dshow/src/config.h"
 
 std::wstring FileVersionString(const std::wstring& path, const wchar_t* keyName);

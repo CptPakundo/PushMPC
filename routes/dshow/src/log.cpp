@@ -1,6 +1,6 @@
 #include "routes/dshow/src/log.h"
-#include "filter/src/PushMpcLogs.h"                  // old logs go (filter logs and the per-process engine log)
-#include "pushmpc/include/pushmpc/pm_data_root.h"
+#include "routes/dshow/src/PushMpcLogs.h"                  // old logs go (filter logs and the per-process engine log)
+#include "engine/include/pushmpc/pm_data_root.h"
 #include <cstdio>
 #include <mutex>
 #include <share.h>

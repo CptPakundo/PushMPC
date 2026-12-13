@@ -450,7 +450,7 @@ if not native and opts.vpy == "" then
     return
 end
 
--- the player's file number for the filter (vsplugin/src/player_file.h): mpv re-creates the filter on every seek (the
+-- the player's file number for the filter (routes/vapoursynth/src/player_file.h): mpv re-creates the filter on every seek (the
 -- VapourSynth script reloads, the native filter opens again) and a warm core goes on to the next playlist file, so the
 -- filter cannot tell the two apart. The files are counted in mpv's on_preloaded hook (mpv waits for it: the file is
 -- open, its decoder and filters have not started) and the count is written to <temp>/pushmpc-file-<pid>.txt, which the
@@ -556,7 +556,7 @@ local native_up_failed = nil   -- the file on which the upload could not start: 
 
 local failed_for = nil   -- the file the filter failed on: no retry until the next file
 -- interlaced input and telecine, measured by PushMPC's filter in the picture (field combing, the 2:3 pulldown cadence:
--- vsplugin/src/vs_interlace.h, pushmpc/include/pushmpc/cadence_detect.h; never names or flags). Instead of stepping
+-- routes/vapoursynth/src/vs_interlace.h, engine/include/pushmpc/cadence_detect.h; never names or flags). Instead of stepping
 -- aside, the script fixes the stream in front of the filter and adds it again, so the filter generates from whole frames:
 --   interlaced: mpv's own deinterlacer, double rate (deinterlace=yes: mpv runs it before the user filters, on hwdec its
 --               zero-copy one); the deinterlace probe (vlc-spike.yml on track/deint-probe, run 46133199291) scored it
@@ -606,14 +606,14 @@ mp.register_event("end-file", function()
     deint = { set = false, saved = nil, ivtc = false }
 end)
 
--- the VapourSynth filter measures the class and the real frame rate on the frames (vsplugin/src/vs_content.h) and writes
+-- the VapourSynth filter measures the class and the real frame rate on the frames (routes/vapoursynth/src/vs_content.h) and writes
 -- them to <temp>/pushmpc-vs-<pid>.txt; when the running instance was created with another rate or class (reload=1),
 -- the filter is added again once (as a seek does: mpv reloads the script) and the new instance starts with them.
 -- A re-add drops the frames in flight (about 9: mpv's buffer, the concurrent requests, Dedup's lookahead): never while
 -- encoding (--o: every frame counts; the encode keeps the instance it started with). The status file is removed once
 -- acted on: the new instance writes it again only when its own measurement differs (a stale reload=1 left by the
 -- previous instance re-added the filter a second time)
--- interlace_reload=1: the field combing measured on the frames (vsplugin/src/vs_interlace.h) says the stream is interlaced
+-- interlace_reload=1: the field combing measured on the frames (routes/vapoursynth/src/vs_interlace.h) says the stream is interlaced
 -- while the instance generates frames, or progressive while it passes the stream through; the re-add starts the instance
 -- the verdict asks for. It has its own count (two per file), so the rate and class re-adds never use it up.
 local vs_watch = { timer = nil, reloads = 0, il_reloads = 0 }

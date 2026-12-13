@@ -1026,11 +1026,11 @@ function Get-CoreFeatures([string]$dll) {
 function Invoke-Stage {
     $build = $env:PUSHMPC_BUILD_DIR
     if (-not $build) { $build = Join-Path $repo 'build' }
-    if (-not $FilterBin) { $script:FilterBin = Join-Path $repo 'filter\build\bin' }
+    if (-not $FilterBin) { $script:FilterBin = Join-Path $repo 'routes\dshow\build\bin' }
     if (-not $CoreDll) { $script:CoreDll = Join-Path $build 'pushmpc\pushcore.dll' }
     if (-not $ShaderDir) { $script:ShaderDir = Join-Path $build 'shaders' }
     foreach ($p in @((Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll'), $CoreDll, $ShaderDir)) { if (-not (Test-Path $p)) { Fail "Build output missing: $p" } }
-    $verHeader = Join-Path $repo 'filter\src\version.h'
+    $verHeader = Join-Path $repo 'routes\dshow\src\version.h'
     $filterVersion = ([regex]::Match([IO.File]::ReadAllText($verHeader), 'PUSHMPC_VERSION_STR "([^"]+)"')).Groups[1].Value
     # the engine the core is built against (pushcore.dll's version resource): x.y.z and "Veyra x.y.z with PushMPC changes"
     $engineVer = (Get-Item $CoreDll).VersionInfo.ProductVersion
@@ -1058,10 +1058,10 @@ function Invoke-Stage {
         Copy-Item (Join-Path $pg 'anime-sr\*.onnx') (Join-Path $ag 'anime-sr')
     } else { Warn 'anime upscalers: no pmml graphs to ship (-PmmlGraphs or PUSHFLOW_PYTHON): Setup will not offer them' }
     # the updater travels with the filter too (install copies it to <InstallDir>\PushMpcUpdater.exe; it updates itself from here)
-    if (-not $UpdaterExe) { $script:UpdaterExe = Join-Path $repo 'updater\build\bin\PushMpcUpdater.exe' }
-    if (-not (Test-Path $UpdaterExe)) { Fail "Build output missing: $UpdaterExe (run updater\build.cmd)" }
+    if (-not $UpdaterExe) { $script:UpdaterExe = Join-Path $repo 'app\updater\build\bin\PushMpcUpdater.exe' }
+    if (-not (Test-Path $UpdaterExe)) { Fail "Build output missing: $UpdaterExe (run app\updater\build.cmd)" }
     Copy-Item $UpdaterExe $f
-    $key = Join-Path $repo 'updater\release-key.xml'   # public key: the script's update action checks release.json.sig with it
+    $key = Join-Path $repo 'app\updater\release-key.xml'   # public key: the script's update action checks release.json.sig with it
     if (Test-Path $key) { Copy-Item $key $f }
     Invoke-CodeSign @((Join-Path $f 'PushMpcFilter.ax'), (Join-Path $f 'PushMpcExit.dll'), (Join-Path $f 'PushMpcUpdater.exe'))
     Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
@@ -1113,7 +1113,7 @@ function Invoke-Stage {
         # the zip itself is a release asset (package copies it); the filter component carries where to get it and its hash
         [ordered]@{ asset = (Split-Path $MpvBuildZip -Leaf); url = $MpvBuildUrl; sha256 = (Get-Sha256 $MpvBuildZip); size = (Get-Item -LiteralPath $MpvBuildZip).Length } |
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $f 'mpvbuild.json') -Encoding ASCII
-        $ni = Join-Path $repo 'mpvnative\install\pushmpc-native.ps1'; if (Test-Path -LiteralPath $ni) { Copy-Item -LiteralPath $ni $f }
+        $ni = Join-Path $repo 'routes\mpv\install\pushmpc-native.ps1'; if (Test-Path -LiteralPath $ni) { Copy-Item -LiteralPath $ni $f }
         Copy-Item -LiteralPath $MpvBuildZip (Join-Path $StageDir (Split-Path $MpvBuildZip -Leaf))
         Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
         Info "PushMPC's mpv build: $(Split-Path $MpvBuildZip -Leaf) (an optional download; mpvbuild.json in the filter component)"
@@ -1122,7 +1122,7 @@ function Invoke-Stage {
         # the Windows on Arm build: the same, as mpvbuild-arm64.json (Install-MpvBuild takes it on an ARM64 OS)
         [ordered]@{ asset = (Split-Path $MpvBuildArm64Zip -Leaf); url = $MpvBuildArm64Url; sha256 = (Get-Sha256 $MpvBuildArm64Zip); size = (Get-Item -LiteralPath $MpvBuildArm64Zip).Length } |
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $f 'mpvbuild-arm64.json') -Encoding ASCII
-        $ni = Join-Path $repo 'mpvnative\install\pushmpc-native.ps1'; if (Test-Path -LiteralPath $ni) { Copy-Item -LiteralPath $ni $f }
+        $ni = Join-Path $repo 'routes\mpv\install\pushmpc-native.ps1'; if (Test-Path -LiteralPath $ni) { Copy-Item -LiteralPath $ni $f }
         Copy-Item -LiteralPath $MpvBuildArm64Zip (Join-Path $StageDir (Split-Path $MpvBuildArm64Zip -Leaf))
         Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
         Info "PushMPC's mpv build for Windows on Arm: $(Split-Path $MpvBuildArm64Zip -Leaf) (mpvbuild-arm64.json in the filter component)"
@@ -1139,7 +1139,7 @@ function Invoke-Stage {
 function Stage-Kodi([string]$version) {
     $v = Join-Path $StageDir 'kodi'
     if (Test-Path $v) { Remove-Item $v -Recurse -Force }
-    $inst = Join-Path $repo 'kodiaddon\install\install.ps1'
+    $inst = Join-Path $repo 'routes\kodi\install\install.ps1'
     if (-not $KodiPackage -or -not (Test-Path -LiteralPath $KodiPackage) -or -not (Test-Path -LiteralPath $inst)) { Info 'kodi not staged (no -KodiPackage): Kodi plays through mpv as its external player'; return }
     New-Item -ItemType Directory -Force $v | Out-Null
     Copy-Item -Path (Join-Path $KodiPackage '*') -Destination $v -Recurse -Force
@@ -1151,7 +1151,7 @@ function Stage-Kodi([string]$version) {
 function Stage-PlexNative([string]$version) {
     $v = Join-Path $StageDir 'plexnative'
     if (Test-Path $v) { Remove-Item $v -Recurse -Force }
-    $inst = Join-Path $repo 'mpvnative\install\pushmpc-plex-native.ps1'
+    $inst = Join-Path $repo 'routes\mpv\install\pushmpc-plex-native.ps1'
     $ok = $PlexNative -and (Test-Path -LiteralPath $inst) -and (Test-Path -LiteralPath (Join-Path $PlexNative 'avfilter-8.dll')) -and
           (Test-Path -LiteralPath (Join-Path $PlexNative 'pushmpc_engine.dll')) -and @(Get-ChildItem -LiteralPath $PlexNative -Filter 'pushmpc-avfilter-8.*.dll' -ErrorAction SilentlyContinue).Count
     if (-not $ok) { Info 'plexnative not staged (no complete -PlexNative): Plex gets the libmpv swap'; return }
@@ -1165,7 +1165,7 @@ function Stage-PlexNative([string]$version) {
 function Stage-Vlc([string]$version) {
     $v = Join-Path $StageDir 'vlc'
     if (Test-Path $v) { Remove-Item $v -Recurse -Force }
-    $inst = Join-Path $repo 'vlcplugin\install\pushmpc-vlc.ps1'
+    $inst = Join-Path $repo 'routes\vlc\install\pushmpc-vlc.ps1'
     if (-not $VlcPlugin -or -not (Test-Path -LiteralPath $VlcPlugin) -or -not (Test-Path -LiteralPath $inst)) { Info 'vlc not staged (no -VlcPlugin build): VLC is covered by capture mode'; return }
     New-Item -ItemType Directory -Force $v | Out-Null
     Copy-Item -LiteralPath $VlcPlugin (Join-Path $v 'libpushmpc_plugin.dll')
@@ -1186,11 +1186,11 @@ function Stage-VsPlugin([string]$version) {
     $v = Join-Path $StageDir 'vsplugin'
     if (Test-Path $v) { Remove-Item $v -Recurse -Force }
     if ($NoMpv) { Info 'vsplugin not staged (-NoMpv)'; return }
-    $dll = if ($VsPluginDll) { $VsPluginDll } else { Join-Path $repo 'vsplugin\bin\pushmpc_vs.dll' }
-    $files = @($dll, (Join-Path $repo 'vsplugin\scripts\pushmpc.vpy'), (Join-Path $repo 'integrations\mpv\mpv-integration.ps1'), (Join-Path $repo 'integrations\mpv\pushmpc.lua'), (Join-Path $here 'vapoursynth-pin.json'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'))
+    $dll = if ($VsPluginDll) { $VsPluginDll } else { Join-Path $repo 'routes\vapoursynth\bin\pushmpc_vs.dll' }
+    $files = @($dll, (Join-Path $repo 'routes\vapoursynth\scripts\pushmpc.vpy'), (Join-Path $repo 'integrations\mpv\mpv-integration.ps1'), (Join-Path $repo 'integrations\mpv\pushmpc.lua'), (Join-Path $here 'vapoursynth-pin.json'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'))
     $missing = @($files | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
     if ($missing.Count) {
-        Warn "vsplugin (the mpv route) not staged: missing $($missing -join ', ') (pushmpc_vs.dll is built by vsplugin\build.cmd once the VapourSynth SDK headers are in vsplugin\third_party\vapoursynth)"
+        Warn "vsplugin (the mpv route) not staged: missing $($missing -join ', ') (pushmpc_vs.dll is built by routes\vapoursynth\build.cmd once the VapourSynth SDK headers are in routes\vapoursynth\third_party\vapoursynth)"
         return
     }
     New-Item -ItemType Directory -Force $v | Out-Null
@@ -1284,7 +1284,7 @@ function Invoke-Package {
     $sigPath = "$json.sig"
     if (Test-Path $sigPath) { Remove-Item $sigPath -Force }
     $keyXml = Get-SigningKeyXml
-    $pubPath = Join-Path $repo 'updater\release-key.xml'
+    $pubPath = Join-Path $repo 'app\updater\release-key.xml'
     if ($keyXml) {
         $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
         try {
@@ -1296,15 +1296,15 @@ function Invoke-Package {
             $pub = New-Object System.Security.Cryptography.RSACryptoServiceProvider
             try { $pub.FromXmlString([IO.File]::ReadAllText($pubPath)); $ok = $pub.VerifyData([IO.File]::ReadAllBytes($json), 'SHA256', [Convert]::FromBase64String($sig)) } finally { $pub.Dispose() }
             if (-not $ok) { Fail "release.json.sig does not verify with ${pubPath}: the signing key is not the one whose public half the updater embeds." }
-            Info 'release.json signed (verified with updater\release-key.xml)'
-        } else { Warn 'release.json signed, but updater\release-key.xml is missing: the updater cannot check it' }
+            Info 'release.json signed (verified with app\updater\release-key.xml)'
+        } else { Warn 'release.json signed, but app\updater\release-key.xml is missing: the updater cannot check it' }
     } else { Warn 'release.json is NOT signed (no -SigningKey, PUSHMPC_SIGNING_KEY or deps\signing\release-private.xml): updaters in the field refuse it' }
     # PushMPC-Setup.exe: the filter and core components embedded (the one build entry's installer component links the
-    # payload in, stamped, in its own tree: <repo>\installer\build, so a branch tip's developer Setup is not rebuilt)
+    # payload in, stamped, in its own tree: <repo>\app\installer\build, so a branch tip's developer Setup is not rebuilt)
     if (-not $NoSetup) {
         $payload = Join-Path $ReleaseDir 'setup-payload.bin'
         Write-SetupPayload $out $payload $relVersion
-        $tree = Join-Path $repo 'installer\build'
+        $tree = Join-Path $repo 'app\installer\build'
         & cmd.exe /d /c "set `"PUSHMPC_BUILD_DIR=$tree`"& set `"PUSHMPC_INSTALLER_CMAKE_ARGS=-DPUSHMPC_PAYLOAD=$payload`"& `"$(Join-Path $repo 'scripts\build-pushmpc.cmd')`" installer"
         if ($LASTEXITCODE -ne 0) { Fail "build-pushmpc.cmd installer failed (exit $LASTEXITCODE)" }
         $setup = Join-Path $ReleaseDir 'PushMPC-Setup.exe'

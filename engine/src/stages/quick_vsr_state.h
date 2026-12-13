@@ -1,7 +1,7 @@
 // quick_vsr_state.h: the state of the fast start's upscaler
 #pragma once
 #include "engine/src/core_types.h"
-#include "pushmpc/src/PushCoreQuickVsr.h"   // fast start Route B: driver RTX VSR through the D3D11 video processor
+#include "engine/src/PushCoreQuickVsr.h"   // fast start Route B: driver RTX VSR through the D3D11 video processor
 
 namespace pushmpc::core {
 

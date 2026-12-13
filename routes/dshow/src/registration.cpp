@@ -2,7 +2,7 @@
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/ids.h"
 #include "routes/dshow/src/pages.h"
-#include "filter/src/version.h"
+#include "routes/dshow/src/version.h"
 #include <iterator>
 
 static const wchar_t* kFilterName = PM_kFilterName_W;   // the names table (version.h)
