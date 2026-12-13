@@ -63,7 +63,8 @@ inline constexpr int ToAbi(const settings::Abi& a, int v) {
 }
 // a receiver's setting under an interface integer: the value it names (Auto: the stored setting stays); false = not legal
 inline constexpr bool Over(const settings::Abi& a, int code, int& stored) { int v = kUnset; if (!FromAbi(a, code, v)) return false; if (v != kUnset) stored = v; return true; }
-// the engine level of a row value (the levels column, kLevels_<field>), the one list for every host; a value no word names: Auto's
+// the engine level of a row value (the levels column, kLevels_<field>), the one list for every host. v is a value the row holds (every entry
+// checks it: stored::Parse, FromKodi, pm_engine_open); one no word names would get Auto's
 template <size_t N> constexpr int Level(const settings::Code (&c)[N], int row, int v) {
     for (const settings::Code& x : c) if (int w = kUnset; Parse(settings::kTable[row], std::string_view(x.word), w) && w == v) return x.saved;
     return v == kUnset ? c[0].saved : Level(c, row, kUnset);

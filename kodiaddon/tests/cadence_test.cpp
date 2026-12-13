@@ -77,6 +77,8 @@ static void Engine()
     pm_engine* e = pm_engine_open(&cfg, err, sizeof(err));
     CHECK(e != nullptr);
     if (!e) return;
+    for (const pm_engine_cfg bad : { pm_engine_cfg{W, H, 8, 2, 7, 0}, pm_engine_cfg{W, H, 8, 2, 1, 99} })   // a quality / HUD Lock code the wire does not hold
+        CHECK(!pm_engine_open(&bad, err, sizeof(err)));
     pm_yuv_out o{{OY, OU, OV}, {W, W / 2, W / 2}};
     for (int f = 0; f < 6; ++f) {
         Frame(f, 40 + 8 * f, 220);

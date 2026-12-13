@@ -115,7 +115,7 @@ static void SetErr(char *err, size_t n, const std::string &s)
     if (err && n) { std::snprintf(err, n, "%s", s.c_str()); }
 }
 // HUD Lock: pm_engine_cfg::hud_lock -> pushmpc::hud::Mode (0 off, 1 on, 2 Auto), and its name
-static int HudMode(int pm) { int v = pm::wire::kUnset; pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm, v); return pmvs::hudlock::FromTri(v); }   // as Kodi's engine
+static int HudMode(int pm) { int v = pm::wire::kUnset; pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm, v); return pmvs::hudlock::FromTri(v); }   // pm_engine_open refused a code it does not hold
 static const char *HudName(int pm) { return pmvs::hudlock::ModeName(HudMode(pm)); }
 
 #ifdef PMVS_GPU
@@ -205,8 +205,10 @@ static void AppleClose(pm_engine *e) { delete e->ap; e->ap = nullptr; }
 
 extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t errsize)
 {
-    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->bits < 8 || cfg->bits > 16) {
-        SetErr(err, errsize, "pm_engine: bad configuration");
+    int hud = pm::wire::kUnset;   // HUD Lock and quality: a value the wire holds (an interface integer outside it is a bad configuration, named)
+    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->bits < 8 || cfg->bits > 16 || !pm::wire::FromAbi(pm::settings::kAbi_hudLock, cfg->hud_lock, hud)
+        || !(cfg->quality == pm::wire::kUnset || pm::wire::Legal(pm::settings::kTable[pm::settings::kRow_portableQuality], cfg->quality))) {
+        SetErr(err, errsize, cfg ? "pm_engine: bad configuration (hud_lock " + std::to_string(cfg->hud_lock) + ", quality " + std::to_string(cfg->quality) + ")" : "pm_engine: no configuration");
         return nullptr;
     }
     pm_engine *e = new (std::nothrow) pm_engine();
