@@ -39,6 +39,7 @@
     "map: routes/vlc > routes/mpv": 2,
     "map: routes/vlc > routes/vapoursynth": 5,
     "map: routes/vlc > tests": 1,
+    "owner: GPU name -> family table": 1,
     "owner: UTF-8 conversion": 40,
     "owner: display mode query": 13,
     "owner: finding and loading the installed core": 5,
