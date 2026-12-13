@@ -7,7 +7,7 @@
   "parts": {
     "base": ["base/"],
     "schema": ["schema/", "pushmpc/include/pushmpc/pm_names", "pushmpc/include/pushmpc/pm_players.h", "pushmpc/include/pushmpc/pm_components.h"],
-    "abi": ["pushmpc/include/pushmpc/pushcore_abi.h"],
+    "abi": ["pushmpc/include/pushmpc/pushcore_abi.h", "pushmpc/include/pushmpc/eabi_settings.h", "pushmpc/include/pushmpc/eabi_gates.h"],
     "logic": ["logic/"],
     "platform": ["platform/"],
     "pmml": ["pmml/"],
@@ -51,7 +51,7 @@
     "map: engine > routes/dshow": "e06",
     "map: engine > routes/vlc": "no row (content shim test reads the VLC adapter's pm_content.h)",
     "map: engines > routes/vapoursynth": "d03, e15b, f03",
-    "map: logic > engine": "e15c for content_detect.h; no row for eabi_settings.h and eabi_gates.h",
+    "map: logic > engine": "e15c for content_detect.h",
     "map: platform > engine": "no row (pm_root.h, pm_data_root.h)",
     "map: pmml > engine": "no row (pm_root.h, pm_data_root.h)",
     "map: pmml > routes/vapoursynth": "f07",
