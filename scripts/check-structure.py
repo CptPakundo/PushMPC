@@ -67,12 +67,15 @@ def blank_includes(t):   # block comments out, so a commented-out include does n
 def line(t, m):
     return t.count('\n', 0, m.start()) + 1
 
+def exts(cfg, o=None):   # the source files' endings; a job's own "ext" (e.g. .ps1) adds files only its owners scan reads
+    return tuple(cfg['extensions']) + tuple(e for j in ([o] if o else cfg['owners'].values()) for e in j.get('ext', ()))
+
 def check_owners(cfg, src, text, hits):
     n = Counter()
     for job, o in cfg['owners'].items():
         mark, n[job] = re.compile(o['marker']), 0
         for f in src:
-            if f.startswith(tuple(o['owner'])) or re.search(cfg['owners_skip'], f): continue
+            if not f.endswith(exts(cfg, o)) or f.startswith(tuple(o['owner'])) or re.search(cfg['owners_skip'], f): continue
             for m in mark.finditer(blank(text[f])):
                 n[job] += 1; hits.append(f'{f}:{line(text[f], m)} : {job} ({m[0][:60]}) belongs in {o["owner"][0]}')
     return n
@@ -123,7 +126,7 @@ def explained(git, merge, key, now, text, hits):   # merge mode: every site of k
 def tree(git, ref, cfg):   # a commit's source files and their text, by the working tree's file rule
     ex = re.compile(cfg['exclude'])
     src = [f for f in sorted(git('ls-tree', '-r', '-z', '--name-only', ref).stdout.decode('utf-8').split('\0'))
-           if f.endswith(tuple(cfg['extensions'])) and not ex.search(f)]
+           if f.endswith(exts(cfg)) and not ex.search(f)]
     out, text, i = git('cat-file', '--batch', i=''.join(f'{ref}:{f}\n' for f in src).encode('utf-8')).stdout, {}, 0
     for f in src:
         head = out[i:out.index(b'\n', i)].split(); i = out.index(b'\n', i) + 1
@@ -132,7 +135,8 @@ def tree(git, ref, cfg):   # a commit's source files and their text, by the work
     return [f for f in src if f in text], text
 
 def scan(cfg, src, text, hm=None, ho=None):   # the map and owners counts of one tree
-    now = {f'map: {k}': v for k, v in check_map(cfg, src, text, [] if hm is None else hm).items()}
+    code = [f for f in src if f.endswith(tuple(cfg['extensions']))]   # the map reads includes: source files only
+    now = {f'map: {k}': v for k, v in check_map(cfg, code, text, [] if hm is None else hm).items()}
     return now | {f'owner: {k}': v for k, v in check_owners(cfg, src, text, [] if ho is None else ho).items()}
 
 def raised(git, ref, cfg, counts, fine=lambda k, v: False):   # the committed counts only go down: one line per count raised against ref
@@ -161,11 +165,11 @@ def main(a):
         print(f'check-structure: cannot read the data ({e})'); return 3
     files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').stdout.decode('utf-8').split('\0')
     ex = re.compile(cfg['exclude'])
-    src = [f for f in sorted(files) if f.endswith(tuple(cfg['extensions'])) and not ex.search(f) and (root / f).is_file()]
+    src = [f for f in sorted(files) if f.endswith(exts(cfg)) and not ex.search(f) and (root / f).is_file()]
     text = {f: (root / f).read_text('utf-8', 'replace').replace('\r\n', '\n') for f in src}
     hm, ho, hc = [], [], {}
     now = scan(cfg, src, text, hm, ho)
-    copies, pairs = check_copies(cfg, src, text, hc)
+    copies, pairs = check_copies(cfg, [f for f in src if f.endswith(tuple(cfg['extensions']))], text, hc)
     now.update({f'copies: {k}': v for k, v in copies.items()})
     if '--report' in a:
         print('\n'.join(hm + ho))
