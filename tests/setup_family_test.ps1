@@ -1,4 +1,5 @@
 # setup_family_test.ps1: Setup's GPU family per adapter name, HelixSR parts per family and XeSS fetch agree with the core's family rule
+# (a runtime that lacks only XeSS is current for its package part: XeSS is then a small fetch, not a rebuild)
 # (logic/auto/caps.h FamilyOf, the one table schema/gpu.json; expected values = the core's answer, auto_test's HLX row). The one
 # home of "Setup's family per name" (test-autoplan checks the routes per family). Exit 0 all rows pass, 1 a row fails.
 # Run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\setup_family_test.ps1 (prints this PC's adapter too; reads only)
@@ -35,9 +36,20 @@ foreach ($r in $xessRows) {
     $got = [bool](Test-XessWanted); $ok = $got -eq $r[2]; if (-not $ok) { $bad++ }
     '{0} {1,-34} XeSS fetched {2,-5} (core: {3})' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $r[0], $got, $r[2]
 }
-Remove-Item Env:PUSHMPC_TEST_GPU
+$rtRows = @(   # an installed runtime of this package (no file lines, no overlays) without XeSS -> Test-RuntimeCurrent: package part, whole
+    @('NVIDIA GeForce GTX 1080', 0x10DE, $false, $true, $false), @('NVIDIA GeForce GTX 1080', 0x10DE, $true, $true, $true),   # XeSS: a small fetch, not a rebuild
+    @('NVIDIA GeForce RTX 5090', 0x10DE, $false, $true, $true), @('AMD Radeon RX 6800 XT', 0x1002, $false, $true, $true))   # (name, vendor, has XeSS, package, whole)
+$rt = Join-Path ([IO.Path]::GetTempPath()) "pm-setup-family-$PID"; $Runtime = @{ Version = 't'; Sha256 = 't'; Subset = 't' }; $Overlays = @(); $RuntimeFileHashes = @{}
+$xessDll = Join-Path $rt 'runtime_local\intel\experimental\libxess.dll'
+New-Item -ItemType Directory -Force (Split-Path $xessDll) | Out-Null; [IO.File]::WriteAllText((Join-Path $rt 'manifest.txt'), "version=t`r`npackage-sha256=t`r`nsubset=t`r`n")
+foreach ($r in $rtRows) {
+    $env:PUSHMPC_TEST_GPU = '{0:X4}:0000:{1}' -f $r[1], $r[0]; if ($r[2]) { [IO.File]::WriteAllText($xessDll, 'x') } else { Remove-Item $xessDll -ErrorAction SilentlyContinue }
+    $got = @([bool](Test-RuntimeCurrent $rt -Package), [bool](Test-RuntimeCurrent $rt)); $ok = $got[0] -eq $r[3] -and $got[1] -eq $r[4]; if (-not $ok) { $bad++ }
+    '{0} {1,-34} XeSS {2,-5} runtime current: package {3,-5} whole {4,-5} (want {5} {6})' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $r[0], $r[2], $got[0], $got[1], $r[3], $r[4]
+}
+Remove-Item $rt -Recurse -Force; Remove-Item Env:PUSHMPC_TEST_GPU
 $g = Get-GpuInfo; $f = Get-GpuFamily $g
 "this PC: $($g.Name) (vendor $('{0:X4}' -f [int]$g.Vendor)): family $f, HelixSR parts '$(@(Get-HelixSrParts $f) -join ' ')', XeSS fetched $([bool](Test-XessWanted))"
-$n = $names.Count + $parts.Count + $xessRows.Count
+$n = $names.Count + $parts.Count + $xessRows.Count + $rtRows.Count
 "setup_family_test: $($n - $bad) of $n rows pass"
 exit [int]($bad -ne 0)
