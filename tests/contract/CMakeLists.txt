@@ -11,7 +11,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # /MT: no runtime DLL next to 
 file(GLOB LOGIC_TEST_SRC CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.cpp")
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_executable(logic_test ${LOGIC_TEST_SRC})
-target_include_directories(logic_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/../..")
+target_include_directories(logic_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/../.." "${CMAKE_CURRENT_LIST_DIR}/../../pmml/include")
+# route_grids.cpp's "pmml" module: pmml::choose() and what it reads (pure: no ONNX Runtime, no GPU)
+set(_pmml "${CMAKE_CURRENT_LIST_DIR}/../../pmml/src")
+target_sources(logic_test PRIVATE "${_pmml}/autobench.cpp" "${_pmml}/common.cpp")
+set_source_files_properties("${_pmml}/autobench.cpp" "${_pmml}/common.cpp" PROPERTIES INCLUDE_DIRECTORIES "${_pmml}" COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 # hdr_curve.cpp reads the engine's std-only headers: the engine tree is required (build-pushmpc.cmd contract makes it first)
 set(PUSHMPC_ENGINE_INCLUDE "" CACHE PATH "engine include dir (veyra/engine/HdrOutputTuning.h)")
 if(NOT EXISTS "${PUSHMPC_ENGINE_INCLUDE}/veyra/engine/HdrOutputTuning.h")

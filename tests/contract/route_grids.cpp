@@ -9,11 +9,16 @@
 //   portable pmvs::DecidePortableK (vsplugin/src/backend.h), the CPU / Vulkan engines' multiplier: source fps x display Hz
 //            x source height x (motion ms, generated-frame ms) x VRR (1 on, 0 off, -1 unknown) x GPU engine, plus the
 //            fixed and off settings.
-// Grid axes shared by both: source fps 23.976 24 25 29.97 30 50 59.94 60; display Hz 0 (unknown) 60 119.88 120 144 165 240;
+//   pmml     pmml::choose() (pmml/src/autobench.cpp), the ML engines' pick from measured candidate costs: candidate set x cost
+//            scale x source fps x wanted multiplier, at the callers' default share. Candidates: PushFlow fast / balanced / quality
+//            per t and flow once, the int8 qnn-split rows, VFG-EMA vfg540 / vfg448 / vfg384 (equal rank); costs are fixed
+//            synthetic medians (kPmml), scaled. Decisions only: ok, candidate key, multiplier.
+// Grid axes shared by all: source fps 23.976 24 25 29.97 30 50 59.94 60; display Hz 0 (unknown) 60 119.88 120 144 165 240;
 // source height 480 720 1080 1440 2160 (16:9 width).
 #include "logic_test.h"
 #include "../../vsplugin/engines/nvidia-linux/nvl_auto.h"
 #include "../../vsplugin/src/backend.h"
+#include "pmml/autobench.h"
 
 namespace {
 const double kFps[] = { 23.976, 24, 25, 29.97, 30, 50, 59.94, 60 };
@@ -84,4 +89,33 @@ LOGIC_MODULE(portable) {
         row(0, fps, hz, h, c, vrr, gpu);
     for (int sm : { 1, 4, 20 }) for (double fps : { 23.976, 59.94 }) for (int gpu = 0; gpu < 2; ++gpu) row(sm, fps, 240, 2160, kCosts[2], -1, gpu);
     logic_test::Golden(lt_counts_, t, __FILE__, "portable_grid", "PM_PORTABLE_GRID_REF", __LINE__, 3);
+}
+
+LOGIC_MODULE(pmml) {
+    // ep, tier, flow once, pack / net / synth ms at scale 1 (list order matters: equal ranks keep the first unless cheaper)
+    struct Row { const char* ep; const char* tier; bool once; double pack, net, synth; };
+    const Row kPmml[] = { { "trt-rtx", "fast", false, 1, 4, 1 }, { "trt-rtx", "balanced", false, 1, 8, 1.5 }, { "trt-rtx", "quality", false, 1, 14, 2 },
+        { "trt-rtx", "fast", true, 1, 4, 1 }, { "trt-rtx", "balanced", true, 1, 8, 1.5 }, { "trt-rtx", "quality", true, 1, 14, 2 },
+        { "qnn-split", "balanced", false, 1, 5.6, 1.5 }, { "qnn-split", "quality", false, 1, 9.4, 2 },
+        { "trt-rtx", "vfg540", false, 12, 3, 1 }, { "trt-rtx", "vfg448", false, 9, 2.5, 1 }, { "trt-rtx", "vfg384", false, 7, 2, 1 } };
+    struct Set { const char* id; bool (*has)(const Row&); };
+    const Set kSets[] = { { "all", [](const Row&) { return true; } }, { "novfg", [](const Row& r) { return !pmml::isVfgTier(r.tier); } },
+        { "float", [](const Row& r) { return std::string(r.ep) != "qnn-split" && !pmml::isVfgTier(r.tier); } },
+        { "low", [](const Row& r) { return std::string(r.ep) == "qnn-split" || std::string(r.tier) == "fast"; } },
+        { "once", [](const Row& r) { return r.once; } } };   // per t failed: the 2x flow-once rule decides alone
+    std::string t = "id,ok,key,k\n";
+    for (const auto& set : kSets) for (double s : { 0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0 }) {
+        std::vector<pmml::ProbeResult> rs;
+        for (const auto& r : kPmml) {   // a row outside the set stays in as a failed probe (ok false), as the cache holds it
+            pmml::ProbeResult p; p.candidate.backend.ep = r.ep; p.candidate.tier = r.tier; p.candidate.flowOnce = r.once;
+            p.ok = set.has(r); p.packMs = r.pack * s; p.netMs = r.net * s; p.synthMs = r.synth * s;
+            rs.push_back(p);
+        }
+        for (double fps : kFps) for (int k : { 1, 2, 3, 4, 5, 6, 8 }) {
+            const pmml::Choice c = pmml::choose(rs, fps, k);
+            t += std::string(set.id) + "/" + Num(s) + "/" + Num(fps) + "/" + std::to_string(k) + "," + std::to_string(int(c.ok)) + "," +
+                 (c.ok ? c.candidate.key() : "-") + "," + std::to_string(c.multiplier) + "\n";
+        }
+    }
+    logic_test::Golden(lt_counts_, t, __FILE__, "pmml_grid", "PM_PMML_GRID_REF", __LINE__, 2);
 }
