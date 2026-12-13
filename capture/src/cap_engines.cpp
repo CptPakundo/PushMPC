@@ -36,7 +36,7 @@ int HudMode(const EngineRequest& r)
 
 int Quality()
 {
-    return pmvs::portable::CpuQuality(pmvs::LoadPortableSettings().quality);
+    return pm::wire::CpuLevel(pmvs::LoadPortableSettings().quality);
 }
 
 // ------------------------------------------------------------------------------------------------ cpu

@@ -41,9 +41,6 @@ struct Config {
     int hudLock = 2;   // HUD Lock: pushmpc::hud::Mode (0 off, 1 on, 2 auto)
     bool fullRange = false;   // the samples' range (HUD Lock's scale only; the interpolation does not use it)
 };
-// Config::quality of the PortableQuality setting (-1 Auto, 0 Fast, 1 Balanced, 2 High): fast only for Fast; Auto and High run
-// balanced (the CPU engine has no high). The one rule of every host's CPU engine (the same as D3's pm::wire::CpuLevel; one at J5)
-inline constexpr int CpuQuality(int setting) { return setting == 0 ? 0 : 1; }
 // HUD Lock's stats (pushcore's numbers): state 0 off, 1 composing, 4 Auto counting only; pixels at the last count
 struct HudStats {
     int mode = 0;   // pushmpc::hud::Mode

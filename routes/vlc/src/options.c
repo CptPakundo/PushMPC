@@ -5,7 +5,6 @@
  *
  * Licence: GPL-3.0-or-later.
  */
-#include <stdatomic.h>   /* HudLockMode's once flag (adapter.h has it on Windows only) */
 #include "adapter.h"
 
 const char *pm_snap_conf(const char *key);   /* pm_snap_boot.c; NULL when not in snap mode or unset */
@@ -22,11 +21,10 @@ double OptFloat(vlc_object_t *o, const char *name, double def)
     return v ? strtod(v, NULL) : def;
 }
 /* HUD Lock (pushmpc-hud-lock): the HudLock row's words through the wire (pm_hud_lock_word: auto / on / off, 0 / 1, any case);
- * an unknown word runs Auto and is named once as a warning (ruling D-R1) */
+ * an unknown word runs Auto and is named once as a warning (ruling D-R1; the once is the wire's TellOnce, in pm_hud_lock_word) */
 int HudLockMode(vlc_object_t *o)
 {
     char b[16] = "", note[96];
-    static atomic_bool told;
     if (config_GetType(CFG "hud-lock")) {
         char *s = var_InheritString(o, CFG "hud-lock");
         if (s) { snprintf(b, sizeof(b), "%s", s); free(s); }
@@ -35,6 +33,6 @@ int HudLockMode(vlc_object_t *o)
         if (v) snprintf(b, sizeof(b), "%s", v);
     }
     const int m = pm_hud_lock_word(b, note, sizeof(note));
-    if (note[0] && !atomic_exchange(&told, true)) msg_Warn(o, "PushMPC: %s", note);
+    if (note[0]) msg_Warn(o, "PushMPC: %s", note);
     return m;
 }
