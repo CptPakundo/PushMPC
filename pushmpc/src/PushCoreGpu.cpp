@@ -1887,7 +1887,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         const bool discIn = (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0;
         if (queueOn(routeReads())) {
-            if (grain.grainMergeOn() && !detPending.empty()) detectorRead();   // P664g: no result of a frame that left through the grain-merge hold stays behind
+            if (grain.grainMergeOn() && !detPending.empty()) pump.detectorRead();   // P664g: no result of a frame that left through the grain-merge hold stays behind
             // the held-frame test against the source frame before (same size, no discontinuity); the frame waits in
             // the queue until its result is read. With the live transient test also against the frame two before.
             Pending p;
@@ -1969,7 +1969,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         if (grain.gmTsWatch) grain.gmTsPf0 = Clock::now();
         const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, multiplier, seq, t0);
-        if (detect && rc == PUSHCORE_OK) detectorRead();
+        if (detect && rc == PUSHCORE_OK) pump.detectorRead();
         return rc;
     }
 #include "engine/src/stages/held_route.inl"   // held-frame re-timing: its test reads, the pump of its queue

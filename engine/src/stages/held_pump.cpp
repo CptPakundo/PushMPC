@@ -9,6 +9,27 @@
 
 namespace pushmpc::core {
 
+// The disarmed route's test results, in source order: a result is read once the GPU has it (no wait), or with a wait when it is
+// half the detector's ring old (it would be overwritten), or every one once the route armed (the queue's own reads take over)
+void HeldPump::detectorRead(uint64_t upTo) {
+    HeldRoute& route = *on_.route; RouteFeed& feed = *on_.feed;
+    while (!route.detPending.empty()) {
+        const HeldRoute::DetPending d = route.detPending.front();
+        if (d.seq > upTo) break;   // P664g: the grain-merge hold's frame still waits; its result is read when it leaves
+        if (d.compared) {
+            pushmpc::held::DiffStats s;
+            const bool wait = route.routeArmed(routeReads()) || route.detPending.size() > pushmpc::HeldDetector::kResults / 2;
+            if (!on_.reads->read(route.held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
+            const bool isHeld = pushmpc::held::IsHeld(s, route.heldTolerant());
+            const bool repeat = on_.calls->repeatOf(s.valid, s);
+            route.heldRatio.Push(isHeld);
+            if (isHeld || repeat) ++route.heldCounts.frames;
+            feed.feed(RouteFeed::kSiteDirect, s.valid, pushmpc::held::IsHeld(s) || repeat, d.seq, d.pts);
+        } else { route.repeatCad.Reset(); feed.feed(RouteFeed::kSiteDirect, false, false, d.seq, d.pts); }
+        route.detPending.pop_front();
+    }
+}
+
 // Held-frame re-timing: reads the test results of the queued frames in order (waiting only when a second frame is
 // queued behind the first, or at the end), hands each to the Retimer, and gives the graph what it decided while the
 // graph has a slot. final: the stream paused or ended (no frame for 250 ms) or re-timing went off: frames waiting for
