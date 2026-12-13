@@ -10,8 +10,11 @@ the counts of today's exceptions in structure-baseline.json; every count only go
   copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
           fall (code may move between parts); the lexer is check-numbers.py's.
 Changing what the guards see (every key of ALONE) is a commit of its own: only the two data files change in it.
+A merge (--merge REF, else MERGE_HEAD while one is in progress; REF = the second parent): a count above the baseline is allowed when every
+site of it stands, as the same file and line text, in HEAD's or REF's version of that file; one site in neither refuses it, copies are
+refused as always. Take HEAD's structure-baseline.json for a conflict in it, then check-size -Update writes the explained counts.
 A base without structure-baseline.json is older than the guard: the stored counts alone judge. Exit 0 ok, 1 over, 3 unreadable.
-    py -3 -I -B check-structure.py [--root R] [--base REF] [--update] [--report]   (--report: every exception line, top copies)
+    py -3 -I -B check-structure.py [--root R] [--base REF] [--merge REF] [--update] [--report]   (--report: every exception line, top copies)
     py -3 -I -B check-structure.py [--root R] --base REF --head REF   (the base rule alone on HEAD's committed data, no scan)"""
 import importlib.util, json, re, subprocess, sys
 from collections import Counter, defaultdict
@@ -106,13 +109,24 @@ def check_copies(cfg, src, text, hits):
 
 def total(d): return sum(v for k, v in d.items() if k.startswith('copies: '))
 
-def raised(git, ref, cfg, counts):   # the committed counts only go down: one line per count raised against ref
+def explained(git, merge, key, now, text, hits):   # merge mode: every site of key stands, as (file, line text), in HEAD's or merge's file
+    name, at, have = key.split(': ', 1)[1], [], Counter()
+    for h in hits:
+        if (m := re.match(r'(.+?):(\d+) : ', h)) and f' : {name} (' in h: at.append((m[1], int(m[2])))
+    if len(at) != now.get(key, 0): return False   # a site without file and line (no part, ambiguous) is never explained
+    need = Counter((f, text[f].split('\n')[i - 1].strip()) for f, i in set(at))   # a line, however many matches it holds
+    for f in {f for f, _ in need}:
+        for r in (git('show', f'{ref}:{f}') for ref in ('HEAD', merge)):
+            if r.returncode == 0: have |= Counter((f, l.strip()) for l in r.stdout.decode('utf-8', 'replace').replace('\r\n', '\n').split('\n'))
+    return not need - have
+
+def raised(git, ref, cfg, counts, fine=lambda k, v: False):   # the committed counts only go down: one line per count raised against ref
     r, c = git('show', ref + ':scripts/structure-baseline.json'), git('show', ref + ':scripts/structure.json')
     if r.returncode: return []   # a base older than the guard: the stored counts alone judge
     then, job = json.loads(r.stdout.decode('utf-8'))['counts'], lambda o: o and (o['marker'], o['owner'])
     was = json.loads(c.stdout.decode('utf-8')).get('owners', {}) if c.returncode == 0 else {}
     out = [f'{k} : baseline raised {then.get(k, 0)} -> {v}' for k, v in sorted(counts.items())   # a job that is new or
-           if not k.startswith('copies: ') and v > then.get(k, 0)   # counts something else starts at today's count
+           if not k.startswith('copies: ') and v > then.get(k, 0) and not fine(k, v)   # counts something else starts at today's count
            and not (k.startswith('owner: ') and job(was.get(k[7:])) != job(cfg.get('owners', {}).get(k[7:])))]
     return out + ([f'copies : baseline total raised {total(then)} -> {total(counts)}'] if total(counts) > total(then) else [])
 
@@ -142,16 +156,21 @@ def main(a):
         print('\n'.join(hm + ho))
         for (x, y), c in pairs.most_common(cfg['copies']['report']):
             print(f'copy: {x}:{hc[(x, y)][0]} = {y}:{hc[(x, y)][1]} : {c + cfg["copies"]["tokens"] - 1}+ tokens')
-    old, bad = bl['counts'], 0
+    old, bad, why = bl['counts'], 0, {}
+    merge = a[a.index('--merge') + 1] if '--merge' in a else None if git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode else 'MERGE_HEAD'
+    def fine(k, v):   # merge mode: a raise up to today's count whose every site stands in a parent's file
+        if merge and k not in why: why[k] = explained(git, merge, k, now, text, hm + ho)
+        return bool(merge) and v <= now.get(k, 0) and why[k]
     for k, v in sorted(now.items()):
         if k.startswith('copies: '): continue
-        if v > old.get(k, 0):
+        if v > old.get(k, 0) and fine(k, v): print(f'{k} : {v}, baseline {old.get(k, 0)}: every site stands in HEAD or {merge}')
+        elif v > old.get(k, 0):
             print(f'{k} : {v}, baseline {old.get(k, 0)}' + ''.join('\n    ' + h for h in (hm + ho) if k.split(': ', 1)[1] in h)[:1500]); bad += 1
     for k in sorted(k for k in now if k.startswith('map: ') and k not in cfg['exceptions']):
         print(f'{k} : no line under exceptions in structure.json (the plan row that ends it)'); bad += 1
     if total(now) > total(old):
         print(f'copies : {total(now)} copied tokens, baseline {total(old)} (--report lists the pairs)'); bad += 1
-    for x in raised(git, ref, cfg, old): print(x); bad += 1
+    for x in raised(git, ref, cfg, old, fine): print(x); bad += 1
     h = git('show', 'HEAD:scripts/structure.json')   # what the guards see changes alone
     if h.returncode == 0 and git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode:
         was = json.loads(h.stdout.decode('utf-8'))
