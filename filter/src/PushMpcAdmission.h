@@ -46,9 +46,6 @@ inline bool LadderFgSame(const S& a, const S& b)
 {
     return a.fgBackend == b.fgBackend && a.vfgQuality == b.vfgQuality && a.fgTier == b.fgTier && a.fgLite == b.fgLite && a.multiplier == b.multiplier;
 }
-// P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
-// carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
-inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }
 // P718 (orchestrator 12-06, revive): Auto's same-graph tick. store: the R-RATE1 store of the graph this rate holds (steady, full groups,
 // no live rung, no ladder cap, and not planned under a cost ask or a latched hold: the P713 gate). leave: the tick always ends there
 // (pre-P667 shape; P667 had put the store inside a comment, which made the tick's exit the store's condition and let the other ticks
@@ -86,14 +83,6 @@ inline bool LadderAutoWaits(const LadderLift& l, bool p501Held, bool failedBlock
 // Left c: the P461 VSR clamp (filter ~7031) as a pure function: while the keep is armed and the graph is the same but the VSR level,
 // no raise
 inline int CapKeepSrClamp(bool keepArmed, bool sameButSr, int nextSrQ, int curSrQ) { return keepArmed && sameButSr && nextSrQ > curSrQ ? curSrQ : nextSrQ; }
-// P501/P756: no Auto upgrade while the ladder is off full (rung 2 carries the load, the half-step, level > 0: 2X or no generated
-// frames): the upgrade waits (re-decided on a later tick) instead of counting as "not an upgrade" (which would skip the budget check
-// and the 5-minute block). An input that is ONLY the delivery cap's change (a ladder cap lift) does not bypass it while level > 0;
-// any other input (settings, display, frame rate, the cost ask) and every step-down apply. true = hold the upgrade now
-inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p)
-{
-    return up && (inputs ? (capOnlyInput && p.level > 0) : (p.rung2On || p.halfOn || p.level > 0));
-}
 // P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
 // from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
 // Unset or invalid = off (identity). Not on rung 2 unless persist (models a load the fast model absorbs).
@@ -397,7 +386,8 @@ constexpr const char* kAdmCsvHeader =
 // S2a: the record tail (log-only, nothing in the product reads it), appended after scr_unknown: the inputs the 51 columns lack,
 // so a replay can feed the stepper every fact of both Auto loops (ev win = an admission window, plan = a 1 s Auto tick)
 enum AdmRecFlag : int { kRecAdmOn = 1, kRecReloading = 2, kRecActive = 4, kRecRunning = 8, kRecFlushed = 16, kRecRateChanged = 32,
-                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024, kRecDraining = 2048 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out; kRecDraining: a reload's drain in flight (R49)
+                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024, kRecDraining = 2048, kRecCapture2 = 4096 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out; kRecDraining: a reload's drain in flight (R49)
+// kRecCapture2 (S2d): this build's capture: the entry state taken after the tick top's Commits and a row for every Held window (S2b); a row without it is older
 struct AdmRec {
     const char* ev = "win"; int flags = 0; double swapAgeMs = -1; int lock = -1;   // swap age: the core's m_swapQpc clock; lock -1 not reached, 0 busy, 1 taken
     long long factsSeen = -1, factsNow = -1;   // R26: the facts gate's two words as its check compared them (the tick top's view, the gate then); -1 not reached

@@ -113,5 +113,15 @@ template <class P> inline KeepOut<P> Keep(const GraphKeep& r, const KeepFacts<P>
     next = kept;
     return o;
 }
+// P258 / P260 (lifted from the tick): a plan that differs from the running graph in the hold flags alone (no input change) goes
+// through the seamless swap when one can be tried (swapOk); else the holds are kept as they run until a rebuild for another reason
+struct HoldsKeepOut { bool swap = false, kept = false; uint32_t wanted = 0; };
+template <class P> inline HoldsKeepOut HoldsKeep(const P& cur, P& next, bool inputs, bool swapOk)
+{
+    if (inputs || !HoldsOnlyRebuild(cur, next)) return {};
+    const HoldsKeepOut o{ swapOk, !swapOk, next.holdFlags };
+    if (o.kept) next.holdFlags = cur.holdFlags;
+    return o;
+}
 
 }  // namespace pm

@@ -188,9 +188,9 @@ static void SemiPlanar(int bits)
     CHECK(bad == 0);
     // the multiplier calibration reads the engine's NV12 / P010 output back (it once overran a planar-sized buffer)
     std::string kwhy;
-    const int k = semi->DecideK(0, 23.976, 120.0, kwhy);
+    const int k = semi->DecideK(pm::wire::kUnset, 23.976, 120.0, kwhy);   // Auto: the calibration runs (a pinned Off skips it)
     std::printf("semi-planar %d-bit: calibration gives x%d (%s)\n", bits, k, kwhy.c_str());
-    CHECK(k >= 1);
+    CHECK(k >= 1 && semi->Stats().genMs > 0);
 }
 
 // Kodi 21 HDR to SDR: neutral greys stay neutral, black stays black, brighter PQ codes give brighter SDR codes, and the

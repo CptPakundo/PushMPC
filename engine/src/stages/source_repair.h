@@ -10,6 +10,7 @@
 #include "engine/src/stages/hold_compose.h"
 #include "engine/src/stages/planner.h"
 #include "engine/src/stages/stage.h"
+#include "logic/auto/caps.h"   // AmdRuntimes: the GPU family table
 #include "pushmpc/src/PushCoreRegion.h"   // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/src/PushCoreSpanGuard.h"   // ... and the hold on cuts of its span streams
 #include "pushmpc/src/RepairSequence.h"   // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
@@ -39,6 +40,7 @@ public:
         HoldComposeStage* hold = nullptr; const std::atomic<bool>* drawnNow = nullptr;   // the animation mode; it is told each whole lay-in (laidWhole)
         const FramePlanner* planner = nullptr; StageTiming* timing = nullptr; pushmpc::stagecost::Window* costFull = nullptr;
         std::function<bool(uint64_t, PlanResult&)> takePlan;           // a frame's plan through the held route's still gate, asked when its turn comes
+        const RunningMethods* running = nullptr;                        // the GPU family (AMD FRC runs on AMD's runtimes)
     };
     // what the graph being opened asks for
     struct Ask { bool wanted = false, vfgStream = false; uint32_t vfgQuality = 0, graphMultiplier = 1; bool noBudget = false, lineArt = false; };
@@ -54,8 +56,8 @@ public:
     static bool cascadeOn() { const char* e = std::getenv("PUSHMPC_REPAIR_CASCADE"); return !(e && std::atoi(e) == 0); }
     static bool repairEnvOff() { const char* e = std::getenv("PUSHMPC_REGION_REPAIR"); return e && std::atoi(e) == 0; }
     // a midpoint span stream can start: AMD FRC on an AMD GPU with the AMF runtime, else FSR 3.1's pair call
-    static bool midStreamPossible(const Device12& device) {
-        if (device.ctx.adapter().vendorId == 0x1002 && veyra::gfx::AmfFrcBackend::runtimeInstalled()) return true;
+    static bool midStreamPossible(uint32_t family) {
+        if (pm::AmdRuntimes(family) && veyra::gfx::AmfFrcBackend::runtimeInstalled()) return true;
 #ifdef VEYRA_FSR_PAIR_API
         return true;
 #else

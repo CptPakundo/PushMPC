@@ -30,7 +30,7 @@ bool SourceRepairStage::start(const Ask& ask) {
     const std::string forced = force ? force : "";
     if (forced == "fsr" || forced == "frc" || forced == "flow") useVfg = false;
     const bool useFlow = !useVfg && forced != "fsr" && forced != "frc" && veyra::pushflow::runtimeInstalled(on_.config->runtimeDir);
-    if (!useVfg && !useFlow && !midStreamPossible(*gpu_)) { veyra::log::info("pushcore", "source repair off: the graph is not on VFG, PushFlow's runtime is not installed and no midpoint stream (AMD FRC, FSR 3.1) is available (held frames re-timed whole)"); return false; }
+    if (!useVfg && !useFlow && !midStreamPossible(on_.running->family)) { veyra::log::info("pushcore", "source repair off: the graph is not on VFG, PushFlow's runtime is not installed and no midpoint stream (AMD FRC, FSR 3.1) is available (held frames re-timed whole)"); return false; }
     if (repairEnvOff()) { veyra::log::info("pushcore", "source repair off (PUSHMPC_REGION_REPAIR=0)"); return false; }
     if (!pushmpc::held::HoldRepairWanted(on_.hold->sides().on, on_.hold->sides().mode[0], on_.hold->sides().mode[1])) { veyra::log::info("pushcore", "source repair off: Animation mode Off (drawings keep their own timing)"); return false; }
     if (on_.hold->sides().on && pushmpc::held::RepairModeOf(on_.hold->sides().mode[0], on_.hold->sides().mode[1]) == pushmpc::held::AnimMode::CameraOnly)
@@ -44,7 +44,7 @@ bool SourceRepairStage::start(const Ask& ask) {
     spanIsFlow = useFlow;
     spanMid = 0;
     if (!useVfg && !useFlow) {
-        if ((gpu_->ctx.adapter().vendorId == 0x1002 || forced == "frc") && forced != "fsr" && veyra::gfx::AmfFrcBackend::runtimeInstalled() && spanFrc.initialize(gpu_->ctx.device(), gpu_->ring.queue(), w, h, rgbFmt, false)) spanMid = 1;
+        if ((pm::AmdRuntimes(on_.running->family) || forced == "frc") && forced != "fsr" && veyra::gfx::AmfFrcBackend::runtimeInstalled() && spanFrc.initialize(gpu_->ctx.device(), gpu_->ring.queue(), w, h, rgbFmt, false)) spanMid = 1;
 #ifdef VEYRA_FSR_PAIR_API
         if (!spanMid && spanFsr.initializeIndependent(gpu_->ctx.device(), w, h, rgbFmt, false)) {
             auto zeroTex = [&](DXGI_FORMAT f, ComPtr<ID3D12Resource>& r) {   // committed resources start zeroed

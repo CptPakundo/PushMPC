@@ -48,9 +48,9 @@ public:
         m_w = int(st.width); m_h = int(st.height); m_bits = Ten(m_fmt) ? 10 : 8;
         PortableSettings s = PortableSettingsWith([&](const char* n) { return Opt(o, n); });
         Config c; c.width = m_w; c.height = m_h; c.bits = m_bits;
-        // the zero-copy backend's settings (vulkan_backend.cpp): 8 px blocks on the full-size picture unless "fast"; motion Auto =
+        // the zero-copy backend's settings (vulkan_backend.cpp): the quality word's motion level (MotionLevel); motion Auto =
         // hybrid where the device has NVIDIA's optical flow
-        c.quality = s.quality == 0 ? 1 : 2;
+        c.quality = pm::wire::MotionLevel(s.quality);
         const std::string mo = s.motion;
         c.nvofHybrid = mo.empty() || mo == "auto" || mo == "hybrid";
         c.blockMatcherOnly = mo != "nvof" && !c.nvofHybrid;

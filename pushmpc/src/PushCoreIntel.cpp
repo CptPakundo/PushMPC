@@ -8,6 +8,7 @@
 #include "FenceWait.h"   // P71: fence waits decide by the completed value
 #include "veyra/Log.h"
 #include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
+#include "../../logic/auto/caps.h"   // FamilyOf: the GPU family table
 
 #include <algorithm>
 #include <cstdio>
@@ -29,7 +30,7 @@ uint64_t luidOf(const LUID& l) { return (uint64_t(uint32_t(l.HighPart)) << 32) |
 
 bool isIntelArcDiscrete(uint32_t vendor, uint32_t device, const std::wstring& name)
 {
-    if (vendor != 0x8086) return false;
+    if (!pm::IntelRuntimes(pm::FamilyOf(vendor, name))) return false;
     // Alchemist (DG2: A310-A770, A-series mobile) 0x5690-0x56BF; Battlemage (BMG: B570 / B580) 0xE200-0xE21F
     if ((device >= 0x5690 && device <= 0x56BF) || (device >= 0xE200 && device <= 0xE21F)) return true;
     std::wstring a = name; for (auto& c : a) c = wchar_t(towupper(c));
@@ -40,7 +41,7 @@ bool isIntelArcDiscrete(uint32_t vendor, uint32_t device, const std::wstring& na
 IntelCaps intelCaps(const DXGI_ADAPTER_DESC1& d, const std::wstring& driver, bool runTests)
 {
     IntelCaps c;
-    const bool intel = d.VendorId == 0x8086;
+    const bool intel = pm::IntelRuntimes(pm::FamilyOf(d.VendorId, d.Description));
     const std::wstring key = pmu::SelfTestKey(d.VendorId, d.DeviceId, driver);
     // ---- Intel Video Super Resolution (the driver's video processor extension)
     {

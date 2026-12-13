@@ -390,7 +390,7 @@ function generate(j, p = loadPlayers(), c = loadComponents()) {
 }
 
 // ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type
-// (ApplyDefaults, Poison, Visit, Diffs) and an arity check (BindAll: a structured binding with one name per row, so a struct member
+// (ApplyDefaults, Poison, Visit, Diffs) and an arity check (BindAll: a structured binding with one name per member row, so a struct member
 // the table lacks fails to compile). Every in-memory default is derived from the row's default word through its own words
 // (or the number itself), never typed twice. The header is pure (no OS, no filter include).
 const SHEAD = head('schema/settings.json', 'the JSON');
@@ -481,6 +481,8 @@ function rows(t) {
         if (option) seenO.add(option.toLowerCase());
         const abi = r.abi || [];   // [word, code]: a word of the row, a code outside its range, each code once
         if (abi.some(([w, c]) => !val.has(w) || !/^-?\d+$/.test(c) || (rng && Number(rng[0]) <= Number(c) && Number(c) <= Number(rng[1]))) || new Set(abi.map(([, c]) => c)).size !== abi.length) fail(`${f}: abi`);
+        const lv = r.levels;   // [word, engine level] for every word of the row, once each (kLevels_<field>)
+        if (lv && (lv.length !== words.length || words.some(([w]) => lv.filter(([x, l]) => x === w && /^\d+$/.test(l)).length !== 1))) fail(`${f}: levels`);
         return { ...r, words, aliases, val, dv, rng, real, core, reads, option,
             mirror: m && { key: m.key, writes: m.writes.map(([w, o]) => [o, val.get(w)]), reads: pairs(m.reads, 'mirror'), alone: pairs(m.alone, 'mirror') },
             before: b && [b.version, val.get(b.word), val.get(b.means)] };
@@ -560,6 +562,9 @@ function genSettingsJs(t, l = layoutJson()) {
 
 function genSettings(t) {
     const R = rows(t), P = routes(t, R), engines = [...new Set(P.map((r) => r.engine))];
+    // the rows with a member in pm::Settings: all but those only Kodi's routes take (the add-on keeps them, Kodi stores them)
+    const kodiOnly = (x) => x.kodi && P.every((r) => r.state(x) === 'unused' || String(r.hosts) === 'kodi'), M = R.filter((x) => !kodiOnly(x));
+    for (const x of R) if (kodiOnly(x) && x.store !== 'none') fail(`${x.field}: a row only Kodi takes is stored by Kodi (store none)`);
     const L = [`// ${SHEAD}`, '#pragma once', '', 'namespace pm { namespace settings {', ''];
     const bits = (p, l) => l.forEach((x, i) => L.push(`inline constexpr unsigned ${p}_${x} = 1u << ${i};`));
     const mask = (p, l) => l.map((x) => `${p}_${x}`).join(' | ') || '0u';
@@ -616,6 +621,7 @@ function genSettings(t) {
         ...K.filter((k) => k.codes.length).map(({ x, codes }) => `inline constexpr Code kKodiCodes_${x.field}[] = { ${codes.map(([s, w]) => `{${s}, "${c(w)}"}`).join(', ')} };`),
         ...R.filter((x) => x.abi).flatMap((x) => [`inline constexpr Code kAbiCodes_${x.field}[] = { ${x.abi.map(([w, s]) => `{${s}, "${c(w)}"}`).join(', ')} };`,
             `inline constexpr Abi kAbi_${x.field} = { kRow_${x.field}, kAbiCodes_${x.field}, ${x.abi.length} };`]),
+        ...R.filter((x) => x.levels).map((x) => `inline constexpr Code kLevels_${x.field}[] = { ${x.levels.map(([w, l]) => `{${l}, "${c(w)}"}`).join(', ')} };   // the engine level of each word`),
         ...K.map(({ x, def, codes }) => `inline constexpr KodiRow kKodi_${x.field} = { "${x.kodi.id}", kRow_${x.field}, ${def}, ${codes.length ? 'kKodiCodes_' + x.field : 'nullptr'}, ${codes.length} };`),
         `inline constexpr const KodiRow* kKodi[] = { ${K.map(({ x }) => '&kKodi_' + x.field).join(', ')} };`, '');
 
@@ -626,20 +632,22 @@ function genSettings(t) {
         if (x.real) return `decltype(s.${f})(${poison ? flt(Number(v) + 1000.5) : v})`;
         return `decltype(s.${f})(${Math.trunc(Number(v)) + (poison ? 1000 : 0)})`;
     };
-    L.push('// sets every member to its default', 'template <class S> void ApplyDefaults(S& s)', '{', ...R.map((x) => `    s.${x.field} = ${val(x, false)};`), '}');
+    L.push('// sets every member to its default', 'template <class S> void ApplyDefaults(S& s)', '{', ...M.map((x) => `    s.${x.field} = ${val(x, false)};`), '}');
     const off = (x) => (x.ctype === 'string' ? val(x, true) : x.ctype === 'bool' ? `!s.${x.field}`
         : x.real ? `decltype(s.${x.field})(s.${x.field} + kPoisonReal)` : `decltype(s.${x.field})(int(s.${x.field}) + kPoison)`);
     L.push('// sets every member to a value no default has (the contract\'s start): each default moved by kPoison',
         'inline constexpr int kPoison = 1000;', 'inline constexpr double kPoisonReal = 1000.5;',
-        'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...R.map((x) => `    s.${x.field} = ${off(x)};`), '}');
-    L.push('// f(the member of row i [, the same member of each of o]): the one way from a row to its member', 'template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)', '{',
-        '    const auto row = [&](auto&... m) { if (i-- == 0) f(m...); };', ...R.map((x) => `    row(s.${x.field}, o.${x.field}...);`), '}');
+        'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...M.map((x) => `    s.${x.field} = ${off(x)};`), '}');
+    L.push('// f(the member of row i [, the same member of each of o]): the one way from a row to its member (a row without one: f is not called)', 'template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)', '{',
+        '    const auto row = [&](auto&... m) { if (i-- == 0) { if constexpr (sizeof...(m) > 0) f(m...); } };',
+        ...R.map((x) => (M.includes(x) ? `    row(s.${x.field}, o.${x.field}...);` : `    row();   // ${x.field}: no member`)), '}');
     L.push('// how many members differ between a and b', 'template <class S> int Diffs(const S& a, const S& b)', '{', '    return 0',
-        ...R.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
+        ...M.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
     L[L.length - 1] += ';';
-    L.push('}', '// compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)',
+    L.push('}', `inline constexpr int kMemberCount = ${M.length};`,
+        '// compiles only when S has exactly kMemberCount members (a member the table lacks, or a row the struct lacks, fails here)',
         'template <class S> void BindAll(S& s)', '{',
-        `    [[maybe_unused]] auto& [${R.map((_, i) => 'm' + i).join(', ')}] = s;`, '}', '', '}  // namespace settings', '',
+        `    [[maybe_unused]] auto& [${M.map((_, i) => 'm' + i).join(', ')}] = s;`, '}', '', '}  // namespace settings', '',
         '// ---- the player routes (schema/settings.json routes): host x engine', `enum RouteId { ${P.map((r) => r.name).join(', ')}, kRouteCount };`,
         'struct Route {', '    const char* id; const char* label; const char* engine;', '    unsigned stages;      // settings::kStage_*: what a pushcore route runs (0: another engine)',
         '    unsigned holds;       // settings::kHold_*: the Auto words it cannot take yet', '    bool callerTarget;    // the output size is the caller\'s, not the UpscaleTarget row\'s',
@@ -747,12 +755,17 @@ function genLua() {
 
 // ---- Kodi's settings page (settings.json kodi: its groups of rows; each row's kodi column: id, level, caption and help string ids, options).
 // kodiOf: the integers Kodi saves for a row (its default, each option's): the one source of settings.xml and of the add-on's reader (kKodi_<field>).
-// An option's integer is the row's abi code of its word where the row has one (the engines' integer), else the word's value.
+// An option's integer is the kodi column's own code of its word (codes: the integer Kodi has saved for it, kept when the row's value
+// moved), else the row's abi code (the engines' integer), else the word's value. lo: the smallest integer a number row's page takes.
 function kodiOf(r) {
     const c = r.kodi, def = c.default ?? r.default, num = (w) => r.rng && Number(r.rng[0]) <= Number(w) && Number(w) <= Number(r.rng[1]);
-    const abi = new Map(r.abi || []), code = ([, w]) => abi.get(w) ?? (r.val.has(w) ? r.val.get(w) : num(w) ? w : fail(`kodi ${c.id}: ${w} is no word of ${r.field}`));
+    const own = new Map(c.codes || []), abi = new Map(r.abi || []);
+    const code = ([, w]) => own.get(w) ?? abi.get(w) ?? (r.val.has(w) ? r.val.get(w) : num(w) ? w : fail(`kodi ${c.id}: ${w} is no word of ${r.field}`));
+    if ((c.codes || []).some(([w]) => !r.val.has(w))) fail(`kodi ${c.id}: codes`);
     const d = !c.options || c.options.find(([, w]) => w === def) || fail(`kodi ${c.id}: the default ${def} is not offered`);
-    return { def: c.options ? code(d) : r.ctype === 'bool' ? (r.val.get(def) === '1' ? '1' : '0') : r.val.get(def) ?? def, codes: (c.options || []).map((o) => [code(o), o[1]]) };
+    const lo = r.rng && Math.min(Number(r.rng[0]), ...r.words.map(([w, v]) => Number(own.get(w) ?? v)));
+    return { def: c.options ? code(d) : r.ctype === 'bool' ? (r.val.get(def) === '1' ? '1' : '0') : own.get(def) ?? r.val.get(def) ?? def, lo,
+        codes: c.options ? c.options.map((o) => [code(o), o[1]]) : (c.codes || []).map(([w, s]) => [s, w]) };
 }
 function genKodiXml(t, R = rows(t)) {
     const k = t.kodi, by = new Map(R.map((x) => [x.field, x])), ids = new Set(), I = (n) => ' '.repeat(n);
@@ -762,14 +775,14 @@ function genKodiXml(t, R = rows(t)) {
     for (const [gid, glabel, fields] of k.groups) {
         L.push(`${I(6)}<group id="${gid}"${glabel === null ? '' : ` label="${glabel}"`}>`);
         for (const r of fields.map((f) => by.get(f) || fail(`kodi: row ${f} unknown`))) {
-            const c = r.kodi, { def, codes } = kodiOf(r);
+            const c = r.kodi, { def, codes, lo } = kodiOf(r);
             if (!/^[a-z0-9]+$/.test(c.id) || ids.has(c.id)) fail(`kodi: id ${c.id}`);
             ids.add(c.id);
             const type = r.ctype === 'bool' ? 'boolean' : 'integer', S = [];
             if (c.options) S.push(`${I(10)}<default>${def}</default>`, `${I(10)}<constraints>`, `${I(12)}<options>`,
                 ...c.options.map((o, i) => `${I(14)}<option label="${o[0]}">${codes[i][0]}</option>`), `${I(12)}</options>`, `${I(10)}</constraints>`, `${I(10)}<control type="list" format="string"/>`);
             else if (type === 'boolean') S.push(`${I(10)}<default>${def === '1'}</default>`, `${I(10)}<control type="toggle"/>`);
-            else if (r.rng) S.push(`${I(10)}<default>${def}</default>`, `${I(10)}<constraints>`, `${I(12)}<minimum>${Math.min(Number(r.rng[0]), ...r.words.map(([, v]) => Number(v)))}</minimum>`,
+            else if (r.rng) S.push(`${I(10)}<default>${def}</default>`, `${I(10)}<constraints>`, `${I(12)}<minimum>${lo}</minimum>`,
                 `${I(12)}<step>1</step>`, `${I(12)}<maximum>${r.rng[1]}</maximum>`, `${I(10)}</constraints>`, `${I(10)}<control type="edit" format="integer"/>`);
             else fail(`kodi ${c.id}: a number row without a range or options`);
             L.push(`${I(8)}<setting id="${c.id}" type="${type}" label="${c.label}" help="${c.help}">`, `${I(10)}<level>${c.level}</level>`, ...S, `${I(8)}</setting>`);

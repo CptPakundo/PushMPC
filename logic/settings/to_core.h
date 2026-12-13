@@ -87,7 +87,6 @@ template <class P> inline P ToCore(const Settings& s, const Choice& c, const Cor
     HdrCurveFillCore(p, s, in.displayPeak);   // Veyra's HDR curve: the user's Display peak, else the display's reading
     wire::Fill(p, c.wire.v);   // every pinned wire row (Auto sends nothing; the core gates)
     p.videoHdr = c.hdr && !c.hdrItm && in.hdrOut && !in.srcHdr ? 1 : 0;   // PushMPC's own curve (hdrItm) runs in the MPC-HC filter only
-    constexpr int32_t kCutGuardFlow = 3;   // the scene-cut guard with NVIDIA's optical flow (Auto: when it fits the budget)
     p.cutGuard = c.guardFlow ? kCutGuardFlow : 1;
     p.videoHdrPeak = uint32_t(c.rtxHdrPeak);   // HDR boost: RTX Video HDR's peak
     // Subtitle Hold and "Steady logos" (Live HUD Lock): only with frame generation; Auto = held only while found

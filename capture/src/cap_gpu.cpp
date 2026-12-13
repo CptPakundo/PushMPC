@@ -53,7 +53,7 @@ bool GpuPipeline::Open(Vk& vk, const GpuRequest& r, std::string& desc, std::stri
         c.upscaler = uc.kind == pmvs::GpuUpscaler::Nis ? pmvs::gpu::Upscaler::Nis : pmvs::gpu::Upscaler::Fsr;
         c.sharpness = float(uc.kind == pmvs::GpuUpscaler::Nis ? pmvs::kDefaultSharpnessNis : pmvs::kDefaultSharpnessFsr);
     }
-    c.quality = s.quality == 0 ? 1 : 2;
+    c.quality = pm::wire::MotionLevel(s.quality);
     c.deviceReadback = !r.hostOut;
     c.sourceSlots = 8; c.outSlots = 6;
     // motion: the plugin's rule (portable_vs.cpp): Auto = hybrid where the device has NVIDIA optical flow (the flow is one

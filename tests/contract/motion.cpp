@@ -94,4 +94,12 @@ LOGIC_MODULE(motion)
         CHECK(p.provider == r.want && p.pinned == r.pinned && p.pinRefused == r.refused);
     }
     { Facts f; CHECK(!decide(needs(f), nv, prior, fromSetting(Source::Nvidia)).pinned); }   // no consumer: no NVIDIA session for a pin
+    // flowGroup (CM2 sitting 2): who is charged the optical flow's work; one row per line
+    auto group = [&](uint32_t fg, bool sr, bool nrT, Caps c) { Facts f; f.fg = fg; f.temporalSr = sr; f.nrTemporal = nrT; return flowGroup(run(f, c), fg); };
+    CHECK(group(PUSHCORE_FG_DLSSG, false, false, nv) == FlowGroup::Fg);       // DLSS-G on NVIDIA
+    CHECK(group(PUSHCORE_FG_NONE, true, false, nv) == FlowGroup::Sr);         // FSR / XeSS SR alone
+    CHECK(group(PUSHCORE_FG_VFG, false, true, nv) == FlowGroup::Nr);          // VFG (finds motion itself) + temporal NR
+    CHECK(group(PUSHCORE_FG_VFG, false, false, nv) == FlowGroup::None);       // VFG alone
+    CHECK(group(PUSHCORE_FG_DLSSG, true, false, nv) == FlowGroup::Fg);        // DLSS-G + temporal SR share one flow: counted once, in FG
+    CHECK(group(PUSHCORE_FG_NVOF, false, false, other) == FlowGroup::None);   // NVOF without NVIDIA's flow: its consumer is not served
 }

@@ -83,7 +83,7 @@ public:
         if (const char* d = std::getenv("PUSHMPC_VK_DEVICE")) req.device = d;
         pmvs::gpu::Config c;
         c.width = m_cfg.width; c.height = m_cfg.height; c.bits = m_cfg.bits;
-        c.quality = m_cfg.quality == pm::wire::kUnset || m_cfg.quality == pm::wire::Value(pm::settings::kKodi_portableQuality, "Fast") ? 1 : 2;
+        c.quality = pm::wire::MotionLevel(m_cfg.quality);
         c.upscaler = m_cfg.upscaler == 1 ? pmvs::gpu::Upscaler::Nis : m_cfg.upscaler == 2 ? pmvs::gpu::Upscaler::Fsr : pmvs::gpu::Upscaler::None;
         if (c.upscaler != pmvs::gpu::Upscaler::None) { c.outWidth = m_cfg.outWidth; c.outHeight = m_cfg.outHeight; }
         c.sharpness = c.upscaler == pmvs::gpu::Upscaler::Nis ? 0.1f : 0.5f;   // the mpv route's defaults
@@ -208,12 +208,12 @@ public:
     int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override   // smoother: the row's value
     {
         static std::mutex mu;
-        static std::map<std::tuple<int, int, int, int, int, int>, pmvs::gpu::GpuCalibration> cache;
+        static std::map<std::tuple<int, int, int, int, int, int, bool>, pmvs::gpu::GpuCalibration> cache;   // key: all the calibration depends on
         pmvs::gpu::GpuCalibration cal;
         const int k1 = pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother);   // the engines' unit: 1 = off
         if (k1 != 1) {
             std::lock_guard<std::mutex> lk(mu);
-            const auto key = std::make_tuple(m_cfg.width, m_cfg.height, m_cfg.bits, OutWidth(), OutHeight(), m_cfg.quality);
+            const auto key = std::make_tuple(m_cfg.width, m_cfg.height, m_cfg.bits, OutWidth(), OutHeight(), m_cfg.quality, m_cfg.semiPlanar);
             auto it = cache.find(key);
             if (it == cache.end()) it = cache.emplace(key, pmvs::gpu::CalibrateGpu(m_e)).first;
             cal = it->second;

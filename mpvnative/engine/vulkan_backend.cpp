@@ -101,7 +101,7 @@ public:
         c.deviceReadback = true;
         c.upscaler = uc.kind == GpuUpscaler::Nis ? Upscaler::Nis : uc.kind == GpuUpscaler::Fsr ? Upscaler::Fsr : Upscaler::None;
         if (c.upscaler != Upscaler::None) { c.outWidth = uc.w; c.outHeight = uc.h; }
-        c.quality = s.quality == 0 ? 1 : 2;
+        c.quality = pm::wire::MotionLevel(s.quality);
         // motion: Auto = hybrid (NVIDIA optical flow as one more block-matcher candidate) where the device has the flow
         // hardware, as the VapourSynth route; blocks / nvof / hybrid by hand (PortableMotion)
         const std::string mo = s.motion;

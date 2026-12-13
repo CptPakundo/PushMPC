@@ -176,7 +176,7 @@ void PlanPrepare(InputSys* in)
     in->plan.cfg = pmk::EngineCfg{};
     in->plan.cfg.width = p->width; in->plan.cfg.height = p->height; in->plan.cfg.bits = bits > 8 && !in->plan.toneMap && !Force8Bit(in) ? 10 : 8;
     in->plan.cfg.threads = Config(in)[ks::kKodi_portableThreads]; in->plan.cfg.quality = Config(in)[ks::kKodi_portableQuality];
-    in->plan.cfg.backend = Config(in)[ks::kKodi_kodiEngine] == Value(ks::kKodi_kodiEngine, "Core") ? 0 : Config(in)[ks::kKodi_kodiEngine];   // Core: pushcore (Windows), then the engines' Auto
+    in->plan.cfg.backend = Config(in)[ks::kKodi_kodiEngine];   // the Engine row's value: CPU / GPU pin an engine; Auto and Core (pushcore first, Windows) leave the engines' Auto
 #if defined(__ANDROID__) && defined(PM_AHB)
     in->plan.cfg.external = true;   // decoder frames straight into the engine (AImageReader hardware buffers)
 #endif

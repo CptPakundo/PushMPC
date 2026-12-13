@@ -113,6 +113,7 @@ struct DeadlineClock {
     // P419 (log-only): per-phase times of one poll, one line when a poll took longer than 20 ms (+ its own timeout; at most 4/s);
     // TEST ONLY: PUSHMPC_TEST_STALL_LOG_MS lowers the threshold (0 = every poll, timeout not added)
     double p419Compose = 0, p419Resolve = 0, p419Open = 0; Clock::time_point p419Last{};
+    static constexpr double kP419LogGapMs = 250.0;
     static constexpr double kLateDiagDropMs = 4.0;
     // P361 (HeldFrames.h DeadlineLeadMs): the measured graph hand-off -> first generated output handed out, per batch, this
     // graph only (cleared with the graph's cost windows); not cleared at the arm: the measure starts at the hand-off, so

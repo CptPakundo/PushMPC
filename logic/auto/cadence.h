@@ -52,6 +52,13 @@ struct BestOnScreen {
 // One new frame on every refresh at a fixed refresh rate (kFixedRefreshSpareMs)
 inline constexpr double kEveryRefreshBelow = 1.5;   // refreshes per output frame
 inline bool EveryRefresh(double refreshHz, bool vrr, double outFps) { return !vrr && outFps > 0 && refreshHz / outFps < kEveryRefreshBelow; }
+// CAD-4h: the applied source (CAD-5: replaces the filter's applied fps) and the one rule for "the source moved" since it, two bits that
+// the callers take apart: kFpsMoved = fps over 3 % off the applied one (applied 0 = none yet; today's NR input, inputsBase, capOnlyInput),
+// kSeenMoved = the seen-cadence count changed (src.nCad; ruling 12-08: an input beside the ladder ask = the seamless swap, never inputsBase / NR)
+struct AppliedSource { double fps = 0; size_t seen = 0; };
+enum : int { kFpsMoved = 1, kSeenMoved = 2 };
+constexpr double kFpsMovedFrac = 0.03;   // the 3 % rule above: the Auto thread's one re-decide band for a re-measured fps (shared with the open's check)
+template <class S> inline int SourceMoved(const S& src, const AppliedSource& a) { return (a.fps > 0 && std::fabs(src.fps - a.fps) / a.fps > kFpsMovedFrac ? kFpsMoved : 0) | (std::max<size_t>(src.nCad, 1) != std::max<size_t>(a.seen, 1) ? kSeenMoved : 0); }   // CAD-8: one seen cadence is fps itself (cad.sameAsk): 0 <-> 1 no input
 
 // ---- what the plan may use
 inline constexpr double kBudgetShare = 0.85;      // 15 % headroom against the p95 cost

@@ -262,7 +262,7 @@ struct AutoWhyIn {
     bool settings = false, capChanged = false, capDown = false;       // settings changed; the delivery check's cap moved (set or lowered)
     bool display = false, battery = false, onBattery = false, vrr = false;
     bool rate = false, rateRecalled = false;                          // playback speed changed (its earlier graph recalled)
-    bool routeDue = false, routeCounted = false, growStep = false, nrCut = false, heldEnd = false;
+    step::ApplyPath path = step::ApplyPath::None; bool routeCounted = false;   // a09 (d): the apply chain's one verdict (step/gates.h)
     bool contentChange = false, lateral = false, up = false, down = false;
     int contentClass = 0;                                             // 1 hand-drawn, 2 3D CG, 3 live action, 4 game footage
 };
@@ -272,10 +272,10 @@ inline AutoWhy AutoWhyOf(const AutoWhyIn& in)
 {
     static const wchar_t* const kWhat[] = { L"", L"hand-drawn animation", L"3D CG animation", L"live action", L"game footage" };
     const wchar_t* what = in.contentClass >= 1 && in.contentClass <= 4 ? kWhat[in.contentClass] : L"";
-    if (!in.inputs && in.routeDue) return { in.routeCounted ? OsdWhy::HeldArmed : OsdWhy::HeldDisarmed, L"", "", AutoWhyDyn::Route };
-    if (in.growStep) return { OsdWhy::HeldGrew, L"", "", AutoWhyDyn::Route };
-    if (in.nrCut && !in.inputs) return { OsdWhy::Content, kWhat[1], "", AutoWhyDyn::Nr };          // W3c-2: NR off at the cut (hand-drawn)
-    if (in.heldEnd) return { OsdWhy::GpuRoom, L"", "", AutoWhyDyn::Ladder };                        // P809: a held lowered ask lands
+    if (in.path == step::ApplyPath::Route) return { in.routeCounted ? OsdWhy::HeldArmed : OsdWhy::HeldDisarmed, L"", "", AutoWhyDyn::Route };
+    if (in.path == step::ApplyPath::Grow) return { OsdWhy::HeldGrew, L"", "", AutoWhyDyn::Route };
+    if (in.path == step::ApplyPath::NrCut) return { OsdWhy::Content, kWhat[1], "", AutoWhyDyn::Nr };          // W3c-2: NR off at the cut (hand-drawn)
+    if (in.path == step::ApplyPath::HeldEnd) return { OsdWhy::GpuRoom, L"", "", AutoWhyDyn::Ladder };                        // P809: a held lowered ask lands
     if (!in.inputs) {
         if (in.contentChange) return { OsdWhy::Content, what, "content measured in the picture (settled)" };
         if (in.lateral) return { in.down ? OsdWhy::GpuOver : OsdWhy::GpuCost, L"", "measured GPU cost: over budget, lateral trade [P583]" };

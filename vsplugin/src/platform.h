@@ -109,7 +109,7 @@ struct PortableSettings {
     bool enable = true;
     int smoother = PM_SMOOTHER_AUTO;   // Auto, Off or 2..8
     int quality = -1;     // -1 Auto (balanced on both engines), 0 fast, 1 balanced, 2 high (8 px vectors at full size)
-    int threads = 0;      // 0 = all hardware threads (at most 16)
+    int threads = -1;     // -1 Auto (the row's Auto): all hardware threads (at most 16), n = n threads
     std::string device;   // PortableDevice: "" / auto (the best Vulkan GPU), cpu (the CPU engine), a number or a part of a name
     std::string upscaler = "auto";   // Upscaler: auto | nis | fsr | off (RTX means auto here)
     std::string target = "screen";   // UpscaleTarget: screen | 1440p | 4k | 5k

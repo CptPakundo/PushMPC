@@ -181,9 +181,7 @@ inline int NrMemoStart(int memoState, int64_t memoFile, int64_t file, bool nrAut
 }
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
-// per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
-// held share, kept for the log only.
-inline constexpr double kAnimationHeldShare = 0.20;
+// per shot). Before it has decided, Auto keeps the animation extras off. pushcore's held share is log only (step::kParams).
 // P264: mid-play, a content class the running plan was not made with changes the plan only once SETTLED. P258's check
 // (the latest 0.5 s window's probability) was ~0.9-1.0 right after any flip, since a flip needs several confident
 // windows (P262: pk-a's wrong "not drawn" passed at 92 % and turned back 12 s later). Settledness is now a running
@@ -243,15 +241,6 @@ private:
     int m_key = -1, m_n = 0, m_head = 0, m_held = 0, m_sinceModel = 1 << 20;
     uint64_t m_stamp = 0;
 };
-// P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
-// (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
-// settle, or while the running plan is over budget (the admission stepped down or rung 2 carries it); never from "room for
-// more" and never on a route arm alone.
-inline bool LateralTrade(int fromQ, int toQ, int fromL, int toL)
-{
-    return (toQ > fromQ && toL < fromL) || (toQ < fromQ && toL > fromL);
-}
-inline bool LateralApplies(bool inputs, bool contentSettle, bool overBudget) { return inputs || contentSettle || overBudget; }
 
 // Round 12b (orchestrator, 2026-11-30): a grown route term also applies at once when frame generation keeps its
 // multiplier and method but steps its quality down (VFG High -> Medium -> Low, PushFlow Quality -> Balanced -> Fast,
