@@ -46,7 +46,7 @@ inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily
     { .name = L"RX 7000", .card = 5.0, .fsrSr = 2, .nrMs = 30.0 },
     { .name = L"RX 6000", .card = 5.0, .fsrSr = 2 },
     { .name = L"RX 5000", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true, .hlxFsr4 = 2 },
-    { .name = L"Radeon", .card = 5.0, .weak = true, .xess = true },
+    { .name = L"Radeon", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true, .hlxFsr4 = 2 },   // RX 500 / 640, Vega...: tried as RX 5000, with its prior
     { .name = L"Intel", .card = 5.0, .weak = true, .xess = true },   // weak: integrated only (IsWeakGpu)
     { .name = L"other GPU", .card = 5.0, .weak = true, .xess = true },
 };

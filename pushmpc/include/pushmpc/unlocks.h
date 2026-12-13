@@ -37,7 +37,7 @@ inline const wchar_t* UnlockLabel(Unlock u)
         L"Intel XeSS super resolution", L"Intel Video Super Resolution (driver video processor)",
         L"DLSS frame generation on RTX 20 / GTX 16 (community port sdli1995/dlssg_for_sm86, SM75 kernels)",
         L"DLSS frame generation on RTX 30 (community port sdli1995/dlssg_for_sm86)",
-        L"HelixSR frame generation (community; GTX, Radeon, Intel)", L"HelixSR HLX FSR 4 upscaling (community; RX 5000, GTX 16 / 10)",
+        L"HelixSR frame generation (community; GTX, Radeon, Intel)", L"HelixSR HLX FSR 4 upscaling (community; RX 5000, older Radeon, GTX 16 / 10)",
         L"VFG frame generation through DirectML on AMD, Intel and other GPUs (Experimental)" };
     static_assert(std::size(n) == size_t(Unlock::Count), "one label per unlock");
     const int i = int(u);

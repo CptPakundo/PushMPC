@@ -436,7 +436,7 @@ pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t d
 std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
 
 // HelixSR (PushCoreHelix.h). Its frame generation: on GPUs without DLSS-G / VFG (GTX, Radeon, Intel, other hardware);
-// HLX FSR 4 as the FSR upscaler: RX 5000 (Full network) and GTX 16 / GTX 10 (Lite), where AMD's DLL only has FSR 3.1.
+// HLX FSR 4 as the FSR upscaler: RX 5000 and older Radeons (Full network), GTX 16 / GTX 10 (Lite), where AMD's DLL only has FSR 3.1.
 // Both are unproven on these cards by their author ("expected"), so each runs only after its self-test on this adapter
 // + driver (unlocks HelixFg / HlxFsr4; off: PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1 or Unlocks\<Name> = 0).
 bool helixFgGpu(uint32_t vendor, uint32_t fam) {
@@ -587,7 +587,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         const bool srFiles = hlxFsr4Files(hk);
         const pmu::UnlockDecision us = communityDecision(pmu::Unlock::HlxFsr4, v, d.DeviceId, d.AdapterLuid, srFiles, L"HLX FSR 4 is not installed (Setup fetches it)");
         const std::string ws = pm::stored::Bytes(us.why);
-        set(PUSHCORE_CAP_HLX_FSR4, hk != 0, srFiles && (us.on || us.runSelfTest), "only for RX 5000 and GTX cards (others have AMD's FSR 4 or RTX VSR)",
+        set(PUSHCORE_CAP_HLX_FSR4, hk != 0, srFiles && (us.on || us.runSelfTest), "only for RX 5000, older Radeon and GTX cards (others have AMD's FSR 4, RTX VSR or XeSS)",
             srFiles ? ws.c_str() : "HLX FSR 4 is not installed (Setup fetches it)");
         if (fgHw || hk) veyra::log::info("pushcore", std::format("unlock {}; unlock {}", wf, ws));
     }
@@ -1688,7 +1688,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             gd.pushMpcDirectFgNvidiaMotion = true;
             helixFgGraph = true;
         }
-        // HLX FSR 4 as the FSR upscaler on RX 5000 / GTX (one folder per process, PUSHMPC_FSR_SR_DIR, patch hunk in
+        // HLX FSR 4 as the FSR upscaler on RX 5000, older Radeons and GTX (one folder per process, PUSHMPC_FSR_SR_DIR, patch hunk in
         // FsrSrBackend); after a failed self-test the process goes back to AMD's FidelityFX DLL (FSR 3.1 there)
         hlxGraph = false;
         {
