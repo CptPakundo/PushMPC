@@ -39,10 +39,8 @@ struct HeldRoute {
     // test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2): armed from the first frame (not on
     // the quick-start graph: once the full setup takes over).
     // Round 8: the quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the gate measures, the route never arms (HeldFrames.h
-    // RouteArmed); pushcore_routeHandover hands the gate to the full graph (carryPending: the full graph's first frame logs
-    // where it starts) or ends the quick role when no full graph comes (armLogPending: an arm then is logged at the next frame)
+    // RouteArmed); pushcore_routeHandover hands the gate to the full graph or ends the quick role (route_feed.h)
     bool quickGraph = false;
-    bool carryPending = false, armLogPending = false;
     // round 12b: what a full graph's open sees of this instance's gate before the handover (the live quick graphs,
     // gQuickLive below; HeldFrames.h QuickGateArmedFor): the host's device and whether the gate is armed now
     const void* hostDevice = nullptr;
@@ -182,11 +180,6 @@ struct PumpLedger {
     uint8_t pumpSite = kSiteOther;
     uint64_t disarmsBy[kSiteCount] = {};
     uint64_t canSubmitQueueOff = 0, canSubmitQueueOffRefused = 0, canSubmitQueueOffOldYes = 0;
-    // round 8, pushcore_routeHandover: this (the full graph) takes the quick graph's gate before its first frame
-    bool carriedArmed = false;
-    // round 8b, pushcore_routeAdopt: the gate of the instance before (closed already, the same file) from the host's blob
-    bool adoptPending = false;
-    int seqFeedSite = 0;   // P675g TEST ONLY: which routeFeed call site (for the per-seq record)
     // P437 (log only): the drained head waiting for its plan (p437*) and for any reason (p437Head*)
     uint64_t p437Seq = UINT64_MAX; Clock::time_point p437Since{};
     uint64_t p437HeadSeq = UINT64_MAX; int p437HeadWhy = 0; bool p437HeadLogged = false; Clock::time_point p437HeadSince{};

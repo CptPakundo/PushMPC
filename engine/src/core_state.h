@@ -42,6 +42,9 @@ struct OpenConfig {
     // ABI 3: PushMPC's own settings (absent = the PushFPS chain session in dataDir)
     bool haveSettings = false;
     PushCoreSettings settings{};
+    // P40: Animation Off's flash / impact test only (PUSHCORE_HELD_FLASH_ONLY): the held test and the transient queue run,
+    // nothing of the route does (no arming, planner work, re-timing, source repair, sign hold, line art, held-share stats)
+    bool flashOnly() const { return haveSettings && uint32_t(settings.heldFrames) == pushmpc::held::kHeldFlashOnly; }
 };
 
 // the methods that are tried and the ones that run

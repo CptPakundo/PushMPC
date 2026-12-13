@@ -1,5 +1,5 @@
 // held_route.inl: the core's side of held-frame re-timing (its state: held_state.h; its queue: held_queue.h): the test reads, the
-// route's gate feed and log lines, the pump of the queue into the graph (the reads themselves: the unit held_reads.h). Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
+// pump of the queue into the graph (the reads themselves: the unit held_reads.h; the route's gate feed and log lines: route_feed.h). Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
     // The disarmed route's test results, in source order: a result is read once the GPU has it (no wait), or with a wait
     // when it is half the detector's ring old (it would be overwritten), or every one once the route armed (the queue's
     // own reads take over from the next frame on)
@@ -15,127 +15,11 @@
                 const bool repeat = repeatOf(s.valid, s);
                 heldRatio.Push(isHeld);
                 if (isHeld || repeat) ++st.heldFrames;
-                seqFeedSite = 1; routeFeed(s.valid, pushmpc::held::IsHeld(s) || repeat, d.seq, d.pts);
-            } else { repeatCad.Reset(); seqFeedSite = 1; routeFeed(false, false, d.seq, d.pts); }
+                gateFeed.feed(RouteFeed::kSiteDirect, s.valid, pushmpc::held::IsHeld(s) || repeat, d.seq, d.pts);
+            } else { repeatCad.Reset(); gateFeed.feed(RouteFeed::kSiteDirect, false, false, d.seq, d.pts); }
             detPending.pop_front();
         }
     }
-    void routeLogArmed(uint64_t seq, int64_t pts, const char* how) {
-        const int look = repair.runs() && repair.cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
-        veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
-            "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
-            repair.runs() ? ", source repair" : "", hold.sides().on ? ", hold compose" : "", look + 1) + how
-            + (routeGate.Locked() ? std::string(" (round 16: a locked cadence, the held / distinct pattern repeats exactly)") : std::string()));
-    }
-    std::string quickWaitNote() const {
-        return quickGraph ? std::string("; on this quick-start graph the gate only measures: the route arms on the full graph (from its first frame when the evidence is in by the handover)") : std::string();
-    }
-    void routeCarryFrom(const PushCore& q) {
-        if (gateCarry(q.routeGate, arming(), repair.busy(), planner.seekBook(), repair.seekKeys())) routeProofLogged = false;   // the route arms through the queue (HeldQueue)
-        gateMirror();
-        carryPending = true;
-        carriedArmed = routeGate.Armed();
-        veyra::log::info("pushcore", std::format("held-frame route: the quick graph's gate handed to this graph: held drawings in {:.1f} % of the last {} frames, {}",
-            100.0 * routeGate.Ratio(), routeGate.Size(), carriedArmed ? "the evidence says armed: re-timing from this graph's first frame" : "not armed (the gate goes on measuring from there)"));
-    }
-    bool routeAdopt(const uint8_t* p, size_t n) {
-        const std::optional<bool> armed = gateAdopt(p, n, arming(), repair.busy(), planner.seekBook(), repair.seekKeys());
-        if (!armed) { veyra::log::info("pushcore", "held-frame route: the gate state handed in was not understood (version, window or size): this graph measures afresh"); return false; }
-        adoptPending = true;
-        gateMirror();
-        carriedArmed = routeGate.Armed();
-        if (*armed) routeProofLogged = false;
-        veyra::log::info("pushcore", std::format("held-frame route: the gate of the graph before (closed, the same file) handed in: held drawings in {:.1f} % of the last {} frames, {}",
-            100.0 * routeGate.Ratio(), routeGate.Size(), carriedArmed ? (quickGraph ? "evidence open (this quick graph still does not arm)" : "the evidence says armed") : "not armed"));
-        return true;
-    }
-    // round 8b, pushcore_routeReset: a new file on this (warm, flushed) instance: its route measurements start from zero
-    void routeResetForNewFile() {
-        const bool was = routeGate.Armed();
-        routeGate.Reset(); evidence.Reset(); partialEvidence.Reset(); heldRatio.Reset(); repeatCad.Reset(); gateMirror();
-        carryPending = armLogPending = adoptPending = false; carriedArmed = false;
-        veyra::log::info("pushcore", std::format("held-frame route: a new file: the gate starts from zero (it was {}; a seek keeps it)", was ? "armed" : "not armed"));
-    }
-    // round 8, pushcore_routeHandover(quick, NULL): no full graph comes; this quick graph is the graph from here
-    void quickStays() {
-        if (!quickGraph) return;
-        quickGraph = false;
-        const bool armed = gateRearm(arming(), repair.busy(), planner.seekBook(), repair.seekKeys());
-        armLogPending = armed && settings.heldFrames < 2;
-        if (armed) routeProofLogged = false;
-        veyra::log::info("pushcore", std::format("held-frame route: no full graph follows: this quick graph is the graph from here, its route arms by its own evidence ({}; held drawings in {:.1f} % of the last {} frames; the source repair stays off until a rebuild)",
-            armed ? "armed from the next frame" : "not armed", 100.0 * routeGate.Ratio(), routeGate.Size()));
-    }
-    // one frame's strict whole-frame result to the route's gate (both paths, source order); logs and starts / ends the route
-    void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
-        if (flashOnly()) return;   // P40: Animation Off measures no held drawings (the gate stays empty, nothing to hand over)
-        const Arming a = arming(); const bool changed = fed(compared, isHeld, a, repair.busy(), planner.seekBook(), repair.seekKeys());
-        if (seqLogTest())   // P675g TEST ONLY (PUSHMPC_TEST_SEQ_LOG=1): the per-seq detection record (G3); site 1 pump/direct, 2 queue
-            veyra::log::info("pushcore", std::format("TEST ONLY seq: seq {} pts {} compared {} held {} gate-armed {} site {}", seq, pts, compared ? 1 : 0, isHeld ? 1 : 0, routeGate.Armed() ? 1 : 0, seqFeedSite));
-        if (compared && isHeld && routeGate.Locked()) { cadenceLockedSeq.insert(seq); while (cadenceLockedSeq.size() > 64) cadenceLockedSeq.erase(cadenceLockedSeq.begin()); }
-        gateMirror();
-        if (carryPending) {
-            // the full graph's first frame (the handover frame): where it starts, and the arm the handover made
-            carryPending = false;
-            veyra::log::info("pushcore", std::format("held-frame route: the full graph starts with the quick graph's evidence at source frame {} (pts {:.3f} s): {}",
-                seq, double(pts) / 1e7, carriedArmed ? "armed" : "not armed"));
-            if (carriedArmed && haveSettings && settings.heldFrames < 2) routeLogArmed(seq, pts, " (from the handover: the quick graph's evidence)");
-        }
-        if (armLogPending) { armLogPending = false; routeLogArmed(seq, pts, " (the quick graph stays: no full graph)"); }
-        if (adoptPending) {
-            // round 8b: the first frame after the gate came in from the graph before (the same file)
-            adoptPending = false;
-            veyra::log::info("pushcore", std::format("held-frame route: this graph goes on with the evidence of the graph before it at source frame {} (pts {:.3f} s): {}",
-                seq, double(pts) / 1e7, carriedArmed ? "armed" : "not armed"));
-            if (carriedArmed && !quickGraph && haveSettings && settings.heldFrames < 2) routeLogArmed(seq, pts, " (the gate of the graph before it)");
-        }
-        if (!changed || !a.autoArms()) return;   // the arm's own read (HeldQueue::Arming)
-        if (a.quickGraph) {
-            // the quick graph never arms (HeldFrames.h RouteArmed): what its gate found, for the log and the handover
-            veyra::log::info("pushcore", std::format("held-frame route (quick graph): held drawings {} at source frame {} (pts {:.3f} s): {:.1f} % of the last {} frames; {}",
-                routeGate.Armed() ? "found" : "gone", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
-                routeGate.Armed() ? "not armed on the quick graph (the full graph arms from the handover)" : "the full graph starts not armed"));
-            return;
-        }
-        if (routeGate.Armed()) {   // fed started the queue over (HeldQueue::arm)
-            routeProofLogged = false;
-            routeLogArmed(seq, pts, "");
-        } else {
-            ++disarmsBy[pumpSite < kSiteCount ? pumpSite : kSiteOther];
-            veyra::log::info("pushcore", std::format("held-frame route disarmed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; the queued frames go to the graph as they are, "
-                "then every frame as with Animation Off", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size()));
-        }
-    }
-    // P40: the still gate's part of the summaries
-    std::string stillNote() const {
-        return std::format("; still gate: {} marked frame(s), {} released (the shot before was not near-still){}", tMarked, tReleased,
-                           tArmedReleased ? std::format(", {} armed-route pair(s) released (content not drawn)", tArmedReleased) : std::string());
-    }
-    void routeLogClose() {
-        if (!haveSettings || settings.heldFrames == 0 || !heldEligible) return;
-        if (flashOnly()) {
-            veyra::log::info("pushcore", std::format("flash / impact test (Animation Off: no held-frame route): {} pairs through it, {} held whole ({} flash, {} inserted frame); presentation deadline reached {} time(s)",
-                tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes) + stillNote());
-            return;
-        }
-        if (quickGraph) {
-            // round 8: the quick graph's own summary (never armed here; what its gate found), apart from the graphs' lines
-            veyra::log::info("pushcore", std::format("held-frame route ({}, quick graph): never armed here; held drawings found {} time(s), gone {} time(s), found for {} of {} tested frames; held drawings now {:.1f} % of the last {} frames, at most {:.1f} %",
-                settings.heldFrames >= 2 ? "Animation On" : "Animation Auto", routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(),
-                100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio())
-                + (hold.transientsWanted() ? std::format("; {} pairs through the flash test, {} held whole ({} flash, {} inserted frame); presentation deadline reached {} time(s)",
-                                                    tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes) + stillNote()
-                                      : std::format("; presentation deadline reached {} time(s)", deadlineFlushes)));
-            return;
-        }
-        veyra::log::info("pushcore", std::format("held-frame route ({}): {}; armed {} time(s), disarmed {} time(s), armed for {} of {} tested frames; held drawings now {:.1f} % of the last {} frames, at most {:.1f} %",
-            settings.heldFrames >= 2 ? "Animation On: always armed" : "Animation Auto", routeArmed(routeReads()) ? "armed" : "not armed",
-            routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(), 100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio())
-            + (hold.transientsWanted() ? std::format("; while not armed: {} pairs through the flash test, {} held whole ({} flash, {} inserted frame); presentation deadline reached {} time(s)",
-                                                tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes) + stillNote()
-                                  : std::format("; presentation deadline reached {} time(s)", deadlineFlushes)));
-    }
-
     // Held-frame re-timing: reads the test results of the queued frames in order (waiting only when a second frame is
     // queued behind the first, or at the end), hands each to the Retimer, and gives the graph what it decided while the
     // graph has a slot. final: the stream paused or ended (no frame for 250 ms) or re-timing went off: frames waiting for
@@ -211,7 +95,7 @@
                 else if (f.valid && p.compared2 && testReads.read(*this, held2, p.seq, p.test11, d2, !(final && deadlineOnly)) && d2.valid) f.skip = float(d2.meanCodes());   // P351: no wait in the deadline state
                 transientPush(p.seq, f);
             }
-            seqFeedSite = 2; routeFeed(p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
+            gateFeed.feed(RouteFeed::kSiteQueue, p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
             const uint64_t seq = p.seq;
             repair.ingested(seq, p.slot);
             // repair mode: a held frame is repaired, not dropped (its parts get their in-betweens at the source rate)
