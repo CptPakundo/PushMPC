@@ -1,9 +1,9 @@
 // Module "osd_graph": contract check of the on-screen status box's graph data model, layout and the CPU mirrors of the shader's
-// graph drawing (filter/src/PushMpcOsdGraph.h, the graph parts of PushMpcOsdText.h). Pure code: no filter, no GPU.
+// graph drawing (routes/dshow/src/PushMpcOsdGraph.h, the graph parts of PushMpcOsdText.h). Pure code: no filter, no GPU.
 // Split out of tests/contract/osd.cpp at the module boundary (OSD-M3); each row keeps its label.
 #include "logic_test.h"
-#include "../../filter/src/PushMpcOsdText.h"
-#include "../../filter/src/PushMpcOsdGraph.h"
+#include "../../routes/dshow/src/PushMpcOsdText.h"
+#include "../../routes/dshow/src/PushMpcOsdGraph.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>

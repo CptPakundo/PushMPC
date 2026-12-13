@@ -1,6 +1,6 @@
 # PushMPC capture mode for Linux and macOS (capture/: pushmpc-capture) on hosted runners:
 #   linux-x11     ubuntu-24.04: the build (X11 + portal + Wayland parts, the GPU engine), capture_test, the self-test
-#                 on Mesa lavapipe; then on Xvfb: a small Xlib program (capture/tests/square_x11.c) draws a 24 fps
+#                 on Mesa lavapipe; then on Xvfb: a small Xlib program (routes/capture/tests/square_x11.c) draws a 24 fps
 #                 moving square, pushmpc-capture captures its window (XComposite + XDamage + MIT-SHM) and writes what it
 #                 would show at 30 / 60 Hz (--no-present --dump): every run must get at least 95 % of the 24 pictures a
 #                 second, and with frame generation the square must move evenly (check_motion.py against --smoother off,
@@ -24,7 +24,7 @@
 #                 60 Hz, and check_motion.py as on Linux.
 # Not coverable here (a real desktop is needed): the portal's window picker and restore token, dma-buf zero copy, real
 # compositor timing, lip sync by ear, GNOME's full-screen fallback, black copy-protected video, a MoltenVK swapchain
-# over a full-screen player. Pins: vsplugin/engines/gpu/gpu-pins.json.
+# over a full-screen player. Pins: engines/gpu/gpu-pins.json.
 name: capture
 
 on:
@@ -32,7 +32,7 @@ on:
     inputs:
       kernels_run: { description: 'linux-nvl: run id of a mpv.yml or vsplugin.yml run with nvl-kernels-fatbin (empty = the one on this commit, else nvcc here)', default: '' }
   pull_request:
-    paths: ['capture/**', 'routes/capture/**', 'logic/**', 'base/**', 'schema/**', 'pushmpc/include/pushmpc/pm_names*', 'pushmpc/include/pushmpc/pm_players.h', 'pushmpc/include/pushmpc/pm_components.h', 'pushmpc/include/pushmpc/pushcore_abi.h', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h', '.github/actions/apt/**']
+    paths: ['routes/capture/**', 'routes/capture/**', 'logic/**', 'base/**', 'schema/**', 'engine/include/pushmpc/pm_names*', 'engine/include/pushmpc/pm_players.h', 'engine/include/pushmpc/pm_components.h', 'engine/include/pushmpc/pushcore_abi.h', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'engines/portable/hud_planes.h', 'engine/include/pushmpc/hud_lock.h', '.github/actions/apt/**']
 concurrency:
   group: capture-${{ github.ref }}
   cancel-in-progress: true
@@ -51,21 +51,21 @@ jobs:
           dpkg-query -W mesa-vulkan-drivers mpv glslang-tools libpipewire-0.3-dev
       - uses: actions/cache@v4
         with:
-          path: vsplugin/build-capture/_deps
-          key: capture-deps-linux-${{ hashFiles('vsplugin/engines/gpu/gpu-pins.json') }}
+          path: routes/vapoursynth/build-capture/_deps
+          key: capture-deps-linux-${{ hashFiles('engines/gpu/gpu-pins.json') }}
       - name: Build
         run: |
           set -eu
-          cmake -S vsplugin -B vsplugin/build-capture -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON
-          cmake --build vsplugin/build-capture --target pushmpc_capture capture_test
-          ./vsplugin/build-capture/capture_test
-          ./vsplugin/build-capture/pushmpc-capture --help | head -3
+          cmake -S routes/vapoursynth -B routes/vapoursynth/build-capture -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON
+          cmake --build routes/vapoursynth/build-capture --target pushmpc_capture capture_test
+          routes/vapoursynth/build-capture/capture_test
+          routes/vapoursynth/build-capture/pushmpc-capture --help | head -3
           # HUD Lock's option: listed, and a bad value refused with the plain message
-          ./vsplugin/build-capture/pushmpc-capture --help | grep -- '--hud-lock auto|on|off'
-          if ./vsplugin/build-capture/pushmpc-capture --hud-lock sometimes --list > /tmp/capture-hud-opt.log 2>&1; then echo "::error::--hud-lock sometimes was accepted"; exit 1; fi
+          routes/vapoursynth/build-capture/pushmpc-capture --help | grep -- '--hud-lock auto|on|off'
+          if routes/vapoursynth/build-capture/pushmpc-capture --hud-lock sometimes --list > /tmp/capture-hud-opt.log 2>&1; then echo "::error::--hud-lock sometimes was accepted"; exit 1; fi
           grep -q -- '--hud-lock takes auto, on or off' /tmp/capture-hud-opt.log || { cat /tmp/capture-hud-opt.log; echo "::error::no plain message for a bad --hud-lock"; exit 1; }
       - name: Self-test (the GPU engine on lavapipe, the CPU engine)
-        run: ./vsplugin/build-capture/pushmpc-capture --selftest --allow-cpu-vulkan
+        run: routes/vapoursynth/build-capture/pushmpc-capture --selftest --allow-cpu-vulkan
       - name: Clip for mpv (24 fps, a square moving 96 px a second at 640x360; pmc-square draws the same, and at half size)
         run: |
           ffmpeg -hide_banner -loglevel error -f lavfi -i "color=c=0x3c3c3c:s=640x360:r=24" -f lavfi -i "color=c=white:s=64x64:r=24" \
@@ -77,13 +77,13 @@ jobs:
           set -eu
           Xvfb :99 -screen 0 1280x720x24 -nolisten tcp &
           for i in $(seq 1 50); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
-          b=./vsplugin/build-capture/pushmpc-capture
-          # the moving source of the motion runs: pmc-square (capture/tests/square_x11.c), a 24 fps square drawn straight
+          b=routes/vapoursynth/build-capture/pushmpc-capture
+          # the moving source of the motion runs: pmc-square (routes/capture/tests/square_x11.c), a 24 fps square drawn straight
           # with Xlib from the clock. mpv left out frames on the loaded 4-core runner even with --framedrop=no and one
           # decoding thread (run 45973220987: 20.1-21.9 new pictures a second of 24; the smoother-off dumps carried about
           # 1.2 px of step noise over a clean 24 fps cadence), so the motion check measured the player. mpv stays for one
           # functional run (capture works with a real player and generates frames) and the presented run.
-          cc -O2 -Wall -o /tmp/pmc-square capture/tests/square_x11.c -lX11
+          cc -O2 -Wall -o /tmp/pmc-square routes/capture/tests/square_x11.c -lX11
           square() {   # square <W> <H> <side> <speed> <wrap> <y>: the clip geometry, the window at +40+40
             pkill -x mpv 2>/dev/null || true; pkill -x pmc-square 2>/dev/null || true; sleep 0.5
             /tmp/pmc-square "$@" 2>>/tmp/capture-square.log &
@@ -117,7 +117,7 @@ jobs:
               if [ -z "$r" ] || awk -v r="$r" 'BEGIN { exit !(r < 0.95 * 24) }'; then
                 echo "::error::capture ($n) got ${r:-no} new pictures a second of the clip's 24: the player dropped them or capture missed them, and the motion check below measures that"; bad=1; fi
             done; }
-          motion() { echo "$1:"; python3 -I capture/tests/check_motion.py "/tmp/$2.y4m" "/tmp/$3.y4m" --speed "$4" --hz "$5" || bad=1; }
+          motion() { echo "$1:"; python3 -I routes/capture/tests/check_motion.py "/tmp/$2.y4m" "/tmp/$3.y4m" --speed "$4" --hz "$5" || bad=1; }
           # the GPU engine on llvmpipe (a software rasteriser: block matching about 65 ms a pair at 640x360, run 45953079462)
           # at half size and 30 Hz, where every refresh gets its frame; the CPU engine at half size and 60 Hz. At 640x360 the
           # CPU engine's Auto took x2 on this runner by its own cost rule (run 45976483878: 2.5 ms motion + 2 x 11.5 ms
@@ -145,7 +145,7 @@ jobs:
         env: { DISPLAY: ':99' }
         run: |
           set -eu
-          timeout -k 5 90 ./vsplugin/build-capture/pushmpc-capture --player mpv --allow-cpu-vulkan --display-hz 60 --seconds 8 --log /tmp/capture-present.log -v &
+          timeout -k 5 90 routes/vapoursynth/build-capture/pushmpc-capture --player mpv --allow-cpu-vulkan --display-hz 60 --seconds 8 --log /tmp/capture-present.log -v &
           cap=$!
           sleep 5
           xwininfo -root -tree | grep -E 'pmc-square|PushMPC capture' | tee /tmp/tree.txt
@@ -197,8 +197,8 @@ jobs:
           echo "CUDA_PATH=/usr/local/cuda-12.8" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
-          path: vsplugin/build-nvl/_deps
-          key: capture-deps-linux-nvl-${{ hashFiles('vsplugin/engines/gpu/gpu-pins.json') }}
+          path: routes/vapoursynth/build-nvl/_deps
+          key: capture-deps-linux-nvl-${{ hashFiles('engines/gpu/gpu-pins.json') }}
       - name: Build (pushmpc-capture with the nvl engine)
         run: |
           set -eu
@@ -208,15 +208,15 @@ jobs:
             [ -f fatbin/nvl_guard_sc.fatbin ] && extra="$extra -DPMVS_NVL_GUARD_DIR=$PWD/fatbin"
           fi
           # shellcheck disable=SC2086
-          cmake -S vsplugin -B vsplugin/build-nvl -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DPMVS_NVIDIA_LINUX=ON $extra 2>&1 | tee /tmp/configure.log
+          cmake -S routes/vapoursynth -B routes/vapoursynth/build-nvl -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DPMVS_NVIDIA_LINUX=ON $extra 2>&1 | tee /tmp/configure.log
           grep -q 'the nvl engine (NVIDIA Video Effects) is built in' /tmp/configure.log || { echo "::error::the nvl engine is not in this build"; exit 1; }
           grep -q 'nvidia: HUD Lock kernels without contraction' /tmp/configure.log || { echo "::error::the nvl engine's exact HUD Lock kernels are not in this build"; exit 1; }
-          cmake --build vsplugin/build-nvl --target pushmpc_capture capture_test
-          ./vsplugin/build-nvl/capture_test | tail -2
+          cmake --build routes/vapoursynth/build-nvl --target pushmpc_capture capture_test
+          routes/vapoursynth/build-nvl/capture_test | tail -2
       - name: The probe refuses cleanly (no NVIDIA driver here)
         run: |
           set -eu
-          ./vsplugin/build-nvl/pushmpc-capture --selftest --allow-cpu-vulkan 2>&1 | tee /tmp/capture-nvl-selftest.log
+          routes/vapoursynth/build-nvl/pushmpc-capture --selftest --allow-cpu-vulkan 2>&1 | tee /tmp/capture-nvl-selftest.log
           grep -E 'selftest: nvl: not available' /tmp/capture-nvl-selftest.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -232,12 +232,12 @@ jobs:
       - { name: "Packages", uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: ninja-build pkg-config glslang-tools libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev wayland-protocols ffmpeg } }
       - uses: actions/cache@v4
         with:
-          path: vsplugin/build-capture/_deps
-          key: capture-deps-linux-${{ hashFiles('vsplugin/engines/gpu/gpu-pins.json') }}
+          path: routes/vapoursynth/build-capture/_deps
+          key: capture-deps-linux-${{ hashFiles('engines/gpu/gpu-pins.json') }}
       - name: Build
         run: |
-          cmake -S vsplugin -B vsplugin/build-capture -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON
-          cmake --build vsplugin/build-capture --target pushmpc_capture
+          cmake -S routes/vapoursynth -B routes/vapoursynth/build-capture -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON
+          cmake --build routes/vapoursynth/build-capture --target pushmpc_capture
       # Ubuntu 24.04's portal stack cannot screencast here (runs 45938409156 to 45946207451): xdg-desktop-portal-wlr
       # 0.7.1 ends the session with "unable to receive a valid format from wlr_screencopy" because Sway 1.9 on pixman
       # (no render node on the runner) offers no dma-buf format. Arch Linux (a container on the same runner) has Sway
@@ -267,7 +267,7 @@ jobs:
           sleep 2
           mpv --vo=wlshm --no-audio --loop=inf --fs --really-quiet /out/square.mkv &
           sleep 2
-          b=/w/vsplugin/build-capture/pushmpc-capture
+          b=/w/routes/vapoursynth/build-capture/pushmpc-capture
           timeout -k 5 120 $b --monitor --no-present --display-hz 60 --engine cpu --frames 240 --dump /out/portal.y4m --log /out/capture-portal.log -v
           grep -E 'portal|shared memory|dma-buf' /out/capture-portal.log | head -5
           # the layer-shell overlay through lavapipe's Wayland WSI, a few seconds
@@ -280,7 +280,7 @@ jobs:
           pacman -Syu --noconfirm --needed sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber mpv grim dbus \
             vulkan-swrast vulkan-icd-loader libx11 libxcomposite libxdamage libxext libxrandr wayland >/dev/null
           pacman -Q sway wlroots0.19 xdg-desktop-portal xdg-desktop-portal-wlr pipewire 2>/dev/null || pacman -Q sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire
-          if ldd /w/vsplugin/build-capture/pushmpc-capture | grep 'not found'; then echo "::error::pushmpc-capture misses libraries in the container"; exit 1; fi
+          if ldd /w/routes/vapoursynth/build-capture/pushmpc-capture | grep 'not found'; then echo "::error::pushmpc-capture misses libraries in the container"; exit 1; fi
           useradd -m pm
           runuser -u pm -- dbus-run-session -- sh /out/run.sh
           EOF
@@ -289,7 +289,7 @@ jobs:
           # fails ("/usr/sbin/sway: Operation not permitted", run 45953079462: no Wayland display, no portal)
           docker run --rm --cap-add SYS_NICE -v "$GITHUB_WORKSPACE:/w:ro" -v /tmp:/out archlinux:latest bash /out/container.sh
           ls -la /tmp/portal.y4m
-          python3 -I capture/tests/check_motion.py /tmp/portal.y4m --speed 96 --hz 60 || echo "::warning::portal capture: motion check did not pass (headless timing)"
+          python3 -I routes/capture/tests/check_motion.py /tmp/portal.y4m --speed 96 --hz 60 || echo "::warning::portal capture: motion check did not pass (headless timing)"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: capture-linux-portal-logs, path: '/tmp/capture-*.log', if-no-files-found: ignore }
@@ -305,15 +305,15 @@ jobs:
       - name: Build
         run: |
           set -eu
-          cmake -S vsplugin -B vsplugin/build-capture -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DPUSHMPC_APPLE=ON
-          cmake --build vsplugin/build-capture --target pushmpc_capture capture_test
-          ./vsplugin/build-capture/capture_test
+          cmake -S routes/vapoursynth -B routes/vapoursynth/build-capture -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DPUSHMPC_APPLE=ON
+          cmake --build routes/vapoursynth/build-capture --target pushmpc_capture capture_test
+          routes/vapoursynth/build-capture/capture_test
           # MoltenVK's first instance runs in this helper next to pushmpc-capture (mac_vk_probe.h); it must be built with it
-          [ -x vsplugin/build-capture/pushmpc-vulkan-probe ] || { echo "::error::no pushmpc-vulkan-probe next to pushmpc-capture"; exit 1; }
-          ./vsplugin/build-capture/pushmpc-capture --list
+          [ -x routes/vapoursynth/build-capture/pushmpc-vulkan-probe ] || { echo "::error::no pushmpc-vulkan-probe next to pushmpc-capture"; exit 1; }
+          routes/vapoursynth/build-capture/pushmpc-capture --list
       - name: Self-test (MoltenVK; informational)
         continue-on-error: true
-        run: ./vsplugin/build-capture/pushmpc-capture --selftest --allow-cpu-vulkan
+        run: routes/vapoursynth/build-capture/pushmpc-capture --selftest --allow-cpu-vulkan
       # a window to capture: the hosted runner's session has no normal window on screen (--list printed none and
       # "--player Finder" found none, run 45946207451), so a small AppKit program shows the moving square (24 fps,
       # 48 points a second in a 320x180 window, borderless: no title bar in the capture). Half size, like Linux's GPU runs:
@@ -375,16 +375,16 @@ jobs:
           EOF
           swiftc -O -o /tmp/pmc-square /tmp/pmc_square.swift
           /tmp/pmc-square > /tmp/capture-square.log 2>&1 &
-          for i in $(seq 1 50); do ./vsplugin/build-capture/pushmpc-capture --list | grep -q pmc-square && break; sleep 0.2; done
-          ./vsplugin/build-capture/pushmpc-capture --list
-          ./vsplugin/build-capture/pushmpc-capture --list | grep -q pmc-square || { echo "::error::the square's window is not on screen"; exit 1; }
+          for i in $(seq 1 50); do routes/vapoursynth/build-capture/pushmpc-capture --list | grep -q pmc-square && break; sleep 0.2; done
+          routes/vapoursynth/build-capture/pushmpc-capture --list
+          routes/vapoursynth/build-capture/pushmpc-capture --list | grep -q pmc-square || { echo "::error::the square's window is not on screen"; exit 1; }
       - name: Capture the window (ScreenCaptureKit), or the plain message without the permission
         # the CPU engine at half size and 30 Hz: at 640x360 / 60 Hz the CPU engine took all three of the VM's cores (Auto
         # x2 by its cost, 13.6 captures a second, run 45953079462) and the GPU engine on the paravirtual GPU matched a pair
         # in about 314 ms (run 45958853836). A run that shows fewer than 90 % of the refreshes fails by name.
         run: |
           set +e
-          b=./vsplugin/build-capture/pushmpc-capture
+          b=routes/vapoursynth/build-capture/pushmpc-capture
           out=$(perl -e 'alarm shift; exec @ARGV' 120 $b --player pmc-square --no-present --display-hz 30 --engine cpu --smoother auto --frames 300 --dump /tmp/auto.y4m --log /tmp/capture-auto.log -v 2>&1); rc=$?
           echo "$out"; echo "exit $rc"
           if [ "$rc" = 3 ] && printf '%s' "$out" | grep -q 'Screen & System Audio Recording'; then echo "::notice::no Screen Recording permission on this runner: the plain message and exit code 3"; exit 0; fi
@@ -411,7 +411,7 @@ jobs:
           w=$(head -n 1 /tmp/auto.y4m | tr ' ' '\n' | sed -n 's/^W//p')
           speed=$(( 48 * w / 320 ))   # the window's points at the capture's pixel scale
           echo "dump width $w: $speed px a second"
-          python3 -I capture/tests/check_motion.py /tmp/auto.y4m /tmp/off.y4m --speed "$speed" --hz 30 --source-limited "$limited"
+          python3 -I routes/capture/tests/check_motion.py /tmp/auto.y4m /tmp/off.y4m --speed "$speed" --hz 30 --source-limited "$limited"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: capture-macos-logs, path: '/tmp/capture-*.log', if-no-files-found: ignore }

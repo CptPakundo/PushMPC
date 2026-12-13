@@ -3,7 +3,7 @@
 // it makes (Reads), never the core; its pass stands in held_pump.cpp.
 #pragma once
 #include "engine/src/stages/held_state.h"
-#include "pushmpc/src/RepairSequence.h"   // IngressSlotQueued
+#include "engine/src/RepairSequence.h"   // IngressSlotQueued
 #include <functional>
 
 namespace pushmpc::core {

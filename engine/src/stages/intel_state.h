@@ -1,8 +1,8 @@
 // intel_state.h: the state of the Intel stages around the graph and of the ZLUDA upscaler
 #pragma once
 #include "engine/src/core_types.h"
-#include "pushmpc/src/PushCoreIntelVsr.h"
-#include "pushmpc/src/PushCoreZludaVsr.h"   // G11: RTX VSR on AMD RX 7000 / 9000 through ZLUDA (worker process)
+#include "engine/src/PushCoreIntelVsr.h"
+#include "engine/src/PushCoreZludaVsr.h"   // G11: RTX VSR on AMD RX 7000 / 9000 through ZLUDA (worker process)
 #include <optional>
 #include <string>
 

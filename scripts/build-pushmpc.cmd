@@ -6,20 +6,20 @@ rem   build-pushmpc.cmd core [more]       the core component, the same targets o
 rem                                       pushmpc_release (every shader target, pushcore.dll and its helpers) plus the
 rem                                       checks' executables the shared test runner needs
 rem   build-pushmpc.cmd filter            the filter (repo filter\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
-rem                                       executables in <tree>; default tree <repo>\filter\build; more CMake options in
+rem                                       executables in <tree>; default tree <repo>\routes\dshow\build; more CMake options in
 rem                                       PUSHMPC_FILTER_CMAKE_ARGS; MPC Video Renderer source: the pinned commit (below)
 rem   build-pushmpc.cmd updater           the updater (repo updater\): <tree>\bin\PushMpcUpdater.exe; default tree
-rem                                       <repo>\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
+rem                                       <repo>\app\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
 rem   build-pushmpc.cmd app               the companion app (repo app\host\): <tree>\bin\PushMP.exe; default tree
 rem                                       <repo>\app\host\build; more CMake options in PUSHMPC_APP_CMAKE_ARGS
 rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
 rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
 rem   build-pushmpc.cmd installer         Setup (repo installer\): <tree>\bin\PushMPC-Setup.exe; its payload (package
 rem                                       step) in PUSHMPC_INSTALLER_CMAKE_ARGS (-DPUSHMPC_PAYLOAD=<setup-payload.bin>)
-rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo vlcplugin\pushcore_bridge\): <tree>\pm_pushcore.dll and
+rem   build-pushmpc.cmd bridge | stub     the portable bridge (repo routes\vlc\pushcore_bridge\): <tree>\pm_pushcore.dll and
 rem                                       its WARP tests | the VapourSynth plugin project (repo vsplugin\), every target as
 rem                                       on CI: <tree>\bin\stub\pushcore.dll (the stub core), bin\pushmpc_vs.dll, the tests
-rem   build-pushmpc.cmd mpvengine         the mpv route's engine module (repo mpvnative\engine\), as on CI: <tree>\out\
+rem   build-pushmpc.cmd mpvengine         the mpv route's engine module (repo routes\mpv\engine\), as on CI: <tree>\out\
 rem                                       pushmpc_engine.dll and its tests; glslang in <deps>\glslang-<pinned version>
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
 rem <base>\build (PUSHMPC_BUILD_DIR) side by side, one <base> per checkout.
@@ -47,20 +47,20 @@ if not defined PUSHMPC_PUSHFPS_SRC if defined _TIPB (set "PUSHMPC_PUSHFPS_SRC=%P
 if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
 rem a component other than the core: its source folder, its stamp carrier and (_CENG) whether it needs the engine tree (the core does)
 set _COMP=core& set "_CCAR=pushmpc\pushcore.dll"& set _CENG=
-if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
+if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=routes\dshow"& set "_CCAR=bin\PushMpcFilter.ax")
 if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe"& set _CENG=1)
-if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
+if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=app\updater"& set "_CCAR=bin\PushMpcUpdater.exe")
 if /i "%~1"=="app" (set _COMP=app& set "_CSRC=app\host"& set "_CCAR=bin\PushMP.exe")
-if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
-if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=vlcplugin\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
-if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=vsplugin"& set "_CCAR=bin\stub\pushcore.dll")
-if /i "%~1"=="mpvengine" (set _COMP=mpvengine& set "_CSRC=mpvnative\engine"& set "_CCAR=out\pushmpc_engine.dll")
+if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=app\installer"& set "_CCAR=bin\PushMPC-Setup.exe")
+if /i "%~1"=="bridge" (set _COMP=bridge& set "_CSRC=routes\vlc\pushcore_bridge"& set "_CCAR=pm_pushcore.dll")
+if /i "%~1"=="stub" (set _COMP=stub& set "_CSRC=routes\vapoursynth"& set "_CCAR=bin\stub\pushcore.dll")
+if /i "%~1"=="mpvengine" (set _COMP=mpvengine& set "_CSRC=routes\mpv\engine"& set "_CCAR=out\pushmpc_engine.dll")
 if %_COMP%==core set _CENG=1
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
 if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build
 set "DEPS=%PUSHMPC_DEPS%"
-set "CORE=%REPO%\pushmpc"
+set "CORE=%REPO%\engine"
 rem pmml's ONNX Runtime C API headers (pmml\scripts\fetch_runtime.py --headers lays them out as <deps>\pmml\ort\core\include)
 if not defined PUSHMPC_PMML_ORT_INCLUDE set "PUSHMPC_PMML_ORT_INCLUDE=%DEPS%\pmml\ort\core\include"
 if not exist "%PUSHMPC_BUILD_DIR%\" mkdir "%PUSHMPC_BUILD_DIR%" || exit /b 1
@@ -118,7 +118,7 @@ if %_COMP%==stub set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMVS_BIN=%PUSHMPC_BUILD_DIR:\
 if %_COMP%==filter if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
 rem the engine module whole (Vulkan, ONNX Runtime's headers, the pinned glslang), never silently without a part
 if %_COMP%==mpvengine if not exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" (echo build-pushmpc: %PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h missing & exit /b 1)
-if %_COMP%==mpvengine for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content '%REPO%\vsplugin\engines\gpu\gpu-pins.json' -Raw | ConvertFrom-Json).glslang.version"`) do set "PUSHMPC_CFG=%PUSHMPC_CFG% -DPME_FETCH_GPU_DEPS=ON "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" "-DPME_GLSLANG=%DEPS:\=/%/glslang-%%v/bin/glslang.exe""
+if %_COMP%==mpvengine for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content '%REPO%\engines\gpu\gpu-pins.json' -Raw | ConvertFrom-Json).glslang.version"`) do set "PUSHMPC_CFG=%PUSHMPC_CFG% -DPME_FETCH_GPU_DEPS=ON "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" "-DPME_GLSLANG=%DEPS:\=/%/glslang-%%v/bin/glslang.exe""
 rem the filter's MPC Video Renderer source: the same pin step, without an engine tree (scripts\engine-sdks.ps1): the commit
 rem in scripts\engine-pin.json, fetched into <deps>\mpcvr-<commit8> when missing (PUSHMPC_MPCVR_DIR: a checkout of your own),
 rem checked (that commit, no local changes); passed last, so it wins over a -DPUSHMPC_MPCVR_DIR in PUSHMPC_FILTER_CMAKE_ARGS
@@ -134,7 +134,7 @@ findstr /c:"AMD VFG DirectML is unavailable" /c:"RIFE is unavailable" /c:"no Vul
 rem ccache: paths under the folder that holds the build tree are hashed relative to it, so checkouts laid out alike
 rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
-rem a component's default targets (none: all); the core's are the ONE list, CI and local: pushmpc_release (pushmpc\CMakeLists.txt) and the checks' exes
+rem a component's default targets (none: all); the core's are the ONE list, CI and local: pushmpc_release (engine\CMakeLists.txt) and the checks' exes
 if %_COMP%==core set "_DEFT=pushmpc_release pushflow_pmml_check zluda_vsr_test deband_test"
 rem a named group, built only when its word is given: gputests = the engine's GPU test programs (the join runs them; CI runners have no GPU)
 if %_COMP%==core set "_GPUT=veyra_vfg_gpu_tests veyra_amd_nr_graph_tests"

@@ -1,6 +1,6 @@
 // The unlocks' names and switch rules, pure (every OS): the value names of the Unlocks group (settings.ini keys off
 // Windows), their PUSHMPC_DISABLE_<NAME> environment off switches, and how a switch's text reads as a mode. The readers:
-// Windows pushmpc/include/pushmpc/unlocks.h ReadUnlockMode; every system vsplugin/src/platform.h ReadUnlockSetting.
+// Windows engine/include/pushmpc/unlocks.h ReadUnlockMode; every system routes/vapoursynth/src/platform.h ReadUnlockSetting.
 #pragma once
 #include <cwctype>
 #include <string>
