@@ -109,22 +109,26 @@ def raised(git, ref, bl, exts):   # the committed total only goes down: the line
     was, now = sum(then['files'].values()) + sum(count(git('show', f'{ref}:{f}').stdout.decode('utf-8', 'replace'), benign_values(bl)) for f in unseen), sum(bl['files'].values())
     return [f'numbers : baseline total raised {was} -> {now} (vs {ref})'] if now > was else []
 
+def head_mode(tool, git, h, judge):   # --head: the base rule alone on commit h's committed data, no scan; data h lacks: nothing to judge
+    if git('rev-parse', '--verify', '-q', h + '^{commit}').returncode:
+        print(f'{tool}: head {h} not found'); return 3
+    def at(n):
+        r = git('show', f'{h}:scripts/{n}'); return json.loads(r.stdout.decode('utf-8')) if r.returncode == 0 else None
+    try:
+        out = judge(at)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f'{tool}: cannot read the data at {h} ({e})'); return 3
+    print('\n'.join(out + [f'{tool}: verdict {len(out)} raised'])); return 1 if out else 0
+
 def main(a):
     root = Path(a[a.index('--root') + 1] if '--root' in a else Path(__file__).resolve().parents[1])
     git = lambda *c: subprocess.run(['git', '-C', str(root), *c], capture_output=True)
     ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'   # new = not in the base (HEAD) tree
-    if '--head' in a:   # the base rule alone on one commit's committed data, no scan (check-size -Head asks it per commit)
-        h, out = a[a.index('--head') + 1], []
-        if git('rev-parse', '--verify', '-q', h + '^{commit}').returncode:
-            print(f'check-numbers: head {h} not found'); return 3
-        try:
-            b, s = git('show', h + ':scripts/numbers-baseline.json'), git('show', h + ':scripts/structure.json')
-            if b.returncode == 0:   # none at h: nothing committed to judge
-                bl = json.loads(b.stdout.decode('utf-8'))
-                out = raised(git, ref, bl, (json.loads(s.stdout) if s.returncode == 0 else bl).get('extensions', ()))
-        except (ValueError, KeyError) as e:
-            print(f'check-numbers: cannot read the data at {h} ({e})'); return 3
-        print('\n'.join(out + [f'check-numbers: verdict {len(out)} raised'])); return 1 if out else 0
+    if '--head' in a:   # check-size -Head asks it per commit
+        def judge(at):
+            bl = at('numbers-baseline.json')
+            return raised(git, ref, bl, (at('structure.json') or bl).get('extensions', ())) if bl else []
+        return head_mode('check-numbers', git, a[a.index('--head') + 1], judge)
     bl_path = root / 'scripts' / 'numbers-baseline.json'
     try:
         bl, exts = json.loads(bl_path.read_text('utf-8')), tuple(json.loads((root / 'scripts' / 'structure.json').read_text('utf-8'))['extensions'])
