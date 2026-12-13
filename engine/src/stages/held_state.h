@@ -22,6 +22,7 @@ struct HeldRoute {
     bool fastAsked = false;                // P477: this graph asked the engine for the VFG fast model (it may still decline it)
     static constexpr uint32_t kRatioPairs = 240;   // the pairs the held ratio looks back over
     pushmpc::held::HeldRatio heldRatio{kRatioPairs};
+    uint64_t heldCount = 0;                // the frames the test called held (or a repeat), by both its writers (PushCoreStats.heldFrames)
     // round 16 (HeldFrames.h RepeatCadence): a repeat the strict test misses (a 24p-in-29.97 pulldown repeat coded with
     // noise) is held for the re-timing and the route gate, but no evidence of drawn animation (heldRatio, evidence)
     pushmpc::held::RepeatCadence repeatCad;

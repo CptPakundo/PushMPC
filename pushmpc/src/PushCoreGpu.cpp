@@ -3006,7 +3006,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (ring.initialized()) ring.drainQueue();
         dropQueued();
         haveReal = false; needReset = true;
-        st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); repair.warmed();
+        st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldCount = 0; pump.countsReset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); repair.warmed();
         stage.clear(); stageLogNext = {}; parkedCosts.clear(); spans.clear(); calibratedAt = 0;
         costCompose.clear(); costTest.clear(); graphMarks.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0; guardSpansLogged = 0;
@@ -3329,7 +3329,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         core = new PushCore();
         core->gateFeed.reads({ core, core, core, &core->pump, core, core, &core->repair, &core->planner, &core->hold });   // the route's gate feed (route_feed.h)
-        core->pump.reads({ core, &core->testReads, core, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core });   // the held pump (held_pump.h)
+        core->pump.reads({ core, &core->testReads, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core });   // the held pump (held_pump.h)
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
@@ -3498,6 +3498,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.heldTested = core->flashOnly() ? 0u : uint32_t(core->heldRatio.Size());
     core->st.heldRatioPermille = core->flashOnly() ? 0u : uint32_t(core->heldRatio.Ratio() * 1000.0 + 0.5);
     core->st.heldGraphMultiplier = core->graphMultiplier;
+    core->st.heldFrames = core->heldCount; core->st.heldDropped = core->pump.dropped(); core->st.heldSpans = core->pump.spans();
     core->st.repairActive = core->repairOn() ? 1u : 0u;
     core->st.repairedFrames = core->repair.frames();
     core->st.repairedParts = core->repair.parts();

@@ -19,7 +19,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
     using namespace pushmpc::held;
     HeldReads& testReads = *on_.reads; HeldRoute& route = *on_.route; TransientState& marks = *on_.marks;
     SourceRepairStage& repair = *on_.repair; FramePlanner& planner = *on_.planner; HoldComposeStage& hold = on_.hold->hold; RouteFeed& gateFeed = *on_.feed;
-    PushCoreStats& st = on_.counters->st; const bool& haveSettings = on_.config->haveSettings; const auto& settings = on_.config->settings;
+    const bool& haveSettings = on_.config->haveSettings; const auto& settings = on_.config->settings;
     const uint32_t& multiplier = on_.shape->multiplier; Calls& core = *on_.calls;
     while (!pendingIn.empty()) {
         if (noRead) break;   // TEST ONLY (PUSHMPC_TEST_ARMED_READ_DEFER, submit's tail pump): no result read here; the graph feed below runs
@@ -40,7 +40,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
                 isHeld = IsHeld(d, route.heldTolerant());
                 route.heldRatio.Push(isHeld);
                 isHeld = isHeld || repeat;
-                if (isHeld) ++st.heldFrames;
+                if (isHeld) ++route.heldCount;
             }
         } else if (p.compared) {
             const bool oldestQueued = waiting.empty() && !repair.busy();
@@ -67,7 +67,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             if (wantGrid) { planner.queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat); }
             route.heldRatio.Push(isHeld);   // a repeat is no drawing hold (round 16: no anime-only processing from it)
             isHeld = isHeld || repeat;
-            if (isHeld) ++st.heldFrames;
+            if (isHeld) ++route.heldCount;
         } else route.repeatCad.Reset();   // no result: the repeat's phase lock starts over
         if (hold.transientsWanted()) {
             // the whole-frame numbers of the live transient test (kept in both modes: a switch keeps its history)
@@ -86,14 +86,14 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         // path dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held).
         const bool dropOk = RepairGate(haveSettings && route.animationGate(settings.heldFrames), true, repeat, route.cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
         for (const auto& [gone, pts] : tested(isHeld && route.retimingOn(routeReads()) && !repairMode() && holdRetimeWanted() && dropOk, multiplier)) {
-            ++st.heldDropped;
+            ++dropped_;
             if (!pts) continue;
             route.routeProof(gone, *pts, "a wholly held frame, its span re-timed whole");
             if (planner.trace()) veyra::log::info("pushcore", std::format("repair trace: re-timer drop of source frame {} (pts {:.3f} s)", gone, double(*pts) / 1e7));
         }
     }
     if (final) releaseHeld(multiplier);
-    st.heldSpans = retimer.Spans();
+    spans_ = retimer.Spans();
     int heldBy = kHeadFree;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
     for (;;) {
         if (!core.graphSlotFree()) { heldBy = kHeadSlot; break; }
