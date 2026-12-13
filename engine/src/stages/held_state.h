@@ -87,6 +87,10 @@ struct HeldRoute {
     bool queueOn(const Reads& r) const { return heldDetecting(r) && (routeArmed(r) || r.transientsWanted); }   // the armed route or the live flash / impact hold
     bool transientOnly(const Reads& r) const { return queueOn(r) && !routeArmed(r); }
     bool composeOn(const Reads& r) const { return r.holdOn && queueOn(r); }
+    // Round 17: the held test is strict everywhere. Its tolerant form (small parts may change: a mouth, a blink) let the
+    // re-timer drop such a frame where no span stream runs, so its new drawing was never shown at its own slot (MEASURED:
+    // every real-slot change of that path was such a drop). A frame with a real change now goes to the graph as it is.
+    bool heldTolerant() const { return false; }
     void routeProof(uint64_t seq, int64_t pts, const char* how) {
         if (routeProofLogged) return;
         routeProofLogged = true;

@@ -9,7 +9,7 @@
 namespace pushmpc::held { class RouteGate; }
 namespace pushmpc::core {
 
-struct OpenConfig; struct DeadlineClock; struct HeldRoute; struct HeldQueue; struct TransientState; struct PumpLedger;
+struct OpenConfig; struct DeadlineClock; struct HeldRoute; class HeldPump; struct TransientState; struct PumpLedger;
 class SourceRepairStage; class FramePlanner; class HoldComposeStage;
 
 class RouteFeed {
@@ -17,7 +17,7 @@ public:
     // what the feed reads; all of it lives as long as the core
     struct Reads {
         const OpenConfig* config = nullptr; const DeadlineClock* clock = nullptr;   // the settings; the deadline count of the close line
-        HeldRoute* route = nullptr; HeldQueue* queue = nullptr;                      // the route's flags; its gate and the queue it arms
+        HeldRoute* route = nullptr; HeldPump* queue = nullptr;                       // the route's flags; its gate and the queue it arms
         const TransientState* marks = nullptr; PumpLedger* ledger = nullptr;         // the flash test's totals; the disarms by pump
         SourceRepairStage* repair = nullptr; FramePlanner* planner = nullptr; const HoldComposeStage* hold = nullptr;   // what an arm forgets; the arm line
     };

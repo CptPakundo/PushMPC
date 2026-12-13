@@ -1,5 +1,6 @@
 #include "engine/src/stages/route_feed.h"
 #include "engine/src/core_state.h"
+#include "engine/src/stages/held_pump.h"
 #include "engine/src/stages/source_repair.h"
 #include "veyra/Log.h"
 #include <cstdlib>
@@ -15,10 +16,10 @@ HeldQueue::Arming arming(const RouteFeed::Reads& r) {   // RouteArmed's inputs b
     return { r.config->haveSettings, r.config->haveSettings ? uint32_t(r.config->settings.heldFrames) : 0u, r.route->quickGraph }; }
 }  // namespace
 
-void RouteFeed::gateMirror() { on_.route->gateArmedNow.store(on_.queue->routeGate.Armed(), std::memory_order_relaxed); }
+void RouteFeed::gateMirror() { on_.route->gateArmedNow.store(on_.queue->gate().Armed(), std::memory_order_relaxed); }
 
 void RouteFeed::logArmed(uint64_t seq, int64_t pts, const char* how) {
-    const auto& routeGate = on_.queue->routeGate; const SourceRepairStage& repair = *on_.repair;
+    const auto& routeGate = on_.queue->gate(); const SourceRepairStage& repair = *on_.repair;
     const int look = repair.runs() && repair.cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
     veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
         "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
@@ -29,7 +30,7 @@ std::string RouteFeed::quickWaitNote() const {
     return on_.route->quickGraph ? std::string("; on this quick-start graph the gate only measures: the route arms on the full graph (from its first frame when the evidence is in by the handover)") : std::string();
 }
 void RouteFeed::carryFrom(const pushmpc::held::RouteGate& quick) {
-    HeldQueue& q = *on_.queue; const auto& routeGate = q.routeGate;
+    HeldPump& q = *on_.queue; const auto& routeGate = q.gate();
     if (q.gateCarry(quick, arming(on_), on_.repair->busy(), on_.planner->seekBook(), on_.repair->seekKeys())) on_.route->routeProofLogged = false;   // the route arms through the queue (HeldQueue)
     gateMirror();
     carryPending = true;
@@ -38,7 +39,7 @@ void RouteFeed::carryFrom(const pushmpc::held::RouteGate& quick) {
         100.0 * routeGate.Ratio(), routeGate.Size(), carriedArmed ? "the evidence says armed: re-timing from this graph's first frame" : "not armed (the gate goes on measuring from there)"));
 }
 bool RouteFeed::adopt(const uint8_t* p, size_t n) {
-    HeldQueue& q = *on_.queue; const auto& routeGate = q.routeGate;
+    HeldPump& q = *on_.queue; const auto& routeGate = q.gate();
     const std::optional<bool> armed = q.gateAdopt(p, n, arming(on_), on_.repair->busy(), on_.planner->seekBook(), on_.repair->seekKeys());
     if (!armed) { veyra::log::info("pushcore", "held-frame route: the gate state handed in was not understood (version, window or size): this graph measures afresh"); return false; }
     adoptPending = true;
@@ -50,14 +51,14 @@ bool RouteFeed::adopt(const uint8_t* p, size_t n) {
     return true;
 }
 void RouteFeed::newFile() {
-    HeldRoute& r = *on_.route; auto& routeGate = on_.queue->routeGate;
+    HeldRoute& r = *on_.route; const auto& routeGate = on_.queue->gate();
     const bool was = routeGate.Armed();
-    routeGate.Reset(); r.evidence.Reset(); r.partialEvidence.Reset(); r.heldRatio.Reset(); r.repeatCad.Reset(); gateMirror();
+    on_.queue->gateReset(); r.evidence.Reset(); r.partialEvidence.Reset(); r.heldRatio.Reset(); r.repeatCad.Reset(); gateMirror();
     carryPending = armLogPending = adoptPending = false; carriedArmed = false;
     veyra::log::info("pushcore", std::format("held-frame route: a new file: the gate starts from zero (it was {}; a seek keeps it)", was ? "armed" : "not armed"));
 }
 void RouteFeed::quickStays() {
-    HeldRoute& r = *on_.route; const auto& routeGate = on_.queue->routeGate;
+    HeldRoute& r = *on_.route; const auto& routeGate = on_.queue->gate();
     if (!r.quickGraph) return;
     r.quickGraph = false;
     const bool armed = on_.queue->gateRearm(arming(on_), on_.repair->busy(), on_.planner->seekBook(), on_.repair->seekKeys());
@@ -67,7 +68,7 @@ void RouteFeed::quickStays() {
         armed ? "armed from the next frame" : "not armed", 100.0 * routeGate.Ratio(), routeGate.Size()));
 }
 void RouteFeed::feed(int site, bool compared, bool isHeld, uint64_t seq, int64_t pts) {
-    const OpenConfig& c = *on_.config; HeldRoute& r = *on_.route; const auto& routeGate = on_.queue->routeGate;
+    const OpenConfig& c = *on_.config; HeldRoute& r = *on_.route; const auto& routeGate = on_.queue->gate();
     if (c.flashOnly()) return;   // P40: Animation Off measures no held drawings (the gate stays empty, nothing to hand over)
     const HeldQueue::Arming a = arming(on_); const bool changed = on_.queue->fed(compared, isHeld, a, on_.repair->busy(), on_.planner->seekBook(), on_.repair->seekKeys());
     if (seqLogTest())   // P675g TEST ONLY (PUSHMPC_TEST_SEQ_LOG=1): the per-seq detection record (G3); site 1 pump/direct, 2 queue
@@ -114,7 +115,7 @@ std::string RouteFeed::stillNote() const {
                        t.tArmedReleased ? std::format(", {} armed-route pair(s) released (content not drawn)", t.tArmedReleased) : std::string());
 }
 void RouteFeed::logClose(bool armedNow) {
-    const OpenConfig& c = *on_.config; const auto& settings = c.settings; const auto& routeGate = on_.queue->routeGate; const TransientState& t = *on_.marks;
+    const OpenConfig& c = *on_.config; const auto& settings = c.settings; const auto& routeGate = on_.queue->gate(); const TransientState& t = *on_.marks;
     const uint64_t deadlineFlushes = on_.clock->deadlineFlushes;
     if (!c.haveSettings || settings.heldFrames == 0 || !on_.route->heldEligible) return;
     if (c.flashOnly()) {
