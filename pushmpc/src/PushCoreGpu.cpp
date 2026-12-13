@@ -928,7 +928,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // the held pump's asks (HeldPump::Calls, held_pump.h); repeatOf and planReady below are two of them
     int toGraph(const Pending& p, const ReadyGraph& r) override { return processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now()); }
     bool deadlineDue(bool ahead) override { return pastDeadline(ahead ? sourceIntervalMs() : 0.0); }
-    bool graphSlotFree() const override { return graph && graph->nextFrameSlotAvailable(); } bool drainOn() const override { return drainGate.On(); }
+    bool graphSlotFree() const override { return graph && graph->nextFrameSlotAvailable(); }
+    bool drainOn() const override { return drainGate.On(); }
     size_t grainHeld() const override { return gmQHeldN(); }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
