@@ -18,7 +18,7 @@ if "--baseline" in sys.argv:
     _b = [float(v) for v in sys.argv[sys.argv.index("--baseline") + 1].split(",")]
     base = {"y": _b[0], "first": _b[1], "last": _b[2]}
 # --host (run_cases.py, the two Kodi-only baseline cases): this case is the host's measure, so only the broken-run floor judges
-# it (the x86 emulators measured 20.1-24.0/s Kodi alone on the 24 fps source over 62 runs, 11-27 to 12-12: GUARD-7 g15)
+# it (the x86 emulators measured 20.1-24.0/s Kodi alone on the 24 fps source over 62 non-zero values, 11-27 to 12-12: GUARD-7 g15)
 host = "--host" in sys.argv
 k, decode, fps = int(k), decode == "1", float(fps)
 _text0 = open(log_path, encoding="utf-8", errors="replace").read()
