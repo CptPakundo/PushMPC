@@ -62,7 +62,6 @@ concurrency:
 
 env:
   PIN: scripts/ml-runtime-pin.json
-  CLIPS: .github/actions/test-clips/clips.json   # the CI test clip list (read by the test-clips action too)
   FRAMES: ${{ inputs.frames || '17' }}
 
 jobs:
@@ -125,8 +124,8 @@ jobs:
         if: steps.data.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p pmml-data/clips; [ "$FRAMES" -le "$(jq .frames "$CLIPS")" ] || { echo "::error::frames $FRAMES: the clip set holds $(jq .frames "$CLIPS")"; exit 1; }
-          for n in $(jq -r '.pmml[]' "$CLIPS"); do cp "${{ steps.clips.outputs.dir }}/$n.y4m" pmml-data/clips/; done
+          mkdir -p pmml-data/clips; [ "$FRAMES" -le "${{ steps.clips.outputs.frames }}" ] || { echo "::error::frames $FRAMES: the clip set holds ${{ steps.clips.outputs.frames }}"; exit 1; }
+          for n in ${{ steps.clips.outputs.pmml }}; do cp "${{ steps.clips.outputs.dir }}/$n.y4m" pmml-data/clips/; done
           sha256sum pmml-data/clips/*.y4m
       - name: CPU reference and quality (per t / flow once)
         if: steps.data.outputs.cache-hit != 'true'
@@ -134,7 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pmml-data/ref
-          for n in $(jq -r '.pmml[]' "$CLIPS"); do
+          for n in ${{ steps.clips.outputs.pmml }}; do
             for tier in fast balanced; do
               ~/pf/bin/python -I pmml/scripts/reference.py --models pmml-data/models --graphs pmml-data/graphs --clip pmml-data/clips/$n.y4m --frames "$FRAMES" --tier $tier \
                 --dump pmml-data/ref/$n-$tier --json pmml-data/ref/$n-$tier.json | tee -a pmml-data/ref/quality.log
@@ -214,7 +213,8 @@ jobs:
       - name: CPU EP against the reference
         run: |
           set -euo pipefail
-          for n in $(jq -r '.pmml[]' "$CLIPS"); do
+          for f in pmml-data/clips/*.y4m; do   # the clip files travel with pmml-data's cache (filled from the test-clips action)
+            n=$(basename "$f" .y4m)
             for tier in fast balanced; do
               for once in "" --flow-once; do
                 build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier $tier --clip pmml-data/clips/$n.y4m \
@@ -227,7 +227,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          n=$(jq -r '.pmml[0]' "$CLIPS")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           # the ncnn models are another export of the same RIFE releases (30-31 dB from the ONNX reference on CI, the same
           # PSNR-Y against the truth): checked at a looser bound
           for b in ncnn:ncnn:vulkan:0 ncnn:ncnn:cpu:0; do
@@ -240,7 +240,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          n=$(jq -r '.pmml[0]' "$CLIPS")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           common="--runtime rt --models pmml-data/models --graphs pmml-data/graphs --ncnn-models rt/ncnn-models --backend ncnn:ncnn:vulkan:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4"
           for once in "" --flow-once; do
             d=$RUNNER_TEMP/ncnn-cpu-rebuild$once; mkdir -p $d
@@ -307,7 +307,7 @@ jobs:
           build/pmml_cli list --runtime rt --flavor core || true
       - name: CPU EP against the reference
         run: |
-          n=$(jq -r '.pmml[0]' "$CLIPS")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 45
 
   windows:
@@ -414,7 +414,7 @@ jobs:
         env: { PMML_DML_WARP: '1' }
         run: |
           set -euo pipefail
-          n=$(python -c "import json; print(json.load(open('$CLIPS'))['pmml'][0])")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           for tier in fast balanced; do
             for once in "" --flow-once; do
               build/pmml_cli.exe run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier $tier --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 $once --compare pmml-data/ref/$n-$tier --min-db 45 | tee -a run.log
@@ -464,7 +464,7 @@ jobs:
           cmake --build build --parallel
           build/pmml_unit
           build/pmml_cli list --runtime rt --flavor core
-          n=$(jq -r '.pmml[0]' "$CLIPS")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 45
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:coreml:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 35
 
@@ -530,7 +530,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p qdq-data/clips
-          for n in $(jq -r '.pmml[]' "$CLIPS"); do cp "${{ steps.clips.outputs.dir }}/$n.y4m" qdq-data/clips/; done
+          for n in ${{ steps.clips.outputs.pmml }}; do cp "${{ steps.clips.outputs.dir }}/$n.y4m" qdq-data/clips/; done
           sha256sum qdq-data/clips/*.y4m
       - name: Quantise and gate (per model role)
         timeout-minutes: 80
@@ -540,7 +540,7 @@ jobs:
           # status is taken with || so a 1 does not end the step before the next role (run 45951778480 stopped after "fast")
           set -uo pipefail
           mkdir -p out
-          clips=$(for n in $(jq -r '.pmml[]' "$CLIPS"); do printf '%s ' qdq-data/clips/$n.y4m; done)
+          clips=$(printf '%s ' qdq-data/clips/*.y4m)
           # the first passing variant per role ends that role (each costs about 2.3 minutes); extra_variants adds the
           # record-only A16W16 (never the percentile one: it took the runner down after a pass, runs 45960732290 and 47679741917)
           extra='${{ inputs.extra_variants && '--extra-variants' || '' }}'
