@@ -10,21 +10,23 @@ enum class Type { Core, Route, Engine, Model, Tool };
 enum class Provision { Required, Auto, Offer, Never };
 // needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact's value
 // community: a community port or unlock (Setup's -ExperimentalExtras No removes every such row by the user)
-struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; };
+// folder: install-root relative, "/"-separated; overrides: the release row whose paths it swaps (no folder of its own)
+struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; };
 inline constexpr Item kCatalogue[] = {
-    { "runtime", Type::Core, Provision::Required, "", "", "", "", "release", false },
-    { "core", Type::Core, Provision::Required, "runtime", "", "", "", "release", false },
-    { "filter", Type::Core, Provision::Required, "core", "", "", "", "release", false },
-    { "plexnative", Type::Route, Provision::Offer, "", "", "", "", "release", false },
-    { "vsplugin", Type::Route, Provision::Offer, "", "", "", "", "release", false },
-    { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "executor:xess-fetch.ps1", false },
-    { "zluda-vsr", Type::Engine, Provision::Auto, "runtime", "zludaVsr", "AMD", "ZludaVsr", "pin:nvidia-vfx-pin.json#wheels", false },
-    { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip", true },
-    { "helixsr-fg", Type::Engine, Provision::Auto, "runtime", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg", true },
-    { "helixsr-fsr4lite", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=1", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Lite", true },
-    { "helixsr-fsr4full", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=2", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Full", true },
-    { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX", false },
+    { "runtime", Type::Core, Provision::Required, "", "", "", "", "release", false, "runtime", "" },
+    { "core", Type::Core, Provision::Required, "runtime", "", "", "", "release", false, "core", "" },
+    { "filter", Type::Core, Provision::Required, "core", "", "", "", "release", false, "filter", "" },
+    { "plexnative", Type::Route, Provision::Offer, "", "", "", "", "release", false, "plexnative", "" },
+    { "vsplugin", Type::Route, Provision::Offer, "", "", "", "", "release", false, "vsplugin", "" },
+    { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "executor:xess-fetch.ps1", false, "runtime/runtime_local/intel/experimental", "" },
+    { "zluda-vsr", Type::Engine, Provision::Auto, "runtime", "zludaVsr", "AMD", "ZludaVsr", "pin:nvidia-vfx-pin.json#wheels", false, "runtime/runtime/zluda-vsr", "" },
+    { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip", true, "runtime/runtime/experimental/community/dlssg-sm75", "" },
+    { "helixsr-fg", Type::Engine, Provision::Auto, "runtime", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg", true, "runtime/runtime_local/community/helixsr", "" },
+    { "helixsr-fsr4lite", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=1", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Lite", true, "runtime/runtime_local/community/helixsr", "" },
+    { "helixsr-fsr4full", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=2", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Full", true, "runtime/runtime_local/community/helixsr", "" },
+    { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX", false, "", "runtime" },
 };
+inline constexpr const char* kPinsFolder = "filter";   // the pin files' folder (components.json pins)
 // family >= 0: that family's row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)
 struct Fact { int family; const char* chip; const char* key; const char* value; };
 inline constexpr Fact kFacts[] = {

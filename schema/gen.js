@@ -351,10 +351,22 @@ function loadComponents(file) {
             for (const f of named) if (!facts.has(f)) fail(r, `applies fact '${f}' is not a gpu.json column`);
             for (const p of a.package || []) if (!K.package.includes(p)) fail(r, `package '${p}' not in catalogue.package`);
             if ('community' in r && typeof r.community !== 'boolean') fail(r, 'community must be true or false');
+            // where its files go: its own folder, or the paths of the release row it overrides (D3: that row owns paths + baseline bytes)
+            if (('folder' in r) === ('overrides' in r)) fail(r, 'needs exactly one of folder or overrides');
+            if ('overrides' in r && !(r.requires.includes(r.overrides) && isRelease(c.components.find((o) => o.id === r.overrides))))
+                fail(r, `overrides '${r.overrides}' is not a release row it requires`);
         }
         seen.add(r.id);
     }
-    for (const r of c.components) if (slots.has(r.folder)) fail(r, `folder '${r.folder}' is a rollback slot`);
+    // folders: install-root relative, component-wise; a release row's own, an other row's strictly below one release row's, never in a slot
+    const parts = (r) => { const p = String(r.folder).split('/'); if (/^[A-Za-z]:/.test(r.folder) || p.some((x) => !x || x === '.' || x === '..' || /[\\:]/.test(x))) fail(r, `folder '${r.folder}' is not a plain relative path`); return p; };
+    const below = (p, q) => p.length > q.length && q.every((x, i) => x === p[i]), rel = c.components.filter(isRelease);
+    for (const r of c.components.filter((x) => 'folder' in x)) {
+        const p = parts(r);
+        if ([...slots].some((s) => s === r.folder || below(p, s.split('/')))) fail(r, `folder '${r.folder}' is a rollback slot`);
+        if (!isRelease(r) && rel.filter((o) => below(p, parts(o))).length !== 1) fail(r, `folder '${r.folder}' is not below one release row's folder`);
+    }
+    if (!isRelease(c.components.find((r) => r.id === c.pins) || {})) fail(null, `pins '${c.pins}' is not a release row`);
     return c;
 }
 
@@ -423,10 +435,11 @@ function genCatalogueH(c) {
         `enum class Type { ${c.catalogue.type.map(up).join(', ')} };`, `enum class Provision { ${c.catalogue.provision.map(up).join(', ')} };`,
         '// needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact\'s value',
         '// community: a community port or unlock (Setup\'s -ExperimentalExtras No removes every such row by the user)',
-        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; };',
+        '// folder: install-root relative, "/"-separated; overrides: the release row whose paths it swaps (no folder of its own)',
+        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; };',
         'inline constexpr Item kCatalogue[] = {',
-        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community} },`; }),
-        '};', '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
+        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community}, ${q(r.folder || '')}, ${q(r.overrides || '')} },`; }),
+        '};', `inline constexpr const char* kPinsFolder = ${q(c.components.find((r) => r.id === c.pins).folder)};   // the pin files' folder (components.json pins)`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
         'struct Fact { int family; const char* chip; const char* key; const char* value; };', 'inline constexpr Fact kFacts[] = {', ...facts, '};', '',
         '} }  // namespace pm::components', ''].join('\n');
 }

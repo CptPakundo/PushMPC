@@ -264,7 +264,7 @@ if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.
     ok(exErr === '', `release-manifest.example.json passes the entry contract${exErr ? ': ' + exErr : ''}`);
     const ctmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-comp-'));
     const row = (id, more) => Object.assign({ id, type: 'core', source: 'release', kind: 'built', folder: id, rollback: 'previous/' + id, requires: [], variant: 'none', install: 'required', check: 'none', signature: 'release', experimental: false }, more);
-    const list = (comps) => { const f = path.join(ctmp, 'c.json'); fs.writeFileSync(f, JSON.stringify(Object.assign({}, c, { components: comps }))); return f; };
+    const list = (comps) => { const f = path.join(ctmp, 'c.json'); fs.writeFileSync(f, JSON.stringify(Object.assign({}, c, { components: comps, pins: comps[0].id }))); return f; };
     const rejects = (comps, want) => { try { gen.loadComponents(list(comps)); return false; } catch (e) { return e.message.includes(want); } };
     ok(gen.loadComponents(list([row('a'), row('b', { requires: ['a'] })])).components.length === 2, 'a fake two-unit list loads');
     ok(rejects([row('b', { requires: ['a'] }), row('a')], "requires 'a' is not an earlier row"), 'a row before what it requires is rejected');
