@@ -117,14 +117,15 @@ LOGIC_MODULE(app_bridge) {
         for (const auto& p : r.parts) ok &= got.find(p) != std::string::npos;
         logic_test::Report(lt_counts_, ok, r.args ? r.args : "read", __FILE__, __LINE__, "(reply " + got + ", asked " + std::to_string(F::asked) + ")");
     }
-    {   // S19 (F-b): a rejected user policy file is listed as not loaded, with its reason and the preset Auto runs instead
+    {   // S20 (F-b, user card 12-14): a rejected user policy file is listed as "<name> (not loaded)"; the row's tooltip says why and which preset Auto runs
         policy::Install(policy::Build({ { "bad", "{}" } }));
         const std::string list = Ask(R"([{"v":1,"name":"settings.read"}])");
         policy::Install(policy::Build({}));
-        const size_t at = list.find("\"bad\":\"bad (not loaded: ");
-        const bool S19_shown = at != std::string::npos && list.find("; Auto uses Prefer visuals)\"", at) != std::string::npos;
-        if (!S19_shown) { const size_t b = list.find("\"bad\":"); std::printf("  app_bridge: S19 rejected entry shown as %s\n", b == std::string::npos ? "(absent)" : list.substr(b, 80).c_str()); }
-        CHECK(S19_shown);
+        const bool S20_shown = list.find("\"bad\":\"bad (not loaded)\"") != std::string::npos
+            && list.find("bad: this preset file has an error, so Auto uses Prefer visuals until it is fixed. What failed: ") != std::string::npos;
+        const size_t b = list.find("\"bad\":"), t = list.find("bad: this");
+        std::printf("  app_bridge: S20 rejected entry shown as %s; tip %s\n", b == std::string::npos ? "(absent)" : list.substr(b, 30).c_str(), t == std::string::npos ? "(absent)" : list.substr(t, 160).c_str());
+        CHECK(S20_shown);
     }
     int bad = 0, n = 0;
     const std::string read = Ask(R"([{"v":1,"name":"settings.read"}])");

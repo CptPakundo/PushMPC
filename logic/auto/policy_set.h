@@ -116,11 +116,19 @@ inline const LadderOrder& OrderOf(Ref r)
 }
 inline const LadderOrder& OrderOf(std::string_view id) { return OrderOf(Resolve(id)); }
 inline const std::string& IdOf(Ref r) { static const std::string none; const Entry* e = EntryOf(r); return e ? e->id : none; }
-// S19 (F-b): the text every preset menu shows for an entry: its name; a rejected one also says why and which preset Auto runs instead
-inline std::string MenuName(const Entry& e)
+// S20 (F-b, user card 12-14 "Short + tooltip"): the preset menu every host shows: the listed entries in the set's order, each with its
+// label (its name; "<name> (not loaded)" when rejected) and, for a rejected one, the plain sentence the menu's tooltip carries: why,
+// and which preset Auto runs instead (a host tips its control, not one list item, so the sentence names the preset)
+struct MenuItem { const Entry* e; std::string label, tip; };
+inline std::vector<MenuItem> Menu()
 {
-    const Entry* run = e.err.empty() ? nullptr : EntryOf(Resolve(e.id));
-    return !run ? e.name : e.name + " (not loaded: " + e.err + "; Auto uses " + run->name + ")";
+    std::vector<MenuItem> out;
+    for (const Entry* e : Listed()) {
+        const Entry* run = e->err.empty() ? nullptr : EntryOf(Resolve(e->id));
+        out.push_back(!run ? MenuItem{ e, e->name, {} } : MenuItem{ e, e->name + " (not loaded)", e->name + ": this preset file has an error, so Auto uses "
+            + run->name + " until it is fixed. What failed: " + e->err + "." });
+    }
+    return out;
 }
 
 } // namespace pm::policy

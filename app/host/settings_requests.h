@@ -45,8 +45,9 @@ inline std::optional<double> ValueOf(const Desc& d, const std::string& w)
     return v;
 }
 
-// the words a text row takes beside the table's own, from the list its users read: the stored id and the text to show
-struct Listed { std::string id, text; };
+// the words a text row takes beside the table's own, from the list its users read: the stored id, the text to show and a sentence
+// the row's tooltip adds ("" = none)
+struct Listed { std::string id, text, tip; };
 inline std::vector<Listed> ListOf(const Desc& d)
 {
     const auto ascii = [](std::wstring_view w) { std::string s; for (wchar_t c : w) s += char(c); return s; };
@@ -54,7 +55,7 @@ inline std::vector<Listed> ListOf(const Desc& d)
     switch (d.list) {
     case settings::List::AnimeModel: for (int i = 0; i < kAnimeSrModels; ++i) l.push_back({ ascii(AnimeSrModel(i).id), ascii(AnimeSrModel(i).label) }); break;
     case settings::List::Policy:   // S12: the loaded Auto policy set's listed entries (policy_set.h); the app's own list and files are P6
-        for (const policy::Entry* e : policy::Listed()) if (!wire::FindWord(d.words, d.nWords, std::string_view(e->id))) l.push_back({ e->id, policy::MenuName(*e) });
+        for (const policy::MenuItem& m : policy::Menu()) if (!wire::FindWord(d.words, d.nWords, std::string_view(m.e->id))) l.push_back({ m.e->id, m.label, m.tip });
         break;
     case settings::List::HdrCurve:   // not on the page (its page column)
     case settings::List::None: break;
@@ -69,11 +70,11 @@ template <class Store> Reply SettingsRead(const JValue&)
     for (int i = 0; i < settings::kCount; ++i) {
         const Desc& d = settings::kTable[i];
         if (!OnPage(d)) continue;
-        std::string words, texts;
+        std::string words, texts, tip = d.tip;
         for (int w = 0; w < d.nWords; ++w) if (!d.words[w].means) words += (words.empty() ? "" : ",") + Text(d.words[w].word);
-        for (const Listed& l : ListOf(d)) { words += "," + Text(l.id); texts += (texts.empty() ? "" : ",") + Text(l.id) + ":" + Text(l.text); }
+        for (const Listed& l : ListOf(d)) { words += "," + Text(l.id); texts += (texts.empty() ? "" : ",") + Text(l.id) + ":" + Text(l.text); if (!l.tip.empty()) tip += " " + l.tip; }
         settings::Visit(s, i, [&](auto& m) {
-            o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":" + Text(d.key) + ",\"label\":" + Text(d.label) + ",\"tip\":" + Text(d.tip)
+            o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":" + Text(d.key) + ",\"label\":" + Text(d.label) + ",\"tip\":" + Text(tip)
                + ",\"value\":" + Text(WordOf(d, m)) + ",\"default\":" + Text(d.def) + ",\"words\":[" + words + "]" + (texts.empty() ? "" : ",\"texts\":{" + texts + "}")
                + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + "}";
         });

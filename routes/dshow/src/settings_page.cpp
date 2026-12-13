@@ -48,8 +48,12 @@ public:
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
         FillCombo(m_Dlg, IDC_PM_OSDCORNER, { L"Top left", L"Top right" });   // P873: pm::OsdCorner order
         // what Auto spends the GPU on first: the loaded policy set, by name, in its order (PushMpcPageRows.h PolicyRow)
-        FillCombo(m_Dlg, IDC_PM_PRESET, {}); m_shown = pm::LoadSettings();
-        for (const pm::policy::Entry* e : pm::policy::Listed()) SendDlgItemMessageW(m_Dlg, IDC_PM_PRESET, CB_ADDSTRING, 0, (LPARAM)pm::stored::Wide(pm::policy::MenuName(*e)).c_str());
+        FillCombo(m_Dlg, IDC_PM_PRESET, {}); m_shown = pm::LoadSettings(); m_presetTip.clear();
+        for (const pm::policy::MenuItem& m : pm::policy::Menu()) {   // a not-loaded preset's sentence goes to the combo's tooltip (policy_set.h Menu)
+            SendDlgItemMessageW(m_Dlg, IDC_PM_PRESET, CB_ADDSTRING, 0, (LPARAM)pm::stored::Wide(m.label).c_str());
+            if (!m.tip.empty()) m_presetTip += (m_presetTip.empty() ? L"" : L" ") + pm::stored::Wide(m.tip);
+        }
+        if (!m_presetTip.empty()) m_tips.Add(m_Dlg, IDC_PM_PRESET, m_presetTip.c_str());
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
         FillCombo(m_Dlg, IDC_PM_STRENGTH, { pm::StrengthLabel(pm::CleanStrength::Subtle), pm::StrengthLabel(pm::CleanStrength::Balanced), pm::StrengthLabel(pm::CleanStrength::Strong) });   // Light / Medium / Strong (W4a)
@@ -230,6 +234,7 @@ private:
     pm::NoteRow m_noteRow{ IDC_PM_GSYNC_NOTE };
     std::vector<std::wstring> m_gated;   // the players NVIDIA's gate keeps off (from the last G-SYNC click)
     pm::PageTips m_tips;
+    std::wstring m_presetTip;   // the preset combo's tooltip (PageTips keeps the pointer)
     pm::Settings m_shown;   // the stored settings the page showed: Apply writes only what differs from them (an import is not stored yet)
     pm::NrImported m_nrImported;   // PushFPS's exact tone / structure from the last Import (Read keeps them while the strength is unchanged)
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
