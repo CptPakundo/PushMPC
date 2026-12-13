@@ -2899,7 +2899,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // VFG: every multiplier per pair (the held-frame re-timing's span calls ran VFG at per-pair multipliers up to 16);
         // PushFlow: within the range PushFPS's own adaptive frame generation switches it per pair on real hardware
         // (veyra/engine/DisplayFgBudget.h displayFgMultiplierSelectable: 2..4); above it, a rebuild as before
-        if (runFg == PUSHCORE_FG_VFG && !pm::NvidiaRuntimes(family)) return false;   // P633: DirectML VFG rebuilds
+        if (runFg == PUSHCORE_FG_VFG && !pm::NvidiaRuntimes(family)) return false;   // P633: off NVIDIA VFG rebuilds; NVIDIA's DirectML VFG (P832: RTX 20 / GTX) runs in place (C3c harness case)
         return runFg == PUSHCORE_FG_VFG || (runFg == PUSHCORE_FG_PUSHFLOW && graphMultiplier <= 4);
     }
     void setLiveMultiplier(uint32_t k) {
