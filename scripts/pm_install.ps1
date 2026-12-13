@@ -1695,6 +1695,8 @@ function Get-AutoPlan {
         pushflow = $(if ($pushflow) { 'installed' } else { 'not installed' })
         pmmlRuntime = $rt; pmmlBackend = $pm.backend; pmmlWhy = $pm.why; pmmlEps = (@(Get-PmmlEps $fam $g) -join ',')
         fsrSdk240 = $(if ($fsrOffer) { if ($FidelityFx -eq 'Package') { 'offered, declined (the package''s FSR SDK 2.3 set)' } else { 'on: AMD FSR SDK 2.4.0 (FSR 4.1 INT8 upscaling)' } } else { 'not for this GPU' })
+        fetches = $(@(if (Test-XessWanted) { 'XeSS' }; if (Test-ZludaVsrWanted) { 'ZLUDA VSR' }; if ($u = Get-DlssgPortUnlock) { "DLSS-G port ($u)" }   # the add-ons Setup fetches here (their wanted tests)
+                      if (($h = @(Get-HelixSrParts $fam)).Count) { "HelixSR $($h -join ' ')" }) -join ', ' | ForEach-Object { if ($_) { $_ } else { 'none' } })
     }
 }
 function Show-AutoPlan($p) {
@@ -1703,6 +1705,7 @@ function Show-AutoPlan($p) {
     Info "Engine for mpv and mpv-based players: $($p.mpv)"
     Info "PushFlow's ONNX Runtime EP: $(if ($p.pmmlBackend) { $p.pmmlBackend } else { 'DirectML' }) ($($p.pmmlWhy))"
     Info "AMD FSR SDK 2.4: $($p.fsrSdk240)"
+    Info "Setup also fetches: $($p.fetches)"
 }
 # pmml.txt beside PushFlow's models (<InstallDir>\runtime\runtime\experimental\pushflow: the runtime component keeps the
 # package's runtime\ folder): pushcore reads runtime= and backend= from it (the engine patch named in scripts/engine-pin.json,
