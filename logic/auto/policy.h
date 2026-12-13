@@ -5,8 +5,8 @@
 //   policy/<id>.json in which order it moves: start (protected most first), down (given up first), up ("mirror" | list),
 //                   limits (tiers, 0 = top), holds; segments = step | block (whole setting) | auto (Auto stretch)
 // Built-ins and user copies share one format and this one path (embedded bytes: policy_builtin.h). Any error rejects the
-// WHOLE file (the caller falls back to the embedded built-in); unknown type ids are kept and round-trip. Nothing reads a
-// policy yet (P1): the evaluator is P2.
+// WHOLE file (the caller falls back to the embedded built-in); unknown type ids are kept and round-trip. The evaluator
+// (nextDown / nextUp / fill, at the end) reads a policy; nothing in the product calls it yet (a15 / a16).
 #pragma once
 #include <algorithm>
 #include <cctype>
@@ -513,13 +513,66 @@ inline std::string format(const Policy& p) {
     return document(r);
 }
 
-// ------------------------------------------------------------------ the evaluator (a15e, spec notes-p4 A)
+// ------------------------------------------------------------------ the evaluator (a15e, spec notes-p4 A): which edge Auto takes
+// next. Pure: the state, the policy's limits and a cost question come in, (edge, why) goes out. Nothing in the product calls it
+// yet (a15 / a16 route the ladder and the fill through it). Choice types (providers) are not stepped: no built-in lists one.
 struct Edge { std::string type; int from = -1, to = -1; bool set() const { return !type.empty(); } };   // one adjacent tier move
 struct Answer { Edge edge; std::string why; };
-struct State { std::map<std::string, int> tier, levels; };
-using Effective = std::function<costs::Estimate(const Edge&)>;
-inline Answer nextDown(const Types&, const Policy&, const State&, const Effective&) { return {}; }   // S7b red-first stub
-inline Answer nextUp(const Types&, const Policy&, const State&, const Effective&) { return {}; }     // S7b red-first stub
-inline State fill(const Types&, const Policy&, State s, double, const Effective&) { return s; }       // S7b red-first stub
+struct State { std::map<std::string, int> tier, levels; };   // tier per type (missing = 0 = top); levels: a "context" type's count
+using Effective = std::function<costs::Estimate(const Edge&)>;   // the edge's ms: a down edge saves it, an up edge costs it (MEAS)
+
+namespace detail {
+inline int tierOf(const State& s, const std::string& id) { auto f = s.tier.find(id); return f == s.tier.end() ? 0 : f->second; }
+inline std::string levelId(const Type& t, int tier) {
+    const Impl& i = t.impls.front();
+    return tier >= 0 && tier < int(i.levels.size()) ? i.levels[size_t(tier)].id : std::to_string(tier);
+}
+// the ONE walker: per segment of `seq` (Auto members in file order; reversed = the down list read upward, the mirror) the
+// adjacent move from the current tier inside the segment's span and the policy's limits (a pin: ceiling == floor)
+inline std::vector<Edge> candidates(const Types& T, const Policy& P, const std::vector<Segment>& seq, const State& s, bool down, bool reversed) {
+    std::vector<Segment> flat;
+    for (auto& g : seq) if (g.kind == Segment::Auto) flat.insert(flat.end(), g.members.begin(), g.members.end()); else flat.push_back(g);
+    if (reversed) std::reverse(flat.begin(), flat.end());
+    std::vector<Edge> out;
+    for (auto& g : flat) {
+        const Type* t = T.find(g.type);
+        if (!t || t->kind != "ordinal") continue;   // an unknown id is kept and skipped; choice types are not stepped here
+        int a = 0, b = 0; bool bad = false; std::string e;
+        if (!span(g, *t, a, b, "", e, bad)) continue;
+        const Impl& im = t->impls.front();
+        int lo = 0, hi = (im.contextLevels ? (s.levels.count(t->id) ? s.levels.at(t->id) : 0) : int(im.levels.size())) - 1;
+        for (auto& L : P.limits) if (L.type == t->id) { lo = L.ceiling; hi = std::min(hi, L.floor); }
+        const int c = tierOf(s, t->id), to = down ? c + 1 : c - 1;
+        if (to >= lo && to <= hi && std::min(c, to) >= a && std::max(c, to) <= b) out.push_back({ t->id, c, to });
+    }
+    return out;
+}
+inline Answer next(const Types& T, const Policy& P, const State& s, const Effective& eff, bool down) {
+    std::string skipped;
+    for (auto& e : candidates(T, P, down || P.upMirror ? P.down : P.up, s, down, !down && P.upMirror)) {
+        const Type& t = *T.find(e.type);
+        const costs::Estimate m = eff(e);
+        if (down && m.confidence != costs::Confidence::None && !(m.ms > 0)) { skipped += "; " + t.label + " saves nothing measured"; continue; }
+        return { e, t.label + ": " + levelId(t, e.from) + " -> " + levelId(t, e.to) + skipped };
+    }
+    return { {}, std::string(down ? "nothing left to give up" : "nothing left to take back") + skipped };
+}
+}  // namespace detail
+
+inline Answer nextDown(const Types& T, const Policy& P, const State& s, const Effective& eff) { return detail::next(T, P, s, eff, true); }
+inline Answer nextUp(const Types& T, const Policy& P, const State& s, const Effective& eff) { return detail::next(T, P, s, eff, false); }
+// from `s`, the start order's up edges (protected most first) while their known cost fits the budget, to a fixed point; an edge
+// whose cost is not known is never taken (no guessed cost, Standard 6)
+inline State fill(const Types& T, const Policy& P, State s, double budgetMs, const Effective& eff) {
+    for (bool took = true; took;) {
+        took = false;
+        for (auto& e : detail::candidates(T, P, P.start, s, false, false)) {
+            const costs::Estimate m = eff(e);
+            if (m.confidence == costs::Confidence::None || !(m.ms <= budgetMs)) continue;
+            budgetMs -= m.ms; s.tier[e.type] = e.to; took = true; break;
+        }
+    }
+    return s;
+}
 
 }  // namespace pm::policy
