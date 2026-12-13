@@ -252,7 +252,7 @@ public:
         // R-MN1: the query once ran with structSize 0 and the core folder as the root, so it always failed and Auto
         // fell to x1 with frame generation off. Now: the right struct, the runtime root, mpv's own adapter.
         pm::GpuAdapter ad;   // mpv's own adapter (the decoder's): the one Auto must judge, not DXGI's first
-        const bool haveAdapter = pm::AdapterOfDevice(m_dev.Get(), ad);
+        pm::AdapterOfDevice(m_dev.Get(), ad);   // none: ad's defaults (other GPU, LUID 0)
         const uint64_t luid = ad.luid;
         const std::wstring runtimeRoot = RuntimeRoot(o, coreDir);
         PushCoreCaps caps{};
