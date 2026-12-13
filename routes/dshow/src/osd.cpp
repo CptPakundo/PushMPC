@@ -129,8 +129,8 @@ void CPushMpcFilter::ComposeOsd(const pm::Settings& s, const pm::Choice& c, cons
     const bool active = s.enable && m_facts->mode == Mode::Active;   // P869: the old composer's run line is gone (the headline says off / what runs)
     pm::OsdState st;
     if (active) {
-        const pm::FgMethod rm = MethodOf(m_fgRun);
-        st.fg = applied.multiplier >= 2 && KnownFg(m_fgRun);
+        const pm::FgMethod rm = pm::MethodOf(m_fgRun);
+        st.fg = applied.multiplier >= 2 && pm::KnownFg(m_fgRun);
         st.fgMethod = rm; st.multiplier = int(applied.multiplier);
         st.fgQuality = pm::CoreFgQuality(rm, applied);
         const pm::Upscaler ru = pm::UpscalerOfCore(m_srRun);   // the upscaler that runs (PushCoreStats.srMethod): none and a plain resize show none
