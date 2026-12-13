@@ -232,8 +232,8 @@ typedef struct PushCoreSettings {
                                   schema/auto/types.json order (eabi_settings.h kImplSlots); out of range = Auto; with hudLock /
                                   subtitleHold on Auto (2) a Veyra pick = Auto (only PushFPS's pass has the measured gate).
                                   A Veyra HUD pick reports Veyra's state in hudLockState (pixels 0); a Veyra subtitle pick
-                                  reports subtitleHoldState 0 (the engine gives no state for it) and, in subtitleHoldPixels,
-                                  what Veyra's pass held. pushcore_features2() IMPL_PICK */
+                                  reports subtitleHoldState 0 (the engine gives no state for it) and subtitleHoldPixels
+                                  PUSHCORE_PIXELS_NOT_AVAILABLE (Veyra's pass gives no count). pushcore_features2() IMPL_PICK */
     uint32_t vfgFast;          /* EXT_VFG_FAST: the VFG fast model (the per-pair lighter model under load; one feature, both askers):
                                   0 Off (never loaded), 1 On (as asked by either the per-pair default or Veyra's rule); without the
                                   bit the core's default (the per-pair asker). Was extReserved[0]: sizeof and every offset unchanged */
@@ -484,7 +484,8 @@ typedef struct PushCoreStats {
     uint64_t cutGuardCuts;
     /* Appended (PUSHCORE_FEATURE_SUBTITLE_HOLD): PushFPS's EnhanceGraph::subtitleHoldState(): 0 not asked for, 1 running,
        2 asked for and unavailable (failed to start), 3 asked for and not part of this graph (no frame generation, or a
-       method without it), 4 Auto: running and detecting, no part holding (band gate found no burned-in text, sign part off; 1 while any part holds); subtitleHoldPixels = pixels of the band it held in the frame sampled last */
+       method without it), 4 Auto: running and detecting, no part holding (band gate found no burned-in text, sign part off; 1 while any part holds); subtitleHoldPixels = pixels of the band it held in the frame sampled last,
+       PUSHCORE_PIXELS_NOT_AVAILABLE while Veyra's subtitle hold runs (an explicit Veyra pick: it gives no count) */
     uint32_t subtitleHoldState;
     uint32_t subtitleHoldPixels;
     /* Appended (PUSHCORE_FEATURE_HELD_FRAMES): held-frame re-timing (PushCoreSettings.heldFrames) */
@@ -666,6 +667,7 @@ typedef struct PushCoreSubmitTiming {
 #define PUSHCORE_FEATURE_HDR_PEAK 64u   /* PushCoreSettings.videoHdrPeak */
 #define PUSHCORE_FEATURE_DV_P5_EXACT 128u /* PushCoreSubmitTiming.dvP5Exact / dvP5ExactCurve */
 #define PUSHCORE_FEATURE_SUBTITLE_HOLD 256u /* PushCoreSettings.subtitleHold, PushCoreStats.subtitleHoldState/Pixels */
+#define PUSHCORE_PIXELS_NOT_AVAILABLE 0xFFFFFFFFu /* PushCoreStats.subtitleHoldPixels: the running pass gives no count */
 #define PUSHCORE_FEATURE_NVOF_FG 1024u /* PushCoreSettings.fgBackend = PUSHCORE_FG_NVOF, PUSHCORE_CAP_NVOF_FG */
 #define PUSHCORE_FEATURE_HELD_FRAMES 2048u /* PushCoreSettings.heldFrames, PushCoreStats.held* */
 #define PUSHCORE_FEATURE_ANIME_SR (1u << 18) /* srMethod PUSHCORE_SR_METHOD_PMML, PushCoreSettings.animeSrModel, PushCoreStats.animeSr*, PUSHCORE_CAP_ANIME_SR */

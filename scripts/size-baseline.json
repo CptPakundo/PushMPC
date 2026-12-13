@@ -1,6 +1,7 @@
 {
   "note": "check-size.ps1: the big files line counts. A file may be at most allow lines over its entry (room for the call sites a lane leaves when it moves code out; one shared headroom, not per lane). Entries only go down: check-size.ps1 -Update lowers an entry to the file's current count when it shrank, never raises one, and the CI step fails when an entry is higher than on rel/1.0. Recorded at rel/1.0 864c144 (2026-12-07).",
   "allow": 10,
+  "units": {"pushmpc/src/PushCoreGpu.cpp": "\\.inl$"},
   "files": {
     "filter/src/PushMpcAuto.h": 331,
     "filter/src/PushMpcFilter.cpp": 1481,
@@ -10,7 +11,7 @@
     "pmml/src/ort.cpp": 1378,
     "pushmpc/include/pushmpc/content_detect.h": 1869,
     "pushmpc/src/HeldFrames.h": 2037,
-    "pushmpc/src/PushCoreGpu.cpp": 3822,
+    "pushmpc/src/PushCoreGpu.cpp": 4575,
     "vsplugin/engines/apple/apple_engine.mm": 1606,
     "vsplugin/engines/gpu/gpu_engine.cpp": 1378
   }

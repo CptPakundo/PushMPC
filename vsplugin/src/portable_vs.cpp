@@ -490,7 +490,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
 #else
     Log("portable: this build has no GPU engine: the CPU engine runs");
 #endif
-    const int cpuQuality = s.quality < 0 ? 1 : std::min(s.quality, 1);
+    const int cpuQuality = pm::wire::CpuLevel(s.quality);
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
     const portable::Calibration cal = CalibrateCached(w, h, bits, s.threads, cpuQuality);
