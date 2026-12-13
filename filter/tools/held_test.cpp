@@ -2434,16 +2434,15 @@ static void TestStageCost()
         Check(s.w[sc::Compose].count(now) == 3 && s.w[sc::ComposeLine].count(now) == 1 && s.w[sc::ComposeMask].count(now) == 1
               && s.w[sc::ComposeFlash].count(now) == 1 && s.w[sc::ComposeFlash].pct(0.5, now) == 1.0,
               "stage cost: a composed pair counts in the whole compose and in each class it carried (line art, whole / flash hold, mask)");
-        Check(sc::Set::UnstagedMs(10.0, { 2.0, 3.0, -1.0 }) == 5.0 && sc::Set::UnstagedMs(-1.0, { 1.0 }) < 0 && sc::Set::UnstagedMs(4.0, { 3.0, 3.0 }) == 0.0
-              && sc::InsideMs(10, 60, 20, 23, 1000) == 3.0 && sc::InsideMs(10, 60, 5, 8, 1000) == 0.0 && sc::InsideMs(10, 60, 55, 70, 1000) == 5.0 && sc::InsideMs(10, 60, 20, 23, 0) == 0.0,
-              "stage cost: unstaged = the graph's span minus its measured stages (never negative; no span = not measured); a span taken off a stage counts only inside it (no clock: nothing)");
-        s.pushGraph(0.12, 1.5, -1.0, 6.0, 0.9, -1.0, -1.0, 9.0, now);
-        s.pushGraph(0.10, 1.7, 0.2, 6.2, 1.0, -1.0, -1.0, 7.0, now);   // the stages fill the span: unstaged 0 counts
+        Check(sc::Set::UnstagedMs(10.0, { 2.0, 3.0, -1.0 }) == 5.0 && sc::Set::UnstagedMs(-1.0, { 1.0 }) < 0 && sc::Set::UnstagedMs(4.0, { 3.0, 3.0 }) == 0.0,
+              "stage cost: unstaged = the graph's span minus its measured stages (never negative; no span = not measured)");
+        s.pushGraph(0.12, 1.5, -1.0, 6.3 - sc::InsideMs(100, 7000, 1000, 1300, 1000000), 0.9, -1.0, -1.0, sc::InsideMs(1000, 1300, 1000, 1300, 1000000), 9.0, now);   // a 0.3 ms cut guard inside FG's span
+        s.pushGraph(0.10, 1.7, 0.2, 6.2, 1.0, -1.0, -1.0, -1.0, 7.0, now);   // the stages fill the span: unstaged 0 counts
         s.pushNext({ 1.1, 1.3, -1.0, -1.0, -1.0, -1.0 }, now);           // a 3x group: Fg2, Fg3 measured
         Check(s.w[sc::FgNext].count(now) == 2 && s.w[sc::FgNext].pct(0.95, now) == 1.3, "stage cost: each further generated frame of a group is one fgNext event (unmeasured subframes skipped)");
         Check(s.graphFrames(now) == 2 && s.w[sc::Flow].count(now) == 1 && s.w[sc::Unstaged].count(now) == 2 && s.w[sc::VideoHdr].count(now) == 0
-              && std::fabs(s.w[sc::Unstaged].pct(0.95, now) - 1.38) < 1e-9,
-              "stage cost: a graph sample feeds its measured stages, the unstaged rest (0 included) and the frame count");
+              && std::fabs(s.w[sc::Unstaged].pct(0.95, now) - 1.08) < 1e-9 && s.w[sc::CutGuard].count(now) == 1 && sc::InsideMs(100, 7000, 50, 80, 1000000) == 0.0 && sc::InsideMs(100, 7000, 1000, 1300, 0) == 0.0,
+              "stage cost: a graph sample feeds its measured stages (the cut guard's test its own row, off FG's span only where inside it), the unstaged rest (0 included) and the frame count");
         const std::string line = s.line("every 5 s", 0.31, 0.42, 64, now);
         const auto p = sc::ParseLine(line);
         const bool shape = line.rfind("stage cost (every 5 s; GPU ms per event over the last 20 s, p50/p95/n): color ", 0) == 0 && line.back() != ',';
@@ -2457,10 +2456,10 @@ static void TestStageCost()
     }
     {   // the span block's rule and its clocks: two queues of one GPU, 1 MHz ticks, the second one's offset only bounded by the CPU's times
         using namespace pushmpc::core;
-        const PushCoreStageSpan ok[] = { { sc::Color, 0, 10, 20 }, { sc::FgBatch, 0, 20, 60 }, { sc::Fg1, 0, 20, 30 }, { sc::FgNext, 0, 30, 60 }, { sc::Compose, 1, 25, 70 } };
-        PushCoreStageSpan bad[5]; std::copy(std::begin(ok), std::end(ok), bad); bad[1].begin100ns = 19;
-        Check(!*SpanFault(ok, 5, 0, 70, 0) && *SpanFault(bad, 5, 0, 70, 0) && *SpanFault(ok, 5, 11, 70, 0) && *SpanFault(ok, 5, 0, 69, 0),
-              "spans: a part inside its stage and another queue's work may overlap; a crossing on one queue and a span outside the frame's time are faults");
+        const PushCoreStageSpan ok[] = { { sc::Color, 0, 10, 20 }, { sc::FgBatch, 0, 20, 60 }, { sc::Fg1, 0, 20, 30 }, { sc::FgNext, 0, 30, 60 }, { sc::Compose, 1, 25, 70 }, { sc::CutGuard, 0, 21, 23 } };
+        PushCoreStageSpan bad[6]; std::copy(std::begin(ok), std::end(ok), bad); bad[1].begin100ns = 19;
+        Check(!*SpanFault(ok, 6, 0, 70, 0) && *SpanFault(bad, 6, 0, 70, 0) && *SpanFault(ok, 6, 11, 70, 0) && *SpanFault(ok, 6, 0, 69, 0),
+              "spans: a part inside its stage (or that stage's stage) and another queue's work may overlap; a crossing on one queue and a span outside the frame's time are faults");
         const auto run = [&](int64_t hostOffset) {
             FrameSpans f; PushCoreStats st{};
             f.clock(sc::Queue::Graph).calibrated(1000, 1000000, 50000);   // QPC = tick * 10 + 40000

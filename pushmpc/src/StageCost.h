@@ -34,6 +34,7 @@ enum Stage : int {
     Deband,                                   // the deband pass on the source (D3D11); the stage keeps its own last 64 passes
     Nr,                                       // Neural Rendering, all layers (the graph's); its cost is the hosts' (PushCoreGpuTiming.nrMs)
     Grain,                                    // grain removal on the source (D3D11): no timer of its own yet, so no span
+    CutGuard,                                 // the cut guard's pair test (the graph's): inside the first generated frame (VFG) or before frame generation (PushFlow, FSR FG)
     Count
 };
 // The one stage table: a row per stage, in the order of the log line. name: the log line's (the harness parses it: keep it stable);
@@ -47,7 +48,7 @@ inline constexpr Row kStages[] = {
     { "videoHdr", Queue::Graph }, { "unstaged", Queue::Graph }, { "heldTest", Queue::Host }, { "flashTest", Queue::Host },
     { "compose", Queue::Host }, { "composeLine", Queue::Host }, { "composeFlash", Queue::Host }, { "composeMask", Queue::Host },
     { "repair", Queue::Graph }, { "fgNext", Queue::Graph, FgBatch }, { "curve", Queue::Graph }, { "deband", Queue::Host },
-    { "nr", Queue::Graph, -1, false }, { "grain", Queue::Host, -1, false },
+    { "nr", Queue::Graph, -1, false }, { "grain", Queue::Host, -1, false }, { "cutGuard", Queue::Graph, Fg1 },
 };
 static_assert(std::size(kStages) == Count, "a row per stage");
 inline const char* Name(int s) { return s >= 0 && s < Count ? kStages[s].name : "?"; }
@@ -140,13 +141,13 @@ struct Set {
         if (first >= 0 && first <= total) { push(HeldTest, first, now); push(FlashTest, total - first, now); }
         else push(HeldTest, total, now);
     }
-    // the graph's per-source-frame sample: its stages (< 0 = not measured) and execution span
-    void pushGraph(double color, double sr, double flow, double fgBatch, double fg1, double videoHdr, double nr, double graphMs,
+    // the graph's per-source-frame sample: its stages (< 0 = not measured; fgBatch and fg1 without the cut guard's part) and execution span
+    void pushGraph(double color, double sr, double flow, double fgBatch, double fg1, double videoHdr, double nr, double guard, double graphMs,
                    Clock::time_point now = Clock::now())
     {
         push(Color, color, now); push(Sr, sr, now); push(Flow, flow, now); push(FgBatch, fgBatch, now); push(Fg1, fg1, now);
-        push(VideoHdr, videoHdr, now);
-        const double u = UnstagedMs(graphMs, { color, sr, flow, fgBatch, nr, videoHdr });
+        push(VideoHdr, videoHdr, now); push(CutGuard, guard, now);
+        const double u = UnstagedMs(graphMs, { color, sr, flow, fgBatch, nr, videoHdr, guard });
         if (u >= 0) push(Unstaged, std::max(u, 1e-6), now);   // 0 is a measurement here (the stages fill the span)
         frames.push_back(now);
         const auto cut = now - std::chrono::milliseconds(20000);
