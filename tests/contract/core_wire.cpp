@@ -163,6 +163,7 @@ LOGIC_MODULE(core_wire) {
     CHECK(w::MotionLevel(w::kUnset) == 2 && w::MotionLevel(0) == 1 && w::MotionLevel(1) == 2 && w::MotionLevel(2) == 2);   // (8)
     for (int q : {7, -2}) { int h = 99, v = q, hud = 3;   // (9) D-R1: an engine interface's unknown HUD Lock code / quality runs as its row's Auto, named
         CHECK(w::EngineCfgHeld(h, v, hud) == "pm_engine: hud_lock 99, quality " + std::to_string(q) + " not known: Auto" && hud == w::kUnset && h == w::ToAbi(st::kAbi_hudLock, w::kUnset) && v == w::kUnset && w::CpuLevel(v) == 1); }
+    CHECK(w::CpuLevel(0) == 0 && w::CpuLevel(1) == 1 && w::CpuLevel(2) == 1);   // (9) the CPU engine's quality of the held values
     for (const st::Abi* a : {&st::kAbi_smoother, &st::kAbi_hudLock}) {
         int stored = -99; CHECK(!w::Over(*a, 1 << 20, stored) && stored == -99);
         for (int i = 0; i < a->nCodes; ++i) { int v = -99; CHECK(w::FromAbi(*a, a->codes[i].saved, v) && w::ToAbi(*a, v) == a->codes[i].saved); }
