@@ -2623,7 +2623,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     void deadlineReadSkipped(uint64_t seq, int64_t pts, bool released) {
         ++(released ? armedDeadlineSkips : armedDeadlineDeferred);
         const auto t = Clock::now();
-        if (deadlineSkipLines - deadlineSkipLinesBase >= 6 && std::chrono::duration<double, std::milli>(t - deadlineSkipLast).count() < 250.0) return;
+        if (deadlineSkipLines - deadlineSkipLinesBase >= kDeadlineSkipLogFirst && std::chrono::duration<double, std::milli>(t - deadlineSkipLast).count() < kDeadlineSkipLogGapMs) return;
         ++deadlineSkipLines; deadlineSkipLast = t;
         veyra::log::info("pushcore", std::format("armed test read skipped in the deadline state: source frame {} (pts {:.3f} s) {}; no wait on the GPU under the host lock ({} released without the result, {} deferred this graph)",
             seq, double(pts) / 1e7, released ? "goes without its result (not comparable): it is the oldest queued frame" : "result not in, not waited for: the frame stays at the head while older frames feed the graph",
@@ -2633,7 +2633,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (!wait) return det.read(imm.Get(), seq, out, false, grid);
         const auto t0 = Clock::now();
         if (readFenceOn() && test11 && readEvent && fence11->GetCompletedValue() < test11)
-            (void)pushmpc::fence::WaitFor(fence11.Get(), readEvent, test11, 2000, pushmpc::fence::AliveOf(d11.Get()));   // Map waits for the rest
+            (void)pushmpc::fence::WaitFor(fence11.Get(), readEvent, test11, kReadFenceWaitMs, pushmpc::fence::AliveOf(d11.Get()));   // Map waits for the rest
         const bool r = det.read(imm.Get(), seq, out, true, grid);
         const double ms = msSince(t0);
         ++readCalls;
@@ -3068,22 +3068,22 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         if (final) releaseHeld(multiplier);
         st.heldSpans = retimer.Spans();
-        int heldBy = 0;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
+        int heldBy = kHeadFree;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
         for (;;) {
-            if (!(graph && graph->nextFrameSlotAvailable())) { heldBy = 1; break; }
+            if (!(graph && graph->nextFrameSlotAvailable())) { heldBy = kHeadSlot; break; }
             if (repair.busy()) {
                 // round 7 (RepairSequence.h): the frame taken for the graph while its repair runs; its steps all run here
                 // (each lay-in right after the D3D11 context's GPU wait for its span work), then it goes to the graph
                 bool done = false;
                 if (const int rr = repair.repairAdvance(done); rr != PUSHCORE_OK) return rr;
-                if (!done) { heldBy = 2; break; }
+                if (!done) { heldBy = kHeadRepair; break; }
                 auto [p, r] = repair.take();
                 holdAnimNow = retimingOn(routeReads()) && animationGate(settings.heldFrames);   // round 17: no whole-frame share alone (DrawnEvidence)
                 const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
                 if (rc != PUSHCORE_OK) return rc;
                 continue;
             }
-            if (readyGraph.empty()) { heldBy = pendingIn.empty() ? 3 : 4; break; }
+            if (readyGraph.empty()) { heldBy = pendingIn.empty() ? kHeadAhead : kHeadRead; break; }
             const ReadyGraph r = readyGraph.front();
             // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
             // P437 (HeldFrames.h PlanGateDeadline): in a drain the plan gate takes the presentation deadline too (the armed
@@ -3093,11 +3093,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 const bool planDeadline = PlanGateDeadline(final, deadlineOnly, draining, draining && pastDeadline());
                 const uint64_t goneBefore = planner.deadlineGone();
                 if (!planReady(r.seq, final, planDeadline)) {
-                    heldBy = 5;
+                    heldBy = kHeadPlan;
                     if (draining && p437Seq != r.seq) { p437Seq = r.seq; p437Since = Clock::now(); }
                     break;
                 }
-                if (draining && p437Seq == r.seq && msSince(p437Since) > 20.0)
+                if (draining && p437Seq == r.seq && msSince(p437Since) > kP437LogMs)
                     veyra::log::info("pushcore", std::format("P437 drain: source frame {} waited {:.1f} ms for its plan ({}; {} frame(s) still queued)",
                         r.seq, msSince(p437Since), planner.deadlineGone() != goneBefore ? "released at its deadline without it" : "its plan came", queuedFrames()));
                 p437Seq = UINT64_MAX;
@@ -3123,7 +3123,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 ++tPairs;
                 if (tp.whole) {
                     ++tHeldPairs; tFlashPairs += (tp.kinds & HoldPlan::Flash) != 0; tInsertPairs += (tp.kinds & HoldPlan::Insert) != 0;
-                    if (tHeldPairs <= 20)
+                    if (tHeldPairs <= kTransientHoldLogFirst)
                         veyra::log::info("pushcore", std::format("transient hold (route not armed): the pair ending at source frame {} (pts {:.3f} s) is held whole, not blended (a near-still shot): {}",
                             p.seq, double(p.pts) / 1e7, (tp.kinds & HoldPlan::Flash) && (tp.kinds & HoldPlan::Insert) ? "a flash and an inserted frame" : (tp.kinds & HoldPlan::Flash) ? "a flash" : "an inserted frame"));
                 }
@@ -3133,14 +3133,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now());
             if (rc != PUSHCORE_OK) return rc;
         }
-        headHeldAccount(queuedFrames() ? heldBy : 0);
+        headHeldAccount(queuedFrames() ? heldBy : kHeadFree);
         // P437 (log only): in a drain, the head held > 20 ms for any reason, once per frame (plan vs graph slot told apart)
         if (drainGate.On() && heldBy > 0 && queuedFrames()) {
             const uint64_t hs = !readyGraph.empty() ? readyGraph.front().seq : repair.busy() ? repair.frame().seq : !pendingIn.empty() ? pendingIn.front().seq : UINT64_MAX;
             if (hs != p437HeadSeq || heldBy != p437HeadWhy) { p437HeadSeq = hs; p437HeadWhy = heldBy; p437HeadSince = Clock::now(); p437HeadLogged = false; }
-            else if (!p437HeadLogged && msSince(p437HeadSince) > 20.0) {
+            else if (!p437HeadLogged && msSince(p437HeadSince) > kP437LogMs) {
                 p437HeadLogged = true;
-                static constexpr const char* kWhy[6] = { "", "graph slot", "repair", "look-ahead", "test read", "plan" };
+                static constexpr const char* kWhy[kHeadWhyCount] = { "", "graph slot", "repair", "look-ahead", "test read", "plan" };
                 veyra::log::info("pushcore", std::format("P437 drain head: source frame {} held {:.1f} ms by {} ({} frame(s) queued)", hs, msSince(p437HeadSince), kWhy[heldBy], queuedFrames()));
             }
         } else p437HeadSeq = UINT64_MAX;
@@ -3175,7 +3175,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
         // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
-        if (gmHeld.on && msSince(lastIngest) > 250.0 && graph && (gmHeld.q || graph->nextFrameSlotAvailable())) {   // P686g: the q held frame goes into the queue (no slot needed)   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is (P423: slot free only)
+        if (gmHeld.on && msSince(lastIngest) > kIngestIdleMs && graph && (gmHeld.q || graph->nextFrameSlotAvailable())) {   // P686g: the q held frame goes into the queue (no slot needed)   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is (P423: slot free only)
             veyra::log::info("pushcore", std::format("grain merge: no submit for 250 ms, the held frame (pts {}) goes out unmerged (end/pause flush); merged {} unmerged {} so far", gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
             if (gmHeldOut(false, gmHeld.copyValue, Clock::now()) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
@@ -3185,7 +3185,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             const bool off = !queueOn(routeReads()) || drainGate.On();   // draining: nothing new will come
             const bool dl = !off && pumpFinal();
             static const bool noIdle = testOff("idle");   // TEST ONLY
-            const bool idle = !noIdle && msSince(lastIngest) > 250.0;
+            const bool idle = !noIdle && msSince(lastIngest) > kIngestIdleMs;
             fin = off || dl || idle;
             PumpSiteScope site(pumpSite, kSitePoll);
             const auto tp = Clock::now(); const int rp = pumpHeld(fin, false, dl && !idle); tPump = p419Ms(tp);
@@ -3227,7 +3227,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 Sleep(0);
             }
         }
-        if (const double ms = p419Ms(p0), thr = p419Threshold(); ms > (thr <= 0.0 ? thr : thr + timeoutMs) && (thr <= 0.0 || p419Ms(p419Last) >= 250.0)) {
+        if (const double ms = p419Ms(p0), thr = p419Threshold(); ms > (thr <= 0.0 ? thr : thr + timeoutMs) && (thr <= 0.0 || p419Ms(p419Last) >= kP419LogGapMs)) {
             p419Last = Clock::now();
             veyra::log::info("pushcore", std::format("P419 slow poll {:.1f} ms (timeout {} ms): pumpHeld {:.1f} (final {}), pollOnce {:.1f} (compose {:.1f}, resolveFrame {:.1f}, openDirect {:.1f}), collectTimings {:.1f}; handed out {}",
                 ms, timeoutMs, tPump, fin, tOnce, p419Compose, p419Resolve, p419Open, tTim, count));
