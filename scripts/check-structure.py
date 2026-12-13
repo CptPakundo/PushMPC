@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location('check_numbers', HERE / 'check-numbers.py')
 numbers = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(numbers)
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.M)
+NEED = ('parts', 'allow', 'system', 'outside', 'owners', 'owners_skip', 'copies', 'exclude', 'extensions', 'exceptions')   # structure.json keys the check reads
 
 def blank(text):   # comments, strings and char literals as blanks, line numbers kept
     return numbers.LEX.sub(lambda m: re.sub(r'[^\n]', ' ', m[0]) if m.group('skip') else m[0], text)
@@ -105,6 +106,7 @@ def main(a):
     cfg_path, bl_path = root / 'scripts' / 'structure.json', root / 'scripts' / 'structure-baseline.json'
     try:
         cfg, bl = json.loads(cfg_path.read_text('utf-8')), json.loads(bl_path.read_text('utf-8'))
+        if miss := [k for k in NEED if k not in cfg]: raise ValueError(f"structure.json lacks {', '.join(miss)}")
     except (OSError, ValueError) as e:
         print(f'check-structure: cannot read the data ({e})'); return 3
     git = lambda *c: subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', *c], capture_output=True)

@@ -104,8 +104,8 @@ def main(a):
     bl_path = root / 'scripts' / 'numbers-baseline.json'
     try:
         bl, exts = json.loads(bl_path.read_text('utf-8')), tuple(json.loads((root / 'scripts' / 'structure.json').read_text('utf-8'))['extensions'])
-    except (OSError, ValueError) as e:
-        print(f'check-numbers: cannot read the data ({e})'); return 3
+    except (OSError, ValueError, KeyError) as e:   # KeyError: structure.json without "extensions"
+        print(f'check-numbers: cannot read the data ({e!r})'); return 3
     if '--list' in a:   # where a file's bare numbers are (line: literal)
         hits = []; count((root / a[a.index('--list') + 1]).read_text('utf-8', 'replace'), benign_values(bl), hits)
         print('\n'.join(hits)); return 0

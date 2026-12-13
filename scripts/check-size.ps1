@@ -16,6 +16,7 @@
   Exit code 0 = within limits (or updated), 1 = over a limit or a raised entry (listed), 3 = baseline missing or unreadable.
     check-size.ps1 [-Root <repo>] [-Baseline <json>] [-Base <ref>] [-Cap <lines>] [-Update [-Theirs <ref>]]
 #>
+[CmdletBinding()]   # an unknown parameter is an error, never silently ignored
 param([string]$Root = (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)), [string]$Baseline = '',
       [string]$Base = '', [int]$Cap = 1500, [switch]$Update, [string]$Theirs = '')
 $ErrorActionPreference = 'Stop'
@@ -27,7 +28,7 @@ function Get-Lines([string]$p) {   # newlines, plus a last line without one
     $n
 }
 try { $text = [IO.File]::ReadAllText($Baseline); $bl = $text | ConvertFrom-Json; $src = [IO.File]::ReadAllText((Join-Path $Root 'scripts\structure.json')) | ConvertFrom-Json
-      $ext = '(' + (($src.extensions | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')$' }
+      if (-not $src.extensions) { throw 'structure.json lacks extensions' }; $ext = '(' + (($src.extensions | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')$' }
 catch { Write-Host "check-size: cannot read the data ($_)"; exit 3 }
 $over = 0; $lower = @{}; $files = @{}; $moved = 0
 foreach ($e in $bl.files.PSObject.Properties) { $files[$e.Name] = [int]$e.Value }
