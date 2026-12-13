@@ -2,6 +2,7 @@
 // limiter statistics, and the GPU time of the conversion.
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/page_status.h"
+#include "platform/store/measured_gpu.h"   // the measured GPU, for the companion app
 #include "d3d11_built.h"   // the filter's shaders, compiled with it (pushmpc/shaders/d3d11.cmake, filter_output.hlsl)
 #include <algorithm>
 #include <chrono>
@@ -45,6 +46,7 @@ void CPushMpcFilter::EnsureGpu(uint64_t luid)
     pm::Gpu g = QueryGpu(m_rt, luid, &log);
     { std::lock_guard<std::mutex> lk(m_autoLock); m_gpu = g; m_costs.card = pm::CardFactor(g.name, g.family); }
     m_gpuKnown = g.family != pm::kFamUnknown; m_gpuLuid = luid;
+    if (m_gpuKnown) pm::SaveMeasuredGpu({ g.family, g.available, g.hardware, luid, g.name });   // the companion app's GPU (an unknown keeps the last)
     LogW(log);
     { std::lock_guard<std::mutex> lk(g_statusLock); g_gpu = g; g_gpuKnown = m_gpuKnown; }
 }

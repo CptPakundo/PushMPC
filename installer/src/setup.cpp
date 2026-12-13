@@ -222,11 +222,6 @@ std::wstring FoundLog(const std::vector<Found>& all, bool dshow) {
     for (auto& f : all) if (GroupOf(*f.row) == Group::Mpv) s += (s.empty() ? L"" : L", ") + Label(f, all) + L" (" + f.exe + L")";
     return L"mpv-family players: " + (s.empty() ? std::wstring(L"none") : s) + (g_payload.vsplugin ? L"" : L"; this setup has no mpv route component");
 }
-// the first hardware adapter (the platform's adapter read; Windows' software adapter skipped); none: an empty one
-GpuAdapter FirstGpu() {
-    for (const GpuAdapter& a : GpuAdapters()) if (!a.software) return a;
-    return {};
-}
 // size of Veyra's runtime package a first install downloads: the script takes the NVIDIA package when any video
 // controller is NVIDIA's, else the AMD one (pushmpc-install.ps1 Resolve-GpuVendor and its download step)
 std::wstring RuntimeDownloadSize() {

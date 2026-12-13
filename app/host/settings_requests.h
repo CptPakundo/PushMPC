@@ -1,6 +1,6 @@
 // The settings requests of the bridge (bridge.h): read the page's rows, write one of them. Names, words, ranges and labels come from the
 // generated settings table (logic/settings/settings_table.h); the values go through the platform's existing store only:
-// Store = { Settings type; Load(); Update(fn) -> StoreSave; Follow(now, was) } (store_win.h). A write changes one member of what
+// Store = { Settings type; Load(); Update(fn) -> StoreSave; Follow(now, was); Gpu() -> AppGpu } (store_win.h). A write changes one member of what
 // is stored at that moment; a value the store does not give back as asked is undone by it and refused here.
 #pragma once
 #include <charconv>
@@ -58,6 +58,9 @@ inline std::vector<Listed> ListOf(const Desc& d)
     return l;
 }
 
+// the GPU the page's words may depend on: measured = the player's answer (ruling D12-1 (b)), else the adapter read's seed
+struct AppGpu { std::wstring name; uint32_t family = 0; bool measured = false; };
+
 template <class Store> Reply SettingsRead(const JValue&)
 {
     typename Store::Settings s = Store::Load();
@@ -74,7 +77,8 @@ template <class Store> Reply SettingsRead(const JValue&)
                + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + "}";
         });
     }
-    return { o + "]}" };
+    const AppGpu g = Store::Gpu();
+    return { o + "],\"gpu\":{\"name\":" + Text(stored::Bytes(g.name)) + std::format(",\"family\":{},\"measured\":{}}}}}", g.family, g.measured) };
 }
 
 // the one write of a row (the page's, the calibration mode's): value = a word or number, as text -> {"key","value" as stored now,"changed"}

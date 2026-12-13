@@ -49,6 +49,12 @@ inline std::vector<GpuAdapter> GpuAdapters()
     f->Release();
     return v;
 }
+// the GPU named before anything has played: the first hardware adapter (Windows' software adapter skipped); none: an empty one
+inline GpuAdapter FirstGpu()
+{
+    for (const GpuAdapter& a : GpuAdapters()) if (!a.software) return a;
+    return {};
+}
 // the adapter behind a D3D11 device (the player's or the decoder's: the one Auto judges, not DXGI's first); false: none
 inline bool AdapterOfDevice(IUnknown* dev, GpuAdapter& out)
 {
