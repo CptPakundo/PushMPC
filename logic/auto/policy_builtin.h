@@ -5,6 +5,8 @@ namespace pm { namespace policy { namespace builtin {
 
 struct File { const char* id; const char* bytes; };   // id "types" = types.json; others = a built-in preset
 
+inline constexpr const char* kBinaryVersion = "1.0.0";   // this binary's version (routes/dshow/src/version.h): the files are read with it
+
 inline constexpr File kFiles[] = {
     {"types",
         "{\n"
@@ -43,6 +45,7 @@ inline constexpr File kFiles[] = {
         "  \"basedOn\": \"auto-all\",\n"
         "  \"readOnly\": true,\n"
         "  \"avoidVisible\": true,\n"
+        "  \"listed\": false,\n"
         "  \"knownTypes\": [\"fg.on\", \"fg.multiplier\", \"fg.quality\", \"fg.method\", \"lineart.hold\", \"guard.flow\", \"upscale.method\", \"upscale.level\", \"upscale.anime\", \"nr.size\", \"deband\", \"motion.source\"],\n"
         "  \"start\": [\n"
         "    {\"auto\": [\"fg.on\", \"lineart.hold\", \"fg.quality\", \"upscale.anime\", \"nr.size\", \"upscale.level\", \"fg.multiplier\", \"deband\", \"guard.flow\"]}\n"

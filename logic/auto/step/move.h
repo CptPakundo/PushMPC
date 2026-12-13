@@ -17,6 +17,7 @@ struct Rungs { LadderCtl ctl; Retrip rung2, lower; int64_t rung2Change = 0; };
 
 // Facts of one move. level and rung2On are the atomics as read (the copier's writes win); the ctl's own position can differ
 struct MoveFacts {
+    WalkPolicy preset;                                                       // a15: Auto's preset as its tick last published (the rungs' order); no default
     int64_t q = 0; double freq = 1.0;
     int level = 0; bool rung2On = false;
     bool fast = false; int halfPub = 0, halfFor = 0, graphK = 0, costNext = 0;   // what the rungs' availability is made from
@@ -29,7 +30,7 @@ struct MoveFacts {
 inline double SinceMs(const MoveFacts& f, int64_t stamp, double never) { return stamp ? TickMs(f.q - stamp, f.freq) : never; }
 inline RungAvail Avail(const LadderCtl& c, const MoveFacts& f)
 {
-    return LadderAvailLive(c, f.fast, f.halfPub, f.halfFor, f.graphK, LadderCostDeliverCode(kLadderCostLive, f.costNext, f.anySwapOpen));
+    return LadderAvailLive(c, f.preset, f.fast, f.halfPub, f.halfFor, f.graphK, LadderCostDeliverCode(kLadderCostLive, f.costNext, f.anySwapOpen));
 }
 
 enum class Move : uint8_t { None, Held, Withdrawn, CostAsk, Rung2, Down, HalfUp, Rung2Up, AskLowered, Up, RateRung2, RateDown, FlushUp, GiveUp, HalfLanded, CostLanded, Rung2Lost };
@@ -55,7 +56,7 @@ inline Plan PlanDown(const Evidence& e, Rungs& r, const MoveFacts& f, bool backs
     r.ctl.pos.level = f.level; r.ctl.pos.rung2On = f.rung2On;   // the position sync: stays when the store is lost
     m.r2Was = r.ctl.pos.rung2On;
     m.ctl = LadderCtlDown(r.ctl, Avail(r.ctl, f), backstop, costRelease);
-    if (!backstop && LadderCostEnded(r.ctl, m.ctl).withdrawn) { m.kind = Move::Withdrawn; return m; }
+    if (!backstop && LadderCostEnded(r.ctl, m.ctl, f.preset).withdrawn) { m.kind = Move::Withdrawn; return m; }
     m.costReleased = !backstop && costRelease && m.ctl.costPending;
     if (!backstop && LadderCostAskedNow(r.ctl, m.ctl)) { m.kind = Move::CostAsk; return m; }
     m.kind = m.ctl.pos.level == f.level ? Move::Rung2 : Move::Down;
@@ -80,7 +81,7 @@ inline Plan PlanUp(const Evidence& e, const Pace& p, Rungs& r, const MoveFacts& 
     if (kLadderCostLive && f.level == 0 && !held && !f.rung2On && !f.anySwapOpen && LadderCostLowerOk(r.ctl) && e.good >= LadderCostLowerWins(r.ctl, r.lower.count)) {
         m.kind = Move::AskLowered; m.takenWas = r.ctl.costTaken;
         r.lower.at = f.q;   // before the store: stays when it is lost
-        m.ctl = LadderCostLower(r.ctl);
+        m.ctl = LadderCostLower(r.ctl, f.preset);
         return m;
     }
     if (f.level > 0 && e.good >= P.upCleanWins && !held && !r.ctl.costPending) {
@@ -371,7 +372,7 @@ template <class Gather, class Store> TickOut TickDecide(TickState s, TickFacts& 
     case WinClass::HoldExcuse: return out(Exit::HoldExcuse, "left out: hold excuse", 0);
     case WinClass::Grace: return out(Exit::Grace, "grace window, left out (not severe)", 2);
     case WinClass::SwapExcuse: return out(Exit::SwapExcuse, f.w.busyJudged ? "left out: swap excuse (lock busy: live swap flags, last locked costs)" : "left out: swap excuse", 2);
-    case WinClass::SwapHold: return out(Exit::SwapHold, "left out: a swap is open, the ladder takes no step [P726]", 2);
+    case WinClass::SwapHold: return out(Exit::SwapHold, o.win.path == LadderWinPath::RetryHold ? "left out: a failed swap's retry waits, the ladder takes no step [S6b]" : "left out: a swap is open, the ladder takes no step [P726]", 2);
     default: o.mv = PlanJudged(s.e, s.p, s.r, o.win, f.m, P); return put(Exit::Judged, MoveWhy(o.mv.kind), 2);
     }
 }

@@ -20,7 +20,7 @@ inline constexpr unsigned kStage_core = 1u << 4;
 inline constexpr unsigned kHold_liteFg = 1u << 0;
 inline constexpr unsigned kHold_builtMult = 1u << 1;
 
-enum class List { None, HdrCurve, AnimeModel };   // where a text row's words come from, beside the table's own
+enum class List { None, HdrCurve, Policy, AnimeModel };   // where a text row's words come from, beside the table's own
 struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for
 // a second value name older builds read and write (stored.h): writes = the old word per value, reads = the old words,
 // the last nAll - nReads of them only where the row itself has no value
@@ -72,7 +72,7 @@ inline constexpr Word kWords_hdrPin[] = { {"Off", 0, nullptr}, {"PushMPC", 1, nu
 inline constexpr Word kWords_displayPeak[] = { {"Auto", 0, nullptr} };
 inline constexpr Word kWords_fgQuality[] = { {"Low", 0, nullptr}, {"Medium", 1, nullptr}, {"High", 2, nullptr}, {"Auto", 3, nullptr} };
 inline constexpr Before kBefore_fgQuality = { 2, 1, 3 };
-inline constexpr Word kWords_preset[] = { {"Visuals", 0, nullptr}, {"Smoothness", 1, nullptr}, {"PreferVisuals", 0, "Visuals"}, {"Balanced", 0, "Visuals"}, {"PreferSmoothness", 1, "Smoothness"}, {"Performance", 1, "Smoothness"}, {"PreferPerformance", 1, "Smoothness"} };
+inline constexpr Word kWords_preset[] = { {"visuals", 1, nullptr}, {"smoothness", 1, nullptr}, {"PreferVisuals", 1, "visuals"}, {"Balanced", 1, "visuals"}, {"PreferSmoothness", 1, "smoothness"}, {"Performance", 1, "smoothness"}, {"PreferPerformance", 1, "smoothness"} };
 inline constexpr Word kWords_fgMethod[] = { {"Auto", 0, nullptr}, {"VFG", 1, nullptr}, {"DLSSG", 2, nullptr}, {"PushFlow", 3, nullptr}, {"FSR", 4, nullptr}, {"AMDFRC", 5, nullptr}, {"NVOF", 6, nullptr}, {"XeFG", 7, nullptr}, {"VPL", 8, nullptr}, {"HELIXFG", 9, nullptr}, {"DLSS-G", 2, "DLSSG"}, {"FRC", 5, "AMDFRC"}, {"XeSSFG", 7, "XeFG"} };
 inline constexpr Word kTyped_fgMethod[] = { {"VFG-EMA", -1, nullptr}, {"DmlVfg", -1, nullptr}, {"VfgEma", -1, nullptr}, {"VfgPort", -1, nullptr} };
 inline constexpr Word kWords_vrr[] = { {"Auto", 0, nullptr}, {"On", 1, nullptr}, {"Off", 2, nullptr}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 2, "Off"}, {"false", 2, "Off"} };
@@ -160,7 +160,7 @@ inline constexpr Desc kTable[] = {
     {"hdrPin", "HdrPin", "int", "sz", "", kWords_hdrPin, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Everywhere", kHost_dshow, "", "", 0u, 0x0u, List::None, true},
     {"displayPeak", "DisplayPeak", "int", "sz", "hdr_peak", kWords_displayPeak, 1, true, 100, 10000, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Display peak", "The brightest your screen gets, in nits. Auto asks Windows. Set it by hand when the screen reports the wrong figure.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None, true},
     {"fgQuality", "FgQuality", "enum", "sz", "fg_quality", kWords_fgQuality, 4, false, 0, 0, nullptr, 0, false, 0, &kBefore_fgQuality, nullptr, "Auto", kHost_dshow, "FG quality", "How carefully the added frames are drawn; High costs the most. Auto picks what the card can keep up with.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None, true},
-    {"preset", "AutoPreset", "enum", "sz", "auto_preset", kWords_preset, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Visuals", kHost_dshow, "Auto aims for", "What Auto spends the card on first. Visuals: picture quality, then more frames. Smoothness: more frames, then quality.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None, true},
+    {"preset", "AutoPreset", "string", "sz", "auto_preset", kWords_preset, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "visuals", kHost_dshow, "Auto aims for", "What Auto spends the card on first. Visuals: picture quality, then more frames. Smoothness: more frames, then quality.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::Policy, true},
     {"fgMethod", "FgMethod", "enum", "sz", "fg_method", kWords_fgMethod, 13, false, 0, 0, kTyped_fgMethod, 4, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "FG method", "The engine that draws the added frames. Auto picks by card. One your card cannot run is not used.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x327fu, List::None, true},
     {"vrr", "Vrr", "enum", "sz", "", kWords_vrr, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Refresh (VRR)", "G-SYNC, FreeSync or another variable refresh rate. Auto asks the screen; On and Off tell Auto what to assume.", kEngine_pushcore, 0x1fu, List::None, true},
     {"upscaler", "Upscaler", "enum", "sz", "upscaler", kWords_upscaler, 9, false, 0, 0, kTyped_upscaler, 7, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Upscaler", "The engine that enlarges the picture. Auto picks by card and by content. One your card cannot run is not used.", kEngine_pushcore | kEngine_portable, 0x1049bu, List::None, true},
@@ -290,7 +290,7 @@ template <class S> void ApplyDefaults(S& s)
     s.hdrPin = decltype(s.hdrPin)(2);
     s.displayPeak = decltype(s.displayPeak)(0);
     s.fgQuality = decltype(s.fgQuality)(3);
-    s.preset = decltype(s.preset)(0);
+    s.preset = Text<decltype(s.preset)>("visuals");
     s.fgMethod = decltype(s.fgMethod)(0);
     s.vrr = decltype(s.vrr)(0);
     s.upscaler = decltype(s.upscaler)(0);
@@ -373,7 +373,7 @@ template <class S> void Poison(S& s)
     s.hdrPin = decltype(s.hdrPin)(int(s.hdrPin) + kPoison);
     s.displayPeak = decltype(s.displayPeak)(int(s.displayPeak) + kPoison);
     s.fgQuality = decltype(s.fgQuality)(int(s.fgQuality) + kPoison);
-    s.preset = decltype(s.preset)(int(s.preset) + kPoison);
+    s.preset = Text<decltype(s.preset)>("\x01poison");
     s.fgMethod = decltype(s.fgMethod)(int(s.fgMethod) + kPoison);
     s.vrr = decltype(s.vrr)(int(s.vrr) + kPoison);
     s.upscaler = decltype(s.upscaler)(int(s.upscaler) + kPoison);

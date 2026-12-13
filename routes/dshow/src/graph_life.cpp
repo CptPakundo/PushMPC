@@ -242,7 +242,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         }
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
-            m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
+            m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; LadPubEdit([&](pm::LadderPub& p) { p.walk = pm::policy::Resolve(m_cfg.user.preset).h; }); m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
             m_planContent = m_contentClass.load() * 2 + (m_contentCg.load() ? 1 : 0); m_holdsDeferredLogged = false; m_holdsSwapRefused = false;
             m_haveChoice = true;
             m_openFps = m_appliedSrc.fps;
@@ -776,7 +776,7 @@ void CPushMpcFilter::DropPlan(bool swapFailed)
     AskCore(m_runSettings);
     {
         std::lock_guard<std::mutex> al(m_autoLock);
-        if (const uint64_t k = std::hash<std::wstring>{}(GraphKey(m_pending)); swapFailed) m_swapRetry.Fail(k, QpcMs(Qpc())); else m_swapRetry.Asked(k, false);   // CAD-14: a P765 drop re-arms a re-ask
+        if (const uint64_t k = std::hash<std::wstring>{}(GraphKey(m_pending)); swapFailed) m_swapRetry.Fail(k, QpcMs(Qpc())), m_retryWaitEndMs = m_swapRetry.WaitEndMs(); else m_swapRetry.Asked(k, false);   // CAD-14: a P765 drop re-arms a re-ask; S6b: the wait starts here
         m_pending = m_runSettings; m_applied = m_runSettings; m_pendingLadCap = 0;
     }
     m_holdsOnlyPending = false;

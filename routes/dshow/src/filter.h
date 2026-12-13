@@ -492,6 +492,7 @@ private:
     PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
     bool TryStartSwap(bool noSwap);                                        // copier, after the live path said rebuild
     void DropPlan(bool swapFailed);                                        // m_coreLock held: the plan goes, the running graph plays on (P765, CAD-11)
+    std::atomic<double> m_retryWaitEndMs = 0.0;   // S6b: m_swapRetry.WaitEndMs(), stored under m_autoLock at every write of m_swapRetry; the delivery thread's lock-free copy
     pm::step::SwapRetry m_swapRetry; uint64_t m_swapHeldLogged = 0; bool m_planUser = false;   // CAD-12: m_planUser = the pending plan carries the user's own setting change (pm::reload::SwapKeepsRunning)       // CAD-11 (under m_autoLock): the refused / failed swap's plan, its tries and back-off
     bool m_swapDrainErrLogged = false;         // P260: a failed pushcore_drain on the swap's old graph was logged (under m_coreLock)
     std::atomic<bool> m_holdsOnlyPending = false;   // P260: the pending change is Auto's hold flags alone (a refused swap keeps them as they run)
@@ -582,9 +583,6 @@ private:
     uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
     pm::HeldShareNet m_heldNet; std::atomic<bool> m_heldNetOn = false; int64_t m_heldNetQpc = 0; uint64_t m_heldNetRawAt = 0, m_heldNetHeldAt = 0;
-    // P376 (P375 critic a): the old rule's counterfactual step-down (a shadow history fed with the old count) and Auto cap
-    uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0;
-    pm::LogGate m_oldStepGate, m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
     // a05: the admission tick's grace windows (delivery thread only). Other threads post (pm::step::Posted: a new graph, a grace at least n);
     // the tick top takes the posts
@@ -619,7 +617,6 @@ private:
     void LadderEpochOnly(FactsChange&);
     std::atomic<uint32_t> m_ladWakeSerial = 0;   // P745: bumped at every ladder new graph / epoch-only landing; wakes Auto's tick (as m_rateSerial does)
     std::atomic<int64_t> m_ladLandQpc = 0;       // P749: the last landing's clock (stored before the serial bump)
-    std::atomic<uint32_t> m_ladCostPubFor = 0;   // P749: the landing serial Auto read at the top of the tick that last published the cost code
     uint32_t m_ladHoldLogged = 0;                // P749: delivery thread: the landing serial the hold line was logged for (once per landing)
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
     // P497: the last change into or out of rung 2; P508: the last return from rung 2 and the re-trips since; P756: the last cost-ask lowering and the re-asks soon after one
@@ -629,9 +626,14 @@ private:
     // display and source are read); the delivery tick caches its last locked stats (its stats call runs only with the lock)
     std::atomic<bool> m_autoOwnsMult = false;    // Auto: s.smoother == pm::kAuto (a pinned multiplier never half-steps)
     std::atomic<int> m_halfEvenFor = 0;          // Auto: the applied ask's graph k whose next lower multiplier is even on the display, 0 = none
-    // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderUpCapNext: a cheaper plan at the running multiplier, method and
+    // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderCostNext: a cheaper plan at the running multiplier, method and
     // quality), 0 = none / pinned / not running FG. Written every Auto tick; the deliverer does not read it yet (B2: RungAvail.cost)
-    std::atomic<int> m_ladderCostNext = 0;
+    // S18 (DR-P1 P3): ONE publish {pubFor (P749: the landing serial Auto read at the top of the tick), the policy handle, its next code}
+    // (pm::LadderPub); F-c: the handle starts at the settings row's default policy; S8c: the graph build seeds the handle from
+    // m_appliedSettings before any delivery tick; the graph thread zeroes only the code
+    std::atomic<uint64_t> m_ladPub{ pm::LadderPubPack({ 0, pm::policy::Resolve(pm::Settings{}.preset).h, 0 }) };
+    uint32_t m_autoWalkWas = pm::kNoWalk;        // S18: Auto thread: the handle of its last tick (a move clears its reading of the ask)
+    void LadPubEdit(const std::function<void(pm::LadderPub&)>& f) { uint64_t v = m_ladPub.load(); for (;;) { pm::LadderPub p = pm::LadderPubUnpack(v); f(p); if (m_ladPub.compare_exchange_weak(v, pm::LadderPubPack(p))) return; } }
     // CAD-22: Auto's Decide without the ladder cap plans a k above the cap (measured costs, its budget margin): the half's lift fits.
     // Written every Auto tick (false with no cap); the half's up gate reads it after a re-trip (pm::LadderHalfUpOk)
     std::atomic<bool> m_ladLiftFits = false;
@@ -656,10 +658,6 @@ private:
     std::atomic<uint32_t> m_planDropSerial = 0;   // P765: bumped when the copier drops a plan at the swap start (Auto's next tick clears its apply state)
     LadView m_ladderCap{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).cap; } };
     LadView m_ladderHalfOn{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).pos.halfOn ? 1 : 0; } };
-    // P667: the half is on: Auto merges the published cap (LadderCapReadOnce), TryApplyLive keeps the ladder for its own step
-    // P681 (B2a): + Auto's per-frame-cost code, behind the one switch (off: cost 0 as before)
-    // P733: swapOpen = the span LadderWindowPath sees (trOpen || swapOpen): no cost code while it is open
-    pm::RungAvail LadderAvailRoundA(bool swapOpen) const { return pm::LadderAvailLive(m_rungs.ctl, m_rung2Avail.load(), m_ladHalfPub, m_ladHalfFor, m_halfGraphK.load(), pm::LadderCostDeliverCode(pm::kLadderCostLive, m_ladderCostNext.load(), swapOpen)); }
     // the one store (P498 d: the submit never sees level 0 with rung 2 off in between): rung 2 turning on is stored before the level
     // (level 1 -> rung 2), otherwise the level first (rung 2 -> level 1); then half/cap
     // P648 (the level owner): the tick writes only what it changed against its own view (m_rungs.ctl.pos, re-read from the atomics at
@@ -696,7 +694,7 @@ private:
     uint32_t m_admSwapLogs = 0, m_admSwapWins = 0;   // P278: the swap's excused windows (lines logged, windows), per swap
     uint64_t m_admSwapLate = 0;                      // P278: late generated frames excused in this swap
     // P282: the swap admission trace (trace only; behaviour keeps reading m_facts->swap under m_coreLock): the swap's open state
-    // and times mirrored in atomics, so a tick whose try-lock is busy is still traced; two shadow histories of the normal
+    // and times mirrored in atomics, so a tick whose try-lock is busy is still traced; two trace histories of the normal
     // rules without the swap excuse (PushMpcAdmission.h AdmShadow), seeded at the swap's first traced window
     std::atomic<bool> m_trSwapOpen = false;
     std::atomic<int64_t> m_trSwapQpc = 0, m_trHandoverQpc = 0, m_trEndQpc = 0;

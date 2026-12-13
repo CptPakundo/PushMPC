@@ -44,6 +44,7 @@
 #include "nr_cost.h"      // Neural Rendering's work sizes and cost
 #include "plan_costs.h"   // Costs: this run's copy of the priors, what a measurement teaches it
 #include "plan_types.h"   // Display, Source, Running, Choice, the budget and bitrate constants (and the settings)
+#include "policy_set.h"   // a16: the preset's start order (StartsBefore); S12: the loaded policy set (OrderOf)
 #include "sizes.h"        // Pix, Even, the upscale targets
 
 namespace pm {
@@ -68,7 +69,7 @@ inline constexpr bool kHoldUnexplainedAuto = true;
 inline constexpr bool kSignsAuto = true;
 // Film-grain removal: Auto is off in both presets until it is proven never worse on clean film and Auto counts its cost (then
 // Auto = pushcore 2: on while the meter has evidence); a pinned On / Off wins in both.
-inline int GrainRemovalValue(const Settings& s, AutoPreset /*preset: both the same*/)
+inline int GrainRemovalValue(const Settings& s)
 {
     return s.grainRemoval == kOff || s.grainRemoval == kAuto ? 0 : 1;
 }
@@ -79,7 +80,7 @@ struct FgPick { FgMethod m = FgMethod::Vfg; int mult = 1; int q = 1; std::wstrin
 struct NrSizeStep { int size; double ms; bool above; };
 // One plan in the making: what PlanWith's setup found out (fixed), what the stages hand to each other, and the costs and fit tests that only read them
 struct PlanState {
-    const Settings& s; const Source& src; const Display& d; const Costs& c; const Gpu& g; const Running& run;
+    const LadderOrder& ord; const Settings& s; const Source& src; const Display& d; const Costs& c; const Gpu& g; const Running& run;   // ord: the policy Decide reads (S11)
     const double fps, budgetMs;
     // routeMs: the armed held-frame route's measured work (only with frame generation: the route runs only there), its own term in every plan with
     // frame generation (round 10, the user's "Count the cost"; RouteWatch says when it is counted). Never in fgScale / base4k / the learned costs
@@ -160,6 +161,8 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
 {
     const Settings& s = p.s; const Gpu& g = p.g;
     const int need = p.run.atLeast; FgPick k;
+    // a16: the preset's start order: FG quality protected before the multiplier (Prefer visuals' built-in) or after it (Prefer smoothness')
+    const bool qualityFirst = StartsBefore(p.ord, "fg.quality", "fg.multiplier");
     if (s.smoother == kOff) { k.stop = L"off"; return k; }
     std::vector<FgMethod> order = only != FgMethod::Auto ? std::vector<FgMethod>{ only } : FgOrder(g, p.c);
     std::wstring notes;
@@ -188,7 +191,7 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
         // level until it does. Other methods (PushFlow Quality): the top quality where it reaches 2x, else their
         // base quality
         bool vfgVisuals = false;
-        if (s.preset == AutoPreset::Visuals && m == FgMethod::Vfg && s.fgQuality == FgQuality::Auto) {
+        if (qualityFirst && m == FgMethod::Vfg && s.fgQuality == FgQuality::Auto) {
             // a card too weak for VFG High at 2x at any RTX VSR level: VFG Medium, else VFG Low (StartPick sets the tier)
             vfgVisuals = true; q = p.visTier == 2 ? t.fallback : p.visTier == 1 ? t.base : t.upgrade;
             if (s.smoother == kAuto) { stop.clear(); mult = PickMultiplier(p, m, q, stop); }
@@ -197,17 +200,17 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
                 q = t.fallback;
                 for (const int cand : {t.upgrade, t.base}) if (cand >= 0 && p.fits(m, cand, mult)) { q = cand; break; }
             }
-        } else if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
+        } else if (s.smoother == kAuto && qualityFirst && t.upgrade >= 0) {
             std::wstring s2; const int m2 = PickMultiplier(p, m, t.upgrade, s2);
             if (m2 >= need) { mult = m2; q = t.upgrade; stop = s2; }
         }
         // Prefer smoothness: the lowest quality (VFG Low, PushFlow Fast) where it reaches a higher multiplier
-        if (s.smoother == kAuto && s.preset == AutoPreset::Smoothness &&t.fallback >= 0 && t.fallback != kDlssgLiteQ && mult >= 2) {
+        if (s.smoother == kAuto && !qualityFirst && t.fallback >= 0 && t.fallback != kDlssgLiteQ && mult >= 2) {
             std::wstring s2; const int m2 = PickMultiplier(p, m, t.fallback, s2);
             if (m2 > mult) { mult = m2; q = t.fallback; stop = s2; }
         }
         // Prefer smoothness with a pinned multiplier: the base quality where it fits there, else the lowest (the multiplier stays)
-        if (s.smoother >= 2 && s.preset == AutoPreset::Smoothness && s.fgQuality == FgQuality::Auto && t.fallback >= 0 && t.fallback != kDlssgLiteQ && !p.fits(m, q, mult)) q = t.fallback;
+        if (s.smoother >= 2 && !qualityFirst && s.fgQuality == FgQuality::Auto && t.fallback >= 0 && t.fallback != kDlssgLiteQ && !p.fits(m, q, mult)) q = t.fallback;
         if (vfgVisuals) {}   // Prefer visuals' VFG tiers are decided above
         else if (s.smoother == kAuto && mult < 2 && t.fallback >= 0) { std::wstring s2; const int m2 = PickMultiplier(p, m, t.fallback, s2); if (m2 >= 2) { mult = m2; q = t.fallback; stop = s2; } }
         // DLSS-G FG Lite: taken when it reaches a higher multiplier than standard DLSS-G (a card where standard does not fit)
@@ -230,6 +233,7 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
 // PushFlow / HelixFG, not above our VFG model; between FSR 4 FG and VFG the fidelity re-measure decides later
 inline FgPick PickMethod(const PlanState& p)
 {
+    if (LadderHolds(p.ord, p.run, "fg.method") && p.run.fgRunningMethod && p.s.fgMethod == FgMethod::Auto) return PickMethodIn(p, FgMethod(p.run.fgRunningMethod));   // S11 walk rule
     FgPick k = PickMethodIn(p, FgMethod::Auto);
     if (p.g.family != kRdna4 || !p.g.has(kCapFsr4Fg) || p.s.fgMethod != FgMethod::Auto || p.s.smoother != kAuto) return k;
     if (k.m == FgMethod::Fsr || k.mult > 2 || (k.m == FgMethod::Vfg && k.mult >= 2)) return k;
@@ -323,9 +327,9 @@ inline double FillBudget(PlanState& p, Choice& r)
     } else if (r.multiplier >= 2) r.qualityNote = std::wstring(QualityName(r.fgMethod, r.fgQuality)) + L" (your choice)";
 
     // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
-    // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
+    // planned (the freed time never raises them: LadderCostNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
     // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
-    if (p.run.ladderUpCap >= kLadderUpCapMax && r.deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
+    if (CostTier(p.ord, "deband", p.run.ladderUpCap) > 0 && r.deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
         p.debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
     }
 
@@ -342,7 +346,7 @@ inline double FillBudget(PlanState& p, Choice& r)
         const double keepMs = p.run.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
         const double flowRes = flowMs > 0 && fixedCost + guardMs + flowMs + p.vsr(p.level) <= r.budgetMs + keepMs ? flowMs : 0.0;
         // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
-        const int lvMax = p.run.ladderUpCap >= 2 ? std::max(1, 5 - std::min(p.run.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
+        const int lvMax = 4 - CostTier(p.ord, "upscale.level", p.run.ladderUpCap);   // P801: codes from level 1's on keep level 1 (the policy's rungs)
         while (p.level < lvMax && fixedCost + guardMs + flowRes + p.vsr(p.level + 1) <= r.budgetMs) ++p.level;
         if (p.level > lvMax) p.level = lvMax;
     }
@@ -350,7 +354,7 @@ inline double FillBudget(PlanState& p, Choice& r)
 }
 
 // the plan with one upscaler (Decide picks it); Anime where no model suits the picture: no plan, srMethod says so
-inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run, const Upscaler want)
+inline Choice PlanWith(const LadderOrder& ord, const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run, const Upscaler want)
 {
     Upscaler method = want;
     Choice r; wire::Resolve(s, r.wire.v);   // the wire rows: the user's pinned words (policy values join here, B1)
@@ -426,7 +430,7 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     const bool asked = s.upscaler == Upscaler::Anime;
     if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= kFullHdH) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
-        const bool autoWants = s.upscaler == Upscaler::Auto && run.ladderUpCap < 1 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
+        const bool autoWants = s.upscaler == Upscaler::Auto && CostTier(ord, "upscale.anime", run.ladderUpCap) == 0 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
@@ -486,7 +490,8 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     // the Auto preset: Prefer visuals gives RTX VSR its top level BEFORE frame generation is planned; Prefer smoothness
     // gives it what frame generation leaves (the ladder below). VSR costs little next to frame generation (cost table,
     // 1080p to 4K: level 4 about 2.4 ms standard / 4.4 ms high bitrate; VFG High 4x about 26 ms)
-    const bool vsrFirst = s.preset == AutoPreset::Visuals &&s.sharper == kAuto && rtxSr && srOn && !atOutput;
+    // a16: the start order's upscaler level before the multiplier (Prefer visuals' built-in)
+    const bool vsrFirst = StartsBefore(ord, "upscale.level", "fg.multiplier") && s.sharper == kAuto && rtxSr && srOn && !atOutput;
     if (vsrFirst) level = 4;
     const double pixOut = Pix(atOutput ? src.w : (s.sharper == kOff ? src.w : upW), atOutput ? src.h : (s.sharper == kOff ? src.h : upH));
     const double pixFg = s.sharper == kOff || atOutput ? Pix(src.w, src.h) : Pix(upW, upH);
@@ -537,7 +542,7 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     // NR cost by family until measured (heavy on RTX 30 and on the RX 7000 worker)
     // (W4c: a learned cost replaces it below, NrPlanMs, at the plan's NR work size and temporal flag)
     auto nrPriorOf = [&](double nrMs) { return fam.nrMs > 0 ? fam.nrMs : nrMs * fam.nr; };
-    PlanState p{ s, src, d, c, g, run, fps, r.budgetMs, RouteMeanMs(src.route), r.hdr ? (r.hdrItm ? c.itm4k : c.hdr4k * c.card) * pixFg : 0, animeSrMs, pixSrc, pixFg, pixOut,
+    PlanState p{ ord, s, src, d, c, g, run, fps, r.budgetMs, RouteMeanMs(src.route), r.hdr ? (r.hdrItm ? c.itm4k : c.hdr4k * c.card) * pixFg : 0, animeSrMs, pixSrc, pixFg, pixOut,
                  method, family, level, r.animation, srOn, atOutput, vsrFirst, hdrToSdr };
     p.debandMs = deband ? DebandCost(c, r.debandStrength, src.w, src.h) : 0.0;
     p.nrMs = nrPriorOf(c.nrMs);
@@ -546,7 +551,7 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     const bool debandAuto = deband && s.deband == kAuto;
     const double debandAutoMs = debandAuto ? std::exchange(p.debandMs, 0.0) : 0.0;
     // film-grain removal: both presets the same, a pinned value wins
-    r.grainRemoval = GrainRemovalValue(s, s.preset);
+    r.grainRemoval = GrainRemovalValue(s);
     r.grainStrength = s.grainStrength;
     r.grainNote = s.grainRemoval == kOff ? L"off" : s.grainRemoval != kAuto ? L"on (pinned)" : L"Auto: off until its checks on clean film are done";
 
@@ -625,10 +630,17 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     // Mpx). The measured-cost re-plan runs this same code, so over budget at run time lowers NR's size instead of the
     // multiplier. NR priority Visuals, Custom and an older core never move the size.
     if (nrDialsRun && s.nrPriority == NrPriority::Performance) {
+        // S11 walk rule (LadderHolds): at the half the running size is held (both ways); S10: a cost code that reaches nr.size's tier t
+        // caps the top step at the data's level t. S11: the steps are the data's levels (NrSizeParse; unreadable = parse error)
+        const bool nrHeld = LadderHolds(ord, run, "nr.size");
+        std::vector<int> steps;
+        if (const policy::Type* t = ord.types.find("nr.size")) for (const policy::Level& l : t->impls.front().levels) steps.push_back(NrSizeParse(l.native));
+        if (nrHeld && run.nrRunningSize >= 0) r.nrDials.size = run.nrRunningSize;
+        if (const int t = CostTier(ord, "nr.size", run.ladderUpCap); t > 0 && nrWorkMpxAt(steps[size_t(t)]) < nrWorkMpxAt(r.nrDials.size) - 1e-9) r.nrDials.size = steps[size_t(t)];
         const double presetMpx = nrWorkMpxAt(r.nrDials.size), runMpx = run.nrRunningSize >= 0 ? nrWorkMpxAt(run.nrRunningSize) : 0.0;
         auto add = [&](int z) { const double mpx = nrWorkMpxAt(z); p.nrSteps.push_back({ z, nrMsAt(mpx), runMpx > 0 && mpx > runMpx + 1e-9 }); };
         add(r.nrDials.size);
-        for (int z : kNrSizeSteps) if (nrWorkMpxAt(z) < nrWorkMpxAt(p.nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
+        for (int z : steps) if (!nrHeld && nrWorkMpxAt(z) < nrWorkMpxAt(p.nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
     }
     // deband Auto must never cost a frame generation step, beside the holds and Neural Rendering
     if (debandAuto) {
@@ -713,9 +725,9 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
 }
 
 // Auto's plan with what runs: the upscaler the user picked, or the best one of the ranked list (methods.h kUpRanks) that does not give way to a later one (GivesWay)
-inline Choice PlanBest(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run)
+inline Choice PlanBest(const LadderOrder& ord, const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g, const Running& run)
 {
-    auto plan = [&](Upscaler u) { return PlanWith(s, src, d, costsIn, g, run, u); };
+    auto plan = [&](Upscaler u) { return PlanWith(ord, s, src, d, costsIn, g, run, u); };
     const Upscaler usual = UpscalerThatRuns(g, s.upscaler);
     if (s.upscaler != Upscaler::Auto) return plan(usual);
     Choice best; const UpRank* at = nullptr;
@@ -725,7 +737,7 @@ inline Choice PlanBest(const Settings& s, const Source& src, const Display& d, c
         Choice c = plan(u.v);
         if (c.srMethod != u.v) continue;
         if (ChooseSharpness(s, c)) c.sharperNote += L", without sharpening";
-        if (at && !GivesWay(s.preset, run, *at, best, c)) lost = std::max(lost, Reach(run, c));
+        if (at && !GivesWay(StartsBefore(ord, "upscale.level", "fg.multiplier"), run, *at, best, c)) lost = std::max(lost, Reach(run, c));
         else {
             if (at) (at->v == Upscaler::Anime ? animeWhy : why) += best.multiplier < c.multiplier
                 ? std::format(L" ({} would cost frame generation: {}x instead of {}x)", UpRowOf(at->v).name, best.multiplier, c.multiplier)
@@ -742,16 +754,21 @@ inline Choice PlanBest(const Settings& s, const Source& src, const Display& d, c
 }
 
 // Auto's plan. What runs (its tier, the ladder's cost code and floor) makes a plan cheaper or steadier, so it never takes a multiplier away: where an earlier
-// method or a better upscaler reaches 2x only thanks to it, the plan must reach what it would reach without it
-inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
+// method or a better upscaler reaches 2x only thanks to it, the plan must reach what it would reach without it. ord: the policy it reads
+inline Choice Decide(const LadderOrder& ord, const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
 {
-    Choice c = PlanBest(s, src, d, costsIn, g, run);
+    Choice c = PlanBest(ord, s, src, d, costsIn, g, run);
     if (s.smoother != kAuto || !(run.fgRunningMethod || run.ladderUpCap || run.ladderFloor)) return c;
     Running held = run, scratch; scratch.guardFlowRunning = run.guardFlowRunning; scratch.nrRunningSize = run.nrRunningSize;
-    held.atLeast = PlanBest(s, src, d, costsIn, g, scratch).multiplier;
+    held.atLeast = PlanBest(ord, s, src, d, costsIn, g, scratch).multiplier;
     if (c.multiplier >= held.atLeast) return c;
-    Choice more = PlanBest(s, src, d, costsIn, g, held);
+    Choice more = PlanBest(ord, s, src, d, costsIn, g, held);
     return more.multiplier > c.multiplier ? more : c;
+}
+// S11: the user's preset's built-in policy (the one enum lookup; DR-P1's policy handle replaces it)
+inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
+{
+    return Decide(policy::OrderOf(s.preset), s, src, d, costsIn, g, run);
 }
 
 } // namespace pm

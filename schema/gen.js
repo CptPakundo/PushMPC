@@ -460,6 +460,7 @@ function rows(t) {
             if (rng && !(Number(rng[0]) <= n && n <= Number(rng[1]))) fail(`${f}: default ${d} out of range`);
             dv = real ? flt(n) : String(n);
         } else fail(`${f}: default ${JSON.stringify(d)} is no word and no number in range`);
+        if (r.ctype === 'string' && words.some(([w, v]) => v !== '' && v !== w)) fail(`${f}: a text word stands for none ("") or for itself`);
         if (r.ctype === 'string' && ![d, dv].every((s) => /^[\x20-\x7e]*$/.test(s)))   // Text<T>() widens byte by byte
             fail(`${f}: string default ${JSON.stringify(d)} -> ${JSON.stringify(dv)} is not printable ASCII`);
         for (const x of r.reach) if (!hostsOfRoutes(t).includes(x)) fail(`${f}: host ${x} unknown`);
@@ -589,7 +590,7 @@ function genSettings(t) {
         '// other spellings a store typed by hand takes: word stands for means, on every row that has that word and not the spelling',
         'struct Spelling { const char* word; const char* means; };', `inline constexpr Spelling kTyped[] = { ${t.typed.map(([w, m]) => (t.onOff.some(([a]) => a === w) ? fail(`typed ${w}: an onOff spelling, kept there only`) : `{"${c(w)}", "${c(m)}"}`)).join(', ')} };`, '');
     for (const x of R) {
-        const num = (v) => (x.ctype === 'string' ? '0' : v);
+        const num = (v) => (x.ctype === 'string' ? (v === '' ? '0' : '1') : v);   // a text word stands for none (0) or for itself (1)
         const ws = [...x.words.map(([w, v]) => `{"${c(w)}", ${num(v)}, nullptr}`),
             ...x.aliases.map(([a, to]) => `{"${c(a)}", ${num(x.val.get(to))}, "${c(to)}"}`)];
         const plain = (l) => l.map(([w, v]) => `{"${c(w)}", ${v}, nullptr}`);
@@ -718,9 +719,12 @@ function inputs() {
 // one short literal per line (MSVC caps a single literal near 16 KB; adjacent literals join)
 const lit = (s) => '"' + cEsc(s) + '\\n"';
 
+// S8b W2: the binary's one version home, carried into the logic side (which may not include the filter's header)
+const binaryVersion = () => (/#define PUSHMPC_VERSION_STR "([^"]+)"/.exec(fs.readFileSync(path.join(root, 'routes/dshow/src/version.h'), 'utf8')) || fail('routes/dshow/src/version.h: no PUSHMPC_VERSION_STR'))[1];
 function genPolicy() {
     const L = [`// ${POLHEAD}`, '#pragma once', '', 'namespace pm { namespace policy { namespace builtin {', '',
         'struct File { const char* id; const char* bytes; };   // id "types" = types.json; others = a built-in preset', '',
+        `inline constexpr const char* kBinaryVersion = "${binaryVersion()}";   // this binary's version (routes/dshow/src/version.h): the files are read with it`, '',
         'inline constexpr File kFiles[] = {'];
     for (const [id, rel] of inputs()) {
         const text = fs.readFileSync(path.join(root, rel), 'utf8');

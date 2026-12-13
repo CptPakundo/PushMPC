@@ -144,5 +144,11 @@ LOGIC_MODULE(update)
     CHECK(DonesReach(1) && g_starts == 1 && g_launched == 1 && RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"LastAutoLaunch", RRF_RT_REG_QWORD, nullptr, &stamp, &sz) == ERROR_SUCCESS && stamp);
     const int n = g_dones;   // inside 24 h: asked, no launch
     CHECK(pm::RequestAutoUpdate(key, Done, SlowStart) && DonesReach(n + 1) && g_starts == 1 && g_launched == 1);
+    // S6a: every other launch (About page buttons, route recheck) goes through PostLaunch: the post returns before a slow job ends
+    ResetEvent(g_go); g_left = false; const int s0 = g_starts, d0 = g_dones;
+    const bool posted = pm::PostLaunch([] { Done(SlowStart(L"--check"), 0); }); const bool left = g_left;
+    SetEvent(g_go);
+    CHECK(posted && !left);
+    CHECK(DonesReach(d0 + 1) && g_starts == s0 + 1);
     CloseHandle(g_go); RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
 }

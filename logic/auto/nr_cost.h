@@ -6,7 +6,10 @@
 #include <cstdint>
 #include <format>
 #include <iterator>
+#include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include "plan_costs.h"   // Costs; the settings (kNrSizeNative), the engine's size numbers
 #include "sizes.h"
 
@@ -61,11 +64,19 @@ inline double NrSizeScale(double mpx)
     if (!(r > 1.0)) return 1.0;
     return r <= 4.0 ? std::pow(r, kNrSizeScaleK) : kNrScale4k * r / 4.0;
 }
-// NRS7: NR priority Performance's work-size steps, largest first (engine NrSizePolicy numbers: Native, 1440p, the 1080p box =
-// Realtime). Auto lowers NR's work size along these before any frame generation multiplier step-down; NR priority Visuals and a
-// size the presets do not set (Custom / an older core: the engine's default) never move. The quiet-PC measurement may re-size
-// the costs (kNrFgMargin4kMs, the NR priors); these are the only copies of the steps and the raise spare.
-inline constexpr int kNrSizeSteps[] = { kNrSizeNative, kNrSize1440, kNrSizeRealtime };
+// NRS7 / S11: NR priority Performance's work-size steps are the policy data's nr.size levels, largest first (types.json, push.nr:
+// native, 5 = 1440p, realtime = the 1080p box). Auto lowers NR's work size along these before any frame generation multiplier step-down;
+// NR priority Visuals and a size the presets do not set (Custom / an older core: the engine's default) never move. The one size
+// parser: an engine number, or native / realtime (-1: none). The reader declares these natives (NrSizeDeclared, policy.h Declared),
+// so a level it cannot read fails the parse at start with its reason. The quiet-PC measurement may re-size the costs
+// (kNrFgMargin4kMs, the NR priors); the raise spare below is its only copy.
+inline int NrSizeParse(std::string_view v) { return v == "native" ? kNrSizeNative : v == "realtime" ? kNrSizeRealtime : v.size() == 1 && NrSizeOf(v[0] - '0') ? v[0] - '0' : -1; }
+inline std::pair<const std::string, std::set<std::string>> NrSizeDeclared()
+{
+    std::set<std::string> n{ "native", "realtime" };
+    for (size_t i = 0; i < std::size(kNrSizes); ++i) n.insert(std::to_string(i));
+    return { "nr.size/push.nr", n };
+}
 // NRS7: a size above the running one needs this much more room (the kTierHoldMs idiom: 1.5 ms covers twice the 12-06 row-to-row
 // drift of the learned terms), so a step down does not flip back on the next re-plan
 constexpr double kNrSizeUpSpareMs = 1.5;

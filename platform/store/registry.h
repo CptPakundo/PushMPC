@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "../../logic/settings/stored.h"   // path-independent, as stored.h: hosts without the root on their include path read here too
 #include "../os/writer_lock.h"
+#include "policy_files.h"   // Bind: the user's Auto policy files, bound by this reader
 
 namespace pm {
 
@@ -25,9 +26,11 @@ inline stored::Value RegRead(HKEY k, const wchar_t* name)
     return type == REG_SZ || type == REG_EXPAND_SZ ? stored::Value{ s.c_str() } : stored::Value{};
 }
 inline std::wstring RegReadStr(HKEY k, const wchar_t* name) { return RegRead(k, name).text; }
-// store, route: as stored::Read (the hosts read it as a typed store, for their player route: platform.h StoredSettings)
+// store, route: as stored::Read (the hosts read it as a typed store, for their player route: platform.h StoredSettings); the stored
+// preset id resolves in the policy set this load binds
 inline Settings LoadSettings(stored::Store store = stored::kRegistry, RouteId route = kRouteCount)
 {
+    policy_files::Bind();   // the user's Auto policy files, once per data root
     HKEY k = nullptr;   // no key: every value absent (RegRead)
     RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k);
     const Settings s = stored::Read([&](const char* name) { return RegRead(k, stored::Wide(name).c_str()); }, settings::kTable, store, route);

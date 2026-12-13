@@ -10,6 +10,7 @@
 #include "PushMpcAuto.h"   // kUpRows: the upscaler combo's rows
 #include "resource.h"
 #include "../../../logic/settings/settings_table.h"
+#include "../../../logic/auto/policy_set.h"   // PolicyRow: the loaded policy set
 #include "../../../platform/os/writer_lock.h"   // StoreSave
 #include <format>
 
@@ -23,6 +24,10 @@ template <class E> struct Plain { static int idx(E v) { return int(v); } static 
 template <class E> struct AutoFirst { static int idx(E v) { return v == E::Auto ? 0 : int(v) + 1; } static E val(int i) { return i == 0 ? E::Auto : E(i - 1); } };   // Auto is the enum's last value
 struct NrHdrPin { static int idx(int v) { return PinIdx(v, kNrHdrProtectDefault); } static int val(int i) { return PinVal(i, kNrHdrProtectDefault); } };
 struct DrawnMotion { static int idx(int v) { return v < 0 ? 0 : v + 1; } static int val(int i) { return i == 0 ? kAuto : i - 1; } };
+struct PolicyRow {   // S12: the Auto preset combo lists the loaded policy set (S13: its listed entries); a stored id it does not list selects nothing (kept on Apply)
+    static int idx(const std::string& v) { const auto e = policy::Listed(); for (size_t i = 0; i < e.size(); ++i) if (policy::SameId(e[i]->id, v)) return int(i); return -1; }
+    static std::string val(int i) { return policy::Listed()[size_t(i)]->id; }
+};
 struct UpscalerRow {
     static int idx(Upscaler v) { return int(std::find_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v == v; }) - kUpRows); }
     static Upscaler val(int i) { return kUpRows[i].v; }
@@ -62,7 +67,7 @@ template <class Rows, class S> void PageRows(Rows r, S& s, bool showPlaying)
     r.template combo<Plain<OsdDetail>>(IDC_PM_OSDDETAIL, s.osdDetail);
     r.template combo<Plain<BatteryMode>>(IDC_PM_BATTERY, s.onBattery);
     r.template combo<Plain<OsdCorner>>(IDC_PM_OSDCORNER, s.osdCorner);
-    r.template combo<Plain<AutoPreset>>(IDC_PM_PRESET, s.preset);
+    r.template combo<PolicyRow>(IDC_PM_PRESET, s.preset);
     r.template combo<AutoFirst<FgQuality>>(IDC_PM_FGQ, s.fgQuality);
     r.template combo<Plain<FgMethod>>(IDC_PM_FGMETHOD, s.fgMethod);
     r.template combo<Plain<VrrMode>>(IDC_PM_VRR, s.vrr);
@@ -99,7 +104,7 @@ inline std::string SavedLine(StoreSave saved, const Settings& s)
     const auto n = [](const std::wstring& w) { std::string t; for (wchar_t c : w) t += char(c); return t; };   // ASCII labels
     return std::format("settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
         "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {}, Veyra's HDR curve {}, Neural Rendering highlight protection {})",
-        s.enable, n(AutoPresetStr(s.preset)), n(ChoiceStr(s.smoother)), n(ChoiceStr(s.sharper)), n(NrPageLabel(NrPageIndex(s.cleanUp, s.nrPreset))), n(OnOffStr(s.sdrToHdr)),
+        s.enable, s.preset,n(ChoiceStr(s.smoother)), n(ChoiceStr(s.sharper)), n(NrPageLabel(NrPageIndex(s.cleanUp, s.nrPreset))), n(OnOffStr(s.sdrToHdr)),
         n(FgQualityStr(s.fgQuality)), n(TargetStr(s.target)), n(StrengthLabel(s.strength)), n(VsrStyleStr(s.vsrStyle)), n(OnOffStr(s.deband)), n(DebandStrengthStr(s.debandStrength)), s.frameLog,
         n(FgMethodStr(s.fgMethod)), n(VrrStr(s.vrr)), n(UpscalerStr(s.upscaler)), s.hdrCurve.empty() ? "Off" : s.hdrCurve, NrHdrProtectOn(s.nrHdrProtect) ? "on" : "off");
 }

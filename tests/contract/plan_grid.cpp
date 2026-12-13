@@ -137,13 +137,13 @@ struct Grid {
         Expect("r1.avail", "rule 1: the method is available on this GPU", fg, g.has(CapOf(r.fgMethod)), id);
         // rule 2: the High upgrade never gives up a multiplier step (Prefer smoothness: the ladder the rule was written for;
         // Prefer visuals trades multiplier for VFG High by the user's 12-02 choice, PushMpcAuto.h Decide)
-        if (autoM && s.fgQuality == FgQuality::Auto && s.preset == AutoPreset::Smoothness && fg) {
+        if (autoM && s.fgQuality == FgQuality::Auto && s.preset == "smoothness" && fg) {
             Settings m = s; m.fgQuality = FgQuality::Medium;
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r2.noStep", "rule 2 (Smoothness): Auto quality never a lower M than the base quality pinned", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
         // rule 3: frame generation is never lowered to raise VSR (Smoothness): Auto's VSR level gives the M of VSR pinned at 1
-        if (autoM && s.sharper == kAuto && s.preset == AutoPreset::Smoothness && r.sr && !r.artifactReduction) {
+        if (autoM && s.sharper == kAuto && s.preset == "smoothness" && r.sr && !r.artifactReduction) {
             Settings m = s; m.sharper = 1;
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r3.vsrLast", "rule 3 (Smoothness): Auto VSR level never lowers M against VSR level 1", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
@@ -154,6 +154,17 @@ struct Grid {
                 Costs l = c; l.card *= load; const int with = Decide(s, src, d, l, g, run).multiplier, without = Decide(s, src, d, l, g).multiplier;
                 Expect("run.keeps", "what runs never lowers Auto's multiplier", true, with >= without, id + " M " + std::to_string(with) + " vs " + std::to_string(without) + " running " + std::to_string(run.fgRunningMethod) + " q" + std::to_string(run.fgRunningQ) + " load " + std::to_string(load));
             }
+        // ruling S8c-1: the FG ladder's half (word cap = the next lower k, no latch), its first tick through the real step, keeps the running tiers
+        CoreIn hin; hin.display = &d; hin.visW = src.w; hin.visH = src.h;
+        // S10 (DR-L2): also with the cost grown since the plan (x1.6, the S8c probe's mixed view): the NR size neither rises nor falls
+        if (const PushCoreSettings cur = ToCore<PushCoreSettings>(s, r, hin); autoM && fg && LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))) >= 2) for (double load : { 1.0, 1.6 }) {
+            step::PlanState st; const step::PlanFacts f{ 1000, 1000.0, LadderPos{ 0, false, true }, LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))), 0, false, 0, false, false, false, 0, true, cur.fgBackend, false, cur };
+            Costs l = c; l.card *= load; const Choice o = step::PlanTick(st, f, { s, src, d, l, g, WalkPolicy(policy::Resolve(s.preset)) }).choice;
+            Settings h = s; h.autoCap = st.capRead.resolved; const PushCoreSettings n = ToCore<PushCoreSettings>(h, o, hin);
+            const std::string what = id + (load > 1.0 ? " x1.6" : "") + " k" + std::to_string(cur.multiplier) + "->" + std::to_string(n.multiplier) + " fg " + std::to_string(cur.fgBackend) + "->" + std::to_string(n.fgBackend) + " nr " + std::to_string(cur.nrSize) + "->" + std::to_string(n.nrSize);
+            Expect("half.method", "the FG ladder's half re-plans at the running FG method", load == 1.0, n.fgBackend == cur.fgBackend, what);
+            Expect("half.nrSize", "the FG ladder's half re-plans at the running NR size", cur.nr && n.nr, n.nrSize == cur.nrSize, what);
+        }
         // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks
         // (ToCore's multiplier and plan by AskMultOf; built too), so a new stream's first sustained cadence is no swap
         { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, core.Max()); AskMultOf(b, o, core.Max());
@@ -177,7 +188,7 @@ struct Grid {
         // upscaler against frame generation, one rule (methods.h GivesWay): a better upscaler gives way only where that buys frame generation (Visuals: to have
         // any; Smoothness: any step), and then it does; a late plan gives way to one that fits, else to a cheaper one. Reach: the multiplier that fits; 0 = the upscaler alone is too slow. Auto's anime upscaler stays in Visuals
         if (s.upscaler == Upscaler::Auto && r.sr) {
-            const int most = s.preset == AutoPreset::Visuals ? 2 : 99;
+            const int most = s.preset == "visuals" ? 2 : 99;
             auto reach = [&](const Choice& p) { return std::min(most, p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : p.multiplier >= 2 ? 1 : 0); };
             const int now = reach(r); bool before = r.animeModel < 0;
             for (const UpRank& k : kUpRanks) {   // Auto's own list, after the anime upscaler; one that gives way by its levels ends it. Its order and content: the table
@@ -288,10 +299,27 @@ LOGIC_MODULE(plan) {
         const Gpu g = MakeGpu(gr);
         for (int si : gr.in.srcs) for (int di : gr.in.disps) for (int p = 0; p < 2; ++p) for (int cls : gr.in.classes) for (int ci : gr.in.ceils) {
             const auto& sr = kSrcs[si]; const auto& dr = kDisps[di]; const auto& cr = kCeils[ci];
-            Settings s; s.preset = AutoPreset(p);
+            Settings s; s.preset = p ? "smoothness" : "visuals";
             Source src = sr.s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
             grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr.core);
         }
+    }
+    // S13 (P1's rest, AUDIT-21 F2): a Visuals user on a broken policy file gets exactly built-in Visuals' picks: a Prefer visuals copy with a
+    // limit on a choice type (rejected), installed as a user file, plans every main-grid Visuals row as "visuals" does (Line text)
+    {
+        std::string bad; for (auto& f : policy::builtin::kFiles) if (std::string_view(f.id) == "visuals") bad = f.bytes;
+        for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"visuals\"", "\"id\": \"s13v\"" }, { "\"readOnly\": true", "\"readOnly\": false" }, { "\"limits\": []", "\"limits\": [{\"type\": \"fg.method\", \"ceiling\": 0, \"floor\": 1}]" } }) bad.replace(bad.rfind(a), a.size(), z);
+        policy::Install(policy::Build({ { "s13v", bad } }));
+        int rows = 0, differ = 0;
+        for (const auto& gr : kGpus) for (int si : gr.in.srcs) for (int di : gr.in.disps) for (int cls : gr.in.classes) for (int ci : gr.in.ceils) {
+            Settings s; Source src = kSrcs[si].s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
+            Gpu g = MakeGpu(gr); g.core = kCeils[ci].core; Costs c; c.card = CardFactor(g.name, g.family);
+            s.preset = "visuals"; const std::string want = Line("", Decide(s, src, kDisps[di].d, c, g));
+            s.preset = "s13v"; ++rows; differ += Line("", Decide(s, src, kDisps[di].d, c, g)) != want;
+        }
+        policy::Install(policy::Build({}));
+        if (differ || !rows) std::printf("  plan S13 broken Visuals file: %d of %d rows differ\n", differ, rows);
+        CHECK(rows > 0 && differ == 0);
     }
     // the settings sub-grid: each user setting a rule names, on a few GPUs, sources and displays (drawn content, today's core)
     const int subGpus[] = { 0, 2, 3, 4, 5, 9 };
@@ -315,9 +343,70 @@ LOGIC_MODULE(plan) {
     const NrVar nrVars[] = { { "nrAutoVis", kNrAuto, NrPriority::Visuals }, { "nrAutoPerf", kNrAuto, NrPriority::Performance }, { "nrCustom", kNrCustom, NrPriority::Visuals },
                              { "nrAutoPerfM2", kNrAuto, NrPriority::Performance, 2 } };
     for (const auto& nv : nrVars) for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) for (int p = 0; p < 2; ++p) {
-        Settings s; s.preset = AutoPreset(p); s.cleanUp = nv.mode; s.nrPriority = nv.pri; s.smoother = nv.smoother;
+        Settings s; s.preset = p ? "smoothness" : "visuals"; s.cleanUp = nv.mode; s.nrPriority = nv.pri; s.smoother = nv.smoother;
         Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
         grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
+    }
+    // S10 (DR-L2): the NR size rung on the real Decide: Auto's tick at full, the cost grown x1.6 over the plan, taken code 5 (past deband):
+    // NR Auto + Performance publishes an nr.size code (> 5) on some rows of this sub-grid, NR Auto + Visuals on none
+    {
+        int perf = 0, vis = 0;
+        for (int pri = 0; pri < 2; ++pri) for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) for (int p = 0; p < 2; ++p) {
+            Settings s; s.preset = p ? "smoothness" : "visuals"; s.cleanUp = kNrAuto; s.nrPriority = pri ? NrPriority::Performance : NrPriority::Visuals;
+            Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
+            const Display& d = kDisps[di].d; Gpu g = MakeGpu(kGpus[gi]); g.core = {};
+            Costs c0; c0.card = CardFactor(g.name, g.family); Costs c = c0; c.card *= 1.6;
+            const Choice run = Decide(s, src, d, c0, g);
+            if (run.multiplier < 2 || !run.nr) continue;
+            CoreIn in; in.display = &d; in.visW = src.w; in.visH = src.h; const PushCoreSettings cur = ToCore<PushCoreSettings>(s, run, in);
+            step::PlanState st; const step::PlanFacts f{ 1000, 1000.0, LadderPos{ 0, false, false }, 0, 5, false, 0, false, false, false, 0, true, cur.fgBackend, false, cur };
+            (pri ? perf : vis) += step::PlanTick(st, f, { s, src, d, c, g, WalkPolicy(policy::Resolve(s.preset)) }).costNext > 5;
+        }
+        if (perf == 0 || vis != 0) std::printf("  plan S10 nr.size rung on the real Decide: Performance rows publishing > 5: %d (want > 0), Visuals: %d (want 0)\n", perf, vis);
+        CHECK(perf > 0 && vis == 0);
+    }
+    // S11: Decide's NR size steps are the data's nr.size levels (one parser): a types file whose second level is 720p (native "3"), read at
+    // run time by the same parser, moves NR to 720p at code 6 (nr.size tier 1) on the real Decide; a level the parser cannot read fails
+    // the parse with its reason (no silent clamp)
+    {
+        auto bytes = [](std::string_view id) { for (auto& f : policy::builtin::kFiles) if (std::string_view(f.id) == id) return std::string(f.bytes); return std::string(); };
+        auto withLevel = [&](const std::string& native) {
+            std::string t = bytes("types"); const std::string a = "{\"id\": \"5\", \"native\": \"5\"}"; const size_t at = t.find(a);
+            if (at != std::string::npos) t.replace(at, a.size(), "{\"id\": \"5\", \"native\": \"" + native + "\"}");
+            return t; };
+        int moved = 0, other = 0;
+        for (int p = 0; p < 2; ++p) {
+            const LadderOrder t720 = LadderOrderParse(withLevel("3"), bytes(p ? "smoothness" : "visuals"), policy::builtin::kBinaryVersion);
+            for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) {
+                Settings s; s.preset = p ? "smoothness" : "visuals"; s.cleanUp = kNrAuto; s.nrPriority = NrPriority::Performance;
+                Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
+                Gpu g = MakeGpu(kGpus[gi]); g.core = {}; Costs c; c.card = CardFactor(g.name, g.family); Running run; run.ladderUpCap = 6;
+                const Choice a = Decide(s, src, kDisps[di].d, c, g, run), b = Decide(t720, s, src, kDisps[di].d, c, g, run);
+                if (a.nrDials.size != b.nrDials.size) ++(b.nrDials.size == kNrSize720 ? moved : other);
+            }
+        }
+        const LadderOrder bogus = LadderOrderParse(withLevel("bogus"), bytes("visuals"), policy::builtin::kBinaryVersion);
+        const bool named = !bogus.ok && bogus.err.find("nr.size") != std::string::npos;
+        if (moved == 0 || other || !named) std::printf("  plan S11 nr.size data: moved %d (want > 0), other %d (want 0), bogus ok %d (%s)\n", moved, other, int(bogus.ok), bogus.err.c_str());
+        CHECK(moved > 0 && other == 0 && named);
+    }
+    // S11 walk rule: at the half only the order's half type moves. A test policy (data only) whose half is fg.method (its type made a live
+    // frame-rate type, its block before fg.multiplier) lets the real Decide move the method at the half; the built-in holds the running one
+    {
+        auto bytes = [](std::string_view id) { for (auto& f : policy::builtin::kFiles) if (std::string_view(f.id) == id) return std::string(f.bytes); return std::string(); };
+        auto swap1 = [](std::string t, const std::string& a, const std::string& b, bool last = false) { const size_t at = last ? t.rfind(a) : t.find(a); if (at != std::string::npos) t.replace(at, a.size(), b); return t; };
+        const std::string types = swap1(bytes("types"), "\"id\": \"fg.method\", \"kind\": \"choice\", \"onScreen\": \"picture\", \"reach\": \"swap\"", "\"id\": \"fg.method\", \"kind\": \"choice\", \"onScreen\": \"frameRate\", \"reach\": \"live\"");
+        const std::string fm = "    {\"block\": \"fg.multiplier\"},\n";
+        const LadderOrder half = LadderOrderParse(types, swap1(bytes("visuals"), fm, "    {\"block\": \"fg.method\"},\n" + fm, true), policy::builtin::kBinaryVersion);
+        int moved = 0, rows = 0;
+        for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) {
+            Settings s; Source src = kSrcs[si].s; Gpu g = MakeGpu(kGpus[gi]); Costs c; c.card = CardFactor(g.name, g.family);
+            Running run; run.fgRunningMethod = int(FgMethod::PushFlow); run.fgRunningMult = 2; run.halfHold = true;
+            const Choice a = Decide(s, src, kDisps[di].d, c, g, run), b = Decide(half, s, src, kDisps[di].d, c, g, run);
+            rows += a.multiplier >= 2; moved += a.multiplier >= 2 && b.multiplier >= 2 && a.fgMethod != b.fgMethod;
+        }
+        if (!half.ok || half.half != "fg.method" || moved == 0) std::printf("  plan S11 walk rule: half policy ok %d half \"%s\" (%s); method moved at the half on %d of %d rows (want > 0)\n", int(half.ok), half.half.c_str(), half.err.c_str(), moved, rows);
+        CHECK(half.ok && half.half == "fg.method" && moved > 0);
     }
     // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
     // fps = StepTracker::Plan, cad = SeenFps), 4K 165 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every

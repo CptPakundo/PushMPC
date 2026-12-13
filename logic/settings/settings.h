@@ -31,9 +31,6 @@ inline constexpr int kNrCustom = 1, kNrAuto = 2;   // Settings.cleanUp: Neural R
 inline constexpr int kMaxSmoother = 16;   // the largest fixed Smoother (NVIDIA VFG 16x; other methods stop lower)
 
 enum class FgQuality { Low = 0, Medium = 1, High = 2, Auto = 3 };   // PushFlow: Low / Medium / High = Fast / Balanced / Quality
-// Visuals = RTX VSR level 4, then frame generation High, then the multiplier; Smoothness = the multiplier first, then quality,
-// then the upscaler level. A value set by hand wins
-enum class AutoPreset { Visuals = 0, Smoothness = 1 };   // what Auto spends the GPU on first (the page's combo order)
 // Frame generation method (pushcore PUSHCORE_FG_* + 1; Auto = by GPU family and budget)
 enum class FgMethod { VfgEma = -1, Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFrc = 5, Nvof = 6, XeFg = 7, Vpl = 8, HelixFg = 9 };   // index - 1 = PUSHCORE_FG_*. VfgEma: only a store typed by hand says it, for the pmml engines
 enum class VrrMode { Auto = 0, On = 1, Off = 2 };   // Auto: detected (NVIDIA G-SYNC state); On / Off: assume VRR / fixed refresh
@@ -116,7 +113,7 @@ struct Settings {
     int displayPeak = 0;       // cd/m2; 0 = Auto (DXGI MaxLuminance). QD-OLED "True Black 400" modes report the same as
                                // their 1000-nit mode: set 400 there
     FgQuality fgQuality = FgQuality::Auto;
-    AutoPreset preset = AutoPreset::Visuals;
+    std::string preset = "visuals";   // S12: Auto's policy by id (logic/auto/policy_set.h); old words read as the row's aliases
     FgMethod fgMethod = FgMethod::Auto;
     VrrMode vrr = VrrMode::Auto;
     Upscaler upscaler = Upscaler::Auto;
@@ -218,10 +215,6 @@ inline int HudLockValue(const Settings& s, bool supported)
 // ---- string forms (registry and the page)
 inline std::wstring ChoiceStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : std::to_wstring(v); }
 inline std::wstring OnOffStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : L"On"; }
-inline const wchar_t* AutoPresetStr(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Smoothness" : L"Visuals"; }
-inline const wchar_t* AutoPresetLabel(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Prefer smoothness" : L"Prefer visuals"; }
-// Balanced (a third preset until 2026-12-03) reads as Visuals; Performance / PreferPerformance (the old name) as Smoothness
-inline AutoPreset ParseAutoPreset(std::wstring_view v, AutoPreset def) { return FromWord(settings::kWords_preset, v, def); }
 inline const wchar_t* FgQualityStr(FgQuality q) { return q == FgQuality::High ? L"High" : q == FgQuality::Low ? L"Low" : q == FgQuality::Medium ? L"Medium" : L"Auto"; }
 inline const wchar_t* FgMethodStr(FgMethod m) { switch (m) { case FgMethod::Vfg: return L"VFG"; case FgMethod::Dlssg: return L"DLSSG"; case FgMethod::PushFlow: return L"PushFlow"; case FgMethod::Fsr: return L"FSR"; case FgMethod::AmdFrc: return L"AMDFRC"; case FgMethod::Nvof: return L"NVOF"; case FgMethod::XeFg: return L"XeFG"; case FgMethod::Vpl: return L"VPL"; case FgMethod::HelixFg: return L"HELIXFG"; default: return L"Auto"; } }
 inline const wchar_t* FgMethodLabel(FgMethod m) { switch (m) { case FgMethod::Vfg: return L"NVIDIA VFG"; case FgMethod::Dlssg: return L"DLSS-G"; case FgMethod::PushFlow: return L"PushFlow"; case FgMethod::Fsr: return L"FSR FG"; case FgMethod::AmdFrc: return L"AMD FRC"; case FgMethod::Nvof: return L"NVOF FG"; case FgMethod::XeFg: return L"XeSS FG"; case FgMethod::Vpl: return L"Intel VPL FI"; case FgMethod::HelixFg: return L"HelixSR FG"; default: return L"Auto"; } }

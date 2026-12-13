@@ -13,20 +13,40 @@
 
 namespace pm {
 
+// S6a: the one process start of every launch here: outside the player's job where allowed (else inside it), no window (hide: the
+// child's first window hidden too), handles closed at once
+inline bool StartHidden(const std::wstring& exe, std::wstring cmd, DWORD flags, bool hide = false)
+{
+    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+    if (hide) { si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE; }
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi)
+        && !CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &si, &pi))
+        return false;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return true;
+}
 // detached, below-normal priority, no window; false when the updater is not there. --parent-pid: the updater
 // stops (a download is cancelled, no install starts) when this player process exits, so nothing keeps running or
 // downloading once the player is closed.
 inline bool LaunchUpdaterAt(const std::wstring& exe, const wchar_t* arg)
 {
-    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-    std::wstring cmd = L"\"" + exe + L"\" " + arg + L" --parent-pid " + std::to_wstring(GetCurrentProcessId());
-    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_BREAKAWAY_FROM_JOB,
-                        nullptr, nullptr, &si, &pi)
-        && !CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi))
-        return false;
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return true;
+    return GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES &&
+           StartHidden(exe, L"\"" + exe + L"\" " + arg + L" --parent-pid " + std::to_wstring(GetCurrentProcessId()), DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+}
+// S6a: the one worker of every launch here (the About page's buttons, the route recheck, the automatic check): the job is posted to
+// the process thread pool (no thread of its own; nothing stays running once it returns), never run on the asking thread. The pool
+// holds this module loaded until the job returns (a player may close meanwhile); a job keeps no page or filter pointer. false = refused
+template <class F> bool PostLaunch(F job)
+{
+    TP_CALLBACK_ENVIRON env; InitializeThreadpoolEnvironment(&env); SetThreadpoolCallbackRunsLong(&env);
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&StartHidden, &self);
+    SetThreadpoolCallbackLibrary(&env, self);
+    F* j = new F(std::move(job));
+    const bool ok = TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* p) { std::unique_ptr<F> j(static_cast<F*>(p)); try { (*j)(); } catch (...) {} }, j, &env);
+    DestroyThreadpoolEnvironment(&env);
+    if (!ok) delete j;
+    return ok;
 }
 
 using UpdaterStart = bool (*)(const wchar_t* arg);              // the launch (a fake in the contract)
@@ -60,22 +80,15 @@ inline bool AutoUpdateJob(const std::wstring& key, UpdaterStart start, double& m
 // pool refused.
 inline bool RequestAutoUpdate(const std::wstring& key, UpdaterDone done, UpdaterStart start)
 {
-    static std::atomic<bool> s_busy{ false };
-    struct Job { std::wstring key; UpdaterDone done; UpdaterStart start; };
+    static std::atomic<bool> s_busy{ false };   // this ask's own (the buttons and the recheck never share it)
     if (s_busy.exchange(true)) return false;
-    TP_CALLBACK_ENVIRON env; InitializeThreadpoolEnvironment(&env); SetThreadpoolCallbackRunsLong(&env);
-    HMODULE self = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&AutoUpdateJob, &self);
-    SetThreadpoolCallbackLibrary(&env, self);
-    Job* j = new Job{ key, done, start };
-    const bool ok = TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* p) {
-        std::unique_ptr<Job> j(static_cast<Job*>(p)); double ms = 0; bool on = false;
-        try { on = AutoUpdateJob(j->key, j->start, ms); } catch (...) {}
+    const bool ok = PostLaunch([key, done, start] {
+        double ms = 0; bool on = false;
+        try { on = AutoUpdateJob(key, start, ms); } catch (...) {}
         s_busy = false;   // before done: a later ask may come at once
-        try { if (j->done) j->done(on, ms); } catch (...) {}
-    }, j, &env);
-    DestroyThreadpoolEnvironment(&env);
-    if (!ok) { delete j; s_busy = false; }
+        if (done) done(on, ms);
+    });
+    if (!ok) s_busy = false;
     return ok;
 }
 

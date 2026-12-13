@@ -306,15 +306,8 @@ inline bool MaybeRecheckRoutes()
     wchar_t sys[MAX_PATH] = {};
     if (!GetSystemDirectoryW(sys, MAX_PATH)) return false;
     const std::wstring ps = std::wstring(sys) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
-    std::wstring cmd = L"\"" + ps + L"\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + script +
-                       L"\" recheck -InstallDir \"" + base + L"\"";
-    STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE; PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(ps.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_BREAKAWAY_FROM_JOB,
-                        nullptr, nullptr, &si, &pi)
-        && !CreateProcessW(ps.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi))
-        return false;
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return true;
+    return StartHidden(ps, L"\"" + ps + L"\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + script +
+                       L"\" recheck -InstallDir \"" + base + L"\"", CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, true);   // platform/os/updater_launch.h
 }
 
 // ------------------------------------------------------------------------------------------------ diagnostics

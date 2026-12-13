@@ -23,12 +23,12 @@ struct State {
             r.fgRunningMethod = int(m); r.fgRunningQ = CoreFgQuality(m, applied); r.fgRunningMult = int(applied.multiplier); r.rung2Loaded = rung2Avail && !swapLatch;
         }
         r.nrRunningSize = applied.nr ? int(applied.nrSize) : -1;   // also without frame generation
-        r.ladderUpCap = costAsk; r.ladderFloor = swapLatch ? ladderCap : 0;
+        r.ladderUpCap = costAsk; r.ladderFloor = swapLatch ? ladderCap : 0; r.halfHold = ladderCap > 0 && !swapLatch;
         return r;
     }
 };
 static_assert(int(FgMethod::Auto) == 0);   // Running.fgRunningMethod: 0 = none
-// the plan the ladder's half would lift to: the tier must hold without rung 2 once the ladder lets it go (CAD-23), and nothing holds the multiplier up
-inline Running LiftTrial(Running r) { r.rung2Loaded = false; r.ladderFloor = 0; return r; }
+// the plan the ladder's half would lift to: the tier must hold without rung 2 once the ladder lets it go (CAD-23), and nothing holds the multiplier or the tiers
+inline Running LiftTrial(Running r) { r.rung2Loaded = false; r.ladderFloor = 0; r.halfHold = false; return r; }
 
 }  // namespace pm::step

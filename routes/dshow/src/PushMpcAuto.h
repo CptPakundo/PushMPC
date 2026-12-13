@@ -4,7 +4,7 @@
 #include <windows.h>
 #include "../../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../../logic/auto/decide.h"   // Decide: the plan (with its facts, costs, GPU table, methods and the settings)
-#include "../../../logic/auto/step/plan.h"   // the Auto tick's plan step (LadderUpCapNext with it)
+#include "../../../logic/auto/step/plan.h"   // the Auto tick's plan step (LadderCostNext with it)
 #include "../../../logic/auto/step/cap.h"    // the delivery check's window step (DeliveryCap with it)
 #include "../../../logic/auto/step/gates.h"  // the Auto tick's small gates (RouteDwell and NrCutHold with them)
 #include "../../../logic/auto/step/keeps.h"  // what a delivery-cap step keeps as it runs

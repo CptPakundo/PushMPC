@@ -33,12 +33,16 @@ template <class T> void ReadValue(const Desc& d, const Value& v, T& out, Store s
 {
     const std::wstring& s = v.text;
     const std::wstring_view w = s;
-    if constexpr (kText<T>) {   // a narrow member takes a printable ASCII id; the row's words all stand for "none"
+    if constexpr (kText<T>) {   // a narrow member takes a printable ASCII id; a row's word stands for "none" (v 0) or for itself (v 1)
         constexpr bool kNarrow = sizeof(typename T::value_type) == 1;
+        if (s.empty()) return;   // absent: the member keeps its value (its default word), as every other kind of row
         T t;
         for (const wchar_t c : s)
             if ((!kNarrow || (c > L' ' && c <= L'~')) && (!d.maxLen || t.size() < size_t(d.maxLen))) t += typename T::value_type(c);
-        if (wire::FindWord(d.words, d.nWords, std::basic_string_view<typename T::value_type>(t))) t.clear();
+        if (const settings::Word* k = wire::FindWord(d.words, d.nWords, std::basic_string_view<typename T::value_type>(t))) {
+            const char* w = k->means ? k->means : k->word;   // an alias by the word it stands for, in the row's own spelling
+            t = k->v ? T(w, w + std::strlen(w)) : T();
+        }
         out = t;
     } else if (v.number && AsNumber(d)) out = T(s != L"0");
     else if (const settings::Word* k = wire::FindWord(d.words, d.nWords, w)) out = Of<T>(k->v);

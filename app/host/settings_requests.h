@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <vector>
 #include "../../logic/auto/anime_sr.h"   // the anime models: the one list, plain data
+#include "../../logic/auto/policy_set.h"   // S12: the Auto policies (the preset row's list)
 #include "../../logic/settings/stored.h"
 #include "../../platform/os/writer_lock.h"   // StoreSave
 #include "bridge.h"
@@ -52,6 +53,9 @@ inline std::vector<Listed> ListOf(const Desc& d)
     std::vector<Listed> l;
     switch (d.list) {
     case settings::List::AnimeModel: for (int i = 0; i < kAnimeSrModels; ++i) l.push_back({ ascii(AnimeSrModel(i).id), ascii(AnimeSrModel(i).label) }); break;
+    case settings::List::Policy:   // S12: the loaded Auto policy set's listed entries (policy_set.h); the app's own list and files are P6
+        for (const policy::Entry* e : policy::Listed()) if (!wire::FindWord(d.words, d.nWords, std::string_view(e->id))) l.push_back({ e->id, e->name });
+        break;
     case settings::List::HdrCurve:   // not on the page (its page column)
     case settings::List::None: break;
     }
@@ -90,7 +94,7 @@ template <class Store> Reply WriteRow(int row, const std::string& value)
         const typename Store::Settings was = now;
         settings::Visit(now, row, [&](auto& m) {
             using M = std::remove_reference_t<decltype(m)>;
-            if constexpr (requires { m.empty(); }) { m.clear(); if (listed) m.assign(value.begin(), value.end()); }   // the table's words all mean "none"
+            if constexpr (requires { m.empty(); }) { m.clear(); stored::ReadValue(d, stored::Value{ stored::Wide(value) }, m, stored::kIni); }   // S12: the one text reader (a word = none or itself)
             else if constexpr (std::is_enum_v<M>) m = M(int(*v));
             else if constexpr (std::is_same_v<M, bool>) m = *v != 0;
             else m = M(*v);
