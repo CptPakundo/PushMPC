@@ -1417,14 +1417,14 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << "WARM reopen open " << (again ? "ok" : "FAILED") << std::endl;
         if (again) api->close(again);
         std::ifstream log(logFile, std::ios::binary);
-        size_t prewarmed = 0, coreHit = 0, poolHit = 0;
+        size_t prewarmed = 0, coreHit = 0, coreInit = 0;
         for (std::string l; std::getline(log, l);) {
             prewarmed += l.find("fast start: D3D12 device ready") != std::string::npos;
             coreHit += l.find("ngx-core-cache") != std::string::npos && l.find("event=hit") != std::string::npos;
-            poolHit += l.find("VideoSuperRes ") != std::string::npos && l.find("reused: model already loaded") != std::string::npos;
+            coreInit += l.find("NGX core initialised and kept for the graph") != std::string::npos;
         }
-        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreHit + poolHit >= 1;
-        std::cout << "WARM prewarm done " << prewarmed << "\nWARM NGX core reused " << coreHit << "\nWARM pool hit " << poolHit << "\nWARM " << (warmOk ? "PASS" : "FAIL") << std::endl;
+        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreInit == 1 && coreHit == 2;
+        std::cout << "WARM prewarm done " << prewarmed << "\nWARM NGX core reused " << coreHit << "\nWARM NGX init " << coreInit << "\nWARM " << (warmOk ? "PASS" : "FAIL") << std::endl;
     }
     av_frame_free(&decoded); av_packet_free(&pkt);
     avcodec_free_context(&dec); av_buffer_unref(&hwdev); avformat_close_input(&fmt);
