@@ -208,12 +208,12 @@ public:
     int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override   // smoother: the row's value
     {
         static std::mutex mu;
-        static std::map<std::tuple<int, int, int, int, int, int>, pmvs::gpu::GpuCalibration> cache;
+        static std::map<std::tuple<int, int, int, int, int, int, bool>, pmvs::gpu::GpuCalibration> cache;   // key: all the calibration depends on
         pmvs::gpu::GpuCalibration cal;
         const int k1 = pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother);   // the engines' unit: 1 = off
         if (k1 != 1) {
             std::lock_guard<std::mutex> lk(mu);
-            const auto key = std::make_tuple(m_cfg.width, m_cfg.height, m_cfg.bits, OutWidth(), OutHeight(), m_cfg.quality);
+            const auto key = std::make_tuple(m_cfg.width, m_cfg.height, m_cfg.bits, OutWidth(), OutHeight(), m_cfg.quality, m_cfg.semiPlanar);
             auto it = cache.find(key);
             if (it == cache.end()) it = cache.emplace(key, pmvs::gpu::CalibrateGpu(m_e)).first;
             cal = it->second;
