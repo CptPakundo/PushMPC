@@ -390,7 +390,7 @@ function generate(j, p = loadPlayers(), c = loadComponents()) {
 }
 
 // ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type
-// (ApplyDefaults, Poison, Visit, Diffs) and an arity check (BindAll: a structured binding with one name per row, so a struct member
+// (ApplyDefaults, Poison, Visit, Diffs) and an arity check (BindAll: a structured binding with one name per member row, so a struct member
 // the table lacks fails to compile). Every in-memory default is derived from the row's default word through its own words
 // (or the number itself), never typed twice. The header is pure (no OS, no filter include).
 const SHEAD = head('schema/settings.json', 'the JSON');
@@ -562,6 +562,9 @@ function genSettingsJs(t, l = layoutJson()) {
 
 function genSettings(t) {
     const R = rows(t), P = routes(t, R), engines = [...new Set(P.map((r) => r.engine))];
+    // the rows with a member in pm::Settings: all but those only Kodi's routes take (the add-on keeps them, Kodi stores them)
+    const kodiOnly = (x) => x.kodi && P.every((r) => r.state(x) === 'unused' || String(r.hosts) === 'kodi'), M = R.filter((x) => !kodiOnly(x));
+    for (const x of R) if (kodiOnly(x) && x.store !== 'none') fail(`${x.field}: a row only Kodi takes is stored by Kodi (store none)`);
     const L = [`// ${SHEAD}`, '#pragma once', '', 'namespace pm { namespace settings {', ''];
     const bits = (p, l) => l.forEach((x, i) => L.push(`inline constexpr unsigned ${p}_${x} = 1u << ${i};`));
     const mask = (p, l) => l.map((x) => `${p}_${x}`).join(' | ') || '0u';
@@ -629,20 +632,22 @@ function genSettings(t) {
         if (x.real) return `decltype(s.${f})(${poison ? flt(Number(v) + 1000.5) : v})`;
         return `decltype(s.${f})(${Math.trunc(Number(v)) + (poison ? 1000 : 0)})`;
     };
-    L.push('// sets every member to its default', 'template <class S> void ApplyDefaults(S& s)', '{', ...R.map((x) => `    s.${x.field} = ${val(x, false)};`), '}');
+    L.push('// sets every member to its default', 'template <class S> void ApplyDefaults(S& s)', '{', ...M.map((x) => `    s.${x.field} = ${val(x, false)};`), '}');
     const off = (x) => (x.ctype === 'string' ? val(x, true) : x.ctype === 'bool' ? `!s.${x.field}`
         : x.real ? `decltype(s.${x.field})(s.${x.field} + kPoisonReal)` : `decltype(s.${x.field})(int(s.${x.field}) + kPoison)`);
     L.push('// sets every member to a value no default has (the contract\'s start): each default moved by kPoison',
         'inline constexpr int kPoison = 1000;', 'inline constexpr double kPoisonReal = 1000.5;',
-        'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...R.map((x) => `    s.${x.field} = ${off(x)};`), '}');
-    L.push('// f(the member of row i [, the same member of each of o]): the one way from a row to its member', 'template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)', '{',
-        '    const auto row = [&](auto&... m) { if (i-- == 0) f(m...); };', ...R.map((x) => `    row(s.${x.field}, o.${x.field}...);`), '}');
+        'template <class S> void Poison(S& s)', '{', '    ApplyDefaults(s);', ...M.map((x) => `    s.${x.field} = ${off(x)};`), '}');
+    L.push('// f(the member of row i [, the same member of each of o]): the one way from a row to its member (a row without one: f is not called)', 'template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)', '{',
+        '    const auto row = [&](auto&... m) { if (i-- == 0) { if constexpr (sizeof...(m) > 0) f(m...); } };',
+        ...R.map((x) => (M.includes(x) ? `    row(s.${x.field}, o.${x.field}...);` : `    row();   // ${x.field}: no member`)), '}');
     L.push('// how many members differ between a and b', 'template <class S> int Diffs(const S& a, const S& b)', '{', '    return 0',
-        ...R.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
+        ...M.map((x) => `        + int(!(a.${x.field} == b.${x.field}))`));
     L[L.length - 1] += ';';
-    L.push('}', '// compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)',
+    L.push('}', `inline constexpr int kMemberCount = ${M.length};`,
+        '// compiles only when S has exactly kMemberCount members (a member the table lacks, or a row the struct lacks, fails here)',
         'template <class S> void BindAll(S& s)', '{',
-        `    [[maybe_unused]] auto& [${R.map((_, i) => 'm' + i).join(', ')}] = s;`, '}', '', '}  // namespace settings', '',
+        `    [[maybe_unused]] auto& [${M.map((_, i) => 'm' + i).join(', ')}] = s;`, '}', '', '}  // namespace settings', '',
         '// ---- the player routes (schema/settings.json routes): host x engine', `enum RouteId { ${P.map((r) => r.name).join(', ')}, kRouteCount };`,
         'struct Route {', '    const char* id; const char* label; const char* engine;', '    unsigned stages;      // settings::kStage_*: what a pushcore route runs (0: another engine)',
         '    unsigned holds;       // settings::kHold_*: the Auto words it cannot take yet', '    bool callerTarget;    // the output size is the caller\'s, not the UpscaleTarget row\'s',

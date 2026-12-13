@@ -341,11 +341,6 @@ template <class S> void ApplyDefaults(S& s)
     s.mlVfgOnly = decltype(s.mlVfgOnly)(0);
     s.mlRuntime = Text<decltype(s.mlRuntime)>("");
     s.mlModels = Text<decltype(s.mlModels)>("");
-    s.kodiHdr = decltype(s.kodiHdr)(1);
-    s.kodiHdr21Sdr = decltype(s.kodiHdr21Sdr)(0);
-    s.kodiUpscale = decltype(s.kodiUpscale)(-1);
-    s.kodiEngine = decltype(s.kodiEngine)(-1);
-    s.kodiDisplayHz = decltype(s.kodiDisplayHz)(-1);
 }
 // sets every member to a value no default has (the contract's start): each default moved by kPoison
 inline constexpr int kPoison = 1000;
@@ -429,16 +424,11 @@ template <class S> void Poison(S& s)
     s.mlVfgOnly = !s.mlVfgOnly;
     s.mlRuntime = Text<decltype(s.mlRuntime)>("\x01poison");
     s.mlModels = Text<decltype(s.mlModels)>("\x01poison");
-    s.kodiHdr = !s.kodiHdr;
-    s.kodiHdr21Sdr = !s.kodiHdr21Sdr;
-    s.kodiUpscale = decltype(s.kodiUpscale)(int(s.kodiUpscale) + kPoison);
-    s.kodiEngine = decltype(s.kodiEngine)(int(s.kodiEngine) + kPoison);
-    s.kodiDisplayHz = decltype(s.kodiDisplayHz)(int(s.kodiDisplayHz) + kPoison);
 }
-// f(the member of row i [, the same member of each of o]): the one way from a row to its member
+// f(the member of row i [, the same member of each of o]): the one way from a row to its member (a row without one: f is not called)
 template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)
 {
-    const auto row = [&](auto&... m) { if (i-- == 0) f(m...); };
+    const auto row = [&](auto&... m) { if (i-- == 0) { if constexpr (sizeof...(m) > 0) f(m...); } };
     row(s.enable, o.enable...);
     row(s.smoother, o.smoother...);
     row(s.autoCap, o.autoCap...);
@@ -515,11 +505,11 @@ template <class S, class F, class... O> void Visit(S& s, int i, F&& f, O&... o)
     row(s.mlVfgOnly, o.mlVfgOnly...);
     row(s.mlRuntime, o.mlRuntime...);
     row(s.mlModels, o.mlModels...);
-    row(s.kodiHdr, o.kodiHdr...);
-    row(s.kodiHdr21Sdr, o.kodiHdr21Sdr...);
-    row(s.kodiUpscale, o.kodiUpscale...);
-    row(s.kodiEngine, o.kodiEngine...);
-    row(s.kodiDisplayHz, o.kodiDisplayHz...);
+    row();   // kodiHdr: no member
+    row();   // kodiHdr21Sdr: no member
+    row();   // kodiUpscale: no member
+    row();   // kodiEngine: no member
+    row();   // kodiDisplayHz: no member
 }
 // how many members differ between a and b
 template <class S> int Diffs(const S& a, const S& b)
@@ -600,17 +590,13 @@ template <class S> int Diffs(const S& a, const S& b)
         + int(!(a.mlLineArt == b.mlLineArt))
         + int(!(a.mlVfgOnly == b.mlVfgOnly))
         + int(!(a.mlRuntime == b.mlRuntime))
-        + int(!(a.mlModels == b.mlModels))
-        + int(!(a.kodiHdr == b.kodiHdr))
-        + int(!(a.kodiHdr21Sdr == b.kodiHdr21Sdr))
-        + int(!(a.kodiUpscale == b.kodiUpscale))
-        + int(!(a.kodiEngine == b.kodiEngine))
-        + int(!(a.kodiDisplayHz == b.kodiDisplayHz));
+        + int(!(a.mlModels == b.mlModels));
 }
-// compiles only when S has exactly kCount members (a member the table lacks, or a row the struct lacks, fails here)
+inline constexpr int kMemberCount = 76;
+// compiles only when S has exactly kMemberCount members (a member the table lacks, or a row the struct lacks, fails here)
 template <class S> void BindAll(S& s)
 {
-    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58, m59, m60, m61, m62, m63, m64, m65, m66, m67, m68, m69, m70, m71, m72, m73, m74, m75, m76, m77, m78, m79, m80] = s;
+    [[maybe_unused]] auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26, m27, m28, m29, m30, m31, m32, m33, m34, m35, m36, m37, m38, m39, m40, m41, m42, m43, m44, m45, m46, m47, m48, m49, m50, m51, m52, m53, m54, m55, m56, m57, m58, m59, m60, m61, m62, m63, m64, m65, m66, m67, m68, m69, m70, m71, m72, m73, m74, m75] = s;
 }
 
 }  // namespace settings

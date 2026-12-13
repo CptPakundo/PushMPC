@@ -1,6 +1,6 @@
 // Module "settings_table": the settings table (schema/settings.json -> logic/settings/settings_table.h) equals today's
-// pm::Settings. BindAll compiles only with one row per struct member; from a poisoned struct (every member off its default:
-// Diffs == kCount proves each row reaches its member) the table's defaults give back Settings{} exactly. Negative control:
+// pm::Settings. BindAll compiles only with one row per struct member (the rows only Kodi's add-on keeps have none); from a poisoned struct (every member off its default:
+// Diffs == kMemberCount proves each row reaches its member) the table's defaults give back Settings{} exactly. Negative control:
 // one changed member is exactly one difference.
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
@@ -16,7 +16,7 @@ LOGIC_MODULE(settings_table) {
     st::BindAll(s);
     CHECK_EQ(int(sizeof st::kTable / sizeof st::kTable[0]), st::kCount);
     st::Poison(s);
-    CHECK_EQ(st::Diffs(s, def), st::kCount);
+    CHECK_EQ(st::Diffs(s, def), st::kMemberCount);
     st::ApplyDefaults(s);
     CHECK_EQ(st::Diffs(s, def), 0);
     CHECK(s == def);
