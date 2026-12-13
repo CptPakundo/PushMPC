@@ -39,6 +39,7 @@
 #include <utility>
 #include <vector>
 #include "pm_pushcore.h"
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_OFF
 #include "win_anime_route.h"    // kodiaddon/src/engine: AnimeAutoSwitch (the measured class -> the anime model)
 #include "../../logic/auto/anime_sr.h"   // the models' ids and their index as the bridge takes it
 #include "PushMpcAnimeKeepUp.h" // filter/src: the lateness rule's constants, shared with the Kodi and VapourSynth routes
@@ -341,7 +342,7 @@ public:
     {
         m_b = b; m_s = s; m_log = std::move(log);
         m_s.cfg.sr = 1; m_s.cfg.measure = 0; m_s.cfg.held_frames = 0; m_s.cfg.deband = 0; m_s.cfg.held_wait = 0; m_s.cfg.real_out = 1;
-        m_s.cfg.smoother = 1;          // x1: one picture out per picture
+        m_s.cfg.smoother = PM_SMOOTHER_OFF;   // x1: one picture out per picture
         if (!b.open || !b.push || !b.pollTex || !b.close || !b.output || !b.update) { why = "the bridge has no zero-copy path or no settings update"; return false; }
         if (!m_draw.Init(m_s.dev, why)) return false;
         if (b.Measures()) {

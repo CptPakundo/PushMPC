@@ -33,6 +33,7 @@
 #include "../../vsplugin/src/player_file.h"   // the mpv scripts' side file (the player's file number)
 #ifdef _WIN32
 #include <windows.h>
+#include <share.h>
 #include <d3d11_4.h>
 #include <wrl/client.h>
 using Microsoft::WRL::ComPtr;
@@ -498,8 +499,8 @@ static void TestD3D11Auto(const pmeng_api* api, bool capsFail)
 // missing or doubled at the handover, a flush (seek) right after it, and a close while the full graph is still opening.
 static std::string ReadFile(const char* path)
 {
-    std::string t; FILE* f = nullptr;
-    if (fopen_s(&f, path, "rb") || !f) return t;
+    std::string t; FILE* f = _fsopen(path, "rb", _SH_DENYNO);   // fopen_s shuts the engine out while the test reads, and the engine drops that log line
+    if (!f) return t;
     char b[4096]; size_t n;
     while ((n = fread(b, 1, sizeof(b), f)) > 0) t.append(b, n);
     fclose(f);
@@ -692,21 +693,27 @@ static void TestD3D11Quick(const pmeng_api* api)
         }
     }
     // 3) close while the full graph is still opening: its worker closes it later, nothing is left open
-    _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "700");
+    _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
+    _putenv_s("PUSHCORE_STUB_FULL_HOLD", "1");   // no full graph opens before the second stream has, however long that takes
     {
         Run r;
         if (open(r, 26)) {
             for (int s = 0; s < 3; ++s) submit(r, s, 0);
             drain(r);
+            // its worker is inside the open before the stream closes: one that has not begun opens nothing, so nothing would be closed
+            auto held = reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(L"pushcore.dll"), "pushcore_stub_held"));
+            for (int i = 0; held && !held() && i < 3000; ++i) Sleep(20);
+            CHECK(held && held(), "quick: the full graph's open did not begin");
             api->close(r.h);
         }
         // the next open drops the quick state (a reopen) and the late full graph is closed by its worker
         Run r2;
-        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "100");
-        if (open(r2, 27)) {
-            for (int i = 0; i < 150 && Count(ReadFile(logPath), "no longer wanted) closed") < 1; ++i) Sleep(20);
+        const bool opened = open(r2, 27);
+        _putenv_s("PUSHCORE_STUB_FULL_HOLD", "");
+        if (opened) {
+            for (int i = 0; i < (haveLog ? 1500 : 50) && Count(ReadFile(logPath), "no longer wanted) closed") < 1; ++i) Sleep(20);
             CHECK(!haveLog || Count(ReadFile(logPath), "no longer wanted) closed") >= 1, "quick: the late full graph was not closed");
-            for (int s = 0; s < 10; ++s) { if (s == 3) Sleep(300); submit(r2, s, 0); }
+            for (int s = 0; s < 10; ++s) submit(r2, s, 0);
             drain(r2);
             CHECK(r2.reals == 10 && r2.wrong == 0, "quick: after the late open %d real, %d wrong", r2.reals, r2.wrong);
             api->close(r2.h);
@@ -722,7 +729,8 @@ static void TestD3D11Quick(const pmeng_api* api)
         CHECK(rfn != nullptr, "quick: the stub has no pushcore_stub_route");
         const char* qg8 = std::getenv("PUSHCORE_STUB_QUICK_GRAPH");
         const bool newCore8 = qg8 && *qg8 == '1';
-        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "3000");   // the quick graph stays the core for these opens
+        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
+        _putenv_s("PUSHCORE_STUB_FULL_HOLD", "1");   // the quick graph stays the core for these opens, however long they take
         auto openFile = [&](Run& r, const char* file, int force) {
             pmeng_stream st{}; st.struct_size = sizeof(st); st.width = W; st.height = H; st.fmt = PMENG_FMT_NV12; st.fps_num = 28; st.fps_den = 1;
             st.range = 1; st.matrix = 1; st.primaries = 1; st.transfer = 1;
@@ -768,7 +776,7 @@ static void TestD3D11Quick(const pmeng_api* api)
             std::remove(side.c_str());
         }
         const int sideLines = haveLog ? Count(ReadFile(logPath), "(the scripts' side file)") - sideLines0 : -1;
-        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
+        _putenv_s("PUSHCORE_STUB_FULL_HOLD", "");
         if (haveSide && haveLog) CHECK(sideLines == 3, "quick: %d engine log lines name the side file (want 3: steps 9-11)", sideLines);
         if (rfn && newCore8 && haveSide) {
             CHECK(c[10][2] == c[9][2], "quick: a seek (the same side-file number) reset the gate");

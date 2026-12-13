@@ -31,7 +31,7 @@
 #include "cap_gpu.h"
 #include "cap_platform.h"
 #include "cap_vk.h"
-#include "platform.h"   // ReadSetting, ParseSmoother, the log folder (vsplugin/src)
+#include "platform.h"   // the stored settings, the log folder (vsplugin/src)
 
 namespace pmc {
 
@@ -190,7 +190,7 @@ int SelfTest(const Options& o)
             g.Poll();
         }
     }
-    EngineRequest er; er.w = W; er.h = H; er.displayHz = 60; er.smoother = 0;
+    EngineRequest er; er.w = W; er.h = H; er.displayHz = 60; er.smoother = PM_SMOOTHER_AUTO;
     std::string why;
     if (auto cpu = OpenHostEngine("cpu", er, why)) {
         HostPipeline hp(std::move(cpu));
@@ -243,7 +243,7 @@ int Run(const Options& o)
     if (o.list) return List();
     if (o.selftest) return SelfTest(o);
 
-    const int smootherSetting = pmvs::ParseSmoother(pmvs::ReadSetting("Smoother"), 0);
+    const int smootherSetting = pmvs::LoadPortableSettings().smoother;
     int smoother = o.smoother >= 0 ? o.smoother : smootherSetting;
 
     // ---- the source
@@ -352,9 +352,9 @@ int Run(const Options& o)
         int ow = 0, oh = 0;
         if (screen) { ow = screen->Width(); oh = screen->Height(); }
         if (!OpenEngines(eng, want, vkOk ? vk.get() : nullptr, w, h, bits, pq, screen && screen->Hdr(), ow, oh, o, hz, smoother, !screen, err)) { Log("%s", err.c_str()); return false; }
-        if (smoother == 0 && eng.Steps() == 1) smoother = 1;   // upscaling only (nvl without frame generation)
-        else if (smoother == 0 && eng.Steps() > 0) smoother = std::clamp(eng.Steps(), 2, 8);   // a k-step engine: its grid
-        Log("engine: %s (%s), smoother %s", eng.name.c_str(), eng.desc.c_str(), smoother == 0 ? "Auto" : smoother == 1 ? "off" : ("x" + std::to_string(smoother)).c_str());
+        if (smoother == PM_SMOOTHER_AUTO && eng.Steps() == 1) smoother = PM_SMOOTHER_OFF;   // upscaling only (nvl without frame generation)
+        else if (smoother == PM_SMOOTHER_AUTO && eng.Steps() > 0) smoother = std::clamp(eng.Steps(), 2, 8);   // a k-step engine: its grid
+        Log("engine: %s (%s), smoother %s", eng.name.c_str(), eng.desc.c_str(), smoother == PM_SMOOTHER_AUTO ? "Auto" : smoother == PM_SMOOTHER_OFF ? "off" : ("x" + std::to_string(smoother)).c_str());
         if (!o.dump.empty() && !dump.IsOpen()) {
             const int dw = eng.gpu ? eng.gpu->OutW() : w, dh = eng.gpu ? eng.gpu->OutH() : h;
             if (!dump.Open(o.dump, dw, dh, bits, hz)) Log("cannot write %s", o.dump.c_str());

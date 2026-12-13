@@ -23,18 +23,16 @@
 #pragma once
 #include <windows.h>
 #include <d3d11_4.h>
+#include "engine/src/gpu_timers.h"
+#include "StageCost.h"     // the one window and its rank rules
 #include "d3d11_built.h"   // the shaders as bytecode (generated, shaders/d3d11.cmake)
 #include <wrl/client.h>
 
 #include <algorithm>
-#include <array>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <format>
 #include <string>
-#include <vector>
 
 namespace pushmpc {
 
@@ -72,32 +70,24 @@ public:
         bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cbY_)) || FAILED(dev_->CreateBuffer(&bd, nullptr, &cbUV_)) || FAILED(dev_->CreateBuffer(&bd, nullptr, &cbSeed_))) return failWith("CreateBuffer");
         if (FAILED(dev_->CreateDeferredContext(0, &deferred_))) return failWith("CreateDeferredContext");
-        for (auto& q : queries_) {
-            D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
-            if (FAILED(dev_->CreateQuery(&qd, &q.disjoint))) return failWith("CreateQuery");
-            qd.Query = D3D11_QUERY_TIMESTAMP;
-            if (FAILED(dev_->CreateQuery(&qd, &q.begin)) || FAILED(dev_->CreateQuery(&qd, &q.end))) return failWith("CreateQuery");
-        }
+        if (!timer_.init(dev_.Get())) return failWith("CreateQuery");
         ready_ = true;
         return true;
     }
     bool ready() const { return ready_; }
     const std::string& why() const { return why_; }
 
-    // Records "src[slice] -> deband -> out()" on `imm` (immediate context). out() is valid until the next call.
-    bool run(ID3D11DeviceContext* imm, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, uint32_t strength, int64_t pts = INT64_MIN)
+    // Records "src[slice] -> deband -> out()" on `imm` (immediate context). out() is valid until the next call. frame: the source frame's
+    // number (its GPU time's key); pts: its stream position (100 ns), INT64_MIN = none
+    bool run(ID3D11DeviceContext* imm, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, uint32_t strength, uint64_t frame, int64_t pts)
     {
         if (!ready_ || !ensure(width, height)) return false;
-        readTimings(imm);
-        Query* q = nullptr;
-        for (auto& c : queries_) if (!c.pending) { q = &c; break; }
-        if (q) { imm->Begin(q->disjoint.Get()); imm->End(q->begin.Get()); }
+        const int span = timer_.begin(imm, frame);
         imm->CopySubresourceRegion(in_.Get(), 0, 0, 0, 0, src, subresource, nullptr);
         const DebandPreset& p = kDebandPresets[std::min<uint32_t>(strength, 3)];
-        ++frame_;
         // P18: the seed is the frame's stream position (pts, 100 ns), not the pass count: the same frame gets the same grain on every
-        // run and after a reload. No pts (INT64_MIN): the pass count. The first frame's blocks take a fixed seed.
-        const uint32_t pos = pts == INT64_MIN ? frame_ : uint32_t(uint64_t(pts)) ^ uint32_t(uint64_t(pts) >> 32);
+        // run and after a reload. No pts (INT64_MIN): the frame's number. The first frame's blocks take a fixed seed.
+        const uint32_t pos = pts == INT64_MIN ? uint32_t(frame) : uint32_t(uint64_t(pts)) ^ uint32_t(uint64_t(pts) >> 32);
         struct Params { uint32_t w, h; float threshold, radius, grain; uint32_t iterations, seed, plane; };
         const Params py{ w_, h_, p.thresholdCodes / 255.0f, p.radius, p.grainCodes / 255.0f, p.iterations, pos, 0 };
         const Params pc{ w_ / 2, h_ / 2, p.thresholdCodes / 255.0f, p.radius * 0.5f, p.grainCodes / 255.0f, p.iterations, pos, 1 };
@@ -145,32 +135,21 @@ public:
         Microsoft::WRL::ComPtr<ID3D11CommandList> list;
         if (FAILED(deferred_->FinishCommandList(FALSE, &list))) return false;
         imm->ExecuteCommandList(list.Get(), TRUE);
-        if (q) { imm->End(q->end.Get()); imm->End(q->disjoint.Get()); q->pending = true; }
+        timer_.end(imm, span);
         return true;
     }
     ID3D11Texture2D* out() const { return out_.Get(); }
-    // median of the last 64 measured passes (copy + both dispatches), < 0 = none yet
-    double medianMs() const
-    {
-        if (ms_.empty()) return -1;
-        std::vector<double> v(ms_.begin(), ms_.end());
-        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-        return v[v.size() / 2];
-    }
-    // the q quantile of the same passes (nearest rank), < 0 = none yet; and how many (the stage cost line)
-    double pctMs(double q) const
-    {
-        if (ms_.empty()) return -1;
-        std::vector<double> v(ms_.begin(), ms_.end());
-        const size_t k = std::min(v.size() - 1, size_t(std::max(1.0, std::ceil(q * double(v.size())))) - 1);
-        std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(k), v.end());
-        return v[k];
-    }
-    uint32_t samples() const { return uint32_t(ms_.size()); }
+    // median of the last 64 measured passes (copy + both dispatches), the q quantile of the same passes (nearest rank), < 0 = none yet;
+    // and how many (the stage cost line)
+    // the finished passes' times: sink(const core::TickSpan&)
+    template <class Sink> void collect(ID3D11DeviceContext* imm, Sink&& sink) { timer_.collect(imm, [&](const core::TickSpan& s) { ms_.push(s.ms()); sink(s); }); }
+    uint64_t oldest() const { return timer_.oldest(); }
+    double medianMs() const { return stagecost::UpperMedian(ms_.since(stagecost::Clock::time_point::min())); }
+    double pctMs(double q) const { return stagecost::Quantile(ms_.since(stagecost::Clock::time_point::min()), q); }
+    uint32_t samples() const { return uint32_t(ms_.v.size()); }
     void resetTimings() { ms_.clear(); }
 
 private:
-    struct Query { Microsoft::WRL::ComPtr<ID3D11Query> disjoint, begin, end; bool pending = false; };
     bool failWith(std::string w) { why_ = std::move(w); ready_ = false; return false; }
     bool ensure(UINT w, UINT h)
     {
@@ -212,21 +191,6 @@ private:
         w_ = w; h_ = h;
         return true;
     }
-    void readTimings(ID3D11DeviceContext* imm)
-    {
-        for (auto& q : queries_) {
-            if (!q.pending) continue;
-            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-            UINT64 a = 0, b = 0;
-            if (imm->GetData(q.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
-            if (imm->GetData(q.begin.Get(), &a, sizeof(a), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
-                imm->GetData(q.end.Get(), &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
-            q.pending = false;
-            if (dj.Disjoint || !dj.Frequency || b < a) continue;
-            ms_.push_back(double(b - a) * 1000.0 / double(dj.Frequency));
-            if (ms_.size() > 64) ms_.pop_front();
-        }
-    }
 
     Microsoft::WRL::ComPtr<ID3D11Device> dev_;
     Microsoft::WRL::ComPtr<ID3D11Device3> dev3_;
@@ -241,10 +205,9 @@ private:
     bool primed_ = false;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inY_, inUV_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> outY_, outUV_;
-    std::array<Query, 4> queries_{};
-    std::deque<double> ms_;
+    core::GpuTimer11 timer_;
+    stagecost::Window ms_{.cap = 64};   // the last 64 passes, whatever their age
     UINT w_ = 0, h_ = 0;
-    uint32_t frame_ = 0;
     bool ready_ = false;
     std::string why_;
 };

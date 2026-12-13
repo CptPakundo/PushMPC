@@ -5,7 +5,6 @@
 // one clamp; the contract (tests/contract/core_wire.cpp) proves every word of the table survives it.
 #pragma once
 #include <cstring>
-#include <format>
 #include <string>
 #include <string_view>
 #include "core_wire_table.h"
@@ -21,27 +20,56 @@ inline constexpr size_t kMaxDigits = 9;      // the most decimal digits that alw
 struct Values { int v[kRowCount]; constexpr Values() : v{} { for (int& x : v) x = kUnset; } bool operator==(const Values&) const = default; };
 
 // a value the row's words or range allow (Auto excluded)
-inline bool Legal(const Row& r, int v) {
-    const settings::Desc& d = settings::kTable[r.desc];
+inline constexpr bool Legal(const settings::Desc& d, int v) {
     if (v == kUnset) return false;
     for (int i = 0; i < d.nWords; ++i) if (!d.words[i].means && d.words[i].v == v) return true;
     return d.ranged && d.lo <= v && v <= d.hi;
 }
+inline constexpr bool Legal(const Row& r, int v) { return Legal(settings::kTable[r.desc], v); }
 
 // the word of a generated list (its words and aliases, any case), or null: one lookup for the registry, the plugin options and the harness
-template <class C> const settings::Word* FindWord(const settings::Word* words, int n, std::basic_string_view<C> w) {
+template <class C> constexpr const settings::Word* FindWord(const settings::Word* words, int n, std::basic_string_view<C> w) {
     auto same = [&](const char* a) { size_t i = 0; for (; a[i] && i < w.size(); ++i) if (unsigned(w[i]) > kAsciiMax || (a[i] | 0x20) != (char(w[i]) | 0x20)) return false; return !a[i] && i == w.size(); };
     for (int i = 0; i < n; ++i) if (same(words[i].word)) return words + i;
     return nullptr;
 }
 // a stored / typed word of the row (Auto = kUnset) or an in-range number: true and the value; an unknown word = false (the caller keeps its value)
-template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) {
-    const settings::Desc& d = settings::kTable[r.desc];
+template <class C> constexpr bool Parse(const settings::Desc& d, std::basic_string_view<C> w, int& out) {
     if (const settings::Word* k = FindWord(d.words, d.nWords, w)) { out = k->v < 0 ? kUnset : int(k->v); return true; }
     int v = 0; if (w.empty() || w.size() > kMaxDigits) return false;
     for (C c : w) { if (c < C('0') || c > C('9')) return false; v = v * 10 + int(c - C('0')); }
-    return Legal(r, v) ? (out = v, true) : false;
+    return Legal(d, v) ? (out = v, true) : false;
 }
+// a listed code (Kodi's saved integers, an engine interface's) as its word's row value: true and v; else false
+inline constexpr bool Decode(const settings::Code* c, int n, int row, int code, int& v) {
+    for (int i = 0; i < n; ++i) if (c[i].saved == code) { v = kUnset; Parse(settings::kTable[row], std::string_view(c[i].word), v); return true; }
+    return false;
+}
+// a Kodi row's saved integer as the row's value: the one way Kodi's add-on codes enter; a row without codes keeps the integer;
+// one outside the list: kept when the row holds it (a ranged number), else the Kodi row's default
+inline constexpr int FromKodi(const settings::KodiRow& k, int saved) {
+    if (!k.codes) return saved;
+    if (int v = kUnset; Decode(k.codes, k.nCodes, k.row, saved, v)) return v;
+    return Legal(settings::kTable[k.row], saved) ? saved : saved == k.def ? kUnset : FromKodi(k, k.def);
+}
+// the engines' C interface integer of a row (the abi column, kAbi_<field>: pm_pc_cfg, pm_engine_cfg, the portable and NVIDIA
+// Smoother) both ways: a listed word's code, a number the row holds as itself; a value the row does not hold goes as Auto's code,
+// an integer no code or value names comes back as kUnset
+inline constexpr int FromAbi(const settings::Abi& a, int code) { int v = kUnset; return Decode(a.codes, a.nCodes, a.row, code, v) ? v : Legal(settings::kTable[a.row], code) ? code : kUnset; }
+inline constexpr int ToAbi(const settings::Abi& a, int v) {
+    if (v != kUnset && !Legal(settings::kTable[a.row], v)) v = kUnset;
+    for (int i = 0; i < a.nCodes; ++i) if (FromAbi(a, a.codes[i].saved) == v) return a.codes[i].saved;
+    return v;
+}
+// a receiver's setting under an interface integer: the value it names, else (Auto, an unknown integer) the stored setting stays
+inline constexpr int Over(const settings::Abi& a, int code, int stored) { const int v = FromAbi(a, code); return v == kUnset ? stored : v; }
+// the row's value of an option word of a Kodi row (kKodiCodes_<field>); a word the Kodi row does not offer does not compile
+consteval int Value(const settings::KodiRow& k, const char* w) {
+    int i = 0;
+    for (; i < k.nCodes; ++i) { const char *a = k.codes[i].word, *b = w; while (*a && *a == *b) ++a, ++b; if (*a == *b) break; }
+    return FromKodi(k, k.codes[i].saved);
+}
+template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) { return Parse(settings::kTable[r.desc], w, out); }
 // the row's registry value name / plugin option (the settings table's key, ASCII; Name narrow, Key wide)
 inline const char* Name(const Row& r) { return settings::kTable[r.desc].key; }
 inline std::wstring Key(const Row& r) { const char* k = Name(r); return std::wstring(k, k + std::strlen(k)); }
@@ -104,7 +132,7 @@ inline std::wstring KeyPart(const PushCoreSettings& p) {
     std::wstring k;
     for (const Row& r : kRows) {
         const Target& t = r.targets[0];
-        if (Slice(p, t)) k += std::format(L" {}={}", Key(r), Raw(p, t) >> t.shift);
+        if (Slice(p, t)) k += L" " + Key(r) + L"=" + std::to_wstring(Raw(p, t) >> t.shift);
     }
     return k;
 }

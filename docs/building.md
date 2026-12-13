@@ -122,9 +122,9 @@ and approve pull requests", for the watch's branch and pull request.
 | Workflow | What it checks or builds |
 |---|---|
 | `release.yml` | the release: Windows build, Setup, component zips, signed manifest, Linux tarballs, and the separate downloads (VLC for macOS, the mpv AppImage, Kodi for Android, Plex for Mac); builds the VLC, mpv-native and Kodi pieces through their workflows (build jobs and one smoke test each; their full test suites run on their own pushes) |
-| `core.yml` | the Windows core build (pushcore, filter, updater, VapourSynth plugin), for `release.yml` and `intel-video.yml`, and on its own a quick Windows test build (below); its steps are the `pushmpc-core` and `pushmpc-package` actions |
-| `vendor-paths.yml` | the checks: the Auto rows, every module's contract checks, generated files and size limits, the vendors' pinned files (NVIDIA's wheels when started by hand) |
-| `intel-video.yml` | the Intel methods and the HUD Lock on Windows' software graphics adapter, on `core.yml`'s build |
+| `core.yml` | the Windows core build (pushcore, filter, updater, VapourSynth plugin), for `release.yml` and `vendor.yml`, and on its own a quick Windows test build (below); its steps are the `pushmpc-core` and `pushmpc-package` actions |
+| `checks.yml` | the checks: the Auto rows, every module's contract checks, generated files and size limits, the vendors' pinned files (NVIDIA's wheels when started by hand) |
+| `vendor.yml` | the Intel methods and the HUD Lock on Windows' software graphics adapter, on `core.yml`'s build |
 | `integrations.yml` | by its input `jobs`: `players`, the configuration writers, the players themselves and the Linux, winget and Scoop packages; `setup`, Setup on Windows and `setup.sh` on Linux with real players, including a clean uninstall; `apps`, the players that bundle their own mpv |
 | `vsplugin*.yml` | the VapourSynth route: the pushcore, portable CPU, Vulkan and Linux NVIDIA backends |
 | `mpv.yml` | PushMPC's own mpv build, the distro-mpv hook for every FFmpeg 6.0-9.1 release, the Plex proxies |

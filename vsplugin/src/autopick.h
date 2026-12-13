@@ -30,8 +30,8 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
 {
     auto is = [&](const wchar_t* w) { return _wcsicmp(v.c_str(), w) == 0; };
     if (key == L"enable") { s.enable = !(is(L"0") || is(L"off") || is(L"false")); return true; }
-    if (key == L"smoother") { s.smoother = pm::ParseChoice(v, 2, pm::kMaxSmoother, s.smoother); if (is(L"1")) s.smoother = pm::kOff; return true; }
-    if (key == L"sharper") { s.sharper = pm::ParseChoice(v, 1, 4, s.sharper); return true; }
+    if (key == L"smoother") { s.smoother = pm::ParseChoice(pm::settings::kWords_smoother, v, 2, pm::kMaxSmoother, s.smoother); return true; }
+    if (key == L"sharper") { s.sharper = pm::ParseChoice(pm::settings::kWords_sharper, v, 1, 4, s.sharper); return true; }
     // Neural Rendering's drop-down: neural_rendering = off | auto | custom (on = custom; auto = Neural Rendering's own Auto,
     // its preset unchanged) | subtle | balanced | transformative | maximum (also auto-<preset>: Auto with that preset);
     // neural_rendering_preset = the preset alone (the mode unchanged). Unknown words keep the values.

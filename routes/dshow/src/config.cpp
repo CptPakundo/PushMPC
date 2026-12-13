@@ -4,13 +4,14 @@
 #include <algorithm>
 #include <cstdlib>
 #include "pushmpc/include/pushmpc/pm_root.h"
+#include "logic/settings/stored.h"   // the rows (keys) and Wide
 
 // ------------------------------------------------------------------------------------------------ config
 // User settings: HKCU\Software\PushMPC (PushMpcSettings.h). Debug and test values: HKCU\Software\PushMPC\Filter
 // (absent = default); every value can also be overridden for one process with the environment variable
 // PUSHMPC_FILTER_<NAME> (tests).
 static std::wstring FilterKey() { return pm::RegKey(pm::names::kRegSubFilter); }
-bool EnvStr(const wchar_t* name, std::wstring& out)
+static bool EnvStr(const wchar_t* name, std::wstring& out)
 {
     wchar_t buf[1024];
     const std::wstring n = std::wstring(L"PUSHMPC_FILTER_") + name;
@@ -27,6 +28,8 @@ static void ReadDw(HKEY k, const wchar_t* name, int& v)
     if (EnvStr(name, e)) v = _wtoi(e.c_str());
 }
 static void ReadB(HKEY k, const wchar_t* name, bool& v) { int i = v ? 1 : 0; ReadDw(k, name, i); v = i != 0; }
+static void ReadRowB(HKEY k, int row, bool& v) { ReadB(k, pm::stored::Wide(pm::settings::kTable[row].key).c_str(), v); }   // a row's own key (settings_table.h)
+pm::Settings UserSettings() { pm::Settings s = pm::LoadSettings(); ReadRowB(nullptr, pm::settings::kRow_enable, s.enable); return s; }
 static void ReadS(HKEY k, const wchar_t* name, std::wstring& v)
 {
     wchar_t buf[1024] = {};
@@ -38,19 +41,18 @@ static void ReadS(HKEY k, const wchar_t* name, std::wstring& v)
 Config ReadConfig()
 {
     Config c;
-    c.user = pm::LoadSettings();
+    c.user = UserSettings();
     c.enable = c.user.enable;
     c.frameLog = c.user.frameLog;
     HKEY k = nullptr;
     RegOpenKeyExW(HKEY_CURRENT_USER, FilterKey().c_str(), 0, KEY_READ, &k);
-    { std::wstring e; if (EnvStr(L"Enable", e)) c.enable = _wtoi(e.c_str()) != 0; }
     // HdrPushFpsToneMap: PushFPS's SDR tone map now encodes for the SDR display's 2.2 (was piecewise sRGB, retired then on
     // 2026-11-23); the user setting HdrToSdr (Auto | Player | PushMPC) picks the route, this forces PushMPC's for A/B runs
     ReadB(k, L"HdrPushFpsToneMap", c.hdrPushFps);
     ReadDw(k, L"LeadUs", c.leadUs);
     ReadB(k, L"Admission", c.admission);
     ReadB(k, L"WatchSettings", c.watch);
-    { std::wstring e; if (EnvStr(L"FrameLog", e)) c.frameLog = _wtoi(e.c_str()) != 0; }
+    ReadRowB(nullptr, pm::settings::kRow_frameLog, c.frameLog);
     ReadB(k, L"PrerollLead", c.preroll);
     ReadB(k, L"ReopenOnDeviceLost", c.reopenOnLost);
     ReadB(k, L"WarmCache", c.warmCache);

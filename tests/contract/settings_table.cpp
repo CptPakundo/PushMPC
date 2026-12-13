@@ -4,7 +4,10 @@
 // one changed member is exactly one difference.
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
-#include "logic/settings/settings_table.h"
+#include "logic/settings/stored.h"
+#include "logic/settings/unlocks.h"
+#include <cctype>
+#include <vector>
 
 LOGIC_MODULE(settings_table) {
     namespace st = pm::settings;
@@ -20,4 +23,67 @@ LOGIC_MODULE(settings_table) {
     pm::Settings one{};
     one.osd = pm::OsdMode::Off;
     CHECK_EQ(st::Diffs(one, def), 1);
+    // the stored reader takes its defaults and limits from the table it is given: one changed default and one changed limit are seen
+    st::Desc t[st::kCount];
+    std::copy(std::begin(st::kTable), std::end(st::kTable), t);
+    const auto read = [&](const char* key, const wchar_t* w, const st::Desc* table) { return pm::stored::Read([&](const char* n) { return pm::stored::Value{ std::string_view(n) == key ? w : L"" }; }, table); };
+    CHECK(read("", L"", t) == def && read("Smoother", L"16", t).smoother == 16);
+    t[1].def = "Off"; t[1].hi = 15;
+    CHECK(read("", L"", t).smoother == pm::kOff && read("Smoother", L"16", t).smoother == pm::kOff);
+    CHECK(pmu::EnvOn(L"1") && pmu::EnvOn(L"Yes") && pmu::EnvOn(L"TRUE") && !pmu::EnvOn(L"0") && !pmu::EnvOn(L"") && !pmu::EnvOn(L"off"));
+    CHECK(pmu::ModeOf(true, "") == pmu::UnlockMode::Off && pmu::ModeOf(false, "0") == pmu::UnlockMode::Off && pmu::ModeOf(false, "1") == pmu::UnlockMode::On && pmu::ModeOf(false, "off") == pmu::UnlockMode::Auto && pmu::ModeOf(false, "") == pmu::UnlockMode::Auto);
+    CHECK(pm::ParseChoice(st::kWords_sharper, L"1", 1, 4, pm::kAuto) == 1);   // Sharper has a level 1 (the rows' 1 = Off of Smoother: settings_rows)
+    // a word only a settings file takes (Upscaler Off) reaches neither the registry's reader nor an option, which looks in the word list
+    CHECK(read("Upscaler", L"Off", st::kTable).upscaler == pm::Upscaler::Auto && pm::FromWord(st::kWords_upscaler, L"off", pm::Upscaler::Auto) == pm::Upscaler::Auto);
+    // every row as an option gives it (Over), else as a store typed by hand (Read, settings.ini): nothing = the default; each word, also in upper
+    // case (an alias = the word it means), and each typed spelling; a word the row does not take and a number outside its range keep the value below (the last word
+    // that moves it), a number inside it is taken. One line per row against settings_rows.ref.txt: a row's data (its default, a word's value) is held with the reader's rules
+    const auto shown = [](const pm::Settings& s, int i) { std::string a; st::Visit(s, i, [&](const auto& m) {   // as stored, and a number as its value
+        for (const wchar_t ch : pm::stored::TextOf(st::kTable[i], m)) a += char(ch);
+        if constexpr (!pm::stored::kText<std::remove_cvref_t<decltype(m)>>) { char b[32]; std::snprintf(b, sizeof b, "=%g", double(m)); a += b; } }); return a; };
+    std::string rows;
+    for (int i = 0; i < st::kCount; ++i) {
+        const st::Desc& d = st::kTable[i];
+        if (!*d.option && !pm::stored::Stored(d) && !pm::stored::Typed(d)) continue;
+        const auto give = [&](const pm::Settings& base, std::string t) {
+            pm::Settings s = base;
+            if (*d.option) pm::stored::Over(s, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); });
+            else s = pm::stored::Read([&](const char* n) { return pm::stored::Value{ std::string_view(n) == d.key ? std::wstring(t.begin(), t.end()) : L"" }; }, st::kTable, pm::stored::kIni);
+            return shown(s, i);
+        };
+        const std::string none = give(def, "");
+        std::string line = std::string(d.field) + (*d.option ? " (option): " : " (store): ") + none, last;
+        for (int k = 0; k < d.nWords; ++k) {
+            std::string w = d.words[k].word, up = w;
+            for (char& ch : up) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+            const std::string got = give(def, w);
+            line += " | " + w + ">" + got;
+            CHECK_EQ(give(def, up), got);
+            if (got != none) last = w;
+        }
+        for (const st::Spelling& t : st::kTyped)   // the spellings of a store typed by hand, on every row that has the word they stand for
+            if (pm::wire::FindWord(d.words, d.nWords, std::string_view(t.means))) { line += std::string(" | ") + t.word + ">" + give(def, t.word); CHECK_EQ(give(def, t.word), give(def, t.means)); }
+        for (int k = 0; k < d.nTyped; ++k) line += std::string(" | ") + d.typed[k].word + ">" + give(def, d.typed[k].word);   // the row's own
+        pm::Settings base = def;
+        if (*d.option && !last.empty()) { const std::string t = last; pm::stored::Over(base, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }); }
+        const std::string kept = shown(base, i);
+        std::vector<std::string> junk = { "~junk~" };
+        if (d.ranged && !d.pin) for (const double x : { d.lo - 1, d.hi + 1, 2 * d.hi + 1 }) { char b[32]; std::snprintf(b, sizeof b, "%g", x); junk.push_back(b); }
+        if (d.ranged && !d.pin) { char b[32]; std::snprintf(b, sizeof b, "%g", (d.lo + d.hi) / 2); line += std::string(" | ") + b + ">" + give(base, b); }   // inside the range: taken
+        for (const std::string& j : junk) {
+            const std::string got = give(base, j);
+            line += " | " + j + ">" + got;
+            if (std::string_view(d.ctype) != "string") CHECK_EQ(got, *d.option ? kept : none);
+        }
+        rows += line + "\n";
+    }
+    for (const st::KodiRow* k : st::kKodi) {   // Kodi's own add-on settings (Kodi keeps them): id, row, saved default, each saved integer > its word = the row's value
+        const st::Desc& d = st::kTable[k->row];
+        std::string line = std::string(d.field) + " (kodi " + k->id + "): " + std::to_string(k->def) + " | row " + d.def + " |";   // the row's default, range, words=values
+        for (int w = -1; w < d.nWords; ++w) { char b[64]; if (w < 0) std::snprintf(b, sizeof b, d.ranged ? " [%g, %g]" : "", d.lo, d.hi); else std::snprintf(b, sizeof b, " %s=%g", d.words[w].word, d.words[w].v); line += b; }
+        for (int c = 0; c < k->nCodes; ++c) { const st::Word* w = pm::wire::FindWord(d.words, d.nWords, std::string_view(k->codes[c].word)); char b[32];
+            std::snprintf(b, sizeof b, "%g", w ? w->v : std::atof(k->codes[c].word)); line += " | " + std::to_string(k->codes[c].saved) + ">" + k->codes[c].word + "=" + b; }
+        rows += line + "\n";
+    }
+    logic_test::Golden(lt_counts_, rows, __FILE__, "settings_rows", "PM_SETTINGS_ROWS_REF", __LINE__);
 }

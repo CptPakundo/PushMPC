@@ -747,7 +747,8 @@ struct RepairGroup {
     bool whole = false;                   // round 18: the whole-frame plan (a phase-locked repeat, or a wholly held frame in a pan)
     std::vector<uint8_t> mask;            // per cell 0 / 255
 };
-// TEST ONLY (PUSHMPC_TEST_OFF=vetoes): a wholly held frame as one whole-frame group on its own pair, none of PlanRepairs' vetoes
+// TEST ONLY (PUSHMPC_TEST_OFF=vetoes): a wholly held frame as one whole-frame group on its own pair, none of PlanRepairs' vetoes;
+// nothing while a frame up to the pair's end is not classified yet
 inline std::vector<RepairGroup> WholeOnOwnPair(uint64_t s, const std::map<uint64_t, bool>& wholly, const CellGrid* grid)
 {
     auto held = [&](uint64_t q) { const auto it = wholly.find(q); return it != wholly.end() && it->second; };
@@ -755,6 +756,7 @@ inline std::vector<RepairGroup> WholeOnOwnPair(uint64_t s, const std::map<uint64
     RepairGroup g; g.d0 = g.d1 = s; g.whole = true; g.w = grid->w; g.h = grid->h; g.cells = uint32_t(grid->v.size()); g.mask.assign(grid->v.size(), 255);
     while (held(g.d0)) --g.d0;
     while (held(g.d1)) ++g.d1;
+    if (!wholly.count(g.d0) || !wholly.count(g.d1)) return {};
     g.pairFrom = g.d0; g.t = float(double(s - g.d0) / double(g.d1 - g.d0));
     return { g };
 }
@@ -1184,7 +1186,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, held ? 1u : 0u });
             // the verdict is kept with the part, not applied here: the parts differ a little from frame to frame (the keys),
             // so a span could be laid in at one held frame and held at the next (a step forward and back); the host decides
-            // once per span, at its first frame (PushCoreGpu.cpp repairWith, spanDecision)
+            // once per span, at its first frame (source_repair.cpp repairWith, spanDecision)
             r.redrawn = held;
             if (held && stats) ++stats->redrawn;
         }
@@ -1460,7 +1462,7 @@ inline bool LayInAllowed(bool wholly, bool repeat) { return wholly || repeat; }
 // 30.064 / 30.230 s) and a doubled arm on another (27.995 s, 1 of 2 reps), each laid in with 86-124 unexplained cells
 // of 1700-1950 judged. Without it these held frames show their source drawing, as with the route off.
 inline bool LayInPart(const RepairGroup& g) { return g.whole; }
-// Round 17: may the source repair start a span of this frame (PushCoreGpu.cpp repairWith)? With the drawn evidence (or
+// Round 17: may the source repair start a span of this frame (source_repair.cpp repairWith)? With the drawn evidence (or
 // Animation On) any part; without it only a phase-locked repeat (RepeatCadence: a copy of the frame before, by
 // measurement) and a wholly held frame inside a locked cadence (CadenceLock: a regular held / distinct pattern, a clean
 // pulldown repeat or a steady frame rate; irregular dropped frames of a game or a recording do not lock).

@@ -162,12 +162,12 @@ static double LumaPsnr(const Pic& a, const Pic& b)
     return mse <= 0 ? 99.0 : 10.0 * std::log10(255.0 * 255.0 / mse);
 }
 // one arm: the clip through a denoise-only chain (x1); returns the mean PSNR, or -1 when it does not configure (why)
-static double TnfArm(const char* strength, const std::vector<Pic>& in, const std::vector<Pic>& master, std::string& why)
+static double TnfArm(const char* strength, float amount, const std::vector<Pic>& in, const std::vector<Pic>& master, std::string& why)
 {
     Engine e;
     e.log = [](const std::string& m) { std::printf("    log: %s\n", m.c_str()); };
     Config c; c.width = kTnfW; c.height = kTnfH; c.bits = 8; c.k = 1; c.sr = "off"; c.srcFps = 23.976;
-    c.denoise = "on"; c.denoiseStrength = strength;
+    c.denoise = true; c.denoiseStrength = amount;
     std::string err, info;
     if (!e.Configure(c, err, info)) { why = err; return -1; }
     std::printf("    chain (%s): %s\n", strength, info.c_str());
@@ -200,11 +200,11 @@ static std::string TestNoiseFilter(const Caps& c)
     off /= double(kTnfFrames - 4);
     std::printf("    no denoise: %.2f dB against the clean master\n", off);
     std::string why;
-    const double sub = TnfArm("subtle", noisy, master, why);
+    const double sub = TnfArm("subtle", 0.25f, noisy, master, why);
     if (sub == -1) { std::printf("    not exercisable here: %s; nothing about its output is verified\n", why.c_str()); return "notrun"; }
     if (sub < 0) return "failed";
-    const double bal = TnfArm("balanced", noisy, master, why), str = TnfArm("strong", noisy, master, why);
-    const double nul = TnfArm("strong", master, master, why);
+    const double bal = TnfArm("balanced", 0.5f, noisy, master, why), str = TnfArm("strong", 0.75f, noisy, master, why);
+    const double nul = TnfArm("strong", 0.75f, master, master, why);
     std::printf("    PSNR against the clean master: no denoise %.2f, subtle %.2f, balanced %.2f, strong %.2f dB; null arm (clean master, strong) %.2f dB\n", off, sub, bal, str, nul);
     CHECK(bal >= off + 0.5, "balanced moves toward the master: %.2f vs %.2f dB", bal, off);
     CHECK(str >= off + 0.5, "strong moves toward the master: %.2f vs %.2f dB", str, off);

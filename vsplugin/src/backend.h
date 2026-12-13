@@ -19,7 +19,7 @@
 // otherwise apple when this Mac offers it; otherwise ml when the pmml runtime is installed;
 // otherwise rife when available; otherwise portable. Off switch for the
 // non-RTX part: PUSHMPC_DISABLE_ANYGPUCORE=1 (BackendProbe.anyGpuDisabled), then such GPUs go on down the list.
-// Off switch for VFG-EMA (every OS): VfgEmaSwitchedOff (BackendProbe.mlVfgOff; ml_vs.cpp drops its candidates).
+// Off switch for VFG-EMA (every OS): the unlock DmlVfg Off (platform.h ReadUnlockSetting; BackendProbe.mlVfgOff; ml_vs.cpp drops its candidates).
 #pragma once
 #include <algorithm>
 #include <cctype>
@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 #include "../../logic/auto/cadence.h"   // the cadence rule, the best multiplier on this screen
+#include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO / _OFF
 #include "vrr_probe.h"   // LinuxVrrActive: VRR for Auto's cadence (DecidePortableK callers)
 
 namespace pmvs {
@@ -61,7 +62,7 @@ struct BackendProbe {
     int nvofK = 0;                // the multiplier that tier reaches here (its measured / prior cost; 0 = unknown or none)
     int mlK = -1;                 // pmml's measured multiplier for this clip (autobench cache; 0 = none fits, -1 = not measured)
     int mlVfgK = -1;              // ... of VFG-EMA alone (the autobench cache's vfg* tiers; macOS Auto: ahead of VideoToolbox when >= 2; 1 = x1 at this rate)
-    bool mlVfgOff = false;        // VFG-EMA switched off (VfgEmaSwitchedOff): never picked, whatever mlVfgK says
+    bool mlVfgOff = false;        // VFG-EMA switched off (unlock DmlVfg Off): never picked, whatever mlVfgK says
     int srcHeight = 0;            // the clip (SelectBackend's optional width / height), 0 = unknown
     uint32_t capsAvailable = 0;   // pushcore_capabilities' available bits (PUSHCORE_CAP_*)
     bool anyGpuDisabled = false;  // PUSHMPC_DISABLE_ANYGPUCORE=1: pushcore on RTX only (the old rule)
@@ -71,19 +72,6 @@ struct BackendProbe {
                                   // x2 below real time): the Mac's pinned text says "measured", else "may not keep up"
 };
 inline bool IsRtxFamily(uint32_t f) { return f >= 1 && f <= 4; }
-// VFG-EMA's off switch (P60's name for the same network, every OS): environment PUSHMPC_DISABLE_DMLVFG=1, or the setting
-// DmlVfg = 0 (Windows: HKCU\Software\PushMPC\Unlocks DWORD DmlVfg; elsewhere settings.ini DmlVfg). Only 0 switches it
-// off: 1 does not skip anything here (pmml's correctness gate still decides), absent = Auto. env / setting: the raw values.
-inline bool VfgEmaSwitchedOff(const std::string& env, const std::string& setting)
-{
-    auto trim = [](std::string s) {
-        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-        size_t i = 0;
-        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-        return s.substr(i);
-    };
-    return trim(env) == "1" || trim(setting) == "0";
-}
 // VFG-EMA's name in logs and on the settings page, and its fg_method words: DmlVfg (P60's, accepted on every OS) and the
 // aliases VFG-EMA, VfgEma, VfgPort (any case)
 inline constexpr const char* kVfgEmaName = "VFG High model (community port)";
@@ -208,7 +196,7 @@ inline bool VfgPinOnBackend(const std::string& method, const std::string& reqBac
 // P739: a pinned VFG-EMA (a VFG word) that no measured row runs in real time still runs at x2 when a row passed its
 // correctness gate (MlCreate's pin path: pinned values win, logged "may not keep up"); the VapourSynth route's multiplier
 // (MlMeasuredMultiplier) says 2 too, so the script routes to ml as MlCreate runs it. No gate-passed row: unchanged (MlCreate fails)
-// (P770: pinK = MlCreate's pin multiplier, x2 or the asked one: fixedK >= 2 ? MlWantK(fixedK, ...) : 2)
+// (P770: pinK = MlCreate's pin multiplier, x2 or the asked one: MlPinK)
 inline int VfgPinnedMultiplier(int measuredK, bool chooseOk, bool pinned, bool gatePassedRow, int pinK = 2)
 {
     return !chooseOk && pinned && gatePassedRow ? pinK : measuredK;
@@ -391,12 +379,12 @@ inline int CadenceK(int maxK, double srcFps, double displayHz)
 }
 // PushFlow (pmml) on every route (vsplugin ml_vs.cpp, the engine module's ml_backend / ml_pme_backend): the multiplier
 // asked of pmml's measured candidates (pmml::choose keeps it within the measured frame budget). fixedK >= 2: the
-// setting, up to kPortableMaxK; Auto: the display rate over the source rate, up to kPortableMaxK (x2 when the display
+// setting, up to kPortableMaxK; 1: Off (1x), no generated frames; 0, Auto: the display rate over the source rate, up to kPortableMaxK (x2 when the display
 // is unknown). pmml renders any timestep, so the ceiling is the other engines' one; what the card can do comes from
 // the measurement, never from a fixed cap.
 inline int MlWantK(int fixedK, double srcFps, double displayHz)
 {
-    if (fixedK >= 2) return std::min(fixedK, kPortableMaxK);
+    if (fixedK >= 1) return std::min(fixedK, kPortableMaxK);
     if (srcFps <= 1) srcFps = 23.976;
     return displayHz > 0 ? std::clamp(int(std::floor(displayHz / srcFps + 0.02)), 1, kPortableMaxK) : 2;
 }
@@ -407,11 +395,13 @@ inline bool MlPassesThrough(int fixedK, double srcFps, double displayHz)
 {
     return MlWantK(fixedK, srcFps > 1 ? srcFps : 23.976, displayHz) <= 1;
 }
+// the multiplier a pinned or unmeasured engine runs at: the setting's own (Off: 1), x2 on Auto
+inline int MlPinK(int fixedK, int wantK) { return fixedK >= 1 ? wantK : 2; }
 // Auto's multiplier from the measured one (pmml::choose's c.multiplier): the even cadence at a fixed refresh, as
 // MlMeasuredMultiplier; a fixed setting stays as it is
 inline int MlAutoK(int fixedK, int measuredK, double srcFps, double displayHz)
 {
-    return fixedK >= 2 ? std::min(fixedK, kPortableMaxK) : CadenceK(std::min(measuredK, kPortableMaxK), srcFps, displayHz);
+    return fixedK >= 1 ? std::min(fixedK, kPortableMaxK) : CadenceK(std::min(measuredK, kPortableMaxK), srcFps, displayHz);
 }
 // P783: the Mac's VFG-EMA multiplier (MlMeasuredMultiplier with vfgOnly) as MlCreate's vfgOnly path runs it, step by step,
 // so the printed xK is the one that runs. rows: the measured rows at this size (off switch applied); choose(rows, fps,
@@ -421,7 +411,7 @@ inline int MlAutoK(int fixedK, int measuredK, double srcFps, double displayHz)
 // VFG word (MlCreate runs that tier: here 0), a non-vfg ml_tier without ml_backend (it overrides the picked tier), the
 // anime upscaler at x1 (MlCreate upscales), an ml_backend that does not parse (MlCreate errors: here 0)
 struct VfgOnlyAsk {
-    int fixedK = 0;                   // Enhance's smoother argument as MlCreate reads it (atoi; 0 = Auto)
+    int fixedK = 0;                   // Enhance's smoother argument as MlCreate reads it (0 = Auto, 1 = Off)
     double fps = 0, displayHz = 0;    // fps <= 1: 23.976 (MlCreate's default); displayHz <= 0: unknown
     bool pinned = false;              // fg_method (argument, else setting) is a VFG word
     bool weightsFound = true;         // ml_vfg_weights, else pmml::vfgEmaFindWeights
@@ -435,7 +425,7 @@ int VfgOnlyEstimate(std::vector<R> rows, const VfgOnlyAsk& q, Choose choose, OnB
     const double fps = q.fps > 1 ? q.fps : 23.976;
     if (MlPassesThrough(q.fixedK, fps, q.displayHz)) return 1;   // MlCreate: "x1: the clip passes through", before any row is read
     const int wantK = MlWantK(q.fixedK, fps, q.displayHz);
-    const int pinK = q.fixedK >= 2 ? wantK : 2;   // MlCreate's pin multiplier (x2 or the asked one)
+    const int pinK = MlPinK(q.fixedK, wantK);   // MlCreate's pin multiplier (x2 or the asked one)
     auto isVfg = [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
     if (!q.reqBackend.empty()) {
         // ml_backend set: MlCreate skips choose; a VFG word runs its best gate-passed row on that backend at pinK, else
@@ -472,7 +462,7 @@ inline PortableK DecidePortableK(int smoother, double srcFps, double displayHz, 
     const bool anyRate = vrr == 1 || displayHz <= 0;   // no fixed refresh to keep to
     auto spare = [&](int k) { return pm::EveryRefresh(displayHz, anyRate, srcFps * k) ? pm::kFixedRefreshSpareMs : 0.0; };
     char b[256];
-    if (smoother == 1) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
+    if (smoother == PM_SMOOTHER_OFF) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
     if (smoother >= 2) {
         r.k = std::min(smoother, kPortableMaxK); r.costMs = cost(r.k);
         snprintf(b, sizeof(b), "x%d (your setting); measured %.1f ms per source frame of %.1f ms%s", r.k, r.costMs, r.budgetMs,

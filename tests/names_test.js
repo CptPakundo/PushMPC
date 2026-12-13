@@ -33,7 +33,7 @@ broken('Nope is no stored setting', (l) => l.tabs[0].cards[0].rows.push('Nope'))
 broken('Osd stands twice', (l) => l.tabs[0].cards[0].rows.push('Osd'));
 broken('in no tab: FrameLog', (l) => { for (const t of l.tabs) for (const c of t.cards) c.rows = c.rows.filter((r) => r !== 'FrameLog'); });
 broken('HdrToSdr stands twice, or its row cannot be offered', (l) => l.tabs[1].cards[0].rows.push('HdrToSdr'));
-broken('in no tab: HdrCurve', (l, row) => { delete row('hdrCurve').noRow; });
+broken('in no tab: HdrCurve', (l, row) => { delete row('hdrCurve').page; });
 broken('Osd has no label or no tip', (l, row) => { row('osd').tip = ''; });
 broken('animeModel: a text row, and only that, names its list', (l, row) => { delete row('animeModel').list; });
 broken('fgMethod: enabledIf smoother: route vs_ml takes the row without it', (l, row) => { row('fgMethod').enabledIf = { smoother: { not: ['Off'] } }; });
@@ -77,7 +77,7 @@ for (const list of Object.values(j.groups)) for (const e of list) {
 const TEXT = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|html|css|json|ps1|psm1|sh|bash|lua|py|xml|in|txt|md|yml|yaml|cmake|rb|nsi|iss|rc|cmd|bat|desktop|plist|toml|ini)$/i;
 // build and bin: local build trees and outputs (configured .rc, CMake caches), never tracked
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'build', 'bin']);
-const EXEMPT = new Set(['schema/names.json', 'schema/gen.js', 'tests/names_test.js', ...Object.values(gen.OUT)]);
+const EXEMPT = new Set(['schema/names.json', 'schema/gen.js', 'tests/names_test.js', 'logic/settings/settings_table.h', ...Object.values(gen.OUT)]);
 function literals(tab, strict) {
     const out = [];
     for (const list of Object.values(tab.groups)) for (const e of list) {
@@ -97,6 +97,8 @@ function literals(tab, strict) {
         }
     }
     for (const n of tab.env.names) out.push({ id: 'env', s: n });
+    // a settings key (schema/settings.json: value names and their mirrors) quoted by hand: strict where kSettingsKey is listed (plan b08)
+    if (strict) for (const r of gen.settingsTable().settings) for (const k of [r.key, r.mirror && r.mirror.key]) if (k) out.push({ id: 'kSettingsKey', s: `"${k}"` });
     return out;
 }
 const WORD = /[A-Za-z0-9_]/, QUOTE = /['"`]/;

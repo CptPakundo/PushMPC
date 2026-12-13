@@ -315,7 +315,7 @@ foreach(l ${_ff_libs})
   list(APPEND FF_LINK "${FF_${l}}")
 endforeach()
 
-add_library(inputstream.pushmpc SHARED src/pushmpc_kodi.cpp src/engine/display_hz.c)
+add_library(inputstream.pushmpc SHARED src/engine/display_hz.c)
 pm_folder_sources(inputstream.pushmpc routes/kodi/src/*.cpp)
 # Android: MediaCodec into AImageReader hardware buffers, imported into the GPU engine (src/android); the conversion
 # shader is compiled by glslang at build time (-DPM_GLSLANG=<glslangValidator>); without it the zero-copy path is left

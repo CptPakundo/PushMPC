@@ -243,10 +243,28 @@ static void TestPlatform()
 {
     auto m = ParseIni("# PushMPC\n[PushMPC]\nSmoother = 4\r\n; c\nEnable=0\nPortableQuality=\"fast\"\nbad line\nSmoother=3\n");
     CHECK(m["smoother"] == "3" && m["enable"] == "0" && m["portablequality"] == "fast" && m.count("bad line") == 0, "ini");
+    // a comment behind a value needs the space before it; quotes keep a value whole
+    auto c = ParseIni("Smoother=Off   ; Auto, Off or 2..16\nPortableMotion=blocks\t# note\nMlRuntime=/a;b/c#1\nMlModels=\"/a ; b\" ; note\nDedup= ; none\nBackend=;x\n");
+    CHECK(c["smoother"] == "Off" && c["portablemotion"] == "blocks" && c["mlruntime"] == "/a;b/c#1" && c["mlmodels"] == "/a ; b" && c["dedup"].empty() && c["backend"] == ";x", "ini comments");
     auto get = [&](const char* n) { auto it = m.find(LowerAscii(n)); return it == m.end() ? std::string() : it->second; };
     PortableSettings s = LoadPortableSettings(get);
     CHECK(!s.enable && s.smoother == 3 && s.quality == 0 && s.threads == 0, "settings");
-    CHECK(ParseSmoother("Auto", 5) == 0 && ParseSmoother("Off", 0) == 1 && ParseSmoother("x4", 0) == 4 && ParseSmoother("9", 0) == 9 && ParseSmoother("x16", 0) == 16 && ParseSmoother("17", 0) == 0 && ParseSmoother("", 7) == 7, "smoother words");
+    // settings.ini is typed by hand: its spellings and its words without a version, by the one reader; the registry takes none of them
+    const auto one = [](const char* key, const char* w, pm::stored::Store store) {
+        return pm::stored::Read([&](const char* n) { const std::string v = std::string(n) == key ? w : ""; return pm::stored::Value{ std::wstring(v.begin(), v.end()) }; }, pm::settings::kTable, store); };
+    const auto ini = [&](const char* key, const char* w) { return one(key, w, pm::stored::kIni); };
+    CHECK(!ini("Enable", " no ").enable && ini("Enable", "Auto").enable && ini("Smoother", "x4").smoother == 4 && ini("Smoother", "1").smoother == pm::kOff && ini("FgQuality", "Medium").fgQuality == pm::FgQuality::Medium
+          && ini("Upscaler", "off").upscaler == pm::Upscaler::Off && ini("PortableMotion", "optical-flow").portableMotion == pm::PortableMotion::Nvof, "settings.ini spellings");
+    const auto host = [&](const char* key, const char* w) { return one(key, w, pm::stored::kRegistryTyped); };   // the same engines on Windows: typed words, versions
+    CHECK(host("FgQuality", "Medium").fgQuality == pm::FgQuality::Auto && host("Upscaler", "off").upscaler == pm::Upscaler::Off && host("FgMethod", "VFG-EMA").fgMethod == pm::FgMethod::VfgEma
+          && host("PortableDevice", "cpu").portableDevice == L"cpu", "the engines' own store on Windows");
+    const auto reg = [&](const char* key, const char* w) { return one(key, w, pm::stored::kRegistry); };
+    CHECK(reg("Enable", " no ").enable && reg("Smoother", "x4").smoother == pm::kAuto && reg("FgQuality", "Medium").fgQuality == pm::FgQuality::Auto && reg("Upscaler", "off").upscaler == pm::Upscaler::Auto
+          && reg("PortableMotion", "nvof") == pm::Settings{}, "the registry's rules stay its own");
+    auto opt = [](const char* k, const char* w, pm::Settings p = {}) { pm::stored::Over(p, [&](const char* n) { return std::string(std::string(n) == k ? w : ""); }); return ToPortable(p); };   // an option over the settings
+    pm::Settings five, seven; five.smoother = 5; seven.smoother = 7;
+    CHECK(opt("smoother", "Auto", five).smoother == 0 && opt("smoother", "Off").smoother == 1 && opt("smoother", "x4").smoother == 4 && opt("smoother", "9").smoother == 9 && opt("smoother", "x16").smoother == 16 && opt("smoother", "17").smoother == 0 && opt("smoother", "", seven).smoother == 7
+          && opt("smoother", "1x", five).smoother == 1 && opt("smoother", "junk", five).smoother == 5, "smoother words");
     CHECK(ResolveSettingsIni("", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "ini home");
     CHECK(ResolveSettingsIni("/x/cfg", "/home/u") == "/x/cfg/pushmpc/settings.ini", "ini xdg");
     CHECK(ResolveSettingsIni("relative", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "relative XDG ignored (spec)");
@@ -529,7 +547,6 @@ static void TestCadence()
     u = DecideUpscale("auto", "4k", 0, 0, 1920, 800); CHECK(u.w == 3840 && u.h == 1600, "scope 4K keeps the aspect: %dx%d", u.w, u.h);
     u = DecideUpscale("off", "4k", 0, 0, 1280, 720); CHECK(u.kind == GpuUpscaler::None, "off");
     u = DecideUpscale("fsr", "screen", 1920, 1080, 1920, 1080); CHECK(u.kind == GpuUpscaler::None, "same size: none");
-    CHECK(ParseQuality("high", -1) == 2 && ParseQuality("Auto", 1) == -1 && ParseTri("on", -1) == 1 && ParseTri("x", 0) == 0, "words");
 }
 
 // transitions.h: a dissolve is a linear ramp, motion is not; a flash is a bright frame between two matching ones
@@ -647,7 +664,7 @@ static void TestInterlace()
         }
     }
     {   // PushFlow's multiplier on every route (backend.h MlWantK / MlAutoK): up to the other engines' x16, Auto from the measurement
-        CHECK(MlWantK(0, 23.976, 240) == 10 && MlWantK(20, 24, 60) == 16 && MlWantK(12, 24, 60) == 12 && MlWantK(0, 24, 0) == 2 && MlWantK(0, 24, 400) == 16, "ml: the multiplier asked of pmml");
+        CHECK(MlWantK(1, 23.976, 240) == 1 && MlPassesThrough(1, 24, 240) && MlWantK(0, 23.976, 240) == 10 && MlWantK(20, 24, 60) == 16 && MlWantK(12, 24, 60) == 12 && MlWantK(0, 24, 0) == 2 && MlWantK(0, 24, 400) == 16, "ml: the multiplier asked of pmml");
         CHECK(MlAutoK(0, 16, 23.976, 240) == 10 && MlAutoK(0, 6, 24, 400) == 6 && MlAutoK(12, 3, 24, 60) == 12 && MlAutoK(0, 20, 24, 0) == 16, "ml: Auto from the measured multiplier (even cadence)");
     }
     CHECK(CombMeter::kGiveUp == 240 && CombMeter::kProbe == 400 && CombMeter::kProbeFlagged == 120, "the filter's and Kodi's look");

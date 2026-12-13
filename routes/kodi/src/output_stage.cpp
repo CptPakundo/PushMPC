@@ -1,0 +1,177 @@
+// output_stage.cpp: a queued picture into Kodi's frame buffer
+#include "adapter.h"
+
+namespace pmkodi {
+
+namespace {
+#if PM_KODI22
+bool Windows()
+{
+#if defined(_WIN32)
+    return true;
+#else
+    return false;
+#endif
+}
+#endif
+
+#if defined(_WIN32)
+// a pushcore ring picture read back into Kodi's buffer: NV12 / P010 on Kodi 22 (the DXVA renderer's single-copy
+// formats), planar on Kodi 21
+VIDEOCODEC_RETVAL EmitPc(CodecSys* sys, VIDEOCODEC_PICTURE& picture, const Out& q)
+{
+    const pmk::Slot& s = q.slot;
+    const int bytes = WorkBps(sys);
+    const int w = OutW(sys), h = OutH(sys), cw = w / 2, ch = h / 2;
+#if PM_KODI22
+    const bool semi = true;
+    picture.videoFormat = WorkBits(sys) > 8 ? VIDEOCODEC_FORMAT_P010 : VIDEOCODEC_FORMAT_NV12;
+#else
+    const bool semi = false;
+    picture.videoFormat = WorkBits(sys) > 8 ? VIDEOCODEC_FORMAT_YUV420P10 : VIDEOCODEC_FORMAT_I420;
+#endif
+    picture.width = uint32_t(w);
+    picture.height = uint32_t(h);
+    picture.planeOffsets[0] = 0;
+    picture.stride[0] = uint32_t(w * bytes);
+    picture.planeOffsets[1] = picture.stride[0] * uint32_t(h);
+    if (semi) {
+        picture.stride[1] = uint32_t(cw * 2 * bytes);
+        picture.stride[2] = 0;
+        picture.planeOffsets[2] = 0;
+        picture.decodedDataSize = size_t(picture.planeOffsets[1]) + size_t(picture.stride[1]) * size_t(ch);
+    } else {
+        picture.stride[1] = picture.stride[2] = uint32_t(cw * bytes);
+        picture.planeOffsets[2] = picture.planeOffsets[1] + picture.stride[1] * uint32_t(ch);
+        picture.decodedDataSize = size_t(picture.planeOffsets[2]) + size_t(picture.stride[2]) * size_t(ch);
+    }
+    picture.pts = s.pts;
+    if (!sys->kodi->GetFrameBuffer(picture)) { Log(ADDON_LOG_WARNING, "Kodi gave no frame buffer"); return VC_ERROR; }
+    uint8_t* const dst[3] = {picture.decodedData + picture.planeOffsets[0], picture.decodedData + picture.planeOffsets[1],
+                             semi ? nullptr : picture.decodedData + picture.planeOffsets[2]};
+    const int ds[3] = {int(picture.stride[0]), int(picture.stride[1]), int(picture.stride[2])};
+    std::string err;
+    if (!PcRoute(sys)->Read(q.pc, dst, ds, semi, err)) WarnOnce(sys, "pushcore readback: %s", err);
+    const bool status = FramesOut(sys, s);
+    unsigned long long out = 0, generated = 0;
+    FramesCounts(sys, out, generated);
+    if (status)
+        Log(ADDON_LOG_INFO, "%llu pictures out, pushcore delivered %llu generated frames (%llu missing: the real frame shown)",
+            out, static_cast<unsigned long long>(PcRoute(sys)->Delivered()),
+            static_cast<unsigned long long>(PcRoute(sys)->Missed()));
+    return VC_PICTURE;
+}
+#endif
+} // namespace
+
+VIDEOCODEC_RETVAL Emit(CodecSys* sys, VIDEOCODEC_PICTURE& picture, const Out& q)
+{
+#if defined(_WIN32)
+    if (q.pc >= 0 && PcRoute(sys)) return EmitPc(sys, picture, q);
+#endif
+    const pmk::Slot& s = q.slot;
+    const int bytes = WorkBps(sys);
+    const int ow = OutW(sys), oh = OutH(sys), ocw = (ow + 1) / 2, och = (oh + 1) / 2;
+    // The picture's layout, one of three:
+    //  - engine: the GPU engine's own output layout (planar, or NV12 / P010 on Windows with Kodi 22, the DXVA
+    //    renderer's copy-only formats), so the engine can write into Kodi's buffer in place: a dma-buf (Linux
+    //    GBM/Wayland with a GLES renderer) or Kodi's system memory imported as host memory; else its readback is
+    //    copied straight into the buffer;
+    //  - P010 packed on the CPU (Windows, Kodi 22, the CPU engine);
+    //  - plain planar (Kodi 21, the CPU engine elsewhere, the x2 test path).
+    const bool semi = EngineSemi(sys);
+    const bool engineLayout = EngineLayout(sys);
+#if PM_KODI22
+    const bool p010Cpu = !engineLayout && Windows() && WorkBits(sys) > 8;
+    picture.videoFormat = semi ? (WorkBits(sys) > 8 ? VIDEOCODEC_FORMAT_P010 : VIDEOCODEC_FORMAT_NV12)
+                          : p010Cpu ? VIDEOCODEC_FORMAT_P010 : WorkBits(sys) > 8 ? VIDEOCODEC_FORMAT_YUV420P10 : VIDEOCODEC_FORMAT_I420;
+#else
+    const bool p010Cpu = false;
+    picture.videoFormat = WorkBits(sys) > 8 ? VIDEOCODEC_FORMAT_YUV420P10 : VIDEOCODEC_FORMAT_I420;
+#endif
+    picture.width = uint32_t(ow);
+    picture.height = uint32_t(oh);
+    CheckBufferPool(sys);   // before the layout: dma-bufs only where Kodi's renderer takes them
+    const uint64_t hostAlign = HostAlign(sys, engineLayout);
+    picture.planeOffsets[0] = 0;
+    picture.stride[0] = uint32_t(ow * bytes);
+    if (engineLayout) {
+        picture.stride[0] = uint32_t(Layout(sys).pitchY);
+        picture.stride[1] = uint32_t(Layout(sys).pitchC);
+        picture.stride[2] = semi ? 0 : uint32_t(Layout(sys).pitchC);
+        picture.planeOffsets[1] = uint32_t(Layout(sys).offU);
+        picture.planeOffsets[2] = semi ? 0 : uint32_t(Layout(sys).offV);
+        // host import: room to start the picture on an aligned address inside Kodi's buffer
+        picture.decodedDataSize = size_t(Layout(sys).size + (hostAlign ? 2 * hostAlign : 0));
+    } else if (p010Cpu) {
+        picture.stride[1] = uint32_t(ocw * 4);
+        picture.stride[2] = 0;
+        picture.planeOffsets[1] = picture.stride[0] * uint32_t(oh);
+        picture.planeOffsets[2] = 0;
+        picture.decodedDataSize = size_t(picture.planeOffsets[1]) + size_t(picture.stride[1]) * size_t(och);
+    } else {
+        picture.stride[1] = picture.stride[2] = uint32_t(ocw * bytes);
+        picture.planeOffsets[1] = picture.stride[0] * uint32_t(oh);
+        picture.planeOffsets[2] = picture.planeOffsets[1] + picture.stride[1] * uint32_t(och);
+        picture.decodedDataSize = size_t(picture.planeOffsets[2]) + size_t(picture.stride[2]) * size_t(och);
+    }
+    picture.pts = s.pts;
+    if (!sys->kodi->GetFrameBuffer(picture)) { Log(ADDON_LOG_WARNING, "Kodi gave no frame buffer"); return VC_ERROR; }
+    if (!KeepSysMemIfNeeded(sys, picture)) return VC_ERROR;
+    const int zc = engineLayout ? InPlaceTarget(sys, picture, hostAlign) : -1;   // the imported Kodi buffer the engine writes into, or -1
+    uint8_t* dst[4] = {};
+    int ds[3] = {};
+    if (p010Cpu) {
+        const Planes& pack = PackPlanes(sys, ow, oh);
+        for (int i = 0; i < kPlanes; ++i) { dst[i] = pack.data[i]; ds[i] = int(pack.stride[i]); }
+    } else {
+        for (int i = 0; i < kPlanes; ++i) { dst[i] = picture.decodedData + picture.planeOffsets[i]; ds[i] = int(picture.stride[i]); }
+        if (semi) { dst[2] = nullptr; ds[2] = 0; }
+    }
+    pm_yuv_out kodiOut{};
+    for (int i = 0; i < kPlanes; ++i) { kodiOut.data[i] = dst[i]; kodiOut.stride[i] = ds[i]; }
+    std::string err;
+    bool done = false;
+    const Planes* srcp = &Pic(sys, q.pic);
+    if (zc >= 0) {
+        done = s.real ? Eng(sys)->RealInto(q.current, zc, err) : Eng(sys)->GenerateInto(s.t, zc, err);
+        if (done) { InPlaceDone(sys); if (!s.real) FramesGenerated(sys); }
+        else { Log(ADDON_LOG_WARNING, "in-place output failed (%s): copy path from now on", err.c_str()); InPlaceOff(sys); err.clear(); }
+    }
+    if (done) {
+    } else if (!s.real && Eng(sys)) {
+        if (!Test2x(sys)) {
+            done = Eng(sys)->Generate(s.t, kodiOut, err);   // the engine's readback straight into Kodi's buffer
+            if (done) FramesGenerated(sys);
+        } else {
+            const Planes& gen = GenPlanes(sys);
+            if (Eng(sys)->Generate(s.t, gen.YuvOut(), err)) { srcp = &gen; FramesGenerated(sys); }
+        }
+    } else if (s.real && Eng(sys) && ((Upscaled(sys) && !Test2x(sys)) || semi || GpuFrames(sys))) {
+        done = Eng(sys)->Real(q.current, kodiOut, err);   // through the engine: upscaled, or in its NV12 / P010 layout
+    }
+    if (!err.empty()) WarnOnce(sys, "engine: %s", err);
+    if (!done) {
+        if (semi) {
+            // the engine could not give this picture: the source frame packed on the CPU (rare: an engine error)
+            PackSemi(sys, picture, *srcp, ow, oh);
+        } else if (!Test2x(sys) && !Upscaled(sys)) {
+            CopyOut(sys, *srcp, dst, ds);
+        } else {
+            ScaleOut(sys, *srcp, dst, ds, ow, oh);
+        }
+    }
+    if (p010Cpu) PackP010(sys, picture, ow, oh);
+    const bool status = FramesOut(sys, s);
+    if (status && Eng(sys)) {
+        unsigned long long out = 0, generated = 0;
+        FramesCounts(sys, out, generated);
+        const pmk::EngineStats st = Eng(sys)->Stats();
+        Log(ADDON_LOG_INFO, "%llu pictures out (%llu generated, %llu written in place), cuts %llu, motion %.1f ms, generated frame %.1f ms",
+            out, generated,
+            InPlaceCount(sys), static_cast<unsigned long long>(st.cuts), st.meMs, st.genMs);
+    }
+    return VC_PICTURE;
+}
+
+} // namespace pmkodi

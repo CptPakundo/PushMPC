@@ -30,8 +30,7 @@ name: capture
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['capture/**', 'routes/capture/**', 'logic/**', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h', 'pushmpc/include/pushmpc/pm_names_c.h']
-
+    paths: ['capture/**', 'routes/capture/**', 'logic/**', 'scripts/pushmpc-capture.sh', 'scripts/pm_names.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h', 'pushmpc/include/pushmpc/pm_names_c.h', '.github/actions/apt/**']
 concurrency:
   group: capture-${{ github.ref }}
   cancel-in-progress: true
@@ -43,13 +42,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
+      - { uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: ninja-build pkg-config glslang-tools mesa-vulkan-drivers libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev wayland-protocols xvfb x11-utils x11-apps mpv ffmpeg } }
       - name: Packages
         timeout-minutes: 8
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ninja-build pkg-config glslang-tools mesa-vulkan-drivers \
-            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev \
-            libwayland-dev wayland-protocols xvfb x11-utils x11-apps mpv ffmpeg >/dev/null
           dpkg-query -W mesa-vulkan-drivers mpv glslang-tools libpipewire-0.3-dev
       - uses: actions/cache@v4
         with:
@@ -174,13 +170,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - name: Packages
-        timeout-minutes: 8
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ninja-build pkg-config glslang-tools mesa-vulkan-drivers \
-            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev \
-            libwayland-dev wayland-protocols >/dev/null
+      - { name: "Packages", uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: ninja-build pkg-config glslang-tools mesa-vulkan-drivers libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev wayland-protocols } }
       - name: The kernels' fatbin (a green run's artifact, else nvcc)
         env: { GH_TOKEN: '${{ github.token }}', REPO: '${{ github.repository }}' }
         run: |
@@ -238,13 +228,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - name: Packages
-        timeout-minutes: 8
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ninja-build pkg-config glslang-tools \
-            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev \
-            libwayland-dev wayland-protocols ffmpeg >/dev/null
+      - { name: "Packages", uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: ninja-build pkg-config glslang-tools libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev wayland-protocols ffmpeg } }
       - uses: actions/cache@v4
         with:
           path: vsplugin/build-capture/_deps

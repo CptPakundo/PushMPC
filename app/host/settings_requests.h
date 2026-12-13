@@ -1,4 +1,4 @@
-// The settings requests of the bridge (bridge.h): read all, write one. Names, words, ranges and labels come from the
+// The settings requests of the bridge (bridge.h): read the page's rows, write one of them. Names, words, ranges and labels come from the
 // generated settings table (logic/settings/settings_table.h); the values go through the platform's existing store only:
 // Store = { Settings type; Load(); Update(fn) -> StoreSave; Follow(now, was) } (store_win.h). A write changes one member of what
 // is stored at that moment; a value the store does not give back as asked is undone by it and refused here.
@@ -10,21 +10,19 @@
 #include <type_traits>
 #include <vector>
 #include "../../logic/auto/anime_sr.h"   // the anime models: the one list, plain data
-#include "../../logic/settings/settings_table.h"
+#include "../../logic/settings/stored.h"
 #include "../../platform/os/writer_lock.h"   // StoreSave
 #include "bridge.h"
 
 namespace pm { namespace app {
 
 inline constexpr const char* kUnknownSetting = "unknownSetting";
-inline constexpr const char* kReadOnly = "readOnly";       // the store reads it and never writes it
 inline constexpr const char* kBadValue = "badValue";       // no word of the row and no number in its range
 inline constexpr const char* kBusy = "busy";               // another writer holds the store
 inline constexpr const char* kNotSaved = "notSaved";       // the store refused the write, or did not keep the value
 
-using settings::Desc;
-inline bool Stored(const Desc& d) { return std::string_view(d.store) != "none"; }
-inline bool Writable(const Desc& d) { return Stored(d) && std::string_view(d.store) != "read"; }
+using settings::Desc; using stored::Stored;
+inline bool OnPage(const Desc& d) { return Stored(d) && d.page; }   // the rows the app reads and writes (gen.js: a row the store only reads is not on the page)
 
 // the member as the table's word (a number in a range as a number; a text row holds its own text, empty = the default word)
 template <class T> std::string WordOf(const Desc& d, const T& m)
@@ -54,7 +52,7 @@ inline std::vector<Listed> ListOf(const Desc& d)
     std::vector<Listed> l;
     switch (d.list) {
     case settings::List::AnimeModel: for (int i = 0; i < kAnimeSrModels; ++i) l.push_back({ ascii(AnimeSrModel(i).id), ascii(AnimeSrModel(i).label) }); break;
-    case settings::List::HdrCurve:   // no row yet (noRow in the schema)
+    case settings::List::HdrCurve:   // not on the page (its page column)
     case settings::List::None: break;
     }
     return l;
@@ -66,39 +64,33 @@ template <class Store> Reply SettingsRead(const JValue&)
     std::string o = "{\"settings\":[";
     for (int i = 0; i < settings::kCount; ++i) {
         const Desc& d = settings::kTable[i];
-        if (!Stored(d)) continue;
+        if (!OnPage(d)) continue;
         std::string words, texts;
         for (int w = 0; w < d.nWords; ++w) if (!d.words[w].means) words += (words.empty() ? "" : ",") + Text(d.words[w].word);
         for (const Listed& l : ListOf(d)) { words += "," + Text(l.id); texts += (texts.empty() ? "" : ",") + Text(l.id) + ":" + Text(l.text); }
         settings::Visit(s, i, [&](auto& m) {
             o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":" + Text(d.key) + ",\"label\":" + Text(d.label) + ",\"tip\":" + Text(d.tip)
                + ",\"value\":" + Text(WordOf(d, m)) + ",\"default\":" + Text(d.def) + ",\"words\":[" + words + "]" + (texts.empty() ? "" : ",\"texts\":{" + texts + "}")
-               + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + ",\"writable\":" + (Writable(d) ? "true" : "false") + "}";
+               + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + "}";
         });
     }
     return { o + "]}" };
 }
 
-// args {"key":"<registry name>","value":"<word or number, as text>"} -> {"key","value" as stored now,"changed"}
-template <class Store> Reply SettingsWrite(const JValue& args)
+// the one write of a row (the page's, the calibration mode's): value = a word or number, as text -> {"key","value" as stored now,"changed"}
+template <class Store> Reply WriteRow(int row, const std::string& value)
 {
-    const JValue *key = args.get("key"), *value = args.get("value");
-    if (!key || key->type != JValue::String || !value || value->type != JValue::String) return { {}, kBadArgs };
-    int row = 0;
-    while (row < settings::kCount && !(Stored(settings::kTable[row]) && key->s == settings::kTable[row].key)) ++row;
-    if (row == settings::kCount) return { {}, kUnknownSetting };
     const Desc& d = settings::kTable[row];
-    if (!Writable(d)) return { {}, kReadOnly };
-    const std::optional<double> v = ValueOf(d, value->s);
+    const std::optional<double> v = ValueOf(d, value);
     bool listed = false;
-    for (const Listed& l : ListOf(d)) listed |= l.id == value->s;
+    for (const Listed& l : ListOf(d)) listed |= l.id == value;
     if (!v && !listed) return { {}, kBadValue };
     std::string word;
     const StoreSave saved = Store::Update([&](typename Store::Settings& now) {
         const typename Store::Settings was = now;
         settings::Visit(now, row, [&](auto& m) {
             using M = std::remove_reference_t<decltype(m)>;
-            if constexpr (requires { m.empty(); }) { m.clear(); if (listed) m.assign(value->s.begin(), value->s.end()); }   // the table's words all mean "none"
+            if constexpr (requires { m.empty(); }) { m.clear(); if (listed) m.assign(value.begin(), value.end()); }   // the table's words all mean "none"
             else if constexpr (std::is_enum_v<M>) m = M(int(*v));
             else if constexpr (std::is_same_v<M, bool>) m = *v != 0;
             else m = M(*v);
@@ -108,6 +100,15 @@ template <class Store> Reply SettingsWrite(const JValue& args)
     });
     if (saved == StoreSave::Busy || saved == StoreSave::Failed) return { {}, saved == StoreSave::Busy ? kBusy : kNotSaved };
     return { "{\"key\":" + Text(d.key) + ",\"value\":" + Text(word) + ",\"changed\":" + (saved == StoreSave::Ok ? "true" : "false") + "}" };
+}
+// args {"key":"<registry name of a page row>","value":"<word or number, as text>"} -> WriteRow
+template <class Store> Reply SettingsWrite(const JValue& args)
+{
+    const JValue *key = args.get("key"), *value = args.get("value");
+    if (!key || key->type != JValue::String || !value || value->type != JValue::String) return { {}, kBadArgs };
+    int row = 0;
+    while (row < settings::kCount && !(OnPage(settings::kTable[row]) && key->s == settings::kTable[row].key)) ++row;
+    return row == settings::kCount ? Reply{ {}, kUnknownSetting } : WriteRow<Store>(row, value->s);
 }
 
 } }  // namespace pm::app

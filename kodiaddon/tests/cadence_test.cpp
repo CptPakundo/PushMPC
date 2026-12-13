@@ -137,7 +137,7 @@ static void KodiEngine(int upscale)
     CHECK(e->Push(s, true, err));
     CHECK(e->PairIsCut());
     std::string kwhy;
-    const int k = e->DecideK(0, 23.976, 120.0, kwhy);
+    const int k = e->DecideK(pm::wire::kUnset, 23.976, 120.0, kwhy);
     std::printf("kodi engine: Auto on 120 Hz: x%d (%s)\n", k, kwhy.c_str());
     CHECK(k >= 1 && k <= 5);
 }

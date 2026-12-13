@@ -3,6 +3,8 @@
 #include "portable_engine.h"
 #include "backend.h"   // pmvs::DecidePortableK: the same Auto rule as the mpv route
 #include "held_dedup.h" // held frames: PushFPS's duplicate test on the quarter-size luma
+#include "hud_planes.h"   // hudlock::FromTri: the HudLock row's value as pushmpc::hud::Mode
+#include "../../../logic/settings/core_wire.h"   // FromAbi: pm_engine_cfg.hud_lock as the HudLock row's value
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -36,8 +38,7 @@ extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t
     if (!e) { SetErr(err, errsize, "pm_engine: out of memory"); return nullptr; }
     pmvs::portable::Config c;
     c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits; c.threads = cfg->threads; c.quality = cfg->quality;
-    // HUD Lock in the CPU engine (portable::Config::hudLock: pushmpc::hud::Mode 0 off, 1 on, 2 Auto)
-    c.hudLock = cfg->hud_lock == PM_HUD_LOCK_ON ? 1 : cfg->hud_lock == PM_HUD_LOCK_OFF ? 0 : 2;
+    c.hudLock = pmvs::hudlock::FromTri(pm::wire::FromAbi(pm::settings::kAbi_hudLock, cfg->hud_lock));   // HUD Lock in the CPU engine (hud::Mode)
     std::string why;
     if (!e->eng.Configure(c, why)) { SetErr(err, errsize, why); delete e; return nullptr; }
     e->width = cfg->width; e->height = cfg->height; e->bits = cfg->bits;
@@ -90,7 +91,7 @@ extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_h
     static std::mutex mu;
     static std::map<std::tuple<int, int, int, int, int>, pmvs::portable::Calibration> cache;
     pmvs::portable::Calibration cal;
-    if (smoother != 1) {
+    if (smoother != PM_SMOOTHER_OFF) {
         std::lock_guard<std::mutex> lock(mu);
         auto key = std::make_tuple(width, height, bits, threads, quality);
         auto it = cache.find(key);

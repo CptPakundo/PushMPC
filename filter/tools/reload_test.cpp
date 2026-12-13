@@ -22,6 +22,7 @@
 #include "PushMpcRouteCost.h"
 #include "PushMpcAdmission.h"   // P492: pm::LadderLevelSent
 #include "pushmpc/stats_copy.h"
+#include "routes/dshow/src/config.h"   // UserSettings, ReadConfig: the filter's settings read
 
 using namespace std::chrono_literals;
 namespace rl = pm::reload;
@@ -266,6 +267,13 @@ int main()
     TestDrainVerdict();
     TestSwapVerdict();
     TestHealth();
+    {   // the test-only PUSHMPC_FILTER_Enable: UserSettings applies it, for the start-up read (ReadConfig) and the reload alike
+        const bool stored = pm::LoadSettings().enable;
+        SetEnvironmentVariableW(L"PUSHMPC_FILTER_Enable", stored ? L"0" : L"1");
+        const bool set = UserSettings().enable == !stored && ReadConfig().user.enable == !stored;
+        SetEnvironmentVariableW(L"PUSHMPC_FILTER_Enable", nullptr);
+        Check(set && UserSettings().enable == stored, "settings read: PUSHMPC_FILTER_Enable wins over the stored Enable (start-up read and reload); without it, the stored value");
+    }
 
     {   // 1. a fast reload: the same instance back in the slot, quickly, as before
         Reset();
@@ -370,7 +378,8 @@ int main()
         StubCore full; full.id = 10; full.reload = Mode::Block;   // released only after it was given up: TimedOut by construction
         f.core = P(full);
         rl::Limits lim; lim.timeoutMs = 500;
-        const rl::Result r = rl::Run(&g_api, f.coreLock, f.core, nullptr, f.Hooks(), lim);
+        rl::Hooks h = f.Hooks(); h.tick = [&] { InFlight(full.reloads); };   // the timeout is judged once the stub's reload was entered
+        const rl::Result r = rl::Run(&g_api, f.coreLock, f.core, nullptr, h, lim);
         Check(r.how == rl::Outcome::TimedOut && r.totalMs >= 500 && f.core == nullptr, std::format("slow reload: abandoned after {:.0f} ms (timeout 500)", r.totalMs));
         Check(r.stuckAt.find("job at: pushcore_reload") != std::string::npos && r.stuckAt.find("stub instance 10 busy") != std::string::npos && r.stuckAt.find("stub graph lock") != std::string::npos,
               "slow reload: the log names the job's stage and pushcore's steps (" + r.stuckAt + ")");
@@ -548,7 +557,8 @@ int main()
     {
         // round 6b: PushCoreStats grew 480 -> 552 (the route block). pushcore_stats copies with pushmpc::CopyStatsPrefix
         // (the cores since M2c copy the same way): a caller gets its own part at most and sees the size it got.
-        static_assert(PUSHCORE_STATS_SIZE_LIVE_MULT == sizeof(PushCoreStats), "the live multiplier block ends PushCoreStats (P663)");
+        static_assert(PUSHCORE_STATS_SIZE_SPANS == sizeof(PushCoreStats), "the span block ends PushCoreStats");
+        static_assert(offsetof(PushCoreStats, spanFrame) == PUSHCORE_STATS_SIZE_LIVE_MULT, "the span block follows the live multiplier block");
         static_assert(offsetof(PushCoreStats, liveMultiplierMax) == PUSHCORE_STATS_SIZE_VFG_FAST, "the live multiplier block follows the VFG fast block (P663)");
         static_assert(offsetof(PushCoreStats, vfgFastLoaded) == PUSHCORE_STATS_SIZE_STAGE_COST, "the VFG fast block follows the stage block (P492)");
         static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "the stage block follows the route block");
@@ -654,7 +664,7 @@ int main()
         PushCoreStats core{}; core.fgBackend = PUSHCORE_FG_VFG; core.vfgFastLoaded = 1; core.fgFast = 59;
         PushCoreStats a{}; a.structSize = sizeof(PushCoreStats);
         const uint32_t n = pushmpc::CopyStatsPrefix(&a, core, uint32_t(sizeof(PushCoreStats)));
-        Check(n == PUSHCORE_STATS_SIZE_LIVE_MULT && pm::Rung2Available(a, true) && a.fgFast == 59, "rung 2 reader: VFG with the fast model loaded (new core): available");
+        Check(n == PUSHCORE_STATS_SIZE_SPANS && pm::Rung2Available(a, true) && a.fgFast == 59, "rung 2 reader: VFG with the fast model loaded (new core): available");
         Check(!pm::Rung2Available(a, false), "rung 2 reader: a failed stats call: not available");
         PushCoreStats noFast = a; noFast.vfgFastLoaded = 0;
         Check(!pm::Rung2Available(noFast, true), "rung 2 reader: VFG without the fast model (VFG Low, declined, test switch off): not available");

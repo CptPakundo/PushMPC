@@ -1,5 +1,5 @@
 // PushMPC's settings: the values, their words and their parsers. Pure (no OS call, no registry): Auto (Decide), the hosts and
-// the checks take a Settings as plain data; the stored copy (HKCU) is filter/src/PushMpcSettings.h LoadSettings / UpdateSettings.
+// the checks take a Settings as plain data; what is stored is read and written by stored.h over the same table.
 //
 // Words are case-insensitive, absent = the default; every word list is the generated one (schema/settings.json ->
 // settings_table.h), read through FromWord below. What each setting means to the user: docs/user-guide.md (the settings
@@ -35,11 +35,12 @@ enum class FgQuality { Low = 0, Medium = 1, High = 2, Auto = 3 };   // PushFlow:
 // then the upscaler level. A value set by hand wins
 enum class AutoPreset { Visuals = 0, Smoothness = 1 };   // what Auto spends the GPU on first (the page's combo order)
 // Frame generation method (pushcore PUSHCORE_FG_* + 1; Auto = by GPU family and budget)
-enum class FgMethod { Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFrc = 5, Nvof = 6, XeFg = 7, Vpl = 8, HelixFg = 9 };   // index - 1 = PUSHCORE_FG_*
+enum class FgMethod { VfgEma = -1, Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFrc = 5, Nvof = 6, XeFg = 7, Vpl = 8, HelixFg = 9 };   // index - 1 = PUSHCORE_FG_*. VfgEma: only a store typed by hand says it, for the pmml engines
 enum class VrrMode { Auto = 0, On = 1, Off = 2 };   // Auto: detected (NVIDIA G-SYNC state); On / Off: assume VRR / fixed refresh
 // RTX VSR on NVIDIA RTX; XeSS SR or Intel VSR on Intel when they fit; else FSR; Anime = AnimeModel through pmml. Auto: on
 // animation, the best fitting anime upscaler where RTX VSR is not
-enum class Upscaler { Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7, Dlss = 9 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only; 8: plain resize, reported only)
+enum class Upscaler { Off = -1, Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7, Dlss = 9 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only; 8: plain resize, reported only). Off: only settings.ini says it, for the portable engines
+enum class PortableMotion { Auto = 0, Blocks = 1, Nvof = 2, Hybrid = 3 };   // Auto: hybrid where NVIDIA optical flow is there, else the block matcher
 enum class UpscaleTarget { Screen = 0, P1440 = 1, K4 = 2, K5 = 3 };
 enum class CleanStrength { Subtle = 0, Balanced = 1, Strong = 2 };
 // Neural Rendering Auto's presets (registry NrAutoPreset). W4a: Custom's strength is shown as Light / Medium / Strong
@@ -85,8 +86,6 @@ enum class HdrToSdr { Auto = 0, Player = 1, PushMpc = 2 };   // HDR source, Wind
 enum class OsdMode { Off = 0, Brief = 1, Always = 2 };
 enum class OsdDetail { Basic = 0, Detailed = 1, Stats = 2 };   // P836: what the box holds (registry OsdDetail: Basic, Detailed, Stats)
 enum class OsdCorner { TopLeft = 0, TopRight = 1 };            // P873: where the box sits (registry OsdCorner: TopLeft, TopRight)
-inline OsdCorner ParseOsdCorner(std::wstring_view v) { return FromWord(settings::kWords_osdCorner, v, OsdCorner::TopLeft); }
-inline const wchar_t* OsdCornerStr(OsdCorner c) { return c == OsdCorner::TopRight ? L"TopRight" : L"TopLeft"; }
 enum class BatteryMode { Light = 0, Same = 1 };
 
 // osd Brief: about 3 s at start and on changes; onBattery Light: 2x at most, VSR level 2 at most, no Neural Rendering / deband
@@ -142,6 +141,23 @@ struct Settings {
     int fgBorderGuard = kAuto, fgAntiFlicker = kAuto, vsrStrength = kAuto, upscalerSharpness = kAuto, smartSr = kAuto, deblur = kAuto,
         videoDenoise = kAuto, hudProtect = kAuto, vfgFlowRes = kAuto, vfgHighFlowRes = kAuto, vfgMixedTiers = kAuto,
         vfgFastFallback = kAuto, flowQuality = kAuto, nvidiaFlowGrid = kAuto, amdFlowHalfRes = kAuto, implHud = kAuto, implSubtitle = kAuto, implRife = kAuto, implNis = kAuto;
+    // settings.ini alone has these (store ini), for the portable engines
+    int dedup = kAuto;           // kAuto (on), kOff, 1 = on: a repeated frame is recognised
+    int portableQuality = kAuto; // kAuto (balanced), 0 fast, 1 balanced, 2 high (8 px vectors at full size)
+    std::wstring portableDevice; // "" = Auto (the best Vulkan GPU), cpu (the CPU engine), a number or a part of a name; the file's bytes, one a character
+    PortableMotion portableMotion = PortableMotion::Auto;
+    int portableThreads = 0;     // 0 = all hardware threads (at most 16)
+    int transitionRules = kAuto; // kAuto (on), kOff, 1 = on: fades and dissolves get their own rules (mpv's Vulkan engine)
+    bool noiseFilter = false;    // the Mac's temporal noise filter (VideoToolbox, macOS 26): an optional extra, off unless asked
+    float noiseStrength = 0.5f;  // its strength on Apple's 0..1 scale: Subtle 0.25, Balanced 0.5, Strong 0.75
+    // the ML engines' own switches, options only (store none): one pass of the flow network for all timesteps (kAuto = the engine's choice),
+    // line-art protection, VFG-EMA's measured rows alone
+    int mlFlowOnce = kAuto; bool mlLineArt = false, mlVfgOnly = false;
+    // the folders Setup writes (read only, not on the page): pmml's runtime, PushFlow's models; every character, "" = none
+    std::wstring mlRuntime, mlModels;
+    // the Kodi add-on's own settings (store none: Kodi keeps them): HDR files enhanced (Kodi 22) / made SDR with frames (Kodi 21), its upscaler
+    // (0 Auto, 1 Kodi's scaler, 2 x2 test, 3 NIS, 4 FSR1, 5 anime), engine (0 Auto, 1 CPU, 2 GPU, 3 pushcore), display rate (0 = ask the system)
+    bool kodiHdr = true, kodiHdr21Sdr = false; int kodiUpscale = 0, kodiEngine = 0, kodiDisplayHz = 0;
     bool operator==(const Settings&) const = default;
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)
@@ -205,8 +221,6 @@ inline int HudLockValue(const Settings& s, bool supported)
 // ---- string forms (registry and the page)
 inline std::wstring ChoiceStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : std::to_wstring(v); }
 inline std::wstring OnOffStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : L"On"; }
-inline const wchar_t* NrPriorityStr(NrPriority p) { return p == NrPriority::Performance ? L"Performance" : L"Visuals"; }
-inline NrPriority ParseNrPriority(std::wstring_view v, NrPriority def) { return FromWord(settings::kWords_nrPriority, v, def); }
 inline const wchar_t* AutoPresetStr(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Smoothness" : L"Visuals"; }
 inline const wchar_t* AutoPresetLabel(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Prefer smoothness" : L"Prefer visuals"; }
 // Balanced (a third preset until 2026-12-03) reads as Visuals; Performance / PreferPerformance (the old name) as Smoothness
@@ -215,10 +229,8 @@ inline const wchar_t* FgQualityStr(FgQuality q) { return q == FgQuality::High ? 
 inline const wchar_t* FgMethodStr(FgMethod m) { switch (m) { case FgMethod::Vfg: return L"VFG"; case FgMethod::Dlssg: return L"DLSSG"; case FgMethod::PushFlow: return L"PushFlow"; case FgMethod::Fsr: return L"FSR"; case FgMethod::AmdFrc: return L"AMDFRC"; case FgMethod::Nvof: return L"NVOF"; case FgMethod::XeFg: return L"XeFG"; case FgMethod::Vpl: return L"VPL"; case FgMethod::HelixFg: return L"HELIXFG"; default: return L"Auto"; } }
 inline const wchar_t* FgMethodLabel(FgMethod m) { switch (m) { case FgMethod::Vfg: return L"NVIDIA VFG"; case FgMethod::Dlssg: return L"DLSS-G"; case FgMethod::PushFlow: return L"PushFlow"; case FgMethod::Fsr: return L"FSR FG"; case FgMethod::AmdFrc: return L"AMD FRC"; case FgMethod::Nvof: return L"NVOF FG"; case FgMethod::XeFg: return L"XeSS FG"; case FgMethod::Vpl: return L"Intel VPL FI"; case FgMethod::HelixFg: return L"HelixSR FG"; default: return L"Auto"; } }
 inline const wchar_t* VrrStr(VrrMode v) { return v == VrrMode::On ? L"On" : v == VrrMode::Off ? L"Off" : L"Auto"; }
-inline Upscaler ParseUpscaler(std::wstring_view v) { return FromWord(settings::kWords_upscaler, v, Upscaler::Auto); }
 inline const wchar_t* UpscalerStr(Upscaler u) { return u == Upscaler::Rtx ? L"RTX" : u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS" : u == Upscaler::IntelVsr ? L"IntelVSR" : u == Upscaler::Anime ? L"Anime" : u == Upscaler::Dlss ? L"DLSS" : L"Auto"; }
 inline const wchar_t* TargetStr(UpscaleTarget t) { return t == UpscaleTarget::P1440 ? L"1440p" : t == UpscaleTarget::K4 ? L"4K" : t == UpscaleTarget::K5 ? L"5K" : L"Screen"; }
-inline const wchar_t* StrengthStr(CleanStrength s) { return s == CleanStrength::Subtle ? L"Subtle" : s == CleanStrength::Balanced ? L"Balanced" : L"Strong"; }   // stored / option word
 // W4a: what the page and the logs show for Custom's strength (no preset name reused: Subtle / Balanced are NR Auto presets)
 inline const wchar_t* StrengthLabel(CleanStrength s) { return s == CleanStrength::Subtle ? L"Light" : s == CleanStrength::Balanced ? L"Medium" : L"Strong"; }
 // Custom's strength from a stored or option word: Subtle / Light, Balanced / Medium, anything else Strong (as before)
@@ -226,21 +238,14 @@ inline CleanStrength ParseStrength(std::wstring_view v) { return FromWord(settin
 inline const wchar_t* VsrStyleStr(VsrStyle v) { return v == VsrStyle::HighBitrate ? L"HighBitrate" : v == VsrStyle::Streaming ? L"Streaming" : v == VsrStyle::Standard ? L"Standard" : L"Auto"; }
 inline const wchar_t* VsrStyleLabel(VsrStyle v) { return v == VsrStyle::HighBitrate ? L"high bitrate (keeps detail)" : v == VsrStyle::Streaming ? L"streaming (cleans hardest)" : L"standard"; }
 inline const wchar_t* HdrBoostStr(HdrBoost b) { switch (b) { case HdrBoost::Off: return L"Off"; case HdrBoost::Low: return L"Low"; case HdrBoost::Medium: return L"Medium"; case HdrBoost::High: return L"High"; default: return L"Auto"; } }
-inline const wchar_t* HdrMethodStr(HdrMethod m) { return m == HdrMethod::Rtx ? L"RTX" : L"Auto"; }
 inline const wchar_t* HdrToSdrStr(HdrToSdr m) { return m == HdrToSdr::Player ? L"Player" : m == HdrToSdr::PushMpc ? L"PushMPC" : L"Auto"; }
 inline const wchar_t* DebandStrengthStr(DebandStrength d) { return d == DebandStrength::Low ? L"Low" : d == DebandStrength::High ? L"High" : d == DebandStrength::Anime ? L"Anime" : L"Medium"; }
 
-inline int ParseChoice(const std::wstring& s, int lo, int hi, int def)
+template <size_t N> int ParseChoice(const settings::Word (&list)[N], const std::wstring& s, int lo, int hi, int def)
 {
     if (s.empty()) return def;
     const long n = std::wcstol(s.c_str(), nullptr, 10);
-    return FromWord(settings::kWords_smoother, s, n >= lo && n <= hi ? int(n) : def);   // Auto / Off, else the leading number
-}
-// GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = the default (logic/picture/grain.h)
-inline double ParseGrainStrength(const std::wstring& s)
-{
-    wchar_t* end = nullptr; const double v = s.empty() ? 0.0 : std::wcstod(s.c_str(), &end);
-    return end != s.c_str() ? pm::grain::StrengthOf(v) : pm::grain::kStrengthDefault;
+    return FromWord(list, s, n >= lo && n <= hi ? int(n) : def);   // the row's words, else the leading number
 }
 // The one writer of the decimal settings: two decimals when they read back exactly (as a hand-edited value looks),
 // else the fewest significant digits that read back as the same float / double, so Load(Save(v)) == v
@@ -251,7 +256,6 @@ template <class T> std::wstring DecimalStr(T v)
     for (int p = 1; p <= kDigits && T(std::wcstod(b, nullptr)) != v; ++p) std::swprintf(b, kRoom, L"%.*g", p, double(v));
     return b;
 }
-inline std::wstring GrainStrengthStr(double v) { return DecimalStr(v); }
 inline int ParseOnOff(std::wstring_view v, int def) { return FromWord(settings::kWords_deband, v, def); }   // Auto / Off / On, 0 / 1: the same list for every such row
 // Neural Rendering, legacy names (registry CleanUp, option cleanup): Off or On (= Custom). Auto was a choice in older
 // versions; it is still accepted (old settings, scripts) and means Off: the general Auto never turns Neural Rendering on.
@@ -265,21 +269,6 @@ inline int ParseNeuralRendering(std::wstring_view v, int def)
 // Neural Rendering's own drop-down (registry NeuralRendering, option neural_rendering): Off | Auto | Custom; On / 1 =
 // Custom, 0 = Off. Auto here is Neural Rendering's own Auto (kNrAuto). Anything else keeps def.
 inline int ParseNrMode(std::wstring_view v, int def) { return FromWord(settings::kWords_cleanUp, v, def); }
-inline const wchar_t* NrModeStr(int v) { return v == kNrAuto ? L"Auto" : v == kNrCustom ? L"Custom" : L"Off"; }
-// The legacy mirror written next to NeuralRendering: Custom = On, NR's Auto = Auto (an older build and a Mac read that as
-// Off), Off = Off. On a Mac the same CleanUp key is the noise filter's switch
-inline const wchar_t* NrLegacyStr(int v) { return v == kNrCustom ? L"On" : v == kNrAuto ? L"Auto" : L"Off"; }
-// The stored setting: NeuralRendering (the drop-down) when present, else the legacy CleanUp (On = Custom, Auto = Off).
-// When CleanUp no longer matches NeuralRendering's mirror, something wrote CleanUp later (an older build, a script): it wins.
-inline int NrFromStored(const std::wstring& neuralRendering, const std::wstring& cleanUp)
-{
-    if (neuralRendering.empty()) return ParseNeuralRendering(cleanUp, kOff);
-    const int m = ParseNrMode(neuralRendering, kOff);
-    constexpr int kUnknown = 99;
-    const int legacy = ParseOnOff(cleanUp, kUnknown);   // 1 On, kAuto, kOff; kUnknown = absent or another word: ignored
-    const bool matches = legacy == kUnknown || (legacy == 1 && m == kNrCustom) || (legacy == kAuto && m == kNrAuto) || (legacy == kOff && m == kOff);
-    return matches ? m : ParseNeuralRendering(cleanUp, kOff);
-}
 // Neural Rendering Auto's preset words (registry NrAutoPreset, option neural_rendering_preset); anything else keeps def
 inline NrPreset ParseNrPreset(std::wstring_view v, NrPreset def) { return FromWord(settings::kWords_nrPreset, v, def); }
 inline const wchar_t* NrPresetStr(NrPreset p)
@@ -297,13 +286,6 @@ inline void ParseNrMenu(const std::wstring& s, int& mode, NrPreset& preset)
     const NrPreset p = ParseNrPreset(w, kNone);
     if (p != kNone) { mode = kNrAuto; preset = p; return; }
     if (w.size() == s.size()) mode = ParseNrMode(s, mode);   // auto-<unknown> keeps both
-}
-// The stored menu: NeuralRendering / CleanUp (NrFromStored) and NrAutoPreset (absent or unknown = Balanced, so a stored Auto from
-// before the presets reads as Balanced)
-inline void NrMenuFromStored(const std::wstring& neuralRendering, const std::wstring& cleanUp, const std::wstring& autoPreset, int& mode, NrPreset& preset)
-{
-    mode = NrFromStored(neuralRendering, cleanUp);
-    preset = ParseNrPreset(autoPreset, NrPreset::Balanced);
 }
 // W4a: the page's Neural Rendering combo: 0 Off, 1..4 the presets Subtle / Balanced / Transformative / Maximum (each runs
 // NR's own Auto), 5 Custom
@@ -382,7 +364,5 @@ inline float ParseNrUnit(const std::wstring& s)
     wchar_t* end = nullptr; const double v = std::wcstod(s.c_str(), &end);
     return end != s.c_str() && NrUnit(float(v)) ? float(v) : -1.0f;
 }
-inline std::wstring NrUnitStr(float v) { return NrUnit(v) ? DecimalStr(v) : std::wstring(); }
-inline constexpr size_t kHdrCurveIdMax = 15;   // the core's id field holds 15 chars + NUL (pushcore_abi.h PushCoreSettings::hdrCurve[16])
 
 }  // namespace pm

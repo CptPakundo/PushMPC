@@ -781,8 +781,7 @@ void CPushMpcFilter::AutoLoop()
         const uint32_t serial = g_settingsSerial.load();
         if (serial != m_settingsSeen || tick % pm::step::kParams.settingsReadTicks == 0) {
             m_settingsSeen = serial;
-            s = pm::LoadSettings();
-            std::wstring e; if (EnvStr(L"Enable", e)) s.enable = _wtoi(e.c_str()) != 0;
+            s = UserSettings();
         }
         // the artifact meter (shadow mode) samples only while a rule it would key is on Auto
         // W3c-2: and while Neural Rendering is on its Auto (the meter's cut-closed shots are its hold's cut signal at 1x)

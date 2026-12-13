@@ -45,12 +45,23 @@
 //   source, subframe, kind (0 real, 1 generated) and the RGBA8 pixels); scored by tests/hud-lock-score.py
 // --synth-hdr 1[,PEAK,CLL,FALL]: (optional: the stream's static metadata; OUTPUT META prints the core's output metadata) with synthetic:WxH, a static P010 PQ BT.2020 frame instead: top half a grey ramp (PQ 0.05..10000 nits,
 //   linear in PQ code across x), bottom half BT.2020 R, G, B at 10000 nits and R at 1000 nits (HDR curve proof, HDRC-2d2b2)
-// --drawn K: the synthetic source holds each picture for K frames (drawings on twos, threes). With --check 1, --cut N (a multiple
+// --disc 0: no submit carries the discontinuity flag, not the first one and not the one after a --step-at seek: the resets inside the core
+//   alone must start the stream over
+// --step-out S: a --step-mode 1 seek flushes as soon as source frame S is out, whatever waits behind it; with S the last frame whose
+//   look-ahead is complete at --step-at, every run shows and drops the same frames
+// --prepared 1: every synthetic picture is made before the first submit, and the end of the stream is told with pushcore_drain. With
+//   PUSHMPC_TEST_OFF=idle no gap between two submits counts as a pause, so this PC's load cannot change which frames are planned together
+// --drawn K[,AT:M ...]: the synthetic source (a --scene too) holds each picture for K frames (drawings on twos, threes), from source AT for M. With --check 1, --cut N (a multiple
 //   of K) and PUSHMPC_TEST_OFF=vetoes,budget the source repair lays its span streams' pictures over the held frames right before the
 //   cut: the REPAIR line says whether each is the one whole picture before the cut (PUSHMPC_SPAN_STREAM=flow | fsr | frc picks the stream)
+// --flash N: from frame N on the synthetic picture is 60 codes brighter, the same shot (the jump into a flash, with Flash protection on)
+// --flash-len L: the flash of --flash lasts L frames (1: the flash frame Flash protection holds whole); without it, to the end
+// --redraw K: a patch of the synthetic picture is drawn anew every K frames while the square goes on moving (drawings on twos over a moving
+//   layer: the drawn evidence of the hold compose needs about 50 such frames, then line art and the patch itself are held)
 // --runtime DIR: PushCoreConfig.runtimeDir (PushFlow's files in DIR\pushflow)
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/hud_scene.h"
+#include "engine/src/frame_spans.h"   // the span block's rule (SpanFault)
 
 #define NOMINMAX
 #include <windows.h>
@@ -307,6 +318,30 @@ bool savePng(const std::wstring& path, const uint8_t* rgba, uint32_t w, uint32_t
 using pushmpc::hud::scene::HudScene;   // Live HUD Lock's synthetic scenes (--scene), pushmpc/hud_scene.h
 }  // namespace
 
+// --spans 1: every span block the loop sees, held against the rule; the frame with the most spans is the one shown
+struct SpanLook {
+    uint64_t seen = 0, looked = 0, faults = 0; std::string first; PushCoreStats best{}, last{};
+    void look(const PushCoreStats& s) {
+        if (s.structSize < PUSHCORE_STATS_SIZE_SPANS || s.spanFrames == seen) return;
+        seen = s.spanFrames; ++looked; last = s;
+        const char* fault = pushmpc::core::SpanFault(s.spans, s.spanCount, s.spanSubmit100ns, s.spanSeen100ns, 1e4 * std::max({ 0.0, s.spanClockErrorMs[0], s.spanClockErrorMs[1] }));
+        if (*fault && !faults++) first = std::format("{} at source frame {}", fault, s.spanFrame);
+        if (*fault ? faults == 1 : !faults && s.spanCount >= best.spanCount) best = s;
+    }
+    bool report() const {
+        namespace sc = pushmpc::stagecost;
+        std::cout << std::format("SPANS {} of {} measured frames looked at, {} with a fault{}; {} spans outside their CPU window; clock error: graph queue {:.4f} ms, host queue {:.4f} ms ({})\n", looked, seen, faults,
+                                 faults ? " (" + first + ")" : "", last.spanOutside, last.spanClockErrorMs[0], last.spanClockErrorMs[1], last.spanClockTied ? "one offset for both" : "its own offset, from the CPU's times");
+        std::cout << std::format("SPANS source frame {}: {:.3f} ms from its submit to its last result; ms after the submit:\n", best.spanFrame, double(best.spanSeen100ns - best.spanSubmit100ns) / 1e4);
+        for (uint32_t i = 0; i < best.spanCount; ++i) {
+            const auto& x = best.spans[i]; const int parent = sc::kStages[x.stage].parent;
+            std::cout << std::format("SPAN {:<10} {:<5} {:9.3f} .. {:9.3f} = {:8.3f}{}\n", sc::Name(int(x.stage)), x.queue ? "host" : "graph", double(x.begin100ns - best.spanSubmit100ns) / 1e4,
+                                     double(x.end100ns - best.spanSubmit100ns) / 1e4, double(x.end100ns - x.begin100ns) / 1e4, parent < 0 ? std::string() : std::format("  inside {}", sc::Name(parent)));
+        }
+        return looked && !faults && !last.spanOutside;
+    }
+};
+
 int wmain(int argc, wchar_t** argv) {
     bool hdrDisplay = false;   // --hdr-display 1: an HDR presenter (HDR sources stay HDR10, PQ BT.2020)
     if (argc < 3) {
@@ -346,16 +381,17 @@ int wmain(int argc, wchar_t** argv) {
     // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr|dlss): the filter's route
     bool useSettings = false, pinned = false;
     pm::wire::Values pins;   // --setting: each wired row's pinned value, Auto (kUnset) by default
-    bool animeWanted = false;
+    bool animeWanted = false, srAsked = false;   // srAsked: --srmethod / --anime named the upscaler; another one running is a FAIL
     // G10: --adapter nvidia (default) | intel | amd | any | warp (Windows' software GPU, sets PUSHMPC_TEST_WARP=1 for pushcore);
     // <video> = synthetic:WxH = no file: a textured square moving over a textured background, a hard cut at --cut N
     // (default 0 = none), 30 fps; --check 1 reads every output back and checks the square's position in the generated
     // frames and the hold on the cut pair; --selftest xefg|xess|ivsr|vpl|bridge|all runs pushcore_selfTest on the adapter
     // (--record 1 stores the hardware results; tools/pushcore_selftest is the stand-alone version)
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
+    SpanLook spanLook; bool spanCheck = false;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
-    uint64_t cutAt = 0, drawn = 1; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false;
-    uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
+    std::vector<std::pair<uint64_t, uint64_t>> drawnFrom; uint64_t cutAt = 0, drawn = 1, flashAt = 0, flashLen = UINT64_MAX, redraw = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
+    uint64_t stepAt = 0, stepOut = UINT64_MAX, shown = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
     std::vector<std::pair<uint64_t, std::function<void(PushCoreSettings&)>>> live;   // TEST ONLY --nr-dials-at / --hdrcurve-at / --multiplier-at: the live changes (after source N)
     PushCoreSettings ps{};
@@ -373,15 +409,22 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--q") { ps.vfgQuality = uint32_t(_wtoi(v.c_str())); ps.fgTier = ps.vfgQuality; continue; }
         if (k == L"--srq") { const int q = _wtoi(v.c_str()); ps.sr = q > 0; ps.srQuality = q > 0 ? uint32_t(q) : 2u; continue; }
-        if (k == L"--srmethod") {   // the name at index PUSHCORE_SR_METHOD_* (unknown: RTX)
+        if (k == L"--srmethod") {   // the name at index PUSHCORE_SR_METHOD_* (an unknown name: "unknown option" below)
             static const wchar_t* const names[] = {L"rtx", L"fsr", L"nis", L"xess", L"ivsr", nullptr, nullptr, nullptr, L"dlss"};
-            ps.srMethod = PUSHCORE_SR_METHOD_RTX;
-            for (uint32_t i = 0; i < std::size(names); ++i) if (names[i] && v == names[i]) ps.srMethod = i;
-            continue;
+            uint32_t i = 0; while (i < std::size(names) && !(names[i] && v == names[i])) ++i;
+            if (i < std::size(names)) { useSettings = srAsked = true; ps.srMethod = i; continue; }
         }
         if (k == L"--adapter" || k == L"--vendor") { adapterPick = v; continue; }
         if (k == L"--cut") { cutAt = uint64_t(_wtoi64(v.c_str())); continue; }
-        if (k == L"--drawn") { drawn = uint64_t(std::max(1, _wtoi(v.c_str()))); continue; }
+        if (k == L"--flash") { flashAt = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--flash-len") { flashLen = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--redraw") { redraw = uint64_t(_wtoi64(v.c_str())); continue; }
+        if (k == L"--drawn") {
+            drawn = uint64_t(std::max(1, _wtoi(v.c_str())));
+            for (size_t c = v.find(L','); c != std::wstring::npos; c = v.find(L',', c + 1))
+                drawnFrom.emplace_back(uint64_t(_wtoi(v.c_str() + c + 1)), uint64_t(std::max(1, _wtoi(v.c_str() + v.find(L':', c) + 1))));
+            continue;
+        }
         if (k == L"--synth-hdr") { synHdr = _wtoi(v.c_str()) != 0; swscanf_s(v.c_str(), L"%*d,%f,%f,%f", &synMeta[0], &synMeta[1], &synMeta[2]); continue; }
         if (k == L"--check") { checkMotion = _wtoi(v.c_str()) != 0; continue; }
         if (k == L"--selftest") { selfTest = v; continue; }
@@ -467,7 +510,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--anime") {   // test switch: the anime upscaler (srMethod PMML), model by PUSHCORE_ANIME_SR_* index
             useSettings = true;
-            ps.sr = 1; ps.srMethod = PUSHCORE_SR_METHOD_PMML; ps.animeSrModel = uint32_t(_wtoi(v.c_str())); animeWanted = true;
+            ps.sr = 1; ps.srMethod = PUSHCORE_SR_METHOD_PMML; ps.animeSrModel = uint32_t(_wtoi(v.c_str())); animeWanted = srAsked = true;
             continue;
         }
         if (k == L"--subtitles") { useSettings = true; ps.subtitleHold = _wtoi(v.c_str()); continue; }
@@ -496,6 +539,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (k == L"--holdflags") { useSettings = true; ps.holdFlags = uint32_t(std::wcstoul(v.c_str(), nullptr, 0)); continue; }   // PUSHCORE_HOLD_* (signs 4 needs --held 1)
         if (k == L"--scene") { if (!hud.set(utf8(v))) { std::cout << "unknown scene " << utf8(v) << "\n"; return 2; } hudWanted = true; continue; }
+        if (k == L"--spans") { spanCheck = _wtoi(v.c_str()) != 0; continue; }   // the span block of every source frame checked (SpanFault), the fullest one shown
         if (k == L"--fine") { fine = uint32_t(std::clamp(_wtoi(v.c_str()), 1, 16)); continue; }
         if (k == L"--dump") { dumpFrom = _wtoi64(v.c_str()); continue; }
         if (k == L"--runtime") { runtimeOpt = v; continue; }
@@ -521,6 +565,9 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
         else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
         else if (k == L"--disc-at") discAt = uint64_t(_wtoi64(v.c_str()));   // P675g TEST ONLY, see discAt
+        else if (k == L"--step-out") stepOut = uint64_t(_wtoi64(v.c_str()));
+        else if (k == L"--prepared") prepared = _wtoi(v.c_str()) != 0;
+        else if (k == L"--disc") flagged = _wtoi(v.c_str()) != 0;
         else if (k == L"--step-mode") stepMode = unsigned(_wtoi(v.c_str()));   // 1 seek (flush), 2 drain + reload (seamless swap), 3 drain before the close
         else if (k == L"--idle") idleMs = unsigned(_wtoi(v.c_str()));   // keep the open core idle this long before the close (idle cost)
         else if (k == L"--save") {
@@ -619,6 +666,10 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
         }
+        void redrawn(uint64_t drawing, std::vector<uint8_t>& img) const {   // --redraw: a patch above the square's path, no drawing a shift of another
+            for (uint32_t y = H / 16; y < H / 16 + S; ++y) for (uint32_t x = W / 2; x < W / 2 + S; ++x)
+                std::fill_n(&img[(size_t(y) * W + x) * 3], 3, uint8_t((((x / 8) * 73) ^ ((y / 8) * 151) ^ (drawing * 199) ^ ((x / 8) * (y / 8) * (drawing + 3))) % 8 * 36));
+        }
         void nv12(const std::vector<uint8_t>& rgb, uint8_t* dst, uint32_t pitch) const {   // BT.709 limited range
             auto Y = [&](const uint8_t* p) { return 16.0 + 219.0 * (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0; };
             for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) dst[size_t(y) * pitch + x] = uint8_t(std::lround(Y(&rgb[(size_t(y) * W + x) * 3])));
@@ -697,12 +748,22 @@ int wmain(int argc, wchar_t** argv) {
     }
     bool eof = false;
     double decodeMs = 0; uint64_t decodedCount = 0;
+    auto drawingOf = [&](uint64_t i) { uint64_t at = 0, k = drawn; for (const auto& [a, m] : drawnFrom) if (i >= a) { at = a; k = m; } return at + (i - at) / k * k; };
+    auto synRgb = [&](uint64_t i) {   // the synthetic picture of source frame i (the HDR one is static: --synth-hdr)
+        std::vector<uint8_t> rgb;
+        const double drawnAt = double(drawingOf(i));
+        if (synHdr) {}
+        else if (hudWanted) hud.rgb(drawnAt / double(fine), rgb);
+        else syn.rgb(drawnAt, cutAt && i >= cutAt ? 1 : 0, rgb);
+        if (redraw && !rgb.empty()) syn.redrawn(i / redraw, rgb);
+        return rgb;
+    };
+    std::vector<std::vector<uint8_t>> pictures;   // --prepared
+    if (synthetic && prepared) for (uint64_t i = 0; i < maxFrames; ++i) pictures.push_back(drawingOf(i) != i ? pictures.back() : synRgb(i));
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
-            std::vector<uint8_t> rgb;
-            if (synHdr) {}
-            else if (hudWanted) hud.rgb(double(synIndex) / double(fine), rgb);
-            else syn.rgb(double(synIndex / drawn * drawn), cutAt && synIndex >= cutAt ? 1 : 0, rgb);
+            std::vector<uint8_t> rgb = synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex);
+            if (flashAt && synIndex >= flashAt && synIndex - flashAt < flashLen) for (uint8_t& c : rgb) c = uint8_t(std::min(255, c + 60));
             D3D11_MAPPED_SUBRESOURCE m{};
             if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_WRITE, 0, &m))) return false;
             if (synHdr) syn.p010(static_cast<uint8_t*>(m.pData), m.RowPitch); else syn.nv12(rgb, static_cast<uint8_t*>(m.pData), m.RowPitch);
@@ -897,6 +958,7 @@ int wmain(int argc, wchar_t** argv) {
     // G10 --check: the square's position in each generated frame against the interpolation of its two real neighbours'
     // positions (measured in the real outputs), and on the cut pair the hold (each generated frame = one of the pair's real
     // frames, not a blend across the cut)
+    const uint64_t edgeAt = cutAt ? cutAt : flashAt;
     struct CheckState {
         std::map<uint64_t, std::vector<uint8_t>> real;              // source index -> real output
         std::vector<std::pair<PushCoreFrame, std::vector<uint8_t>>> pendingGen;
@@ -937,10 +999,10 @@ int wmain(int argc, wchar_t** argv) {
             if (chk.posErr.back() > 4.0 * std::max(1.0, double(oi.width) / double(si.width))) std::cout << std::format("CHECK source {} subframe {}: square {:.2f} px off\n", k, g.subframe, chk.posErr.back());
         }
         chk.pendingGen.clear();
-        if (const auto a = chk.real.find(cutAt - drawn); drawn > 1 && k < cutAt && a != chk.real.end()) {   // --drawn: a held frame right before the cut
+        if (const auto a = chk.real.find(edgeAt - drawn); drawn > 1 && edgeAt && k < edgeAt && a != chk.real.end()) {   // --drawn: a held frame right before the cut or flash
             const double p = psnr8(img, a->second);
             ++(p >= 45.0 ? chk.repairOk : chk.repairBad);
-            std::cout << std::format("REPAIR held frame {} before the cut at {}: PSNR to the picture it holds {:.1f} dB{}\n", k, cutAt, p, p >= 45.0 ? "" : " (a mix of two shots)");
+            std::cout << std::format("REPAIR held frame {} before the {} at {}: PSNR to the picture it holds {:.1f} dB{}\n", k, cutAt ? "cut" : "flash", edgeAt, p, p >= 45.0 ? "" : " (a mix of two shots)");
         }
         chk.real[k] = std::move(img);
         if (chk.real.size() > 4) chk.real.erase(chk.real.begin());
@@ -951,6 +1013,7 @@ int wmain(int argc, wchar_t** argv) {
         if (f.width != oi.width || f.height != oi.height || !f.texture) ++sizeErrors;
         imm4->Wait(f.readyFence, f.readyValue);           // GPU-side wait for the graph's output
         imm->CopyResource(backbuffer.Get(), f.texture);   // the presenter's one pass
+        if (f.kind == PUSHCORE_FRAME_REAL) shown = f.sourceIndex;
         const bool snap = save.count(f.sourceIndex) != 0;
         if (grayWidth && gray) {   // motion analysis: the output's luma, box-downscaled
             imm->CopyResource(staging.Get(), backbuffer.Get());
@@ -1054,20 +1117,21 @@ int wmain(int argc, wchar_t** argv) {
     // P423 TEST ONLY (--step-at/--step-mode): a seek, a seamless swap (drain + reload) or a drain before the close in the run
     uint64_t srcBase = 0, flushAt = 0; bool nextDisc = false, stepDone = false;
     auto drainFn = reinterpret_cast<int (*)(PushCore*, uint32_t)>(GetProcAddress(dll, "pushcore_drain"));
-    auto pumpOut = [&]() -> bool {
-        uint32_t n = 0; if (api->poll(core, got, 32, &n, 2) != PUSHCORE_OK) return false;
+    auto pumpOut = [&](uint32_t most = 32) -> bool {
+        uint32_t n = 0; if (api->poll(core, got, most, &n, 2) != PUSHCORE_OK) return false;
         for (uint32_t i = 0; i < n; ++i) { got[i].sourceIndex += srcBase; if (!present(got[i])) return false; }
         return true;
     };
     auto pending = [&] { PushCoreStats s{}; s.structSize = sizeof(s); api->stats(core, &s); return s.pendingFrames; };
     auto step = [&]() -> bool {
         const auto t0 = Clock::now();
-        if (stepMode == 1) {   // seek: out until only the held frame (if any) is inside, then flush
-            while (pending() > 1 && msBetween(t0, Clock::now()) < 200) if (!pumpOut()) return false;
+        if (stepMode == 1) {   // seek: out until only the held frame (if any) is inside, or up to --step-out's frame, then flush
+            if (stepOut != UINT64_MAX) { while (shown < stepOut) if (!pumpOut(1)) return false; }
+            else while (pending() > 1 && msBetween(t0, Clock::now()) < 200) if (!pumpOut()) return false;
             const uint64_t left = pending();
             if (api->flush(core) != PUSHCORE_OK) return false;
             flushAt = submitted; nextDisc = true;
-            std::cout << std::format("STEP seek after source {}: {} frame(s) inside at the flush ({:.0f} ms)\n", submitted, left, msBetween(t0, Clock::now()));
+            std::cout << std::format("STEP seek after source {}: {} frame(s) inside at the flush, {} shown ({:.0f} ms)\n", submitted, left, shown, msBetween(t0, Clock::now()));
             return true;
         }
         if (!drainFn) { std::cout << "STEP: no pushcore_drain\n"; return false; }
@@ -1090,6 +1154,7 @@ int wmain(int argc, wchar_t** argv) {
         // ingest: one decoded frame at a time, as soon as the graph has a free slot
         if (haveFrame && submitted < maxFrames && api->canSubmit(core)) {
             if (discAt && submitted == discAt && !stepDone) nextDisc = true;   // P675g TEST ONLY (--disc-at): stays set over BUSY resubmits until OK
+            const uint32_t disc = flagged && (submitted == 0 || nextDisc) ? PUSHCORE_SUBMIT_DISCONTINUITY : 0;
             const int64_t pts = synthetic ? (fine > 1 ? int64_t(synIndex) * 10000000 / (30 * int64_t(fine)) : int64_t(synIndex) * 333333) + 10000000 : av_rescale_q(decoded->best_effort_timestamp, st->time_base, AVRational{1, 10000000});
             const auto t = Clock::now();
             int r;
@@ -1103,13 +1168,13 @@ int wmain(int argc, wchar_t** argv) {
                 tm.presentLead100ns = 0; tm.fgLevel = std::max(fgLevelOpt, 0);
                 for (const auto& [at, lv] : fgLevelAt) if (submitted >= at) tm.fgLevel = lv;   // P490: live level schedule
                 for (const auto& [at, pk] : pairKAt) if (submitted >= at) tm.pairMultiplier = uint32_t(pk);   // CAD-4a: per-pair k schedule
-                r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm)
+                r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, disc, &tm)
                               : api->submit2(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
-                                             pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm);
+                                             pts, disc, &tm);
             } else
-            r = synthetic ? api->submit(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0)
+            r = synthetic ? api->submit(core, synTex.Get(), 0, pts, disc)
                                     : api->submit(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
-                                                  pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0);
+                                                  pts, disc);
             { const double d = msBetween(t, Clock::now()); submitMs += d; if (submitted && d > submitMax) { submitMax = d; submitMaxAt = submitted; } }
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
@@ -1154,6 +1219,7 @@ int wmain(int argc, wchar_t** argv) {
             ++busy;
         }
         const bool moreToSubmit = haveFrame && submitted < maxFrames;
+        if (prepared && !moreToSubmit && drainFn) drainFn(core, 1);
         uint32_t n = 0;
         if (api->poll(core, got, 32, &n, queue.empty() ? 2 : 0) != PUSHCORE_OK) { std::cout << "POLL FAILED: " << api->lastError(core) << "\n"; failed = true; break; }
         for (uint32_t i = 0; i < n; ++i) { got[i].sourceIndex += srcBase; queue.push_back(got[i]); }
@@ -1176,6 +1242,7 @@ int wmain(int argc, wchar_t** argv) {
             queue.pop_front();
         }
         PushCoreStats s{}; s.structSize = sizeof(s); api->stats(core, &s);
+        if (spanCheck) spanLook.look(s);
         subtitleMax = std::max(subtitleMax, s.subtitleHoldPixels); subtitleSamples += s.subtitleHoldPixels > 0 ? 1 : 0;
         if (useSettings && ps.hudLock) { hudMax = std::max(hudMax, s.hudLockPixels); ++hudPolls; if (s.hudLockState == 1) { ++hudComposingPolls; hudLastComposing = uint32_t(submitted); } }
         if (!moreToSubmit && queue.empty() && s.pendingFrames == 0 && s.leasesOut == 0) break;
@@ -1214,7 +1281,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (stepMode) std::cout << std::format("STEP summary mode {} at {}: seekDropped {}\n", stepMode, stepAt, seekDropped);
     uint64_t expected = heldOn ? presentedCount : submitted ? 1 - seekDropped : 0;
-    if (!heldOn) for (size_t i = 1; i < perSourceM.size(); ++i) expected += perSourceM[i];   // P423: minus the sources a TEST ONLY seek dropped
+    if (!heldOn) for (size_t i = 1; i < perSourceM.size(); ++i) expected += flushAt && i == flushAt ? 1 : perSourceM[i];   // P423: minus the sources a TEST ONLY seek dropped; after it one picture, as at the start
     if (heldOn) {
         // output steps on the 1/k grid of the source interval: on-grid share, the step histogram
         const double grid = sourcePts.size() > 1 ? double(sourcePts.back() - sourcePts.front()) / double(sourcePts.size() - 1) / m : 1;
@@ -1231,6 +1298,7 @@ int wmain(int argc, wchar_t** argv) {
         "RESULT source={} outputs={} real={} generated={} skippedGenerated={} expectedOutputs={} countMismatches={} orderErrors={} ptsErrors={} sizeErrors={} pngs={} pngFailures={}\n",
         submitted, presentedCount, real, generated, s.skippedGenerated, expected, countMismatch, orderErrors, ptsErrors, sizeErrors, pngs, pngFail);
     outputMeta(" end");
+    const bool spansBad = spanCheck && !spanLook.report();
     std::cout << std::format("CUTS held by the cut guard (pushcore stats, read back): {}\n", s.cutGuardCuts);
     std::cout << std::format("SUBTITLE HOLD state {} (0 off, 1 running, 2 unavailable, 3 not in this graph, 4 Auto waiting for text); pixels held: last {}, max {}; loop samples with pixels {}\n",
                              s.subtitleHoldState, s.subtitleHoldPixels, subtitleMax, subtitleSamples);
@@ -1252,7 +1320,7 @@ int wmain(int argc, wchar_t** argv) {
         std::vector<double> e = chk.posErr; std::sort(e.begin(), e.end());
         const double med = e.empty() ? -1 : e[e.size() / 2], p90 = e.empty() ? -1 : e[std::min(e.size() - 1, size_t(0.9 * double(e.size())))];
         const double tol = 2.0 * std::max(1.0, double(oi.width) / double(si.width));   // 2 source pixels
-        checkPass = m == 1 || (!e.empty() && med <= tol && (!cutAt || cutAt >= submitted || (chk.holdsBad == 0 && chk.holdsOk > 0))) && chk.repairBad == 0 && (drawn == 1 || !cutAt || chk.repairOk == drawn - 1);
+        checkPass = m == 1 || (!e.empty() && med <= tol && (!cutAt || cutAt >= submitted || (chk.holdsBad == 0 && chk.holdsOk > 0))) && chk.repairBad == 0 && (drawn == 1 || !edgeAt || chk.repairOk == drawn - 1);
         std::cout << std::format("CHECK generated frames checked {}: square position error median {:.2f} p90 {:.2f} px (tolerance {:.1f}), no square {}; cut pair {}: held {} not held {}; "
                                  "cuts counted {}\n", chk.gens, med, p90, tol, chk.noSquare, cutAt, chk.holdsOk, chk.holdsBad, s.cutGuardCuts);
     }
@@ -1271,12 +1339,15 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << std::format("GRAPH ran on WARP: {} (frame generation {}, {} generated frames, {} real)\n",
                                  m > 1 && generated > 0 && s.fgBackend != PUSHCORE_FG_NONE ? "yes" : (m == 1 && real > 0 ? "yes, without frame generation" : "no"),
                                  s.fgBackend, generated, real);
-    const bool animeOk = !animeWanted || (s.srMethod == PUSHCORE_SR_METHOD_PMML && s.animeSrModel == ps.animeSrModel && s.animeSrMs > 0);
+    // the upscaler asked (--srmethod / --anime) is the one that ran: a stand-in under the asked name is a FAIL (RTX VSR through ZLUDA is RTX VSR)
+    const bool sameSr = s.srMethod == ps.srMethod || (ps.srMethod == PUSHCORE_SR_METHOD_RTX && s.srMethod == PUSHCORE_SR_METHOD_ZLUDA_VSR);
+    const bool srOk = !srAsked || !ps.sr || (sameSr && (!animeWanted || (s.animeSrModel == ps.animeSrModel && s.animeSrMs > 0)));
+    if (srAsked && ps.sr) std::cout << std::format("UPSCALER asked {} ran {}{}\n", ps.srMethod, s.srMethod, srOk ? "" : ": NOT the asked upscaler");
     if (animeWanted)
         std::cout << std::format("ANIME requested model {}: running model {} (upscaler {}){}\n", ps.animeSrModel, int(s.animeSrModel), s.srMethod,
-                                 animeOk ? "" : ": NOT the anime upscaler");
+                                 srOk ? "" : ": NOT the anime upscaler");
     const bool pass = !failed && submitted > 1 && countMismatch == 0 && orderErrors == 0 && ptsErrors == 0 && sizeErrors == 0 &&
-                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && animeOk;
+                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && srOk && !spansBad;
     std::cout << (pass ? "PASS" : "FAIL") << "\n";
 
     if (idleMs) { std::cout << "IDLE " << idleMs << " ms (core open, no frames)" << std::endl; Sleep(idleMs); std::cout << "IDLE done" << std::endl; }

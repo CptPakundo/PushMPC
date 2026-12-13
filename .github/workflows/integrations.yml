@@ -57,7 +57,7 @@ on:
     branches: ['track/**']   # each group names its own below (job pick)
     paths: ['integrations/**', 'logic/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
             'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml',
-            'app/**', 'schema/**', 'platform/**', 'filter/src/PushMpcSettings.h', 'pushmpc/include/**', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd']
+            'app/**', 'schema/**', 'platform/**', 'filter/src/PushMpcSettings.h', 'pushmpc/include/**', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd', '.github/actions/apt/**']
 
 concurrency:
   # "-run-": the workflows job release calls (vlc-plugin.yml, kodi-addon.yml, mpv.yml) put the caller's name in their own groups.
@@ -1110,10 +1110,10 @@ jobs:
         with: { name: t4-linux-x86_64, path: dist }
       - uses: actions/cache@v4
         with: { path: ~/.local/share/flatpak, key: flatpak-io.mpv.Mpv-v1 }
+      - { uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: mpv flatpak ffmpeg, recommends: true } }
       - name: Ubuntu's mpv (no VapourSynth expected), flatpak, test clip
         timeout-minutes: 8
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq mpv flatpak ffmpeg >/dev/null
           dpkg -s mpv | grep -E '^(Version|Depends)' | tee /tmp/versions.txt
           mpv --no-config --vf=help | grep -q vapoursynth && echo "Ubuntu mpv: VapourSynth yes" | tee -a /tmp/versions.txt || echo "Ubuntu mpv: VapourSynth NO" | tee -a /tmp/versions.txt
           curl -fsSL --retry 3 -o /tmp/clip.mp4 "$CLIP_URL"
@@ -2257,9 +2257,9 @@ jobs:
         with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: '${{ steps.hook.outputs.run }}', github-token: '${{ github.token }}' }
       - name: The libavfilter builds carry the layout probe (the hook built below refuses builds without it)
         run: sh mpvnative/hook/check-probe.sh "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so
+      - { uses: ./.github/actions/apt, with: { packages: libmpv-dev flatpak } }
       - name: Build the hook, the preload and the self-test host (compile check first)
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libmpv-dev flatpak >/dev/null
           K="$RUNNER_TEMP/kit"; F="$RUNNER_TEMP/from"; mkdir -p "$K" "$F"
           cp "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so "$RUNNER_TEMP"/h/hook/libpushmpc_engine.so "$F/"
           # as shipped: built on Debian 12 with the GLIBC_2.35 ceiling (build-hook-c.sh); a runner build needed GLIBC_2.38

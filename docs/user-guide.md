@@ -111,7 +111,7 @@ gets a short test picture to check that PushMPC really makes extra frames there:
   it. Otherwise it uses the graphics chip, and if that isn't possible, the processor.
 - **Auto aims for** (Prefer visuals or Prefer smoothness) isn't available on a Mac yet, in any of these players.
 - Noise reduction (Experimental, off by default): on macOS 26, mpv, IINA and Plex can use Apple's own video noise
-  filter. Turn it on with `CleanUp=On` in `~/.config/pushmpc/settings.ini`; `CleanUpStrength=Subtle`, `Balanced` (the
+  filter. Turn it on with `NoiseFilter=On` in `~/.config/pushmpc/settings.ini`; `NoiseFilterStrength=Subtle`, `Balanced` (the
   default) or `Strong` sets how hard it works. It stays off unless you turn it on, because film grain is part of the
   picture. It hasn't run on a real Mac yet. VLC doesn't use it, and neither does IINA when it plays without hardware
   decoding.

@@ -1,6 +1,6 @@
 # The Windows core build (pushcore, the filter, the updater, the VapourSynth plugin). The build steps are the pushmpc-core
 # action (.github/actions/pushmpc-core), the packaging the pushmpc-package action. Two shapes, the same steps:
-#   called (with source_ref: release.yml, intel-video.yml)   core-cache (Linux) looks the output up under a hash of its
+#   called (with source_ref: release.yml, vendor.yml)   core-cache (Linux) looks the output up under a hash of its
 #                inputs (.github/actions/pushmpc-core/key.sh); on a hit the core job is skipped; otherwise it builds and
 #                hands the output on as the core-build artifact. The caller takes it with the core-out action.
 #   on its own (no source_ref: a push to track/** that touches the Windows build, or `gh workflow run core.yml --ref

@@ -1,6 +1,7 @@
 // PushMPC: the RTX 20 DLSS-G port (see PushCoreDlssgPort.h).
 #include "PushCoreDlssgPort.h"
 #include "veyra/Log.h"
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 
 #include <bcrypt.h>
 #include <algorithm>
@@ -15,15 +16,6 @@ namespace pmport {
 namespace {
 std::once_flag gOnce;
 PortState gState;
-
-std::string narrow(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
 
 // SHA-256 of a file, lower-case hex; empty on any error
 std::string sha256File(const std::filesystem::path& p)
@@ -66,10 +58,10 @@ bool mapNgxCore(std::string& why)
     }
     const std::filesystem::path core = std::filesystem::path(dir) / L"_nvngx.dll";
     if (!LoadLibraryExW(core.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-        why = std::format("the NGX core could not be mapped ({}, error {})", narrow(core.wstring()), GetLastError());
+        why = std::format("the NGX core could not be mapped ({}, error {})", pm::stored::Bytes(core.wstring()), GetLastError());
         return false;
     }
-    why = "NGX core mapped from " + narrow(core.wstring());
+    why = "NGX core mapped from " + pm::stored::Bytes(core.wstring());
     return true;
 }
 
@@ -96,9 +88,9 @@ void install(const std::filesystem::path& runtimeDir, const std::filesystem::pat
     for (const auto& [p, f] : files) {
         std::error_code ec;
         const auto size = std::filesystem::file_size(p, ec);
-        if (ec) { s.why = std::format("{} is not installed", narrow(f.rel)); return; }
-        if (size != f.size) { s.why = std::format("{} has {} bytes, the pin says {}", narrow(f.rel), size, f.size); return; }
-        if (sha256File(p) != f.sha256) { s.why = std::format("{} does not match its pinned SHA-256", narrow(f.rel)); return; }
+        if (ec) { s.why = std::format("{} is not installed", pm::stored::Bytes(f.rel)); return; }
+        if (size != f.size) { s.why = std::format("{} has {} bytes, the pin says {}", pm::stored::Bytes(f.rel), size, f.size); return; }
+        if (sha256File(p) != f.sha256) { s.why = std::format("{} does not match its pinned SHA-256", pm::stored::Bytes(f.rel)); return; }
     }
     // 2. the NGX core, then the runtime (NGX later finds this same mapped file first in its search path)
     std::string core;
