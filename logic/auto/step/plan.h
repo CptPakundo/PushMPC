@@ -35,14 +35,14 @@ inline constexpr double kLadderMultHoldClearMs = 2500.0;   // > two Auto ticks (
 // suppress = no latch and no "seen" until Auto has read ask 0 once (Active or not). (b): the clear clock runs only while Active (not
 // Active: frozen, nothing latches; clearNow and the ask-0 read still apply)
 struct LadderMultHold { int latched = 0, askSeen = 0; double lastAskMs = 0.0; bool suppress = false; };
-inline LadderMultHold LadderMultHoldTick(LadderMultHold h, int ask, bool pending, int runMult, double nowMs, bool clearNow = false, bool active = true)
+inline LadderMultHold LadderMultHoldTick(LadderMultHold h, WalkPolicy p, int ask, bool pending, int runMult, double nowMs, bool clearNow = false, bool active = true)
 {
     if (clearNow) { h = {}; h.suppress = true; }
     if (ask <= 0) h.suppress = false;
     if (!active) { if (h.askSeen > 0) h.lastAskMs = nowMs; return h; }
     if (h.suppress) return h;
     if (ask > 0) {
-        if (pending && ask > h.askSeen && runMult >= 2) h.latched = runMult;
+        if (pending && LadderDeeper(policy::OrderOf(p.v), ask, h.askSeen) && runMult >= 2) h.latched = runMult;   // S16: raised = deeper
         h.askSeen = ask;   // a give-up's lower code is seen (no re-latch); a later raise above it re-latches
         h.lastAskMs = nowMs;
     } else if (h.askSeen > 0 && nowMs - h.lastAskMs >= kLadderMultHoldClearMs) h = {};
@@ -161,7 +161,7 @@ inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in)
     // P707: the multiplier hold, latched at the ask; CAD-17: the running k = the applied ask's graph k. P713: Active gates the latch + clock
     o.runK = int(f.applied.multiplier);
     const int hw = st.hold.latched;
-    st.hold = LadderMultHoldTick(st.hold, f.costAsk, f.costPending, o.runK, TickMs(f.q, f.freq), f.holdClear, f.active);
+    st.hold = LadderMultHoldTick(st.hold, WalkPolicy{ policy::Resolve(in.s.preset) }, f.costAsk, f.costPending, o.runK, TickMs(f.q, f.freq), f.holdClear, f.active);
     o.holdMoved = st.hold.latched != hw;
     // CAD-22: one trial with the delivery cap and the hold but no ladder cap: does the half's lift fit (a k above the cap on Auto's
     // measured costs). The trial's swap verdict (P640 4) is gone: since CAD-24 it could not move the cap while a graph plays (counted)

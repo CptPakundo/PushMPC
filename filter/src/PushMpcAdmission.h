@@ -157,8 +157,9 @@ inline bool LadderTickTopReset(bool resetRaised, uint64_t seen, uint64_t now, ui
 // memory), pos + cap from the word just read, the cost signal from Auto's seen, the tick, the cap sweep, and the publish signal
 // (anything differs from the ctl or the word just read). The filter keeps the reads (word, marker, reset, source clear) in P659 order
 // P787: costSame = the tick's cost signal said same graph (with a landing in the tick: a lowering that had nothing dearer to build)
-struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; bool costSame = false; bool costHeld = false; };
-inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo,
+// S16 (P2b): costEnd = the cost ask's end in this tick (LadderCostEnded under the walk's policy p: one policy read per tick)
+struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; bool costSame = false; bool costHeld = false; LadderCostEnd costEnd; };
+inline LadderTickTopOut LadderTickTop(LadderCtl ctl, WalkPolicy p, const LadderCostMem& mem, bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo,
                                       bool srcChanged, const LadderCostSeen& costSeen, bool swapOpen, int appliedMult, double dtMs, bool retryWait = false)
 {
     LadderTickTopOut o;
@@ -171,9 +172,9 @@ inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, b
     o.was = ctl;
     LadderCostSig sig = LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen); sig.retryWait = retryWait;   // S6b
     o.costSame = sig.sameGraph; o.costHeld = sig.held;
-    LadderCtl nc = LadderCtlTick(ctl, appliedMult, dtMs, sig);
+    LadderCtl nc = LadderCtlTick(ctl, p, appliedMult, dtMs, sig);
     if (LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
-    o.nc = nc;
+    o.nc = nc; o.costEnd = LadderCostEnded(ctl, nc, p);
     o.publish = !(nc.pos == ctl.pos) || nc.cap != ctl.cap || nc.pending != ctl.pending || nc.costPending != w.costPending || nc.costAsk != w.costAsk;
     return o;
 }

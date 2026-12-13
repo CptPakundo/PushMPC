@@ -94,6 +94,9 @@ inline bool StartsBefore(const LadderOrder& o, std::string_view a, std::string_v
 inline int CostTier(const LadderOrder& o, std::string_view type, int code) { const CostState* s = LadderAt(o, code); const int r = LadderRungIndex(o, type); return s && r >= 0 ? s->tier[size_t(r)] : 0; }
 inline int LadderDown(const LadderOrder& o, int code) { const CostState* s = LadderAt(o, code); return s ? s->down : -1; }
 inline int LadderUp(const LadderOrder& o, int code) { const CostState* s = LadderAt(o, code); return s ? s->up : -1; }
+// S16 (P2b): code a gives up more than code b (its depth is larger): THE compare of two codes (an own up list's states are not ordered
+// by index); a code not in the table reads depth 0, as CostTier reads tier 0
+inline bool LadderDeeper(const LadderOrder& o, int a, int b) { const CostState *x = LadderAt(o, a), *y = LadderAt(o, b); return (x ? x->depth : 0) > (y ? y->depth : 0); }
 // S11, the one walk rule: a rung moves only the type it names, and at the half (the ladder lowered the frame rate) only the half's type
 // (the data's o.half) moves: every other type keeps what the running graph runs. Decide asks it per planner block
 inline bool LadderHolds(const LadderOrder& o, const Running& run, std::string_view type) { return run.halfHold && type != o.half; }

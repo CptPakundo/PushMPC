@@ -50,7 +50,8 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     g.n = t.scrN; return g;
 }
 // S8d: the walk's preset has no default; these rows walk Visuals' order (the record holds no preset: no move is replayed)
-pm::step::TickFacts VisFacts() { return { .m = { pm::WalkPolicy(pm::policy::Resolve("visuals")) } }; }
+pm::WalkPolicy VisWalk() { return pm::WalkPolicy(pm::policy::Resolve("visuals")); }
+pm::step::TickFacts VisFacts() { return { .m = { VisWalk() } }; }
 // the tick's one entry with the facts as set (no gather) and a store that holds unless told (n counts the stores)
 pm::step::TickOut Tick(pm::step::TickState s, pm::step::TickFacts f, bool hold = true, int* n = nullptr)
 {
@@ -327,11 +328,11 @@ bool RunMoveRow(const MoveRow& w)
             in >> mult >> ms >> sig;
             for (std::string x; in >> x;) { if (x[0] == 'x') n = std::atoi(x.c_str() + 1); else base = std::atof(x.c_str()); }
             const auto has = [&](char c) { return sig.find(c) != std::string::npos; };
-            for (int i = 0; i < n; ++i) r.ctl = pm::LadderCtlTick(r.ctl, mult, ms, { has('o'), has('s'), has('l'), has('h'), has('w') }, base);
+            for (int i = 0; i < n; ++i) r.ctl = pm::LadderCtlTick(r.ctl, VisWalk(), mult, ms, { has('o'), has('s'), has('l'), has('h'), has('w') }, base);
             continue;
         }
         before = r.ctl.pos;
-        MoveFacts f{ pm::WalkPolicy(pm::policy::Resolve("visuals")) }; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
+        MoveFacts f{ VisWalk() }; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
         Plan m;
         if (o == "D" || o == "U") {
             bool back = false, rel = false;
@@ -862,6 +863,26 @@ LOGIC_MODULE(step_plan)
         const bool xOk = ox.ok && nStates(ox) == 9 && xw == "1 2 3 4 5 6 7 8 0 ", uOk = pm::policy::IdOf(pu.v) == "s15u" && uw == "1312 1212 1112 1012 0012 0002 0001 top";
         const bool sOk = es && !es->order.ok && es->order.err.find("nr.size") != std::string::npos, lOk = el && !el->order.ok && el->order.err.find("holds 32") != std::string::npos;
         CHECK(packOk); CHECK(xOk); CHECK(uOk); CHECK(sOk); CHECK(lOk);
+        // S16 (DR-P2 P2b): U's first lowering is a state the closure appended after the down chain (its index RISES, its depth falls).
+        // Every site compares depths: the give-up is a lowering's (lowerDead), Same / Held fire, the end is a lowering, the ask reads
+        // lowered, the hold latched by the down ask does not re-latch, and the bottom (deeper, lower index) stays available after it landed
+        {
+            const auto dep = [&](int k) { const pm::CostState* s = pm::LadderAt(ou, k); return s ? s->depth : -1; };
+            pm::LadderCtl t; t.costTaken = t.costAsk = bottom;
+            const pm::LadderCtl lo = pm::LadderCostLower(t, pu);
+            const bool s16Pre = lo.costPending && lo.costAsk > bottom && dep(lo.costAsk) >= 0 && dep(lo.costAsk) < dep(bottom);
+            pm::LadderCostSig same, held, land; same.sameGraph = true; held.held = true; land.landed = true;
+            const pm::LadderCtl g = pm::LadderCtlTick(lo, pu, 2, pm::kCostPendingMaxMs, {}), l = pm::LadderCtlTick(lo, pu, 2, 250.0, land);
+            const bool endG = pm::LadderCostEnded(lo, g, pu).lowering, endL = pm::LadderCostEnded(lo, l, pu).lowering;
+            pm::LadderMultHold h0; const pm::LadderMultHold h1 = pm::LadderMultHoldTick(h0, pu, bottom, true, 4, 0.0), h2 = pm::LadderMultHoldTick(h1, pu, lo.costAsk, true, 2, 1000.0);
+            const bool s16Tick = g.lowerDead && !g.costDead, s16Same = pm::LadderCostLowerSame(lo, pu, same), s16Held = pm::LadderCostLowerHeld(lo, pu, held);
+            const bool s16End = endG && endL, s16Asked = pm::LadderAskLowered(pu, lo.costAsk, bottom, true), s16Hold = h1.latched == 4 && h2.latched == 4;
+            const bool s16Avail = l.costTaken == lo.costAsk && pm::LadderAvailNow(l, { pu, false, 0, bottom }).cost == bottom;
+            std::printf("  S16 U indices: bottom %d ask %d avail-code %d; depths %d %d\n", bottom, lo.costAsk, bottom, dep(bottom), dep(lo.costAsk));
+            std::printf("  S16 U lowering: tick lowerDead %d costDead %d, same %d, held %d, end %d%d, asked %d, hold latched %d, avail %d\n", int(g.lowerDead), int(g.costDead),
+                        int(s16Same), int(s16Held), int(endG), int(endL), int(s16Asked), h2.latched, int(s16Avail));
+            CHECK(s16Pre); CHECK(s16Tick); CHECK(s16Same); CHECK(s16Held); CHECK(s16End); CHECK(s16Asked); CHECK(s16Hold); CHECK(s16Avail);
+        }   // S16
     }   // S15
     _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str()); pm::policy_files::Load(pm::DataPath(L"policy")); fs::remove_all(root, ec);
     if (got != "1234560012345670") std::printf("  step plan: S12 file policy: selected by id, then edited: got %s (want 1234560012345670; loads %s)\n", got.c_str(), report.c_str());
@@ -1248,7 +1269,7 @@ LOGIC_MODULE(step_gates)
         { "holds swap fresh: not without an input", pm::step::HoldsSwapFresh(false, false), false },
         { "holds swap fresh: not for the cap alone", pm::step::HoldsSwapFresh(true, true), false },
         { "route: a disarm with nothing else due keeps the choice; a switch or a due NR switch-off does not", pm::step::RouteVerdictsOf(false, false, true, false, false, true, false).stays && !pm::step::RouteVerdictsOf(true, false, true, false, false, false, false).stays && !pm::step::RouteVerdictsOf(false, false, true, false, false, true, true).stays, true },
-        { "ladder ask lowered: pending and below the acted ask; not unpending, equal or raised", pm::LadderAskLowered(1, 2, true) && !pm::LadderAskLowered(1, 2, false) && !pm::LadderAskLowered(2, 2, true) && !pm::LadderAskLowered(3, 2, true), true },
+        { "ladder ask lowered: pending and below the acted ask; not unpending, equal or raised", pm::LadderAskLowered(VisWalk(), 1, 2, true) && !pm::LadderAskLowered(VisWalk(), 1, 2, false) && !pm::LadderAskLowered(VisWalk(), 2, 2, true) && !pm::LadderAskLowered(VisWalk(), 3, 2, true), true },
         { "apply path: the route's switch (no input), a growth, NR's cut (no input), a held lowering, in that order; else the regular way", pm::step::ApplyPathOf(false, true, true, true, true) == pm::step::ApplyPath::Route && pm::step::ApplyPathOf(true, true, true, true, true) == pm::step::ApplyPath::Grow &&
           pm::step::ApplyPathOf(false, false, false, true, true) == pm::step::ApplyPath::NrCut && pm::step::ApplyPathOf(true, false, false, true, true) == pm::step::ApplyPath::HeldEnd && pm::step::ApplyPathOf(true, true, false, false, false) == pm::step::ApplyPath::None && pm::step::ApplyPathOf(false, false, false, false, false) == pm::step::ApplyPath::None, true },
         { "route dwell: an unsettled switch or disarm is held; not once settled, beside an input, or for a growth", pm::step::RouteDwellHolds(false, false, true) && !pm::step::RouteDwellHolds(true, false, true) && !pm::step::RouteDwellHolds(false, true, true) && !pm::step::RouteDwellHolds(false, false, false), true },

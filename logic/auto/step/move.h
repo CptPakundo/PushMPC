@@ -56,7 +56,7 @@ inline Plan PlanDown(const Evidence& e, Rungs& r, const MoveFacts& f, bool backs
     r.ctl.pos.level = f.level; r.ctl.pos.rung2On = f.rung2On;   // the position sync: stays when the store is lost
     m.r2Was = r.ctl.pos.rung2On;
     m.ctl = LadderCtlDown(r.ctl, Avail(r.ctl, f), backstop, costRelease);
-    if (!backstop && LadderCostEnded(r.ctl, m.ctl).withdrawn) { m.kind = Move::Withdrawn; return m; }
+    if (!backstop && LadderCostEnded(r.ctl, m.ctl, f.preset).withdrawn) { m.kind = Move::Withdrawn; return m; }
     m.costReleased = !backstop && costRelease && m.ctl.costPending;
     if (!backstop && LadderCostAskedNow(r.ctl, m.ctl)) { m.kind = Move::CostAsk; return m; }
     m.kind = m.ctl.pos.level == f.level ? Move::Rung2 : Move::Down;
