@@ -10,11 +10,11 @@ the counts of today's exceptions in structure-baseline.json; every count only go
   copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
           fall (code may move between parts); the lexer is check-numbers.py's.
 Changing what the guards see (every key of ALONE) is a commit of its own: only the two data files change in it.
-A merge (--merge REF, else MERGE_HEAD while one is in progress; REF = the second parent): a count above the baseline is allowed when every
-site of it stands, as the same file and line text, in HEAD's or REF's version of that file; one site in neither refuses it, copies are
+A merge (in progress: HEAD and MERGE_HEAD; or --merge M, a merge commit: M^1 and M^2): a count above the baseline is allowed when every
+site of it stands, as the same file and line text, in one parent's version of that file; one site in neither refuses it, copies are
 refused as always. Take HEAD's structure-baseline.json for a conflict in it, then check-size -Update writes the explained counts.
 A base without structure-baseline.json is older than the guard: the stored counts alone judge. Exit 0 ok, 1 over, 3 unreadable.
-    py -3 -I -B check-structure.py [--root R] [--base REF] [--merge REF] [--update] [--report]   (--report: every exception line, top copies)
+    py -3 -I -B check-structure.py [--root R] [--base REF] [--merge M] [--update] [--report]   (--report: every exception line, top copies)
     py -3 -I -B check-structure.py [--root R] --base REF --head REF   (the base rule alone on HEAD's committed data, no scan)"""
 import importlib.util, json, re, subprocess, sys
 from collections import Counter, defaultdict
@@ -109,14 +109,14 @@ def check_copies(cfg, src, text, hits):
 
 def total(d): return sum(v for k, v in d.items() if k.startswith('copies: '))
 
-def explained(git, merge, key, now, text, hits):   # merge mode: every site of key stands, as (file, line text), in HEAD's or merge's file
+def explained(git, merge, key, now, text, hits):   # merge mode: every site of key stands, as (file, line text), in a parent's file
     name, at, have = key.split(': ', 1)[1], [], Counter()
     for h in hits:
         if (m := re.match(r'(.+?):(\d+) : ', h)) and f' : {name} (' in h: at.append((m[1], int(m[2])))
     if len(at) != now.get(key, 0): return False   # a site without file and line (no part, ambiguous) is never explained
     need = Counter((f, text[f].split('\n')[i - 1].strip()) for f, i in set(at))   # a line, however many matches it holds
     for f in {f for f, _ in need}:
-        for r in (git('show', f'{ref}:{f}') for ref in ('HEAD', merge)):
+        for r in (git('show', f'{ref}:{f}') for ref in merge):
             if r.returncode == 0: have |= Counter((f, l.strip()) for l in r.stdout.decode('utf-8', 'replace').replace('\r\n', '\n').split('\n'))
     return not need - have
 
@@ -157,13 +157,14 @@ def main(a):
         for (x, y), c in pairs.most_common(cfg['copies']['report']):
             print(f'copy: {x}:{hc[(x, y)][0]} = {y}:{hc[(x, y)][1]} : {c + cfg["copies"]["tokens"] - 1}+ tokens')
     old, bad, why = bl['counts'], 0, {}
-    merge = a[a.index('--merge') + 1] if '--merge' in a else None if git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode else 'MERGE_HEAD'
+    m = a[a.index('--merge') + 1] if '--merge' in a else None   # the two parents: never the merged tree itself, which holds every site
+    merge = (m + '^1', m + '^2') if m else None if git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode else ('HEAD', 'MERGE_HEAD')
     def fine(k, v):   # merge mode: a raise up to today's count whose every site stands in a parent's file
         if merge and k not in why: why[k] = explained(git, merge, k, now, text, hm + ho)
         return bool(merge) and v <= now.get(k, 0) and why[k]
     for k, v in sorted(now.items()):
         if k.startswith('copies: '): continue
-        if v > old.get(k, 0) and fine(k, v): print(f'{k} : {v}, baseline {old.get(k, 0)}: every site stands in HEAD or {merge}')
+        if v > old.get(k, 0) and fine(k, v): print(f'{k} : {v}, baseline {old.get(k, 0)}: every site stands in {merge[0]} or {merge[1]}')
         elif v > old.get(k, 0):
             print(f'{k} : {v}, baseline {old.get(k, 0)}' + ''.join('\n    ' + h for h in (hm + ho) if k.split(': ', 1)[1] in h)[:1500]); bad += 1
     for k in sorted(k for k in now if k.startswith('map: ') and k not in cfg['exceptions']):
