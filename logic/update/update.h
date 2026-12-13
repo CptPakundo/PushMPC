@@ -50,8 +50,8 @@ inline int IndexOf(Rows rows, std::string_view id) {
     for (size_t i = 0; i < rows.size(); i++) if (id == rows[i].id) return int(i);
     return -1;
 }
-// row r lists id in its requires (directly)
-inline bool Needs(const Row& r, std::string_view id) {
+// row r lists id in its requires (directly); any row with id + needs: the update list's Row, the component catalogue's Item
+template <class R> bool Needs(const R& r, std::string_view id) {
     for (std::string_view n = r.needs; !n.empty();) {
         const size_t e = (std::min)(n.find('|'), n.size());
         if (n.substr(0, e) == id) return true;
@@ -60,7 +60,7 @@ inline bool Needs(const Row& r, std::string_view id) {
     return false;
 }
 // what row i requires, transitively (i itself excluded); rows are ordered, so a requirement is an earlier row
-inline std::vector<bool> Requires(Rows rows, int i) {
+template <class R> std::vector<bool> Requires(std::span<const R> rows, int i) {
     std::vector<bool> r(rows.size());
     for (int k = i; k >= 0; k--) if (k == i || r[k]) for (int j = 0; j < k; j++) r[j] = r[j] || Needs(rows[k], rows[j].id);
     return r;

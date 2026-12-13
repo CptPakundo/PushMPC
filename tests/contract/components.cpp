@@ -1,8 +1,9 @@
 // Module "components": contract of the component manager's engine (logic/components/components.h) on a temp root: the install-state
 // store's one writer (.new -> file, previous kept as .bak), the provisioning plan read back through it, and the plan as Setup reads
-// it (PlanJson, the updater's --components plan --json; AdapterFacts its --gpu). No registry, no LOCALAPPDATA, no install folder.
+// it (PlanJson, the updater's --components plan --json; AdapterFacts its --gpu), and the operations' executor (operations.h) with a
+// file:// fixture. No registry, no LOCALAPPDATA, no install folder, no network.
 #include "logic_test.h"
-#include "../../logic/components/components.h"
+#include "../../logic/components/operations.h"
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -58,6 +59,41 @@ LOGIC_MODULE(components)
         const std::string got = Ids(PlanProvision(Adapter(k.gpu, k.package, k.off), Load(root)).want);
         CHECK_EQ(got == k.want ? std::string() : std::string(k.label) + " got " + got, std::string());
     }
+
+    // the operations (operations.h) on the temp root, files from a file:// fixture; Hash = the file's text (the fixture's "sha256")
+    struct DiskFs : pm::update::Fs {
+        bool Move(const fs::path& a, const fs::path& b) override { std::error_code e; fs::rename(a, b, e); return !e; }
+        bool Exists(const fs::path& p) override { return fs::exists(p); }
+        void Remove(const fs::path& p) override { std::error_code e; fs::remove_all(p, e); }
+        std::string Hash(const fs::path& p) override { return fs::exists(p) ? ReadFile(p) : std::string(); }
+    } disk;
+    struct FileUrl : Fetch {
+        bool Get(const Pinned& p, const fs::path& to) override {
+            std::error_code e; fs::create_directories(to.parent_path(), e);
+            return p.url.rfind("file:///", 0) == 0 && fs::copy_file(fs::path(p.url.substr(8)), to, fs::copy_options::overwrite_existing, e);
+        }
+    } net;
+    const fs::path inst = root / "install", fix = root / "fixture";
+    fs::create_directories(fix);
+    std::vector<std::string> rels = { "../outside.dll" };
+    const auto pin = [&](const std::string& rel) { const std::string body = "pinned " + rel; std::ofstream(fix / fs::path(rel).filename(), std::ios::binary) << body; return Pinned{ rel, "file:///" + (fix / fs::path(rel).filename()).generic_string(), body, body.size() }; };
+    const Files files = [&](const Item& it, std::vector<Pinned>& ps) { if (std::string_view(it.id) != "xess") return false; for (const auto& r : rels) ps.push_back(pin(r)); return true; };
+    const auto run = [&](Op o, const char* id) { return Execute(inst, { o, id }, files, disk, net, [](const char*, const std::string&, const std::string&) {}); };
+    const auto rec = [&](const char* id) { const State s = Load(inst); const auto f = s.find(id); return f == s.end() ? std::string("none") : std::string(kStatus[int(f->second.status)]) + "/" + kBy[int(f->second.by)]; };
+    CHECK(!run(Op::Install, "xess").ok && !fs::exists(root / "outside.dll"));   // a rel outside the install folder is refused
+    rels = { "runtime/xess/a.dll", "runtime/xess/b.dll" };
+    CHECK(run(Op::Install, "xess").fetched.size() == 2);
+    std::ofstream(inst / "runtime/xess/b.dll", std::ios::binary | std::ios::trunc) << "corrupted";
+    const Result rep = run(Op::Repair, "xess");
+    CHECK_EQ(rep.ok && rep.fetched == std::vector<std::string>{ "runtime/xess/b.dll" } && ReadFile(inst / "runtime/xess/b.dll") == "pinned runtime/xess/b.dll" ? std::string() : std::string("repair re-fetches only the corrupted file"), std::string());
+    const Result core = run(Op::Uninstall, "runtime");   // a core row: refused, its installed dependants listed
+    CHECK_EQ(!core.ok && core.why == "required: repair only" && core.dependants == std::vector<std::string>{ "xess" } && rec("runtime") == "none" ? std::string() : "core row refuses uninstall: got " + core.why, std::string());
+    // the way back from a removal: uninstall then an explicit install of XeSS on an Intel stand-in (its plan skips, then wants it)
+    const Facts a770 = Adapter(L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "");
+    const bool un = run(Op::Uninstall, "xess").ok && !fs::exists(inst / "runtime/xess/a.dll") && Ids(PlanProvision(a770, Load(inst)).want).find("xess") == std::string::npos;
+    const std::string removed = rec("xess");
+    const bool in = run(Op::Install, "xess").ok && Ids(PlanProvision(a770, Load(inst)).want).find("xess") != std::string::npos;
+    CHECK_EQ(un && in && removed + " -> " + rec("xess") == "removed/user -> installed/user" ? std::string() : "uninstall then install flips removed -> installed: got " + removed + " -> " + rec("xess"), std::string());
     std::error_code ec; fs::remove_all(root, ec);
 
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused

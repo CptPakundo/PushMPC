@@ -24,7 +24,7 @@
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // the core's start-up check (SelfTestCore with a runtime root)
 #include "../../platform/gpu/nvidia/drs_profile.h"   // --nv-gate: the elevated G-SYNC step (vrr::NvGateMain)
 #include "../../logic/update/update.h"                   // the one update loop over the component list
-#include "../../logic/components/components.h"           // --components plan: the component engine's plan, which Setup reads
+#include "../../logic/components/operations.h"           // --components plan | run: the component engine's plan (Setup reads it), its executor
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -54,8 +54,8 @@ const std::wstring PN = names::kProductName;   // the one product name (names ta
 struct Options {
     std::wstring command;
     std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
-    std::wstring arg1, arg2, gpu, package, unlocksOff, user;   // gpu .. user: --components plan
-    bool save = false;   // --components plan --save: the --user choices are written into --install-dir's state
+    std::wstring arg1, arg2, gpu, package, unlocksOff, user, op, id, pins;   // gpu .. user: --components plan; op .. pins: --components run
+    bool save = false, withDependants = false;   // --components plan --save: the --user choices are written into --install-dir's state
     bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, setup = false;   // setup: Setup's own install (--setup: nothing staged = check all)
     std::string supersededBy;   // Setup's own units (id=version|...): --apply drops a waiting unit not newer; --kept names the kept ones (logic/update)
     DWORD parentPid = 0;
@@ -1051,6 +1051,33 @@ int ComponentsPlan() {
     Out(Widen(pc::PlanJson(f, pc::PlanProvision(f, s))));
     return 0;
 }
+// a pinned file through the updater's one download (SHA-256 checked); file:// and loopback only for developer tests (--test-loopback)
+struct WinFetch : pm::components::Fetch {
+    bool Get(const pm::components::Pinned& p, const fs::path& to) override {
+        const std::wstring u = Widen(p.url); std::wstring err;
+        if (!StartsWithI(u, L"https://") && !(g.testLoopback && (IsFileUrl(u) || StartsWithI(u, L"http://127.0.0.1:")))) return false;
+        EnsureDir(ParentDir(W(to)));
+        return pm::Download(u, W(to), p.sha256, {}, err) == DlResult::Ok;
+    }
+};
+// --components run --op <op> --id <id> --json --install-dir <dir> --pins <file> [--with-dependants]: the operation engine's executor
+// (logic/components/operations.h) on --install-dir, by the user: one JSON line per file step, then the result line. --pins holds the
+// rows' files in the one pinned shape (until a row's own source resolves to it). 64: bad arguments, 1: refused or failed.
+int ComponentsRun() {
+    namespace pc = pm::components;
+    pc::Request rq; rq.id = Narrow(g.id); rq.withDependants = g.withDependants;
+    int op = -1;
+    for (int i = 0; i < int(std::size(pc::kOps)); i++) if (Narrow(g.op) == pc::kOps[i]) op = i;
+    std::string text; pc::Files files;
+    if (op < 0 || rq.id.empty() || g.installDir.empty() || !ReadFileBytes(g.pins, text) || !pc::PinsFrom(text, files)) {
+        Out(L"--components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> --pins <file> [--with-dependants]"); return 64;
+    }
+    rq.op = pc::Op(op);
+    WinFs fsys; WinFetch fetch;
+    const pc::Result r = pc::Execute(g.installDir, rq, files, fsys, fetch, [](const char* step, const std::string& id, const std::string& rel) { Out(Widen(pc::ProgressJson(step, id, rel))); });
+    Out(Widen(pc::ResultJson(rq, r)));
+    return r.ok ? 0 : 1;
+}
 
 // ------------------------------------------------------------------ CLI
 void Usage() {
@@ -1060,6 +1087,7 @@ void Usage() {
         L"           --install-dir <dir>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
         L"  --components plan --json --gpu <vendor hex:device hex:name> [--package NVIDIA|AMD] [--unlocks-off a,b] [--install-dir <dir>]\r\n"
         L"           [--user id=removed|wanted,...] [--save]\r\n"
+        L"  --components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> --pins <file> [--with-dependants]\r\n"
         L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
 }
 bool Parse(int argc, wchar_t** argv) {
@@ -1077,6 +1105,10 @@ bool Parse(int argc, wchar_t** argv) {
         else if (a == L"--unlocks-off") next(g.unlocksOff);
         else if (a == L"--user") next(g.user);
         else if (a == L"--save") g.save = true;
+        else if (a == L"--op") next(g.op);
+        else if (a == L"--id") next(g.id);
+        else if (a == L"--pins") next(g.pins);
+        else if (a == L"--with-dependants") g.withDependants = true;
         else if (a == L"--install-dir") next(g.installDir);
         else if (a == L"--feed") next(g.feed);
         else if (a == L"--channel") next(g.channel);
@@ -1118,7 +1150,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.command == L"--selftest-core") return SelfTestCore(g.arg1, g.arg2);
     if (g.command == L"--selftest-runtime") return SelfTestRuntime(g.arg1, g.arg2);
     if (!g.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g.installDir.c_str(), MAX_PATH * 4, full, nullptr)) g.installDir = full; }
-    if (g.command == L"--components") return ComponentsPlan();   // no log or registry change; the install folder's state only with --save
+    if (g.command == L"--components") return g.arg1 == L"run" ? ComponentsRun() : ComponentsPlan();   // no log or registry change; the install folder: plan --save, run
 
     SetUserAgent(L"PushMpcUpdater/" PUSHMPC_UPDATER_VERSION_W);
     Log::Open(JoinPath(Dir(L"logs"), L"updater.log"));
