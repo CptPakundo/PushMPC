@@ -1,6 +1,6 @@
 #include "routes/dshow/src/log.h"
-#include "filter/src/PushMpcLogs.h"                  // old logs go (filter logs and the per-process engine log)
-#include "pushmpc/include/pushmpc/pm_data_root.h"
+#include "routes/dshow/src/PushMpcLogs.h"                  // old logs go (filter logs and the per-process engine log)
+#include "engine/include/pushmpc/pm_data_root.h"
 #include <cstdio>
 #include <mutex>
 #include <share.h>
@@ -52,7 +52,7 @@ void Log(const std::string& s)
 {
     std::lock_guard<std::mutex> lk(g_logLock);
     if (!g_log) {
-        const std::wstring path = LogDir() + L"\\filter-" + Stamp() + L".log";
+        const std::wstring path = LogDir() + L"\\routes\dshow-" + Stamp() + L".log";
         g_log = _wfsopen(path.c_str(), L"a", _SH_DENYWR);
     }
     if (!g_log) return;

@@ -5,10 +5,10 @@ A PushMPC release contains only PushMPC's own work:
 | In the release | What |
 |---|---|
 | `PushMPC-Setup.exe` | the installer for end users: one file with the `filter` and `core` components (and the optional `vsplugin`) inside |
-| `PushMPC-<v>.zip` | the same for a script install: `pushmpc-install.ps1`, `Install-PushMPC.cmd`, `filter\`, `core\` |
-| `filter\` | `PushMpcFilter.ax`, `PushMpcExit.dll`, `PushMpcUpdater.exe`, the installer script and `release-key.xml` (used by update, repair and uninstall), `manifest.txt` |
+| `PushMPC-<v>.zip` | the same for a script install: `pushmpc-install.ps1`, `Install-PushMPC.cmd`, `routes\dshow\`, `core\` |
+| `routes\dshow\` | `PushMpcFilter.ax`, `PushMpcExit.dll`, `PushMpcUpdater.exe`, the installer script and `release-key.xml` (used by update, repair and uninstall), `manifest.txt` |
 | `core\` | `pushcore.dll` and its compiled shaders, `pushcore_hip_preflight.exe`, `manifest.txt` |
-| `vsplugin\` (optional, preview) | the mpv route: `pushmpc_vs.dll`, `pushmpc.vpy`, `mpv-integration.ps1`, `vapoursynth-pin.json`, `manifest.txt`; marked `optional` in `release.json`, installed by Setup only when it finds mpv or SMPlayer |
+| `routes\vapoursynth\` (optional, preview) | the mpv route: `pushmpc_vs.dll`, `pushmpc.vpy`, `mpv-integration.ps1`, `vapoursynth-pin.json`, `manifest.txt`; marked `optional` in `release.json`, installed by Setup only when it finds mpv or SMPlayer |
 | `PushMPC-filter-<v>.zip`, `PushMPC-core-<v>.zip`, `PushMPC-vsplugin-<v>.zip` | the components (the updater downloads filter and core; vsplugin is updated by a newer Setup) |
 | `release.json`, `release.json.sig` | the release manifest (component versions, relative URLs, SHA-256, Veyra's package reference) and its signature |
 
@@ -88,7 +88,7 @@ Automatic updates start only from the DirectShow filter, so only in MPC-HC, MPC-
 While automatic updates are on, the per-user task `\PushMPC\Apply pending update` (at logon, least privilege, no
 administrator rights) runs `--apply`, so a downloaded update lands even if MPC-HC is rarely opened. With automatic
 updates off the task does not exist (and removes itself if it ever runs with them off). The updater replaces itself
-from the new `filter\` component. Log: `%LOCALAPPDATA%\PushMPC\logs\updater.log`.
+from the new `routes\dshow\` component. Log: `%LOCALAPPDATA%\PushMPC\logs\updater.log`.
 
 `release.json` (schema 3) lists `filter` and `core` as PushMPC's zips (URL relative to the release + SHA-256) and the
 runtime only as a **reference** to Veyra's package, one per GPU vendor:
@@ -104,13 +104,13 @@ or the file list changed.
 ## Signing
 
 `release.json.sig` is the base64 RSA-SHA256 (PKCS#1 v1.5) signature over the exact bytes of `release.json`. The public
-key is `updater/release-key.xml` (an RSAKeyValue XML), built into `PushMpcUpdater.exe` and copied next to the installer
+key is `app/updater/release-key.xml` (an RSAKeyValue XML), built into `PushMpcUpdater.exe` and copied next to the installer
 script. A release build of the updater refuses a manifest without a valid signature (`AllowUnsigned` = 1 allows
 unsigned ones for local builds); a manifest whose signature does not match is always refused. The private key never
 enters the repository: `scripts\new-signing-key.ps1` writes it to `deps\signing\release-private.xml` (git-ignored) and
-the public half to `updater\release-key.xml`; GitHub Actions reads the private key from the secret
+the public half to `app\updater\release-key.xml`; GitHub Actions reads the private key from the secret
 `PUSHMPC_SIGNING_KEY`. `package` signs with `-SigningKey <xml>`, `PUSHMPC_SIGNING_KEY` or that file, and refuses to
-finish if the signature does not verify with `updater\release-key.xml`.
+finish if the signature does not verify with `app\updater\release-key.xml`.
 
 The executables are not Authenticode-signed yet (Windows SmartScreen warns on the first run of Setup). The code-signing
 hook: `PUSHMPC_CODESIGN` = a command line with `{file}` (for example a `signtool sign ... "{file}"`); `stage` signs the
@@ -149,7 +149,7 @@ In this order:
    build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
    archives) must install and test the formula (`brew install`, `brew test`). Note each run id; all must be green, and
    a skipped job counts as not tested. On a Windows PC with Visual Studio, also run the updater's end-to-end check from
-   Git Bash, `py -3 tests/e2e/updater-sandbox.py updater/build/bin/PushMpcUpdater.exe` (a throwaway folder and registry
+   Git Bash, `py -3 tests/e2e/updater-sandbox.py app/updater/build/bin/PushMpcUpdater.exe` (a throwaway folder and registry
    key; it must print PASS): no CI job runs it.
 4. **Tag `main`.** Only with the maintainer's go: tag the commit on `main` that steps 2 and 3 tested (`vX.Y.Z`, or
    `vX.Y.Z-beta.N`) and push the tag. `release.yml` builds and publishes from it.
@@ -187,7 +187,7 @@ installed runtime already has (`files`, its own pins) is taken from there, so on
 
 ## Building a release
 
-    updater\build.cmd                          (PushMpcUpdater.exe; it goes into the filter component)
+    app\updater\build.cmd                          (PushMpcUpdater.exe; it goes into the filter component)
     pushmpc-install.ps1 stage                  (filter + core from the build outputs)
     pushmpc-install.ps1 package [-ReleaseDir <folder>] [-ReleaseVersion 1.0.1] [-Prerelease] [-SigningKey <xml>]
 

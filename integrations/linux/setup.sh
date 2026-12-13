@@ -4,7 +4,7 @@
 # Auto starts with (the same rules as the plugin's Auto: vsplugin backend.h), and runs the per-player installers:
 #   install.sh        mpv, Flathub mpv, Celluloid, Haruna, SMPlayer, MPC-QT, the Jellyfin / Plex MPV shims,
 #                     Jellyfin Desktop, Kodi (mpv as its external player), NVIDIA's Video Effects (Linux, licence step)
-#   mpvnative/        PushMPC's native hook for the distro mpv (no VapourSynth; the same engines, Vulkan frames with no
+#   routes/mpv/        PushMPC's native hook for the distro mpv (no VapourSynth; the same engines, Vulkan frames with no
 #                     copy), when it activates in that mpv and carries this GPU's engine; else the VapourSynth route
 #                     (never both)
 #   pushmpc-vlc.sh    VLC 3 (native, Flathub, Snap), when this download has the VLC module (vlc/)
@@ -19,7 +19,7 @@
 #                     --no-pmml declines it; needs python3)
 #   macOS             Homebrew's pushmpc-setup (mpv, IINA) and the VLC module; the content model for IINA's bridge with
 #                     its ONNX Runtime (Apple silicon or Intel, pinned), into ~/Library/Application Support/PushMPC/pmml
-#   capture/          capture mode (pushmpc-capture) for players with no other route here: Flathub Celluloid, Stremio,
+#   routes/capture/          capture mode (pushmpc-capture) for players with no other route here: Flathub Celluloid, Stremio,
 #                     Totem, Clapper, Dragon, Snap Plex (menu entries "<Player> with PushMPC"); browsers on request
 #                     (sh ~/.local/share/pushmpc/capture/pushmpc-capture.sh enable firefox)
 #
@@ -33,7 +33,7 @@
 # NVIDIA's Video Effects (NVIDIA's licence). Both are offered once in a terminal; --yes accepts both ahead, --flatpak /
 # --nvidia-vfx answer each one. Without a terminal neither is downloaded. PUSHMPC_NO_VFG_WEIGHTS=1 skips the VFG-EMA
 # weight table (about 450 MB download on AMD / Intel; Experimental), also under --yes.
-# What it changes is recorded in ${XDG_DATA_HOME:-~/.local/share}/pushmpc (setup-state, auto-plan.txt) and undone by
+# What it changes is recorded in ${XDG_DATA_HOME:-~/.local/share}/engine (setup-state, auto-plan.txt) and undone by
 # uninstall. Tests: PUSHMPC_TEST_GPU="<vendor hex>:<device hex>:<name>" stands in for the graphics card, PUSHMPC_TEST_VULKAN
 # for the Vulkan device name (empty: none), PUSHMPC_TEST_NVIDIA_DRIVER=1 for the proprietary driver;
 # PUSHMPC_TEST_UNAME=Darwin|Linux for the OS, PUSHMPC_TEST_MAC_ARCH=arm64|x86_64 for the Mac's architecture.
@@ -220,7 +220,7 @@ do_vlc() {
     printf '%s\n' "$out" | sed 's/^/  /'
     if [ "$rc" = 0 ]; then record vlc; else say "  VLC's installer failed (exit $rc): VLC not changed"; fi
 }
-# The distro mpv: PushMPC's native hook (mpvnative/: no VapourSynth needed) when it activates in this mpv, else the
+# The distro mpv: PushMPC's native hook (routes/mpv/: no VapourSynth needed) when it activates in this mpv, else the
 # VapourSynth route (install.sh); never both in one mpv. The hook carries the same engines as the VapourSynth route
 # (NVIDIA's engine and PushFlow as sidecar modules, the Vulkan GPU engine, the CPU engine; Auto picks at play time);
 # when the engine this GPU should get is not in this download's hook, the VapourSynth route is taken instead.
@@ -572,7 +572,7 @@ do_kodi_addon() {
     printf '%s\n' "$out" | sed 's/^/  /'
     if [ "$rc" = 0 ]; then record kodi-addon; else say "  the Kodi add-on's installer did not install it (exit $rc): Kodi keeps mpv as its external player"; fi
 }
-# capture mode (capture/: pushmpc-capture and its launcher) for the players with no other route here: a menu entry
+# capture mode (routes/capture/: pushmpc-capture and its launcher) for the players with no other route here: a menu entry
 # "<Player> with PushMPC" each; browsers only on request (the launcher's enable). Undone by uninstall.
 capture_players() {   # the launcher's keys of the players found here that PushMPC cannot plug into
     out=''
@@ -594,7 +594,7 @@ do_capture() {
     [ -x "$here/capture/pushmpc-capture" ] && [ -f "$here/capture/pushmpc-capture.sh" ] && [ -f "$here/capture/pm_names.sh" ] || return 0
     list=$(capture_players)
     say "Capture mode:"
-    if [ "$dry" = 1 ]; then say "  would: install capture/ into $pm/capture${list:+ and add menu entries for:$list}"; return 0; fi
+    if [ "$dry" = 1 ]; then say "  would: install routes/capture/ into $pm/capture${list:+ and add menu entries for:$list}"; return 0; fi
     mkdir -p "$pm/capture"
     cp "$here/capture/pushmpc-capture" "$pm/capture/pushmpc-capture" && chmod 755 "$pm/capture/pushmpc-capture"
     cp "$here/capture/pushmpc-capture.sh" "$here/capture/pm_names.sh" "$pm/capture/"

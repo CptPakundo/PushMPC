@@ -5,11 +5,11 @@
 #     install.sh                 integrations/linux/install.sh (install | uninstall | status)
 #     mpv-integration.sh         integrations/mpv/mpv-integration.sh (the mpv.conf block)
 #     vsplugin/pushmpc_vs.so     the VapourSynth plugin (portable backend)
-#     vsplugin/pushmpc.vpy       the script mpv runs (vsplugin/scripts/pushmpc.vpy)
+#     vsplugin/pushmpc.vpy       the script mpv runs (routes/vapoursynth/scripts/pushmpc.vpy)
 #     vsplugin/pushmpc.lua       adds the filter at run time (integrations/mpv/pushmpc.lua)
 #     vsplugin/shaders/          ArtCNN C4F16 / C4F32 fragment shaders (integrations/mpv/make-shaders.py)
 #     vsplugin/pushmpc-content   the image model's helper for plain mpv (PUSHMPC_CONTENT_HELPER, optional)
-#     capture/                   capture mode: pushmpc-capture and pushmpc-capture.sh (PUSHMPC_CAPTURE_BIN, optional)
+#     routes/capture/                   capture mode: pushmpc-capture and pushmpc-capture.sh (PUSHMPC_CAPTURE_BIN, optional)
 #     LICENSE, README.txt
 #   make-tarball.sh <pushmpc_vs.so> <out dir> <arch> <version> [<pushmpc-nvvfx-selftest>]   (run from the repository root)
 set -eu
@@ -26,7 +26,7 @@ install -m 755 integrations/linux/install.sh "$d/install.sh"
 # vlc/pushmpc-selftest.mkv next to pushmpc-vlc.sh), and the Kodi add-on folder with its install.sh (PUSHMPC_KODI_DIR),
 # which setup.sh installs when VLC / Kodi is found
 if [ -n "${PUSHMPC_VLC_PLUGIN:-}" ] && [ -f "$PUSHMPC_VLC_PLUGIN" ]; then
-    mkdir -p "$d/vlc"; install -m 755 "$PUSHMPC_VLC_PLUGIN" "$d/vlc/libpushmpc_plugin.so"; install -m 755 vlcplugin/install/pushmpc-vlc.sh "$d/vlc/pushmpc-vlc.sh"
+    mkdir -p "$d/vlc"; install -m 755 "$PUSHMPC_VLC_PLUGIN" "$d/vlc/libpushmpc_plugin.so"; install -m 755 routes/vlc/install/pushmpc-vlc.sh "$d/vlc/pushmpc-vlc.sh"
     # PushMPC's OpenGL output with FSR 1 upscaling (vout=pushmpc_gl), from the same build; the installer sets it up
     glf="$(dirname "$PUSHMPC_VLC_PLUGIN")/libpushmpc_gl_plugin.so"
     if [ -f "$glf" ]; then install -m 755 "$glf" "$d/vlc/libpushmpc_gl_plugin.so"; else echo "make-tarball.sh: no libpushmpc_gl_plugin.so next to the VLC module: VLC keeps its own output" >&2; fi
@@ -56,18 +56,18 @@ if [ -n "${PUSHMPC_MPVNATIVE_DIR:-}" ] && [ -f "$PUSHMPC_MPVNATIVE_DIR/pushmpc_h
     mkdir -p "$d/mpvnative"; cp "$PUSHMPC_MPVNATIVE_DIR"/*.so "$d/mpvnative/"
     for x in pushmpc-nvvfx-selftest pmml_cli; do [ -f "$PUSHMPC_MPVNATIVE_DIR/$x" ] && install -m 755 "$PUSHMPC_MPVNATIVE_DIR/$x" "$d/mpvnative/$x"; done
     [ -f "$PUSHMPC_MPVNATIVE_DIR/SOURCES.txt" ] && cp "$PUSHMPC_MPVNATIVE_DIR/SOURCES.txt" "$d/mpvnative/"
-    install -m 755 mpvnative/install/pushmpc-native.sh "$d/mpvnative/pushmpc-native.sh"
+    install -m 755 routes/mpv/install/pushmpc-native.sh "$d/mpvnative/pushmpc-native.sh"
     # the fix for interlaced / telecined input in front of the hook's filter (pushmpc-native.sh loads it next to the hook)
-    install -m 644 mpvnative/mpv/pushmpc-native.lua "$d/mpvnative/pushmpc-native.lua"
+    install -m 644 routes/mpv/mpv/pushmpc-native.lua "$d/mpvnative/pushmpc-native.lua"
 fi
 # optional: Plex (Flathub) through LD_PRELOAD (PUSHMPC_PLEX_DIR: pushmpc_preload.so and pushmpc-plex-selftest) with its
 # installer and pushmpc-apps-linux.sh (Snap Plex, Flathub Stremio / Jellyfin Desktop, Stremio 4, Emby Theater: it
-# takes the hook and the libavfilter builds from mpvnative/); the libavfilter 8 builds and the engine are the native hook's (symlinks into mpvnative/, no second copy)
+# takes the hook and the libavfilter builds from routes/mpv/); the libavfilter 8 builds and the engine are the native hook's (symlinks into routes/mpv/, no second copy)
 if [ -n "${PUSHMPC_PLEX_DIR:-}" ] && [ -f "$PUSHMPC_PLEX_DIR/pushmpc_preload.so" ] && [ -f "$d/mpvnative/libpushmpc_engine.so" ] && ls "$d"/mpvnative/libpushmpc-avfilter-8.*.so >/dev/null 2>&1; then
     mkdir -p "$d/plex"; install -m 755 "$PUSHMPC_PLEX_DIR/pushmpc_preload.so" "$d/plex/pushmpc_preload.so"
     if [ -f "$PUSHMPC_PLEX_DIR/pushmpc-plex-selftest" ]; then install -m 755 "$PUSHMPC_PLEX_DIR/pushmpc-plex-selftest" "$d/plex/pushmpc-plex-selftest"; fi
-    install -m 755 mpvnative/install/pushmpc-plex-linux.sh "$d/plex/pushmpc-plex-linux.sh"
-    install -m 755 mpvnative/install/pushmpc-apps-linux.sh "$d/plex/pushmpc-apps-linux.sh"
+    install -m 755 routes/mpv/install/pushmpc-plex-linux.sh "$d/plex/pushmpc-plex-linux.sh"
+    install -m 755 routes/mpv/install/pushmpc-apps-linux.sh "$d/plex/pushmpc-apps-linux.sh"
     for f in "$d"/mpvnative/libpushmpc-avfilter-8.*.so "$d"/mpvnative/libpushmpc_engine*.so "$d/mpvnative/SOURCES.txt" "$d/mpvnative/pushmpc-nvvfx-selftest" "$d/mpvnative/pmml_cli" "$d/mpvnative/pushmpc_hook.so"; do if [ -f "$f" ]; then ln -s "../mpvnative/$(basename "$f")" "$d/plex/$(basename "$f")"; fi; done
 fi
 if [ -n "${PUSHMPC_KODI_DIR:-}" ] && [ -f "$PUSHMPC_KODI_DIR/install.sh" ]; then mkdir -p "$d/kodi"; cp -R "$PUSHMPC_KODI_DIR/." "$d/kodi/"; fi
@@ -78,7 +78,7 @@ if [ -n "${PUSHMPC_CAPTURE_BIN:-}" ] && [ -f "$PUSHMPC_CAPTURE_BIN" ]; then
 fi
 install -m 755 integrations/mpv/mpv-integration.sh "$d/mpv-integration.sh"
 install -m 755 "$so" "$d/vsplugin/pushmpc_vs.so"
-install -m 644 vsplugin/scripts/pushmpc.vpy "$d/vsplugin/pushmpc.vpy"
+install -m 644 routes/vapoursynth/scripts/pushmpc.vpy "$d/vsplugin/pushmpc.vpy"
 install -m 644 integrations/mpv/pushmpc.lua "$d/vsplugin/pushmpc.lua"
 # optional: the image model's helper pushmpc.lua starts for plain mpv (PUSHMPC_CONTENT_HELPER = the pushmpc-content binary,
 # integrations/mpv/content-helper), next to it
@@ -103,7 +103,7 @@ mpv needs VapourSynth. Arch, Manjaro and EndeavourOS have it; Ubuntu, Debian and
 installer offers mpv from Flathub (io.mpv.Mpv, user install) instead. Players set up when found: mpv, mpv from
 Flathub, Celluloid, Haruna, SMPlayer, MPC-QT, Jellyfin MPV Shim, Plex-MPV-Shim and Kodi (mpv as its external player).
 VLC gets the PushMPC module when this download has it (vlc/). Players PushMPC cannot plug into (Flathub Celluloid,
-Stremio, Totem, Clapper, browsers) get capture mode (capture/): a menu entry "<Player> with PushMPC" that shows the
+Stremio, Totem, Clapper, browsers) get capture mode (routes/capture/): a menu entry "<Player> with PushMPC" that shows the
 player's picture with smoother motion over its window. setup.sh prints the engine Auto starts with for your
 graphics card (sh setup.sh plan). Every change is backed up and undone exactly by the uninstall.
 

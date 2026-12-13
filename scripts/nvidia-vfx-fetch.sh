@@ -106,7 +106,7 @@ if [ "$accept" != 1 ]; then
     fi
 fi
 
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/pushmpc"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/engine"
 mkdir -p "$cache" "$(dirname "$dest")"
 whl="$cache/$wheel"
 fetch() {   # url out

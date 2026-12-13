@@ -4,10 +4,10 @@
 #include "routes/dshow/src/core_library.h"
 #include "routes/dshow/src/log.h"
 #include "routes/dshow/src/page_status.h"
-#include "pushmpc/include/pushmpc/pm_data_root.h"
-#include "filter/src/resource.h"
-#include "filter/src/version.h"
-#include "filter/src/PushMpcExtras.h"
+#include "engine/include/pushmpc/pm_data_root.h"
+#include "routes/dshow/src/resource.h"
+#include "routes/dshow/src/version.h"
+#include "routes/dshow/src/PushMpcExtras.h"
 #include <dxgi1_6.h>
 #include <shellapi.h>
 #include <wrl/client.h>
@@ -97,7 +97,7 @@ static std::wstring BuildDiagnostics(const std::wstring& versions)
     d += RegDump(HKEY_CURRENT_USER, L"Software\\MPC-BE Filters\\MPC Video Renderer", 0);
     // the newest filter log: its last 200 lines and its errors
     std::wstring newest; FILETIME best{};
-    WIN32_FIND_DATAW fd{}; HANDLE h = FindFirstFileW((LogDir() + L"\\filter-*.log").c_str(), &fd);
+    WIN32_FIND_DATAW fd{}; HANDLE h = FindFirstFileW((LogDir() + L"\\routes\dshow-*.log").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do { if (CompareFileTime(&fd.ftLastWriteTime, &best) > 0) { best = fd.ftLastWriteTime; newest = fd.cFileName; } } while (FindNextFileW(h, &fd));
         FindClose(h);
@@ -132,7 +132,7 @@ public:
         const std::wstring core = cfg.coreFolder.empty() ? base + L"\\core" : cfg.coreFolder;
         const std::wstring run = cfg.runtimeRoot.empty() ? base + L"\\runtime" : cfg.runtimeRoot;
         const std::wstring v = std::format(L"Filter {} (this file)\r\n{}\r\n{}\r\n{}", Widen(PUSHMPC_VERSION_STR),
-            ComponentLine(L"Filter (installed)", base + L"\\filter"), ComponentLine(L"Core", core), ComponentLine(L"Runtime", run));
+            ComponentLine(L"Filter (installed)", base + L"\\routes\dshow"), ComponentLine(L"Core", core), ComponentLine(L"Runtime", run));
         SetDlgItemTextW(m_Dlg, IDC_AB_VERSIONS, v.c_str());
         m_versions = v;
         FillCombo(m_Dlg, IDC_AB_CHANNEL, { L"Stable", L"Beta" });

@@ -133,7 +133,7 @@ try {
     $lines = @(Get-Content $mf | ForEach-Object { if ($_ -match '^file \S+ \d+ PushMpcFilter\.ax$') { "file $(Hash $ax) $($fi.Length) PushMpcFilter.ax" } else { $_ } })
     [IO.File]::WriteAllLines($mf, $lines)
     $o = Run 'install' $off
-    Check 'same version, other files: the filter is replaced' ($o -match 'filter : same version \S+, but the files differ from this setup''s: PushMpcFilter\.ax' -and $o -match 'would move .*\\filter')
+    Check 'same version, other files: the filter is replaced' ($o -match 'filter : same version \S+, but the files differ from this setup''s: PushMpcFilter\.ax' -and $o -match 'would move .*\\routes\dshow')
     Check 'the core still counts as installed' ($o -match 'core \S+ is already installed')
     [IO.File]::AppendAllText("$inst\core\pushcore.dll", 'x')
     $o = Run 'install' $off

@@ -27,7 +27,7 @@ check 'none' '' 0 Linux 'family none' 'portable: the CPU engine' 'Capture mode: 
 mkdir -p "$home/.local/share/pushmpc/pmml/graphs"; : > "$home/.local/share/pushmpc/pmml/graphs/synth-yuv.onnx"
 check '1002:744c:AMD Radeon RX 7900 XTX' 'AMD Radeon RX 7900 XTX (RADV NAVI31)' 0 Linux 'ml: PushFlow (RIFE) through pmml'
 check '10de:1e84:NVIDIA GeForce RTX 2070 SUPER' 'NVIDIA GeForce RTX 2070 SUPER' 1 Linux 'frame generation by ml (PushFlow through pmml'
-# capture mode ships on Linux (the tarball's capture/, release.yml requires it): installed, it is offered
+# capture mode ships on Linux (the tarball's routes/capture/, release.yml requires it): installed, it is offered
 mkdir -p "$home/.local/share/pushmpc/capture"; printf '#!/bin/sh
 ' > "$home/.local/share/pushmpc/capture/pushmpc-capture"; chmod 755 "$home/.local/share/pushmpc/capture/pushmpc-capture"
 check 'none' '' 0 Linux 'Capture mode: available for players with no other route'

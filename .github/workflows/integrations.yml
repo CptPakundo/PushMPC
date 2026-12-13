@@ -57,7 +57,7 @@ on:
     branches: ['track/**']   # each group names its own below (job pick)
     paths: ['integrations/**', 'logic/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
             'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml',
-            'app/**', 'schema/**', 'platform/**', 'filter/src/PushMpcSettings.h', 'pushmpc/include/**', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd', '.github/actions/apt/**']
+            'app/**', 'schema/**', 'platform/**', 'routes/dshow/src/PushMpcSettings.h', 'engine/include/**', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd', '.github/actions/apt/**']
 
 concurrency:
   # "-run-": the workflows job release calls (vlc-plugin.yml, kodi-addon.yml, mpv.yml) put the caller's name in their own groups.
@@ -95,7 +95,7 @@ jobs:
             scripts/ci-changes.sh \
             'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** logic/** packaging/** scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
             'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pushmpc-capture.ps1 scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml' \
-            'companion|push|track/*|app/* logic/* platform/* filter/src/PushMpcSettings.h pushmpc/include/* engine/include/* cmake/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
+            'companion|push|track/*|app/* logic/* platform/* routes/dshow/src/PushMpcSettings.h engine/include/* engine/include/* cmake/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
           fi
 
   # ---------------------------------------------------------------------------------------------------- the companion app
@@ -152,10 +152,10 @@ jobs:
           Select-String -Path $lavh -Pattern 'RuntimeConfig|HWAccelDeint|HWDeint|SWDeint|DeintOutput|DeintMode|DeintFieldOrder|STDMETHOD.*HWAccel\b|HWAccel_' | ForEach-Object { Write-Host "  LAVVideoSettings.h:$($_.LineNumber): $($_.Line.Trim())" }
           if (-not (Select-String -Path "$env:RUNNER_TEMP\fb-build.log" -SimpleMatch "compiled with LAV Video's settings interface" -Quiet)) { Write-Host '::error::the filter was compiled without the LAV path'; exit 1 }
           Write-Host "LAV path compiled in; LAVVideoSettings.h SHA-256 $((Get-FileHash $lavh -Algorithm SHA256).Hash.ToLower())"
-          cmake -S vsplugin -B "$env:RUNNER_TEMP\vb" -G Ninja -DCMAKE_BUILD_TYPE=Release; if ($LASTEXITCODE) { exit 1 }
+          cmake -S routes/vapoursynth -B "$env:RUNNER_TEMP\vb" -G Ninja -DCMAKE_BUILD_TYPE=Release; if ($LASTEXITCODE) { exit 1 }
           cmake --build "$env:RUNNER_TEMP\vb" --target pushmpc_vs --parallel; if ($LASTEXITCODE) { exit 1 }
           $o = "$env:RUNNER_TEMP\bits"; New-Item -ItemType Directory $o | Out-Null
-          Copy-Item "$env:RUNNER_TEMP\fb\bin\PushMpcFilter.ax", "$env:RUNNER_TEMP\fb\bin\PushMpcExit.dll", vsplugin/bin/pushmpc_vs.dll $o
+          Copy-Item "$env:RUNNER_TEMP\fb\bin\PushMpcFilter.ax", "$env:RUNNER_TEMP\fb\bin\PushMpcExit.dll", routes/vapoursynth/bin/pushmpc_vs.dll $o
           Get-ChildItem $o | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
         with: { name: t4-windows-bits, path: '${{ runner.temp }}/bits' }
@@ -362,7 +362,7 @@ jobs:
       - name: Interlaced and telecined input through pushmpc.lua (measured while playing, fixed in front of the filter, then generated)
         timeout-minutes: 14
         run: |
-          # 20 s pans (vsplugin/tests/ci/interlace_clip.vpy; every y4m says progressive: the picture must decide):
+          # 20 s pans (routes/vapoursynth/tests/ci/interlace_clip.vpy; every y4m says progressive: the picture must decide):
           #   woven      60i video: the first instance measures it (vs_interlace.h), pushmpc.lua turns mpv's double-rate
           #              deinterlacer on and adds the filter again; the next instance gets 60000/1001 progressive frames
           #   telecine   24p film by 2:3 pulldown: the cadence is measured (cadence_detect.h), pushmpc.lua puts field
@@ -378,7 +378,7 @@ jobs:
           foreach ($c in $cases) {
             $env:PUSHMPC_IL_KIND = $c[0]
             $y4m = "$env:RUNNER_TEMP\$($c[0]).y4m"
-            & $vspipe -c y4m vsplugin/tests/ci/interlace_clip.vpy $y4m; if ($LASTEXITCODE) { throw "$($c[0]) clip" }
+            & $vspipe -c y4m routes/vapoursynth/tests/ci/interlace_clip.vpy $y4m; if ($LASTEXITCODE) { throw "$($c[0]) clip" }
             $logDir = "$env:RUNNER_TEMP\vslog-il-$($c[0])"; New-Item -ItemType Directory $logDir -Force | Out-Null
             $env:PUSHMPC_VS_LOG_DIR = $logDir
             $out = "$env:RUNNER_TEMP\mpv-il-$($c[0]).txt"
@@ -674,16 +674,16 @@ jobs:
           echo "$(echo "$sha" | tr A-F a-f)  $whl" | sha256sum -c -
           $PY -m pip install --no-deps --no-cache-dir "$whl"
           pkg=$($PY -c "import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))")
-          mkdir -p vsplugin/third_party/vapoursynth
-          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h vsplugin/third_party/vapoursynth/
+          mkdir -p routes/vapoursynth/third_party/vapoursynth
+          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
           echo "VSPKG=$pkg" >> "$GITHUB_ENV"
       - name: Build (static libstdc++ / libgcc, so it loads on glibc >= 2.28 hosts and in the Flatpak runtime)
         run: |
           set -eu
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
           cmake --build build --target pushmpc_vs portable_test --parallel
           ./build/portable_test | tail -3
-          so=vsplugin/bin/pushmpc_vs.so
+          so=routes/vapoursynth/bin/pushmpc_vs.so
           echo "--- dynamic dependencies"; objdump -p "$so" | grep NEEDED
           max=$(objdump -T "$so" | grep -o 'GLIBC_[0-9.]*' | sort -t. -k2,2n -k3,3n -u | tail -1)
           echo "highest GLIBC symbol version: $max"
@@ -692,10 +692,10 @@ jobs:
       - name: The plugin through VapourSynth's Python API (portable backend, x4; every frame rendered)
         run: |
           set -eu
-          export PUSHMPC_VS_PLUGIN=$PWD/vsplugin/bin/pushmpc_vs.so PUSHMPC_TEST_K=4
+          export PUSHMPC_VS_PLUGIN=$PWD/routes/vapoursynth/bin/pushmpc_vs.so PUSHMPC_TEST_K=4
           /opt/python/cp312-cp312/bin/python - <<'PY'
           import runpy, vapoursynth as vs
-          runpy.run_path("vsplugin/tests/ci/portable_clip.vpy")
+          runpy.run_path("routes/vapoursynth/tests/ci/portable_clip.vpy")
           c = vs.get_output(0); c = c.clip if hasattr(c, "clip") else c
           assert c.num_frames == 192 and c.fps.numerator == 96000 and c.fps.denominator == 1001, (c.num_frames, c.fps)
           for i in range(c.num_frames):
@@ -705,7 +705,7 @@ jobs:
       - name: pushmpc.MpvColour on mpv's load-time dummy frame (a synthetic _MP_IMAGE in mpv 0.39-0.42's layout)
         run: |
           set -eu
-          export PUSHMPC_VS_PLUGIN=$PWD/vsplugin/bin/pushmpc_vs.so
+          export PUSHMPC_VS_PLUGIN=$PWD/routes/vapoursynth/bin/pushmpc_vs.so
           /opt/python/cp312-cp312/bin/python - <<'PY'
           import os, struct, vapoursynth as vs
           core = vs.core
@@ -735,7 +735,7 @@ jobs:
         run: |
           set -eu
           git config --global --add safe.directory "$PWD"
-          sh packaging/linux/make-tarball.sh vsplugin/bin/pushmpc_vs.so dist ${{ matrix.arch }} "$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)"
+          sh packaging/linux/make-tarball.sh routes/vapoursynth/bin/pushmpc_vs.so dist ${{ matrix.arch }} "$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' routes/dshow/src/version.h)"
           tar -tzf dist/pushmpc-linux-${{ matrix.arch }}-*.tar.gz
       - uses: actions/upload-artifact@v4
         with: { name: 't4-linux-${{ matrix.arch }}', path: dist/ }   # not pushmpc-linux-*: release.yml's, in the same run
@@ -887,7 +887,7 @@ jobs:
           tar -xzf dist/pushmpc-linux-x86_64-*.tar.gz -C /tmp
           sh /tmp/pushmpc-linux-x86_64-*/install.sh --flatpak no > /tmp/install-colour.txt 2>&1 || { tail -8 /tmp/install-colour.txt; fail "install.sh failed"; exit 1; }
           mkdir -p $HOME/.config/pushmpc; printf 'Smoother=2\n' > $HOME/.config/pushmpc/settings.ini
-          # the _MP_IMAGE layout pushmpc.MpvColour relies on (vsplugin/src/mp_params.h), from this runner's libplacebo headers
+          # the _MP_IMAGE layout pushmpc.MpvColour relies on (routes/vapoursynth/src/mp_params.h), from this runner's libplacebo headers
           pacman -S --noconfirm --needed gcc > /dev/null 2>&1
           cat > /tmp/pl_layout.c <<'EOF'
           #include <stdio.h>
@@ -919,7 +919,7 @@ jobs:
           EOF
           gcc -o /tmp/pl_layout /tmp/pl_layout.c 2>&1 | head -5
           lay=$(/tmp/pl_layout 2>&1); lrc=$?; echo "$lay"; echo "::notice title=libplacebo layout::$lay"
-          [ $lrc = 0 ] || fail "the _MP_IMAGE layout or the enum values differ from vsplugin/src/mp_params.h ($lay)"
+          [ $lrc = 0 ] || fail "the _MP_IMAGE layout or the enum values differ from routes/vapoursynth/src/mp_params.h ($lay)"
           mk() {   # mk <name> <size> <pix_fmt> <primaries> <trc> <matrix>: 1 s at 24 fps, colour in the bitstream (VUI) when x264 / x265 exist
             local n=$1 sz=$2 pf=$3 pr=$4 tr=$5 mx=$6 c
             local col="-color_primaries $pr -color_trc $tr -colorspace $mx -color_range tv"
@@ -997,9 +997,9 @@ jobs:
             echo "$line" | tee -a $sum
           done
           # two files in one mpv (a playlist): the second opens with its own colour; and its own file number
-          # (vsplugin/src/player_file.h: pushmpc.lua writes it in mpv's on_preloaded hook, every pushmpc.Enhance instance
+          # (routes/vapoursynth/src/player_file.h: pushmpc.lua writes it in mpv's on_preloaded hook, every pushmpc.Enhance instance
           # reads it): every instance of the first file one number, of the second a higher one. seek: playback once more
-          # with a seek inside each file (mpvnative/tests/files.lua; mpv reloads the script), judged on the numbers only:
+          # with a seek inside each file (routes/mpv/tests/files.lua; mpv reloads the script), judged on the numbers only:
           # the seek's instance must read its file's number again (each number at least twice)
           fnum() {   # fnum <least>: "ok" when the plugin's instances read one number >= least times, then a higher one >= least times
             cat $V/*.log 2>/dev/null | grep -o 'player file [0-9]*' | grep -o '[0-9]*$' | tr '\n' ' ' | awk -v m=$1 '{ d = 0; ok = 1
@@ -1008,7 +1008,7 @@ jobs:
           }
           for mode in encode play seek; do
             [ -f /tmp/colour-hdr10.mkv ] && [ -f /tmp/colour-sdr8.mkv ] || break
-            if [ $mode = seek ]; then play twofile-seek play --script=mpvnative/tests/files.lua /tmp/colour-hdr10.mkv /tmp/colour-sdr8.mkv
+            if [ $mode = seek ]; then play twofile-seek play --script=routes/mpv/tests/files.lua /tmp/colour-hdr10.mkv /tmp/colour-sdr8.mkv
             else play twofile-$mode $mode "" /tmp/colour-hdr10.mkv /tmp/colour-sdr8.mkv; fi
             seq=$(cat $V/*.log 2>/dev/null | grep -o 'colour arguments: matrix [0-9-]* transfer [0-9-]*' | grep -o '[0-9-]*$' | tr '\n' ' ')
             fseq=$(cat $V/*.log 2>/dev/null | grep -o 'player file [0-9]*' | grep -o '[0-9]*$' | tr '\n' ' ')
@@ -1122,7 +1122,7 @@ jobs:
         run: |
           set -eu
           export HOME=/tmp/home-novs; mkdir -p $HOME/vs; unset XDG_CONFIG_HOME XDG_DATA_HOME
-          cp integrations/mpv/pushmpc.lua vsplugin/scripts/pushmpc.vpy $HOME/vs/
+          cp integrations/mpv/pushmpc.lua routes/vapoursynth/scripts/pushmpc.vpy $HOME/vs/
           sh integrations/mpv/mpv-integration.sh install --script $HOME/vs/pushmpc.vpy
           cat $HOME/.config/mpv/mpv.conf
           rc=0; mpv /tmp/clip.mp4 --vo=null --ao=null --length=2 > /tmp/novs.txt 2>&1 || rc=$?
@@ -1473,7 +1473,7 @@ jobs:
         timeout-minutes: 10
         run: |
           New-Item -ItemType Directory $env:OUT -Force | Out-Null
-          cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX filter\tools\dshow_graph_test.cpp /Fe:"$env:RUNNER_TEMP\dshow_graph_test.exe" /link strmiids.lib ole32.lib oleaut32.lib user32.lib uuid.lib mfuuid.lib
+          cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX routes\dshow\tools\dshow_graph_test.cpp /Fe:"$env:RUNNER_TEMP\dshow_graph_test.exe" /link strmiids.lib ole32.lib oleaut32.lib user32.lib uuid.lib mfuuid.lib
           if ($LASTEXITCODE -ne 0) { throw 'dshow_graph_test did not build' }
           # LAV Filters: the system decoder the graph's Intelligent Connect finds (as in KMPlayer / GOM setups)
           . scripts/ci-players.ps1
@@ -2146,8 +2146,8 @@ jobs:
       - name: The plugin from this commit and the release tarball
         run: |
           set -eu
-          mkdir -p vsplugin/third_party/vapoursynth
-          cp /usr/include/vapoursynth/VapourSynth4.h /usr/include/vapoursynth/VSHelper4.h vsplugin/third_party/vapoursynth/
+          mkdir -p routes/vapoursynth/third_party/vapoursynth
+          cp /usr/include/vapoursynth/VapourSynth4.h /usr/include/vapoursynth/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
           # the ml backend (pmml): ONNX Runtime's headers by their pin; pmml's graphs for the tarball
           python -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform linux-x64 --out /tmp/pmml-rt --cache /tmp/pmml-dl --flavors core --headers >/dev/null
           # Arch's Python is newer than the pinned onnx wheels: the current ones (the graphs are plain opset-16 ONNX)
@@ -2155,10 +2155,10 @@ jobs:
           /tmp/g/bin/python -I pmml/scripts/make_graphs.py --out /tmp/pmml-graphs >/dev/null
           # ncnn (Vulkan) from its pinned full source, static and PIC, as release.yml builds it: the ml backend's ncnn path
           [ -d /tmp/ncnn/lib/cmake/ncnn ] || sh scripts/build-ncnn-static.sh /tmp/ncnn /tmp/ncnn-dl
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn >/dev/null
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn >/dev/null
           cmake --build build --target pushmpc_vs --parallel >/dev/null
-          # capture mode, as release.yml builds it (the shipped tarball has capture/; release.yml fails without it)
-          cmake -S vsplugin -B build-capture -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON >/dev/null
+          # capture mode, as release.yml builds it (the shipped tarball has routes/capture/; release.yml fails without it)
+          cmake -S routes/vapoursynth -B build-capture -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON >/dev/null
           cmake --build build-capture --target pushmpc_capture --parallel >/dev/null
           export PUSHMPC_CAPTURE_BIN=$PWD/build-capture/pushmpc-capture
           git config --global --add safe.directory "$PWD"
@@ -2167,11 +2167,11 @@ jobs:
           # Plex (Flathub) as release.yml packs it: the preload and the self-test host next to the hook's builds
           if [ -n "${PUSHMPC_MPVNATIVE_DIR:-}" ]; then
             mkdir -p /tmp/plexlin
-            cc -shared -fPIC -O2 -Wall mpvnative/hook/pushmpc_preload.c -o /tmp/plexlin/pushmpc_preload.so -ldl -lpthread
-            cc -O2 -Wall mpvnative/hook/libmpv_host.c -o /tmp/plexlin/pushmpc-plex-selftest -ldl
+            cc -shared -fPIC -O2 -Wall routes/mpv/hook/pushmpc_preload.c -o /tmp/plexlin/pushmpc_preload.so -ldl -lpthread
+            cc -O2 -Wall routes/mpv/hook/libmpv_host.c -o /tmp/plexlin/pushmpc-plex-selftest -ldl
             export PUSHMPC_PLEX_DIR=/tmp/plexlin
           fi
-          PUSHMPC_PMML_GRAPHS=/tmp/pmml-graphs sh packaging/linux/make-tarball.sh vsplugin/bin/pushmpc_vs.so dist x86_64 "$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)"
+          PUSHMPC_PMML_GRAPHS=/tmp/pmml-graphs sh packaging/linux/make-tarball.sh routes/vapoursynth/bin/pushmpc_vs.so dist x86_64 "$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' routes/dshow/src/version.h)"
           if [ -n "${PUSHMPC_PLEX_DIR:-}" ]; then tar -tzvf dist/pushmpc-linux-x86_64-*.tar.gz | grep '/plex/'; tar -tzf dist/pushmpc-linux-x86_64-*.tar.gz | grep -q '/plex/pushmpc-plex-linux.sh$'; fi
           tar -tzf dist/pushmpc-linux-x86_64-*.tar.gz | grep -E '/setup.sh$|/pmml/' | head
           tar -tzf dist/pushmpc-linux-x86_64-*.tar.gz | grep -q '/pmml/graphs/synth-yuv.onnx$'
@@ -2216,8 +2216,8 @@ jobs:
           export PUSHMPC_VS_LOG_DIR=/tmp/vslog-ml
           ffmpeg -v error -i /tmp/clip.mp4 -frames:v 9 -vf scale=640:360 -pix_fmt yuv420p -y /tmp/ml.y4m
           # VSScript writes its Python registration (vapoursynth.toml) on first use: kept out of the checked HOME
-          XDG_CONFIG_HOME=/tmp/vs-cfg PUSHMPC_VS_PLUGIN=$PWD/vsplugin/bin/pushmpc_vs.so PMML_RUNTIME=$p PMML_TEST_CLIP=/tmp/ml.y4m PMML_TEST_W=640 PMML_TEST_H=360 PMML_TEST_BACKEND=ncnn:ncnn:vulkan:0 PUSHMPC_TEST_K=2 \
-            timeout 300 vspipe vsplugin/tests/ci/ml_clip.vpy /dev/null > /tmp/vspipe-ml.txt 2>&1 || true
+          XDG_CONFIG_HOME=/tmp/vs-cfg PUSHMPC_VS_PLUGIN=$PWD/routes/vapoursynth/bin/pushmpc_vs.so PMML_RUNTIME=$p PMML_TEST_CLIP=/tmp/ml.y4m PMML_TEST_W=640 PMML_TEST_H=360 PMML_TEST_BACKEND=ncnn:ncnn:vulkan:0 PUSHMPC_TEST_K=2 \
+            timeout 300 vspipe routes/vapoursynth/tests/ci/ml_clip.vpy /dev/null > /tmp/vspipe-ml.txt 2>&1 || true
           tail -5 /tmp/vspipe-ml.txt
           echo "--- ml backend:"; grep -h 'backend: \|ml: \|pmml' /tmp/vslog-ml/*.log 2>/dev/null | head -12 || true
           echo "::notice title=ml backend on the runner::$(grep -h 'backend: \|ml: ' /tmp/vslog-ml/*.log 2>/dev/null | head -4 | tr '\n' ' ')"
@@ -2261,7 +2261,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: '${{ steps.hook.outputs.run }}', github-token: '${{ github.token }}' }
       - name: The libavfilter builds carry the layout probe (the hook built below refuses builds without it)
-        run: sh mpvnative/hook/check-probe.sh "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so
+        run: sh routes/mpv/hook/check-probe.sh "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so
       - { uses: ./.github/actions/apt, with: { packages: libmpv-dev flatpak } }
       - name: Build the hook, the preload and the self-test host (compile check first)
         run: |
@@ -2269,13 +2269,13 @@ jobs:
           cp "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so "$RUNNER_TEMP"/h/hook/libpushmpc_engine.so "$F/"
           # as shipped: built on Debian 12 with the GLIBC_2.35 ceiling (build-hook-c.sh); a runner build needed GLIBC_2.38
           # and the real Snap Plex refused the hook (run 45951788669)
-          sh mpvnative/hook/build-hook-c.sh "$RUNNER_TEMP/hc"
+          sh routes/mpv/hook/build-hook-c.sh "$RUNNER_TEMP/hc"
           cp "$RUNNER_TEMP/hc/pushmpc_hook.so" "$F/"; cp "$RUNNER_TEMP/hc/pushmpc_preload.so" "$RUNNER_TEMP/hc/pushmpc-plex-selftest" "$K/"
-          sh mpvnative/hook/glibc-ceiling.sh "$F"/*.so
+          sh routes/mpv/hook/glibc-ceiling.sh "$F"/*.so
           nm -D --defined-only "$F/pushmpc_hook.so" | grep -E ' (mpv_open_cplugin|pfn_mpv_command)$'
           nm -D --defined-only "$K/pushmpc_preload.so" | grep -E ' (mpv_initialize|avfilter_get_by_name)$'
       - name: Stub test (fake Snap / Flatpak / Emby / Stremio installs)
-        run: sh mpvnative/install/test-apps-linux.sh "$RUNNER_TEMP/from"
+        run: sh routes/mpv/install/test-apps-linux.sh "$RUNNER_TEMP/from"
       - name: Real players (Snap Plex, Flathub Stremio and Jellyfin Desktop)
         timeout-minutes: 30
         run: |
@@ -2290,7 +2290,7 @@ jobs:
                     -e '/\.config/user-dirs\.' -e '^snap/[^/]*/[^/]*/\.last_revision$' \
             | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$(cksum < "$f")" "$f"; done); }
           sums > /tmp/before.txt
-          I="sh mpvnative/install/pushmpc-apps-linux.sh"
+          I="sh routes/mpv/install/pushmpc-apps-linux.sh"
           $I install --from "$RUNNER_TEMP/from" --kit "$RUNNER_TEMP/kit" --json 2> /tmp/install.log | tee /tmp/install.json; cat /tmp/install.log
           bad=0
           for t in plex-snap stremio-flatpak jellyfin-desktop-flatpak; do
@@ -2315,33 +2315,33 @@ jobs:
         run: |
           /bin/bash --version | head -n 1
           bad=0
-          for f in mpvnative/install/pushmpc-apps-mac.sh mpvnative/install/pushmpc-mac-players.sh mpvnative/install/pushmpc-plex-mac.sh \
-                   mpvnative/install/test-apps-mac.sh mpvnative/plex-mac/*.sh scripts/pushmpc-capture.sh integrations/mpv/mpv-integration.sh \
+          for f in routes/mpv/install/pushmpc-apps-mac.sh routes/mpv/install/pushmpc-mac-players.sh routes/mpv/install/pushmpc-plex-mac.sh \
+                   routes/mpv/install/test-apps-mac.sh routes/mpv/plex-mac/*.sh scripts/pushmpc-capture.sh integrations/mpv/mpv-integration.sh \
                    integrations/linux/setup.sh; do
             [ -f "$f" ] || continue
             /bin/sh -n "$f" && /bin/bash -n "$f" || { echo "::error file=$f::does not parse with macOS's /bin/sh or /bin/bash (bash 3.2)"; bad=1; }
           done
           exit $bad
       - name: Stub test of the app route (libmpv dylib, framework, built-in player, team-bound entitlements)
-        run: sh mpvnative/install/test-apps-mac.sh
+        run: sh routes/mpv/install/test-apps-mac.sh
       - name: Build the libmpv stand-in, the self-test host and the bridge
         run: |
           O="$RUNNER_TEMP/bundle"; W="$RUNNER_TEMP/w"; mkdir -p "$O/apps" "$W"
           : > "$W/empty.c"
           clang -dynamiclib -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 "$W/empty.c" -install_name '@rpath/pushmpc-orig-libmpv.dylib' -o "$W/pushmpc-orig-libmpv.dylib"
-          clang -dynamiclib -arch arm64 -arch x86_64 -O2 -Wall -Werror -mmacosx-version-min=11.0 mpvnative/plex-mac/mpv_proxy_mac.c \
+          clang -dynamiclib -arch arm64 -arch x86_64 -O2 -Wall -Werror -mmacosx-version-min=11.0 routes/mpv/plex-mac/mpv_proxy_mac.c \
             -install_name '@rpath/libmpv.2.dylib' -compatibility_version 1.0.0 -current_version 65535.255.255 \
             -Wl,-rpath,@loader_path -Wl,-reexport_library,"$W/pushmpc-orig-libmpv.dylib" -o "$O/apps/libmpv-proxy.dylib"
           codesign -f -s - "$O/apps/libmpv-proxy.dylib"
-          clang -O2 -Wall -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 mpvnative/hook/libmpv_host.c -Wl,-rpath,/usr/lib/swift -o "$O/pushmpc-plex-selftest"
+          clang -O2 -Wall -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 routes/mpv/hook/libmpv_host.c -Wl,-rpath,/usr/lib/swift -o "$O/pushmpc-plex-selftest"
           codesign -f -s - "$O/pushmpc-plex-selftest"
-          cp mpvnative/install/pushmpc-apps-mac.sh "$O/"
+          cp routes/mpv/install/pushmpc-apps-mac.sh "$O/"
           # the bridge once per FFmpeg major (Homebrew's ffmpeg, ffmpeg@7, ffmpeg@8), as the formula builds it: Stremio 5.1.26
           # bundles FFmpeg 7 (libavutil 59) and gets pushmpc-iina-av59.so (run 45964178745: one bridge was "not active")
           ffx=""; for f in ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
           brew install --quiet ffmpeg $ffx mpv vapoursynth >/dev/null
           ffinc=""; for f in $ffx; do ffinc="$ffinc${ffinc:+;}$(brew --prefix "$f")/include"; done; echo "extra FFmpeg formulae:${ffx:- none}"
-          cmake -S vsplugin -B "$W/vs" -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON -DPUSHMPC_IINA_BRIDGE=ON \
+          cmake -S routes/vapoursynth -B "$W/vs" -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON -DPUSHMPC_IINA_BRIDGE=ON \
             -DFFMPEG_INCLUDE="$(brew --prefix ffmpeg)/include" -DMPV_INCLUDE="$(brew --prefix mpv)/include" \
             -DPUSHMPC_IINA_FFMPEG_INCLUDES="$ffinc" \
             -DVAPOURSYNTH_SDK="$(dirname "$(find "$(brew --prefix vapoursynth)/" -name VapourSynth4.h | head -n 1)")" > "$W/vs.log" 2>&1 \

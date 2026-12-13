@@ -204,7 +204,7 @@ try {
     ok(bad.hits.some((x) => x.file === 'app/bad.cpp' && x.id === 'kAppMutexWin') && bad.hits.some((x) => x.file === 'app/bad.cpp' && x.id === 'kRegRoot'),
         'self-test: planted hard-coded names are found');
     ok([1, 2, 3].every((ln) => bad.hits.some((x) => x.file === 'app/composed.cpp' && x.line === ln)),
-        'self-test: composed shared roots (\\\\PushMPC, pushmpc/ ini dir, pushmpc- option) are found');
+        'self-test: composed shared roots (\\\\PushMPC, engine/ ini dir, pushmpc- option) are found');
     ok(!bad.hits.some((x) => x.file === 'app/clean.cpp'), 'self-test: clean fixture (include, comments, longer identifier) has no hit');
     fs.writeFileSync(path.join(tmp, 'app', 'tails.ps1'), ["$a = Join-Path $env:APPDATA 'PushMPC'", '$b = "$($E.LocalAppData)\\PushMPC\\x"',
         'logdir=$state/pushmpc/logs', "$c = 'PushMPC Filter'; $d = \"PushMPC's mpv\"; $e = Join-Path $x 'PushMPC-Setup.exe'",

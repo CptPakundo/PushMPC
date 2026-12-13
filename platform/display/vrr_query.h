@@ -1,5 +1,5 @@
 // VRR state of the window's display (NVIDIA: NVAPI + the driver profile; AMD: ADL FreeSync), the platform probe behind
-// pm::Display's VRR fields. Moved verbatim from filter/src/PushMpcAuto.h (notes-arc1 architecture.md: ProbeVrr leaves the
+// pm::Display's VRR fields. Moved verbatim from routes/dshow/src/PushMpcAuto.h (notes-arc1 architecture.md: ProbeVrr leaves the
 // plan header for platform/display); the rules it applies are logic/vrr/policy.h; its caller is QueryDisplay (reader.h).
 #pragma once
 #include <windows.h>

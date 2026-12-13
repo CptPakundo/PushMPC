@@ -1,4 +1,4 @@
-# PushMPC for VLC 3.0.x (vlcplugin/): builds libpushmpc_plugin for Linux, Windows (MinGW cross build) and macOS, runs
+# PushMPC for VLC 3.0.x (routes/vlc/): builds libpushmpc_plugin for Linux, Windows (MinGW cross build) and macOS, runs
 # the engine test, then plays synthetic clips headless in the distro VLC, the official Windows VLC, the Flathub VLC
 # and VLC.app (Homebrew cask), counting frames and
 # timestamps with a CSV display, and checks real video outputs (OpenGL and X11 under Xvfb, Direct3D on WARP, macosx).
@@ -7,7 +7,7 @@ name: vlc-plugin
 on:
   push:
     branches: ['track/vlc', 'track/vlc-2', 'track/vlc-3', 'track/vlc-4', 'track/vlc-hwfmt', 'track/vlc-hwfix', 'track/vlcship']
-    paths: ['vlcplugin/**', 'routes/vlc/**', 'logic/**', 'vsplugin/engines/**', 'engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', 'routes/vapoursynth/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'scripts/run-tests.ps1', 'pushmpc/content-shim/**', 'engine/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
+    paths: ['routes/vlc/**', 'routes/vlc/**', 'logic/**', 'engines/**', 'engines/**', 'engine/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'routes/vapoursynth/third_party/pushfps-portable/**', 'routes/vapoursynth/third_party/pushfps-portable/**', 'routes/vapoursynth/src/backend.h', '.github/workflows/vlc-plugin.yml', 'scripts/run-tests.ps1', 'engine/content-shim/**', 'engine/content-shim/**', 'engine/include/pushmpc/content_detect.h', 'engine/include/pushmpc/content_model.h', 'engine/include/pushmpc/content_prompts.inc']
   # release.yml builds the release's VLC module through this workflow (artifacts plugin-win64, plugin-linux, clips)
   workflow_call:
     inputs:
@@ -97,11 +97,11 @@ jobs:
       - name: VLC 3 plugin headers (Ubuntu's libvlccore-dev, copied out for the build container)
         run: |
           sudo apt-get -qq update >/dev/null && sudo apt-get -qq install -y libvlccore-dev mesa-common-dev glslang-tools >/dev/null
-          # the SPIR-V of the zero-copy shaders (vlcplugin/src/vk), made here for the manylinux build
+          # the SPIR-V of the zero-copy shaders (routes/vlc/src/vk), made here for the manylinux build
           mkdir -p vlcspv
-          glslangValidator -V --target-env vulkan1.2 --vn kSpv_pm_dmabuf_in -o vlcspv/pm_dmabuf_in.h vlcplugin/src/vk/dmabuf_in.comp
-          glslangValidator -V --target-env vulkan1.2 --vn kSpv_pm_dmabuf_out8 -o vlcspv/pm_dmabuf_out8.h vlcplugin/src/vk/dmabuf_out.comp
-          glslangValidator -V --target-env vulkan1.2 -DB16 --vn kSpv_pm_dmabuf_out16 -o vlcspv/pm_dmabuf_out16.h vlcplugin/src/vk/dmabuf_out.comp
+          glslangValidator -V --target-env vulkan1.2 --vn kSpv_pm_dmabuf_in -o vlcspv/pm_dmabuf_in.h routes/vlc/src/vk/dmabuf_in.comp
+          glslangValidator -V --target-env vulkan1.2 --vn kSpv_pm_dmabuf_out8 -o vlcspv/pm_dmabuf_out8.h routes/vlc/src/vk/dmabuf_out.comp
+          glslangValidator -V --target-env vulkan1.2 -DB16 --vn kSpv_pm_dmabuf_out16 -o vlcspv/pm_dmabuf_out16.h routes/vlc/src/vk/dmabuf_out.comp
           mkdir -p vlcinc && cp -r /usr/include/vlc/plugins/. vlcinc/
           grep -n 'MODULE_SUFFIX' vlcinc/vlc_plugin.h
           # OpenGL headers for the OpenGL output fork (headers only: the fork resolves GL through VLC's provider)
@@ -109,7 +109,7 @@ jobs:
       - uses: actions/cache@v4
         with: { path: ~/vlc-src, key: vlc-src-3.0.24 }
       - name: VLC 3.0.24 sources for the output forks (release tarball, SHA-256 checked, PushMPC patches applied)
-        run: sh vlcplugin/display/vlc3/fetch-vlc-sources.sh ~/vlc-src
+        run: sh routes/vlc/display/vlc3/fetch-vlc-sources.sh ~/vlc-src
       - name: Build in manylinux2014 (glibc 2.17, devtoolset) - one binary for every distro's VLC 3.0.x
         timeout-minutes: 15
         run: |
@@ -118,10 +118,10 @@ jobs:
           if grep -q '3_0_0ft64' vlcinc/vlc_plugin.h; then alt=vlc_entry__3_0_0f; else alt=vlc_entry__3_0_0ft64; fi
           docker run --rm -v "$PWD":/w -w /w quay.io/pypa/manylinux2014_${{ matrix.arch }} bash -euxc "
             gcc --version | head -1
-            cmake -S vlcplugin -B build -DCMAKE_BUILD_TYPE=Release -DVLC_PLUGIN_INCLUDE=/w/vlcinc -DPM_ALT_ENTRY=$alt -DPM_FETCH_GPU_DEPS=ON -DPM_GL_INCLUDE=/w/glinc -DPM_SPV_DIR=/w/vlcspv
+            cmake -S routes/vlc -B build -DCMAKE_BUILD_TYPE=Release -DVLC_PLUGIN_INCLUDE=/w/vlcinc -DPM_ALT_ENTRY=$alt -DPM_FETCH_GPU_DEPS=ON -DPM_GL_INCLUDE=/w/glinc -DPM_SPV_DIR=/w/vlcspv
             cmake --build build -j4
             gcc -std=gnu11 -O2 -fPIC -shared -D__PLUGIN__ -DPUSHSPIKE_DUMP_ONLY -DMODULE_STRING='\"pushdump\"' -DPM_ALT_ENTRY=$alt \
-              -I/w/vlcinc vlcplugin/spike/pushspike.c -o build/libpushdump_plugin.so
+              -I/w/vlcinc routes/vlc/spike/pushspike.c -o build/libpushdump_plugin.so
             ./build/pm_engine_test"
           mkdir -p out/linux
           cp build/libpushmpc_plugin.so build/libpushdump_plugin.so build/libpushmpc_gl_plugin.so out/linux/
@@ -134,7 +134,7 @@ jobs:
           # from the user's pmml runtime, and without it the hand-built cues decide)
           python3 -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform linux-x64 --out ortrt --cache ~/ort-dl --flavors core --headers > /dev/null
           docker run --rm -v "$PWD":/w -w /w quay.io/pypa/manylinux2014_${{ matrix.arch }} bash -euxc "
-            cmake -S pushmpc/content-shim -B build-content -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE=/w/ortrt/ort/core/include
+            cmake -S engine/content-shim -B build-content -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE=/w/ortrt/ort/core/include
             cmake --build build-content -j4
             ./build-content/pushmpc_content_test
             PUSHMPC_CONTENT_NO_CELLS=1 ./build-content/pushmpc_content_test"
@@ -175,14 +175,14 @@ jobs:
       - uses: actions/cache@v4
         with: { path: ~/vlc-src, key: vlc-src-3.0.24 }
       - name: VLC 3.0.24 sources for the Direct3D 11 output fork (release tarball, SHA-256 checked, PushMPC patch applied)
-        run: sh vlcplugin/display/vlc3/fetch-vlc-sources.sh ~/vlc-src
+        run: sh routes/vlc/display/vlc3/fetch-vlc-sources.sh ~/vlc-src
       - name: Cross build (plugin, engine test, CSV test display)
         run: |
           set -eux
           sdk="$RUNNER_TEMP/vlcwin/vlc-${VLC_WIN_VERSION}/sdk"
           ls -la "$sdk/lib"
           lib=$(ls "$sdk"/lib/libvlccore.dll.a "$sdk"/lib/libvlccore.a "$sdk"/lib/libvlccore.lib "$sdk"/lib/vlccore.lib 2>/dev/null | head -1)
-          cmake -S vlcplugin -B build -G Ninja -DCMAKE_SYSTEM_NAME=Windows \
+          cmake -S routes/vlc -B build -G Ninja -DCMAKE_SYSTEM_NAME=Windows \
             -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc-posix -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++-posix \
             -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
             -DVLC_PLUGIN_INCLUDE="$sdk/include/vlc/plugins" -DVLC_CORE_LIB="$lib" -DPM_FETCH_GPU_DEPS=ON
@@ -190,7 +190,7 @@ jobs:
           mkdir -p out/win64
           cp build/libpushmpc_plugin.dll build/pm_engine_test.exe build/libpushmpc_d3d11_plugin.dll build/pm_nis_test.exe out/win64/
           x86_64-w64-mingw32-gcc-posix -std=gnu11 -O2 -shared -D__PLUGIN__ -DPUSHSPIKE_DUMP_ONLY -DMODULE_STRING='"pushdump"' \
-            -I"$sdk/include/vlc/plugins" vlcplugin/spike/pushspike.c -o out/win64/libpushdump_plugin.dll -L"$sdk/lib" -lvlccore -static-libgcc
+            -I"$sdk/include/vlc/plugins" routes/vlc/spike/pushspike.c -o out/win64/libpushdump_plugin.dll -L"$sdk/lib" -lvlccore -static-libgcc
           x86_64-w64-mingw32-objdump -p out/win64/libpushmpc_plugin.dll | grep -E "DLL Name|vlc_entry"
           # symbol map of the display fork, to read crash stacks from the test job
           { x86_64-w64-mingw32-objdump -x build/libpushmpc_d3d11_plugin.dll | grep -E "^ImageBase"; \
@@ -210,8 +210,8 @@ jobs:
       # left) on synthetic files, under dash (Ubuntu's /bin/sh) and bash
       - name: pushmpc-vlc.sh's vlcrc cases (dash, bash)
         run: |
-          dash vlcplugin/install/pushmpc-vlc-test.sh
-          bash vlcplugin/install/pushmpc-vlc-test.sh
+          dash routes/vlc/install/pushmpc-vlc-test.sh
+          bash routes/vlc/install/pushmpc-vlc-test.sh
       # by name: with no name the step pulls every artifact of the run, and in a nested release run one of another
       # workflow may not be downloadable yet (release-ux run 47679721880: "No artifacts found" for a Kodi artifact)
       - uses: actions/download-artifact@v4
@@ -228,7 +228,7 @@ jobs:
           export VLC=$(command -v vlc) PLUGDIR="$d" CLIP=art/clips/clip.mkv CLIP10=art/clips/clip10.mkv CLIP720=art/clips/clip720.mkv CLIP422=art/clips/clip422.mkv CLIPLIVE=art/clips/live.mkv OUT=res/linux \
                  SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) DISPLAYS="gl xcb_x11" \
                  LABEL="Linux, Ubuntu VLC $(dpkg-query -W -f='${Version}' vlc-bin)"
-          xvfb-run -a -s "-screen 0 1280x720x24" bash vlcplugin/tests/run-module.sh
+          xvfb-run -a -s "-screen 0 1280x720x24" bash routes/vlc/tests/run-module.sh
       - name: Interlaced input deinterlaced in the module, then generated (woven and progressive pans); the deinterlacer's fidelity against 60p masters
         run: |
           # VLC's own deinterlacer off (it runs after the module anyway: deint-probe run 46133199291). Woven: 24 moving
@@ -303,7 +303,7 @@ jobs:
           grep -h "PushMPC" res/linux/off_422.log | sed 's/^[^:]*: //' | head -4
           grep -q "x1: I422 passes through untouched" res/linux/off_422.log             || { echo "::error::at x1 the module kept its converter in front"; exit 1; }
       - name: The held-drawing repair's lag mode on the worker (every frame), never set on a picture measured as not drawn
-        run: bash vlcplugin/tests/lag-check.sh res/linux 1
+        run: bash routes/vlc/tests/lag-check.sh res/linux 1
       - name: ContentDetect in VLC (libpushmpc_content.so next to the module in the cases above)
         run: |
           grep -h "PushMPC: content" res/linux/x2.log | sed 's/^[^:]*: //' | head -8
@@ -314,7 +314,7 @@ jobs:
           set -u
           sudo apt-get -qq install -y --no-install-recommends ffmpeg >/dev/null
           ldd /usr/lib/x86_64-linux-gnu/vlc/plugins/video_output/libgl_plugin.so | grep -i placebo || echo "VLC's gl output: no libplacebo"
-          PLUGDIR=~/.local/share/pushmpc/vlc OUT=res/gl-pixel xvfb-run -a -s "-screen 0 1280x720x24" bash vlcplugin/display/tests/gl_pixel_test.sh
+          PLUGDIR=~/.local/share/pushmpc/vlc OUT=res/gl-pixel xvfb-run -a -s "-screen 0 1280x720x24" bash routes/vlc/display/tests/gl_pixel_test.sh
       - name: The portable GPU engine (Vulkan) on Mesa's lavapipe
         run: |
           set -u
@@ -322,7 +322,7 @@ jobs:
           export VLC=$(command -v vlc) PLUGDIR=~/.local/share/pushmpc/vlc CLIP=art/clips/clip.mkv CLIP720=art/clips/clip720.mkv \
                  OUT=res/linux-gpu SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) PUSHMPC_VK_ALLOW_CPU=1 GPU_TEST=1 \
                  CASES="gpu_x4 gpu_x2_720" LABEL="Linux, GPU engine on lavapipe"
-          bash vlcplugin/tests/run-module.sh
+          bash routes/vlc/tests/run-module.sh
           grep -h "PushMPC 0" res/linux-gpu/gpu_x4.log | head -1
           grep -q "GPU engine (Vulkan)" res/linux-gpu/gpu_x4.log || { echo "::error::the GPU engine did not run"; exit 1; }
       # HUD Lock's option (pushmpc-hud-lock auto / on / off, default auto) reaches the engine that runs: its open line in
@@ -351,7 +351,7 @@ jobs:
           set -eu
           mkdir -p ~/.config/vlc && printf '[core]\nvideo-filter=adjust\n[avcodec]\n#avcodec-hw=any\n' > ~/.config/vlc/vlcrc
           cp ~/.config/vlc/vlcrc /tmp/vlcrc.before
-          sh vlcplugin/install/pushmpc-vlc.sh install --plugin art/plugin-linux/libpushmpc_plugin.so --target native
+          sh routes/vlc/install/pushmpc-vlc.sh install --plugin art/plugin-linux/libpushmpc_plugin.so --target native
           cat ~/.config/vlc/vlcrc; cat ~/.config/environment.d/60-pushmpc-vlc.conf
           grep -q '^video-filter=adjust:postproc:pushmpc_out$' ~/.config/vlc/vlcrc
           d=$(sed -n 's/^VLC_PLUGIN_PATH=//p' ~/.config/environment.d/60-pushmpc-vlc.conf)
@@ -363,10 +363,10 @@ jobs:
           cp art/plugin-linux/libpushdump_plugin.so "$d/"
           export VLC=$(command -v vlc) PLUGDIR="$d" CLIP=art/clips/clip.mkv OUT=res/installed CASES=installed INSTALLED_MULT=0 \
                  SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) LABEL="Linux, after the installer (Xvfb 60 Hz: Auto x2)"
-          xvfb-run -a -s "-screen 0 1280x720x24" bash vlcplugin/tests/run-module.sh
+          xvfb-run -a -s "-screen 0 1280x720x24" bash routes/vlc/tests/run-module.sh
           grep -h "PushMPC 0" res/installed/installed.log | head -1 | grep -q -- "-> x" || { echo "::error::the module did not run from the installer's settings"; exit 1; }
           rm -f "$d/libpushdump_plugin.so"
-          sh vlcplugin/install/pushmpc-vlc.sh uninstall --target native
+          sh routes/vlc/install/pushmpc-vlc.sh uninstall --target native
           diff <(grep -v -e '^#' -e '^\[' /tmp/vlcrc.before | grep .) <(grep -v -e '^#' -e '^\[' ~/.config/vlc/vlcrc | grep .) && echo "vlcrc restored (active settings)"
           [ ! -e ~/.config/environment.d/60-pushmpc-vlc.conf ] && [ ! -e "$d/libpushmpc_plugin.so" ] && [ ! -e "$d/libpushmpc_gl_plugin.so" ] && echo "files removed"
           grep -q '^vout=' ~/.config/vlc/vlcrc && { echo "::error::vout left in vlcrc"; exit 1; }; echo "vout restored"
@@ -386,7 +386,7 @@ jobs:
           export VLC="" VLC_WRAP="flatpak run --user org.videolan.VLC" PLUGDIR="$d" CLIP=$HOME/.var/app/org.videolan.VLC/clip.mkv \
                  OUT=res/flatpak SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) LABEL="Linux, Flathub VLC" \
                  CASES="base x2 x4 x8 vlcrc144"
-          bash vlcplugin/tests/run-module.sh
+          bash routes/vlc/tests/run-module.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: results-linux, path: res, retention-days: 7 }
@@ -417,21 +417,21 @@ jobs:
           set -u
           d=~/.local/share/pushmpc/vlc; mkdir -p "$d" && cp art/plugin-linux-aarch64/*.so "$d/"
           export VLC=$(command -v vlc) PLUGDIR="$d" CLIP=art/clips/clip.mkv CLIP720=art/clips/clip720.mkv OUT=res/arm                  SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) GPU_ALLOW_CPU=1 GPU_TEST=1                  CASES="base x2 x4 x8 gpu_x4" LABEL="Linux aarch64, Ubuntu VLC $(dpkg-query -W -f='${Version}' vlc-bin)"
-          xvfb-run -a -s "-screen 0 1280x720x24" bash vlcplugin/tests/run-module.sh | tee res-arm.txt
+          xvfb-run -a -s "-screen 0 1280x720x24" bash routes/vlc/tests/run-module.sh | tee res-arm.txt
           for c in x2 x4 x8; do grep -q "^PASS {\"case\": \"$c\"" res-arm.txt || { echo "::error::$c failed on aarch64"; exit 1; }; done
           grep -q "GPU engine (Vulkan)" res/arm/gpu_x4.log || { echo "::error::the GPU engine did not run on aarch64"; exit 1; }
       - name: The OpenGL output fork (FSR 1) against VLC's gl on screen
-        run: PLUGDIR=~/.local/share/pushmpc/vlc OUT=res/gl-pixel-arm xvfb-run -a -s "-screen 0 1280x720x24" bash vlcplugin/display/tests/gl_pixel_test.sh
+        run: PLUGDIR=~/.local/share/pushmpc/vlc OUT=res/gl-pixel-arm xvfb-run -a -s "-screen 0 1280x720x24" bash routes/vlc/display/tests/gl_pixel_test.sh
       - name: Installer round trip (native target, as from the aarch64 tarball)
         run: |
           set -eu
           rm -rf ~/.local/share/pushmpc/vlc
           mkdir -p ~/.config/vlc && printf '[core]\nvideo-filter=adjust\n[avcodec]\n#avcodec-hw=any\n' > ~/.config/vlc/vlcrc
           cp ~/.config/vlc/vlcrc /tmp/vlcrc.before
-          sh vlcplugin/install/pushmpc-vlc.sh install --no-hw-selftest --plugin art/plugin-linux-aarch64/libpushmpc_plugin.so --target native
+          sh routes/vlc/install/pushmpc-vlc.sh install --no-hw-selftest --plugin art/plugin-linux-aarch64/libpushmpc_plugin.so --target native
           cat ~/.config/vlc/vlcrc
           grep -q '^vout=pushmpc_gl$' ~/.config/vlc/vlcrc && [ -f ~/.local/share/pushmpc/vlc/libpushmpc_gl_plugin.so ] || { echo "::error::the OpenGL output fork is not set up"; exit 1; }
-          sh vlcplugin/install/pushmpc-vlc.sh uninstall --target native
+          sh routes/vlc/install/pushmpc-vlc.sh uninstall --target native
           diff <(grep -v -e '^#' -e '^\[' /tmp/vlcrc.before | grep .) <(grep -v -e '^#' -e '^\[' ~/.config/vlc/vlcrc | grep .) && echo "vlcrc restored (active settings)"
           [ ! -e ~/.local/share/pushmpc/vlc ] && echo "files removed"
       - uses: actions/upload-artifact@v4
@@ -468,13 +468,13 @@ jobs:
           useradd -m tester; chown -R tester "$GITHUB_WORKSPACE"
           su tester -c "cd '$GITHUB_WORKSPACE' && d=\$HOME/.local/share/pushmpc/vlc && mkdir -p \$d && cp art/plugin-linux/*.so \$d/ && \
             VLC=/usr/bin/vlc PLUGDIR=\$d CLIP=art/clips/clip.mkv OUT=res/distro SRC_FRAMES=\$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) \
-            LABEL='${{ matrix.image }} distro VLC' CASES='base x2 x4 x8' bash vlcplugin/tests/run-module.sh" | tee distro.txt
+            LABEL='${{ matrix.image }} distro VLC' CASES='base x2 x4 x8' bash routes/vlc/tests/run-module.sh" | tee distro.txt
           grep -q '^PASS {"case": "x4"' distro.txt || { echo "::error::x4 failed in ${{ matrix.image }}"; exit 1; }
           # PushMPC's OpenGL output in this VLC: the installer sets vout=pushmpc_gl only where VLC lists it
           su tester -c "VLC_PLUGIN_PATH=\$HOME/.local/share/pushmpc/vlc vlc --list 2>/dev/null" | grep pushmpc || true
           su tester -c "VLC_PLUGIN_PATH=\$HOME/.local/share/pushmpc/vlc vlc --list 2>/dev/null" | grep -q pushmpc_gl             && echo "pushmpc_gl loads in ${{ matrix.image }}" || echo "::warning::pushmpc_gl does not load in ${{ matrix.image }}'s VLC (the installer keeps VLC's output there)"
   # The hardware-format path (VA-API / VDPAU pictures kept on the GPU) without a GPU: PushMPC's null drivers
-  # (vlcplugin/tests/fakehw) decode by drawing a moving box, VLC's own VA-API (DRM) and VDPAU decoders use them, and
+  # (routes/vlc/tests/fakehw) decode by drawing a moving box, VLC's own VA-API (DRM) and VDPAU decoders use them, and
   # the CSV display measures where the box is in every shown frame. Quirk switches reproduce what real drivers differ in;
   # drivers that lose uploads must make PushMPC fall back to pass-through. Then the installer's self-test, both ways.
   test-hw:
@@ -507,9 +507,9 @@ jobs:
         run: |
           set -eux
           mkdir -p fakehw
-          gcc -std=gnu11 -O2 -Wall -fPIC -shared -o fakehw/pmnull_drv_video.so vlcplugin/tests/fakehw/pmnull_drv_video.c -lpthread
-          gcc -std=gnu11 -O2 -Wall -fPIC -shared -o fakehw/libvdpau_pmnull.so.1 vlcplugin/tests/fakehw/pmnull_vdpau.c -lpthread
-          gcc -std=gnu11 -Wall -o fakehw/layout vlcplugin/tests/fakehw/pm_va_layout_check.c && fakehw/layout
+          gcc -std=gnu11 -O2 -Wall -fPIC -shared -o fakehw/pmnull_drv_video.so routes/vlc/tests/fakehw/pmnull_drv_video.c -lpthread
+          gcc -std=gnu11 -O2 -Wall -fPIC -shared -o fakehw/libvdpau_pmnull.so.1 routes/vlc/tests/fakehw/pmnull_vdpau.c -lpthread
+          gcc -std=gnu11 -Wall -o fakehw/layout routes/vlc/tests/fakehw/pm_va_layout_check.c && fakehw/layout
           nm -D fakehw/pmnull_drv_video.so | grep vaDriverInit
           sudo chmod 666 /dev/dri/renderD128; ls -l /dev/dri
           LIBVA_DRIVERS_PATH=$PWD/fakehw LIBVA_DRIVER_NAME=pmnull vainfo --display drm --device /dev/dri/renderD128 || true
@@ -518,7 +518,7 @@ jobs:
         run: |
           set -u
           sudo apt-get -qq install -y --no-install-recommends libvlccore-dev glslang-tools mesa-vulkan-drivers ninja-build >/dev/null
-          cmake -S vlcplugin -B dbt -G Ninja -DCMAKE_BUILD_TYPE=Release -DVLC_PLUGIN_INCLUDE=/usr/include/vlc/plugins \
+          cmake -S routes/vlc -B dbt -G Ninja -DCMAKE_BUILD_TYPE=Release -DVLC_PLUGIN_INCLUDE=/usr/include/vlc/plugins \
             -DPM_FETCH_GPU_DEPS=ON -DPM_GLSLANG="$(command -v glslangValidator)" -DPM_DMABUF_TEST=ON > dbt.log 2>&1 \
             && cmake --build dbt --target pm_dmabuf_test >> dbt.log 2>&1 || { tail -40 dbt.log; echo "::error::pm_dmabuf_test build failed"; exit 1; }
           grep "zero copy" dbt.log
@@ -535,7 +535,7 @@ jobs:
                  SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/hwclip.txt) OUT=res/hw VDPAU=1 \
                  CASES="vdp_base vdp_x4 vdp_x4_sync vdp_noput_x4 vdp_broken_x4" \
                  LABEL="Linux, Ubuntu VLC $(dpkg-query -W -f='${Version}' vlc-bin), null VDPAU driver"
-          xvfb-run -a -s "-screen 0 1280x720x24" bash vlcplugin/tests/run-hw.sh
+          xvfb-run -a -s "-screen 0 1280x720x24" bash routes/vlc/tests/run-hw.sh
       - name: Installer hardware self-test through VDPAU (passes on the working driver, keeps software decoding on a broken one)
         if: always()
         run: |
@@ -545,19 +545,19 @@ jobs:
           rm -rf "$d"; mkdir -p ~/.config/vlc && printf '[core]\nvideo-filter=adjust\n[avcodec]\n#avcodec-hw=any\n' > $rc
           cp $rc /tmp/vlcrc.before
           echo "--- install under Xvfb: no GL interop on llvmpipe (no GL_NV_vdpau_interop), the VDPAU decoder tier passes -> avcodec-hw=vdpau"
-          xvfb-run -a sh vlcplugin/install/pushmpc-vlc.sh install --plugin art/plugin-linux/libpushmpc_plugin.so --target native --clip art/clips/hwclip.mkv
+          xvfb-run -a sh routes/vlc/install/pushmpc-vlc.sh install --plugin art/plugin-linux/libpushmpc_plugin.so --target native --clip art/clips/hwclip.mkv
           cat $rc; cat $st
           grep -q '^ok direct vdpau' $st || { echo "::error::VDPAU self-test did not pass"; tail -30 $d/pushmpc-selftest.log; exit 1; }
           grep -q '^avcodec-hw=vdpau$' $rc || { echo "::error::avcodec-hw is not vdpau after the decoder tier passed"; exit 1; }
           echo "--- a driver that loses uploads: the self-test fails, software decoding comes back"
-          PMNULL_BROKEN=1 xvfb-run -a sh vlcplugin/install/pushmpc-vlc.sh selftest-hw --target native --clip art/clips/hwclip.mkv
+          PMNULL_BROKEN=1 xvfb-run -a sh routes/vlc/install/pushmpc-vlc.sh selftest-hw --target native --clip art/clips/hwclip.mkv
           cat $st; grep -q '^failed' $st && grep -q '^avcodec-hw=none' $rc || { echo "::error::broken driver not caught"; exit 1; }
           echo "--- no X (no VDPAU) and no VA-API decoder: nothing proven, software decoding stays"
-          sh vlcplugin/install/pushmpc-vlc.sh selftest-hw --target native --clip art/clips/hwclip.mkv
+          sh routes/vlc/install/pushmpc-vlc.sh selftest-hw --target native --clip art/clips/hwclip.mkv
           cat $st; grep -q '^failed' $st && grep -q '^avcodec-hw=none' $rc || { echo "::error::no-decoder case changed settings"; exit 1; }
           echo "--- no clip: skipped"
-          sh vlcplugin/install/pushmpc-vlc.sh selftest-hw --target native --clip /nonexistent.mkv
-          sh vlcplugin/install/pushmpc-vlc.sh uninstall --target native
+          sh routes/vlc/install/pushmpc-vlc.sh selftest-hw --target native --clip /nonexistent.mkv
+          sh routes/vlc/install/pushmpc-vlc.sh uninstall --target native
           cat $rc
           diff <(grep -v -e '^#' -e '^\[' /tmp/vlcrc.before | grep .) <(grep -v -e '^#' -e '^\[' $rc | grep .) && echo "vlcrc restored (active settings)"
           [ ! -e $st ] && echo "state removed"
@@ -568,7 +568,7 @@ jobs:
           dev="--device /dev/dri/renderD128"; [ -e /dev/udmabuf ] && dev="$dev --device /dev/udmabuf"
           for im in debian:12=full debian:13=desktop debian:13=interop ubuntu:22.04=subset; do
             img=${im%=*}; mode=${im#*=}; l=$(echo "$img" | tr -d ':.'); [ "$mode" = interop ] && l="$l-interop"
-            docker run --rm $dev -v "$PWD":/w -w /w "$img" bash vlcplugin/tests/run-hw-distro.sh "$l" $mode || bad=1
+            docker run --rm $dev -v "$PWD":/w -w /w "$img" bash routes/vlc/tests/run-hw-distro.sh "$l" $mode || bad=1
             cat res/hw-$l/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           done
           exit $bad
@@ -600,7 +600,7 @@ jobs:
           c=~/snap/vlc/common; mkdir -p $c/pushmpc && cp art/plugin-linux/libpushmpc_plugin.so $c/pushmpc/
           timeout 60 snap run vlc --version >/dev/null 2>&1 || true    # creates ~/snap/vlc/<revision>
           rev=$(snap list vlc | awk 'NR==2{print $3}'); lua=~/snap/vlc/$rev/.local/share/vlc/lua/intf
-          mkdir -p $lua && cp vlcplugin/install/snap/pushmpc_boot.lua $lua/ && ls -la ~/snap/vlc/ $lua
+          mkdir -p $lua && cp routes/vlc/install/snap/pushmpc_boot.lua $lua/ && ls -la ~/snap/vlc/ $lua
           printf 'smoother=4\n' > $c/pushmpc/pushmpc.conf
           cp art/clips/clip.mkv $c/clip.mkv
           mkdir -p res/snap
@@ -623,14 +623,14 @@ jobs:
           [ "$x" -ge $((b * 3)) ] && echo "::notice::Snap VLC runs PushMPC (x$((x / (b > 0 ? b : 1))))" || echo "::warning::Snap bootstrap did not multiply frames"
           echo "--- the installer's snap target: install, play with its settings only (Auto from pushmpc.conf -> smoother 4 here), uninstall"
           rm -f $c/vlcrc $c/pushmpc/pushmpc.conf ~/snap/vlc/*/.local/share/vlc/lua/intf/pushmpc_boot.lua
-          sh vlcplugin/install/pushmpc-vlc.sh install --plugin art/plugin-linux/libpushmpc_plugin.so --target snap
+          sh routes/vlc/install/pushmpc-vlc.sh install --plugin art/plugin-linux/libpushmpc_plugin.so --target snap
           printf 'smoother=4\n' > $c/pushmpc/pushmpc.conf
           cat $c/vlcrc
           timeout 90 snap run vlc -I dummy --no-audio --play-and-exit -vv --vout=yuv --yuv-yuv4mpeg2 --yuv-file=$c/installed.y4m \
             $c/clip.mkv > res/snap/installed.log 2>&1 && rc=0 || rc=$?
           i=$(grep -a -o FRAME $c/installed.y4m 2>/dev/null | wc -l)
           echo "installed: exit $rc, $i frames"; grep -h "snap boot" res/snap/installed.log || true
-          sh vlcplugin/install/pushmpc-vlc.sh uninstall --target snap
+          sh routes/vlc/install/pushmpc-vlc.sh uninstall --target snap
           # the installer created this vlcrc: after uninstall it may be gone (only VLC's defaults were left in it), or stay
           # with no active PushMPC key (the rule apple.yml uses; a leading BOM and "[core] # ..." headers handled)
           # the BOM as a string (-v bom, index / length; macOS awk did not strip the regex form), a BOM allowed before a
@@ -668,12 +668,12 @@ jobs:
           echo "--- what the launch chain does with the drivers' variables"
           LIBVA_DRIVERS_PATH=/pm-test VDPAU_DRIVER_PATH=/pm-test timeout 60 snap run --shell vlc -c 'env | grep -E "^(LIBVA|VDPAU)"' || true
           c=~/snap/vlc/common; mkdir -p $c/pmnull $c/pushmpc res/snap
-          gcc -std=gnu11 -O2 -fPIC -shared -o $c/pmnull/pmnull_drv_video.so vlcplugin/tests/fakehw/pmnull_drv_video.c -lpthread
-          gcc -std=gnu11 -O2 -fPIC -shared -o $c/pmnull/libvdpau_pmnull.so.1 vlcplugin/tests/fakehw/pmnull_vdpau.c -lpthread
+          gcc -std=gnu11 -O2 -fPIC -shared -o $c/pmnull/pmnull_drv_video.so routes/vlc/tests/fakehw/pmnull_drv_video.c -lpthread
+          gcc -std=gnu11 -O2 -fPIC -shared -o $c/pmnull/libvdpau_pmnull.so.1 routes/vlc/tests/fakehw/pmnull_vdpau.c -lpthread
           # PushMPC through the Lua bootstrap again (the installer test above removed it)
           cp art/plugin-linux/libpushmpc_plugin.so $c/pushmpc/
           rev=$(snap list vlc | awk 'NR==2{print $3}'); lua=~/snap/vlc/$rev/.local/share/vlc/lua/intf
-          mkdir -p $lua && cp vlcplugin/install/snap/pushmpc_boot.lua $lua/
+          mkdir -p $lua && cp routes/vlc/install/snap/pushmpc_boot.lua $lua/
           printf 'smoother=4\n' > $c/pushmpc/pushmpc.conf
           printf '[core]\nextraintf=luaintf\nlua-intf=pushmpc_boot\nvideo-filter=postproc:pushmpc_out\n' > $c/vlcrc
           cp art/clips/hwclip.mkv $c/hwclip.mkv
@@ -688,8 +688,8 @@ jobs:
               --yuv-file=$c/$name.y4m $c/hwclip.mkv > res/snap/$name.log 2>&1 && rc=0 || rc=$?
             echo "== $name: exit $rc"
             grep -hE "for hardware decoding|PushMPC|snap boot|hw decoder|Failed" res/snap/$name.log | sort | uniq -c | head -10
-            [ -s $c/$name.y4m ] && python3 vlcplugin/tests/y4mcx.py $c/$name.y4m res/snap/$name.csv
-            python3 vlcplugin/tests/hwcheck.py $name res/snap/$name.csv res/snap/$name.log --expect $expect --mult $mult --src-frames $S || bad=1
+            [ -s $c/$name.y4m ] && python3 routes/vlc/tests/y4mcx.py $c/$name.y4m res/snap/$name.csv
+            python3 routes/vlc/tests/hwcheck.py $name res/snap/$name.csv res/snap/$name.log --expect $expect --mult $mult --src-frames $S || bad=1
           }
           VA="LIBVA_DRIVERS_PATH=$c/pmnull LIBVA_DRIVER_NAME=pmnull"
           # shellcheck disable=SC2086
@@ -716,22 +716,22 @@ jobs:
       - name: pushmpc-vlc.ps1's vlcrc cases (pwsh, Windows PowerShell 5.1)
         shell: pwsh
         run: |
-          pwsh -NoProfile -File vlcplugin/install/pushmpc-vlc-test.ps1
+          pwsh -NoProfile -File routes/vlc/install/pushmpc-vlc-test.ps1
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File vlcplugin/install/pushmpc-vlc-test.ps1
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File routes/vlc/install/pushmpc-vlc-test.ps1
           if ($LASTEXITCODE -ne 0) { exit 1 }
           exit 0
       - name: Build pm_pushcore.dll and the stub core
         shell: bash
         run: |
           set -eux
-          cmake -S vlcplugin/pushcore_bridge -B bb -A x64
+          cmake -S routes/vlc/pushcore_bridge -B bb -A x64
           cmake --build bb --config Release
-          cmake -S vsplugin -B bs -A x64
+          cmake -S routes/vapoursynth -B bs -A x64
           cmake --build bs --config Release --target pushcore_stub
           mkdir -p out/stub
           cp "$(find bb -name pm_pushcore.dll | head -1)" out/
-          cp "$(find bs vsplugin/bin -name pushcore.dll 2>/dev/null | head -1)" out/stub/
+          cp "$(find bs routes/vapoursynth/bin -name pushcore.dll 2>/dev/null | head -1)" out/stub/
           ls -la out out/stub
       # zero copy (slices in/out); the configuration ABI (ABI 2 callers, ABI 3 upscaler, updates); the D3D11 output's upscaler
       # sharing the core with the filter (Auto's switch, the draw). Arguments and pass markers live in the one runner.
@@ -748,7 +748,7 @@ jobs:
         run: |
           set -eux
           python -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform win-x64 --out ortrt --cache "$RUNNER_TEMP/ort-dl" --flavors core --headers > /dev/null
-          cmake -S pushmpc/content-shim -B bcs -A x64 -DPMML_ORT_INCLUDE="$(cygpath -m "$PWD/ortrt/ort/core/include")"
+          cmake -S engine/content-shim -B bcs -A x64 -DPMML_ORT_INCLUDE="$(cygpath -m "$PWD/ortrt/ort/core/include")"
           cmake --build bcs --config Release
           "$(find bcs -name pushmpc_content_test.exe | head -1)"
           PUSHMPC_CONTENT_NO_CELLS=1 "$(find bcs -name pushmpc_content_test.exe | head -1)"   # as an older library: no GPU tap exports
@@ -793,8 +793,8 @@ jobs:
           export VLC="$RUNNER_TEMP/vlcwin/vlc-${VLC_WIN_VERSION}/vlc.exe" PLUGDIR="$(cygpath -w "$d")" CLIP=art/clips/clip.mkv \
                  CLIP10=art/clips/clip10.mkv CLIP720=art/clips/clip720.mkv CLIPLIVE=art/clips/live.mkv OUT=res/windows SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt | tr -d '\r') \
                  PY=python DISPLAYS="direct3d11 direct3d9" NORC=1 LABEL="Windows, VLC ${VLC_WIN_VERSION} win64"
-          bash vlcplugin/tests/run-module.sh
-          bash vlcplugin/tests/lag-check.sh res/windows 0
+          bash routes/vlc/tests/run-module.sh
+          bash routes/vlc/tests/lag-check.sh res/windows 0
       - name: ContentDetect in VLC (pushmpc_content.dll next to the module; without it the module runs as before)
         run: |
           set -u
@@ -805,8 +805,8 @@ jobs:
           export VLC="$RUNNER_TEMP/vlcwin/vlc-${VLC_WIN_VERSION}/vlc.exe" PLUGDIR="$(cygpath -w "$d")" CLIP=art/clips/clip.mkv OUT=res/windows-content \
                  CLIPLIVE=art/clips/live.mkv SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt | tr -d '\r') PY=python NORC=1 \
                  CASES="x2 x2_lag x4_lag x2_live" LABEL="Windows, with the content library"
-          bash vlcplugin/tests/run-module.sh
-          bash vlcplugin/tests/lag-check.sh res/windows-content 1
+          bash routes/vlc/tests/run-module.sh
+          bash routes/vlc/tests/lag-check.sh res/windows-content 1
           grep -h "PushMPC: content" res/windows-content/x2.log | sed 's/^[^:]*: //' | head -8
           grep -q "PushMPC: content measured in the picture by" res/windows-content/x2.log && grep -q "frames measured" res/windows-content/x2.log \
             || { echo "::error::the module did not measure the content with pushmpc_content.dll"; exit 1; }
@@ -858,7 +858,7 @@ jobs:
           export VLC="$RUNNER_TEMP/vlcwin/vlc-${VLC_WIN_VERSION}/vlc.exe" PLUGDIR="$(cygpath -w "$d")" CLIP=art/clips/clip.mkv \
                  CLIP720=art/clips/clip720.mkv OUT=res/windows-pushcore SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt | tr -d '\r') \
                  PY=python PUSHCORE=1 CASES="pc_x2_720 pc_x2_720_inline pc_x2_720_held" LABEL="Windows, pushcore (stub core, WARP)"
-          bash vlcplugin/tests/run-module.sh
+          bash routes/vlc/tests/run-module.sh
           grep -h "PushMPC 0\|pushcore\|PushMPC: close\|output stage:" res/windows-pushcore/*.log | sort | uniq -c | head -20
           grep -q "pushcore's lag mode" res/windows-pushcore/pc_x2_720_held.log || { echo "::error::pushcore's lag mode did not run"; exit 1; }
           cp -r "$LOCALAPPDATA/PushMPC/logs" res/windows-pushcore/ 2>/dev/null || true; tail -40 res/windows-pushcore/logs/*.log 2>/dev/null || true
@@ -870,7 +870,7 @@ jobs:
           before=$(sha256sum "$APPDATA/vlc/vlcrc" | cut -d' ' -f1)
           # the files as Setup's vlc component stages them (scripts/pushmpc-install.ps1 Stage-Vlc)
           comp="$RUNNER_TEMP/vlc-component"; mkdir -p "$comp"
-          cp art/plugin-win64/libpushmpc_plugin.dll art/plugin-win64/libpushmpc_d3d11_plugin.dll art/bridge-win64/pm_pushcore.dll vlcplugin/install/pushmpc-vlc.ps1 "$comp/"
+          cp art/plugin-win64/libpushmpc_plugin.dll art/plugin-win64/libpushmpc_d3d11_plugin.dll art/bridge-win64/pm_pushcore.dll routes/vlc/install/pushmpc-vlc.ps1 "$comp/"
           powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$comp/pushmpc-vlc.ps1")" -Action Install -SkipVlcCheck \
             -Plugin "$(cygpath -w "$comp/libpushmpc_plugin.dll")"
           cat "$APPDATA/vlc/vlcrc"
@@ -884,13 +884,13 @@ jobs:
           export VLC="$RUNNER_TEMP/vlcwin/vlc-${VLC_WIN_VERSION}/vlc.exe" PLUGDIR="$pp" CLIP=art/clips/clip.mkv OUT=res/installed \
                  CASES=installed INSTALLED_MULT=0 PY=python SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt | tr -d '\r') \
                  LABEL="Windows, after the installer (Auto from the runner's display mode)" HWARGS=" "
-          bash vlcplugin/tests/run-module.sh
+          bash routes/vlc/tests/run-module.sh
           grep -h "PushMPC 0" res/installed/installed.log | head -1 | grep -q -- "-> x" || { echo "::error::the module did not run from the installer's settings"; exit 1; }
           # pushcore through the installed pm_pushcore.dll: the stub core where Setup puts the core (WARP, 720p, x2)
           mkdir -p "$LOCALAPPDATA/PushMPC/core" && cp art/bridge-win64/stub/pushcore.dll "$LOCALAPPDATA/PushMPC/core/"
           CLIP=art/clips/clip720.mkv OUT=res/installed-pushcore HWARGS=--avcodec-hw=none INSTALLED_MULT=2 INSTALLED_ARGS="--pushmpc-engine=2 --pushmpc-warp --pushmpc-smoother=2" \
             SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip720.txt | tr -d '\r') LABEL="Windows, after the installer: pushcore (stub core, WARP)" \
-            bash vlcplugin/tests/run-module.sh
+            bash routes/vlc/tests/run-module.sh
           grep -h "PushMPC 0" res/installed-pushcore/installed.log | head -2
           grep -h "PushMPC 0" res/installed-pushcore/installed.log | head -1 | grep -q -- "-> x2 (pushcore: " \
             || { echo "::error::the installed module did not run on pushcore"; grep -h "PushMPC" res/installed-pushcore/installed.log | head; exit 1; }
@@ -950,19 +950,19 @@ jobs:
         run: |
           set -eux
           inc="$RUNNER_TEMP/vlcwin/vlc-${VLC_WIN_VERSION}/sdk/include/vlc/plugins"
-          cmake -S vlcplugin -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DVLC_PLUGIN_INCLUDE="$inc" -DPM_FETCH_GPU_DEPS=ON
+          cmake -S routes/vlc -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DVLC_PLUGIN_INCLUDE="$inc" -DPM_FETCH_GPU_DEPS=ON
           cmake --build build
           ./build/pm_engine_test
           mkdir -p out/mac && cp build/libpushmpc_plugin.dylib out/mac/
           clang -std=gnu11 -O2 -dynamiclib -undefined dynamic_lookup -arch arm64 -arch x86_64 -D__PLUGIN__ -DPUSHSPIKE_DUMP_ONLY \
-            -DMODULE_STRING='"pushdump"' -I"$inc" vlcplugin/spike/pushspike.c -o out/mac/libpushdump_plugin.dylib
+            -DMODULE_STRING='"pushdump"' -I"$inc" routes/vlc/spike/pushspike.c -o out/mac/libpushdump_plugin.dylib
           codesign -s - -f out/mac/*.dylib
           lipo -info out/mac/libpushmpc_plugin.dylib
       - name: PushMPC's content library (libpushmpc_content.dylib, universal; ContentDetect + the image model through pmml) and its CPU test
         run: |
           set -eux
           python3 -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform osx-arm64 --out ortrt --cache "$RUNNER_TEMP/ort-dl" --flavors core --headers > /dev/null
-          cmake -S pushmpc/content-shim -B build-content -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+          cmake -S engine/content-shim -B build-content -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DPMML_ORT_INCLUDE="$PWD/ortrt/ort/core/include"
           cmake --build build-content
           ./build-content/pushmpc_content_test
@@ -981,7 +981,7 @@ jobs:
                  OUT=res/macos SRC_FRAMES=$(sed -n 's/nb_read_frames=//p' art/clips/clip.txt) LABEL="macOS, VLC.app cask" \
                  HWARGS="--codec=avcodec,none --avcodec-hw=none"
           # (no real-display case: VLC's macosx vout needs the macosx interface, which needs a logged-in GUI session)
-          bash vlcplugin/tests/run-module.sh
+          bash routes/vlc/tests/run-module.sh
       - name: ContentDetect in VLC (libpushmpc_content.dylib next to the module in the cases above)
         if: ${{ format('{0}', inputs.tests) != 'false' }}
         run: |
@@ -1013,12 +1013,12 @@ jobs:
           f=vlc-${VLC_WIN_VERSION}-win64.7z
           [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "https://download.videolan.org/pub/videolan/vlc/${VLC_WIN_VERSION}/win64/$f"
           7z x -y -o"$RUNNER_TEMP/vlcwin" "$f" "vlc-${VLC_WIN_VERSION}/sdk/include" >/dev/null
-          cd "$GITHUB_WORKSPACE" && sh vlcplugin/display/vlc3/fetch-vlc-sources.sh ~/vlc-src
+          cd "$GITHUB_WORKSPACE" && sh routes/vlc/display/vlc3/fetch-vlc-sources.sh ~/vlc-src
       - name: Build pushmpc_macosx
         run: |
           set -eux
           inc="$RUNNER_TEMP/vlcwin/vlc-${VLC_WIN_VERSION}/sdk/include/vlc/plugins"
-          cmake -S vlcplugin -B build -G Ninja -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DVLC_PLUGIN_INCLUDE="$inc"
+          cmake -S routes/vlc -B build -G Ninja -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DVLC_PLUGIN_INCLUDE="$inc"
           cmake --build build --target pushmpc_macosx_plugin
           mkdir -p out/mac && cp build/libpushmpc_macosx_plugin.dylib out/mac/ && codesign -s - -f out/mac/*.dylib
           lipo -info out/mac/libpushmpc_macosx_plugin.dylib; file /Applications/VLC.app/Contents/MacOS/VLC
@@ -1026,7 +1026,7 @@ jobs:
         run: |
           d=~/Library/Application\ Support/PushMPC/vlc; mkdir -p "$d" && cp out/mac/*.dylib "$d/"
           system_profiler SPDisplaysDataType 2>/dev/null | grep -E "Resolution|Display Type" || true
-          VLC=/Applications/VLC.app/Contents/MacOS/VLC PLUGDIR="$d" OUT=res/mac-pixel bash vlcplugin/display/tests/mac_pixel_test.sh
+          VLC=/Applications/VLC.app/Contents/MacOS/VLC PLUGDIR="$d" OUT=res/mac-pixel bash routes/vlc/display/tests/mac_pixel_test.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: results-macos-fsr, path: res, retention-days: 7 }

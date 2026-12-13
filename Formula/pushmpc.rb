@@ -90,8 +90,8 @@ class Pushmpc < Formula
     sha256 "0252866a7b798a6f92c8543443d88f716e8c5bbc6a7ddd77a2754728dada9fa8"
   end
 
-  # the portable GPU engine (vsplugin/engines/gpu): Vulkan-Headers and volk, the commits
-  # vsplugin/engines/gpu/gpu-pins.json pins
+  # the portable GPU engine (engines/gpu): Vulkan-Headers and volk, the commits
+  # engines/gpu/gpu-pins.json pins
   resource "vulkan-headers" do
     url "https://github.com/KhronosGroup/Vulkan-Headers/archive/6802bb4733b63ed5efd3adb308a6c885ef180ea1.tar.gz"
     sha256 "9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6"
@@ -101,7 +101,7 @@ class Pushmpc < Formula
     sha256 "4944450dc3943871a28ce993eaf995309eb29e7000e091309968dba4cd321648"
   end
 
-  # ArtCNN (MIT, github.com/Artoriuz/ArtCNN), pinned to one commit (vsplugin/models/artcnn.lock.json)
+  # ArtCNN (MIT, github.com/Artoriuz/ArtCNN), pinned to one commit (routes/vapoursynth/models/artcnn.lock.json)
   resource "artcnn-c4f16-onnx" do
     url "https://raw.githubusercontent.com/Artoriuz/ArtCNN/0837e5326e710f49e2ab0a8d995da0708047442e/ONNX/ArtCNN_C4F16.onnx"
     sha256 "7a6436299b8c757dbb7084ac39a25c310db1941133e73d1ee3e74c8b3bddc1ca"
@@ -236,13 +236,13 @@ class Pushmpc < Formula
     end
 
     # VapourSynth autoloads plugins from <site-packages>/vapoursynth/plugins (Homebrew links it into its prefix)
-    plugin = Dir["vsplugin/bin/pushmpc_vs.*"].reject { |f| f.end_with?(".pdb") }.first
+    plugin = Dir["routes/vapoursynth/bin/pushmpc_vs.*"].reject { |f| f.end_with?(".pdb") }.first
     (prefix/vs_site_packages/"vapoursynth/plugins").install plugin
     # macOS: MoltenVK's first instance runs in this helper before the plugin uses Vulkan (Metal can abort a process
     # inside vkCreateInstance on some GPUs; mac_vk_probe.h); it must sit next to the plugin
-    probe = "vsplugin/bin/pushmpc-vulkan-probe"
+    probe = "routes/vapoursynth/bin/pushmpc-vulkan-probe"
     (prefix/vs_site_packages/"vapoursynth/plugins").install probe if OS.mac? && File.exist?(probe)
-    pkgshare.install "vsplugin/scripts/pushmpc.vpy"
+    pkgshare.install "routes/vapoursynth/scripts/pushmpc.vpy"
     # pushmpc.lua adds the filter at run time (the mpv.conf block names it, next to pushmpc.vpy)
     pkgshare.install "integrations/mpv/pushmpc.lua"
     pkgshare.install "build-content/pushmpc-content" # next to pushmpc.lua (it looks there)
@@ -273,16 +273,16 @@ class Pushmpc < Formula
 
     # ArtCNN (MIT): the pinned ONNX files become the Metal engine's .pmnn weights (next to the plugin, where the
     # apple backend looks first) and fragment-shader GLSL (OpenGL-only renderers); the upstream compute GLSL is used
-    # by the gpu-next / Vulkan profile below. vsplugin/models/artcnn.lock.json has the same pins.
+    # by the gpu-next / Vulkan profile below. routes/vapoursynth/models/artcnn.lock.json has the same pins.
     py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
     models = prefix/vs_site_packages/"vapoursynth/plugins/pushmpc-models"
     models.mkpath
     (pkgshare/"shaders").mkpath
     %w[C4F16 C4F32].each do |m|
       resource("artcnn-#{m.downcase}-onnx").stage do
-        system py, "-I", buildpath/"vsplugin/tools/artcnn_tool.py", "pmnn", "ArtCNN_#{m}.onnx",
+        system py, "-I", buildpath/"routes/vapoursynth/tools/artcnn_tool.py", "pmnn", "ArtCNN_#{m}.onnx",
                models/"ArtCNN_#{m}.pmnn"
-        system py, "-I", buildpath/"vsplugin/tools/artcnn_tool.py", "glsl", "ArtCNN_#{m}.onnx",
+        system py, "-I", buildpath/"routes/vapoursynth/tools/artcnn_tool.py", "glsl", "ArtCNN_#{m}.onnx",
                pkgshare/"shaders/ArtCNN_#{m}_fragment.glsl", "--name", "ArtCNN #{m}"
       end
       resource("artcnn-#{m.downcase}-glsl").stage { (pkgshare/"shaders").install "ArtCNN_#{m}.glsl" }

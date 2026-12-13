@@ -1,6 +1,6 @@
 // One writer at a time for what PushMPC stores: StoreSave says what a write did; on Windows a WriterLock is the cross-process
 // lock of one store, and UpdateStored is load -> change -> save -> read back under it. Users: the settings
-// (filter/src/PushMpcSettings.h UpdateSettings) and the HDR calibration pins (platform/display/hdr_profile.h UpdatePinStore).
+// (routes/dshow/src/PushMpcSettings.h UpdateSettings) and the HDR calibration pins (platform/display/hdr_profile.h UpdatePinStore).
 #pragma once
 
 namespace pm {
@@ -14,7 +14,7 @@ enum class StoreSave { Ok, Unchanged, Busy, Failed };   // Busy = another writer
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../engine/include/pushmpc/pm_root.h"
 
 namespace pm {
 

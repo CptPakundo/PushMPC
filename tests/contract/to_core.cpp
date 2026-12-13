@@ -4,8 +4,8 @@
 // word, and only in that word's fields (copying them over gives the filter's bytes) - or runs no upscaler; ForRoute changes only the
 // rows the route fixes, and fixes Off what a stage it lacks would do. One table, every pushcore route x fixture.
 #include "logic_test.h"
-#include "../../filter/src/PushMpcAuto.h"
-#include "../../filter/src/PushMpcNrWire.h"
+#include "../../routes/dshow/src/PushMpcAuto.h"
+#include "../../routes/dshow/src/PushMpcNrWire.h"
 #include "../../logic/settings/to_core.h"
 #include <cstring>
 

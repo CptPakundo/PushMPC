@@ -96,7 +96,7 @@ def scripts(d, ov=None, vc=None):   # the installer script and the files it read
     for n in re.findall(r"'([^']+\.ps1)'", re.search(r'^\$InstallerFiles = @\((.*)\)$', PS1, re.M).group(1)): shutil.copy(os.path.join(REPO, 'scripts', n), d)   # its list, flat
     json.dump(dict(PINS, overlay={OVR: ov or OV}, VcRuntime=vc or PINS['VcRuntime']), open(os.path.join(d, 'runtime-pins.json'), 'w'))
 RTE = {'name': 'runtime', 'vendor': 'NVIDIA', 'format': 'veyra-package', 'url': 'https://github.com/stub/stub/releases/download/stub/stub.zip'}   # the package of the stub runtimes
-def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
+def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside routes\dshow\ core\ runtime\
     d = os.path.join(WORK, f'setup-{ver}')
     for u in ('filter', 'core'): put(os.path.join(d, u), u, ver, u == bad, True)
     for p, b in {**RT, 'manifest.txt': RTM}.items(): write(os.path.join(d, 'runtime', p), b)

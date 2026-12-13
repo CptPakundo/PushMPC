@@ -54,7 +54,7 @@
   either way. A release manifest refers to the runtime as that Veyra package (url + sha256), never as files of ours.
 
   Layout (%LOCALAPPDATA%\PushMPC), one versioned component per folder, each with manifest.txt:
-    filter\    PushMpcFilter.ax + PushMpcExit.dll           (registered per user from this path)
+    routes\dshow\    PushMpcFilter.ax + PushMpcExit.dll           (registered per user from this path)
     core\      pushcore.dll + shaders\*.dxil                (built from the PushFPS source named in its manifest)
     runtime\   the subset of Veyra's official runtime package that pushcore loads (FFmpeg, NVIDIA components)
     previous\<component>\   the version before the last swap (rollback)
@@ -139,11 +139,11 @@ param(
     [string]$VlcBridge = '',
     [string]$VlcD3d11 = '',
     # stage: the Kodi add-on package (kodi-addon.yml's artifact: kodi21\inputstream.pushmpc, kodi22\inputstream.pushmpc),
-    # staged as kodi\ with kodiaddon\install\install.ps1; install: -NoKodi skips it
+    # staged as kodi\ with routes\kodi\install\install.ps1; install: -NoKodi skips it
     [string]$KodiPackage = '',
     [switch]$NoKodi,
     # stage: the Plex proxy build (mpv.yml's plexnative artifact: avfilter-8.dll, pushmpc-avfilter-8.*.dll,
-    # pushmpc_engine.dll), staged as plexnative\ with mpvnative\install\pushmpc-plex-native.ps1
+    # pushmpc_engine.dll), staged as plexnative\ with routes\mpv\install\pushmpc-plex-native.ps1
     [string]$PlexNative = '',
     # PushMPC's own mpv build for Windows (mpv.yml): stage: the release asset's zip and its download URL (the
     # filter component gets mpvbuild.json with both and the SHA-256); install: -MpvBuild Auto (default) installs it when
@@ -194,7 +194,7 @@ param(
     [switch]$Machine,
     [switch]$NoRegister,
     [switch]$NoTask,
-    # stage: the updater build (default <repo>\updater\build\bin\PushMpcUpdater.exe)
+    # stage: the updater build (default <repo>\app\updater\build\bin\PushMpcUpdater.exe)
     [string]$UpdaterExe = '',
     # package: release version (tag v<version>; default the filter version), pre-release, signing key, no Setup build
     [string]$ReleaseVersion = '',
@@ -358,7 +358,7 @@ $Components = @('filter', 'core', 'runtime')
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $here
-# Run from an unpacked release (filter\ and core\ beside this script): that is the stage. From a source checkout:
+# Run from an unpacked release (routes\dshow\ and core\ beside this script): that is the stage. From a source checkout:
 # <repo>\stage\PushMPC.
 if (-not $StageDir) {
     if ((Test-Path (Join-Path $here 'filter\manifest.txt')) -and (Test-Path (Join-Path $here 'core\manifest.txt'))) { $StageDir = $here }
@@ -380,7 +380,7 @@ if ($GpuVendorChange -and $Action -in @('plan', 'gpu-vendor', 'install', 'update
 
 
 # ------------------------------------------------------------------------------------------------ mpv route (preview)
-# The vsplugin component in <InstallDir>\vsplugin, the VapourSynth runtime from vapoursynth-pin.json in
+# The vsplugin component in <InstallDir>\routes\vapoursynth, the VapourSynth runtime from vapoursynth-pin.json in
 # <LOCALAPPDATA>\PushMPC\vapoursynth (the folder mpv-integration.ps1 puts on the user PATH), and the mpv.conf /
 # smplayer.ini changes, which mpv-integration.ps1 makes and records in <LOCALAPPDATA>\PushMPC\mpv-integration.json.
 # -MpvRoot: a fake root for all of it (mpv-integration.ps1 -Root), as its own tests use.
@@ -534,7 +534,7 @@ function Uninstall-MpvRoute($state) {
 
 
 # ------------------------------------------------------------------------------------------------ VLC (optional component)
-# The VLC 3 module (vlcplugin\, staged as vlc\ with libpushmpc_plugin.dll and pushmpc-vlc.ps1) is installed by its own
+# The VLC 3 module (routes\vlc\, staged as vlc\ with libpushmpc_plugin.dll and pushmpc-vlc.ps1) is installed by its own
 # installer when VLC is found; when this build has no VLC component, VLC is handed to capture mode.
 function Find-VlcExe { "$(Find-PlayerFile 'vlc')" }
 # the payload's module first (an update brings the new one), else the installed copy (a repair without a payload)
@@ -575,7 +575,7 @@ function Uninstall-VlcRoute($state) {
 
 # ------------------------------------------------------------------------------------------------ Plex (proxy, or the libmpv swap)
 # Plex HTPC / Plex for Windows, two routes, never both:
-#  1. the proxy (plexnative component, mpvnative\install\pushmpc-plex-native.ps1): a proxy avfilter-8.dll adds PushMPC's
+#  1. the proxy (plexnative component, routes\mpv\install\pushmpc-plex-native.ps1): a proxy avfilter-8.dll adds PushMPC's
 #     filter to Plex's OWN libmpv; lighter, Plex keeps its player. Its install ends with a self-test through Plex's libmpv.
 #  2. the libmpv swap (pushmpc-plex.ps1): only when the proxy is not in this build or its self-test fails; the proxy is
 #     uninstalled first.
@@ -769,7 +769,7 @@ function Uninstall-PlexRoute($state) {
 }
 
 # ------------------------------------------------------------------------------------------------ Kodi (add-on)
-# The PushMPC Kodi add-on plays inside Kodi 21 / 22 itself; its installer (kodiaddon\install\install.ps1) writes the
+# The PushMPC Kodi add-on plays inside Kodi 21 / 22 itself; its installer (routes\kodi\install\install.ps1) writes the
 # marker %APPDATA%\PushMPC\kodi-addon.installed that mpv-integration reads (that Kodi then gets no mpv external player).
 function Invoke-KodiInstaller([string]$dir, [string]$verb) {
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -807,7 +807,7 @@ function Uninstall-KodiRoute($state) {
 
 # ------------------------------------------------------------------------------------------------ PushMPC's own mpv (optional)
 # The mpv build from the release (mpvbuild.json in the filter component: URL and SHA-256), installed by
-# mpvnative\install\pushmpc-native.ps1 into <InstallDir>\mpv-native, with a Start menu entry "PushMPC mpv". The user's own
+# routes\mpv\install\pushmpc-native.ps1 into <InstallDir>\mpv-native, with a Start menu entry "PushMPC mpv". The user's own
 # mpv keeps the VapourSynth route.
 $MpvLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'PushMPC\PushMPC mpv.lnk'
 # an mpv-family player on this PC (MpvBuild Auto): mpv, or a player with its own libmpv
@@ -1138,7 +1138,7 @@ switch ($Action) {
         $rmPath = (Resolve-Path $ReleaseManifest).Path
         # Signature hook: release.json.sig next to it (like PushFPS's SHA256SUMS.txt.sig), RSA-SHA256 over the file
         # bytes, checked with the public key in release-key.xml beside this script once PushMPC publishes one.
-        $sig = "$rmPath.sig"; $key = Join-Path $here 'release-key.xml'; if (-not (Test-Path $key)) { $key = Join-Path $repo 'updater\release-key.xml' }
+        $sig = "$rmPath.sig"; $key = Join-Path $here 'release-key.xml'; if (-not (Test-Path $key)) { $key = Join-Path $repo 'app\updater\release-key.xml' }
         if ((Test-Path $sig) -and (Test-Path $key)) {
             $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider; $rsa.FromXmlString([IO.File]::ReadAllText($key))
             $ok = $rsa.VerifyData([IO.File]::ReadAllBytes($rmPath), 'SHA256', [Convert]::FromBase64String([IO.File]::ReadAllText($sig).Trim()))

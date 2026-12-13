@@ -9,19 +9,19 @@ them.
 - **[PushFPS](https://github.com/DosukaSOL/PushFPS)** (DosukaSOL and contributors) and
   **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** (Likely7): GPL-3.0-or-later. pushcore is built from PushFPS's
   source with the small patch set in `patches/`; the portable engine uses files of PushFPS's portable core
-  (`vsplugin/third_party/pushfps-portable/`).
+  (`routes/vapoursynth/third_party/pushfps-portable/`).
 - **MPC Video Renderer**'s DirectShow base classes and interface headers: GPL.
 - **YADIF** ("yet another deinterlacing filter", Michael Niedermayer, the original in FFmpeg's `vf_yadif`, LGPL): VLC's
-  module deinterlaces with the YADIF algorithm, written anew for PushMPC from the algorithm (`vlcplugin/src/pm_deint.cpp`,
-  GPL-3.0-or-later); no FFmpeg code is copied. VLC's 2:3 pulldown removal (`vlcplugin/src/pm_ivtc.cpp`) is PushMPC's own. In mpv, the deinterlacing and field matching are
+  module deinterlaces with the YADIF algorithm, written anew for PushMPC from the algorithm (`routes/vlc/src/pm_deint.cpp`,
+  GPL-3.0-or-later); no FFmpeg code is copied. VLC's 2:3 pulldown removal (`routes/vlc/src/pm_ivtc.cpp`) is PushMPC's own. In mpv, the deinterlacing and field matching are
   mpv's and FFmpeg's own.
 - **[LAV Filters](https://github.com/Nevcairiel/LAVFilters)** (Hendrik Leppkes): the settings interface of LAV Video
   (`LAVVideoSettings.h`, GPL-2.0-or-later), at the tag `scripts/lav-pin.json` pins. Only this header is used: the
   DirectShow filter turns on LAV's double-rate deinterlacer for files measured interlaced. The build fetches it and
   checks its SHA-256.
-- **VapourSynth** SDK headers: LGPL-2.1 (`vsplugin/third_party/vapoursynth/`).
-- **NVIDIA Image Scaling** 1.0.3: MIT (`vsplugin/third_party/nis/`).
-- **AMD FidelityFX Super Resolution 1** (FidelityFX SDK 1.1.4): MIT (`vsplugin/third_party/fidelityfx-fsr1/`).
+- **VapourSynth** SDK headers: LGPL-2.1 (`routes/vapoursynth/third_party/vapoursynth/`).
+- **NVIDIA Image Scaling** 1.0.3: MIT (`routes/vapoursynth/third_party/nis/`).
+- **AMD FidelityFX Super Resolution 1** (FidelityFX SDK 1.1.4): MIT (`routes/vapoursynth/third_party/fidelityfx-fsr1/`).
 - **ncnn** (Tencent), in the Linux builds of the PushFlow route: BSD-3-Clause.
 - **Intel VPL dispatcher** (libvpl 2.17.0, Intel): MIT, linked into pushcore.dll for Intel's AI frame interpolation.
 - **Intel XeSS SDK** 3.0.2 headers (Intel): Intel Simplified Software License, with Intel's third-party notices.

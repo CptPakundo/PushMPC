@@ -2,7 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include "../../pushmpc/include/pushmpc/eabi_gates.h"
+#include "../../engine/include/pushmpc/eabi_gates.h"
 
 namespace pm { namespace wire {
 
