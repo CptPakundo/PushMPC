@@ -35,6 +35,26 @@ LOGIC_MODULE(settings_table) {
     CHECK(pm::ParseChoice(st::kWords_sharper, L"1", 1, 4, pm::kAuto) == 1);   // Sharper has a level 1 (the rows' 1 = Off of Smoother: settings_rows)
     // a word only a settings file takes (Upscaler Off) reaches neither the registry's reader nor an option, which looks in the word list
     CHECK(read("Upscaler", L"Off", st::kTable).upscaler == pm::Upscaler::Auto && pm::FromWord(st::kWords_upscaler, L"off", pm::Upscaler::Auto) == pm::Upscaler::Auto);
+    // user card 12-13 "yes/no everywhere": on every row with an On and an Off, yes / TRUE and no / False are the row's own On / Off (cleanUp:
+    // On = Custom), through the wire (VLC, options) and the registry read; the row's default is the other one, so a dropped word is seen
+    std::copy(std::begin(st::kTable), std::end(st::kTable), t);
+    for (int i = 0; i < st::kCount; ++i) {
+        const st::Desc& d = st::kTable[i];
+        const st::Word *on = pm::wire::FindWord(d.words, d.nWords, std::string_view("On")), *off = pm::wire::FindWord(d.words, d.nWords, std::string_view("Off"));
+        if (!on || !off) continue;
+        for (const auto& [word, yes] : {std::pair{std::string_view("yes"), true}, {"TRUE", true}, {"no", false}, {"False", false}}) {
+            const auto row = [&](bool ok, const char* reader) { logic_test::Report(lt_counts_, ok, "yes / no = the row's On / Off", __FILE__, __LINE__, std::string(d.field) + " " + reader + " " + std::string(word)); };
+            int wire = -99;
+            row(pm::wire::Parse(d, word, wire) && wire == (yes ? on : off)->v, "wire");
+            if (!pm::stored::Stored(d)) continue;
+            t[i].def = yes ? "Off" : "On";
+            pm::Settings got = pm::stored::Read([&](const char* n) { return pm::stored::Value{ std::string_view(n) == d.key ? std::wstring(word.begin(), word.end()) : L"" }; }, t);
+            double v = -99;
+            st::Visit(got, i, [&](const auto& m) { if constexpr (!pm::stored::kText<std::remove_cvref_t<decltype(m)>>) v = double(m); });
+            row(v == (yes ? on : off)->v, "registry");
+            t[i].def = d.def;
+        }
+    }
     // every row as an option gives it (Over), else as a store typed by hand (Read, settings.ini): nothing = the default; each word, also in upper
     // case (an alias = the word it means), and each typed spelling; a word the row does not take and a number outside its range keep the value below (the last word
     // that moves it), a number inside it is taken. One line per row against settings_rows.ref.txt: a row's data (its default, a word's value) is held with the reader's rules
