@@ -205,9 +205,8 @@ static void AppleClose(pm_engine *e) { delete e->ap; e->ap = nullptr; }
 
 extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t errsize)
 {
-    int hud = pm::wire::kUnset;   // HUD Lock and quality: a value the wire holds (an interface integer outside it is a bad configuration, named)
-    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->bits < 8 || cfg->bits > 16 || !pm::wire::FromAbi(pm::settings::kAbi_hudLock, cfg->hud_lock, hud)
-        || !(cfg->quality == pm::wire::kUnset || pm::wire::Legal(pm::settings::kTable[pm::settings::kRow_portableQuality], cfg->quality))) {
+    int hud = pm::wire::kUnset;
+    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->bits < 8 || cfg->bits > 16 || !pm::wire::EngineCfgHeld(cfg->hud_lock, cfg->quality, hud)) {
         SetErr(err, errsize, cfg ? "pm_engine: bad configuration (hud_lock " + std::to_string(cfg->hud_lock) + ", quality " + std::to_string(cfg->quality) + ")" : "pm_engine: no configuration");
         return nullptr;
     }

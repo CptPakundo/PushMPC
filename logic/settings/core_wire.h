@@ -72,6 +72,11 @@ template <size_t N> constexpr int Level(const settings::Code (&c)[N], int row, i
 // the GPU motion engine's level (gpu::Config::quality: 0 quarter-size, 1 half, 2 full-size vectors) of the PortableQuality setting
 // (Auto, Fast, Balanced, High) in every host (user card 12-13: the speed words mean the same motion detail everywhere)
 inline constexpr int MotionLevel(int quality) { return Level(settings::kLevels_portableQuality, settings::kRow_portableQuality, quality); }
+// the portable engine interface (pm_engine_cfg): its HUD Lock code and quality as values the wire holds (hud: the row's value);
+// false = a bad configuration, which pm_engine_open refuses and names
+inline constexpr bool EngineCfgHeld(int hudLock, int quality, int& hud) {
+    return FromAbi(settings::kAbi_hudLock, hudLock, hud) && (quality == kUnset || Legal(settings::kTable[settings::kRow_portableQuality], quality));
+}
 // a host's report of a value the wire found not legal: once per call site (each lambda its own flag), so it is never silent, never a flood
 template <class Log> void TellOnce(bool legal, Log&& log) { static std::atomic<bool> told{false}; if (!legal && !told.exchange(true)) log(); }
 // the row's value of an option word of a Kodi row (kKodiCodes_<field>); a word the Kodi row does not offer does not compile
