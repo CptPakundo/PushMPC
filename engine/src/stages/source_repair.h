@@ -30,13 +30,15 @@
 
 namespace pushmpc::core {
 
+class HeldPump;   // the frames that wait (held_pump.h)
+
 class SourceRepairStage {
 public:
     static constexpr stagecost::Stage kStage = stagecost::Repair;
     // what the repair reads; all of it lives as long as the stage
     struct Reads {
         const OpenConfig* config = nullptr; const SourceInterval* interval = nullptr; const IngressRing* slots = nullptr;
-        HeldRoute* route = nullptr; HeldQueue* queue = nullptr;        // the drawn evidence (a planned frame adds its own); the frames that wait
+        HeldRoute* route = nullptr; HeldPump* queue = nullptr;         // the drawn evidence (a planned frame adds its own); the frames that wait
         HoldComposeStage* hold = nullptr; const std::atomic<bool>* drawnNow = nullptr;   // the animation mode; it is told each whole lay-in (laidWhole)
         const FramePlanner* planner = nullptr; StageTiming* timing = nullptr; pushmpc::stagecost::Window* costFull = nullptr;
         std::function<bool(uint64_t, PlanResult&)> takePlan;           // a frame's plan through the held route's still gate, asked when its turn comes

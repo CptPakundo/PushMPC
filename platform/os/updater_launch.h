@@ -1,0 +1,83 @@
+// The updater's launch and the 24 h rule of its automatic check (`--auto`), for every player route. Knows no PushMPC names or
+// roots: the caller gives the updater's path and its settings key (filter/src/PushMpcExtras.h: UpdaterPath, UpdateKey). Windows only.
+#pragma once
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <string>
+
+namespace pm {
+
+// detached, below-normal priority, no window; false when the updater is not there. --parent-pid: the updater
+// stops (a download is cancelled, no install starts) when this player process exits, so nothing keeps running or
+// downloading once the player is closed.
+inline bool LaunchUpdaterAt(const std::wstring& exe, const wchar_t* arg)
+{
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    std::wstring cmd = L"\"" + exe + L"\" " + arg + L" --parent-pid " + std::to_wstring(GetCurrentProcessId());
+    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_BREAKAWAY_FROM_JOB,
+                        nullptr, nullptr, &si, &pi)
+        && !CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi))
+        return false;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return true;
+}
+
+using UpdaterStart = bool (*)(const wchar_t* arg);              // the launch (a fake in the contract)
+using UpdaterDone = void (*)(bool launched, double launchMs);   // after the attempt: launched, the launch's own time
+constexpr unsigned long long kAutoCheckGap = 24ull * 3600ull * 10000000ull;   // 24 h in FILETIME ticks
+// `--auto` at most once per kAutoCheckGap (<key>\LastAutoLaunch, FILETIME, written only after a launch), when <key>\Enabled is not 0;
+// returns whether it launched, ms = the launch's own time.
+inline bool AutoUpdateJob(const std::wstring& key, UpdaterStart start, double& ms)
+{
+    HKEY k = nullptr; bool launched = false; ms = 0;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    DWORD en = 1, sz = sizeof(en), t = 0;
+    if (RegQueryValueExW(k, L"Enabled", nullptr, &t, (BYTE*)&en, &sz) != ERROR_SUCCESS || t != REG_DWORD) en = 1;
+    unsigned long long last = 0; sz = sizeof(last); t = 0;
+    if (RegQueryValueExW(k, L"LastAutoLaunch", nullptr, &t, (BYTE*)&last, &sz) != ERROR_SUCCESS || t != REG_QWORD) last = 0;
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    const unsigned long long now = (unsigned long long(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    if (en != 0 && (last == 0 || now - last >= kAutoCheckGap)) {
+        const auto t0 = std::chrono::steady_clock::now();
+        launched = start(L"--auto");
+        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (launched) RegSetValueExW(k, L"LastAutoLaunch", 0, REG_QWORD, (const BYTE*)&now, sizeof(now));
+    }
+    RegCloseKey(k);
+    return launched;
+}
+// The Auto tick's ask for the automatic check: it only posts the job. The rule and the launch run on the updater's one worker,
+// the process thread pool (no thread of its own; nothing stays running once the job returns), never on the asking thread. The
+// pool holds this module loaded until the job returns (a player may close meanwhile). done (plain function pointer: keeps
+// nothing of its caller) runs on the worker after the attempt. false = not asked: a launch is in flight (one at a time) or the
+// pool refused.
+inline bool RequestAutoUpdate(const std::wstring& key, UpdaterDone done, UpdaterStart start)
+{
+    static std::atomic<bool> s_busy{ false };
+    struct Job { std::wstring key; UpdaterDone done; UpdaterStart start; };
+    if (s_busy.exchange(true)) return false;
+    TP_CALLBACK_ENVIRON env; InitializeThreadpoolEnvironment(&env); SetThreadpoolCallbackRunsLong(&env);
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&AutoUpdateJob, &self);
+    SetThreadpoolCallbackLibrary(&env, self);
+    Job* j = new Job{ key, done, start };
+    const bool ok = TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* p) {
+        std::unique_ptr<Job> j(static_cast<Job*>(p)); double ms = 0; bool on = false;
+        try { on = AutoUpdateJob(j->key, j->start, ms); } catch (...) {}
+        s_busy = false;   // before done: a later ask may come at once
+        try { if (j->done) j->done(on, ms); } catch (...) {}
+    }, j, &env);
+    DestroyThreadpoolEnvironment(&env);
+    if (!ok) { delete j; s_busy = false; }
+    return ok;
+}
+
+}  // namespace pm
+#endif

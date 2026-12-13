@@ -4,9 +4,13 @@
   branch, so growth adds up across merges instead of resetting at each merge-base. The entries only go down (a ratchet):
   -Update lowers each entry to the file's current count when it shrank, drops the entry of a file that is gone and never
   raises one (it refuses while a file is over); with -Theirs <ref> (a merge: the other side) each entry first becomes the lower
-  of the two sides and an entry only they have is taken; -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0),
+  of the two sides and an entry only they have is taken, except where one side alone counts the file as a unit: that side's
+  entry and units row (two different rows for one file: exit 3); -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0),
   and when new entries (not in that ref's baseline) hold more lines than their files had in that ref and the entries dropped
   with their files since then can cover: a rename or a move keeps its old entry's room, nothing more.
+  A UNIT (size-baseline.json "units": entry -> regex) counts its file plus every file it includes textually (#include "x", beside it
+  or from the root) whose path matches, so moving text into an included file counts nothing; a row new against -Base is judged
+  against the base tree's unit.
   Every source file (the types of structure.json "extensions", the one list check-numbers and check-structure read too) without
   an entry may have at most -Cap lines (default 1500), wherever it stands, so a big file is always an entry (not capped: spv/, third_party/; .inc data tables are capped like code).
   The working tree is measured (staged and unstaged edits count).
@@ -41,13 +45,32 @@ try { $text = if ($Head) { Get-At $Head 'scripts/size-baseline.json' } else { [I
       if (-not $Head) { $src = [IO.File]::ReadAllText((Join-Path $Root 'scripts\structure.json')) | ConvertFrom-Json
       if (-not $src.extensions) { throw 'structure.json lacks extensions' }; $ext = '(' + (($src.extensions | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')$' } }
 catch { Write-Host "check-size: cannot read the data ($_)"; exit 3 }
-$over = 0; $lower = @{}; $files = @{}; $moved = 0; $broken = ''
+$over = 0; $lower = @{}; $files = @{}; $moved = 0; $broken = ''; $units = @{}; $member = @{}
 foreach ($e in $bl.files.PSObject.Properties) { $files[$e.Name] = [int]$e.Value }
-if ($Update -and $Theirs) {   # two baselines become one: per file the lower entry
+foreach ($e in $bl.units.PSObject.Properties) { $units[$e.Name] = $e.Value }
+function Get-Unit([string]$k, [string]$ref = '') {   # an entry's lines (in the tree, or in commit $ref); a unit adds each file it includes textually that its row matches
+    $t = if ($ref) { Get-At $ref $k } else { [IO.File]::ReadAllText((Join-Path $Root $k)) }
+    $n = if ($ref) { @($t -split "`n").Count } else { Get-Lines (Join-Path $Root $k) }; $seen = @{}
+    if (-not $units.ContainsKey($k)) { return $n }
+    foreach ($m in [regex]::Matches($t, '(?m)^[ \t]*#[ \t]*include[ \t]*"([^"]+)"')) {
+        $i = $m.Groups[1].Value.Replace('\', '/'); if ($i -notmatch $units[$k]) { continue }
+        foreach ($f in ($k.Substring(0, $k.LastIndexOf('/') + 1) + $i), $i) {   # beside the file first, then from the root
+            if ($seen.ContainsKey($f)) { break }
+            $c = if ($ref) { $mt = Get-At $ref $f; if ($null -ne $mt) { @($mt -split "`n").Count } } elseif (Test-Path -LiteralPath (Join-Path $Root $f) -PathType Leaf) { Get-Lines (Join-Path $Root $f) }
+            if ($null -ne $c) { $seen[$f] = 1; $member[$f] = 1; $n += $c; break } } }
+    $n
+}
+$taken = 0
+if ($Update -and $Theirs) {   # two baselines become one: per file the lower entry; a file one side alone counts as a unit: that side's entry and row
     $side = Get-At $Theirs 'scripts/size-baseline.json'
     if (-not $side) { Write-Host "check-size: no size-baseline.json in $Theirs"; exit 3 }
-    foreach ($e in ($side | ConvertFrom-Json).files.PSObject.Properties) {
-        if (-not $files.ContainsKey($e.Name) -or [int]$e.Value -lt $files[$e.Name]) { $files[$e.Name] = [int]$e.Value; $moved++; Write-Host "check-size: $($e.Name) taken from $Theirs ($($e.Value))" }
+    $sb = $side | ConvertFrom-Json
+    foreach ($e in $sb.files.PSObject.Properties) {
+        $k = $e.Name; $mine = $units[$k]; $their = $sb.units.$k
+        if ($mine -and $their -and $mine -ne $their) { Write-Host "check-size: $k is a unit of '$mine' here, of '$their' in $Theirs"; exit 3 }
+        if ($mine -and -not $their) { continue }   # a unit here, a plain file there: the counts differ in kind
+        $unit = $their -and -not $mine; if ($unit) { $units[$k] = $their; $taken++ }   # a unit there alone: its row comes along
+        if ($unit -or -not $files.ContainsKey($k) -or [int]$e.Value -lt $files[$k]) { $files[$k] = [int]$e.Value; $moved++; Write-Host "check-size: $k taken from $Theirs ($($e.Value))" }
     }
 }
 foreach ($k in @(if (-not $Head) { $files.Keys })) {   # the tree's files
@@ -56,7 +79,7 @@ foreach ($k in @(if (-not $Head) { $files.Keys })) {   # the tree's files
         if ($Update) { $files.Remove($k); $moved++; Write-Host "check-size: $k is gone, entry dropped" } else { Write-Host "$k : missing (-Update drops its entry)"; $over++ }
         continue
     }
-    $n = Get-Lines $p
+    $n = Get-Unit $k
     if ($n -gt $files[$k] + [int]$bl.allow) { Write-Host "$k : $n lines, baseline $($files[$k]) + allow $($bl.allow)"; $over++ }
     elseif ($n -lt $files[$k]) { $lower[$k] = $n }
 }
@@ -68,7 +91,8 @@ if ($Base -and $bl) {   # the ratchet: no entry higher than on the release line,
         foreach ($e in $ob.files.PSObject.Properties) {
             $now = $files[$e.Name]
             if ($null -eq $now) { if (-not (Test-Has $e.Name)) { $room += [int]$e.Value; continue }; Write-Host "$($e.Name) : entry dropped from the baseline (in $Base)"; $over++ }
-            elseif ($now -gt [int]$e.Value) { Write-Host "$($e.Name) : baseline raised $($e.Value) -> $now (vs $Base)"; $over++ }
+            elseif ($now -gt ($was = if ($units.ContainsKey($e.Name) -and $ob.units.($e.Name) -ne $units[$e.Name]) { Get-Unit $e.Name $Base } else { [int]$e.Value })) {   # a unit row new or changed: the base tree's unit
+                Write-Host "$($e.Name) : baseline raised $was -> $now (vs $Base)"; $over++ }
         }
         foreach ($k in $files.Keys) { if ($null -eq $ob.files.$k) { $new += [Math]::Max(0, $files[$k] - @(& git -C $Root show "${Base}:$k" 2>$null).Count) } }
         if ($new -gt $room) { Write-Host "new entries hold $new lines more than their files had in $Base; dropped entries cover $room"; $over++ }
@@ -79,7 +103,7 @@ if ($Base -and $bl) {   # the ratchet: no entry higher than on the release line,
 }
 $listed = if (-not $Head) { & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- ':!*third_party/*' ':!*/spv/*' }
 foreach ($g in ($listed -join '') -split "`0") {
-    if (-not $g -or $g -cnotmatch $ext -or $files.ContainsKey($g)) { continue }
+    if (-not $g -or $g -cnotmatch $ext -or $files.ContainsKey($g) -or $member.ContainsKey($g)) { continue }
     $p = Join-Path $Root ($g.Replace('/', '\'))
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
     $n = Get-Lines $p
@@ -100,6 +124,10 @@ if ($Update) {
     [string[]]$keys = @($files.Keys); [Array]::Sort($keys, [StringComparer]::Ordinal)   # only the files block is written again; LF, no BOM
     $rows = ($keys | ForEach-Object { "    `"$_`": $($files[$_])" }) -join ",`n"
     $text = [regex]::Replace($text.Replace("`r`n", "`n"), '(?s)("files"\s*:\s*\{\n).*?(\n\s*\})', { param($m) $m.Groups[1].Value + $rows + $m.Groups[2].Value })
+    if ($taken) {   # and the units row, when one came from -Theirs
+        [string[]]$uk = @($units.Keys); [Array]::Sort($uk, [StringComparer]::Ordinal)
+        $ur = '"units": {' + (($uk | ForEach-Object { "`"$_`": " + ($units[$_] | ConvertTo-Json) }) -join ', ') + '}'
+        $text = if ($text -match '"units"\s*:\s*\{[^}]*\}') { [regex]::Replace($text, '"units"\s*:\s*\{[^}]*\}', { $ur }) } else { [regex]::new('(?m)^([ \t]*)"files"').Replace($text, { param($m) $m.Groups[1].Value + $ur + ",`n" + $m.Value }, 1) } }
     [IO.File]::WriteAllText($Baseline, $text, [Text.UTF8Encoding]::new($false))
     Write-Host "check-size: baseline updated ($($lower.Count) lowered, $moved merged or dropped)"; exit 0
 }

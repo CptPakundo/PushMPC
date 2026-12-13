@@ -38,7 +38,7 @@
     {"id": "subtitle.hold", "kind": "switch", "choice": "subtitle.hold",
      "candidates": {
        "veyra": {"impl": "veyra.subtitlehold", "native": "subtitleHold", "files": ["include/veyra/pipeline/SubtitleHold.h", "src/pipeline/SubtitleHold.cpp", "include/veyra/pipeline/SubtitleHoldRule.h", "shaders/PushOverlay*.hlsl"]},
-       "pushfps": {"impl": "pushfps.overlay", "native": "pushOverlay", "files": ["include/veyra/pipeline/PushOverlay.h", "include/veyra/pipeline/PushOverlayPass.h", "src/pipeline/PushOverlayPass.cpp", "shaders/PushOverlay.hlsl", "shaders/PushOverlayCompose.hlsl", "shaders/PushOverlayFill.hlsl", "tests/unit/PushOverlayTests.cpp"]},
+       "pushfps": {"impl": "pushfps.overlay", "native": "pushOverlay", "files": ["include/veyra/pipeline/PushOverlay.h", "include/veyra/pipeline/PushOverlayPass.h", "src/pipeline/PushOverlayPass.cpp", "shaders/PushFpsOverlay.hlsl", "shaders/PushFpsOverlayCompose.hlsl", "shaders/PushFpsOverlayFill.hlsl", "tests/unit/PushOverlayTests.cpp"]},
        "pushmpc": {"files": ["tests/integration/PushOverlayGpuTests.cpp"]}},
      "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D2: ours is a superset except Veyra's detection input; v2.2.5 changed Veyra's side (+480/-124, mostly its PushOverlay shaders): re-measure", "measure": "judge.fg-truth on the subtitle band (synthetic subtitles) + anime sign clips for no-regression", "status": "stale"},
     {"id": "fg.rife", "kind": "switch", "choice": "fg.method",

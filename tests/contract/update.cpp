@@ -3,11 +3,13 @@
 // apply cases, asserted on the folder contents on disk; then the plan rules.
 #include "logic_test.h"
 #include "../../logic/update/update.h"
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
+#include "../../platform/os/updater_launch.h"
 
 using namespace pm::update;
 using pm::components::Check; using pm::components::Install; using pm::components::Kind; using pm::components::Variant; using pm::components::Signature;
@@ -35,6 +37,11 @@ struct FakeChecks : Checks {
     std::optional<std::string> After(const Row& r) override { after += r.id; later = fail.find(r.id + std::string("+")) != std::string::npos; if (fail.find(r.id) != std::string::npos) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
 };
 struct Case { const char* label; const char* staged; const char* fail; bool badHash, fresh; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; const char* cleared; const char* broken = ""; };
+// the automatic check's ask (platform/os/updater_launch.h) with a slow fake launch: it waits for g_go (2 s at most), never starts a process
+HANDLE g_go = nullptr; std::atomic<int> g_starts{ 0 }, g_dones{ 0 }, g_launched{ 0 }; std::atomic<bool> g_left{ false };
+bool SlowStart(const wchar_t* arg) { ++g_starts; WaitForSingleObject(g_go, 2000); g_left = true; return wcscmp(arg, L"--auto") == 0; }
+void Done(bool launched, double) { g_launched += launched; ++g_dones; }
+bool DonesReach(int n) { for (int i = 0; i < 500 && g_dones < n; ++i) Sleep(10); return g_dones >= n; }
 }  // namespace
 
 LOGIC_MODULE(update)
@@ -120,4 +127,22 @@ LOGIC_MODULE(update)
     for (int i = 0; i < 9; i++) for (int j = 0; j < 9; j++) { const int c = CompareVersions(up[i], up[j]); if ((c > 0) - (c < 0) != (i > j) - (i < j)) bad += std::string(up[i]) + "?" + up[j] + " "; }
     if (CompareVersions("2.0", "v2.0.0") || CompareVersions("veyra-2.2.4-nvidia", "veyra-2.2.4-amd") || CompareVersions("veyra-2.2.4-nvidia", "veyra-2.2.5-amd") >= 0) bad += "equal pairs";
     CHECK_EQ(bad, std::string());
+
+    // the Auto tick's ask never waits for the launch (S5b: two launches on the Auto thread took 6.8 s / 10 s, the plan went stale and the
+    // rate on screen changed); a private registry key. Order decides (had the launch ended when the ask returned?); the time is printed.
+    const std::wstring root = L"Software\\PushMPC-test-upd-" + std::to_wstring(GetCurrentProcessId()), key = root + L"\\Update";
+    g_go = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool asked = pm::RequestAutoUpdate(key, Done, SlowStart); const bool ended = g_left;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const bool second = pm::RequestAutoUpdate(key, Done, SlowStart);   // while the first is in flight: refused
+    std::printf("update: the ask returned after %.1f ms; the launch had %s\n", ms, ended ? "ENDED (the ask waited for it)" : "not ended");
+    SetEvent(g_go);
+    CHECK(asked && !ended);
+    CHECK(!second);
+    unsigned long long stamp = 0; DWORD sz = sizeof(stamp);   // one launch, LastAutoLaunch written after it
+    CHECK(DonesReach(1) && g_starts == 1 && g_launched == 1 && RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"LastAutoLaunch", RRF_RT_REG_QWORD, nullptr, &stamp, &sz) == ERROR_SUCCESS && stamp);
+    const int n = g_dones;   // inside 24 h: asked, no launch
+    CHECK(pm::RequestAutoUpdate(key, Done, SlowStart) && DonesReach(n + 1) && g_starts == 1 && g_launched == 1);
+    CloseHandle(g_go); RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
 }

@@ -12,6 +12,7 @@
 #include "PushMpcAuto.h"
 #include "../../logic/vrr/policy.h"
 #include "../../platform/gpu/nvidia/drs_profile.h"
+#include "../../platform/os/updater_launch.h"   // the updater launch and the automatic check
 #include "version.h"
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"
 
@@ -288,22 +289,7 @@ inline void WriteUpdatePrefs(bool enabled, const std::wstring& channel)
     RegCloseKey(k);
 }
 inline std::wstring UpdaterPath() { return pm::DataPath(pm::names::kUpdaterExe); }
-// detached, below-normal priority, no window; false when the updater is not installed. --parent-pid: the updater
-// stops (a download is cancelled, no install starts) when this player process exits, so nothing keeps running or
-// downloading once the player is closed.
-inline bool LaunchUpdater(const wchar_t* arg)
-{
-    const std::wstring exe = UpdaterPath();
-    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-    std::wstring cmd = L"\"" + exe + L"\" " + arg + L" --parent-pid " + std::to_wstring(GetCurrentProcessId());
-    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_BREAKAWAY_FROM_JOB,
-                        nullptr, nullptr, &si, &pi)
-        && !CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi))
-        return false;
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return true;
-}
+inline bool LaunchUpdater(const wchar_t* arg) { return LaunchUpdaterAt(UpdaterPath(), arg); }   // the launch: platform/os/updater_launch.h
 // After a Plex or player update: "pushmpc-install.ps1 recheck" (hidden, as the user, never elevated; it asks for
 // administrator permission with a normal UAC prompt only when the Plex proxy or a libmpv swap must go back in). Started
 // once per player process when a PushMPC player starts, and only when one of those routes is installed. Replaces the
@@ -329,25 +315,6 @@ inline bool MaybeRecheckRoutes()
         return false;
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     return true;
-}
-// `--auto` at most once per 24 h (HKCU\Software\PushMPC\Update\LastAutoLaunch, FILETIME), when enabled
-inline bool MaybeAutoUpdate()
-{
-    HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, UpdateKey().c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
-    DWORD en = 1, sz = sizeof(en), t = 0;
-    if (RegQueryValueExW(k, L"Enabled", nullptr, &t, (BYTE*)&en, &sz) != ERROR_SUCCESS || t != REG_DWORD) en = 1;
-    unsigned long long last = 0; sz = sizeof(last); t = 0;
-    if (RegQueryValueExW(k, L"LastAutoLaunch", nullptr, &t, (BYTE*)&last, &sz) != ERROR_SUCCESS || t != REG_QWORD) last = 0;
-    FILETIME ft; GetSystemTimeAsFileTime(&ft);
-    const unsigned long long now = (unsigned long long(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-    bool launched = false;
-    if (en != 0 && (last == 0 || now - last >= 24ull * 3600ull * 10000000ull) && LaunchUpdater(L"--auto")) {
-        RegSetValueExW(k, L"LastAutoLaunch", 0, REG_QWORD, (const BYTE*)&now, sizeof(now));
-        launched = true;
-    }
-    RegCloseKey(k);
-    return launched;
 }
 
 // ------------------------------------------------------------------------------------------------ diagnostics

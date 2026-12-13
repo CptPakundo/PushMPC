@@ -6,13 +6,13 @@ the counts of today's exceptions in structure-baseline.json; every count only go
           An edge outside the map is refused unless the baseline lists it, and then at most that often.
   owners  each job has one owning place; a line outside it that matches the job's marker (comments and strings blanked)
           is a second implementation. Refused beyond the baseline count; a job that is new, or whose marker or owner
-          changed against the base, starts at today's count.
+          changed against the base, is judged against the base tree's count under today's marker.
   copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
           fall (code may move between parts); the lexer is check-numbers.py's.
 Changing what the guards see (every key of ALONE) is a commit of its own: only the two data files change in it.
-A merge (in progress: HEAD and MERGE_HEAD; or --merge M, a merge commit: M^1 and M^2): a count above the baseline is allowed when every
-site of it stands, as the same file and line text, in one parent's version of that file; one site in neither refuses it, copies are
-refused as always. Take HEAD's structure-baseline.json for a conflict in it, then check-size -Update writes the explained counts.
+A merge (in progress: HEAD and MERGE_HEAD; or --merge M, a merge commit: M^1 and M^2): a count above the baseline is allowed when it
+is no higher than the higher parent's count (both scanned with today's data) and every site of it stands, as the same file and line
+text, in one parent's version of that file; one site in neither refuses it, copies are refused as always. Take HEAD's structure-baseline.json for a conflict in it, then check-size -Update writes the explained counts.
 A base without structure-baseline.json is older than the guard: the stored counts alone judge. Exit 0 ok, 1 over, 3 unreadable.
     py -3 -I -B check-structure.py [--root R] [--base REF] [--merge M] [--update] [--report]   (--report: every exception line, top copies)
     py -3 -I -B check-structure.py [--root R] --base REF --head REF   (the base rule alone on HEAD's committed data, no scan)"""
@@ -120,19 +120,35 @@ def explained(git, merge, key, now, text, hits):   # merge mode: every site of k
             if r.returncode == 0: have |= Counter((f, l.strip()) for l in r.stdout.decode('utf-8', 'replace').replace('\r\n', '\n').split('\n'))
     return not need - have
 
+def tree(git, ref, cfg):   # a commit's source files and their text, by the working tree's file rule
+    ex = re.compile(cfg['exclude'])
+    src = [f for f in sorted(git('ls-tree', '-r', '-z', '--name-only', ref).stdout.decode('utf-8').split('\0'))
+           if f.endswith(tuple(cfg['extensions'])) and not ex.search(f)]
+    out, text, i = git('cat-file', '--batch', i=''.join(f'{ref}:{f}\n' for f in src).encode('utf-8')).stdout, {}, 0
+    for f in src:
+        head = out[i:out.index(b'\n', i)].split(); i = out.index(b'\n', i) + 1
+        if len(head) == 3 and head[1] == b'blob': text[f] = out[i:i + int(head[2])].decode('utf-8', 'replace').replace('\r\n', '\n')
+        if len(head) == 3: i += int(head[2]) + 1
+    return [f for f in src if f in text], text
+
+def scan(cfg, src, text, hm=None, ho=None):   # the map and owners counts of one tree
+    now = {f'map: {k}': v for k, v in check_map(cfg, src, text, [] if hm is None else hm).items()}
+    return now | {f'owner: {k}': v for k, v in check_owners(cfg, src, text, [] if ho is None else ho).items()}
+
 def raised(git, ref, cfg, counts, fine=lambda k, v: False):   # the committed counts only go down: one line per count raised against ref
     r, c = git('show', ref + ':scripts/structure-baseline.json'), git('show', ref + ':scripts/structure.json')
     if r.returncode: return []   # a base older than the guard: the stored counts alone judge
     then, job = json.loads(r.stdout.decode('utf-8'))['counts'], lambda o: o and (o['marker'], o['owner'])
     was = json.loads(c.stdout.decode('utf-8')).get('owners', {}) if c.returncode == 0 else {}
-    out = [f'{k} : baseline raised {then.get(k, 0)} -> {v}' for k, v in sorted(counts.items())   # a job that is new or
-           if not k.startswith('copies: ') and v > then.get(k, 0) and not fine(k, v)   # counts something else starts at today's count
-           and not (k.startswith('owner: ') and job(was.get(k[7:])) != job(cfg.get('owners', {}).get(k[7:])))]
+    if new := [k for k in counts if k.startswith('owner: ') and job(was.get(k[7:])) != job(cfg.get('owners', {}).get(k[7:]))]:
+        base = scan(cfg, *tree(git, ref, cfg)); then.update({k: base.get(k, 0) for k in new})   # a job new or changed: ref's tree, today's marker
+    out = [f'{k} : baseline raised {then.get(k, 0)} -> {v}' for k, v in sorted(counts.items())
+           if not k.startswith('copies: ') and v > then.get(k, 0) and not fine(k, v)]
     return out + ([f'copies : baseline total raised {total(then)} -> {total(counts)}'] if total(counts) > total(then) else [])
 
 def main(a):
     root = Path(a[a.index('--root') + 1] if '--root' in a else HERE.parent)
-    git = lambda *c: subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', *c], capture_output=True)
+    git = lambda *c, i=None: subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', *c], input=i, capture_output=True)
     ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'
     if '--head' in a:   # the verdict on one commit's committed data alone (check-size -Head asks it per commit)
         return numbers.head_mode('check-structure', git, a[a.index('--head') + 1],
@@ -148,8 +164,7 @@ def main(a):
     src = [f for f in sorted(files) if f.endswith(tuple(cfg['extensions'])) and not ex.search(f) and (root / f).is_file()]
     text = {f: (root / f).read_text('utf-8', 'replace').replace('\r\n', '\n') for f in src}
     hm, ho, hc = [], [], {}
-    now = {f'map: {k}': v for k, v in check_map(cfg, src, text, hm).items()}
-    now.update({f'owner: {k}': v for k, v in check_owners(cfg, src, text, ho).items()})
+    now = scan(cfg, src, text, hm, ho)
     copies, pairs = check_copies(cfg, src, text, hc)
     now.update({f'copies: {k}': v for k, v in copies.items()})
     if '--report' in a:
@@ -159,12 +174,14 @@ def main(a):
     old, bad, why = bl['counts'], 0, {}
     m = a[a.index('--merge') + 1] if '--merge' in a else None   # the two parents: never the merged tree itself, which holds every site
     merge = (m + '^1', m + '^2') if m else None if git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode else ('HEAD', 'MERGE_HEAD')
-    def fine(k, v):   # merge mode: a raise up to today's count whose every site stands in a parent's file
-        if merge and k not in why: why[k] = explained(git, merge, k, now, text, hm + ho)
+    side = {}   # merge mode: each parent's counts under today's data
+    def fine(k, v):   # merge mode, three-way: a raise up to today's count, no higher than the higher parent's, every site in a parent's file
+        if merge and not side: side.update({p: scan(cfg, *tree(git, p, cfg)) for p in merge})
+        if merge and k not in why: why[k] = now.get(k, 0) <= max(side[p].get(k, 0) for p in merge) and explained(git, merge, k, now, text, hm + ho)
         return bool(merge) and v <= now.get(k, 0) and why[k]
     for k, v in sorted(now.items()):
         if k.startswith('copies: '): continue
-        if v > old.get(k, 0) and fine(k, v): print(f'{k} : {v}, baseline {old.get(k, 0)}: every site stands in {merge[0]} or {merge[1]}')
+        if v > old.get(k, 0) and fine(k, v): print(f'{k} : {v}, baseline {old.get(k, 0)}: every site stands in {merge[0]} or {merge[1]}, the higher has {max(side[p].get(k, 0) for p in merge)}')
         elif v > old.get(k, 0):
             print(f'{k} : {v}, baseline {old.get(k, 0)}' + ''.join('\n    ' + h for h in (hm + ho) if k.split(': ', 1)[1] in h)[:1500]); bad += 1
     for k in sorted(k for k in now if k.startswith('map: ') and k not in cfg['exceptions']):

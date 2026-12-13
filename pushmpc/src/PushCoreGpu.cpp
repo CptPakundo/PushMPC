@@ -30,12 +30,15 @@
 #include "engine/src/stages/deband.h"
 #include "engine/src/stages/grain.h"
 #include "engine/src/stages/grain_hold_state.h"
+#include "engine/src/stages/held_reads.h"
 #include "engine/src/stages/held_state.h"
 #include "engine/src/stages/hold_compose.h"
 #include "engine/src/stages/intel_state.h"
 #include "engine/src/stages/overlay_state.h"
 #include "engine/src/stages/planner.h"
 #include "engine/src/stages/quick_vsr_state.h"
+#include "engine/src/stages/held_pump.h"   // the held queue and its pump into the graph
+#include "engine/src/stages/route_feed.h"
 #include "engine/src/stages/source_repair.h"
 #include "engine/src/stages/xefg_state.h"
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
@@ -299,8 +302,6 @@ const char* vfgFastKnob() {
     static const char* const v = [] { const char* e = std::getenv("PUSHMPC_TEST_VFG_FAST"); return e ? _strdup(e) : static_cast<char*>(nullptr); }();
     return v;
 }
-// P675g TEST ONLY: PUSHMPC_TEST_SEQ_LOG=1: one log line per routeFeed call (the per-seq detection record, gate G3). Read once per process; unset: nothing.
-bool seqLogTest() { static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_SEQ_LOG"); return e && std::strcmp(e, "1") == 0; }(); return on; }
 bool armedReadDefer() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_ARMED_READ_DEFER"); return e && *e && std::string(e) != "0"; }();
     return on;
@@ -435,16 +436,11 @@ pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t d
 std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
 
 // HelixSR (PushCoreHelix.h). Its frame generation: on GPUs without DLSS-G / VFG (GTX, Radeon, Intel, other hardware);
-// HLX FSR 4 as the FSR upscaler: RX 5000 (Full network) and GTX 16 / GTX 10 (Lite), where AMD's DLL only has FSR 3.1.
+// HLX FSR 4 as the FSR upscaler: RX 5000 and older Radeons (Full network), GTX 16 / GTX 10 (Lite), where AMD's DLL only has FSR 3.1.
 // Both are unproven on these cards by their author ("expected"), so each runs only after its self-test on this adapter
 // + driver (unlocks HelixFg / HlxFsr4; off: PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1 or Unlocks\<Name> = 0).
 bool helixFgGpu(uint32_t vendor, uint32_t fam) {
     return pm::HardwareGpu(vendor) && !pm::Rtx(fam);
-}
-int hlxFsr4Kind(uint32_t fam) {   // 2 = Full (RX 5000), 1 = Lite (GTX), 0 = not here
-    if (fam == PUSHCORE_FAMILY_RDNA1) return 2;
-    if (fam == PUSHCORE_FAMILY_GTX) return 1;
-    return 0;
 }
 std::filesystem::path helixRoot() { return pmhelix::Root(veyra::runtime::localDataDirectory()); }
 std::filesystem::path hlxFsr4Dir(int kind) { return helixRoot() / (kind == 2 ? L"fsr4-full" : L"fsr4"); }
@@ -587,11 +583,11 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         const pmu::UnlockDecision uf = communityDecision(pmu::Unlock::HelixFg, v, d.DeviceId, d.AdapterLuid, fgFiles, L"HelixSR is not installed (Setup fetches it)");
         const std::string wf = pm::stored::Bytes(uf.why);
         set(PUSHCORE_CAP_HELIX_FG, fgHw, fgFiles && (uf.on || uf.runSelfTest), "RTX cards run DLSS-G / VFG instead", fgFiles ? wf.c_str() : "HelixSR is not installed (Setup fetches it)");
-        const int hk = hlxFsr4Kind(fam);
+        const int hk = pm::FactsOf(fam).hlxFsr4;   // which HLX network the family tries (caps.h kFamilies); the self-test decides
         const bool srFiles = hlxFsr4Files(hk);
         const pmu::UnlockDecision us = communityDecision(pmu::Unlock::HlxFsr4, v, d.DeviceId, d.AdapterLuid, srFiles, L"HLX FSR 4 is not installed (Setup fetches it)");
         const std::string ws = pm::stored::Bytes(us.why);
-        set(PUSHCORE_CAP_HLX_FSR4, hk != 0, srFiles && (us.on || us.runSelfTest), "only for RX 5000 and GTX cards (others have AMD's FSR 4 or RTX VSR)",
+        set(PUSHCORE_CAP_HLX_FSR4, hk != 0, srFiles && (us.on || us.runSelfTest), "only for RX 5000, older Radeon and GTX cards (others have AMD's FSR 4, RTX VSR or XeSS)",
             srFiles ? ws.c_str() : "HLX FSR 4 is not installed (Setup fetches it)");
         if (fgHw || hk) veyra::log::info("pushcore", std::format("unlock {}; unlock {}", wf, ws));
     }
@@ -733,10 +729,10 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
 struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + their list: PushCoreEgress.h
                   OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, GpuWork,
                   GraphState, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
-                  GrainHoldState, GrainState, QuickVsrState, HeldRoute, HeldQueue, TransientState, DeadlineClock, RepairState,
+                  GrainHoldState, GrainState, QuickVsrState, HeldRoute, HeldPumpState, TransientState, DeadlineClock, RepairState,
                   PlannerState, HoldState, StageTiming, SourceInterval,
                   FrameInput, EgressState, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
-                  DrainState, HeldReads, PumpLedger, LoadedState {
+                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState {
     void setPhase(const char* p) {
         phase.store(p);
         phaseAt.store(Clock::now().time_since_epoch().count());
@@ -817,13 +813,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (r && repeatCad.Repeats() == 1 && !flashOnly()) veyra::log::info("pushcore", std::format("held-frame test: a phase-locked repeat found (mean change {:.2f} codes, under half of the frames before it): repeated frames are re-timed as held from here", d.meanCodes()));
         return r;
     }
-    void gateMirror() { gateArmedNow.store(routeGate.Armed(), std::memory_order_relaxed); }
-    // what the route's gates read of the core (HeldRoute::Reads), taken at each ask: the gate and warming change while a pump runs
-    Reads routeReads() const { return { haveSettings, haveSettings ? uint32_t(settings.heldFrames) : 0u, fg && multiplier >= 2, hold.sides().on, hold.transientsWanted(), routeGate.Armed() }; }
-    Arming arming() const { return { haveSettings, haveSettings ? uint32_t(settings.heldFrames) : 0u, quickGraph }; }   // RouteArmed's inputs beside the gate
-    // P40: Animation Off's flash / impact test only (PUSHCORE_HELD_FLASH_ONLY): the held test and the transient queue run,
-    // nothing of the route does (no arming, planner work, re-timing, source repair, sign hold, line art, held-share stats)
-    bool flashOnly() const { return haveSettings && uint32_t(settings.heldFrames) == pushmpc::held::kHeldFlashOnly; }
+    Reads routeReads() const { return pump.routeReads(); }   // the held pump owns what the route's gates read
     bool heldRoute() const { return haveSettings && settings.heldFrames != 0 && !flashOnly(); }
     static double p419Ms(Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); }
     static double p419Threshold() { static const double t = [] { const char* e = std::getenv("PUSHMPC_TEST_STALL_LOG_MS"); return e && *e ? std::atof(e) : 20.0; }(); return t; }
@@ -877,7 +867,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     }
     bool pastDeadline(double aheadMs = 0.0) {
         if (!haveClock || !queuedFrames()) return false;
-        const double head = double(oldest(repair.busy() ? &repair.frame() : nullptr)->pts) / 1e4;   // round 7: the frame under repair counts
+        const double head = double(pump.oldest(repair.busy() ? &repair.frame() : nullptr)->pts) / 1e4;   // round 7: the frame under repair counts
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         const double cost = deadlineLeadMs();   // P361: graph p95 or the measured hand-off p95, the larger
         return pushmpc::held::PastDeadline(now, (cost > 0 ? cost : 0.0) + std::max(0.0, aheadMs), anySent, lastSentPtsMs, head, releaseMarginMs());
@@ -896,46 +886,36 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     }
     // Round 14 (log only; F2L-anime60 W11: the armed full graph reached the deadline with 11-12 frames waiting, F2 never):
     // what the queue's head (its oldest frame) waited for when the presentation deadline came, on the armed route; the
-    // first 6 per graph. The order is pumpHeld's: its test read, then the re-timer's look-ahead, then its plan (and the
+    // first 6 per graph. The order is the pump's (held_pump.cpp): its test read, then the re-timer's look-ahead, then its plan (and the
     // cascade's future ends), then the frame's source repair under way, then a graph slot.
     void deadlineSnapshot() {
         const char* why = "nothing (it goes at this pump)";
-        const Pending* h = oldest(repair.busy() ? &repair.frame() : nullptr);
+        const Pending* h = pump.oldest(repair.busy() ? &repair.frame() : nullptr);
         const bool have = h != nullptr; const uint64_t headSeq = have ? h->seq : 0; const double headPts = have ? double(h->pts) / 1e4 : 0;
-        bool inPending = false; for (const auto& p : pendingIn) inPending |= p.seq == headSeq;
+        const HeldPump::Snapshot q = pump.snapshot(headSeq);
         if (!have) why = "no frame";
         else if (repair.busy() && repair.frame().seq == headSeq) why = "its source repair (span work under way)";
-        else if (inPending) why = held.pending(headSeq) ? "its test read (the GPU result not in yet)" : "its test read (no result)";
-        else if (readyGraph.empty() || readyGraph.front().seq != headSeq) why = "the re-timer (its look-ahead frames)";
+        else if (q.inPending) why = held.pending(headSeq) ? "its test read (the GPU result not in yet)" : "its test read (no result)";
+        else if (!q.readyHead) why = "the re-timer (its look-ahead frames)";
         else if ((repairMode() || holdActive(routeReads())) && !planReady(headSeq, false)) why = "its plan (or a plan of a future end)";
         else if (graph && !graph->nextFrameSlotAvailable()) why = "a graph slot";
         const auto backlog = planner.backlog();
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         veyra::log::info("pushcore", std::format("queue at the presentation deadline (this graph's {}): head source frame {} (pts {:.3f} s, stream clock {:.3f} s) waits for {}; "
             "{} not read yet, {} waiting, {} to the graph, repair under way {}; planner: {} job(s) queued, classified up to {}, planned up to {}; graph p95 {:.1f} ms, deadline lead {:.1f} ms",
-            deadlineFlushes - deadlineGraphBase, headSeq, headPts / 1e3, now / 1e3, why, pendingIn.size(), waiting.size(), readyGraph.size(), repair.busy() ? "yes" : "no",
+            deadlineFlushes - deadlineGraphBase, headSeq, headPts / 1e3, now / 1e3, why, q.pending, q.waiting, q.ready, repair.busy() ? "yes" : "no",
             backlog.jobs, backlog.anyQueued ? std::to_string(backlog.lastQueued) : std::string("none"), backlog.anyPlanned ? std::to_string(backlog.lastPlanned) : std::string("none"), costFull.pct(kP95), deadlineLeadMs()));
     }
     // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
-    size_t queuedFrames() const { return queued(repair.busy()); }
-    bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repair.busy(), repair.frame().slot); }
+    size_t queuedFrames() const { return pump.queued(repair.busy()); }
+    bool slotQueued(uint32_t slot) const { return pump.slotQueued(slot, repair.busy(), repair.frame().slot); }
     void clearHeldQueues() { if (gmHeld.on && gmHeld.q) gmHeldDrop("queues cleared");   // P686g: the q held frame's slot/seq context dies with the queue
-        srcRing.Reset(); detPending.clear(); gmSkipPts = INT64_MIN; prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repair.drop(); startOver(planner.seekBook(), repair.seekKeys()); }
-    // P44: Camera only without a running source repair (P51: it runs the repair for whole-frame plans where a span stream
-    // exists): the drawn evidence comes from the hold-only path (pushDrawnEvidence)
-    bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(hold.sides().on, hold.sides().mode[0], hold.sides().mode[1]); }
-    bool holdRetimeWanted() const { return !hold.sides().on || (hold.sides().mode[0] == pushmpc::held::AnimMode::Full && hold.sides().mode[1] == pushmpc::held::AnimMode::Full); }
+        srcRing.Reset(); detPending.clear(); gmSkipPts = INT64_MIN; prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repair.drop(); pump.startOver(planner.seekBook(), repair.seekKeys()); }
     void stageLog(const char* why) {
         veyra::log::info("pushcore", stage.line(why, deband.pass().pctMs(0.5), deband.pass().pctMs(0.95), deband.pass().samples()));
     }
-    // Repair mode (VFG, the span stream running): held frames are repaired in place and every source frame goes to the
-    // graph with k outputs; nothing is dropped and no pair spans more than one source frame.
-    bool repairMode() const { return retimingOn(routeReads()) && repair.runs(); }
+    bool repairMode() const { return pump.repairMode(); }
     bool repairOn() const { return repairMode(); }
-    // Round 17: the held test is strict everywhere. Its tolerant form (small parts may change: a mouth, a blink) let the
-    // re-timer drop such a frame where no span stream runs, so its new drawing was never shown at its own slot (MEASURED:
-    // every real-slot change of that path was such a drop). A frame with a real change now goes to the graph as it is.
-    bool heldTolerant() const { return false; }
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
         if (!heldRoute() || !heldEligible || repair.repairEnvOff()) return false;
@@ -1310,7 +1290,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         CloseHandle(h);
         if (hrFail(hr, "ID3D11Device5::OpenSharedFence")) return PUSHCORE_ERROR;
         waitEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        readEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        (void)testReads.open(*this);
 
         frame = av_frame_alloc();
         if (!frame) return fail("no AVFrame");
@@ -1334,7 +1314,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         (void)grain.open(*this);   // a failure: why(), in the description below
         // Held-frame test: prepared for every stream (8-bit and 10-bit); it runs only while re-timing is asked for
         heldEligible = held.init(d11.Get());
-        if (heldEligible) { (void)readFenceOn(); (void)readAheadOn(); }   // log how a test read waits (the -Step mpcread / mpcstart switch proofs)
+        if (heldEligible) testReads.logSwitches();
         if (!heldEligible) veyra::log::warn("pushcore", "held-frame test unavailable (no re-timing): " + held.why());
         // the second pass (s against s - 2) for the live inserted-frame test; without it only flashes are found there
         held2Ok = heldEligible && held2.init(d11.Get());
@@ -1611,21 +1591,21 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // PushFPS Crosshair Hold / Subtitle Hold: process-wide switches PushFPS's UI sets (PushOverlay.h), read by
         // describeStages. Crosshair Hold is never for video; Subtitle Hold follows PushMPC's setting, set right before each
         // graph is described (instances in one process describe their graphs one at a time, under the open / reload path).
-        veyra::pipeline::overlay::setWanted(false);
+        veyra::pipeline::pushoverlay::setWanted(false);
         // Anime round 5 (item 4): the sign hold is that Subtitle Hold pass over the whole picture with PushFPS's text gate
-        // (the anime signs hunks of the engine patch named in scripts/engine-pin.json: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
+        // (the anime signs hunks of the engine patch named in scripts/engine-pin.json: pushoverlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
         // while the picture is animation and the budget has room (signsPoll below).
         signsOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_SIGNS) != 0 && heldRoute();
 #ifdef PUSHFPS_ANIME_SIGNS
-        veyra::pipeline::overlay::setSignsWanted(signsOn);
+        veyra::pipeline::pushoverlay::setSignsWanted(signsOn);
 #ifdef PUSHFPS_SIGN_GATE_CHOICE
         // which text gate (the engine patch named in scripts/engine-pin.json): the caller's per-class choice
-        veyra::pipeline::overlay::setSignsStrict((settings.holdFlags & PUSHCORE_HOLD_SIGNS_STRICT) != 0);
+        veyra::pipeline::pushoverlay::setSignsStrict((settings.holdFlags & PUSHCORE_HOLD_SIGNS_STRICT) != 0);
 #endif
 #else
         signsOn = false;   // a PushFPS without the anime signs hunks: no sign zone
 #endif
-        veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && pushmpc::eabi::PushSubtitlesWanted(eabi, settings.subtitleHold != 0, signsOn));   // the one subtitle rule (eabi::PicksRun)
+        veyra::pipeline::pushoverlay::setSubtitlesWanted(haveSettings && pushmpc::eabi::PushSubtitlesWanted(eabi, settings.subtitleHold != 0, signsOn));   // the one subtitle rule (eabi::PicksRun)
         // item 6: NVOF FG line-art protection (the NVOF line hunks of the engine patch named in scripts/engine-pin.json: PushMpcLinePass after FidelityFX's blend);
         // the graph makes it only for NVOF FG, it composes on animation while the budget has room (signsPoll below)
         lineNvofOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_LINE_ART) != 0 && heldRoute();
@@ -1705,11 +1685,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             gd.pushMpcDirectFgNvidiaMotion = true;
             helixFgGraph = true;
         }
-        // HLX FSR 4 as the FSR upscaler on RX 5000 / GTX (one folder per process, PUSHMPC_FSR_SR_DIR, patch hunk in
+        // HLX FSR 4 as the FSR upscaler on RX 5000, older Radeons and GTX (one folder per process, PUSHMPC_FSR_SR_DIR, patch hunk in
         // FsrSrBackend); after a failed self-test the process goes back to AMD's FidelityFX DLL (FSR 3.1 there)
         hlxGraph = false;
         {
-            const int hk = hlxFsr4Kind(family);
+            const int hk = pm::FactsOf(family).hlxFsr4;
             const bool wantHlx = hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() != 2 && !hlxFsrTest.recorded
                                  ? communityAllowed(pmu::Unlock::HlxFsr4, hlxFsr4Files(hk)) : (hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() == 1);
             if (wantHlx && testBegin(hlxFsrTest, adapterKey())) {
@@ -1790,7 +1770,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         fg = options.fg;
         graphMultiplier = fg ? options.fgMultiplier : 1;
         multiplier = fg && retimeK >= 2 && retimeK < graphMultiplier ? retimeK : graphMultiplier;
-        retimer.Configure(multiplier, graphMultiplier);
+        pump.configure(multiplier, graphMultiplier);
         clearHeldQueues();
         hdrIn = gd.hdrInput; hdrOut = gd.hdrOutput;
         veyra::log::info("display-color", std::format("hdrInput={} hdrOutput={} displayHdr={} forceSdrPreview={} hdrOutputMode={} hdrCurve={}:{} videoHdr={} masteringPeak={} maxCLL={} maxFALL={}",
@@ -1936,7 +1916,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // P44: initHold before the source repair: its start reads the hold's sides().on, which only initHold sets for this graph (before,
         // it read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
         if (er == PUSHCORE_OK) { resolveHdrHint(); planner.reads(*this, *this); hold.reads(*this, *this, planner.cells()); hold.modes(flashOnly(), testOff("budget")); initHold();
-            repair.reads(*this, { this, this, this, this, this, &hold, &holdAnimNow, &planner, this, &costFull, [this](uint64_t seq, PlanResult& out) { return hold.takePlan(planner, *this, *this, settings.heldFrames, seq, out); }, this });
+            repair.reads(*this, { this, this, this, this, &pump, &hold, &holdAnimNow, &planner, this, &costFull, [this](uint64_t seq, PlanResult& out) { return hold.takePlan(planner, *this, *this, settings.heldFrames, seq, out); }, this });
             if (repair.start({ heldRoute() && fg && multiplier >= 2 && heldEligible, vfgSpanStream(), gd.vfgQuality, graphMultiplier, testOff("budget"), lineNvofOn })) startPlanner(true);
             describeOff("hold compose", hold); describeOff("source repair", repair); }
         return er;
@@ -2095,16 +2075,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // ------------------------------------------------------------------------------------------
     // Re-timing: a source frame is taken while pushcore's own queue (frames waiting for their test result, for the next
     // distinct frame, or for the graph) has room and the ingress slot is not one of them; the graph is fed from the
-    // queue (pumpHeld). Without it: the graph's own slot rule, as before.
+    // queue (held_pump.h). Without it: the graph's own slot rule, as before.
     bool canSubmit() {
         if (!graph) return false;
         if (drainGate.HoldsSubmits()) return false;   // draining before a reload: nothing new goes in
         if (pumpError != PUSHCORE_OK) return true;   // submit reports it
         if (!queueOn(routeReads())) {
-            if (queuedFrames() && (pumpError = pumpHeld(true)) != PUSHCORE_OK) return true;   // the queue switched off: the queue first
+            if (queuedFrames() && (pumpError = pump.pump(true)) != PUSHCORE_OK) return true;   // the queue switched off: the queue first
             return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
         }
-        { PumpSiteScope site(pumpSite, kSiteCanSubmit); const bool dl = pumpFinal(); if ((pumpError = pumpHeld(dl, false, dl)) != PUSHCORE_OK) return true; }   // P351: the deadline alone
+        { PumpSiteScope site(pumpSite, kSiteCanSubmit); const bool dl = pumpFinal(); if ((pumpError = pump.pump(dl, false, dl)) != PUSHCORE_OK) return true; }   // P351: the deadline alone
         // the pump may have disarmed the route (routeFeed): this frame then takes submit's direct path, so the graph's
         // slot rule applies, as in the !queueOn(routeReads()) branch above (P147: Q1X "slot=0 still leased" crash)
         if (!queueOn(routeReads())) {
@@ -2115,7 +2095,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             ++canSubmitQueueOff;
             if (queuedFrames() != 0 || !graph->nextFrameSlotAvailable()) {
                 ++canSubmitQueueOffRefused;
-                if (queuedFrames() < kMaxQueued && !slotQueued(uint32_t(inIndex % kIngressSlots))) ++canSubmitQueueOffOldYes;
+                if (queuedFrames() < HeldPump::kMaxQueued && !slotQueued(uint32_t(inIndex % kIngressSlots))) ++canSubmitQueueOffOldYes;
                 if (canSubmitQueueOffRefused <= 3)
                     veyra::log::info("pushcore", std::format("canSubmit: its own pump switched the queue off and the slot rule refused ({} frame(s) queued, graph slot {}): not ready, the host retries (count {}, {} the answer before the fix let in)",
                         queuedFrames(), graph->nextFrameSlotAvailable() ? "free" : "busy", canSubmitQueueOffRefused, canSubmitQueueOffOldYes));
@@ -2123,7 +2103,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             return ok;
         }
         // the flash test alone (route not armed) holds at most its look-ahead + the frame being tested + the new one
-        const size_t cap = transientOnly(routeReads()) ? size_t(pushmpc::held::kTransientLookahead) + 3 : kMaxQueued;
+        const size_t cap = transientOnly(routeReads()) ? size_t(pushmpc::held::kTransientLookahead) + 3 : HeldPump::kMaxQueued;
         if (gmQHeldN()) {   // P686g (decision 2): the q held frame counts toward the cap (11 + 1 held) and its slot is not the next one
             const uint32_t next = uint32_t(inIndex % kIngressSlots);
             const bool base = !slotQueued(next) && (!xefg || xefg->canSubmit());
@@ -2366,7 +2346,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 } else
                     veyra::log::info("pushcore", std::format("grain merge: hold off, the held frame (pts {}) goes into the queue unmerged; this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
                 if (const int r = gmQOut(merged, cv); r != PUSHCORE_OK) return r;
-                if (disarm) { if (const int r = pumpHeld(true); r != PUSHCORE_OK) return r; }   // the queue is off: it drains (the held frame last)
+                if (disarm) { if (const int r = pump.pump(true); r != PUSHCORE_OK) return r; }   // the queue is off: it drains (the held frame last)
                 return busyAt(sw ? 4 : 5, pts);
             }
             // P423: one frame into the graph per submit (P151): only the held frame goes on now (slot free), this frame is
@@ -2467,13 +2447,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 p.compared2 = held2.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 2, prevIngestSlot2), stream.width, stream.height, seq);
             }
             routeTimer.end(imm.Get(), tt);
-            if ((p.compared || p.compared2) && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) p.test11 = ++value11;   // round 7: testRead waits on the CPU for this
+            if ((p.compared || p.compared2) && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) p.test11 = ++value11;   // round 7: the test read (held_reads.h) waits on the CPU for this
             imm4->Flush();
             prevIngestSlot2 = discIn ? -1 : prevIngestSlot;
             prevIngestSlot = int(slotIndex);
             if (!heldLogged && retimingOn(routeReads())) {
                 heldLogged = true;
-                veyra::log::info("pushcore", std::format("held-frame re-timing on: {}x per source frame, graph {}x, lookahead {}, queue {}", multiplier, graphMultiplier, pushmpc::held::kLookahead, kMaxQueued));
+                veyra::log::info("pushcore", std::format("held-frame re-timing on: {}x per source frame, graph {}x, lookahead {}, queue {}", multiplier, graphMultiplier, pushmpc::held::kLookahead, HeldPump::kMaxQueued));
             }
             if (!routeWaitLogged && transientOnly(routeReads()) && flashOnly()) {
                 routeWaitLogged = true;
@@ -2485,7 +2465,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 veyra::log::info("pushcore", std::format("held-frame route waiting for held drawings (Animation Auto): frames go to the graph as with Animation Off, "
                     "except that a whole-picture flash or inserted frame on a near-still shot is held, not blended ({} frames of look-ahead, no re-timing); only the held-frame and flash tests run; "
                     "it arms at {:.0f} % held drawings over the last frames (at least 48, up to 240) and disarms below {:.0f} %", pushmpc::held::kTransientLookahead,
-                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose) + quickWaitNote());
+                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose) + gateFeed.quickWaitNote());
             }
             if (gmHold) {   // P686g (route Q): the held frame t goes into the queue (merged when this submit merged it); this frame waits as the held frame
                 if (gmHeld.on) { if (const int r = gmQOut(gmSlotMerged, copyValue); r != PUSHCORE_OK) return r; }
@@ -2494,11 +2474,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 if (timing) std::memcpy(&gmHeld.timing, timing, std::min<size_t>(sizeof(gmHeld.timing), timing->structSize));
                 gmQPending = p;
             } else
-            pendingIn.push_back(p);
+            pump.admit(p);
             ++st.submitted;
             st.submitCpuMs += msSince(t0);
             PumpSiteScope site(pumpSite, kSiteSubmitTail);
-            return pumpHeld(false, armedReadDefer());
+            return pump.pump(false, armedReadDefer());
         }
         // Animation Auto, the route not armed: the held-frame test only; the frame goes to the graph now, its result is
         // read after it (never waited for here) and goes to the route's gate
@@ -2511,14 +2491,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 routeTimer.end(imm.Get(), tt);
             }
             uint64_t test11 = 0;
-            if (compared && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) test11 = ++value11;   // round 7: testRead waits on the CPU for this
+            if (compared && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) test11 = ++value11;   // round 7: the test read (held_reads.h) waits on the CPU for this
             detPending.push_back({seq, compared, pts, test11});
             holdAnimNow = false;   // no sign hold / line art while the route waits
             if (!routeWaitLogged) {
                 routeWaitLogged = true;
                 veyra::log::info("pushcore", std::format("held-frame route waiting for held drawings (Animation Auto): frames go to the graph as with Animation Off, "
                     "only the held-frame test runs; it arms at {:.0f} % held drawings over the last frames (at least 48, up to 240) and disarms below {:.0f} %",
-                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose) + quickWaitNote());
+                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose) + gateFeed.quickWaitNote());
             }
         }
         imm4->Flush();
@@ -2538,7 +2518,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (detect && rc == PUSHCORE_OK) detectorRead();
         return rc;
     }
-#include "engine/src/stages/held_route.inl"   // held-frame re-timing: its test reads, the route's gate and log lines, the pump of its queue
+#include "engine/src/stages/held_route.inl"   // held-frame re-timing: its test reads, the pump of its queue
 
     // One source frame from its ingress slot into the graph. perCall: the graph's multiplier for the pair that ends at
     // this frame (the plain multiplier, or a re-timed span's); gap: source frames the pair spans.
@@ -2688,8 +2668,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
         // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
         const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed);
-        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, signPartOn);
-        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
+        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::pushoverlay::Rule::kSigns, signPartOn);
+        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::pushoverlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
             const bool want = holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed);
@@ -2697,13 +2677,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
 #endif
         if (graph && (++subtitlePoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels(), found = graph->subtitleFoundPixels(veyra::pipeline::overlay::Rule::kBand);
+            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels().value_or(PUSHCORE_PIXELS_NOT_AVAILABLE), found = graph->subtitleFoundPixels(veyra::pipeline::pushoverlay::Rule::kBand);
             // Auto gate: burned-in subtitles (two lines over a 1080p picture upscaled to 4K) hold 78-91 k pixels of the
             // band; natural video without text held at most 6.4 k (study on four shows, eight segments, RTX 5090,
             // 2026-11-25). On at >= 0.4 % of the frame for 3 polls (~1.5 s at 24 fps), off below 0.05 % for 10 polls (~5 s).
             if (state == 1 && haveSettings && settings.subtitleHold == 2) {
                 const double area = double(graph->workWidth()) * graph->workHeight();
-                subOnRun = found >= area * 0.004 ? subOnRun + 1 : 0;   // the band part's count, on or off (overlay::kFoundOff)
+                subOnRun = found >= area * 0.004 ? subOnRun + 1 : 0;   // the band part's count, on or off (pushoverlay::kFoundOff)
                 subOffRun = found < area * 0.0005 ? subOffRun + 1 : 0;
                 if (!subCompose && subOnRun >= 3) { subCompose = true; veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", found)); }
                 else if (subCompose && subOffRun >= 10) { subCompose = false; veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
@@ -2776,14 +2756,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         setPhase("teardown: source repair planner");
         planner.stop();
-        if (headN[1] + headN[2] + headN[3] + headN[4] + headN[5])   // round 14 (log only)
-            veyra::log::info("pushcore", std::format("queue head held (this graph, armed): by a graph slot {:.0f} ms, by its repair under way {:.0f} ms, by the re-timer's look-ahead {:.0f} ms, by its test read {:.0f} ms, by its plan {:.0f} ms; free {:.0f} ms ({} pumps)",
-                headMs[1], headMs[2], headMs[3], headMs[4], headMs[5], headMs[0], headN[0] + headN[1] + headN[2] + headN[3] + headN[4] + headN[5]));
-        for (auto& v : headMs) v = 0; for (auto& v : headN) v = 0; headWhy = -1; p437Seq = p437HeadSeq = UINT64_MAX;   // P437
+        pump.logClose();
         planner.logClose();
         repair.logClose(repeatCad.Repeats());
         if (hold.sides().on) { hold.logClose(planner, signsOn); hold.close(); }
-        routeLogClose();
+        gateFeed.logClose(routeArmed(routeReads()));
         if (haveSettings && settings.heldFrames != 0)   // P181 evidence (this instance so far)
             veyra::log::info("pushcore", std::format("route disarms by pump (this instance so far): canSubmit {}, poll {}, submit tail {}, drain {}, other {}; canSubmit's own pump switched the queue off {} time(s), the slot rule refused {} of them ({} the answer before the fix let in); direct-path slot guard BUSY {}",
                 disarmsBy[kSiteCanSubmit], disarmsBy[kSitePoll], disarmsBy[kSiteSubmitTail], disarmsBy[kSiteDrain], disarmsBy[kSiteOther], canSubmitQueueOff, canSubmitQueueOffRefused, canSubmitQueueOffOldYes, directSlotBusy));
@@ -2793,18 +2770,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 gmSwitchMerged, gmSwitchCut, gmBusySite[1], gmBusySite[2], gmBusySite[3], gmBusySite[4], gmBusySite[5], gmBusySite[1] + gmBusySite[2] + gmBusySite[3] + gmBusySite[4] + gmBusySite[5], uint64_t(st.busy), gmQHeldRefused));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {}; parkedCosts.clear();
-        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase || planner.deadlineGone())   // round 12: this graph's armed reads
-            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); deadline state, not waited for: {} deferred at the head, {} released without their result; presentation deadline reached {} time(s); {} frame(s) went at the deadline without their plan",
-                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase, planner.deadlineGone()));
-        armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = armedDeadlineSkips = armedDeadlineDeferred = 0; deadlineSkipLinesBase = deadlineSkipLines; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
+        testReads.logGraph(deadlineFlushes - deadlineGraphBase, planner.deadlineGone()); deadlineGraphBase = deadlineFlushes;
         lateDiagGraphBase = lateDiagLines; lateDiagSeen = 0; leadHist.clear(); ingestWallOf.clear();   // P343: per graph
         clearHandout(); planner.clearCounts();   // P361: per graph
-        if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
-            veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
-                readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));
-        if (readAheadCached >= 0 && (tPairs || readCalls))   // round 9: the -Step mpcstart proof (frames held by the rule ahead of the deadline)
-            veyra::log::info("pushcore", std::format("test reads ahead of the deadline: {} frame(s) waited only for the rule one source interval before it ({})", readAheadWaits,
-                readAheadCached == 0 ? "TEST ONLY switch PUSHMPC_TRANSIENT_READ_AHEAD 0: the rule is off" : "shipped"));
+        testReads.logTotals(tPairs != 0);
         setPhase("teardown: span streams (VFG Low / flow / midpoint)");
         repair.close();
         opened.clear(); clearRings();
@@ -2899,7 +2868,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // VFG: every multiplier per pair (the held-frame re-timing's span calls ran VFG at per-pair multipliers up to 16);
         // PushFlow: within the range PushFPS's own adaptive frame generation switches it per pair on real hardware
         // (veyra/engine/DisplayFgBudget.h displayFgMultiplierSelectable: 2..4); above it, a rebuild as before
-        if (runFg == PUSHCORE_FG_VFG && !pm::NvidiaRuntimes(family)) return false;   // P633: DirectML VFG rebuilds
+        if (runFg == PUSHCORE_FG_VFG && !pm::NvidiaRuntimes(family)) return false;   // P633: off NVIDIA VFG rebuilds; NVIDIA's DirectML VFG (P832: RTX 20 / GTX) runs in place (C3c harness case)
         return runFg == PUSHCORE_FG_VFG || (runFg == PUSHCORE_FG_PUSHFLOW && graphMultiplier <= 4);
     }
     void setLiveMultiplier(uint32_t k) {
@@ -2918,7 +2887,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         });
         liveTimingsUpTo = sequence;   // the pairs given to the graph so far: their timings are dropped (collectTimings)
         multiplier = k;
-        retimer.SetK(k);
+        pump.setK(k);
         // CAD-4a: the calls the re-timer queued already keep the multiplier they were queued with (not relabelled)
         // the description the hosts show (status, logs): the multiplier per source frame first, the graph's own after it
         const std::string from = std::format(" {} (quality/tier", descMult), to = multText();
@@ -3070,7 +3039,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (ctx.initialized()) ctx.shutdown();
         if (frame) { frame->data[0] = nullptr; av_frame_free(&frame); }
         if (waitEvent) { CloseHandle(waitEvent); waitEvent = nullptr; }
-        if (readEvent) { CloseHandle(readEvent); readEvent = nullptr; }
+        testReads.close();
         fence12in11.Reset(); fence11.Reset();
         lastPresentCtx4.Reset(); lastPresentCtx = nullptr;
         imm4.Reset(); imm.Reset(); d11_5.Reset(); d11_1.Reset(); d11.Reset();
@@ -3345,6 +3314,11 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
             veyra::Logger::instance().setConsoleEnabled(false);
         }
         core = new PushCore();
+        core->gateFeed.reads({ core, core, core, &core->pump, core, core, &core->repair, &core->planner, &core->hold });   // the route's gate feed (route_feed.h)
+        core->pump.reads({ core, &core->testReads, core, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core, core, core, core, core,   // the held pump (held_pump.h)
+            [core](const Pending& p, const ReadyGraph& r) { return core->processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now()); },
+            [core](double a) { return core->pastDeadline(a); }, [core](uint64_t s, bool f, bool d) { return core->planReady(s, f, d); },
+            [core](bool c, const pushmpc::held::DiffStats& d) { return core->repeatOf(c, d); } });
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
@@ -3438,8 +3412,8 @@ int pushcore_routeHandover(PushCore* quick, PushCore* full) {
     if (!quick || quick == full) return PUSHCORE_ERROR;
     try { quickUnregister(quick); } catch (...) {}   // round 12b: its gate is handed over (or it is the graph from here): no longer a quick graph to look at
     try {
-        if (full) full->routeCarryFrom(*quick);
-        else quick->quickStays();
+        if (full) full->gateFeed.carryFrom(quick->pump.gate());
+        else quick->gateFeed.quickStays();
         return PUSHCORE_OK;
     } catch (const std::exception& e) { return (full ? full : quick)->fail(std::string("exception: ") + e.what()); }
     catch (...) { return (full ? full : quick)->fail("unknown exception"); }
@@ -3448,7 +3422,7 @@ int pushcore_routeHandover(PushCore* quick, PushCore* full) {
 int pushcore_routeState(PushCore* core, void* buffer, uint32_t capacity, uint32_t* size) {
     if (!core || !size) return PUSHCORE_ERROR;
     try {
-        const std::vector<uint8_t> b = core->routeGate.Export();
+        const std::vector<uint8_t> b = core->pump.gate().Export();
         *size = uint32_t(b.size());
         if (!buffer || capacity < b.size()) return PUSHCORE_ERROR;
         std::memcpy(buffer, b.data(), b.size());
@@ -3457,11 +3431,11 @@ int pushcore_routeState(PushCore* core, void* buffer, uint32_t capacity, uint32_
 }
 int pushcore_routeAdopt(PushCore* core, const void* buffer, uint32_t size) {
     if (!core || !buffer) return PUSHCORE_ERROR;
-    try { return core->routeAdopt(static_cast<const uint8_t*>(buffer), size) ? PUSHCORE_OK : PUSHCORE_ERROR; } catch (...) { return PUSHCORE_ERROR; }
+    try { return core->gateFeed.adopt(static_cast<const uint8_t*>(buffer), size) ? PUSHCORE_OK : PUSHCORE_ERROR; } catch (...) { return PUSHCORE_ERROR; }
 }
 int pushcore_routeReset(PushCore* core) {
     if (!core) return PUSHCORE_ERROR;
-    try { core->routeResetForNewFile(); return PUSHCORE_OK; } catch (...) { return PUSHCORE_ERROR; }
+    try { core->gateFeed.newFile(); return PUSHCORE_OK; } catch (...) { return PUSHCORE_ERROR; }
 }
 // Seamless swap: the native NGX video upscaler hand-over (see pushcore_abi.h). 1 / 0 / < 0 pass through unchanged.
 int pushcore_release_video_sr(PushCore* core) {

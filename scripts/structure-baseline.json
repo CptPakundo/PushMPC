@@ -6,10 +6,10 @@
     "copies: platform": 236,
     "copies: pmml": 810,
     "copies: routes/dshow": 1751,
-    "copies: routes/kodi": 1571,
+    "copies: routes/kodi": 1503,
     "copies: routes/mpv": 5942,
     "copies: routes/vapoursynth": 8832,
-    "copies: routes/vlc": 2513,
+    "copies: routes/vlc": 2445,
     "copies: schema": 133,
     "copies: tests": 436,
     "map: ambiguous": 17,
@@ -43,9 +43,9 @@
     "owner: display mode query": 13,
     "owner: finding and loading the installed core": 5,
     "owner: frame pacing timer": 5,
-    "owner: parsing by hand": 82,
+    "owner: parsing by hand": 81,
     "owner: reading a stored setting by name": 53,
-    "owner: registry access": 86,
+    "owner: registry access": 82,
     "owner: second Auto": 34
   }
 }
