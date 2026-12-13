@@ -1118,7 +1118,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.command == L"--selftest-core") return SelfTestCore(g.arg1, g.arg2);
     if (g.command == L"--selftest-runtime") return SelfTestRuntime(g.arg1, g.arg2);
     if (!g.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g.installDir.c_str(), MAX_PATH * 4, full, nullptr)) g.installDir = full; }
-    if (g.command == L"--components") return ComponentsPlan();   // reads only: no log, registry or install-folder change
+    if (g.command == L"--components") return ComponentsPlan();   // no log or registry change; the install folder's state only with --save
 
     SetUserAgent(L"PushMpcUpdater/" PUSHMPC_UPDATER_VERSION_W);
     Log::Open(JoinPath(Dir(L"logs"), L"updater.log"));

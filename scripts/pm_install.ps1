@@ -1722,7 +1722,7 @@ function Get-AutoPlan {
                 else { 'the VLC module on the portable engine (a Vulkan GPU, else the CPU)' })
         pushflow = $(if ($pushflow) { 'installed' } else { 'not installed' })
         pmmlRuntime = $rt; pmmlBackend = $pm.backend; pmmlWhy = $pm.why; pmmlEps = (@(Get-PmmlEps $fam $g) -join ',')
-        fsrSdk240 = $(if ($fsrOffer) { if ($FidelityFx -eq 'Package') { 'offered, declined (the package''s FSR SDK 2.3 set)' } else { 'on: AMD FSR SDK 2.4.0 (FSR 4.1 INT8 upscaling)' } } else { 'not for this GPU' })
+        fsrSdk240 = $(if ($fsrOffer) { if ($FidelityFx -eq 'Package' -or @((Get-ComponentPlan).skipped | Where-Object { $_.id -eq 'fsr-sdk' -and $_.why -eq 'removed by the user' }).Count) { 'offered, declined (the package''s FSR SDK 2.3 set)' } else { 'on: AMD FSR SDK 2.4.0 (FSR 4.1 INT8 upscaling)' } } else { 'not for this GPU' })
         fetches = $(@(Get-RuntimeAddons | Where-Object Want | ForEach-Object Name) -join ', ' | ForEach-Object { if ($_) { $_ } else { 'none' } })   # the add-ons Setup fetches here
     }
 }

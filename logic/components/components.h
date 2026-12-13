@@ -194,14 +194,14 @@ inline bool Save(const fs::path& root, const State& s) {
     fs::rename(n, f, e);
     return !e;
 }
-// no file = an empty state; ok = false: the file is there and damaged, and the state is .bak's user records (the only records
-// not derivable from disk: a removal or an addition by the user)
+// a lost or damaged file: the state is .bak's user records (the only records not derivable from disk: a removal or an addition by
+// the user); neither file = an empty state. ok = false: the file is there and damaged
 inline State Load(const fs::path& root, bool* ok = nullptr) {
     State s, bak; if (ok) *ok = true;
     bool there = false;
     const fs::path f = root / kStateFile;
-    if (RecordsFromText(ReadText(f, there), s) || !there) return s;
-    if (ok) *ok = false;
+    if (RecordsFromText(ReadText(f, there), s)) return s;
+    if (ok) *ok = !there;   // a lost file is no damage, but its .bak still holds the user's records
     s.clear();
     if (RecordsFromText(ReadText(fs::path(f).concat(".bak"), there), bak))
         for (const auto& [id, r] : bak) if (r.by == By::User) s[id] = r;
