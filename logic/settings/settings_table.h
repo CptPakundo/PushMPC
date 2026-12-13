@@ -128,9 +128,9 @@ inline constexpr Word kWords_mlRuntime[] = { {"", 0, nullptr} };
 inline constexpr Word kWords_mlModels[] = { {"", 0, nullptr} };
 inline constexpr Word kWords_kodiHdr[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_kodiHdr21Sdr[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
-inline constexpr Word kWords_kodiUpscale[] = { {"Auto", 0, nullptr}, {"Kodi", 1, nullptr}, {"X2", 2, nullptr}, {"NIS", 3, nullptr}, {"FSR", 4, nullptr}, {"Anime", 5, nullptr} };
-inline constexpr Word kWords_kodiEngine[] = { {"Auto", 0, nullptr}, {"CPU", 1, nullptr}, {"GPU", 2, nullptr}, {"Core", 3, nullptr} };
-inline constexpr Word kWords_kodiDisplayHz[] = { {"Auto", 0, nullptr} };
+inline constexpr Word kWords_kodiUpscale[] = { {"Auto", -1, nullptr}, {"Kodi", 1, nullptr}, {"X2", 2, nullptr}, {"NIS", 3, nullptr}, {"FSR", 4, nullptr}, {"Anime", 5, nullptr} };
+inline constexpr Word kWords_kodiEngine[] = { {"Auto", -1, nullptr}, {"CPU", 1, nullptr}, {"GPU", 2, nullptr}, {"Core", 3, nullptr} };
+inline constexpr Word kWords_kodiDisplayHz[] = { {"Auto", -1, nullptr} };
 
 // a string member value from a narrow literal, for std::string and std::wstring alike (ASCII ids)
 template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
@@ -244,6 +244,7 @@ inline constexpr Code kKodiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "Off"
 inline constexpr Code kKodiCodes_portableQuality[] = { {0, "Fast"}, {1, "Balanced"} };
 inline constexpr Code kKodiCodes_kodiUpscale[] = { {0, "Auto"}, {1, "Kodi"}, {3, "NIS"}, {4, "FSR"}, {5, "Anime"}, {2, "X2"} };
 inline constexpr Code kKodiCodes_kodiEngine[] = { {0, "Auto"}, {1, "CPU"}, {2, "GPU"}, {3, "Core"} };
+inline constexpr Code kKodiCodes_kodiDisplayHz[] = { {0, "Auto"} };
 inline constexpr Code kAbiCodes_smoother[] = { {0, "Auto"}, {1, "Off"} };
 inline constexpr Abi kAbi_smoother = { kRow_smoother, kAbiCodes_smoother, 2 };
 inline constexpr Code kAbiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "Off"} };
@@ -257,7 +258,7 @@ inline constexpr KodiRow kKodi_kodiHdr = { "hdr", kRow_kodiHdr, 1, nullptr, 0 };
 inline constexpr KodiRow kKodi_kodiHdr21Sdr = { "hdr21sdr", kRow_kodiHdr21Sdr, 0, nullptr, 0 };
 inline constexpr KodiRow kKodi_kodiUpscale = { "upscale", kRow_kodiUpscale, 0, kKodiCodes_kodiUpscale, 6 };
 inline constexpr KodiRow kKodi_kodiEngine = { "engine", kRow_kodiEngine, 0, kKodiCodes_kodiEngine, 4 };
-inline constexpr KodiRow kKodi_kodiDisplayHz = { "displayhz", kRow_kodiDisplayHz, 0, nullptr, 0 };
+inline constexpr KodiRow kKodi_kodiDisplayHz = { "displayhz", kRow_kodiDisplayHz, 0, kKodiCodes_kodiDisplayHz, 1 };
 inline constexpr const KodiRow* kKodi[] = { &kKodi_enable, &kKodi_smoother, &kKodi_hudLock, &kKodi_portableQuality, &kKodi_portableThreads, &kKodi_kodiHdr, &kKodi_kodiHdr21Sdr, &kKodi_kodiUpscale, &kKodi_kodiEngine, &kKodi_kodiDisplayHz };
 
 // sets every member to its default
@@ -341,9 +342,9 @@ template <class S> void ApplyDefaults(S& s)
     s.mlModels = Text<decltype(s.mlModels)>("");
     s.kodiHdr = decltype(s.kodiHdr)(1);
     s.kodiHdr21Sdr = decltype(s.kodiHdr21Sdr)(0);
-    s.kodiUpscale = decltype(s.kodiUpscale)(0);
-    s.kodiEngine = decltype(s.kodiEngine)(0);
-    s.kodiDisplayHz = decltype(s.kodiDisplayHz)(0);
+    s.kodiUpscale = decltype(s.kodiUpscale)(-1);
+    s.kodiEngine = decltype(s.kodiEngine)(-1);
+    s.kodiDisplayHz = decltype(s.kodiDisplayHz)(-1);
 }
 // sets every member to a value no default has (the contract's start): each default moved by kPoison
 inline constexpr int kPoison = 1000;
