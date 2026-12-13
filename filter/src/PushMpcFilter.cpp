@@ -303,7 +303,7 @@ void CPushMpcFilter::AdmissionTick()
                 QpcMs(q - m_heldNetQpc), pm::kHeldNetExitWins, m_lateDeliveredRaw - m_heldNetRawAt, m_heldOnTime - m_heldNetHeldAt));
         }
     }
-    // P282: the swap admission trace (shadow only, nothing below reads it): one "FG admission trace:" line per window while
+    // P282: the swap admission trace (trace only, nothing below reads it): one "FG admission trace:" line per window while
     // a seamless swap is open and 2 s past its end, at every exit of this tick (the gate reads atomics, not m_coreLock)
     const bool trOpen = m_trSwapOpen.load();
     const int64_t trStart = m_trSwapQpc.load(), trHo = m_trHandoverQpc.load(), trEnd = m_trEndQpc.load();
@@ -325,7 +325,7 @@ void CPushMpcFilter::AdmissionTick()
     // LadderStore, applies the output (the state, the grace, the landing clock) and writes the counters, lines and rows keyed on the exit
     pm::step::TickFacts tf; tf.flushed = flushed;
     rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2b: the record's entry state (a replay feeds it to the entry)
-    // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
+    // feed: 2 = a judged window (both traces), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
     auto trace = [&](const char* exitWhy, int feed) {
         admCsv(exitWhy, feed);   // P455: every exit of the tick, traced or not
@@ -487,7 +487,7 @@ void CPushMpcFilter::AdmissionTick()
     pm::step::WindowFacts& wf = tf.w;
     wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.w.level = level; wf.grace = m_admGrace;
     wf.w.pres = pres; wf.w.late = late; wf.w.dropped = dropped; wf.w.lateRaw = rawW; wf.scr = row.scr; wf.screenOn = screenOn; wf.lateLoadHit = lateLoadHit;
-    wf.w.holdExcused = holdExcused; wf.holdExempt = HoldExempt(); wf.heldNet = m_heldNet.active;
+    wf.w.holdExcused = holdExcused;
     wf.swap.open = swapOpen; wf.swap.oldAttached = oldAttached; wf.swap.traceOpen = trOpen; wf.swap.coreMs = swapMs; wf.swap.msSinceStart = trOpen && trStart ? QpcMs(q - trStart) : -1.0; wf.swap.msSinceHandover = msSinceHandover; wf.swap.retryWait = retryWait;
     wf.fullFits = fullFits; wf.busyJudged = busyJudged; wf.busyPath = busyPath;
     };
@@ -614,13 +614,6 @@ void CPushMpcFilter::AdmissionTick()
     const bool probing = win.probing, suspicion = win.suspicion, bad = win.bad; const pm::ScrWhy gate = win.gate;
     row.suspicion = suspicion; row.gate = gate; row.probing = probing;
     if (suspicion && !bad) ++m_scrSuspicionsHeld;
-    if (win.oldWouldStep) {
-        // P376 (P375 critic a): log only, nothing changes: the old rule would have stepped down here
-        ++m_oldWouldStep;
-        if (m_oldStepGate.Allow(QpcMs(q), pm::step::kParams.oldRuleLogMs))
-            Log(std::format("FG admission: the old rule would have stepped down here: {} of {} generated frames late by the old stamp in {:.2f} s ({} by the rule in use); no step down (held-on-time rule) [P376: would-be step-downs {}, lines held back since the last {}]",
-                win.oldLate, win.oldPres + win.oldLate, 0.25 * win.oldN, win.oldHeld, m_oldWouldStep, m_oldStepGate.TakeHeld()));
-    }
     if (pm::step::IsDown(mv.kind)) {
         stepDown(lateLoadHit ? "TEST ONLY PUSHMPC_TEST_LATE_LOAD window: the delivery counts decide (screen gate bypassed) [P504]" : screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
         return;

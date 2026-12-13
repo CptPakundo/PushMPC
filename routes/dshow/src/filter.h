@@ -583,9 +583,9 @@ private:
     uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
     pm::HeldShareNet m_heldNet; std::atomic<bool> m_heldNetOn = false; int64_t m_heldNetQpc = 0; uint64_t m_heldNetRawAt = 0, m_heldNetHeldAt = 0;
-    // P376 (P375 critic a): the old rule's counterfactual step-down (a shadow history fed with the old count) and Auto cap
-    uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0;
-    pm::LogGate m_oldStepGate, m_oldCapGate;
+    // P376 (P375 critic a): the old rule's counterfactual Auto cap (log only)
+    uint64_t m_oldWouldCap = 0;
+    pm::LogGate m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
     // a05: the admission tick's grace windows (delivery thread only). Other threads post (pm::step::Posted: a new graph, a grace at least n);
     // the tick top takes the posts
@@ -697,7 +697,7 @@ private:
     uint32_t m_admSwapLogs = 0, m_admSwapWins = 0;   // P278: the swap's excused windows (lines logged, windows), per swap
     uint64_t m_admSwapLate = 0;                      // P278: late generated frames excused in this swap
     // P282: the swap admission trace (trace only; behaviour keeps reading m_facts->swap under m_coreLock): the swap's open state
-    // and times mirrored in atomics, so a tick whose try-lock is busy is still traced; two shadow histories of the normal
+    // and times mirrored in atomics, so a tick whose try-lock is busy is still traced; two trace histories of the normal
     // rules without the swap excuse (PushMpcAdmission.h AdmShadow), seeded at the swap's first traced window
     std::atomic<bool> m_trSwapOpen = false;
     std::atomic<int64_t> m_trSwapQpc = 0, m_trHandoverQpc = 0, m_trEndQpc = 0;

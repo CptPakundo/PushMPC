@@ -217,7 +217,8 @@ struct AdmNewGraph { int level; int grace; int histN; int good; };
 inline AdmNewGraph AdmissionNewGraph(int /*levelOfTheOldGraph*/) { return { 0, 2, 0, 0 }; }
 
 
-// P282: swap admission TRACE (shadow only: nothing here changes a decision). While a seamless swap is open (and 2 s past
+// P282: the swap admission trace, a named diagnostic kept on purpose (S7b, a14s: the only instrument for a swap's admission;
+// trace only: nothing here changes a decision). While a seamless swap is open (and 2 s past
 // its end) AdmissionTick logs one "FG admission trace:" line per window with two counterfactuals of the normal rules
 // (two-window 25 %, four-window 12 % at full groups, grace windows, severe) WITHOUT the swap excuse: "as built" is fed
 // only the windows the real tick judged (a try-lock skip loses its window, as the build before P278 did); "as designed"
@@ -247,7 +248,7 @@ struct AdmShadow {
         return AdmCf::StepDown;
     }
 };
-// plain words for one counterfactual verdict (levelAfter: the shadow's level after the window)
+// plain words for one counterfactual verdict (levelAfter: the trace's level after the window)
 inline const char* AdmCfText(AdmCf c, int levelAfter)
 {
     switch (c) {

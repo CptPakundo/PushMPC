@@ -19,7 +19,6 @@ struct Params {
     double scrSevereMiss, scrMiss;        // missing on screen: in all of the last 2 s; in scrMissWins windows / the probing window
     int scrMissWins, scrMissNeed, scrCostWins;   // the windows looked at for scrMiss, this many of them missing; cost over budget in this many of the last four known
     double swapExcuseMs;                  // a swap excuses or holds its windows this long at most (measured swaps 1563-2864 ms start -> retire)
-    double oldRuleLogMs;                  // log only: the old rule's would-be step is written this often at most
     // the moves (move.h)
     double budgetFrac;                    // the share of the output interval a full group may cost
     int upCleanWins; double probeUpMs;    // clean windows before a frame-rate level goes up; a level that cannot be predicted is tried after this long
@@ -40,7 +39,7 @@ struct Params {
 inline constexpr Params kParams = {
     .windowMs = 250.0, .histWins = 4, .probeMs = 1500.0, .backoffResetMs = 15000.0, .backoffStartS = 1.0, .minFrames = 3,
     .lateFrac = 0.25, .lateFrac4 = 0.12, .minFrames4 = 8, .graceSevereLate = 6, .scrSevereMiss = 0.30, .scrMiss = 0.10,
-    .scrMissWins = 6, .scrMissNeed = 4, .scrCostWins = 3, .swapExcuseMs = 3500.0, .oldRuleLogMs = 5000.0,
+    .scrMissWins = 6, .scrMissNeed = 4, .scrCostWins = 3, .swapExcuseMs = 3500.0,
     .budgetFrac = 0.92, .upCleanWins = 4, .probeUpMs = 30000.0, .doubleWithinMs = 3000.0, .backoffMinS = 2.0, .backoffMaxS = 30.0,
     .backoffFactor = 2.0, .rateOver = 1.15, .rateHoldS = 1.0, .graceDown = 2,
     .upgradeWatchFromMs = 2500.0, .upgradeWatchMs = 10000.0, .graphWaitMs = 10000.0, .costChangeWaitMs = 20000.0, .upgradeBudgetFrac = 0.95,
@@ -297,7 +296,6 @@ namespace pm::step {
 // State, evidence part: what the windows left behind (delivery thread)
 struct Evidence {
     AdmWin hist[4] = {}; int histN = 0;         // newest first
-    AdmWin histOld[4] = {}; int histOldN = 0;   // P376: the old count's shadow history (log only)
     int good = 0;                               // clean windows in a row
     ScreenGate scr;
 };
@@ -341,7 +339,6 @@ struct WindowFacts {
     bool running = true; int grace = 0;
     WindowSample w; SwapFacts swap;   // counts, level, hold excuse; the swap as the window saw it
     ScrWin scr; bool screenOn = false, lateLoadHit = false;
-    bool holdExempt = false, heldNet = false;
     bool fullFits = false, busyJudged = false; BusySwapPath busyPath = BusySwapPath::NoLiveSwap;
 };
 enum class WinClass : uint8_t { NotRunning, Backstop, Overlap, HoldExcuse, Grace, SwapExcuse, SwapHold, Judged };
@@ -349,7 +346,6 @@ struct Window {
     WinClass cls = WinClass::Judged; LadderWinPath path = LadderWinPath::Judge; double swapOpenMs = -1.0;
     bool graceUsed = false, severe = false;   // action: the host takes one grace window off; severe = a grace window that counts
     bool suspicion = false, probing = false, bad = false; ScrWhy gate = ScrWhy::No;
-    bool oldWouldStep = false; uint32_t oldPres = 0, oldLate = 0, oldHeld = 0; int oldN = 0;   // P376 (log only)
 };
 
 // One window through the exits in their order: not running, the catastrophic backstop, the overlap, the hold excuse, grace, the
@@ -378,24 +374,11 @@ inline Window Classify(Evidence& e, Pace& p, const WindowFacts& f, const Params&
     const int last = P.histWins - 1;
     for (int i = last; i > 0; --i) e.hist[i] = e.hist[i - 1];
     e.hist[0] = { uint32_t(f.w.pres), uint32_t(f.w.late) };
-    const uint64_t lateOldW = f.w.dropped + f.w.lateRaw;
-    const bool oldExcused = (f.w.holdExcused && lateOldW > 0) || (!f.busyJudged && SwapExcusedBeforeHandover(f.swap.open, f.swap.oldAttached, f.swap.coreMs, f.fullFits, f.w.pres, lateOldW));
-    if (e.histN == 0) e.histOldN = 0;
-    if (!oldExcused) {
-        for (int i = last; i > 0; --i) e.histOld[i] = e.histOld[i - 1];
-        e.histOld[0] = { uint32_t(f.w.pres), uint32_t(lateOldW) };
-        e.histOldN = std::min(P.histWins, e.histOldN + 1);
-    }
     e.histN = std::min(P.histWins, e.histN + 1);
     w.probing = p.changes && f.w.level < 2 && TickMs(f.q - p.lastUp, f.freq) < P.probeMs && p.lastUp > p.lastDown;
     w.suspicion = AdmissionBad(e.hist, e.histN, f.w.level, w.probing);
     w.gate = f.screenOn ? e.scr.Decide(w.suspicion, w.probing) : ScrWhy::No;
     w.bad = ScrBad(f.screenOn && !f.lateLoadHit, w.gate, w.suspicion);
-    if (f.holdExempt && !f.heldNet && !w.suspicion && f.w.level < 2 && AdmissionBad(e.histOld, e.histOldN, f.w.level, w.probing)) {
-        w.oldWouldStep = true; w.oldN = e.histOldN;
-        for (int i = 0; i < e.histOldN; ++i) { w.oldPres += e.histOld[i].pres; w.oldLate += e.histOld[i].late; w.oldHeld += e.hist[i].late; }
-        e.histOldN = 0;
-    }
     e.good = (f.w.late == 0) ? e.good + 1 : 0;
     if (TickMs(f.q - p.lastUp, f.freq) > P.backoffResetMs) p.backoffS = P.backoffStartS;
     return w;
