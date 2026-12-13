@@ -383,6 +383,12 @@ int main()
         check(d5.on && d5.why.find(L"FAILED") != std::wstring::npos, L"forced on (tester) even after a failed self-test, and said so", d5.why);
         auto d6 = DecideUnlock(Unlock::ZludaVsr, UnlockMode::Auto, false, L"needs an RX 7000 or RX 9000", pass);
         check(!d6.on && !d6.runSelfTest, L"not eligible: never on, no self-test", d6.why);
+        // C6a: HLX FSR 4 follows the self-test, not the card's name: the family table says which network is tried, the result decides
+        auto hlx = [&](uint32_t v, const wchar_t* n, const SelfTest& t) { const int k = pm::FactsOf(pm::FamilyOf(v, n)).hlxFsr4; return k * DecideUnlock(Unlock::HlxFsr4, UnlockMode::Auto, true, L"", t).on; };
+        check(hlx(0x1002, L"AMD Radeon RX 580", pass) == 2 && hlx(0x1002, L"AMD Radeon RX 640", pass) == 2 && !hlx(0x1002, L"AMD Radeon RX 580", fail) && !hlx(0x1002, L"AMD Radeon RX 5700 XT", fail)
+              && hlx(0x1002, L"AMD Radeon RX 5700 XT", pass) == 2 && hlx(0x10DE, L"NVIDIA GeForce GTX 1060", pass) == 1 && !hlx(0x1002, L"AMD Radeon RX 7900 XTX", pass)
+              && !hlx(0x10DE, L"NVIDIA GeForce RTX 5090", pass) && !hlx(0x8086, L"Intel(R) Arc(TM) B580 Graphics", pass),
+              L"HLX FSR 4: RX 580 / 640 Full on a passed self-test, off on a failed one (RX 5700 XT too); GTX Lite; RX 7900, RTX, Intel never");
         check(EnvName(Unlock::Gtx16Vsr) == L"PUSHMPC_DISABLE_GTX16VSR" && EnvName(Unlock::SubtitleHoldAuto) == L"PUSHMPC_DISABLE_SUBTITLEHOLDAUTO", L"off-switch environment names");
         check(IsTu116(0x10DE, 0x2182) && IsTu117(0x10DE, 0x1F82) && !IsTu116(0x10DE, 0x2684) && IsGtx16(0x10DE, 0x0000, L"NVIDIA GeForce GTX 1660 Ti") && !IsGtx16(0x1002, 0x2182, L"x"),
               L"GTX 16 by device ID (TU116 1660 Ti, TU117 1650) and by name; RTX 4090 not");

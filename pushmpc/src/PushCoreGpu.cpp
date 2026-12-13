@@ -442,11 +442,6 @@ std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
 bool helixFgGpu(uint32_t vendor, uint32_t fam) {
     return pm::HardwareGpu(vendor) && !pm::Rtx(fam);
 }
-int hlxFsr4Kind(uint32_t fam) {   // 2 = Full (RX 5000), 1 = Lite (GTX), 0 = not here
-    if (fam == PUSHCORE_FAMILY_RDNA1) return 2;
-    if (fam == PUSHCORE_FAMILY_GTX) return 1;
-    return 0;
-}
 std::filesystem::path helixRoot() { return pmhelix::Root(veyra::runtime::localDataDirectory()); }
 std::filesystem::path hlxFsr4Dir(int kind) { return helixRoot() / (kind == 2 ? L"fsr4-full" : L"fsr4"); }
 bool hlxFsr4Files(int kind) {
@@ -588,7 +583,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         const pmu::UnlockDecision uf = communityDecision(pmu::Unlock::HelixFg, v, d.DeviceId, d.AdapterLuid, fgFiles, L"HelixSR is not installed (Setup fetches it)");
         const std::string wf = pm::stored::Bytes(uf.why);
         set(PUSHCORE_CAP_HELIX_FG, fgHw, fgFiles && (uf.on || uf.runSelfTest), "RTX cards run DLSS-G / VFG instead", fgFiles ? wf.c_str() : "HelixSR is not installed (Setup fetches it)");
-        const int hk = hlxFsr4Kind(fam);
+        const int hk = pm::FactsOf(fam).hlxFsr4;   // which HLX network the family tries (caps.h kFamilies); the self-test decides
         const bool srFiles = hlxFsr4Files(hk);
         const pmu::UnlockDecision us = communityDecision(pmu::Unlock::HlxFsr4, v, d.DeviceId, d.AdapterLuid, srFiles, L"HLX FSR 4 is not installed (Setup fetches it)");
         const std::string ws = pm::stored::Bytes(us.why);
@@ -1697,7 +1692,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // FsrSrBackend); after a failed self-test the process goes back to AMD's FidelityFX DLL (FSR 3.1 there)
         hlxGraph = false;
         {
-            const int hk = hlxFsr4Kind(family);
+            const int hk = pm::FactsOf(family).hlxFsr4;
             const bool wantHlx = hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() != 2 && !hlxFsrTest.recorded
                                  ? communityAllowed(pmu::Unlock::HlxFsr4, hlxFsr4Files(hk)) : (hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() == 1);
             if (wantHlx && testBegin(hlxFsrTest, adapterKey())) {

@@ -33,6 +33,7 @@ struct FamilyFacts {
     double vsr = 1, dlssg = 1, fsrSr = 1, hlxSr = 1, nr = 4, nrMs = 0;
     bool nrMeasured = false;     // NRS6: the NR prior is a measurement (RTX 50: 4.0 ms at 1080p, x3.0 at 4K = 12.0 >= the 11.59 ms measured, NRS4)
     bool turing = false, weak = false, xess = false;   // Costs.nvofTuring; IsWeakGpu; Auto tries XeSS SR (no better upscaler here)
+    int hlxFsr4 = 0;   // the HLX FSR 4 network its self-test tries here (2 Full, 1 Lite, 0 never: a better upscaler); the self-test decides the offer
 };
 inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily
     { .name = L"unknown GPU", .card = 5.0 },
@@ -40,11 +41,11 @@ inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily
     { .name = L"RTX 40", .card = 2.0, .nr = 1.5 },
     { .name = L"RTX 30", .card = 3.5 },
     { .name = L"RTX 20", .card = 5.0, .dlssg = 1.5, .turing = true },
-    { .name = L"GTX", .card = 5.0, .vsr = 4, .dlssg = 4, .hlxSr = 4, .turing = true, .weak = true, .xess = true },
+    { .name = L"GTX", .card = 5.0, .vsr = 4, .dlssg = 4, .hlxSr = 4, .turing = true, .weak = true, .xess = true, .hlxFsr4 = 1 },
     { .name = L"RX 9000", .card = 5.0, .nrMs = 6.0 * 1.2 },
     { .name = L"RX 7000", .card = 5.0, .fsrSr = 2, .nrMs = 30.0 },
     { .name = L"RX 6000", .card = 5.0, .fsrSr = 2 },
-    { .name = L"RX 5000", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true },
+    { .name = L"RX 5000", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true, .hlxFsr4 = 2 },
     { .name = L"Radeon", .card = 5.0, .weak = true, .xess = true },
     { .name = L"Intel", .card = 5.0, .weak = true, .xess = true },   // weak: integrated only (IsWeakGpu)
     { .name = L"other GPU", .card = 5.0, .weak = true, .xess = true },
