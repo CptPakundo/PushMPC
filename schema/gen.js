@@ -471,7 +471,7 @@ function rows(t) {
         }
         // what a store takes beside the words: never shown, never written
         const pairs = (l, what) => (l || []).map(([w, to]) => (val.has(to) ? [w, val.get(to)] : fail(`${f}: ${what} ${w} -> ${to}`)));
-        const reads = r.reads || [], m = r.mirror, b = r.before;
+        const typedOwn = r.reads || [], reads = [...typedOwn, ...t.onOff.flatMap(([a, to]) => (means(to) === undefined && means(a) === undefined ? typedOwn.filter(([w]) => w === to).map(([, v]) => [a, v]) : []))], m = r.mirror, b = r.before;
         for (const [w] of reads) if (val.has(w) || aliases.some(([a]) => a === w)) fail(`${f}: reads ${w}, a word of the row already`);
         if (m && (!m.key || seenK.has(m.key.toLowerCase()) || m.writes.length !== words.length || m.writes.some(([w]) => !val.has(w)))) fail(`${f}: mirror`);
         if (m) seenK.add(m.key.toLowerCase());
@@ -587,7 +587,7 @@ function genSettings(t) {
         `inline constexpr const char* kVersionKey = "${c(t.version.key)}";`,
         `inline constexpr const char* kVersion = "${c(t.version.value)}";`,
         '// other spellings a store typed by hand takes: word stands for means, on every row that has that word and not the spelling',
-        'struct Spelling { const char* word; const char* means; };', `inline constexpr Spelling kTyped[] = { ${t.typed.map(([w, m]) => `{"${c(w)}", "${c(m)}"}`).join(', ')} };`, '');
+        'struct Spelling { const char* word; const char* means; };', `inline constexpr Spelling kTyped[] = { ${t.typed.map(([w, m]) => (t.onOff.some(([a]) => a === w) ? fail(`typed ${w}: an onOff spelling, kept there only`) : `{"${c(w)}", "${c(m)}"}`)).join(', ')} };`, '');
     for (const x of R) {
         const num = (v) => (x.ctype === 'string' ? '0' : v);
         const ws = [...x.words.map(([w, v]) => `{"${c(w)}", ${num(v)}, nullptr}`),

@@ -87,8 +87,8 @@ LOGIC_MODULE(settings_table) {
             CHECK_EQ(give(def, up), got);
             if (got != none) last = w;
         }
-        for (const st::Spelling& t : st::kTyped)   // the spellings of a store typed by hand, on every row that has the word they stand for
-            if (pm::wire::FindWord(d.words, d.nWords, std::string_view(t.means))) { line += std::string(" | ") + t.word + ">" + give(def, t.word); CHECK_EQ(give(def, t.word), give(def, t.means)); }
+        for (const st::Spelling& t : st::kTyped)   // the spellings of a store typed by hand, on every row that has the word they stand for (its own `reads` too)
+            if (pm::wire::FindWord(d.words, d.nWords, std::string_view(t.means)) || pm::wire::FindWord(d.typed, d.nTyped, std::string_view(t.means))) { line += std::string(" | ") + t.word + ">" + give(def, t.word); CHECK_EQ(give(def, t.word), give(def, t.means)); }
         for (int k = 0; k < d.nTyped; ++k) line += std::string(" | ") + d.typed[k].word + ">" + give(def, d.typed[k].word);   // the row's own
         pm::Settings base = def;
         if (*d.option && !last.empty()) { const std::string t = last; pm::stored::Over(base, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }); }

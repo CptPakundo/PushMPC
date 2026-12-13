@@ -44,7 +44,7 @@ inline constexpr const char* kVersionKey = "SettingsVersion";
 inline constexpr const char* kVersion = "2";
 // other spellings a store typed by hand takes: word stands for means, on every row that has that word and not the spelling
 struct Spelling { const char* word; const char* means; };
-inline constexpr Spelling kTyped[] = { {"true", "On"}, {"yes", "On"}, {"false", "Off"}, {"no", "Off"}, {"0", "Off"}, {"none", "Off"}, {"opticalflow", "NVOF"}, {"optical-flow", "NVOF"}, {"fsr1", "FSR"}, {"2160p", "4K"} };
+inline constexpr Spelling kTyped[] = { {"0", "Off"}, {"none", "Off"}, {"opticalflow", "NVOF"}, {"optical-flow", "NVOF"}, {"fsr1", "FSR"}, {"2160p", "4K"} };
 
 inline constexpr Word kWords_enable[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_smoother[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"1", 0, "Off"}, {"1x", 0, "Off"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
@@ -77,7 +77,7 @@ inline constexpr Word kWords_fgMethod[] = { {"Auto", 0, nullptr}, {"VFG", 1, nul
 inline constexpr Word kTyped_fgMethod[] = { {"VFG-EMA", -1, nullptr}, {"DmlVfg", -1, nullptr}, {"VfgEma", -1, nullptr}, {"VfgPort", -1, nullptr} };
 inline constexpr Word kWords_vrr[] = { {"Auto", 0, nullptr}, {"On", 1, nullptr}, {"Off", 2, nullptr}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 2, "Off"}, {"false", 2, "Off"} };
 inline constexpr Word kWords_upscaler[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr}, {"FSR", 2, nullptr}, {"NIS", 3, nullptr}, {"XeSS", 4, nullptr}, {"IntelVSR", 5, nullptr}, {"Anime", 7, nullptr}, {"DLSS", 9, nullptr}, {"IVSR", 5, "IntelVSR"} };
-inline constexpr Word kTyped_upscaler[] = { {"Off", -1, nullptr}, {"On", 0, nullptr}, {"1", 0, nullptr} };
+inline constexpr Word kTyped_upscaler[] = { {"Off", -1, nullptr}, {"On", 0, nullptr}, {"1", 0, nullptr}, {"yes", 0, nullptr}, {"true", 0, nullptr}, {"no", -1, nullptr}, {"false", -1, nullptr} };
 inline constexpr Word kWords_animeModel[] = { {"Auto", 0, nullptr} };
 inline constexpr Word kWords_target[] = { {"Screen", 0, nullptr}, {"1440p", 1, nullptr}, {"4K", 2, nullptr}, {"5K", 3, nullptr} };
 inline constexpr Word kWords_strength[] = { {"Subtle", 0, nullptr}, {"Balanced", 1, nullptr}, {"Strong", 2, nullptr}, {"Light", 0, "Subtle"}, {"Medium", 1, "Balanced"} };
@@ -163,7 +163,7 @@ inline constexpr Desc kTable[] = {
     {"preset", "AutoPreset", "enum", "sz", "auto_preset", kWords_preset, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Visuals", kHost_dshow, "Auto aims for", "What Auto spends the card on first. Visuals: picture quality, then more frames. Smoothness: more frames, then quality.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None, true},
     {"fgMethod", "FgMethod", "enum", "sz", "fg_method", kWords_fgMethod, 13, false, 0, 0, kTyped_fgMethod, 4, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "FG method", "The engine that draws the added frames. Auto picks by card. One your card cannot run is not used.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x327fu, List::None, true},
     {"vrr", "Vrr", "enum", "sz", "", kWords_vrr, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Refresh (VRR)", "G-SYNC, FreeSync or another variable refresh rate. Auto asks the screen; On and Off tell Auto what to assume.", kEngine_pushcore, 0x1fu, List::None, true},
-    {"upscaler", "Upscaler", "enum", "sz", "upscaler", kWords_upscaler, 9, false, 0, 0, kTyped_upscaler, 3, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Upscaler", "The engine that enlarges the picture. Auto picks by card and by content. One your card cannot run is not used.", kEngine_pushcore | kEngine_portable, 0x1049bu, List::None, true},
+    {"upscaler", "Upscaler", "enum", "sz", "upscaler", kWords_upscaler, 9, false, 0, 0, kTyped_upscaler, 7, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Upscaler", "The engine that enlarges the picture. Auto picks by card and by content. One your card cannot run is not used.", kEngine_pushcore | kEngine_portable, 0x1049bu, List::None, true},
     {"animeModel", "AnimeModel", "string", "sz", "", kWords_animeModel, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Anime model", "Which anime upscaler runs when the anime upscaler is in use. Auto: the best one that fits the video and the card.", kEngine_pushcore, 0x3u, List::AnimeModel, true},
     {"target", "UpscaleTarget", "enum", "sz", "target", kWords_target, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Screen", kHost_dshow, "Upscale to", "The size the picture is enlarged to. Screen: the size your screen shows.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x4e3u, List::None, true},
     {"strength", "CleanUpStrength", "enum", "sz", "", kWords_strength, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Strong", kHost_dshow, "Neural Rendering strength", "Neural Rendering on Custom: how strongly it works on the picture.", kEngine_pushcore, 0x3u, List::None, true},
