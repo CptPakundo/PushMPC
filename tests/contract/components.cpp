@@ -44,6 +44,9 @@ LOGIC_MODULE(components)
     CHECK_EQ(ReadFile(fs::path(root / kStateFile).concat(".bak")) == StateText(two) ? std::string() : std::string("save after damage keeps .bak"), std::string());
     fs::remove(root / kStateFile); ok = false; const State lost = Load(root, &ok);
     CHECK_EQ(ok && lost.count("xess") && lost.at("xess").status == Status::Removed ? std::string() : std::string("lost file keeps removed"), std::string());
+    const fs::path first = root / "first";   // one save only, then the file is lost: its .bak still holds the user's removal
+    CHECK(Save(first, two)); fs::remove(first / kStateFile);
+    CHECK_EQ(Load(first).count("xess") ? std::string() : std::string("first save keeps a backup"), std::string());
 
     // the plan, its state read back from the store on the temp root: label, adapter, package, unlock off, the user's choices | wanted rows
     struct Case { const char* label; const wchar_t* gpu; const char* package; const char* off; const char* user; const char* want; };

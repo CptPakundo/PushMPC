@@ -176,7 +176,7 @@ inline std::string StateText(const State& s) {
     return t + "\n}}\n";
 }
 // the one writer: <file>.new, then the previous file copied to <file>.bak when it parses (a damaged file never replaces a good
-// .bak), then .new renamed over the file
+// .bak; with neither, .new is the first .bak), then .new renamed over the file
 inline bool Save(const fs::path& root, const State& s) {
     const fs::path f = root / kStateFile, n = fs::path(f).concat(".new"), b = fs::path(f).concat(".bak");
     std::error_code e;
@@ -184,6 +184,7 @@ inline bool Save(const fs::path& root, const State& s) {
     { std::ofstream o(n, std::ios::binary | std::ios::trunc); o << StateText(s); if (!o.flush()) return false; }
     bool there = false; State old;
     if (RecordsFromText(ReadText(f, there), old)) fs::copy_file(f, b, fs::copy_options::overwrite_existing, e);
+    else if (!fs::exists(b)) fs::copy_file(n, b, e);   // the first write is its own backup (a lost file keeps the user's records)
     if (e) return false;
     fs::rename(n, f, e);
     return !e;
