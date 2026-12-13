@@ -48,7 +48,7 @@ FP Predefined(const wchar_t* name, std::vector<std::wstring> apps, int gate)
     if (gate >= 0) { p.vals[kNvVrrGateId] = { true, true, uint32_t(gate) }; p.defs[kNvVrrGateId] = uint32_t(gate); }
     return p;
 }
-// The NVIDIA policy rows moved from filter/tools/auto_test.cpp (VRR2, VRR-R1, VRR-R1b, VRR-R1c) with their fake driver.
+// The NVIDIA policy rows moved from routes/dshow/tools/auto_test.cpp (VRR2, VRR-R1, VRR-R1b, VRR-R1c) with their fake driver.
 void MovedRows(logic_test::Counts& lt_counts_)
 {
     {

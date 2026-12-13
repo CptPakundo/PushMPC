@@ -1,10 +1,10 @@
 // Module "osd": contract check of the on-screen status text, change line, layout and graph data model
-// (filter/src/PushMpcOsdText.h, PushMpcOsdGraph.h) and of Auto's one decision record (AutoWhyOf). Pure code: no filter, no GPU.
-// Moved out of filter/tools/auto_test.cpp (OSD-M2); each row keeps its label.
+// (routes/dshow/src/PushMpcOsdText.h, PushMpcOsdGraph.h) and of Auto's one decision record (AutoWhyOf). Pure code: no filter, no GPU.
+// Moved out of routes/dshow/tools/auto_test.cpp (OSD-M2); each row keeps its label.
 #include "logic_test.h"
-#include "../../filter/src/PushMpcAuto.h"
-#include "../../filter/src/PushMpcOsdSources.h"   // + PushMpcOsdText.h
-#include "../../filter/src/PushMpcOsdGraph.h"
+#include "../../routes/dshow/src/PushMpcAuto.h"
+#include "../../routes/dshow/src/PushMpcOsdSources.h"   // + PushMpcOsdText.h
+#include "../../routes/dshow/src/PushMpcOsdGraph.h"
 #include "logic/settings/stored.h"
 #include <cmath>
 #include <cstdio>

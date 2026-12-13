@@ -15,7 +15,7 @@ license=('GPL-3.0-or-later')
 depends=('mpv' 'vapoursynth' 'gcc-libs' 'glibc')
 makedepends=('cmake' 'python')
 install=pushmpc.install
-_artcnn=0837e5326e710f49e2ab0a8d995da0708047442e   # vsplugin/models/artcnn.lock.json
+_artcnn=0837e5326e710f49e2ab0a8d995da0708047442e   # routes/vapoursynth/models/artcnn.lock.json
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "ArtCNN_C4F16.onnx::https://raw.githubusercontent.com/Artoriuz/ArtCNN/$_artcnn/ONNX/ArtCNN_C4F16.onnx"
         "ArtCNN_C4F32.onnx::https://raw.githubusercontent.com/Artoriuz/ArtCNN/$_artcnn/ONNX/ArtCNN_C4F32.onnx")
