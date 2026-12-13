@@ -215,20 +215,6 @@ void VS_CC PFree(void* inst, VSCore*, const VSAPI* a)
     delete d;
 }
 
-// the measured cost per size (one calibration per process and size: mpv reloads the script on every seek)
-portable::Calibration CalibrateCached(int w, int h, int bits, int threads, int quality)
-{
-    static std::mutex m;
-    static std::map<std::tuple<int, int, int, int, int>, portable::Calibration> cache;
-    std::lock_guard<std::mutex> lk(m);
-    auto key = std::make_tuple(w, h, bits, threads, quality);
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    const portable::Calibration c = portable::Calibrate(w, h, bits, threads, quality);
-    cache[key] = c;
-    return c;
-}
-
 #ifdef PMVS_GPU
 // ------------------------------------------------------------------------------------------------ the GPU engine
 struct GInst {
@@ -493,7 +479,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     const int cpuQuality = pm::wire::CpuLevel(s.quality);
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
-    const portable::Calibration cal = CalibrateCached(w, h, bits, s.threads, cpuQuality);
+    const portable::Calibration cal = portable::Seed(w, h, bits, s.threads, cpuQuality);   // once per process and size: mpv reloads the script on every seek
     const PortableK pk = DecidePortableK(s.smoother, srcFps, displayHz, h, portable::PairMs(cal, s.hudLock != 0), cal.genMs, false, -1, VrrActive(int(PArgI(in, a, "display_fs", -1))));
     Log(std::format("portable: {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; {} threads, quality {}; settings from {}{}", w, h, bits, vi->fpsNum, vi->fpsDen,
         vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)", cal.threads, cpuQuality ? "balanced" : "fast",

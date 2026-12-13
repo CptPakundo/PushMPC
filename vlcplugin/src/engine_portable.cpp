@@ -484,56 +484,35 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
         AppleClose(e);
     }
 #endif
-    // the calibration costs one motion estimation and one generated frame; cached per (engine kind, size, depth)
-    static std::mutex mu;
-    static std::map<std::tuple<bool, int, int, int, int, int>, std::pair<double, double>> cache;
+    // the seed: the CPU engine's from the one cached seed (portable_engine.h); the GPU engine's cached here per size
     double me = 0, gen = 0;
     bool ok = true;
-    if (smoother != PM_SMOOTHER_OFF) {
+    if (smoother != PM_SMOOTHER_OFF && !e->gpu) {
+        const pmvs::portable::Calibration cal = pmvs::portable::Seed(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality));
+        me = cal.meMs; gen = cal.genMs;
+    }
+#ifdef PMVS_GPU
+    if (smoother != PM_SMOOTHER_OFF && e->gpu) {
+        static std::mutex mu;
+        static std::map<std::tuple<int, int, int, int, int>, std::pair<double, double>> cache;
         std::lock_guard<std::mutex> lock(mu);
-        auto key = std::make_tuple(e->gpu, e->width, e->height, e->bits, e->threads, e->quality);
+        auto key = std::make_tuple(e->width, e->height, e->bits, e->threads, e->quality);
         auto it = cache.find(key);
         if (it == cache.end()) {
-#ifdef PMVS_GPU
-            if (e->gpu) {
-                GpuForget(e);
-                const pmvs::gpu::GpuCalibration cal = pmvs::gpu::CalibrateGpu(*e->g);
-                ok = cal.ok;
-                it = cache.emplace(key, std::make_pair(cal.meMs, cal.genMs)).first;
-            } else
-#endif
-            {
-                const pmvs::portable::Calibration cal = pmvs::portable::Calibrate(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality));
-                it = cache.emplace(key, std::make_pair(cal.meMs, cal.genMs)).first;
-            }
+            GpuForget(e);
+            const pmvs::gpu::GpuCalibration cal = pmvs::gpu::CalibrateGpu(*e->g);
+            ok = cal.ok;
+            it = cache.emplace(key, std::make_pair(cal.meMs, cal.genMs)).first;
         }
         me = it->second.first; gen = it->second.second;
     }
+#endif
     const pmvs::PortableK k = pmvs::DecidePortableK(smoother, src_fps, display_hz, e->height, me, gen, e->gpu, e->fullscreen == 1 ? 0.0 : -1.0, pmvs::VrrActive(e->fullscreen));
     std::string pre = ok ? "" : "GPU trial run failed; ";
 #ifdef PM_APPLE_MODULE
     if (!appleWhy.empty()) pre += "VideoToolbox not used (" + appleWhy + "); ";
 #endif
     SetErr(why, whysize, pre + k.why);
-    return k.k;
-}
-
-extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits,
-                                  int threads, int quality, char *why, size_t whysize)
-{
-    static std::mutex mu;
-    static std::map<std::tuple<int, int, int, int, int>, pmvs::portable::Calibration> cache;
-    pmvs::portable::Calibration cal;
-    if (smoother != PM_SMOOTHER_OFF) {
-        std::lock_guard<std::mutex> lock(mu);
-        auto key = std::make_tuple(width, height, bits, threads, quality);
-        auto it = cache.find(key);
-        if (it == cache.end())
-            it = cache.emplace(key, pmvs::portable::Calibrate(width, height, bits, threads, quality)).first;
-        cal = it->second;
-    }
-    const pmvs::PortableK k = pmvs::DecidePortableK(smoother, src_fps, display_hz, height, cal.meMs, cal.genMs, false, -1, pmvs::VrrActive(-1));
-    SetErr(why, whysize, k.why);
     return k.k;
 }
 

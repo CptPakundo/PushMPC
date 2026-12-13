@@ -7,11 +7,8 @@
 #include "../../../logic/settings/core_wire.h"   // FromAbi: pm_engine_cfg.hud_lock as the HudLock row's value
 #include <cstdio>
 #include <cstring>
-#include <map>
-#include <mutex>
 #include <new>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -87,18 +84,7 @@ extern "C" int pm_engine_threads(const pm_engine *e) { return e->eng.Threads(); 
 extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits,
                                   int threads, int quality, char *why, size_t whysize)
 {
-    // the calibration costs one motion estimation and one generated frame; cache it per (size, depth, quality)
-    static std::mutex mu;
-    static std::map<std::tuple<int, int, int, int, int>, pmvs::portable::Calibration> cache;
-    pmvs::portable::Calibration cal;
-    if (smoother != PM_SMOOTHER_OFF) {
-        std::lock_guard<std::mutex> lock(mu);
-        auto key = std::make_tuple(width, height, bits, threads, quality);
-        auto it = cache.find(key);
-        if (it == cache.end())
-            it = cache.emplace(key, pmvs::portable::Calibrate(width, height, bits, threads, quality)).first;
-        cal = it->second;
-    }
+    const pmvs::portable::Calibration cal = smoother != PM_SMOOTHER_OFF ? pmvs::portable::Seed(width, height, bits, threads, quality) : pmvs::portable::Calibration{};
     const pmvs::PortableK k = pmvs::DecidePortableK(smoother, src_fps, display_hz, height, cal.meMs, cal.genMs, false, -1, pmvs::VrrActive(-1));
     SetErr(why, whysize, k.why);
     return k.k;

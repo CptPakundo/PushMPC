@@ -49,7 +49,7 @@ public:
         c.hudLock = HudMode(r);   // inside the engine: updated on each pushed frame, composed in Generate
         m_pq = r.pq;
         if (!m_e.Configure(c, why)) return false;
-        const auto cal = r.calibration ? *r.calibration : pmvs::portable::Calibrate(r.w, r.h, r.bits, m_e.Threads(), c.quality);
+        const auto cal = r.calibration ? *r.calibration : pmvs::portable::Seed(r.w, r.h, r.bits, m_e.Threads(), c.quality);
         const double fps = r.srcFps > 0 ? r.srcFps : 23.976, hz = r.displayHz > 0 ? r.displayHz : 60;
         const double perSource = hz / fps;   // screen refreshes per source frame
         const double budget = 1000.0 / fps * pmvs::kCpuShare;

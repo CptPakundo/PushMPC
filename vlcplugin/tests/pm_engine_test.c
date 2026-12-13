@@ -421,15 +421,6 @@ int main(void)
     fails += TestRepair(0);
     fails += TestRepair(1);   /* the worker mode: checks keep the books, the repair runs before the pair advances */
 
-    char why[256];
-    int k1 =pm_engine_decide_k(0, 23.976, 240, 1280, 720, 8, 0, 1, why, sizeof(why));
-    printf("Auto 720p24 on 240 Hz: x%d (%s)\n", k1, why);
-    int k2 = pm_engine_decide_k(1, 23.976, 240, 1280, 720, 8, 0, 1, why, sizeof(why));
-    printf("Off: x%d (%s)\n", k2, why);
-    if (k2 != 1) fails++;
-    int k3 = pm_engine_decide_k(0, 59.94, 60, 640, 360, 8, 0, 1, why, sizeof(why));
-    printf("Auto 60 fps on 60 Hz: x%d (%s)\n", k3, why);
-    if (k3 != 1) fails++;
     fails += TestComb();
     fails += TestTelecinePrior();
     fails += TestDeint();

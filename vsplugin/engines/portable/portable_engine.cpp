@@ -6,7 +6,10 @@
 #include <cmath>
 #include <cstring>
 #include <future>
+#include <map>
+#include <mutex>
 #include <thread>
+#include <tuple>
 
 namespace pmvs::portable {
 using veyra::portable::Gray;
@@ -529,32 +532,47 @@ Calibration Calibrate(int width, int height, int bits, int threads, int quality)
     FillPicture(v[0], pa); FillPicture(v[1], pb);
     veyra::portable::MotionSettings ms; ms.finestLevel = quality <= 0 ? 2 : 1;
     const MotionEstimator est(ms);
-    const double t0 = NowMs();
-    auto back = std::async(std::launch::async, [&] { return est.estimate(*pb.pyramid, *pa.pyramid, nullptr); });
-    MotionField f = est.estimate(*pa.pyramid, *pb.pyramid, nullptr);
-    MotionField k = back.get();
-    const double t1 = NowMs();
-    f.sceneCut = k.sceneCut = false;
-    InterpolatePlanes(pa, pb, f, k, 0.5f, (1 << bits) - 1, out, e.Threads(), {}, true);
     std::vector<uint8_t> sink(size_t(width) * size_t(height) * size_t(bps));
-    for (size_t i = 0; i < out.p[0].px.size(); ++i) sink[i * size_t(bps)] = uint8_t(out.p[0].px[i]);
-    cal.meMs = t1 - t0; cal.genMs = NowMs() - t1;
-    // HUD Lock (Auto and On; on by default): its update of a real frame, timed the same way and added to the per-pair cost,
-    // so Auto's multiplier leaves room for it (CI, 4 threads: about a fifth of the engine's time at 1080p)
-    {
+    const int th = e.Threads();
+    auto par = [th](int rows, auto&& fn) { ParallelRows(rows, th, fn); };
+    const auto A = hudlock::Packed(pa.p[0].px.data(), pa.p[1].px.data(), pa.p[2].px.data(), width, pa.p[1].w);
+    const auto B = hudlock::Packed(pb.p[0].px.data(), pb.p[1].px.data(), pb.p[2].px.data(), width, pb.p[1].w);
+    enum { kMotion, kGen, kHud, kColumns };   // one sample's columns
+    std::array<double, kColumns> med{}, cold{};
+    WarmMedian(kSeedSamples, [&](std::array<double, kColumns>& s) {
+        const double t0 = NowMs();
+        auto back = std::async(std::launch::async, [&] { return est.estimate(*pb.pyramid, *pa.pyramid, nullptr); });
+        MotionField f = est.estimate(*pa.pyramid, *pb.pyramid, nullptr);
+        MotionField k = back.get();
+        const double t1 = NowMs();
+        f.sceneCut = k.sceneCut = false;
+        InterpolatePlanes(pa, pb, f, k, 0.5f, (1 << bits) - 1, out, th, {}, true);
+        for (size_t i = 0; i < out.p[0].px.size(); ++i) sink[i * size_t(bps)] = uint8_t(out.p[0].px[i]);
+        const double t2 = NowMs();
+        // HUD Lock (Auto and On; on by default): its update of a real frame, timed the same way and added to the per-pair
+        // cost, so Auto's multiplier leaves room for it (CI, 4 threads: about a fifth of the engine's time at 1080p)
         hudlock::PlaneLock hl;
         hl.Configure(pushmpc::hud::kAuto, unsigned(bits), true);
-        const int th = e.Threads();
-        auto par = [th](int rows, auto&& fn) { ParallelRows(rows, th, fn); };
-        const auto A = hudlock::Packed(pa.p[0].px.data(), pa.p[1].px.data(), pa.p[2].px.data(), width, pa.p[1].w);
-        const auto B = hudlock::Packed(pb.p[0].px.data(), pb.p[1].px.data(), pb.p[2].px.data(), width, pb.p[1].w);
         hl.Real(A, A, width, height, true, par);
         const double h0 = NowMs();
         hl.Real(B, A, width, height, false, par);
-        cal.hudMs = NowMs() - h0;
-        cal.meMs += cal.hudMs;
-    }
+        s = { t1 - t0, t2 - t1, NowMs() - h0 };
+        return true;
+    }, med, &cold);
+    cal.genMs = med[kGen]; cal.hudMs = med[kHud]; cal.meMs = med[kMotion] + med[kHud];
+    cal.coldMs = cold[kMotion] + cold[kGen];
     return cal;
+}
+
+Calibration Seed(int width, int height, int bits, int threads, int quality)
+{
+    static std::mutex m;
+    static std::map<std::tuple<int, int, int, int, int>, Calibration> cache;
+    std::lock_guard<std::mutex> lk(m);
+    const auto key = std::make_tuple(width, height, bits, threads, quality);
+    auto it = cache.find(key);
+    if (it == cache.end()) it = cache.emplace(key, Calibrate(width, height, bits, threads, quality)).first;
+    return it->second;
 }
 
 } // namespace pmvs::portable
