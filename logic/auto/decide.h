@@ -233,7 +233,7 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
 // PushFlow / HelixFG, not above our VFG model; between FSR 4 FG and VFG the fidelity re-measure decides later
 inline FgPick PickMethod(const PlanState& p)
 {
-    if (p.run.halfHold && p.run.fgRunningMethod && p.s.fgMethod == FgMethod::Auto) return PickMethodIn(p, FgMethod(p.run.fgRunningMethod));   // ruling S8c-1
+    if (LadderHolds(p.ord, p.run, "fg.method") && p.run.fgRunningMethod && p.s.fgMethod == FgMethod::Auto) return PickMethodIn(p, FgMethod(p.run.fgRunningMethod));   // S11 walk rule
     FgPick k = PickMethodIn(p, FgMethod::Auto);
     if (p.g.family != kRdna4 || !p.g.has(kCapFsr4Fg) || p.s.fgMethod != FgMethod::Auto || p.s.smoother != kAuto) return k;
     if (k.m == FgMethod::Fsr || k.mult > 2 || (k.m == FgMethod::Vfg && k.mult >= 2)) return k;
@@ -630,16 +630,17 @@ inline Choice PlanWith(const LadderOrder& ord, const Settings& s, const Source& 
     // Mpx). The measured-cost re-plan runs this same code, so over budget at run time lowers NR's size instead of the
     // multiplier. NR priority Visuals, Custom and an older core never move the size.
     if (nrDialsRun && s.nrPriority == NrPriority::Performance) {
-        // ruling S8c-1: the FG ladder's half holds the running size (both ways: the half moves the multiplier only); S10: a cost code that
-        // reaches nr.size's tier t caps the top step at the data's level t. S11: the steps are the data's levels (NrSizeParse; unreadable = parse error)
+        // S11 walk rule (LadderHolds): at the half the running size is held (both ways); S10: a cost code that reaches nr.size's tier t
+        // caps the top step at the data's level t. S11: the steps are the data's levels (NrSizeParse; unreadable = parse error)
+        const bool nrHeld = LadderHolds(ord, run, "nr.size");
         std::vector<int> steps;
         if (const policy::Type* t = ord.types.find("nr.size")) for (const policy::Level& l : t->impls.front().levels) steps.push_back(NrSizeParse(l.native));
-        if (run.halfHold && run.nrRunningSize >= 0) r.nrDials.size = run.nrRunningSize;
+        if (nrHeld && run.nrRunningSize >= 0) r.nrDials.size = run.nrRunningSize;
         if (const int t = CostTier(ord, "nr.size", run.ladderUpCap); t > 0 && nrWorkMpxAt(steps[size_t(t)]) < nrWorkMpxAt(r.nrDials.size) - 1e-9) r.nrDials.size = steps[size_t(t)];
         const double presetMpx = nrWorkMpxAt(r.nrDials.size), runMpx = run.nrRunningSize >= 0 ? nrWorkMpxAt(run.nrRunningSize) : 0.0;
         auto add = [&](int z) { const double mpx = nrWorkMpxAt(z); p.nrSteps.push_back({ z, nrMsAt(mpx), runMpx > 0 && mpx > runMpx + 1e-9 }); };
         add(r.nrDials.size);
-        for (int z : steps) if (!run.halfHold && nrWorkMpxAt(z) < nrWorkMpxAt(p.nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
+        for (int z : steps) if (!nrHeld && nrWorkMpxAt(z) < nrWorkMpxAt(p.nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
     }
     // deband Auto must never cost a frame generation step, beside the holds and Neural Rendering
     if (debandAuto) {

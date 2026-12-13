@@ -373,6 +373,24 @@ LOGIC_MODULE(plan) {
         if (moved == 0 || other || !named) std::printf("  plan S11 nr.size data: moved %d (want > 0), other %d (want 0), bogus ok %d (%s)\n", moved, other, int(bogus.ok), bogus.err.c_str());
         CHECK(moved > 0 && other == 0 && named);
     }
+    // S11 walk rule: at the half only the order's half type moves. A test policy (data only) whose half is fg.method (its type made a live
+    // frame-rate type, its block before fg.multiplier) lets the real Decide move the method at the half; the built-in holds the running one
+    {
+        auto bytes = [](std::string_view id) { for (auto& f : policy::builtin::kFiles) if (std::string_view(f.id) == id) return std::string(f.bytes); return std::string(); };
+        auto swap1 = [](std::string t, const std::string& a, const std::string& b, bool last = false) { const size_t at = last ? t.rfind(a) : t.find(a); if (at != std::string::npos) t.replace(at, a.size(), b); return t; };
+        const std::string types = swap1(bytes("types"), "\"id\": \"fg.method\", \"kind\": \"choice\", \"onScreen\": \"picture\", \"reach\": \"swap\"", "\"id\": \"fg.method\", \"kind\": \"choice\", \"onScreen\": \"frameRate\", \"reach\": \"live\"");
+        const std::string fm = "    {\"block\": \"fg.multiplier\"},\n";
+        const LadderOrder half = LadderOrderParse(types, swap1(bytes("visuals"), fm, "    {\"block\": \"fg.method\"},\n" + fm, true), policy::builtin::kBinaryVersion);
+        int moved = 0, rows = 0;
+        for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) {
+            Settings s; Source src = kSrcs[si].s; Gpu g = MakeGpu(kGpus[gi]); Costs c; c.card = CardFactor(g.name, g.family);
+            Running run; run.fgRunningMethod = int(FgMethod::PushFlow); run.fgRunningMult = 2; run.halfHold = true;
+            const Choice a = Decide(s, src, kDisps[di].d, c, g, run), b = Decide(half, s, src, kDisps[di].d, c, g, run);
+            rows += a.multiplier >= 2; moved += a.multiplier >= 2 && b.multiplier >= 2 && a.fgMethod != b.fgMethod;
+        }
+        if (!half.ok || half.half != "fg.method" || moved == 0) std::printf("  plan S11 walk rule: half policy ok %d half \"%s\" (%s); method moved at the half on %d of %d rows (want > 0)\n", int(half.ok), half.half.c_str(), half.err.c_str(), moved, rows);
+        CHECK(half.ok && half.half == "fg.method" && moved > 0);
+    }
     // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
     // fps = StepTracker::Plan, cad = SeenFps), 4K 165 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every
     // other arm differs by one input, reaches its route and gets part A: built 0, and the multiplier of the same

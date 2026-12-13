@@ -71,6 +71,9 @@ inline bool StartsBefore(const LadderOrder& o, std::string_view a, std::string_v
 inline const LadderRung* LadderRungOf(const LadderOrder& o, std::string_view type) { for (auto& r : o.rungs) if (r.type == type) return &r; return nullptr; }
 inline int CostTier(const LadderOrder& o, std::string_view type, int code) { const LadderRung* r = LadderRungOf(o, type); return r ? std::clamp(code - r->first + 1, 0, r->tiers) : 0; }
 inline int CostCodeOf(const LadderOrder& o, std::string_view type, int tier) { const LadderRung* r = LadderRungOf(o, type); return r && tier > 0 ? r->first + tier - 1 : 0; }
+// S11, the one walk rule: a rung moves only the type it names, and at the half (the ladder lowered the frame rate) only the half's type
+// (the data's o.half) moves: every other type keeps what the running graph runs. Decide asks it per planner block
+inline bool LadderHolds(const LadderOrder& o, const Running& run, std::string_view type) { return run.halfHold && type != o.half; }
 inline const char* LadderStepName(AutoPreset p, int code)
 {
     const LadderOrder& o = LadderOrderOf(p); const char* n = o.rungs.empty() ? "per-frame cost" : o.rungs.front().label.c_str();
