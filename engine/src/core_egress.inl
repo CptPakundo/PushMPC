@@ -213,7 +213,7 @@
             const bool idle = !noIdle && msSince(lastIngest) > kIngestIdleMs;
             fin = off || dl || idle;
             PumpSiteScope site(pumpSite, kSitePoll);
-            const auto tp = Clock::now(); const int rp = pumpHeld(fin, false, dl && !idle); tPump = p419Ms(tp);
+            const auto tp = Clock::now(); const int rp = pump.pump(fin, false, dl && !idle); tPump = p419Ms(tp);
             if (rp != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);

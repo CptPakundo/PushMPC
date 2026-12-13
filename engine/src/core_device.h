@@ -57,7 +57,6 @@ struct Fences12 {
     ComPtr<ID3D12Fence> fence12;          // D3D12 signals on the graph queue
     uint64_t value12 = 0;
     HANDLE waitEvent = nullptr;
-    HANDLE readEvent = nullptr;           // round 7: the test reads' CPU wait on fence11 (testRead)
 };
 
 // round 19: the source of the last frames while the deband applies (the held-frame tests read it)

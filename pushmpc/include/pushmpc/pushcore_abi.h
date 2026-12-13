@@ -761,8 +761,8 @@ PUSHCORE_API uint32_t pushcore_hdrCurvePresets(char* out, uint32_t size);
    "zludavsr", registered in PushCoreGpu.cpp, calls pushmpc::zludaVsrSelfTestNow): the ZludaVsr self-test, synchronously */
 #define PUSHCORE_SELFTEST_ZLUDA_VSR 32u
 #define PUSHCORE_CAP_HELIX_FG 19u    /* PUSHCORE_FG_HELIXFG: the HelixSR files + its self-test pending or passed (unlock HelixFg) */
-#define PUSHCORE_CAP_HLX_FSR4 20u    /* FSR upscaling runs HelixSR's HLX FSR 4 (AMD's FSR 4 network as compute shaders) here: RX 5000
-                                        (Full) and GTX 16 / 10 (Lite), after its self-test (unlock HlxFsr4); else FSR 3.1 */
+#define PUSHCORE_CAP_HLX_FSR4 20u    /* FSR upscaling runs HelixSR's HLX FSR 4 (AMD's FSR 4 network as compute shaders) here: RX 5000 and
+                                        older Radeons (Full), GTX 16 / 10 (Lite), after its self-test (unlock HlxFsr4); else FSR 3.1 */
 #define PUSHCORE_CAP_ANIME_SR 21u     /* PUSHCORE_FEATURE_ANIME_SR: pmml's runtime (TensorRT-RTX or DirectML) + the anime models */
 #define PUSHCORE_SELFTEST_ANIME_SR 256u /* self-test id: the chosen anime upscaler on a synthetic picture (pushmpc::animeSrSelfTest) */
 #define PUSHCORE_CAP_DLSS_SR 22u     /* PUSHCORE_SR_METHOD_DLSS: an NVIDIA RTX card + nvngx_dlss.dll in the runtime */
