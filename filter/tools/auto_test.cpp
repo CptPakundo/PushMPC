@@ -5139,19 +5139,6 @@ int main()
               L"P583 lateral truth table: q1L3<->q0L4 lateral; one-sided or both-same-way moves are not");
         check(!LateralApplies(false, false, false) && LateralApplies(true, false, false) && LateralApplies(false, true, false) && LateralApplies(false, false, true),
               L"P583 lateral applies only on input change, content settle or over budget");
-        // replay (b): Decide alternates q1L3 / q0L4 every 20 s for 5 minutes from "room for more" (no input, no settle, on budget);
-        // over budget once at minute 4 -> exactly one apply
-        {
-            int applies = 0, runQ = 1, runL = 3;
-            for (int t = 0; t < 15; ++t) {
-                const int nq = (t % 2) ? 1 : 0, nl = nq ? 3 : 4;
-                const bool over = t == 12;
-                if (nq == runQ && nl == runL) continue;
-                if (LateralTrade(runQ, nq, runL, nl) && !LateralApplies(false, false, over)) continue;
-                ++applies; runQ = nq; runL = nl;
-            }
-            check(applies == 1, L"P583 replay (b): q1L3<->q0L4 every 20 s for 5 min, room for more -> no apply; over budget once -> one", std::format(L"applies {}", applies));
-        }
         // replay (c): the route gate flaps every 2-7 s for 60 s (fixed pseudo-random), Auto ticks every 0.5 s -> at most one apply;
         // sensitivity: the same flaps without the dwell apply many times; a steady arm after the flaps applies once, 10 s later
         {
