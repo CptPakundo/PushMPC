@@ -1,10 +1,14 @@
-// logic/settings/adapter_arg.h: the adapter's text form "vendor hex:device hex:adapter name" (Setup's PUSHMPC_TEST_GPU stand-in, the
-// updater's --components --gpu) read into its three parts. The name may hold ':' (split at the first two only). Std only.
+// logic/settings/adapter_arg.h: the hosts' argument text forms, read in one place. Std only.
+//   ParseAdapterArg  "vendor hex:device hex:adapter name" (Setup's PUSHMPC_TEST_GPU stand-in, the updater's --components --gpu) into
+//                    its three parts; the name may hold ':' (split at the first two only)
+//   ListArg          a list "a,b,c" (the updater's --unlocks-off and --user, a catalogue field's "a|b"): its parts in order, empty ones kept
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cwchar>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace pm {
 struct AdapterArg { uint32_t vendor = 0, device = 0; std::wstring name; };
@@ -19,5 +23,10 @@ inline bool ParseAdapterArg(std::wstring_view g, AdapterArg& out) {
     out.device = uint32_t(wcstoul(d.c_str(), &e, kHex)); if (*e) return false;
     out.name = g.substr(b + 1);
     return true;
+}
+inline std::vector<std::string_view> ListArg(std::string_view s, char sep = ',') {
+    std::vector<std::string_view> r;
+    while (!s.empty()) { const size_t e = (std::min)(s.find(sep), s.size()); r.push_back(s.substr(0, e)); s.remove_prefix((std::min)(e + 1, s.size())); }
+    return r;
 }
 }  // namespace pm

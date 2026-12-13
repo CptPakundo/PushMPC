@@ -1046,7 +1046,7 @@ int ComponentsPlan() {
         Out(L"--components plan --json --gpu <vendor hex:device hex:name> [--package ...] [--unlocks-off a,b] [--install-dir <dir>] [--user id=removed|wanted,...] [--save]"); return 64;
     }
     const std::string off = Narrow(g.unlocksOff);
-    for (std::string_view u = off; !u.empty();) { const size_t c = (std::min)(u.find(','), u.size()); f.unlocksOff.emplace_back(u.substr(0, c)); u.remove_prefix((std::min)(c + 1, u.size())); }
+    for (std::string_view u : pm::ListArg(off)) f.unlocksOff.emplace_back(u);
     if (g.save && !pc::Save(g.installDir, s)) { Out(L"components-state.json in " + g.installDir + L" could not be written"); return 1; }
     Out(Widen(pc::PlanJson(f, pc::PlanProvision(f, s))));
     return 0;

@@ -37,11 +37,6 @@ enum class By { Auto, User };
 struct Record { Status status = Status::Installed; By by = By::Auto; std::string why; };
 using State = std::map<std::string, Record>;
 
-inline std::vector<std::string_view> Split(std::string_view s) {   // "a|b" -> a, b
-    std::vector<std::string_view> r;
-    while (!s.empty()) { const size_t e = (std::min)(s.find('|'), s.size()); r.push_back(s.substr(0, e)); s.remove_prefix((std::min)(e + 1, s.size())); }
-    return r;
-}
 inline int CatalogueIndex(std::string_view id) {
     for (size_t i = 0; i < std::size(kCatalogue); i++) if (id == kCatalogue[i].id) return int(i);
     return -1;
@@ -77,7 +72,7 @@ inline bool UnlockOff(const Facts& f, std::string_view u) {
 // the row's unlock names on these facts ('@fact' = the unlock that fact names here), '|'-joined
 inline std::string UnlockNames(const Item& it, const Facts& f) {
     std::string r;
-    for (std::string_view u : Split(it.unlocks)) { const std::string n = u[0] == '@' ? FactOf(f, u.substr(1)) : std::string(u); if (!n.empty()) r += (r.empty() ? "" : "|") + n; }
+    for (std::string_view u : ListArg(it.unlocks, '|')) { const std::string n = u[0] == '@' ? FactOf(f, u.substr(1)) : std::string(u); if (!n.empty()) r += (r.empty() ? "" : "|") + n; }
     return r;
 }
 // the row's selector on these facts (unlocks: on while any of its unlocks is not switched off); why = the first reason it does not apply
@@ -88,13 +83,13 @@ inline bool Applies(const Item& it, const Facts& f, std::string& why) {
         if (eq == std::string_view::npos ? v.empty() || v == "0" : v != s.substr(eq + 1)) { why = "not for this GPU (" + std::string(s) + ")"; return false; }
     }
     if (*it.package) {
-        const auto p = Split(it.package);
+        const auto p = ListArg(it.package, '|');
         if (std::find(p.begin(), p.end(), std::string_view(f.package)) == p.end()) { why = "needs the " + std::string(it.package) + " runtime package"; return false; }
     }
     if (*it.unlocks) {
         const auto names = UnlockNames(it, f);
         bool on = false;
-        for (std::string_view u : Split(names)) on = on || !UnlockOff(f, u);
+        for (std::string_view u : ListArg(names, '|')) on = on || !UnlockOff(f, u);
         if (!on) { why = std::string("switched off (unlock ") + it.unlocks + ")"; return false; }
     }
     return true;
@@ -160,8 +155,7 @@ inline std::string ReadText(const fs::path& p, bool& there) {
 }
 // the host's choices "id=removed,id=wanted" (a catalogue id each) as by:user records over s; false = a malformed or unknown entry
 inline bool UserChoices(std::string_view spec, State& s) {
-    for (std::string_view e = spec; !e.empty();) {
-        const size_t c = (std::min)(e.find(','), e.size()); const std::string_view one = e.substr(0, c); e.remove_prefix((std::min)(c + 1, e.size()));
+    for (std::string_view one : ListArg(spec)) {
         const size_t eq = one.find('=');
         if (eq == std::string_view::npos || CatalogueIndex(one.substr(0, eq)) < 0) return false;
         const std::string_view st = one.substr(eq + 1);
