@@ -7,7 +7,7 @@
   "parts": {
     "base": ["base/"],
     "schema": ["schema/", "pushmpc/include/pushmpc/pm_names", "pushmpc/include/pushmpc/pm_players.h", "pushmpc/include/pushmpc/pm_components.h"],
-    "abi": ["pushmpc/include/pushmpc/pushcore_abi.h", "pushmpc/include/pushmpc/eabi_settings.h", "pushmpc/include/pushmpc/eabi_gates.h"],
+    "abi": ["pushmpc/include/pushmpc/pushcore_abi.h"],
     "logic": ["logic/"],
     "platform": ["platform/"],
     "pmml": ["pmml/"],
