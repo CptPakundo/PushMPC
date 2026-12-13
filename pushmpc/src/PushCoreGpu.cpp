@@ -1529,13 +1529,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     }
     // The frame generation methods to try, in order, with a multiplier cap each: the asked-for one first, then the
     // next best this GPU can run, and at the end no frame generation (the open must
-    // not fail because of one backend: the rest of the picture work still runs).
-    std::vector<std::pair<uint32_t, uint32_t>> fallbackChain() const {
+    // not fail because of one backend: the rest of the picture work still runs). asked: the method the settings ask for
+    // (the chain's head before this GPU's filter; PUSHCORE_FG_NONE at FG off), so one this GPU cannot run is a named fallback.
+    std::vector<std::pair<uint32_t, uint32_t>> fallbackChain(uint32_t& asked) const {
         std::vector<std::pair<uint32_t, uint32_t>> c;
+        asked = PUSHCORE_FG_NONE;
         const uint32_t m = std::clamp<uint32_t>(settings.multiplier, 1, PUSHCORE_MAX_MULTIPLIER);
         if (m < 2) { c.push_back({pm::motion::activeFg(settings.fgBackend, m), 1}); return c; }   // FG off: no method, nothing to fall back from
         const bool nvidia = ctx.adapter().vendorId == 0x10DE, amd = ctx.adapter().vendorId == 0x1002;
         auto add = [&](uint32_t b, uint32_t cap) {
+            if (asked == PUSHCORE_FG_NONE) asked = b;
             // P633: DirectML VFG on AMD / Intel / other; P832: and on NVIDIA without native VFG (RTX 20, GTX)
             if (b == PUSHCORE_FG_VFG && (!nvidia || pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family)) && !dmlVfgAllowed()) return;
             if ((b == PUSHCORE_FG_DLSSG || b == PUSHCORE_FG_NVOF) && !nvidia) return;
@@ -1565,8 +1568,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0; builtImpl = implOf(settings);
         builtIntelSr = settings.sr != 0; builtIntelTarget = settings.srTarget; builtIntelMult = settings.multiplier;
         if (!haveSettings) { tryFg = PUSHCORE_FG_VFG; tryMultiplierCap = PUSHCORE_MAX_MULTIPLIER; const int r = buildGraphOnce(); runFg = fg ? PUSHCORE_FG_VFG : PUSHCORE_FG_NONE; return r; }
-        const auto chain = fallbackChain();
-        std::string notes;
+        uint32_t asked = PUSHCORE_FG_NONE;
+        const auto chain = fallbackChain(asked);
+        // a method this GPU cannot run never enters the chain; it is named (log, status line), not swapped in silently
+        std::string notes = asked != chain.front().first ? std::format("{} does not run on this GPU; ", fgName(asked)) : std::string();
         fgFellBack = false;
         routeTried = 0; routeForce = pmu::DlssgRoute::None;
         for (size_t i = 0; i < chain.size(); ++i) {
@@ -1577,7 +1582,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             routeForce = pmu::DlssgRoute::None;
             if (r == PUSHCORE_OK) {
                 runFg = fg || vplOn ? tryFg : PUSHCORE_FG_NONE;
-                fgFellBack = i > 0;
+                fgFellBack = i > 0 || tryFg != asked;
                 fgNote = notes.empty() ? std::string() : notes + std::string(fgName(runFg));
                 if (fgFellBack) veyra::log::warn("pushcore", "frame generation fallback: " + fgNote);
                 return r;
