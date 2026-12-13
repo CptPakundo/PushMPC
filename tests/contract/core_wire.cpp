@@ -159,7 +159,7 @@ LOGIC_MODULE(core_wire) {
         for (int x : {-2, 1 << 20}) { int v = -99; CHECK(!w::FromKodi(*k, x, v) && v == -99); }
         for (int i = 0; i < k->nCodes; ++i) { int v = -99; CHECK(w::FromKodi(*k, k->codes[i].saved, v) && v != -99); }
     }
-    for (const st::KodiRow* k : {&st::kKodi_kodiUpscale, &st::kKodi_kodiEngine, &st::kKodi_kodiDisplayHz}) { int v = -99; CHECK(w::FromKodi(*k, 0, v) && v == w::kUnset); }
+    for (const st::KodiRow* k : {&st::kKodi_kodiUpscale, &st::kKodi_kodiEngine, &st::kKodi_kodiDisplayHz, &st::kKodi_portableThreads}) { int v = -99; CHECK(w::FromKodi(*k, 0, v) && v == w::kUnset); }
     CHECK(w::MotionLevel(w::kUnset) == 2 && w::MotionLevel(0) == 1 && w::MotionLevel(1) == 2 && w::MotionLevel(2) == 2);   // (8)
     for (const st::Abi* a : {&st::kAbi_smoother, &st::kAbi_hudLock}) {
         int stored = -99; CHECK(!w::Over(*a, 1 << 20, stored) && stored == -99);

@@ -146,7 +146,7 @@ struct Settings {
     int portableQuality = kAuto; // kAuto (balanced), 0 fast, 1 balanced, 2 high (8 px vectors at full size)
     std::wstring portableDevice; // "" = Auto (the best Vulkan GPU), cpu (the CPU engine), a number or a part of a name; the file's bytes, one a character
     PortableMotion portableMotion = PortableMotion::Auto;
-    int portableThreads = 0;     // 0 = all hardware threads (at most 16)
+    int portableThreads = kAuto; // Auto = all hardware threads (at most 16)
     int transitionRules = kAuto; // kAuto (on), kOff, 1 = on: fades and dissolves get their own rules (mpv's Vulkan engine)
     bool noiseFilter = false;    // the Mac's temporal noise filter (VideoToolbox, macOS 26): an optional extra, off unless asked
     float noiseStrength = 0.5f;  // its strength on Apple's 0..1 scale: Subtle 0.25, Balanced 0.5, Strong 0.75

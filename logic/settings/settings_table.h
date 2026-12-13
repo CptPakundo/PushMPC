@@ -117,7 +117,7 @@ inline constexpr Word kWords_dedup[] = { {"Auto", -1, nullptr}, {"Off", 0, nullp
 inline constexpr Word kWords_portableQuality[] = { {"Auto", -1, nullptr}, {"Fast", 0, nullptr}, {"Balanced", 1, nullptr}, {"High", 2, nullptr}, {"0", 0, "Fast"}, {"1", 1, "Balanced"}, {"2", 2, "High"} };
 inline constexpr Word kWords_portableDevice[] = { {"", 0, nullptr}, {"Auto", 0, ""} };
 inline constexpr Word kWords_portableMotion[] = { {"Auto", 0, nullptr}, {"Blocks", 1, nullptr}, {"NVOF", 2, nullptr}, {"Hybrid", 3, nullptr} };
-inline constexpr Word kWords_portableThreads[] = { {"Auto", 0, nullptr} };
+inline constexpr Word kWords_portableThreads[] = { {"Auto", -1, nullptr}, {"0", -1, "Auto"} };
 inline constexpr Word kWords_transitionRules[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_noiseFilter[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"} };
 inline constexpr Word kWords_noiseStrength[] = { {"Subtle", 0.25, nullptr}, {"Balanced", 0.5, nullptr}, {"Strong", 0.75, nullptr}, {"Low", 0.25, "Subtle"}, {"Medium", 0.5, "Balanced"}, {"High", 0.75, "Strong"} };
@@ -203,7 +203,7 @@ inline constexpr Desc kTable[] = {
     {"portableQuality", "PortableQuality", "int", "ini", "portable_quality", kWords_portableQuality, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20080u, List::None, true},
     {"portableDevice", "PortableDevice", "string", "ini", "portable_device", kWords_portableDevice, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "", 0u, "", "", kEngine_portable, 0x80u, List::None, true},
     {"portableMotion", "PortableMotion", "enum", "ini", "motion", kWords_portableMotion, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x80u, List::None, true},
-    {"portableThreads", "PortableThreads", "int", "ini", "portable_threads", kWords_portableThreads, 1, true, 1, 64, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20080u, List::None, true},
+    {"portableThreads", "PortableThreads", "int", "ini", "portable_threads", kWords_portableThreads, 2, true, 1, 64, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20080u, List::None, true},
     {"transitionRules", "TransitionRules", "int", "ini", "transitions", kWords_transitionRules, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x400u, List::None, true},
     {"noiseFilter", "NoiseFilter", "bool", "ini", "noise_filter", kWords_noiseFilter, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Off", 0u, "", "", kEngine_portable, 0x4100u, List::None, true},
     {"noiseStrength", "NoiseFilterStrength", "float", "ini", "noise_filter_strength", kWords_noiseStrength, 6, true, 0, 1, nullptr, 0, false, 0, nullptr, nullptr, "Balanced", 0u, "", "", kEngine_portable, 0x4100u, List::None, true},
@@ -242,6 +242,7 @@ struct Abi { int row; const Code* codes; int nCodes; };
 inline constexpr Code kKodiCodes_smoother[] = { {0, "Auto"}, {1, "Off"}, {2, "2"}, {3, "3"}, {4, "4"}, {5, "5"}, {6, "6"}, {8, "8"}, {10, "10"}, {12, "12"}, {16, "16"} };
 inline constexpr Code kKodiCodes_hudLock[] = { {0, "Auto"}, {1, "On"}, {2, "Off"} };
 inline constexpr Code kKodiCodes_portableQuality[] = { {0, "Fast"}, {1, "Balanced"} };
+inline constexpr Code kKodiCodes_portableThreads[] = { {0, "Auto"} };
 inline constexpr Code kKodiCodes_kodiUpscale[] = { {0, "Auto"}, {1, "Kodi"}, {3, "NIS"}, {4, "FSR"}, {5, "Anime"}, {2, "X2"} };
 inline constexpr Code kKodiCodes_kodiEngine[] = { {0, "Auto"}, {1, "CPU"}, {2, "GPU"}, {3, "Core"} };
 inline constexpr Code kKodiCodes_kodiDisplayHz[] = { {0, "Auto"} };
@@ -254,7 +255,7 @@ inline constexpr KodiRow kKodi_enable = { "enabled", kRow_enable, 1, nullptr, 0 
 inline constexpr KodiRow kKodi_smoother = { "smoother", kRow_smoother, 0, kKodiCodes_smoother, 11 };
 inline constexpr KodiRow kKodi_hudLock = { "hudlock", kRow_hudLock, 0, kKodiCodes_hudLock, 3 };
 inline constexpr KodiRow kKodi_portableQuality = { "quality", kRow_portableQuality, 1, kKodiCodes_portableQuality, 2 };
-inline constexpr KodiRow kKodi_portableThreads = { "threads", kRow_portableThreads, 0, nullptr, 0 };
+inline constexpr KodiRow kKodi_portableThreads = { "threads", kRow_portableThreads, 0, kKodiCodes_portableThreads, 1 };
 inline constexpr KodiRow kKodi_kodiHdr = { "hdr", kRow_kodiHdr, 1, nullptr, 0 };
 inline constexpr KodiRow kKodi_kodiHdr21Sdr = { "hdr21sdr", kRow_kodiHdr21Sdr, 0, nullptr, 0 };
 inline constexpr KodiRow kKodi_kodiUpscale = { "upscale", kRow_kodiUpscale, 0, kKodiCodes_kodiUpscale, 6 };
@@ -332,7 +333,7 @@ template <class S> void ApplyDefaults(S& s)
     s.portableQuality = decltype(s.portableQuality)(-1);
     s.portableDevice = Text<decltype(s.portableDevice)>("");
     s.portableMotion = decltype(s.portableMotion)(0);
-    s.portableThreads = decltype(s.portableThreads)(0);
+    s.portableThreads = decltype(s.portableThreads)(-1);
     s.transitionRules = decltype(s.transitionRules)(-1);
     s.noiseFilter = decltype(s.noiseFilter)(0);
     s.noiseStrength = decltype(s.noiseStrength)(0.5);
