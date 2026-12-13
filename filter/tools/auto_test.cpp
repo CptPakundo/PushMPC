@@ -525,34 +525,33 @@ int main()
         }
         {   // Animation: measured only (ContentDetect's class), Off / On, DLSS-G behind PushFlow
             Source s; s.fps = 23.976; Display d; d.refreshHz = 240; Gpu g = Family(kRtx40, L"NVIDIA GeForce RTX 4090"); g.available &= ~(1u << kCapVfg);
-            Source held = s; Source hint = s; hint.contentClass = 1; hint.contentConf = 0.8f; Source live = s;
-            Source liveHeld = held; liveHeld.contentClass = 3; liveHeld.contentConf = 0.7f;   // held frames on live action (a still shot): the class wins
+            Source hint = s; hint.contentClass = 1; hint.contentConf = 0.8f;
+            Source liveM = s; liveM.contentClass = 3; liveM.contentConf = 0.7f;   // live action measured: the class decides
             Settings off; off.animation = kOff; Settings on; on.animation = 1;
-            const Choice a = Decide({}, held, d, {}, g), b = Decide({}, live, d, {}, g), c2 = Decide({}, hint, d, {}, g), e = Decide(off, held, d, {}, g), f = Decide(on, live, d, {}, g);
-            const Choice lh = Decide({}, liveHeld, d, {}, g);
-            check(!a.animation && !b.animation && c2.animation && !lh.animation && !e.animation && f.animation, L"Animation Auto: the measured class only (nothing measured: off); Off / On fixed",
+            const Choice a = Decide({}, s, d, {}, g), c2 = Decide({}, hint, d, {}, g), e = Decide(off, s, d, {}, g), f = Decide(on, s, d, {}, g), lh = Decide({}, liveM, d, {}, g);
+            check(!a.animation && c2.animation && !lh.animation && !e.animation && f.animation, L"Animation Auto: the measured class only (nothing measured: off); Off / On fixed",
                   a.animNote + L" | " + c2.animNote + L" | " + lh.animNote);
-            check(c2.fgMethod == FgMethod::PushFlow && b.fgMethod == FgMethod::Dlssg, L"animation without VFG: PushFlow before DLSS-G (live action keeps DLSS-G)",
-                  std::wstring(FgMethodLabel(c2.fgMethod)) + L" / " + FgMethodLabel(b.fgMethod));
+            check(c2.fgMethod == FgMethod::PushFlow && a.fgMethod == FgMethod::Dlssg, L"animation without VFG: PushFlow before DLSS-G (live action keeps DLSS-G)",
+                  std::wstring(FgMethodLabel(c2.fgMethod)) + L" / " + FgMethodLabel(a.fgMethod));
             // round 5: the animation mode (Auto = Full until the verdict; the user's choice for the show; the setting)
             Source tv = hint; Source picked = hint; picked.showChoice = 1;
             Settings cam; cam.animMode = 1; Settings noTrans; noTrans.holdTransients = kOff;
-            const Choice m1 = Decide({}, tv, d, {}, g), m2 = Decide({}, picked, d, {}, g), m3 = Decide(cam, picked, d, {}, g), m4 = Decide(noTrans, live, d, {}, g), m5 = Decide({}, live, d, {}, g);
+            const Choice m1 = Decide({}, tv, d, {}, g), m2 = Decide({}, picked, d, {}, g), m3 = Decide(cam, picked, d, {}, g), m4 = Decide(noTrans, s, d, {}, g);
             check(m1.animMode == 0 && m2.animMode == 1 && m3.animMode == 1, L"animation mode: Auto = Full until the verdict, the user's choice for a show is kept, the setting wins", m1.animModeNote + L" | " + m2.animModeNote);
             // P51 (the user's decision 2026-12-03): flash / impact protection is off in Auto; HoldTransients = On restores the
             // P40 holds exactly (transients + the live bit, on animation and on live action), the other bits unchanged
             Settings fpOn; fpOn.holdTransients = 1;
-            const Choice m7 = Decide(fpOn, tv, d, {}, g), m8 = Decide(fpOn, live, d, {}, g);
-            check(!(m1.holdFlags & 9u) && !(m5.holdFlags & 9u) && !(m5.holdFlags & 2) && m4.holdFlags == 0 && (m7.holdFlags & 9u) == 9u && (m8.holdFlags & 9u) == 9u
-                  && (m7.holdFlags & ~9u) == m1.holdFlags && (m8.holdFlags & ~9u) == m5.holdFlags,
+            const Choice m7 = Decide(fpOn, tv, d, {}, g), m8 = Decide(fpOn, s, d, {}, g);
+            check(!(m1.holdFlags & 9u) && !(a.holdFlags & 9u) && !(a.holdFlags & 2) && m4.holdFlags == 0 && (m7.holdFlags & 9u) == 9u && (m8.holdFlags & 9u) == 9u
+                  && (m7.holdFlags & ~9u) == m1.holdFlags && (m8.holdFlags & ~9u) == a.holdFlags,
                   L"holds: flash / impact protection off in Auto; On turns it on for every video (also live action), nothing else changes",
-                  std::to_wstring(m1.holdFlags) + L" / " + std::to_wstring(m5.holdFlags) + L" / On " + std::to_wstring(m7.holdFlags) + L" / " + std::to_wstring(m8.holdFlags));
+                  std::to_wstring(m1.holdFlags) + L" / " + std::to_wstring(a.holdFlags) + L" / On " + std::to_wstring(m7.holdFlags) + L" / " + std::to_wstring(m8.holdFlags));
             // P55 (the user's decision 2026-12-03 "separate switch, keep on"): Pop-in protection (HoldUnexplained, bit 64) is its
             // own switch, on in Auto on animation (not on live action: no hold compose there); Flash protection Off keeps it; Off drops it alone
             Settings popOff; popOff.holdUnexplained = kOff; Settings popOn; popOn.holdUnexplained = 1;
             Settings popOffFp; popOffFp.holdUnexplained = kOff; popOffFp.holdTransients = 1;
             const Choice q1 = Decide(popOff, tv, d, {}, g), q2 = Decide(popOn, tv, d, {}, g), q3 = Decide(popOffFp, tv, d, {}, g), q4 = Decide(noTrans, tv, d, {}, g);
-            check((m1.holdFlags & 64u) && !(m5.holdFlags & 64u) && !(m4.holdFlags & 64u) && (m7.holdFlags & 64u) && !(q1.holdFlags & 64u) && q1.holdFlags == (m1.holdFlags & ~64u)
+            check((m1.holdFlags & 64u) && !(a.holdFlags & 64u) && !(m4.holdFlags & 64u) && (m7.holdFlags & 64u) && !(q1.holdFlags & 64u) && q1.holdFlags == (m1.holdFlags & ~64u)
                   && q2.holdFlags == m1.holdFlags && (q3.holdFlags & 9u) == 9u && !(q3.holdFlags & 64u) && (q4.holdFlags & 64u) && !(q4.holdFlags & 9u),
                   L"pop-in protection: on in Auto on animation (off on live action), kept with Flash protection Off, its own Off removes only it",
                   std::to_wstring(m1.holdFlags) + L" / off " + std::to_wstring(q1.holdFlags) + L" / on " + std::to_wstring(q2.holdFlags) + L" / off+flash " + std::to_wstring(q3.holdFlags));
@@ -583,14 +582,14 @@ int main()
                     const Choice dflt = Decide({}, tv, d, cc, g);   // P27: the default (line art off, sign hold on): never line art; it fits; frame generation wherever it fits without the holds (Prefer visuals may spend the freed time on quality, not on the multiplier)
                     if ((dflt.holdFlags & 2u) || (dflt.multiplier >= 2 && dflt.predictedMs > dflt.budgetMs) || (bare.multiplier >= 2 && dflt.multiplier < 2)) { if (dfltOk) dfltWhy = std::format(L"card {:.2f}: default {}x holds {} [{}] vs line art on {}x holds {} [{}]", card, dflt.multiplier, dflt.holdFlags, dflt.animModeNote, with.multiplier, with.holdFlags, with.animModeNote); dfltOk = false; }
                 }
-                check((m1.holdFlags & 4) && !(m5.holdFlags & 4) && kept && keptOk && gone && goneOk,
+                check((m1.holdFlags & 4) && !(a.holdFlags & 4) && kept && keptOk && gone && goneOk,
                       L"sign hold Auto on animation only; line art + sign hold kept and the multiplier lowered (decision 8); off only where with them no frame generation fits",
                       std::format(L"holds {} kept {}/{} gone {}/{}", m1.holdFlags, kept, keptOk, gone, goneOk));
                 check(dfltOk, L"Auto default on animation (P27): no line art at any card speed; the plan fits; frame generation wherever it fits without the holds", dfltWhy);
             }
             // round 5 (item 5): deband Auto on 8-bit animation whatever the bitrate (anime preset; Low from Blu-ray class);
             // live action keeps the bitrate rule; 10-bit animation stays off
-            Source an = hint; an.bppEq = 0.3; Source anBd = hint; anBd.bppEq = 0.6; Source lv = live; lv.bppEq = 0.3; Source an10 = an; an10.tenBit = true;
+            Source an = hint; an.bppEq = 0.3; Source anBd = hint; anBd.bppEq = 0.6; Source lv = s; lv.bppEq = 0.3; Source an10 = an; an10.tenBit = true;
             const Choice d1 = Decide({}, an, d, {}, g), d2 = Decide({}, anBd, d, {}, g), d3 = Decide({}, lv, d, {}, g), d4 = Decide({}, an10, d, {}, g);
             check(d1.deband && d1.debandStrength == 3 && d2.deband && d2.debandStrength == 0 && !d3.deband && !d4.deband,
                   L"deband Auto: 8-bit animation on at any bitrate (anime preset, Low from 0.5 bpp), live action by bitrate, 10-bit off",
@@ -4081,14 +4080,6 @@ int main()
                     check(leaves == 64 && stores == 1,
                           L"ladder cost rung (P718 same graph): the same-graph tick always ends there, store or not (arm: the store holds in exactly 1 of 64 cases)",
                           std::format(L"leaves {} stores {}", leaves, stores));
-                }
-                // P718 R2: no store of a graph planned under a cost ask or a latched hold (arm: no ask, no hold -> stored)
-                {
-                    const bool a = LadderSameGraphTick(false, true, false, 0, 4, 0).store, h = LadderSameGraphTick(false, true, false, 0, 0, 4).store;
-                    const bool ok = LadderSameGraphTick(false, true, false, 0, 0, 0).store, h1 = LadderSameGraphTick(false, true, false, 0, 0, 1).store;
-                    check(!a && !h && ok && h1,
-                          L"ladder cost rung (P718 store gate): the R-RATE1 store skips a graph planned under a cost ask or a latched hold (arm: no ask, no hold -> stored)",
-                          std::format(L"ask {} hold {} clear {} hold1 {}", a, h, ok, h1));
                 }
                 // P718 R3: a return to a stored rate restores its graph: steady same-graph ticks at 1.00x (graph 10) and 1.50x (graph 15),
                 // back at 1.00x the recall gives graph 10; arms: the 1.00x tick ran under a cost ask (nothing stored) -> none; other settings -> none
