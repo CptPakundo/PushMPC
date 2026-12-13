@@ -578,6 +578,20 @@ static void TestTransitions()
 
 static void TestCalibrate()
 {
+    double warm[] = { 30, 10, 12, 11 };   // a cold first run 3x the warm ones: the seed is the warm median, never the cold run
+    int calls = 0;
+    std::array<double, 1> m{};
+    WarmMedian(3, [&](std::array<double, 1>& s) { s[0] = warm[std::min(calls++, 3)]; return true; }, m);
+    CHECK(m[0] == 11 && calls == 4, "seed: warm-up dropped, median of the warm samples (%.1f ms, %d runs)", m[0], calls);
+    for (const auto& [w, h] : { std::pair{ 480, 180 }, std::pair{ 1920, 1080 } }) {   // the seed's instrument: printed, decides nothing
+        double lo = 1e9, hi = 0, ratio = 0;
+        for (int r = 0; r < 3; ++r) {
+            const Calibration s = Calibrate(w, h, 8, 0, 1);
+            const double ms = s.meMs - s.hudMs + s.genMs;
+            lo = std::min(lo, ms); hi = std::max(hi, ms); ratio = std::max(ratio, s.coldMs / ms);
+        }
+        std::printf("  seed %dx%d: warm median %.2f..%.2f ms over 3 calls (spread %.0f %%), cold run up to %.2fx the warm median\n", w, h, lo, hi, 100 * (hi - lo) / lo, ratio);
+    }
     const Calibration c = Calibrate(1920, 1080, 8, 0, 1);
     CHECK(c.meMs > 0 && c.genMs > 0, "calibration");
     CHECK(c.hudMs > 0 && c.meMs > c.hudMs, "calibration counts HUD Lock's update (%.1f ms) in the per-pair cost", c.hudMs);

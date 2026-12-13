@@ -16,11 +16,13 @@
 // pushed real frame B (the pair A -> B), Generate composes the generated frame from A once the interpolation is final
 // (Generate is the one way out of every generated frame: plain pairs, held spans, cut pairs). Off: no lock at all.
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
+#include "../../logic/measure/robust.h"   // median: the seed's statistic
 #include "veyra/portable/Image.h"
 #include "veyra/portable/Interpolate.h"
 #include "veyra/portable/Motion.h"
@@ -108,9 +110,30 @@ std::vector<float> Consistency(const veyra::portable::MotionField& f, const veyr
 void InterpolatePlanesRefined(const Picture& a, const Picture& b, const veyra::portable::MotionField& fwd, const veyra::portable::MotionField& bwd,
                               float t, int maxValue, Picture& out, int threads, veyra::portable::InterpolateSettings s = {}, RefineOptions o = {});
 
-// one motion estimation (both ways) and one generated frame on a synthetic picture of this size: the CPU budget Auto uses
-struct Calibration { double meMs = 0, genMs = 0, hudMs = 0; int threads = 1; };   // meMs includes hudMs (HUD Lock's update)
+// The seed of Auto's first plan (the live measurement decides after it): one untimed warm-up, then per column the median
+// of n timed samples. sample(s) fills one sample's columns; false = the run failed (no seed).
+// kSeedSamples: CalibrateGpu's runs = 3 is the precedent; the cloud's cold/warm print (portable_test TestCalibrate) is to
+// confirm it. It belongs in the policy data with the other thresholds (round K5); no data field exists for it yet.
+inline constexpr int kSeedSamples = 3;
+template <size_t M, class Sample> bool WarmMedian(int n, Sample&& sample, std::array<double, M>& out, std::array<double, M>* cold = nullptr)
+{
+    std::array<std::vector<double>, M> v;
+    for (int r = 0; r <= n; ++r) {
+        std::array<double, M> s{};
+        if (!sample(s)) return false;
+        if (r == 0 && cold) *cold = s;
+        if (r > 0) for (size_t i = 0; i < M; ++i) v[i].push_back(s[i]);
+    }
+    for (size_t i = 0; i < M; ++i) out[i] = pm::measure::median(v[i]);
+    return true;
+}
+
+// one motion estimation (both ways) and one generated frame on a synthetic picture of this size: the CPU budget Auto uses,
+// as the warm median of kSeedSamples runs; coldMs = the warm-up run's motion + generation (logged, decides nothing)
+struct Calibration { double meMs = 0, genMs = 0, hudMs = 0; int threads = 1; double coldMs = 0; };   // meMs includes hudMs (HUD Lock's update)
 Calibration Calibrate(int width, int height, int bits, int threads, int quality);
+// the one seed every CPU route plans its first frame with: Calibrate once per process and key
+Calibration Seed(int width, int height, int bits, int threads, int quality);
 // the per-pair cost Auto plans with: HUD Lock's update only when the lock runs (it is off: nothing to leave room for)
 inline double PairMs(const Calibration& c, bool hudLock) { return hudLock ? c.meMs : c.meMs - c.hudMs; }
 

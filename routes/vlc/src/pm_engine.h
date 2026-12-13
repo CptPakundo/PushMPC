@@ -74,9 +74,6 @@ const char *pm_engine_name(const pm_engine *e);
 /* the open log line of HUD Lock as the running engine has it: "HUD Lock: auto" / "on" / "off" (and why it does not run) */
 const char *pm_engine_hud(const pm_engine *e);
 
-int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits, int threads,
-                       int quality, char *why, size_t whysize);
-
 /* ---- zero copy (Linux): a VA-API surface exported as a dmabuf (DRM PRIME 2, separate layers) goes straight into the GPU
  * engine, and a generated frame straight into one (pm_dmabuf_vk.cpp: VK_EXT_external_memory_dma_buf +
  * VK_EXT_image_drm_format_modifier, any modifier the driver can import). The caller keeps the fds (the engine dups

@@ -15,9 +15,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <map>
-#include <mutex>
-#include <tuple>
 #include <vector>
 #include "backend.h"
 #include "pushmpc/pushcore_abi.h"
@@ -30,19 +27,6 @@ namespace pme {
 namespace {
 
 using namespace pmvs;
-
-portable::Calibration CalibrateCached(int w, int h, int bits, int threads, int quality)
-{
-    static std::mutex m;
-    static std::map<std::tuple<int, int, int, int, int>, portable::Calibration> cache;
-    std::lock_guard<std::mutex> lk(m);
-    const auto key = std::make_tuple(w, h, bits, threads, quality);
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    const portable::Calibration c = portable::Calibrate(w, h, bits, threads, quality);
-    cache[key] = c;
-    return c;
-}
 
 bool Is10(uint32_t f) { return f == PMENG_FMT_YUV420P10 || f == PMENG_FMT_P010; }
 bool IsSemi(uint32_t f) { return f == PMENG_FMT_NV12 || f == PMENG_FMT_P010; }
@@ -63,7 +47,7 @@ public:
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 0;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
 
-        const portable::Calibration cal = CalibrateCached(m_w, m_h, m_bits, s.threads, s.quality);
+        const portable::Calibration cal = portable::Seed(m_w, m_h, m_bits, s.threads, s.quality);
         const PortableK pk = s.enable ? DecidePortableK(s.smoother, srcFps, displayHz, m_h, portable::PairMs(cal, s.hudLock != 0), cal.genMs, false, -1, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // vrr_probe.h
                                       : PortableK{ 1, 0, 0, "PushMPC is off (Enable = 0)" };
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
