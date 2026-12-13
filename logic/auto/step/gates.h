@@ -204,4 +204,35 @@ inline bool WeakWithPushFlow(const Gpu& g) { return IsWeakGpu(g.family, g.name) 
 struct SpeedTestFacts { int multiplier; FgMethod method; bool weakPf; };
 inline bool SpeedTestDue(const SpeedTestFacts& f) { return f.multiplier >= 2 && (f.method == FgMethod::PushFlow || f.weakPf); }
 
+// a10 (S2b): the 1 s Auto tick's exits in its order (its 13 early `continue`s, then the apply) as one pure step. The host fills what each
+// gate reads as it computes it (an unreached gate keeps its passing default); the gates still read in the host's headers (the ladder
+// word's staleness, the upgrade watch, the same-graph tick, the ladder's upgrade hold, the swap retry) come in as their results. Until a12
+// the host's own composition decides and this runs beside it. NrKeepDue: Neural Rendering's switch-off at the cut keeps all else (W3c-2)
+enum class AutoExit : uint8_t { Unset, Quick, NoDisplay, NotSteady, Dropped, Stale, UpgradeBack, RouteStays, SameLeave, Lateral, UpgradeHeld, RetryHold, RouteBarred, CostWaits, Apply };
+struct AutoFacts {
+    bool quick = false, display = true; GraphFacts graph{ true, false, false, false }; bool legacy = false, health = false, dropped = false, stale = false, upgradeBack = false;
+    bool inputs = false, gone = false, routeDue = false, growStep = false, nrDue = false, same = false, sameLeave = false, heldEnd = false;
+    bool lateral = false, contentChange = false, overNow = false, upgradeHeld = false, retryHold = false, retryDue = false, partSame = true;
+    bool failed = false; double sinceFailedMs = 0.0; CostWaitFacts cost{};
+};
+inline bool NrKeepDue(bool inputs, bool routeDue, bool growStep, bool nrDue) { return ApplyPathOf(inputs, routeDue, growStep, nrDue, false) == ApplyPath::NrCut; }
+inline AutoExit AutoGate(const AutoFacts& f)
+{
+    if (f.quick) return AutoExit::Quick;
+    if (!f.display) return AutoExit::NoDisplay;
+    if (!GraphSteady(f.graph) || f.legacy || f.health) return AutoExit::NotSteady;
+    if (f.dropped) return AutoExit::Dropped;
+    if (f.stale) return AutoExit::Stale;
+    if (f.upgradeBack) return AutoExit::UpgradeBack;
+    if (RouteVerdictsOf(false, false, false, false, f.inputs, f.gone, f.nrDue).stays) return AutoExit::RouteStays;
+    if (f.same && f.sameLeave) return AutoExit::SameLeave;
+    if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) return AutoExit::Lateral;
+    if (f.upgradeHeld) return AutoExit::UpgradeHeld;
+    if (f.retryHold) return AutoExit::RetryHold;
+    const ApplyPath path = ApplyPathOf(f.inputs, f.routeDue, f.growStep, f.nrDue, f.heldEnd);
+    if (path == ApplyPath::Route && FailedUpgradeBarred(f.failed, f.sinceFailedMs)) return AutoExit::RouteBarred;
+    if (path == ApplyPath::None && !f.inputs && !f.retryDue && !f.partSame && CostPathWaits(f.cost)) return AutoExit::CostWaits;
+    return AutoExit::Apply;
+}
+
 }  // namespace pm::step

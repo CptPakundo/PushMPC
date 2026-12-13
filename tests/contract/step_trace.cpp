@@ -959,7 +959,13 @@ LOGIC_MODULE(step_gates)
     const auto tick = [](bool judged, bool flushed, bool running, int grace, uint64_t pres, uint64_t late, bool hold) { pm::step::TickFacts f; f.judged = f.lock = judged; f.flushed = flushed; f.w.running = running; f.w.grace = grace; f.w.w.pres = pres; f.w.w.late = late; f.w.w.holdExcused = hold; f.m.pres = pres; f.m.late = late; return pm::step::TickDecide({}, f); };
     const auto is = [](const pm::step::TickOut& o, pm::step::Exit x, const char* why, int feed) { return o.exit == x && o.feed == feed && std::string_view(o.why ? o.why : "") == why; };
     using pm::step::Exit;
+    // a10 (S2b): the Auto tick's exits (pm::step::AutoGate): the facts as named, the rest at their passing defaults
+    using AX = pm::step::AutoExit; const auto ag = [](auto set) { pm::step::AutoFacts f; set(f); return pm::step::AutoGate(f); };
+    const auto nrKeep = [] { for (int m = 0; m < 16; ++m) { const bool i = m & 1, r = m & 2, g = m & 4, n = m & 8; if (pm::step::NrKeepDue(i, r, g, n) != (n && !i && !r && !g)) return false; } return true; };
     const YesNoRow yn[] = {
+        { "auto: the gates in the loop's order", ag([](auto&) {}) == AX::Apply && ag([](auto& f) { f.quick = true; f.display = false; }) == AX::Quick && ag([](auto& f) { f.dropped = f.stale = true; }) == AX::Dropped && ag([](auto& f) { f.stale = f.upgradeBack = true; }) == AX::Stale && ag([](auto& f) { f.lateral = true; f.upgradeHeld = true; }) == AX::Lateral, true },
+        { "auto: the NR keep is the NR cut path (all 16 input cases)", nrKeep(), true },
+        { "auto: the route's failed-upgrade bar only on the route path, the cost wait only on the regular path", ag([](auto& f) { f.routeDue = f.failed = true; f.partSame = false; }) == AX::RouteBarred && ag([](auto& f) { f.partSame = false; }) == AX::CostWaits && ag([](auto& f) { f.routeDue = true; f.partSame = false; }) == AX::Apply && ag([](auto& f) { f.inputs = f.failed = true; f.partSame = false; }) == AX::Apply, true },
         { "tick: not judged before the flush (history reset)", is(tick(false, true, true, 0, 10, 0, false), Exit::NotJudged, "not judged: admission off, single multiplier, reloading or not active (history reset)", -1), true },
         { "tick: the flush before the window (a flushed tick that is not running is a flush)", is(tick(true, true, false, 0, 10, 0, false), Exit::Flush, "flush or rate change (history reset)", -1), true },
         { "tick: a grace window left out (not severe); a late window after a held pair left out apart (feed 0)", is(tick(true, false, true, 2, 10, 1, false), Exit::Grace, "grace window, left out (not severe)", 2) && is(tick(true, false, true, 0, 10, 1, true), Exit::HoldExcuse, "left out: hold excuse", 0), true },
