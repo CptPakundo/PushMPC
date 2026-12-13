@@ -2,8 +2,8 @@
   Headless checks of Setup's Auto plan and capture mode (pushmpc-install.ps1 autoplan, pushmpc-capture.ps1), in a scratch
   folder: no GPU, no player, nothing of the user's touched (HKCU writes are skipped with -NoRegister).
     test-autoplan.ps1 [-Scratch <dir>]
-  Checks: the GPU family per adapter name (pushcore's familyOf rules), the frame generation order and upscaler per
-  family, the AMD FSR SDK 2.4 offer, pmml.txt from the TensorRT-RTX EP, from a pmml-autobench.json measurement, removed
+  Checks: the frame generation order and upscaler per family (the family per adapter name is tests/setup_family_test.ps1's),
+  the AMD FSR SDK 2.4 offer, pmml.txt from the TensorRT-RTX EP, from a pmml-autobench.json measurement, removed
   again when DirectML is the choice, and capture mode's Start menu entry made and removed.
 #>
 # -NoWindow: skip the two checks that open a charmap window (a run that must show nothing on screen)
@@ -28,7 +28,8 @@ function Get-Plan([string]$gpu, [string]$dir, [string[]]$more = @()) {
 if (Test-Path $Scratch) { Remove-Item $Scratch -Recurse -Force }
 New-Item -ItemType Directory -Force $Scratch | Out-Null
 
-# 1. family and route per adapter (vendor:device:name as Win32_VideoController reports them)
+# 1. route per adapter (vendor:device:name as Win32_VideoController reports them); the family column only names the case
+#    and keys the FSR SDK 2.4 offer (setup_family_test.ps1 checks the family itself)
 $cases = @(
     @('10DE:2B85:NVIDIA GeForce RTX 5090', 'RTX 50', 'NVIDIA VFG', 'RTX Video Super Resolution'),
     @('10DE:2684:NVIDIA GeForce RTX 4090', 'RTX 40', 'NVIDIA VFG', 'RTX Video Super Resolution'),
@@ -48,9 +49,8 @@ $cases = @(
 )
 foreach ($c in $cases) {
     $p = Get-Plan $c[0] (Join-Path $Scratch 'none')
-    Test-That ($p['family'] -eq $c[1]) "$($c[0].Split(':')[2]): family $($p['family']) (want $($c[1]))"
-    if ($c[2]) { Test-That ($p['directshow'] -like "*$($c[2])*" -and $p['directshow'] -like "*$($c[3])*") "  route: $($p['directshow'])" }
-    else { Test-That ($p['directshow'] -like '*none found*' -and $p['mpv'] -like 'portable*') "  no hardware GPU: $($p['directshow']) / $($p['mpv'])" }
+    if ($c[2]) { Test-That ($p['directshow'] -like "*$($c[2])*" -and $p['directshow'] -like "*$($c[3])*") "$($c[0].Split(':')[2]) ($($c[1])) route: $($p['directshow'])" }
+    else { Test-That ($p['directshow'] -like '*none found*' -and $p['mpv'] -like 'portable*') "$($c[0].Split(':')[2]): no hardware GPU: $($p['directshow']) / $($p['mpv'])" }
     $offer = $c[1] -in 'RX 6000', 'RX 7000', 'RX 9000'
     Test-That (($p['fsrSdk240'] -like 'on:*') -eq $offer) "  FSR SDK 2.4: $($p['fsrSdk240'])"
 }

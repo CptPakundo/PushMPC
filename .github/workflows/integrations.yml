@@ -22,7 +22,7 @@
 # win-build makes the filter and pushmpc_vs.dll from this commit; the jobs that install the release take release_run, else the newest run's
 # artifact (skipped with a notice when there is none).
 # ==== setup: the one-step Setup per OS
-#   autoplan      Setup's Auto plan and capture mode against simulated GPUs (scripts/test-autoplan.ps1), Windows
+#   autoplan      Setup's Auto plan and capture mode against simulated GPUs (scripts/test-autoplan.ps1; the family per name: tests/setup_family_test.ps1), Windows
 #                 PowerShell 5.1 and PowerShell 7; setup.sh's plan per GPU under sh and dash
 #   release       (dispatch with build_release) the release.yml build of this commit, which makes PushMPC-Setup.exe
 #   win-setup     PushMPC-Setup.exe /S on windows-2025 with players installed from their packages (MPC-HC, VLC, KMPlayer):
@@ -56,7 +56,7 @@ on:
   push:
     branches: ['track/**']   # each group names its own below (job pick)
     paths: ['integrations/**', 'logic/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_gpu.ps1', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
-            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml',
+            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'tests/setup_family_test.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml',
             'app/**', 'schema/**', 'platform/**', 'filter/src/PushMpcSettings.h', 'pushmpc/include/**', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd', '.github/actions/apt/**']
 
 concurrency:
@@ -94,7 +94,7 @@ jobs:
           else
             scripts/ci-changes.sh \
             'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** logic/** packaging/** scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
-            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pushmpc-capture.ps1 scripts/pm_names.* scripts/pm_gpu.ps1 scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml' \
+            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pushmpc-capture.ps1 scripts/pm_names.* scripts/pm_gpu.ps1 scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 tests/setup_family_test.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml' \
             'companion|push|track/*|app/* logic/* platform/* filter/src/PushMpcSettings.h pushmpc/include/* engine/include/* cmake/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
           fi
 
@@ -1581,6 +1581,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Setup's GPU family per adapter name (the one table, as the core)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup_family_test.ps1
       - name: Auto plan and capture mode (Windows PowerShell 5.1)
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-autoplan.ps1
