@@ -7,7 +7,7 @@
 // (schema/settings.json -> logic/settings/settings_table.h, ARC1 2.2 stage b; its core column -> core_wire_table.h,
 // its routes and the app's layout, schema/layout.json -> the app's pm_settings.js) and the Auto policy data (schema/auto/ ->
 // logic/auto/policy_builtin.h, embedded as exact bytes), the tables inside mpv's Lua scripts (settings.json scripts,
-// schema/colour.json: marked blocks, the rest of those files is hand-written). `node schema/gen.js` writes what is stale; `--check` only
+// schema/colour.json: marked blocks, the rest of those files is hand-written), the GPU family table (schema/gpu.json -> gpu_table.h, pm_gpu.ps1). `node schema/gen.js` writes what is stale; `--check` only
 // compares (exit 1 when any output is stale or a table breaks its contract); stale() is the same check for tests.
 // Outputs are LF, byte-exact, so the check is the same on every OS.
 'use strict';
@@ -803,12 +803,48 @@ function genSettingsAbi(t) {
         ...R.flatMap((x) => x.abi.map(([w, s]) => `#define PM_${x.option.toUpperCase()}_${w.toUpperCase()} ${s}`)), '#endif', ''].join('\n');
 }
 
+// the GPU family table (schema/gpu.json): the core's rows (included by caps.h after its GpuFamily enum) and Setup's (rows + Get-GpuFamily)
+const GHEAD = head('schema/gpu.json', 'gpu.json');
+function gpuTable() {
+    const g = JSON.parse(fs.readFileSync(path.join(root, 'schema/gpu.json'), 'utf8')), ids = g.families.map((f) => f.id);
+    const fam = (id) => (ids.includes(id) ? id : fail(`gpu.json: unknown family ${id}`)), name = (id) => g.families[ids.indexOf(fam(id))].name;
+    if (g.names.some((r) => r.keys.length > 3)) fail('gpu.json: a names row holds at most 3 keys');
+    const first = [...Array(10).keys()].map((d) => (g.rx.first[d] ? fam(g.rx.first[d]) : 'kFamUnknown'));
+    const h = [`// ${GHEAD}`, '// The one GPU family table: adapter PCI vendor id + name -> family (rules in schema/gpu.json). Included by caps.h after',
+        '// its GpuFamily enum (= PUSHCORE_FAMILY_*): FamilyOf, FamilyName, HlxFsr4Of and HardwareGpu read it; Setup reads scripts/pm_gpu.ps1.',
+        '#pragma once', '', 'namespace gpu {', ...ids.map((id, i) => `static_assert(${id} == ${i});`),
+        'struct Family { const wchar_t* name; int hlxFsr4; };', 'inline constexpr Family kFamilies[] = {   // index = GpuFamily',
+        ...g.families.map((f) => `    { L"${cEsc(f.name)}", ${f.hlxFsr4 || 0} },`), '};',
+        'struct NameRow { uint32_t vendor, family; const wchar_t* keys[3]; };   // the first row whose vendor matches and whose name holds a key',
+        'inline constexpr NameRow kNames[] = {', ...g.names.map((r) => `    { ${r.vendor}, ${fam(r.family)}, { ${r.keys.map((k) => `L"${cEsc(k)}"`).join(', ')} } },`), '};',
+        'struct VendorRow { uint32_t vendor, family; };   // else the vendor\'s family', 'inline constexpr VendorRow kVendors[] = {',
+        ...Object.entries(g.vendors).map(([v, f]) => `    { ${v}, ${fam(f)} },`), '};',
+        `inline constexpr uint32_t kRxVendor = ${g.rx.vendor}, kRxDigits = ${g.rx.digits}, kOther = ${fam(g.other)};   // RX + a kRxDigits-digit model number: its first digit`,
+        `inline constexpr uint32_t kRxFirst[10] = { ${first.join(', ')} };`,
+        `inline constexpr bool Hardware(uint32_t vendor) { return ${g.software.map((v) => `vendor != ${v}`).join(' && ')}; }`, '}', ''];
+    const ps = [`# ${GHEAD}`, '# Dot-source: . "$PSScriptRoot\\pm_gpu.ps1"; then Get-GpuFamily $gpu (.Name, .Vendor): the core\'s family name, \'none\' without a',
+        '# hardware GPU; $PmGpuFamilies[<name>].hlxFsr4: the HLX FSR 4 network the core\'s self-test tries there (2 Full, 1 Lite, 0 none).',
+        '$PmGpuFamilies = [ordered]@{', ...g.families.map((f) => `    ${psEsc(f.name)} = @{ hlxFsr4 = ${f.hlxFsr4 || 0} }`), '}',
+        '$PmGpuNames = @(', ...g.names.map((r) => `    @{ Vendor = ${r.vendor}; Family = ${psEsc(name(r.family))}; Keys = @(${r.keys.map(psEsc).join(', ')}) }`), ')',
+        `$PmGpuRx = @{ Vendor = ${g.rx.vendor}; Digits = ${g.rx.digits}; First = @{ ${Object.entries(g.rx.first).map(([d, f]) => `'${d}' = ${psEsc(name(f))}`).join('; ')} } }`,
+        `$PmGpuVendors = @{ ${Object.entries(g.vendors).map(([v, f]) => `${v} = ${psEsc(name(f))}`).join('; ')} }`,
+        `$PmGpuSoftware = @(${g.software.join(', ')})`,
+        'function Get-GpuFamily($g) {',
+        '    $v = [int]$g.Vendor; $n = "$($g.Name)".ToUpperInvariant()',
+        "    if ($v -in $PmGpuSoftware) { return 'none' }",
+        '    foreach ($r in $PmGpuNames) { if ($r.Vendor -eq $v -and @($r.Keys | Where-Object { $n.Contains($_) }).Count) { return $r.Family } }',
+        "    if ($v -eq $PmGpuRx.Vendor) { foreach ($m in [regex]::Matches($n, 'RX[ \\t]*([0-9]+)')) { $d = $m.Groups[1].Value; if ($d.Length -eq $PmGpuRx.Digits -and $PmGpuRx.First.Contains(\"$($d[0])\")) { return $PmGpuRx.First[\"$($d[0])\"] } } }",
+        '    if ($PmGpuVendors.ContainsKey($v)) { return $PmGpuVendors[$v] }',
+        `    return ${psEsc(name(g.other))}`, '}', ''];
+    return { 'logic/auto/gpu_table.h': h.join('\n'), 'scripts/pm_gpu.ps1': ps.join('\n') };
+}
+
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
 const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()), 'logic/settings/settings_abi.h': genSettingsAbi(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
-    'logic/auto/policy_builtin.h': genPolicy(), [settingsTable().kodi.file]: genKodiXml(settingsTable()) });
+    'logic/auto/policy_builtin.h': genPolicy(), [settingsTable().kodi.file]: genKodiXml(settingsTable()), ...gpuTable() });
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });
 

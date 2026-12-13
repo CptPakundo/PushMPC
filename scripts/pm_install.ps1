@@ -654,7 +654,7 @@ function Test-XessWanted {
     if ($off -ge 2) { return $false }
     if ($GpuVendor -eq 'Intel') { return $true }
     # no RTX (DLSS-G / VFG / RTX VSR) and no RX 6000+ (FSR 4.1 upscaling): XeSS is a candidate there, measured by Auto
-    return (Get-GpuFamily (Get-GpuInfo)) -in @('GTX', 'RX 5000', 'Radeon', 'other')
+    return (Get-GpuFamily (Get-GpuInfo)) -in @('GTX', 'RX 5000', 'Radeon', 'other GPU')
 }
 function Add-XessSdk([string]$dest) {
     if (-not (Test-XessWanted)) { return }
@@ -729,7 +729,8 @@ function Add-DlssgPort([string]$dest) {
 # HelixSR 3.4.1 (community, HelixSR Freeware License: free use; PushMPC does not redistribute it, Setup fetches the official
 # release on this PC, its pinned files only: runtime-pins.json HelixSR) into runtime_local\community\helixsr:
 #   its frame generation (2x-6x) on GPUs without DLSS-G / VFG (GTX, Radeon, Intel; unlock HelixFg);
-#   HLX FSR 4 (AMD's FSR 4 network as compute shaders) as the FSR upscaler on RX 5000 (Full) and GTX (Lite; unlock HlxFsr4).
+#   HLX FSR 4 (AMD's FSR 4 network as compute shaders) as the FSR upscaler where schema/gpu.json says (RX 5000 and older Radeons
+#   Full, GTX Lite; unlock HlxFsr4).
 # pushcore runs each only after its self-test on the card; a failure falls back (FSR FG / PushFlow; AMD's FSR 3.1).
 # Off: -ExperimentalExtras No, PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1, or HKCU\Software\PushMPC\Unlocks HelixFg / HlxFsr4 = 0.
 # RIFE (Veyra's DirectML RIFE, SDR, 2X / 3X): the engine looks for DirectML.dll + onnxruntime.dll and the models only in
@@ -771,11 +772,10 @@ function Add-RifeRuntime([string]$dest) {
     if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $($src.Dir); RIFE 4.26 for 2X, 4.22 lite for 3X)" }
     else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update)" }
 }
-function Get-HelixSrParts([string]$fam) {   # the HelixSR parts a GPU family uses, before the unlock switches
-    $parts = @()
-    if ($fam -in 'GTX', 'RX 9000', 'RX 7000', 'RX 6000', 'RX 5000', 'Radeon', 'Intel', 'other') { $parts += 'Fg' }
-    if ($fam -eq 'RX 5000') { $parts += 'Fsr4Full' } elseif ($fam -eq 'GTX') { $parts += 'Fsr4Lite' }
-    return $parts
+# the HelixSR parts a GPU family uses, before the unlock switches, by the core's rules: frame generation on a hardware GPU without RTX
+# (PushCoreGpu.cpp helixFgGpu), the HLX FSR 4 network the family's self-test tries (schema/gpu.json hlxFsr4: 2 Full, 1 Lite)
+function Get-HelixSrParts([string]$fam) {
+    return @(if ($fam -ne 'none' -and $fam -notlike 'RTX*') { 'Fg' }) + @(@('', 'Fsr4Lite', 'Fsr4Full')[[int]$PmGpuFamilies[$fam].hlxFsr4] | Where-Object { $_ })
 }
 function Add-HelixSr([string]$dest) {
     if ($ExperimentalExtras -eq 'No') { return }
@@ -1417,27 +1417,6 @@ function Get-GpuInfo {
     if ($list.Count) { return $list[0] }   # e.g. Microsoft Basic Display Adapter (a runner, a VM)
     return [pscustomobject]@{ Name = ''; Vendor = 0; Device = 0; Driver = ''; Source = 'none' }
 }
-function Get-GpuFamily($g) {
-    $n = "$($g.Name)"
-    switch ([int]$g.Vendor) {
-        0x10DE {
-            if ($n -match 'RTX 50|Blackwell|RTX PRO') { return 'RTX 50' }
-            if ($n -match 'RTX 40|Ada') { return 'RTX 40' }
-            if ($n -match 'RTX 30|RTX A') { return 'RTX 30' }
-            if ($n -match 'RTX 20|TITAN RTX|Quadro RTX') { return 'RTX 20' }
-            if ($n -match 'RTX') { return 'RTX 40' }   # an unknown RTX name: a newer card (pushcore's rule)
-            return 'GTX'
-        }
-        0x1002 {
-            foreach ($m in [regex]::Matches($n, '(?i)rx\s*(\d)')) { switch ($m.Groups[1].Value) { '9' { return 'RX 9000' } '7' { return 'RX 7000' } '6' { return 'RX 6000' } '5' { return 'RX 5000' } } }
-            return 'Radeon'
-        }
-        0x8086 { return 'Intel' }
-        0 { return 'none' }
-        0x1414 { return 'none' }   # Microsoft Basic Display Adapter / WARP: no hardware GPU
-        default { return 'other' }
-    }
-}
 function Test-Gtx16($g) { $g.Vendor -eq 0x10DE -and (($g.Device -ge 0x2180 -and $g.Device -le 0x21DF) -or ($g.Device -ge 0x1F80 -and $g.Device -le 0x1FBF) -or "$($g.Name)" -match 'GTX ?16|MX[45]50') }
 function Test-Nvofa($g, [string]$fam) {
     if ($g.Vendor -ne 0x10DE) { return $false }
@@ -1677,7 +1656,7 @@ function Get-AutoPlan {
         'RX 9000' { 'PushFlow, then FSR 3.1 / FSR 4 frame generation, AMD FRC' }
         { $_ -in 'RX 7000', 'RX 6000', 'RX 5000', 'Radeon' } { 'PushFlow, then FSR 3.1 FG, AMD FRC' }
         'Intel' { 'PushFlow, then FSR 3.1 FG (XeSS-FG and Intel VPL interpolation after their self-tests)' }
-        'other' { 'PushFlow, then FSR 3.1 FG' }
+        'other GPU' { 'PushFlow, then FSR 3.1 FG' }
         default { '' }
     }
     $sr = switch ($fam) {
@@ -1688,7 +1667,7 @@ function Get-AutoPlan {
         'RX 6000' { 'FSR 4.1 INT8 through AMD FSR SDK 2.4 (offered by Setup) with AMD driver 26.10.1 or newer; FSR 3.1 with an older driver or without the SDK' }
         { $_ -in 'RX 5000', 'Radeon' } { 'FSR' }
         'Intel' { 'NIS (Intel VPL super resolution after its self-test)' }
-        'other' { 'NIS' }
+        'other GPU' { 'NIS' }
         default { '' }
     }
     $pushflow = Test-Path -LiteralPath (Join-Path (Join-Path $InstallDir 'runtime') $PushFlow.Rel)

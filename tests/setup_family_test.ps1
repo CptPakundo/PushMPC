@@ -3,7 +3,7 @@
 # Run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\setup_family_test.ps1 (prints this PC's adapter too; reads only)
 $ErrorActionPreference = 'Stop'
 $scripts = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts'
-. (Join-Path $scripts 'pm_install.ps1')
+. (Join-Path $scripts 'pm_gpu.ps1'); . (Join-Path $scripts 'pm_install.ps1')   # as Setup loads them
 $rows = @(   # name, PCI vendor id, the core's family, the HelixSR parts that family uses
     @('AMD Radeon RX 580', 0x1002, 'Radeon', 'Fg Fsr4Full'), @('AMD Radeon RX 640', 0x1002, 'Radeon', 'Fg Fsr4Full'),
     @('Radeon RX Vega 64', 0x1002, 'Radeon', 'Fg Fsr4Full'), @('Radeon RX 480', 0x1002, 'Radeon', 'Fg Fsr4Full'),

@@ -384,7 +384,7 @@ int main()
         auto d6 = DecideUnlock(Unlock::ZludaVsr, UnlockMode::Auto, false, L"needs an RX 7000 or RX 9000", pass);
         check(!d6.on && !d6.runSelfTest, L"not eligible: never on, no self-test", d6.why);
         // C6a: HLX FSR 4 follows the self-test, not the card's name: the family table says which network is tried, the result decides
-        auto hlx = [&](uint32_t v, const wchar_t* n, const SelfTest& t) { const int k = pm::FactsOf(pm::FamilyOf(v, n)).hlxFsr4; return k * DecideUnlock(Unlock::HlxFsr4, UnlockMode::Auto, true, L"", t).on; };
+        auto hlx = [&](uint32_t v, const wchar_t* n, const SelfTest& t) { const int k = pm::HlxFsr4Of(pm::FamilyOf(v, n)); return k * DecideUnlock(Unlock::HlxFsr4, UnlockMode::Auto, true, L"", t).on; };
         check(pm::FamilyOf(0x1002, L"AMD Radeon RX 580") == kAmdOther && pm::FamilyOf(0x1002, L"AMD Radeon RX 640") == kAmdOther && pm::FamilyOf(0x1002, L"AMD Radeon RX 5700 XT") == kRdna1
               && hlx(0x1002, L"AMD Radeon RX 580", pass) == 2 && !hlx(0x1002, L"AMD Radeon RX 580", fail) && !hlx(0x1002, L"AMD Radeon RX 5700 XT", fail) && hlx(0x1002, L"AMD Radeon RX 5700 XT", pass) == 2
               && hlx(0x10DE, L"NVIDIA GeForce GTX 1060", pass) == 1 && !hlx(0x1002, L"AMD Radeon RX 7900 XTX", pass) && !hlx(0x10DE, L"NVIDIA GeForce RTX 5090", pass) && !hlx(0x8086, L"Intel(R) Arc(TM) B580 Graphics", pass),

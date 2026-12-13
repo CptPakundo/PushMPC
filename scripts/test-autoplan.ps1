@@ -43,7 +43,7 @@ $cases = @(
     @('1002:731F:AMD Radeon RX 5700 XT', 'RX 5000', 'AMD FRC', 'FSR'),
     @('1002:164E:AMD Radeon(TM) Graphics', 'Radeon', 'AMD FRC', 'FSR'),
     @('8086:56A0:Intel(R) Arc(TM) A770 Graphics', 'Intel', 'XeSS-FG', 'NIS'),
-    @('5143:0C36:Qualcomm(R) Adreno(TM) X1-85 GPU', 'other', 'PushFlow', 'NIS'),
+    @('5143:0C36:Qualcomm(R) Adreno(TM) X1-85 GPU', 'other GPU', 'PushFlow', 'NIS'),
     @('1414:008C:Microsoft Basic Display Adapter', 'none', '', '')
 )
 foreach ($c in $cases) {

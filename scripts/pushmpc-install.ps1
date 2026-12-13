@@ -219,13 +219,17 @@ if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (a
 $PlayersFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_players.ps1'
 if (-not (Test-Path -LiteralPath $PlayersFile)) { Fail "pm_players.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $PlayersFile
+# the GPU family table (schema/gpu.json via gen.js, the core's own rows), staged beside the names table: Get-GpuFamily
+$GpuFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_gpu.ps1'
+if (-not (Test-Path -LiteralPath $GpuFile)) { Fail "pm_gpu.ps1 is missing next to ${NamesFile}: run the Setup again" }
+. $GpuFile
 # the pinned downloads (hash, pin check, fetch, unpack), staged beside the names table; the workflows load the same file
 $FetchFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_fetch.ps1'
 if (-not (Test-Path -LiteralPath $FetchFile)) { Fail "pm_fetch.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $FetchFile
 # what travels with this script in every package (flat, beside it; paths from the repo's scripts folder), and Setup's parts,
 # loaded here into this scope: the shared part (scripts/pm_install*.ps1) and one part per player route (routes/<host>/install)
-$InstallerFiles = @('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_fetch.ps1', 'runtime-pins.json', 'pm_install.ps1', '..\routes\dshow\install\pm_install_dshow.ps1')
+$InstallerFiles = @('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_gpu.ps1', 'pm_fetch.ps1', 'runtime-pins.json', 'pm_install.ps1', '..\routes\dshow\install\pm_install_dshow.ps1')
 foreach ($setupPart in @($InstallerFiles -like '*pm_install*.ps1')) {
     $setupPartFile = @((Join-Path $PSScriptRoot (Split-Path -Leaf $setupPart)), (Join-Path $PSScriptRoot $setupPart)) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $setupPartFile) { Fail "$(Split-Path -Leaf $setupPart) is missing next to ${PSCommandPath}: run the Setup again" }
