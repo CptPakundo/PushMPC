@@ -1,8 +1,20 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f321e851..9ac61916 100644
+index f321e851..6e22be92 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2523,3 +2523,4 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
+@@ -1467,8 +1467,9 @@ include_directories(${FFMPEG_INCLUDE_DIRS})
+   endif()
+   string(REPLACE "${_amd_nr_open}"
+     "ring_->queue(),0x1002 /* identity fixture only */,instance->model.performance))return false;" _amd_nr_graph "${_amd_nr_graph}")
+-  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/amd-nr-graph-test")
+-  file(WRITE "${CMAKE_BINARY_DIR}/amd-nr-graph-test/EnhanceGraph.cpp" "${_amd_nr_graph}")
++  # Copied only when the content changed: a rewrite at every configure would make the built test read as stale.
++  file(WRITE "${CMAKE_BINARY_DIR}/amd-nr-graph-test/EnhanceGraph.cpp.in" "${_amd_nr_graph}")
++  configure_file("${CMAKE_BINARY_DIR}/amd-nr-graph-test/EnhanceGraph.cpp.in" "${CMAKE_BINARY_DIR}/amd-nr-graph-test/EnhanceGraph.cpp" COPYONLY)
+   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VEYRA_AMD_NR_TEST_GRAPH_SOURCE}")
+   add_executable(veyra_amd_nr_graph_tests tests/integration/LmxxfNrGraphTests.cpp src/engine/EffectChain.cpp "${CMAKE_BINARY_DIR}/amd-nr-graph-test/EnhanceGraph.cpp")
+   target_compile_features(veyra_amd_nr_graph_tests PRIVATE cxx_std_20)
+@@ -2523,3 +2524,4 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
      target_link_options(${engine_test} PRIVATE /STACK:8388608)
    endif()
  endforeach()

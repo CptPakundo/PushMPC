@@ -7,6 +7,8 @@ name: test clips
 description: The public test clip set in one cached folder; fetched from its source only on a cache miss
 outputs:
   dir: { description: 'folder with <name>.y4m for every name of the clip list', value: '${{ steps.key.outputs.dir }}' }
+  pmml: { description: 'the names pmml uses, in list order, space-separated', value: '${{ steps.key.outputs.pmml }}' }
+  frames: { description: 'frames held in each clip file', value: '${{ steps.key.outputs.frames }}' }
 runs:
   using: composite
   steps:
@@ -16,7 +18,7 @@ runs:
         set -euo pipefail
         q() { jq -r "$1" "$GITHUB_ACTION_PATH/clips.json" | tr -d '\r'; }
         d=~/.cache/pm-test-clips; command -v cygpath > /dev/null && d=$(cygpath -m "$d")
-        echo "dir=$d" >> "$GITHUB_OUTPUT"
+        echo "dir=$d" >> "$GITHUB_OUTPUT"; echo "pmml=$(q '.pmml | join(" ")')" >> "$GITHUB_OUTPUT"; echo "frames=$(q .frames)" >> "$GITHUB_OUTPUT"
         echo "key=test-clips-v1-$(q '"\(.frames)-\(.names | join("-"))"')" >> "$GITHUB_OUTPUT"
     - id: cache
       uses: actions/cache/restore@v4

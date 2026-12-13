@@ -7,7 +7,7 @@
 set -eu
 r=$1
 h=$(git -C "$r" ls-tree -r HEAD -- \
-      filter logic platform pushmpc updater patches cmake \
+      filter logic base schema platform pushmpc updater patches cmake \
       routes/dshow routes/vapoursynth/src engine engines app/updater \
       routes/vapoursynth/CMakeLists.txt routes/vapoursynth/src engines routes/vapoursynth/stub routes/vapoursynth/third_party \
       integrations/mpv/content-helper \

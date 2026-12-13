@@ -291,16 +291,6 @@
       "what": "pmml's own small graphs (pmml/scripts/make_graphs.py, GPL-3.0): pack (full-size frames -> the network's padded input), synth (rebuild at full size from the network's grids and mask, and 'flow once, synthesize many' for further timesteps). Generated at build time; deterministic."
     }
   },
-  "clips": {
-    "what": "Public test clips for the correctness and quality checks (CI only): Xiph derf 720p50 Y4M (the first 24 frames by an HTTP range; one frame is 1382406 bytes)",
-    "frames": 24,
-    "names": [
-      "ducks_take_off",
-      "park_joy",
-      "in_to_tree"
-    ],
-    "url": "https://media.xiph.org/video/derf/y4m/{name}_420_720p50.y4m"
-  },
   "upstream": [
     {"name": "ONNX Runtime (core)", "pinned": "/onnxruntime/core/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/index.json", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\"", "hold": "newest inside the TensorRT-RTX EP 0.5 test matrix (ORT 1.25-1.30)"},
     {"name": "ONNX Runtime (macOS x64)", "pinned": "/onnxruntime/core/platforms/osx-x64/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/index.json", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\"", "hold": "1.23.2 is the last x86_64 macOS build in every source checked (12-08: Microsoft's GitHub releases, NuGet and PyPI ship arm64 only from 1.24.1; Homebrew has no Intel macOS bottle; conda-forge osx-64 stops at 1.22.2)"},

@@ -17,6 +17,8 @@ on:
       - 'routes/dshow/**'
       - 'routes/dshow/**'
       - 'logic/**'
+      - 'base/**'
+      - 'schema/**'
       - 'platform/**'
       - 'engine/**'
       - 'engine/**'

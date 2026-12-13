@@ -89,7 +89,7 @@ private:
     double a_ = 0, d_ = 1.0 / 24, delay_ = 0, late_ = 0, lastTime_ = 0, lastPos_ = -1e18, lastT_ = 0;
     uint64_t lastIdx_ = 0, segStart_ = 0;
     int n_ = 0;
-    bool restarted_ = false;
+    bool measured_ = false;   // a step measured one interval: later steps round against it (Add)
 };
 
 // ------------------------------------------------------------------------------------------------ pacing
