@@ -1,0 +1,102 @@
+# arc-move-map.txt: the folder layout move (architecture section 2.1), read by scripts/arc-move.py.
+# Every top-level entry of the release line is listed: "<old> -> <new>" (moved with git mv) or "<old> stays".
+# Longest old prefix wins, so a sub-folder move (vsplugin/engines) is listed beside its parent.
+# "loose <glob>": files whose path tokens are rewritten even when the path is not tracked (ignore files).
+# "literal <glob> <old> => <new>": an exact text replacement for a bare folder name the path resolver cannot see.
+# Lines starting with # are comments.
+
+# routes: thin adapters, one per host
+filter -> routes/dshow
+vsplugin -> routes/vapoursynth
+mpvnative -> routes/mpv
+vlcplugin -> routes/vlc
+kodiaddon -> routes/kodi
+capture -> routes/capture
+
+# engine: the Windows GPU core (ABI header, core, vendor stages); the engine patch stays at patches/engine
+pushmpc -> engine
+# engines: the non-Windows engine back ends the VapourSynth, mpv, Kodi and capture routes share
+vsplugin/engines -> engines
+
+# app: companion app, installer, updater
+installer -> app/installer
+updater -> app/updater
+
+# stays (no target named in the architecture; orchestrator may give one later by editing this file)
+.gitattributes stays
+.github stays
+.gitignore stays
+CHANGELOG.md stays
+Formula stays
+LICENSE stays
+README.md stays
+release-manifest.example.json stays
+app stays
+assets stays
+cmake stays
+docs stays
+logic stays
+platform stays
+schema stays
+scripts stays
+tests stays
+integrations stays
+packaging stays
+patches stays
+pmml stays
+
+loose .gitignore
+loose **/.gitignore
+loose .gitattributes
+
+# build outputs CMake and CI create inside a moved source folder move with it
+out */bin
+out */bin/*
+out */build*
+# a bare folder name (no separator) is rewritten only after these contexts (the "|" ends a context with a trailing space)
+bare -S |
+bare working-directory: |
+bare cd |
+bare _CSRC=
+# files included by another folder's CMake resolve relative paths against the includer
+base capture/capture.cmake vsplugin
+bare "dir": "
+# the strict "app" names scope is the companion app UI only (installer and updater moved under app/ are migrated code)
+literal schema/names.json "strictDirs": ["app", => "strictDirs": ["app/ui",
+# a strict scope keeps the files it covered: filter's kRegRoot row leaves out routes/dshow/install (there before the move), and the
+# routes kSettingsKey row (new code only) leaves out the moved-in tools and tests (filter/tools, vsplugin/tests were never strict)
+literal schema/names.json { "dir": "routes/dshow", "ids": ["kRegRoot"] } => { "dir": "routes/dshow/src", "ids": ["kRegRoot"] }, { "dir": "routes/dshow/tools", "ids": ["kRegRoot"] }, { "file": "routes/dshow/CMakeLists.txt", "ids": ["kRegRoot"] }
+literal schema/names.json { "dir": "routes", "ids": ["kSettingsKey"], "code": true } => { "dir": "routes/dshow/src", "ids": ["kSettingsKey"], "code": true }
+# a path relative to the generated file's folder (logic/settings) inside the generator, and a file-name prefix in the structure parts
+literal schema/gen.js "../../pushmpc/include/pushmpc/eabi_gates.h" => "../../engine/include/pushmpc/eabi_gates.h"
+literal scripts/structure.json "pushmpc/include/pushmpc/pm_names" => "engine/include/pushmpc/pm_names"
+# a token behind a shell variable or mount: "root" = the repo root (definitions: ROOT/REPO/root = the checkout, docker -v "$PWD:/w",
+# workflow $PWD = the workspace), "dir" = the file's own folder (here/HERE=$(cd "$(dirname "$0")" && pwd))
+anchor $ROOT/ root
+anchor ${ROOT}/ root
+anchor $REPO/ root
+anchor $root/ root
+anchor $PWD/ root
+anchor /w/ root
+# CI: actions/checkout "path: repo" (core.yml, release.yml, intel-video.yml, vendor-paths.yml) puts the checkout at <workspace>/repo
+anchor repo/ root
+anchor /repo/ root
+anchor $here/ dir
+anchor $HERE/ dir
+anchor $(dirname "$0")/ dir
+anchor $(dirname -- "$0")/ dir
+# PowerShell and cmd: the script's own folder ($PSScriptRoot has no trailing separator; %~dp0 has one). Every anchor is also
+# tried with "\" for "/", so one line covers $PSScriptRoot\ and repo\ too
+anchor $PSScriptRoot/ dir
+anchor ${PSScriptRoot}/ dir
+anchor %~dp0 dir
+# cmd variables set to the checkout (build-pushmpc.cmd REPO, check-vs.cmd T = %~dp0..)
+anchor %REPO%/ root
+anchor %T%/ root
+# a CMake helper whose path arguments are relative to the repository root (cmake/pm_folders.cmake prepends PM_REPO_ROOT)
+rootcall pm_folder_sources
+# a token cut at a glob star or a variable names tracked files by prefix (capture/spv/pmc_$s.h)
+cut *
+cut $
+# a CMake file included by another project names that project's root (stub build: CMAKE_SOURCE_DIR = routes/vapoursynth)
+literal engines/nvidia-linux/nvl.cmake "${CMAKE_SOURCE_DIR}/engines/nvidia-linux" => "${CMAKE_SOURCE_DIR}/../../engines/nvidia-linux"
