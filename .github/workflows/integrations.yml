@@ -19,8 +19,8 @@
 #   win-packaging   winget validate (Setup's SHA-256 from the CI release), Scoop: schema + a real install/uninstall
 #   setup-graph     the x64 Setup silently on windows-2025 and on windows-11-arm (Prism): structure, registration,
 #                   MPC-HC x64 with MPC Video Renderer must create the filter (its log), uninstall
-# win-build makes the filter and pushmpc_vs.dll from this commit; the jobs that install the release take release_run, else the newest run's
-# artifact (skipped with a notice when there is none).
+# win-build makes the filter and pushmpc_vs.dll from this commit; the jobs that install the release take release_run, else the
+# artifact of a run on this very commit (none: release-artifact fails and they do not run).
 # ==== setup: the one-step Setup per OS
 #   autoplan      Setup's Auto plan and capture mode against simulated GPUs (scripts/test-autoplan.ps1), Windows
 #                 PowerShell 5.1 and PowerShell 7; setup.sh's plan per GPU under sh and dash
@@ -50,9 +50,9 @@ on:
   workflow_dispatch:
     inputs:
       jobs: { description: 'which group', type: choice, options: [players, setup, apps, apps-linux, apps-macos, companion, all], default: players }
-      release_run: { description: 'run id of a release.yml (dry) run to test; empty = players: the newest one that still has its artifact; setup: build_release', default: '' }
+      release_run: { description: 'run id of a release.yml (dry) run to test; empty = players: the one on this commit that still has its artifact; setup: build_release', default: '' }
       build_release: { description: 'setup: without release_run, build PushMPC-Setup.exe from this commit (release.yml, about 25 min)', type: boolean, default: true }
-      hook_run: { description: 'apps-linux: run id of a mpv.yml or release.yml run with mpvnative-hook-ubuntu-24.04 (empty = release_run, else the newest one)', default: '' }
+      hook_run: { description: 'apps-linux: run id of a mpv.yml or release.yml run with mpvnative-hook-ubuntu-24.04 (empty = release_run, else the one on this commit)', default: '' }
   push:
     branches: ['track/**']   # each group names its own below (job pick)
     paths: ['integrations/**', 'logic/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
@@ -160,7 +160,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: t4-windows-bits, path: '${{ runner.temp }}/bits' }
 
-  # the run with the release artifact (Setup and the release zips): the given one, else the newest that still has it (this branch first)
+  # the run with the release artifact (Setup and the release zips): the given one, else the one on this commit; none fails here
   release-artifact:
     needs: pick
     if: needs.pick.outputs.players == 'true'
@@ -1259,7 +1259,6 @@ jobs:
   # ---------------------------------------------------------------------------------------------------- packaging, ARM64
   win-packaging:
     needs: release-artifact
-    if: needs.release-artifact.outputs.run != ''
     runs-on: windows-2025
     timeout-minutes: 30
     defaults: { run: { shell: pwsh } }
@@ -1310,7 +1309,6 @@ jobs:
   # the x64 Setup silently on x64 (baseline) and on ARM64 under Prism, then MPC-HC x64 with MPC Video Renderer on WARP
   setup-graph:
     needs: [release-artifact, win-build]
-    if: needs.release-artifact.outputs.run != ''
     strategy:
       fail-fast: false
       matrix:
@@ -1454,7 +1452,6 @@ jobs:
   # and MPC-BE creates it.
   dshow-players:
     needs: release-artifact
-    if: needs.release-artifact.outputs.run != ''
     runs-on: windows-2025
     timeout-minutes: 45
     defaults: { run: { shell: pwsh } }
@@ -2255,7 +2252,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GIVEN: ${{ inputs.hook_run || inputs.release_run }}
-        run: bash scripts/ci-find-artifact.sh mpvnative-hook-ubuntu-24.04 "$GIVEN" required
+        run: bash scripts/ci-find-artifact.sh mpvnative-hook-ubuntu-24.04 "$GIVEN"
       - uses: actions/download-artifact@v4
         with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: '${{ steps.hook.outputs.run }}', github-token: '${{ github.token }}' }
       - name: The libavfilter builds carry the layout probe (the hook built below refuses builds without it)
