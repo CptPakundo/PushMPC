@@ -707,15 +707,6 @@ static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
            (to.nr && from.nr && pm::NrSizeRank(int(to.nrSize)) > pm::NrSizeRank(int(from.nrSize))) ||   // NRS7: a larger NR work size
            (to.multiplier == from.multiplier && to.fgBackend == from.fgBackend && (to.vfgQuality > from.vfgQuality || to.fgTier > from.fgTier || (from.fgLite && !to.fgLite)));
 }
-// P258: the two differ in the hold flags and in nothing else pushcore's live path rebuilds for (PushCoreGpu.cpp
-// applySettingsLive's list; plus a higher multiplier or another sr / nr / HDR stage, which rebuild too)
-static bool HoldsOnlyRebuild(const PushCoreSettings& cur, const PushCoreSettings& next)
-{
-    return next.holdFlags != cur.holdFlags && next.fgBackend == cur.fgBackend && next.srMethod == cur.srMethod && next.fgTier == cur.fgTier &&
-           next.animationMode == cur.animationMode && next.animeSrModel == cur.animeSrModel && (next.cutGuard != 0) == (cur.cutGuard != 0) &&
-           (next.subtitleHold != 0) == (cur.subtitleHold != 0) && (next.heldFrames != 0) == (cur.heldFrames != 0) && (next.hudLock != 0) == (cur.hudLock != 0) &&
-           next.multiplier <= cur.multiplier && next.sr == cur.sr && next.nr == cur.nr && pm::NrSameDials(next, cur) && next.videoHdr == cur.videoHdr && next.srTarget == cur.srTarget && pm::wire::SameGraph(next, cur);
-}
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 {
     if (!s.enable) { SetNotes(L"off (PushMPC is off)", L"off (PushMPC is off)", L"off (PushMPC is off)", L"off (PushMPC is off)"); return; }
@@ -1317,16 +1308,11 @@ void CPushMpcFilter::AutoLoop()
         // every tick, so neither the measured-cost path nor a route switch rebuilds for them later.
         // P260: through the seamless swap when one can be tried (pm::reload::HoldsOnlyRoute; a refused or failed swap keeps
         // them as they run: HoldsSwapRefused); kept as they run here when the swap is off or was refused since the last input
-        bool holdsViaSwap = false;
-        if (!inputs && HoldsOnlyRebuild(cur, next) &&
-            pm::reload::HoldsOnlyRoute(m_cfg.seamlessReload, LegacyMode(), m_holdsSwapRefused) == pm::reload::HoldsStep::Swap) holdsViaSwap = true;
-        else if (!inputs && HoldsOnlyRebuild(cur, next)) {
-            const uint32_t wanted = next.holdFlags;
-            next.holdFlags = cur.holdFlags;
-            if (!m_holdsDeferredLogged) {
-                m_holdsDeferredLogged = true;
-                recTag(pm::kActKept), Log(std::format("Auto: holds {} -> {} need a graph rebuild: kept as they run until the next rebuild (no rebuild mid-play for them alone)", cur.holdFlags, wanted));
-            }
+        const pm::HoldsKeepOut hk = pm::HoldsKeep(cur, next, inputs, pm::reload::HoldsOnlyRoute(m_cfg.seamlessReload, LegacyMode(), m_holdsSwapRefused) == pm::reload::HoldsStep::Swap);
+        const bool holdsViaSwap = hk.swap;
+        if (hk.kept && !m_holdsDeferredLogged) {
+            m_holdsDeferredLogged = true;
+            recTag(pm::kActKept), Log(std::format("Auto: holds {} -> {} need a graph rebuild: kept as they run until the next rebuild (no rebuild mid-play for them alone)", cur.holdFlags, hk.wanted));
         }
         const bool growStep = routeGrew && !pm::SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
         if (routeGrew && !growStep) {

@@ -947,6 +947,7 @@ LOGIC_MODULE(step_gates)
     const pm::VsrStyle vStd = pm::VsrStyle::Standard; const pm::HdrBoost bOff = pm::HdrBoost::Off;
     const auto held = [](bool armed, double ms, pm::LadderPos p) { return pm::UpgradeDidNotHold(armed, ms, p); };
     const auto late = [](int64_t up, int64_t ad, bool same) { return pm::UpgradeWatchStart(up, ad, same) == ad; };
+    const auto hk = [](bool inputs, bool swap, uint32_t mult) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.holdFlags = 1; n.multiplier = mult; n.holdFlags = 9; const pm::HoldsKeepOut o = pm::HoldsKeep(c, n, inputs, swap); return std::pair{ o, n.holdFlags }; };
     const double mid = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2;
     const YesNoRow yn[] = {
         { "input: nothing moved", in(0, true, 60.0, false, CapChange::Counts), false },
@@ -1014,6 +1015,10 @@ LOGIC_MODULE(step_gates)
         { "route: a growth under Smoother Auto is decided", pm::step::RouteVerdictsOf(false, true, true, false, false).grew, true },
         { "route: a growth under a fixed Smoother is taken", pm::step::RouteVerdictsOf(false, true, false, false, false).take, true },
         { "route: a growth under a forced multiplier is taken", pm::step::RouteVerdictsOf(false, true, true, true, false).take, true },
+        { "holds alone: through the swap, unchanged", hk(false, true, 3).first.swap && hk(false, true, 3).second == 9, true },
+        { "holds alone, no swap: kept as they run", hk(false, false, 3).first.kept && hk(false, false, 3).second == 1, true },
+        { "holds alone beside an input change: nothing", hk(true, false, 3).first.kept || hk(true, false, 3).first.swap, false },
+        { "holds and a higher multiplier: nothing", hk(false, false, 4).first.kept || hk(false, false, 4).first.swap, false },
         { "route: a growth beside an input change is neither decided nor taken", pm::step::RouteVerdictsOf(false, true, true, false, true).grew || pm::step::RouteVerdictsOf(false, true, true, false, true).take, false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
