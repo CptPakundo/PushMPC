@@ -394,19 +394,6 @@ pmu::UnlockDecision gtx16VsrDecision(const DXGI_ADAPTER_DESC1& d, bool files) {
     const pmu::SelfTest t = pmu::ReadSelfTest(pmu::Unlock::Gtx16Vsr, pmu::SelfTestKey(d.VendorId, d.DeviceId, driverVersionOf(d.AdapterLuid)));
     return pmu::DecideUnlock(pmu::Unlock::Gtx16Vsr, mode, files, L"nvngx_vsr.dll is not installed", t, false, src);
 }
-// The GPUs the community DLSS-G port serves: Turing (compute capability 7.5), i.e. RTX 20 and the GTX 16 chips TU116 /
-// TU117 (no tensor cores: the same SM 7.5 instruction set, the matrix work runs on their FP16 units, as for Gtx16Vsr;
-// unproven upstream, so only the self-test decides)
-bool turingPortGpu(uint32_t vendor, uint32_t device, uint32_t fam) {
-    return fam == PUSHCORE_FAMILY_RTX20 || pmu::IsTu116(vendor, device) || pmu::IsTu117(vendor, device);
-}
-// The port's unlock on this GPU: TuringDlssg (RTX 20 / GTX 16: the port is the only DLSS-G), AmpereDlssg (RTX 30: the port
-// next to DlssgTransfusion, pmu::ChooseDlssgRoute), Count = the port does not serve this GPU
-pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
-    if (turingPortGpu(vendor, device, fam)) return pmu::Unlock::TuringDlssg;
-    if (fam == PUSHCORE_FAMILY_RTX30) return pmu::Unlock::AmpereDlssg;
-    return pmu::Unlock::Count;
-}
 pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
     const pmu::SelfTest t = pmu::ReadSelfTest(u, key);
     if (t.retest) veyra::log::info("pushcore", std::format("self-test {}: an earlier \"did not finish\" failure was cleared (before 12-08 two graphs of one player read as a crash): it runs again", pm::stored::Bytes(pmu::UnlockName(u))));
@@ -546,7 +533,8 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         set(PUSHCORE_CAP_VFG, dv.hardware, dv.available, dv.reason, dv.reason);
         if (dv.route) veyra::log::info("pushcore", std::format("unlock DmlVfg: {}", dv.available ? "available (Experimental)" : dv.reason));
     }
-    if (turingPortGpu(v, d.DeviceId, fam)) {
+    const pmu::Unlock port = pmu::DlssgPortUnlock(v, d.DeviceId, fam);   // the community DLSS-G port's unlock here (schema/gpu.json)
+    if (port == pmu::Unlock::TuringDlssg) {
         // RTX 20 / GTX 16: the community port (unlock TuringDlssg); available while its self-test is pending (the first DLSS-G
         // open runs it; a failure falls back to the next method and turns it off for this adapter + driver) or passed
         const bool files = pmport::PortFilesPresent(runtimeDir);
@@ -558,12 +546,12 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
             files ? why.c_str() : "the community DLSS-G port is not installed (Setup fetches it on RTX 20 and GTX 16 cards)");
     } else {
         // RTX 30: Transfusion's runtime, or the community port (unlock AmpereDlssg) when only that is installed
-        const bool portOnly = fam == PUSHCORE_FAMILY_RTX30 && pmport::PortFilesPresent(runtimeDir)
+        const bool portOnly = port == pmu::Unlock::AmpereDlssg && pmport::PortFilesPresent(runtimeDir)
                            && pmu::ReadUnlockMode(pmu::Unlock::AmpereDlssg) != pmu::UnlockMode::Off;
         set(PUSHCORE_CAP_DLSSG, nvidia && rtx, fileExists(runtimeDir / L"nvngx_dlssg.dll") || portOnly, "needs an NVIDIA RTX 20, 30, 40 or 50 card",
             "the DLSS-G files are not installed (nvngx_dlssg.dll)");
     }
-    if (nvidia && fam == PUSHCORE_FAMILY_RTX30) {
+    if (nvidia && port == pmu::Unlock::AmpereDlssg) {
         // RTX 30: FG Lite is the community port's DLSS-G preset C (unlock AmpereDlssg); offered once the port's self-test
         // passed on this card + driver (Auto's FG Lite tier then runs on the port, pmu::ChooseDlssgRoute)
         const bool files = pmport::PortFilesPresent(runtimeDir);
@@ -1322,7 +1310,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return PUSHCORE_OK;
     }
     LUID adapterLuid() const { const uint64_t v = ctx.adapter().luid; LUID l{}; l.LowPart = DWORD(v & 0xFFFFFFFFu); l.HighPart = LONG(v >> 32); return l; }
-    pmu::Unlock portUnlock() const { return portUnlockFor(ctx.adapter().vendorId, ctx.adapter().deviceId, family); }
+    pmu::Unlock portUnlock() const { return pmu::DlssgPortUnlock(ctx.adapter().vendorId, ctx.adapter().deviceId, family); }
     bool portDlssgAllowed() const {
         const pmu::Unlock u = portUnlock();
         if (u == pmu::Unlock::Count) return false;

@@ -670,10 +670,10 @@ function Add-XessSdk([string]$dest) {
 # from NVIDIA's own wheel (pinned, as for NVIDIA cards) into runtime\zluda-vsr; ZLUDA itself is the RX 7000 NR worker's
 # (runtime\amd-nr-rdna3\zluda). pushcore self-tests the route before it uses it (FSR until then). Off switch: Unlocks
 # ZludaVsr = 0 / PUSHMPC_DISABLE_ZLUDAVSR=1 (then nothing is fetched).
+function Test-ZludaVsrWanted { $GpuVendor -eq 'AMD' -and [bool]$PmGpuFamilies[(Get-GpuFamily (Get-GpuInfo))].zludaVsr }   # schema/gpu.json, as the core's ZludaEligibleFamily
 function Add-ZludaVsrFile([string]$dest) {
-    if ($GpuVendor -ne 'AMD') { return }
+    if (-not (Test-ZludaVsrWanted)) { return }
     $fam = Get-GpuFamily (Get-GpuInfo)
-    if ($fam -notin 'RX 7000', 'RX 9000') { return }
     $off = $env:PUSHMPC_DISABLE_ZLUDAVSR -match '^(1|true|yes|on)$'
     try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name ZludaVsr -ErrorAction Stop).ZludaVsr -eq 0) { $off = $true } } catch {}
     if ($off) { Info 'RTX VSR on AMD (ZLUDA): switched off (unlock ZludaVsr)'; return }
@@ -693,14 +693,16 @@ function Add-ZludaVsrFile([string]$dest) {
 # the runtime package's dlssg-lite DLSS-G runtime. pushcore's first DLSS-G open on the port is the
 # self-test; a failure falls back to the next method. Off: -ExperimentalExtras No, PUSHMPC_DISABLE_TURINGDLSSG=1 /
 # PUSHMPC_DISABLE_AMPEREDLSSG=1, or HKCU\Software\PushMPC\Unlocks TuringDlssg / AmpereDlssg = 0.
+# The port's unlock on this GPU ('' none): its chip's row (GTX 16 Turing: TU116 / TU117 device ids), else its family's (schema/gpu.json
+# dlssgPort, as the core's DlssgPortUnlock)
+function Get-DlssgPortUnlock {
+    if ($GpuVendor -ne 'NVIDIA') { return '' }
+    $gi = Get-GpuInfo; $c = Get-GpuChip $gi
+    if ($c.dlssgPort) { return $c.dlssgPort } else { return $PmGpuFamilies[(Get-GpuFamily $gi)].dlssgPort }
+}
 function Add-DlssgPort([string]$dest) {
-    if ($GpuVendor -ne 'NVIDIA') { return }
-    # RTX 20, the GTX 16 chips (TU116 / TU117: the same Turing instruction set; pushcore's self-test decides) and RTX 30
-    $gi = Get-GpuInfo
-    $fam = Get-GpuFamily $gi
-    $tu11x = ($gi.Device -ge 0x2180 -and $gi.Device -le 0x21DF) -or ($gi.Device -ge 0x1F80 -and $gi.Device -le 0x1FBF)
-    if ($fam -ne 'RTX 20' -and $fam -ne 'RTX 30' -and -not $tu11x) { return }
-    $unlock = if ($fam -eq 'RTX 30') { 'AmpereDlssg' } else { 'TuringDlssg' }
+    $unlock = Get-DlssgPortUnlock
+    if (-not $unlock) { return }
     $off = $ExperimentalExtras -eq 'No' -or [Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($unlock.ToUpperInvariant())") -match '^(1|true|yes|on)$'
     try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name $unlock -ErrorAction Stop).$unlock -eq 0) { $off = $true } } catch {}
     if ($off) { Info "DLSS-G port: switched off (unlock $unlock or -ExperimentalExtras No)"; return }
@@ -1418,12 +1420,14 @@ function Get-GpuInfo {
     if ($list.Count) { return $list[0] }   # e.g. Microsoft Basic Display Adapter (a runner, a VM)
     return [pscustomobject]@{ Name = ''; Vendor = 0; Device = 0; Driver = ''; Source = 'none' }
 }
-function Test-Gtx16($g) { $g.Vendor -eq 0x10DE -and (($g.Device -ge 0x2180 -and $g.Device -le 0x21DF) -or ($g.Device -ge 0x1F80 -and $g.Device -le 0x1FBF) -or "$($g.Name)" -match 'GTX ?16|MX[45]50') }
+function Get-GpuChip($g) { @($PmGpuChips | Where-Object { $_.Vendor -eq $g.Vendor -and $g.Device -ge $_.First -and $g.Device -le $_.Last })[0] }   # schema/gpu.json chips (the core's ChipOf)
+function Test-Gtx16($g) { $g.Vendor -eq 0x10DE -and ((Get-GpuChip $g).Name -in 'TU116', 'TU117' -or "$($g.Name)" -match 'GTX ?16|MX[45]50') }
 function Test-Nvofa($g, [string]$fam) {
     if ($g.Vendor -ne 0x10DE) { return $false }
     if ($fam -like 'RTX*') { return $true }
-    if ($g.Device -ge 0x1F80 -and $g.Device -le 0x1FBF) { return $false }   # TU117 has no optical-flow unit
-    return ($g.Device -ge 0x2180 -and $g.Device -le 0x21DF) -or "$($g.Name)" -match 'GTX 1660|1650 SUPER'
+    $chip = (Get-GpuChip $g).Name
+    if ($chip -eq 'TU117') { return $false }   # TU117 has no optical-flow unit
+    return $chip -eq 'TU116' -or "$($g.Name)" -match 'GTX 1660|1650 SUPER'
 }
 # the pmml runtime (PushFlow on other ONNX Runtime EPs; optional): the order of pm::MlRuntimeFolder (pm_data_root.h) after
 # the per-call -PmmlRuntime: a set -PmmlRuntime or PMML_RUNTIME is authoritative (that folder or none), HKCU MlRuntime,

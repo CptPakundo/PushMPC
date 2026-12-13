@@ -21,6 +21,8 @@
 #include "pm_names_c.h"   // PM_kProductName_W for the labels
 #include "../../../logic/unlock/selftest_guard.h"   // the self-test crash guard (owner process), its rules
 #include "../../../logic/settings/unlocks.h"   // the unlocks' names and switch rules (pure, every OS)
+#include "../../../logic/auto/caps.h"   // the one GPU family table (FamilyRow, ChipOf): ZLUDA VSR, the DLSS-G port, GTX 16 chips
+#include <string_view>
 
 namespace pmu {
 
@@ -247,16 +249,19 @@ inline UnlockDecision DecideUnlock(Unlock u, UnlockMode mode, bool eligible, con
 // ------------------------------------------------------------------------------------------------ hardware rules
 // NVIDIA Turing without tensor cores: TU116 (GTX 1660 / 1660 Ti / 1660 SUPER / 1650 SUPER, some 1650) and TU117 (GTX 1650,
 // 1630, MX450/550 class). Both are compute capability 7.5, the ISA RTX VSR's shipped sm_75 kernels are built for. PCI
-// device IDs from the public PCI ID database (pci-ids.ucw.cz, vendor 10de).
-inline bool IsTu116(uint32_t vendor, uint32_t device)
+// device IDs (public PCI ID database, pci-ids.ucw.cz, vendor 10de): schema/gpu.json chips, the one table Setup reads too.
+inline bool IsChip(uint32_t vendor, uint32_t device, std::wstring_view chip) { const auto* c = pm::ChipOf(vendor, device); return c && chip == c->name; }
+inline bool IsTu116(uint32_t vendor, uint32_t device) { return IsChip(vendor, device, L"TU116"); }
+inline bool IsTu117(uint32_t vendor, uint32_t device) { return IsChip(vendor, device, L"TU117"); }
+// The community DLSS-G port's unlock on this GPU (schema/gpu.json dlssgPort: its chip's row, else its family's; Setup reads the
+// same): TuringDlssg (RTX 20 / GTX 16: the port is the only DLSS-G), AmpereDlssg (RTX 30: next to DlssgTransfusion,
+// ChooseDlssgRoute), Count = the port does not serve this GPU
+inline Unlock DlssgPortUnlock(uint32_t vendor, uint32_t device, uint32_t family)
 {
-    if (vendor != 0x10DE) return false;
-    return device >= 0x2180 && device <= 0x21DF;   // TU116 / TU116M
-}
-inline bool IsTu117(uint32_t vendor, uint32_t device)
-{
-    if (vendor != 0x10DE) return false;
-    return device >= 0x1F80 && device <= 0x1FBF;   // TU117 / TU117M / TU117GL
+    const auto* c = pm::ChipOf(vendor, device);
+    const std::wstring_view n = c && *c->dlssgPort ? c->dlssgPort : pm::FamilyRow(family).dlssgPort;
+    for (int u = 0; u < int(Unlock::Count) && !n.empty(); ++u) if (n == UnlockName(Unlock(u))) return Unlock(u);
+    return Unlock::Count;
 }
 // GTX 16 by name when the device ID table misses a variant (laptop / OEM IDs)
 inline bool IsGtx16Name(const std::wstring& name)
@@ -278,7 +283,7 @@ inline bool HasNvofa(uint32_t vendor, uint32_t device, bool rtx, const std::wstr
     std::wstring a = name; for (auto& c : a) c = wchar_t(towupper(c));
     return a.find(L"GTX 1660") != std::wstring::npos || a.find(L"1650 SUPER") != std::wstring::npos;
 }
-// AMD RDNA3 / RDNA4 (ZLUDA route for RTX VSR / RTX Video HDR); RDNA2 has no WMMA (slow) and is not eligible by default
-inline bool ZludaEligibleFamily(uint32_t pushcoreFamily) { return pushcoreFamily == 6u /*RDNA4*/ || pushcoreFamily == 7u /*RDNA3*/; }
+// AMD RDNA3 / RDNA4 (ZLUDA route for RTX VSR / RTX Video HDR; schema/gpu.json zludaVsr); RDNA2 has no WMMA (slow) and is not eligible by default
+inline bool ZludaEligibleFamily(uint32_t pushcoreFamily) { return pm::FamilyRow(pushcoreFamily).zludaVsr; }
 
 } // namespace pmu

@@ -56,6 +56,11 @@ static_assert(std::size(gpu::kFamilies) == std::size(kFamilies));
 inline constexpr const gpu::Family& FamilyRow(uint32_t f) { return gpu::kFamilies[&FactsOf(f) - kFamilies]; }   // Setup reads the same row
 inline const wchar_t* FamilyName(uint32_t f) { return FamilyRow(f).name; }
 inline constexpr int HlxFsr4Of(uint32_t f) { return FamilyRow(f).hlxFsr4; }   // what its self-test tries: 2 Full, 1 Lite, 0 never
+inline constexpr const gpu::Chip* ChipOf(uint32_t vendorId, uint32_t device)   // the chip row of a PCI device id (GTX 16 Turing), else none
+{
+    for (const gpu::Chip& c : gpu::kChips) if (c.vendor == vendorId && device >= c.first && device <= c.last) return &c;
+    return nullptr;
+}
 // a card name holds key (upper case), whatever the name's case
 inline bool NameHas(std::wstring name, const wchar_t* key)
 {

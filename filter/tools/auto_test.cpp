@@ -395,6 +395,9 @@ int main()
         check(HasNvofa(0x10DE, 0x2182, false, L"") && !HasNvofa(0x10DE, 0x1F82, false, L"") && HasNvofa(0x10DE, 0x2684, true, L"") && !HasNvofa(0x10DE, 0x1B80, false, L"GTX 1080"),
               L"NVOFA: TU116 yes, TU117 no, RTX yes, Pascal no");
         check(ZludaEligibleFamily(6) && ZludaEligibleFamily(7) && !ZludaEligibleFamily(8) && !ZludaEligibleFamily(1), L"ZLUDA route: RX 9000 / 7000 only");
+        check(DlssgPortUnlock(0x10DE, 0x1E84, 4) == Unlock::TuringDlssg && DlssgPortUnlock(0x10DE, 0x2182, 5) == Unlock::TuringDlssg && DlssgPortUnlock(0x10DE, 0x1F82, 5) == Unlock::TuringDlssg
+              && DlssgPortUnlock(0x10DE, 0x2204, 3) == Unlock::AmpereDlssg && DlssgPortUnlock(0x10DE, 0x1B80, 5) == Unlock::Count && DlssgPortUnlock(0x10DE, 0x2684, 2) == Unlock::Count,
+              L"DLSS-G port: RTX 20 and GTX 16 (TU116 / TU117 device ids) Turing, RTX 30 Ampere; GTX 1080, RTX 40 none (setup_family_test: the same rows)");
         const pm::unlock::GuardOwner gMe{ L"k", 42, 7 }, gBack = pm::unlock::ParseOwner(pm::unlock::FormatOwner(gMe)), gOld = pm::unlock::ParseOwner(L"k");   // the crash guard (12-08)
         check(gBack.key == L"k" && gBack.pid == 42 && gBack.start == 7 && gOld.pid == 0 && pm::unlock::DecideGuard({}, L"k", false) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard({ L"x", 1, 1 }, L"k", true) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard(gMe, L"k", true) == pm::unlock::GuardStep::Wait && pm::unlock::DecideGuard(gMe, L"k", false) == pm::unlock::GuardStep::Crash && pm::unlock::DecideGuard(gOld, L"k", true) == pm::unlock::GuardStep::Crash, L"self-test guard: none / other key start, a live owner waits, a gone owner or none = crash");
         // the self-test cache round trip, on a scratch registry root (<root>\auto_test, deleted after; the root found is put back)
