@@ -2434,8 +2434,9 @@ static void TestStageCost()
         Check(s.w[sc::Compose].count(now) == 3 && s.w[sc::ComposeLine].count(now) == 1 && s.w[sc::ComposeMask].count(now) == 1
               && s.w[sc::ComposeFlash].count(now) == 1 && s.w[sc::ComposeFlash].pct(0.5, now) == 1.0,
               "stage cost: a composed pair counts in the whole compose and in each class it carried (line art, whole / flash hold, mask)");
-        Check(sc::Set::UnstagedMs(10.0, { 2.0, 3.0, -1.0 }) == 5.0 && sc::Set::UnstagedMs(-1.0, { 1.0 }) < 0 && sc::Set::UnstagedMs(4.0, { 3.0, 3.0 }) == 0.0,
-              "stage cost: unstaged = the graph's span minus its measured stages (never negative; no span = not measured)");
+        Check(sc::Set::UnstagedMs(10.0, { 2.0, 3.0, -1.0 }) == 5.0 && sc::Set::UnstagedMs(-1.0, { 1.0 }) < 0 && sc::Set::UnstagedMs(4.0, { 3.0, 3.0 }) == 0.0
+              && sc::InsideMs(10, 60, 20, 23, 1000) == 3.0 && sc::InsideMs(10, 60, 5, 8, 1000) == 0.0 && sc::InsideMs(10, 60, 55, 70, 1000) == 5.0 && sc::InsideMs(10, 60, 20, 23, 0) == 0.0,
+              "stage cost: unstaged = the graph's span minus its measured stages (never negative; no span = not measured); a span taken off a stage counts only inside it (no clock: nothing)");
         s.pushGraph(0.12, 1.5, -1.0, 6.0, 0.9, -1.0, -1.0, 9.0, now);
         s.pushGraph(0.10, 1.7, 0.2, 6.2, 1.0, -1.0, -1.0, 7.0, now);   // the stages fill the span: unstaged 0 counts
         s.pushNext({ 1.1, 1.3, -1.0, -1.0, -1.0, -1.0 }, now);           // a 3x group: Fg2, Fg3 measured

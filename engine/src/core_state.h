@@ -95,6 +95,7 @@ struct AdmissionState {
     std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477), 6 another k (CAD-4a)
     pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
     uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
+    uint64_t guardSpansLogged = 0;          // A18-F3: the cut guard's span lines (the first frames of each graph)
     std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
     Clock::time_point lastAdmitLog{};
     struct AdmitContext { bool clock = false; int32_t level = 0; double queuedMs = 0; };

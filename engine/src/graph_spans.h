@@ -25,5 +25,14 @@ inline void AddGraphSpans(FrameSpans& spans, const veyra::diagnostics::GpuFrameT
     }
     spans.graphDone(t.identity.sourceFrameId);
 }
+// A18-F3: the part of the cut guard's span [gb, ge] (ticks at hz) inside stage s of this sample comes off its ms v (v <= 0: not
+// measured; another tick rate: not comparable). PushFlow's guard runs before its FgBatch opens, the other backends' inside it: the
+// overlap is right for both. Returns the ms taken off.
+inline double TakeGuard(const veyra::diagnostics::GpuFrameTiming& t, veyra::diagnostics::GpuStage s, double& v, uint64_t gb, uint64_t ge, uint64_t hz) {
+    const auto& g = t.gpu[size_t(s)];
+    const double x = v > 0 && g.frequency == hz ? stagecost::InsideMs(g.begin, g.end, gb, ge, hz) : 0.0;
+    v -= x;
+    return x;
+}
 
 }  // namespace pushmpc::core

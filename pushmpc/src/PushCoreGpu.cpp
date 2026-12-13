@@ -2216,6 +2216,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             p.sourceFrameId = t.identity.sourceFrameId;
             p.colorMs = ms(GpuStage::Color); p.srMs = ms(GpuStage::Sr); p.fgBatchMs = ms(GpuStage::FgBatch); p.fg1Ms = ms(GpuStage::Fg1);
             p.graphMs = veyra::diagnostics::graphExecutionSpanMs(t).value_or(-1.0);
+            if (uint64_t gb = 0, ge = 0, hz = 0; p.fgBatchMs > 0 && graph->cutGuardActive()) {   // A18-F3: the cut guard's test is not FG's cost (TakeGuard)
+                const bool have = graph->cutGuardSpan(p.sourceFrameId, gb, ge, hz);
+                const double inside = have ? TakeGuard(t, GpuStage::FgBatch, p.fgBatchMs, gb, ge, hz) : 0;
+                if (have) TakeGuard(t, GpuStage::Fg1, p.fg1Ms, gb, ge, hz);
+                if (guardSpansLogged++ < 4)
+                    veyra::log::info("pushcore", have ? std::format("cut guard: source frame {}: its test {:.3f} ms, {:.3f} ms of it inside frame generation's span (taken off its cost)", p.sourceFrameId, double(ge - gb) * 1000.0 / double(hz), inside)
+                                                      : std::format("cut guard: source frame {}: no span yet (frame generation's cost kept whole)", p.sourceFrameId));
+            }
             p.nrMs = ms(GpuStage::Nr);
             if (p.nrMs < 0) {
                 double sum = -1;
@@ -2995,7 +3003,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); repair.warmed();
         stage.clear(); stageLogNext = {}; parkedCosts.clear(); spans.clear(); calibratedAt = 0;
         costCompose.clear(); costTest.clear(); graphMarks.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
-        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
+        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0; guardSpansLogged = 0;
         if (graph) (void)graph->takeGpuTimings();
         veyra::log::info("pushcore", std::format("warm-up {}: {} frames in, {} out, {:.0f} ms", ok ? "done" : "incomplete", frames, outputs, msSince(t)));
         error.clear();

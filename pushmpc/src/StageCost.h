@@ -70,6 +70,13 @@ inline double UpperMedian(std::vector<double> x)
     return x[x.size() / 2];
 }
 
+// the part of a stage's span [b, e] that another measured span [gb, ge] covers, in ms (ticks of one clock at hz); 0 when apart
+inline double InsideMs(uint64_t b, uint64_t e, uint64_t gb, uint64_t ge, uint64_t hz)
+{
+    const uint64_t lo = std::max(b, gb), hi = std::min(e, ge);
+    return hz && hi > lo ? double(hi - lo) * 1000.0 / double(hz) : 0.0;
+}
+
 // measured ms of the last `span` (older samples describe another load), at most `cap` samples, never aged below `keep` (the
 // last known cost stays usable); a sample <= 0 or not finite is not a measurement
 struct Window {
