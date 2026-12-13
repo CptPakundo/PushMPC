@@ -362,3 +362,24 @@
         if (headWhy >= 0) headMs[headWhy] += std::chrono::duration<double, std::milli>(now - headSince).count();
         headWhy = why; headSince = now; ++headN[why];
     }
+
+    int drain(bool on) {
+        using A = pushmpc::held::DrainGate::Answer;
+        if (!graph) return fail("not open");
+        if (!on) {
+            if (drainGate.On()) veyra::log::info("pushcore", std::format("drain: ended without a reload after {:.0f} ms (source frames are taken again)", msSince(drainStart)));
+            drainGate.End();
+            return PUSHCORE_OK;
+        }
+        if (!drainGate.On()) {
+            drainGate.Start(); drainStart = Clock::now(); drainFrom = pendingOut();
+            veyra::log::info("pushcore", std::format("drain: {} source frame(s) queued and {} output(s) to hand out go out first; no new source frame until the reload",
+                queuedFrames(), drainFrom - std::min<uint64_t>(drainFrom, queuedFrames())));
+        }
+        (void)gmHeldHandOn("drain", false);   // P423 TEST ONLY: the seamless swap's drain takes the held frame along (pendingOut counts it)
+        // the queued frames go to the graph as they are (the graph takes them as its slots free; the polls go on with it)
+        if (queuedFrames()) { PumpSiteScope site(pumpSite, kSiteDrain); const int r = pumpHeld(true); if (r != PUSHCORE_OK) return r; }
+        const A a = drainGate.Step(pendingOut());
+        if (a == A::Done && drainFrom) { veyra::log::info("pushcore", std::format("drain: done in {:.0f} ms ({} frame(s) out)", msSince(drainStart), drainFrom)); drainFrom = 0; }
+        return a == A::Busy ? PUSHCORE_BUSY : PUSHCORE_OK;
+    }

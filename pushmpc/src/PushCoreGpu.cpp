@@ -2091,65 +2091,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                         [this](const pushmpc::hdrcurve::Constants& k) { return curveMode(&k); });
     }
 
-    int buildEgress() {
-        opened.clear(); clearRings();
-        egressMode = gd.shareableOutputs ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
-        if (xessSrOn) description += std::format("; upscaler {} (Intel XeSS SR)", graph->fsrSrProviderVersion());
-        if (xefg) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
-            cutGuardOn = xguard != nullptr;
-            description += std::format("; {} on a headless swap chain, cut guard {}", xefg->description(), xguard ? "on (hold on cuts)" : "off");
-            veyra::log::info("pushcore", std::format("egress: XeFG's {} captured output textures; {}", xefg->slotCount(), description));
-            return PUSHCORE_OK;
-        }
-        if (egressMode == PUSHCORE_EGRESS_DIRECT) {
-            // Open the whole pool now so the hot path never creates handles.
-            std::vector<ID3D12Resource*> pool{graph->videoFrameResource(0), graph->videoFrameResource(1)};
-            for (uint32_t i = 0; i < veyra::pipeline::kGeneratedPoolSlots; ++i) pool.push_back(graph->generatedFrameResource(i));
-            for (auto* r : pool)
-                if (r && r->GetDesc().Width == graph->workWidth() && r->GetDesc().Height == graph->workHeight() && !openDirect(r))
-                    return PUSHCORE_ERROR;
-            veyra::log::info("pushcore", std::format("egress direct: {} graph output textures opened in D3D11", opened.size()));
-            return PUSHCORE_OK;
-        }
-        const uint32_t count = 2 * graphMultiplier + 2;
-        if (!makeRing(outSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return PUSHCORE_ERROR;   // D3D11 refuses to open it otherwise
-        veyra::log::info("pushcore", std::format("egress copy ring: {} shared textures", count));
-        return PUSHCORE_OK;
-    }
-
 
     // ------------------------------------------------------------------------------------------
     // Re-timing: a source frame is taken while pushcore's own queue (frames waiting for their test result, for the next
     // distinct frame, or for the graph) has room and the ingress slot is not one of them; the graph is fed from the
     // queue (pumpHeld). Without it: the graph's own slot rule, as before.
-    // what a reload would drop: the outputs not handed out yet (PushCoreStats.pendingFrames)
-    uint64_t pendingOut() const {
-        uint64_t pending = 0;
-        for (const auto& b : batches) pending += b.out.batch.count - b.next;
-        if (xefg) pending += xefg->pending();   // G10: what XeFG still owes (presented by its own thread)
-        return pending + queuedFrames() + (gmHeld.on ? 1u : 0u);   // + the source frames pushcore still holds for re-timing (+ P418's held test frame)
-    }
-    int drain(bool on) {
-        using A = pushmpc::held::DrainGate::Answer;
-        if (!graph) return fail("not open");
-        if (!on) {
-            if (drainGate.On()) veyra::log::info("pushcore", std::format("drain: ended without a reload after {:.0f} ms (source frames are taken again)", msSince(drainStart)));
-            drainGate.End();
-            return PUSHCORE_OK;
-        }
-        if (!drainGate.On()) {
-            drainGate.Start(); drainStart = Clock::now(); drainFrom = pendingOut();
-            veyra::log::info("pushcore", std::format("drain: {} source frame(s) queued and {} output(s) to hand out go out first; no new source frame until the reload",
-                queuedFrames(), drainFrom - std::min<uint64_t>(drainFrom, queuedFrames())));
-        }
-        (void)gmHeldHandOn("drain", false);   // P423 TEST ONLY: the seamless swap's drain takes the held frame along (pendingOut counts it)
-        // the queued frames go to the graph as they are (the graph takes them as its slots free; the polls go on with it)
-        if (queuedFrames()) { PumpSiteScope site(pumpSite, kSiteDrain); const int r = pumpHeld(true); if (r != PUSHCORE_OK) return r; }
-        const A a = drainGate.Step(pendingOut());
-        if (a == A::Done && drainFrom) { veyra::log::info("pushcore", std::format("drain: done in {:.0f} ms ({} frame(s) out)", msSince(drainStart), drainFrom)); drainFrom = 0; }
-        return a == A::Busy ? PUSHCORE_BUSY : PUSHCORE_OK;
-    }
-
     bool canSubmit() {
         if (!graph) return false;
         if (drainGate.HoldsSubmits()) return false;   // draining before a reload: nothing new goes in

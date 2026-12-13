@@ -260,3 +260,36 @@
         *countOut = count;
         return PUSHCORE_OK;
     }
+
+    int buildEgress() {
+        opened.clear(); clearRings();
+        egressMode = gd.shareableOutputs ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
+        if (xessSrOn) description += std::format("; upscaler {} (Intel XeSS SR)", graph->fsrSrProviderVersion());
+        if (xefg) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
+            cutGuardOn = xguard != nullptr;
+            description += std::format("; {} on a headless swap chain, cut guard {}", xefg->description(), xguard ? "on (hold on cuts)" : "off");
+            veyra::log::info("pushcore", std::format("egress: XeFG's {} captured output textures; {}", xefg->slotCount(), description));
+            return PUSHCORE_OK;
+        }
+        if (egressMode == PUSHCORE_EGRESS_DIRECT) {
+            // Open the whole pool now so the hot path never creates handles.
+            std::vector<ID3D12Resource*> pool{graph->videoFrameResource(0), graph->videoFrameResource(1)};
+            for (uint32_t i = 0; i < veyra::pipeline::kGeneratedPoolSlots; ++i) pool.push_back(graph->generatedFrameResource(i));
+            for (auto* r : pool)
+                if (r && r->GetDesc().Width == graph->workWidth() && r->GetDesc().Height == graph->workHeight() && !openDirect(r))
+                    return PUSHCORE_ERROR;
+            veyra::log::info("pushcore", std::format("egress direct: {} graph output textures opened in D3D11", opened.size()));
+            return PUSHCORE_OK;
+        }
+        const uint32_t count = 2 * graphMultiplier + 2;
+        if (!makeRing(outSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return PUSHCORE_ERROR;   // D3D11 refuses to open it otherwise
+        veyra::log::info("pushcore", std::format("egress copy ring: {} shared textures", count));
+        return PUSHCORE_OK;
+    }
+    // what a reload would drop: the outputs not handed out yet (PushCoreStats.pendingFrames)
+    uint64_t pendingOut() const {
+        uint64_t pending = 0;
+        for (const auto& b : batches) pending += b.out.batch.count - b.next;
+        if (xefg) pending += xefg->pending();   // G10: what XeFG still owes (presented by its own thread)
+        return pending + queuedFrames() + (gmHeld.on ? 1u : 0u);   // + the source frames pushcore still holds for re-timing (+ P418's held test frame)
+    }
